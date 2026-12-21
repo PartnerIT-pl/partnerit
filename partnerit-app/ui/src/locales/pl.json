@@ -849,7 +849,6 @@
   "audit": {
     "entry": "Audyt",
     "title": "Audyt",
-    "close": "Zamknij",
     "verifyAgain": "Sprawdź ponownie",
     "integrity": {
       "running": "Sprawdzanie dziennika…",
@@ -1298,7 +1297,6 @@
   "incidents": {
     "entry": "Incydenty",
     "title": "Incydenty",
-    "close": "Zamknij",
     "intro": "Sekrety, które mógł zobaczyć agent lub dziennik, także w poleceniach wykonanych przez agenta, oraz wyniki zbyt duże, żeby je sprawdzić. Oryginalny fragment otwartego incydentu jest tylko w pamięci rdzenia i nigdy nie trafia na serwer, a audyt zapisuje, że go obejrzano. Każdą decyzję można cofnąć.",
     "filter": {
       "label": "Pokaż",
@@ -1509,7 +1507,8 @@
     "connect": "Połącz",
     "tabList": "Wszystkie karty ({n})",
     "tabListAsks": "Wszystkie karty ({n}). Karta spoza widoku ma do Ciebie pytanie",
-    "tabListShort": "Karty: {n}"
+    "tabListShort": "Karty: {n}",
+    "closeView": "Zamknij: {view}"
   },
   "keys": {
     "title": "Skróty klawiszowe",
@@ -1524,8 +1523,8 @@
     "previousTab": "Poprzednia karta",
     "approvals": "Otwórz lub zamknij zatwierdzenia",
     "sessions": "Otwórz lub zamknij sesje",
-    "audit": "Otwórz lub zamknij audyt",
-    "incidents": "Otwórz lub zamknij incydenty",
+    "audit": "Pokaż kartę audytu albo wróć do poprzedniej karty",
+    "incidents": "Pokaż kartę incydentów albo wróć do poprzedniej karty",
     "sync": "Otwórz lub zamknij synchronizację",
     "nextRegion": "Następna część okna",
     "previousRegion": "Poprzednia część okna",
@@ -1536,7 +1535,7 @@
     "list": "Lista skrótów",
     "copy": "Kopiuj zaznaczenie",
     "paste": "Wklej",
-    "knowledge": "Otwórz lub zamknij systemy",
+    "knowledge": "Pokaż kartę systemów albo wróć do poprzedniej karty",
     "connect": "Połącz z hostem",
     "desktopControl": "Przejmij lub oddaj kontrolę nad widoczną sesją",
     "remoteCtrlAltDel": "Wyślij Ctrl+Alt+Del",
@@ -1548,7 +1547,7 @@
       "terminal": "W terminalu",
       "remote": "Na pulpicie zdalnym, którym sterujesz"
     },
-    "issues": "Otwórz lub zamknij zadania"
+    "issues": "Pokaż kartę zadań albo wróć do poprzedniej karty"
   },
   "toast": {
     "close": "Zamknij powiadomienie",
@@ -1762,7 +1761,6 @@
   "kb": {
     "entry": "Systemy",
     "title": "Systemy",
-    "close": "Zamknij",
     "overviewProblem": "Nie można teraz odczytać opisów: {reason} Systemy i hosty są pokazane bez nich.",
     "none": {
       "title": "Nie ma jeszcze żadnego systemu ani hosta.",
@@ -4183,7 +4181,6 @@
   "issues": {
     "entry": "Zadania",
     "title": "Zadania",
-    "close": "Zamknij",
     "new": "Nowe zadanie",
     "cancel": "Anuluj",
     "loading": "Odczytywanie zadań…",

@@ -1574,6 +1574,9 @@ async function workspaceScenario(): Promise<void> {
   // start=1: the window as it opens, with the start screen (with lastagent, agentdir and clis for what it says).
   if (q.get('start') === '1') {
     if (q.get('dialog') === 'agent') ui.agentStartOpen = true
+    // A view opened before any terminal is the only tab (job-x3ac).
+    const only = q.get('view')
+    if (only === 'audit' || only === 'incidents') showView(only)
     return
   }
   const tabset = q.get('tabset')?.split(',')

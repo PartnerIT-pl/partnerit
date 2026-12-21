@@ -26,7 +26,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { asApiError } from './api'
 import { services } from './services'
 import { closeTab, workspace } from './workspace'
-import { pressInRowMenu, pressTool } from './selftest-menu'
+import { closeViewTab, pressInRowMenu, pressTool } from './selftest-menu'
 
 interface CallResult {
   text: string
@@ -271,7 +271,7 @@ export async function directCase(k: DirectKit): Promise<void> {
 
   /** Types an address no recorded host has into the picker and takes the row that offers it. */
   async function typeAddress(text: string): Promise<void> {
-    if (shown(byId('kb-view'))) pressTool('kb-entry')
+    if (shown(byId('kb-view'))) closeViewTab('kb')
     await waitFor('the Systems view to be closed', () => !shown(byId('kb-view')), 5000)
     shortcut('KeyO', 'O')
     await waitFor('the picker', () => byId('picker-query'), 5000)
@@ -363,7 +363,7 @@ export async function directCase(k: DirectKit): Promise<void> {
 
   await step('Ctrl+Shift+O opens the picker; choosing the host opens its connection dialog; Connect on the RDP way opens the desktop', async () => {
     // The Systems view closed with the connection; the shortcut from the terminal opens the picker.
-    if (shown(byId('kb-view'))) pressTool('kb-entry')
+    if (shown(byId('kb-view'))) closeViewTab('kb')
     await waitFor('the Systems view to be closed', () => !shown(byId('kb-view')), 5000)
     shortcut('KeyO', 'O')
     await waitFor('the picker', () => byId('host-picker'), 5000)

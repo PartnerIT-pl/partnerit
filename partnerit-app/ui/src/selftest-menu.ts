@@ -35,6 +35,13 @@ export function pressTool(id: string): void {
   if (seen(document.querySelector<HTMLElement>(`[data-testid=${menuOf(id)}-items]`))) throw new Error(`the menu stayed open after ${id}`)
 }
 
+/** Closes the tab of a view (Audit, Incidents, Issues, Systems) with its X, as a person does; fails when it is not open. */
+export function closeViewTab(view: 'kb' | 'issues' | 'audit' | 'incidents'): void {
+  const close = document.querySelector<HTMLElement>(`.tab[data-page=${view}] .tab-close`)
+  if (!close) throw new Error(`the view ${view} has no tab`)
+  close.click()
+}
+
 /** Presses a button that stands beside the menu while something waits; fails when it is not in view. */
 export function pressBeside(id: string): void {
   const button = document.querySelector<HTMLButtonElement>(`[data-testid=${id}]`)

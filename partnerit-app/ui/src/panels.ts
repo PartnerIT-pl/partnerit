@@ -1,16 +1,18 @@
 // Which overlay of the workspace is open: one side panel at a time (approvals, sessions, synchronisation), docked next
-// to the terminals; and one main view at a time over the terminals (audit, incidents, issues, knowledge base). The open state
-// itself stays where it was (services, audit, inbox, issues, kb); these helpers keep the choices exclusive.
-import { reactive } from 'vue'
+// to the terminals; and which main view (audit, incidents, issues, knowledge base) is shown, each in a tab of its own
+// (workspace.ts). The open state itself stays where it was (services, audit, inbox, issues, kb); these helpers keep the
+// choices exclusive.
+import { reactive, watch } from 'vue'
 import { audit, closeAudit, openAudit, type AuditPreset } from './audit'
 import { closeInbox, inbox, openInbox } from './inbox'
 import { closeIssues, issues, openIssues, showIssueIn, type IssueFilter, type IssueRefOf, type IssuesView } from './issues'
 import type { IssueRow } from './issues-api'
 import { closeKb, kb, openKb } from './kb'
 import { services, syncShown } from './services'
+import { activate, activeView, closeViewTab, openViewTab, stripTabs, viewTabOf, workspace, type ViewName } from './workspace'
 
 export type Side = 'approvals' | 'sessions' | 'sync'
-export type View = 'audit' | 'incidents' | 'issues' | 'kb'
+export type View = ViewName
 
 /** Dialogs that the workspace opens (the shortcuts reach them too); the settings also open from the login screen. */
 /** `settingsSection`: the setting the settings open at (the core indicator of the status bar opens them at the cores). */
@@ -52,16 +54,42 @@ export function toggleSide(s: Side): void {
   else openSide(s)
 }
 
+/** The view whose tab is shown, or null. */
 export function view(): View | null {
-  if (audit.open) return 'audit'
-  if (inbox.open) return 'incidents'
-  if (issues.open) return 'issues'
-  if (kb.open) return 'kb'
-  return null
+  return activeView()
 }
 
+// Each view is shown while its tab is the selected one (workspace.ts `ViewTab`); the open state stays where it was
+// (audit, inbox, issues, kb), so what reads it (a list read only while it is seen) works as before.
+watch(
+  activeView,
+  (v) => {
+    if (v !== 'audit') closeAudit()
+    if (v !== 'incidents') closeInbox()
+    if (v !== 'issues') closeIssues()
+    if (v !== 'kb') closeKb()
+    if (v === 'audit') audit.open = true
+    if (v === 'incidents') openInbox()
+    if (v === 'issues') issues.open = true
+    if (v === 'kb') openKb()
+  },
+  { flush: 'sync' },
+)
+
+/** The terminal or desktop tab shown last: where "back to the terminals" goes. */
+let lastPlain: number | null = null
+watch(
+  () => workspace.activeKey,
+  (key) => {
+    if (key !== null && !workspace.views.some((v) => v.key === key)) lastPlain = key
+  },
+  { flush: 'sync' },
+)
+
 /**
- * Shows a main view (or none: the terminals), for the audit with what it is to be filtered to.
+ * Shows a main view in its tab (opened when it is not), for the audit with what it is to be filtered to; or, with null,
+ * the terminal or desktop shown last, when a view is shown now. A caller that opens a tab of its own next needs nothing
+ * more.
  *
  * The change is made at once, not inside a same-document view transition. With `document.startViewTransition` the
  * change waits for the browser's callback. The application's window ran it (WebKitGTK 2.54.3), but the same engine in
@@ -69,26 +97,29 @@ export function view(): View | null {
  * (2026-12-09). A cross-fade is not worth a view that may not open.
  */
 export function showView(v: View | null, filter?: AuditPreset): void {
-  // The audit and incidents tables are wide: a docked panel would narrow them, so it makes room.
-  if (v) closeSide()
-  if (v !== 'kb') closeKb()
-  if (v !== 'issues') closeIssues()
-  if (v === 'audit') {
-    closeInbox()
-    openAudit(filter)
-  } else if (v === 'incidents') {
-    closeAudit()
-    openInbox()
-  } else {
-    closeAudit()
-    closeInbox()
-    if (v === 'kb') openKb()
-    if (v === 'issues') openIssues()
+  if (!v) {
+    if (!activeView()) return
+    const plain = stripTabs()
+    const back = plain.find((t) => t.key === lastPlain) ?? plain[plain.length - 1]
+    if (back) activate(back.key)
+    return
   }
+  // The audit and incidents tables are wide: a docked panel would narrow them, so it makes room.
+  closeSide()
+  openViewTab(v)
+  if (v === 'audit') openAudit(filter)
 }
 
+/** The shortcut of a view: its tab, or, when it is shown already, back to the terminal shown before. */
 export function toggleView(v: View): void {
-  showView(view() === v ? null : v)
+  if (view() === v) showView(null)
+  else showView(v)
+}
+
+/** Closes the tab of a view (its Escape; the tab's own X closes it like any tab). */
+export function closeView(v: View): void {
+  const tab = viewTabOf(v)
+  if (tab) closeViewTab(tab.key)
 }
 
 /** Opens the issues narrowed to a system or a host, or as they were left. */

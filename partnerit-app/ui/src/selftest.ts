@@ -137,7 +137,7 @@ import { tools } from './tools'
 import type { setupI18n } from './i18n'
 import type { TerminalSession } from './terminal-session'
 import { activate, closeTab, openAgentTab, openTab, workspace, type Tab } from './workspace'
-import { pressBeside, pressInRowMenu, pressTool, toolInMenu } from './selftest-menu'
+import { closeViewTab, pressBeside, pressInRowMenu, pressTool, toolInMenu } from './selftest-menu'
 import { rdpCase } from './selftest-rdp'
 import { vncCase } from './selftest-vnc'
 import { webCase } from './selftest-web'
@@ -1239,7 +1239,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     })
 
     await step("the sessions panel's Audit action opens the view filtered to the session", async () => {
-      byId('audit-close')!.click()
+      closeViewTab('audit')
       await waitFor('the view to close', () => !viewShown())
       await resetFilters()
       pressTool('sessions-entry')
@@ -1509,7 +1509,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     })
 
     await step('the session ends', async () => {
-      byId('incidents-close')!.click()
+      if (document.querySelector('.tab[data-page=incidents]')) closeViewTab('incidents')
       const end = await call('tmux_ssh_disconnect', { session: name })
       if (end.is_error) throw new Error(end.text.slice(0, 200))
       await waitForAsync('nothing left of ssh', async () => {
@@ -1552,7 +1552,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     })
 
     await step('after the logout the commands of the inbox and of the synchronisation are refused', async () => {
-      byId('incidents-close')!.click()
+      if (document.querySelector('.tab[data-page=incidents]')) closeViewTab('incidents')
       byId('logout-button')!.click()
       await loginScreenWith('logout')
       const ids = out.ids as string[]
@@ -2752,10 +2752,10 @@ Then report the exact output of step 2.`
       return `"${ADDRESS}" added as not connected yet, deleted as "${confirm_name}"`
     })
 
-    await step('Escape closes the view', async () => {
+    await step('Escape closes the view and its tab', async () => {
       byId('kb-detail-title')!.focus()
       byId('kb-detail-title')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-      await waitFor('the view to close', () => !byId('kb-view')?.getClientRects().length, 3000)
+      await waitFor('the view to close', () => !byId('kb-view')?.getClientRects().length && !document.querySelector('.tab[data-page=kb]'), 3000)
     })
 
     await step('the connect announced the new host: a notification and a count on the Systems tool', async () => {

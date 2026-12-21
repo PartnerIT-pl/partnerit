@@ -36,13 +36,12 @@ import {
   type About,
   type Period,
 } from '../audit'
-import { withKeys } from '../keyboard'
 import { partsText } from '../code-parts.ts'
 import { warningParts } from '../launch-texts.ts'
 import { announce } from '../notify'
 import { agentName, agentWords, personWords, tabName } from '../who-text'
 import { kindOfRule } from '../secret-rules'
-import { showView } from '../panels'
+import { closeView } from '../panels'
 import { useViewFlow } from '../view-flow'
 import { focusActiveTerminal } from '../workspace'
 import EmptyState from './ui/EmptyState.vue'
@@ -69,7 +68,6 @@ const expanded = ref(new Set<number>())
 const copied = ref<number | null>(null)
 let pollTimer: number | undefined
 let copyTimer: number | undefined
-let opener: HTMLElement | null = null
 
 const moreOpen = ref(false)
 let announceResult = false
@@ -419,12 +417,9 @@ const integrityWord = computed(() => {
 })
 
 function close(): void {
-  const back = opener
-  showView(null)
-  requestAnimationFrame(() => {
-    if (back?.isConnected && back.offsetParent !== null) back.focus()
-    else focusActiveTerminal()
-  })
+  // A tab like any other: the keyboard goes to the tab shown next (workspace.ts `focusActiveTerminal`).
+  closeView('audit')
+  requestAnimationFrame(() => requestAnimationFrame(() => focusActiveTerminal()))
 }
 
 function onKey(e: KeyboardEvent): void {
@@ -443,14 +438,14 @@ watch(
   (open) => {
     window.clearInterval(pollTimer)
     if (!open) return
-    opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
     expanded.value = new Set()
     void loadPlaces()
     void loadFacets()
     void reload()
     void runVerify()
     pollTimer = window.setInterval(() => void poll(), POLL_MS)
-    void nextTick(() => requestAnimationFrame(() => heading.value?.focus()))
+    // Not while the keyboard chooses tabs in the strip: the view is shown, the keyboard stays there.
+    if (!document.activeElement?.closest('[role=tablist]')) void nextTick(() => requestAnimationFrame(() => heading.value?.focus()))
   },
   { immediate: true },
 )
@@ -519,9 +514,6 @@ onBeforeUnmount(() => {
             <Icon name="refresh" />{{ t('audit.verifyAgain') }}
           </button>
         </PopoverPanel>
-        <button v-tip="withKeys(t('audit.close'), 'audit')" type="button" class="btn btn-sm btn-quiet" data-testid="audit-close" @click="close()">
-          <Icon name="x" />{{ t('audit.close') }}
-        </button>
       </div>
     </header>
 

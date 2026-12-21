@@ -1006,7 +1006,11 @@ Start agent or Connect, each with its shortcut. **Menu** has the panels and view
 Issues, Systems), each with its shortcut and its count, then Settings. In the server work mode it also shows at its top
 who is signed in (the account, its roles and the core it signed in on or through) and ends with Log out; in the
 standalone mode it has neither. Beside the menu stands, besides **+**, only what you should see without opening it: held
-commands, sessions that wait for you and open incidents. From a terminal, Ctrl+Shift+F6 goes back through the window to the menu: once, or twice with a side panel
+commands, sessions that wait for you and open incidents. Audit, Incidents, Issues and Systems each open as a tab of
+their own at the end of the strip, one tab each, and close like any tab: its X, Ctrl+Shift+W, or Delete on the focused
+tab (Escape in the view closes it too). Closing one ends nothing and asks nothing. A link to a view from elsewhere (the
+audit of a session, the issues of a system) shows that tab with the new filter. These tabs are not kept when the window
+closes. From a terminal, Ctrl+Shift+F6 goes back through the window to the menu: once, or twice with a side panel
 open. Enter opens it.
 
 The status bar says the work mode beside Shortcuts: "Standalone", or "Server" with the signed-in account's name (in a
@@ -1027,11 +1031,11 @@ keeps the core's `PATH`.
 | Ctrl+Page Down, Ctrl+Page Up | Next tab, previous tab |
 | Ctrl+Shift+A | Open or close the approvals |
 | Ctrl+Shift+S | Open or close the sessions |
-| Ctrl+Shift+L | Open or close the audit |
-| Ctrl+Shift+X | Open or close the incidents |
-| Ctrl+Shift+I | Open or close the issues |
+| Ctrl+Shift+L | Show the audit tab, or go back to the tab shown before |
+| Ctrl+Shift+X | Show the incidents tab, or go back to the tab shown before |
+| Ctrl+Shift+I | Show the issues tab, or go back to the tab shown before |
 | Ctrl+Shift+Y | Open or close the synchronisation (server mode only) |
-| Ctrl+Shift+K | Open or close the systems |
+| Ctrl+Shift+K | Show the systems tab, or go back to the tab shown before |
 | Ctrl+Shift+O | Connect to a host: the host shown or focused in the Systems view, or one you pick by typing, or a new address |
 | Ctrl+Shift+D | In the tab of a session that agents use (SSH, remote desktop, web page): take control, or give it back to the agents. In your own terminals the key goes to the program |
 | Ctrl+Alt+End, Alt+Home, Alt+Page Up, Alt+Page Down | While you control a remote desktop: Ctrl+Alt+Del, the Start menu, switch programs |

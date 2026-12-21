@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The "Systems" view: the registry of this workstation (systems with their hosts, and the hosts without a system) and
 // what the knowledge base holds about each (src-tauri/src/registry.rs, src-tauri/src/kb_view.rs). Like the audit and
-// incidents views it covers the terminals; Escape or Close goes back.
+// incidents views it has a tab of its own (workspace.ts); its X, or Escape, closes it.
 //
 // Two panes, master and detail (there is no guide for the pattern; it is a list of buttons and a region):
 //   - the list (KbList.vue), with a field that finds an item; it has the keyboard when the view opens;
@@ -34,7 +34,7 @@ import { cloneGroups, listParts } from '../clones'
 import { kbErrorText, shortId, when } from '../kb-text'
 import { withKeys } from '../keyboard'
 import { notify, withdraw } from '../notify'
-import { showView, ui } from '../panels'
+import { closeView, ui } from '../panels'
 import { hostName, openHostDialog, pruneWaiting, registry, seenAdded, showInKb } from '../registry'
 import { focusActiveTerminal } from '../workspace'
 import { openConnect } from '../access'
@@ -79,7 +79,6 @@ const heading = ref<HTMLElement | null>(null)
 const detailHeading = ref<HTMLElement | null>(null)
 const detail = ref<HTMLElement | null>(null)
 const list = ref<InstanceType<typeof KbList> | null>(null)
-let opener: HTMLElement | null = null
 
 const nothing = computed(() => kb.loaded && !kb.problem && !kb.systems.length && !kb.unassigned.length)
 const sel = computed(() => kb.selected)
@@ -108,12 +107,9 @@ const addedText = computed(() => {
 // ---- opening, closing, the keyboard
 
 function close(): void {
-  const back = opener
-  showView(null)
-  requestAnimationFrame(() => {
-    if (back?.isConnected && back.offsetParent !== null) back.focus()
-    else focusActiveTerminal()
-  })
+  // A tab like any other: the keyboard goes to the tab shown next (workspace.ts `focusActiveTerminal`).
+  closeView('kb')
+  requestAnimationFrame(() => requestAnimationFrame(() => focusActiveTerminal()))
 }
 
 function onKey(e: KeyboardEvent): void {
@@ -141,10 +137,10 @@ watch(
   () => kb.open,
   (open) => {
     if (!open) return
-    opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
     kb.filter = ''
     seenAdded()
-    void nextTick(() => requestAnimationFrame(focusStart))
+    // Not while the keyboard chooses tabs in the strip: the view is shown, the keyboard stays there.
+    if (!document.activeElement?.closest('[role=tablist]')) void nextTick(() => requestAnimationFrame(focusStart))
     void reloadKb().then(async () => {
       pruneWaiting()
       // The first reading brings the list: the keyboard goes on to it, unless the person moved it meanwhile.
@@ -423,9 +419,6 @@ watch(() => kb.unassigned, pruneWaiting)
           <button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="kb-system-add" @click="openKbDialog({ kind: 'system-form', system: null })"><Icon name="plus" />{{ t('kb.add.system') }}</button>
           <button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="kb-host-add" @click="openKbDialog({ kind: 'host-form', host: null, systemId: null })"><Icon name="plus" />{{ t('kb.add.host') }}</button>
         </template>
-        <button v-tip="withKeys(t('kb.close'), 'knowledge')" type="button" class="btn btn-sm btn-quiet" data-testid="kb-close" @click="close()">
-          <Icon name="x" />{{ t('kb.close') }}
-        </button>
       </div>
     </header>
     <!-- The view shows the active core's systems: it names that core when things name their core (cores.ts). -->

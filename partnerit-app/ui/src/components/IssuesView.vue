@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // The "Issues" view: the issues of every database of the core in use in one place (issues.ts; the contract is
-// crates/services/src/issues.rs). Like the Systems view it covers the terminals; Escape or Close goes back.
+// crates/services/src/issues.rs). Like the Systems view it has a tab of its own (workspace.ts); its X, or Escape, closes it.
 //
-//   - the head: "New issue" and Close;
+//   - the head: "New issue";
 //   - five looks at the same issues: Overview (the numbers and what can be started), Tree (parents and what waits for
 //     what), Ready, Open, All; and the filters, which stay while the look changes;
 //   - the list, at full width; an issue that is shown stands beside it (IssueDetail.vue). A compact window shows one of
@@ -17,8 +17,7 @@ import { blockedOnes, clearIssueFilters, closeIssue, closeIssues, failedShown, f
 import { ISSUE_TYPES } from '../issues-api'
 import { issueErrorText, placeWord, priorityWord, typeWord } from '../issue-text'
 import { everyHost, kb } from '../kb'
-import { withKeys } from '../keyboard'
-import { showView } from '../panels'
+import { closeView } from '../panels'
 import { hostName } from '../registry'
 import { useRoving } from '../roving'
 import { app } from '../state'
@@ -38,17 +37,13 @@ const { t, te } = useI18n()
 const heading = ref<HTMLElement | null>(null)
 const list = ref<HTMLElement | null>(null)
 const detail = ref<InstanceType<typeof IssueDetail> | null>(null)
-let opener: HTMLElement | null = null
 
 // ---- opening, closing, the keyboard
 
 function close(): void {
-  const back = opener
-  showView(null)
-  requestAnimationFrame(() => {
-    if (back?.isConnected && back.offsetParent !== null) back.focus()
-    else focusActiveTerminal()
-  })
+  // A tab like any other: the keyboard goes to the tab shown next (workspace.ts `focusActiveTerminal`).
+  closeView('issues')
+  requestAnimationFrame(() => requestAnimationFrame(() => focusActiveTerminal()))
 }
 function onKey(e: KeyboardEvent): void {
   if (e.key !== 'Escape' || e.defaultPrevented) return
@@ -61,8 +56,8 @@ watch(
   () => issues.open,
   (open) => {
     if (!open) return
-    opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
-    void nextTick(() => requestAnimationFrame(() => (issues.selected && detail.value ? detail.value.focus() : heading.value?.focus())))
+    // Not while the keyboard chooses tabs in the strip: the view is shown, the keyboard stays there.
+    if (!document.activeElement?.closest('[role=tablist]')) void nextTick(() => requestAnimationFrame(() => (issues.selected && detail.value ? detail.value.focus() : heading.value?.focus())))
   },
   { immediate: true },
 )
@@ -203,7 +198,6 @@ const nothing = computed(() => !filtersOn.value && !issues.failed.length && issu
       <span class="muted issues-reading" role="status" data-testid="issues-reading">{{ issues.loading && issues.loaded ? t('issues.reading') : '' }}</span>
       <div class="actions">
         <button v-if="issues.loaded && !nothing" type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="issue-new" @click="newIssue()"><Icon name="plus" />{{ t('issues.new') }}</button>
-        <button v-tip="withKeys(t('issues.close'), 'issues')" type="button" class="btn btn-sm btn-quiet" data-testid="issues-close" @click="close()"><Icon name="x" />{{ t('issues.close') }}</button>
       </div>
     </header>
     <p v-if="coreTag(t, app.state?.active_core)" class="panel-core" data-testid="issues-core" :data-core="app.state?.active_core">

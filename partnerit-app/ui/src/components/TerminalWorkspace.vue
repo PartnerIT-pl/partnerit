@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // The workspace: one thin top bar, the work area and a status bar.
-//   Top bar, in two parts (job-ybud): the terminal tabs (a tablist) in a recessed strip, with the list of all tabs when
+//   Top bar, in two parts (job-ybud): the tabs of terminals, desktops and views (a tablist) in a recessed strip, with the list of all tabs when
 //   they do not all fit; and a tray of tools at the window's end. The tray has one menu with everything that opens a
 //   panel or a view, each with its shortcut and count, then the settings and, under who is signed in, "Log out"
 //   (job-9etl). Beside the menu stands what must be seen without opening it: held commands, sessions that wait for the
@@ -8,14 +8,15 @@
 //   filters are in the views they narrow, not here (job-lmk7). The tray stays at the end when tabs open or close: the tab strip gives way, not the
 //   tools. Only when the strip is down to its floor (the selected tab, readable) does the bar take two rows: the strip
 //   across the whole window, the tools under it (views.css); no tool is cut.
-//   Work area: the start screen while no tab is open (StartScreen.vue); the terminals, or a main view (audit, incidents, issues, systems) over them, with one side panel at its end.
+//   Work area: the start screen while no terminal or desktop tab is open (StartScreen.vue); the terminals, or the view
+//   (audit, incidents, issues, systems) whose tab is selected (job-x3ac), with one side panel at its end.
 //   Under the top bar, only when the application's tools did not start: what does not work, why, and Try again.
 //   Status bar: a failed login renewal, the core in use, the synchronisation indicator, the work mode, the shortcut list.
 // In the standalone work mode nothing of the synchronisation exists: no indicator, no panel, no notification.
 // The keyboard model is in keyboard.ts.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { activate, closeTab, isDesktop, stripTabs, tabCore, tabOfTerminal, workspace, type AnyTab, type Tab } from '../workspace'
+import { activate, allTabs, closeTab, isDesktop, isViewTab, stripTabs, tabCore, tabOfTerminal, workspace, type AnyTab, type StripTab, type Tab, type ViewName, type ViewTab } from '../workspace'
 import { coreLinkDown, coreTag, itemKey } from '../cores'
 import { app, isStandalone } from '../state'
 import { api } from '../api'
@@ -25,7 +26,7 @@ import { inbox } from '../inbox'
 import { agentEndText } from '../text'
 import { holdFrom, shortCommand, watchHoldEnds } from '../held-ends'
 import { notify, announce, toasts, withdraw } from '../notify'
-import { closeAgentStart, openSide, showView, side, toggleSide, toggleView, ui } from '../panels'
+import { closeAgentStart, openSide, showView, side, toggleSide, ui } from '../panels'
 import { installShortcuts, keysOf, withKeys } from '../keyboard'
 import { useRoving } from '../roving'
 import AccountHead from './AccountHead.vue'
@@ -60,7 +61,7 @@ import { issues } from '../issues'
 import IssueDialogs from './IssueDialogs.vue'
 import IssuesView from './IssuesView.vue'
 import WorkspacesDialog from './WorkspacesDialog.vue'
-import { scope } from '../workspace-scope'
+import { chosen as workspaceChosen, pathText, scope } from '../workspace-scope'
 import { connectAskOf } from '../workspace-questions'
 import { workspaceOf } from '../workspace-text'
 import { askingOf } from '../ssh-questions'
@@ -88,8 +89,23 @@ onMounted(() => {
 })
 onBeforeUnmount(() => uninstall?.())
 
-// The terminal tabs and the desktop tabs, in the order they were opened.
-const strip = computed(() => stripTabs())
+// The terminal tabs, the desktop tabs and the tabs of the views, in the order they were opened.
+const strip = computed(() => allTabs())
+const plainStrip = computed(() => stripTabs())
+/** The tab of a view: its name and icon are those of its entry in the Menu, with the workspace its filter stands at. */
+const VIEW_ENTRY: Record<ViewName, { label: string; icon: IconName }> = {
+  audit: { label: 'audit.entry', icon: 'list' },
+  incidents: { label: 'incidents.entry', icon: 'alertOctagon' },
+  issues: { label: 'issues.entry', icon: 'issues' },
+  kb: { label: 'kb.entry', icon: 'layers' },
+}
+const viewTitle = (tab: ViewTab) => t(VIEW_ENTRY[tab.page].label)
+const viewScope = (tab: ViewTab) => {
+  const w = workspaceChosen[tab.page].value
+  return w ? pathText(w) : ''
+}
+/** The name of any tab of the strip, for the watchers that settle its layout. */
+const stripTitle = (tab: StripTab) => (isViewTab(tab) ? `${viewTitle(tab)} ${viewScope(tab)}` : title(tab))
 /** The agent's CLI by its name; for the sentences about the agent itself. */
 const cliName = (tab: AnyTab) => (isDesktop(tab) || !tab.agent ? '' : t(`agent.cli.${tab.agent}`))
 /** An agent's tab is named with the title the agent gives its terminal, a few words about its work; until it gives one,
@@ -207,7 +223,7 @@ function tip(tab: AnyTab): string {
   const own = !isDesktop(tab) ? agentTitleOf(t, tab) : null
   return (a ? (own ? `${own}\n` : '') + t('agent.tabTip', { cli: cliName(tab), directory: a.current_directory }) : title(tab)) + (a?.workspace ? `\n${t('workspaces.inline', { names: workspaceOf(t, a.workspace) })}` : '') + core + local + marks
 }
-const tabOf = (el: HTMLElement) => stripTabs().find((x) => String(x.key) === el.dataset.key)
+const tabOf = (el: HTMLElement) => allTabs().find((x) => String(x.key) === el.dataset.key)
 
 // ---- tabs: arrows select (selection follows focus) and keep the keyboard in the strip; a click or Enter gives the
 // keyboard to the terminal; Delete closes the focused tab.
@@ -224,14 +240,15 @@ useRoving(tablist, {
 // Tab comes to the menu first: the buttons beside it come and go.
 useRoving(toolbar, { items: 'button:not([data-menu-item])', focusgroup: 'toolbar wrap', current: () => document.getElementById(MENU_ID) })
 
-function select(tab: AnyTab): void {
+function select(tab: StripTab): void {
   activate(tab.key)
-  requestAnimationFrame(() => (isDesktop(tab) ? tab.desktop.focus() : tab.session.focus()))
+  // A view's tab gives the keyboard to the view's heading, where its own keyboard starts.
+  requestAnimationFrame(() => (isViewTab(tab) ? document.getElementById(`${tab.page}-title`)?.focus() : isDesktop(tab) ? tab.desktop.focus() : tab.session.focus()))
 }
 
 /** From the list of tabs: the tab is shown, scrolled into the strip's view, and has the keyboard. */
 const tabMenu = ref<InstanceType<typeof MenuButton> | null>(null)
-function chooseTab(tab: AnyTab): void {
+function chooseTab(tab: StripTab): void {
   tabMenu.value?.close()
   select(tab)
 }
@@ -257,7 +274,7 @@ function onTabWheel(e: WheelEvent): void {
 }
 
 /** The middle button closes a tab, as in other tabbed tools. */
-function onTabAux(e: MouseEvent, tab: AnyTab): void {
+function onTabAux(e: MouseEvent, tab: StripTab): void {
   if (e.button !== 1) return
   e.preventDefault()
   void closeTabByPerson(tab.key)
@@ -295,7 +312,11 @@ function markEdges(): void {
 function settleStrip(): void {
   const strip = tablist.value
   if (!strip) return
-  overflowing.value = strip.scrollWidth > strip.clientWidth + 1
+  // scrollWidth and clientWidth are whole pixels: a tab whose width has a fraction (the workspace in a view's tab) can
+  // stand out of the strip by less than the one pixel allowed for rounding, so the edge of the last tab decides too.
+  const last = strip.querySelector<HTMLElement>('.tab:last-of-type')
+  const beyond = last ? last.getBoundingClientRect().right - strip.getBoundingClientRect().right > 0.5 : false
+  overflowing.value = strip.scrollWidth > strip.clientWidth + 1 || beyond
   const selected = strip.querySelector<HTMLElement>('[data-selected=true]')
   if (selected && overflowing.value) {
     // By hand, not scrollIntoView: only the strip moves, never the page around it. The selected tab stops clear of
@@ -402,14 +423,14 @@ onBeforeUnmount(() => {
   bandsChildren?.disconnect()
 })
 // A mark that appears on a tab (its agent ended) widens it as well.
-watch(() => [workspace.activeKey, workspace.tabs.length, workspace.desktops.length, services.ended.length], settleSoon)
+watch(() => [workspace.activeKey, workspace.tabs.length, workspace.desktops.length, workspace.views.length, services.ended.length], settleSoon)
 // So does the mark of a desktop the user takes control of.
-watch(() => strip.value.map((tab) => controlled(tab)).join(), settleSoon)
+watch(() => plainStrip.value.map((tab) => controlled(tab)).join(), settleSoon)
 // An agent's tab gets its folder's name when the launch is known.
-watch(() => strip.value.map(title).join('\n'), settleSoon)
+watch(() => strip.value.map(stripTitle).join('\n'), settleSoon)
 // And the mark of a tab whose ssh asks a question.
-watch(() => strip.value.map((tab) => askingOf(tab)).join(), settleSoon)
-watch(() => strip.value.map((tab) => `${Boolean(personAsks(tab))}${Boolean(connectAsks(tab))}${personWith(tab)}`).join(), settleSoon)
+watch(() => plainStrip.value.map((tab) => askingOf(tab)).join(), settleSoon)
+watch(() => plainStrip.value.map((tab) => `${Boolean(personAsks(tab))}${Boolean(connectAsks(tab))}${personWith(tab)}`).join(), settleSoon)
 
 // A workspace that a view's filter stood at was deleted by someone else: the lists grew again, and the person is told why.
 watch(
@@ -455,14 +476,14 @@ const toolGroups = computed<{ title: string; tools: Tool[] }[]>(() => [
       { id: 'approvals-entry', keys: 'approvals', icon: 'shield', label: t('approvals.entry'), count: holds.value, countId: 'approvals-count', attention: holds.value > 0, open: services.panelOpen, run: () => toggleSide('approvals') },
       // All sessions, or those that wait for the person when there are any.
       { id: 'sessions-entry', keys: 'sessions', icon: 'sessions', label: t('sessions.entry'), count: waiting.value || remoteSessions().length, countId: 'sessions-count', tip: waiting.value ? sessionsTip.value : undefined, attention: waiting.value > 0, open: services.sessionsOpen, run: () => toggleSide('sessions') },
-      { id: 'audit-entry', keys: 'audit', icon: 'list', label: t('audit.entry'), open: audit.open, run: () => toggleView('audit') },
-      { id: 'incidents-entry', keys: 'incidents', icon: 'alertOctagon', label: t('incidents.entry'), count: services.incidents.open, countId: 'incidents-count', tip: services.incidents.open ? incidentsTip.value : undefined, attention: incidentsUrgent.value, open: inbox.open, run: () => toggleView('incidents') },
+      { id: 'audit-entry', keys: 'audit', icon: 'list', label: t('audit.entry'), open: audit.open, run: () => showView('audit') },
+      { id: 'incidents-entry', keys: 'incidents', icon: 'alertOctagon', label: t('incidents.entry'), count: services.incidents.open, countId: 'incidents-count', tip: services.incidents.open ? incidentsTip.value : undefined, attention: incidentsUrgent.value, open: inbox.open, run: () => showView('incidents') },
       // No count: nothing here waits for the person, and the number of open issues is never nought for long.
-      { id: 'issues-entry', keys: 'issues', icon: 'issues', label: t('issues.entry'), open: issues.open, run: () => toggleView('issues') },
+      { id: 'issues-entry', keys: 'issues', icon: 'issues', label: t('issues.entry'), open: issues.open, run: () => showView('issues') },
       // The count is the new hosts that wait for a system and what agents added. It never has the attention colour and
       // does not stand beside the menu: nothing stops and nothing is at risk while they wait, and a colour that is often
       // on takes the meaning from the approvals and incidents (as incident-alert.ts).
-      { id: 'kb-entry', keys: 'knowledge', icon: 'layers', label: t('kb.entry'), count: systemsCount(), countId: 'kb-count', open: kb.open, run: () => toggleView('kb') },
+      { id: 'kb-entry', keys: 'knowledge', icon: 'layers', label: t('kb.entry'), count: systemsCount(), countId: 'kb-count', open: kb.open, run: () => showView('kb') },
     ],
   },
 ])
@@ -672,9 +693,42 @@ watch(
         @keydown="onTabKey"
         @wheel="onTabWheel"
       >
+        <template v-for="tab in strip" :key="tab.key">
+        <!-- The tab of a view: its name, the workspace its filter stands at, and the X; nothing runs in it. -->
         <div
-          v-for="tab in strip"
-          :key="tab.key"
+          v-if="isViewTab(tab)"
+          class="tab tab-page"
+          :data-selected="tab.key === workspace.activeKey"
+          :data-page="tab.page"
+          :data-testid="`tab-${tab.key}`"
+          :title="viewScope(tab) ? `${viewTitle(tab)} · ${viewScope(tab)}` : viewTitle(tab)"
+          @auxclick="onTabAux($event, tab)"
+        >
+          <button
+            :id="`tabbtn-${tab.key}`"
+            type="button"
+            role="tab"
+            class="tab-button"
+            :data-key="tab.key"
+            :aria-selected="tab.key === workspace.activeKey"
+            :aria-controls="`${tab.page}-view`"
+            aria-keyshortcuts="Delete"
+            @click="select(tab)"
+          >
+            <Icon :name="VIEW_ENTRY[tab.page].icon" />
+            <span class="tab-title" data-testid="tab-title">{{ viewTitle(tab) }}</span>
+            <span v-if="viewScope(tab)" class="tab-core" data-testid="tab-scope"><span class="visually-hidden">, {{ t('workspaces.filter.label') }}: </span>{{ viewScope(tab) }}</span>
+          </button>
+          <span
+            class="tab-close"
+            aria-hidden="true"
+            :title="withKeys(t('shell.closeView', { view: viewTitle(tab) }), 'closeTab')"
+            :data-testid="`close-${tab.key}`"
+            @click.stop="closeTabByPerson(tab.key)"
+          ><Icon name="x" /></span>
+        </div>
+        <div
+          v-else
           class="tab"
           :data-selected="tab.key === workspace.activeKey"
           :data-ended="endedTab(tab)"
@@ -729,6 +783,7 @@ watch(
             @click.stop="closeTabByPerson(tab.key)"
           ><Icon name="x" /></span>
         </div>
+        </template>
       </div>
       <!-- More tabs than fit: every tab by its whole name. Shown only then, so a few tabs have the whole strip. -->
       <MenuButton
@@ -754,10 +809,16 @@ watch(
           :data-key="tab.key"
           @click="chooseTab(tab)"
         >
-          <CliMark v-if="agentCliOf(tab)" :cli="agentCliOf(tab)!" />
-          <Icon v-else :name="iconOf(tab)" />
-          <span class="tab-list-name">{{ title(tab) }}<span v-if="tagOf(tab)" class="muted"> · {{ tagOf(tab) }}</span></span>
-          <span v-if="markOf(tab)" class="badge tab-list-mark" :data-tone="markOf(tab)!.tone"><Icon :name="markOf(tab)!.icon" />{{ markOf(tab)!.label }}</span>
+          <template v-if="isViewTab(tab)">
+            <Icon :name="VIEW_ENTRY[tab.page].icon" />
+            <span class="tab-list-name">{{ viewTitle(tab) }}<span v-if="viewScope(tab)" class="muted"> · {{ viewScope(tab) }}</span></span>
+          </template>
+          <template v-else>
+            <CliMark v-if="agentCliOf(tab)" :cli="agentCliOf(tab)!" />
+            <Icon v-else :name="iconOf(tab)" />
+            <span class="tab-list-name">{{ title(tab) }}<span v-if="tagOf(tab)" class="muted"> · {{ tagOf(tab) }}</span></span>
+            <span v-if="markOf(tab)" class="badge tab-list-mark" :data-tone="markOf(tab)!.tone"><Icon :name="markOf(tab)!.icon" />{{ markOf(tab)!.label }}</span>
+          </template>
         </button>
       </MenuButton>
       </div>
@@ -805,12 +866,10 @@ watch(
           class="btn tool tool-view"
           data-beside-menu
           :data-attention="incidentsUrgent"
-          :aria-expanded="inbox.open"
-          aria-controls="incidents-view"
           aria-keyshortcuts="Control+Shift+X"
           :aria-description="incidentsTip"
           data-testid="bar-incidents"
-          @click="toggleView('incidents')"
+          @click="showView('incidents')"
         >
           <Icon name="alertOctagon" /><span class="tool-label">{{ t('incidents.entry') }}</span>
           <span class="count" data-testid="bar-incidents-count">{{ services.incidents.open }}</span>
@@ -881,7 +940,7 @@ watch(
           <DisplayPanel v-else-if="tab.kind === 'display'" :key="`${tab.key}:${tab.renewed ?? 0}`" :tab="tab" :active="tab.key === workspace.activeKey" />
           <DesktopPanel v-else :tab="tab" :active="tab.key === workspace.activeKey" />
         </template>
-        <StartScreen v-if="strip.length === 0" :inert="view() !== null" />
+        <StartScreen v-if="plainStrip.length === 0" :inert="view() !== null" />
         <AuditView />
         <IncidentsView />
         <IssuesView />

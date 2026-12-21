@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The incidents inbox: the secrets that were detected on this workstation (src-tauri/src/inbox.rs), newest first, with
 // the person's decision on each open one. The records never hold the secret; the original lines of an open one come apart
-// from them and live in IncidentEvidence.vue alone. Like the audit view it covers the terminals at full width; Escape or Close goes back.
+// from them and live in IncidentEvidence.vue alone. Like the audit view it has a tab of its own (workspace.ts); its X, or Escape, closes it.
 //
 // An incident is read as a sentence (incident-text.ts): what was found and where, then the
 // lines it stood in with the value marked (IncidentEvidence.vue), then who saw it. Right under that stand
@@ -19,12 +19,11 @@ import { app } from '../state'
 import { loadPlaces } from '../audit'
 import { closeInbox, decide, inbox, reloadInbox, undoDecision, type InboxFilter } from '../inbox'
 import { agentOf, isUnchecked, needsAttention, reachWords, whatWords } from '../incident-text'
-import { withKeys } from '../keyboard'
-import { showView } from '../panels'
+import { focusActiveTerminal } from '../workspace'
+import { closeView, showView } from '../panels'
 import { services } from '../services'
 import { errorText } from '../text'
 import { useViewFlow } from '../view-flow'
-import { returnFocus } from '../focus-return'
 import IncidentEvidence from './IncidentEvidence.vue'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
@@ -34,7 +33,6 @@ import WorkspaceFilter from './WorkspaceFilter.vue'
 
 const { t, te } = useI18n()
 const heading = ref<HTMLElement | null>(null)
-let opener: HTMLElement | null = null
 
 // A conversation's id is a long generated word: its start is enough to tell it apart. A user's label (the account's
 // name, an e-mail address) is read whole, so it is never cut (job-22h).
@@ -159,11 +157,9 @@ async function onUndo(i: Incident, at: string | undefined): Promise<void> {
 const decidedAt = (i: Incident) => (i.state.state === 'open' ? undefined : i.state.at)
 
 function close(): void {
-  const back = opener
-  showView(null)
-  requestAnimationFrame(() => {
-    returnFocus(back)
-  })
+  // A tab like any other: the keyboard goes to the tab shown next (workspace.ts `focusActiveTerminal`).
+  closeView('incidents')
+  requestAnimationFrame(() => requestAnimationFrame(() => focusActiveTerminal()))
 }
 
 function onKey(e: KeyboardEvent): void {
@@ -190,8 +186,8 @@ watch(
       return
     }
     void loadPlaces()
-    opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
-    void nextTick(() => requestAnimationFrame(() => heading.value?.focus()))
+    // Not while the keyboard chooses tabs in the strip: the view is shown, the keyboard stays there.
+    if (!document.activeElement?.closest('[role=tablist]')) void nextTick(() => requestAnimationFrame(() => heading.value?.focus()))
   },
 )
 const viewEl = ref<HTMLElement | null>(null)
@@ -213,11 +209,6 @@ onBeforeUnmount(() => closeInbox())
   >
     <header class="view-head">
       <h2 id="incidents-title" ref="heading" tabindex="-1"><Icon name="key" />{{ t('incidents.title') }}</h2>
-      <div class="actions">
-        <button v-tip="withKeys(t('incidents.close'), 'incidents')" type="button" class="btn btn-sm btn-quiet" data-testid="incidents-close" @click="close()">
-          <Icon name="x" />{{ t('incidents.close') }}
-        </button>
-      </div>
     </header>
     <p class="muted view-intro">{{ t('incidents.intro') }}</p>
     <!-- Two exclusive choices: buttons in a group, the chosen one pressed. Each is an explicit action; nothing is

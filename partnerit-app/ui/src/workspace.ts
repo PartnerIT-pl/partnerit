@@ -1,4 +1,4 @@
-// The open terminals and desktop views of the window and which one is shown. Every tab keeps the core it was opened on
+// The open terminals, desktop views and views of the window (Audit, Incidents, Issues, Systems) and which one is shown. Every tab keeps the core it was opened on
 // (`tabCore`), whichever core is active later: what it does goes to that core, and it matches only that core's agent
 // or session.
 import { markRaw, reactive } from 'vue'
@@ -66,6 +66,27 @@ const CONTROL: Record<ControlKind, { pause: (name: string, core?: string | null)
 
 export type AnyTab = Tab | DesktopTab
 
+/** The views that open as a tab of their own (job-x3ac, owner 2026-12-21: over the terminals they looked like a tab
+ *  anyway, so their own Close was not where a person looked for it). */
+export type ViewName = 'audit' | 'incidents' | 'issues' | 'kb'
+
+/**
+ * The tab of a view. One per view in the window: a view shows the core in use and keeps its own filters, so a link to it
+ * (an audit of one conversation, the issues of a system) shows the same tab filtered anew. Closing it ends nothing and
+ * asks nothing; it is not kept when the window closes. Kept in a list of its own, so everything that works with terminals
+ * and desktops keeps its type: the strip shows the three lists together, in the order they were opened (by key).
+ */
+export interface ViewTab {
+  key: number
+  number: number
+  page: ViewName
+}
+
+/** Anything the tab strip shows. */
+export type StripTab = AnyTab | ViewTab
+
+export const isViewTab = (tab: StripTab): tab is ViewTab => 'page' in tab
+
 export const isDesktop = (tab: AnyTab): tab is DesktopTab => 'desktop' in tab
 
 /** The core a tab belongs to (its id on the list of cores). */
@@ -82,14 +103,57 @@ export const elsewhere = (core: string | null): boolean => core !== (app.state?.
 export const workspace = reactive({
   tabs: [] as Tab[],
   desktops: [] as DesktopTab[],
+  views: [] as ViewTab[],
   activeKey: null as number | null,
-}) as { tabs: Tab[]; desktops: DesktopTab[]; activeKey: number | null }
+}) as { tabs: Tab[]; desktops: DesktopTab[]; views: ViewTab[]; activeKey: number | null }
 
 let nextKey = 1
 
-/** Every tab in the order it was opened, as the tab strip shows them. */
+/** Every terminal and desktop tab in the order it was opened (the views' tabs are left out). */
 export function stripTabs(): AnyTab[] {
   return [...workspace.tabs, ...workspace.desktops].sort((a, b) => a.key - b.key)
+}
+
+/** Every tab the strip shows, the views' tabs too, in the order it was opened. */
+export function allTabs(): StripTab[] {
+  return [...workspace.tabs, ...workspace.desktops, ...workspace.views].sort((a, b) => a.key - b.key)
+}
+
+/** The tab of a view, if it is open. */
+export const viewTabOf = (page: ViewName): ViewTab | undefined => workspace.views.find((v) => v.page === page)
+
+/** The view whose tab is shown, or null (a terminal, a desktop or the start screen). */
+export function activeView(): ViewName | null {
+  return workspace.views.find((v) => v.key === workspace.activeKey)?.page ?? null
+}
+
+/** Shows the tab of a view, opened at the end of the strip when it is not open yet. */
+export function openViewTab(page: ViewName): ViewTab {
+  const existing = viewTabOf(page)
+  if (existing) {
+    workspace.activeKey = existing.key
+    return existing
+  }
+  const key = nextKey++
+  const tab: ViewTab = markRaw({ key, number: key, page })
+  workspace.views.push(tab)
+  workspace.activeKey = key
+  return tab
+}
+
+/** The tab that takes the place of a tab that goes: the one after it in the strip, else the one before it. */
+function nextAfter(place: number): number | null {
+  const rest = allTabs()
+  return rest[Math.min(place, rest.length - 1)]?.key ?? null
+}
+
+/** Closes the tab of a view: nothing ends and nothing is asked; the view keeps its filters for the next time. */
+export function closeViewTab(key: number): void {
+  const at = workspace.views.findIndex((v) => v.key === key)
+  if (at < 0) return
+  const place = allTabs().findIndex((t) => t.key === key)
+  workspace.views.splice(at, 1)
+  if (workspace.activeKey === key) workspace.activeKey = nextAfter(place)
 }
 
 /**
@@ -286,13 +350,9 @@ export function agentTabFor(terminal: string, core: string | null): Tab | undefi
 export async function dropTab(tab: Tab): Promise<void> {
   const at = workspace.tabs.indexOf(tab)
   if (at < 0) return
-  const strip = stripTabs()
-  const place = strip.indexOf(tab)
+  const place = allTabs().indexOf(tab)
   workspace.tabs.splice(at, 1)
-  if (workspace.activeKey === tab.key) {
-    const rest = stripTabs()
-    workspace.activeKey = rest[Math.min(place, rest.length - 1)]?.key ?? null
-  }
+  if (workspace.activeKey === tab.key) workspace.activeKey = nextAfter(place)
   await tab.session.detach()
 }
 
@@ -384,21 +444,18 @@ export function personTabOf(kind: string, name: string, core: string | null): An
 }
 
 export async function closeTab(key: number, opts: { moved?: boolean } = {}): Promise<void> {
+  if (workspace.views.some((v) => v.key === key)) return closeViewTab(key)
   const strip = stripTabs()
-  const at = strip.findIndex((t) => t.key === key)
-  if (at < 0) return
-  const closing = strip[at]
+  const closing = strip.find((t) => t.key === key)
+  if (!closing) return
+  const at = allTabs().indexOf(closing)
   // A display tab the person closed: the window forgets that the session is shown in a tab (`display_places`). A tab
   // closed because its session moved to a separate window says nothing: the window knows that already.
   if (isDesktop(closing) && closing.kind === 'display' && !opts.moved) void api.displayTabClosed(closing.name, closing.desktop.core).catch(() => {})
   if (isDesktop(closing)) workspace.desktops.splice(workspace.desktops.indexOf(closing), 1)
   else workspace.tabs.splice(workspace.tabs.indexOf(closing), 1)
   if (!isDesktop(closing) && closing.session.id) forgetEnded(closing.session.id, closing.session.core)
-  if (workspace.activeKey === key) {
-    // The tab that took its place in the strip, else the one before it.
-    const rest = stripTabs()
-    workspace.activeKey = rest[Math.min(at, rest.length - 1)]?.key ?? null
-  }
+  if (workspace.activeKey === key) workspace.activeKey = nextAfter(at)
   await (isDesktop(closing) ? closing.desktop.dispose() : closing.session.dispose())
 }
 
@@ -426,6 +483,13 @@ export function activeTab(): Tab | undefined {
  * closes); with no tab open, to the first button of the start screen.
  */
 export function focusActiveTerminal(): boolean {
+  // A view's tab: its heading, where the view's own keyboard starts.
+  const page = activeView()
+  if (page) {
+    const heading = document.getElementById(`${page}-title`)
+    heading?.focus()
+    return Boolean(heading)
+  }
   const desktop = activeDesktop()
   if (desktop) {
     if (desktop.desktop.state.status === 'error') return false
@@ -444,8 +508,8 @@ export function focusActiveTerminal(): boolean {
 }
 
 /** Shows the next (or previous) tab of the strip, wrapping around. */
-export function activateNeighbour(step: 1 | -1): AnyTab | undefined {
-  const strip = stripTabs()
+export function activateNeighbour(step: 1 | -1): StripTab | undefined {
+  const strip = allTabs()
   const n = strip.length
   if (!n) return undefined
   const i = strip.findIndex((t) => t.key === workspace.activeKey)
@@ -458,6 +522,7 @@ export function activateNeighbour(step: 1 | -1): AnyTab | undefined {
 export async function resetWorkspace(): Promise<void> {
   const tabs = workspace.tabs.splice(0)
   const desktops = workspace.desktops.splice(0)
+  workspace.views.splice(0)
   workspace.activeKey = null
   services.ended.splice(0)
   // Not the person's close: nothing of it is sent again after a gap in a core's link (undelivered-closes.ts).

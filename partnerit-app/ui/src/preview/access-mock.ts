@@ -34,6 +34,7 @@
 //                          person went to it from the notification; handover=timeout the question closed unanswered;
 //                          handovererr=command_line|program_running|shell the person granted it and the core could not
 //                          hand it over (`session-handover-outcome` not_ready with the core's English reason)
+import { showView } from '../panels'
 import { pressInRowMenu } from '../selftest-menu'
 import { nextTick } from 'vue'
 import { connectUi, openConnect, openEntryDialog, openAskAgent, openConnectAddress, typedAddress, type AccessEntry, type HostAccess, type Probed } from '../access'
@@ -508,6 +509,9 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       if (tab === 'ssh') openPersonView('user-web01', 'web01.example.test', shownCore())
       if (tab === 'rdp') openDesktopTab('user-win-app01', 'rdp', shownCore())
       if (tab === 'web') openDesktopTab('user-web01-proxmox', 'web', shownCore())
+      // A view is a tab (job-x3ac): view= is shown after the person's tab, which opening selected.
+      const view = q.get('view')
+      if (tab && (view === 'audit' || view === 'incidents')) showView(view)
       // Copilot's question for the web panel: on that tab, and in the panel's person rows when no other question is shown.
       if (tab === 'web' || (q.get('panel') === 'sessions' && !q.get('handover'))) {
         asked.push(webQuestion)

@@ -1192,6 +1192,9 @@ const VIEWS = [
   ['ws-kb-deep', 'view=kb&ws=deep&wssel=prod'],
   ['ws-kb-list', 'view=kb&ws=tree&wssel=client'],
   ['ws-issues', 'view=issues&ws=tree&wssel=client'],
+  // A view is a tab of its own (job-x3ac): after the terminals, and as the only tab over the start screen.
+  ['views-tab', 'view=audit'],
+  ['views-tab-only', 'start=1&view=incidents'],
   ['ws-kb-first', 'view=kb&kbsel=shop'],
   ['ws-manage', 'ws=tree&wsdialog=manage'],
   ['ws-manage-deep', 'ws=deep&wsdialog=manage'],
@@ -1612,9 +1615,11 @@ async function keyChecks(mode, extra) {
       // A view starts in a field of its own, whose first Escape may clear it: at most two presses.
       for (let i = 0; i < 2 && (await shown(opened)); i++) await key('Escape')
       await sleep(300)
-      if ((await shown(opened)) || (await active()) !== menu) back.push(`${id}: ${await active()}`)
+      // A view is a tab (job-x3ac): closing it gives the keyboard to the terminal shown next, as closing any tab does.
+      const home = opened.endsWith('-view') ? 'xterm-helper-textarea' : menu
+      if ((await shown(opened)) || (await active()) !== home) back.push(`${id}: ${await active()}`)
     }
-    ok(back.length === 0, 'closing what the menu or the "+" opened returns to its button, for each of the nine', back.join('; '))
+    ok(back.length === 0, 'closing what the menu or the "+" opened returns to its button, and a view\'s tab to the terminal shown next, for each of the nine', back.join('; '))
     // The shortcuts open the same without the menu, from the terminal.
     const direct = []
     for (const [k, opened] of [['O', 'host-picker'], ['A', 'approvals-panel'], ['S', 'sessions-panel'], ['L', 'audit-view'], ['X', 'incidents-view'], ['I', 'issues-view'], ['K', 'kb-view']]) {
@@ -2453,8 +2458,7 @@ async function keyChecks(mode, extra) {
     ok(JSON.stringify(await evaluate(`[...document.querySelector('[data-testid=audit-table] tbody tr').cells].slice(0, 3).map((c) => c.dataset.testid)`)) === '["audit-time","audit-who","audit-server"]', 'a row begins with when, who and on which server', 'another order')
     await key('Tab')
     await key('Tab')
-    await key('Tab')
-    ok((await active()) === 'audit-filter-conversation', 'Tab goes from the heading over the check and Close to the agent filter', await active())
+    ok((await active()) === 'audit-filter-conversation', 'Tab goes from the heading over the check to the agent filter', await active())
     await choose('audit-filter-server', 'web-01.example.test')
     await sleep(400)
     const on = await rows(`r.querySelector('[data-testid=audit-server]').textContent.trim()`)
@@ -2520,7 +2524,7 @@ async function keyChecks(mode, extra) {
     await evaluate(`document.querySelector('[data-testid=audit-title], #audit-title').focus()`)
     await key('Escape')
     await sleep(300)
-    ok((await active()) === 'bar-menu', 'Escape closes the audit view and focus returns', await active())
+    ok((await active()) === 'xterm-helper-textarea' && !(await evaluate(`Boolean(document.querySelector('.tab[data-page=audit]'))`)), 'Escape closes the audit view and its tab, and the terminal shown next has the keyboard', await active())
   })
 
   // The account in the server mode (job-9etl): who is signed in over the Menu's entries, Log out last, the mode and the
@@ -4959,7 +4963,7 @@ async function keyChecks(mode, extra) {
     await open(`person=1&persontab=ssh&handover=1${extra}`)
     ok((await shown('handover')) && !(await shown('toast-handover')), 'and with the question already on its tab there is none', 'the question is asked twice')
     await open(`person=1&persontab=ssh&handover=1&view=audit${extra}`)
-    ok(await shown('toast-handover'), 'but a view over the tab keeps the notification', 'no notification')
+    ok(await shown('toast-handover'), 'but the tab of a view, shown after it, keeps the notification', 'no notification')
   })
   await group(mode, 'the issues', async (ok) => {
     await open(`tab=1&ws=tree${extra}`)
@@ -5014,6 +5018,53 @@ async function keyChecks(mode, extra) {
     await sleep(200)
     ok((await count('issue_close')) === before, 'Escape closes nothing', '')
   })
+  // Audit, Incidents, Issues and Systems open as tabs of their own and close like any tab (job-x3ac).
+  await group(mode, 'views open as tabs, closed by their X', async (ok) => {
+    await open(`tab=1${extra}`)
+    const tabs = () => evaluate(`[...document.querySelectorAll('.tabstrip .tab')].map((t) => t.dataset.page || 'tab').join(' ')`)
+    const selected = () => evaluate(`document.querySelector('.tabstrip .tab[data-selected=true]')?.dataset.page || 'tab'`)
+    const before = await tabs()
+    await evaluate(`document.querySelector('.xterm-helper-textarea').focus()`)
+    await key('L', CTRL | SHIFT)
+    await sleep(300)
+    ok((await tabs()) === `${before} audit` && (await selected()) === 'audit' && (await shown('audit-view')), 'Ctrl+Shift+L opens Audit as a tab at the end of the strip, selected', `${await tabs()} / ${await selected()}`)
+    ok(!(await evaluate(`Boolean(document.querySelector('#audit-view .view-head [data-testid$=-close]'))`)), 'the view has no Close of its own', '')
+    ok(/Audit|Audyt/.test(await evaluate(`document.querySelector('.tab[data-page=audit] [role=tab]').textContent`)) && (await evaluate(`document.querySelector('.tab[data-page=audit] [role=tab]').getAttribute('aria-controls')`)) === 'audit-view', 'its tab is named like the Menu entry and controls the view', '')
+    await evaluate(`document.querySelector('[data-testid=audit-entry]').click()`)
+    await sleep(200)
+    ok((await tabs()) === `${before} audit`, 'opening it again goes to the same tab', await tabs())
+    await key('L', CTRL | SHIFT)
+    await sleep(300)
+    ok((await selected()) === 'tab' && (await tabs()) === `${before} audit` && !(await shown('audit-view')), 'its shortcut again goes back to the terminal and keeps the tab', `${await tabs()} / ${await selected()}`)
+    await key('PageDown', CTRL)
+    await key('PageUp', CTRL)
+    await key('PageUp', CTRL)
+    await sleep(200)
+    ok((await selected()) === 'audit' && (await active()) === 'audit-title', 'Ctrl+Page Up and Down reach the tab, and the view gets the keyboard at its heading', `${await selected()} / ${await active()}`)
+    await evaluate(`document.querySelector('.tab[data-page=audit] .tab-close').click()`)
+    await sleep(300)
+    ok((await tabs()) === before && !(await shown('audit-view')), 'the X of the tab closes the view', await tabs())
+    await key('K', CTRL | SHIFT)
+    await sleep(300)
+    await key('W', CTRL | SHIFT)
+    await sleep(300)
+    ok((await tabs()) === before && !(await shown('kb-view')) && !(await evaluate(`Boolean(document.querySelector('dialog:modal'))`)), 'Ctrl+Shift+W closes the tab of Systems and asks nothing', await tabs())
+    await key('I', CTRL | SHIFT)
+    await sleep(300)
+    await evaluate(`document.querySelector('.tab[data-page=issues] [role=tab]').focus()`)
+    await key('Delete')
+    await sleep(300)
+    ok((await tabs()) === before && !(await shown('issues-view')), 'Delete on the focused tab closes the tab of Issues', await tabs())
+    await open(`start=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=start-screen]')`)
+    await evaluate(`document.querySelector('[data-testid=bar-menu]').focus()`)
+    await key('X', CTRL | SHIFT)
+    await sleep(300)
+    ok((await tabs()) === 'incidents' && (await shown('incidents-view')), 'from the start screen a view opens as the only tab', await tabs())
+    await evaluate(`document.querySelector('.tab[data-page=incidents] .tab-close').click()`)
+    await sleep(300)
+    ok((await tabs()) === '' && (await shown('start-screen')), 'closing the last tab brings the start screen back', await tabs())
+  })
   await group(mode, 'workspaces: the filters of the views and their dialog', async (ok) => {
     await open(`view=audit${extra}`)
     ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=workspace-filter]'))`)), 'without workspaces no view has a workspace filter', 'one is there')
@@ -5024,7 +5075,7 @@ async function keyChecks(mode, extra) {
     for (const [view, query, before] of [
       ['kb', 'view=kb&ws=tree', 'kb-filter'],
       ['issues', 'view=issues&ws=tree', 'issues-filter-text'],
-      ['audit', 'view=audit&ws=tree', 'audit-close'],
+      ['audit', 'view=audit&ws=tree', 'audit-integrity-toggle'],
       ['incidents', 'view=incidents&ws=tree', 'incidents-filter-all'],
     ]) {
       await open(`${query}${extra}`)

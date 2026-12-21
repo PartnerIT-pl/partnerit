@@ -8,7 +8,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { AgentView } from './api'
 import type { HostRow, SystemRow } from './kb-api'
-import { pressInRowMenu } from './selftest-menu'
+import { pressInRowMenu, closeViewTab } from './selftest-menu'
 import { workspace } from './workspace'
 import type { WorkspacesList } from './workspace-scope'
 
@@ -76,7 +76,7 @@ export function scopeSteps(k: ScopeKit) {
     return waitFor(`the view ${entry}`, () => visible(`${entry}-view`), 10000)
   }
   async function closeView(entry: 'kb' | 'issues' | 'audit' | 'incidents'): Promise<void> {
-    if (shown(byId(`${entry}-view`))) byId(`${entry}-close`)!.click()
+    if (shown(byId(`${entry}-view`))) closeViewTab(entry)
     await waitFor(`the view ${entry} to close`, () => !shown(byId(`${entry}-view`)), 5000)
   }
 

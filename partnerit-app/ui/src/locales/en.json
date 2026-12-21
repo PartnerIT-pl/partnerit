@@ -849,7 +849,6 @@
   "audit": {
     "entry": "Audit",
     "title": "Audit",
-    "close": "Close",
     "verifyAgain": "Check again",
     "integrity": {
       "running": "Verifying the log…",
@@ -1298,7 +1297,6 @@
   "incidents": {
     "entry": "Incidents",
     "title": "Incidents",
-    "close": "Close",
     "intro": "Secrets that an agent or a log could see, also in commands an agent ran, and outputs too large to check. The original lines of an open incident are only in the core's memory and never go to the server; the audit records that you looked. Every decision can be undone.",
     "filter": {
       "label": "Show",
@@ -1509,7 +1507,8 @@
     "connect": "Connect",
     "tabList": "All tabs ({n})",
     "tabListAsks": "All tabs ({n}). A tab out of view has a question for you",
-    "tabListShort": "{n} tabs"
+    "tabListShort": "{n} tabs",
+    "closeView": "Close {view}"
   },
   "keys": {
     "title": "Keyboard shortcuts",
@@ -1524,8 +1523,8 @@
     "previousTab": "Previous tab",
     "approvals": "Open or close the approvals",
     "sessions": "Open or close the sessions",
-    "audit": "Open or close the audit",
-    "incidents": "Open or close the incidents",
+    "audit": "Show the audit tab, or go back to the tab shown before",
+    "incidents": "Show the incidents tab, or go back to the tab shown before",
     "sync": "Open or close the synchronisation",
     "nextRegion": "Next part of the window",
     "previousRegion": "Previous part of the window",
@@ -1536,7 +1535,7 @@
     "list": "Shortcuts",
     "copy": "Copy the selection",
     "paste": "Paste",
-    "knowledge": "Open or close the systems",
+    "knowledge": "Show the systems tab, or go back to the tab shown before",
     "connect": "Connect to a host",
     "desktopControl": "Take or give back control of the session shown",
     "remoteCtrlAltDel": "Send Ctrl+Alt+Del",
@@ -1548,7 +1547,7 @@
       "terminal": "In a terminal",
       "remote": "In a remote desktop you control"
     },
-    "issues": "Open or close the issues"
+    "issues": "Show the issues tab, or go back to the tab shown before"
   },
   "toast": {
     "close": "Close the notification",
@@ -1762,7 +1761,6 @@
   "kb": {
     "entry": "Systems",
     "title": "Systems",
-    "close": "Close",
     "overviewProblem": "The descriptions cannot be read now: {reason} The systems and hosts are listed without them.",
     "none": {
       "title": "No system and no host yet.",
@@ -4183,7 +4181,6 @@
   "issues": {
     "entry": "Issues",
     "title": "Issues",
-    "close": "Close",
     "new": "New issue",
     "cancel": "Cancel",
     "loading": "Reading the issues…",
