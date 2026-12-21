@@ -110,6 +110,9 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
 
   --verbose            Log connections and lifetime events (never terminal content).
   --version, --help
+  --protocol           Print the window-core link protocol this core speaks and the oldest it accepts
+                       (`partnerit-core protocol <current> min <oldest>`): a window links a core whose protocol is
+                       compatible with its own, whatever their versions.
 ";
 
 #[cfg(windows)]
@@ -213,6 +216,9 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
 
   --verbose            Log connections and lifetime events (never terminal content).
   --version, --help
+  --protocol           Print the window-core link protocol this core speaks and the oldest it accepts
+                       (`partnerit-core protocol <current> min <oldest>`): a window links a core whose protocol is
+                       compatible with its own, whatever their versions.
 ";
 
 /// The options that need no subcommand: `--version` and `--help`.
@@ -220,6 +226,12 @@ fn top_level() -> i32 {
     match std::env::args_os().nth(1).as_deref().and_then(|a| a.to_str()) {
         Some("--version") => {
             println!("{} {}", server::NAME, server::VERSION);
+            0
+        }
+        // The window's core wizard asks a core it finds whether it can link with the window (job-q38c): the link protocol
+        // this core speaks and the oldest it accepts. A core before v0.2.10 answers "unknown argument" and exit code 2.
+        Some("--protocol") => {
+            println!("{} protocol {} min {}", server::NAME, partnerit_link::PROTOCOL, partnerit_link::MIN_PROTOCOL);
             0
         }
         Some("--help") | Some("-h") => {

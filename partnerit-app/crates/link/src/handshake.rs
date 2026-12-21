@@ -23,16 +23,88 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, Wr
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
-/// The version of PartnerIT this crate belongs to. Both ends of a link must have the same one; there is no negotiation.
+/// The version of PartnerIT this crate belongs to. Both ends send it in the handshake and show it; it does not decide
+/// whether a link opens (the protocol does: [`PROTOCOL`]).
 ///
 /// A release build stamps the release version through the environment variable `PARTNERIT_VERSION` (scripts/release.sh sets
 /// it for every build, without the leading `v`); any other build reports the crate's own version. The window and the core
-/// both read it here (the core through `partnerit-pty`'s `VERSION`, which uses the same rule), so a window refuses a core of
-/// another release (`version_mismatch`). rustc tracks the variable, so cargo rebuilds when it changes.
+/// both read it here (the core through `partnerit-pty`'s `VERSION`, which uses the same rule). rustc tracks the variable,
+/// so cargo rebuilds when it changes.
 pub const VERSION: &str = match option_env!("PARTNERIT_VERSION") {
     Some(v) if !v.is_empty() => v,
     _ => env!("CARGO_PKG_VERSION"),
 };
+
+/// The window–core link protocol this build speaks (owner's decision, 2026-12-21: a window and a core link when their
+/// protocols are compatible, whatever their program versions; job-q38c). Both ends send it in the handshake with
+/// [`MIN_PROTOCOL`], and a link opens when [`Protocols::compatible`] holds.
+///
+/// **Bump it only on an incompatible change**: a message, field or rule of the link (`PROTOCOL.md`) that the other end's
+/// current build would misread or refuse, or a command whose arguments or answer change meaning. A new command, a new
+/// optional field, or a new event is compatible: the other end ignores what it does not know, and the window learns what
+/// a core supports from its capabilities ([`CoreInfo::capabilities`]), so it needs no bump. When you bump it and do not
+/// keep the code for the old protocol, raise [`MIN_PROTOCOL`] to the same number.
+///
+/// 1: v0.2.10, the first release with protocol numbers. A core or window before it sends none and is protocol 0.
+pub const PROTOCOL: u32 = 1;
+/// The oldest protocol this build still speaks; see [`PROTOCOL`].
+pub const MIN_PROTOCOL: u32 = 1;
+// Protocol 0 stands for the builds before protocol numbers, which no build accepts.
+const _: () = assert!(MIN_PROTOCOL >= 1 && MIN_PROTOCOL <= PROTOCOL);
+
+/// The protocols one end speaks: its current one and the oldest it still accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Protocols {
+    pub current: u32,
+    pub oldest: u32,
+}
+
+impl Protocols {
+    /// This build's.
+    pub const OURS: Protocols = Protocols { current: PROTOCOL, oldest: MIN_PROTOCOL };
+    /// An end that sent no protocol: a build before v0.2.10, which links only with its own version.
+    pub const BEFORE: Protocols = Protocols { current: 0, oldest: 0 };
+
+    /// The protocol two ends speak when they link: the older of their current ones, which both must still accept.
+    pub fn compatible(self, other: Protocols) -> bool {
+        self.current.min(other.current) >= self.oldest.max(other.oldest)
+    }
+
+    /// Of two incompatible ends, the one that is too old for the other: `self` when its current protocol is below the
+    /// oldest the other accepts. Exactly one of the two is (both at once would need each current one below the other).
+    pub fn too_old_for(self, other: Protocols) -> bool {
+        self.current < other.oldest
+    }
+}
+
+/// Which end of a link the person updates when their protocols are not compatible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Core,
+    Window,
+}
+
+impl Side {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Side::Core => "core",
+            Side::Window => "window",
+        }
+    }
+
+    /// The end to update for an incompatible pair.
+    pub fn to_update(core: Protocols, window: Protocols) -> Side {
+        if core.too_old_for(window) {
+            Side::Core
+        } else {
+            Side::Window
+        }
+    }
+}
+
+/// The most capabilities a window takes from a welcome (each one a label, [`MAX_LABEL`] bytes at most).
+pub const MAX_CAPABILITIES: usize = 1024;
 /// The longest handshake message either end accepts, in bytes of payload. A longer one ends the handshake before it is
 /// read, so an unauthenticated peer cannot make the core allocate the link's 16 MiB frame limit.
 pub const MAX_HANDSHAKE_MESSAGE: usize = 64 * 1024;
@@ -86,8 +158,11 @@ pub enum HandshakeError {
     Timeout,
     /// A message did not have the expected shape (the text names the step, never the input).
     Malformed(&'static str),
-    /// The two ends are different versions of PartnerIT.
-    VersionMismatch { core: String, window: String },
+    /// The two ends speak link protocols that are not compatible ([`Protocols::compatible`]): `core` and `window` are
+    /// their versions of PartnerIT, `core_protocol` and `window_protocol` their current protocols (0: a build before
+    /// protocol numbers), `update` the end that is too old. The code stays `version_mismatch`: the builds before
+    /// v0.2.10 send and understand it, so a refusal either way still tells the person which versions met.
+    VersionMismatch { core: String, window: String, core_protocol: u32, window_protocol: u32, update: Side },
     /// The signature does not check against the window's key, nonce, instance id and binding value.
     BadSignature,
     /// The signature checks, but the core does not accept the window's key.
@@ -139,9 +214,10 @@ impl HandshakeError {
             HandshakeError::Io(e) => format!("the link ended during the handshake: {}", e.kind()),
             HandshakeError::Timeout => "the handshake took too long".into(),
             HandshakeError::Malformed(what) => format!("malformed handshake: {what}"),
-            HandshakeError::VersionMismatch { core, window } => {
-                format!("the core is PartnerIT {core} and the window is PartnerIT {window}; both sides must be the same version")
-            }
+            HandshakeError::VersionMismatch { core, window, core_protocol, window_protocol, update } => format!(
+                "the core is PartnerIT {core} and the window is PartnerIT {window}; their link protocols ({core_protocol} and {window_protocol}) are not compatible: update the {}",
+                update.as_str()
+            ),
             HandshakeError::BadSignature => "the window key's signature does not check".into(),
             HandshakeError::KeyNotAccepted => "this core does not accept the window's key; pair the window first".into(),
             HandshakeError::TooManyAttempts => "too many handshakes; try again later".into(),
@@ -161,6 +237,15 @@ impl HandshakeError {
 pub fn mismatch_core_version(detail: &str) -> Option<&str> {
     let v = detail.split_once("the core is PartnerIT ")?.1.split_once(" and the window is PartnerIT ")?.0;
     (!v.is_empty() && v.len() <= 40 && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))).then_some(v)
+}
+
+/// The end to update named in the detail of a `version_mismatch` (the text of [`HandshakeError`]).
+pub fn mismatch_update(detail: &str) -> Option<Side> {
+    match detail.rsplit_once(": update the ")?.1 {
+        "core" => Some(Side::Core),
+        "window" => Some(Side::Window),
+        _ => None,
+    }
 }
 
 impl fmt::Display for HandshakeError {
@@ -188,7 +273,33 @@ pub struct CoreInfo {
     pub instance: String,
     pub host: String,
     pub account: String,
+    /// The core's version of PartnerIT: shown, never compared (a window links a core of another version whose
+    /// protocol is compatible).
     pub version: String,
+    /// The core's current protocol and the oldest it accepts ([`PROTOCOL`], [`MIN_PROTOCOL`]); 0 from a core before
+    /// protocol numbers.
+    #[serde(default)]
+    pub protocol: u32,
+    #[serde(default)]
+    pub min_protocol: u32,
+    /// What the core can do: the name of every command, request and stream it serves (`ui.call` commands such as
+    /// `issues_list`, the core's own `core_*` commands, `auth.*`, and the link's methods `terminal.attach`,
+    /// `view.open`, `files.put`, `files.get`, `relay.open`). A newer window marks a feature whose command an older core
+    /// lacks as unavailable ("update the core") instead of calling it; `unknown_command` stays the answer when it
+    /// calls anyway. A name for a feature that is not a command may be added the same way.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+}
+
+impl CoreInfo {
+    pub fn protocols(&self) -> Protocols {
+        Protocols { current: self.protocol, oldest: self.min_protocol }
+    }
+
+    /// Whether the core named `capability` in its welcome.
+    pub fn supports(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|c| c == capability)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -210,9 +321,16 @@ struct StatementMsg {
     x11: Option<BTreeMap<String, String>>,
 }
 
+/// The part of a hello the core reads first, on its own: whatever shape the rest of an older or newer window's hello
+/// has, it is told about the protocols rather than that its hello is malformed. A hello without a protocol is from a
+/// window before v0.2.10 ([`Protocols::BEFORE`]).
 #[derive(Deserialize)]
 struct VersionIn {
     version: String,
+    #[serde(default)]
+    protocol: u32,
+    #[serde(default)]
+    min_protocol: u32,
 }
 
 #[derive(Deserialize)]
@@ -257,6 +375,8 @@ struct HelloOut<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
     version: &'static str,
+    protocol: u32,
+    min_protocol: u32,
     window: WindowOut<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     resume: Option<ResumeOut<'a>>,
@@ -389,10 +509,18 @@ struct RefusedMsg {
     versions: Option<Versions>,
 }
 
+/// The versions and protocols of a `version_mismatch` refusal. A core before v0.2.10 sends the versions only: it is
+/// protocol 0, and the core is the end to update.
 #[derive(Serialize, Deserialize)]
 struct Versions {
     core: String,
     window: String,
+    #[serde(default)]
+    core_protocol: u32,
+    #[serde(default)]
+    window_protocol: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    update: Option<Side>,
 }
 
 fn expose<S: Serializer>(v: &&Secret, s: S) -> Result<S::Ok, S::Error> {
@@ -454,7 +582,9 @@ fn refusal_of(payload: &[u8]) -> Option<HandshakeError> {
     }
     let r: RefusedMsg = serde_json::from_slice(payload).ok()?;
     Some(match (r.code.as_str(), r.versions) {
-        ("version_mismatch", Some(v)) => HandshakeError::VersionMismatch { core: v.core, window: v.window },
+        ("version_mismatch", Some(v)) => {
+            HandshakeError::VersionMismatch { core: v.core, window: v.window, core_protocol: v.core_protocol, window_protocol: v.window_protocol, update: v.update.unwrap_or(Side::Core) }
+        }
         _ => HandshakeError::Refused { code: r.code, message: r.message },
     })
 }
@@ -609,6 +739,8 @@ pub struct CoreConfig {
     pub interactive_session: bool,
     /// The transports the core offers.
     pub transports: Vec<Transport>,
+    /// What the core can do, for the welcome ([`CoreInfo::capabilities`]); the core's program lists it.
+    pub capabilities: Vec<String>,
     /// From the connection to a checked signature; a slower handshake is closed.
     pub time_limit: Duration,
     /// Where refusals and verified keys are logged (the source, the transport, the code, the public key).
@@ -624,6 +756,7 @@ impl CoreConfig {
             outlives_logout: true,
             interactive_session: true,
             transports: vec![Transport::Local],
+            capabilities: Vec::new(),
             time_limit: CORE_TIME_LIMIT,
             log: None,
         }
@@ -639,6 +772,7 @@ impl fmt::Debug for CoreConfig {
             .field("outlives_logout", &self.outlives_logout)
             .field("interactive_session", &self.interactive_session)
             .field("transports", &self.transports)
+            .field("capabilities", &self.capabilities.len())
             .field("time_limit", &self.time_limit)
             .finish_non_exhaustive()
     }
@@ -759,6 +893,12 @@ pub struct Hello {
     pub x11: Vec<(String, String)>,
     /// The window offered zstd (`PROTOCOL.md`, section 2).
     pub zstd: bool,
+    /// The window's version of PartnerIT and its protocols, as its hello stated them (compatible with the core's, or
+    /// the handshake would have refused it). No behaviour of the core depends on them yet: a newer core that must
+    /// treat an older window differently reads them here, and a window feature the core must know of becomes a
+    /// capability list in the hello, as an optional field (an absent field: none).
+    pub window_version: String,
+    pub protocols: Protocols,
 }
 
 impl fmt::Debug for Hello {
@@ -771,6 +911,8 @@ impl fmt::Debug for Hello {
             .field("desktop", &self.desktop.as_ref().map(|d| d.get().len()))
             .field("x11", &self.x11.len())
             .field("zstd", &self.zstd)
+            .field("window_version", &self.window_version)
+            .field("protocols", &self.protocols)
             .finish()
     }
 }
@@ -886,18 +1028,26 @@ impl Acceptor {
             }
         };
 
-        // The version first, read on its own: a window of another version may send a hello of another shape, and is
-        // told the two versions rather than that its hello is malformed.
+        // The version and the protocols first, read on their own: a window of an incompatible protocol may send a
+        // hello of another shape, and is told the two versions rather than that its hello is malformed. Another
+        // version with a compatible protocol is welcome.
         let m = read_message(read).await?;
         if message_type(&m).as_deref() != Some("hello") {
             return Err(HandshakeError::Malformed("expected the hello"));
         }
         let v: VersionIn = serde_json::from_slice(&m).map_err(|_| HandshakeError::Malformed("the hello has no version"))?;
-        if v.version != VERSION {
-            if !label_ok(&v.version) {
-                return Err(HandshakeError::Malformed("the hello's version is not a version"));
-            }
-            return Err(HandshakeError::VersionMismatch { core: VERSION.into(), window: v.version });
+        if !label_ok(&v.version) {
+            return Err(HandshakeError::Malformed("the hello's version is not a version"));
+        }
+        let window_protocols = Protocols { current: v.protocol, oldest: v.min_protocol };
+        if !Protocols::OURS.compatible(window_protocols) {
+            return Err(HandshakeError::VersionMismatch {
+                core: VERSION.into(),
+                window: v.version,
+                core_protocol: PROTOCOL,
+                window_protocol: v.protocol,
+                update: Side::to_update(Protocols::OURS, window_protocols),
+            });
         }
         let h: HelloIn = serde_json::from_slice(&m).map_err(|_| HandshakeError::Malformed("the hello does not have the expected shape"))?;
         drop(m);
@@ -929,7 +1079,7 @@ impl Acceptor {
             return Err(HandshakeError::BadSignature);
         }
         let zstd = h.compression.iter().any(|c| c == "zstd");
-        let hello = Hello { window_id: h.window.id, key, resume, desktop: h.desktop, x11, zstd };
+        let hello = Hello { window_id: h.window.id, key, resume, desktop: h.desktop, x11, zstd, window_version: v.version, protocols: window_protocols };
         // A window that asked to pair with a key the core already accepts is simply welcomed; its code is not spent.
         // Except where the pairing delivers an authority to pin (WSS): there the code is proved even for a known key,
         // since the window may have lost its pinned authority, and only a code proof lets it pin one.
@@ -963,7 +1113,9 @@ impl Acceptor {
 async fn refuse_and_close<W: AsyncWrite + Unpin>(write: &mut W, e: &HandshakeError) {
     if !matches!(e, HandshakeError::Io(_)) {
         let versions = match e {
-            HandshakeError::VersionMismatch { core, window } => Some(Versions { core: core.clone(), window: window.clone() }),
+            HandshakeError::VersionMismatch { core, window, core_protocol, window_protocol, update } => {
+                Some(Versions { core: core.clone(), window: window.clone(), core_protocol: *core_protocol, window_protocol: *window_protocol, update: Some(*update) })
+            }
             _ => None,
         };
         let msg = RefusedMsg { kind: "refused".into(), code: e.code().into(), message: e.message(), versions };
@@ -1043,7 +1195,15 @@ where
         }
         // Compression when the window offered it and this end does too.
         let zstd = self.hello.zstd && opts.compression;
-        let core = CoreInfo { instance: self.config.instance.clone(), host: self.config.host.clone(), account: self.config.account.clone(), version: VERSION.into() };
+        let core = CoreInfo {
+            instance: self.config.instance.clone(),
+            host: self.config.host.clone(),
+            account: self.config.account.clone(),
+            version: VERSION.into(),
+            protocol: PROTOCOL,
+            min_protocol: MIN_PROTOCOL,
+            capabilities: self.config.capabilities.clone(),
+        };
         let msg = WelcomeOut {
             kind: "welcome",
             core: &core,
@@ -1162,6 +1322,8 @@ where
     let msg = HelloOut {
         kind: "hello",
         version: VERSION,
+        protocol: PROTOCOL,
+        min_protocol: MIN_PROTOCOL,
         window: WindowOut { id: hello.id, key: key.to_text() },
         resume: hello.resume.map(|r| ResumeOut { session: &r.session, token: &r.token }),
         desktop: hello.desktop,
@@ -1217,11 +1379,21 @@ where
     if w.core.instance != c.instance {
         return Err(HandshakeError::Malformed("the welcome names another core instance than the challenge"));
     }
-    if w.core.version != VERSION {
-        return Err(HandshakeError::VersionMismatch { core: w.core.version, window: VERSION.into() });
+    // The core checked the protocols before its challenge; a welcome of an incompatible one is refused here as well.
+    // Another version is fine (job-q38c).
+    if !label_ok(&w.core.version) {
+        return Err(HandshakeError::Malformed("the welcome's version is not a version"));
     }
+    if !w.core.protocols().compatible(Protocols::OURS) {
+        let update = Side::to_update(w.core.protocols(), Protocols::OURS);
+        return Err(HandshakeError::VersionMismatch { core: w.core.version, window: VERSION.into(), core_protocol: w.core.protocol, window_protocol: PROTOCOL, update });
+    }
+    let mut core = w.core;
+    // The core's own list, kept as data: only labels, and not more than a welcome can reasonably carry.
+    core.capabilities.retain(|c| label_ok(c));
+    core.capabilities.truncate(MAX_CAPABILITIES);
     Ok(Welcomed {
-        core: w.core,
+        core,
         transport: w.transport,
         window_session: w.window_session,
         resume_token: w.resume_token.0,
@@ -1288,10 +1460,41 @@ mod mismatch_tests {
     use super::*;
 
     #[test]
-    fn the_core_version_is_read_back_from_a_mismatch() {
-        let e = HandshakeError::VersionMismatch { core: "0.2.8".into(), window: "0.2.9".into() };
+    fn the_core_version_and_the_side_are_read_back_from_a_mismatch() {
+        let e = HandshakeError::VersionMismatch { core: "0.2.8".into(), window: "0.2.10".into(), core_protocol: 0, window_protocol: 1, update: Side::Core };
         assert_eq!(mismatch_core_version(&e.to_string()), Some("0.2.8"));
+        assert_eq!(mismatch_update(&e.to_string()), Some(Side::Core));
+        let e = HandshakeError::VersionMismatch { core: "0.3.0".into(), window: "0.2.10".into(), core_protocol: 2, window_protocol: 1, update: Side::Window };
+        assert_eq!(mismatch_update(&e.to_string()), Some(Side::Window));
         assert_eq!(mismatch_core_version("link_lost: the link ended"), None);
+        assert_eq!(mismatch_update("link_lost: the link ended"), None);
         assert_eq!(mismatch_core_version("the core is PartnerIT $(x) and the window is PartnerIT 0.2.9"), None);
+    }
+
+    fn p(current: u32, oldest: u32) -> Protocols {
+        Protocols { current, oldest }
+    }
+
+    /// The rule: the older current protocol of the two must be one both still accept.
+    #[test]
+    fn protocols_are_compatible_when_both_accept_the_older_current_one() {
+        // Equal protocols, whatever the versions.
+        assert!(p(1, 1).compatible(p(1, 1)));
+        // A newer end that still speaks the older one.
+        assert!(p(3, 1).compatible(p(1, 1)) && p(1, 1).compatible(p(3, 1)));
+        assert!(p(3, 2).compatible(p(2, 2)));
+        // A newer end that dropped the older one.
+        assert!(!p(3, 2).compatible(p(1, 1)) && !p(1, 1).compatible(p(3, 2)));
+        // An end before protocol numbers links with none of today's.
+        assert!(!Protocols::BEFORE.compatible(Protocols::OURS) && !Protocols::OURS.compatible(Protocols::BEFORE));
+        assert!(Protocols::OURS.compatible(Protocols::OURS));
+    }
+
+    #[test]
+    fn the_side_to_update_is_the_one_too_old_for_the_other() {
+        assert_eq!(Side::to_update(Protocols::BEFORE, Protocols::OURS), Side::Core);
+        assert_eq!(Side::to_update(Protocols::OURS, Protocols::BEFORE), Side::Window);
+        assert_eq!(Side::to_update(p(1, 1), p(3, 2)), Side::Core);
+        assert_eq!(Side::to_update(p(3, 2), p(1, 1)), Side::Window);
     }
 }

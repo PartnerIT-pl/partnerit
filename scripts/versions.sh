@@ -11,6 +11,8 @@
 # partnerit-app/src-tauri/tauri.conf.json, partnerit-app/ui/package.json and partnerit-server/package.json, with the root entries
 # of their package-lock.json, and the workspace crates in partnerit-app/Cargo.lock (the entries that have no `source`).
 # scripts/release.sh calls `set` before it tags; CI and release.sh call `check`.
+# One number for the window and the core is a release convention only: nothing at run time compares them (a window links
+# a core whose link protocol is compatible, whatever its version; job-q38c).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 

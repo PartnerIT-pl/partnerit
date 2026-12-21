@@ -158,6 +158,37 @@ pub struct System {
     /// The version the core wizard recorded next to a per-user installation (`<prefix>/lib/partnerit-core/version` for
     /// `<prefix>/bin/partnerit-core`): such a core has no package that would say it.
     pub core_recorded: Option<String>,
+    /// The link protocols the found core speaks (`partnerit-core --protocol`, [`protocols_of`]); `None` for a core before
+    /// v0.2.10, which does not know the option, and when no core was found.
+    pub core_protocol: Option<partnerit_link::Protocols>,
+}
+
+/// The protocols a core printed for `--protocol` (`partnerit-core protocol 1 min 1`, the last such line). A core before
+/// v0.2.10 prints an error instead: `None`.
+pub fn protocols_of(output: &str) -> Option<partnerit_link::Protocols> {
+    output.lines().rev().find_map(|l| {
+        let rest = l.trim().strip_prefix("partnerit-core protocol ")?;
+        let (current, oldest) = rest.split_once(" min ")?;
+        let p = partnerit_link::Protocols { current: current.trim().parse().ok()?, oldest: oldest.trim().parse().ok()? };
+        (p.oldest <= p.current).then_some(p)
+    })
+}
+
+/// What the wizard says of a core it found, against the window's version `wanted` (job-q38c): `matches` when the core
+/// can link with this window (the same version, or a protocol compatible with the window's), so the wizard registers it
+/// instead of installing another; `same_version`, `protocol` (`{current, oldest}` or null) and `compatible` (null: the
+/// core did not say its protocol) for the page to show.
+pub fn core_state(installed: Option<&str>, protocols: Option<partnerit_link::Protocols>, wanted: &str) -> serde_json::Value {
+    let same = installed == Some(wanted);
+    let compatible = protocols.map(|p| p.compatible(partnerit_link::Protocols::OURS));
+    serde_json::json!({
+        "installed": installed,
+        "wanted": wanted,
+        "matches": installed.is_some() && (same || compatible == Some(true)),
+        "same_version": same,
+        "protocol": protocols,
+        "compatible": compatible,
+    })
 }
 
 impl System {
@@ -216,6 +247,7 @@ if [ -n "$c" ]; then
     *) printf 'core_scope=other\n' ;;
   esac
   v=$("$c" --version 2>/dev/null) && printf 'core=%s\n' "$v"
+  v=$("$c" --protocol 2>/dev/null) && printf 'core_protocol=%s\n' "$v"
   f=${c%/*}/../lib/partnerit-core/version
   [ -r "$f" ] && printf 'core_recorded=%s\n' "$(head -n 1 "$f")"
 fi
@@ -301,6 +333,7 @@ pub fn parse_system(out: &str) -> Option<System> {
         core_path: one("core_path"),
         core_scope: one("core_scope").filter(|s| matches!(s.as_str(), "user" | "system" | "other")),
         core_recorded: one("core_recorded").filter(|v| super::plan::valid_version(v)),
+        core_protocol: one("core_protocol").as_deref().and_then(protocols_of),
         tools,
     })
 }
@@ -474,7 +507,7 @@ mod tests {
         let bin = home.path().join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(home.path().join(".local/lib/partnerit-core")).unwrap();
-        std::fs::write(bin.join("partnerit-core"), "#!/bin/sh\n[ \"$1\" = --version ] && echo 'partnerit-core 0.1.0'\n").unwrap();
+        std::fs::write(bin.join("partnerit-core"), "#!/bin/sh\n[ \"$1\" = --version ] && echo 'partnerit-core 0.1.0'\n[ \"$1\" = --protocol ] && echo 'partnerit-core protocol 3 min 1'\nexit 0\n").unwrap();
         std::fs::set_permissions(bin.join("partnerit-core"), std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(home.path().join(".local/lib/partnerit-core/version"), "0.2.2\n").unwrap();
         let out = std::process::Command::new("/bin/sh").arg("-c").arg(probe_script()).env("HOME", home.path()).env("PATH", "/usr/bin:/bin").output().unwrap();
@@ -482,6 +515,35 @@ mod tests {
         assert_eq!(s.core_path.as_deref(), Some(bin.join("partnerit-core").to_str().unwrap()));
         assert_eq!((s.core_scope.as_deref(), s.core_recorded.as_deref(), s.core.as_deref()), (Some("user"), Some("0.2.2"), Some("partnerit-core 0.1.0")));
         assert_eq!(s.core_version(), Some("0.2.2"), "the recorded version, not what the binary says");
+        assert_eq!(s.core_protocol, Some(partnerit_link::Protocols { current: 3, oldest: 1 }), "the probe asks the core for its protocol");
+    }
+
+    #[test]
+    fn a_core_s_protocol_is_read_from_its_answer_or_not_at_all() {
+        let p = |current, oldest| Some(partnerit_link::Protocols { current, oldest });
+        assert_eq!(protocols_of("partnerit-core protocol 1 min 1\n"), p(1, 1));
+        assert_eq!(protocols_of("noise\r\npartnerit-core protocol 4 min 2\r\n"), p(4, 2));
+        for bad in ["", "unknown argument \"--protocol\"; see --help", "partnerit-core 0.2.9", "partnerit-core protocol x min 1", "partnerit-core protocol 1 min 2"] {
+            assert_eq!(protocols_of(bad), None, "{bad:?}");
+        }
+    }
+
+    /// A core already on the computer is taken when it can link with the window: the same version, or another one
+    /// whose protocol is compatible (job-q38c).
+    #[test]
+    fn a_found_core_matches_when_it_can_link_not_only_when_it_is_the_window_s_version() {
+        let ours = partnerit_link::Protocols::OURS;
+        let s = core_state(Some("0.2.10"), Some(ours), "0.2.10");
+        assert_eq!((s["matches"].as_bool(), s["same_version"].as_bool(), s["compatible"].as_bool()), (Some(true), Some(true), Some(true)));
+        let s = core_state(Some("0.2.11"), Some(ours), "0.2.10");
+        assert_eq!((s["matches"].as_bool(), s["same_version"].as_bool(), s["compatible"].as_bool()), (Some(true), Some(false), Some(true)), "another version, a compatible protocol");
+        assert_eq!(s["protocol"], serde_json::json!({ "current": ours.current, "oldest": ours.oldest }));
+        let s = core_state(Some("0.2.9"), None, "0.2.10");
+        assert_eq!((s["matches"].as_bool(), s["compatible"].is_null()), (Some(false), true), "a core before v0.2.10 says no protocol");
+        let newer = partnerit_link::Protocols { current: ours.current + 3, oldest: ours.current + 1 };
+        assert_eq!(core_state(Some("9.0.0"), Some(newer), "0.2.10")["matches"].as_bool(), Some(false), "a core that dropped the window's protocol");
+        let s = core_state(None, None, "0.2.10");
+        assert_eq!((s["matches"].as_bool(), s["installed"].is_null()), (Some(false), true));
     }
 
     /// The probe's script runs in this machine's `sh` and reports this machine (a real run, not a parse).

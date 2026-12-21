@@ -120,6 +120,16 @@ export type CoreLinkState =
        * says why, `cores.x11.noDisplayUntrusted` and `cores.x11.noDisplayTrusted`). Absent when the core forwards no X11.
        */
       x11?: 'forwarded' | 'no_display'
+      /** The core's version of PartnerIT; it may differ from the window's when their link protocols are compatible. */
+      version?: string
+      /** The core's current link protocol and the oldest it accepts. */
+      protocol?: number
+      min_protocol?: number
+      /**
+       * What the core can do: the names of the commands, requests and streams it serves. A feature whose command is
+       * missing here needs a newer core (`coreSupports` in cores.ts).
+       */
+      capabilities?: string[]
     }
   | {
       state: 'failed'
@@ -129,6 +139,8 @@ export type CoreLinkState =
       reconnect?: Reconnect
       /** For `core_link_taken_over`: the other window that took the core over (`?` when the core did not say). */
       taken_over?: TakenOver
+      /** For `version_mismatch`: the end whose link protocol is too old, the one the person updates. */
+      update?: 'core' | 'window'
     }
 
 /** The window that took a core over (core_link.rs `TakenOver`): its name and how it is linked (`ssh`, `tls`, ...). */
@@ -391,11 +403,19 @@ export type InstallRoute = 'repository' | 'release_download' | 'window_download'
 /** The account's administrator rights as the window can see them. */
 export type InstallAdmin = 'yes' | 'unknown' | 'no'
 
-/** The core found on the computer and the version the window needs (it must be the window's own). */
+/** The core found on the computer and the version the wizard would install (the window's own). */
 export interface InstallCoreState {
   installed: string | null
   wanted: string
+  /** The found core can link with this window: the same version, or another one whose link protocol is compatible
+   *  (job-q38c). The wizard then registers it instead of installing. */
   matches: boolean
+  /** The found core is the window's own version. */
+  same_version?: boolean
+  /** The found core's link protocols; null for a core before v0.2.10, which does not say them. */
+  protocol?: { current: number; oldest: number } | null
+  /** Whether those protocols are compatible with the window's; null when the core did not say. */
+  compatible?: boolean | null
   path: string | null
   /** `system`, `user` or `other`. */
   scope: string | null

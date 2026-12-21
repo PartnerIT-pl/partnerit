@@ -44,15 +44,17 @@ has been proved and accepted. A frame of any other shape where a handshake messa
 
 ```
 accepting side -> core   {"type":"transport","transport":"ssh","x11":{"DISPLAY":"localhost:10.0"}}
-window -> core           {"type":"hello","version":"0.1.0","window":{"id":"w-…","key":"<public key>"},
+window -> core           {"type":"hello","version":"0.2.10","protocol":1,"min_protocol":1,"window":{"id":"w-…","key":"<public key>"},
                           "resume":{"session":"ws-…","token":"<resume token>"},"desktop":{…},
                           "compression":["zstd"]}
 core -> window           {"type":"challenge","nonce":"<32 random bytes>","instance":"<core instance id>"}
 window -> core           {"type":"proof","signature":"<64 bytes>"}
-core -> window           {"type":"welcome","core":{"instance":"…","host":"…","account":"…","version":"0.1.0"},
+core -> window           {"type":"welcome","core":{"instance":"…","host":"…","account":"…","version":"0.2.10",
+                          "protocol":1,"min_protocol":1,"capabilities":["core_ready","issues_list",…]},
                           "transport":"ssh","window_session":"ws-…","resume_token":"<fresh token>","generation":7,
                           "outlives_logout":true,"interactive_session":true,"transports":["local","ssh"],"key_changes":[…],"compression":"zstd","x11":true}
-either step, core -> window  {"type":"refused","code":"…","message":"…","versions":{"core":"…","window":"…"}}
+either step, core -> window  {"type":"refused","code":"…","message":"…","versions":{"core":"…","window":"…",
+                              "core_protocol":1,"window_protocol":0,"update":"window"}}
 ```
 
 Keys, nonces and signatures are written in URL-safe base64 without padding.
@@ -126,9 +128,21 @@ every other key and value. It uses them only on a local link: the programs with 
 from then on (the person's terminals, agent launches) get them in place of its own graphical variables. On any other
 link it ignores `desktop` and gives those programs a display session (`view.open` with `kind: "display"`, section 5.4).
 
-**The version.** The core reads the hello's `version` before the rest of it. When it differs from the core's, the core
-refuses with `version_mismatch` and both versions in `versions`, and the window tells the person which side to update.
-There is no negotiation: the two ends must be the same version of PartnerIT.
+**The version and the protocol.** A window and a core link when their link protocols are compatible, whatever their
+versions of PartnerIT (owner's decision, 2026-12-21; job-q38c). Each end has a current protocol (`protocol`) and the
+oldest one it still speaks (`min_protocol`), defined once in `handshake.rs` (`PROTOCOL`, `MIN_PROTOCOL`). Two ends are
+compatible when the older of their current protocols is one both still speak: `min(a.protocol, b.protocol) >=
+max(a.min_protocol, b.min_protocol)`. The core reads the hello's `version`, `protocol` and `min_protocol` before the
+rest of it; a hello without a protocol is from a window before v0.2.10 and counts as protocol 0, which no build
+accepts. When the protocols are not compatible, the core refuses with `version_mismatch` and `versions`: both versions,
+both current protocols and `update`, the end that is too old (`core` when its protocol is below the oldest the window
+speaks, `window` otherwise). A refusal without the protocols comes from a core before v0.2.10, which refuses every
+version but its own: the window tells the person to update that core. Another version with a compatible protocol
+goes on to the challenge.
+
+The protocol changes only on an incompatible change of this document or of a command's meaning. A new command, a new
+optional field or a new event does not change it: an end ignores fields it does not know, and the window learns what a
+core can do from the welcome's `core.capabilities`.
 
 **The challenge and the proof.** The core answers a well-formed hello with 32 fresh random bytes from the system's
 generator and its instance id. The window signs, with the secret half of its window key:
@@ -149,7 +163,11 @@ signatures, no weak keys), and only then asks its program whether it accepts the
 `authorized_windows`). A key that is not accepted is refused with `window_key_not_accepted`; the key store is never
 asked about a key whose holder has not proved it.
 
-**The welcome.** `core` names the core: its instance id, host, account and version. `transport` is the one the
+**The welcome.** `core` names the core: its instance id, host, account and version, its `protocol` and
+`min_protocol`, and `capabilities`: the name of every command, request and stream the core serves (the `ui.call`
+commands, the core's own `core_*` and `auth.*` commands, and the link methods `terminal.attach`, `view.open`,
+`files.put`, `files.get` and `relay.open`). A window marks a feature whose command the core does not list as needing
+a newer core instead of calling it; a call of an unlisted command still gets `unknown_command`. `transport` is the one the
 accepting side stated. `window_session` is the window session the link is attached to: the resumed one, or a new one.
 `resume_token` is a fresh token for that session. `generation` is the link's generation, which grows with every link to
 the core. `outlives_logout` says whether the core will outlive the account's logout; on Windows it is always false,
@@ -161,7 +179,8 @@ window has seen yet, oldest first, at most 50: `{event, key, at, window?, label?
 `window_key_paired` or `window_key_revoked` (the kind of the change's audit record), `at` is in Unix seconds and `by`
 is `pairing` (no window was attached), `confirmed` (the attached window confirmed it), `command` (`partnerit-core
 windows revoke`) or `window` (the window revoked its own key with `core_window_unpair`, section 5.1). A change leaves the list once a window with another key than the one it is about has been welcomed
-with it. The window checks that `core.instance` is the one it signed and that `core.version` is its own. The
+with it. The window checks that `core.instance` is the one it signed and that the core's protocols are compatible with its own
+(`version_mismatch` otherwise); `core.version` may be another version. The
 link's frames (section 3) start with the next byte in both directions; a window may send its first call right behind
 its proof, and the core reads it once the welcome has gone out.
 
@@ -286,7 +305,7 @@ The window gives up after 30 seconds by default (the accepting side may have to 
 |---|---|
 | `malformed_handshake` | a message is not the one due, has the wrong shape, or is too long |
 | `transport_refused` | `wss` was stated on a stream |
-| `version_mismatch` | the hello's version is not the core's; `versions` names both |
+| `version_mismatch` | the two ends' link protocols are not compatible; `versions` names both versions, both protocols and the end to update |
 | `bad_signature` | the signature does not check |
 | `window_key_not_accepted` | the signature checks, but the core does not accept the key |
 | `too_many_attempts` | the source is over its limit |

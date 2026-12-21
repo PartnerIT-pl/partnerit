@@ -392,6 +392,9 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     rt::spawn_blocking(f).await.map_err(|_| ApiError::new("core_error"))
 }
 
+/// The `auth.*` commands [`call`] serves, for the core's capabilities (`crate::requests::capabilities`).
+pub const COMMANDS: &[&str] = &["auth.status", "auth.begin", "auth.complete", "auth.challenge", "auth.delegate", "auth.complete_delegated", "auth.logout", "auth.refresh_token"];
+
 /// An `auth.*` command of the window. `None` when `login` is the standalone mode's.
 pub async fn call(login: Option<&Arc<Login>>, command: &str, args: &RawValue) -> Result<Box<RawValue>, ApiError> {
     let Some(login) = login.cloned() else {

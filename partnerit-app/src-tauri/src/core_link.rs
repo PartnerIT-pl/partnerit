@@ -48,7 +48,7 @@
 //!   ([`LinkState::Failed`] with `reconnect`); meanwhile the page keeps the core's terminals and views with their last
 //!   picture, the other cores' links go on, and a command of the page to this core waits a few seconds for the link.
 //!   A local core is linked again without pairing, so a revoked key stays revoked. Failures that another try cannot fix
-//!   (the key, the version, the certificate, the work mode) end the retries. When the link is back:
+//!   (the key, incompatible link protocols, the certificate, the work mode) end the retries. When the link is back:
 //!   - with the session resumed, the events go on from the last one the window saw, and a `missed` line (the page's
 //!     `core-events-missed`) says when the core emitted events meanwhile;
 //!   - with a new session of the same core (the token was used up), the page is told it missed events;
@@ -179,6 +179,15 @@ pub enum LinkState {
         /// untrusted setting the person's X server lacks the SECURITY extension). Absent when the entry forwards no X11.
         #[serde(skip_serializing_if = "Option::is_none")]
         x11: Option<X11State>,
+        /// The core's version of PartnerIT, which may differ from the window's (job-q38c: a window links a core whose
+        /// protocol is compatible).
+        version: String,
+        /// The core's current link protocol and the oldest it accepts (`partnerit_link::Protocols`).
+        protocol: u32,
+        min_protocol: u32,
+        /// What the core can do: the commands, requests and streams it serves (`partnerit_link::CoreInfo::capabilities`).
+        /// The page's `coreSupports` reads it to mark a feature an older core lacks.
+        capabilities: Vec<String>,
     },
     /// The core could not be started or linked (`code`, `detail`), or the link ended (`core_link_lost`), or another
     /// window took the core over (`core_link_taken_over`), or the core stopped (`core_link_stopped`). With `reconnect` the window links the core again by itself
@@ -191,6 +200,10 @@ pub enum LinkState {
         /// Which window took the core over, for `core_link_taken_over`: the page names it in its own language.
         #[serde(skip_serializing_if = "Option::is_none")]
         taken_over: Option<TakenOver>,
+        /// For `version_mismatch`: the end whose link protocol is too old (`core` or `window`), for the page to say
+        /// which one to update.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        update: Option<partnerit_link::Side>,
     },
 }
 
@@ -222,7 +235,9 @@ pub struct Reconnect {
 
 impl LinkState {
     pub fn failed(code: impl Into<String>, detail: impl Into<String>) -> LinkState {
-        LinkState::Failed { code: code.into(), detail: detail.into(), reconnect: None, taken_over: None }
+        let (code, detail) = (code.into(), detail.into());
+        let update = if code == "version_mismatch" { partnerit_link::mismatch_update(&detail) } else { None };
+        LinkState::Failed { code, detail, reconnect: None, taken_over: None, update }
     }
 
     /// Another window took the core over; `data` is the `data` of the core's `closing {reason: "taken_over"}`.
@@ -234,6 +249,7 @@ impl LinkState {
             detail: format!("another window ({}, over {}) took this core over", other.window, other.transport),
             reconnect: None,
             taken_over: Some(other),
+            update: None,
         }
     }
 
@@ -1096,6 +1112,10 @@ impl CoreLink {
             key_changes: welcomed.key_changes.len(),
             resumed,
             x11,
+            version: core.version,
+            protocol: core.protocol,
+            min_protocol: core.min_protocol,
+            capabilities: core.capabilities,
         });
     }
 
@@ -1175,7 +1195,7 @@ impl CoreLink {
         let mut detail = "the link to the core ended".to_string();
         for attempt in 1u32.. {
             let pause = reconnect_pause(attempt);
-            let state = LinkState::Failed { code: "core_link_lost".into(), detail: detail.clone(), reconnect: Some(Reconnect { attempt, retry_in_s: pause.as_secs() }), taken_over: None };
+            let state = LinkState::Failed { code: "core_link_lost".into(), detail: detail.clone(), reconnect: Some(Reconnect { attempt, retry_in_s: pause.as_secs() }), taken_over: None, update: None };
             if !self.set_state_of(generation, state) {
                 return;
             }
@@ -1476,7 +1496,7 @@ mod tests {
 
     #[test]
     fn a_link_being_linked_again_is_the_lost_state_with_its_try_and_keeps_the_workspace() {
-        let lost = LinkState::Failed { code: "core_link_lost".into(), detail: "d".into(), reconnect: Some(Reconnect { attempt: 3, retry_in_s: 4 }), taken_over: None };
+        let lost = LinkState::Failed { code: "core_link_lost".into(), detail: "d".into(), reconnect: Some(Reconnect { attempt: 3, retry_in_s: 4 }), taken_over: None, update: None };
         assert_eq!(serde_json::to_value(&lost).unwrap(), json!({ "state": "failed", "code": "core_link_lost", "detail": "d", "reconnect": { "attempt": 3, "retry_in_s": 4 } }));
         assert!(lost.reconnecting() && lost.keeps_workspace());
         let taken = LinkState::failed("core_link_taken_over", "d");
@@ -1490,6 +1510,32 @@ mod tests {
         assert!(!by_other.keeps_workspace());
         assert_eq!(serde_json::to_value(LinkState::taken_over(&json!({}))).unwrap()["taken_over"], json!({ "window": "?", "transport": "?" }));
         assert!(!LinkState::Connecting.keeps_workspace());
+    }
+
+    /// A refusal for incompatible protocols tells the page which end to update; a linked core's state carries its own
+    /// version, protocols and capabilities (job-q38c).
+    #[test]
+    fn a_protocol_refusal_names_the_end_to_update_and_a_link_names_the_core_s_version() {
+        let e = partnerit_link::HandshakeError::VersionMismatch { core: "0.2.9".into(), window: "0.2.10".into(), core_protocol: 0, window_protocol: 1, update: partnerit_link::Side::Core };
+        let v = serde_json::to_value(LinkState::failed(e.code(), e.to_string())).unwrap();
+        assert_eq!((v["code"].as_str(), v["update"].as_str()), (Some("version_mismatch"), Some("core")));
+        assert!(serde_json::to_value(LinkState::failed("bad_signature", "d")).unwrap().get("update").is_none());
+        let linked = LinkState::Linked {
+            instance: "i".into(),
+            host: "h".into(),
+            account: "a".into(),
+            outlives_logout: true,
+            paired: false,
+            key_changes: 0,
+            resumed: false,
+            x11: None,
+            version: "0.2.11".into(),
+            protocol: 1,
+            min_protocol: 1,
+            capabilities: vec!["issues_list".into()],
+        };
+        let v = serde_json::to_value(&linked).unwrap();
+        assert_eq!((v["version"].as_str(), v["protocol"].as_u64(), v["min_protocol"].as_u64(), v["capabilities"].clone()), (Some("0.2.11"), Some(1), Some(1), json!(["issues_list"])));
     }
 
     #[test]

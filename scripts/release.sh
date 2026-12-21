@@ -5,7 +5,8 @@
 #   <version>   vMAJOR.MINOR.PATCH, optionally with a pre-release part (v0.1.0, v0.2.0-rc.1)
 #   --only      components to build (default: app,core,server)
 #                 app     the window (partnerit-app) as installers. The Linux packages carry no core: they recommend the
-#                         partnerit-core package of the same version, so build app together with core
+#                         partnerit-core package (any version: a window links a core whose link protocol is compatible,
+#                         job-q38c); a release still builds app together with core, under one version number
 #                         linux: .deb .rpm .AppImage and, repackaged from the .deb, .pkg.tar.zst for Arch Linux (scripts/arch.sh; x86_64 in
 #                         the same job as the .deb files, aarch64 by the workflow job arch-aarch64)   macos: .dmg
 #                         windows: one NSIS installer (packaging/windows/installer.nsi) with the optional component
@@ -96,8 +97,8 @@ done
 semver_re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'
 [[ "$version" =~ $semver_re ]] || usage_error "the version must look like v0.1.0 (a 'v', then MAJOR.MINOR.PATCH, optionally -pre.release): got '$version'"
 
-# The release version is compiled into every binary (the link handshake compares it: version_mismatch; partnerit-core --version
-# prints it): the crates read PARTNERIT_VERSION at compile time (option_env!, tracked by rustc, so cargo rebuilds when it changes)
+# The release version is compiled into every binary (the link handshake shows it, partnerit-core --version prints it; whether a
+# window and a core link is decided by their link protocol, not by the version: job-q38c): the crates read PARTNERIT_VERSION at compile time (option_env!, tracked by rustc, so cargo rebuilds when it changes)
 # and fall back to their Cargo.toml version without it (the manifests hold the latest release, so a development build reports
 # the same version unless it is built for another one: the override stays so that the stamp is always exactly the requested
 # version, including a pre-release part). Exported here, it reaches every build below (build-core.sh, the helpers,
@@ -368,20 +369,19 @@ build_app() { # <os>
   # compositors match (packaging/desktop/partnerit.desktop.template; Tauri's own default has no categories).
   # The packages recommend the core package (owner's decision, 2026-12-14): the window alone is a full installation,
   # because its core can be on another computer (a jumphost) and the window opens the core wizard when it finds none here;
-  # apt and dnf install recommendations by default, so one command still sets up a workstation. The deb names the same
-  # version (build_core_packages names its versions the same way); the rpm names none, because Tauri's rpm bundler turns
-  # each entry into a bare package name (Dependency::any): "partnerit-core = 0.2.1" became a package of that whole name
-  # and dnf could not resolve it (v0.2.1). The link's handshake refuses a core of another version (version_mismatch).
+  # apt and dnf install recommendations by default, so one command still sets up a workstation. Neither names a version
+  # (job-q38c, owner's decision 2026-12-21): a window links any core whose link protocol is compatible, so a pin would only
+  # force upgrades the link does not need. (The rpm could not name one anyway: Tauri's rpm bundler turns each entry into a
+  # bare package name, Dependency::any, and "partnerit-core = 0.2.1" became a package of that whole name in v0.2.1.)
   # Every package carries THIRD_PARTY_NOTICES (secret rules, CLI marks): on Linux in the documentation folder, from
   # where the Arch packages take it with the rest of the .deb, elsewhere as a resource (in the .app's Resources, and next to
   # the programs in the Windows install folder; the NSIS template installs and removes resources).
-  local linux_cfg="" notices_cfg="" pkgver
-  pkgver="${version#v}"; pkgver="${pkgver/-/\~}"
+  local linux_cfg="" notices_cfg=""
   if [ "$os" = linux ]; then
     local doc_files="\"files\": { \"/usr/share/doc/partnerit/THIRD_PARTY_NOTICES\": \"$ROOT/THIRD_PARTY_NOTICES\" }"
     linux_cfg=",
     \"linux\": {
-      \"deb\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\", \"recommends\": [\"partnerit-core (= $pkgver)\"], $doc_files },
+      \"deb\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\", \"recommends\": [\"partnerit-core\"], $doc_files },
       \"rpm\": { \"desktopTemplate\": \"$ROOT/packaging/desktop/partnerit.desktop.template\", \"recommends\": [\"partnerit-core\"], $doc_files },
       \"appimage\": { $doc_files }
     }"
@@ -685,6 +685,13 @@ fi
 
 # ---------------------------------------------------------------- publish
 notes_file=""
+# The window-core link protocol of the source being released (partnerit-app/crates/link/src/handshake.rs).
+link_protocol() { # PROTOCOL | MIN_PROTOCOL
+  local n
+  n="$(sed -n "s/^pub const $1: u32 = \([0-9][0-9]*\);.*/\1/p" "$ROOT/partnerit-app/crates/link/src/handshake.rs")"
+  [ -n "$n" ] || { echo "no $1 in partnerit-app/crates/link/src/handshake.rs" >&2; return 1; }
+  echo "$n"
+}
 make_notes() {
   notes_file="$WORK/notes.md"
   local from range missing=""
@@ -692,6 +699,10 @@ make_notes() {
   if [ -n "$from" ]; then range="$from..${publish_commit:-HEAD}"; else range="${publish_commit:-HEAD}"; fi
   {
     echo "PartnerIT $version"
+    echo
+    # The window reads this line to tell, before it updates itself, which linked cores would stop linking
+    # (partnerit-app/src-tauri/src/updates.rs, protocols_in_notes): keep its form.
+    echo "Link protocol: $(link_protocol PROTOCOL) (oldest accepted: $(link_protocol MIN_PROTOCOL))"
     echo
     echo "Changes since ${from:-the beginning}:"
     echo

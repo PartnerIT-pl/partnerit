@@ -132,7 +132,8 @@ pub struct Installs {
     log: Log,
     ssh: Arc<SshLinks>,
     rdp: Arc<RdpLinks>,
-    /// The window's version: the only version a link accepts (`version_mismatch` otherwise).
+    /// The window's version: the one the wizard installs. A core already there of another version is taken when its
+    /// protocol is compatible with the window's (`probe::core_state`, job-q38c).
     version: String,
     probes: Mutex<BTreeMap<String, Probed>>,
     plans: Mutex<BTreeMap<String, Planned>>,
@@ -217,10 +218,7 @@ impl Installs {
             "user": user,
             "ssh": ssh,
             "rdp": { "port": rdp_port, "port_open": rdp_open },
-            "core": {
-                "installed": core, "wanted": self.version, "matches": core.as_deref() == Some(self.version.as_str()),
-                "path": system.as_ref().and_then(|s| s.core_path.clone()), "scope": system.as_ref().and_then(|s| s.core_scope.clone()),
-            },
+            "core": with_place(probe::core_state(core.as_deref(), system.as_ref().and_then(|s| s.core_protocol), &self.version), system.as_ref().and_then(|s| s.core_path.clone()), system.as_ref().and_then(|s| s.core_scope.clone())),
             // The account's rights over SSH (`yes`, `no`, `unknown`), what can be installed and what is taken without
             // asking (`null`: the plan asks; the page may ask right away).
             "admin": system.as_ref().map(System::admin),
@@ -257,10 +255,7 @@ impl Installs {
             "account": account,
             "windows": facts,
             "admin": if facts.admin { "yes" } else { "no" },
-            "core": {
-                "installed": installed, "wanted": self.version, "matches": installed.as_deref() == Some(self.version.as_str()),
-                "path": found.as_ref().map(|c| c.path.clone()), "scope": found.as_ref().map(|c| c.scope.clone()),
-            },
+            "core": with_place(probe::core_state(installed.as_deref(), found.as_ref().and_then(|c| c.protocol), &self.version), found.as_ref().map(|c| c.path.clone()), found.as_ref().map(|c| c.scope.clone())),
             "installs": installs,
             "install": install,
         });
@@ -773,6 +768,13 @@ pub async fn core_install_probe(installs: State<'_, Arc<Installs>>, host: String
 #[tauri::command]
 pub async fn core_install_probe_rdp(installs: State<'_, Arc<Installs>>, probe: String, account: String) -> Result<Value, PageError> {
     installs.probe_rdp(&probe, &account).await
+}
+
+/// The found core's state with where it is (`path`, `scope`).
+fn with_place(mut state: Value, path: Option<String>, scope: Option<String>) -> Value {
+    state["path"] = json!(path);
+    state["scope"] = json!(scope);
+    state
 }
 
 /// The plan for a probe; see [`Installs::plan_as`]. The page cannot set the version: it is the window's. `install`:

@@ -36,7 +36,7 @@ fn published(version: &str) -> Release {
         "SHA256SUMS-windows".into(),
     ];
     let base = format!("https://github.com/PartnerIT-pl/partnerit/releases/download/v{version}");
-    Release { version: version.into(), page: RELEASE_PAGE.into(), assets: names.into_iter().map(|n| Asset { url: format!("{base}/{n}"), name: n, size: 1 }).collect() }
+    Release { version: version.into(), page: RELEASE_PAGE.into(), assets: names.into_iter().map(|n| Asset { url: format!("{base}/{n}"), name: n, size: 1 }).collect(), protocols: None }
 }
 
 // ---------------------------------------------------------------- the release
@@ -63,6 +63,21 @@ fn a_release_is_read_with_only_its_own_downloads() {
     assert_eq!(r.version, "0.3.0");
     assert_eq!(r.page, "https://github.com/PartnerIT-pl/partnerit/releases/tag/v0.3.0");
     assert_eq!(r.assets.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["SHA256SUMS-linux"], "an asset elsewhere or of another tag is dropped");
+    assert_eq!(r.protocols, None, "notes without the protocol line");
+    let mut body: Value = serde_json::from_str(&api_body("v0.3.0", false, false, &s.download)).unwrap();
+    body["body"] = json!("PartnerIT v0.3.0\n\nLink protocol: 2 (oldest accepted: 1)\n\nChanges since v0.2.10:\n- Link protocol: 9 (oldest accepted: 9) (abc)");
+    let r = parse_release(body.to_string().as_bytes(), &s).unwrap();
+    assert_eq!(r.protocols, Some(partnerit_link::Protocols { current: 2, oldest: 1 }), "the first line counts");
+}
+
+#[test]
+fn the_release_notes_name_the_protocols_in_one_form() {
+    let p = |current, oldest| Some(partnerit_link::Protocols { current, oldest });
+    assert_eq!(protocols_in_notes("Link protocol: 1 (oldest accepted: 1)"), p(1, 1));
+    assert_eq!(protocols_in_notes("x\n  Link protocol: 3 (oldest accepted: 2)  \n"), p(3, 2));
+    for bad in ["", "Link protocol: 1", "Link protocol: two (oldest accepted: 1)", "Link protocol: 1 (oldest accepted: 2)", "Link protocol: 1 (oldest accepted: 0)", "link protocol: 1 (oldest accepted: 1)"] {
+        assert_eq!(protocols_in_notes(bad), None, "{bad:?}");
+    }
 }
 
 #[test]
@@ -243,7 +258,7 @@ async fn fake_release(sig: Option<Vec<u8>>, list_sig: bool, sums_override: Optio
     if list_sig {
         assets.push(asset("SHA256SUMS-linux.asc"));
     }
-    FakeRelease { release: Release { version: "0.3.0".into(), page: RELEASE_PAGE.into(), assets }, source, file, heads }
+    FakeRelease { release: Release { version: "0.3.0".into(), page: RELEASE_PAGE.into(), assets, protocols: None }, source, file, heads }
 }
 
 fn the_sums(file: &[u8]) -> String {
@@ -487,19 +502,25 @@ fn a_core_s_part_says_where_its_command_goes() {
     let r = published("0.3.0");
     let window = partnerit_link::VERSION;
     // A linked remote core (the window's version) on Fedora: the command, typed into a tab on that core.
-    let p = core_part("ssh:op@jump", Some(window.into()), true, Some(install(Kind::Rpm, "x86_64")), "0.3.0", Some(&r), false, true);
+    let p = core_part("ssh:op@jump", Some(window.into()), Some(true), None, true, Some(install(Kind::Rpm, "x86_64")), "0.3.0", Some(&r), false, true);
     assert_eq!((p.method, p.tab_core.as_deref(), p.elevation), (Method::Terminal, Some("ssh:op@jump"), Some(Elevation::Sudo)));
     assert_eq!(p.command.as_deref(), Some("sudo dnf upgrade --refresh 'partnerit-core-0.3.0'"));
-    // Refused for its version: no tab on it, the command for copying.
-    let p = core_part("ssh:op@jump", Some("0.0.1".into()), false, Some(install(Kind::Rpm, "x86_64")), window, Some(&r), false, true);
+    // Refused for its protocol: no tab on it, the command for copying.
+    let p = core_part("ssh:op@jump", Some("0.0.1".into()), Some(false), Some(partnerit_link::Side::Core), false, Some(install(Kind::Rpm, "x86_64")), window, Some(&r), false, true);
     assert_eq!((p.matches_window, p.tab_core, p.can_update), (Some(false), None, true));
+    // Refused because the window is too old for it: the core needs no update of its own.
+    let p = core_part("ssh:op@jump", Some("9.0.0".into()), Some(false), Some(partnerit_link::Side::Window), false, Some(install(Kind::Rpm, "x86_64")), window, Some(&r), false, true);
+    assert_eq!((p.matches_window, p.update, p.can_update), (Some(false), Some(partnerit_link::Side::Window), false));
+    // Linked with another version (a compatible protocol): it matches; current against the newest release, no update.
+    let p = core_part("ssh:op@jump", Some("0.3.0".into()), Some(true), None, true, Some(install(Kind::Rpm, "x86_64")), "0.3.0", Some(&r), false, true);
+    assert_eq!((p.version.as_deref(), p.matches_window, p.freshness, p.can_update), (Some("0.3.0"), Some(true), Freshness::Current, false));
     // Unknown installation: nothing to propose.
-    let p = core_part("wss:op@jump:7443", None, false, None, window, Some(&r), false, true);
+    let p = core_part("wss:op@jump:7443", None, None, None, false, None, window, Some(&r), false, true);
     assert_eq!((p.method, p.can_update, p.freshness), (Method::Manual, false, Freshness::Unknown));
     // The local core of a package window goes with it; beside an AppImage it has its own package update.
-    let p = core_part(crate::cores::LOCAL, Some(window.into()), true, Some(install(Kind::Deb, "x86_64")), "0.3.0", Some(&r), true, true);
+    let p = core_part(crate::cores::LOCAL, Some(window.into()), Some(true), None, true, Some(install(Kind::Deb, "x86_64")), "0.3.0", Some(&r), true, true);
     assert_eq!(p.method, Method::WithWindow);
-    let p = core_part(crate::cores::LOCAL, Some(window.into()), true, Some(install(Kind::Deb, "x86_64")), "0.3.0", Some(&r), false, true);
+    let p = core_part(crate::cores::LOCAL, Some(window.into()), Some(true), None, true, Some(install(Kind::Deb, "x86_64")), "0.3.0", Some(&r), false, true);
     assert_eq!((p.method, p.elevation, p.can_update), (Method::Package, Some(Elevation::Polkit), partnerit_install::compare(window, "0.3.0") == Freshness::Outdated));
 }
 
@@ -545,25 +566,59 @@ fn row(id: &str, transport: &'static str, link: Option<LinkState>) -> crate::cor
     }
 }
 
+fn linked_as(version: &str, protocol: u32, min_protocol: u32) -> LinkState {
+    LinkState::Linked {
+        instance: "i".into(),
+        host: "h".into(),
+        account: "a".into(),
+        outlives_logout: false,
+        paired: false,
+        key_changes: 0,
+        resumed: false,
+        x11: None,
+        version: version.into(),
+        protocol,
+        min_protocol,
+        capabilities: Vec::new(),
+    }
+}
+
 fn linked() -> LinkState {
-    LinkState::Linked { instance: "i".into(), host: "h".into(), account: "a".into(), outlives_logout: false, paired: false, key_changes: 0, resumed: false, x11: None }
+    linked_as("0.2.10", 1, 1)
+}
+
+fn proto(current: u32, oldest: u32) -> Option<partnerit_link::Protocols> {
+    Some(partnerit_link::Protocols { current, oldest })
 }
 
 #[test]
-fn the_cores_that_would_stop_matching_are_the_linked_ones() {
-    let mismatch = partnerit_link::HandshakeError::VersionMismatch { core: "0.2.8".into(), window: "0.2.9".into() };
+fn the_cores_that_would_stop_linking_are_the_linked_ones_of_an_incompatible_protocol() {
+    let mismatch = partnerit_link::HandshakeError::VersionMismatch { core: "0.2.8".into(), window: "0.2.10".into(), core_protocol: 0, window_protocol: 1, update: partnerit_link::Side::Core };
     let rows = vec![
         row(crate::cores::LOCAL, "local", Some(linked())),
         row("ssh:op@jump", "ssh", Some(linked())),
+        row("ssh:op@older", "ssh", Some(linked_as("0.2.11", 1, 1))),
         row("wss:op@old:7443", "wss", Some(LinkState::failed("version_mismatch", mismatch.to_string()))),
         row("rdp:op@win", "rdp", Some(LinkState::failed("core_link_lost", "d"))),
         row("ssh:op@never", "ssh", None),
     ];
-    let m = mismatching(&rows, "0.2.9", "0.3.0", true);
-    assert_eq!(m, vec![Mismatch { core: "ssh:op@jump".into(), transport: "ssh".into(), name: Some("ssh:op@jump name".into()), host: Some("jump.example.test".into()), version: "0.2.9".into() }]);
-    let m = mismatching(&rows, "0.2.9", "0.3.0", false);
-    assert_eq!(m.iter().map(|m| m.core.as_str()).collect::<Vec<_>>(), [crate::cores::LOCAL, "ssh:op@jump"], "the local core when the update does not cover it");
-    assert!(mismatching(&rows, "0.3.0", "0.3.0", false).is_empty());
+    // The new window speaks 3 and still accepts 1: every linked core goes on linking, whatever its version.
+    assert!(mismatching(&rows, "0.2.10", "0.4.0", proto(3, 1), false).is_empty());
+    // The new window dropped protocol 1: the linked cores of protocol 1 are listed, with their own versions.
+    let m = mismatching(&rows, "0.2.10", "0.4.0", proto(3, 2), true);
+    assert_eq!(
+        m,
+        vec![
+            Mismatch { core: "ssh:op@jump".into(), transport: "ssh".into(), name: Some("ssh:op@jump name".into()), host: Some("jump.example.test".into()), version: "0.2.10".into(), known: true },
+            Mismatch { core: "ssh:op@older".into(), transport: "ssh".into(), name: Some("ssh:op@older name".into()), host: Some("jump.example.test".into()), version: "0.2.11".into(), known: true },
+        ]
+    );
+    let m = mismatching(&rows, "0.2.10", "0.4.0", proto(3, 2), false);
+    assert_eq!(m.iter().map(|m| m.core.as_str()).collect::<Vec<_>>(), [crate::cores::LOCAL, "ssh:op@jump", "ssh:op@older"], "the local core when the update does not cover it");
+    // A release that names no protocols: the linked cores of another version than the new one may stop linking.
+    let m = mismatching(&rows, "0.2.10", "0.2.11", None, true);
+    assert_eq!(m.iter().map(|m| (m.core.as_str(), m.known)).collect::<Vec<_>>(), [("ssh:op@jump", false)], "the core already of the new version is not listed");
+    assert!(mismatching(&rows, "0.3.0", "0.3.0", proto(9, 9), false).is_empty(), "no update, no list");
 }
 
 #[test]

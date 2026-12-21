@@ -242,6 +242,8 @@ pub struct WindowsCore {
     pub recorded: Option<String>,
     /// What `--version` printed.
     pub reports: Option<String>,
+    /// What `--protocol` printed, read (`probe::protocols_of`); `None` for a core before v0.2.10.
+    pub protocol: Option<partnerit_link::Protocols>,
 }
 
 impl WindowsFacts {
@@ -895,6 +897,7 @@ pub fn windows_probe() -> Vec<String> {
         "    $__pitVer = Join-Path $__pitDir 'version'".into(),
         "    if (Test-Path -LiteralPath $__pitVer) { 'partnerit-probe: recorded=' + $__pitScope + '|' + (Get-Content -LiteralPath $__pitVer -TotalCount 1) }".into(),
         "    'partnerit-probe: reports=' + $__pitScope + '|' + ((& $__pitExe --version 2>&1) | Select-Object -First 1)".into(),
+        "    'partnerit-probe: protocol=' + $__pitScope + '|' + ((& $__pitExe --protocol 2>&1) | Select-Object -First 1)".into(),
         "  }".into(),
         "}".into(),
         "'partnerit-probe: end=1'".into(),
@@ -916,7 +919,7 @@ pub fn parse_windows_probe(out: &str) -> Option<WindowsFacts> {
             "arch" => f.arch = v.to_string(),
             "core" => {
                 if let Some((s, p)) = scoped() {
-                    f.cores.push(WindowsCore { scope: s.into(), path: p.into(), recorded: None, reports: None });
+                    f.cores.push(WindowsCore { scope: s.into(), path: p.into(), recorded: None, reports: None, protocol: None });
                 }
             }
             "recorded" | "reports" => {
@@ -927,6 +930,13 @@ pub fn parse_windows_probe(out: &str) -> Option<WindowsFacts> {
                         } else {
                             c.reports = Some(val.trim().to_string()).filter(|v| v.starts_with("partnerit-core "));
                         }
+                    }
+                }
+            }
+            "protocol" => {
+                if let Some((s, val)) = scoped() {
+                    if let Some(c) = f.cores.iter_mut().find(|c| c.scope == s) {
+                        c.protocol = super::probe::protocols_of(val);
                     }
                 }
             }
@@ -990,6 +1000,7 @@ mod tests {
             core_path: None,
             core_scope: None,
             core_recorded: None,
+            core_protocol: None,
         }
     }
 
@@ -1261,7 +1272,7 @@ mod tests {
 
     #[test]
     fn windows_asks_a_non_administrator_and_installs_for_all_users_only_elevated() {
-        let core = |scope: &str| WindowsCore { scope: scope.into(), path: format!("C:\\{scope}\\partnerit-core.exe"), recorded: Some("0.2.1".into()), reports: None };
+        let core = |scope: &str| WindowsCore { scope: scope.into(), path: format!("C:\\{scope}\\partnerit-core.exe"), recorded: Some("0.2.1".into()), reports: None, protocol: None };
         let standard = WindowsFacts { admin: false, ..WindowsFacts::default() };
         let p = plan(Target::Windows(Some(&standard)), "0.2.2", &Inputs::default());
         let q = p.question.unwrap();
@@ -1329,14 +1340,15 @@ mod tests {
     #[test]
     fn the_windows_probe_output_becomes_the_facts() {
         let out = "noise\npartnerit-probe: admin=True\npartnerit-probe: elevated=False\npartnerit-probe: uac=1\npartnerit-probe: consent_admin=5\npartnerit-probe: arch=AMD64\n\
-                   partnerit-probe: core=user|C:\\Users\\op\\AppData\\Local\\Programs\\PartnerIT\\partnerit-core.exe\npartnerit-probe: recorded=user|0.2.1\npartnerit-probe: reports=user|partnerit-core 0.1.0\n\
-                   partnerit-probe: core=system|C:\\Program Files\\PartnerIT\\partnerit-core.exe\npartnerit-probe: reports=system|partnerit-core 0.1.0\npartnerit-probe: end=1\n";
+                   partnerit-probe: core=user|C:\\Users\\op\\AppData\\Local\\Programs\\PartnerIT\\partnerit-core.exe\npartnerit-probe: recorded=user|0.2.1\npartnerit-probe: reports=user|partnerit-core 0.1.0\npartnerit-probe: protocol=user|partnerit-core protocol 1 min 1\n\
+                   partnerit-probe: core=system|C:\\Program Files\\PartnerIT\\partnerit-core.exe\npartnerit-probe: reports=system|partnerit-core 0.1.0\npartnerit-probe: protocol=system|unknown argument \"--protocol\"; see --help\npartnerit-probe: end=1\n";
         let f = parse_windows_probe(out).unwrap();
         assert!(f.admin && !f.elevated);
         assert_eq!((f.uac, f.consent_admin, f.arch.as_str()), (Some(true), Some(5), "AMD64"));
         assert_eq!(f.cores.len(), 2);
         assert_eq!((f.found().unwrap().scope.as_str(), f.found().unwrap().version()), ("user", Some("0.2.1")), "the worker runs the per-account core first");
         assert_eq!(f.cores[1].version(), Some("0.1.0"));
+        assert_eq!((f.cores[0].protocol, f.cores[1].protocol), (Some(partnerit_link::Protocols { current: 1, oldest: 1 }), None), "a core before v0.2.10 does not know --protocol");
         assert!(parse_windows_probe("partnerit-probe: admin=True\n").is_none(), "cut off");
         assert!(windows_probe().iter().all(|l| !l.contains("Password")), "the probe reads only");
     }

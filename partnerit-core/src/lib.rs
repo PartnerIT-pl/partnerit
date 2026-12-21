@@ -230,6 +230,8 @@ impl Program {
         // window on this computer reads it (`partnerit_link::link_local`).
         let mut config = CoreConfig::new(&core.instance, &core.host, &core.account);
         config.outlives_logout = logind::outlives_logout();
+        // What the core serves, so that a newer window marks what this core lacks instead of calling it (job-q38c).
+        config.capabilities = requests::capabilities();
         // Windows: GUI programs need the core in an interactive session of its account; the welcome says whether it is.
         #[cfg(windows)]
         {

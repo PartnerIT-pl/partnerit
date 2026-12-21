@@ -43,18 +43,23 @@
 //! upgrade of `partnerit-core` restarts the running cores itself (`restart-cores`, the package's scriptlet); the Windows
 //! installer replaces the core beside the window after the window stopped it; the next link starts the new version. A
 //! local core that the same update does not cover (an AppImage window with a packaged core) is listed with the cores
-//! that would stop matching, and has its own status and update.
+//! whose protocol would stop being compatible, and has its own status and update.
 //!
-//! **Cores.** A linked core has the window's version (the handshake allows no other); a core refused with
-//! `version_mismatch` names its version in the refusal (`partnerit_link::mismatch_core_version`). A linked core tells
+//! **Cores.** A window links any core whose link protocol is compatible with its own, whatever its version (job-q38c;
+//! owner's decision, 2026-12-21); the welcome tells the core's version, protocols and capabilities, which the link
+//! state keeps. A core refused with `version_mismatch` (incompatible protocols) names its version and the side to update
+//! in the refusal (`partnerit_link::mismatch_core_version`, `mismatch_update`). A linked core tells
 //! how it is installed (`core_install_info`); the window keeps the last answer per core in `core-installs.json` of its
 //! settings, so that a core that no longer links after an update still gets the right command. For a core on another
 //! computer the window never runs a privileged command: it proposes the command for that core's installation, typed into
 //! a new terminal tab on that core when it is linked (the person checks it and presses Enter, sudo asks there), or
 //! shown for copying when it is not (the core wizard can install the window's version there too).
 //!
-//! Before the window is updated, [`update_window_plan`] lists the linked cores whose version would no longer match the
-//! window's (`version_mismatch`), for the page to ask.
+//! Before the window is updated, [`Updates::plan`] lists the linked cores whose protocol would not be compatible with
+//! the new window's, for the page to ask. The release names its protocols in its notes (`Link protocol: <current>
+//! (oldest accepted: <oldest>)`, written by `scripts/release.sh`); a release without that line (its notes were made by
+//! hand or by the workflow alone) lists the linked cores of another version than the new one, marked `known: false`:
+//! they may stop linking. A linked core of a compatible protocol is not listed, whatever its version.
 //!
 //! Records: `app_update_started` and `app_update_failed` in the local core's audit log (`core_update_record`), and the
 //! same lines in the window's log. No credential passes through any of it: polkit, UAC and sudo ask the person in their
@@ -225,6 +230,19 @@ pub struct Release {
     pub version: String,
     pub page: String,
     pub assets: Vec<Asset>,
+    /// The link protocols of the release's window and core, from its notes ([`protocols_in_notes`]); `None` when the
+    /// notes do not name them.
+    pub protocols: Option<partnerit_link::Protocols>,
+}
+
+/// The line of a release's notes that names its link protocols, as `scripts/release.sh` writes it: `Link protocol: 2
+/// (oldest accepted: 1)`. The first such line counts; anything else in the notes is ignored.
+pub fn protocols_in_notes(notes: &str) -> Option<partnerit_link::Protocols> {
+    let rest = notes.lines().find_map(|l| l.trim().strip_prefix("Link protocol: "))?;
+    let (current, rest) = rest.split_once(" (oldest accepted: ")?;
+    let oldest = rest.strip_suffix(')')?;
+    let p = partnerit_link::Protocols { current: current.parse().ok()?, oldest: oldest.parse().ok()? };
+    (p.oldest >= 1 && p.oldest <= p.current).then_some(p)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -251,6 +269,8 @@ struct ApiRelease {
     prerelease: bool,
     #[serde(default)]
     assets: Vec<ApiAsset>,
+    #[serde(default)]
+    body: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -281,7 +301,8 @@ pub fn parse_release(body: &[u8], source: &Source) -> Result<Release, String> {
         .map(|a| Asset { name: a.name, url: a.browser_download_url, size: a.size })
         .collect();
     let page = if r.html_url.starts_with(&format!("https://github.com/{REPO}/releases/")) { r.html_url } else { RELEASE_PAGE.into() };
-    Ok(Release { version, page, assets })
+    let protocols = r.body.as_deref().and_then(protocols_in_notes);
+    Ok(Release { version, page, assets, protocols })
 }
 
 /// Asks for the newest release.
@@ -488,14 +509,20 @@ pub struct Status {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CorePart {
     pub core: String,
-    /// The core's version, when known (linked: the window's; refused: the version it named).
+    /// The core's version, when known (linked: the one its welcome named; refused: the version its refusal named).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// Against the newest release.
     pub freshness: Freshness,
-    /// Whether it has the window's version (`None`: not known).
+    /// Whether it can link with this window: true when linked, false when refused with `version_mismatch` (its
+    /// protocol is not compatible), `None` when not known. The name is kept from before job-q38c, when only the
+    /// window's own version linked; a core of another version with a compatible protocol is `true`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub matches_window: Option<bool>,
+    /// For a core refused with `version_mismatch`: the end whose protocol is too old. `window` means this core is newer
+    /// than the window speaks: the window is updated, not the core.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<partnerit_link::Side>,
     pub linked: bool,
     /// How it is installed: its own answer now, or the last one the window kept.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -517,7 +544,9 @@ pub struct CorePart {
     pub can_update: bool,
 }
 
-/// A core that would stop matching the window after its update.
+/// A linked core that would stop linking with the window after its update. The JSON keeps the name `mismatching` and
+/// these fields; since job-q38c the list holds the cores whose protocol would not be compatible, not those of another
+/// version.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Mismatch {
     pub core: String,
@@ -528,7 +557,11 @@ pub struct Mismatch {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// The core's version now.
     pub version: String,
+    /// True: the release names its protocols and this core's is not compatible with them; false: the release names
+    /// none, and the core is of another version than the new window, so it may stop linking.
+    pub known: bool,
 }
 
 /// What `update_window_plan` answers, for the page's confirmation.
@@ -544,7 +577,7 @@ pub struct Plan {
     pub local_core_with_window: bool,
     /// The window closes and starts its new version.
     pub restarts: bool,
-    /// The linked cores whose version would no longer match the window's.
+    /// The linked cores whose protocol would not be compatible with the new window's ([`mismatching`]).
     pub mismatching: Vec<Mismatch>,
 }
 
@@ -717,20 +750,32 @@ fn core_target(window: &str, latest: Option<&str>) -> String {
     }
 }
 
-/// The linked cores whose version (the window's) would no longer match after the window becomes `to`; the local
-/// core is left out when the same update covers it.
+/// The linked cores that would no longer link after the window becomes `to`, whose protocols are `to_protocols` when
+/// its release names them; the local core is left out when the same update covers it.
 ///
-/// Only the linked ones: a linked core has the window's version (the handshake allows no other), so each stops
-/// matching. A core refused with `version_mismatch` does not match now either, and one that is not linked has no
-/// known version; neither is listed.
-pub fn mismatching(rows: &[crate::cores::Row], window: &str, to: &str, local_with_window: bool) -> Vec<Mismatch> {
+/// Only the linked ones: their version and protocols are known from their welcome. A core refused with
+/// `version_mismatch` does not link now either, and one that is not linked has no known protocol; neither is listed.
+/// With the release's protocols, a core is listed when its own are not compatible with them (`known`). Without them, a
+/// core of another version than `to` is listed as one that may stop linking (`known: false`).
+pub fn mismatching(rows: &[crate::cores::Row], window: &str, to: &str, to_protocols: Option<partnerit_link::Protocols>, local_with_window: bool) -> Vec<Mismatch> {
     if window == to {
         return Vec::new();
     }
     rows.iter()
         .filter(|r| !(local_with_window && r.id == crate::cores::LOCAL))
-        .filter(|r| matches!(r.link, Some(LinkState::Linked { .. })))
-        .map(|r| Mismatch { core: r.id.clone(), transport: r.transport.to_string(), name: r.name.clone(), host: r.host.clone(), version: window.to_string() })
+        .filter_map(|r| match &r.link {
+            Some(LinkState::Linked { version, protocol, min_protocol, .. }) => {
+                let core = partnerit_link::Protocols { current: *protocol, oldest: *min_protocol };
+                let known = match to_protocols {
+                    Some(new) if !core.compatible(new) => true,
+                    Some(_) => return None,
+                    None if version != to => false,
+                    None => return None,
+                };
+                Some(Mismatch { core: r.id.clone(), transport: r.transport.to_string(), name: r.name.clone(), host: r.host.clone(), version: version.clone(), known })
+            }
+            _ => None,
+        })
         .collect()
 }
 
@@ -868,13 +913,16 @@ impl Updates {
                 self.remember(core, &info);
             }
         }
-        let version = if linked {
-            Some(partnerit_link::VERSION.to_string())
-        } else {
-            match row.and_then(|r| r.link.as_ref()) {
-                Some(LinkState::Failed { code, detail, .. }) if code == "version_mismatch" => partnerit_link::mismatch_core_version(detail).map(str::to_string),
-                _ => None,
-            }
+        // A linked core's version is the one its welcome named (it may differ from the window's); a refused one's, the
+        // one its refusal named.
+        let (version, compatible) = match row.and_then(|r| r.link.as_ref()) {
+            Some(LinkState::Linked { version, .. }) => (Some(version.clone()), Some(true)),
+            Some(LinkState::Failed { code, detail, .. }) if code == "version_mismatch" => (partnerit_link::mismatch_core_version(detail).map(str::to_string), Some(false)),
+            _ => (None, linked.then_some(true)),
+        };
+        let update = match row.and_then(|r| r.link.as_ref()) {
+            Some(LinkState::Failed { update, .. }) => *update,
+            _ => None,
         };
         let install: Option<Install> = if core == crate::cores::LOCAL {
             self.local_core().cloned()
@@ -883,7 +931,7 @@ impl Updates {
         };
         let latest = self.latest();
         let target = core_target(partnerit_link::VERSION, latest.as_ref().map(|r| r.version.as_str()));
-        core_part(core, version, linked, install, &target, latest.as_ref(), self.window_local_core_with(), Path::new("/usr/bin/pkexec").exists())
+        core_part(core, version, compatible, update, linked, install, &target, latest.as_ref(), self.window_local_core_with(), Path::new("/usr/bin/pkexec").exists())
     }
 
     fn window_local_core_with(&self) -> bool {
@@ -904,7 +952,7 @@ impl Updates {
             elevation: status.window.elevation,
             local_core_with_window: with,
             restarts: matches!(status.window.method, Method::Installer | Method::Package | Method::PackageFile | Method::AppImage),
-            mismatching: mismatching(rows, partnerit_link::VERSION, &latest.version, with),
+            mismatching: mismatching(rows, partnerit_link::VERSION, &latest.version, latest.protocols, with),
         })
     }
 }
@@ -925,16 +973,18 @@ fn install_from(v: &Value) -> Option<Install> {
     })
 }
 
-/// A core's part (pure). `local_with`: the window's update covers the local core.
+/// A core's part (pure). `compatible`: whether it can link with this window (`CorePart::matches_window`); `update`: the
+/// end to update when it cannot; `local_with`: the window's update covers the local core.
 #[allow(clippy::too_many_arguments)]
-pub fn core_part(core: &str, version: Option<String>, linked: bool, install: Option<Install>, target: &str, latest: Option<&Release>, local_with: bool, pkexec: bool) -> CorePart {
+pub fn core_part(core: &str, version: Option<String>, compatible: Option<bool>, update: Option<partnerit_link::Side>, linked: bool, install: Option<Install>, target: &str, latest: Option<&Release>, local_with: bool, pkexec: bool) -> CorePart {
     let freshness = match (&version, latest) {
         (Some(v), Some(r)) => partnerit_install::compare(v, &r.version),
         _ => Freshness::Unknown,
     };
-    let matches_window = version.as_deref().map(|v| v == partnerit_link::VERSION);
-    let mut part = CorePart { core: core.into(), version, freshness, matches_window, linked, install: install.clone(), method: Method::Manual, elevation: None, target: None, command: None, tab_core: None, can_update: false };
-    let needs = matches_window == Some(false) || freshness == Freshness::Outdated;
+    let matches_window = compatible;
+    let mut part = CorePart { core: core.into(), version, freshness, matches_window, update, linked, install: install.clone(), method: Method::Manual, elevation: None, target: None, command: None, tab_core: None, can_update: false };
+    // A core too new for the window needs no update of its own: the window does.
+    let needs = (matches_window == Some(false) && update != Some(partnerit_link::Side::Window)) || freshness == Freshness::Outdated;
     let local = core == crate::cores::LOCAL;
     if local && local_with {
         part.method = Method::WithWindow;

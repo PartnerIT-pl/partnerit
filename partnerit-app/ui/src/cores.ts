@@ -118,6 +118,19 @@ export const coreRow = (id: string | null | undefined): CoreRow | undefined => (
 /** Whether the window holds a live link to the core of this row: linked, or being linked again after a break. */
 export const holdsLink = (row: CoreRow): boolean => row.link?.state === 'linked' || (row.link?.state === 'failed' && Boolean(row.link.reconnect))
 
+/**
+ * Whether the core can do `capability` (a command such as `issues_list`, or a link method such as `view.open`), as its
+ * welcome listed it. True while it is not linked or listed nothing: the call then decides, and an older core answers
+ * `unknown_command`. False only for a linked core that left the name out: the page marks the feature as needing a newer
+ * core ("update the core to use this") instead of calling it.
+ */
+export function coreSupports(core: string | CoreRow | null | undefined, capability: string): boolean {
+  const row = typeof core === 'string' || core == null ? coreRow(core) : core
+  const link = row?.link
+  if (link?.state !== 'linked' || !Array.isArray(link.capabilities) || link.capabilities.length === 0) return true
+  return link.capabilities.includes(capability)
+}
+
 /** How many cores the window holds a live link to now. */
 export const linkedCount = (): number => cores.view?.cores.filter(holdsLink).length ?? 0
 

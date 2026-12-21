@@ -386,8 +386,10 @@ A *core* (`partnerit-core`) holds the work: the terminals, the agents, the sessi
 window finds the core on this computer at every start. To work through a core on another computer (for example a
 jumphost), open **Add a core** (on the first start or in Settings → PartnerIT cores) and choose "On another computer,
 over SSH" or "On a Windows computer, over RDP". The form asks for the address (over RDP also the account) and whether to
-link the core at every start; the `ssh` options, the port, a name and the forwarding are folded under it. When that computer has no `partnerit-core` of the window's version,
-the window offers to install it.
+link the core at every start; the `ssh` options, the port, a name and the forwarding are folded under it. When that
+computer has no `partnerit-core` that can link with this window, the window offers to install the window's version
+there. A core of another version whose link protocol is compatible (see "Window and core versions" below) is used as it
+is.
 
 First it checks the computer without asking anything: the SSH and RDP ports, then an SSH login with your keys, agent
 and `~/.ssh/config` only, which reads the system, the architecture, the package manager and how root is reached. The
@@ -513,7 +515,7 @@ Standalone keeps its data (audit log, incidents, knowledge base, registry, Beads
 **Server address.** The login screen has a field for it: `https://…`, or `http://` only for loopback addresses.
 `PARTNERIT_SERVER_URL` overrides it.
 
-**Cores.** The window carries no core: it looks for `partnerit-core` of its own version next to its executable, at the
+**Cores.** The window carries no core: it looks for `partnerit-core` next to its executable, at the
 installed places (`/usr/bin`, `/usr/local/bin` on macOS, `%LOCALAPPDATA%\Programs\PartnerIT` and then
 `%ProgramFiles%\PartnerIT` on Windows) and on `PATH`, and when it finds none it opens the core wizard. Remote cores are
 kept in `cores.json` next to the window's `settings.json`, without any password, token or code. Several cores can be
@@ -1059,6 +1061,18 @@ the agent or the model. What the guards do not protect against is under
 
 ## Building and testing
 
+**Window and core versions.** A window and a core link when their link protocols are compatible, whatever their
+versions of PartnerIT, so a change to one program does not force an upgrade of the other. The protocol is one number,
+`PROTOCOL` in `partnerit-app/crates/link/src/handshake.rs`, with `MIN_PROTOCOL`, the oldest one a build still speaks;
+both ends send theirs in the handshake and a link opens when the older of the two current protocols is one both still
+speak. A core lists the commands it serves in its welcome, and the window marks a feature that a slightly older core
+lacks as needing a newer core instead of failing. **For contributors:** raise `PROTOCOL` only for an incompatible change
+of the link (a message, field or rule of `crates/link/PROTOCOL.md` the other side would misread or refuse, or a command
+whose arguments or answer change meaning), and raise `MIN_PROTOCOL` with it unless you keep the code for the old one. A
+new command, a new optional field or a new event needs no change. Releases before v0.2.10 have no protocol number: a
+v0.2.10 or newer window refuses such a core and says to update it, and such a core refuses every window but its own
+version.
+
 You need Linux with Rust, Node.js and Docker (or Podman), and the `webkit2gtk-4.1`, `gtk3` and `libsoup3` libraries.
 
 ```bash
@@ -1153,7 +1167,10 @@ files, `tauri.conf.json`, the `package.json` files and the lock files, offline) 
 says which systems and components to build); the script creates the GitHub release and waits for that run, which builds the
 window and the core for Linux x86_64 and arm64, Windows and the Arch packages, pushes the server's image, signs the
 `.rpm` and Arch packages with the project key, and adds the version to the APT, DNF and pacman repositories in the same
-run. Every binary carries the release version (`--version`, and the link handshake refuses a core of another version).
+run. Every binary carries the release version (`--version`; the window and the core of one release share the number,
+but a link only needs compatible protocols, see "Window and core versions"). The notes of a release made by the script
+name its link protocol (`Link protocol: <n> (oldest accepted: <m>)`); the window reads that line before it updates
+itself, to list the linked cores that would stop linking.
 `--dry-run` prints the plan; without `--publish` it is a development build. macOS is in the default list of the script and of a
 tag pushed by hand, but is left out of releases (`--os linux,linux-arm64,windows`); its installers are not signed.
 </details>

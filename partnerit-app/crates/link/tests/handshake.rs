@@ -34,7 +34,7 @@ async fn recv(r: &mut (impl AsyncReadExt + Unpin)) -> Option<Value> {
 }
 
 fn raw_hello(key: &WindowKeyPair) -> Value {
-    json!({"type": "hello", "version": VERSION, "window": {"id": "window-raw", "key": key.public().to_text()}})
+    json!({"type": "hello", "version": VERSION, "protocol": PROTOCOL, "min_protocol": MIN_PROTOCOL, "window": {"id": "window-raw", "key": key.public().to_text()}})
 }
 
 fn counting_acceptor(accepted: &WindowKey, config: CoreConfig, attempts: Attempts) -> (Acceptor, Arc<AtomicUsize>) {
@@ -75,7 +75,18 @@ async fn a_window_with_an_accepted_key_is_welcomed_and_its_link_works() {
     };
     let (window_side, (_, core, mut requests)) = tokio::join!(window_side, core_side);
     let (welcomed, window, _questions) = window_side.unwrap();
-    assert_eq!(welcomed.core, CoreInfo { instance: INSTANCE.into(), host: "jumphost.test".into(), account: "operator".into(), version: VERSION.into() });
+    assert_eq!(
+        welcomed.core,
+        CoreInfo {
+            instance: INSTANCE.into(),
+            host: "jumphost.test".into(),
+            account: "operator".into(),
+            version: VERSION.into(),
+            protocol: PROTOCOL,
+            min_protocol: MIN_PROTOCOL,
+            capabilities: Vec::new(),
+        }
+    );
     assert_eq!(welcomed.transport, Transport::Ssh);
     assert_eq!((welcomed.window_session.as_str(), welcomed.resume_token.expose(), welcomed.generation), ("ws-0", TOKEN, 7));
     assert!(!welcomed.outlives_logout);
@@ -238,38 +249,194 @@ async fn wss_and_rdp_cannot_be_stated_on_the_stream() {
     }
 }
 
-#[tokio::test]
-async fn another_version_is_refused_with_both_versions() {
-    let key = WindowKeyPair::generate().unwrap();
-    let acceptor = acceptor_for(&key.public(), config(), Attempts::default());
-    let (core_side, b) = accepting(&acceptor, incoming("local"));
+/// A raw hello of `version` with the protocols `protocols` (none: a window before v0.2.10, which sends none), in a shape
+/// this version may not know.
+fn foreign_hello(version: &str, protocols: Option<(u32, u32)>) -> Value {
+    let mut h = json!({"type": "hello", "version": version, "id": "w", "keys": []});
+    if let Some((current, oldest)) = protocols {
+        h["protocol"] = json!(current);
+        h["min_protocol"] = json!(oldest);
+    }
+    h
+}
+
+/// What a core answers a raw hello: its first message.
+async fn core_answer(acceptor: &Acceptor, hello: Value) -> (Value, Accepting) {
+    let (core_side, b) = accepting(acceptor, incoming("local"));
     let (mut r, mut w) = tokio::io::split(b);
     state_transport(&mut w, Transport::Local).await.unwrap();
-    // A hello of another version, in a shape this version does not know.
-    send(&mut w, json!({"type": "hello", "version": "0.0.1-other", "id": "w", "keys": []})).await;
-    let refused = recv(&mut r).await.unwrap();
-    assert_eq!(refused["code"], "version_mismatch");
-    assert_eq!(refused["versions"], json!({"core": VERSION, "window": "0.0.1-other"}));
-    assert!(recv(&mut r).await.is_none());
-    match core_side.await.unwrap().unwrap_err() {
-        HandshakeError::VersionMismatch { core, window } => assert_eq!((core.as_str(), window.as_str()), (VERSION, "0.0.1-other")),
-        e => panic!("{e}"),
-    }
-
-    // The window learns both versions from the refusal of a core of another version.
-    let (a, b) = tokio::io::duplex(64 * 1024);
-    let (mut cr, mut cw) = tokio::io::split(a);
-    let other_core = tokio::spawn(async move {
-        recv(&mut cr).await.unwrap();
-        let msg = json!({"type": "refused", "code": "version_mismatch", "message": "", "versions": {"core": "9.9.9", "window": VERSION}});
-        send(&mut cw, msg).await;
+    send(&mut w, hello).await;
+    let answer = recv(&mut r).await.unwrap();
+    // Keep the window's halves open until the core is done with them.
+    tokio::spawn(async move {
+        let _ = recv(&mut r).await;
+        drop(w);
     });
-    let e = connect_stream(b, &hello(&key), &[], WINDOW_TIME_LIMIT, Options::default()).await.unwrap_err();
-    other_core.await.unwrap();
-    match e {
-        HandshakeError::VersionMismatch { core, window } => assert_eq!((core.as_str(), window.as_str()), ("9.9.9", VERSION)),
+    (answer, core_side)
+}
+
+#[tokio::test]
+async fn a_window_of_another_version_with_a_compatible_protocol_is_challenged_not_refused() {
+    let key = WindowKeyPair::generate().unwrap();
+    let acceptor = acceptor_for(&key.public(), config(), Attempts::default());
+    let mut h = raw_hello(&key);
+    h["version"] = json!("0.0.1-other");
+    let (answer, core_side) = core_answer(&acceptor, h).await;
+    assert_eq!(answer["type"], "challenge", "{answer}");
+    core_side.abort();
+}
+
+#[tokio::test]
+async fn a_window_before_protocol_numbers_is_refused_and_told_to_update_itself() {
+    let key = WindowKeyPair::generate().unwrap();
+    let acceptor = acceptor_for(&key.public(), config(), Attempts::default());
+    // A window of v0.2.9 sends no protocol: protocol 0, older than this core accepts.
+    let (refused, core_side) = core_answer(&acceptor, foreign_hello("0.2.9", None)).await;
+    assert_eq!(refused["code"], "version_mismatch");
+    // A window before v0.2.10 reads `versions.core` and `versions.window` and ignores the rest.
+    assert_eq!(refused["versions"], json!({"core": VERSION, "window": "0.2.9", "core_protocol": PROTOCOL, "window_protocol": 0, "update": "window"}));
+    assert!(refused["message"].as_str().unwrap().ends_with(": update the window"), "{refused}");
+    match core_side.await.unwrap().unwrap_err() {
+        HandshakeError::VersionMismatch { core, window, core_protocol, window_protocol, update } => {
+            assert_eq!((core.as_str(), window.as_str(), core_protocol, window_protocol, update), (VERSION, "0.2.9", PROTOCOL, 0, Side::Window));
+        }
         e => panic!("{e}"),
     }
+}
+
+#[tokio::test]
+async fn a_window_whose_oldest_protocol_is_newer_than_the_core_tells_the_person_to_update_the_core() {
+    let key = WindowKeyPair::generate().unwrap();
+    let acceptor = acceptor_for(&key.public(), config(), Attempts::default());
+    let (refused, core_side) = core_answer(&acceptor, foreign_hello("9.0.0", Some((PROTOCOL + 5, PROTOCOL + 3)))).await;
+    assert_eq!(refused["code"], "version_mismatch");
+    assert_eq!(refused["versions"]["update"], "core");
+    assert!(matches!(core_side.await.unwrap().unwrap_err(), HandshakeError::VersionMismatch { update: Side::Core, .. }));
+    // A newer window that still accepts this core's protocol is challenged.
+    let (answer, core_side) = core_answer(&acceptor, {
+        let mut h = raw_hello(&key);
+        h["version"] = json!("9.0.0");
+        h["protocol"] = json!(PROTOCOL + 5);
+        h["min_protocol"] = json!(MIN_PROTOCOL);
+        h
+    })
+    .await;
+    assert_eq!(answer["type"], "challenge", "{answer}");
+    core_side.abort();
+}
+
+#[tokio::test]
+async fn a_hello_whose_version_is_not_a_version_is_malformed() {
+    let key = WindowKeyPair::generate().unwrap();
+    let acceptor = acceptor_for(&key.public(), config(), Attempts::default());
+    let (refused, core_side) = core_answer(&acceptor, foreign_hello("", Some((PROTOCOL, MIN_PROTOCOL)))).await;
+    assert_eq!(refused["code"], "malformed_handshake");
+    assert!(core_side.await.unwrap().is_err());
+}
+
+/// A fake core that answers the window's hello with `first` (a refusal), or with a challenge and then a welcome with
+/// the fields of `core` (the window does not check a core's identity beyond the instance it signed).
+fn fake_core(first: Option<Value>, core: Value) -> (JoinHandle<Value>, ReadHalf<DuplexStream>, WriteHalf<DuplexStream>) {
+    let (a, window) = tokio::io::duplex(64 * 1024);
+    let (mut cr, mut cw) = tokio::io::split(a);
+    let task = tokio::spawn(async move {
+        let hello = recv(&mut cr).await.unwrap();
+        if let Some(first) = first {
+            send(&mut cw, first).await;
+            return hello;
+        }
+        send(&mut cw, json!({"type": "challenge", "nonce": "A".repeat(43), "instance": INSTANCE})).await;
+        let _proof = recv(&mut cr).await.unwrap();
+        let welcome = json!({
+            "type": "welcome", "core": core, "transport": "local", "window_session": "ws-1", "resume_token": TOKEN,
+            "generation": 1, "outlives_logout": true, "interactive_session": true, "transports": ["local"],
+        });
+        send(&mut cw, welcome).await;
+        // Hold the stream open until the window has read the welcome.
+        let _ = recv(&mut cr).await;
+        hello
+    });
+    let (r, w) = tokio::io::split(window);
+    (task, r, w)
+}
+
+#[tokio::test]
+async fn the_window_sends_its_protocols_and_learns_which_side_to_update_from_a_refusal() {
+    let key = WindowKeyPair::generate().unwrap();
+    // A core before v0.2.10 refuses every other version, naming the versions only: it is the side to update.
+    let old = json!({"type": "refused", "code": "version_mismatch", "message": "", "versions": {"core": "0.2.9", "window": VERSION}});
+    let (core, mut r, mut w) = fake_core(Some(old), Value::Null);
+    let e = window_handshake(&mut r, &mut w, &hello(&key), &[], WINDOW_TIME_LIMIT).await.unwrap_err();
+    let sent = core.await.unwrap();
+    assert_eq!((sent["version"].as_str(), sent["protocol"].as_u64(), sent["min_protocol"].as_u64()), (Some(VERSION), Some(u64::from(PROTOCOL)), Some(u64::from(MIN_PROTOCOL))));
+    match &e {
+        HandshakeError::VersionMismatch { core, window, core_protocol, update, .. } => assert_eq!((core.as_str(), window.as_str(), *core_protocol, *update), ("0.2.9", VERSION, 0, Side::Core)),
+        e => panic!("{e}"),
+    }
+    let detail = e.to_string();
+    assert_eq!((mismatch_core_version(&detail), mismatch_update(&detail)), (Some("0.2.9"), Some(Side::Core)), "{detail}");
+
+    // A newer core's refusal names the side.
+    let newer = json!({"type": "refused", "code": "version_mismatch", "message": "", "versions": {"core": "0.2.11", "window": VERSION, "core_protocol": 1, "window_protocol": 0, "update": "window"}});
+    let (core, mut r, mut w) = fake_core(Some(newer), Value::Null);
+    let e = window_handshake(&mut r, &mut w, &hello(&key), &[], WINDOW_TIME_LIMIT).await.unwrap_err();
+    core.await.unwrap();
+    assert!(matches!(e, HandshakeError::VersionMismatch { update: Side::Window, window_protocol: 0, .. }), "{e}");
+}
+
+#[tokio::test]
+async fn the_window_links_a_core_of_another_version_with_a_compatible_protocol_and_keeps_its_capabilities() {
+    let key = WindowKeyPair::generate().unwrap();
+    let core_info = json!({
+        "instance": INSTANCE, "host": "jumphost.test", "account": "operator", "version": "0.2.99",
+        "protocol": PROTOCOL, "min_protocol": MIN_PROTOCOL,
+        "capabilities": ["issues_list", "terminal.attach", "", "bad\nname"],
+    });
+    let (core, mut r, mut w) = fake_core(None, core_info);
+    let welcomed = window_handshake(&mut r, &mut w, &hello(&key), &[], WINDOW_TIME_LIMIT).await.unwrap();
+    drop((r, w));
+    core.await.unwrap();
+    assert_eq!(welcomed.core.version, "0.2.99");
+    assert_eq!(welcomed.core.protocols(), Protocols::OURS);
+    assert_eq!(welcomed.core.capabilities, vec!["issues_list".to_string(), "terminal.attach".into()], "labels only");
+    assert!(welcomed.core.supports("issues_list") && !welcomed.core.supports("workspaces_list"));
+}
+
+#[tokio::test]
+async fn the_window_refuses_a_welcome_of_an_incompatible_protocol() {
+    let key = WindowKeyPair::generate().unwrap();
+    for (protocol, min, update) in [(0, 0, Side::Core), (PROTOCOL + 4, PROTOCOL + 2, Side::Window)] {
+        let core_info = json!({"instance": INSTANCE, "host": "h", "account": "a", "version": "0.0.7", "protocol": protocol, "min_protocol": min});
+        let (core, mut r, mut w) = fake_core(None, core_info);
+        let e = window_handshake(&mut r, &mut w, &hello(&key), &[], WINDOW_TIME_LIMIT).await.unwrap_err();
+        drop((r, w));
+        core.await.unwrap();
+        match e {
+            HandshakeError::VersionMismatch { core, core_protocol, update: u, .. } => assert_eq!((core.as_str(), core_protocol, u), ("0.0.7", protocol, update)),
+            e => panic!("{e}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_welcome_lists_the_capabilities_the_core_program_gave() {
+    let key = WindowKeyPair::generate().unwrap();
+    let mut config = config();
+    config.capabilities = vec!["issues_list".into(), "core_install_info".into()];
+    let acceptor = acceptor_for(&key.public(), config, Attempts::default());
+    let (core_side, b) = accepting(&acceptor, incoming("local"));
+    let (r, mut w) = tokio::io::split(b);
+    state_transport(&mut w, Transport::Local).await.unwrap();
+    let h = hello(&key);
+    let window_side = connect(r, w, &h, &[], WINDOW_TIME_LIMIT, Options::default());
+    let core_side = async {
+        let verified = core_side.await.unwrap().unwrap();
+        assert_eq!((verified.hello().window_version.as_str(), verified.hello().protocols), (VERSION, Protocols::OURS), "the core knows the window's version and protocols");
+        verified.welcome(welcome(), Options::default()).await.unwrap()
+    };
+    let (window_side, _core) = tokio::join!(window_side, core_side);
+    let (welcomed, _, _) = window_side.unwrap();
+    assert!(welcomed.core.supports("issues_list") && welcomed.core.supports("core_install_info") && !welcomed.core.supports("issue_show"));
 }
 
 #[tokio::test]

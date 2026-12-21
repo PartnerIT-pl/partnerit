@@ -21,8 +21,10 @@ to the account's core or starts it detached. The account needs no service and no
 
 ## Upgrading
 
-A core is one long-lived process, so an old core would keep running after the package is upgraded and the window (the
-new version) would be refused with `version_mismatch`. The upgrade therefore restarts the running cores itself: the
+A core is one long-lived process, so an old core would keep running after the package is upgraded: windows would go on
+using the old program, and a window would be refused with `version_mismatch` when the new release changed the link
+protocol (a window links a core of another version as long as their protocols are compatible). The upgrade therefore
+restarts the running cores itself: the
 front listener and every active `partnerit-core@<account>.service` are restarted through systemd, and a core started
 outside systemd (by a window or by `partnerit-core start`) is stopped like `partnerit-core stop` does. This ends the
 terminals and agents of those cores; the next link starts the new version. A first installation and a removal restart

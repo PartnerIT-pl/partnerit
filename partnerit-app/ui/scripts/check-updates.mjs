@@ -18,7 +18,7 @@ check(windowBadge(status('checking', 'unknown')) === 'checking', 'the window sho
 check(windowBadge(status('done', 'outdated')) === 'outdated', 'an older window is outdated')
 check(windowBadge(status('failed', 'unknown')) === 'unknown', 'a failed check is unknown, no error')
 check(windowBadge(status('off', 'unknown')) === 'unknown', 'a development build is unknown')
-check(coreBadge({ core: 'c', freshness: 'outdated', matches_window: false, linked: false, method: 'terminal', can_update: true }, 'done') === 'mismatch', 'a core of another version than the window is a mismatch first')
+check(coreBadge({ core: 'c', freshness: 'outdated', matches_window: false, linked: false, method: 'terminal', can_update: true }, 'done') === 'mismatch', 'a core whose protocol is not compatible with the window is a mismatch first')
 check(coreBadge({ core: 'c', freshness: 'current', matches_window: true, linked: true, method: 'terminal', can_update: false }, 'done') === 'current', 'a current core')
 check(coreBadge(null, 'checking') === 'checking' && coreBadge(null, 'done') === 'unknown', 'no core status yet')
 
@@ -48,13 +48,13 @@ function windowDeps(plan, started, { confirm = true, tabFails = false } = {}) {
     },
   }
 }
-const plan = { from: '0.2.9', to: '0.3.0', method: 'package', elevation: 'polkit', local_core_with_window: true, restarts: true, mismatching: [{ core: 'ssh:op@jump', transport: 'ssh', name: 'jump', host: 'jump.example.test', version: '0.2.9' }] }
+const plan = { from: '0.2.9', to: '0.3.0', method: 'package', elevation: 'polkit', local_core_with_window: true, restarts: true, mismatching: [{ core: 'ssh:op@jump', transport: 'ssh', name: 'jump', host: 'jump.example.test', version: '0.2.9', known: true }] }
 
 {
   const { seen, deps } = windowDeps(plan, { started: 'running' })
   const r = await startWindowUpdate(deps)
   check(r.outcome === 'running', 'a running update')
-  check(seen.asked?.mismatching?.[0]?.core === 'ssh:op@jump', 'the confirmation gets the cores that would stop matching')
+  check(seen.asked?.mismatching?.[0]?.core === 'ssh:op@jump', 'the confirmation gets the cores that would stop linking')
 }
 {
   const { seen, deps } = windowDeps(plan, { started: 'running' }, { confirm: false })

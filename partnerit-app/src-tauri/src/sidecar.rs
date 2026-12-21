@@ -13,9 +13,9 @@
 //! 3. a directory of `PATH`.
 //!
 //! When none holds it the error names every place searched, and the window shows how to install the core package.
-//! No checksum: code signing of a macOS or Windows program rewrites the executable, and the window and the core are
-//! released together at the same version, which the link checks when it connects. No environment variable can point
-//! the window at another executable.
+//! No checksum: code signing of a macOS or Windows program rewrites the executable, and the link checks when it
+//! connects that the core's protocol is compatible with the window's (job-q38c; any version that is). No environment
+//! variable can point the window at another executable.
 
 use crate::error::ApiError;
 use serde_json::json;

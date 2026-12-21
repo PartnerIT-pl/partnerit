@@ -3,8 +3,9 @@
 // the window's version and the selected core's, and a click offers the update that fits the installation:
 //   - the window: the Windows installer (UAC when its folder is not the account's), the Linux package manager under
 //     polkit (its own password window), the AppImage replaced, or, on Arch Linux and without polkit, a terminal tab on
-//     the local core with the command typed and not run. Before it starts, the page lists the linked cores whose version
-//     would no longer match the window's (the window and a core must be the same version) and asks;
+//     the local core with the command typed and not run. Before it starts, the page lists the linked cores whose link
+//     protocol would not be compatible with the new window's (a window links any core of a compatible protocol, whatever
+//     its version; job-q38c) and asks;
 //   - a core on another computer: the window never runs a privileged command there. Its update command (for that
 //     core's installation) is typed into a new terminal tab on that core when it is linked, and shown for copying when
 //     it is not; a core installed by the core wizard (or on Windows) is updated by the wizard.
@@ -92,7 +93,12 @@ export interface CorePart {
   core: string
   version?: string
   freshness: Freshness
+  /** Whether the core can link with this window: true when linked (any version of a compatible protocol), false when
+   *  refused with `version_mismatch`; absent when not known. The name is older than protocol compatibility. */
   matches_window?: boolean
+  /** For a core refused with `version_mismatch`: the end to update. `window`: this core is newer than the window
+   *  speaks, so the window's update is the fix and the core has none of its own (`can_update` false). */
+  update?: 'core' | 'window'
   linked: boolean
   install?: InstallInfo
   method: UpdateMethod
@@ -106,13 +112,17 @@ export interface CorePart {
   can_update: boolean
 }
 
-/** A linked core whose version would no longer match the window's after its update. */
+/** A linked core that would stop linking with the window after its update (its protocol would not be compatible). */
 export interface Mismatch {
   core: string
   transport: 'local' | 'wss' | 'ssh' | 'rdp' | (string & {})
   name?: string
   host?: string
+  /** The core's version now. */
   version: string
+  /** True: the release names its protocols and this core's is incompatible. False: the release names none and the core
+   *  is of another version than the new window, so it may stop linking (say "may"). */
+  known: boolean
 }
 
 /** `update_window_plan`: what the confirmation shows. */
@@ -178,7 +188,8 @@ export function windowBadge(s: UpdateStatus): Badge {
   return s.window.freshness
 }
 
-/** A core's state for the status bar: `mismatch` first (it does not link), then against the newest release. */
+/** A core's state for the status bar: `mismatch` first (its protocol is not compatible, it does not link), then against
+ *  the newest release. */
 export function coreBadge(c: CorePart | null, check: UpdateStatus['check']): Badge {
   if (!c) return check === 'checking' ? 'checking' : 'unknown'
   if (c.matches_window === false) return 'mismatch'
@@ -203,7 +214,7 @@ const asProblem = (e: unknown): Problem =>
 /** What the window's update acts on. */
 export interface WindowUpdateDeps {
   plan(): Promise<UpdatePlan>
-  /** Shows the plan (the version step, how, the local core, the cores that would stop matching) and asks; true: go. */
+  /** Shows the plan (the version step, how, the local core, the cores that would stop linking) and asks; true: go. */
   confirm(plan: UpdatePlan): Promise<boolean>
   start(): Promise<Started>
   /** Opens a terminal tab on `core` with `command` typed and not run. */
@@ -223,7 +234,7 @@ export type WindowUpdateOutcome =
   | { outcome: 'declined' }
   | { outcome: 'failed'; code: UpdateFailure; error: Problem }
 
-/** Lists the cores that would stop matching, asks, then starts the window's update. */
+/** Lists the cores that would stop linking, asks, then starts the window's update. */
 export async function startWindowUpdate(deps: WindowUpdateDeps): Promise<WindowUpdateOutcome> {
   let plan: UpdatePlan
   try {
@@ -232,7 +243,7 @@ export async function startWindowUpdate(deps: WindowUpdateDeps): Promise<WindowU
     const error = asProblem(e)
     return { outcome: 'failed', code: error.code, error }
   }
-  // Asked every time: the window may close, its local core may stop, and other cores may stop matching.
+  // Asked every time: the window may close, its local core may stop, and other cores may stop linking.
   if (!(await deps.confirm(plan))) return { outcome: 'declined' }
   let started: Started
   try {

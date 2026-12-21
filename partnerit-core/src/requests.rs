@@ -81,6 +81,22 @@ pub const WEB_LOCAL_SET: &str = "core_web_local_set";
 /// The command by which a window revokes its own key.
 pub const WINDOW_UNPAIR: &str = "core_window_unpair";
 
+/// The link's methods [`serve`] answers besides `ui.call` (`partnerit_link::Request`).
+const LINK_METHODS: &[&str] = &["terminal.attach", "view.open", "files.put", "files.get", "relay.open"];
+
+/// What this core can do, for its welcome (`partnerit_link::CoreInfo::capabilities`, job-q38c): every command [`serve`]
+/// answers by `ui.call` (the services' table, the core's own commands and the login's) and the link's methods. A window
+/// newer than the core marks a feature whose command is missing here as needing a newer core. The test driver's
+/// commands are left out: they are no feature of the window. Keep this list in step with [`serve`] when a command is
+/// added (the test below checks the core's own constants).
+pub fn capabilities() -> Vec<String> {
+    let own = [END_ALL, END_ALL_AND_STOP, REFUSED_STEPS, REFUSED_STEPS_CLEAR, WEB_LOCAL_SET, WINDOW_UNPAIR, crate::install_info::COMMAND, crate::install_info::RECORD, crate::work_mode::STATUS, crate::work_mode::SET];
+    let mut all: Vec<String> = partnerit_services::dispatch::COMMANDS.iter().chain(own.iter()).chain(login::COMMANDS.iter()).chain(LINK_METHODS.iter()).map(|c| c.to_string()).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    all.retain(|c| seen.insert(c.clone()));
+    all
+}
+
 /// Revokes the key of the link's window; `Ok(false)` when the key was no longer accepted.
 pub type Unpair = Arc<dyn Fn() -> Result<bool, ApiError> + Send + Sync>;
 
@@ -698,5 +714,39 @@ fn events_of<T: serde::de::DeserializeOwned>(text: &str) -> Option<Vec<T>> {
     match serde_json::from_str::<Value>(text).ok()? {
         Value::Array(a) => a.into_iter().map(serde_json::from_value).collect::<Result<Vec<T>, _>>().ok(),
         v => serde_json::from_value(v).ok().map(|e| vec![e]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The welcome lists every command the core answers, each once, and fits a handshake message with room to spare.
+    #[test]
+    fn the_capabilities_name_every_command_and_method_once() {
+        let caps = capabilities();
+        for name in ["core_ready", "issues_list", "workspaces_list", END_ALL, END_ALL_AND_STOP, WEB_LOCAL_SET, WINDOW_UNPAIR, crate::install_info::COMMAND, crate::work_mode::SET, "auth.status", "auth.refresh_token", "terminal.attach", "view.open", "relay.open"] {
+            assert!(caps.iter().any(|c| c == name), "{name}");
+        }
+        for name in partnerit_services::dispatch::COMMANDS {
+            assert!(caps.iter().any(|c| c == name), "{name}");
+        }
+        assert!(!caps.iter().any(|c| c.starts_with("test_")), "no test driver command");
+        let unique: std::collections::BTreeSet<&String> = caps.iter().collect();
+        assert_eq!(unique.len(), caps.len());
+        assert!(caps.iter().all(|c| !c.is_empty() && c.len() <= 128));
+        assert!(caps.len() <= partnerit_link::MAX_CAPABILITIES);
+        let size = serde_json::to_vec(&caps).unwrap().len();
+        assert!(size < partnerit_link::MAX_HANDSHAKE_MESSAGE / 4, "{size} bytes");
+    }
+
+    /// Every login command the list names is one `login::call` answers.
+    #[test]
+    fn the_login_commands_listed_are_the_ones_served() {
+        let source = include_str!("login.rs");
+        for name in login::COMMANDS {
+            assert!(source.contains(&format!("        \"{name}\" =>")), "{name}");
+        }
+        assert_eq!(source.matches("        \"auth.").count(), login::COMMANDS.len(), "an auth.* arm missing from login::COMMANDS");
     }
 }
