@@ -1238,6 +1238,7 @@ const VIEWS = [
   ['upd-loading', 'tab=1&update=outdated&upddialog=loading'],
   ['upd-downloading', 'tab=1&update=outdated&updmethod=package_file&upddialog=downloading'],
   ['upd-installing', 'tab=1&update=outdated&upddialog=installing'],
+  ['upd-installing-win', 'tab=1&update=outdated&updmethod=installer&upddialog=installing'],
   ['upd-restarting', 'tab=1&update=outdated&upddialog=restarting'],
   ['upd-failed', 'tab=1&update=outdated&updmethod=package_file&upddialog=failed&updcmd=1&upddetail=1'],
   ['upd-failed-signature', 'tab=1&update=outdated&upddialog=failed&updfail=update_signature_invalid'],
@@ -5128,6 +5129,34 @@ async function keyChecks(mode, extra) {
     ok(await evaluate(`Boolean(document.activeElement.closest('.xterm'))`), 'and the keyboard is in the terminal of the agent', await active())
     await open(`tab=1&ws=tree&wsask=many&panel=sessions${extra}`)
     ok((await shown('session-connect-ask')) && (await evaluate(`document.querySelectorAll('[data-testid=connect-ask][data-place=panel] [data-testid=outside-host]').length`)) === 2, 'the sessions panel has the question with every host', '')
+  })
+  await group(mode, 'update dialog always opens', async (ok) => {
+    // job-4sh4: on Windows the first click on "Update to …" right after start sometimes opened nothing. The click is a
+    // real one (pointer events at the button's middle), as a person's is.
+    const pointAt = async (testid) => {
+      const r = await evaluate(`(() => { const b = document.querySelector('[data-testid=${testid}]').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2] })()`)
+      for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await page('Input.dispatchMouseEvent', { type, x: r[0], y: r[1], button: 'left', clickCount: 1 })
+    }
+    const modalStep = () => evaluate(`document.querySelector('dialog:modal [data-testid=update-dialog]')?.dataset.step ?? null`)
+    // The click as soon as the check's answer turns the version into a button.
+    await open(`tab=1&update=checking&updlate=600&updmethod=installer&updelev=uac${extra}`)
+    await waitFor(`document.querySelector('button[data-testid=update-window]')`)
+    await pointAt('update-window')
+    await waitFor(`document.querySelector('dialog:modal [data-testid=update-dialog][data-step=confirm]')`, 3000).catch(() => {})
+    ok((await modalStep()) === 'confirm', 'the first click after the check answered opens the confirmation', String(await modalStep()))
+    // The browser closes the dialog while the plan is read (Escape with no click since it opened: a cancel the page
+    // cannot stop). No dialog may stay set while none is shown, and the next click shows it again, waiting.
+    await open(`tab=1&update=outdated&updmethod=installer&updelev=uac&upddialog=loading${extra}`)
+    await waitFor(`document.querySelector('dialog:modal [data-testid=update-dialog][data-step=loading]')`)
+    await key('Escape')
+    await sleep(200)
+    ok(await evaluate(`!document.querySelector('[data-testid=update-dialog]') || Boolean(document.querySelector('dialog:modal [data-testid=update-dialog]'))`), 'no update dialog is set that is not shown', '')
+    if (!(await evaluate(`Boolean(document.querySelector('dialog:modal'))`))) {
+      await pointAt('update-window')
+      await sleep(300)
+    }
+    ok((await modalStep()) === 'loading', 'the next click shows the dialog again, waiting for the plan', String(await modalStep()))
+    ok((await count('update_window_plan')) === 1, 'and reads the plan only once', String(await count('update_window_plan')))
   })
   await group(mode, 'versions and updates', async (ok) => {
     // The newest version is quiet text; nothing to press.

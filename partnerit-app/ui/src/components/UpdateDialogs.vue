@@ -18,13 +18,17 @@
 //     It names the computer it is for and says that sudo asks there; the window runs nothing.
 //   - The core wizard's offer, for a core the wizard installed: where to start it.
 //
+// Each request of the person (a click on a version, Show in a notification) mounts the dialog anew (keyed by
+// `updates.shown`), and a dialog the browser closes by itself is followed by the state (`dialogDismissed`), so a click
+// never leaves a dialog set that is not shown (job-4sh4).
+//
 // Every step change puts the keyboard on the dialog's heading, so the new content is read from its start and the
 // button that was pressed (gone with its step) does not drop the focus to the page; the confirmation puts it on Cancel.
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { coreAddress, coreLabel, cores } from '../cores'
 import { ui } from '../panels'
-import { answerConfirm, closeDialog, openReleasePage, retry, updates, updateTexts, type RunDialog } from '../update-state'
+import { answerConfirm, closeDialog, dialogDismissed, openReleasePage, retry, updates, updateTexts, type RunDialog } from '../update-state'
 import type { Mismatch } from '../updates'
 import CopyCommand from './ui/CopyCommand.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
@@ -182,7 +186,7 @@ function openCores(): void {
 </script>
 
 <template>
-  <ModalDialog v-if="run" labelledby="update-title" describedby="update-text" @cancel="cancel" @dismissed="cancel">
+  <ModalDialog v-if="run" :key="`run-${updates.shown}`" labelledby="update-title" describedby="update-text" @cancel="cancel" @dismissed="dialogDismissed">
     <div ref="runBody" class="modal-body update-dialog" data-testid="update-dialog" :data-step="run.step" :data-target="run.target">
       <div class="modal-head" :data-tone="headTone">
         <Icon :name="HEAD_ICON[run.step] ?? 'arrowUp'" />
@@ -306,7 +310,7 @@ function openCores(): void {
     </div>
   </ModalDialog>
 
-  <ModalDialog v-else-if="command" labelledby="update-command-title" describedby="update-command-text" closedby="any" @cancel="cancel" @dismissed="cancel">
+  <ModalDialog v-else-if="command" :key="`command-${updates.shown}`" labelledby="update-command-title" describedby="update-command-text" closedby="any" @cancel="cancel" @dismissed="dialogDismissed">
     <div ref="commandBody" class="modal-body update-dialog" data-testid="update-command-dialog" :data-core="command.core ?? 'local'">
       <div class="modal-head">
         <Icon name="terminal" />
@@ -323,7 +327,7 @@ function openCores(): void {
     </div>
   </ModalDialog>
 
-  <ModalDialog v-else-if="wizard" labelledby="update-wizard-title" describedby="update-wizard-text" closedby="any" @cancel="cancel" @dismissed="cancel">
+  <ModalDialog v-else-if="wizard" :key="`wizard-${updates.shown}`" labelledby="update-wizard-title" describedby="update-wizard-text" closedby="any" @cancel="cancel" @dismissed="dialogDismissed">
     <div class="modal-body update-dialog" data-testid="update-wizard-dialog" :data-core="wizard.core">
       <div class="modal-head">
         <Icon name="server" />

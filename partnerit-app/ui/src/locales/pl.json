@@ -4690,7 +4690,7 @@
       "manual": "ręcznie"
     },
     "elevation": {
-      "uac": "Windows poprosi o zgodę (UAC): PartnerIT jest zainstalowany poza folderem Twojego konta.",
+      "uac": "Windows poprosi o uprawnienia administratora (UAC): administrator potwierdza przyciskiem Tak, a na innym koncie trzeba podać nazwę i hasło administratora.",
       "polkit": "System poprosi o hasło administratora we własnym oknie.",
       "sudo": "sudo zapyta o hasło w karcie.",
       "none": "Hasło nie jest potrzebne.",
@@ -4708,7 +4708,7 @@
       "replacingText": "Zastępowanie pliku AppImage…",
       "asks": {
         "polkit": "Nad tym oknem może się otworzyć systemowe okno hasła.",
-        "uac": "Windows może poprosić o zgodę (UAC)."
+        "uac": "Windows może poprosić o uprawnienia administratora (UAC): o potwierdzenie albo o nazwę i hasło administratora."
       },
       "restartingText": "Okno zamyka się teraz i uruchomi ponownie w wersji {to}.",
       "doneText": "Można znów uruchamiać jego terminale i agentów."
@@ -4721,7 +4721,7 @@
       "update_no_asset": "Wydanie nie zawiera pliku dla tego systemu i architektury.",
       "update_download_failed": "Pobieranie z GitHub nie powiodło się. Sprawdź połączenie i spróbuj ponownie.",
       "update_checksum_mismatch": "Pobrany plik nie zgadza się z sumą kontrolną wydania, więc nie został zainstalowany. Spróbuj ponownie później.",
-      "update_cancelled": "Okno hasła zostało zamknięte. Nic nie zmieniono.",
+      "update_cancelled": "Prośbę o uprawnienia administratora odrzucono albo zamknięto. Nic nie zmieniono.",
       "update_not_authorized": "System nie przyznał uprawnień administratora. Nic nie zmieniono.",
       "update_install_failed": "Instalacja nie powiodła się. Przyczynę podają szczegóły techniczne.",
       "appimage_not_writable": "Twoje konto nie może zapisywać w folderze pliku AppImage, więc nie da się go zastąpić. Nic nie zmieniono.",
@@ -4735,7 +4735,7 @@
     "failureShort": {
       "update_download_failed": "pobieranie nie powiodło się",
       "update_checksum_mismatch": "suma kontrolna się nie zgadza",
-      "update_cancelled": "zamknięto okno hasła",
+      "update_cancelled": "odrzucono prośbę o uprawnienia",
       "update_not_authorized": "nie przyznano uprawnień",
       "update_install_failed": "instalacja nie powiodła się",
       "update_no_asset": "brak pliku dla tego systemu",

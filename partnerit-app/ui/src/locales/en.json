@@ -4690,7 +4690,7 @@
       "manual": "by hand"
     },
     "elevation": {
-      "uac": "Windows asks for permission (UAC): PartnerIT is installed outside your account’s folder.",
+      "uac": "Windows asks for administrator rights (UAC): an administrator confirms with Yes, any other account enters an administrator’s name and password.",
       "polkit": "The system asks for an administrator’s password in its own window.",
       "sudo": "sudo asks for your password in the tab.",
       "none": "No password is needed.",
@@ -4708,7 +4708,7 @@
       "replacingText": "Putting the new AppImage in place…",
       "asks": {
         "polkit": "The system’s password window may open over this one.",
-        "uac": "Windows may ask for permission (UAC)."
+        "uac": "Windows may ask for administrator rights (UAC): a confirmation, or an administrator’s name and password."
       },
       "restartingText": "The window closes now and starts again in version {to}.",
       "doneText": "Its terminals and agents can be started again."
@@ -4721,7 +4721,7 @@
       "update_no_asset": "The release has no file for this system and architecture.",
       "update_download_failed": "The download from GitHub failed. Check the connection and try again.",
       "update_checksum_mismatch": "The downloaded file does not match the release’s checksum, so it was not installed. Try again later.",
-      "update_cancelled": "The password window was closed. Nothing was changed.",
+      "update_cancelled": "The request for administrator rights was declined or closed. Nothing was changed.",
       "update_not_authorized": "The system did not grant administrator rights. Nothing was changed.",
       "update_install_failed": "The installation failed. The technical details say why.",
       "appimage_not_writable": "Your account cannot write to the AppImage’s folder, so the file cannot be replaced. Nothing was changed.",
@@ -4735,7 +4735,7 @@
     "failureShort": {
       "update_download_failed": "download failed",
       "update_checksum_mismatch": "checksum does not match",
-      "update_cancelled": "password window closed",
+      "update_cancelled": "rights request declined",
       "update_not_authorized": "rights not granted",
       "update_install_failed": "installation failed",
       "update_no_asset": "no file for this system",

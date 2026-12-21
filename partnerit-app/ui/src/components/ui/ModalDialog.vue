@@ -43,8 +43,23 @@ let stopWatching: (() => void) | null = null
 onMounted(() => {
   const d = el.value!
   opener = document.activeElement
-  if (typeof d.showModal === 'function') d.showModal()
-  else d.setAttribute('open', '')
+  if (typeof d.showModal === 'function') {
+    // showModal refuses (InvalidStateError) a dialog in a state it cannot open from; a dialog that is mounted but not
+    // shown would leave its question set and invisible (job-4sh4). Tried once more after the next frame, then shown
+    // without the modal layer rather than not at all.
+    try {
+      d.showModal()
+    } catch {
+      requestAnimationFrame(() => {
+        if (!d.isConnected || d.open) return
+        try {
+          d.showModal()
+        } catch {
+          d.setAttribute('open', '')
+        }
+      })
+    }
+  } else d.setAttribute('open', '')
   stopWatching = watchScrollEnds(d)
 })
 

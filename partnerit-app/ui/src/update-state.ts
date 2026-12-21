@@ -77,6 +77,10 @@ export const updates = reactive({
   /** The progress of the update that runs now (null when none runs). */
   progress: null as UpdateProgress | null,
   dialog: null as UpdateDialog | null,
+  /** Counts the person's requests to see a dialog (a click on a version, Show in a notification). The dialogs are keyed
+   *  by it, so each request mounts the dialog anew and opens it as a modal, even when an earlier one was closed by the
+   *  browser while its state stayed set (job-4sh4). */
+  shown: 0,
 })
 
 let started = false
@@ -84,6 +88,17 @@ let started = false
 let hidden: RunDialog | null = null
 /** The answer to the confirmation the window's update waits on. */
 let answer: ((go: boolean) => void) | null = null
+/** The window's update between the click and its outcome (the plan read, the confirmation, the answer to Update). A
+ *  second click meanwhile shows it again instead of starting another. */
+let windowFlow = false
+/** The run dialog of that update while the browser closed it before its outcome (job-4sh4). */
+let parked: RunDialog | null = null
+
+/** Shows `d` as the answer to a request of the person: a dialog mounted anew. */
+function show(d: UpdateDialog): void {
+  updates.shown++
+  updates.dialog = d
+}
 
 /** Reads the status and listens for the check's answer and the progress. Once per page; a failure leaves `unknown`. */
 export async function initUpdates(): Promise<void> {
@@ -130,27 +145,49 @@ export function coreActionable(core: string | null | undefined): boolean {
 /** The click on the window's version: the run dialog (its confirmation), or why the update cannot start. */
 export async function openWindowUpdate(): Promise<void> {
   const s = updates.status
+  // The version is offered as a button only once the status has come.
   if (!s) return
+  // The update is already between its click and its outcome: its dialog again, as it is now.
+  if (windowFlow) {
+    const now = updates.dialog ?? parked
+    parked = null
+    return show(now ?? { kind: 'run', target: 'window', step: 'loading', from: s.window.version, to: s.latest })
+  }
   // An update runs: the dialog shows its progress again.
   if (running()) {
-    updates.dialog = hidden ?? { kind: 'run', target: updates.progress?.target ?? 'window', step: 'running', to: s.latest }
+    show(hidden ?? { kind: 'run', target: updates.progress?.target ?? 'window', step: 'running', to: s.latest })
     return
   }
   const w = s.window
   if (!w.can_update && w.method !== 'terminal' && w.blocked) {
-    updates.dialog = { kind: 'run', target: 'window', step: 'blocked', from: w.version, to: s.latest, method: w.method, blocked: w.blocked }
+    show({ kind: 'run', target: 'window', step: 'blocked', from: w.version, to: s.latest, method: w.method, blocked: w.blocked })
     return
   }
+  updates.shown++
   await runWindowUpdate()
 }
 
 async function runWindowUpdate(): Promise<void> {
+  if (windowFlow) return
+  windowFlow = true
+  parked = null
   updates.dialog = { kind: 'run', target: 'window', step: 'loading', from: updates.status?.window.version, to: updates.status?.latest }
-  const outcome = await updateWindow({ confirm, showCommand: (command) => (updates.dialog = { kind: 'command', command, core: null }) })
-  const d = updates.dialog
+  let outcome: Awaited<ReturnType<typeof updateWindow>>
+  try {
+    outcome = await updateWindow({ confirm, showCommand: (command) => (updates.dialog = { kind: 'command', command, core: null }) })
+  } finally {
+    windowFlow = false
+  }
+  // A dialog the browser closed before the outcome: a failure is shown in it again; a running update stays hidden, as
+  // after Hide, and the status bar opens it.
+  // (`parked` is read through a cast: TypeScript keeps it narrowed to the null set above, across the await.)
+  const away = updates.dialog ? null : (parked as RunDialog | null)
+  const d = updates.dialog ?? away
+  parked = null
   switch (outcome.outcome) {
     case 'running':
-      if (d?.kind === 'run') updates.dialog = { ...d, step: 'running' }
+      if (away) hidden = { ...away, step: 'running' }
+      else if (d?.kind === 'run') updates.dialog = { ...d, step: 'running' }
       // The progress of a run that has only just started: no step is known yet.
       if (!updates.progress || ['done', 'failed'].includes(updates.progress.phase)) updates.progress = { target: 'window', phase: 'downloading' }
       break
@@ -169,6 +206,20 @@ async function runWindowUpdate(): Promise<void> {
   }
 }
 
+/** The browser closed a dialog by itself, without a cancel the page could stop (in Chromium, Escape with no click or
+ *  key since the dialog opened). The state follows, so that no dialog stays set while none is shown, which made the
+ *  next click on the version open nothing (job-4sh4): a confirmation counts as Cancel; while the window's answer is on
+ *  its way the dialog is put aside, and its outcome, or the next click, shows it again. */
+export function dialogDismissed(): void {
+  const d = updates.dialog
+  if (d?.kind === 'run' && (d.step === 'loading' || d.step === 'starting')) {
+    parked = d
+    updates.dialog = null
+    return
+  }
+  closeDialog()
+}
+
 /** The run dialog of a failure the window answered at once; `update_unavailable` names why in its data. */
 function failedDialog(d: UpdateDialog | null, target: RunTarget, code: string, data: unknown): RunDialog {
   const base: RunDialog = d?.kind === 'run' ? d : { kind: 'run', target, step: 'failed', to: updates.status?.latest }
@@ -179,6 +230,7 @@ function failedDialog(d: UpdateDialog | null, target: RunTarget, code: string, d
 
 /** The confirmation `updateWindow` waits on: the plan is shown, and Update or Cancel answers. */
 function confirm(plan: UpdatePlan): Promise<boolean> {
+  parked = null
   updates.dialog = {
     kind: 'run',
     target: 'window',
@@ -234,6 +286,7 @@ export function closeDialog(): void {
 
 /** The click on a core's update (the menu of cores, the screen of a failed link). */
 export function openCoreUpdate(part: CorePart): void {
+  updates.shown++
   // The local core's own package update ends its terminals and agents: asked first, as the window's update is.
   if (part.method === 'package' || part.method === 'package_file') {
     updates.dialog = {
@@ -320,7 +373,7 @@ function onProgress(p: UpdateProgress): void {
     else {
       const shown: RunDialog = { ...(was ?? { kind: 'run', target: p.target, to: updates.status?.latest }), step: 'failed', failure }
       notify(
-        { key: 'update-failed', tone: 'danger', icon: 'alert', title: updateTexts.failedTitle(p.target), action: { label: updateTexts.show, run: () => (updates.dialog = shown), testid: 'toast-update-failed-show' }, testid: 'toast-update-failed' },
+        { key: 'update-failed', tone: 'danger', icon: 'alert', title: updateTexts.failedTitle(p.target), action: { label: updateTexts.show, run: () => show(shown), testid: 'toast-update-failed-show' }, testid: 'toast-update-failed' },
         'assertive',
       )
     }
