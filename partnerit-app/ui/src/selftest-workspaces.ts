@@ -141,7 +141,9 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     ;(await waitFor('the button to choose a system', () => visible('kb-choose-system'), 5000)).click()
     await waitFor('the question', () => byId('host-dialog'), 5000)
     await waitFor('the answer of the server', () => !['', 'looking'].includes(byId('host-dialog')?.dataset.lookup ?? ''), 20000)
-    byId('host-choice-existing')!.click()
+    // The lookup may be known before the workstation's own systems are read (a host that waits brings its answer along):
+    // the choices appear when they are.
+    ;(await waitFor('the choice of an existing system', () => byId('host-choice-existing'), 10000)).click()
     choose('host-system-existing', id.b)
     byId('host-submit')!.click()
     await waitFor('the question to close', () => !byId('host-dialog'), 10000)

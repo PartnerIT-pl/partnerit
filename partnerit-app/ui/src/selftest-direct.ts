@@ -415,7 +415,14 @@ export async function directCase(k: DirectKit): Promise<void> {
 
   await step('Connect on the web way opens the panel in a tab of the window; "Open in your browser" is offered and returns the address', async () => {
     await openConnectFromRow('web')
-    if (!shown(byId('connect-external'))) throw new Error('"Open in your browser" is not offered for the local core')
+    // The dialog chooses its core once the window has read the core remembered for the host (a call of its own, which
+    // may answer after the ways in): the button for the local core is decided by that choice.
+    await waitFor('the dialog to choose its core', () => byId('connect-dialog')?.dataset.core, 10000)
+    if (!shown(byId('connect-external'))) {
+      const cores = await invoke<{ cores: { id: string; transport: string; link?: { state?: string } | null }[] }>('cores_list')
+      const select = byId('connect-core') as HTMLSelectElement | null
+      throw new Error(`"Open in your browser" is not offered for the local core (the dialog chose "${byId('connect-dialog')?.dataset.core}"; core line "${byId('connect-core-line')?.textContent?.trim() ?? ''}", the select ${select ? `"${select.value}" of ${[...select.options].map((o) => o.value)}` : 'none'}; cores ${cores.cores.map((c) => `${c.id}/${c.transport}/${c.link?.state ?? '-'}`).join(', ')}; button ${byId('connect-external') ? 'hidden' : 'absent'})`)
+    }
     const external = await invoke<{ url: string }>('web_open_external', { hostId, entry: entryOf('web')!.dataset.id })
     if (bare(external.url) !== webUrl) throw new Error(`web_open_external answered ${external.url}, expected ${webUrl}`)
     // The window checks the address again before it starts a browser: a bad scheme is refused (and no browser is started here).

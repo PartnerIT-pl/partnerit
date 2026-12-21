@@ -283,7 +283,7 @@ function ask(): void {
 
 <template>
   <ModalDialog labelledby="connect-title" describedby="connect-hint" :under="questionCovers" @cancel="dismiss()" @dismissed="dismissed()">
-    <form class="modal-body connect-dialog" data-testid="connect-dialog" :data-host="hostId" :data-state="attempt ? 'connecting' : 'form'" novalidate @submit.prevent="connect()">
+    <form class="modal-body connect-dialog" data-testid="connect-dialog" :data-host="hostId" :data-core="core ?? ''" :data-state="attempt ? 'connecting' : 'form'" novalidate @submit.prevent="connect()">
       <ConnectProgress v-if="attempt && request" :attempt="attempt" :request="request" :stuck="stuck" @stop="stop()" />
       <template v-else>
       <div class="modal-head">
