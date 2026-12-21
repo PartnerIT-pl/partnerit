@@ -49,6 +49,11 @@
 # files unsigned: sign them and run the workflow later (see README, "Installing from the package repositories").
 # Pre-releases do not enter the repositories.
 #
+# Signed checksum files (job-s3lf): every checksum file of a release has a detached signature <file>.asc by the same project
+# key (scripts/sign-sums.sh), which the window checks before an update trusts the file. The workflow job "sign checksums"
+# signs the SHA256SUMS-<x> files once every job that writes them has finished; with --publish --local this script signs
+# its own SHA256SUMS after writing it, and reports "checksum signature" as a known blocker (exit code 4) without the key.
+#
 # The server image is built and pushed by the workflow with its own GITHUB_TOKEN (linux/amd64 and linux/arm64, :latest only for a
 # version without a pre-release part); this machine only builds it (host platform, not pushed) without --publish.
 #
@@ -603,6 +608,7 @@ watch_remote() {
     case "$name" in
       build\ *) what="window+core ${name#build }" ;;
       image\ *) what="server image (${name#image })" ;;
+      sign\ *) what="checksum signatures (${name#sign })" ;;
       *) continue ;;
     esac
     case "$conclusion" in
@@ -610,7 +616,7 @@ watch_remote() {
       skipped) ;;
       *) record "$what (workflow)" FAILED "$conclusion; see gh run view $RUN_ID --log-failed" ;;
     esac
-  done < <(gh run view "$RUN_ID" --repo "$REPO" --json jobs --jq '.jobs[] | select(.name | startswith("build ") or startswith("image ")) | [.name, .conclusion] | @tsv')
+  done < <(gh run view "$RUN_ID" --repo "$REPO" --json jobs --jq '.jobs[] | select(.name | startswith("build ") or startswith("image ") or startswith("sign ")) | [.name, .conclusion] | @tsv')
   if [ "$publish" = 0 ]; then
     gh run download "$RUN_ID" --repo "$REPO" --dir "$OUT" >/dev/null 2>&1 && echo "  workflow artifacts downloaded to ${OUT#"$ROOT"/}/"
   fi
@@ -719,6 +725,22 @@ sign_local_rpms() {
   if [ "$dry" = 1 ] || compgen -G "$OUT/*.pkg.tar.zst" >/dev/null; then step "$ROOT/scripts/arch.sh" sign "$OUT"; fi
 }
 
+# SHA256SUMS of the files built here gets its detached signature SHA256SUMS.asc with the project key (job-s3lf), after it is
+# written from the final bytes and before the upload. The workflow job "sign checksums" signs the SHA256SUMS-<x> files of
+# the run the same way (scripts/sign-sums.sh). Without the key the file goes out unsigned and the release reports it as a
+# known blocker: the window refuses to update from a checksum file without a signature.
+sign_checksums() {
+  if [ "$dry" = 1 ]; then echo "  + scripts/sign-sums.sh ${OUT#"$ROOT"/}/SHA256SUMS"; return 0; fi
+  [ -f "$OUT/SHA256SUMS" ] || return 0
+  rm -f "$OUT/SHA256SUMS.asc"
+  if ! have_signing_key; then
+    record "checksum signature" BLOCKED "PARTNERIT_GPG_PRIVATE_KEY is not set, so SHA256SUMS was published without SHA256SUMS.asc; sign it with scripts/sign-sums.sh and upload the .asc to the release $version"
+    echo "  PARTNERIT_GPG_PRIVATE_KEY is not set: SHA256SUMS is published unsigned" >&2
+    return 0
+  fi
+  if "$ROOT/scripts/sign-sums.sh" "$OUT/SHA256SUMS"; then record "checksum signature" OK "SHA256SUMS.asc"; else record "checksum signature" FAILED "scripts/sign-sums.sh failed; see the output above"; fi
+}
+
 # Adds the version to the DNF and APT repositories: the workflow repos.yml downloads the release's rpm and deb files, signs
 # the indexes and publishes them (GitHub Pages and the release "apt"). Runs after every file of the release is uploaded.
 update_repositories() {
@@ -759,6 +781,7 @@ publish_all() {
   # hold files of an earlier attempt at this version (a development build's artifacts, unsigned rpm files): they must neither
   # land in SHA256SUMS (in v0.2.4 it named two rpm files by their unsigned hashes) nor be uploaded over the workflow's own files.
   [ "$build_here" = 0 ] || checksums
+  [ "$build_here" = 0 ] || sign_checksums
   local assets=() f
   if [ "$dry" = 0 ]; then
     if [ "$build_here" = 1 ]; then for f in "$OUT"/*; do [ -f "$f" ] && assets+=("$f"); done; fi

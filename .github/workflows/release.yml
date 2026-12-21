@@ -32,6 +32,10 @@
 # "build linux", signed there like the rpm files); the job "arch-aarch64" does the same for the arm64 .deb files, because the archlinux image has no arm64 build.
 # The pacman repositories are added by repos.yml (the release assets arch-x86_64 and arch-aarch64).
 #
+# Checksum files: each system's job writes SHA256SUMS-<os> (scripts/checksums.sh), arch-aarch64 adds its packages to
+# SHA256SUMS-linux-arm64 and "image publish" writes SHA256SUMS-server; the job "sign checksums" then signs every one with the
+# project key (SHA256SUMS-<x>.asc, scripts/sign-sums.sh), which the window checks before it trusts an update's download.
+#
 # Windows builds the window as one NSIS installer (PartnerIT_<v>_x64-setup.exe) with the optional component "PartnerIT core on
 # this computer" (packaging/windows/installer.nsi, which is the NSIS template of the bundler of the pinned Tauri CLI with that
 # component added), and the core as a .zip with the program and bd, for a jumphost. The matrix entry's
@@ -439,6 +443,46 @@ jobs:
             sleep 30
           done
           gh release upload "$VERSION" --clobber -- *
+
+  # Every checksum file of the release gets a detached signature with the project key, SHA256SUMS-<x>.asc (job-s3lf): the
+  # window verifies SHA256SUMS-<system> with the public key compiled into it before it trusts a line (src/updates/signature.rs).
+  # Signed here, once, after every job that writes or rewrites a checksum file has finished (the build jobs write
+  # SHA256SUMS-<os>, arch-aarch64 rewrites SHA256SUMS-linux-arm64, image publish writes SHA256SUMS-server), so no file
+  # changes after its signature; a re-run of one of those jobs re-runs this one too (it depends on them). Runs whatever
+  # they concluded (!cancelled()): what a failed system left out has no checksum file to sign. On an ubuntu runner, so
+  # only gpg is needed (scripts/sign-sums.sh). The job's name starts with "sign ", which scripts/release.sh reports.
+  sign-checksums:
+    name: sign checksums
+    needs: [plan, build-linux, build-linux-arm64, build-windows, build-macos, arch-aarch64, image-publish]
+    if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      PARTNERIT_GPG_PRIVATE_KEY: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
+      PARTNERIT_GPG_PASSPHRASE: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      # The file SHA256SUMS (no suffix) is written and signed by scripts/release.sh --local on the release machine, not here.
+      - name: Sign and upload the signatures
+        run: |
+          set -eu
+          if [ -z "$PARTNERIT_GPG_PRIVATE_KEY" ]; then
+            echo "::error::PARTNERIT_GPG_PRIVATE_KEY is not set: the checksum files are not signed, and the window refuses to update to this release (update_signature_missing)"
+            exit 1
+          fi
+          mkdir sums
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir sums --pattern 'SHA256SUMS-*' || true
+          rm -f sums/*.asc
+          files=(sums/SHA256SUMS-*)
+          [ -e "${files[0]}" ] || { echo "::warning::no checksum file on the release $VERSION: nothing to sign"; exit 0; }
+          scripts/sign-sums.sh "${files[@]}"
+          gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber -- sums/*.asc
 
   # The DNF and APT indexes need the rpm and deb files and the Arch packages, so this waits for the two Linux build jobs and
   # arch-aarch64, not for Windows and macOS (!cancelled(): one system's failure must not leave the Linux packages out of

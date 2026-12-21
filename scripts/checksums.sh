@@ -19,6 +19,8 @@
 #                         the files of that system built by the workflow release.yml; SHA256SUMS-linux-arm64 also holds the
 #                         aarch64 Arch packages, which the workflow job arch-aarch64 adds after it made them (merge)
 # The rolling releases "apt", "arch-x86_64" and "arch-aarch64" carry signed indexes of their own and get no checksum file.
+# Each checksum file has a detached signature <name>.asc with the project key (scripts/sign-sums.sh); the names start with
+# SHA256SUMS, so write and verify leave them out like the checksum files themselves.
 set -euo pipefail
 
 die() { echo "checksums.sh: $*" >&2; exit 1; }
