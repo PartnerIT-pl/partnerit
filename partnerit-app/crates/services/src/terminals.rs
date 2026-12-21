@@ -510,8 +510,10 @@ pub async fn terminal_resize(manager: &Manager, id: String, cols: u16, rows: u16
 /// Ends the terminal's program if it is still running and forgets the terminal. The terminal of an agent launch ends
 /// its launch first (the program is killed, then the launch's credentials stop working and its directory is removed);
 /// `programs` is the person's decision about the programs on the agent's display session (`display/programs.rs`).
-pub async fn terminal_close(manager: &Manager, services: &Arc<crate::services::Services>, id: String, programs: Option<crate::display::programs::Decision>) -> Result<(), ApiError> {
-    services.close_agent_terminal(&id, programs).await;
+/// `tab` is false when the person ends an agent whose terminal has no tab in the window (the window was closed and
+/// opened again: the Sessions panel's End); the terminal goes the same way, only the audit's reason differs.
+pub async fn terminal_close(manager: &Manager, services: &Arc<crate::services::Services>, id: String, programs: Option<crate::display::programs::Decision>, tab: bool) -> Result<(), ApiError> {
+    services.close_agent_terminal(&id, programs, tab).await;
     let core = manager.core_now()?;
     // The tab of an SSH session's view: forget the view, leave the session's terminal alone.
     if core.remove(&id).is_some_and(|t| t.view_of.is_some()) {

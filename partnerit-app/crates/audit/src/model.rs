@@ -234,7 +234,7 @@ pub enum Event {
         cli: String,
         /// Whether it ran guarded.
         guarded: bool,
-        /// Who or what ended it (`program_ended`, `tab_closed`, `session_ended`, `start_failed`).
+        /// Who or what ended it (`program_ended`, `tab_closed`, `person_ended`, `session_ended`, `start_failed`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ended_by: Option<String>,
         /// The terminal core's word for how the program ended, when known (free text, redacted).

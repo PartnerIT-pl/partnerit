@@ -38,6 +38,10 @@ pub enum EndedBy {
     ProgramEnded,
     /// The user closed the launch's tab.
     TabClosed,
+    /// The person ended the launch while it had no tab: the window was closed and opened again, the core kept the agent
+    /// running, and the person ended it from the Sessions panel (job-48yx). Not `TabClosed`, so the audit does not say
+    /// that a tab was closed.
+    PersonEnded,
     /// The login ended or the window closed.
     SessionEnded,
     /// The start failed after the launch was registered.
@@ -50,6 +54,7 @@ impl EndedBy {
         match self {
             EndedBy::ProgramEnded => "program_ended",
             EndedBy::TabClosed => "tab_closed",
+            EndedBy::PersonEnded => "person_ended",
             EndedBy::SessionEnded => "session_ended",
             EndedBy::StartFailed => "start_failed",
         }

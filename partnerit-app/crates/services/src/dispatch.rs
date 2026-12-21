@@ -358,12 +358,19 @@ impl Commands {
                     /// The person's decision about the programs on the display session of an agent's terminal.
                     #[serde(default)]
                     programs: Option<display::programs::Decision>,
+                    /// False: the person ends an agent whose terminal has no tab (the Sessions panel's End, job-48yx).
+                    #[serde(default = "yes")]
+                    tab: bool,
+                }
+                fn yes() -> bool {
+                    true
                 }
                 let a: A = args(raw)?;
-                if a.programs.is_some() && link.is_none() {
+                // Both are the person's own acts in the window.
+                if (a.programs.is_some() || !a.tab) && link.is_none() {
                     return Err(ApiError::new("window_only"));
                 }
-                done(terminals::terminal_close(m, s, a.id, a.programs).await)
+                done(terminals::terminal_close(m, s, a.id, a.programs, a.tab).await)
             }
             "terminal_list" => done(terminals::terminal_list(m).await),
 

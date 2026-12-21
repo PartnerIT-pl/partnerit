@@ -1090,17 +1090,18 @@ impl Agents {
         self.end_display(l, how.by, programs).await;
     }
 
-    /// The tab of `terminal` is closing: its launch ends and is forgotten. False when the terminal is not an agent's.
+    /// The tab of `terminal` is closing, or the person ends a launch that has no tab (`by` is then
+    /// [`EndedBy::PersonEnded`]): its launch ends and is forgotten. False when the terminal is not an agent's.
     /// `programs` is the person's decision about the programs on its display session; without one they go on and the
     /// person is asked.
-    pub async fn close_terminal(&self, terminal: &str, programs: Option<Decision>) -> bool {
+    pub async fn close_terminal(&self, terminal: &str, programs: Option<Decision>, by: EndedBy) -> bool {
         let found = {
             let mut map = lock(&self.launches);
             let key = map.iter().find(|(_, l)| l.terminal == terminal).map(|(k, _)| *k);
             key.and_then(|k| map.remove(&k))
         };
         let Some(l) = found else { return false };
-        self.end(&l, &LaunchEnd::by(EndedBy::TabClosed), programs).await;
+        self.end(&l, &LaunchEnd::by(by), programs).await;
         self.emit();
         true
     }

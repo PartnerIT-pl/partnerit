@@ -18,6 +18,9 @@ export interface Tab {
   session: TerminalSession
   /** Set for the tab of an agent launch: its CLI. */
   agent?: AgentCli
+  /** Set for an agent tab opened again on a launch that ran on without one (agent-reopen.ts): its terminal, known
+   *  before the session has started. */
+  reopened?: string
   /** Set for the view of an SSH session: the session's name. */
   view?: string
   /** Set for the person's own SSH session (design direct-connect.md 6.2): its name once the core named it, and the host
@@ -244,6 +247,41 @@ export function openAgentTab(
   workspace.tabs.push(tab)
   workspace.activeKey = key
   return tab
+}
+
+/**
+ * A tab on the terminal of agent launch `terminal` that runs in `core` with no tab (agent-reopen.ts): the window was
+ * closed and opened again. It is an agent's tab like the one its start made: the guard bar, the approvals and closing it
+ * (which ends the launch) work the same. `opener` sizes the terminal and returns its id.
+ */
+export function openRunningAgentTab(cli: AgentCli, terminal: string, core: string | null, opener: (cols: number, rows: number) => Promise<{ id: string }>): Tab {
+  const key = nextKey++
+  const tab: Tab = markRaw({ key, number: key, session: new TerminalSession(opener, core), agent: cli, reopened: terminal })
+  workspace.tabs.push(tab)
+  workspace.activeKey = key
+  return tab
+}
+
+/** The tab of agent terminal `terminal` on `core`, also one that is still opening it again (`reopened`). */
+export function agentTabFor(terminal: string, core: string | null): Tab | undefined {
+  return workspace.tabs.find((t) => (t.session.id === terminal || t.reopened === terminal) && t.session.core === core)
+}
+
+/**
+ * Removes a tab whose terminal could not be shown, leaving the terminal in the core alone: not the person's close, so
+ * an agent's launch goes on (agent-reopen.ts drops a tab it could not open again).
+ */
+export async function dropTab(tab: Tab): Promise<void> {
+  const at = workspace.tabs.indexOf(tab)
+  if (at < 0) return
+  const strip = stripTabs()
+  const place = strip.indexOf(tab)
+  workspace.tabs.splice(at, 1)
+  if (workspace.activeKey === tab.key) {
+    const rest = stripTabs()
+    workspace.activeKey = rest[Math.min(place, rest.length - 1)]?.key ?? null
+  }
+  await tab.session.detach()
 }
 
 /**

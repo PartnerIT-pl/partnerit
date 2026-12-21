@@ -1355,6 +1355,18 @@ async fn the_current_directory_follows_the_hooks_and_a_held_command_is_measured_
         .collect();
     assert_eq!(stopped.len(), 1);
     assert!(stopped[0].get("ended_by").is_none() && stopped[0].get("exit_code").is_none(), "{stopped:?}");
+
+    // The person ended a launch that had no tab (the Sessions panel's End, job-48yx): the record says so, not "tab_closed".
+    let (tabless, _, _) = app.launch("conv-fake-cwd-3", CliKind::Claude);
+    assert!(app.host.end_launch_as(&tabless, &LaunchEnd::by(EndedBy::PersonEnded)).is_some());
+    let ended: Vec<Value> = app
+        .records()
+        .iter()
+        .filter(|r| r.conversation.as_ref().map(|c| c.as_str()) == Some(tabless.as_str()) && r.event.kind() == "agent_stopped")
+        .map(|r| r.event.data())
+        .collect();
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0]["ended_by"], json!("person_ended"), "{ended:?}");
     partnerit_audit::verify(app.dir.path().join("audit.jsonl")).unwrap();
 }
 

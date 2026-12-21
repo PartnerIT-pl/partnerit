@@ -520,11 +520,12 @@ impl Services {
         &self.runtime_dir
     }
 
-    /// The tab of `terminal` is closing: when it is an agent's, its launch ends first.
-    /// `programs` is the person's decision about the programs on its display session.
-    pub async fn close_agent_terminal(&self, terminal: &str, programs: Option<crate::display::programs::Decision>) {
+    /// The tab of `terminal` is closing (`tab`), or the person ends the agent of a terminal that has no tab: when it is an
+    /// agent's, its launch ends first. `programs` is the person's decision about the programs on its display session.
+    pub async fn close_agent_terminal(&self, terminal: &str, programs: Option<crate::display::programs::Decision>, tab: bool) {
+        let by = if tab { partnerit_mcp::EndedBy::TabClosed } else { partnerit_mcp::EndedBy::PersonEnded };
         if let Some(r) = self.running() {
-            r.agents.close_terminal(terminal, programs).await;
+            r.agents.close_terminal(terminal, programs, by).await;
         }
     }
 

@@ -100,6 +100,8 @@ fn the_original_reaches_the_window_alone_and_the_redacted_excerpt_is_stored_and_
     // Nor does it answer for the person what becomes of an agent's programs (`display/programs.rs`).
     assert_eq!(call(None, "display_programs_decide", json!({ "name": "display-x", "decision": "keep" })).unwrap_err(), "window_only");
     assert_eq!(call(None, "terminal_close", json!({ "id": "t", "programs": "end" })).unwrap_err(), "window_only");
+    // Nor ends an agent as the person does from the Sessions panel (job-48yx): that end is audited as the person's.
+    assert_eq!(call(None, "terminal_close", json!({ "id": "t", "tab": false })).unwrap_err(), "window_only");
     let tools: Vec<String> = r.host.registry().specs().into_iter().map(|s| s.name).collect();
     assert!(!tools.is_empty() && tools.iter().all(|t| !COMMANDS.contains(&t.as_str()) && !t.contains("incident") && !t.contains("evidence")), "{tools:?}");
 

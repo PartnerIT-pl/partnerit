@@ -504,6 +504,16 @@ export class TerminalSession {
     else await api.close(id, this.core).catch(() => {})
   }
 
+  /**
+   * Releases the view and leaves the terminal in the core as it is: nothing is closed. For a tab the page made on a
+   * terminal that is not its own to end (an agent's tab opened again that could not be shown, agent-reopen.ts). Called
+   * once the start has finished; a start still running would close the terminal it opens (`start`).
+   */
+  async detach(): Promise<void> {
+    this.id = null
+    await this.dispose(false)
+  }
+
   // ---- bytes from Rust
 
   private onMessage(m: StreamMessage): void {
