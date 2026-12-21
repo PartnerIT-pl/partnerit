@@ -8,6 +8,7 @@ import { markRaw, reactive } from 'vue'
 import { TOKENS_CHANGED_EVENT } from './desktop-theme'
 import { CopyGate, parseOsc52, writeClipboard } from './terminal-clipboard'
 import { closeByPerson } from './undelivered-closes'
+import { cleanProgramTitle } from './session-title'
 import { api, asApiError, Channel, shownCore, type ApiError, type OpenRequest, type StreamMessage } from './api'
 
 export interface CloseInfo {
@@ -202,6 +203,12 @@ export class TerminalSession {
    * (`sizeFrozen`) does not reflow, so its host scrolls (TerminalPanel.vue).
    */
   readonly extent = reactive({ overflows: false })
+  /**
+   * The title the program in the terminal gives it (OSC 0 or 2), cleaned (session-title.ts); '' until it sets one or
+   * after it sets an empty one. It stays when the program ends, so an ended tab keeps the name it was known by. The
+   * core's repaint carries the title, so a terminal attached again gets it back.
+   */
+  readonly program = reactive({ title: '' })
   /** The core's address of the terminal, once it is open. */
   id: string | null = null
   /** The core the terminal is opened on (its id on the list of cores): the active core when the tab was made, unless
@@ -276,6 +283,9 @@ export class TerminalSession {
     this.term.loadAddon(new Unicode11Addon())
     this.term.unicode.activeVersion = '11'
     this.term.attachCustomKeyEventHandler((ev) => this.keyEvent(ev))
+    this.term.onTitleChange((title) => {
+      this.program.title = cleanProgramTitle(title)
+    })
     // OSC 52, a program's copy to the clipboard. Always `true`: the sequence is ours, no other handler takes it.
     this.term.parser.registerOscHandler(52, (data) => {
       this.copyFromProgram(data)

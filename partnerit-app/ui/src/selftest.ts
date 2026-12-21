@@ -717,7 +717,9 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const hold = await oneHold(false)
       hold.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')!.click()
       await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count') && !byId('bar-approvals-count'))
-      byId('approvals-close')!.click()
+      // The person decided the last held command: the panel closes by itself and the keyboard leaves it (job-9sdo).
+      await waitFor('the panel to close by itself', () => !services.panelOpen && !byId('approvals-panel')?.getClientRects().length, 3000)
+      if (byId('approvals-panel')?.contains(document.activeElement)) throw new Error('the keyboard stayed in the closed panel')
       const repeat = await run(`rm -rf ${dir}`, held)
       if (!repeat.r.is_error || !/cancel/i.test(repeat.r.text)) throw new Error(`the repeat returned: ${repeat.r.text.slice(0, 300)}`)
       const { v } = await run(`test -d ${dir} && echo STILL_THERE`)
@@ -733,7 +735,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const hold = await oneHold(true)
       await checkHold(hold, 7, targetHost(target))
       hold.querySelector<HTMLButtonElement>('[data-testid=hold-approve]')!.click()
-      await waitFor('the panel to be empty', () => byId('approvals-none'))
+      await waitFor('the panel to be empty and closed', () => byId('approvals-none') && !services.panelOpen)
       const repeat = await run(`rm -rf ${dir}`, held)
       if (repeat.r.is_error) throw new Error(`the approved repeat failed: ${repeat.r.text.slice(0, 300)}`)
       const { v: gone } = await run(`test -e ${dir} || echo GONE`)
@@ -1822,7 +1824,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       await closeTab((await firstTabRunning()).key)
       guarded = await startThroughForm('claude', `${workdir}/guarded`, true)
       await agentRunning(guarded)
-      const titled = tr('agent.tabTitle', { folder: 'guarded', cli: tr('agent.cli.claude') })
+      const titled = tr('agent.tabTitle', { name: 'guarded', cli: tr('agent.cli.claude') })
       await waitFor('the tab named after its folder and its CLI', () => tabTitle(guarded) === titled, 3000)
       const tools = await waitFor('the tool list in the terminal', () => {
         const lines = bufferLines(guarded.session.term)

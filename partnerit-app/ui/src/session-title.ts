@@ -49,5 +49,31 @@ export function namedWithAddress(name: string, s: SessionRow | undefined, all: S
 export function agentTitle(t: T, cli: string, directory: string | null | undefined): string {
   const name = t(`agent.cli.${cli}`)
   const folder = directory?.split(/[\\/]/).filter(Boolean).pop()
-  return folder ? t('agent.tabTitle', { folder, cli: name }) : name
+  return folder ? t('agent.tabTitle', { name: folder, cli: name }) : name
+}
+
+/** The longest program title kept, in characters; the tab strip shortens it further and its tooltip has it whole. */
+const TITLE_MAX = 80
+
+/**
+ * The title a program gives its terminal (OSC 0 or 2), fit to be shown: control, format and bidirectional characters
+ * removed (a title must not reorder or hide the text around it), whitespace collapsed, the marks before the words
+ * dropped (Claude Code puts a spinner or a star before its summary, which would make the tab flicker), cut to
+ * `TITLE_MAX`. '' when nothing is left.
+ */
+export function cleanProgramTitle(raw: string): string {
+  const text = raw
+    .replace(/[\p{Cf}]/gu, '')
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ')
+    .replace(/^[\p{So}\p{Sk}\p{Co} ]+/u, '')
+    .trim()
+  const chars = [...text]
+  return chars.length > TITLE_MAX ? `${chars.slice(0, TITLE_MAX - 1).join('').trimEnd()}…` : text
+}
+
+/** The program's title as the agent's name, or null when it has none or it says no more than the CLI's own name. */
+export function agentProgramTitle(t: T, cli: string, title: string | null | undefined): string | null {
+  if (!title) return null
+  const plainTitle = title.toLowerCase()
+  return plainTitle === cli.toLowerCase() || plainTitle === t(`agent.cli.${cli}`).toLowerCase() ? null : title
 }

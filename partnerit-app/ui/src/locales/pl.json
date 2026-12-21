@@ -738,7 +738,7 @@
       "noDisplay": "Nie można pokazywać programów z interfejsem graficznym: {detail}",
       "opencodeDenyPolicy": "Plik konfiguracji OpenCode projektu {path} ma regułę, która zabrania {action} dla {resource}, a to wyłączyłoby strażnika aplikacji. To uruchomienie nie wczytuje konfiguracji OpenCode projektu, więc pomija też jego AGENTS.md, umiejętności, agentów i polecenia."
     },
-    "tabTitle": "{folder} · {cli}"
+    "tabTitle": "{name} · {cli}"
   },
   "sessions": {
     "entry": "Sesje",
@@ -837,8 +837,7 @@
       "web": "Adres, cel, karty",
       "tunnel": "Adres i końce tunelu"
     },
-    "takeBack": "Odbierz agentowi",
-    "agentTab": "karta {tab}"
+    "takeBack": "Odbierz agentowi"
   },
   "audit": {
     "entry": "Audyt",
@@ -3449,7 +3448,6 @@
     "label": {
       "person": "Twoje programy graficzne",
       "agent": "Programy graficzne agenta {agent}",
-      "agentTab": "Programy graficzne agenta {agent}, karta {tab}",
       "other": "Programy graficzne agenta",
       "programsMore": "{names} i jeszcze {n}"
     },
@@ -3758,7 +3756,6 @@
     }
   },
   "person": {
-    "agentTab": "{cli}, karta {tab}",
     "agentUnknown": "Agent",
     "takeBack": "Odbierz",
     "bar": {

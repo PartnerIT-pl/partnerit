@@ -14,6 +14,7 @@ import { AGENT_CLIS, agentChoice, agentClis, cliTone } from './agent-clis'
 import type { AgentCli } from './api'
 import { announce, notify, withdraw } from './notify'
 import { showView } from './panels'
+import { agentTabWords } from './agent-name'
 import { agentsFor } from './services'
 import { activate, openAgentTab, workspace, type Tab } from './workspace'
 import { chosen, hasWorkspaces, reaches, rowById } from './workspace-scope'
@@ -85,8 +86,8 @@ export function newAgentWorkspace(ids: string[]): string {
   return ids.find((id) => rowById(id)) ?? ''
 }
 
-/** "Claude Code, tab 3": how the notifications name the agent. */
-export const agentName = (t: T, cli: AgentCli, tab: Tab) => t('person.agentTab', { cli: t(`agent.cli.${cli}`), tab: tab.number })
+/** "Fix the login form · Claude Code": how the notifications name the agent, as its tab shows it (agent-name.ts). */
+export const agentName = (t: T, cli: AgentCli, tab: Tab) => agentTabWords(t, tab) || t(`agent.cli.${cli}`)
 
 /** The last non-empty lines of the terminal's visible screen. */
 function screenTail(tab: Tab, n = 12): string[] {

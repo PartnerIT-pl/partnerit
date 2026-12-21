@@ -32,8 +32,9 @@ const ENDED_WAIT_MS = 500
 
 // The first hold's Refuse button takes the keyboard when the panel opens. When the list changes while the panel is
 // open, the keyboard moves to it only from inside the panel or from nowhere (the hold that had it was decided): a new
-// hold never takes the keyboard out of a terminal the user is typing in; it is announced instead. With no hold left,
-// the keyboard goes to the panel's heading rather than being lost.
+// hold never takes the keyboard out of a terminal the user is typing in; it is announced instead. With no hold left
+// and the panel still open (the list emptied by itself, below), the keyboard goes to the panel's heading rather than
+// being lost.
 watch(
   () => [services.panelOpen, services.holds.map((h) => itemKey(h.view.core, h.view.id)).join(',')] as const,
   async ([open], before) => {
@@ -41,7 +42,8 @@ watch(
     const opened = !before?.[0]
     await nextTick()
     const panel = document.querySelector<HTMLElement>('[data-testid=approvals-panel]')
-    if (!panel) return
+    // Closed meanwhile by the person's decision on the last hold: the keyboard goes back where it came from instead.
+    if (!panel || !services.panelOpen) return
     const active = document.activeElement
     if (!opened && active && active !== document.body && !panel.contains(active)) return
     const cancel = panel.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')
@@ -66,6 +68,23 @@ watch(
     )
   },
   { immediate: true },
+)
+
+// The person's own decision on the last held command closes the panel: nothing is left in it to decide, and the
+// keyboard goes back to where it was before the panel opened (SidePanel.vue, focus-return.ts). A list emptied by
+// anything else (the agent withdrew the command, its time ran out, another window decided) leaves the panel open on
+// its empty state: the person did not ask for the change, and a panel that vanished by itself would hide what
+// happened; the notification of the hold's end says it (held-ends.ts). A decision that failed keeps the panel open
+// on its error.
+const mine = new Set<string>()
+watch(
+  () => services.holds.map((h) => itemKey(h.view.core, h.view.id)),
+  (now, before) => {
+    const gone = (before ?? []).filter((k) => !now.includes(k))
+    const decidedHere = gone.some((k) => mine.has(k))
+    for (const k of gone) mine.delete(k)
+    if (services.panelOpen && !now.length && decidedHere && !problem.value) closeSide()
+  },
 )
 
 type HoldNote = HoldView['sections'][number]['notes'][number]
@@ -109,9 +128,12 @@ const ORIGIN_ICON = { rdp: 'monitor', vnc: 'monitor', web: 'globe', ssh: 'sessio
 
 async function decide(id: string, decision: 'approve' | 'cancel', core?: string): Promise<void> {
   problem.value = null
+  const key = itemKey(core, id)
+  mine.add(key)
   try {
     await decideHold(id, decision, core)
   } catch (e) {
+    mine.delete(key)
     const error = asApiError(e)
     // Too late: the notification of the hold's end says it, with the command (held-ends.ts); said here only if the core
     // does not tell how the hold ended.

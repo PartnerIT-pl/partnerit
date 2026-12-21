@@ -736,6 +736,9 @@ function writeLater(id: string): void {
     const tab = workspace.tabs.find((t) => t.session.id === id)
     const host = tab?.view ? sessions.find((s) => s.name === tab.view)?.host : undefined
     // An agent CLI asks for bracketed paste once its prompt is up (ask-agent.ts waits for that).
+    // agenttitle=1 (or long): Claude Code names its terminal after its work, behind a spinner mark (OSC 2, agent-name.ts).
+    const own = q.get('agenttitle')
+    if (tab?.agent === 'claude' && own) tab.session.term.write(`\x1b]2;\u2810 ${own === 'long' ? 'Rework the login form validation and its error messages for the customer portal' : 'Fix the login form validation'}\x07`)
     tab?.session.term.write(accessMock.terminalText(id) !== undefined ? accessMock.terminalText(id)! : tab?.view ? F.viewOutput(host ?? tab.view) : `${tab?.agent ? '\x1b[?2004h' : ''}${F.SHELL_OUTPUT}`)
   }, 50)
 }

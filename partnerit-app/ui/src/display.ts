@@ -12,6 +12,7 @@
 // remembered choice of place and the separate window's title.
 import { listen } from '@tauri-apps/api/event'
 import { api, DISPLAY_PLACE_EVENT, type DisplayPlace, type DisplayShown, type DisplayView } from './api'
+import { agentTabWords } from './agent-name'
 import { agentsFor, services } from './services'
 import { closeTab, displayTab, openDesktopTab, startedTabOf, type Tab } from './workspace'
 
@@ -46,14 +47,14 @@ export function emptyDisplayText(t: T, view: DisplayView | undefined): string {
   return agent ? t('display.empty.agent', { agent: t(`agent.cli.${agent.cli}`) }) : t('display.empty.other')
 }
 
-/** Whose programs a display session shows: "Your graphical programs", "Graphical programs of Claude Code, tab 2". */
+/** Whose programs a display session shows: "Your graphical programs", "Graphical programs of demo-site · Claude Code". */
 export function displayOwner(t: T, view: DisplayView | undefined): string {
   if (view?.left) return t('programs.from', { agent: t('audit.who.agent', { cli: t(`agent.cli.${view.left.cli}`), id: view.left.conversation.slice(0, 8) }) })
   if (view?.owner === 'person') return t('display.label.person')
   const agent = agentOfDisplay(view)
   if (!agent) return t('display.label.other')
   const tab = agentTabOfDisplay(view)
-  return tab ? t('display.label.agentTab', { agent: t(`agent.cli.${agent.cli}`), tab: tab.number }) : t('display.label.agent', { agent: t(`agent.cli.${agent.cli}`) })
+  return t('display.label.agent', { agent: (tab && agentTabWords(t, tab)) || t(`agent.cli.${agent.cli}`) })
 }
 
 /**

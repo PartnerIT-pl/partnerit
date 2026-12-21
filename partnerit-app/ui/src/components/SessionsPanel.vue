@@ -73,6 +73,7 @@ import { holderWords } from '../person-text'
 import { controlOf, shellOf, type SessionControl } from '../session-control'
 import { looseQuestions, sessionKey, waitingKeys, waitingSessions } from '../session-wait'
 import { addressBeside, agentTitle, namedWithAddress } from '../session-title'
+import { agentTabName } from '../agent-name'
 import ConnectQuestion from './ConnectQuestion.vue'
 import HandoverQuestion from './HandoverQuestion.vue'
 import HostQuestion from './HostQuestion.vue'
@@ -384,6 +385,11 @@ function endKept(): void {
 }
 
 const agentTabOf = (a: AgentView) => startedTabOf(a.terminal, a.core ?? null)
+/** The agent's name, as its tab shows it (agent-name.ts); without a tab, after the folder it was started in. */
+function agentRowName(a: AgentView): string {
+  const tab = agentTabOf(a)
+  return tab ? agentTabName(t, tab) : agentTitle(t, a.cli, a.directory)
+}
 /** An agent's terminal, in whichever workspace its tab is; the keyboard goes there. */
 function showAgent(a: AgentView): void {
   const tab = agentTabOf(a)
@@ -702,8 +708,7 @@ async function handOver(): Promise<void> {
     <article v-for="a in services.agents" :key="itemKey(a.core, a.terminal)" class="entry agent-row" data-testid="sessions-agent" :data-core="a.core" :data-terminal="a.terminal" :data-ended="a.ended">
       <div class="entry-line">
         <CliMark :cli="a.cli" />
-        <strong data-testid="sessions-agent-name">{{ agentTitle(t, a.cli, a.directory) }}</strong>
-        <span v-if="agentTabOf(a)" class="muted" data-testid="sessions-agent-tab">{{ t('sessions.agentTab', { tab: agentTabOf(a)!.number }) }}</span>
+        <strong data-testid="sessions-agent-name">{{ agentRowName(a) }}</strong>
       </div>
       <!-- The whole path, wrapped: the bar above the agent's terminal shows it on one line and may cut it. -->
       <p class="agent-directory" data-testid="sessions-agent-directory" :data-directory="a.current_directory">

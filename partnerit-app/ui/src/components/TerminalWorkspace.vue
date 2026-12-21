@@ -67,7 +67,8 @@ import { workspaceOf } from '../workspace-text'
 import { askingOf } from '../ssh-questions'
 import { connectUi } from '../access'
 import { waitingKeys } from '../session-wait'
-import { agentTitle, namedWithAddress } from '../session-title'
+import { namedWithAddress } from '../session-title'
+import { agentTabName, agentTitleOf } from '../agent-name'
 import { delegated, heldByPerson, personRow, questionFor, type HandoverQuestion } from '../person-sessions'
 import { MENU_ID } from '../focus-return'
 import { closeTabByPerson, closing } from '../agent-programs'
@@ -92,12 +93,10 @@ onBeforeUnmount(() => uninstall?.())
 const strip = computed(() => stripTabs())
 /** The agent's CLI by its name; for the sentences about the agent itself. */
 const cliName = (tab: AnyTab) => (isDesktop(tab) || !tab.agent ? '' : t(`agent.cli.${tab.agent}`))
-/** An agent's tab is named after the folder it was started in, which tells three tabs of one CLI apart, then the CLI.
- *  The folder is the one of the start, so the name stays while the agent works in others (the tooltip says where). */
-function agentTabTitle(tab: Tab): string {
-  const directory = started(tab) ? (agentOf(tab.session.id, tab.session.core)?.directory ?? endOf(tab)?.directory) : undefined
-  return tab.agent ? agentTitle(t, tab.agent, directory) : ''
-}
+/** An agent's tab is named with the title the agent gives its terminal, a few words about its work; until it gives one,
+ *  after the folder it was started in, then the CLI (agent-name.ts). The folder is the one of the start, so the name
+ *  stays while the agent works in others (the tooltip says where). */
+const agentTabTitle = (tab: Tab): string => agentTabName(t, tab)
 const title = (tab: AnyTab): string =>
   isDesktop(tab)
     ? tab.kind === 'display'
@@ -205,7 +204,9 @@ function tip(tab: AnyTab): string {
   if (end) return agentEndText(t, cliName(tab), end) + core + marks
   if (controlled(tab)) return `${title(tab)}: ${t('rdp.view.userTitle')}${core}${local}`
   const a = started(tab) ? agentOf(tab.session.id, tab.session.core) : undefined
-  return (a ? t('agent.tabTip', { cli: cliName(tab), directory: a.current_directory }) : title(tab)) + (a?.workspace ? `\n${t('workspaces.inline', { names: workspaceOf(t, a.workspace) })}` : '') + core + local + marks
+  // The agent's own title may be cut in the strip: the tooltip has it whole, above where the agent works.
+  const own = !isDesktop(tab) ? agentTitleOf(t, tab) : null
+  return (a ? (own ? `${own}\n` : '') + t('agent.tabTip', { cli: cliName(tab), directory: a.current_directory }) : title(tab)) + (a?.workspace ? `\n${t('workspaces.inline', { names: workspaceOf(t, a.workspace) })}` : '') + core + local + marks
 }
 const tabOf = (el: HTMLElement) => stripTabs().find((x) => String(x.key) === el.dataset.key)
 

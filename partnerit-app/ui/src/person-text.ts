@@ -1,5 +1,6 @@
 // The person's sessions in words (person-sessions.ts): who a conversation is, as the person knows it.
 import type { SessionHolder } from './api'
+import { agentTabWords } from './agent-name'
 import { tabOfTerminal, type Tab } from './workspace'
 import { workspaceOf } from './workspace-text'
 
@@ -8,14 +9,15 @@ type T = (key: string, named?: Record<string, unknown>) => string
 /** The open tab of a conversation's agent on `core`. */
 export const agentTab = (h: SessionHolder | null | undefined, core: string | null | undefined): Tab | undefined => (h?.terminal ? tabOfTerminal(h.terminal, core ?? null) : undefined)
 
-/** A conversation: its CLI with its tab when the tab is open ("Claude Code, tab 3"), else with its short id ("Claude Code
- *  3f2a91bc"), as the audit and the incidents name it (who-text.ts). An agent that works in a workspace says which. */
+/** A conversation: what its tab shows when the tab is open ("Fix the login form · Claude Code", agent-name.ts), else its
+ *  CLI with its short id ("Claude Code 3f2a91bc"), as the audit and the incidents name it (who-text.ts). An agent that
+ *  works in a workspace says which. */
 export function holderWords(t: T, h: SessionHolder | null | undefined, core: string | null | undefined): string {
   if (!h) return t('person.agentUnknown')
   const cli = h.cli ? t(`agent.cli.${h.cli}`) : t('person.agentUnknown')
   const tab = agentTab(h, core)
   const id = h.id.slice(0, 8)
-  const words = tab ? t('person.agentTab', { cli, tab: tab.number }) : h.cli ? t('audit.who.agent', { cli, id }) : t('audit.who.agentUnknown', { id })
+  const words = tab ? agentTabWords(t, tab) || cli : h.cli ? t('audit.who.agent', { cli, id }) : t('audit.who.agentUnknown', { id })
   return h.workspace ? `${words} (${workspaceOf(t, h.workspace)})` : words
 }
 

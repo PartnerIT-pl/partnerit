@@ -738,7 +738,7 @@
       "noDisplay": "Programs with a graphical interface cannot be shown: {detail}",
       "opencodeDenyPolicy": "The project's OpenCode configuration file {path} has a policy that denies {action} for {resource}, which would switch off the application's guard. This launch does not load the project's OpenCode configuration, so its AGENTS.md, skills, agents and commands are left out too."
     },
-    "tabTitle": "{folder} · {cli}"
+    "tabTitle": "{name} · {cli}"
   },
   "sessions": {
     "entry": "Sessions",
@@ -837,8 +837,7 @@
       "web": "Address, purpose, tabs",
       "tunnel": "Address and ends of the tunnel"
     },
-    "takeBack": "Take back from the agent",
-    "agentTab": "tab {tab}"
+    "takeBack": "Take back from the agent"
   },
   "audit": {
     "entry": "Audit",
@@ -3449,7 +3448,6 @@
     "label": {
       "person": "Your graphical programs",
       "agent": "Graphical programs of {agent}",
-      "agentTab": "Graphical programs of {agent}, tab {tab}",
       "other": "Graphical programs of an agent",
       "programsMore": "{names} and {n} more"
     },
@@ -3758,7 +3756,6 @@
     }
   },
   "person": {
-    "agentTab": "{cli}, tab {tab}",
     "agentUnknown": "An agent",
     "takeBack": "Take back",
     "bar": {

@@ -508,7 +508,9 @@ the core runs. Closing the window ends nothing: the core keeps its terminals, se
 "Start agent" (under **+** in the top bar, or Ctrl+Shift+N) starts the CLI in a new tab, with PartnerIT's MCP
 server on a private socket and a launch directory with hooks, instructions and deny rules. The CLI starts
 `partnerit-core mcp-bridge` as its MCP server and `partnerit-core hook-bridge` as its hook command. Each agent tab
-is named after its folder, shows whether the launch is guarded and says plainly when it is not. The window remembers for
+takes the title the agent gives its terminal, mostly a few words about its work (until it gives one, the folder it was
+started in and the CLI); the Sessions panel, the approvals, the audit and the incidents name the agent the same way. The
+tab shows whether the launch is guarded and says plainly when it is not. The window remembers for
 each core the CLI and the directory started last, offers them on the start screen and in the dialog, and says there why
 the choice would not start now, for example because the directory is gone. Closing the tab or logging out ends the agent;
 closing the window does not, because the agent runs in the core. The working directory is the folder `PartnerIT` in
@@ -553,7 +555,8 @@ the cursor, and Tab from the bar above reaches the frame, which scrolls.
 agent's working directory. Only your approval lets the repeated call through, once, for exactly that command,
 conversation and session; a session that changed since the measurement withdraws the approval. When the agent ends,
 its held commands are cancelled. A held command shows as a notification and a count on Approvals; the panel never opens
-by itself, and the keyboard starts on Refuse. Both name the agent and the server. A hold that ends without your decision
+by itself, and the keyboard starts on Refuse. Both name the agent and the server. Once you have decided the last held
+command, the panel closes and the keyboard goes back where it was; a list emptied any other way leaves the panel open. A hold that ends without your decision
 (nobody answered in time, the agent ended, the session changed, another window decided) or before your decision arrived
 leaves a notification with the command and the reason, which stays until you close it.
 
@@ -703,8 +706,8 @@ command ran, was waiting for you or was refused. Still refused: a secret in a no
 terminal, and, on a remote desktop, typed text that is nothing but a secret. Password fields of web pages are yours to fill.
 
 The Incidents view says what was found, where and who saw it, for example "GitHub token in a command on
-web-01.example.test. Claude Code, tab 2 saw it." (an agent is named by its tab, and by the start of its conversation's id
-once the tab is closed). Under it stand the tool and the file or command it worked on, and the lines in which the value
+web-01.example.test. Fix the login form · Claude Code saw it." (an agent is named as its tab is titled, and by its CLI
+and the start of its conversation's id once the tab is closed). Under it stand the tool and the file or command it worked on, and the lines in which the value
 was found, with their numbers and the value marked and readable, so you can tell whether it is a real password and which
 one. You decide "Real secret" or "Not a leak"; each button says what follows. The original lines are only in the core's
 memory and only while the incident is open: they are written nowhere, the server never gets them, and the audit log
