@@ -80,9 +80,9 @@ export function updatesPreview(q: URLSearchParams, activeCore: () => string | nu
   const mismatching = (): Mismatch[] => {
     const n = Number(q.get('updmismatch') ?? 2)
     const all: Mismatch[] = [
-      { core: 'wss:operator@jump.example.test:7443', transport: 'wss', name: 'Jumphost of the operations team', host: 'jump.example.test', version: VERSION },
-      { core: 'ssh:deploy@build-01.example.test', transport: 'ssh', name: 'build-01', host: 'build-01.example.test', version: VERSION },
-      { core: 'wss:User@win11.example.test:7443', transport: 'wss', name: 'Reception computer', host: 'win11.example.test', version: VERSION },
+      { core: 'wss:operator@jump.example.test:7443', transport: 'wss', name: 'Jumphost of the operations team', host: 'jump.example.test', version: VERSION, known: true },
+      { core: 'ssh:deploy@build-01.example.test', transport: 'ssh', name: 'build-01', host: 'build-01.example.test', version: VERSION, known: true },
+      { core: 'wss:User@win11.example.test:7443', transport: 'wss', name: 'Reception computer', host: 'win11.example.test', version: VERSION, known: true },
     ]
     return all.slice(0, n)
   }
