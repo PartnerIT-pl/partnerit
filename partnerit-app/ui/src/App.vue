@@ -30,6 +30,7 @@ import SshLinkPromptDialog from './components/SshLinkPromptDialog.vue'
 import { initSshLink } from './ssh-link'
 import TerminalWorkspace from './components/TerminalWorkspace.vue'
 import UpdateDialogs from './components/UpdateDialogs.vue'
+import WhatsNewDialog from './components/WhatsNewDialog.vue'
 import { initUpdates } from './update-state'
 import LoadingState from './components/ui/LoadingState.vue'
 import Icon from './components/ui/Icon.vue'
@@ -148,6 +149,7 @@ watch(
       closeAgentStart()
       ui.workspacesOpen = false
       ui.shortcutsOpen = false
+      ui.whatsNewOpen = false
       // The settings were opened on the screen that has just gone.
       ui.settingsOpen = false
       clearToasts()
@@ -208,6 +210,8 @@ watch(
   <SettingsDialog v-if="ui.settingsOpen && app.state" @close="ui.settingsOpen = false" />
   <!-- The dialogs of an update: opened from the status bar and from the screen of a failed link (UpdateDialogs.vue). -->
   <UpdateDialogs v-if="app.state" />
+  <!-- The release notes of the window's version, from "What's new?" in the status bar. -->
+  <WhatsNewDialog v-if="ui.whatsNewOpen && app.state?.screen === 'workspace'" @close="ui.whatsNewOpen = false" />
   <!-- The two live regions exist from the start, so what is put in them later is announced (notify.ts). -->
   <div class="visually-hidden" aria-live="polite" data-testid="live-polite">{{ live.polite }}</div>
   <div class="visually-hidden" aria-live="assertive" data-testid="live-assertive">{{ live.assertive }}</div>

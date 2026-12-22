@@ -38,6 +38,12 @@ export function dateTime(value: string | number | Date): string {
   return d ? format({ dateStyle: 'medium', timeStyle: 'short' }).format(d) : String(value)
 }
 
+/** A date without its time ("Dec 22, 2026" / "22 gru 2026"); a string that is not a time stays as it is. */
+export function dateOnly(value: string | number | Date): string {
+  const d = asDate(value)
+  return d ? format({ dateStyle: 'medium' }).format(d) : String(value)
+}
+
 /** The time of day ("2:32 PM" / "14:32"); with its date when it was more than 20 hours ago. */
 export function recentTime(value: string | number | Date): string {
   const d = asDate(value)

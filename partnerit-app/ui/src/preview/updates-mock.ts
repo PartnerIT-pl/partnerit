@@ -20,13 +20,70 @@
 //                         update_download_failed), updcmd=1 with a command to run instead, upddetail=1 with the detail
 //                         unfolded; toast-failed: the failure arrives while the dialog is hidden
 //   updstart=fail|terminal  the window's answer to Update: refused with updfail, or a terminal command for a tab
+//   notes=ready|old|long|empty|loading|offline|not_found|rate_limited|failed  "What's new?" (job-96h4) opened from the
+//                         status bar: the notes in the current format, in the format before it, many of them, none; the
+//                         read that never answers; a failure by its code. notescommits=1 unfolds the list of commits;
+//                         notesopen=0 answers but leaves the dialog for the keyboard checks to open.
+//                         TEMPORARY stand-in of the window's `release_notes` until its command lands.
 import { emit as emitRaw } from '@tauri-apps/api/event'
 import { nextTick } from 'vue'
+import type { ReleaseNotes } from '../api'
 import type { CorePart, InstallInfo, Mismatch, UpdatePlan, UpdateStatus } from '../updates'
 
 const VERSION = '0.2.9'
 const LATEST = '0.3.0'
 const RELEASE_PAGE = `https://github.com/PartnerIT-pl/partnerit/releases/tag/v${LATEST}`
+
+// The notes of a release in the format of .claude/agents/release-notes-writer.md, and in the plain one before it.
+const NOTES_CURRENT = `Cloud systems arrive in the window, with Azure resource groups as systems 🎉 Packages for Linux (rpm, deb, Arch, AppImage) and Windows.
+
+**Update the cores on your jumphosts after the window: a core of 0.2.x does not link with this window.**
+
+Link protocol: 7 (oldest accepted: 7)
+
+## ✨ New
+- **Azure systems**: add a resource group as a system and see its virtual machines as hosts, with their tags.
+- **What's new?** in the status bar shows the notes of the version you run, straight from its GitHub release.
+- **Several groups per system**: a system can belong to \`retail\` and \`warehouse\` at once.
+
+## 🚀 Improved
+- The picture of a desktop or a page tab is back in under 0.2 s when you switch back to it.
+- **Connect** remembers the last way in per host, so a second connection is one key press.
+
+## 🐛 Fixed
+- An agent's terminal no longer loses its last lines below the status line in Claude Code.
+- The password dialog of a VNC session kept the keyboard after it closed; it gives it back now.
+
+## 🔒 Security
+- The window refuses a link to a core whose certificate changed, and says which one. See https://github.com/PartnerIT-pl/partnerit/blob/main/README.md#protection-limits.
+
+## ⚠️ Known issues
+- On Wayland without XWayland the RDP view opens in a window of its own.
+
+## 🧪 Tested
+Window and server tests ran on Linux; the RDP tests on a Windows 11 virtual machine; Azure against a test subscription. The README changed. A security audit ran on the changes since v0.2.10.
+
+<details><summary>Commits since v0.2.10</summary>
+
+- Window: a terminal refitted while its agent starts gives the program its drawn size (dded52b)
+- README: the pre-release version is v0.2.11 (e1c8751)
+- Window: the view log times the first picture after an open or a show (763b415)
+- Window: a desktop or page tab shown again shows its picture (be88315)
+</details>`
+
+const NOTES_OLD = `Direct connections from the workspace, and three new agent programs.
+
+## New
+- Connect to a host straight from the Systems list, without an agent.
+- Codex, OpenCode and Pi start from the agent menu.
+
+## Changed
+- The status bar shows the work mode.
+
+## Fixed
+- A long host name no longer pushes the tab bar out of the window.
+
+**Full Changelog**: https://github.com/PartnerIT-pl/partnerit/compare/v0.2.9...v0.2.10`
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 async function until(f: () => unknown, ms = 4000): Promise<void> {
@@ -151,6 +208,15 @@ export function updatesPreview(q: URLSearchParams, activeCore: () => string | nu
           if (q.get('updstart') === 'fail') return { value: Promise.reject({ code: failCode, data: { detail: 'pkexec: not found' } }) }
           if (method === 'terminal' || q.get('updstart') === 'terminal') return { value: { started: 'terminal', command: COMMANDS.terminal, tab_core: q.get('updstart') === 'terminal' ? undefined : 'local' } }
           return { value: { started: 'running' } }
+        case 'release_notes': {
+          const kind = q.get('notes') ?? 'ready'
+          if (kind === 'loading') return { value: new Promise(() => {}) }
+          if (['offline', 'not_found', 'rate_limited', 'failed'].includes(kind)) return { value: Promise.reject({ code: kind, data: null }) }
+          const version = windowVersion()
+          const body = kind === 'old' ? NOTES_OLD : kind === 'empty' ? '' : kind === 'long' ? NOTES_CURRENT.replace('## 🚀 Improved', `${Array.from({ length: 24 }, (_, i) => `- **Feature ${i + 1}**: a line of what it lets you do, about as long as a real one.`).join('\n')}\n\n## 🚀 Improved`) : NOTES_CURRENT
+          const notes: ReleaseNotes = { version: `v${version}`, name: `PartnerIT v${version}`, body, url: `https://github.com/PartnerIT-pl/partnerit/releases/tag/v${version}`, publishedAt: '2026-12-22T14:05:00Z' }
+          return { value: sleep(120).then(() => notes) }
+        }
         case 'update_core_start':
           return { value: corePart(String(args.onCore)).method === 'package' ? { started: 'running' } : { started: 'terminal', command: COMMANDS.deb, tab_core: String(args.onCore) } }
         default:
@@ -159,6 +225,14 @@ export function updatesPreview(q: URLSearchParams, activeCore: () => string | nu
     },
 
     async scenario(): Promise<void> {
+      if (q.get('notes') && q.get('notesopen') !== '0') {
+        await until(() => document.querySelector('[data-testid=whats-new-entry]'))
+        click('whats-new-entry')
+        await until(() => document.querySelector('[data-testid=whats-new-dialog]:not([data-state=loading])') || q.get('notes') === 'loading')
+        if (q.get('notescommits') === '1') document.querySelector<HTMLDetailsElement>('[data-testid=whats-new-commits]')?.setAttribute('open', '')
+        await sleep(100)
+        return
+      }
       if (!dialog) return
       await until(() => document.querySelector('[data-testid=update-window]') || document.querySelector('[data-testid=core-link-failed]'))
       await sleep(150)

@@ -162,3 +162,111 @@
     min-inline-size: auto;
   }
 }
+
+/* ---- What's new? (job-96h4): a quiet item beside the version, and the dialog with the notes of the release */
+.statusbar-start > .whats-new-entry {
+  flex: none;
+}
+
+/* The start of the bar has only the room its end leaves; the version gives way first (it shrinks to nothing), then this
+   item, which goes when the start has no room for its icon, so it is never drawn under the core's button (a small
+   window at 200 % text, a long state of the core). While an update is to press the start keeps the room of its content
+   instead, which a container of its own size would not give. Without container queries the item stays. */
+@supports (container-type: inline-size) {
+  .statusbar-start:not(:has(> .status-item.update-indicator)) {
+    container: status-start / inline-size;
+  }
+
+  @container status-start (width < 2.5rem) {
+    .statusbar-start > .whats-new-entry {
+      display: none;
+    }
+  }
+}
+
+.whats-new-head {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.whats-new-head > p {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+/* Running text: a readable line, the interface's leading; the headings set the sections apart by weight and space, no
+   rules or boxes (P9). */
+.release-notes {
+  max-inline-size: var(--measure);
+  line-height: var(--leading);
+}
+
+.release-notes > :first-child {
+  margin-block-start: 0;
+}
+
+.release-notes p,
+.release-notes ul,
+.release-notes ol {
+  margin: 0 0 var(--space-3);
+}
+
+.release-notes ul,
+.release-notes ol {
+  padding-inline-start: var(--space-5);
+}
+
+.release-notes li + li {
+  margin-block-start: var(--space-1);
+}
+
+.release-notes .release-heading {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  margin: var(--space-5) 0 var(--space-2);
+  font-size: var(--text-md);
+  font-weight: var(--weight-strong);
+  line-height: var(--leading-tight);
+}
+
+.release-notes h4.release-heading {
+  margin-block-start: var(--space-4);
+  font-size: var(--text-sm);
+}
+
+.release-notes .release-emoji {
+  flex: none;
+  font-weight: 400;
+}
+
+.release-notes code {
+  overflow-wrap: anywhere;
+}
+
+/* A link inside a sentence wraps with it. */
+.release-notes .release-link {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+  text-underline-offset: 0.15em;
+}
+
+/* The list of commits: folded, quiet, after the notes. */
+.release-details {
+  margin-block-start: var(--space-4);
+  color: var(--text-muted);
+}
+
+.release-details > summary {
+  inline-size: fit-content;
+  min-block-size: var(--target-size);
+  align-content: center;
+  cursor: pointer;
+}
+
+.release-details-body {
+  font-size: var(--text-sm);
+}

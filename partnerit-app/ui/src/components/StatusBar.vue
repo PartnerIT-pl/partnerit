@@ -26,7 +26,7 @@
 // its version is mostly the window's, so repeating it on the bar would say little. When the core needs an update of its
 // own (an older release, or a version not compatible with the window, so it does not link), its button shows an arrow, and its menu has
 // "Update the core to <version>…" above "Manage cores". A local core that the window's update covers says so in the
-// tooltip and has no item of its own.
+// tooltip and has no item of its own. Beside the version, "What's new?" opens the notes of its release (job-96h4).
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreRow } from '../api'
@@ -178,6 +178,10 @@ function updateCore(): void {
   if (corePart.value) openCoreUpdate(corePart.value)
 }
 
+// What's new: the release notes of the window's version, from GitHub. Quiet, as the version beside it; in a compact
+// window its icon stays and its words go to the tooltip and to assistive technology.
+const whatsNewTip = computed(() => (winVersion.value ? t('whatsNew.entryTip', { version: winVersion.value }) : t('whatsNew.entryTipNoVersion')))
+
 function openSettings(): void {
   ui.settingsSection = null
   ui.settingsOpen = true
@@ -222,6 +226,18 @@ function openCores(): void {
           <span :class="win === 'current' ? 'visually-hidden' : 'update-words'" data-testid="update-window-words"> · {{ winWords }}</span>
         </span>
       </p>
+      <!-- The notes of this version's release (WhatsNewDialog.vue). -->
+      <button
+        v-tip="whatsNewTip"
+        type="button"
+        class="btn status-item whats-new-entry"
+        data-testid="whats-new-entry"
+        aria-haspopup="dialog"
+        @click="ui.whatsNewOpen = true"
+      >
+        <Icon name="gift" />
+        <span class="status-label">{{ t('whatsNew.entry') }}</span>
+      </button>
     </div>
     <div class="statusbar-end">
       <MenuButton

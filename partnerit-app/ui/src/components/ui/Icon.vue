@@ -74,6 +74,8 @@ const PATHS = {
   search: ['M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13z', 'M15.5 15.5L20 20'],
   more: ['M5 11.4a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2', 'M12 11.4a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2', 'M19 11.4a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2'],
   message: ['M4 5h16v11H10l-4 3.5V16H4z'],
+  // What's new: a present, its lid, its ribbon and its bow.
+  gift: ['M4 9h16v4H4z', 'M5.5 13v7h13v-7', 'M12 9v11', 'M12 9c-1.4-3-5-3.6-5-1.4S10.2 9 12 9z', 'M12 9c1.4-3 5-3.6 5-1.4S13.8 9 12 9z'],
 } as const
 
 export type IconName = keyof typeof PATHS

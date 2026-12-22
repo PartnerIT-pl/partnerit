@@ -1263,6 +1263,17 @@ const VIEWS = [
   ['upd-link-failed-window', 'screen=core-failed&link=version_mismatch&linkupdate=window&cores=remote&update=outdated&coreupd=window'],
   ['upd-confirm-maybe', 'tab=1&update=outdated&updmismatch=3&updknown=mixed&upddialog=confirm'],
   ['upd-core-newer', 'tab=1&update=outdated&cores=remote&coreupd=window'],
+  // What's new? (job-96h4): the notes of the window's release, in the current format and the one before it, many of
+  // them with the commits unfolded, none, while they are read, and each failure.
+  ['wn-ready', 'tab=1&update=current&notes=ready'],
+  ['wn-old', 'tab=1&update=current&notes=old'],
+  ['wn-long', 'tab=1&update=outdated&notes=long&notescommits=1'],
+  ['wn-empty', 'tab=1&update=current&notes=empty'],
+  ['wn-loading', 'tab=1&update=current&notes=loading'],
+  ['wn-offline', 'tab=1&update=current&notes=offline'],
+  ['wn-not-found', 'tab=1&update=off&notes=not_found'],
+  ['wn-rate-limited', 'tab=1&update=current&notes=rate_limited'],
+  ['wn-failed', 'tab=1&update=current&notes=failed'],
   ['iss-kb-too-old', 'view=kb&kbsel=shop&corecaps=old&update=outdated&cores=remote&coreupd=outdated'],
   ['iss-kb-too-old-local', 'view=kb&kbsel=shop&corecaps=old&update=outdated'],
   ['core-add-compatible', 'screen=core-setup&setup=ssh-link-compatible'],
@@ -1324,7 +1335,7 @@ const BAR = /^(start|bar-|sessions-control)/
 const TALL = { 'sessions-control-agents': 2300, 'sessions-control-own': 2500, 'agent-title-sessions': 2600 }
 // Every dialog is shown there too, so its buttons are checked at the smallest size (DIALOG_LINT), and so are the
 // notifications over an open side panel.
-const DIALOG = /(^|&)(dialog|upddialog|connect|connectaddr|ask|picker|hostdialog|report|kbdelete|kbform|kbhostdel|accessdialog|issuedialog|wsdialog|wsmove)=|(^|&)panel=.*&handover=|(^|&)targetdo=(link|place|scope|delete)/
+const DIALOG = /(^|&)(dialog|upddialog|notes|connect|connectaddr|ask|picker|hostdialog|report|kbdelete|kbform|kbhostdel|accessdialog|issuedialog|wsdialog|wsmove)=|(^|&)panel=.*&handover=|(^|&)targetdo=(link|place|scope|delete)/
 
 if (!args.includes('--no-shots')) {
   for (const [variant, opts, extra] of VARIANTS) {
@@ -5160,6 +5171,36 @@ async function keyChecks(mode, extra) {
     }
     ok((await modalStep()) === 'loading', 'the next click shows the dialog again, waiting for the plan', String(await modalStep()))
     ok((await count('update_window_plan')) === 1, 'and reads the plan only once', String(await count('update_window_plan')))
+  })
+  // What's new? (job-96h4): Enter on the status bar's item opens the notes with the keyboard on Close; the list of
+  // commits is folded, the technical line is not shown, a heading's emoji is not read out; a link goes to the browser;
+  // Escape gives the keyboard back to the item. A failure's Try again keeps the keyboard in the dialog.
+  await group(mode, "what's new", async (ok) => {
+    await open(`tab=1&update=current&notes=ready&notesopen=0${extra}`)
+    await waitFor(`document.querySelector('[data-testid=whats-new-entry]')`)
+    await evaluate(`document.querySelector('[data-testid=whats-new-entry]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('dialog:modal [data-testid=whats-new-dialog][data-state=ready]')`)
+    ok((await active()) === 'whats-new-close', 'the notes open with the keyboard on Close', await active())
+    const facts = await evaluate(`(() => { const d = document.querySelector('[data-testid=whats-new-dialog]'); return JSON.stringify({ folded: !d.querySelector('[data-testid=whats-new-commits]').open, protocol: d.textContent.includes('Link protocol'), headings: d.querySelectorAll('.release-notes h3').length, emoji: [...d.querySelectorAll('.release-emoji')].every((e) => e.getAttribute('aria-hidden') === 'true'), html: Boolean(d.querySelector('.release-notes script, .release-notes img, .release-notes iframe')) || [...d.querySelectorAll('.release-notes a')].some((a) => !a.href.startsWith('https:')) }) })()`)
+    const f = JSON.parse(facts)
+    ok(f.folded && !f.protocol && f.headings >= 5 && f.emoji && !f.html, 'the commits are folded, the Link protocol line is hidden, headings keep their emoji from assistive technology', facts)
+    await evaluate(`document.querySelector('.release-link').focus()`)
+    await key('Enter')
+    await sleep(100)
+    const opened = await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'open_in_system_browser').map((c) => c.args.url))`)
+    ok(/^\["https:\/\//.test(opened), 'Enter on a link hands its https address to the browser', opened)
+    await key('Escape')
+    await sleep(200)
+    ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=whats-new-dialog]'))`)) && (await active()) === 'whats-new-entry', 'Escape closes the notes and the keyboard is back on the item', await active())
+    await open(`tab=1&update=current&notes=offline&notesopen=0${extra}`)
+    await waitFor(`document.querySelector('[data-testid=whats-new-entry]')`)
+    await evaluate(`document.querySelector('[data-testid=whats-new-entry]').click()`)
+    await waitFor(`document.querySelector('[data-testid=whats-new-retry]')`)
+    await evaluate(`document.querySelector('[data-testid=whats-new-retry]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    ok((await active()) === 'whats-new-close' && (await count('release_notes')) === 2, 'Try again reads the notes again and the keyboard stays in the dialog', `${await active()} ${await count('release_notes')}`)
   })
   await group(mode, 'versions and updates', async (ok) => {
     // The newest version is quiet text; nothing to press.

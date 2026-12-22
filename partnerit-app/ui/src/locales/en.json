@@ -4828,5 +4828,28 @@
       "updateWindow": "Update this window to {latest}…",
       "updateCore": "Update the core…"
     }
+  },
+  "whatsNew": {
+    "entry": "What’s new?",
+    "entryTip": "The release notes of PartnerIT {version}",
+    "entryTipNoVersion": "The release notes of this version of PartnerIT",
+    "title": "What’s new in PartnerIT {version}",
+    "titleNoVersion": "What’s new in PartnerIT",
+    "published": "Released {date}",
+    "loading": "Reading the release notes from GitHub…",
+    "scroll": "Release notes",
+    "github": "View on GitHub",
+    "releases": "Open the releases on GitHub",
+    "retry": "Try again",
+    "close": "Close",
+    "linkTip": "Opens in your browser: {url}",
+    "empty": "This release has no notes.",
+    "error": {
+      "offline": "GitHub could not be reached, so the notes were not read. Check the connection and try again.",
+      "not_found": "GitHub has no release {version}. A development build is never released, so it has no notes.",
+      "not_foundNoVersion": "GitHub has no release of this version. A development build is never released, so it has no notes.",
+      "rate_limited": "GitHub limits how often it answers and refused for now. Try again in a few minutes, or read the notes on GitHub.",
+      "failed": "The release notes could not be read. Try again, or read them on GitHub."
+    }
   }
 }

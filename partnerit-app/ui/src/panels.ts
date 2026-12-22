@@ -21,6 +21,8 @@ export const ui = reactive({
   /** The issue the agent is started with ("Give to an agent"); null for an ordinary start. */
   agentIssue: null as AgentIssue | null,
   shortcutsOpen: false,
+  /** The release notes of the window's version (WhatsNewDialog.vue). */
+  whatsNewOpen: false,
   settingsOpen: false,
   settingsSection: null as 'cores' | null,
   /** The dialog that manages the workspaces. */

@@ -46,7 +46,8 @@ repeat until the next start, and a development build does not ask. The status ba
 when it is the newest, **Update to <version>** when a newer release exists. The tooltip of the core button gives the
 core's version, and an arrow marks a core that needs its own update, which its menu offers. The update follows how the
 window is installed, and asks before it starts: it lists the linked cores that would no longer be compatible with the
-window, because the window links only a compatible core.
+window, because the window links only a compatible core. **What's new?** beside the version opens the notes of the
+version you run, read from its GitHub release when you press it (a development build has no release, and says so).
 
 | Installed as | How the window updates |
 |---|---|
@@ -996,7 +997,7 @@ system or a host) the window shows nothing else of them.
 <summary><b>The window and its keyboard</b></summary>
 
 The terminal is the content; the rest is a thin frame: the tabs, **+** and one **Menu** at the top, the terminal of the selected tab,
-and a status bar with the window's version (with **Update to <version>** when a newer release exists), the core in use, the synchronisation state, the work mode and the shortcuts. The window opens with a start screen (a
+and a status bar with the window's version (with **Update to <version>** when a newer release exists) and **What's new?**, the core in use, the synchronisation state, the work mode and the shortcuts. The window opens with a start screen (a
 terminal, an agent, a connection), not with a terminal. When the tabs do not all fit, a button with their number lists
 every one. In a window narrower than 1440 px the open incidents are an icon beside the Menu, and
 below 1120 px so are the other buttons there. Incidents is coloured only while an open one is very probably a real secret or has already reached the
