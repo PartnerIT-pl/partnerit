@@ -1,6 +1,6 @@
 [
   {
     "id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/partnerit-test-rg/providers/Microsoft.ContainerService/managedClusters/partnerit-test-aks",
-    "location": "polandcentral"
+    "location": "denmarkeast"
   }
 ]

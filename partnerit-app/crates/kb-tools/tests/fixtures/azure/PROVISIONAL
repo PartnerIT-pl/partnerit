@@ -1,1 +1,0 @@
-aks-list.json and resource-list.json are written by hand in the shape the code expects (the real cluster did not exist yet); the rest was captured from a real az and sanitised. azure_real_aks.sh replaces them and removes this file.

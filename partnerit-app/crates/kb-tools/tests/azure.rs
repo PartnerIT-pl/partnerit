@@ -462,7 +462,9 @@ async fn the_captured_outputs_of_a_real_az_run_the_whole_flow() {
     let account = fixture("account-show.json");
     let (sub, tenant) = (account["id"].as_str().unwrap().to_string(), account["tenant"].as_str().unwrap().to_string());
     let (rg, cluster) = (fixture("group-list.json")[0].clone(), fixture("aks-list.json")[0].clone());
-    let (group, location, name, fqdn) = (rg["name"].as_str().unwrap(), rg["location"].as_str().unwrap(), cluster["name"].as_str().unwrap(), cluster["fqdn"].as_str().unwrap());
+    let (group, group_location) = (rg["name"].as_str().unwrap(), rg["location"].as_str().unwrap());
+    // The group and the cluster need not lie in one location (a policy of the subscription may allow few).
+    let (location, name, fqdn) = (cluster["location"].as_str().unwrap(), cluster["name"].as_str().unwrap(), cluster["fqdn"].as_str().unwrap());
     assert!(![sub.as_str(), tenant.as_str()].iter().any(|id| !id.starts_with("00000000-0000-4000-8000-")), "a fixture holds a real id");
     let other = "00000000-0000-4000-8000-0000000000aa";
 
@@ -482,7 +484,7 @@ async fn the_captured_outputs_of_a_real_az_run_the_whole_flow() {
     // Link with a part of the subscription, read it, and the cluster is linked to the registered one with the same address.
     w.systems.create_system("Billing", "billing", None, "person").unwrap();
     let ClusterAddition::Created(aks) = w.systems.add_cluster(&ClusterEvidence::new(&format!("https://{fqdn}:443"), Some("00000000-0000-4000-8000-0000000fa4e4"), None).unwrap(), "aks", None, None).unwrap() else { panic!("not created") };
-    let a = w.ok("kb_add_cloud_account", json!({"provider": "azure", "profile": sub, "system": "billing", "regions": [location], "resource_groups": [group], "tags": {"system": "billing-test"}, "how": "the fixtures"})).await;
+    let a = w.ok("kb_add_cloud_account", json!({"provider": "azure", "profile": sub, "system": "billing", "regions": [location, group_location], "resource_groups": [group], "tags": {"system": "billing-test"}, "how": "the fixtures"})).await;
     assert_eq!(a["profiles"][0]["state"], "ok", "{a}");
     let id = a["account"].as_str().unwrap().to_string();
     let r = w.layer.collect_account(Asker::Person, &id, &AccountRequest { refresh: true, ..Default::default() }).await.unwrap();
@@ -494,7 +496,7 @@ async fn the_captured_outputs_of_a_real_az_run_the_whole_flow() {
     }
     assert_eq!(facts[&format!("{key}.version")], cluster["version"].as_str().unwrap());
     assert!(facts[&format!("{key}.tags")].contains(&format!("azure/resource-group={group}")));
-    assert!(facts.contains_key(&format!("region[{location}].resource[group:{group}]")), "the resource group is a fact too");
+    assert!(facts.contains_key(&format!("region[{group_location}].resource[group:{group}]")), "the resource group is a fact too");
     let k: std::collections::BTreeMap<String, String> = w.kb.facts(&aks.id).into_iter().map(|f| (f.key, f.value.display())).collect();
     for (key, want) in [("k8s.cloud.cluster", name), ("k8s.cloud.region", location), ("k8s.cloud.service", "aks"), ("k8s.cloud.account", sub.as_str())] {
         assert_eq!(k.get(key).map(String::as_str), Some(want), "{key}");

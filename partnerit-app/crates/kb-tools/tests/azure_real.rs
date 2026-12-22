@@ -66,11 +66,13 @@ async fn the_real_az_flow_reads_one_subscription_and_only_that_one() {
     // Every command of the run names this subscription and nothing else, and only reads.
     let all = w.audit("kb_local_command");
     eprintln!("commands in all: {}", all.len());
+    let program = std::path::Path::new(&env("PARTNERIT_REAL_AZ_PROGRAM")).file_name().unwrap().to_string_lossy().to_string();
     for c in &all {
-        let text = c["data"]["command"].as_str().unwrap();
-        assert!(c["data"]["program"] == "az" && c["data"]["outcome"] == "ok", "{text}");
+        // The command text starts with the name of the program, whatever it is called.
+        let text = c["data"]["command"].as_str().unwrap().strip_prefix(program.as_str()).unwrap().trim_start();
+        assert!(c["data"]["program"] == program.as_str() && c["data"]["outcome"] == "ok", "{text}");
         assert!(text.contains(&format!("--subscription {sub} ")), "no subscription: {text}");
-        assert!(["account show", "group list", "aks list", "resource list"].iter().any(|p| text.starts_with(&format!("az {p}"))) || text.starts_with("account show") || text.starts_with("group list") || text.starts_with("aks list") || text.starts_with("resource list"), "{text}");
+        assert!(["account show", "group list", "aks list", "resource list"].iter().any(|p| text.starts_with(p)), "{text}");
     }
     assert!(!w.audit("kb_collected").is_empty() && !w.audit("kb_account_linked").is_empty());
     let with_at: Vec<String> = w.kb.facts(&account).into_iter().filter(|f| !f.key.ends_with(".core") && format!("{:?}", f.value).contains('@')).map(|f| f.key).collect();
@@ -84,6 +86,7 @@ async fn the_real_az_flow_reads_one_subscription_and_only_that_one() {
 #[ignore = "needs a real az login and a real AKS cluster: see scripts in tests/azure_real_aks.sh"]
 async fn the_real_aks_cluster_is_collected_scoped_and_linked_to_its_context() {
     let (w, sub) = real_world().await;
+    let loc = env("PARTNERIT_REAL_AZ_LOCATION");
     let (name, group) = (std::env::var("PARTNERIT_REAL_AZ_AKS_NAME").unwrap_or("partnerit-test-aks".into()), std::env::var("PARTNERIT_REAL_AZ_RESOURCE_GROUP").unwrap_or("partnerit-test-rg".into()));
     // The address the kubeconfig names: the only line of it that is read.
     let kubeconfig = std::fs::read_to_string(env("PARTNERIT_REAL_AZ_KUBECONFIG")).unwrap();
@@ -94,7 +97,7 @@ async fn the_real_aks_cluster_is_collected_scoped_and_linked_to_its_context() {
 
     w.layer.discover_profiles(partnerit_kb_tools::Asker::Core).await;
     w.systems.create_system("Billing", "billing", None, "person").unwrap();
-    let a = w.ok("kb_add_cloud_account", json!({"provider": "azure", "profile": sub, "system": "billing", "regions": ["polandcentral"], "resource_groups": [group], "tags": {"system": "billing-test"}, "how": "the real-az test"})).await;
+    let a = w.ok("kb_add_cloud_account", json!({"provider": "azure", "profile": sub, "system": "billing", "regions": [loc], "resource_groups": [group], "tags": {"system": "billing-test"}, "how": "the real-az test"})).await;
     assert_eq!(a["profiles"][0]["state"], "ok", "{a}");
     let account = a["account"].as_str().unwrap().to_string();
     let r = w.layer.collect_account(Asker::Person, &account, &AccountRequest { refresh: true, ..Default::default() }).await.unwrap();
@@ -105,8 +108,9 @@ async fn the_real_aks_cluster_is_collected_scoped_and_linked_to_its_context() {
 
     // The cluster's facts: its location, version and address, and the tags of the system on its resource.
     let facts: std::collections::BTreeMap<String, String> = w.kb.facts(&account).into_iter().map(|f| (f.key, f.value.display())).collect();
-    let key = format!("region[polandcentral].resource[aks:cluster/{name}]");
-    for field in ["version", "endpoint", "created"] {
+    let key = format!("region[{loc}].resource[aks:cluster/{name}]");
+    // `created` is null in the real answer (systemData.createdAt), so it is no fact.
+    for field in ["version", "endpoint"] {
         assert!(facts.contains_key(&format!("{key}.{field}")), "{field} of the cluster is missing; the keys are {:?}", facts.keys().map(|k| k.split('.').last().unwrap_or("")).collect::<Vec<_>>());
     }
     let tags = facts.get(&format!("{key}.tags")).expect("the cluster has no tags, though it carries the tag of the system");
@@ -115,23 +119,24 @@ async fn the_real_aks_cluster_is_collected_scoped_and_linked_to_its_context() {
 
     // The scope narrows what a system sees: another tag value has none of it.
     let other = w.systems.create_system("Other", "other", None, "person").unwrap();
-    w.systems.place(&account, &other.id, &PlacementScope { regions: vec!["polandcentral".into()], tags: [("system".to_string(), "no-such-system".to_string())].into(), ..Default::default() }).unwrap();
+    w.systems.place(&account, &other.id, &PlacementScope { regions: vec![loc.clone()], tags: [("system".to_string(), "no-such-system".to_string())].into(), ..Default::default() }).unwrap();
     let shown = w.ok("kb_system", json!({"system": "other"})).await.to_string();
     assert!(!shown.contains(&name), "a system with another tag sees the cluster");
 
     // The link to the registered cluster, both ways.
     let k: std::collections::BTreeMap<String, String> = w.kb.facts(&aks.id).into_iter().map(|f| (f.key, f.value.display())).collect();
-    for (key, want) in [("k8s.cloud.cluster", name.as_str()), ("k8s.cloud.region", "polandcentral"), ("k8s.cloud.service", "aks"), ("k8s.cloud.account", sub.as_str())] {
+    for (key, want) in [("k8s.cloud.cluster", name.as_str()), ("k8s.cloud.region", loc.as_str()), ("k8s.cloud.service", "aks"), ("k8s.cloud.account", sub.as_str())] {
         assert_eq!(k.get(key).map(String::as_str), Some(want), "{key}");
     }
     let d = w.ok("kb_system", json!({"system": "billing"})).await;
     let digest = d["accounts"][0]["digest"].as_str().unwrap();
-    assert!(digest.contains(&format!("AKS cluster {name} in polandcentral")) && digest.contains("Registered as the cluster"), "{digest}");
+    assert!(digest.contains(&format!("AKS cluster {name} in {loc}")) && digest.contains("Registered as the cluster"), "{digest}");
     let c = w.ok("kb_system", json!({"host": aks.short_id()})).await;
     assert!(c.to_string().contains("It is the AKS cluster"), "the cluster does not name its subscription: {c}");
 
+    let program = std::path::Path::new(&env("PARTNERIT_REAL_AZ_PROGRAM")).file_name().unwrap().to_string_lossy().to_string();
     for c in w.audit("kb_local_command") {
-        let text = c["data"]["command"].as_str().unwrap();
+        let text = c["data"]["command"].as_str().unwrap().strip_prefix(program.as_str()).unwrap().trim_start().to_string();
         assert!(c["data"]["outcome"] == "ok" && text.contains(&format!("--subscription {sub} ")), "{text}");
         assert!(["account show", "group list", "aks list", "resource list"].iter().any(|p| text.starts_with(p)), "{text}");
     }
