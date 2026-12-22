@@ -55,9 +55,9 @@ else echo "# driver: reusing saved outputs"; fi
 check "driver: an unknown system is refused and the known systems (prefix and name) are listed" py step-error "$st" unknown-system "bill1 (Billing (test))" "general"
 check "driver: a disallowed subcommand is refused with the list of allowed subcommands" py step-error "$st" disallowed "not allowed" "Allowed subcommands: show"
 check "driver: a flag that could change the database is refused" py step-error "$st" disallowed-flag "--db" "not allowed"
-check "driver: a read before the first write says there is no database yet" py step-error "$st" read-before-write "created by the first write"
+check "driver: a read before the first write is an empty answer that says there is no database yet" py step-ok "$st" read-before-write "no issue database yet" "first create makes the database"
 check "driver: a secret in an argument is refused, naming the rule and the argument but not the text" py step-error "$st" secret "rule text.secret." "item 2 (option --description)"
-check "driver: the refusals are recorded with their codes in the audit log" py error-codes "$st" unknown_system=1 not_allowed=2 no_database=1 secret_refused=1
+check "driver: the refusals are recorded with their codes in the audit log" py error-codes "$st" unknown_system=1 not_allowed=2 secret_refused=1
 check "driver: the secret is in the audit log by rule only (secret_detected, route command, args[2]); its text is not" py secret-recorded-by-rule "$st"
 check "driver: the secret text is in no file of the case (outputs, audit log, database dump)" py secret-text-nowhere "$st"
 check "driver: no database exists after the refusals, and the first write creates it" py no-database-before-first-write "$st"

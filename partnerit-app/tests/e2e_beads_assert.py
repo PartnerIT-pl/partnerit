@@ -74,6 +74,12 @@ def check(name, st, args):
         text = x.get("result") if isinstance(x.get("result"), str) else json.dumps(x.get("result"))
         say(f"{args[0]}: is_error={x.get('is_error')} text={str(text)[:200]!r}")
         return bool(x) and x["is_error"] and all(a in text for a in args[1:])
+    if name == "step-ok":
+        # step, substrings of the (not error) answer
+        x = st_.get(args[0]) or {}
+        text = x.get("result") if isinstance(x.get("result"), str) else json.dumps(x.get("result"))
+        say(f"{args[0]}: is_error={x.get('is_error')} text={str(text)[:200]!r}")
+        return bool(x) and not x["is_error"] and all(a in text for a in args[1:])
     if name == "error-codes":
         # arguments: code=count ...; counted in the audit log (the outcome of the finished records)
         _, finished = bd_records(st)
