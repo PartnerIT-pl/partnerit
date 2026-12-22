@@ -446,6 +446,17 @@ impl DisplayManager {
     pub async fn close(&self, who: &ConversationId) -> Result<Value, Fail> {
         let s = match self.session_of(who) {
             Ok(s) => s,
+            // Job-mltw: this conversation's display session has already ended: the purpose of the call is met, so it is a
+            // success. Without one ever opened it stays an error.
+            Err(f) if f.kind == "no_session" => {
+                let Some(why) = self.ended.lock().unwrap_or_else(|p| p.into_inner()).get(who).cloned() else {
+                    return self.done(self.bare_shield(who, "tmux_display_close"), Err(f));
+                };
+                return Ok(json!({
+                    "state": "CLOSED", "already_closed": true,
+                    "message": format!("This conversation's display session was already closed ({why}); nothing more to do. Call tmux_display_open to start a new one."),
+                }));
+            }
             Err(f) => return self.done(self.bare_shield(who, "tmux_display_close"), Err(f)),
         };
         let sh = self.shield(&s, who, "tmux_display_close");

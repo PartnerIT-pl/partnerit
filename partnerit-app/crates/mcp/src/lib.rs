@@ -27,6 +27,7 @@ pub mod hooks;
 pub mod host;
 pub mod images;
 pub mod launch;
+pub mod pending;
 pub mod placeholder;
 pub mod registry;
 pub mod secret_hooks;

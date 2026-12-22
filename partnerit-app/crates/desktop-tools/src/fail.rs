@@ -25,12 +25,18 @@ pub struct Fail {
     pub code: i32,
     pub kind: &'static str,
     pub message: String,
+    /// Extra fields for the agent (session, state, last line, ...).
     pub data: Value,
+    /// Set for a state that is not done yet and not a failure (held for approval, still running, waiting for the
+    /// user, paused by the user): the tool layer returns it as a normal result with this headline instead of an error
+    /// (job-mltw; see `partnerit_mcp::pending` for why this differs from the original's exit codes). Library callers
+    /// still get it as an `Err` with its kind.
+    pub pending: Option<partnerit_mcp::pending::Note>,
 }
 
 impl Fail {
     pub fn new(code: i32, kind: &'static str, message: impl Into<String>) -> Fail {
-        Fail { code, kind, message: message.into(), data: json!({}) }
+        Fail { code, kind, message: message.into(), data: json!({}), pending: None }
     }
 
     pub fn usage(message: impl Into<String>) -> Fail {
@@ -40,6 +46,12 @@ impl Fail {
     /// Adds a field to the JSON the tool returns.
     pub fn with(mut self, key: &str, v: Value) -> Fail {
         self.data[key] = v;
+        self
+    }
+
+    /// Marks the failure as a pending state (see [`Fail::pending`]).
+    pub fn pending(mut self, headline: impl Into<String>, next: Option<String>) -> Fail {
+        self.pending = Some(partnerit_mcp::pending::Note::new(headline, next));
         self
     }
 

@@ -97,7 +97,7 @@ async fn request(k: &mut Cases<'_>, app: &App, w: &Window, protocol: &str, conv:
         Ok(Err(e)) => (format!("the call's task failed: {e}"), true),
         Err(_) => ("the call did not return within 120 s".to_string(), true),
     };
-    let result: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+    let result: Value = partnerit_mcp::pending::parse(&text).unwrap_or(Value::String(text));
     let events = w.ui.handover_events.load(Ordering::SeqCst) - before;
     k.steps.push(json!({"step": step, "conversation": conv.as_str(), "tool": "session_request", "arguments": args, "is_error": is_error, "result": result, "window": seen, "handover_events": events}));
     (result, seen, events)

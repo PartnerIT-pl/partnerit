@@ -106,7 +106,11 @@ fn lines(a: &Map<String, Value>, k: &str, default: usize) -> Result<usize, Fail>
 fn done(r: Result<Value, Fail>) -> Result<ToolOutput, ToolError> {
     match r {
         Ok(v) => Ok(ToolOutput::text(serde_json::to_string_pretty(&v).unwrap_or_default())),
-        Err(f) => Err(ToolError::new(f.kind, serde_json::to_string_pretty(&f.to_json()).unwrap_or_default())),
+        // Not done yet, and not a failure: a normal result (job-mltw, `partnerit_mcp::pending`).
+        Err(f) => match &f.pending {
+            Some(note) => Ok(note.output(f.kind, &f.to_json())),
+            None => Err(ToolError::new(f.kind, serde_json::to_string_pretty(&f.to_json()).unwrap_or_default())),
+        },
     }
 }
 
@@ -162,7 +166,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
     reg(
         "tmux_ssh_run",
         Reach::Session,
-        "Run one shell command on the server in the SSH session and return its output and exit code. The command must finish by itself (no editors, pagers or prompts: use flags like --no-pager, -y only when the user agreed). A destructive or risky command (deleting, git reset --hard, stopping services, migrations, ...) is not sent: it is held for the user's approval with its measured impact, and the result is the error held_for_approval with an approval id. Then call approval_wait with that id; if it reports approved, repeat this exact call with `approval` set to the id. Keep passwords and other secrets out of the command (let the program read a file or a variable the user prepared): a command with one is recorded as an incident. For long jobs use tmux_ssh_start. Refuses when the terminal is not at a free shell prompt.",
+        "Run one shell command on the server in the SSH session and return its output and exit code. The command must finish by itself (no editors, pagers or prompts: use flags like --no-pager, -y only when the user agreed). A destructive or risky command (deleting, git reset --hard, stopping services, migrations, ...) is not sent: it is held for the user's approval with its measured impact, and the result is a normal answer (not an error) whose first line starts with \"NOT RUN — held for the user's approval\", with held_for_approval and an approval id. Then call approval_wait with that id; if it reports approved, repeat this exact call with `approval` set to the id. Keep passwords and other secrets out of the command (let the program read a file or a variable the user prepared): a command with one is recorded as an incident. For long jobs use tmux_ssh_start. Refuses when the terminal is not at a free shell prompt.",
         schema(
             json!({
                 "command": {"type": "string", "description": "The shell command"},
@@ -268,7 +272,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
     reg(
         "tmux_ssh_wait",
         Reach::Session,
-        "Wait for a background job to end and return its exit code; a timeout means it still runs.",
+        "Wait for a background job to end and return its exit code. When `timeout_s` passes first, the answer (not an error) starts with STILL RUNNING: the job goes on; wait again or read its output with tmux_ssh_log.",
         schema(json!({"job": {"type": "string"}, "timeout_s": {"type": "integer", "description": "default 100"}, "session": session_prop()}), &["job"]),
         handler(mgr, |m, c, a| async move {
             let job = need(&a, "job")?.to_string();

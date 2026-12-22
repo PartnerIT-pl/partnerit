@@ -2,7 +2,7 @@ import { listAudit } from '../../../lib/manager/audit'
 
 // GET /api/manager/audit: the audit records the devices uploaded. Roles: admin and manager (all), operator (own uploads).
 // Query (all optional): from, to (ISO 8601; the record's own time; a date alone as `to` includes that whole day, UTC), kind (for example tool_call_finished, login, secret_detected),
-//   user, device, conversation, system, host, server, session, tool, outcome (ok, error, refused, approved, cancelled, timed_out),
+//   user, device, conversation, system, host, server, session, tool, outcome (ok, error, refused, pending, approved, cancelled, timed_out),
 //   workspace (a workspace id of GET /api/manager/knowledge/workspaces: the records of its systems, of its host records and of conversations started in it, sub-workspaces included;
 //   an id the server does not know selects nothing; a record without a system, host or conversation of the workspace is left out),
 //   sort (ts, received_at, kind, user, device; default ts), order (default desc), page, limit (1 to 200; default 50).

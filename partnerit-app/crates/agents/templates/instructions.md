@@ -251,8 +251,9 @@ shell, or an irreversible action on a web page through a `tmux_web_*` tool, is n
 what it would change (for example how many files `rm -rf` would delete) without changing anything, and shows that to
 the user, who approves or cancels it in the application's window. Only the user decides; no tool of yours can approve.
 
-1. The held call returns an error (`held_for_approval` from a tool, or a denial of your shell command) with an approval
-   id (`ap-...`) and the measured impact.
+1. A held tool call returns a normal answer, not an error: its first line starts with `NOT RUN — held for the user's
+   approval`, and it carries `held_for_approval`, the approval id (`ap-...`) and the measured impact. A held command of
+   your own shell is denied with the same id. Either way nothing has run yet.
 2. Call `approval_wait` with that `approval` id. While it reports `pending`, call it again. If nobody decides within
    10 minutes, the command is refused (`timed_out`). While you wait, do not run anything else in that SSH session:
    the approval is for the session as it was measured, and any other command there (or a changed working directory)

@@ -180,7 +180,7 @@ pub(crate) async fn cmd_ssh_cases(o: Opts) -> R<()> {
     ];
     for (step, conv, tool, args) in cases {
         let (text, is_error) = app.host.call_tool_direct(conv, CliKind::Claude, tool, args.as_object().cloned()).await;
-        let result: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        let result: Value = partnerit_mcp::pending::parse(&text).unwrap_or(Value::String(text));
         let terminals = ssh.terminals().await;
         steps.push(json!({
             "step": step, "conversation": conv.as_str(), "tool": tool, "arguments": args, "is_error": is_error,
@@ -276,7 +276,7 @@ async fn request_step(app: &App, ssh: &Ssh, h: &HandOver, ui: &DriverUi, conv: &
         Ok(Err(e)) => (format!("the call's task failed: {e}"), true),
         Err(_) => ("the call did not return within 120 s".to_string(), true),
     };
-    let result: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+    let result: Value = partnerit_mcp::pending::parse(&text).unwrap_or(Value::String(text));
     json!({
         "step": step, "conversation": conv.as_str(), "tool": "session_request", "arguments": args, "is_error": is_error,
         "result": result, "window": window, "elapsed_ms": started.elapsed().as_millis() as u64,
@@ -338,7 +338,7 @@ pub(crate) async fn cmd_ssh_person_cases(o: Opts) -> R<()> {
     // ---- tool calls of a conversation, as `ssh-cases` makes them
     async fn tool(app: &App, ssh: &Ssh, conv: &ConversationId, step: &str, tool: &str, args: Value) -> Value {
         let (text, is_error) = app.host.call_tool_direct(conv, CliKind::Claude, tool, args.as_object().cloned()).await;
-        let result: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        let result: Value = partnerit_mcp::pending::parse(&text).unwrap_or(Value::String(text));
         json!({
             "step": step, "conversation": conv.as_str(), "tool": tool, "arguments": args, "is_error": is_error,
             "result": result, "terminals_after": ssh.terminals().await, "sessions_after": ssh.mgr.list().len(),
@@ -424,7 +424,7 @@ pub(crate) async fn cmd_ssh_clone_cases(o: Opts) -> R<()> {
     let mut sessions = Vec::new();
     for (conv, port, label) in [(&c1, port1, "one"), (&c2, port2, "two")] {
         let (text, is_error) = app.host.call_tool_direct(conv, CliKind::Claude, "tmux_ssh_connect", json!({"target": target, "port": port}).as_object().cloned()).await;
-        let result: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        let result: Value = partnerit_mcp::pending::parse(&text).unwrap_or(Value::String(text));
         let name = result["session"].as_str().unwrap_or_default().to_string();
         out[format!("connect_{label}")] = json!({"is_error": is_error, "session": name});
         sessions.push(name);

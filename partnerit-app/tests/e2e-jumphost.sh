@@ -828,7 +828,13 @@ except ValueError:
 try:
     r["result"] = json.loads(r["text"])
 except ValueError:
-    r["result"] = None
+    # A pending answer (held, still running, waiting for the user; job-mltw): a headline, the JSON object, a next step.
+    t = r["text"]
+    s, e = t.find("\n{"), t.rfind("\n}")
+    try:
+        r["result"] = json.loads(t[s + 1:e + 2]) if 0 <= s < e else None
+    except ValueError:
+        r["result"] = None
 print(json.dumps(r))
 PY
 }

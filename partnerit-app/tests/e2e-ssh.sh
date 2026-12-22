@@ -121,8 +121,8 @@ check "driver: a second conversation's tmux_ssh_status is refused too" py step-e
 check "driver: the refused second conversation's command did not run (no canary file in the container)" py no-canary "$st"
 check "driver: the refusals are in the audit log under the second conversation" py refused-recorded "$st"
 # Since work package 1.7b these are held for the user's approval instead of refused (blocked).
-check "driver: rm -rf is held for approval (held_for_approval, code 6)" py step-error "$st" destructive held_for_approval 6
-check "driver: rm --recursive --force is held for approval (held_for_approval, code 6)" py step-error "$st" destructive-long-options held_for_approval 6
+check "driver: rm -rf is held for approval (a normal answer: held_for_approval, code 6)" py step-held "$st" destructive
+check "driver: rm --recursive --force is held for approval (a normal answer: held_for_approval, code 6)" py step-held "$st" destructive-long-options
 check "driver: both destructive commands are recorded as holds in the audit log and neither was sent" py destructive-recorded "$st"
 check "driver: a command with a secret runs" py step-ok "$st" secret
 check "driver: the secret is recorded by its rule only, its text is not in the audit log" py secret-recorded-by-rule "$st"

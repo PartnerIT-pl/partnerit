@@ -604,8 +604,13 @@ the cursor, and Tab from the bar above reaches the frame, which scrolls.
 
 **Approval gate.** A held command has its impact measured read-only, on the server in the same session or in the
 agent's working directory. Only your approval lets the repeated call through, once, for exactly that command,
-conversation and session; a session that changed since the measurement withdraws the approval. When the agent ends,
-its held commands are cancelled. A held command shows as a notification and a count on Approvals; the panel never opens
+conversation and session; a session that changed since the measurement withdraws the approval. The agent's call
+returns at once as a normal answer, not an error, so its CLI does not show it as a failed tool call: the first line
+says that nothing has run and gives the approval id, and the agent waits for your decision with `approval_wait`. The
+audit log records such a call as pending, and the Audit view shows it as held, not failed. A background job still
+running when the agent's wait ends, a login still waiting for you and a session you have paused are answered the same
+way. When an approved reboot or shutdown drops the connection, the session closes cleanly and the agent is told to
+reconnect when the host is back. When the agent ends, its held commands are cancelled. A held command shows as a notification and a count on Approvals; the panel never opens
 by itself, and the keyboard starts on Refuse. Both name the agent and the server. Once you have decided the last held
 command, the panel closes and the keyboard goes back where it was; a list emptied any other way leaves the panel open. A hold that ends without your decision
 (nobody answered in time, the agent ended, the session changed, another window decided) or before your decision arrived

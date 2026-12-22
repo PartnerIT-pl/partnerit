@@ -841,6 +841,7 @@
     "ok": "OK",
     "error": "Failed",
     "refused": "Refused",
+    "pending": "Pending",
     "approved": "Approved",
     "cancelled": "Cancelled",
     "timed_out": "Timed out"

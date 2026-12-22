@@ -32,6 +32,9 @@ export function outcomeOf(r: Derivable): 'ok' | 'failed' | 'refused' | 'held' | 
       const o = d.outcome as { status?: string; code?: string } | undefined
       if (o?.status === 'ok') return 'ok'
       if (o?.status === 'refused') return 'refused'
+      // Since job-mltw a hold is `pending`; older records carry it as an error with the same code. Another pending
+      // state (a job still running, a login waiting for the user, a paused session) has no outcome: it did not fail.
+      if (o?.status === 'pending') return o.code === 'held_for_approval' ? 'held' : null
       if (o?.status === 'error') return o.code === 'held_for_approval' ? 'held' : 'failed'
       return null
     }

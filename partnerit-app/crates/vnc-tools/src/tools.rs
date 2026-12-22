@@ -200,7 +200,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
     reg(
         "tmux_vnc_click",
         Reach::Session,
-        "Click at desktop coordinates (from the screenshot's grid). `button`: left (default), right, middle or double. Give `label`, the text of the element you click: a label that looks irreversible (Delete, Format, Shut down, Uninstall, ...) is held for the user's approval (the result is held_for_approval with an approval id; call approval_wait, and if it reports approved repeat the call with `approval`).",
+        "Click at desktop coordinates (from the screenshot's grid). `button`: left (default), right, middle or double. Give `label`, the text of the element you click: a label that looks irreversible (Delete, Format, Shut down, Uninstall, ...) is held for the user's approval (the result is a normal answer, not an error, whose first line starts with \"NOT RUN\", with held_for_approval and an approval id; call approval_wait, and if it reports approved repeat the call with `approval`).",
         schema(
             xy_props(json!({
                 "button": {"type": "string", "enum": ["left", "right", "middle", "double"], "description": "default left"},
@@ -241,7 +241,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<VncManager>) -> Result<(), 
     reg(
         "tmux_vnc_type",
         Reach::Session,
-        "Type text into the focused window of the VNC desktop (Unicode, independent of the keyboard layout). Newline characters press Enter, so a line ending in a newline runs in a terminal; click the terminal first and read the output with tmux_vnc_screenshot. Calls on one session run one at a time, in no fixed order when sent in parallel: send a click, the text and a key one after another, each after the previous result. Never type a password or another secret: the user types credentials, and a secret you type is recorded as an incident. Text that looks like a destructive shell or PowerShell command is held for the user's approval (the result is held_for_approval with an approval id; call approval_wait, and if it reports approved repeat this exact call with `approval`).",
+        "Type text into the focused window of the VNC desktop (Unicode, independent of the keyboard layout). Newline characters press Enter, so a line ending in a newline runs in a terminal; click the terminal first and read the output with tmux_vnc_screenshot. Calls on one session run one at a time, in no fixed order when sent in parallel: send a click, the text and a key one after another, each after the previous result. Never type a password or another secret: the user types credentials, and a secret you type is recorded as an incident. Text that looks like a destructive shell or PowerShell command is held for the user's approval (the result is a normal answer, not an error, whose first line starts with \"NOT RUN\", with held_for_approval and an approval id; call approval_wait, and if it reports approved repeat this exact call with `approval`).",
         schema(json!({"text": {"type": "string"}, "session": session_prop(), "approval": approval_prop()}), &["text"]),
         handler(mgr, |m, c, a| async move {
             let text = a.get("text").and_then(Value::as_str).unwrap_or_default().to_string();

@@ -32,7 +32,7 @@ impl Cases<'_> {
     /// One tool call through the host, recorded as a step; returns the parsed result.
     async fn call(&mut self, step: &str, conv: &ConversationId, tool: &str, args: Value) -> Value {
         let (text, is_error) = self.app.host.call_tool_direct(conv, CliKind::Claude, tool, args.as_object().cloned()).await;
-        let result: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        let result: Value = partnerit_mcp::pending::parse(&text).unwrap_or(Value::String(text));
         self.steps.push(json!({
             "step": step, "conversation": conv.as_str(), "tool": tool, "arguments": args, "is_error": is_error,
             "result": result, "terminals_after": self.ssh.terminals().await,

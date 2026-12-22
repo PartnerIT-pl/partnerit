@@ -67,6 +67,14 @@ pub enum Outcome {
         /// Reason (free text, redacted).
         reason: String,
     },
+    /// The call has not done its work yet, and that is not a failure (job-mltw): `held_for_approval` (held for the
+    /// user's approval; nothing ran), or a waiting state such as a background job that still runs or a login the user
+    /// has not finished. The agent got a normal (not error) result that says so. Before job-mltw a hold was recorded
+    /// as `{"status": "error", "code": "held_for_approval"}`; such records stay readable.
+    Pending {
+        /// The state's code.
+        code: String,
+    },
 }
 
 /// The route on which a secret was found.
@@ -395,7 +403,7 @@ impl Event {
             Event::ToolCallStarted { arguments_summary, .. } => apply("arguments_summary", arguments_summary),
             Event::ToolCallFinished { outcome, .. } => match outcome {
                 Outcome::Ok => {}
-                Outcome::Error { code } => apply("outcome.code", code),
+                Outcome::Error { code } | Outcome::Pending { code } => apply("outcome.code", code),
                 Outcome::Refused { reason } => apply("outcome.reason", reason),
             },
             Event::ApprovalRequested { command, impact_summary, .. } => {

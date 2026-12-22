@@ -133,6 +133,12 @@ def check(name, st, args):
         r = (x or {}).get("result") or {}
         say(f"{args[0]}: is_error={x and x['is_error']} error={r.get('error')} exit_code={r.get('exit_code')} reason={r.get('reason')}")
         return bool(x) and x["is_error"] and r.get("error") == args[1] and r.get("exit_code") == int(args[2])
+    if name == "step-held":
+        # step: held for approval, a normal answer since job-mltw (not an error) whose JSON keeps the code 6 and the id
+        x = st_.get(args[0])
+        r = (x or {}).get("result") or {}
+        say(f"{args[0]}: is_error={x and x['is_error']} error={r.get('error')} exit_code={r.get('exit_code')} approval={r.get('approval')}")
+        return bool(x) and not x["is_error"] and r.get("error") == "held_for_approval" and r.get("exit_code") == 6 and str(r.get("approval", "")).startswith("ap-")
     if name == "step-ok":
         x = st_.get(args[0])
         say(f"{args[0]}: is_error={x and x['is_error']} result={json.dumps((x or {}).get('result'))[:200]}")

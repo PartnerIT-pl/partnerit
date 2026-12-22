@@ -656,6 +656,16 @@ export async function webCase(k: WebKit): Promise<void> {
     try {
       return JSON.parse(r.text)
     } catch {
+      // A pending answer (held, still running, waiting for the user; job-mltw): a headline, the JSON object, a next step.
+      const start = r.text.indexOf('\n{')
+      const end = r.text.lastIndexOf('\n}')
+      if (start >= 0 && end > start) {
+        try {
+          return JSON.parse(r.text.slice(start + 1, end + 2))
+        } catch {
+          // not JSON after all
+        }
+      }
       return { text: r.text }
     }
   }
@@ -698,7 +708,7 @@ export async function webCase(k: WebKit): Promise<void> {
     deleteRef = refOf(await ok('tmux_web_snapshot', {}), 'Delete')
     const r = await call('tmux_web_click', { session: name, reference: deleteRef })
     const v = json(r)
-    if (!r.is_error || v.error !== 'held_for_approval') throw new Error(`the click returned: ${r.text.slice(0, 400)}`)
+    if (r.is_error || v.error !== 'held_for_approval') throw new Error(`the click returned: ${r.text.slice(0, 400)}`)
     heldId = String(v.approval)
     const hold = await webHold()
     if (hold.dataset.id !== heldId) throw new Error(`the panel holds ${hold.dataset.id}, the agent was told ${heldId}`)
@@ -722,7 +732,7 @@ export async function webCase(k: WebKit): Promise<void> {
     deleteRef = refOf(await ok('tmux_web_snapshot', {}), 'Delete')
     const r = await call('tmux_web_click', { session: name, reference: deleteRef })
     const v = json(r)
-    if (!r.is_error || v.error !== 'held_for_approval') throw new Error(`the click returned: ${r.text.slice(0, 400)}`)
+    if (r.is_error || v.error !== 'held_for_approval') throw new Error(`the click returned: ${r.text.slice(0, 400)}`)
     const id = String(v.approval)
     const hold = await webHold()
     await checkWebHold(hold)

@@ -202,7 +202,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
     reg(
         "tmux_web_click",
         Reach::Session,
-        "Click an element by its reference (it is scrolled into view first). A click on an element whose name looks irreversible (Delete, Remove, Reset, Restart, Uninstall, ...) is held for the user's approval: the result is the error held_for_approval with an approval id; call approval_wait with it and, if approved, repeat this exact call with `approval`. An approval is void once anything else happened on the page.",
+        "Click an element by its reference (it is scrolled into view first). A click on an element whose name looks irreversible (Delete, Remove, Reset, Restart, Uninstall, ...) is held for the user's approval: the result is a normal answer (not an error) whose first line starts with \"NOT RUN\", with held_for_approval and an approval id; call approval_wait with it and, if approved, repeat this exact call with `approval`. An approval is void once anything else happened on the page.",
         schema(json!({"reference": reference_prop(), "session": session_prop(), "approval": approval_prop()}), &["reference"]),
         handler(mgr, |m, c, a| async move {
             let r = need(&a, "reference")?.to_string();

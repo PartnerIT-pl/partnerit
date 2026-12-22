@@ -116,6 +116,8 @@ impl SshManager {
             ),
         )
         .with("state", json!("CONNECTING"))
+        // Waiting for the user, not a failure (job-mltw).
+        .pending(format!("NOT READY YET — your connection to {} is not finished; nothing was done in it.", s.target.label()), None)
     }
 
     pub(super) fn still_waiting(&self, s: &SshSession, wait: Duration) -> Fail {
@@ -129,6 +131,8 @@ impl SshManager {
             ),
         )
         .with("state", json!("CONNECTING"))
+        // The user is still authenticating: not done yet, not a failure (job-mltw).
+        .pending(format!("WAITING FOR THE USER — the connection to {} is not ready yet; it goes on.", s.target.label()), None)
     }
 
     /// The session a connect of this conversation goes on with: its own unfinished one first (also with `twin`: the repeated

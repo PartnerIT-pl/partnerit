@@ -58,6 +58,23 @@ pub const MAX_WAIT: Duration = Duration::from_secs(120);
 /// Longest `tmux_web_ask_user`.
 pub const MAX_ASK: Duration = Duration::from_secs(900);
 
+/// The details of `WebError::WrongElement` that a different view of the page fixes (`partnerit-web`'s `page.rs`): the
+/// click's answer then says what to do instead of repeating it (job-mltw).
+const COVERED: &str = "another element covers it";
+const NOT_DISPLAYED: &str = "the element is not displayed";
+
+/// What the agent does after a click on a covered or hidden element, or `None` for another detail.
+fn wrong_element_next(detail: &str) -> Option<&'static str> {
+    match detail {
+        COVERED => Some(
+            "Next: take a new snapshot (tmux_web_snapshot) to see the page as it is now. A dialog, banner, cookie notice or overlay is probably over the element: close or accept it first (its button, or Escape with tmux_web_key), or scroll the page (tmux_web_key PageDown or PageUp) so that nothing covers the element. Then act on the reference of the new snapshot. If you cannot tell what is in the way, ask the user with tmux_web_ask_user.",
+        ),
+        NOT_DISPLAYED => Some(
+            "Next: take a new snapshot (tmux_web_snapshot) to see the page as it is now. The element is probably hidden: inside a collapsed menu or section, on another part of the page, or not rendered yet. Open what contains it first, or wait for the page with tmux_web_wait. Then act on the reference of the new snapshot. If you cannot tell why it is hidden, ask the user with tmux_web_ask_user.",
+        ),
+        _ => None,
+    }
+}
 
 /// Settings of the web layer. Set by the application (and by tests); never from tool parameters.
 #[derive(Clone)]
@@ -733,7 +750,9 @@ impl WebManager {
                 "paused",
                 "The user has control of the page: nothing was done, and the page is not read meanwhile (what the user types is theirs). Wait; the user hands control back in the application.",
             )
-            .with("session", json!(s.name())));
+            .with("session", json!(s.name()))
+            // Waiting for the user, not a failure (job-mltw): a normal result whose first line says nothing was done.
+            .pending(format!("NOT DONE — the user has control of session '{}'.", s.name()), None));
         }
         Ok(())
     }
@@ -879,7 +898,9 @@ impl WebManager {
                 "origin_refused",
                 "The user refused this site for this session (or did not answer in time); it stays refused until the session ends. Do not try to reach it another way; tell the user what you need.",
             ),
-            WebError::NavigationPending(_) => Fail::new(code::TIMEOUT, "origin_pending", "The navigation still waits for the user's answer about the new site. Wait, then take a snapshot."),
+            // Waiting for the user's answer, not a failure (job-mltw).
+            WebError::NavigationPending(_) => Fail::new(code::TIMEOUT, "origin_pending", "The navigation still waits for the user's answer about the new site. Wait, then take a snapshot.")
+                .pending("WAITING FOR THE USER — the navigation waits for the user's answer about the new site.", None),
             WebError::DialogOpen => {
                 let mut f = Fail::new(code::BUSY, "dialog_open", "A dialog of the page is open and must be answered first (tmux_web_dialog). Nothing was done.");
                 if let Some(d) = s.web.dialog(&s.current_tab()) {
@@ -890,6 +911,13 @@ impl WebManager {
             WebError::NoDialog => Fail::new(code::USAGE, "no_dialog", "No dialog of the page is open, so there is nothing to accept or dismiss. Nothing was done. Take a snapshot to see what the page shows."),
             WebError::NotSelected(_) => Fail::new(code::BUSY, e.code(), format!("{e}. The key press reached the page, but the page does not show this option. Take a snapshot to see its state.")),
             WebError::NoHistory => Fail::new(code::USAGE, "no_history", "There is no earlier page in this tab, so going back has nowhere to go. Nothing was done. Open an address with tmux_web_navigate instead."),
+            // Job-mltw: agents repeated a click on a covered element several times in a row; the answer now says that
+            // the same reference fails again and what to do instead.
+            WebError::WrongElement(d) if wrong_element_next(d).is_some() => Fail::new(
+                code::USAGE,
+                e.code(),
+                format!("{e}. Nothing was done. Repeating this call with the same reference will fail again. {}", wrong_element_next(d).unwrap_or_default()),
+            ),
             WebError::WrongElement(_) | WebError::NoSuchOption(_) | WebError::InvalidUrl(_) | WebError::NoSuchTab(_) => Fail::new(code::USAGE, e.code(), format!("{e}. Nothing was done.")),
             WebError::RefusedField(k) => Fail::new(code::BLOCKED, "refused_field", format!("Not typed: a {} field is entered only by the user, because credentials must not pass through the agent. Nothing was typed. Ask the user to fill it in (tmux_web_ask_user), then take a snapshot.", k.as_str())),
             WebError::WindowDetached => Self::detached(),
@@ -2518,7 +2546,21 @@ impl WebManager {
     /// `tmux_web_close`: the browser ends and its profile (cookies, the login) is removed. Refused while another
     /// conversation holds the session.
     pub async fn close(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
-        let s = self.resolve(who, name)?;
+        let s = match self.resolve(who, name) {
+            Ok(s) => s,
+            // Job-mltw: the session this conversation opened has already ended: the purpose of the call is met, so it is a
+            // success. A name never known stays an error.
+            Err(f) if f.kind == "no_session" => {
+                let Some(n) = name else { return Err(f) };
+                let ended = self.ended.lock().unwrap_or_else(|p| p.into_inner()).get(n).filter(|(_, opener)| opener.as_ref() == Some(who)).map(|(why, _)| why.clone());
+                let Some(why) = ended else { return Err(f) };
+                return Ok(json!({
+                    "session": n, "state": "CLOSED", "already_closed": true,
+                    "message": format!("web session '{n}' was already closed ({why}); nothing more to do."),
+                }));
+            }
+            Err(f) => return Err(f),
+        };
         {
             let _t = self.lease(&s, who, Duration::ZERO)?;
         }
@@ -2885,6 +2927,19 @@ mod secret_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_covered_or_hidden_element_gets_next_steps() {
+        // The details are the library's own words (partnerit-web's page.rs); a change there must change them here.
+        let page = include_str!("../../web/src/page.rs");
+        assert!(page.contains(&format!("{COVERED:?}")) && page.contains(&format!("{NOT_DISPLAYED:?}")));
+        for d in [COVERED, NOT_DISPLAYED] {
+            let next = wrong_element_next(d).unwrap();
+            assert!(next.contains("tmux_web_snapshot") && next.contains("tmux_web_ask_user"), "{next}");
+        }
+        assert!(wrong_element_next(COVERED).unwrap().contains("close or accept it first"));
+        assert_eq!(wrong_element_next("a div is not a text field"), None);
+    }
 
     #[test]
     fn a_refused_address_says_what_came_why_and_that_nothing_was_opened() {

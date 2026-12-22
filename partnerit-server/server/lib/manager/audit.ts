@@ -10,7 +10,7 @@ import { flag, iso, known, listParams, oneOf, pageOf, ParamError, text, time, ti
 
 const SORTS = ['ts', 'received_at', 'kind', 'user', 'device'] as const
 const FILTERS = ['workspace', 'from', 'to', 'kind', 'user', 'device', 'conversation', 'system', 'host', 'server', 'session', 'outcome', 'tool'] as const
-const OUTCOMES = ['ok', 'error', 'refused', 'approved', 'cancelled', 'timed_out'] as const
+const OUTCOMES = ['ok', 'error', 'refused', 'pending', 'approved', 'cancelled', 'timed_out'] as const
 
 type Row = typeof auditRecord.$inferSelect
 

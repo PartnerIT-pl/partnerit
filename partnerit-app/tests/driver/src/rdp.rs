@@ -190,7 +190,7 @@ impl Cases<'_> {
     /// images the result carried.
     pub(crate) async fn call_full(&mut self, step: &str, conv: &ConversationId, tool: &str, args: Value) -> (Value, bool, Vec<partnerit_mcp::ToolImage>) {
         let ((text, is_error), images) = partnerit_mcp::collect_images(self.app.host.call_tool_direct(conv, CliKind::Claude, tool, args.as_object().cloned())).await;
-        let result: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        let result: Value = partnerit_mcp::pending::parse(&text).unwrap_or(Value::String(text));
         let recorded = json!({
             "step": step, "conversation": conv.as_str(), "tool": tool, "arguments": args, "is_error": is_error, "result": result,
             "images": images.iter().map(|i| json!({"mime_type": i.mime_type, "bytes": i.data.len()})).collect::<Vec<_>>(),

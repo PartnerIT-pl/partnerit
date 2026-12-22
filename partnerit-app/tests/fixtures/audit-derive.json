@@ -1,6 +1,8 @@
 [
   {"name": "a finished call that succeeded", "kind": "tool_call_finished", "data": {"outcome": {"status": "ok"}}, "outcome": "ok", "summary": ""},
-  {"name": "a finished call held for approval", "kind": "tool_call_finished", "data": {"outcome": {"status": "error", "code": "held_for_approval"}, "tool": "tmux_ssh_run"}, "outcome": "held", "summary": "tmux_ssh_run"},
+  {"name": "a finished call held for approval", "kind": "tool_call_finished", "data": {"outcome": {"status": "pending", "code": "held_for_approval"}, "tool": "tmux_ssh_run"}, "outcome": "held", "summary": "tmux_ssh_run"},
+  {"name": "a finished call held for approval, recorded before job-mltw", "kind": "tool_call_finished", "data": {"outcome": {"status": "error", "code": "held_for_approval"}, "tool": "tmux_ssh_run"}, "outcome": "held", "summary": "tmux_ssh_run"},
+  {"name": "a finished wait whose job still runs", "kind": "tool_call_finished", "data": {"outcome": {"status": "pending", "code": "timeout"}, "tool": "tmux_ssh_wait"}, "outcome": null, "summary": "tmux_ssh_wait"},
   {"name": "a finished call that failed", "kind": "tool_call_finished", "data": {"outcome": {"status": "error", "code": "connect_failed"}}, "outcome": "failed", "summary": ""},
   {"name": "a finished call that a guard refused", "kind": "tool_call_finished", "data": {"outcome": {"status": "refused", "reason": "fake reason"}}, "outcome": "refused", "summary": ""},
   {"name": "a finished call with an unknown status", "kind": "tool_call_finished", "data": {"outcome": {"status": "other"}}, "outcome": null, "summary": ""},

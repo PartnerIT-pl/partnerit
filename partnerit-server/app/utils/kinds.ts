@@ -226,7 +226,7 @@ export const AUDIT_KINDS = [
   'workspace_connect_answered',
 ] as const
 
-export const AUDIT_OUTCOMES = ['ok', 'error', 'refused', 'approved', 'cancelled', 'timed_out'] as const
+export const AUDIT_OUTCOMES = ['ok', 'error', 'refused', 'pending', 'approved', 'cancelled', 'timed_out'] as const
 export const INCIDENT_STATES = ['open', 'confirmed', 'dismissed', 'rejected'] as const
 /** Where a secret was found (`Route` in partnerit-app/crates/secrets/src/incident.rs; `agent_tool` is in older records only).
  *  `npm run check:i18n` compares the list with that source. */

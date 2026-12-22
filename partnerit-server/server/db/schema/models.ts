@@ -86,7 +86,7 @@ export const auditRecord = pgTable(
     hostRef: text('host_ref'),
     sessionRef: text('session_ref'),
     tool: text('tool'),
-    /** `ok`, `error`, `refused` (tool_call_finished) or `approved`, `cancelled`, `timed_out` (approvals). */
+    /** `ok`, `error`, `refused`, `pending` (tool_call_finished; a hold or a waiting state since job-mltw) or `approved`, `cancelled`, `timed_out` (approvals). */
     outcome: text('outcome'),
     hash: text('hash'),
     /** The reason of the application's own stub (`oversized`, `secret`). */

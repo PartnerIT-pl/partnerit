@@ -32,6 +32,9 @@ const LOOKS: Record<string, Record<string, Look>> = {
     approved: look('success', 'check-circle'),
     cancelled: look('neutral', 'minus-circle'),
     timed_out: look('warning', 'clock'),
+    // A tool call that has not done its work yet and did not fail: held for the user's approval, a job still running,
+    // a login waiting for the user (the window's `outcome.status: pending`, since job-mltw).
+    pending: look('info', 'clock'),
   },
   flagKind: {
     conflict: look('warning', 'conflict'),

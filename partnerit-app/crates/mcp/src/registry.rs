@@ -34,19 +34,30 @@ pub struct CallContext {
 pub struct ToolOutput {
     /// Text for the model.
     pub text: String,
+    /// The call has not done its work yet, and that is not a failure: the command is held for the user's approval, the
+    /// job still runs, the user is still logging in or has paused the session. The code (`held_for_approval`, ...)
+    /// goes to the audit record as `{"status": "pending", "code": ...}`; the model gets a normal (not error) result whose
+    /// first line says what did not happen yet ([`crate::pending`]). `None` for a result that did its work.
+    pub pending: Option<String>,
 }
 
 impl ToolOutput {
     /// A text result.
     pub fn text(text: impl Into<String>) -> Self {
-        ToolOutput { text: text.into() }
+        ToolOutput { text: text.into(), pending: None }
+    }
+
+    /// A result of a call that has not done its work yet (see [`ToolOutput::pending`]); `text` is built with
+    /// [`crate::pending::answer`].
+    pub fn pending(code: impl Into<String>, text: impl Into<String>) -> Self {
+        ToolOutput { text: text.into(), pending: Some(code.into()) }
     }
 
     /// A text result with an image after the text (added in work package 2.2). The image travels beside the result,
     /// through [`crate::images::attach_image`]: see [`crate::images`] for why it is not a field.
     pub fn text_with_image(text: impl Into<String>, image: crate::images::ToolImage) -> Self {
         crate::images::attach_image(image);
-        ToolOutput { text: text.into() }
+        ToolOutput { text: text.into(), pending: None }
     }
 }
 

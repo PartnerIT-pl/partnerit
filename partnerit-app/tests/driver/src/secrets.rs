@@ -80,7 +80,7 @@ pub(crate) async fn cmd_secrets_cases(o: Opts) -> R<()> {
             tokio::time::sleep(Duration::from_millis(1500)).await;
         }
         let (text, is_error) = app.host.call_tool_direct(&conv, CliKind::Claude, tool, args.as_object().cloned()).await;
-        let result: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        let result: Value = partnerit_mcp::pending::parse(&text).unwrap_or(Value::String(text));
         if tool == "tmux_ssh_start" {
             jobs.insert(step, result["job"].as_str().unwrap_or_default().to_string());
         }

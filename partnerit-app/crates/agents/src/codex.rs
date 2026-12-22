@@ -86,7 +86,8 @@ pub const MCP_STARTUP_TIMEOUT_S: u64 = 30;
 /// tools that waits longer by design. The longest found (work package C1): `tmux_ssh_run`, `tmux_ssh_wait` and
 /// `tmux_rdp_exec` take a time limit of up to 3600 s, and an RDP or VNC action may first wait up to 180 s for the
 /// session's lock (`LOCK_WAIT`); the person's answer to a web question waits at most 900 s, an SSH login at most
-/// 600 s. A held command does not block its call (it returns `held_for_approval`; `approval_wait` waits at most 60 s).
+/// 600 s. A held command does not block its call (it returns at once, a normal answer with `held_for_approval`;
+/// `approval_wait` waits at most 60 s).
 /// So 3600 + 180 s and a margin for the bridge and the transport.
 pub const MCP_TOOL_TIMEOUT_S: u64 = 3900;
 

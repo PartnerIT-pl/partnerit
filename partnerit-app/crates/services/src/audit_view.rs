@@ -174,8 +174,12 @@ pub fn outcome_of(kind: &str, data: &Value) -> Option<&'static str> {
             match str_field(outcome, "status")? {
                 "ok" => Some("ok"),
                 "refused" => Some("refused"),
-                "error" if str_field(outcome, "code") == Some("held_for_approval") => Some("held"),
+                // Since job-mltw a hold is `pending`; older records carry it as an error with the same code.
+                "pending" | "error" if str_field(outcome, "code") == Some("held_for_approval") => Some("held"),
                 "error" => Some("failed"),
+                // Another state that was not done yet (a job still running, a login waiting for the user, a paused
+                // session): neither a success nor a failure, so no outcome.
+                "pending" => None,
                 _ => None,
             }
         }
@@ -1268,6 +1272,8 @@ mod tests {
         let finished = |o: Value| serde_json::json!({"outcome": o});
         assert_eq!(outcome_of("tool_call_finished", &finished(serde_json::json!({"status": "ok"}))), Some("ok"));
         assert_eq!(outcome_of("tool_call_finished", &finished(serde_json::json!({"status": "error", "code": "held_for_approval"}))), Some("held"));
+        assert_eq!(outcome_of("tool_call_finished", &finished(serde_json::json!({"status": "pending", "code": "held_for_approval"}))), Some("held"));
+        assert_eq!(outcome_of("tool_call_finished", &finished(serde_json::json!({"status": "pending", "code": "timeout"}))), None);
         assert_eq!(outcome_of("tool_call_finished", &finished(serde_json::json!({"status": "error", "code": "connect_failed"}))), Some("failed"));
         assert_eq!(outcome_of("tool_call_finished", &finished(serde_json::json!({"status": "refused", "reason": "x"}))), Some("refused"));
         assert_eq!(outcome_of("ssh_command_result", &serde_json::json!({"exit_code": 2})), Some("failed"));

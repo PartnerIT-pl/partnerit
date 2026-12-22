@@ -534,7 +534,9 @@ impl RdpManager {
                 "paused",
                 "The agent is paused: the user has control of the desktop. Nothing was sent. Wait; the user hands control back in the application.",
             )
-            .with("session", json!(s.name())));
+            .with("session", json!(s.name()))
+            // Waiting for the user, not a failure (job-mltw): a normal result whose first line says nothing was done.
+            .pending(format!("NOT DONE — the user has control of session '{}'.", s.name()), None));
         }
         Ok(())
     }
@@ -1242,7 +1244,21 @@ impl RdpManager {
     /// Ends the session (keys released, the connection closed, the directory removed). Refused while another
     /// conversation holds it.
     pub async fn disconnect(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
-        let s = self.resolve(who, name)?;
+        let s = match self.resolve(who, name) {
+            Ok(s) => s,
+            // Job-mltw: the session this conversation opened has already ended: the purpose of the call is met, so it is a
+            // success. A name never known stays an error.
+            Err(f) if f.kind == "no_session" => {
+                let Some(n) = name else { return Err(f) };
+                let ended = self.ended.lock().unwrap_or_else(|p| p.into_inner()).get(n).filter(|(_, opener)| opener.as_ref() == Some(who)).map(|(why, _)| why.clone());
+                let Some(why) = ended else { return Err(f) };
+                return Ok(json!({
+                    "session": n, "state": "DISCONNECTED", "already_closed": true,
+                    "message": format!("RDP session '{n}' was already closed ({why}); nothing more to do."),
+                }));
+            }
+            Err(f) => return Err(f),
+        };
         {
             let _t = self.lease(&s, who, Duration::ZERO)?;
         }
@@ -1511,7 +1527,9 @@ impl RdpManager {
                 "paused_by_user",
                 "The user has control (the agent was paused): nothing changed. Wait until the user hands control back in the application; do not resume for them.",
             )
-            .with("session", json!(s.name())));
+            .with("session", json!(s.name()))
+            // Waiting for the user, not a failure (job-mltw).
+            .pending(format!("NOT RESUMED — the user still has control of session '{}'.", s.name()), None));
         }
         Ok(json!({"session": s.name(), "state": "READY", "control": "agent", "message": "The session is not paused; nothing to resume."}))
     }

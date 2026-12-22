@@ -152,11 +152,16 @@ pub struct Fail {
     pub message: String,
     /// Extra fields for the agent (session, state, last line, ...).
     pub data: Value,
+    /// Set for a state that is not done yet and not a failure (held for approval, still running, waiting for the
+    /// user, paused by the user): the tool layer returns it as a normal result with this headline instead of an error
+    /// (job-mltw; see `partnerit_mcp::pending` for why this differs from the original's exit codes). Library callers
+    /// still get it as an `Err` with its kind.
+    pub pending: Option<partnerit_mcp::pending::Note>,
 }
 
 impl Fail {
     pub fn new(code: i32, kind: &'static str, message: impl Into<String>) -> Fail {
-        Fail { code, kind, message: message.into(), data: json!({}) }
+        Fail { code, kind, message: message.into(), data: json!({}), pending: None }
     }
 
     pub fn usage(message: impl Into<String>) -> Fail {
@@ -182,6 +187,12 @@ impl Fail {
             TermError::JobStartFailed { .. } => "job_start_failed",
         };
         Fail::new(e.exit_code(), kind, e.to_string())
+    }
+
+    /// Marks the failure as a pending state (see [`Fail::pending`]).
+    pub fn pending(mut self, headline: impl Into<String>, next: Option<String>) -> Fail {
+        self.pending = Some(partnerit_mcp::pending::Note::new(headline, next));
+        self
     }
 
     /// The message as the tool returns it: a JSON object.
@@ -1001,7 +1012,9 @@ impl SshManager {
             ),
         )
         .with("session", json!(s.name()))
-        .with("state", json!("PAUSED_BY_USER")))
+        .with("state", json!("PAUSED_BY_USER"))
+        // Waiting for the user, not a failure (job-mltw): a normal result whose first line says nothing was sent.
+        .pending(format!("NOT SENT — the user has paused session '{}' and has the keyboard.", s.name()), None))
     }
 
     /// The result of a call that sent something: after a resume it says that the user had the session.
@@ -1334,7 +1347,12 @@ impl SshManager {
                     ),
                 )
                 .with("session", json!(s.name()))
-                .with("state", json!("CONNECTING")))
+                .with("state", json!("CONNECTING"))
+                // The user is still authenticating: not done yet, not a failure (job-mltw).
+                .pending(
+                    format!("WAITING FOR THE USER — the login of session '{}' is not finished yet; the connection goes on.", s.name()),
+                    Some(format!("Next: check the state with tmux_ssh_status (session '{}'); do not connect again.", s.name())),
+                ))
             }
             Out::Closed | Out::Cancelled | Out::PasswordChange => {
                 // A cancel can end ssh before this wait sees the cancel itself (ssh may give up on its own, for example
@@ -1650,7 +1668,9 @@ impl SshManager {
                     "connecting",
                     format!("Session '{}' is still logging in: the user may be answering the password window. Check again with tmux_ssh_status.", s.name()),
                 )
-                .with("state", json!("CONNECTING")))
+                .with("state", json!("CONNECTING"))
+                // Not ready yet, not a failure (job-mltw).
+                .pending(format!("NOT READY YET — session '{}' is still logging in; nothing was done in it.", s.name()), None))
             }
         }
     }
@@ -1747,7 +1767,36 @@ impl SshManager {
                 }
                 Ok(v)
             }
+            // Job-mltw: an approved reboot or shutdown takes the connection down with it, so the command's result never
+            // arrives. When the connection has ended, that is the expected end, not a protocol error: the session is
+            // closed cleanly and the agent is told to reconnect later. The original (`tmux.sh`) reported exit code 8
+            // there; the port differs because the agent then retried or reported a failure of a command that worked.
+            Err(e) if approval.is_some() && ends_host(command) && matches!(e, TermError::Protocol { .. } | TermError::TerminalGone { .. } | TermError::Timeout { .. }) => {
+                if !self.connection_ends(&s, HOST_END_WAIT).await {
+                    return Err(self.term_fail(&s, e).await);
+                }
+                let n = s.name();
+                self.close_session(&s, "the connection ended after an approved reboot or shutdown").await;
+                Ok(json!({
+                    "session": n, "state": "DISCONNECTED", "connection_ended": true, "approval": approval,
+                    "message": "The command was sent and the connection ended, as expected after the reboot or shutdown. The session is closed. Reconnect with tmux_ssh_connect when the host is back.",
+                }))
+            }
             Err(e) => Err(self.term_fail(&s, e).await),
+        }
+    }
+
+    /// Whether the session's connection has ended, or ends within `wait`.
+    async fn connection_ends(&self, s: &SshSession, wait: Duration) -> bool {
+        let until = Instant::now() + wait;
+        loop {
+            if s.term.with_model(|m| matches!(m.status(), ModelStatus::Closed(_))) {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
 
@@ -2300,6 +2349,14 @@ impl SshManager {
                 self.note_job(job, &st.text(), st.is_final());
                 Ok(json!({"session": s.name(), "job": job, "state": st.text(), "exit_code": st.exit_code()}))
             }
+            // The job outlived the wait: it still runs, which is not a failure (job-mltw). The original's exit code 5 and
+            // the kind `timeout` stay in the JSON; the result is a normal one. Nothing was cut off: `job_wait` only reads.
+            Err(e @ TermError::Timeout { blocked: false, .. }) => Err(self.term_fail(&s, e).await.pending(
+                format!("STILL RUNNING — job {job} has not finished after {} s; it goes on in the background.", timeout.as_secs()),
+                Some(format!(
+                    "Next: call tmux_ssh_wait again (job \"{job}\") to keep waiting, or read its output so far with tmux_ssh_log. Stop it with tmux_ssh_stop only if it should not finish."
+                )),
+            )),
             Err(e) => Err(self.term_fail(&s, e).await),
         }
     }
@@ -2373,7 +2430,21 @@ impl SshManager {
 
     /// Closes the session (`ssh` is ended, the terminal removed). Refused while another conversation holds it.
     pub async fn disconnect(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
-        let s = self.resolve(who, name)?;
+        let s = match self.resolve(who, name) {
+            Ok(s) => s,
+            // Job-mltw: the session this conversation opened has already ended (its connection dropped, the user closed
+            // it): the disconnect's purpose is met, so it is a success. A name never known stays an error.
+            Err(f) if f.kind == "no_session" => {
+                let Some(n) = name else { return Err(f) };
+                let ended = self.ended.lock().unwrap_or_else(|p| p.into_inner()).get(n).filter(|(_, opener)| opener.as_ref() == Some(who)).map(|(why, _)| why.clone());
+                let Some(why) = ended else { return Err(f) };
+                return Ok(json!({
+                    "session": n, "state": "DISCONNECTED", "already_closed": true,
+                    "message": format!("Session '{n}' was already closed ({why}); nothing more to do."),
+                }));
+            }
+            Err(f) => return Err(f),
+        };
         // Design job-w646.1, 6.1: an agent never ends the person's connection, not even the conversation the person
         // handed it to; the others meet the person's custody in the lease below.
         if s.person.is_some() && self.book.leases().person_hold(&s.id()).is_some_and(|h| h.delegate.as_ref() == Some(who)) {
@@ -2669,19 +2740,37 @@ impl SshManager {
 }
 
 /// How long the measurement of a hold may keep the session: the gate's four measured fragments, one remote line each.
+/// How long a reboot's connection may take to end after its command broke the exchange (job-mltw).
+const HOST_END_WAIT: Duration = Duration::from_secs(15);
+
+/// A command that reboots or shuts the host down: the original's pattern `(shutdown|reboot|halt|poweroff|init 0|init 6)\b`
+/// (`tmux.destructive`), as a whole word. Only used to read an ended connection after such a command as expected.
+fn ends_host(command: &str) -> bool {
+    static RE: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"(?:^|[\s;&|(`])(?:shutdown|reboot|halt|poweroff|(?:tel)?init\s+[06])\b").unwrap());
+    RE.is_match(command)
+}
+
 const MEASURE_RESERVATION: Duration = Duration::from_secs(4 * partnerit_gate::limits::REMOTE_LINE_TIMEOUT.as_secs() + 10);
 
-/// The result of a held call: an error for the agent with the approval id, the measured impact and what to do next.
+/// The result of a held call: a pending (normal) result for the agent with the approval id, the measured impact and what to do
+/// next.
 fn held(s: &SshSession, st: &ApprovalStatus) -> Fail {
     let message = match st.state {
         ApprovalState::Pending => partnerit_gate::agent_text::held_status(st),
         _ => Approvals::agent_text(st),
     };
-    Fail::new(code::BLOCKED, "held_for_approval", message)
+    // A normal result whose first line says that nothing ran (job-mltw): the original blocked until the decision, and an
+    // error result here showed every hold as a failed tool call in Claude Code. The kind, the exit code and the fields
+    // stay as agents read them.
+    let state = serde_json::to_value(st.state).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+    let note = partnerit_mcp::pending::held_note(st.id.as_str(), &state);
+    Fail::new(code::BLOCKED, partnerit_mcp::pending::HELD_FOR_APPROVAL, message)
         .with("session", json!(s.name()))
         .with("approval", json!(st.id.as_str()))
         .with("state", json!(st.state))
         .with("impact", json!(st.summary))
+        .pending(note.headline, note.next)
 }
 
 /// The call that sends a secret ([`SshManager::watch`]).
@@ -2761,6 +2850,16 @@ mod tests {
         assert!(!su_prompt("tester@h:~$ su - root"));
         assert!(su_failed("su: Authentication failure"));
         assert!(!su_failed("tester@h:~$ su - root"));
+    }
+
+    #[test]
+    fn reboots_and_shutdowns_are_recognised_as_whole_words() {
+        for c in ["reboot", "sudo reboot", "systemctl reboot", "sudo systemctl poweroff", "shutdown -r now", "sudo shutdown -h +5", "init 6", "sync; halt -p", "telinit 0"] {
+            assert!(ends_host(c), "{c}");
+        }
+        for c in ["echo rebooted", "cat /var/log/reboot.log", "systemctl status", "./prereboot.sh", "init 3", "ls"] {
+            assert!(!ends_host(c), "{c}");
+        }
     }
 
     #[test]

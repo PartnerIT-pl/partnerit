@@ -431,10 +431,14 @@ async fn open_snapshot_type_click_lease_and_takeover() {
     // job-awg2: the audit record of a refused call names the refusal kind (`outcome.code`), not only that it failed.
     assert!(fx.m.pause_by_user(&name, "user-test").await);
     let (text, is_error) = host.call_tool_direct(&b, partnerit_mcp::CliKind::Claude, "tmux_web_snapshot", Some(serde_json::Map::new())).await;
-    assert!(is_error && text.contains("\"paused\""), "{text}");
+    // Job-mltw: the user's pause is a normal answer that says nothing was done, recorded as pending (not ok, not an error).
+    assert!(!is_error && text.starts_with(&format!("NOT DONE — the user has control of session '{name}'.")) && text.contains("\"paused\""), "{text}");
     assert!(fx.m.resume_by_user(&name).await.is_some());
-    let codes: Vec<String> = fx.of_kind("tool_call_finished").iter().filter(|r| r["data"]["outcome"]["status"] == "error").map(|r| r["data"]["outcome"]["code"].as_str().unwrap_or_default().to_string()).collect();
-    assert_eq!(codes, ["held_by_other_conversation", "paused"], "{:?}", fx.of_kind("tool_call_finished"));
+    let codes = |status: &str| -> Vec<String> {
+        fx.of_kind("tool_call_finished").iter().filter(|r| r["data"]["outcome"]["status"] == status).map(|r| r["data"]["outcome"]["code"].as_str().unwrap_or_default().to_string()).collect()
+    };
+    assert_eq!(codes("error"), ["held_by_other_conversation"], "{:?}", fx.of_kind("tool_call_finished"));
+    assert_eq!(codes("pending"), ["paused"], "{:?}", fx.of_kind("tool_call_finished"));
     for t in TOOL_NAMES {
         assert!(t.starts_with("tmux_web_"));
     }
@@ -687,6 +691,10 @@ async fn certificate_asked_with_fingerprint_accepted_and_remembered_for_its_orig
     assert_eq!(std::fs::read_to_string(fx.dir.path().join("known-web-certificates")).unwrap(), known);
     // A new session to the remembered origin: not asked.
     fx.ok(fx.m.close(&a, None).await);
+    // Job-mltw: closing the session that has already ended is a success; a name never known stays an error.
+    let v = fx.ok(fx.m.close(&a, Some("ai-web-tls")).await);
+    assert!(v["already_closed"] == true && v["state"] == "CLOSED", "{v}");
+    assert_eq!(fx.err(fx.m.close(&a, Some("ai-web-never-known")).await).kind, "no_session");
     fx.ok(fx.m.open(&a, &format!("{https}/login"), "check the TLS panel again", Some("ai-web-tls")).await);
     assert_eq!(fx.ok(fx.m.status(&a, None).await)["page"]["title"], "Login");
     assert_eq!(fx.script.asked(|q| q.certificates.len()), 2);

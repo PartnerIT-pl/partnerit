@@ -589,6 +589,16 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     try {
       return JSON.parse(r.text)
     } catch {
+      // A pending answer (held, still running, waiting for the user; job-mltw): a headline, the JSON object, a next step.
+      const start = r.text.indexOf('\n{')
+      const end = r.text.lastIndexOf('\n}')
+      if (start >= 0 && end > start) {
+        try {
+          return JSON.parse(r.text.slice(start + 1, end + 2))
+        } catch {
+          // not JSON after all
+        }
+      }
       return { text: r.text }
     }
   }
@@ -707,7 +717,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
 
     await step('rm -rf is held and the panel shows its measured file count', async () => {
       const { r, v } = await run(`rm -rf ${dir}`)
-      if (!r.is_error || v.error !== 'held_for_approval') throw new Error(r.text.slice(0, 300))
+      if (r.is_error || v.error !== 'held_for_approval') throw new Error(r.text.slice(0, 300))
       held = String(v.approval)
       const hold = await oneHold(true)
       return `${held}: ${await checkHold(hold, 7, targetHost(target))}`
@@ -729,7 +739,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
 
     await step('Approve: the repeat runs once and the directory is gone', async () => {
       const { r, v } = await run(`rm -rf ${dir}`)
-      if (!r.is_error || v.error !== 'held_for_approval') throw new Error(r.text.slice(0, 300))
+      if (r.is_error || v.error !== 'held_for_approval') throw new Error(r.text.slice(0, 300))
       held = String(v.approval)
       if (byId('approvals-panel')?.offsetParent !== null) throw new Error('the panel was open; the indicator is not tested')
       const hold = await oneHold(true)
@@ -1097,7 +1107,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       const made = await run(`mkdir -p ${dir}/sub && touch ${dir}/sub/a ${dir}/sub/b`)
       if (made.r.is_error) throw new Error(made.r.text.slice(0, 300))
       const held = await run(`rm -rf ${dir}`)
-      if (!held.r.is_error || held.v.error !== 'held_for_approval') throw new Error(held.r.text.slice(0, 300))
+      if (held.r.is_error || held.v.error !== 'held_for_approval') throw new Error(held.r.text.slice(0, 300))
       const hold = await oneHold(true)
       hold.querySelector<HTMLButtonElement>('[data-testid=hold-cancel]')!.click()
       await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count') && !byId('bar-approvals-count'))

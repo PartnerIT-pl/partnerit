@@ -72,7 +72,11 @@ pub fn missing_keys(accepted: &str) -> Fail {
 pub fn done(r: Result<Value, Fail>) -> Result<ToolOutput, ToolError> {
     match r {
         Ok(v) => Ok(ToolOutput::text(serde_json::to_string_pretty(&v).unwrap_or_default())),
-        Err(f) => Err(ToolError::new(f.kind, serde_json::to_string_pretty(&f.to_json()).unwrap_or_default())),
+        // Not done yet, and not a failure: a normal result (job-mltw, `partnerit_mcp::pending`).
+        Err(f) => match &f.pending {
+            Some(note) => Ok(note.output(f.kind, &f.to_json())),
+            None => Err(ToolError::new(f.kind, serde_json::to_string_pretty(&f.to_json()).unwrap_or_default())),
+        },
     }
 }
 

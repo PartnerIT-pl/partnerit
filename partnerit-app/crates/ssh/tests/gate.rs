@@ -229,12 +229,20 @@ async fn the_tools_hold_and_redeem_through_the_mcp_host() {
         "for d in r t; do mkdir -p /tmp/partnerit-gate/$d/build && for i in $(seq 1 {FILES}); do echo x > /tmp/partnerit-gate/$d/build/f$i; done; done; chown -R tester:tester /tmp/partnerit-gate"
     ));
     let c = conv(43);
-    let call = |name: &'static str, args: Value| {
+    let call_text = |name: &'static str, args: Value| {
         let host = host.clone();
         let c = c.clone();
         async move {
             let (text, is_error) = host.call_tool_direct(&c, CliKind::Claude, name, args.as_object().cloned()).await;
-            (serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)), is_error)
+            (text, is_error)
+        }
+    };
+    // The JSON object of a result: the whole text, or the middle of a pending answer (job-mltw).
+    let call = |name: &'static str, args: Value| {
+        let fut = call_text(name, args);
+        async move {
+            let (text, is_error) = fut.await;
+            (partnerit_mcp::pending::parse(&text).unwrap_or(Value::String(text)), is_error)
         }
     };
     script.push(PromptKind::HostKeyUnknown, Answer::Yes);
@@ -244,9 +252,16 @@ async fn the_tools_hold_and_redeem_through_the_mcp_host() {
 
     for (tool, dir, decision) in [("tmux_ssh_run", "r", PanelDecision::Approve), ("tmux_ssh_start", "t", PanelDecision::Cancel)] {
         let cmd = format!("rm -rf /tmp/partnerit-gate/{dir}/build");
-        let (v, err) = call(tool, json!({"command": cmd})).await;
-        assert!(err && v["error"] == "held_for_approval" && v["exit_code"] == 6, "{v}");
+        // Job-mltw: a hold is a normal result (not an error) whose first line says nothing ran; the JSON keeps the code,
+        // the exit code and the id; the audit record says pending, not ok.
+        let (text, err) = call_text(tool, json!({"command": cmd})).await;
+        let v = partnerit_mcp::pending::parse(&text).unwrap_or_else(|| panic!("no JSON in {text}"));
+        assert!(!err && v["error"] == "held_for_approval" && v["exit_code"] == 6, "{text}");
         let id = v["approval"].as_str().unwrap().to_string();
+        assert_eq!(text.lines().next(), Some(format!("NOT RUN — held for the user's approval (approval {id}).").as_str()), "{text}");
+        assert!(text.trim_end().ends_with(&format!("repeat exactly this call with `approval` set to \"{id}\". Do not run the command another way.")), "{text}");
+        let finished = last_finished(&fx.audit_text(), tool);
+        assert_eq!(finished["data"]["outcome"], json!({"status": "pending", "code": "held_for_approval"}), "{finished}");
         assert!(v["impact"].as_str().unwrap().starts_with(&format!("delete {FILES} files")), "{v}");
         let (w, _) = call("approval_wait", json!({"approval": id, "timeout_s": 1})).await;
         assert_eq!(w["state"], "pending", "{w}");
@@ -268,8 +283,51 @@ async fn the_tools_hold_and_redeem_through_the_mcp_host() {
             }
         }
     }
+
+    // Job-mltw: a wait that reaches its limit while the job runs is a normal result that says so, recorded as pending.
+    let (v, err) = call("tmux_ssh_start", json!({"command": "sleep 30"})).await;
+    assert!(!err, "{v}");
+    let job = v["job"].as_str().unwrap().to_string();
+    let (text, err) = call_text("tmux_ssh_wait", json!({"job": job, "timeout_s": 1})).await;
+    assert!(!err && text.starts_with(&format!("STILL RUNNING — job {job} has not finished after 1 s")), "{text}");
+    assert!(text.contains("call tmux_ssh_wait again") && partnerit_mcp::pending::parse(&text).is_some_and(|v| v["error"] == "timeout"), "{text}");
+    assert_eq!(last_finished(&fx.audit_text(), "tmux_ssh_wait")["data"]["outcome"], json!({"status": "pending", "code": "timeout"}));
+    let (v, err) = call("tmux_ssh_stop", json!({"job": job})).await;
+    assert!(!err, "{v}");
+
+    // Job-mltw: an approved reboot that takes the connection down is the expected end, not a protocol error. Simulated
+    // in the container by a command the guard reads as a reboot and that ends the login shell.
+    let session = {
+        let (v, _) = call("tmux_ssh_sessions", json!({})).await;
+        v["sessions"][0]["session"].as_str().or(v["sessions"][0]["name"].as_str()).unwrap_or_else(|| panic!("{v}")).to_string()
+    };
+    let reboot = "echo reboot >/dev/null; kill -9 $$";
+    let (v, err) = call("tmux_ssh_run", json!({"command": reboot})).await;
+    assert!(!err && v["error"] == "held_for_approval", "{v}");
+    let id = v["approval"].as_str().unwrap().to_string();
+    panel.decide(&ApprovalId::from(id.as_str()), PanelDecision::Approve).unwrap();
+    let (v, err) = call("tmux_ssh_run", json!({"command": reboot, "approval": id})).await;
+    assert!(!err && v["connection_ended"] == true && v["state"] == "DISCONNECTED", "{v}");
+    assert!(v["message"].as_str().unwrap().contains("Reconnect with tmux_ssh_connect"), "{v}");
+    assert_eq!(last_finished(&fx.audit_text(), "tmux_ssh_run")["data"]["outcome"], json!({"status": "ok"}));
+
+    // Job-mltw: closing the session that has already ended is a success; a name never known stays an error.
+    let (v, err) = call("tmux_ssh_disconnect", json!({"session": session})).await;
+    assert!(!err && v["already_closed"] == true && v["state"] == "DISCONNECTED", "{v}");
+    let (v, err) = call("tmux_ssh_disconnect", json!({"session": "ai-never-known"})).await;
+    assert!(err && v["error"] == "no_session", "{v}");
     partnerit_audit::verify(&fx.audit_path).unwrap();
     fx.finish().await;
+}
+
+/// The last `tool_call_finished` record of `tool` in the audit log's text.
+fn last_finished(audit: &str, tool: &str) -> Value {
+    audit
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|r| r["kind"] == "tool_call_finished" && r["data"]["tool"] == tool)
+        .last()
+        .unwrap_or_else(|| panic!("no tool_call_finished of {tool}"))
 }
 
 /// Work package 1.7b review: an approval is for the session state that was measured. A `cd`, an unrelated command, a

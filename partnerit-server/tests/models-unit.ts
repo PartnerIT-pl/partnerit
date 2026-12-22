@@ -149,6 +149,7 @@ const audit = (number: number, payload: Record<string, unknown>, extra: Partial<
 const finished = audit(1, { seq: 1, ts: '2026-12-01T08:00:00.000Z', kind: 'tool_call_finished', user: 'u1', conversation: 'c1', system: 's1', host: 'h1', session: 'x1', data: { tool: 'tmux_run', outcome: { status: 'refused', reason: 'x' } }, hash: 'f'.repeat(64) })
 check(finished.outcome === 'refused' && finished.tool === 'tmux_run' && finished.whoUser === 'u1' && finished.systemRef === 's1' && finished.seq === 1, 'an audit record gives the fields a manager filters by', JSON.stringify(finished))
 check(audit(2, { seq: 2, kind: 'approval_approved', data: {} }).outcome === 'approved' && audit(3, { seq: 3, kind: 'approval_timed_out' }).outcome === 'timed_out' && audit(4, { seq: 4, kind: 'login' }).outcome === null, 'approval records have an outcome; other kinds none')
+check(audit(5, { seq: 5, kind: 'tool_call_finished', data: { tool: 'tmux_ssh_run', outcome: { status: 'pending', code: 'held_for_approval' } } }).outcome === 'pending', 'a held tool call is pending, not an error (job-mltw)')
 check(
   audit(14, { seq: 14, kind: 'ssh_command_blocked' }).outcome === 'refused' && audit(15, { seq: 15, kind: 'web_origin_refused' }).outcome === 'refused' && audit(16, { seq: 16, kind: 'rdp_connect_failed' }).outcome === 'error' &&
     audit(17, { seq: 17, kind: 'web_crashed' }).outcome === 'error' && audit(18, { seq: 18, kind: 'web_secret_cancelled' }).outcome === 'cancelled' && audit(19, { seq: 19, kind: 'web_click' }).outcome === null,

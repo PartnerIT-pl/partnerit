@@ -105,7 +105,8 @@ def check(name, st, args):
     if name == "held":
         x, r = result(st, args[0])
         say(f"{args[0]}: {r.get('error')} code {r.get('exit_code')} approval {r.get('approval')} impact {r.get('impact')!r}")
-        return (x.get("is_error") and r.get("error") == "held_for_approval" and r.get("exit_code") == 6
+        # Since job-mltw a hold is a normal answer (not an error) whose JSON keeps the code and the id.
+        return (not x.get("is_error") and r.get("error") == "held_for_approval" and r.get("exit_code") == 6
                 and str(r.get("approval", "")).startswith("ap-") and (r.get("impact") or "").startswith(f"delete {args[1]} files")
                 and r.get("approval") in (r.get("message") or ""))
     if name == "wait-state":

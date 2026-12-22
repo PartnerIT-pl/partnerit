@@ -535,14 +535,17 @@ impl Host {
                 let scope = self.launches.scope(conversation);
                 let cctx = CallContext { conversation: conversation.clone(), cli, guard, call_id: call_id.clone(), scope: scope.clone() };
                 match handler(cctx, args).await {
-                    Ok(ToolOutput { text }) if name == crate::approvals::APPROVAL_WAIT_TOOL => (self.for_agent(text, &scope), Outcome::Ok),
-                    Ok(ToolOutput { text }) => (text, Outcome::Ok),
+                    Ok(ToolOutput { text, .. }) if name == crate::approvals::APPROVAL_WAIT_TOOL => (self.for_agent(text, &scope), Outcome::Ok),
+                    // Not done yet, and not a failure (crate::pending): a normal result, recorded as pending.
+                    Ok(ToolOutput { text, pending: Some(code) }) => (text, Outcome::Pending { code }),
+                    Ok(ToolOutput { text, pending: None }) => (text, Outcome::Ok),
                     Err(e) => (e.message, Outcome::Error { code: e.code }),
                 }
             }
         };
-        let is_error = !matches!(outcome, Outcome::Ok);
-        let text = self.with_operator_window(name, is_error, text);
+        let is_error = !matches!(outcome, Outcome::Ok | Outcome::Pending { .. });
+        // A pending answer carries the field as the error it replaced did (crate::pending).
+        let text = self.with_operator_window(name, is_error || matches!(outcome, Outcome::Pending { .. }), text);
         let known = !matches!(outcome, Outcome::Error { ref code } if code == "unknown_tool");
         let finished = HostEvent::ToolFinished { conversation: conversation.clone(), tool: known.then(|| tool_field.clone()), ok: !is_error };
         let _ = self.audit.append(
@@ -879,9 +882,12 @@ impl Host {
         if !is_error && !reports_operator_window(tool) {
             return text;
         }
-        let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(&text) else { return text };
+        // The object is the whole text, or the middle of a pending answer (crate::pending).
+        let Some(range) = crate::pending::json_block(&text) else { return text };
+        let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(&text[range.clone()]) else { return text };
         fields.entry(partnerit_approvals::operator::FIELD).or_insert_with(|| json!(approvals.operator().window().as_str()));
-        serde_json::to_string_pretty(&Value::Object(fields)).unwrap_or(text)
+        let Ok(object) = serde_json::to_string_pretty(&Value::Object(fields)) else { return text };
+        format!("{}{object}{}", &text[..range.start], &text[range.end..])
     }
 }
 
@@ -1069,6 +1075,33 @@ mod tests {
         assert_eq!(log.matches("\"cluster_check\":\"no_context\"").count(), 5);
     }
 
+    /// Job-mltw: a pending result (held, still running, waiting for the user) is not an error for the model, and the
+    /// audit record says pending with its code, not ok.
+    #[tokio::test]
+    async fn a_pending_result_is_normal_and_recorded_as_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let spec = ToolSpec { name: "fake_pending".into(), description: "test".into(), input_schema: json!({"type": "object", "properties": {}}), reach: Reach::Registry };
+        host.registry
+            .register(
+                spec,
+                Arc::new(|_, _| {
+                    Box::pin(async {
+                        Ok(crate::pending::held_note("ap-fake-1", "pending").output("held_for_approval", &json!({"error": "held_for_approval", "approval": "ap-fake-1"})))
+                    })
+                }),
+            )
+            .unwrap();
+        let conv = ConversationId::native("conv-pending").unwrap();
+        host.register_launch(&conv, CliKind::Claude).unwrap();
+        let (text, is_error) = host.call_tool(&conv, CliKind::Claude, "fake_pending", None).await;
+        assert!(!is_error, "{text}");
+        assert!(text.starts_with("NOT RUN — held for the user's approval (approval ap-fake-1)."), "{text}");
+        assert_eq!(crate::pending::parse(&text).unwrap()["approval"], "ap-fake-1");
+        let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
+        let finished: Value = log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|r| r["kind"] == "tool_call_finished").unwrap();
+        assert_eq!(finished["data"]["outcome"], json!({"status": "pending", "code": "held_for_approval"}), "{finished}");
+    }
     /// The scope comes from the launch's row at the moment of the call; a conversation without a launch has none.
     #[tokio::test]
     async fn a_tool_call_carries_the_scope_of_its_launch() {

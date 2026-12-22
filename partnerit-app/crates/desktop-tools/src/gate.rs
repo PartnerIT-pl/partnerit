@@ -83,11 +83,17 @@ pub fn held(session: &str, st: &ApprovalStatus) -> Fail {
         ApprovalState::Pending => partnerit_gate::agent_text::held_status(st),
         _ => Approvals::agent_text(st),
     };
-    Fail::new(code::BLOCKED, "held_for_approval", message)
+    // A normal result whose first line says that nothing ran (job-mltw): the original blocked until the decision, and an
+    // error result here showed every hold as a failed tool call in Claude Code. The kind, the exit code and the fields
+    // stay as agents read them.
+    let state = serde_json::to_value(st.state).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+    let note = partnerit_mcp::pending::held_note(st.id.as_str(), &state);
+    Fail::new(code::BLOCKED, partnerit_mcp::pending::HELD_FOR_APPROVAL, message)
         .with("session", json!(session))
         .with("approval", json!(st.id.as_str()))
         .with("state", json!(st.state))
         .with("impact", json!(st.summary))
+        .pending(note.headline, note.next)
 }
 
 /// No executor: GUI items are not measured.

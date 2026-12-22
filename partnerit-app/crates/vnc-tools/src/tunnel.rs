@@ -78,7 +78,7 @@ mod ssh {
     use serde_json::Value;
 
     fn fail(f: partnerit_ssh::Fail) -> Fail {
-        Fail { code: f.code, kind: f.kind, message: f.message, data: if f.data.is_object() { f.data } else { Value::Null } }
+        Fail { code: f.code, kind: f.kind, message: f.message, data: if f.data.is_object() { f.data } else { Value::Null }, pending: f.pending }
     }
 
     impl Tunnels for SshManager {
