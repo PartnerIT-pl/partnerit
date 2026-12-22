@@ -1247,7 +1247,7 @@ export interface ViewShownNote {
   drawn: number
   key_asked: boolean
   key_arrived: boolean
-  blank: boolean
+  uniform: boolean
   context_lost: number
 }
 

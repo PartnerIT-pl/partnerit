@@ -13,7 +13,7 @@ import { api, asApiError } from './api'
 import { services } from './services'
 import { workspace } from './workspace'
 import { pressInRowMenu, pressTool } from './selftest-menu'
-import { hiddenTabSteps } from './selftest-hidden'
+import { hiddenStillStep, hiddenTabSteps } from './selftest-hidden'
 
 interface CallResult {
   text: string
@@ -184,7 +184,14 @@ export async function rdpCase(k: RdpKit): Promise<void> {
   })
 
   // job-7328: a desktop tab hidden while the agent changes the desktop shows the desktop as it is when shown again.
-  await hiddenTabSteps(k, 'RDP', 'rdp', () => name, desktop, () => (inRow('session-desktop') as HTMLButtonElement).click(), 'tmux_rdp_type')
+  await hiddenTabSteps(k, 'RDP', 'rdp', () => name, desktop, () => (inRow('session-desktop') as HTMLButtonElement).click(), 'tmux_rdp_type', false)
+  // 10 s, not 30 s as for VNC and the web, after a key of the agent: the xrdp test container's session ends 30 s after
+  // the server last sent something, with the tab shown or not (job-klg8: the liveness probe gets no answer).
+  await step('the agent types a space, so the xrdp session does not end while its tab is hidden (job-klg8)', async () => {
+    const r = await k.call('tmux_rdp_type', { text: ' ', session: name })
+    if (r.is_error) throw new Error(`tmux_rdp_type failed: ${r.text.slice(0, 300)}`)
+  })
+  await hiddenStillStep(k, 'RDP', 'rdp', desktop, 'long', 10000)
 
   await step('Disconnect, confirmed, ends the session: the desktop says so and the row leaves', async () => {
     pressInRowMenu(row(), 'session-disconnect')

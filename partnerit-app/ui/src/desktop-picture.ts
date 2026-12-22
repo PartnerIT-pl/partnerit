@@ -246,10 +246,10 @@ export class CanvasSurface implements Surface {
   }
 
   /**
-   * Whether the canvas looks blank: nine sampled pixels of one colour (a diagnostic; a real desktop can be one colour
-   * too). Reads only those pixels, never keeps them.
+   * Whether nine sampled pixels of the canvas are of one colour: a lost picture, or a plain page or desktop (a
+   * diagnostic). Reads only those pixels, never keeps them.
    */
-  looksBlank(): boolean {
+  looksUniform(): boolean {
     const { width, height } = this.ctx.canvas
     if (!width || !height) return true
     const seen = new Set<number>()

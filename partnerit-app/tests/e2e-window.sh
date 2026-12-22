@@ -440,7 +440,9 @@ hidden_shots_driver() {
 }
 
 # After such a case: the canvas's place in pairs of captures compared (pixels differing by more than 19 % in a channel).
-# A picture lost on the screen differs in most of the desktop; the terminal's cursor or a lossy rectangle in a few hundred.
+# A picture lost on the screen differed in 25 to 54 % of the canvas in the runs of 2026-12-22; a card of the window over
+# the canvas that went meanwhile (the sessions panel and its questions overlap the desktop) in about 1 %. More than 5 %
+# fails.
 # The pairs: "<moment>-before" with "<moment>-still" for every still moment, and "back" with "fresh".
 check_hidden_shots() {
   local c=$1 a b ra rb diff m
@@ -453,7 +455,7 @@ check_hidden_shots() {
     m=$(basename "$a"); m=${m#shot-$c-}; m=${m%%-before-*}
     pairs+=("$m-before $m-still")
   done
-  pairs+=("back fresh")
+  compgen -G "$WORK/shot-$c-back-*.png" >/dev/null && pairs+=("back fresh")
   for pair in "${pairs[@]}"; do
     set -- $pair
     a=$(compgen -G "$WORK/shot-$c-$1-[0-9]*.png" | head -1); b=$(compgen -G "$WORK/shot-$c-$2-[0-9]*.png" | head -1)
@@ -463,15 +465,18 @@ check_hidden_shots() {
     magick "$a" -crop "$ra" +repage "$WORK/crop-$c-$1.png" && magick "$b" -crop "$rb" +repage "$WORK/crop-$c-$2.png" || { fail "$c: the captures could not be cropped"; continue; }
     diff=$(magick compare -metric AE -fuzz 19% "$WORK/crop-$c-$1.png" "$WORK/crop-$c-$2.png" null: 2>&1 | cut -d' ' -f1)
     diff=${diff%%.*}
-    if [ -n "$diff" ] && [ "$diff" -le 400 ] 2>/dev/null; then pass "$c: on the screen, the picture \"$2\" matches \"$1\" ($diff pixels differ, canvas $rb)"
+    local w=${rb%%x*} h=${rb#*x}; h=${h%%+*}
+    if [ -n "$diff" ] && [ "$diff" -le $((w * h / 20)) ] 2>/dev/null; then pass "$c: on the screen, the picture \"$2\" matches \"$1\" ($diff pixels differ, canvas $rb)"
     else fail "$c: on the screen, the picture \"$2\" differs from \"$1\" in $diff pixels (canvas $rb; job-7328: the picture of a tab shown again is lost)"; fi
   done
-  # The window's view log: one line per show after a hide, the key picture asked for and arrived, the canvas not blank.
-  local shows good
+  # The window's view log: one line per show after a hide, the key picture asked for and arrived; a desktop's canvas is
+  # not of one colour (the test pages of the web case are mostly white, so there it may be).
+  local shows good want="key_asked=true key_arrived=true"
+  [ "$c" = web ] || want+=" uniform=false"
   shows=$(grep -c " view shown kind=$c " "$PARTNERIT_SELFTEST_DIR/views.log" 2>/dev/null)
-  good=$(grep " view shown kind=$c " "$PARTNERIT_SELFTEST_DIR/views.log" 2>/dev/null | grep -c "key_asked=true key_arrived=true blank=false")
-  if [ "${shows:-0}" -ge 4 ] && [ "$good" = "$shows" ]; then pass "$c: the view log notes each show ($shows), each with its key picture arrived and the canvas not blank"
-  else fail "$c: the view log notes ${shows:-0} shows, $good of them with the key picture arrived and the canvas not blank"; fi
+  good=$(grep " view shown kind=$c " "$PARTNERIT_SELFTEST_DIR/views.log" 2>/dev/null | grep -c "$want")
+  if [ "${shows:-0}" -ge 4 ] && [ "$good" = "$shows" ]; then pass "$c: the view log notes each show ($shows), each with \"$want\""
+  else fail "$c: the view log notes ${shows:-0} shows, $good of them with \"$want\""; fi
 }
 
 # The two containers of the vnc case (tests/vnc, then tests/vnc-ssh, which is built on it; removed when stopped).

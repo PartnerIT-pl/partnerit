@@ -273,8 +273,8 @@ pub struct ViewShown {
     /// A key picture was asked for at the show, and one arrived since.
     pub key_asked: bool,
     pub key_arrived: bool,
-    /// Nine sampled pixels of the canvas are of one colour.
-    pub blank: bool,
+    /// Nine sampled pixels of the canvas are of one colour (a lost picture, or a plain page or desktop).
+    pub uniform: bool,
     /// The canvas's 2D context was lost (and restored) this many times since the view opened.
     pub context_lost: u32,
 }
@@ -300,7 +300,7 @@ fn utc(since_epoch: std::time::Duration) -> String {
 
 fn view_shown_line(at: std::time::Duration, n: &ViewShown) -> String {
     format!(
-        "{} view shown kind={} hidden_ms={} canvas={}x{} queued={} drawn={} key_asked={} key_arrived={} blank={} context_lost={}\n",
+        "{} view shown kind={} hidden_ms={} canvas={}x{} queued={} drawn={} key_asked={} key_arrived={} uniform={} context_lost={}\n",
         utc(at),
         format!("{:?}", n.kind).to_lowercase(),
         n.hidden_ms,
@@ -310,7 +310,7 @@ fn view_shown_line(at: std::time::Duration, n: &ViewShown) -> String {
         n.drawn,
         n.key_asked,
         n.key_arrived,
-        n.blank,
+        n.uniform,
         n.context_lost
     )
 }
@@ -358,10 +358,10 @@ mod tests {
 
     #[test]
     fn a_show_is_one_line_of_kinds_numbers_and_flags() {
-        let n: ViewShown = serde_json::from_value(json!({"kind": "rdp", "hidden_ms": 1500, "width": 1024, "height": 768, "queued": 0, "drawn": 2, "key_asked": true, "key_arrived": true, "blank": false, "context_lost": 0})).unwrap();
+        let n: ViewShown = serde_json::from_value(json!({"kind": "rdp", "hidden_ms": 1500, "width": 1024, "height": 768, "queued": 0, "drawn": 2, "key_asked": true, "key_arrived": true, "uniform": false, "context_lost": 0})).unwrap();
         let line = view_shown_line(std::time::Duration::from_millis(1_766_400_000_123), &n);
-        assert_eq!(line, "2025-12-22T10:40:00.123Z view shown kind=rdp hidden_ms=1500 canvas=1024x768 queued=0 drawn=2 key_asked=true key_arrived=true blank=false context_lost=0\n");
-        assert!(serde_json::from_value::<ViewShown>(json!({"kind": "something else", "hidden_ms": 0, "width": 0, "height": 0, "queued": 0, "drawn": 0, "key_asked": false, "key_arrived": false, "blank": true, "context_lost": 0})).is_err(), "only the known kinds");
+        assert_eq!(line, "2025-12-22T10:40:00.123Z view shown kind=rdp hidden_ms=1500 canvas=1024x768 queued=0 drawn=2 key_asked=true key_arrived=true uniform=false context_lost=0\n");
+        assert!(serde_json::from_value::<ViewShown>(json!({"kind": "something else", "hidden_ms": 0, "width": 0, "height": 0, "queued": 0, "drawn": 0, "key_asked": false, "key_arrived": false, "uniform": true, "context_lost": 0})).is_err(), "only the known kinds");
     }
 
     #[test]

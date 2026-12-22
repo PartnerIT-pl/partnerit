@@ -111,11 +111,11 @@ const auditFilter: AuditFilter = { conversation: null, sessions: [], session_key
  * The two steps. `tab()` is the session's desktop tab; `show()` opens it from the session's row ("Show"); `tool` is the
  * agent's typing tool (`tmux_rdp_type`, `tmux_vnc_type`).
  */
-export async function hiddenTabSteps(k: HiddenKit, what: string, name: string, session: () => string, tab: () => DesktopTab | undefined, show: () => void, tool: string): Promise<void> {
+export async function hiddenTabSteps(k: HiddenKit, what: string, name: string, session: () => string, tab: () => DesktopTab | undefined, show: () => void, tool: string, long = true): Promise<void> {
   const { step, waitFor } = k
   // Repeated, because the owner saw the loss only some of the times; and once for longer.
   for (const m of ['short1', 'short2', 'short3']) await hiddenStillStep(k, what, name, tab, m, 1500)
-  await hiddenStillStep(k, what, name, tab, 'long', 30000)
+  if (long) await hiddenStillStep(k, what, name, tab, 'long', 30000)
   const canvasOf = (t: DesktopTab) => document.querySelector<HTMLCanvasElement>(`[data-testid=panel-${t.key}] [data-testid=desktop-canvas]`)
   const settled = (t: DesktopTab, label: string) => settledView(k, t, label)
   let drawnBack: ImageData | null = null

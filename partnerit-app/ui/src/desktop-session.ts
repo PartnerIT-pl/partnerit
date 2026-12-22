@@ -237,7 +237,7 @@ export class DesktopSession {
         drawn: this.stats.rects - drawn,
         key_asked: keyAsked,
         key_arrived: (this.picture?.stats.keys ?? 0) > keys,
-        blank: this.surface?.looksBlank() ?? true,
+        uniform: this.surface?.looksUniform() ?? true,
         context_lost: this.contextLost,
       }
       api.viewShownNote(note).catch(() => {})
