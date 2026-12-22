@@ -418,6 +418,56 @@ check_rdp_case() {
   else pass "rdp: the test password is in no file of the window or of its run"; fi
 }
 
+# While a case with a desktop view runs (job-7328): at each "shot-<case>-<moment>-<x>-<y>-<w>-<h>" signal of the page,
+# a capture of the window as the X server shows it (ui/src/selftest-hidden.ts says why the canvas's own pixels are not
+# enough). Only on an X display (PARTNERIT_E2E_NESTED=1 gives one); elsewhere check_hidden_shots says it was skipped.
+hidden_shots_driver() {
+  local pid=$1 f name win seen=" "
+  [ -n "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] || return 0
+  while kill -0 "$pid" 2>/dev/null; do
+    for f in "$PARTNERIT_SELFTEST_DIR"/signal-shot-*; do
+      [ -e "$f" ] || continue
+      name=${f##*/signal-shot-}
+      [[ "$seen" == *" $name "* ]] && continue
+      seen+="$name "
+      # The largest visible window of the application (no window manager on the nested display: no frame around it).
+      win=$(for w in $(xdotool search --onlyvisible --name PartnerIT 2>/dev/null); do
+        eval "$(xdotool getwindowgeometry --shell "$w")"; echo "$((WIDTH*HEIGHT)) $w"; done | sort -n | tail -1 | cut -d' ' -f2)
+      [ -n "$win" ] && import -window "$win" "$WORK/shot-$name.png" 2>/dev/null
+    done
+    sleep 0.1
+  done
+}
+
+# After such a case: the canvas's place in pairs of captures compared (pixels differing by more than 19 % in a channel).
+# A picture lost on the screen differs in most of the desktop; the terminal's cursor or a lossy rectangle in a few hundred.
+# The pairs: "<moment>-before" with "<moment>-still" for every still moment, and "back" with "fresh".
+check_hidden_shots() {
+  local c=$1 a b ra rb diff m
+  if ! compgen -G "$WORK/shot-$c-*.png" >/dev/null; then
+    echo "# $c: no screen captures of the hidden-tab steps (needs an X display: PARTNERIT_E2E_NESTED=1)"; return
+  fi
+  local pairs=()
+  for a in "$WORK"/shot-"$c"-*-before-*.png; do
+    [ -e "$a" ] || continue
+    m=$(basename "$a"); m=${m#shot-$c-}; m=${m%%-before-*}
+    pairs+=("$m-before $m-still")
+  done
+  pairs+=("back fresh")
+  for pair in "${pairs[@]}"; do
+    set -- $pair
+    a=$(compgen -G "$WORK/shot-$c-$1-[0-9]*.png" | head -1); b=$(compgen -G "$WORK/shot-$c-$2-[0-9]*.png" | head -1)
+    if [ -z "$a" ] || [ -z "$b" ]; then fail "$c: the screen captures \"$1\" and \"$2\" of the hidden-tab steps are missing"; continue; fi
+    ra=$(basename "$a" .png | awk -F- '{n=NF; printf "%dx%d+%d+%d", $(n-1), $n, $(n-3), $(n-2)}')
+    rb=$(basename "$b" .png | awk -F- '{n=NF; printf "%dx%d+%d+%d", $(n-1), $n, $(n-3), $(n-2)}')
+    magick "$a" -crop "$ra" +repage "$WORK/crop-$c-$1.png" && magick "$b" -crop "$rb" +repage "$WORK/crop-$c-$2.png" || { fail "$c: the captures could not be cropped"; continue; }
+    diff=$(magick compare -metric AE -fuzz 19% "$WORK/crop-$c-$1.png" "$WORK/crop-$c-$2.png" null: 2>&1 | cut -d' ' -f1)
+    diff=${diff%%.*}
+    if [ -n "$diff" ] && [ "$diff" -le 400 ] 2>/dev/null; then pass "$c: on the screen, the picture \"$2\" matches \"$1\" ($diff pixels differ, canvas $rb)"
+    else fail "$c: on the screen, the picture \"$2\" differs from \"$1\" in $diff pixels (canvas $rb; job-7328: the picture of a tab shown again is lost)"; fi
+  done
+}
+
 # The two containers of the vnc case (tests/vnc, then tests/vnc-ssh, which is built on it; removed when stopped).
 wait_port() {
   for _ in $(seq 150); do
@@ -1598,9 +1648,10 @@ if want rdp; then                               # job-yd4.8: the RDP questions, 
   if start_xrdp; then
     RDP_PASSWORD=test-only-fake-password          # visibly fake, from tests/xrdp/Dockerfile
     export PARTNERIT_SELFTEST_RDP_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_RDP_PORT=$XRDP_PORT PARTNERIT_SELFTEST_RDP_PASSWORD=$RDP_PASSWORD
-    run_case rdp en_US.UTF-8
+    run_case rdp en_US.UTF-8 hidden_shots_driver
     unset PARTNERIT_SELFTEST_RDP_TARGET PARTNERIT_SELFTEST_RDP_PORT PARTNERIT_SELFTEST_RDP_PASSWORD
     check_rdp_case "$RDP_PASSWORD"
+    check_hidden_shots rdp
     docker stop -t 1 "$XRDP" >/dev/null 2>&1 && XRDP_PORT=""
   else
     FAILS=$((FAILS+1))
@@ -1613,9 +1664,10 @@ if want vnc; then                               # job-rrg.2: the VNC question, t
     # The window has no VNC target of its own yet: the SSH target carries both (ui/src/selftest-vnc.ts says how).
     export PARTNERIT_SELFTEST_SSH_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_SSH_PORT=$VNC_PORT
     export PARTNERIT_SELFTEST_SSH_PASSWORD="$VNC_PASSWORD $VNCSSH_PASSWORD $VNCSSH_PORT"
-    run_case vnc en_US.UTF-8
+    run_case vnc en_US.UTF-8 hidden_shots_driver
     unset PARTNERIT_SELFTEST_SSH_TARGET PARTNERIT_SELFTEST_SSH_PORT PARTNERIT_SELFTEST_SSH_PASSWORD
     check_vnc_case "$VNC_PASSWORD" "$VNCSSH_PASSWORD"
+    check_hidden_shots vnc
     docker stop -t 1 "$VNC" >/dev/null 2>&1 && VNC_PORT=""
     docker stop -t 1 "$VNCSSH" >/dev/null 2>&1 && VNCSSH_PORT=""
   else
@@ -1626,9 +1678,10 @@ if want web; then                               # job-1sj.5: the new-site questi
   if start_web_pages; then
     # The window has one web target: it carries both addresses, HTTP first (ui/src/selftest-web.ts says how).
     export PARTNERIT_SELFTEST_WEB_URL="http://127.0.0.1:$WEBPAGES_PORT https://127.0.0.1:$WEBPAGES_TLS_PORT"
-    run_case web en_US.UTF-8
+    run_case web en_US.UTF-8 hidden_shots_driver
     unset PARTNERIT_SELFTEST_WEB_URL
     check_web_case FAKE-password-123              # visibly fake, from tests/web/server.py
+    check_hidden_shots web
     docker stop -t 1 "$WEBPAGES" >/dev/null 2>&1 && WEBPAGES_PORT="" WEBPAGES_TLS_PORT=""
   else
     FAILS=$((FAILS+1))

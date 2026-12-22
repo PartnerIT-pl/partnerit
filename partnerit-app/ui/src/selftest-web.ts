@@ -36,6 +36,7 @@ import { api, asApiError, type WebTabs } from './api'
 import { services } from './services'
 import { closeTab, openViewTab, workspace } from './workspace'
 import { pressBeside, pressInRowMenu, pressTool } from './selftest-menu'
+import { hiddenStillStep } from './selftest-hidden'
 
 interface CallResult {
   text: string
@@ -469,6 +470,10 @@ export async function webCase(k: WebKit): Promise<void> {
     if (!record) throw new Error(`no web_click record of session ${name} after ${head}`)
     return `${off} pixels differ; web_click #${record.seq} ${JSON.stringify(record.data)}`
   })
+
+  // job-7328: a still page's tab hidden and shown again keeps its picture on the screen (the script compares captures).
+  for (const m of ['short1', 'short2', 'short3']) await hiddenStillStep(k, 'web', 'web', page, m, 1500)
+  await hiddenStillStep(k, 'web', 'web', page, 'long', 30000)
 
   // ---- HTTP authentication: the window asks for the account and the password, the page loads
 

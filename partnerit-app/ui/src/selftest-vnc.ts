@@ -20,6 +20,7 @@ import { api, asApiError } from './api'
 import { services } from './services'
 import { workspace } from './workspace'
 import { pressInRowMenu, pressTool } from './selftest-menu'
+import { hiddenTabSteps } from './selftest-hidden'
 
 interface CallResult {
   text: string
@@ -202,6 +203,9 @@ export async function vncCase(k: VncKit): Promise<void> {
     await waitFor('the row to say ready', () => inRow('session-state')?.dataset.state === 'READY', 10000)
     return `"${byId('desktop-control-agent')!.textContent?.trim()}"`
   })
+
+  // job-7328: a desktop tab hidden while the agent changes the desktop shows the desktop as it is when shown again.
+  await hiddenTabSteps(k, 'VNC', 'vnc', () => name, desktop, () => (inRow('session-desktop') as HTMLButtonElement).click(), 'tmux_vnc_type')
 
   await step('Disconnect, confirmed, ends the session: the desktop says why in words and the row leaves', async () => {
     pressInRowMenu(row(), 'session-disconnect')
