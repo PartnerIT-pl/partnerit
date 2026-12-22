@@ -59,7 +59,7 @@ const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VI
               </th>
               <td :data-label="t('knowledge.prefix')"><code v-if="row.prefix">{{ row.prefix }}</code><NoValue v-else /></td>
               <td v-if="workspaces.any.value" class="cell-text" :data-label="t('workspaces.one')"><template v-if="workspaces.path(row.workspace)">{{ workspaces.path(row.workspace) }}</template><NoValue v-else /></td>
-              <td :data-label="t('knowledge.area')"><template v-if="row.area">{{ row.area }}</template><NoValue v-else /></td>
+              <td :data-label="t('knowledge.area')"><template v-if="row.areas?.length">{{ row.areas.join(', ') }}</template><NoValue v-else /></td>
               <td class="num" :data-label="t('knowledge.hosts')">{{ n(row.hosts) }}</td>
               <td class="num" :data-label="t('knowledge.records.short')">
                 <NuxtLink v-if="row.records && !row.unassigned" :to="{ path: '/knowledge/records', query: { system: row.system_id } }">{{ n(row.records) }}</NuxtLink>

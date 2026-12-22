@@ -22,7 +22,12 @@
 //! - 6: the registry holds, or held, a workspace: the lists `workspaces` and `deleted_workspaces`, the field `workspace` of a
 //!   system or a host, and the change kinds of them. An older build would drop the tree at its next write and show every
 //!   agent everything, so it has to refuse the file. The version follows the content and not only the change list, because
-//!   workspaces that came from the server are not in the list. Without any of this the file is as before.
+//!   workspaces that came from the server are not in the list. Without any of this the file is as before;
+//! - 7: a system is in several system groups: `areas` (a list) replaces `area` (one identifier or `null`) in a system, in
+//!   `system_created` and in `system_area_set`. An older file is read by folding `area` into a one-item list. An older build
+//!   would read `areas` as no group and drop it at its next write, so a registry where a system has a group, or a change
+//!   names one, has to be refused by it. Without any group the file is as before, except that the empty `area` key is no
+//!   longer written (an older build reads its absence as no group).
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
@@ -37,13 +42,15 @@ use crate::workspace::{DeletedWorkspace, Workspace};
 
 /// The newest format version; this build reads it and every older one, and writes the oldest that holds the content
 /// ([`State::version_needed`]).
-pub const FORMAT_VERSION: u64 = 6;
+pub const FORMAT_VERSION: u64 = 7;
 /// What a registry of machines alone is written as.
 const HOSTS_ONLY_VERSION: u64 = 3;
 /// What a registry with clusters or accounts and without a person's edits is written as.
 const OTHER_KINDS_VERSION: u64 = 4;
 /// What a registry with a person's edits and without workspaces is written as.
 const PERSON_EDITS_VERSION: u64 = 5;
+/// What a registry with workspaces and without system groups is written as.
+const WORKSPACES_VERSION: u64 = 6;
 pub const FILE_NAME: &str = "systems.json";
 const LOCK_NAME: &str = "systems.lock";
 const TEMP_NAME: &str = "systems.json.tmp";
@@ -70,15 +77,20 @@ pub(crate) struct State {
 
 impl State {
     /// The oldest format version that holds this content. The change list is append-only, so a registry that once had a
-    /// cluster keeps version 4, one a person once edited version 5, and one that once had a workspace version 6.
+    /// cluster keeps version 4, one a person once edited version 5, one that once had a workspace version 6, and one where a system once had a group version 7.
     pub fn version_needed(&self) -> u64 {
+        let has_areas = self.systems.iter().any(|s| !s.areas.is_empty())
+            || self.changes.iter().any(|c| matches!(&c.kind, ChangeKind::SystemCreated { areas, .. } | ChangeKind::SystemAreaSet { areas, .. } if !areas.is_empty()));
+        if has_areas {
+            return FORMAT_VERSION;
+        }
         let has_workspaces = !self.workspaces.is_empty()
             || !self.deleted_workspaces.is_empty()
             || self.systems.iter().any(|s| s.workspace_at.is_some())
             || self.hosts.iter().any(|h| h.workspace_at.is_some())
             || self.changes.iter().any(|c| c.kind.about_workspaces());
         if has_workspaces {
-            return FORMAT_VERSION;
+            return WORKSPACES_VERSION;
         }
         let edited = self.changes.iter().any(|c| {
             matches!(

@@ -132,7 +132,7 @@ async fn linking_can_place_and_a_scope_is_never_left_out() {
     let w = world().await;
     w.config(FILE, &[("prod", A)]);
     w.start();
-    let shop = w.systems.create_system("Web shop", "shop", None, "person").unwrap();
+    let shop = w.systems.create_system("Web shop", "shop", &[], "person").unwrap();
     let input = |system: Option<&str>, scope: Option<ScopeInput>| ContextLinkInput { system_id: system.map(Into::into), scope, ..context_input("prod") };
     // Refused before anything is contacted or recorded.
     assert_eq!(error_code(w.layer.link_context_by_person(BY, &input(Some(&shop.id), None)).await), "target_scope_required");
@@ -206,8 +206,8 @@ async fn a_scope_is_placed_replaced_narrowed_and_taken_away_only_by_the_person()
     w.config(FILE, &[("prod", A)]);
     w.start();
     let id = linked(w.layer.link_context_by_person(BY, &context_input("prod")).await.unwrap()).0.record_id;
-    let shop = w.systems.create_system("Web shop", "shop", None, "person").unwrap().id;
-    let billing = w.systems.create_system("Billing", "bil", None, "person").unwrap().id;
+    let shop = w.systems.create_system("Web shop", "shop", &[], "person").unwrap().id;
+    let billing = w.systems.create_system("Billing", "bil", &[], "person").unwrap().id;
     let scope = |list: &[&str]| namespaces(list).unwrap();
     let whole = || ScopeInput { whole: true, ..Default::default() };
 
@@ -232,7 +232,7 @@ async fn a_scope_is_placed_replaced_narrowed_and_taken_away_only_by_the_person()
     assert_eq!(w.audit("target_scope_set").len(), before, "no change, no record");
     assert_eq!(error_code(w.layer.set_scope_by_person(BY, &id, &shop, &ScopeInput { regions: vec!["eu-west-1".into()], ..Default::default() })), "target_scope_invalid");
     assert_eq!(error_code(w.layer.set_scope_by_person(BY, &id, "no-such", &whole())), "registry: unknown system no-such");
-    let nowhere = w.systems.create_system("Nowhere", "nowhere", None, "person").unwrap().id;
+    let nowhere = w.systems.create_system("Nowhere", "nowhere", &[], "person").unwrap().id;
     assert_eq!(error_code(w.layer.set_scope_by_person(BY, &id, &nowhere, &whole())), "target_not_placed");
     let row = w.layer.set_scope_by_person(BY, &id, &shop, &whole()).unwrap();
     assert!(row.systems[0].whole);
@@ -266,7 +266,7 @@ async fn a_check_and_a_collection_run_on_the_persons_action_and_report_their_com
     w.config(FILE, &[("prod", A)]);
     w.start();
     let id = linked(w.layer.link_context_by_person(BY, &context_input("prod")).await.unwrap()).0.record_id;
-    let shop = w.systems.create_system("Web shop", "shop", None, "person").unwrap().id;
+    let shop = w.systems.create_system("Web shop", "shop", &[], "person").unwrap().id;
     w.layer.place_by_person(BY, &id, &shop, &namespaces(&["shop"]).unwrap()).unwrap();
     std::fs::write(w.path("clusters/a.example.test/shop"), "web").unwrap();
     w.commands();
@@ -286,7 +286,7 @@ async fn a_check_and_a_collection_run_on_the_persons_action_and_report_their_com
     assert_eq!(again.report["outcome"], "collected");
     // Only one system, and a system the cluster is not in.
     assert_eq!(w.layer.collect_by_person(&id, Some(&shop)).await.unwrap().report["outcome"], "collected");
-    let other = w.systems.create_system("Other", "other", None, "person").unwrap().id;
+    let other = w.systems.create_system("Other", "other", &[], "person").unwrap().id;
     assert_eq!(error_code(w.layer.collect_by_person(&id, Some(&other)).await), "not_in_system");
 
     // The login has expired: the state and the check say so, and nothing more is tried.
@@ -309,7 +309,7 @@ async fn a_check_and_a_collection_run_on_the_persons_action_and_report_their_com
 async fn an_account_is_linked_and_its_expired_login_has_a_command() {
     let w = world().await;
     aws(&w);
-    let shop = w.systems.create_system("Web shop", "shop", None, "person").unwrap().id;
+    let shop = w.systems.create_system("Web shop", "shop", &[], "person").unwrap().id;
     let bad = ProfileLinkInput { profile: "shop-sso".into(), system_id: Some(shop.clone()), scope: namespaces(&["shop"]), ..Default::default() };
     assert_eq!(error_code(w.layer.link_profile_by_person(BY, &bad).await), "target_scope_invalid", "namespaces belong to a cluster");
     assert_eq!(error_code(w.layer.link_profile_by_person(BY, &ProfileLinkInput { profile: "nothing".into(), ..Default::default() }).await), "unknown_profile");
@@ -342,7 +342,7 @@ async fn a_record_is_deleted_with_a_typed_name_and_a_machine_is_not() {
     w.config(FILE, &[("prod", A)]);
     w.start();
     let id = linked(w.layer.link_context_by_person(BY, &ContextLinkInput { name: Some("prod-eu".into()), ..context_input("prod") }).await.unwrap()).0.record_id;
-    let shop = w.systems.create_system("Web shop", "shop", None, "person").unwrap().id;
+    let shop = w.systems.create_system("Web shop", "shop", &[], "person").unwrap().id;
     w.layer.place_by_person(BY, &id, &shop, &namespaces(&["shop"]).unwrap()).unwrap();
     w.layer.collect_by_person(&id, None).await.unwrap();
 

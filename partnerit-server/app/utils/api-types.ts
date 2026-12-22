@@ -229,7 +229,8 @@ export interface SystemRow {
   /** From the registry of systems; absent or null when no application uploaded a registry entry for the system. */
   name?: string | null
   prefix?: string | null
-  area?: string | null
+  /** The system groups (areas), in the system's order; absent when no application uploaded a registry entry. */
+  areas?: string[]
   /** The workspace the system is in (an identifier); null for none, absent from an older server. */
   workspace?: string | null
   collision?: boolean | null
@@ -525,7 +526,8 @@ export interface RegistryRow {
   system_id: string
   name: string | null
   prefix: string | null
-  area: string | null
+  /** The system groups (areas), in the system's order; `[]`: none. */
+  areas: string[]
   /** The workspace the system is in (an identifier); null for none, absent from an older server. */
   workspace?: string | null
   /** The first upload about the system was an attach to a system made elsewhere, not its creation. */

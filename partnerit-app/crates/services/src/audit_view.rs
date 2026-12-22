@@ -1304,7 +1304,7 @@ mod tests {
         let sub = registry.create_workspace("Sub", Some(&a.id), "alice.example").unwrap();
         let b = registry.create_workspace("B", None, "alice.example").unwrap();
         let mk = |name: &str, prefix: &str, w: &str| {
-            let s = registry.create_system(name, prefix, None, "alice.example").unwrap();
+            let s = registry.create_system(name, prefix, &[], "alice.example").unwrap();
             registry.set_system_workspace(&s.id, Some(w)).unwrap();
             s.id
         };

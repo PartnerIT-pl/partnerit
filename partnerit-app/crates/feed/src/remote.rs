@@ -64,7 +64,8 @@ pub struct Candidate {
     pub system_id: String,
     pub name: Option<String>,
     pub prefix: Option<String>,
-    pub area: Option<String>,
+    /// The system groups; an item that fails the area rule is left out.
+    pub areas: Vec<String>,
     /// Another system of the organisation uses the same prefix (the same machine in several systems is not a collision).
     pub collision: bool,
     /// The local host has this system already: attaching repeats the import, so a host can be offered "add to a
@@ -109,7 +110,7 @@ pub struct AttachReport {
     pub system: System,
     /// The system was added to the local registry now (false: it was there already).
     pub created: bool,
-    /// Fields of an existing local system that differ from the server's (`name`, `prefix`, `area`); kept local.
+    /// Fields of an existing local system that differ from the server's (`name`, `prefix`, `areas`); kept local.
     pub differs: Vec<&'static str>,
     /// The remote hosts taken as this machine (they share a fingerprint with it).
     pub matched_hosts: Vec<String>,
@@ -161,7 +162,7 @@ pub fn catalog_of(registry: &Registry) -> Catalog {
         systems: registry
             .systems()
             .into_iter()
-            .map(|s| SystemInfo { id: s.id, name: clean_name(Some(&s.name)).unwrap_or_default(), role: None, area: s.area })
+            .map(|s| SystemInfo { id: s.id, name: clean_name(Some(&s.name)).unwrap_or_default(), role: None, areas: s.areas })
             .collect(),
         hosts: registry.hosts().into_iter().map(|h| HostInfo { name: clean_name(h.shown_name()), id: h.id, kind: h.kind, systems: h.systems, scopes: h.scopes }).collect(),
     }
@@ -209,7 +210,7 @@ fn candidate(s: RemoteSystem, registry: &Registry, placed: &[String]) -> Option<
         system_id: id,
         name: clean_name(s.name.as_deref()),
         prefix: s.prefix.filter(|p| partnerit_systems::validate_prefix(p).is_ok()),
-        area: s.area.filter(|a| partnerit_systems::validate_area(a).is_ok()),
+        areas: s.areas.into_iter().filter(|a| partnerit_systems::validate_area(a).is_ok()).collect(),
         collision: s.collision,
         hosts: s
             .hosts
@@ -412,7 +413,7 @@ pub fn attach_described(registry: &Registry, kb: &Kb, host: &Host, system_id: &s
         return Err(AttachError::Invalid(format!("the system's name holds what looks like a secret (rule {})", hit.rule().id())));
     }
     let prefix = header.prefix.as_deref().ok_or_else(|| AttachError::Invalid("the system has no prefix on the server".into()))?;
-    let (system, created, differs) = match registry.adopt_system(system_id, name, prefix, header.area.as_deref(), by)? {
+    let (system, created, differs) = match registry.adopt_system(system_id, name, prefix, &header.areas, by)? {
         Adoption::Created(s) => (s, true, Vec::new()),
         Adoption::Existing { system, differs } => (system, false, differs),
     };

@@ -83,7 +83,7 @@ fn agent_fact(id: &str, host: &str, system: Option<&str>, key: &str, value: &str
 fn description(name: &str) -> Value {
     json!({
         "v": 1,
-        "system": {"system_id": SYS, "name": name, "prefix": "bil", "area": "finance", "collision": false},
+        "system": {"system_id": SYS, "name": name, "prefix": "bil", "areas": ["finance", "eu"], "collision": false},
         "hosts": [
             {"host_id": REMOTE_HOST, "machine_name": "web01", "addresses": ["web01.example.test:22"], "fingerprints": [{"kind": "ssh-host-key", "algorithm": "ED25519", "value": FP}],
              "reachable_from": [{"instance": "core-aaaa", "host": "jump1", "account": "account-fake", "last_connected_at": "2026-12-01T12:00:00.000Z"}]},
@@ -155,7 +155,7 @@ fn lookup_sends_the_fingerprints_and_checks_the_answer() {
         assert_eq!(path, "/api/sync/registry/lookup");
         *keep.lock().unwrap() = serde_json::from_str(body).unwrap();
         (200, json!({"v": 1, "systems": [
-            {"system_id": SYS.to_ascii_uppercase(), "name": format!("Billing {tok}"), "prefix": "bil", "area": "finance", "collision": true,
+            {"system_id": SYS.to_ascii_uppercase(), "name": format!("Billing {tok}"), "prefix": "bil", "areas": ["finance", "Bad Group"], "collision": true,
              "hosts": [{"host_id": REMOTE_HOST, "machine_name": "web01", "same_machine_name": true, "matched": [{"kind": "ssh-host-key", "value": FP}],
                         "last_seen_at": "2026-12-01T12:00:00.000Z", "last_seen_by": {"user": {"id": "u1", "name": "Ann"}, "device": {"id": "d1", "name": "laptop a"}}},
                        {"host_id": "../../x"}]},
@@ -168,6 +168,7 @@ fn lookup_sends_the_fingerprints_and_checks_the_answer() {
     let s = &systems[0];
     assert_eq!(s.system_id, SYS);
     assert!(s.collision && !s.local && !s.placed);
+    assert_eq!(s.areas, ["finance"], "a group that fails the rule is left out");
     assert!(!s.name.as_ref().unwrap().contains(&token) && s.name.as_ref().unwrap().contains("[REDACTED:"), "a secret in a name is not shown");
     assert_eq!(s.hosts.len(), 1);
     assert_eq!((s.hosts[0].last_seen_by_user.as_deref(), s.hosts[0].last_seen_by_device.as_deref()), (Some("Ann"), Some("laptop a")));
@@ -198,6 +199,7 @@ fn attach_adopts_imports_regenerates_and_twice_changes_nothing() {
     let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
     let rep = attach_host(&client, &Token, &r, &kb, &host.id, SYS, "user-b").unwrap();
     assert!(rep.created && rep.differs.is_empty());
+    assert_eq!(rep.system.areas, ["finance", "eu"], "the groups are adopted in the server's order");
     assert_eq!(rep.matched_hosts, vec![REMOTE_HOST.to_string()], "only the remote host with this machine's fingerprint");
     assert_eq!((rep.import.facts_added, rep.import.notes_added, rep.unreadable_values), (2, 1, 1), "{rep:?}");
     assert_eq!(r.system(SYS).unwrap().prefix, "bil");
@@ -256,7 +258,7 @@ fn clashes_and_hostile_descriptions_change_nothing() {
     assert!(matches!(attach_host(&client, &Token, &r, &kb, &host.id, "../../etc", "user-b"), Err(AttachError::Invalid(_))));
 
     // A local system already uses the prefix: refused, nothing adopted, nothing assigned.
-    r.create_system("Local billing", "bil", None, "user-b").unwrap();
+    r.create_system("Local billing", "bil", &[], "user-b").unwrap();
     assert!(matches!(attach_host(&client, &Token, &r, &kb, &host.id, SYS, "user-b"), Err(AttachError::Registry(partnerit_systems::Error::DuplicatePrefix(_)))));
     assert!(r.system(SYS).is_none() && r.host(&host.id).unwrap().systems.is_empty());
 
@@ -272,7 +274,7 @@ fn a_host_in_a_system_is_attached_to_a_second_one() {
     let r = Registry::open(&dir.path().join("systems")).unwrap();
     let kb = Kb::open(&dir.path().join("kb")).unwrap();
     let host = local_host(&r);
-    let first = r.create_system("First system", "fst", None, "user-b").unwrap();
+    let first = r.create_system("First system", "fst", &[], "user-b").unwrap();
     r.assign(&host.id, &first.id).unwrap();
     let (base, _) = stand_in(Box::new(|_, _| (200, description("Billing"))));
     let client = RegistryClient::new(&base, Duration::from_secs(5)).unwrap();
@@ -286,7 +288,7 @@ fn a_host_in_a_system_is_attached_to_a_second_one() {
     }));
     let lookup_client = RegistryClient::new(&lookup_base, Duration::from_secs(5)).unwrap();
     let r2 = r.host(&host.id).unwrap();
-    r.adopt_system("5e5e5e5e-0000-4000-8000-000000000002", "Other", "oth", None, "user-b").unwrap();
+    r.adopt_system("5e5e5e5e-0000-4000-8000-000000000002", "Other", "oth", &[], "user-b").unwrap();
     r.assign(&host.id, "5e5e5e5e-0000-4000-8000-000000000002").unwrap();
     let Lookup::Known { systems } = lookup_host(&lookup_client, &Token, &r, &r2) else { panic!("known") };
     let placed: Vec<(&str, bool)> = systems.iter().map(|s| (s.prefix.as_deref().unwrap(), s.placed)).collect();
@@ -498,7 +500,7 @@ fn workspaces_answer(child_name: &str) -> Value {
 fn the_workspaces_of_the_organisation_are_merged_and_a_repeat_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let r = Registry::open(&dir.path().join("systems")).unwrap();
-    r.adopt_system(SYS, "Billing", "bil", None, "user-a").unwrap();
+    r.adopt_system(SYS, "Billing", "bil", &[], "user-a").unwrap();
     let (base, seen) = stand_in(Box::new(|path, _| {
         assert_eq!(path, "/api/sync/registry/workspaces");
         (200, workspaces_answer("Web"))

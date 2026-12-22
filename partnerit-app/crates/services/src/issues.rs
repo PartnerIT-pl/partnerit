@@ -10,7 +10,7 @@
 //! # Where an issue is
 //!
 //! `TargetRef = {kind: "system"|"group"|"general", id: uuid|group id|null}`: the database an issue lives in. A group is
-//! the system group (the `area` of a system); its database is shared by the systems of the group. The issue's own
+//! a system group (one of the `areas` of a system, which may be in several); its database is shared by the systems that have the group. The issue's own
 //! identifier (`id`, for example `shop-a1b`) starts with the prefix of its database, and every command that names an
 //! issue names its `target` as well. `DbInfo = {target, prefix, system: {id, name, prefix}|null, group: string|null}`.
 //!
@@ -268,7 +268,7 @@ pub fn open(c: &Ctx, t: &TargetRef, create: bool) -> Result<Database, ApiError> 
         "group" => {
             let id = t.id.as_deref().ok_or_else(|| invalid("target", "a group needs its id"))?;
             let target = DbTarget::area(id).map_err(|e| lib_error(&e))?;
-            let known = c.registry.systems().iter().any(|s| s.area.as_deref() == Some(id));
+            let known = c.registry.systems().iter().any(|s| s.areas.iter().any(|a| a == id));
             let exists = c.beads.existing(target.clone()).map_err(|e| lib_error(&e))?.is_some();
             if !known && !exists {
                 return Err(ApiError::new("issue_unknown_group"));
@@ -1503,7 +1503,8 @@ mod tests {
     }
 
     fn system(f: &Fx, name: &str, prefix: &str, area: Option<&str>) -> System {
-        match f.c.registry.create_system_by_person(name, prefix, area, BY, false).unwrap() {
+        let areas: Vec<String> = area.into_iter().map(str::to_string).collect();
+        match f.c.registry.create_system_by_person(name, prefix, &areas, BY, false).unwrap() {
             SystemAddition::Created(s) => s,
             _ => panic!("the system was not created"),
         }

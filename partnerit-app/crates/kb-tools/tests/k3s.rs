@@ -348,8 +348,8 @@ async fn a_cluster_is_linked_and_collected_without_changing_it() {
     }
 
     // The facts, through the administrator and through the viewer.
-    let shop = systems.create_system("Web shop", "shop", None, "person").unwrap();
-    let jobs = systems.create_system("Reports", "jobs", None, "person").unwrap();
+    let shop = systems.create_system("Web shop", "shop", &[], "person").unwrap();
+    let jobs = systems.create_system("Reports", "jobs", &[], "person").unwrap();
     systems.place(&a.record.id, &shop.id, &PlacementScope::namespaces(["shop"])).unwrap();
     systems.place(&a.record.id, &jobs.id, &PlacementScope::namespaces(["shop-jobs", "missing"])).unwrap();
     let collect = |context: &str| {

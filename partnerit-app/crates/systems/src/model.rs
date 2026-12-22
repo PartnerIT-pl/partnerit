@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::cluster::{PlacementScope, ProductionMark, Provider};
 use crate::error::{invalid, Result};
@@ -327,7 +327,10 @@ pub struct System {
     pub name: String,
     /// Prefix of the system's issue identifiers (the `partnerit-beads` rule).
     pub prefix: String,
-    pub area: Option<String>,
+    /// The system groups (areas) the system is in, in the order they were given, without repeats ([`AREAS`]). Read from
+    /// `area` (one identifier or `null`) in files written before format version 7.
+    #[serde(default, alias = "area", deserialize_with = "areas_from_file", skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<String>,
     pub created_at: String,
     /// The user, or for a system an agent created the agent (`<cli>:<conversation id>`).
     pub created_by: String,
@@ -493,19 +496,26 @@ pub enum ChangeKind {
     /// The name a person gave the machine ([`Host::given_name`]); `null` when it was taken back.
     HostGivenNameSet { host: String, given_name: Option<String> },
     /// `adopted`: the system was not made here but taken from the server's registry with its identifier, name, prefix
-    /// and area ([`crate::Registry::adopt_system`]); `created_by` is then the local user who attached it. Absent in
+    /// and areas ([`crate::Registry::adopt_system`]); `created_by` is then the local user who attached it. Absent in
     /// the file (and false) for a system made here, so older builds read the file unchanged.
     SystemCreated {
         system: String,
         name: String,
         prefix: String,
-        area: Option<String>,
+        /// Older files have `area` (one identifier or `null`).
+        #[serde(default, alias = "area", deserialize_with = "areas_from_file", skip_serializing_if = "Vec::is_empty")]
+        areas: Vec<String>,
         created_by: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         adopted: bool,
     },
     SystemRenamed { system: String, name: String },
-    SystemAreaSet { system: String, area: Option<String> },
+    /// The whole list of the system's groups after the edit; empty: in no group. Older files have `area`.
+    SystemAreaSet {
+        system: String,
+        #[serde(default, alias = "area", deserialize_with = "areas_from_file")]
+        areas: Vec<String>,
+    },
     SystemPrefixSet { system: String, prefix: String },
     HostAssigned { host: String, system: String },
     HostUnassigned { host: String, system: String },
@@ -580,7 +590,7 @@ impl ChangeKind {
     }
 }
 
-/// The tombstone of a deleted system: its identifier, when it was deleted and by whom. The name, prefix and area are
+/// The tombstone of a deleted system: its identifier, when it was deleted and by whom. The name, prefix and areas are
 /// not kept (the deletion removes what the system held). Kept for good: an identifier is a UUID, so a new system with
 /// the same prefix has another identifier and is not affected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -602,10 +612,10 @@ pub struct Deletion {
 /// What [`crate::Registry::adopt_system`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Adoption {
-    /// The system was added with the server's identifier, name, prefix and area.
+    /// The system was added with the server's identifier, name, prefix and areas.
     Created(System),
     /// A local system with that identifier exists already; it is kept as it is. `differs` lists the fields
-    /// (`name`, `prefix`, `area`) whose local value is not the offered one: nothing is renamed silently.
+    /// (`name`, `prefix`, `areas`) whose local value is not the offered one: nothing is renamed silently.
     Existing { system: System, differs: Vec<&'static str> },
 }
 
@@ -649,6 +659,65 @@ pub fn validate_area(id: &str) -> Result<()> {
     } else {
         Err(invalid("area identifier", id, "must be 1-63 characters of a-z, 0-9, '-' and '_', starting with a letter or a digit"))
     }
+}
+
+/// The rule for a list of identifiers that a record names several of (the system groups of a system; later the cloud
+/// resource groups of a system's scope, job-b3i6). [`ListRule::check`] gives the list as it is stored.
+#[derive(Debug, Clone, Copy)]
+pub struct ListRule {
+    /// What the error names when the list is too long.
+    pub what: &'static str,
+    pub max: usize,
+    /// The reason given when the list is too long (it has to be a constant string).
+    pub too_many: &'static str,
+    /// The rule of one item; its error is returned as it is.
+    pub item: fn(&str) -> Result<()>,
+}
+
+impl ListRule {
+    /// Trims every item, drops empty ones and repeats (the first one stays, so the order is the caller's), checks every
+    /// item and the length. Nothing is returned when one item is wrong.
+    pub fn check<S: AsRef<str>>(&self, items: &[S]) -> Result<Vec<String>> {
+        let mut out: Vec<String> = Vec::new();
+        for raw in items {
+            let item = raw.as_ref().trim();
+            if item.is_empty() || out.iter().any(|o| o == item) {
+                continue;
+            }
+            (self.item)(item)?;
+            out.push(item.to_string());
+        }
+        if out.len() > self.max {
+            return Err(invalid(self.what, "", self.too_many));
+        }
+        Ok(out)
+    }
+}
+
+/// The most system groups a system may be in.
+pub const MAX_AREAS: usize = 16;
+
+/// The system groups (areas) of a system: each follows [`validate_area`], at most [`MAX_AREAS`].
+pub const AREAS: ListRule = ListRule { what: "areas", max: MAX_AREAS, too_many: "a system may be in at most 16 system groups", item: validate_area };
+
+/// [`AREAS`]`.check`: the list of a system's groups as it is stored.
+pub fn validate_areas<S: AsRef<str>>(items: &[S]) -> Result<Vec<String>> {
+    AREAS.check(items)
+}
+
+/// Reads a list of groups from the registry file: a list (`areas`), or, in files written before format version 7, one
+/// identifier or `null` (`area`). What is read is not checked again: the file was written by this crate.
+pub(crate) fn areas_from_file<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        Many(Vec<String>),
+        One(Option<String>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::Many(v) => v,
+        OneOrMany::One(o) => o.into_iter().collect(),
+    })
 }
 
 /// The rule for a system name: [`validate_text`], and the name must not look like a secret (it is stored, shown to

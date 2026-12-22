@@ -12,7 +12,7 @@
 //!  "lookup":{"state":"known","systems":[Candidate…]} | {"state":"unknown"} | {"state":"not_known_now","reason":"…"}}
 //! ```
 //!
-//! A `Candidate` is `{system_id, name, prefix, area, collision, local, hosts:[{host_id, machine_name,
+//! A `Candidate` is `{system_id, name, prefix, areas:[string], collision, local, hosts:[{host_id, machine_name,
 //! same_machine_name, last_seen_at, last_seen_by_user, last_seen_by_device}]}` (`partnerit_feed::Candidate`): the systems of
 //! the organisation that hold a host with one of this host's fingerprints, with what makes a choice possible.
 //! `collision` means the prefix is used by another system (the same machine in another system is information, not a
@@ -30,10 +30,10 @@
 //! - `registry_lookup_host {hostId}` → `{host_id, lookup}` as in the event (asks the server again; for a host
 //!   recorded earlier, or after `not_known_now`).
 //! - `registry_attach_host {hostId, systemId}` → the attach report (`partnerit_feed::AttachReport`): `{system:{id, name,
-//!   prefix, area, created_at, created_by}, created, differs:["name"|"prefix"|"area"], matched_hosts, unreadable_values,
+//!   prefix, areas, created_at, created_by}, created, differs:["name"|"prefix"|"areas"], matched_hosts, unreadable_values,
 //!   import:{facts_added, facts_known, facts_older, facts_rejected:[{id, reason}], notes_added, notes_known,
 //!   notes_rejected, secrets:[{rule, kind, key}], truncated_values}, system_document:{path, sha256, changed},
-//!   host_document:{…}}`. The system is created locally with the server's UUID, name, prefix and area, the host is
+//!   host_document:{…}}`. The system is created locally with the server's UUID, name, prefix and areas, the host is
 //!   assigned to it, the facts and notes of the matching remote host are imported (marked with their origin) and the
 //!   documents are regenerated. Attaching twice changes nothing.
 //!
@@ -58,7 +58,7 @@
 //! the page (names, machine names) is shown with a detected secret replaced by its marker `[REDACTED:<type>:<n>]`.
 //!
 //! - `registry_systems_list` → `[SystemRow]`, the local systems by name, each with its hosts:
-//!   `SystemRow = {id, name, prefix, area|null, created_at, created_by, hosts:[HostRow]}` and
+//!   `SystemRow = {id, name, prefix, areas:[string], created_at, created_by, hosts:[HostRow]}` and
 //!   `HostRow = {host_id, short_id, machine_name|null, address|null, addresses:[string], first_seen, last_seen,
 //!   system_ids:[uuid]}` (`address` is the one seen last; the times are `YYYY-MM-DDTHH:MM:SS.mmmZ`; hosts by `last_seen`,
 //!   newest first; `system_ids` are all the systems of the host in the order they were added, `[]` for none). A host
@@ -76,9 +76,9 @@
 //!   first, each once, as the event carried them): the page reads them after a gap in its link, because the event is
 //!   sent once.
 //! - `registry_hosts_unassigned` → `[HostRow]`, the hosts that have no system (the dialog's candidates), newest first.
-//! - `registry_system_create {hostId, name, prefix, area?}` → `{system:{id, name, prefix, area, created_at,
+//! - `registry_system_create {hostId, name, prefix, areas?}` → `{system:{id, name, prefix, areas, created_at,
 //!   created_by}, host:HostRow, documents}`: creates a system (new UUID) and assigns the host to it in one step. The
-//!   host is checked first, so a refused host leaves no system behind. `area` is `null` or absent for none. The host
+//!   host is checked first, so a refused host leaves no system behind. `areas` is a list of system groups, `[]` or absent for none. The host
 //!   may already be in other systems: the new system is added to them.
 //! - `registry_host_assign {hostId, systemId}` → `{system:{…}, host:HostRow, documents}`: adds the system to the
 //!   host's systems, whatever other systems it has (a system it already has changes nothing).
@@ -96,8 +96,8 @@
 //!   `documents` is `{system:null, host:null, error:null}`.
 //!
 //!   Errors (`data.detail` holds the English reason where there is one): `registry_unavailable`,
-//!   `registry_invalid` (`data.field` names the value: `system name`, `prefix`, `area identifier`, `user
-//!   identifier`; a name that looks like a secret is refused too, nothing stored), `registry_prefix_taken`
+//!   `registry_invalid` (`data.field` names the value: `system name`, `prefix`, `area identifier` (one
+//!   wrong group), `areas` (more than 16), `user identifier`; a name that looks like a secret is refused too, nothing stored), `registry_prefix_taken`
 //!   (`data.prefix`), `registry_unknown_host`, `registry_unknown_system`, `registry_error` (anything else, for example a file
 //!   that cannot be written). The error `registry_host_in_other_system` no longer exists.
 //!
@@ -408,7 +408,8 @@ pub struct SystemHead {
     pub id: String,
     pub name: String,
     pub prefix: String,
-    pub area: Option<String>,
+    /// The system groups, in the order the person gave them (`[]`: none).
+    pub areas: Vec<String>,
     pub created_at: String,
     pub created_by: String,
     pub added_by_agent: Option<AddedRow>,
@@ -444,7 +445,7 @@ pub fn head_of(s: &System, places: &Places) -> SystemHead {
         id: s.id.clone(),
         name: shown(&s.name),
         prefix: s.prefix.clone(),
-        area: s.area.clone(),
+        areas: s.areas.clone(),
         created_at: s.created_at.clone(),
         created_by: shown(&s.created_by),
         added_by_agent: s.added_by_agent.as_ref().map(added_row),
@@ -569,12 +570,11 @@ pub fn system_create(
     host_id: &str,
     name: &str,
     prefix: &str,
-    area: Option<&str>,
+    areas: &[String],
     by: &str,
 ) -> Result<Placement, ApiError> {
     registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
-    let area = area.map(str::trim).filter(|a| !a.is_empty());
-    let system = registry.create_system(name, prefix, area, by).map_err(registry_error)?;
+    let system = registry.create_system(name, prefix, areas, by).map_err(registry_error)?;
     host_assign(registry, kb, host_id, &system.id)
 }
 
@@ -706,11 +706,11 @@ pub fn registry_hosts_unassigned(services: &Arc<Services>) -> Result<Vec<HostRow
 }
 
 /// Names a new system and assigns the observed host to it (see the module documentation).
-pub async fn registry_system_create(services: &Arc<Services>, host_id: String, name: String, prefix: String, area: Option<String>) -> Result<Placement, ApiError> {
+pub async fn registry_system_create(services: &Arc<Services>, host_id: String, name: String, prefix: String, areas: Vec<String>) -> Result<Placement, ApiError> {
     let services = services.clone();
     rt::spawn_blocking(move || {
         let (registry, kb) = local(&services)?;
-        system_create(&registry, kb.as_deref(), &host_id, &name, &prefix, area.as_deref(), &services.user_label())
+        system_create(&registry, kb.as_deref(), &host_id, &name, &prefix, &areas, &services.user_label())
     })
     .await
     .map_err(|_| ApiError::new("unknown"))?
@@ -850,9 +850,9 @@ mod tests {
         let f = fixture();
         let h = host(&f.registry, 1, "web01");
         assert_eq!(hosts_unassigned(&f.registry).len(), 1);
-        let p = system_create(&f.registry, Some(&f.kb), &h.id, " Example shop ", "shop", Some("retail"), BY).unwrap();
+        let p = system_create(&f.registry, Some(&f.kb), &h.id, " Example shop ", "shop", &["retail".to_string()], BY).unwrap();
         let system = p.system.unwrap();
-        assert_eq!((system.name.as_str(), system.prefix.as_str(), system.area.as_deref()), ("Example shop", "shop", Some("retail")));
+        assert_eq!((system.name.as_str(), system.prefix.as_str(), system.areas.as_slice()), ("Example shop", "shop", ["retail".to_string()].as_slice()));
         assert_eq!(p.host.system_ids, [system.id.clone()]);
         assert_eq!(p.documents.error, None);
         assert!(p.documents.system.is_some() && p.documents.host.is_some());
@@ -871,15 +871,15 @@ mod tests {
     fn a_refused_creation_leaves_no_system_behind() {
         let f = fixture();
         let h = host(&f.registry, 1, "web01");
-        let (c, d) = code(system_create(&f.registry, None, &h.id, "Shop", "Bad Prefix", None, BY));
+        let (c, d) = code(system_create(&f.registry, None, &h.id, "Shop", "Bad Prefix", &[], BY));
         assert_eq!(c, "registry_invalid");
         assert_eq!(d["field"], "prefix");
         assert!(d["detail"].as_str().unwrap().contains("prefix"));
-        let (c, _) = code(system_create(&f.registry, None, &h.id, "  ", "shop", None, BY));
+        let (c, _) = code(system_create(&f.registry, None, &h.id, "  ", "shop", &[], BY));
         assert_eq!(c, "registry_invalid");
-        let (c, d) = code(system_create(&f.registry, None, &h.id, "Shop", "shop", Some("Not An Area"), BY));
+        let (c, d) = code(system_create(&f.registry, None, &h.id, "Shop", "shop", &["Not An Area".to_string()], BY));
         assert_eq!((c, d["field"].as_str()), ("registry_invalid", Some("area identifier")));
-        let (c, _) = code(system_create(&f.registry, None, "no-such-host", "Shop", "shop", None, BY));
+        let (c, _) = code(system_create(&f.registry, None, "no-such-host", "Shop", "shop", &[], BY));
         assert_eq!(c, "registry_unknown_host");
         assert!(f.registry.systems().is_empty(), "nothing was created");
         assert_eq!(hosts_unassigned(&f.registry).len(), 1);
@@ -890,7 +890,7 @@ mod tests {
         let f = fixture();
         let h = host(&f.registry, 1, "web01");
         let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
-        let (c, d) = code(system_create(&f.registry, None, &h.id, &format!("shop {token}"), "shop", None, BY));
+        let (c, d) = code(system_create(&f.registry, None, &h.id, &format!("shop {token}"), "shop", &[], BY));
         assert_eq!(c, "registry_invalid");
         assert!(!d.to_string().contains(&token));
         assert!(f.registry.systems().is_empty());
@@ -901,8 +901,8 @@ mod tests {
         let f = fixture();
         let a = host(&f.registry, 1, "web01");
         let b = host(&f.registry, 2, "web02");
-        system_create(&f.registry, None, &a.id, "Shop", "shop", None, BY).unwrap();
-        let (c, d) = code(system_create(&f.registry, None, &b.id, "Other", "shop", None, BY));
+        system_create(&f.registry, None, &a.id, "Shop", "shop", &[], BY).unwrap();
+        let (c, d) = code(system_create(&f.registry, None, &b.id, "Other", "shop", &[], BY));
         assert_eq!((c, d["prefix"].as_str()), ("registry_prefix_taken", Some("shop")));
         assert_eq!(f.registry.systems().len(), 1);
     }
@@ -912,7 +912,7 @@ mod tests {
         let f = fixture();
         let a = host(&f.registry, 1, "web01");
         let b = host(&f.registry, 2, "db01");
-        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", None, BY).unwrap().system.unwrap();
+        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", &[], BY).unwrap().system.unwrap();
         let p = host_assign(&f.registry, Some(&f.kb), &b.id, &shop.id).unwrap();
         assert_eq!(p.host.system_ids, [shop.id.clone()]);
         assert_eq!(systems_list(&f.registry)[0].hosts.len(), 2);
@@ -935,8 +935,8 @@ mod tests {
         let f = fixture();
         let a = host(&f.registry, 1, "web01");
         let b = host(&f.registry, 2, "db01");
-        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", None, BY).unwrap().system.unwrap();
-        let other = f.registry.create_system("Other", "other", None, BY).unwrap();
+        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", &[], BY).unwrap().system.unwrap();
+        let other = f.registry.create_system("Other", "other", &[], BY).unwrap();
         // A second system for a host that has one: no refusal; the placements are in the order they were added.
         let p = host_assign(&f.registry, Some(&f.kb), &a.id, &other.id).unwrap();
         assert_eq!(p.host.system_ids, [shop.id.clone(), other.id.clone()]);
@@ -963,8 +963,8 @@ mod tests {
     fn a_new_system_can_be_named_for_a_host_that_already_has_one() {
         let f = fixture();
         let a = host(&f.registry, 1, "web01");
-        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", None, BY).unwrap().system.unwrap();
-        let p = system_create(&f.registry, Some(&f.kb), &a.id, "Billing", "billing", None, BY).unwrap();
+        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", &[], BY).unwrap().system.unwrap();
+        let p = system_create(&f.registry, Some(&f.kb), &a.id, "Billing", "billing", &[], BY).unwrap();
         let billing = p.system.unwrap();
         assert_eq!(p.host.system_ids, [shop.id.clone(), billing.id.clone()]);
         assert_eq!(p.documents.error, None);
@@ -979,8 +979,8 @@ mod tests {
         let input = NoteInput { kind: NoteKind::Observation, text: "Seen at night.".into(), basis: "console".into(), author: "claude:conv-example".into(), refs: vec![] };
         let t = Target::host(&a.id).unwrap();
         f.kb.add_note(&t, None, &input).unwrap();
-        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", None, BY).unwrap().system.unwrap();
-        let other = f.registry.create_system("Other", "other", None, BY).unwrap();
+        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", &[], BY).unwrap().system.unwrap();
+        let other = f.registry.create_system("Other", "other", &[], BY).unwrap();
         host_assign(&f.registry, Some(&f.kb), &a.id, &other.id).unwrap();
         assert_eq!(f.kb.notes_in(&t, Some(&shop.id)).len(), 1);
         assert!(f.kb.notes_in(&t, Some(&other.id)).is_empty());
@@ -1003,7 +1003,7 @@ mod tests {
         assert_eq!(c, "registry_unknown_host");
         let (c, _) = code(host_unassign(&f.registry, None, "nope", "0b0e4c1a-5f2d-4c3b-9a1e-7d6c5b4a3f21"));
         assert_eq!(c, "registry_unknown_host");
-        let p = system_create(&f.registry, None, &a.id, "Shop", "shop", None, BY).unwrap();
+        let p = system_create(&f.registry, None, &a.id, "Shop", "shop", &[], BY).unwrap();
         assert_eq!(p.documents, Documents::default());
     }
 
@@ -1023,7 +1023,7 @@ mod tests {
         let json = serde_json::to_value(&rows.iter().find(|r| r.host_id == a.id).unwrap()).unwrap();
         assert_eq!(json["duplicate_of"][0]["kinds"], serde_json::json!(["ssh-host-key"]));
         // The same rows come with the systems list.
-        let p = system_create(&f.registry, None, &a.id, "Shop", "shop", None, BY).unwrap();
+        let p = system_create(&f.registry, None, &a.id, "Shop", "shop", &[], BY).unwrap();
         assert_eq!(p.host.duplicate_of.len(), 1);
         assert_eq!(systems_list(&f.registry)[0].hosts[0].duplicate_of[0].host_id, b.id);
     }
@@ -1036,9 +1036,9 @@ mod tests {
         let settings = Settings::new(f.kb.root().join(SETTINGS_FILE));
         let a = host(&f.registry, 1, "web01");
         let b = host(&f.registry, 2, "db01");
-        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", None, BY).unwrap().system.unwrap();
+        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", &[], BY).unwrap().system.unwrap();
         host_assign(&f.registry, Some(&f.kb), &b.id, &shop.id).unwrap();
-        let other = f.registry.create_system("Other", "other", None, BY).unwrap();
+        let other = f.registry.create_system("Other", "other", &[], BY).unwrap();
         host_assign(&f.registry, Some(&f.kb), &a.id, &other.id).unwrap();
         let input = NoteInput { kind: NoteKind::Conclusion, text: "nginx terminates TLS.".into(), basis: "config".into(), author: "claude:conv-example".into(), refs: vec![] };
         f.kb.add_note(&Target::host(&a.id).unwrap(), Some(&shop.id), &input).unwrap();
@@ -1080,14 +1080,14 @@ mod tests {
             assert!(!doc.text.contains("Shop"), "{}", doc.text);
         }
         // A new system may reuse the prefix.
-        system_create(&f.registry, Some(&f.kb), &b.id, "Shop again", "shop", None, BY).unwrap();
+        system_create(&f.registry, Some(&f.kb), &b.id, "Shop again", "shop", &[], BY).unwrap();
     }
 
     #[test]
     fn a_system_without_stores_is_deleted_and_a_rename_changes_the_name_and_the_document() {
         let f = fixture();
         let a = host(&f.registry, 1, "web01");
-        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", None, BY).unwrap().system.unwrap();
+        let shop = system_create(&f.registry, Some(&f.kb), &a.id, "Shop", "shop", &[], BY).unwrap().system.unwrap();
         let head = system_rename(&f.registry, Some(&f.kb), &shop.id, " Example shop ").unwrap();
         assert_eq!((head.id.as_str(), head.name.as_str()), (shop.id.as_str(), "Example shop"));
         assert_eq!(f.registry.system(&shop.id).unwrap().name, "Example shop");
@@ -1120,7 +1120,7 @@ mod tests {
         use partnerit_feed::partnerit_systems::{HostAddition, SystemAddition};
         let f = fixture();
         let agent = "claude:conv-example";
-        let SystemAddition::Created(s) = f.registry.create_system_by_agent("Shop", "shop", None, agent, "The user's shop.", false).unwrap() else { panic!() };
+        let SystemAddition::Created(s) = f.registry.create_system_by_agent("Shop", "shop", &[], agent, "The user's shop.", false).unwrap() else { panic!() };
         let HostAddition::Created(h) = f.registry.add_host_by_agent("web01.example.test", 22, Some("web01"), agent, "From the inventory.", false).unwrap() else { panic!() };
         f.registry.assign(&h.id, &s.id).unwrap();
         let row = &systems_list(&f.registry)[0];
@@ -1140,7 +1140,7 @@ mod tests {
         cluster.kind = partnerit_feed::partnerit_systems::RecordKind::Cluster;
         assert!(!cluster.not_connected_yet() && !view_of(&cluster, Lookup::Unknown).connected);
         // A person's system has no such mark.
-        f.registry.create_system("Other", "other", None, BY).unwrap();
+        f.registry.create_system("Other", "other", &[], BY).unwrap();
         assert!(systems_list(&f.registry).iter().find(|r| r.system.prefix == "other").unwrap().system.added_by_agent.is_none());
     }
 

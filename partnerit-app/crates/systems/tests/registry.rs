@@ -266,18 +266,18 @@ fn systems_create_assign_unassign_rename() {
     let r = open(dir.path());
     let h1 = host_of(r.observe(&ev("a", 22, Some("a"), &["ka"])).unwrap()).id;
     let h2 = host_of(r.observe(&ev("b", 22, Some("b"), &["kb"])).unwrap()).id;
-    let s = r.create_system("  Billing  ", "bill", Some("prod"), "user-1").unwrap();
+    let s = r.create_system("  Billing  ", "bill", &["prod".to_string()], "user-1").unwrap();
     assert_eq!(s.name, "Billing");
-    assert_eq!((s.prefix.as_str(), s.area.as_deref(), s.created_by.as_str()), ("bill", Some("prod"), "user-1"));
+    assert_eq!((s.prefix.as_str(), s.areas.as_slice(), s.created_by.as_str()), ("bill", ["prod".to_string()].as_slice(), "user-1"));
     assert!(s.created_at.ends_with('Z') && s.created_at.len() == 24, "{}", s.created_at);
     // Errors.
-    assert!(matches!(r.create_system("Other", "bill", None, "u"), Err(Error::DuplicatePrefix(p)) if p == "bill"));
+    assert!(matches!(r.create_system("Other", "bill", &[], "u"), Err(Error::DuplicatePrefix(p)) if p == "bill"));
     for bad in ["", "a", "Bill", "1bill", "bi-ll", "waytoolongprefix"] {
-        assert!(matches!(r.create_system("X", bad, None, "u"), Err(Error::Invalid { .. })), "{bad}");
+        assert!(matches!(r.create_system("X", bad, &[], "u"), Err(Error::Invalid { .. })), "{bad}");
     }
-    assert!(matches!(r.create_system("X", "okay", Some("Bad Area"), "u"), Err(Error::Invalid { .. })));
-    assert!(matches!(r.create_system("  ", "okay", None, "u"), Err(Error::Invalid { .. })));
-    assert!(matches!(r.create_system("X", "okay", None, ""), Err(Error::Invalid { .. })));
+    assert!(matches!(r.create_system("X", "okay", &["Bad Area".to_string()], "u"), Err(Error::Invalid { .. })));
+    assert!(matches!(r.create_system("  ", "okay", &[], "u"), Err(Error::Invalid { .. })));
+    assert!(matches!(r.create_system("X", "okay", &[], ""), Err(Error::Invalid { .. })));
     assert_eq!(r.systems().len(), 1, "failed creations left nothing");
     assert!(matches!(r.assign("nope", &s.id), Err(Error::UnknownHost(_))));
     assert!(matches!(r.assign(&h1, "nope"), Err(Error::UnknownSystem(_))));
@@ -292,7 +292,7 @@ fn systems_create_assign_unassign_rename() {
     r.assign(&h2, &s.id).unwrap();
     assert_eq!(r.systems_of(&h1).unwrap().iter().map(|x| x.id.clone()).collect::<Vec<_>>(), [s.id.clone()], "a placement it has changes nothing");
     assert_eq!(r.hosts_of(&s.id).unwrap().len(), 2);
-    let s2 = r.create_system("Mail", "mail", None, "user-1").unwrap();
+    let s2 = r.create_system("Mail", "mail", &[], "user-1").unwrap();
     // A second system is a second placement, not a refusal.
     r.assign(&h1, &s2.id).unwrap();
     assert_eq!(r.systems_of(&h1).unwrap().iter().map(|x| x.id.clone()).collect::<Vec<_>>(), [s.id.clone(), s2.id.clone()], "in the order they were added");
@@ -322,8 +322,8 @@ fn issue_homes_for_hosts_in_none_one_and_two_systems() {
     let label = format!("host:{}", &h.id.replace('-', "")[..8]);
     assert_eq!(h.short_id().len(), 8);
     assert_eq!(r.issue_homes(&h.id).unwrap(), [IssueHome::General { label: label.clone() }]);
-    let s = r.create_system("S", "ss", None, "u").unwrap();
-    let s2 = r.create_system("T", "tt", None, "u").unwrap();
+    let s = r.create_system("S", "ss", &[], "u").unwrap();
+    let s2 = r.create_system("T", "tt", &[], "u").unwrap();
     r.assign(&h.id, &s.id).unwrap();
     assert_eq!(r.issue_homes(&h.id).unwrap(), [IssueHome::System(s.id.clone())]);
     r.assign(&h.id, &s2.id).unwrap();
@@ -346,7 +346,7 @@ fn rules_match_partnerit_beads() {
     }
     let dir = tempfile::tempdir().unwrap();
     let r = open(dir.path());
-    let s = r.create_system("S", "ss", None, "u").unwrap();
+    let s = r.create_system("S", "ss", &[], "u").unwrap();
     assert_eq!(partnerit_beads::Target::system(&s.id).unwrap(), partnerit_beads::Target::System(s.id.clone()), "the identifier is a UUID partnerit-beads accepts");
 }
 
@@ -356,7 +356,7 @@ fn persistence_round_trip() {
     let (hosts, systems) = {
         let r = open(dir.path());
         let h = host_of(r.observe(&ev("a.example", 2222, Some("a"), &["ka", "kb"])).unwrap());
-        let s = r.create_system("S", "ss", Some("prod"), "u").unwrap();
+        let s = r.create_system("S", "ss", &["prod".to_string()], "u").unwrap();
         r.assign(&h.id, &s.id).unwrap();
         (r.hosts(), r.systems())
     };
@@ -367,7 +367,8 @@ fn persistence_round_trip() {
     // The file: versioned JSON, private, no leftover temporary file.
     let text = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["version"], 3);
+    assert_eq!(v["version"], 7, "a system group needs version 7");
+    assert_eq!(v["systems"][0]["areas"], serde_json::json!(["prod"]));
     assert_eq!(v["hosts"][0]["systems"][0], systems[0].id);
     assert!(v["hosts"][0].get("system").is_none());
     assert_eq!(v["hosts"][0]["fingerprints"][0]["kind"], "ssh-host-key");
@@ -380,14 +381,14 @@ fn persistence_round_trip() {
 
 #[test]
 fn corrupt_and_newer_files_are_refused_and_left_alone() {
-    for (content, newer) in [("{ not json", false), ("{\"version\": 1, \"hosts\": 5}", false), ("{\"hosts\": []}", false), ("{\"version\": 7, \"hosts\": [], \"future\": true}", true)] {
+    for (content, newer) in [("{ not json", false), ("{\"version\": 1, \"hosts\": 5}", false), ("{\"hosts\": []}", false), ("{\"version\": 8, \"hosts\": [], \"future\": true}", true)] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
         std::fs::write(&path, content).unwrap();
         let err = Registry::open(dir.path()).err().expect("refused");
         let shown = err.to_string();
         assert!(shown.contains(&path.display().to_string()), "{shown}");
-        assert_eq!(matches!(err, Error::NewerVersion { found: 7, .. }), newer, "{shown}");
+        assert_eq!(matches!(err, Error::NewerVersion { found: 8, .. }), newer, "{shown}");
         assert_eq!(matches!(err, Error::Corrupt { .. }), !newer, "{shown}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), content, "never overwritten");
         // The lock was released with the failed open.
@@ -473,7 +474,7 @@ fn the_change_list() {
     assert_eq!(r.last_change(), 0);
     let h = host_of(r.observe(&ev("a", 22, Some("a"), &["ka"])).unwrap());
     r.observe(&ev("a2", 22, Some("a"), &["ka"])).unwrap();
-    let s = r.create_system("S", "ss", None, "u").unwrap();
+    let s = r.create_system("S", "ss", &[], "u").unwrap();
     r.rename_system(&s.id, "S2").unwrap();
     r.assign(&h.id, &s.id).unwrap();
     r.unassign(&h.id, &s.id).unwrap();
@@ -508,11 +509,11 @@ fn a_secret_in_a_system_name_is_refused_by_create_adopt_and_rename() {
         Err(e @ Error::Invalid { what: "system name", .. }) => assert!(!e.to_string().contains(&token), "the error repeats the secret: {e}"),
         other => panic!("expected a refusal of the name, got {other:?}"),
     };
-    assert_refused(reg.create_system(&bad, "shop", None, "alice.example").map(|_| ()));
-    assert_refused(reg.adopt_system("0b5a1a52-8f5c-4d52-9d58-1b3f6e0c8a11", &bad, "shop", None, "alice.example").map(|_| ()));
+    assert_refused(reg.create_system(&bad, "shop", &[], "alice.example").map(|_| ()));
+    assert_refused(reg.adopt_system("0b5a1a52-8f5c-4d52-9d58-1b3f6e0c8a11", &bad, "shop", &[], "alice.example").map(|_| ()));
     assert!(reg.systems().is_empty(), "nothing was stored");
 
-    let s = reg.create_system("Shop", "shop", None, "alice.example").unwrap();
+    let s = reg.create_system("Shop", "shop", &[], "alice.example").unwrap();
     assert_refused(reg.rename_system(&s.id, &bad));
     assert_eq!(reg.system(&s.id).unwrap().name, "Shop");
 }
@@ -735,8 +736,8 @@ fn merge_keeps_what_both_records_knew() {
     let dir = tempfile::tempdir().unwrap();
     let r = open(dir.path());
     let (a, b) = two_records(&r, Some("win11"), None);
-    let s1 = r.create_system("Billing", "bil", None, "user-a").unwrap();
-    let s2 = r.create_system("Reports", "rep", None, "user-a").unwrap();
+    let s1 = r.create_system("Billing", "bil", &[], "user-a").unwrap();
+    let s2 = r.create_system("Reports", "rep", &[], "user-a").unwrap();
     r.assign(&a.id, &s1.id).unwrap();
     r.assign(&b.id, &s2.id).unwrap();
     r.assign(&b.id, &s1.id).unwrap();
@@ -800,4 +801,19 @@ fn several_records_holding_the_key_are_ambiguous() {
         partnerit_systems::Identification::Ambiguous { hosts } => assert_eq!(hosts.iter().map(|h| h.id.clone()).collect::<Vec<_>>(), [a1.id, a2.id]),
         o => panic!("{o:?}"),
     }
+}
+
+#[test]
+fn a_list_of_groups_is_trimmed_without_repeats_and_at_most_sixteen() {
+    use partnerit_systems::{validate_areas, MAX_AREAS};
+    assert_eq!(validate_areas(&[" web ", "retail", "web", "", "  "]).unwrap(), ["web", "retail"], "order kept, repeats and empty items dropped");
+    assert!(validate_areas::<&str>(&[]).unwrap().is_empty());
+    assert!(validate_areas(&["web", "Not One"]).is_err(), "one wrong item refuses the list");
+    let many: Vec<String> = (0..MAX_AREAS).map(|i| format!("g{i}")).collect();
+    assert_eq!(validate_areas(&many).unwrap().len(), 16);
+    let more: Vec<String> = (0..=MAX_AREAS).map(|i| format!("g{i}")).collect();
+    assert!(validate_areas(&more).is_err());
+    // Repeats do not count towards the limit.
+    let repeated: Vec<String> = many.iter().chain(many.iter()).cloned().collect();
+    assert_eq!(validate_areas(&repeated).unwrap(), many);
 }

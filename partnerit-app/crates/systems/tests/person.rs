@@ -38,25 +38,28 @@ fn file_version(dir: &tempfile::TempDir) -> serde_json::Value {
 fn a_person_adds_a_system_and_may_go_on_after_seeing_similar_ones() {
     let d = tempfile::tempdir().unwrap();
     let r = registry(&d);
-    let SystemAddition::Created(s) = r.create_system_by_person(" Web shop ", "shop", Some("retail"), BY, false).unwrap() else { panic!() };
+    let SystemAddition::Created(s) = r.create_system_by_person(" Web shop ", "shop", &[], BY, false).unwrap() else { panic!() };
     assert_eq!((s.name.as_str(), s.created_by.as_str(), s.added_by_agent.is_none()), ("Web shop", BY, true));
     assert!(r.hosts_of(&s.id).unwrap().is_empty());
-    assert!(matches!(r.create_system_by_person("web-shop", "shop2", None, BY, false).unwrap(), SystemAddition::Similar(l) if l[0].id == s.id));
+    assert!(matches!(r.create_system_by_person("web-shop", "shop2", &[], BY, false).unwrap(), SystemAddition::Similar(l) if l[0].id == s.id));
     assert_eq!(r.systems().len(), 1);
-    assert!(matches!(r.create_system_by_person("web-shop", "shop", None, BY, true), Err(Error::DuplicatePrefix(_))), "`another` is about the name, not the prefix");
-    assert!(matches!(r.create_system_by_person("web-shop", "shop2", None, BY, true).unwrap(), SystemAddition::Created(_)));
+    assert!(matches!(r.create_system_by_person("web-shop", "shop", &[], BY, true), Err(Error::DuplicatePrefix(_))), "`another` is about the name, not the prefix");
+    assert!(matches!(r.create_system_by_person("web-shop", "shop2", &[], BY, true).unwrap(), SystemAddition::Created(_)));
     // No limit: an agent's conversation may add ten.
     for n in 0..15 {
-        assert!(matches!(r.create_system_by_person("Web shop", &format!("many{n}"), None, BY, true).unwrap(), SystemAddition::Created(_)));
+        assert!(matches!(r.create_system_by_person("Web shop", &format!("many{n}"), &[], BY, true).unwrap(), SystemAddition::Created(_)));
     }
     assert_eq!(file_version(&d), 3, "an older build still reads the file");
+    // A system group is what an older build would lose.
+    assert!(matches!(r.create_system_by_person("Grouped", "grouped", &["retail".to_string(), "web".to_string()], BY, true).unwrap(), SystemAddition::Created(g) if g.areas == ["retail", "web"]));
+    assert_eq!(file_version(&d), 7, "an older build refuses a file with system groups");
 }
 
 #[test]
 fn a_persons_host_waits_for_its_identity_and_the_first_connection_completes_the_same_record() {
     let d = tempfile::tempdir().unwrap();
     let r = registry(&d);
-    let s = r.create_system("Shop", "shop", None, BY).unwrap();
+    let s = r.create_system("Shop", "shop", &[], BY).unwrap();
     let h = added(r.add_host_by_person("Web01.example.test", 22, Some("web01"), None, Some(&s.id), BY, false).unwrap());
     let by = h.added_by_person.clone().unwrap();
     assert_eq!((by.user.as_str(), h.added_by_agent.is_none(), h.awaits_identity(), h.not_connected_yet()), (BY, true, true, true));
@@ -110,28 +113,32 @@ fn a_known_address_and_a_similar_host_are_shown_and_another_goes_on_when_the_two
 fn a_system_is_edited_in_one_step() {
     let d = tempfile::tempdir().unwrap();
     let r = registry(&d);
-    let s = r.create_system("Shop", "shop", Some("retail"), BY).unwrap();
-    r.create_system("Other", "other", None, BY).unwrap();
+    let s = r.create_system("Shop", "shop", &["retail".to_string()], BY).unwrap();
+    r.create_system("Other", "other", &[], BY).unwrap();
     let before = r.last_change();
-    let edit = |name: Option<&str>, prefix: Option<&str>, area: Option<Option<&str>>| SystemEdit { name: name.map(Into::into), prefix: prefix.map(Into::into), area: area.map(|a| a.map(Into::into)) };
+    let edit = |name: Option<&str>, prefix: Option<&str>, areas: Option<&[&str]>| SystemEdit { name: name.map(Into::into), prefix: prefix.map(Into::into), areas: areas.map(|a| a.iter().map(|g| g.to_string()).collect()) };
     assert!(matches!(r.edit_system(&s.id, &edit(Some("New"), Some("other"), None)), Err(Error::DuplicatePrefix(_))));
-    assert!(matches!(r.edit_system(&s.id, &edit(Some("New"), None, Some(Some("Not An Area")))), Err(Error::Invalid { .. })));
+    assert!(matches!(r.edit_system(&s.id, &edit(Some("New"), None, Some(&["retail", "Not An Area"]))), Err(Error::Invalid { .. })));
     assert_eq!((r.last_change(), r.system(&s.id).unwrap().name.as_str()), (before, "Shop"), "a refused edit changes nothing");
-    r.edit_system(&s.id, &edit(Some("Shop"), Some("shop"), Some(Some("retail")))).unwrap();
-    assert_eq!(r.last_change(), before, "the same values are no change");
+    r.edit_system(&s.id, &edit(Some("Shop"), Some("shop"), Some(&[" retail", "retail", ""]))).unwrap();
+    assert_eq!(r.last_change(), before, "the same values are no change (trimmed, without repeats and empty items)");
+    // Several groups, in the order given; the whole list is the change.
+    let (_, grouped) = r.edit_system(&s.id, &edit(None, None, Some(&["web", "retail"]))).unwrap();
+    assert_eq!(grouped.areas, ["web", "retail"]);
+    let before = r.last_change();
 
-    let (old, new) = r.edit_system(&s.id, &edit(Some("Web shop"), Some("web"), Some(None))).unwrap();
-    assert_eq!((old.prefix.as_str(), new.name.as_str(), new.prefix.as_str(), new.area.as_deref()), ("shop", "Web shop", "web", None));
+    let (old, new) = r.edit_system(&s.id, &edit(Some("Web shop"), Some("web"), Some(&[]))).unwrap();
+    assert_eq!((old.prefix.as_str(), new.name.as_str(), new.prefix.as_str(), new.areas.is_empty()), ("shop", "Web shop", "web", true));
     let kinds: Vec<ChangeKind> = r.changes_since(before).into_iter().map(|c| c.kind).collect();
     assert_eq!(
         kinds,
         [
             ChangeKind::SystemRenamed { system: s.id.clone(), name: "Web shop".into() },
             ChangeKind::SystemPrefixSet { system: s.id.clone(), prefix: "web".into() },
-            ChangeKind::SystemAreaSet { system: s.id.clone(), area: None },
+            ChangeKind::SystemAreaSet { system: s.id.clone(), areas: vec![] },
         ]
     );
-    assert_eq!(file_version(&d), 5, "an older build refuses kinds it cannot read");
+    assert_eq!(file_version(&d), 7, "an older build refuses kinds it cannot read, and groups (the change list names some)");
     drop(r);
     assert_eq!(registry(&d).system(&s.id).unwrap(), new);
 }
@@ -140,7 +147,7 @@ fn a_system_is_edited_in_one_step() {
 fn a_waiting_host_is_corrected_and_an_identified_one_keeps_what_its_connections_said() {
     let d = tempfile::tempdir().unwrap();
     let r = registry(&d);
-    let [a, b] = ["aa", "bb"].map(|p| r.create_system(p, p, None, BY).unwrap().id);
+    let [a, b] = ["aa", "bb"].map(|p| r.create_system(p, p, &[], BY).unwrap().id);
     let h = added(r.add_host_by_person("web01.example.test", 22, Some("web1"), None, Some(&a), BY, false).unwrap());
     let other = added(r.add_host_by_person("db01.example.test", 22, Some("db01"), None, None, BY, false).unwrap());
 
@@ -205,7 +212,7 @@ fn a_cluster_takes_a_new_label_and_nothing_else() {
 fn a_deleted_host_is_gone_and_a_later_connection_makes_a_new_record() {
     let d = tempfile::tempdir().unwrap();
     let r = registry(&d);
-    let s = r.create_system("Shop", "shop", None, BY).unwrap();
+    let s = r.create_system("Shop", "shop", &[], BY).unwrap();
     let Observation::New { host } = connect(&r, "web01.example.test", Some("web01"), 1) else { panic!() };
     r.assign(&host.id, &s.id).unwrap();
     let before = r.last_change();

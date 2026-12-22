@@ -34,7 +34,7 @@ import {
   registrySystem, registrySystemDeleted, registryWorkspace, registryWorkspaceDeleted, syncItem,
 } from '../../db/schema'
 import type { Conn } from './apply'
-import { clip, isRecord, payloadOf, when, type ModelItem } from './util'
+import { areasOf, clip, isRecord, payloadOf, when, type ModelItem } from './util'
 import { checkLabel, LabelError } from '../device-labels'
 import { findSecret } from '../secret-check'
 
@@ -163,7 +163,7 @@ async function upsertSystem(conn: Conn, row: typeof registrySystem.$inferInsert)
         prefix: sql`case when ${prefixSet} or (${t.prefixItem} is null and ${createdWins}) then excluded."prefix" else ${t.prefix} end`,
         prefixAt: pick(prefixSet, 'prefix_at', t.prefixAt),
         prefixItem: pick(prefixSet, 'prefix_item', t.prefixItem),
-        area: sql`case when ${areaSet} or (${t.areaItem} is null and ${createdWins}) then excluded."area" else ${t.area} end`,
+        areas: sql`case when ${areaSet} or (${t.areaItem} is null and ${createdWins}) then excluded."areas" else ${t.areas} end`,
         areaAt: pick(areaSet, 'area_at', t.areaAt),
         areaItem: pick(areaSet, 'area_item', t.areaItem),
         workspaceId: pick(workspaceWins, 'workspace_id', t.workspaceId),
@@ -297,7 +297,7 @@ export async function upsertPlacements(conn: Conn, rows: PlacementWrite[]): Prom
 
 /** A system row that changes nothing but the times seen (its other columns lose every comparison). */
 const systemSeen = (systemId: string, seen: Date): typeof registrySystem.$inferInsert => ({
-  systemId, name: null, nameRank: NAME_NONE, nameAt: EPOCH, nameItem: 0, prefix: null, area: null, createdBy: null, createdUserId: null, createdDeviceId: null,
+  systemId, name: null, nameRank: NAME_NONE, nameAt: EPOCH, nameItem: 0, prefix: null, areas: [], createdBy: null, createdUserId: null, createdDeviceId: null,
   adopted: false, createdRank: UNKNOWN, createdAt: EPOCH, createdItem: Number.MAX_SAFE_INTEGER, firstSeenAt: seen, lastSeenAt: seen,
 })
 
@@ -321,7 +321,7 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
         const name = clip(p.name, 200)
         await upsertSystem(conn, {
           systemId, name, nameRank: name ? (adopted ? NAME_ADOPTED : NAME_OWN) : NAME_NONE, nameAt: at, nameItem: item.id,
-          prefix: clip(p.prefix, 16), area: clip(p.area, 64), createdBy: clip(p.created_by, 200), createdUserId: item.userId, createdDeviceId: item.deviceId,
+          prefix: clip(p.prefix, 16), areas: areasOf(p) ?? [], createdBy: clip(p.created_by, 200), createdUserId: item.userId, createdDeviceId: item.deviceId,
           adopted, createdRank: adopted ? ADOPTED : CREATED, createdAt: at, createdItem: item.id, firstSeenAt: at, lastSeenAt: at,
         })
         break
@@ -338,10 +338,13 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
         await upsertSystem(conn, { ...systemSeen(systemId, at), ...(prefix ? { prefix, prefixAt: at, prefixItem: item.id } : {}) })
         break
       }
-      case 'system_area_set':
-        if (!systemId) break
-        await upsertSystem(conn, { ...systemSeen(systemId, at), area: clip(p.area, 64), areaAt: at, areaItem: item.id })
+      case 'system_area_set': {
+        // The whole list of groups after the edit (an older application sent one `area`); without either field nothing is set.
+        const areas = areasOf(p)
+        if (!systemId || areas === null) break
+        await upsertSystem(conn, { ...systemSeen(systemId, at), areas, areaAt: at, areaItem: item.id })
         break
+      }
       case 'system_deleted': {
         if (!systemId) break
         const d = registrySystemDeleted

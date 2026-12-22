@@ -221,7 +221,7 @@ fn agent_set(agent_facts: Vec<ImportedAgentFact>) -> ImportSet {
 
 fn one_host_catalog() -> Catalog {
     Catalog {
-        systems: vec![SystemInfo { id: SYSTEM.into(), name: "Example shop".into(), role: None, area: None }],
+        systems: vec![SystemInfo { id: SYSTEM.into(), name: "Example shop".into(), role: None, areas: vec![] }],
         hosts: vec![HostInfo { id: HOST_A.into(), name: Some("web-example-1".into()), systems: vec![SYSTEM.into()], ..Default::default() }],
     }
 }

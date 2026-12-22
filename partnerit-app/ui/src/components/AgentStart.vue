@@ -71,7 +71,7 @@ const issueIn = (id: string): boolean => {
   if (!issue || !id) return true
   const of = issue.target
   if (of.kind === 'general') return false
-  const systems = of.kind === 'system' ? kb.systems.filter((s) => s.id === of.id) : kb.systems.filter((s) => s.area === of.id)
+  const systems = of.kind === 'system' ? kb.systems.filter((s) => s.id === of.id) : kb.systems.filter((s) => of.id !== null && s.areas.includes(of.id))
   return systems.length > 0 && systems.every((s) => reaches(id, [s.workspace]))
 }
 if (issue && hasWorkspaces()) {

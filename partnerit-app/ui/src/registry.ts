@@ -145,8 +145,8 @@ async function finish(): Promise<void> {
 }
 
 /** Names a new system for the host of the open dialog. Throws the application's error. */
-export async function createSystem(name: string, prefix: string, area: string | null): Promise<Placement> {
-  const placement = await kbApi.systemCreate(registry.dialog!.host.host_id, name, prefix, area)
+export async function createSystem(name: string, prefix: string, areas: string[]): Promise<Placement> {
+  const placement = await kbApi.systemCreate(registry.dialog!.host.host_id, name, prefix, areas)
   await finish()
   return placement
 }
@@ -196,11 +196,25 @@ export async function deleteSystem(systemId: string, confirmName: string): Promi
 // lists are read again. An answer `similar` changed nothing.
 
 /** Adds a system without a host. */
-export async function addSystem(name: string, prefix: string, area: string | null, another = false): Promise<SystemAdded> {
-  const answer = await kbApi.systemAdd(name, prefix, area, another)
+export async function addSystem(name: string, prefix: string, areas: string[], another = false): Promise<SystemAdded> {
+  const answer = await kbApi.systemAdd(name, prefix, areas, another)
   if (answer.state === 'added') await reloadKb()
   return answer
 }
+
+/** The rule of one system group (partnerit-systems `validate_area`). */
+export const AREA_RULE = /^[a-z0-9][a-z0-9_-]{0,62}$/
+/** The most system groups a system may be in (partnerit-systems `MAX_AREAS`). */
+export const MAX_AREAS = 16
+
+/** System groups typed as one text, separated by commas (an interim field until the form has a multi-value field):
+ *  trimmed, empty items and repeats dropped, in the order typed. */
+export function splitAreas(text: string): string[] {
+  return [...new Set(text.split(',').map((a) => a.trim()).filter(Boolean))]
+}
+
+/** Whether every group follows the rule and there are not too many. */
+export const areasValid = (areas: string[]): boolean => areas.length <= MAX_AREAS && areas.every((a) => AREA_RULE.test(a))
 
 export async function updateSystem(change: SystemChange): Promise<SystemUpdated> {
   const answer = await kbApi.systemUpdate(change)

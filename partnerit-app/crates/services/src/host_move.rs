@@ -18,7 +18,7 @@
 //! # Commands
 //!
 //! - `host_move_preview {hostIds, from, to?, new?}` → `HostMovePreview`: what the move would do, nothing changes. `to` is the
-//!   identifier of the target system; `new` is `{name, prefix, area?, workspace?}` for a target made in the step. Exactly one of
+//!   identifier of the target system; `new` is `{name, prefix, areas?, workspace?}` for a target made in the step. Exactly one of
 //!   the two. `problems` lists the codes that would refuse the move (`can_move` is `problems.is_empty()`):
 //!   `host_not_in_system`, `same_system`, `prefix_used` (the target's workspace has a system with the prefix, `data` in
 //!   `prefix_used_by`), `prefix_unavailable` (an area or the general database has it), `id_taken` (an identifier the issues would
@@ -62,8 +62,9 @@ const MOVED: &str = "hosts_moved";
 pub struct NewSystem {
     pub name: String,
     pub prefix: String,
+    /// The new system's groups; absent: none.
     #[serde(default)]
-    pub area: Option<String>,
+    pub areas: Vec<String>,
     #[serde(default)]
     pub workspace: Option<String>,
 }
@@ -206,7 +207,7 @@ fn analyse(s: &Stores<'_>, m: &Move) -> Result<Analysis, ApiError> {
             let prefix = n.prefix.trim().to_string();
             let used = s.registry.system_with_prefix_in(&prefix, n.workspace.as_deref()).map(|x| x.id);
             (
-                MoveTarget::New { id: id.clone(), name: n.name.trim().to_string(), prefix: prefix.clone(), area: n.area.clone().filter(|a| !a.trim().is_empty()), workspace: n.workspace.clone() },
+                MoveTarget::New { id: id.clone(), name: n.name.trim().to_string(), prefix: prefix.clone(), areas: n.areas.clone(), workspace: n.workspace.clone() },
                 n.name.trim().to_string(),
                 prefix,
                 n.workspace.clone(),
@@ -509,7 +510,7 @@ mod tests {
     }
 
     fn system(f: &Fixture, name: &str, prefix: &str, workspace: Option<&str>) -> String {
-        let id = match system_add(&f.stores(), name, prefix, None, true, BY).unwrap() {
+        let id = match system_add(&f.stores(), name, prefix, &[], true, BY).unwrap() {
             SystemAdded::Added { system, .. } => system.id,
             other => panic!("{other:?}"),
         };
@@ -585,7 +586,7 @@ mod tests {
     fn hosts_move_to_a_new_system_with_the_same_name_and_prefix_in_another_workspace_and_take_their_notes_and_issues() {
         let w = world();
         let s = w.f.stores();
-        let new = NewSystem { name: "Alder".into(), prefix: "alder".into(), area: None, workspace: Some(w.w2.clone()) };
+        let new = NewSystem { name: "Alder".into(), prefix: "alder".into(), areas: vec![], workspace: Some(w.w2.clone()) };
         let m = mv(&w.a, &[&w.h1, &w.h2], None, Some(new));
         let a = analyse(&s, &m).unwrap();
         assert!(a.problems.is_empty(), "{:?}", a.problems);
@@ -628,7 +629,7 @@ mod tests {
         let s = w.f.stores();
         // Into the workspace of the source (it uses "alder" itself), as a new system with that prefix.
         let w1 = w.f.registry.system(&w.a).unwrap().workspace.unwrap();
-        let new = NewSystem { name: "Alder two".into(), prefix: "alder".into(), area: None, workspace: Some(w1) };
+        let new = NewSystem { name: "Alder two".into(), prefix: "alder".into(), areas: vec![], workspace: Some(w1) };
         let e = perform(&s, BY, &mv(&w.a, &[&w.h1], None, Some(new))).unwrap_err();
         assert_eq!(e.code, "registry_prefix_taken");
         assert_eq!(w.f.registry.host(&w.h1.id).unwrap().systems, vec![w.a.clone(), w.extra.clone()].into_iter().filter(|x| w.f.registry.host(&w.h1.id).unwrap().systems.contains(x)).collect::<Vec<_>>());
@@ -646,7 +647,7 @@ mod tests {
         let w = world();
         let s = w.f.stores();
         // The workspace does not exist: the registry refuses at the switch, after the issues were copied.
-        let new = NewSystem { name: "Gone".into(), prefix: "gone".into(), area: None, workspace: Some("00000000-0000-4000-8000-0000000000aa".into()) };
+        let new = NewSystem { name: "Gone".into(), prefix: "gone".into(), areas: vec![], workspace: Some("00000000-0000-4000-8000-0000000000aa".into()) };
         let e = perform(&s, BY, &mv(&w.a, &[&w.h1, &w.h2], None, Some(new))).unwrap_err();
         assert_eq!(e.code, "host_move_failed", "{e:?}");
         assert_eq!(w.f.registry.systems().len(), 2, "no system was made");

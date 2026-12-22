@@ -59,15 +59,15 @@ check $? "station A named the system, read $FACTS_A facts of the host and upload
 REG=$(psql_q "select count(*) from sync_item where device_id='$DEV_A' and stream='registry' and rejected_rule is null")
 [ "${REG:-0}" -ge 3 ]
 check $? "the server stored A's registry changes ($REG items)"
-ROW=$(psql_q "select name || '|' || prefix || '|' || area from registry_system where system_id='$SYSTEM'")
+ROW=$(psql_q "select name || '|' || prefix || '|' || array_to_string(areas, ',') from registry_system where system_id='$SYSTEM'")
 [ "$ROW" = "Billing|bil|finance" ]
-check $? "the server's registry has A's system with its name, prefix and area" "$ROW"
+check $? "the server's registry has A's system with its name, prefix and groups" "$ROW"
 
 # ---- station B ----
 B=$(drv station-b --dir "$WORK/b" --server "$E2E_BASE_URL" --token-file "$WORK/token-b" --kb-fixtures "$APP/crates/kb/tests/fixtures/linux-handwritten" 2>&1); RC=$?
 echo "$B" | sed 's/^/#   B: /'
 HOST_B=$(val "$B" host); OWN=$(val "$B" own_system)
-[ "$RC" = "0" ] && [ "$(val "$B" lookup)" = "known" ] && echo "$B" | grep -q "^candidate=$SYSTEM name=Billing prefix=bil area=finance$"
+[ "$RC" = "0" ] && [ "$(val "$B" lookup)" = "known" ] && echo "$B" | grep -q "^candidate=$SYSTEM name=Billing prefix=bil areas=finance$"
 check $? "station B, asking with the fingerprint of the machine, got A's system with its name" "rc=$RC"
 echo "$B" | grep -q "^candidate_placed=false candidate_collision=false$"
 check $? "before the attach the candidate says B's host is not in A's system yet (placed false), and the system is no collision"

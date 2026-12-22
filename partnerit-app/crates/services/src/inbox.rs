@@ -312,7 +312,7 @@ mod tests {
         let a = registry.create_workspace("A", None, "alice.example").unwrap();
         let sub = registry.create_workspace("Sub", Some(&a.id), "alice.example").unwrap();
         let b = registry.create_workspace("B", None, "alice.example").unwrap();
-        let (s_sub, s_b) = (registry.create_system("Two", "two", None, "alice.example").unwrap().id, registry.create_system("Three", "three", None, "alice.example").unwrap().id);
+        let (s_sub, s_b) = (registry.create_system("Two", "two", &[], "alice.example").unwrap().id, registry.create_system("Three", "three", &[], "alice.example").unwrap().id);
         registry.set_system_workspace(&s_sub, Some(&sub.id)).unwrap();
         registry.set_system_workspace(&s_b, Some(&b.id)).unwrap();
         let store = IncidentStore::open(dir.path().join("incidents.json"), None).unwrap();

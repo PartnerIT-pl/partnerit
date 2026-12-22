@@ -8,6 +8,24 @@ export type ModelItem = typeof syncItem.$inferSelect
 export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /** A non-empty string cut to `max` characters (`Infinity`: not cut), or null. Numbers are written as text. */
+/** The rule of one system group (partnerit-systems `validate_area`). */
+export const AREA = /^[a-z0-9][a-z0-9_-]{0,62}$/
+/** The most system groups a system may be in (partnerit-systems `MAX_AREAS`). */
+export const MAX_AREAS = 16
+
+/**
+ * The system groups of a registry item: `areas` (a list, from v0.2.11 on) or the single `area` (a string or null) that older
+ * applications sent and that stored items keep. Items that fail the rule are left out, repeats too, the order is kept, at most
+ * MAX_AREAS. Null when the item names neither field.
+ */
+export function areasOf(p: Record<string, unknown>): string[] | null {
+  const raw = Array.isArray(p.areas) ? p.areas : 'areas' in p ? [] : 'area' in p ? [p.area] : null
+  if (raw === null) return null
+  const kept: string[] = []
+  for (const a of raw) if (typeof a === 'string' && AREA.test(a) && !kept.includes(a)) kept.push(a)
+  return kept.slice(0, MAX_AREAS)
+}
+
 export function clip(value: unknown, max = 200): string | null {
   if (typeof value === 'number' && Number.isFinite(value)) return String(value)
   return typeof value === 'string' && value.length > 0 ? value.slice(0, max) : null

@@ -944,8 +944,8 @@ mod tests {
         };
         assert!(system_names(&registry, &host.id).is_empty(), "a host in no system has none");
         assert!(system_names(&registry, "no-such-host").is_empty());
-        let shop = registry.create_system("Shop", "shop", None, "alice.example").unwrap();
-        let billing = registry.create_system("Billing", "billing", None, "alice.example").unwrap();
+        let shop = registry.create_system("Shop", "shop", &[], "alice.example").unwrap();
+        let billing = registry.create_system("Billing", "billing", &[], "alice.example").unwrap();
         registry.assign(&host.id, &billing.id).unwrap();
         registry.assign(&host.id, &shop.id).unwrap();
         assert_eq!(system_names(&registry, &host.id), ["Billing", "Shop"]);
@@ -991,8 +991,8 @@ mod tests {
             for (first, second) in [(&alder, &dev), (&dev, &alder)] {
                 let (_dir, r) = registry();
                 let (a, b) = clones(&r, first, second);
-                let shop = r.create_system("Shop", "shop", None, "alice.example").unwrap();
-                let lab = r.create_system("Lab", "lab", None, "alice.example").unwrap();
+                let shop = r.create_system("Shop", "shop", &[], "alice.example").unwrap();
+                let lab = r.create_system("Lab", "lab", &[], "alice.example").unwrap();
                 let (alder_id, dev_id) = if first.machine_name.as_deref() == Some("alder") { (&a.id, &b.id) } else { (&b.id, &a.id) };
                 r.assign(alder_id, &shop.id).unwrap();
                 r.assign(dev_id, &lab.id).unwrap();
@@ -1009,7 +1009,7 @@ mod tests {
         fn a_machine_that_reports_another_name_is_not_the_record_with_its_key() {
             let (_dir, r) = registry();
             let Observation::New { host } = r.observe(&ev("alder.example.test", Some("alder"), 1)).unwrap() else { panic!() };
-            let shop = r.create_system("Shop", "shop", None, "alice.example").unwrap();
+            let shop = r.create_system("Shop", "shop", &[], "alice.example").unwrap();
             r.assign(&host.id, &shop.id).unwrap();
             let before = r.hosts();
             // The name difference is unanswered: nothing of the record may be claimed, the row says what the session knows.
@@ -1025,7 +1025,7 @@ mod tests {
         fn clones_that_cannot_be_told_apart_and_a_changed_key_claim_nothing() {
             let (_dir, r) = registry();
             let (a, _) = clones(&r, &ev("alder.example.test", Some("alder"), 1), &ev("alder-dev.example.test", Some("alder-dev"), 1));
-            let shop = r.create_system("Shop", "shop", None, "alice.example").unwrap();
+            let shop = r.create_system("Shop", "shop", &[], "alice.example").unwrap();
             r.assign(&a.id, &shop.id).unwrap();
             // The machine reported no name and was never reached at this address: it may be either record.
             let (name, systems, id) = label(&r, &ev("third.example.test", None, 1), None, "third.example.test");

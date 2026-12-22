@@ -24,8 +24,8 @@ fn input(subject: Subject, name: Option<&str>, key: Option<&str>, value: &str) -
 fn two_systems() -> Catalog {
     Catalog {
         systems: vec![
-            SystemInfo { id: SYSTEM.into(), name: "Example shop".into(), role: None, area: None },
-            SystemInfo { id: SYSTEM_2.into(), name: "Example mail".into(), role: None, area: None },
+            SystemInfo { id: SYSTEM.into(), name: "Example shop".into(), role: None, areas: vec![] },
+            SystemInfo { id: SYSTEM_2.into(), name: "Example mail".into(), role: None, areas: vec![] },
         ],
         hosts: vec![HostInfo { id: HOST_A.into(), name: Some("web-example-1".into()), systems: vec![SYSTEM.into(), SYSTEM_2.into()], ..Default::default() }],
     }

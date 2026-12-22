@@ -463,8 +463,14 @@ pub(crate) fn render(inner: &Inner, target: &Target, catalog: Sight<'_>) -> Stri
             if let Some(role) = info.and_then(|i| i.role.as_deref()) {
                 let _ = writeln!(out, "- **Role:** {}", role.replace('\n', " "));
             }
-            if let Some(area) = info.and_then(|i| i.area.as_deref()) {
-                let _ = writeln!(out, "- **Area:** {area}");
+            match info.map(|i| i.areas.as_slice()).unwrap_or_default() {
+                [] => {}
+                [area] => {
+                    let _ = writeln!(out, "- **Area:** {area}");
+                }
+                several => {
+                    let _ = writeln!(out, "- **Areas:** {}", several.join(", "));
+                }
             }
         }
         Target::Host(h) => match catalog.systems_of(h) {
@@ -508,7 +514,7 @@ pub(crate) fn render(inner: &Inner, target: &Target, catalog: Sight<'_>) -> Stri
     out.push('\n');
 
     if let Target::Area(a) = target {
-        let mut systems: Vec<_> = catalog.systems.iter().filter(|s| s.area.as_deref() == Some(a.as_str())).collect();
+        let mut systems: Vec<_> = catalog.systems.iter().filter(|s| s.areas.contains(a)).collect();
         systems.sort_by_key(|s| (s.name.clone(), s.id.clone()));
         out.push_str("## Systems\n\n");
         if systems.is_empty() {

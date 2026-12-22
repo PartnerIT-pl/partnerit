@@ -212,7 +212,7 @@ mod tests {
     #[test]
     fn a_person_adds_changes_and_deletes_their_own_note_and_the_document_follows() {
         let (_dir, registry, kb) = open();
-        let shop = registry.create_system("Shop", "shop", None, ME).unwrap();
+        let shop = registry.create_system("Shop", "shop", &[], ME).unwrap();
         let n = add(&registry, &kb, ME, "system", &shop.id, None, &text("Orders are kept for 30 days.")).unwrap();
         let target = Target::system(&shop.id).unwrap();
         let doc = || std::fs::read_to_string(kb.document_path(&target).unwrap()).unwrap();
@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn a_note_of_an_agent_or_of_another_person_is_not_theirs_to_change() {
         let (_dir, registry, kb) = open();
-        let shop = registry.create_system("Shop", "shop", None, ME).unwrap();
+        let shop = registry.create_system("Shop", "shop", &[], ME).unwrap();
         let target = Target::system(&shop.id).unwrap();
         let agent = kb
             .add_note(&target, None, &NoteInput { kind: NoteKind::Observation, text: "Seen.".into(), basis: "read".into(), author: "claude:conv-example".into(), refs: vec![] })
@@ -254,7 +254,7 @@ mod tests {
     #[test]
     fn a_secret_is_refused_without_being_repeated() {
         let (_dir, registry, kb) = open();
-        let shop = registry.create_system("Shop", "shop", None, ME).unwrap();
+        let shop = registry.create_system("Shop", "shop", &[], ME).unwrap();
         // Visibly fake, put together here so that no scanner takes this file for a leak.
         let token = format!("gh{}_{}", "p", "0123456789abcdefghijABCDEFGHIJ012345");
         let n = add(&registry, &kb, ME, "system", &shop.id, None, &text("Fine.")).unwrap();
@@ -272,8 +272,8 @@ mod tests {
     #[test]
     fn the_place_of_a_hosts_note_follows_its_systems() {
         let (_dir, registry, kb) = open();
-        let a = registry.create_system("Shop", "shop", None, ME).unwrap();
-        let b = registry.create_system("Billing", "bil", None, ME).unwrap();
+        let a = registry.create_system("Shop", "shop", &[], ME).unwrap();
+        let b = registry.create_system("Billing", "bil", &[], ME).unwrap();
         let host = registry.add_host_by_person("web01.example.test", 22, None, None, None, ME, false).unwrap();
         let hid = match host {
             partnerit_feed::partnerit_systems::PersonHostAddition::Created(h) => h.id,

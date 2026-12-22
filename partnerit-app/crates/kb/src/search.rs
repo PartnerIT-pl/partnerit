@@ -326,8 +326,10 @@ pub(crate) fn digest(inner: &Inner, catalog: Sight<'_>, target: &Target, max_byt
             if let Some(r) = info.and_then(|i| i.role.as_deref()) {
                 w.push_str(&format!(", role: {r}"));
             }
-            if let Some(a) = info.and_then(|i| i.area.as_deref()) {
-                w.push_str(&format!(", area {a}"));
+            match info.map(|i| i.areas.as_slice()).unwrap_or_default() {
+                [] => {}
+                [a] => w.push_str(&format!(", area {a}")),
+                several => w.push_str(&format!(", areas {}", several.join(", "))),
             }
             let names: Vec<String> = hosts.iter().map(|h| host_name(inner, catalog, h)).collect();
             w.push_str(&format!(", {}{}{}.", count_records(catalog, &hosts), if names.is_empty() { "" } else { ": " }, names.join(", ")));

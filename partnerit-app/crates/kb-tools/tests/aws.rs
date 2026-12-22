@@ -258,7 +258,7 @@ async fn a_collection_reads_clusters_and_the_resources_of_a_system() {
     assert_eq!(w.layer.account_of_cluster(&w.systems.host(&eks.id).unwrap()).map(|a| a.record), Some(a.id.clone()));
 
     // A system with tags: the resources with them are read, in its region only.
-    let shop = w.systems.create_system("Web shop", "shop", None, "person").unwrap();
+    let shop = w.systems.create_system("Web shop", "shop", &[], "person").unwrap();
     w.systems.place(&a.id, &shop.id, &PlacementScope { regions: vec!["eu-central-1".into()], tags: [("Project".to_string(), "shop-example".to_string())].into(), ..Default::default() }).unwrap();
     w.commands();
     let r = collect(Some(&shop.id), false).await;

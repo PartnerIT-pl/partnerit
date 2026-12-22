@@ -47,10 +47,10 @@ const errors = reactive<Record<'target' | 'host' | 'title' | 'description', stri
 const problem = ref<string | null>(null)
 const busy = ref(false)
 
-const groups = computed(() => [...new Set(kb.systems.flatMap((s) => (s.area ? [s.area] : [])))].sort())
+const groups = computed(() => [...new Set(kb.systems.flatMap((s) => s.areas))].sort())
 const hosts = computed(() => {
   const target = targetOf(f.target)
-  const of = target?.kind === 'system' ? (kb.systems.find((s) => s.id === target.id)?.hosts ?? []) : target?.kind === 'group' ? kb.systems.filter((s) => s.area === target.id).flatMap((s) => s.hosts) : everyHost()
+  const of = target?.kind === 'system' ? (kb.systems.find((s) => s.id === target.id)?.hosts ?? []) : target?.kind === 'group' ? kb.systems.filter((s) => target.id !== null && s.areas.includes(target.id)).flatMap((s) => s.hosts) : everyHost()
   return [...new Map(of.map((h) => [h.host_id, { id: h.host_id, label: hostName(h) }])).values()].sort((a, b) => a.label.localeCompare(b.label))
 })
 const types = computed(() => [...new Set<string>([...ISSUE_TYPES, f.type])])

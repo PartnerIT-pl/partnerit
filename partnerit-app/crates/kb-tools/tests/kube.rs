@@ -205,7 +205,7 @@ async fn an_account_that_may_read_little_is_not_an_error() {
     w.start();
     let l = w.link("prod").await.unwrap();
     assert!(l.created && !l.identified && l.record.awaits_identity());
-    let s = w.systems.create_system("Web shop", "shop", None, "person").unwrap();
+    let s = w.systems.create_system("Web shop", "shop", &[], "person").unwrap();
     w.systems.place(&l.record.id, &s.id, &PlacementScope::namespaces(["shop"])).unwrap();
     std::fs::write(w.path("clusters/a.example.test/shop"), "web").unwrap();
     let r = w.layer.collect_cluster(Asker::Person, &l.record.id, &ClusterRequest::default()).await.unwrap();
@@ -234,8 +234,8 @@ async fn a_collection_reads_the_namespaces_of_the_systems() {
     assert_eq!(status(&r, "k8s.workloads"), Some(Status::Skipped));
     assert!(r.message.contains("name the system's namespaces first"), "{}", r.message);
 
-    let shop = w.systems.create_system("Web shop", "shop", None, "person").unwrap();
-    let mail = w.systems.create_system("Mail", "mail", None, "person").unwrap();
+    let shop = w.systems.create_system("Web shop", "shop", &[], "person").unwrap();
+    let mail = w.systems.create_system("Mail", "mail", &[], "person").unwrap();
     w.systems.place(&a.id, &shop.id, &PlacementScope::namespaces(["shop"])).unwrap();
     w.systems.place(&a.id, &mail.id, &PlacementScope::namespaces(["mail"])).unwrap();
     std::fs::write(w.path("clusters/a.example.test/shop"), "web api").unwrap();

@@ -19,8 +19,8 @@ async fn two_clusters() -> (World, Host, Host) {
     let w = world().await;
     w.config(FILE, &[("prod-admin", A), ("lab", B), ("old", "https://c.example.test:6443")]);
     w.start();
-    w.systems.create_system("Web shop", "shop", None, "person").unwrap();
-    w.systems.create_system("Mail", "mail", None, "person").unwrap();
+    w.systems.create_system("Web shop", "shop", &[], "person").unwrap();
+    w.systems.create_system("Mail", "mail", &[], "person").unwrap();
     for (file, text) in [("shop", "web api"), ("mail", "imap"), ("argo-web", "\"shop:apps/Deployment:shop/web\""), ("helm-api", "\"api-release\"")] {
         std::fs::write(w.path("clusters/a.example.test").join(file), text).unwrap();
     }
@@ -52,7 +52,7 @@ async fn an_agent_adds_a_cluster_and_the_next_one_finds_it_in_its_instructions()
     assert!(w.commands().is_empty());
 
     // Refusals that need no cluster.
-    w.systems.create_system("Web shop", "shop", None, "person").unwrap();
+    w.systems.create_system("Web shop", "shop", &[], "person").unwrap();
     w.refused("kb_add_cluster", json!({"context": "prod-admin", "system": "shop", "how": "x"}), "namespaces_required").await;
     w.refused("kb_add_cluster", json!({"context": "prod-admin", "namespaces": ["shop"], "how": "x"}), "usage").await;
     w.refused("kb_add_cluster", json!({"context": "prod-admin", "system": "nothing", "namespaces": ["shop"], "how": "x"}), "unknown_system").await;
@@ -96,7 +96,7 @@ async fn a_scope_only_grows_and_the_rest_is_the_persons() {
     ] {
         w.refused("kb_set_scope", args, code).await;
     }
-    w.systems.create_system("Other", "other", None, "person").unwrap();
+    w.systems.create_system("Other", "other", &[], "person").unwrap();
     w.refused("kb_set_scope", json!({"system": "other", "cluster": "prod-eu", "whole_cluster": true, "how": "x"}), "shared_cluster").await;
     w.ok("kb_set_scope", json!({"system": "other", "cluster": "lab", "whole_cluster": true, "how": "x"})).await;
     let t = w.refused("kb_set_scope", json!({"system": "other", "cluster": "lab", "namespaces": ["x"], "how": "x"}), "whole_cluster").await;
@@ -166,7 +166,7 @@ async fn a_system_sees_its_own_part_of_the_cluster() {
     assert!(!hits["hits"].as_array().unwrap().is_empty(), "{hits}");
 
     // A system whose name is not in the registry's cluster gets no cluster.
-    w.systems.create_system("Other", "other", None, "person").unwrap();
+    w.systems.create_system("Other", "other", &[], "person").unwrap();
     assert!(w.ok("kb_system", json!({"system": "other"})).await["clusters"].is_null());
 }
 
@@ -297,7 +297,7 @@ async fn names_from_a_file_are_cleaned_and_the_text_stays_short() {
     for (n, _) in &contexts {
         w.link(n).await.unwrap();
     }
-    let s = w.systems.create_system("Web shop", "shop", None, "person").unwrap();
+    let s = w.systems.create_system("Web shop", "shop", &[], "person").unwrap();
     for c in w.systems.hosts() {
         w.systems.place(&c.id, &s.id, &PlacementScope::namespaces((0..30).map(|i| format!("namespace-{i:02}")))).unwrap();
     }

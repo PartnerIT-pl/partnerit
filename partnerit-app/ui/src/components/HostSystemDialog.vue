@@ -25,7 +25,7 @@ import { asApiError, type ApiError } from '../api'
 import type { AttachReport, Candidate, CandidateHost } from '../kb-api'
 import { cloneGroups, listNames } from '../clones'
 import { kbErrorText, shortId, when } from '../kb-text'
-import { announcePlacement, askServer, assignHost, attachHost, closeHostDialog, createSystem, hostName, registry, serverMode, showInKb } from '../registry'
+import { announcePlacement, areasValid, askServer, assignHost, attachHost, closeHostDialog, createSystem, hostName, registry, serverMode, showInKb, splitAreas } from '../registry'
 import FormField from './ui/FormField.vue'
 import { systemOption } from '../system-place'
 import Icon from './ui/Icon.vue'
@@ -118,7 +118,6 @@ const submitLabel = computed(() => {
 })
 
 const PREFIX = /^[a-z][a-z0-9]{1,11}$/
-const AREA = /^[a-z0-9][a-z0-9_-]{0,62}$/
 
 /** A detected secret's kind in words; a kind this window does not know (a newer core's) as it is. */
 const secretKind = (kind: string) => (te(`registry.report.secrets.kinds.${kind}`) ? t(`registry.report.secrets.kinds.${kind}`) : kind)
@@ -135,7 +134,7 @@ function validate(): boolean {
     if (!n) errors.name = t('registry.dialog.error.nameRequired')
     else if ([...n].length > 100) errors.name = t('registry.dialog.error.nameLong')
     if (!PREFIX.test(fields.prefix.trim())) errors.prefix = t('registry.dialog.error.prefix')
-    if (fields.area.trim() && !AREA.test(fields.area.trim())) errors.area = t('registry.dialog.error.area')
+    if (!areasValid(splitAreas(fields.area))) errors.area = t('registry.dialog.error.area')
   }
   if (choice.value === 'existing' && !fields.system) errors.system = t('registry.dialog.error.system')
   return !(errors.name || errors.prefix || errors.area || errors.system)
@@ -160,7 +159,7 @@ function placeError(e: ApiError): boolean {
   const secret = /secret/i.test(String(e.data?.detail ?? ''))
   if (field === 'system name') errors.name = t(secret ? 'registry.dialog.error.nameSecret' : 'registry.dialog.error.nameRefused')
   else if (field === 'prefix') errors.prefix = t('registry.dialog.error.prefix')
-  else if (field === 'area identifier') errors.area = t('registry.dialog.error.area')
+  else if (field === 'area identifier' || field === 'areas') errors.area = t('registry.dialog.error.area')
   else return false
   return true
 }
@@ -181,7 +180,7 @@ async function submit(): Promise<void> {
       await nextTick()
       reportHeading.value?.focus()
     } else {
-      const placement = picked === 'new' ? await createSystem(fields.name.trim(), fields.prefix.trim(), fields.area.trim() || null) : await assignHost(fields.system)
+      const placement = picked === 'new' ? await createSystem(fields.name.trim(), fields.prefix.trim(), splitAreas(fields.area)) : await assignHost(fields.system)
       closeHostDialog()
       announcePlacement(who, placement)
     }
@@ -303,7 +302,7 @@ const rejected = computed(() => (report.value ? [...report.value.import.facts_re
                 <StatusBadge v-if="c.placed" tone="info" icon="check" data-testid="host-candidate-placed">{{ t('registry.dialog.candidate.placed') }}</StatusBadge>
                 <StatusBadge v-else-if="c.local" icon="check" data-testid="host-candidate-local">{{ t('registry.dialog.candidate.local') }}</StatusBadge>
                 <span v-if="c.prefix" class="muted">{{ t('registry.system.prefix') }} <code>{{ c.prefix }}</code></span>
-                <span v-if="c.area" class="muted">{{ t('registry.system.area') }} <code>{{ c.area }}</code></span>
+                <span v-if="c.areas?.length" class="muted">{{ t('registry.system.area') }} <code>{{ c.areas.join(', ') }}</code></span>
               </p>
               <p v-if="c.collision" class="message" data-tone="warning" data-testid="host-candidate-collision">
                 <Icon name="alert" /><span>{{ t('registry.dialog.candidate.collision', { prefix: c.prefix ?? '' }) }}</span>

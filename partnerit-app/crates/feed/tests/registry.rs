@@ -20,7 +20,7 @@ fn registry_with_history(dir: &std::path::Path) -> Arc<Registry> {
         partnerit_systems::Observation::New { host } => host,
         o => panic!("{o:?}"),
     };
-    let s = r.create_system("Billing", "bil", Some("finance"), "user-a").unwrap();
+    let s = r.create_system("Billing", "bil", &["finance".to_string()], "user-a").unwrap();
     r.assign(&host.id, &s.id).unwrap();
     r.observe(&Evidence::new("10.0.0.5", 22, Some("web01"), vec![fp])).unwrap();
     r.add_fingerprints(&host.id, &[Fingerprint::new(FingerprintKind::SshHostKey, "RSA", FP2).unwrap()]).unwrap();
@@ -65,7 +65,7 @@ fn changes_are_mapped_in_order_and_sent_once() {
     assert_eq!(sent[0]["machine_name"], "web01");
     assert_eq!(sent[0]["address"], "web01.example.test:22");
     assert_eq!(sent[0]["fingerprints"][0], serde_json::json!({"kind": "ssh-host-key", "algorithm": "ED25519", "value": FP}), "a fingerprint is sent as it is: public, not a secret");
-    assert_eq!((sent[1]["name"].as_str(), sent[1]["prefix"].as_str(), sent[1]["area"].as_str(), sent[1]["created_by"].as_str()), (Some("Billing"), Some("bil"), Some("finance"), Some("user-a")));
+    assert_eq!((sent[1]["name"].as_str(), sent[1]["prefix"].as_str(), &sent[1]["areas"], sent[1]["created_by"].as_str()), (Some("Billing"), Some("bil"), &serde_json::json!(["finance"]), Some("user-a")));
     assert!(sent[2]["host_id"].is_string() && sent[2]["system_id"] == sent[1]["system_id"]);
     assert_server_accepts(&queue, DEVICE);
     assert_eq!(feeder.pump_registry().unwrap().enqueued, 0, "nothing twice");
@@ -105,7 +105,7 @@ fn what_a_person_edits_and_a_deleted_host_are_sent_and_the_server_takes_the_item
     feeder.pump_registry().unwrap();
     let known = items(&queue, Stream::Registry).len();
     let system = r.systems().remove(0);
-    r.edit_system(&system.id, &SystemEdit { prefix: Some("bill".into()), area: Some(None), ..Default::default() }).unwrap();
+    r.edit_system(&system.id, &SystemEdit { prefix: Some("bill".into()), areas: Some(vec![]), ..Default::default() }).unwrap();
     let PersonHostAddition::Created(h) = r.add_host_by_person("db01.example.test", 22, Some("db"), None, Some(&system.id), "user-b", false).unwrap() else { panic!() };
     let edit = HostEdit { name: Some(Some("Orders".into())), machine_name: Some(None), address: Some(("db02.example.test".into(), 22)), systems: None };
     r.edit_host(&h.id, &edit, false).unwrap();
@@ -117,7 +117,7 @@ fn what_a_person_edits_and_a_deleted_host_are_sent_and_the_server_takes_the_item
         kinds,
         ["system_prefix_set", "system_area_set", "host_created", "host_assigned", "host_address_removed", "host_address_added", "host_name_set", "host_given_name_set", "host_unassigned", "host_deleted"]
     );
-    assert_eq!((sent[0]["prefix"].as_str(), sent[1]["area"].is_null(), sent[6]["machine_name"].is_null(), sent[7]["given_name"].as_str()), (Some("bill"), true, true, Some("Orders")));
+    assert_eq!((sent[0]["prefix"].as_str(), sent[1]["areas"] == serde_json::json!([]), sent[6]["machine_name"].is_null(), sent[7]["given_name"].as_str()), (Some("bill"), true, true, Some("Orders")));
     assert_eq!((sent[9]["host_id"].as_str(), sent[9]["deleted_by"].as_str()), (Some(h.id.as_str()), Some("user-b")));
     assert_server_accepts(&queue, DEVICE);
 }
@@ -218,7 +218,7 @@ fn a_secret_in_a_name_is_sent_as_its_marker() {
     // Since job-256 `create_system` refuses a secret in a name, so a registry written before that (or edited by hand)
     // is the only way one gets in: create the system with a plain name, then put the token into the stored file.
     let systems = dir.path().join("systems");
-    Registry::open(&systems).unwrap().create_system("web placeholder", "web", None, "user-a").unwrap();
+    Registry::open(&systems).unwrap().create_system("web placeholder", "web", &[], "user-a").unwrap();
     let file = systems.join(partnerit_systems::FILE_NAME);
     let stored = std::fs::read_to_string(&file).unwrap();
     assert!(stored.contains("web placeholder"));
@@ -251,7 +251,7 @@ fn an_added_host_is_sent_without_fingerprints_and_gets_them_at_its_first_connect
     let dir = tempfile::tempdir().unwrap();
     let r = Arc::new(Registry::open(&dir.path().join("systems")).unwrap());
     let agent = "claude:conv-example";
-    let partnerit_systems::SystemAddition::Created(s) = r.create_system_by_agent("Shop", "shop", None, agent, "A reason that stays here.", false).unwrap() else { panic!() };
+    let partnerit_systems::SystemAddition::Created(s) = r.create_system_by_agent("Shop", "shop", &[], agent, "A reason that stays here.", false).unwrap() else { panic!() };
     let partnerit_systems::HostAddition::Created(h) = r.add_host_by_agent("web01.example.test", 22, None, agent, "A reason that stays here.", false).unwrap() else { panic!() };
     r.assign(&h.id, &s.id).unwrap();
     let fp = Fingerprint::new(FingerprintKind::SshHostKey, "ED25519", FP).unwrap();

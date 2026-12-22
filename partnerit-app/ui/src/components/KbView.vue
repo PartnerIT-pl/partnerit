@@ -462,7 +462,7 @@ watch(() => kb.unassigned, pruneWaiting)
           <p class="kb-ident" data-testid="kb-ident">
             <template v-if="selSystem">
               <span><span class="muted">{{ t('registry.system.prefix') }}</span> <code>{{ selSystem.prefix }}</code></span>
-              <span v-if="selSystem.area"><span class="muted">{{ t('registry.system.area') }}</span> <code>{{ selSystem.area }}</code></span>
+              <span v-if="selSystem.areas.length"><span class="muted">{{ t('registry.system.area') }}</span> <code>{{ selSystem.areas.join(', ') }}</code></span>
             </template>
             <template v-else-if="selHost">
               <code v-if="selHost.address && selHost.address !== selName" class="kb-address" data-testid="kb-address">{{ selHost.address }}</code>

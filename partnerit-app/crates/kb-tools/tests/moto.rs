@@ -183,7 +183,7 @@ async fn an_account_is_linked_and_collected_with_reads_only() {
     let account = linked.record;
     assert_eq!(layer.linked_profiles()[0].state.as_deref(), Some("ok"));
 
-    let shop = systems.create_system("Web shop", "shop", None, "person").unwrap();
+    let shop = systems.create_system("Web shop", "shop", &[], "person").unwrap();
     systems.place(&account.id, &shop.id, &PlacementScope { regions: vec!["eu-central-1".into()], tags: [("Project".to_string(), "shop-example".to_string())].into(), ..Default::default() }).unwrap();
     let r = layer.collect_account(Asker::Person, &account.id, &AccountRequest::default()).await.unwrap();
     assert_eq!(r.outcome, "collected", "{r:?}");

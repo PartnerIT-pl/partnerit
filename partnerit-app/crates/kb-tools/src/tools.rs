@@ -815,7 +815,7 @@ pub fn register(registry: &Registry, layer: &Arc<KnowledgeLayer>) -> Result<(), 
             json!({
                 "name": {"type": "string", "description": "The name for people, for example \"Web shop\" (at most 100 characters)"},
                 "prefix": {"type": "string", "description": "Starts the system's issue identifiers and names it in every tool: 2 to 12 lower-case letters and digits, starting with a letter, for example shop. It must be free and cannot be changed later"},
-                "area": {"type": "string", "description": "A group of systems, for example retail: a-z, 0-9, '-' and '_'. Optional"},
+                "areas": {"type": "array", "items": {"type": "string"}, "description": "The system groups the system is in, for example [\"retail\", \"eu\"]: each a-z, 0-9, '-' and '_', at most 16; a system may be in several. Each must be a group your workspace wholly holds. Optional"},
                 "why": {"type": "string", "description": "What the system is and how you found it, one line (at most 500 characters); shown to the user"},
                 "another_system": {"type": "boolean", "description": "true: you looked at the similar systems the refusal listed, and this is another one (default false)"},
             }),

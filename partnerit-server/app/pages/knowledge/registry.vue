@@ -70,7 +70,7 @@ const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: i
               </th>
               <td :data-label="t('knowledge.prefix')"><code v-if="row.prefix">{{ row.prefix }}</code><NoValue v-else /></td>
               <td v-if="workspaces.any.value" class="cell-text" :data-label="t('workspaces.one')"><template v-if="workspaces.path(row.workspace)">{{ workspaces.path(row.workspace) }}</template><NoValue v-else /></td>
-              <td :data-label="t('knowledge.area')"><template v-if="row.area">{{ row.area }}</template><NoValue v-else /></td>
+              <td :data-label="t('knowledge.area')"><template v-if="row.areas.length">{{ row.areas.join(', ') }}</template><NoValue v-else /></td>
               <td :data-label="t('knowledge.createdBy')">
                 <span class="cell-stack">
                   <span v-if="row.adopted" class="badge" :title="t('knowledge.adoptedHint')"><AppIcon name="link" /><span>{{ t('knowledge.adopted') }}</span></span>

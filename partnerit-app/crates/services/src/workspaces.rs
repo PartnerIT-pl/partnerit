@@ -696,7 +696,7 @@ mod tests {
     }
 
     fn system(f: &Fixture, name: &str, prefix: &str) -> String {
-        f.registry.create_system(name, prefix, None, BY).unwrap().id
+        f.registry.create_system(name, prefix, &[], BY).unwrap().id
     }
 
     fn code<T>(r: Result<T, ApiError>) -> (&'static str, Value) {

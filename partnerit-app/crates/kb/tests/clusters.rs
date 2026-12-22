@@ -19,7 +19,7 @@ fn collected(kb: &Kb, record: &str, facts: &[(&str, Value)]) {
 }
 
 fn system(id: &str, name: &str) -> SystemInfo {
-    SystemInfo { id: id.into(), name: name.into(), role: None, area: None }
+    SystemInfo { id: id.into(), name: name.into(), role: None, areas: vec![] }
 }
 
 /// `HOST_A` as a record of `kind`, with one scope per system.

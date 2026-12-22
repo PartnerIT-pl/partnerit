@@ -119,8 +119,8 @@ async fn one_conversation_adds_a_system_and_the_first_connection_joins_its_host(
     assert!(e && v.to_string().contains("kb_add_system"), "{v}");
 
     // The system, its host, a note, a fact and an issue: one conversation, nobody is asked and nothing connects.
-    let s = w.ok("kb_add_system", json!({"name": "Web shop", "prefix": "shop", "area": "retail", "why": HOW})).await;
-    assert_eq!((&s["created"], &s["system"]["prefix"], &s["area"]), (&json!(true), &json!("shop"), &json!("retail")), "{s}");
+    let s = w.ok("kb_add_system", json!({"name": "Web shop", "prefix": "shop", "areas": ["retail"], "why": HOW})).await;
+    assert_eq!((&s["created"], &s["system"]["prefix"], &s["areas"]), (&json!(true), &json!("shop"), &json!(["retail"])), "{s}");
     let h = w.ok("kb_add_host", json!({"address": "127.0.0.1", "port": sshd.port, "machine_name": CONTAINER_HOSTNAME, "system": "shop", "how": HOW})).await;
     assert_eq!((&h["added"], &h["placed"], &h["connected"], &h["systems"][0]["prefix"]), (&json!(true), &json!(true), &json!(false), &json!("shop")), "{h}");
     assert!(h["next"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with("kb_note ")), "{h}");
@@ -358,8 +358,8 @@ async fn a_host_a_person_added_is_known_to_the_agent_by_its_address_and_by_the_n
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cluster_is_never_taken_for_a_host() {
     let w = world(Script::new()).await;
-    let shop = w.systems.create_system("Web shop", "shop", None, "test").unwrap();
-    let mail = w.systems.create_system("Mail", "mail", None, "test").unwrap();
+    let shop = w.systems.create_system("Web shop", "shop", &[], "test").unwrap();
+    let mail = w.systems.create_system("Mail", "mail", &[], "test").unwrap();
     let seen = ClusterEvidence::new("https://k8s.example.test:22", Some("00000000-0000-4000-8000-0000000fa4e1"), None).unwrap();
     let c = w.systems.create_cluster(&seen, "shop-prod", None).unwrap();
     w.systems.place(&c.id, &shop.id, &PlacementScope::namespaces(["shop-ns"])).unwrap();

@@ -115,7 +115,7 @@ async fn sessions_of_every_protocol_name_their_host_and_agents_record_facts() {
     // Two hosts the registry knows from SSH: a panel host, and the host of a VNC tunnel.
     let panel = systems.create_host(&partnerit_systems::Evidence::new("panel.example.test", 22, Some("panel"), vec![ssh_fp("cGFuZWxmYWtla2V5")])).unwrap();
     let tunnel_host = systems.create_host(&partnerit_systems::Evidence::new("vnc-host.example.test", 22, Some("vnc-host"), vec![ssh_fp("dm5jZmFrZWtleQ")])).unwrap();
-    let shop = systems.create_system("Example shop", "shop", None, "partnerit-test-user").unwrap();
+    let shop = systems.create_system("Example shop", "shop", &[], "partnerit-test-user").unwrap();
     systems.assign(&panel.id, &shop.id).unwrap();
 
     let cert = "ab".repeat(32);
@@ -192,7 +192,7 @@ async fn sessions_of_every_protocol_name_their_host_and_agents_record_facts() {
     let (res, err) = call("kb_fact", json!({"session": "ai-panel", "host": panel.id, "subject": "config", "value": format!("token {token}"), "basis": "y"})).await;
     assert!(err && code(&res) == "secret_refused" && !res.to_string().contains(&token), "{res}");
     assert_eq!(incidents.0.lock().unwrap().len(), 1);
-    let other = systems.create_system("Example mail", "mail", None, "partnerit-test-user").unwrap();
+    let other = systems.create_system("Example mail", "mail", &[], "partnerit-test-user").unwrap();
     let (res, err) = call("kb_fact", json!({"host": panel.id, "system": "mail", "protocol": "other", "subject": "role", "value": "x", "basis": "y"})).await;
     assert!(err && code(&res) == "not_in_system", "{res}");
     systems.assign(&panel.id, &other.id).unwrap();
@@ -333,7 +333,7 @@ async fn tools_tell_which_cores_a_host_is_reached_from() {
     assert_eq!(systems.host(&panel.id).unwrap().reachable_from.len(), 2);
 
     // A system lists the cores per host; a search lists them for the hosts of its hits.
-    let shop = systems.create_system("Example shop", "shop", None, "partnerit-test-user").unwrap();
+    let shop = systems.create_system("Example shop", "shop", &[], "partnerit-test-user").unwrap();
     systems.assign(&panel.id, &shop.id).unwrap();
     let v = call(json!({"system": "shop"})).await;
     assert_eq!(v["hosts_total"], 1);
@@ -364,7 +364,7 @@ async fn a_machine_reached_over_ssh_and_rdp_becomes_one_host() {
     // The fixture of `windows.ssh_host_keys` carries two keys: the first is the one the SSH connection saw.
     let seen_over_ssh = ssh_fp("Zm9yLXRlc3RzLW9ubHktZmFrZS1maW5nZXJwcmludA");
     let by_ssh = systems.create_host(&partnerit_systems::Evidence::new("win-example.example.test", 22, Some("win-example"), vec![seen_over_ssh.clone()])).unwrap();
-    let shop = systems.create_system("Example shop", "shop", None, "partnerit-test-user").unwrap();
+    let shop = systems.create_system("Example shop", "shop", &[], "partnerit-test-user").unwrap();
     systems.assign(&by_ssh.id, &shop.id).unwrap();
     let clone = systems.create_host(&partnerit_systems::Evidence::new("clone-example.example.test", 22, Some("clone-example"), vec![seen_over_ssh])).unwrap();
     let note = partnerit_kb::NoteInput { kind: partnerit_kb::NoteKind::Observation, text: "Runs the reports.".into(), basis: "looked".into(), author: "user:1".into(), refs: vec![] };

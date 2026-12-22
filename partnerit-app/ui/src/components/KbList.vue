@@ -34,7 +34,7 @@ const field = ref<HTMLInputElement | null>(null)
 // ---- what is listed
 
 const words = computed(() => kb.filter.trim().toLowerCase().split(/\s+/).filter(Boolean))
-const systemText = (s: SystemRow) => `${s.name} ${s.prefix} ${s.area ?? ''}`
+const systemText = (s: SystemRow) => `${s.name} ${s.prefix} ${s.areas.join(' ')}`
 const hostText = (h: HostRow) => [hostName(h), targetRow(h.host_id)?.label ?? '', h.machine_name ?? '', h.address ?? '', ...h.addresses, h.short_id].join(' ')
 const has = (text: string) => words.value.every((w) => text.toLowerCase().includes(w))
 

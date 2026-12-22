@@ -188,7 +188,7 @@ async fn a_collection_describes_the_container_through_the_guarded_session() {
     assert_eq!(m.status(&c1.conversation, None).await.unwrap()["state"], "READY");
 
     // ---- placed in a system: the facts stay with the host, the system's document is written.
-    let sys = systems.create_system("Test system", "kbt1", None, "partnerit-test-user").unwrap();
+    let sys = systems.create_system("Test system", "kbt1", &[], "partnerit-test-user").unwrap();
     systems.assign(&host_id, &sys.id).unwrap();
     let r6 = layer.collect(&c1, &CollectRequest { refresh: true, collectors: Some(vec!["linux.identity".into()]), ..Default::default() }).await.unwrap();
     assert!(r6.documents_written.contains(&format!("system:{}", sys.id)), "{r6:?}");

@@ -17,8 +17,8 @@ fn deleting_a_system_unassigns_its_hosts_keeps_a_tombstone_and_frees_the_prefix(
     let a = host(&r, "web01", "fakeA");
     let b = host(&r, "db01", "fakeB");
     let c = host(&r, "app01", "fakeC");
-    let shop = r.create_system("Shop", "shop", Some("retail"), "user-a").unwrap();
-    let other = r.create_system("Other", "other", None, "user-a").unwrap();
+    let shop = r.create_system("Shop", "shop", &["retail".to_string()], "user-a").unwrap();
+    let other = r.create_system("Other", "other", &[], "user-a").unwrap();
     r.assign(&a.id, &shop.id).unwrap();
     r.assign(&a.id, &other.id).unwrap();
     r.assign(&b.id, &shop.id).unwrap();
@@ -50,12 +50,12 @@ fn deleting_a_system_unassigns_its_hosts_keeps_a_tombstone_and_frees_the_prefix(
     assert_eq!(r.last_change(), before + 3, "a refused call records nothing");
 
     // Another station still describes the system: it is not brought back, whatever it offers.
-    assert!(matches!(r.adopt_system(&shop.id.to_ascii_uppercase(), "Shop", "shop", None, "user-b"), Err(Error::DeletedSystem(id)) if id == shop.id));
-    assert!(matches!(r.adopt_system(&shop.id, "Shop v2", "shop2", None, "user-b"), Err(Error::DeletedSystem(_))));
+    assert!(matches!(r.adopt_system(&shop.id.to_ascii_uppercase(), "Shop", "shop", &[], "user-b"), Err(Error::DeletedSystem(id)) if id == shop.id));
+    assert!(matches!(r.adopt_system(&shop.id, "Shop v2", "shop2", &[], "user-b"), Err(Error::DeletedSystem(_))));
     assert_eq!(r.systems().len(), 1);
 
     // A new system may take the prefix: it is another system.
-    let again = r.create_system("Shop again", "shop", None, "user-b").unwrap();
+    let again = r.create_system("Shop again", "shop", &[], "user-b").unwrap();
     assert_ne!(again.id, shop.id);
     assert!(!r.is_deleted(&again.id));
     drop(r);
@@ -63,7 +63,7 @@ fn deleting_a_system_unassigns_its_hosts_keeps_a_tombstone_and_frees_the_prefix(
     // Everything survives a reopen.
     let r = Registry::open(dir.path()).unwrap();
     assert!(r.is_deleted(&shop.id));
-    assert!(matches!(r.adopt_system(&shop.id, "Shop", "shop3", None, "user-b"), Err(Error::DeletedSystem(_))));
+    assert!(matches!(r.adopt_system(&shop.id, "Shop", "shop3", &[], "user-b"), Err(Error::DeletedSystem(_))));
     assert_eq!(r.systems().len(), 2);
 }
 
@@ -71,7 +71,7 @@ fn deleting_a_system_unassigns_its_hosts_keeps_a_tombstone_and_frees_the_prefix(
 fn deleting_a_system_without_hosts_records_only_the_deletion() {
     let dir = tempfile::tempdir().unwrap();
     let r = Registry::open(dir.path()).unwrap();
-    let s = r.create_system("Empty", "empty", None, "user-a").unwrap();
+    let s = r.create_system("Empty", "empty", &[], "user-a").unwrap();
     let d = r.delete_system(&s.id, "user-a").unwrap();
     assert!(d.unassigned_hosts.is_empty());
     assert!(matches!(r.changes_since(1).as_slice(), [c] if matches!(c.kind, ChangeKind::SystemDeleted { .. })));

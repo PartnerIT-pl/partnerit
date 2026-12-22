@@ -52,18 +52,18 @@ export const hosts: HostRow[] = [
 /** What an agent added by itself: a system, and a host in it that nobody has connected to. */
 const INTRANET = '7b8c9d0e-0000-4000-8000-0000000000a1'
 export const INTRA01 = '7b8c9d0e-0000-4000-8000-0000000000a2'
-export const addedSystem: Omit<SystemRow, 'hosts'> = { id: INTRANET, name: 'Intranet', prefix: 'intra', area: null, created_at: ago(1), created_by: 'claude:conv-demo-0001', added_by_agent: { agent: 'claude:conv-demo-0001', at: ago(1), why: 'The staff portal, named in the proxy configuration of web01.' } }
+export const addedSystem: Omit<SystemRow, 'hosts'> = { id: INTRANET, name: 'Intranet', prefix: 'intra', areas: [], created_at: ago(1), created_by: 'claude:conv-demo-0001', added_by_agent: { agent: 'claude:conv-demo-0001', at: ago(1), why: 'The staff portal, named in the proxy configuration of web01.' } }
 export const addedHost: HostRow = { ...host(INTRA01, 'intra01', [INTRANET], 1, 'intra01.example.test:22'), connected: false, awaits_identity: true, added_by_agent: { agent: 'claude:conv-demo-0001', at: ago(1), why: 'Upstream of portal.example.test in the proxy configuration of web01.' } }
 
 /** The systems without their hosts (the mock lists each host under each of its systems). */
 export const systems: Omit<SystemRow, 'hosts'>[] = [
-  { id: BILLING, name: 'Billing', prefix: 'bill', area: 'finance', created_at: ago(900), created_by: 'alice' },
-  { id: SHOP, name: 'Shop', prefix: 'shop', area: 'retail', created_at: ago(600), created_by: 'alice' },
+  { id: BILLING, name: 'Billing', prefix: 'bill', areas: ['finance'], created_at: ago(900), created_by: 'alice' },
+  { id: SHOP, name: 'Shop', prefix: 'shop', areas: ['retail'], created_at: ago(600), created_by: 'alice' },
 ]
 
 /** kbtwin=1: another system with the same name and prefix, in another workspace, with a host of its own. */
 export const TWIN = '5f1c2a9e-0000-4000-8000-00000000a0f1'
-export const twin: Omit<SystemRow, 'hosts'> = { id: TWIN, name: 'Shop', prefix: 'shop', area: null, created_at: ago(40), created_by: 'alice' }
+export const twin: Omit<SystemRow, 'hosts'> = { id: TWIN, name: 'Shop', prefix: 'shop', areas: [], created_at: ago(40), created_by: 'alice' }
 export const twinHost: HostRow = host('5f1c2a9e-0000-4000-8000-00000000b0f1', 'stage01.example.test', [TWIN], 9)
 
 const doc = (sys: boolean, path: string, at: string) => ({ path, sha256: (sys ? 'a1' : 'b2').repeat(32), generated_at: at })
@@ -75,7 +75,7 @@ export const overview: Overview = {
       id: SHOP,
       name: 'Shop',
       prefix: 'shop',
-      area: 'retail',
+      areas: ['retail'],
       notes: 1,
       document: doc(true, `${KB}/systems/${SHOP}/ARCHITECTURE.md`, ago(1)),
       switches: { collection_disabled: false, disabled_count: 1 },
@@ -87,7 +87,7 @@ export const overview: Overview = {
       id: BILLING,
       name: 'Billing',
       prefix: 'bill',
-      area: 'finance',
+      areas: ['finance'],
       notes: 0,
       document: doc(true, `${KB}/systems/${BILLING}/ARCHITECTURE.md`, ago(2)),
       switches: { collection_disabled: false, disabled_count: 2 },
@@ -273,7 +273,7 @@ export function observedWeb(): LookupView {
           system_id: SHOP,
           name: 'Shop',
           prefix: 'shop',
-          area: 'retail',
+          areas: ['retail'],
           collision: false,
           local: true,
           placed: true,
@@ -283,7 +283,7 @@ export function observedWeb(): LookupView {
           system_id: '6a7b8c9d-0000-4000-8000-00000000a012',
           name: 'Payments gateway',
           prefix: 'pay',
-          area: 'finance',
+          areas: ['finance'],
           collision: false,
           local: false,
           placed: false,
@@ -308,7 +308,7 @@ export function observed(state: string, hostId = MAIL01): LookupView {
           system_id: '6a7b8c9d-0000-4000-8000-00000000a010',
           name: 'Mail',
           prefix: 'mail',
-          area: 'office',
+          areas: ['office'],
           collision: false,
           local: false,
           hosts: [{ host_id: REMOTE, machine_name: 'mail01.example.test', same_machine_name: true, last_seen_at: ago(5), last_seen_by_user: 'bob', last_seen_by_device: 'd3v1ce00-0000-4000-8000-000000000002' }],
@@ -317,7 +317,7 @@ export function observed(state: string, hostId = MAIL01): LookupView {
           system_id: '6a7b8c9d-0000-4000-8000-00000000a011',
           name: 'Office mail (old)',
           prefix: 'mail',
-          area: null,
+          areas: [],
           collision: true,
           local: false,
           hosts: [{ host_id: REMOTE2, machine_name: 'mx-old', same_machine_name: false, last_seen_at: ago(2400), last_seen_by_user: 'carol', last_seen_by_device: null }],
@@ -329,9 +329,9 @@ export function observed(state: string, hostId = MAIL01): LookupView {
 
 export function attachReport(systemId: string, name: string, secrets: boolean): AttachReport {
   return {
-    system: { id: systemId, name, prefix: 'mail', area: 'office', created_at: ago(700), created_by: 'bob' },
+    system: { id: systemId, name, prefix: 'mail', areas: ['office'], created_at: ago(700), created_by: 'bob' },
     created: !secrets,
-    differs: secrets ? ['name', 'area'] : [],
+    differs: secrets ? ['name', 'areas'] : [],
     matched_hosts: [REMOTE],
     unreadable_values: secrets ? 1 : 0,
     import: {

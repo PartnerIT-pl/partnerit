@@ -131,7 +131,7 @@ fn fake_host(reg: &Registry, name: &str) -> partnerit_systems::Host {
 async fn the_tool_serialises_writes_records_the_actor_and_refuses_what_it_must() {
     let _gate = GATE.lock().await;
     let Some(fx) = fixture(None) else { return };
-    let system = fx.systems.create_system("Web shop", "web1", None, "user-test").unwrap();
+    let system = fx.systems.create_system("Web shop", "web1", &[], "user-test").unwrap();
     let (a, b, c) = (conv("a"), conv("b"), conv("c"));
 
     // An unknown system lists the known ones; a disallowed subcommand lists the allowed ones.
@@ -244,7 +244,7 @@ async fn a_write_that_waits_too_long_is_busy_and_changes_nothing() {
     let _gate = GATE.lock().await;
     let options = Options { write_wait: std::time::Duration::from_millis(1), max_output: 64 * 1024 };
     let Some(fx) = fixture(Some(options)) else { return };
-    fx.systems.create_system("Busy system", "busy1", None, "user-test").unwrap();
+    fx.systems.create_system("Busy system", "busy1", &[], "user-test").unwrap();
     let mut tasks = Vec::new();
     for i in 0..4 {
         let host = fx.host.clone();
@@ -286,8 +286,8 @@ async fn an_issue_is_tied_to_a_host_of_its_system_and_lists_are_filtered_by_it()
     let _gate = GATE.lock().await;
     let Some(fx) = fixture(None) else { return };
     let who = conv("host");
-    let shop = fx.systems.create_system("Web shop", "shop", Some("retail"), "user-test").unwrap();
-    let other = fx.systems.create_system("Billing", "bill", None, "user-test").unwrap();
+    let shop = fx.systems.create_system("Web shop", "shop", &["retail".to_string()], "user-test").unwrap();
+    let other = fx.systems.create_system("Billing", "bill", &[], "user-test").unwrap();
     let (web, db, out) = (fake_host(&fx.systems, "web01"), fake_host(&fx.systems, "db01"), fake_host(&fx.systems, "mail01"));
     for h in [&web, &db] {
         fx.systems.assign(&h.id, &shop.id).unwrap();
@@ -367,9 +367,9 @@ async fn an_agent_in_a_workspace_reaches_only_the_databases_of_it() {
     let Some(fx) = fixture(None) else { return };
     let (me, free) = (conv("inside"), conv("free"));
     let ws = fx.systems.create_workspace("Alpha", None, "user-test").unwrap();
-    let shop = fx.systems.create_system("Alpha shop", "shop", Some("mixed"), "user-test").unwrap();
-    let mail = fx.systems.create_system("Alpha mail", "mail", Some("own"), "user-test").unwrap();
-    let other = fx.systems.create_system("Bravomk bank", "bravomk", Some("mixed"), "user-test").unwrap();
+    let shop = fx.systems.create_system("Alpha shop", "shop", &["mixed".to_string()], "user-test").unwrap();
+    let mail = fx.systems.create_system("Alpha mail", "mail", &["own".to_string()], "user-test").unwrap();
+    let other = fx.systems.create_system("Bravomk bank", "bravomk", &["mixed".to_string()], "user-test").unwrap();
     for s in [&shop, &mail] {
         fx.systems.set_system_workspace(&s.id, Some(&ws.id)).unwrap();
     }
@@ -415,9 +415,9 @@ async fn a_prefix_used_by_two_systems_is_refused_with_both_and_the_id_names_one(
     let Some(fx) = fixture(None) else { return };
     // Two systems with one name and prefix in two workspaces, each with its own issue database.
     let (w1, w2) = (fx.systems.create_workspace("Client X", None, "user-test").unwrap(), fx.systems.create_workspace("Client Y", None, "user-test").unwrap());
-    let one = fx.systems.create_system("Alder", "alder", None, "user-test").unwrap();
+    let one = fx.systems.create_system("Alder", "alder", &[], "user-test").unwrap();
     fx.systems.set_system_workspace(&one.id, Some(&w1.id)).unwrap();
-    let two = fx.systems.create_system("Alder", "alder", None, "user-test").unwrap();
+    let two = fx.systems.create_system("Alder", "alder", &[], "user-test").unwrap();
     fx.systems.set_system_workspace(&two.id, Some(&w2.id)).unwrap();
     let a = conv("amb");
     // An agent without a workspace that names the prefix is refused with both, and nothing is created.
@@ -454,9 +454,9 @@ async fn a_former_identifier_leads_to_the_issue_after_a_rename_or_a_move_and_lea
     let _gate = GATE.lock().await;
     let Some(fx) = fixture(None) else { return };
     let (w1, w2) = (fx.systems.create_workspace("Client X", None, "user-test").unwrap(), fx.systems.create_workspace("Client Y", None, "user-test").unwrap());
-    let one = fx.systems.create_system("Alder", "alder", None, "user-test").unwrap();
+    let one = fx.systems.create_system("Alder", "alder", &[], "user-test").unwrap();
     fx.systems.set_system_workspace(&one.id, Some(&w1.id)).unwrap();
-    let two = fx.systems.create_system("Birch", "birch", None, "user-test").unwrap();
+    let two = fx.systems.create_system("Birch", "birch", &[], "user-test").unwrap();
     fx.systems.set_system_workspace(&two.id, Some(&w2.id)).unwrap();
     let (inside, free) = (conv("former-inside"), conv("former-free"));
     fx.host.register_launch_in(&inside, CliKind::Claude, Some(w1.id.clone())).unwrap();

@@ -79,12 +79,13 @@ impl KnowledgeLayer {
         let another = bool_arg(&a, "another_system");
         let agent = author_of(&ctx);
         let view = self.view(&ctx);
+        let areas = areas_arg(&a)?;
         // A system of this workspace in a group with systems of another one would close the group's notes and issues to both. The
         // answer is the same for a group that does not exist.
-        if let Some(g) = str_arg(&a, "area").filter(|g| !view.has_area(g)) {
-            return Err(fail("unknown_area", format!("There is no group {:?} that is wholly in your workspace. Nothing was created. Leave `area` out; the user groups systems in the window.", clean(&g.chars().take(80).collect::<String>()))));
+        if let Some(g) = areas.iter().map(|g| g.trim()).find(|g| !g.is_empty() && !view.has_area(g)) {
+            return Err(fail("unknown_area", format!("There is no group {:?} that is wholly in your workspace. Nothing was created. Leave `areas` out; the user groups systems in the window.", clean(&g.chars().take(80).collect::<String>()))));
         }
-        let added = view.create_system(name, prefix, str_arg(&a, "area"), &agent, why, another).map_err(|e| match e {
+        let added = view.create_system(name, prefix, &areas, &agent, why, another).map_err(|e| match e {
             RegistryError::DuplicatePrefix(p) => {
                 // A holder outside the workspace is not named: only that the prefix is not free.
                 let Some(holder) = view.find_system(&p).map(|s| system_list(&[s])) else {
@@ -108,7 +109,7 @@ impl KnowledgeLayer {
             }
         };
         let _ = self.kb.write_document(&Target::System(s.id.clone()), &self.catalog());
-        self.audit_addition(&ctx, "kb_system_added", Some(&s.id), None, json!({"name": clean(&s.name), "prefix": s.prefix, "area": s.area, "why": why, "another_system": another, "agent": agent, "call_id": ctx.call_id}));
+        self.audit_addition(&ctx, "kb_system_added", Some(&s.id), None, json!({"name": clean(&s.name), "prefix": s.prefix, "areas": s.areas, "why": why, "another_system": another, "agent": agent, "call_id": ctx.call_id}));
         let announce = self.new_system.lock().unwrap_or_else(|p| p.into_inner()).clone();
         if let Some(f) = announce {
             f(s.clone());
@@ -116,7 +117,7 @@ impl KnowledgeLayer {
         Ok(output(&json!({
             "created": true,
             "system": KnowledgeLayer::system_json(&s),
-            "area": s.area,
+            "areas": s.areas,
             "added_by": agent,
             "message": "The system exists now; every tool knows it at once. The user is notified and can rename or delete it.",
             "next": next_calls(&s, None),
@@ -314,5 +315,17 @@ fn next_calls(s: &System, host: Option<&Host>) -> Value {
                 format!("bd {{\"system\": \"{p}\", \"host\": \"{id}\", \"args\": [\"create\", \"--title=...\", \"--type=task\", \"--description=...\"]}} creates an issue about this host"),
             ])
         }
+    }
+}
+
+/// The system groups of `kb_add_system`: a list of strings. Only a list is accepted, not also one string: the tool layer
+/// checks the type against the schema before the tool runs and tells the agent that an array is expected, so a second
+/// form would only make the schema less clear. The old `area` is refused there too, with `areas` named.
+fn areas_arg(a: &Map<String, Value>) -> Result<Vec<String>, ToolError> {
+    let bad = || fail("usage", "parameter `areas` is a list of system groups, for example [\"retail\"]: a-z, 0-9, '-' and '_'. Nothing was created");
+    match a.get("areas") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) => list.iter().map(|v| v.as_str().map(str::to_string).ok_or_else(bad)).collect(),
+        Some(_) => Err(bad()),
     }
 }

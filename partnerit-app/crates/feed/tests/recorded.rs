@@ -86,8 +86,8 @@ fn the_items_of_clusters_and_accounts_are_what_the_server_folds() {
     let ClusterAddition::Created(unconfirmed) = registry.add_cluster(&unread, "dev-cluster", None, None).unwrap() else { panic!() };
     let AccountAddition::Created(account) = registry.add_account(&AccountEvidence::new(Provider::Aws, "aws", "000000000001").unwrap(), "shop-aws", None).unwrap() else { panic!() };
 
-    let shop = registry.create_system("Example shop", "shop", None, "user-a").unwrap().id;
-    let billing = registry.create_system("Example billing", "bil", None, "user-a").unwrap().id;
+    let shop = registry.create_system("Example shop", "shop", &[], "user-a").unwrap().id;
+    let billing = registry.create_system("Example billing", "bil", &[], "user-a").unwrap().id;
     registry.assign(&host.id, &shop).unwrap();
     registry.place(&cluster.id, &shop, &PlacementScope::namespaces(["shop", "shop-jobs"])).unwrap();
     registry.place(&cluster.id, &billing, &PlacementScope::namespaces(["billing"])).unwrap();

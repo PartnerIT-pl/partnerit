@@ -138,7 +138,7 @@ const s1 = r.systems.find((s) => s.systemId === S1)
 const s2 = r.systems.find((s) => s.systemId === S2)
 const s3 = r.systems.find((s) => s.systemId === S3)
 check(s1?.name === 'Billing and invoices', 'the latest own rename wins over an adoption that carried an older name', s1?.name)
-check(s1?.createdBy === 'ann' && s1.createdDeviceId === 'dev-a' && s1.adopted === false && s1.prefix === 'bil' && s1.area === 'finance', 'the creation wins over an adoption for the creator, prefix and area', JSON.stringify(s1))
+check(s1?.createdBy === 'ann' && s1.createdDeviceId === 'dev-a' && s1.adopted === false && s1.prefix === 'bil' && JSON.stringify(s1.areas) === '["finance"]', 'the creation wins over an adoption for the creator, prefix and groups (an old item\'s single area is a one-item list)', JSON.stringify(s1))
 check(s2?.name === 'Billing copy', 'a withheld and a refused rename change nothing', s2?.name)
 check(s3 && s3.name === null && s3.prefix === null && s3.createdRank === 9, 'a system known only from an assignment exists without a name or prefix', JSON.stringify(s3))
 const h1 = r.hosts.find((h) => h.hostId === H1)
@@ -593,8 +593,8 @@ await inRollback(async (tx) => {
     item('dev-edit', 2, 'host_created', { at: '2026-12-16T10:01:00Z', host_id: HE, machine_name: 'wrong', address: 'wrong.example.test:22', fingerprints: [] }),
     item('dev-edit', 3, 'host_assigned', { at: '2026-12-16T10:02:00Z', host_id: HE, system_id: SE }),
     item('dev-edit', 4, 'system_prefix_set', { at: '2026-12-16T10:03:00Z', system_id: SE, prefix: 'new' }),
-    item('dev-edit', 5, 'system_area_set', { at: '2026-12-16T10:04:00Z', system_id: SE, area: 'two' }),
-    item('dev-edit', 6, 'system_area_set', { at: '2026-12-16T10:05:00Z', system_id: SE, area: null }),
+    item('dev-edit', 5, 'system_area_set', { at: '2026-12-16T10:04:00Z', system_id: SE, areas: ['two', 'eu'] }),
+    item('dev-edit', 6, 'system_area_set', { at: '2026-12-16T10:05:00Z', system_id: SE, areas: [] }),
     item('dev-edit', 7, 'host_address_removed', { at: '2026-12-16T10:06:00Z', host_id: HE, address: 'wrong.example.test:22' }),
     item('dev-edit', 8, 'host_address_added', { at: '2026-12-16T10:06:00Z', host_id: HE, address: 'right.example.test:22' }),
     item('dev-edit', 9, 'host_name_set', { at: '2026-12-16T10:07:00Z', host_id: HE, machine_name: null }),
@@ -609,12 +609,38 @@ await inRollback(async (tx) => {
     return { s, h }
   })
   const first = await look([own, other])
-  check(first.s.prefix === 'new' && first.s.area === null, 'a prefix and an area a person set stand over the creation, also when the area was removed', JSON.stringify(first.s))
+  check(first.s.prefix === 'new' && first.s.areas.length === 0, 'a prefix and groups a person set stand over the creation, also when every group was removed', JSON.stringify(first.s))
   check(JSON.stringify(first.h.addresses) === '["right.example.test:22"]' && first.h.machine_name === null && first.h.given_name === 'Shop front', 'a corrected address replaces the wrong one, a name taken back is gone, the given name is shown apart', JSON.stringify(first.h))
   const set = own.filter((x) => x.kind?.startsWith('system_'))
   for (const [name, order] of [['the other station first', [other, own]], ['the edits before the creation', [[...set].reverse(), other, own.filter((x) => !set.includes(x))]]] as Array<[string, ModelItem[][]]>) {
     check(JSON.stringify(await look(order)) === JSON.stringify(first), `the edited values do not depend on the order of arrival (${name})`, JSON.stringify(await look(order)))
   }
+}
+
+// ---- Several system groups (job-hzwk): a list in the order given, the rule of each item, an old item's single area ----
+{
+  const SG = 'f01d0000-0000-4000-8000-000000000121'
+  const SL = 'f01d0000-0000-4000-8000-000000000122'
+  const many = Array.from({ length: 20 }, (_, i) => `g${i}`)
+  const rows = await inRollback(async (tx) => {
+    await applyRegistry(tx, [
+      item('dev-groups', 1, 'system_created', { at: '2026-12-22T10:00:00Z', system_id: SG, name: 'Grouped', prefix: 'grp', areas: ['retail', 'eu', 'retail', 'Not One', 5], created_by: 'ann' }),
+      item('dev-groups', 2, 'system_created', { at: '2026-12-22T10:00:01Z', system_id: SL, name: 'Legacy', prefix: 'leg', area: 'finance', created_by: 'ann' }),
+      item('dev-groups', 3, 'system_area_set', { at: '2026-12-22T10:01:00Z', system_id: SL, area: 'office' }),
+    ])
+    const a = (await tx.select().from(registrySystem).where(eq(registrySystem.systemId, SG)))[0]
+    const b = (await tx.select().from(registrySystem).where(eq(registrySystem.systemId, SL)))[0]
+    await applyRegistry(tx, [item('dev-groups', 4, 'system_area_set', { at: '2026-12-22T10:02:00Z', system_id: SG, areas: many })])
+    const c = (await tx.select().from(registrySystem).where(eq(registrySystem.systemId, SG)))[0]
+    // An item that names neither field changes nothing.
+    await applyRegistry(tx, [item('dev-groups', 5, 'system_area_set', { at: '2026-12-22T10:03:00Z', system_id: SG })])
+    const d = (await tx.select().from(registrySystem).where(eq(registrySystem.systemId, SG)))[0]
+    return { a, b, c, d }
+  })
+  check(JSON.stringify(rows.a?.areas) === '["retail","eu"]', 'the groups keep their order, without repeats and without items that fail the rule', JSON.stringify(rows.a?.areas))
+  check(JSON.stringify(rows.b?.areas) === '["office"]', 'the single area of an old application\'s items is read as a one-item list, and its later set as well', JSON.stringify(rows.b?.areas))
+  check(JSON.stringify(rows.c?.areas) === JSON.stringify(many.slice(0, 16)), 'at most 16 groups are kept', JSON.stringify(rows.c?.areas))
+  check(JSON.stringify(rows.d?.areas) === JSON.stringify(many.slice(0, 16)), 'a set without a list changes nothing', JSON.stringify(rows.d?.areas))
 }
 
 // ---- A deleted host record: the tombstone, the purge, changes made offline before and after it, the rebuild ----

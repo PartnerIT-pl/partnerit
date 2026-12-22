@@ -44,7 +44,7 @@ impl Seen {
 pub(crate) fn names(view: &View) -> Catalog {
     let c = view.catalog();
     Catalog {
-        systems: c.systems.into_iter().map(|s| SystemInfo { id: s.id, name: clean(&s.name), role: None, area: s.area }).collect(),
+        systems: c.systems.into_iter().map(|s| SystemInfo { id: s.id, name: clean(&s.name), role: None, areas: s.areas }).collect(),
         hosts: c.hosts.into_iter().map(|h| HostInfo { name: h.shown_name().map(clean), id: h.id, systems: h.systems, kind: h.kind, scopes: h.scopes }).collect(),
     }
 }
@@ -143,7 +143,7 @@ impl KnowledgeLayer {
                 limits.partial.insert(h.id);
             }
         }
-        let areas: BTreeSet<String> = catalog.systems.iter().filter_map(|s| s.area.clone()).collect();
+        let areas: BTreeSet<String> = catalog.systems.iter().flat_map(|s| s.areas.iter().cloned()).collect();
         limits.areas = areas.into_iter().filter(|a| view.has_area(a)).collect();
         Seen { catalog, limits: Some(limits) }
     }

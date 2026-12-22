@@ -122,7 +122,7 @@ fn an_rdp_certificate_comes_first_and_the_ssh_key_is_told_as_for_every_host() {
 #[test]
 fn a_known_machine_at_an_added_address_is_the_records_machine() {
     let (_d, r) = open();
-    let SystemAddition::Created(s) = r.create_system_by_agent("Shop", "shop", None, AGENT, WHY, false).unwrap() else { panic!() };
+    let SystemAddition::Created(s) = r.create_system_by_agent("Shop", "shop", &[], AGENT, WHY, false).unwrap() else { panic!() };
     let Observation::New { host: known } = r.observe(&ev("10.0.0.5", 22, Some("web01"), ssh("k1"))).unwrap() else { panic!() };
     let h = added(&r, "shop.example.test", 22, None);
     r.assign(&h.id, &s.id).unwrap();
@@ -159,7 +159,7 @@ fn candidates_are_returned_and_never_chosen() {
     r.create_host(&ev("10.0.0.9", 22, Some("other"), ssh("k"))).unwrap();
     assert!(matches!(add(&r, "10.0.0.9", 22, None), HostAddition::SameAddress(l) if l.len() == 2));
 
-    let create = |name: &str, prefix: &str, another: bool| r.create_system_by_agent(name, prefix, None, AGENT, WHY, another);
+    let create = |name: &str, prefix: &str, another: bool| r.create_system_by_agent(name, prefix, &[], AGENT, WHY, another);
     assert!(matches!(create("Web shop", "shop", false).unwrap(), SystemAddition::Created(s) if s.created_by == AGENT));
     for similar in ["web-shop", "Web shop test", "Web shap", "Shop"] {
         assert!(matches!(create(similar, "other", false).unwrap(), SystemAddition::Similar(l) if l.len() == 1), "{similar}");
@@ -177,7 +177,7 @@ fn an_agent_adds_many_systems_and_hosts_without_a_limit() {
     }
     for i in 0..15 {
         let (name, prefix) = (format!("Unrelated {}", ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike", "november", "oscar"][i]), format!("sys{}", ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o"][i]));
-        assert!(matches!(r.create_system_by_agent(&name, &prefix, None, AGENT, WHY, false).unwrap(), SystemAddition::Created(_)), "system {i}");
+        assert!(matches!(r.create_system_by_agent(&name, &prefix, &[], AGENT, WHY, false).unwrap(), SystemAddition::Created(_)), "system {i}");
     }
     drop(r);
     let r = Registry::open(dir.path()).unwrap();
@@ -196,9 +196,9 @@ fn bad_values_and_secrets_are_refused_without_a_trace() {
         let e = r.add_host_by_agent("web01", 22, name, AGENT, why, false).unwrap_err();
         assert!(!e.to_string().contains(&token), "{e}");
     }
-    let e = r.create_system_by_agent("Shop", "shop", None, AGENT, &token, false).unwrap_err();
+    let e = r.create_system_by_agent("Shop", "shop", &[], AGENT, &token, false).unwrap_err();
     assert!(!e.to_string().contains(&token), "{e}");
-    assert!(matches!(r.create_system_by_agent("Shop", "Bad Prefix", None, AGENT, WHY, false), Err(Error::Invalid { .. })));
+    assert!(matches!(r.create_system_by_agent("Shop", "Bad Prefix", &[], AGENT, WHY, false), Err(Error::Invalid { .. })));
     assert!(r.hosts().is_empty() && r.systems().is_empty() && r.last_change() == 0);
     assert!(matches!(added(&r, "[2001:db8::1]", 22, None).addresses[0].address.as_str(), "[2001:db8::1]:22"));
 }

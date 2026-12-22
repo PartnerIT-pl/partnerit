@@ -45,8 +45,8 @@ fn version_1() -> serde_json::Value {
 }
 
 #[test]
-fn a_version_1_file_is_read_without_loss_and_written_as_version_3_at_the_next_change() {
-    assert_eq!(FORMAT_VERSION, 6);
+fn a_version_1_file_is_read_without_loss_and_written_as_version_7_at_the_next_change() {
+    assert_eq!(FORMAT_VERSION, 7);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE_NAME);
     let original = serde_json::to_vec_pretty(&version_1()).unwrap();
@@ -61,16 +61,22 @@ fn a_version_1_file_is_read_without_loss_and_written_as_version_3_at_the_next_ch
     let placed = r.host(HOST_PLACED).unwrap();
     assert_eq!((placed.machine_name.as_deref(), placed.addresses[0].address.as_str(), placed.fingerprints[0].value.as_str()), (Some("web-example-1"), "web.example:22", "SHA256:fake-placed"));
     assert_eq!(r.systems().iter().map(|s| s.prefix.as_str()).collect::<Vec<_>>(), ["shop", "mail"]);
+    // The one `area` of the old file is a one-item list of groups, `null` none; so in the change list.
+    assert_eq!(r.systems().iter().map(|s| s.areas.clone()).collect::<Vec<_>>(), [vec!["web".to_string()], vec![]]);
+    assert!(matches!(&r.changes_since(0)[1].kind, ChangeKind::SystemCreated { areas, .. } if areas == &["web"]));
     assert_eq!(r.last_change(), 5);
     assert!(matches!(&r.changes_since(2)[0].kind, ChangeKind::HostAssigned { host, system } if host == HOST_PLACED && system == SYSTEM));
     let before = (r.hosts(), r.systems(), r.changes_since(0));
     // Reading writes nothing: the file is still the version 1 file.
     assert_eq!(std::fs::read(&path).unwrap(), original);
 
-    // The next change writes version 3 (no cluster or cloud account, so not 4), with the placement list and without `system`.
+    // The next change writes version 7, because a system has a group (an older build would drop `areas`), with the
+    // placement list and without `system`, and with `areas` instead of `area`.
     r.assign(HOST_PLACED, SYSTEM_2).unwrap();
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(v["version"], 3);
+    assert_eq!(v["version"], 7);
+    assert_eq!((&v["systems"][0]["areas"], v["systems"][0].get("area"), v["systems"][1].get("areas")), (&serde_json::json!(["web"]), None, None));
+    assert_eq!((&v["changes"][1]["areas"], v["changes"][1].get("area")), (&serde_json::json!(["web"]), None));
     assert_eq!(v["hosts"][0]["systems"], serde_json::json!([SYSTEM, SYSTEM_2]));
     assert_eq!(v["hosts"][1]["systems"], serde_json::json!([]));
     assert!(v["hosts"][0].get("system").is_none() && v["hosts"][1].get("system").is_none());
@@ -102,12 +108,16 @@ fn a_version_1_host_with_a_bad_system_is_refused_and_the_file_left_alone() {
 fn a_file_of_hosts_stays_version_3_without_new_keys_and_the_first_cluster_makes_it_version_4() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE_NAME);
-    std::fs::write(&path, serde_json::to_vec(&version_1()).unwrap()).unwrap();
+    // Without system groups: a group alone makes it version 7.
+    let mut v = version_1();
+    v["systems"][0]["area"] = serde_json::Value::Null;
+    v["changes"][1]["area"] = serde_json::Value::Null;
+    std::fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
     let r = Registry::open(dir.path()).unwrap();
     r.assign(HOST_FREE, SYSTEM).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     // What the released builds know, and nothing else: they read this file without losing anything.
-    for key in ["\"kind\": \"host\"", "\"provider\"", "\"scopes\"", "\"authorities\"", "\"production\"", "\"production_in\""] {
+    for key in ["\"areas\"", "\"kind\": \"host\"", "\"provider\"", "\"scopes\"", "\"authorities\"", "\"production\"", "\"production_in\""] {
         assert!(!text.contains(key), "{key} in the file of a registry of hosts");
     }
     assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap()["version"], 3);

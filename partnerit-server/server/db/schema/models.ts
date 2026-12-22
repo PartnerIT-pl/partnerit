@@ -2,6 +2,7 @@
 // transaction as the items, and by the rebuild that replays every stored item in the order of `sync_item.id`). Nothing
 // here is a source of truth: any table of this file can be emptied and rebuilt. No foreign keys, like the intake tables.
 // Strings that come from a payload are cut to a bounded length before they are stored (see server/lib/models/util.ts).
+import { sql } from 'drizzle-orm'
 import { bigint, boolean, index, integer, jsonb, pgTable, primaryKey, text, timestamp } from 'drizzle-orm/pg-core'
 
 /** Which version of the folding rules built the models; `ensureModels` rebuilds when it differs (see server/lib/models/rebuild.ts). */
@@ -295,7 +296,7 @@ export const kbDocumentVersion = pgTable(
 
 /**
  * A system of the organisation. The creation is the earliest (rank, time, item) of its `system_created` (rank 0) and
- * `system_adopted` (rank 1) items, and gives prefix, area and the creator; rank 9 marks a system known only from an
+ * `system_adopted` (rank 1) items, and gives prefix, areas and the creator; rank 9 marks a system known only from an
  * assignment. The name is the latest (rank, time, item) of creations and renames (rank 2) and adoptions (rank 1).
  */
 export const registrySystem = pgTable(
@@ -307,7 +308,8 @@ export const registrySystem = pgTable(
     nameAt: timestamp('name_at').notNull(),
     nameItem: bigint('name_item', { mode: 'number' }).notNull(),
     prefix: text('prefix'),
-    area: text('area'),
+    /** The system groups (areas), in the system's order; `{}`: none. Migration 0021 turned the single `area` into this list. */
+    areas: text('areas').array().notNull().default(sql`'{}'::text[]`),
     /** `created_by` of the application (its local user label) and the user and device that uploaded the creation. */
     createdBy: text('created_by'),
     createdUserId: text('created_user_id'),

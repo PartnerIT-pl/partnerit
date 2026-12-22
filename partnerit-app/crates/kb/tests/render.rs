@@ -110,6 +110,24 @@ fn nothing_known_yet() {
 }
 
 #[test]
+fn a_system_in_several_groups_is_listed_under_each_and_names_them_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-08T10:00:00Z");
+    let kb = open(dir.path(), &clock);
+    let mut cat = catalog();
+    cat.systems[0].areas = vec!["web".into(), "retail".into()];
+    for group in ["web", "retail"] {
+        let doc = kb.render(&Target::area(group).unwrap(), &cat).unwrap();
+        assert!(doc.contains("- Example shop (`33333333-3333-4333-8333-333333333333`)"), "{group}: {doc}");
+    }
+    assert!(kb.render(&Target::area("other").unwrap(), &cat).unwrap().contains("No system of this area is known."));
+    let doc = kb.render(&Target::system(SYSTEM).unwrap(), &cat).unwrap();
+    assert!(doc.contains("- **Areas:** web, retail"), "{doc}");
+    let doc = kb.render(&Target::system(SYSTEM).unwrap(), &catalog()).unwrap();
+    assert!(doc.contains("- **Area:** web"), "one group reads as before: {doc}");
+}
+
+#[test]
 fn the_stored_document_is_read_with_its_hash_and_time() {
     let dir = tempfile::tempdir().unwrap();
     let clock = TestClock::at("2026-12-08T10:00:00Z");

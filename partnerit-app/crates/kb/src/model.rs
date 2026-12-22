@@ -439,7 +439,9 @@ pub struct SystemInfo {
     pub name: String,
     /// What the system is for, when someone said so.
     pub role: Option<String>,
-    pub area: Option<String>,
+    /// The system groups (areas) the system is in, in the registry's order.
+    #[serde(default)]
+    pub areas: Vec<String>,
 }
 
 /// A record of the registry: a host, a cluster or a cloud account.

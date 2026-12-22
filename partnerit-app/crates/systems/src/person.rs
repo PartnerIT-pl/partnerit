@@ -32,7 +32,7 @@
 
 use crate::error::{invalid, Error, Result};
 use crate::model::{
-    address_host, looks_like_secret, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, AddedByPerson, AddressRecord, ChangeKind, Evidence, Host, RecordKind, System, SystemAddition,
+    address_host, looks_like_secret, validate_areas, validate_machine_name, validate_prefix, validate_system_name, validate_text, AddedByPerson, AddressRecord, ChangeKind, Evidence, Host, RecordKind, System, SystemAddition,
 };
 use crate::store::State;
 use crate::{cluster, create_host_in, create_system_in, create_system_with, host_index, index_of_kind, push_change, same_name, similar_system_name, system_index, workspace, written_down, Registry};
@@ -59,8 +59,8 @@ pub enum PersonHostAddition {
 pub struct SystemEdit {
     pub name: Option<String>,
     pub prefix: Option<String>,
-    /// `Some(None)`: no area.
-    pub area: Option<Option<String>>,
+    /// The whole new list of system groups; `Some(vec![])`: in no group.
+    pub areas: Option<Vec<String>>,
 }
 
 /// New values for a host; `None` leaves the field as it is.
@@ -148,10 +148,10 @@ impl Registry {
     /// A person adds a system; no host is needed. The checks of [`Registry::create_system`]; the systems with the same or
     /// a similar name are returned instead unless `another`. The system has no
     /// [`System::added_by_agent`], and `by` is its `created_by`, as for every system a person made.
-    pub fn create_system_by_person(&self, name: &str, prefix: &str, area: Option<&str>, by: &str, another: bool) -> Result<SystemAddition> {
+    pub fn create_system_by_person(&self, name: &str, prefix: &str, areas: &[String], by: &str, another: bool) -> Result<SystemAddition> {
         let name = validate_system_name(name)?;
         validate_prefix(prefix)?;
-        area.map(validate_area).transpose()?;
+        let areas = validate_areas(areas)?;
         let by = validate_text("user identifier", by)?;
         self.mutate(|st, now| {
             if !another {
@@ -160,7 +160,7 @@ impl Registry {
                     return Ok(SystemAddition::Similar(similar));
                 }
             }
-            create_system_in(st, now, name, prefix, area, by, None, None).map(SystemAddition::Created)
+            create_system_in(st, now, name, prefix, areas, by, None, None).map(SystemAddition::Created)
         })
     }
 
@@ -198,7 +198,7 @@ impl Registry {
     pub fn edit_system(&self, system: &str, edit: &SystemEdit) -> Result<(System, System)> {
         let name = edit.name.as_deref().map(validate_system_name).transpose()?;
         edit.prefix.as_deref().map(validate_prefix).transpose()?;
-        edit.area.as_ref().and_then(Option::as_deref).map(validate_area).transpose()?;
+        let areas = edit.areas.as_deref().map(validate_areas).transpose()?;
         self.mutate(|st, now| {
             let i = system_index(st, system)?;
             let before = st.systems[i].clone();
@@ -213,9 +213,9 @@ impl Registry {
                 st.systems[i].prefix = prefix.clone();
                 push_change(st, now, ChangeKind::SystemPrefixSet { system: system.to_string(), prefix });
             }
-            if let Some(area) = edit.area.clone().filter(|a| *a != before.area) {
-                st.systems[i].area = area.clone();
-                push_change(st, now, ChangeKind::SystemAreaSet { system: system.to_string(), area });
+            if let Some(areas) = areas.filter(|a| *a != before.areas) {
+                st.systems[i].areas = areas.clone();
+                push_change(st, now, ChangeKind::SystemAreaSet { system: system.to_string(), areas });
             }
             Ok((before, st.systems[i].clone()))
         })
@@ -333,7 +333,7 @@ pub enum MoveTarget {
     Existing(String),
     /// A system made in the same write; `id` comes from [`Registry::new_system_id`], so the caller can name the system
     /// before it exists (the issue database of the move is made first).
-    New { id: String, name: String, prefix: String, area: Option<String>, workspace: Option<String> },
+    New { id: String, name: String, prefix: String, areas: Vec<String>, workspace: Option<String> },
 }
 
 /// What [`Registry::move_hosts`] did.
@@ -361,11 +361,10 @@ impl Registry {
     pub fn move_hosts(&self, hosts: &[String], from: &str, to: &MoveTarget, by: &str) -> Result<HostsMoved> {
         let by = validate_text("user identifier", by)?;
         let made = match to {
-            MoveTarget::New { id, name, prefix, area, .. } => {
+            MoveTarget::New { id, name, prefix, areas, .. } => {
                 crate::check_uuid(id).map_err(|_| invalid("system", id, "is not an identifier"))?;
                 validate_prefix(prefix)?;
-                area.as_deref().map(validate_area).transpose()?;
-                Some(validate_system_name(name)?)
+                Some((validate_system_name(name)?, validate_areas(areas)?))
             }
             MoveTarget::Existing(_) => None,
         };
@@ -377,12 +376,13 @@ impl Registry {
                     system_index(st, id)?;
                     (id.clone(), false)
                 }
-                MoveTarget::New { id, prefix, area, workspace, .. } => {
+                MoveTarget::New { id, prefix, workspace, .. } => {
                     if let Some(w) = workspace {
                         let tree = st.tree();
                         workspace::target(&tree, Some(w))?;
                     }
-                    create_system_with(st, now, id.clone(), made.clone().expect("a name"), prefix, area.as_deref(), by.clone(), None, workspace.as_deref())?;
+                    let (name, areas) = made.clone().expect("a name");
+                    create_system_with(st, now, id.clone(), name, prefix, areas, by.clone(), None, workspace.as_deref())?;
                     (id.clone(), true)
                 }
             };

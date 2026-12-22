@@ -748,10 +748,10 @@ impl Commands {
                     name: String,
                     prefix: String,
                     #[serde(default)]
-                    area: Option<String>,
+                    areas: Vec<String>,
                 }
                 let a: A = args(raw)?;
-                done(registry::registry_system_create(s, a.host_id, a.name, a.prefix, a.area).await)
+                done(registry::registry_system_create(s, a.host_id, a.name, a.prefix, a.areas).await)
             }
             "registry_host_assign" => {
                 let a: HostSystem = args(raw)?;
@@ -841,12 +841,12 @@ impl Commands {
                     name: String,
                     prefix: String,
                     #[serde(default)]
-                    area: Option<String>,
+                    areas: Vec<String>,
                     #[serde(default)]
                     another: bool,
                 }
                 let a: A = args(raw)?;
-                done(registry_person::registry_system_add(s, a.name, a.prefix, a.area, a.another).await)
+                done(registry_person::registry_system_add(s, a.name, a.prefix, a.areas, a.another).await)
             }
             "registry_system_edit_info" => {
                 #[derive(Deserialize)]
@@ -863,11 +863,12 @@ impl Commands {
                     name: Option<String>,
                     #[serde(default)]
                     prefix: Option<String>,
+                    /// The whole list; absent or `null`: unchanged; `[]`: in no group.
                     #[serde(default)]
-                    area: Option<String>,
+                    areas: Option<Vec<String>>,
                 }
                 let a: A = args(raw)?;
-                done(registry_person::registry_system_update(s, a.system, a.name, a.prefix, a.area).await)
+                done(registry_person::registry_system_update(s, a.system, a.name, a.prefix, a.areas).await)
             }
             "registry_host_add" => done(registry_person::registry_host_add(s, args(raw)?).await),
             "host_questions" | "host_question_answer" | "host_address_split" if link.is_none() => Err(ApiError::new("window_only")),

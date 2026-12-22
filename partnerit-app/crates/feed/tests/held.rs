@@ -32,7 +32,7 @@ impl Core {
         let ClusterAddition::Created(cluster) = registry.add_cluster(&ev, "shop-prod", None, None).unwrap() else { panic!() };
         let Observation::New { host } = registry.observe(&Evidence::new("web01.example.test", 22, Some("web01"), vec![fp])).unwrap() else { panic!() };
         let AccountAddition::Created(account) = registry.add_account(&AccountEvidence::new(Provider::Aws, "aws", "000000000001").unwrap(), "shop-aws", None).unwrap() else { panic!() };
-        let system = registry.create_system("Example shop", "shop", None, "user-a").unwrap().id;
+        let system = registry.create_system("Example shop", "shop", &[], "user-a").unwrap().id;
         registry.place(&cluster.id, &system, &PlacementScope::namespaces(["shop-prod"])).unwrap();
         registry.assign(&host.id, &system).unwrap();
         registry.place(&account.id, &system, &PlacementScope { regions: vec!["eu-central-1".into()], ..Default::default() }).unwrap();

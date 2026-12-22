@@ -100,7 +100,7 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
     hosts = hosts.map((x) => (x.host_id === hostId ? moved : x))
     void emit('kb_changed', { revision: Date.now(), kb_seq: 1, documents: [], notes: [], facts: true, settings: false })
     const sys = systems.find((s) => s.id === systemId)
-    return { system: sys ? { id: sys.id, name: sys.name, prefix: sys.prefix, area: sys.area, created_at: sys.created_at, created_by: sys.created_by } : null, host: moved, documents }
+    return { system: sys ? { id: sys.id, name: sys.name, prefix: sys.prefix, areas: sys.areas, created_at: sys.created_at, created_by: sys.created_by } : null, host: moved, documents }
   }
 
   function subject(kind: string, id: string): { name: string; bySystem: SystemSwitches[]; host?: HostRow } {
@@ -139,14 +139,14 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
         const cand = K.observed('known').lookup
         const picked = cand.state === 'known' ? cand.systems.find((s) => s.system_id === args.systemId) : undefined
         const name = picked?.name ?? 'Mail'
-        if (!systems.some((s) => s.id === args.systemId)) systems = [...systems, { id: String(args.systemId), name, prefix: 'mail', area: 'office', created_at: new Date().toISOString(), created_by: 'bob' }]
+        if (!systems.some((s) => s.id === args.systemId)) systems = [...systems, { id: String(args.systemId), name, prefix: 'mail', areas: ['office'], created_at: new Date().toISOString(), created_by: 'bob' }]
         place(String(args.hostId), String(args.systemId), true)
         return { value: K.attachReport(String(args.systemId), name, q.get('report') === 'secrets') }
       }
       case 'registry_system_create': {
         if (q.get('hosterr') === 'prefix' || systems.some((s) => s.prefix === args.prefix)) fail('registry_prefix_taken', { prefix: args.prefix })
         const id = `7b8c9d0e-0000-4000-8000-0000000000${String(++created).padStart(2, '0')}`
-        systems = [...systems, { id, name: String(args.name), prefix: String(args.prefix), area: (args.area as string | null) ?? null, created_at: new Date().toISOString(), created_by: 'alice' }]
+        systems = [...systems, { id, name: String(args.name), prefix: String(args.prefix), areas: (args.areas as string[] | undefined) ?? [], created_at: new Date().toISOString(), created_by: 'alice' }]
         return { value: place(String(args.hostId), id, true) }
       }
       case 'registry_host_assign':
@@ -173,7 +173,7 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
         if (!name) fail('registry_invalid', { field: 'system name', detail: 'system name is not valid: must not be empty' })
         if (close.length && !args.another) return { value: { state: 'similar', systems: close } }
         if (prefixUser(args.prefix, null)) fail('registry_prefix_taken', { prefix: args.prefix })
-        const system = { id: `7b8c9d0e-0000-4000-8000-0000000000${String(++created).padStart(2, '0')}`, name, prefix: String(args.prefix), area: (args.area as string | null) || null, created_at: new Date().toISOString(), created_by: 'alice' }
+        const system = { id: `7b8c9d0e-0000-4000-8000-0000000000${String(++created).padStart(2, '0')}`, name, prefix: String(args.prefix), areas: (args.areas as string[] | undefined) ?? [], created_at: new Date().toISOString(), created_by: 'alice' }
         systems = [...systems, system]
         changed()
         return { value: { state: 'added', system, document_error: null } }
@@ -189,7 +189,7 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
         const s = systems.find((x) => x.id === args.system) ?? fail('system_not_found')!
         const prefix = (args.prefix as string | undefined) ?? s.prefix
         if (prefixUser(prefix, workspaceOf(s), s.id)) fail('registry_prefix_taken', { prefix })
-        const system = { ...s, name: (args.name as string | undefined) ?? s.name, prefix, area: args.area === undefined ? s.area : (args.area as string) || null }
+        const system = { ...s, name: (args.name as string | undefined) ?? s.name, prefix, areas: args.areas === undefined ? s.areas : (args.areas as string[]) }
         systems = systems.map((x) => (x.id === s.id ? system : x))
         changed()
         return { value: { system, document_error: null, issues_renamed: prefix !== s.prefix && (s.id === K.SHOP || s.id === K.BILLING) ? 9 : 0 } }
@@ -219,7 +219,7 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
           }
         if (problems.length) fail('registry_prefix_taken', { held_by: used?.id, problems })
         if (q.get('moveerr')) fail('host_move_failed', { detail: 'the copy of the issues could not be checked', unfinished: q.get('moveerr') === 'unfinished' })
-        const target = to ?? { id: `7b8c9d0e-0000-4000-8000-0000000000${String(++created).padStart(2, '0')}`, name: made!.name, prefix, area: null, created_at: new Date().toISOString(), created_by: 'alice', workspace: made!.workspace }
+        const target = to ?? { id: `7b8c9d0e-0000-4000-8000-0000000000${String(++created).padStart(2, '0')}`, name: made!.name, prefix, areas: [], created_at: new Date().toISOString(), created_by: 'alice', workspace: made!.workspace }
         if (!to) systems = [...systems, target]
         hosts = hosts.map((h) => (ids.includes(h.host_id) ? { ...h, system_ids: [...h.system_ids.filter((s) => s !== from.id && s !== target.id), target.id] } : h))
         changed()

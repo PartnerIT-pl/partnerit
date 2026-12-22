@@ -2,7 +2,7 @@
 //!
 //! A *host* is a machine, recognised by the fingerprint of its SSH host key or of its RDP certificate together
 //! with the machine's own name. A *system* is a named group of hosts with a permanent identifier (UUID), a short
-//! prefix for its issues and an optional area; the structure is area, system, host. The [`Registry`] keeps both in
+//! prefix for its issues and the system groups (areas) it is in, none or several; the structure is area, system, host. The [`Registry`] keeps both in
 //! one JSON file (`systems.json`) in a directory the caller gives.
 //!
 //! Matching ([`Registry::observe`]), in this order:
@@ -100,7 +100,7 @@ pub use cluster::{
 };
 pub use error::{Error, Result};
 pub use model::{
-    format_address, validate_area, validate_machine_name, validate_prefix, validate_system_name, validate_text, AddedByAgent, AddedByPerson, Adoption, AddressRecord, Change, ChangeKind, CloneOf, CoreRef, DeletedSystem, Deletion, Evidence, Fingerprint, FingerprintKind,
+    format_address, validate_area, validate_areas, validate_machine_name, ListRule, AREAS, MAX_AREAS, validate_prefix, validate_system_name, validate_text, AddedByAgent, AddedByPerson, Adoption, AddressRecord, Change, ChangeKind, CloneOf, CoreRef, DeletedSystem, Deletion, Evidence, Fingerprint, FingerprintKind,
     Host, HostAddition, Identification, IssueHome, Lookup, NameChange, Observation, Reach, RecordKind, System, SystemAddition,
 };
 pub use person::{HostConflict, HostDeletion, HostEdit, HostEdited, HostsMoved, MoveTarget, PersonHostAddition, SystemEdit};
@@ -394,16 +394,16 @@ pub(crate) fn prefix_holder<'a>(st: &'a State, prefix: &str, workspace: Option<&
 }
 
 #[allow(clippy::too_many_arguments)]
-fn create_system_in(st: &mut State, now: &str, name: String, prefix: &str, area: Option<&str>, by: String, added_by_agent: Option<AddedByAgent>, workspace: Option<&str>) -> Result<System> {
-    create_system_with(st, now, new_uuid(), name, prefix, area, by, added_by_agent, workspace)
+fn create_system_in(st: &mut State, now: &str, name: String, prefix: &str, areas: Vec<String>, by: String, added_by_agent: Option<AddedByAgent>, workspace: Option<&str>) -> Result<System> {
+    create_system_with(st, now, new_uuid(), name, prefix, areas, by, added_by_agent, workspace)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn create_system_with(st: &mut State, now: &str, id: String, name: String, prefix: &str, area: Option<&str>, by: String, added_by_agent: Option<AddedByAgent>, workspace: Option<&str>) -> Result<System> {
+fn create_system_with(st: &mut State, now: &str, id: String, name: String, prefix: &str, areas: Vec<String>, by: String, added_by_agent: Option<AddedByAgent>, workspace: Option<&str>) -> Result<System> {
     if prefix_holder(st, prefix, workspace, None).is_some() {
         return Err(Error::DuplicatePrefix(prefix.to_string()));
     }
-    let s = System { id,  name, prefix: prefix.to_string(), area: area.map(str::to_string), created_at: now.to_string(), created_by: by, added_by_agent, workspace: None, workspace_at: None };
+    let s = System { id,  name, prefix: prefix.to_string(), areas, created_at: now.to_string(), created_by: by, added_by_agent, workspace: None, workspace_at: None };
     push_change(
         st,
         now,
@@ -411,7 +411,7 @@ fn create_system_with(st: &mut State, now: &str, id: String, name: String, prefi
             system: s.id.clone(),
             name: s.name.clone(),
             prefix: s.prefix.clone(),
-            area: s.area.clone(),
+            areas: s.areas.clone(),
             created_by: s.created_by.clone(),
             adopted: false,
         },
@@ -504,18 +504,18 @@ pub(crate) fn add_host_in(st: &mut State, now: &str, new: NewHost, sees: &dyn Fn
 pub(crate) struct NewSystem<'a> {
     name: String,
     prefix: &'a str,
-    area: Option<&'a str>,
+    areas: Vec<String>,
     agent: String,
     why: String,
     another: bool,
 }
 
 impl<'a> NewSystem<'a> {
-    pub(crate) fn checked(name: &str, prefix: &'a str, area: Option<&'a str>, agent: &str, why: &str, another: bool) -> Result<NewSystem<'a>> {
+    pub(crate) fn checked(name: &str, prefix: &'a str, areas: &[String], agent: &str, why: &str, another: bool) -> Result<NewSystem<'a>> {
         let name = validate_system_name(name)?;
         validate_prefix(prefix)?;
-        area.map(validate_area).transpose()?;
-        Ok(NewSystem { name, prefix, area, agent: validate_text("agent", agent)?, why: validate_why(why)?, another })
+        let areas = validate_areas(areas)?;
+        Ok(NewSystem { name, prefix, areas, agent: validate_text("agent", agent)?, why: validate_why(why)?, another })
     }
 }
 
@@ -529,7 +529,7 @@ pub(crate) fn add_system_in(st: &mut State, now: &str, new: NewSystem<'_>, sees:
         }
     }
     let added = AddedByAgent { agent: new.agent.clone(), at: now.to_string(), why: new.why };
-    create_system_in(st, now, new.name, new.prefix, new.area, new.agent, Some(added), workspace).map(SystemAddition::Created)
+    create_system_in(st, now, new.name, new.prefix, new.areas, new.agent, Some(added), workspace).map(SystemAddition::Created)
 }
 
 /// Adds a new record of any kind with its `host_created` change.
@@ -1075,26 +1075,24 @@ impl Registry {
     // ---- systems
 
     /// Creates a system with a new UUID. The prefix must follow the `partnerit-beads` rule and be unused by every other
-    /// system; `area` follows the area rule; `by` is the user identifier given by the caller.
-    pub fn create_system(&self, name: &str, prefix: &str, area: Option<&str>, by: &str) -> Result<System> {
+    /// system; `areas` follow [`AREAS`] (trimmed, repeats dropped); `by` is the user identifier given by the caller.
+    pub fn create_system(&self, name: &str, prefix: &str, areas: &[String], by: &str) -> Result<System> {
         let name = validate_system_name(name)?;
         validate_prefix(prefix)?;
-        if let Some(a) = area {
-            validate_area(a)?;
-        }
+        let areas = validate_areas(areas)?;
         let by = validate_text("user identifier", by)?;
-        self.mutate(|st, now| create_system_in(st, now, name, prefix, area, by, None, None))
+        self.mutate(|st, now| create_system_in(st, now, name, prefix, areas, by, None, None))
     }
 
     /// An agent creates a system: the checks of [`Registry::create_system`], and the systems with the same or a similar
     /// name are returned instead unless `another` says it is another one. `agent` (`<cli>:<conversation id>`) is recorded
     /// as the creator with `why`.
-    pub fn create_system_by_agent(&self, name: &str, prefix: &str, area: Option<&str>, agent: &str, why: &str, another: bool) -> Result<SystemAddition> {
-        let new = NewSystem::checked(name, prefix, area, agent, why, another)?;
+    pub fn create_system_by_agent(&self, name: &str, prefix: &str, areas: &[String], agent: &str, why: &str, another: bool) -> Result<SystemAddition> {
+        let new = NewSystem::checked(name, prefix, areas, agent, why, another)?;
         self.mutate(|st, now| add_system_in(st, now, new, &|_| true, None))
     }
 
-    /// Adds a system another station made, with the identifier, name, prefix and area the server's registry gives
+    /// Adds a system another station made, with the identifier, name, prefix and areas the server's registry gives
     /// (attaching a host to an existing system of the organisation). Outcomes:
     /// - a local system with this identifier exists: it is kept unchanged and returned as [`Adoption::Existing`],
     ///   with the fields that differ (so adopting twice changes nothing);
@@ -1103,13 +1101,11 @@ impl Registry {
     /// - otherwise the system is added ([`Adoption::Created`]) and recorded as `system_created` with `adopted`.
     ///
     /// Every value passes the same checks as [`Registry::create_system`]; the identifier must be a UUID.
-    pub fn adopt_system(&self, id: &str, name: &str, prefix: &str, area: Option<&str>, by: &str) -> Result<Adoption> {
+    pub fn adopt_system(&self, id: &str, name: &str, prefix: &str, areas: &[String], by: &str) -> Result<Adoption> {
         let id = check_uuid(id)?;
         let name = validate_system_name(name)?;
         validate_prefix(prefix)?;
-        if let Some(a) = area {
-            validate_area(a)?;
-        }
+        let areas = validate_areas(areas)?;
         let by = validate_text("user identifier", by)?;
         self.mutate(|st, now| {
             if st.deleted_systems.iter().any(|d| d.id == id) {
@@ -1123,8 +1119,8 @@ impl Registry {
                 if s.prefix != prefix {
                     differs.push("prefix");
                 }
-                if s.area.as_deref() != area {
-                    differs.push("area");
+                if s.areas != areas {
+                    differs.push("areas");
                 }
                 return Ok(Adoption::Existing { system: s.clone(), differs });
             }
@@ -1133,7 +1129,7 @@ impl Registry {
             if prefix_holder(st, prefix, None, None).is_some() {
                 return Err(Error::DuplicatePrefix(prefix.to_string()));
             }
-            let s = System { id: id.clone(), name, prefix: prefix.to_string(), area: area.map(str::to_string), created_at: now.to_string(), created_by: by, added_by_agent: None, workspace: None, workspace_at: None };
+            let s = System { id: id.clone(), name, prefix: prefix.to_string(), areas: areas.clone(), created_at: now.to_string(), created_by: by, added_by_agent: None, workspace: None, workspace_at: None };
             push_change(
                 st,
                 now,
@@ -1141,7 +1137,7 @@ impl Registry {
                     system: s.id.clone(),
                     name: s.name.clone(),
                     prefix: s.prefix.clone(),
-                    area: s.area.clone(),
+                    areas: s.areas.clone(),
                     created_by: s.created_by.clone(),
                     adopted: true,
                 },

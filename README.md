@@ -850,7 +850,7 @@ container and local test pages.
 PartnerIT starts without any system. A host gets into the registry in three ways. An agent's first connection to it
 records it by the fingerprint of its SSH host key (or RDP certificate) and announces it with a notification and a count
 on Systems, never with a dialog that interrupts work. In the Systems view (Ctrl+Shift+K) you name a new system (name,
-issue prefix, and optionally a system group: systems of one group share a description and an issue database), assign the host to an existing one, attach it to a system another station already named, or decide
+issue prefix, and optionally its system groups: systems of one group share a description and an issue database, and a system may be in up to 16 groups; for now the form takes them as one field, separated by commas), assign the host to an existing one, attach it to a system another station already named, or decide
 later. After an attach the window reports what it took from the server, what was refused and which secrets were replaced. Hosts that share a host key under different names (copies of one image) stay separate and are marked as clones. When a session shows a machine with the key of a known host but another name, with a key that several hosts share, or with a new key at a known address, PartnerIT asks "Is this the same machine?" on the session's card in the Sessions panel and on the host's page, with what the session shows beside what is known. Until you answer, nothing is recorded for the session and agents of a workspace cannot use the machine. A clone that also kept its name looks like one host with several addresses: "An address is another machine…" in the host's menu makes it a host of its own. A prefix is unique within its workspace: the same name and prefix may be used again in another one. The window and the server's pages then show the workspace beside a system that shares its name.
 A Windows machine reached over both SSH and RDP is joined into one host when its collector reads the machine's own SSH
 host keys (in progress: not run on a real Windows host).
@@ -865,7 +865,7 @@ them. The address and the machine name of a host can change until a connection h
 identified it.
 
 The third way needs no connection either: an agent that finds a system or a host (in an inventory, a configuration, a
-monitoring panel, or because you named it) adds it by itself with `kb_add_system` (name, issue prefix, optional `area`, which is the system group,
+monitoring panel, or because you named it) adds it by itself with `kb_add_system` (name, issue prefix, optional `areas`, the list of its system groups,
 reason) and `kb_add_host` (address and port, optional machine name and system, where it was found), and can write
 notes, facts and issues for it in the same conversation. What an agent in a workspace adds is in that workspace. `kb_add_host` also places a known host in a system. You are
 not asked, but told: a notification, the count on Systems until you open the view, and a record in the audit log; the

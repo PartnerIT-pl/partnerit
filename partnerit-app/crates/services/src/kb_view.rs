@@ -24,7 +24,7 @@
 //!   Systems by name; hosts by name inside a system. A host may be in several systems: it is listed under each system
 //!   in which it has a current fact (the facts belong to the host, so it has them in every one) or a note, and
 //!   `unassigned_hosts` holds the hosts that have no system.
-//!   `SystemEntry = {id, name, prefix, area|null, notes, document:DocInfo|null, switches:Switches, hosts:[HostEntry]}`
+//!   `SystemEntry = {id, name, prefix, areas:[string], notes, document:DocInfo|null, switches:Switches, hosts:[HostEntry]}`
 //!   (`hosts`: the described ones). `HostEntry = {host_id, short_id, machine_name|null, given_name|null, address|null,
 //!   system_ids:[uuid], facts, notes, last_collected|null, document:DocInfo|null, switches:Switches}`: `system_ids`
 //!   are all the systems of the host in placement order, the same in every entry of it; `facts` are the host's;
@@ -243,7 +243,8 @@ pub struct SystemEntry {
     pub id: String,
     pub name: String,
     pub prefix: String,
-    pub area: Option<String>,
+    /// The system groups, in the registry's order.
+    pub areas: Vec<String>,
     /// The workspace of the system as it is read now; `None` is "No workspace".
     pub workspace: Option<String>,
     pub notes: usize,
@@ -320,7 +321,7 @@ pub fn overview(registry: &Registry, kb: &Kb, settings: &Settings) -> Result<Ove
         systems.push(SystemEntry {
             name: shown(&s.name),
             prefix: s.prefix.clone(),
-            area: s.area.clone(),
+            areas: s.areas.clone(),
             workspace: places.system(&s.id),
             notes,
             document: doc_info(kb, &target)?,
@@ -995,8 +996,8 @@ mod tests {
     fn a_system_lists_only_the_facts_of_its_part_of_a_cluster() {
         use partnerit_feed::partnerit_kb::{AgentFactInput, Subject};
         let f = fixture();
-        let shop = f.registry.create_system("Shop", "shop", None, BY).unwrap();
-        let mail = f.registry.create_system("Mail", "mail", None, BY).unwrap();
+        let shop = f.registry.create_system("Shop", "shop", &[], BY).unwrap();
+        let mail = f.registry.create_system("Mail", "mail", &[], BY).unwrap();
         let seen = partnerit_feed::partnerit_systems::ClusterEvidence::new("https://k8s.example.test:6443", Some("00000000-0000-4000-8000-0000000fa4e1"), None).unwrap();
         let c = f.registry.create_cluster(&seen, "shared", None).unwrap();
         for (s, ns) in [(&shop, "shop-ns"), (&mail, "mail-ns")] {
@@ -1016,8 +1017,8 @@ mod tests {
         let a = host(&f.registry, 1, "web01");
         let b = host(&f.registry, 2, "db01");
         let c = host(&f.registry, 3, "empty01");
-        let shop = f.registry.create_system("Shop", "shop", Some("retail"), BY).unwrap();
-        let unused = f.registry.create_system("Unused", "unused", None, BY).unwrap();
+        let shop = f.registry.create_system("Shop", "shop", &["retail".to_string()], BY).unwrap();
+        let unused = f.registry.create_system("Unused", "unused", &[], BY).unwrap();
         f.registry.assign(&a.id, &shop.id).unwrap();
         f.registry.assign(&c.id, &shop.id).unwrap();
         f.kb.assign_host(&a.id, &shop.id).unwrap();
@@ -1028,7 +1029,7 @@ mod tests {
         let o = overview(&f.registry, &f.kb, &f.settings).unwrap();
         assert_eq!(o.systems.len(), 1, "a system without data is not listed: {:?}", o.systems.iter().map(|s| &s.name).collect::<Vec<_>>());
         let s = &o.systems[0];
-        assert_eq!((s.id.as_str(), s.prefix.as_str(), s.area.as_deref()), (shop.id.as_str(), "shop", Some("retail")));
+        assert_eq!((s.id.as_str(), s.prefix.as_str(), s.areas.as_slice()), (shop.id.as_str(), "shop", ["retail".to_string()].as_slice()));
         assert_eq!(s.hosts.len(), 1, "a host without data is not listed");
         assert_eq!(s.hosts[0].host_id, a.id);
         assert!(s.hosts[0].facts > 0 && s.hosts[0].last_collected.is_some());
@@ -1046,7 +1047,7 @@ mod tests {
         use partnerit_feed::partnerit_kb::{AgentFactInput, Subject};
         let f = fixture();
         let a = host(&f.registry, 1, "web01");
-        let shop = f.registry.create_system("Shop", "shop", None, BY).unwrap();
+        let shop = f.registry.create_system("Shop", "shop", &[], BY).unwrap();
         f.registry.assign(&a.id, &shop.id).unwrap();
         f.kb.assign_host(&a.id, &shop.id).unwrap();
         collect(&f.kb, &f.registry.host(&a.id).unwrap());
@@ -1155,7 +1156,7 @@ mod tests {
     fn the_notes_are_listed_oldest_first_with_their_author() {
         let f = fixture();
         let a = host(&f.registry, 1, "web01");
-        let shop = f.registry.create_system("Shop", "shop", None, BY).unwrap();
+        let shop = f.registry.create_system("Shop", "shop", &[], BY).unwrap();
         f.kb.add_note(&Target::host(&a.id).unwrap(), None, &note("First.")).unwrap();
         f.kb.add_note(&Target::host(&a.id).unwrap(), None, &note("Second.")).unwrap();
         f.kb.add_note(&Target::system(&shop.id).unwrap(), None, &note("About the system.")).unwrap();
@@ -1175,9 +1176,9 @@ mod tests {
     fn the_notes_of_a_host_in_two_systems_come_with_or_without_a_system() {
         let f = fixture();
         let a = host(&f.registry, 1, "web01");
-        let shop = f.registry.create_system("Shop", "shop", None, BY).unwrap();
-        let billing = f.registry.create_system("Billing", "billing", None, BY).unwrap();
-        let left = f.registry.create_system("Left", "left", None, BY).unwrap();
+        let shop = f.registry.create_system("Shop", "shop", &[], BY).unwrap();
+        let billing = f.registry.create_system("Billing", "billing", &[], BY).unwrap();
+        let left = f.registry.create_system("Left", "left", &[], BY).unwrap();
         let t = Target::host(&a.id).unwrap();
         f.kb.add_note(&t, None, &note("Unplaced.")).unwrap();
         for s in [&shop, &billing, &left] {
@@ -1223,9 +1224,9 @@ mod tests {
     fn a_host_in_two_systems_is_listed_under_each_with_its_notes_there() {
         let f = fixture();
         let a = host(&f.registry, 1, "web01");
-        let shop = f.registry.create_system("Shop", "shop", None, BY).unwrap();
-        let billing = f.registry.create_system("Billing", "billing", None, BY).unwrap();
-        let empty = f.registry.create_system("Empty", "empty", None, BY).unwrap();
+        let shop = f.registry.create_system("Shop", "shop", &[], BY).unwrap();
+        let billing = f.registry.create_system("Billing", "billing", &[], BY).unwrap();
+        let empty = f.registry.create_system("Empty", "empty", &[], BY).unwrap();
         f.registry.assign(&a.id, &shop.id).unwrap();
         f.registry.assign(&a.id, &billing.id).unwrap();
         f.registry.assign(&a.id, &empty.id).unwrap();
@@ -1293,7 +1294,7 @@ mod tests {
         let f = fixture();
         let a = host(&f.registry, 1, "web01");
         let b = host(&f.registry, 2, "db01");
-        let shop = f.registry.create_system("Shop", "shop", None, BY).unwrap();
+        let shop = f.registry.create_system("Shop", "shop", &[], BY).unwrap();
         f.registry.assign(&a.id, &shop.id).unwrap();
 
         let v = settings_get(&f.registry, &f.settings, "system", &shop.id).unwrap();
@@ -1328,9 +1329,9 @@ mod tests {
     fn the_switches_of_a_host_in_two_systems_are_the_union_with_their_sources() {
         let f = fixture();
         let a = host(&f.registry, 1, "web01");
-        let shop = f.registry.create_system("Shop", "shop", None, BY).unwrap();
-        let billing = f.registry.create_system("Billing", "billing", None, BY).unwrap();
-        let quiet = f.registry.create_system("Quiet", "quiet", None, BY).unwrap();
+        let shop = f.registry.create_system("Shop", "shop", &[], BY).unwrap();
+        let billing = f.registry.create_system("Billing", "billing", &[], BY).unwrap();
+        let quiet = f.registry.create_system("Quiet", "quiet", &[], BY).unwrap();
         for s in [&shop, &billing, &quiet] {
             f.registry.assign(&a.id, &s.id).unwrap();
         }
@@ -1365,7 +1366,7 @@ mod tests {
     #[test]
     fn a_bad_list_of_collectors_is_refused_and_nothing_is_written() {
         let f = fixture();
-        let shop = f.registry.create_system("Shop", "shop", None, BY).unwrap();
+        let shop = f.registry.create_system("Shop", "shop", &[], BY).unwrap();
         for bad in [vec![String::new()], vec!["x".repeat(101)], (0..201).map(|i| format!("c{i}")).collect(), vec!["a\nb".into()]] {
             assert_eq!(settings_set(&f.registry, &f.settings, "system", &shop.id, bad, true).unwrap_err().code, "kb_invalid");
         }
@@ -1377,7 +1378,7 @@ mod tests {
     fn the_changes_of_the_list_become_one_event() {
         let f = fixture();
         let a = host(&f.registry, 1, "web01");
-        let shop = f.registry.create_system("Shop", "shop", None, BY).unwrap();
+        let shop = f.registry.create_system("Shop", "shop", &[], BY).unwrap();
         f.registry.assign(&a.id, &shop.id).unwrap();
         let before = f.kb.last_change();
         f.kb.assign_host(&a.id, &shop.id).unwrap();

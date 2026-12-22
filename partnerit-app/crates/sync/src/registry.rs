@@ -8,7 +8,7 @@
 //!   the kinds are `ssh-host-key`, `rdp-certificate` (a machine), `k8s-cluster` (a cluster) and `cloud-account` (a cloud account); a
 //!   fingerprint finds only a record of its own kind. A cluster whose UID could not be read has none: it is asked about with
 //!   {"v":1,"cluster":{"address":"api.example.test:6443","authority":"SHA256:..."}} (both together; an address alone decides nothing)
-//! 200 {"v":1,"systems":[{"system_id","name","prefix","area","collision",
+//! 200 {"v":1,"systems":[{"system_id","name","prefix","areas","collision",
 //!       "hosts":[{"host_id","record_kind","provider","machine_name","same_machine_name","matched":[{"kind","value"}],"matched_by",
 //!                 "last_seen_at","last_seen_by":{"user":{"id","name"},"device":{"id","name"}}}]}]}
 //!   `record_kind` is `host`, `cluster` or `cloud_account`; `matched_by` is `fingerprint` or `address_and_authority` (a candidate: the
@@ -16,7 +16,7 @@
 //! (an older server sends neither field: a record is then a machine matched by fingerprint).
 //!
 //! GET /api/sync/registry/systems/<system id>?page=1&limit=500&notes_page=1&notes_limit=20&agent_facts_page=1&agent_facts_limit=50
-//! 200 {"v":1,"system":{"system_id","name","prefix","area","collision","first_seen_at","last_seen_at"},
+//! 200 {"v":1,"system":{"system_id","name","prefix","areas","collision","first_seen_at","last_seen_at"},
 //!      "hosts":[{"host_id","machine_name","addresses":["host:port"],"fingerprints":[{"kind","algorithm","value"}],"last_seen_at",
 //!                "reachable_from":[{"instance","host","account","last_connected_at"}]}],
 //!      "facts":{"items":[{"fact_id","host_id","key","value","collector","command","collected_at","confidence",
@@ -128,8 +128,9 @@ pub struct RemoteSystem {
     pub name: Option<String>,
     #[serde(default)]
     pub prefix: Option<String>,
+    /// The system groups, in the order the system lists them.
     #[serde(default)]
-    pub area: Option<String>,
+    pub areas: Vec<String>,
     /// Another system of the organisation holds the same host or uses the same prefix (see the server's registry).
     #[serde(default)]
     pub collision: bool,
@@ -152,7 +153,7 @@ pub struct SystemHeader {
     #[serde(default)]
     pub prefix: Option<String>,
     #[serde(default)]
-    pub area: Option<String>,
+    pub areas: Vec<String>,
     #[serde(default)]
     pub collision: bool,
     #[serde(default)]

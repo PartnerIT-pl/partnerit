@@ -206,7 +206,7 @@ export async function registryOf(db: Db, systemIds: string[]) {
   return (id: string) => {
     const r = byId.get(id)
     // `workspace`: where the system is shown, as the tree resolves the identifier it was given (a deleted workspace is replaced by the one above it).
-    return { name: r?.name ?? null, prefix: r?.prefix ?? null, area: r?.area ?? null, workspace: workspace(r?.workspaceId ?? null), collision: collided(collisions.get(id)) }
+    return { name: r?.name ?? null, prefix: r?.prefix ?? null, areas: r?.areas ?? [], workspace: workspace(r?.workspaceId ?? null), collision: collided(collisions.get(id)) }
   }
 }
 
@@ -374,7 +374,7 @@ export async function lookup(db: Db, request: ReturnType<typeof parseLookup>) {
         system_id: id,
         name: s?.name ?? null,
         prefix: s?.prefix ?? null,
-        area: s?.area ?? null,
+        areas: s?.areas ?? [],
         // Where the system is shown: equal prefixes may stand side by side in different workspaces.
         workspace: workspaceOf(s?.workspaceId ?? null),
         collision: collided(collisions.get(id)),
@@ -481,7 +481,7 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
       system_id: systemId,
       name: reg?.name ?? null,
       prefix: reg?.prefix ?? null,
-      area: reg?.area ?? null,
+      areas: reg?.areas ?? [],
       workspace: (await effectiveOf(db, [reg?.workspaceId ?? null]))(reg?.workspaceId ?? null),
       collision: collided(collisions.get(systemId)),
       first_seen_at: iso(reg?.firstSeenAt ?? kb?.firstSeenAt),
@@ -593,7 +593,7 @@ export async function listRegistry(scope: Scope, query: Query) {
         system_id: r.systemId,
         name: r.name,
         prefix: r.prefix,
-        area: r.area,
+        areas: r.areas,
         // The workspace the system is shown in (an identifier of GET /api/manager/knowledge/workspaces), or null.
         workspace: workspaceOf(r.workspaceId),
         adopted: r.adopted,

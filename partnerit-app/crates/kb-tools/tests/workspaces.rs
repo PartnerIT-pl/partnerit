@@ -147,10 +147,10 @@ impl Two {
         let a = w.systems.create_workspace("Alpha", None, user).unwrap();
         let b = w.systems.create_workspace("Bravomk", None, user).unwrap();
         // `mixed` is a group with a system of each workspace, `own` one of the agent's workspace alone.
-        let alpha = w.systems.create_system("Alpha shop", "alpha", Some("mixed"), user).unwrap();
-        let own = w.systems.create_system("Alpha mail", "alpham", Some("own"), user).unwrap();
-        let bravo = w.systems.create_system("Bravomk bank", "bravomk", Some("mixed"), user).unwrap();
-        let nowhere = w.systems.create_system("Nomark depot", "nomark", None, user).unwrap();
+        let alpha = w.systems.create_system("Alpha shop", "alpha", &["mixed".to_string()], user).unwrap();
+        let own = w.systems.create_system("Alpha mail", "alpham", &["own".to_string()], user).unwrap();
+        let bravo = w.systems.create_system("Bravomk bank", "bravomk", &["mixed".to_string()], user).unwrap();
+        let nowhere = w.systems.create_system("Nomark depot", "nomark", &[], user).unwrap();
         for (s, ws) in [(&alpha, &a), (&own, &a), (&bravo, &b)] {
             w.systems.set_system_workspace(&s.id, Some(&ws.id)).unwrap();
         }
@@ -337,7 +337,7 @@ async fn no_registry_tool_tells_what_is_outside_the_workspace() {
         ("kb_set_scope", json!({"system": "alpha", "account": "X", "regions": ["eu-central-1"], "how": HOW}), absent, "bravomk-account".into()),
         ("kb_add_host", json!({"address": "192.0.2.40", "port": 22, "system": "X", "how": HOW}), absent, "bravomk".into()),
         ("kb_add_host", json!({"host": "X", "system": "alpha", "how": HOW}), absent_id, t.db.id.clone()),
-        ("kb_add_system", json!({"name": "Alpha third", "prefix": "alphat", "area": "X", "why": HOW}), absent, "mixed".into()),
+        ("kb_add_system", json!({"name": "Alpha third", "prefix": "alphat", "areas": ["X"], "why": HOW}), absent, "mixed".into()),
         ("bd", json!({"system": "X", "args": ["list"]}), absent, "bravomk".into()),
         ("bd", json!({"system": "area:X", "args": ["list"]}), absent, "mixed".into()),
         ("bd", json!({"system": "alpha", "args": ["list"], "host": "X"}), "0000dead", t.db.short_id()),
@@ -583,4 +583,27 @@ async fn the_digest_after_a_connect_stays_inside() {
     assert!(k["not_in_your_workspace"].is_string() && k["host"] == json!(id), "{k}");
     t.clean("the digest of a permitted host", &k.to_string());
     let _ = (&t.nowhere, &t.w.kb);
+}
+
+/// `kb_add_system` takes a list of groups (not one string); every one must be wholly in the workspace, and the
+/// old `area` is refused rather than ignored (by the tool layer, which names `areas`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_system_is_added_in_several_groups_each_wholly_in_the_workspace() {
+    let t = Two::new(None).await;
+    let me = inside();
+    let before = t.w.systems.systems().len();
+    t.refused(&me, "kb_add_system", json!({"name": "Alpha five", "prefix": "alphaf", "areas": ["own", "mixed"], "why": HOW}), "unknown_area").await;
+    let (text, e) = t.call(&me, "kb_add_system", json!({"name": "Alpha five", "prefix": "alphaf", "area": "own", "why": HOW})).await;
+    assert!(e && text.contains("`areas`"), "the old parameter is refused and the new one named: {text}");
+    t.refused(&me, "kb_add_system", json!({"name": "Alpha five", "prefix": "alphaf", "areas": [5], "why": HOW}), "usage").await;
+    assert_eq!(t.w.systems.systems().len(), before, "a refusal creates nothing");
+    let (text, e) = t.call(&me, "kb_add_system", json!({"name": "Alpha five", "prefix": "alphaf", "areas": "own", "why": HOW})).await;
+    assert!(e && text.contains("array"), "one string is refused as not a list: {text}");
+    let v = t.ok(&me, "kb_add_system", json!({"name": "Alpha five", "prefix": "alphaf", "areas": ["own"], "why": HOW})).await;
+    assert_eq!(v["areas"], json!(["own"]), "{v}");
+    // Without a workspace every group may be named, and a system may be in several.
+    let v = t.ok(&free(), "kb_add_system", json!({"name": "Shared six", "prefix": "shareds", "areas": ["own", "mixed", "own"], "why": HOW})).await;
+    assert_eq!(v["areas"], json!(["own", "mixed"]), "{v}");
+    // `own` now has a system outside the workspace: the group is no longer wholly inside.
+    t.refused(&me, "kb_add_system", json!({"name": "Alpha seven", "prefix": "alphas", "areas": ["own"], "why": HOW}), "unknown_area").await;
 }

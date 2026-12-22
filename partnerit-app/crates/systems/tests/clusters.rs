@@ -174,8 +174,8 @@ fn a_server_address_is_reduced_and_refused_without_repeating_it() {
 fn a_placement_has_a_scope_that_agents_only_extend() {
     let (_d, r) = registry();
     let c = cluster(&r, &ev(SERVER, Some(UID_A), None), "shared");
-    let shop = r.create_system("Example shop", "shop", None, "user-fake").unwrap().id;
-    let mail = r.create_system("Example mail", "mail", None, "user-fake").unwrap().id;
+    let shop = r.create_system("Example shop", "shop", &[], "user-fake").unwrap().id;
+    let mail = r.create_system("Example mail", "mail", &[], "user-fake").unwrap().id;
     let ns = |l: &[&str]| PlacementScope::namespaces(l.iter().copied());
     assert!(r.place(&c.id, &shop, &ns(&["shop-web", "shop-db", "shop-web"])).unwrap());
     assert!(!r.place(&c.id, &shop, &ns(&["other"])).unwrap(), "placed already");
@@ -200,7 +200,7 @@ fn a_placement_has_a_scope_that_agents_only_extend() {
 fn an_accounts_scope_is_regions_and_tags() {
     let (_d, r) = registry();
     let a = account(&r, "000000000001", "shared");
-    let shop = r.create_system("Example shop", "shop", None, "user-fake").unwrap().id;
+    let shop = r.create_system("Example shop", "shop", &[], "user-fake").unwrap().id;
     let scope = |regions: &[&str], tags: &[(&str, &str)]| PlacementScope { regions: regions.iter().map(|s| s.to_string()).collect(), tags: tags.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Default::default() };
     r.place(&a.id, &shop, &scope(&["eu-central-1"], &[("project", "shop")])).unwrap();
     assert!(matches!(r.extend_scope(&a.id, &shop, &scope(&["eu-west-1"], &[])).unwrap(), ScopeChange::Extended(s) if s.regions.len() == 2));
@@ -212,7 +212,7 @@ fn an_accounts_scope_is_regions_and_tags() {
 #[test]
 fn a_scope_belongs_to_its_kind_has_well_formed_names_and_holds_no_secret() {
     let (_d, r) = registry();
-    let shop = r.create_system("Example shop", "shop", None, "user-fake").unwrap().id;
+    let shop = r.create_system("Example shop", "shop", &[], "user-fake").unwrap().id;
     let c = cluster(&r, &ev(SERVER, Some(UID_A), None), "c");
     let a = account(&r, "000000000001", "a");
     let h = machine(&r, "web.example", "web", "k1");
@@ -237,7 +237,7 @@ fn a_scope_belongs_to_its_kind_has_well_formed_names_and_holds_no_secret() {
 #[test]
 fn a_scope_has_no_limit_on_how_many_namespaces_regions_and_tags_it_names() {
     let (_d, r) = registry();
-    let shop = r.create_system("Example shop", "shop", None, "user-fake").unwrap().id;
+    let shop = r.create_system("Example shop", "shop", &[], "user-fake").unwrap().id;
     let c = cluster(&r, &ev(SERVER, Some(UID_A), None), "c");
     let a = account(&r, "000000000001", "a");
     r.place(&c.id, &shop, &PlacementScope::namespaces((0..60).map(|i| format!("ns-{i:02}")))).unwrap();
@@ -257,8 +257,8 @@ fn a_scope_has_no_limit_on_how_many_namespaces_regions_and_tags_it_names() {
 fn only_the_persons_mark_counts_as_production() {
     let (_d, r) = registry();
     let c = cluster(&r, &ev(SERVER, Some(UID_A), None), "shop-prod2");
-    let shop = r.create_system("Example shop", "shop", None, "user-fake").unwrap().id;
-    let mail = r.create_system("Example mail", "mail", None, "user-fake").unwrap().id;
+    let shop = r.create_system("Example shop", "shop", &[], "user-fake").unwrap().id;
+    let mail = r.create_system("Example mail", "mail", &[], "user-fake").unwrap().id;
     assert_eq!(c.production, Some(ProductionMark::Suggested));
     r.place(&c.id, &shop, &PlacementScope::namespaces(["shop-production"])).unwrap();
     r.place(&c.id, &mail, &PlacementScope::namespaces(["mail-non-prod", "product"])).unwrap();
@@ -327,7 +327,7 @@ fn joining_two_records_of_one_cluster_keeps_hints_scopes_and_marks() {
     let (_d, r) = registry();
     let a = cluster(&r, &ev(SERVER, Some(UID_A), Some(CA_1)), "a");
     let b = r.create_cluster(&ev(MOVED, Some(UID_B), Some(CA_2)), "b", Some(Provider::Aws)).unwrap();
-    let [both, whole, only_b] = ["both", "whole", "onlyb"].map(|p| r.create_system(&format!("Example {p}"), p, None, "user-fake").unwrap().id);
+    let [both, whole, only_b] = ["both", "whole", "onlyb"].map(|p| r.create_system(&format!("Example {p}"), p, &[], "user-fake").unwrap().id);
     let ns = |l: &[&str]| PlacementScope::namespaces(l.iter().copied());
     r.place(&a.id, &both, &ns(&["x"])).unwrap();
     r.place(&b.id, &both, &ns(&["y"])).unwrap();
@@ -349,7 +349,7 @@ fn joining_two_records_of_one_cluster_keeps_hints_scopes_and_marks() {
 fn a_person_deletes_a_cluster_or_an_account_and_not_a_machine() {
     let (_d, r) = registry();
     let c = cluster(&r, &ev(SERVER, Some(UID_A), Some(CA_1)), "shop");
-    let sys = r.create_system("Shop", "shop", None, "alice.example").unwrap();
+    let sys = r.create_system("Shop", "shop", &[], "alice.example").unwrap();
     assert!(r.place(&c.id, &sys.id, &PlacementScope::namespaces(["shop"])).unwrap());
     let before = r.last_change();
     let done = r.delete_target(&c.id, "alice.example").unwrap();

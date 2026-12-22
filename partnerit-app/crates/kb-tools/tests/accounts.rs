@@ -73,8 +73,8 @@ fn aws_commands(w: &World) -> Vec<String> {
 /// and `other` (tag Project=other-example, region eu-west-1).
 async fn linked_account() -> (World, Host) {
     let w = aws_world().await;
-    w.systems.create_system("Web shop", "shop", None, "person").unwrap();
-    w.systems.create_system("Other", "other", None, "person").unwrap();
+    w.systems.create_system("Web shop", "shop", &[], "person").unwrap();
+    w.systems.create_system("Other", "other", &[], "person").unwrap();
     let a = w.ok("kb_add_cloud_account", json!({"profile": "shop-sso", "system": "shop", "regions": ["eu-central-1"], "tags": {"Project": "shop-example"}, "how": "the deploy repository"})).await;
     let record = w.systems.host(a["account"].as_str().unwrap()).unwrap();
     w.ok("kb_set_scope", json!({"system": "other", "account": "shop-prod", "regions": ["eu-west-1"], "tags": {"Project": "other-example"}, "how": "the user said so"})).await;
@@ -94,7 +94,7 @@ async fn an_agent_adds_an_account_and_the_next_one_finds_it_in_its_instructions(
     assert!(text.contains("3 AWS profiles are not linked") && text.contains("kb_add_cloud_account") && text.len() < 600, "{text}");
 
     // Refusals that need no AWS: nothing is contacted or recorded.
-    w.systems.create_system("Web shop", "shop", None, "person").unwrap();
+    w.systems.create_system("Web shop", "shop", &[], "person").unwrap();
     let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
     for (args, code) in [
         (json!({"profile": "shop-sso", "system": "shop", "how": "x"}), "scope_required"),
@@ -184,7 +184,7 @@ async fn a_scope_of_an_account_only_grows() {
         // A refusal says what was wrong, that nothing was changed, and what to do.
         assert!(text.len() > 80 && text.to_lowercase().contains("nothing was") || code == "usage" && text.len() > 60, "{code}: {text}");
     }
-    w.systems.create_system("Third", "third", None, "person").unwrap();
+    w.systems.create_system("Third", "third", &[], "person").unwrap();
     w.refused("kb_set_scope", json!({"system": "third", "account": "shop-prod", "whole_account": true, "how": "x"}), "shared_account").await;
     assert!(aws_commands(&w).len() == 2, "only the link contacted AWS");
 }
@@ -292,7 +292,7 @@ async fn a_scope_of_an_account_has_no_limit_on_regions_and_tags() {
     let r = w.ok("kb_set_scope", json!({"system": "shop", "account": a.short_id(), "regions": regions, "how": "a manifest"})).await;
     assert!(r["systems"][0]["regions"].as_array().unwrap().len() >= 13, "{r}");
     // Tags would narrow the scope the system has (it has regions only), so they go to a system that has none yet.
-    w.systems.create_system("Wide", "wide", None, "person").unwrap();
+    w.systems.create_system("Wide", "wide", &[], "person").unwrap();
     let r = w.ok("kb_set_scope", json!({"system": "wide", "account": a.short_id(), "regions": regions, "tags": tags, "how": "a manifest"})).await;
     let scope = w.systems.host(&a.id).unwrap().scope(&w.systems.systems().into_iter().find(|s| s.prefix == "wide").unwrap().id);
     assert_eq!((scope.regions.len(), scope.tags.len()), (12, 25), "{r}");

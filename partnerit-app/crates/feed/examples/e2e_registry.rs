@@ -90,7 +90,7 @@ fn main() {
     match command.as_str() {
         "station-a" => {
             let host = observe(&registry);
-            let system = registry.create_system("Billing", "bil", Some("finance"), "user-a").expect("system");
+            let system = registry.create_system("Billing", "bil", &["finance".to_string()], "user-a").expect("system");
             registry.assign(&host.id, &system.id).expect("assign");
             let fixtures = std::path::PathBuf::from(arg(&args, "kb-fixtures"));
             for c in partnerit_feed::partnerit_kb::collectors().iter().filter(|c| c.platform == Platform::Linux) {
@@ -111,7 +111,7 @@ fn main() {
             let host = observe(&registry);
             println!("host={}", host.id);
             // B's host is in a system of its own before it asks the server (the new rule: attaching adds a placement).
-            let own = registry.create_system("Operations", "ops", None, "user-b").expect("own system");
+            let own = registry.create_system("Operations", "ops", &[], "user-b").expect("own system");
             registry.assign(&host.id, &own.id).expect("assign to the own system");
             println!("own_system={}", own.id);
             let client = RegistryClient::new(&server, partnerit_feed::REMOTE_TIMEOUT).expect("client");
@@ -126,7 +126,7 @@ fn main() {
             println!("lookup=known");
             println!("candidates={}", systems.len());
             let s = &systems[0];
-            println!("candidate={} name={} prefix={} area={}", s.system_id, s.name.clone().unwrap_or_default(), s.prefix.clone().unwrap_or_default(), s.area.clone().unwrap_or_default());
+            println!("candidate={} name={} prefix={} areas={}", s.system_id, s.name.clone().unwrap_or_default(), s.prefix.clone().unwrap_or_default(), s.areas.join(","));
             println!("candidate_placed={} candidate_collision={}", s.placed, s.collision);
             let report = partnerit_feed::attach_host(&client, &tokens, &registry, &kb, &host.id, &s.system_id, "user-b").expect("attach");
             println!("created={} facts_added={} notes_added={} secrets={}", report.created, report.import.facts_added, report.import.notes_added, report.import.secrets.len());

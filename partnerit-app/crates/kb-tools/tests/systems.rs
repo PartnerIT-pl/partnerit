@@ -59,9 +59,9 @@ async fn kb_note_names_the_system_of_a_host_in_several() {
         o => panic!("{o:?}"),
     };
     let (a, b, c) = (
-        systems.create_system("System A", "sysa", None, "partnerit-test-user").unwrap(),
-        systems.create_system("System B", "sysb", None, "partnerit-test-user").unwrap(),
-        systems.create_system("System C", "sysc", None, "partnerit-test-user").unwrap(),
+        systems.create_system("System A", "sysa", &[], "partnerit-test-user").unwrap(),
+        systems.create_system("System B", "sysb", &[], "partnerit-test-user").unwrap(),
+        systems.create_system("System C", "sysc", &[], "partnerit-test-user").unwrap(),
     );
     let call = |args: Value| {
         let host = host.clone();
@@ -160,8 +160,8 @@ async fn a_host_in_several_systems_gets_a_digest_per_system_and_its_own_switches
     assert!(k["digest"].as_str().unwrap().contains("Nothing is known yet") && k["assignment"].is_string() && k.get("system").is_none(), "{k}");
 
     // Placed in two systems.
-    let a = systems.create_system("System A", "sysa", None, "partnerit-test-user").unwrap();
-    let b = systems.create_system("System B", "sysb", None, "partnerit-test-user").unwrap();
+    let a = systems.create_system("System A", "sysa", &[], "partnerit-test-user").unwrap();
+    let b = systems.create_system("System B", "sysb", &[], "partnerit-test-user").unwrap();
     systems.assign(&host_id, &a.id).unwrap();
     systems.assign(&host_id, &b.id).unwrap();
 
@@ -221,8 +221,8 @@ async fn a_host_in_several_systems_gets_a_digest_per_system_and_its_own_switches
     assert!(k["collection"].as_str().unwrap().contains("system sysa") && k.get("instruction").is_none(), "{k}");
 
     // A fourth system: only the first three carry their digest; the others are listed with a pointer to kb_system.
-    let c = systems.create_system("System C", "sysc", None, "partnerit-test-user").unwrap();
-    let d = systems.create_system("System D", "sysd", None, "partnerit-test-user").unwrap();
+    let c = systems.create_system("System C", "sysc", &[], "partnerit-test-user").unwrap();
+    let d = systems.create_system("System D", "sysd", &[], "partnerit-test-user").unwrap();
     systems.assign(&host_id, &c.id).unwrap();
     systems.assign(&host_id, &d.id).unwrap();
     let v = m.connect(&caller.conversation, target(), None, false, None).await.unwrap();

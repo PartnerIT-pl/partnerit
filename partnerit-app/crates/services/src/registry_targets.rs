@@ -285,7 +285,7 @@ mod tests {
         use partnerit_feed::partnerit_systems::{AccountEvidence, ClusterEvidence, Provider, Registry};
         let dir = tempfile::tempdir().unwrap();
         let registry = Registry::open(&dir.path().join("systems")).unwrap();
-        let system = registry.create_system("Shop", "shop", None, "alice.example").unwrap();
+        let system = registry.create_system("Shop", "shop", &[], "alice.example").unwrap();
         let cluster = registry.create_cluster(&ClusterEvidence::new("https://api.example.test:6443", Some("00000000-0000-4000-8000-0000000fa4e1"), None).unwrap(), "prod-eu", None).unwrap();
         let account = match registry.add_account(&AccountEvidence::new(Provider::Aws, "aws", "123456789012").unwrap(), "shop-prod", None).unwrap() {
             partnerit_feed::partnerit_systems::AccountAddition::Created(h) => h,
@@ -297,7 +297,7 @@ mod tests {
             assert!(registry.host(&record.id).unwrap().systems.is_empty(), "nothing was placed");
         }
         // The same call for a name that makes a system for a cluster is refused as well, before the system exists.
-        assert_eq!(crate::registry::system_create(&registry, None, &cluster.id, "New", "new1", None, "alice.example").unwrap_err().code, "registry_scope_required");
+        assert_eq!(crate::registry::system_create(&registry, None, &cluster.id, "New", "new1", &[], "alice.example").unwrap_err().code, "registry_scope_required");
     }
 
     #[test]

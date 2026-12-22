@@ -145,8 +145,8 @@ pub(crate) async fn cmd_kb_cases(o: Opts) -> R<()> {
     cases.call("search-note-b", &b, "kb_search", json!({"query": "answers SSH"})).await;
     // A host in two systems (epic job-1tm): the user places it in a second one; a note then names its system.
     if let Some(h) = &host {
-        let second = beads.systems.create_system("Second test system", SECOND_PREFIX, None, "user-test-driver")?;
-        beads.systems.create_system("Third test system", THIRD_PREFIX, None, "user-test-driver")?;
+        let second = beads.systems.create_system("Second test system", SECOND_PREFIX, &[], "user-test-driver")?;
+        beads.systems.create_system("Third test system", THIRD_PREFIX, &[], "user-test-driver")?;
         beads.systems.assign(&h.id, &second.id)?;
         cases.note("second-system", json!({"host": h.id, "systems": [beads.system_id, second.id], "prefixes": [TEST_PREFIX, SECOND_PREFIX]}));
         let note = |system: Option<&str>, text: &str| {

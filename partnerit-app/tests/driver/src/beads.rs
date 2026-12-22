@@ -84,7 +84,7 @@ impl BeadsLayer {
         let systems = Arc::new(Registry::open(&reg_dir)?);
         let system = match systems.systems().into_iter().find(|s| s.prefix == TEST_PREFIX) {
             Some(s) => s,
-            None => systems.create_system(TEST_NAME, TEST_PREFIX, None, "user-test-driver")?,
+            None => systems.create_system(TEST_NAME, TEST_PREFIX, &[], "user-test-driver")?,
         };
         partnerit_beads::tool::register_tools(app.host.registry(), beads.clone(), partnerit_systems::AgentRegistry::new(systems.clone()), app.audit.clone(), Some("user-test-driver".into()))
             .map_err(|e| format!("register the bd tool: {e}"))?;

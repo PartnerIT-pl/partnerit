@@ -20,7 +20,8 @@ export interface Candidate {
   system_id: string
   name: string | null
   prefix: string | null
-  area: string | null
+  /** The system groups (areas), in the system's order. */
+  areas: string[]
   /** Another system uses this prefix. (The same machine in another system is information, not a collision.) */
   collision: boolean
   /** This workstation has the system already. */
@@ -113,7 +114,8 @@ export interface SystemHead {
   id: string
   name: string
   prefix: string
-  area: string | null
+  /** The system groups (areas), in the order the person gave them; `[]`: none. */
+  areas: string[]
   created_at: string
   created_by: string
   added_by_agent?: AddedByAgent | null
@@ -171,7 +173,7 @@ export interface AttachReport {
   /** The system was added to this workstation now (false: it was here already). */
   created: boolean
   /** Fields of the local system that differ from the server's and were kept. */
-  differs: ('name' | 'prefix' | 'area')[]
+  differs: ('name' | 'prefix' | 'areas')[]
   matched_hosts: string[]
   unreadable_values: number
   import: ImportReport
@@ -222,7 +224,7 @@ export interface SystemEntry {
   id: string
   name: string
   prefix: string
-  area: string | null
+  areas: string[]
   notes: number
   document: DocInfo | null
   switches: SwitchSummary
@@ -462,8 +464,8 @@ export interface SystemChange {
   system: string
   name?: string
   prefix?: string
-  /** `''`: no area. */
-  area?: string
+  /** The whole new list of system groups (trimmed, repeats dropped, at most 16); `[]`: in no group; absent: unchanged. */
+  areas?: string[]
 }
 
 /** Whether the prefix can change: `issues` (the system has an issue database, whose issues carry `issues_prefix`) or
@@ -524,8 +526,10 @@ export const kbApi = {
   hostsObserved: () => invoke<LookupView[]>('registry_hosts_observed'),
   /** The latest systems agents created in this login, read after a gap as the hosts are. */
   systemsObserved: () => invoke<SystemHead[]>('registry_systems_observed'),
-  systemCreate: (hostId: string, name: string, prefix: string, area: string | null) =>
-    invoke<Placement>('registry_system_create', { hostId, name, prefix, area }),
+  /** `areas`: the system groups (`[]`: none). Errors: `registry_invalid` (`data.field`: `area identifier` for one wrong
+   *  group, `areas` for more than 16). */
+  systemCreate: (hostId: string, name: string, prefix: string, areas: string[]) =>
+    invoke<Placement>('registry_system_create', { hostId, name, prefix, areas }),
   hostAssign: (hostId: string, systemId: string) => invoke<Placement>('registry_host_assign', { hostId, systemId }),
   hostUnassign: (hostId: string, systemId: string) => invoke<Placement>('registry_host_unassign', { hostId, systemId }),
   /** Deletes a system for good (job-8nok): its hosts leave it first, then its knowledge base and its issue database go,
@@ -533,8 +537,9 @@ export const kbApi = {
    *  (`system_name_mismatch`), a system it does not know (`system_not_found`), and the delete while an issue command of
    *  the core runs on the system's issue database (`system_busy`; nothing was deleted). */
   systemDelete: (system: string, confirmName: string) => invoke<SystemDeleted>('registry_system_delete', { system, confirmName }),
-  /** Errors: `registry_invalid` (`data.field`), `registry_prefix_taken`. */
-  systemAdd: (name: string, prefix: string, area: string | null, another = false) => invoke<SystemAdded>('registry_system_add', { name, prefix, area, another }),
+  /** `areas`: the system groups (`[]`: none). Errors: `registry_invalid` (`data.field`: `area identifier` for one wrong
+   *  group, `areas` for more than 16), `registry_prefix_taken`. */
+  systemAdd: (name: string, prefix: string, areas: string[], another = false) => invoke<SystemAdded>('registry_system_add', { name, prefix, areas, another }),
   systemEditInfo: (system: string) => invoke<SystemEditInfo>('registry_system_edit_info', { system }),
   /** Errors: `system_not_found`, `registry_invalid`, `registry_prefix_taken`, `system_prefix_fixed` (`data.reason`:
    *  `unknown`), `system_prefix_rename_failed` (nothing changed). `issues_renamed`: how many issues got a new identifier. */

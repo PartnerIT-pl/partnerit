@@ -1715,7 +1715,7 @@
       "field": {
         "name": "nazwa",
         "prefix": "prefiks",
-        "area": "grupa systemów"
+        "areas": "grupy systemów"
       },
       "imported": "Pobrane z serwera",
       "factsAdded": "Dodane fakty",

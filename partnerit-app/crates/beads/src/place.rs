@@ -2,7 +2,7 @@
 //! person's commands of the window, in one place.
 //!
 //! A system's database takes the hosts of that system; the database of an area (a system group) takes the hosts of the
-//! systems that are in it; the general database takes every host, as it always has, because an unplaced host has nowhere
+//! systems that have it among their areas; the general database takes every host, as it always has, because an unplaced host has nowhere
 //! else to go.
 
 use partnerit_systems::{Host, System};
@@ -14,7 +14,7 @@ pub fn systems_of<'a>(all: &'a [System], target: &Target) -> Vec<&'a System> {
     match target {
         Target::General => Vec::new(),
         Target::System(id) => all.iter().filter(|s| s.id == *id).collect(),
-        Target::Area(area) => all.iter().filter(|s| s.area.as_deref() == Some(area.as_str())).collect(),
+        Target::Area(area) => all.iter().filter(|s| s.areas.iter().any(|a| a == area)).collect(),
     }
 }
 

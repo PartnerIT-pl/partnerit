@@ -348,7 +348,7 @@ mod tests {
             o => panic!("{o:?}"),
         };
         let system = "5e5e5e5e-0000-4000-8000-000000000001";
-        registry.adopt_system(system, "Billing", "bil", None, "user-a").unwrap();
+        registry.adopt_system(system, "Billing", "bil", &[], "user-a").unwrap();
         registry.assign(&host.id, system).unwrap();
         // Nothing listens on port 9 of the loopback.
         let client = RegistryClient::new("http://127.0.0.1:9", Duration::from_millis(500)).unwrap();
@@ -399,7 +399,7 @@ mod tests {
         let registry = Registry::open(&dir.path().join("systems")).unwrap();
         let kb = Kb::open(&dir.path().join("kb")).unwrap();
         let (system, workspace) = ("5e5e5e5e-0000-4000-8000-000000000001", "7a7a7a7a-0000-4000-8000-000000000001");
-        registry.adopt_system(system, "Billing", "bil", None, "user-a").unwrap();
+        registry.adopt_system(system, "Billing", "bil", &[], "user-a").unwrap();
         let body = serde_json::json!({
             "v": 1,
             "workspaces": [{"workspace_id": workspace, "name": "Production", "parent_id": null, "name_at": "2026-12-16T10:00:00.000Z", "parent_at": "2026-12-16T10:00:00.000Z",

@@ -148,6 +148,13 @@
       "when": 1797505907282,
       "tag": "0020_incident_context",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797940318626,
+      "tag": "0021_system_areas",
+      "breakpoints": true
     }
   ]
 }

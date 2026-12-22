@@ -70,7 +70,7 @@ const fp = (value) => ({ kind: 'ssh-host-key', algorithm: 'ED25519', value })
 let seq = 0
 const reg = (kind, body, at) => ({ seq: ++seq, at: at ?? `2026-12-05T10:${String(seq).padStart(2, '0')}:00.000Z`, kind, ...body })
 const regA = [
-  reg('system_created', { system_id: S, name: 'Billing', prefix: 'bil', area: 'finance', created_by: 'user-a' }),
+  reg('system_created', { system_id: S, name: 'Billing', prefix: 'bil', areas: ['finance'], created_by: 'user-a' }),
   reg('host_created', { host_id: HA, machine_name: 'web01', address: 'web01.example.test:22', fingerprints: [fp(FP1)] }),
   reg('host_assigned', { host_id: HA, system_id: S }),
   reg('host_address_added', { host_id: HA, address: '192.0.2.10:22' }),
@@ -105,8 +105,8 @@ check(state.data?.streams?.registry?.acked === regA.length, 'the state answer li
 // ---- B looks the host up by fingerprint ----
 const found = await lookup(devB, [fp(FP1), { kind: 'rdp-certificate', value: 'SHA256:bm90aGluZw' }], 'WEB01')
 const sys = found.data?.systems?.[0]
-check(found.status === 200 && found.data.v === 1 && found.data.systems.length === 1 && sys.system_id === S && sys.name === 'Billing' && sys.prefix === 'bil' && sys.area === 'finance' && sys.collision === false,
-  'a lookup by fingerprint answers the system with its name, prefix and area', found.text)
+check(found.status === 200 && found.data.v === 1 && found.data.systems.length === 1 && sys.system_id === S && sys.name === 'Billing' && sys.prefix === 'bil' && JSON.stringify(sys.areas) === '["finance"]' && sys.collision === false,
+  'a lookup by fingerprint answers the system with its name, prefix and groups', found.text)
 const host = sys?.hosts?.[0]
 check(host?.host_id === HA && host.machine_name === 'web01' && host.same_machine_name === true && host.matched.length === 1 && host.matched[0].value === FP1,
   'the answer names the matching host, the matched fingerprint, and that the machine names agree (case ignored)', JSON.stringify(host))
@@ -123,7 +123,7 @@ check((await device(devB, 'POST', '/api/sync/registry/lookup', { v: 1, fingerpri
 // ---- B downloads the description ----
 const desc = await download(devB, S)
 const d = desc.data
-check(desc.status === 200 && d.v === 1 && d.system.name === 'Billing' && d.system.prefix === 'bil' && d.system.area === 'finance',
+check(desc.status === 200 && d.v === 1 && d.system.name === 'Billing' && d.system.prefix === 'bil' && JSON.stringify(d.system.areas) === '["finance"]',
   'the download answers the registry entry of the system', desc.text)
 check(d.hosts?.length === 1 && d.hosts[0].host_id === HA && d.hosts[0].machine_name === 'web01' && d.hosts[0].fingerprints[0].value === FP1 && d.hosts[0].addresses.includes('192.0.2.10:22'),
   'the download lists the host with its machine name, addresses and fingerprints', JSON.stringify(d.hosts))
@@ -226,7 +226,7 @@ check(hostOnce(S, HB)?.system_ids?.join() === S && hostOnce(S4, HB) === undefine
 // ---- the knowledge endpoints show names ----
 const list = await get('mgr', '/api/manager/knowledge/systems?limit=200')
 const kbRow = list.data?.items?.find((r) => r.system_id === S)
-check(kbRow?.name === 'Billing' && kbRow.prefix === 'bil' && kbRow.area === 'finance' && kbRow.collision === true && kbRow.current_facts === 2,
+check(kbRow?.name === 'Billing' && kbRow.prefix === 'bil' && JSON.stringify(kbRow.areas) === '["finance"]' && kbRow.collision === true && kbRow.current_facts === 2,
   'the knowledge list shows the name, prefix and area of a system next to the fields it had', JSON.stringify(kbRow))
 const detail = await get('mgr', `/api/manager/knowledge/systems/${S}`)
 const dHost = detail.data?.hosts?.find((h) => h.host_id === HA)

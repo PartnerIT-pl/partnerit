@@ -13,7 +13,7 @@ import { asApiError, type ApiError } from '../api'
 import { kbApi, type SystemEditInfo, type SystemHead, type SystemRow } from '../kb-api'
 import { kbErrorText } from '../kb-text'
 import { issues } from '../issues'
-import { addSystem, updateSystem } from '../registry'
+import { addSystem, areasValid, splitAreas, updateSystem } from '../registry'
 import { workspaceOfSystem } from '../system-place'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
@@ -26,7 +26,7 @@ const props = defineProps<{ system: SystemRow | null }>()
 const emit = defineEmits<{ cancel: []; /** `added`: it is new; `documentLater`: its document will be written later. */ saved: [system: SystemHead, added: boolean, documentLater: boolean, renamed?: number]; show: [id: string] }>()
 const { t, te } = useI18n()
 const form = ref<HTMLFormElement | null>(null)
-const f = reactive({ name: props.system?.name ?? '', prefix: props.system?.prefix ?? '', area: props.system?.area ?? '' })
+const f = reactive({ name: props.system?.name ?? '', prefix: props.system?.prefix ?? '', area: props.system?.areas.join(', ') ?? '' })
 const errors = reactive<Record<'name' | 'prefix' | 'area', string | null>>({ name: null, prefix: null, area: null })
 const problem = ref<string | null>(null)
 const similar = ref<SystemHead[]>([])
@@ -72,7 +72,7 @@ function validate(): boolean {
   const name = f.name.trim()
   errors.name = !name ? t('registry.dialog.error.nameRequired') : [...name].length > 100 ? t('registry.dialog.error.nameLong') : null
   errors.prefix = prefixFixed.value || /^[a-z][a-z0-9]{1,11}$/.test(f.prefix.trim()) ? null : t('registry.dialog.error.prefix')
-  errors.area = !f.area.trim() || /^[a-z0-9][a-z0-9_-]{0,62}$/.test(f.area.trim()) ? null : t('registry.dialog.error.area')
+  errors.area = areasValid(splitAreas(f.area)) ? null : t('registry.dialog.error.area')
   return !errors.name && !errors.prefix && !errors.area
 }
 
@@ -97,14 +97,14 @@ async function save(another = false): Promise<void> {
   problem.value = null
   if (!validate()) return focusError()
   busy.value = true
-  const [name, prefix, area] = [f.name.trim(), f.prefix.trim(), f.area.trim()]
+  const [name, prefix, areas] = [f.name.trim(), f.prefix.trim(), splitAreas(f.area)]
   try {
     if (props.system) {
-      const done = await updateSystem({ system: props.system.id, name, area, ...(prefixFixed.value ? {} : { prefix }) })
+      const done = await updateSystem({ system: props.system.id, name, areas, ...(prefixFixed.value ? {} : { prefix }) })
       emit('saved', done.system, false, Boolean(done.document_error), done.issues_renamed ?? 0)
       return
     }
-    const done = await addSystem(name, prefix, area || null, another)
+    const done = await addSystem(name, prefix, areas, another)
     if (done.state === 'added') {
       await placeInWorkspace(t, te, { system: done.system.id }, done.system.name, workspace.value)
       emit('saved', done.system, true, Boolean(done.document_error))

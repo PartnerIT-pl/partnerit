@@ -17,8 +17,8 @@ const FREE_NOTE: &str = "The machine sits in rack 4.";
 fn two_systems(a_systems: &[&str]) -> Catalog {
     Catalog {
         systems: vec![
-            SystemInfo { id: SYSTEM.into(), name: "Example shop".into(), role: None, area: None },
-            SystemInfo { id: SYSTEM_2.into(), name: "Example mail".into(), role: None, area: None },
+            SystemInfo { id: SYSTEM.into(), name: "Example shop".into(), role: None, areas: vec![] },
+            SystemInfo { id: SYSTEM_2.into(), name: "Example mail".into(), role: None, areas: vec![] },
         ],
         hosts: vec![
             HostInfo { id: HOST_A.into(), name: Some("web-example-1".into()), systems: a_systems.iter().map(|s| s.to_string()).collect(), ..Default::default() },
@@ -272,7 +272,7 @@ fn the_first_layout_is_migrated_without_loss() {
     // What it holds: the facts of every host, the notes of each placement in their system, the unplaced notes of the
     // host without a system, the system's notes.
     let cat = Catalog {
-        systems: vec![SystemInfo { id: SYSTEM.into(), name: "Example shop".into(), role: None, area: None }, SystemInfo { id: SYSTEM_2.into(), name: "Example mail".into(), role: None, area: None }],
+        systems: vec![SystemInfo { id: SYSTEM.into(), name: "Example shop".into(), role: None, areas: vec![] }, SystemInfo { id: SYSTEM_2.into(), name: "Example mail".into(), role: None, areas: vec![] }],
         hosts: vec![
             HostInfo { id: HOST_A.into(), name: Some("web-example-1".into()), systems: vec![SYSTEM.into()], ..Default::default() },
             HostInfo { id: HOST_B.into(), name: Some("db-example-1".into()), systems: vec![SYSTEM_2.into()], ..Default::default() },

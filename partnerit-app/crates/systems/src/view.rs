@@ -284,11 +284,11 @@ impl View {
         self.read(|st, sight| Catalog { systems: st.systems.iter().filter(|s| sight.system(s)).cloned().collect(), hosts: st.hosts.iter().filter_map(|h| sight.show(st, h)).collect() })
     }
 
-    /// Whether the agent may use what the systems of a group (`area`) share: every one of them is in view. A group without a
+    /// Whether the agent may use what the systems of a group (`area`) share: every system that has it among its areas is in view. A group without a
     /// system is nobody's, so only a view of everything has it.
     pub fn has_area(&self, area: &str) -> bool {
         self.read(|st, sight| {
-            let mut members = st.systems.iter().filter(|s| s.area.as_deref() == Some(area)).peekable();
+            let mut members = st.systems.iter().filter(|s| s.areas.iter().any(|a| a == area)).peekable();
             self.workspace.is_none() || (members.peek().is_some() && members.all(|s| sight.system(s)))
         })
     }
@@ -354,8 +354,8 @@ impl View {
 
     /// [`Registry::create_system_by_agent`]: the new system starts in the workspace, and only systems in view count as
     /// similar. [`Error::DuplicatePrefix`] also for a prefix used outside, without saying by which system.
-    pub fn create_system(&self, name: &str, prefix: &str, area: Option<&str>, agent: &str, why: &str, another: bool) -> Result<SystemAddition> {
-        let new = NewSystem::checked(name, prefix, area, agent, why, another)?;
+    pub fn create_system(&self, name: &str, prefix: &str, areas: &[String], agent: &str, why: &str, another: bool) -> Result<SystemAddition> {
+        let new = NewSystem::checked(name, prefix, areas, agent, why, another)?;
         self.change(|st, now, _, sight| add_system_in(st, now, new, &|s| sight.system(s), self.workspace()))
     }
 

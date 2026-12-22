@@ -350,7 +350,7 @@ export function targetsPreview(q: URLSearchParams) {
     reachable_from: r.reachable_from.map(({ instance, host, account, last_connected }) => ({ instance, host, account, last_connected })), connected: false, added_by_agent: null, added_by_person: null,
   })
   const hosts = (): HostRow[] => rows.map(rowOf)
-  const systems: Omit<SystemRow, 'hosts'>[] = on ? [{ id: PLATFORM.id, name: PLATFORM.name, prefix: PLATFORM.prefix, area: 'infrastructure', created_at: ago(400_000), created_by: 'alice' }] : []
+  const systems: Omit<SystemRow, 'hosts'>[] = on ? [{ id: PLATFORM.id, name: PLATFORM.name, prefix: PLATFORM.prefix, areas: ['infrastructure'], created_at: ago(400_000), created_by: 'alice' }] : []
 
   const until = async (fn: () => unknown, ms = 5000) => {
     const end = performance.now() + ms

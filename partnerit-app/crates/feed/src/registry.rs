@@ -11,7 +11,7 @@
 //! `host` / `system`), so the wire does not follow the file:
 //!
 //! ```text
-//! {"seq":1,"at":"…","kind":"system_created","system_id":"<uuid>","name":"Billing","prefix":"bil","area":null,"created_by":"user-a"}
+//! {"seq":1,"at":"…","kind":"system_created","system_id":"<uuid>","name":"Billing","prefix":"bil","areas":[],"created_by":"user-a"}
 //! {"seq":2,"at":"…","kind":"system_adopted",…same fields…}            a system taken from the server's registry
 //! {"seq":3,"at":"…","kind":"system_renamed","system_id":"<uuid>","name":"…"}
 //! {"seq":4,"at":"…","kind":"host_created","host_id":"<uuid>","machine_name":"web01"|null,"address":"web01.example.test:22",
@@ -24,7 +24,7 @@
 //!                                                   the system was deleted; its `host_unassigned` items come first. The item
 //!                                                   carries no name: the server removes what it holds of the system and
 //!                                                   refuses later items about it
-//! {"seq":14,"at":"…","kind":"system_area_set","system_id":"<uuid>","area":"finance"|null}       set by a person
+//! {"seq":14,"at":"…","kind":"system_area_set","system_id":"<uuid>","areas":["finance"]|[]}    set by a person: the whole list
 //! {"seq":15,"at":"…","kind":"system_prefix_set","system_id":"<uuid>","prefix":"bill"}            likewise
 //! {"seq":16,"at":"…","kind":"host_given_name_set","host_id":"<uuid>","given_name":"…"|null}      the name a person shows the machine by
 //! {"seq":17,"at":"…","kind":"host_address_removed","host_id":"<uuid>","address":"…"}              a person corrected the address of a
@@ -94,9 +94,9 @@ fn fingerprints(list: &[Fingerprint]) -> Value {
 /// The wire item of one registry change (see the module documentation).
 pub fn registry_item(change: &Change) -> Value {
     let mut v = match &change.kind {
-        ChangeKind::SystemCreated { system, name, prefix, area, created_by, adopted } => json!({
+        ChangeKind::SystemCreated { system, name, prefix, areas, created_by, adopted } => json!({
             "kind": if *adopted { "system_adopted" } else { "system_created" },
-            "system_id": system, "name": name, "prefix": prefix, "area": area, "created_by": created_by,
+            "system_id": system, "name": name, "prefix": prefix, "areas": areas, "created_by": created_by,
         }),
         ChangeKind::SystemRenamed { system, name } => json!({"kind": "system_renamed", "system_id": system, "name": name}),
         ChangeKind::HostCreated { host, machine_name, address, fingerprints: f, kind, provider } => {
@@ -114,7 +114,7 @@ pub fn registry_item(change: &Change) -> Value {
         ChangeKind::HostAddressRemoved { host, address } => json!({"kind": "host_address_removed", "host_id": host, "address": address}),
         ChangeKind::HostGivenNameSet { host, given_name } => json!({"kind": "host_given_name_set", "host_id": host, "given_name": given_name}),
         ChangeKind::HostDeleted { host, deleted_by } => json!({"kind": "host_deleted", "host_id": host, "deleted_by": deleted_by}),
-        ChangeKind::SystemAreaSet { system, area } => json!({"kind": "system_area_set", "system_id": system, "area": area}),
+        ChangeKind::SystemAreaSet { system, areas } => json!({"kind": "system_area_set", "system_id": system, "areas": areas}),
         ChangeKind::SystemPrefixSet { system, prefix } => json!({"kind": "system_prefix_set", "system_id": system, "prefix": prefix}),
         ChangeKind::HostAssigned { host, system } => json!({"kind": "host_assigned", "host_id": host, "system_id": system}),
         ChangeKind::HostUnassigned { host, system } => json!({"kind": "host_unassigned", "host_id": host, "system_id": system}),
