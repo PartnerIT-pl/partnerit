@@ -961,7 +961,7 @@ real window through the local core (`e2e-window.sh` case `direct`), and through 
 commands (`e2e-jumphost.sh` case `direct`).
 
 Issues: the agents' `bd` tool and the view Issues run a bundled, pinned `bd` 1.3.4, with one database per system, one
-shared by the systems of a system group and a general one for issues of no system; allowed commands only and secrets refused. The window uploads the journals to the server, which shows them on `/issues`.
+shared by the systems of a system group and a general one for issues of no system; allowed commands only and secrets refused. A read of a system that has no database yet returns an empty result, `unclaim <id>` gives a claimed issue back, and `--force` works on `close`, `update` and `unclaim` to override a refusal of `bd` (open children, a blocker, another actor's claim). The window uploads the journals to the server, which shows them on `/issues`.
 </details>
 
 <details>

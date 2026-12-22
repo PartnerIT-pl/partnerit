@@ -33,7 +33,14 @@
 //! Flags are allowed per subcommand, from the same help text. Never allowed anywhere: flags that read or write a
 //! file (`--file`, `--body-file`, `--design-file`, `--reason-file`, `--output`/`-o`, `--graph`, `--metadata`,
 //! which accepts `@file`), `--stdin`, `--repo` and `--prefix` (they route an issue to another repository),
-//! `--force` (overrides claims and guards), `--watch` (never ends) and the flags of workflow engines.
+//! `--force` of `create` (it overrides the prefix check, so an issue could get a prefix that is not the database's),
+//! `--watch` (never ends) and the flags of workflow engines.
+//!
+//! `--force` (`-f` on `close`) is allowed (owner's decision, 2026-12-22) where `bd` 1.3.4 has it besides `create`:
+//! `close` (open children, a live blocker, a claim of another actor), `update` (overwrite another actor's claim, close
+//! despite children) and `unclaim` (release a claim held by another actor).
+//!
+//! `update <id> --unclaim` is not a flag of `bd` 1.3.4; agents write it, so [`normalise`] turns it into `unclaim <id>`.
 //!
 //! A value that starts with `-` must be written as `--flag=value`, otherwise it is read as a flag and refused.
 //! After a bare `--` everything is an argument (an issue text, an identifier), never a flag.
@@ -107,13 +114,13 @@ pub const RULES: &[Rule] = &[
     Rule {
         path: &["update"],
         write: true,
-        flags: flags!["acceptance", "add-label", "append-notes", "assignee", "a", "claim", "defer", "description", "d", "design", "due", "estimate", "e", "external-ref", "if-assignee", "if-status", "notes", "parent", "priority", "p", "remove-label", "set-labels", "spec-id", "status", "s", "title", "type", "t"],
+        flags: flags!["acceptance", "add-label", "append-notes", "assignee", "a", "claim", "defer", "description", "d", "design", "due", "estimate", "e", "external-ref", "if-assignee", "if-status", "notes", "parent", "priority", "p", "remove-label", "set-labels", "spec-id", "status", "s", "title", "type", "t", "force"],
     },
     Rule { path: &["note"], write: true, flags: flags![] },
-    Rule { path: &["close"], write: true, flags: flags!["reason", "r", "suggest-next"] },
+    Rule { path: &["close"], write: true, flags: flags!["reason", "r", "suggest-next", "force", "f"] },
     Rule { path: &["reopen"], write: true, flags: flags!["reason", "r"] },
     Rule { path: &["comment"], write: true, flags: flags![] },
-    Rule { path: &["unclaim"], write: true, flags: flags!["if-assignee", "reason", "r"] },
+    Rule { path: &["unclaim"], write: true, flags: flags!["if-assignee", "reason", "r", "force"] },
     Rule { path: &["defer"], write: true, flags: flags!["reason", "until"] },
     Rule { path: &["undefer"], write: true, flags: flags![] },
     Rule { path: &["dep", "add"], write: true, flags: flags!["blocked-by", "depends-on", "type", "t"] },
@@ -128,6 +135,33 @@ pub const RULES: &[Rule] = &[
 /// The allowed commands as one line, for error messages.
 pub fn allowed_commands() -> String {
     RULES.iter().map(|r| r.path.join(" ")).collect::<Vec<_>>().join(", ")
+}
+
+/// One sentence for the refusals of `help` and `--help`: where the allowed subcommands are described.
+const HELP_HINT: &str = "For what the allowed subcommands do and which arguments they take, read the description of this tool (`bd` has no help here).";
+
+fn asks_for_help(argv: &[String]) -> bool {
+    argv.first().is_some_and(|f| f == "help") || argv.iter().take_while(|a| *a != "--").any(|a| a == "--help" || a == "-h")
+}
+
+/// Rewrites the one spelling that agents use and `bd` does not have: `update <id> --unclaim` becomes `unclaim <id>`
+/// (the other arguments stay and are checked by the rules of `unclaim`). Everything else is returned as it is.
+pub fn normalise(argv: &[String]) -> Vec<String> {
+    let flag = |a: &String| a == "--unclaim";
+    if argv.first().is_some_and(|f| f == "update") && argv.iter().take_while(|a| *a != "--").any(flag) {
+        let mut out = vec!["unclaim".to_string()];
+        let mut ended = false;
+        for a in &argv[1..] {
+            if !ended && a == "--" {
+                ended = true;
+            }
+            if ended || !flag(a) {
+                out.push(a.clone());
+            }
+        }
+        return out;
+    }
+    argv.to_vec()
 }
 
 /// A checked command line: the rule that matched and the arguments after the subcommand words.
@@ -145,8 +179,9 @@ pub fn check(argv: &[String]) -> Result<Checked> {
     if first.starts_with('-') {
         return Err(Error::NotAllowed(format!(
             "bd flags before the subcommand are not accepted ({first:?}); they could change the database or the identity. \
-             Allowed subcommands: {}.",
-            allowed_commands()
+             Allowed subcommands: {}.{}",
+            allowed_commands(),
+            if asks_for_help(argv) { format!(" {HELP_HINT}") } else { String::new() }
         )));
     }
     let second = argv.get(1).map(String::as_str).filter(|s| !s.starts_with('-'));
@@ -159,9 +194,10 @@ pub fn check(argv: &[String]) -> Result<Checked> {
         })
         .ok_or_else(|| {
             Error::NotAllowed(format!(
-                "bd subcommand {:?} is not allowed. Allowed subcommands: {}.",
+                "bd subcommand {:?} is not allowed. Allowed subcommands: {}.{}",
                 if matches!(first.as_str(), "dep" | "label") { format!("{first} {}", second.unwrap_or("")).trim().to_string() } else { first.clone() },
-                allowed_commands()
+                allowed_commands(),
+                if asks_for_help(argv) { format!(" {HELP_HINT}") } else { String::new() }
             ))
         })?;
     let rest: Vec<String> = argv[rule.path.len()..].to_vec();
@@ -179,14 +215,15 @@ pub fn check(argv: &[String]) -> Result<Checked> {
         let known = rule.flags.contains(&name) && if long { name.len() > 1 } else { name.len() == 1 };
         if !known {
             return Err(Error::NotAllowed(format!(
-                "flag {:?} is not allowed for `bd {}`. Allowed flags: {}. A value that starts with '-' must be written as --flag=value.",
+                "flag {:?} is not allowed for `bd {}`. Allowed flags: {}. A value that starts with '-' must be written as --flag=value.{}",
                 token.split_once('=').map_or(token.as_str(), |(n, _)| n),
                 rule.path.join(" "),
                 if rule.flags.is_empty() {
                     "none".to_string()
                 } else {
                     rule.flags.iter().map(|f| if f.len() == 1 { format!("-{f}") } else { format!("--{f}") }).collect::<Vec<_>>().join(" ")
-                }
+                },
+                if asks_for_help(argv) { format!(" {HELP_HINT}") } else { String::new() }
             )));
         }
     }
@@ -244,6 +281,36 @@ mod tests {
             argv.push("list".into());
             assert!(check(&argv).is_err(), "{flags:?} first");
         }
+    }
+
+    #[test]
+    fn force_is_allowed_where_bd_has_it_except_for_create_and_nowhere_else() {
+        for argv in [&["close", "a-1", "--force"][..], &["close", "a-1", "-f"], &["update", "a-1", "--force", "--status=closed"], &["unclaim", "a-1", "--force"]] {
+            assert!(check(&v(argv)).is_ok(), "{argv:?}");
+        }
+        for argv in [&["create", "t", "--force"][..], &["list", "--force"], &["reopen", "a-1", "--force"], &["note", "a-1", "--force"], &["--force", "close", "a-1"], &["dep", "add", "a", "b", "--force"]] {
+            assert!(check(&v(argv)).is_err(), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn update_with_unclaim_becomes_unclaim() {
+        assert_eq!(normalise(&v(&["update", "a-1", "--unclaim"])), v(&["unclaim", "a-1"]));
+        assert_eq!(normalise(&v(&["update", "--unclaim", "a-1", "--reason=x"])), v(&["unclaim", "a-1", "--reason=x"]));
+        assert_eq!(normalise(&v(&["update", "a-1", "--", "--unclaim"])), v(&["update", "a-1", "--", "--unclaim"]));
+        assert_eq!(normalise(&v(&["update", "a-1", "--claim"])), v(&["update", "a-1", "--claim"]));
+        assert_eq!(normalise(&v(&["list", "--unclaim"])), v(&["list", "--unclaim"]));
+        assert!(check(&normalise(&v(&["update", "a-1", "--unclaim"]))).unwrap().rule.write);
+    }
+
+    #[test]
+    fn a_request_for_help_is_refused_with_a_pointer_to_the_tool_description() {
+        for argv in [&["help"][..], &["--help"], &["list", "--help"], &["close", "-h"], &["help", "close"]] {
+            let e = check(&v(argv)).unwrap_err().to_string();
+            assert!(e.contains("not allowed") || e.contains("not accepted"), "{argv:?}: {e}");
+            assert!(e.contains("description of this tool"), "{argv:?}: {e}");
+        }
+        assert!(!check(&v(&["sql", "x"])).unwrap_err().to_string().contains("description of this tool"));
     }
 
     #[test]

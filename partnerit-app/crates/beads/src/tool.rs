@@ -157,7 +157,7 @@ pub fn register_tools_with(
     )
 }
 
-const DESCRIPTION: &str = "Read and write the open issues (Beads) of a system. This is the only way to do it: the `bd` program is blocked in your shell. `system` is the system's prefix or id (an unknown one returns the list of known systems), `general` for an issue that belongs to no system, or `area:<id>` for an issue shared by an area's systems (an agent started in a workspace uses only the systems of it: `general` is closed there, and so is an area with a system outside); `args` is the bd subcommand and its arguments as a list of strings (list, show, search, ready, create, update, note, close, comment, dep, label ...; anything else returns the allowed list). The first create for a system makes its database; writes of several conversations are queued, and a `busy` error means: try again. `host` (the short id of a host or a cluster) ties an issue to one host: with create or update the issue gets the label host:<id> (in a system's database the host must be in that system; `general` takes any host), and with list, ready, search, count, blocked or stale only that host's issues are returned. Use it whenever an issue is about one host, not a label written by hand. Never put a secret in an issue. Example: {\"system\": \"web1\", \"args\": [\"create\", \"--title=Renew the TLS certificate\", \"--type=task\", \"--priority=2\", \"--description=State: ...\\nTo do: ...\"]}. Example: {\"system\": \"web1\", \"args\": [\"list\", \"--status=open\"]}.";
+const DESCRIPTION: &str = "Read and write the open issues (Beads) of a system. This is the only way to do it: the `bd` program is blocked in your shell. `system` is the system's prefix or id (an unknown one returns the list of known systems), `general` for an issue that belongs to no system, or `area:<id>` for an issue shared by an area's systems (an agent started in a workspace uses only the systems of it: `general` is closed there, and so is an area with a system outside); `args` is the bd subcommand and its arguments as a list of strings (list, show, search, ready, create, update, note, close, comment, dep, label ...; anything else returns the allowed list). The first create for a system makes its database (a read before that returns an empty result); `unclaim <id>` gives a claimed issue back; `--force` (close, update, unclaim) overrides a refusal of bd (open children, a blocker, a claim of another actor) and is for when that refusal is meant to be overridden; writes of several conversations are queued, and a `busy` error means: try again. `host` (the short id of a host or a cluster) ties an issue to one host: with create or update the issue gets the label host:<id> (in a system's database the host must be in that system; `general` takes any host), and with list, ready, search, count, blocked or stale only that host's issues are returned. Use it whenever an issue is about one host, not a label written by hand. Never put a secret in an issue. Example: {\"system\": \"web1\", \"args\": [\"create\", \"--title=Renew the TLS certificate\", \"--type=task\", \"--priority=2\", \"--description=State: ...\\nTo do: ...\"]}. Example: {\"system\": \"web1\", \"args\": [\"list\", \"--status=open\"]}.";
 
 fn schema() -> Value {
     json!({
@@ -317,7 +317,9 @@ impl Tool {
         }
 
         // 3. The allow list.
-        let checked = allow::check(&call.argv).map_err(|e| lib_error(&e, false))?;
+        // `update <id> --unclaim` is not a flag of bd; it means `unclaim <id>`.
+        let call_argv = allow::normalise(&call.argv);
+        let checked = allow::check(&call_argv).map_err(|e| lib_error(&e, false))?;
         let write = checked.rule.write;
         let subcommand = checked.rule.path.join(" ");
 
@@ -325,7 +327,7 @@ impl Tool {
         let view = self.systems.view(ctx.scope.workspace.as_deref(), &ctx.scope.granted);
         let scoped = view.workspace().is_some();
         let (target, prefix) = self.resolve(&view, call.system)?;
-        let mut argv = call.argv.clone();
+        let mut argv = call_argv.clone();
         let (target, prefix, notes) = self.follow_ids(&view, target, prefix, &subcommand, &mut argv, scoped)?;
         if let Some(host) = call.host {
             let flag = match subcommand.as_str() {
@@ -347,6 +349,7 @@ impl Tool {
             argv.insert(1, format!("--{flag}=host:{}", host.short_id()));
         }
         let actor = actor_of(&ctx);
+        let argv_for_shape = argv.clone();
         let db = self
             .beads
             .database(target, &prefix)
@@ -372,6 +375,15 @@ impl Tool {
             .await
         } else {
             tokio::task::spawn_blocking(move || db.run(&argv)).await
+        };
+        // A read of a target that has no database yet is an empty result, as a read of an empty database would be.
+        let mut notes = notes;
+        let output = match output {
+            Ok(Err(Error::NoDatabase(_))) if !write => {
+                notes.push("This system has no issue database yet, so there are no issues to read. The first create makes the database.".to_string());
+                Ok(Ok(empty_read(&argv_for_shape, &subcommand)))
+            }
+            other => other,
         };
         let output = output.map_err(|e| fail("internal", format!("the bd run was interrupted inside PartnerIT ({e}), which is not caused by your arguments. A write may or may not have been applied: read the issue back before you repeat it, and tell the user when it happens again")))?.map_err(|e| lib_error(&e, scoped))?;
         let mut text = render(&output, self.options.max_output);
@@ -589,6 +601,7 @@ fn cut(mut s: String, max: usize) -> String {
 fn lib_error(e: &Error, scoped: bool) -> ToolError {
     match e {
         Error::NotAllowed(m) => fail("not_allowed", format!("{m}{} Nothing was run, so nothing was changed.", if m.ends_with('.') { "" } else { "." })),
+        // Only a write or a command that is not a read reaches this (a read is answered by `empty_read`).
         Error::NoDatabase(_) => fail(
             "no_database",
             "Nothing has been recorded for this target yet: its database is created by the first write (a create). There are no issues to read.",
@@ -596,7 +609,7 @@ fn lib_error(e: &Error, scoped: bool) -> ToolError {
         Error::Failed { subcommand, code, stderr } => {
             let text = cut(partnerit_secrets::redact(stderr.expose()).text, 2048);
             let code = code.map_or("none (killed by a signal)".to_string(), |c| c.to_string());
-            fail("bd_failed", format!("bd {subcommand} failed with exit code {code}: {}", text.trim()))
+            fail("bd_failed", format!("bd {subcommand} failed with exit code {code}: {}{}", text.trim(), refusal_hint(subcommand, &text)))
         }
         Error::TimedOut { subcommand, seconds } => fail("timed_out", format!("bd {subcommand} did not finish within {seconds} s and was stopped, because one call may not hold the database longer. A write may have been applied in part: read the issue back before you repeat it. Narrow the command, for example with --limit or one issue id")),
         // The library names the target that has the prefix, which may be a system outside the workspace.
@@ -606,6 +619,45 @@ fn lib_error(e: &Error, scoped: bool) -> ToolError {
         Error::Busy(_) => fail("bd_error", format!("{e}. Nothing was changed by this call. Try again in a few seconds")),
         other => fail("bd_error", format!("{other}. PartnerIT could not run bd or read its answer, which is not caused by your arguments. A write may or may not have been applied: read the issue back before you repeat it, and tell the user when it happens again")),
     }
+}
+
+/// What to do after a refusal of `bd` itself (not of this tool): `close`, `update` and `unclaim` refuse an issue that has
+/// open children, a live blocker or a claim of another actor, and say `--force` in their message. The agent is told the
+/// choices in its own terms; the text of `bd` stays in front of it.
+fn refusal_hint(subcommand: &str, stderr: &str) -> String {
+    if !matches!(subcommand, "close" | "update" | "unclaim") {
+        return String::new();
+    }
+    let lower = stderr.to_lowercase();
+    let force = if subcommand == "unclaim" { "repeat with --force" } else { "repeat the call with --force" };
+    if lower.contains("open child") {
+        format!(" [Nothing was changed. The issue has open children: close them first (`children <id>` lists them), or, when it must close with them open, {force}.]")
+    } else if lower.contains("blocked by") || lower.contains("live blocker") {
+        format!(" [Nothing was changed. An open issue blocks this one: close or remove the blocker first (`dep list <id>`), or {force} to override it.]")
+    } else if lower.contains("assignee is") || lower.contains("claimed by") || lower.contains("held by") {
+        format!(" [Nothing was changed. Another actor holds the claim: leave the issue to them and add a note, or, when the claim is abandoned, {force}.]")
+    } else if lower.contains("--force") {
+        " [Nothing was changed. `bd` offers --force to override this refusal; use it only when the refusal is not meant to stop you.]".to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// The answer to a read of a target whose database does not exist yet: the empty result in the shape of `bd`'s own answer
+/// on an empty database (checked on 1.3.4). The caller adds the sentence that says why.
+fn empty_read(argv: &[String], subcommand: &str) -> RunOutput {
+    let grouped = argv.iter().any(|a| a.starts_with("--by-"));
+    let value = match subcommand {
+        "count" if grouped => json!({"groups": [], "schema_version": 1, "total": 0}),
+        "count" => json!({"count": 0, "schema_version": 1}),
+        "status" => json!({"schema_version": 1, "summary": {
+            "average_lead_time_hours": 0, "blocked_issues": 0, "closed_issues": 0, "deferred_issues": 0,
+            "epics_eligible_for_closure": 0, "in_progress_issues": 0, "open_issues": 0, "pinned_issues": 0,
+            "ready_issues": 0, "total_issues": 0}}),
+        _ => json!([]),
+    };
+    let stdout = serde_json::to_string_pretty(&value).unwrap_or_else(|_| "[]".into());
+    RunOutput { stdout, json: Some(value), stderr: crate::Captured::default() }
 }
 
 /// The result text: `bd`'s output redacted and bounded, with the warnings of `bd` after it.
@@ -697,6 +749,7 @@ pub fn summarise_args(args: &Map<String, Value>) -> String {
         .and_then(Value::as_array)
         .map(|a| a.iter().map(|v| v.as_str().unwrap_or_default().to_string()).collect())
         .unwrap_or_default();
+    let argv = allow::normalise(&argv);
 
     // Only an allowed subcommand is named; anything else may be text the agent should not have sent.
     let rule = allow::check(&argv).ok().map(|c| c.rule);

@@ -144,9 +144,17 @@ async fn the_tool_serialises_writes_records_the_actor_and_refuses_what_it_must()
     // A wrong parameter name is answered with the expected one (the registry's check).
     let (text, err) = fx.call(&a, CliKind::Claude, json!({"System": "web1", "args": ["list"]})).await;
     assert!(err && text.contains("Did you mean `system`?"), "{text}");
-    // A read before the first write: no database, and none is created by it.
+    // A read before the first write: an empty result in the shape of a real one, and none is created by it.
     let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "web1", "args": ["list"]})).await;
-    assert!(err && text.contains("created by the first write"), "{text}");
+    assert!(!err && text.starts_with("[]") && text.contains("no issue database yet") && text.contains("first create"), "{text}");
+    let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "web1", "args": ["count"]})).await;
+    assert!(!err && text.contains("\"count\": 0") && text.contains("no issue database yet"), "{text}");
+    let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "web1", "args": ["count", "--by-status"]})).await;
+    assert!(!err && text.contains("\"total\": 0") && text.contains("\"groups\": []"), "{text}");
+    for read in [vec!["search", "x"], vec!["ready"], vec!["show", "web1-abc"], vec!["blocked"], vec!["status"]] {
+        let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "web1", "args": read})).await;
+        assert!(!err && text.contains("no issue database yet"), "{read:?}: {text}");
+    }
     assert!(!fx.data.join("systems").join(&system.id).exists(), "a read must not create the database");
 
     // A secret is refused before anything runs: the rule and the place are named, the text is not.
@@ -228,9 +236,9 @@ async fn the_tool_serialises_writes_records_the_actor_and_refuses_what_it_must()
     assert!(summaries.contains("\"command\":\"create\"") && summaries.contains("\"text_lengths\""), "{summaries}");
     assert!(!summaries.contains("first issue") && !summaries.contains("fake-not-secret") && !summaries.contains("issue 3"), "{summaries}");
     let finished = |code: &str| log.iter().filter(|r| r["kind"] == "tool_call_finished" && r["data"]["outcome"]["code"] == code).count();
-    assert_eq!((finished("unknown_system"), finished("not_allowed"), finished("secret_refused"), finished("no_database")), (1, 2, 1, 1));
+    assert_eq!((finished("unknown_system"), finished("not_allowed"), finished("secret_refused"), finished("no_database")), (1, 2, 1, 0));
     let ok = log.iter().filter(|r| r["kind"] == "tool_call_finished" && r["data"]["outcome"]["status"] == "ok").count();
-    assert!(ok >= 24, "{ok}");
+    assert!(ok >= 30, "{ok}");
     assert!(!fx.audit_text().contains("fake-not-secret"));
     let _ = &fx.beads;
 }
@@ -490,4 +498,98 @@ async fn a_former_identifier_leads_to_the_issue_after_a_rename_or_a_move_and_lea
     assert!(!err, "direct: {text}");
     let (text, err) = fx.call(&free, CliKind::Claude, json!({"system": "elder", "args": ["reopen", &old_id]})).await;
     assert!(!err && text.contains(&format!("is now birch-{hash}")), "{text}");
+}
+
+/// `unclaim` (also written `update <id> --unclaim`), `--force`, and the failed close: reproduced on a temporary database with
+/// the real `bd`. A `bd` refusal of a close (open children, a blocker, a claim of another actor) says what to do, and
+/// `--force` is accepted where `bd` has it. Long reasons with newlines, quotes and Polish letters close without trouble.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unclaim_force_and_a_refused_close_work_and_say_what_to_do() {
+    let _gate = GATE.lock().await;
+    let Some(fx) = fixture(None) else { return };
+    fx.systems.create_system("Web shop", "web1", &[], "user-test").unwrap();
+    let (a, b) = (conv("force-a"), conv("force-b"));
+    let create = |args: Vec<String>| {
+        let fx = &fx;
+        let a = a.clone();
+        async move {
+            let mut argv = vec!["create".to_string()];
+            argv.extend(args);
+            let (text, err) = fx.call(&a, CliKind::Claude, json!({"system": "web1", "args": argv})).await;
+            assert!(!err, "{text}");
+            serde_json::from_str::<Value>(&text).unwrap()["id"].as_str().unwrap().to_string()
+        }
+    };
+    let run = |who: &ConversationId, args: Value| {
+        let (fx, who) = (&fx, who.clone());
+        async move { fx.call(&who, CliKind::Claude, json!({"system": "web1", "args": args})).await }
+    };
+
+    // A long reason with newlines, quotes, a backtick, a dollar sign and Polish letters closes the issue.
+    let plain = create(vec!["--title=plain".into()]).await;
+    let long = format!("{}\n`code` $HOME \"quoted\" 'single' = - leading dash inside", "Zażółć gęślą jaźń. ".repeat(60));
+    assert!(long.len() > 869);
+    let (text, err) = run(&a, json!(["close", plain, format!("--reason={long}")])).await;
+    assert!(!err && text.contains("\"status\": \"closed\""), "{text}");
+    // An issue that is closed already closes again without an error.
+    let (text, err) = run(&a, json!(["close", plain, "--reason=again"])).await;
+    assert!(!err, "{text}");
+
+    // Open children: bd refuses; the message says what to do; --force closes.
+    let parent = create(vec!["--title=parent".into(), "--type=epic".into()]).await;
+    let _child = create(vec!["--title=child".into(), format!("--parent={parent}")]).await;
+    let (text, err) = run(&a, json!(["close", parent, "--reason=done"])).await;
+    assert!(err && text.contains("bd_failed") || err, "{text}");
+    assert!(text.contains("open child") && text.contains("close them first") && text.contains("--force") && text.contains("Nothing was changed"), "{text}");
+    let (text, err) = run(&a, json!(["close", parent, "--force", "--reason=done anyway"])).await;
+    assert!(!err && text.contains("\"status\": \"closed\""), "{text}");
+
+    // A blocker: close the blocked issue is refused, with the hint.
+    let blocker = create(vec!["--title=blocker".into()]).await;
+    let blocked = create(vec!["--title=blocked".into()]).await;
+    let (text, err) = run(&a, json!(["dep", "add", blocked, blocker])).await;
+    assert!(!err, "{text}");
+    let (text, err) = run(&a, json!(["close", blocked, "-r", "done"])).await;
+    assert!(err && text.contains("blocked by") && text.contains("--force"), "{text}");
+    let (text, err) = run(&a, json!(["close", blocked, "-f", "-r", "done"])).await;
+    assert!(!err, "{text}");
+
+    // A claim of another conversation: close and unclaim are refused with the hint; --force passes.
+    let mine = create(vec!["--title=claimed".into()]).await;
+    let (text, err) = run(&b, json!(["update", mine, "--claim"])).await;
+    assert!(!err, "{text}");
+    let (text, err) = run(&a, json!(["close", mine, "--reason=x"])).await;
+    assert!(err && text.contains("claimed by") || text.contains("assignee is"), "{text}");
+    assert!(text.contains("Another actor holds the claim") && text.contains("--force"), "{text}");
+    let (text, err) = run(&a, json!(["unclaim", mine])).await;
+    assert!(err && text.contains("Another actor holds the claim"), "{text}");
+    // The holder gives it back, in both spellings.
+    let (text, err) = run(&b, json!(["unclaim", mine])).await;
+    assert!(!err, "{text}");
+    let (text, err) = run(&b, json!(["update", mine, "--claim"])).await;
+    assert!(!err, "{text}");
+    let (text, err) = run(&b, json!(["update", mine, "--unclaim"])).await;
+    assert!(!err, "{text}");
+    let (text, _) = run(&b, json!(["show", mine])).await;
+    assert!(text.contains("\"status\": \"open\""), "{text}");
+    // Another actor's claim is released with --force.
+    let (_, err) = run(&b, json!(["update", mine, "--claim"])).await;
+    assert!(!err);
+    let (text, err) = run(&a, json!(["unclaim", mine, "--force"])).await;
+    assert!(!err, "{text}");
+
+    // --force stays refused where bd does not have it or it would override the prefix check.
+    let (text, err) = run(&a, json!(["create", "--title=x", "--force"])).await;
+    assert!(err && text.contains("not_allowed") || text.contains("not allowed"), "{text}");
+
+    // The audit records `unclaim` as such, also when it was written as an update, and no text.
+    let log = fx.audit();
+    let summaries: Vec<String> = log
+        .iter()
+        .filter(|r| r["kind"] == "tool_call_started" && r["data"]["tool"] == "bd")
+        .map(|r| r["data"]["arguments_summary"].as_str().unwrap().to_string())
+        .collect();
+    assert!(summaries.iter().filter(|s| s.contains("\"command\":\"unclaim\"")).count() >= 4, "{summaries:?}");
+    assert!(summaries.iter().any(|s| s.contains("\"command\":\"close\"") && s.contains("\"force\"")), "{summaries:?}");
+    assert!(!fx.audit_text().contains("Zażółć"));
 }
