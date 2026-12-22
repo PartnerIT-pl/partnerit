@@ -2376,7 +2376,7 @@ impl WebManager {
                 return Err(self.refuse_secret(&s, who, &call, &secret.rule));
             }
             let tab = s.current_tab();
-            let q = UserRequest { session: s.name(), purpose: s.purpose.clone(), origin: s.origin_of_tab(&tab), conversation: who.as_str().to_string(), message: message.to_string() };
+            let q = UserRequest { session: s.name(), purpose: s.purpose.clone(), origin: s.origin_of_tab(&tab), conversation: who.as_str().to_string(), message: message.to_string(), wait };
             let started = Instant::now();
             let outcome = match tokio::time::timeout(wait, self.responder.ask_user(q)).await {
                 Ok(UserAnswer::Done) => "done",

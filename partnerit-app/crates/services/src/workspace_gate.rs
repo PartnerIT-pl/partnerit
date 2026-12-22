@@ -107,6 +107,10 @@ pub struct ConnectQuestionView {
     pub hosts: Vec<OutsideHost>,
     pub asked_at_ms: u64,
     pub expires_at_ms: u64,
+    /// Milliseconds left before the gate refuses when this was sent (`expires_at_ms` less the core's clock now): the
+    /// window counts down from its receipt and needs no clock of the core's.
+    #[serde(rename = "answerWithinMs")]
+    pub answer_within_ms: Option<u64>,
 }
 
 /// What a session shows of its far end.
@@ -452,7 +456,7 @@ impl WindowGate {
 
     /// The open questions, by their number in the queue.
     pub(crate) fn questions(&self) -> Vec<ConnectQuestionView> {
-        self.lock().values().map(|o| o.view.clone()).collect()
+        self.lock().values().map(|o| ConnectQuestionView { answer_within_ms: Some(o.view.expires_at_ms.saturating_sub(now_ms())), ..o.view.clone() }).collect()
     }
 
     /// The person's answer.
@@ -557,6 +561,7 @@ impl WindowGate {
                         hosts,
                         asked_at_ms,
                         expires_at_ms: asked_at_ms + self.limit.as_millis() as u64,
+                        answer_within_ms: None,
                     };
                     self.record(who, &ids, REQUESTED, requested);
                     open.insert(id, Open { view, who: who.clone(), ids, asked, done });

@@ -714,7 +714,7 @@ impl Sink for PageSink {
         lock(&self.installs.sudo).insert(id, tx);
         // `sudo` wants the logged-in account's own password, `su` root's.
         let account = if kind == "su" { Some("root".to_string()) } else { self.account.clone() };
-        (self.installs.emit)("core-install-sudo-prompt", json!({ "plan": self.plan, "id": id, "host": self.host, "kind": kind, "account": account }));
+        (self.installs.emit)("core-install-sudo-prompt", json!({ "plan": self.plan, "id": id, "host": self.host, "kind": kind, "account": account, "answerWithinMs": SUDO_ASK_LIMIT.as_millis() as u64 }));
         let asked = Asked { installs: self.installs.clone(), plan: self.plan.clone(), id };
         Box::pin(async move {
             let a = tokio::time::timeout(SUDO_ASK_LIMIT, rx).await;

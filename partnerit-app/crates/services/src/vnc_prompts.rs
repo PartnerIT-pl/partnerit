@@ -75,6 +75,10 @@ pub struct VncQuestionView {
     pub target: String,
     pub account: Option<String>,
     pub via: Option<String>,
+    /// Milliseconds left before the question is cancelled ([`ASK_TIMEOUT`]) when this was sent; the window counts down
+    /// from its receipt.
+    #[serde(rename = "answerWithinMs")]
+    pub answer_within_ms: Option<u64>,
 }
 
 /// The whole queue, as the page gets it.
@@ -130,6 +134,7 @@ impl AnswerError {
 struct Waiting {
     view: VncQuestionView,
     reply: oneshot::Sender<PasswordAnswer>,
+    deadline: std::time::Instant,
 }
 
 #[derive(Default)]
@@ -207,7 +212,7 @@ impl WindowVncPrompts {
     }
 
     pub fn view(&self) -> VncPromptsView {
-        VncPromptsView { questions: self.lock().waiting.iter().map(|w| w.view.clone()).collect() }
+        VncPromptsView { questions: self.lock().waiting.iter().map(|w| VncQuestionView { answer_within_ms: Some(crate::answer::left_ms(w.deadline)), ..w.view.clone() }).collect() }
     }
 
     fn changed(&self) {
@@ -228,7 +233,7 @@ impl WindowVncPrompts {
             view.id = inner.next_id;
             inner.next_id += 1;
             let id = view.id;
-            inner.waiting.push(Waiting { view, reply });
+            inner.waiting.push(Waiting { view, reply, deadline: crate::answer::deadline_in(self.timeout) });
             id
         };
         self.changed();
@@ -302,6 +307,7 @@ impl VncResponder for WindowVncPrompts {
             target: req.target,
             account: req.account,
             via: req.via,
+            answer_within_ms: None,
         };
         let (tx, rx) = oneshot::channel();
         let Some(asked) = self.push(view, tx) else { return Box::pin(async { PasswordAnswer::Cancel }) };

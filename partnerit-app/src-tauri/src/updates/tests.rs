@@ -717,3 +717,73 @@ fn the_failure_tail_keeps_the_last_lines() {
     let t = tail(out.as_bytes());
     assert!(t.starts_with("line 19\n") && t.ends_with("line 30"), "{t}");
 }
+
+// ---------------------------------------------------------------- the notes of a release
+
+fn notes_body(tag: &str) -> String {
+    json!({
+        "tag_name": tag,
+        "name": "PartnerIT 0.2.11",
+        "html_url": format!("https://github.com/PartnerIT-pl/partnerit/releases/tag/{tag}"),
+        "draft": false,
+        "prerelease": false,
+        "published_at": "2026-12-22T10:00:00Z",
+        "body": "## Features\n- Shiny thing\n\nLink protocol: 2 (oldest accepted: 1)\n",
+    })
+    .to_string()
+}
+
+#[test]
+fn the_notes_of_a_release_are_read() {
+    let n = parse_notes(notes_body("v0.2.11").as_bytes(), "0.2.11").unwrap();
+    assert_eq!(n.version, "0.2.11");
+    assert_eq!(n.name, "PartnerIT 0.2.11");
+    assert!(n.body.starts_with("## Features\n- Shiny thing"));
+    assert_eq!(n.url, "https://github.com/PartnerIT-pl/partnerit/releases/tag/v0.2.11");
+    assert_eq!(n.published_at, "2026-12-22T10:00:00Z");
+    let j = serde_json::to_value(&n).unwrap();
+    assert_eq!(j["publishedAt"], "2026-12-22T10:00:00Z", "camelCase for the page");
+
+    // A missing title is the tag; a page outside the repository is replaced by the tag's page; a missing body is empty.
+    let n = parse_notes(br#"{"tag_name":"v0.2.11","name":null,"html_url":"https://evil.test/x","body":null}"#, "0.2.11").unwrap();
+    assert_eq!((n.name.as_str(), n.body.as_str(), n.published_at.as_str()), ("v0.2.11", "", ""));
+    assert_eq!(n.url, "https://github.com/PartnerIT-pl/partnerit/releases/tag/v0.2.11");
+
+    assert_eq!(parse_notes(notes_body("v0.2.10").as_bytes(), "0.2.11"), Err("not_found"), "another tag");
+    assert_eq!(parse_notes(br#"{"tag_name":"v0.2.11","draft":true}"#, "0.2.11"), Err("not_found"));
+    assert_eq!(parse_notes(br#"{"tag_name":"v0.2.11","prerelease":true}"#, "0.2.11"), Err("not_found"));
+    assert_eq!(parse_notes(b"<html>", "0.2.11"), Err("failed"));
+}
+
+#[test]
+fn only_a_plain_version_goes_into_the_notes_url() {
+    assert_eq!(notes_version("0.2.11"), Some("0.2.11"));
+    assert_eq!(notes_version("v0.2.11"), Some("0.2.11"));
+    for bad in ["", "v", "../x", "0.2.11/../../x", "a b", "0.2.11?x=1"] {
+        assert_eq!(notes_version(bad), None, "{bad:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_notes_are_asked_by_tag_with_a_generic_agent_and_errors_have_codes() {
+    let (base, heads) = fake_server(|path| match path {
+        "/repos/PartnerIT-pl/partnerit/releases/tags/v0.2.11" => ("200 OK".into(), notes_body("v0.2.11").into_bytes()),
+        "/repos/PartnerIT-pl/partnerit/releases/tags/v0.0.2" => ("429 Too Many Requests".into(), b"{}".to_vec()),
+        "/repos/PartnerIT-pl/partnerit/releases/tags/v0.0.3" => ("500 Internal Server Error".into(), b"{}".to_vec()),
+        _ => ("404 Not Found".into(), b"{}".to_vec()),
+    })
+    .await;
+    let s = Source::test(&base);
+    let n = fetch_notes(&s, "0.2.11").await.unwrap();
+    assert_eq!(n.version, "0.2.11");
+    let head = lock(&heads)[0].to_ascii_lowercase();
+    assert!(head.starts_with("get /repos/partnerit-pl/partnerit/releases/tags/v0.2.11 "), "{head}");
+    assert!(head.contains("user-agent: partnerit-update-check\r\n"), "{head}");
+    assert_eq!(fetch_notes(&s, "0.0.1").await, Err("not_found"));
+    assert_eq!(fetch_notes(&s, "0.0.2").await, Err("rate_limited"));
+    assert_eq!(fetch_notes(&s, "0.0.3").await, Err("failed"));
+    assert_eq!(fetch_notes(&s, "../x").await, Err("not_found"));
+    // Nothing listens there: no connection.
+    let dead = Source::test("http://127.0.0.1:1");
+    assert_eq!(fetch_notes(&dead, "0.2.11").await, Err("offline"));
+}

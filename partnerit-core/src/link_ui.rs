@@ -38,8 +38,11 @@ use serde_json::value::RawValue;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::task::JoinHandle;
+
+/// The field of a timed question that tells the window how long it has to answer (`partnerit_services::answer::FIELD`).
+const ANSWER_WITHIN: &str = partnerit_services::answer::FIELD;
 
 /// The kind of the question that asks the attached window to confirm a new pairing.
 pub const PAIRING_QUESTION: &str = "pairing";
@@ -71,6 +74,22 @@ struct Item {
     kind: String,
     session: Option<String>,
     payload: Box<RawValue>,
+    /// When the payload was made: a question asked on a link that attached later is told the time left now.
+    built: Instant,
+}
+
+/// The payload of a question made `age` ago: its `answerWithinMs` (milliseconds left when it was made) is lowered by
+/// the time that passed since, so a window that attaches later counts from the right time. Another payload is as it was.
+fn aged(payload: &RawValue, age: Duration) -> Box<RawValue> {
+    if age.is_zero() {
+        return payload.to_owned();
+    }
+    let Ok(mut v) = serde_json::from_str::<Value>(payload.get()) else { return payload.to_owned() };
+    if v.get(ANSWER_WITHIN).and_then(Value::as_u64).is_none() {
+        return payload.to_owned();
+    }
+    partnerit_services::answer::age(&mut v, age);
+    serde_json::value::to_raw_value(&v).unwrap_or_else(|_| payload.to_owned())
 }
 
 #[derive(Default)]
@@ -218,7 +237,7 @@ impl LinkUi {
             if st.asked.contains_key(&item.source) {
                 continue;
             }
-            let Ok(mut asked) = end.ask(&item.kind, Some(&self.instance), item.session.as_deref(), &item.payload) else { break };
+            let Ok(mut asked) = end.ask(&item.kind, Some(&self.instance), item.session.as_deref(), &aged(&item.payload, item.built.elapsed())) else { break };
             let source = item.source.clone();
             let me = self.me.clone();
             let services = self.services.get().cloned();
@@ -340,7 +359,7 @@ fn items_of(queue: QuestionQueue, view: &RawValue) -> Vec<Item> {
 
 fn item(source: Source, kind: String, v: &Value) -> Item {
     let session = v.get("session").and_then(Value::as_str).map(str::to_string);
-    Item { source, kind, session, payload: serde_json::value::to_raw_value(v).expect("serialises") }
+    Item { source, kind, session, payload: serde_json::value::to_raw_value(v).expect("serialises"), built: Instant::now() }
 }
 
 fn queue_name(queue: QuestionQueue) -> &'static str {
@@ -416,6 +435,20 @@ impl UiPort for LinkUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_asked_later_is_told_the_time_left_by_then() {
+        let p = RawValue::from_string(r#"{"id":1,"answerWithinMs":120000,"kind":"password"}"#.into()).unwrap();
+        let v: Value = serde_json::from_str(aged(&p, Duration::from_secs(30)).get()).unwrap();
+        assert_eq!(v["answerWithinMs"], 90_000);
+        assert_eq!(v["id"], 1);
+        let v: Value = serde_json::from_str(aged(&p, Duration::from_secs(500)).get()).unwrap();
+        assert_eq!(v["answerWithinMs"], 0, "never below zero");
+        let none = RawValue::from_string(r#"{"id":2,"answerWithinMs":null}"#.into()).unwrap();
+        assert_eq!(aged(&none, Duration::from_secs(5)).get(), none.get(), "no limit stays none");
+        let plain = RawValue::from_string(r#"{"id":3}"#.into()).unwrap();
+        assert_eq!(aged(&plain, Duration::from_secs(5)).get(), plain.get());
+    }
 
     #[test]
     fn queue_items_become_link_questions_of_their_kind() {

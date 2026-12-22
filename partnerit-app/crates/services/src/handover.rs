@@ -151,6 +151,10 @@ pub struct HandoverQuestionView {
     pub share_lines_max: u32,
     pub asked_at_ms: u64,
     pub expires_at_ms: u64,
+    /// Milliseconds left before the call gives up when this was sent (`expires_at_ms` less the core's clock now): the
+    /// window counts down from its receipt and needs no clock of the core's.
+    #[serde(rename = "answerWithinMs")]
+    pub answer_within_ms: Option<u64>,
     /// The agent's workspace and the session's host, when the host is outside it ([`crate::workspace_gate`]): a yes then
     /// also lets the agent use the host until it ends.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -401,7 +405,7 @@ impl HandOver {
 
     /// The queue now.
     pub fn view(&self) -> HandoverPromptsView {
-        let mut questions: Vec<SessionsQuestionView> = self.lock().open.values().map(|o| SessionsQuestionView::HandOver(o.view.clone())).collect();
+        let mut questions: Vec<SessionsQuestionView> = self.lock().open.values().map(|o| SessionsQuestionView::HandOver(HandoverQuestionView { answer_within_ms: Some(o.view.expires_at_ms.saturating_sub(now_ms())), ..o.view.clone() })).collect();
         questions.extend(self.gate().iter().flat_map(|g| g.questions()).map(SessionsQuestionView::Connect));
         questions.sort_by_key(SessionsQuestionView::id);
         HandoverPromptsView { questions }
@@ -564,6 +568,7 @@ impl HandOver {
             share_lines_max: if protocol == "ssh" { MAX_SHARE_LINES } else { 0 },
             asked_at_ms,
             expires_at_ms: asked_at_ms + wait.as_millis() as u64,
+            answer_within_ms: None,
             outside: self.gate().and_then(|g| g.outside_of_session(who, protocol, &name, ps.host_id.as_deref())),
         };
         let (tx, mut rx) = oneshot::channel();

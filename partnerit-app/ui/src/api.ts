@@ -371,6 +371,9 @@ export interface SshLinkQuestion {
   purpose: string
   /** Answered with Yes or No, not with a text field. */
   yes_no: boolean
+  /** Milliseconds left to answer when the core sent this (not a moment of its clock); null: no limit. Count down from the
+   *  receipt with `deadlineFrom` (answer-deadline.ts). */
+  answerWithinMs?: number | null
 }
 
 /** Information of `ssh` while a link is made (the event `ssh-link-notice`), for example a security key waiting for a touch. */
@@ -544,6 +547,9 @@ export interface InstallSudoQuestion {
   host: string
   kind: 'sudo' | 'su'
   account: string | null
+  /** Milliseconds left to answer when the core sent this (not a moment of its clock); null: no limit. Count down from the
+   *  receipt with `deadlineFrom` (answer-deadline.ts). */
+  answerWithinMs?: number | null
 }
 
 export const installApi = {
@@ -655,6 +661,9 @@ export interface Question {
   /** Answered with buttons, not with a text field. */
   yes_no: boolean
   host_key: boolean
+  /** Milliseconds left to answer when the core sent this (not a moment of its clock); null: no limit. Count down from the
+   *  receipt with `deadlineFrom` (answer-deadline.ts). */
+  answerWithinMs?: number | null
 }
 
 export interface PromptNotice {
@@ -717,6 +726,9 @@ export interface HoldView {
   summary: string
   /** Time left when the view was sent; the page counts down. */
   remaining_ms: number
+  /** Milliseconds left to answer when the core sent this (not a moment of its clock); null: no limit. Count down from the
+   *  receipt with `deadlineFrom` (answer-deadline.ts). */
+  answerWithinMs?: number | null
   sections: HoldSection[]
 }
 
@@ -1005,6 +1017,9 @@ export interface PersonView {
 /** One RDP question (src-tauri/src/rdp_prompts.rs). Public data only: never a password. */
 export interface RdpQuestion {
   core?: string
+  /** Milliseconds left to answer when the core sent this (not a moment of its clock); null: no limit. Count down from the
+   *  receipt with `deadlineFrom` (answer-deadline.ts). */
+  answerWithinMs?: number | null
   id: number
   kind: 'certificate_unknown' | 'certificate_changed' | 'password'
   /** The RDP session's name (`ai-...`, or `user-...` for the person's own connection). */
@@ -1041,6 +1056,9 @@ export type RdpChoice = 'accept' | 'reject' | 'text' | 'cancel'
 /** One VNC question (src-tauri/src/vnc_prompts.rs). Public data only: never a password. */
 export interface VncQuestion {
   core?: string
+  /** Milliseconds left to answer when the core sent this (not a moment of its clock); null: no limit. Count down from the
+   *  receipt with `deadlineFrom` (answer-deadline.ts). */
+  answerWithinMs?: number | null
   id: number
   /** `password`: classic VNC authentication (only the first 8 characters count); `apple_account`: an Apple Remote
    * Desktop server, which may take a macOS account's password or fall back to a VNC password. */
@@ -1068,6 +1086,9 @@ export type VncChoice = 'text' | 'cancel'
 /** One question of a web session (src-tauri/src/web_prompts.rs). Public data only: never a typed answer. */
 export interface WebQuestion {
   core?: string
+  /** Milliseconds left to answer when the core sent this (not a moment of its clock); null: no limit. Count down from the
+   *  receipt with `deadlineFrom` (answer-deadline.ts). */
+  answerWithinMs?: number | null
   id: number
   kind: 'origin' | 'certificate' | 'secret' | 'auth' | 'ask_user' | 'file_chooser' | 'download' | 'host'
   /** The web session's name (`ai-web-...`). */
@@ -1468,6 +1489,25 @@ export interface ToolsStatus {
   reason?: { code: ToolsFailureCode; detail: string }
 }
 
+/** The release notes of one version (src-tauri/src/updates.rs, `release_notes`): GitHub's release `v<version>`. */
+export interface ReleaseNotes {
+  version: string
+  name: string
+  /** The release's Markdown as written on GitHub: render it safely. */
+  body: string
+  /** The release's page on GitHub. */
+  url: string
+  /** RFC 3339; empty when GitHub gave none. */
+  publishedAt: string
+}
+
+/**
+ * Why the notes could not be read (`ApiError.code` of `releaseNotes`): `offline` (no connection or no answer in time),
+ * `not_found` (no release for that version, for example a development build), `rate_limited` (GitHub's limit for
+ * requests without a login), `failed` (anything else).
+ */
+export type ReleaseNotesErrorCode = 'offline' | 'not_found' | 'rate_limited' | 'failed'
+
 /** Turns whatever was thrown into an `ApiError`. */
 export function asApiError(e: unknown): ApiError {
   if (e && typeof e === 'object' && 'code' in e && typeof (e as ApiError).code === 'string') return e as ApiError
@@ -1475,6 +1515,8 @@ export function asApiError(e: unknown): ApiError {
 }
 
 export const api = {
+  /** The notes of the release `v<version>` (default: this window's version), kept in memory after the first answer. Rejects with an `ApiError` whose `code` is a `ReleaseNotesErrorCode`. */
+  releaseNotes: (version?: string) => invoke<ReleaseNotes>('release_notes', version ? { version } : {}),
   appState: () => invoke<AppState>('app_state'),
   loginStart: () => invoke<void>('login_start'),
   loginCancel: () => invoke<void>('login_cancel'),

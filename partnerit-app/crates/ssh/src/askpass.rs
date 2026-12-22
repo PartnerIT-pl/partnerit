@@ -146,6 +146,9 @@ pub struct PromptRequest {
     /// session it names who caused the question, so the window can show it where that conversation works (owner's
     /// decision 1 of `credential-handoff.md`). An identifier, never user text.
     pub conversation: Option<String>,
+    /// When the service gives up on this question ([`AskpassConfig::ask_timeout`] after it was made), so the window can
+    /// show the time left (`answerWithinMs`); `None` for a question made without a limit (tests).
+    pub deadline: Option<std::time::Instant>,
 }
 
 /// The human's answer.
@@ -553,6 +556,7 @@ impl AskpassService {
             text: text.to_string(),
             fingerprint: if kind.is_host_key() { fingerprint(text) } else { None },
             conversation: st.conversation(),
+            deadline: Some(std::time::Instant::now() + self.cfg.ask_timeout),
         }
     }
 

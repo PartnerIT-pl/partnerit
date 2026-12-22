@@ -37,6 +37,8 @@ use std::time::Duration;
 use tauri::State;
 use tokio::sync::{oneshot, OnceCell};
 
+/// The field of a question that tells the page how long it has to answer.
+const ANSWER_WITHIN: &str = partnerit_link::answer::FIELD;
 /// How long a question waits for the person before the login is given up.
 const ASK_TIME_LIMIT: Duration = Duration::from_secs(120);
 
@@ -50,6 +52,8 @@ pub type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 struct Open {
     answer: oneshot::Sender<PromptAnswer>,
     shown: Value,
+    /// When `ssh`'s askpass endpoint gives up on the question ([`ASK_TIME_LIMIT`]).
+    deadline: Option<std::time::Instant>,
 }
 
 /// The questions of `ssh` the page answers.
@@ -65,7 +69,7 @@ impl Prompts {
 
     /// The questions open now, as the page was shown them.
     pub fn open(&self) -> Vec<Value> {
-        lock(&self.open).values().map(|o| o.shown.clone()).collect()
+        lock(&self.open).values().map(|o| with_time_left(&o.shown, o.deadline)).collect()
     }
 
     /// The person's answer to question `id`. A typed `value` goes only into the answer.
@@ -89,8 +93,15 @@ impl Prompts {
     }
 }
 
+/// `shown` with the time left to answer (`answerWithinMs`, milliseconds from now; `null` without a limit).
+fn with_time_left(shown: &Value, deadline: Option<std::time::Instant>) -> Value {
+    let mut v = shown.clone();
+    v[ANSWER_WITHIN] = json!(deadline.map(partnerit_link::answer::left_ms));
+    v
+}
+
 fn shown(req: &PromptRequest) -> Value {
-    json!({
+    with_time_left(&json!({
         "id": req.id,
         // The askpass launch of a link is registered under the core's id (`SshLinks::link`).
         "core": req.session,
@@ -99,14 +110,14 @@ fn shown(req: &PromptRequest) -> Value {
         "fingerprint": req.fingerprint,
         "purpose": req.purpose,
         "yes_no": req.kind.is_yes_no(),
-    })
+    }), req.deadline)
 }
 
 impl PromptResponder for Prompts {
     fn ask(&self, req: PromptRequest) -> PromptFuture {
         let (answer, wait) = oneshot::channel();
         let shown = shown(&req);
-        lock(&self.open).insert(req.id, Open { answer, shown: shown.clone() });
+        lock(&self.open).insert(req.id, Open { answer, shown: shown.clone(), deadline: req.deadline });
         (self.emit)("ssh-link-prompt", shown);
         Box::pin(async move { wait.await.unwrap_or(PromptAnswer::Cancel) })
     }
@@ -262,7 +273,7 @@ mod tests {
     use partnerit_ssh::askpass::PromptKind;
 
     fn request(id: u64, kind: PromptKind, text: &str) -> PromptRequest {
-        PromptRequest { id, launch: 1, session: "ssh:op@jump".into(), purpose: "ssh op@jump".into(), kind, text: text.into(), fingerprint: None, conversation: None }
+        PromptRequest { id, launch: 1, session: "ssh:op@jump".into(), purpose: "ssh op@jump".into(), kind, text: text.into(), fingerprint: None, conversation: None, deadline: None }
     }
 
     fn prompts() -> (Arc<Prompts>, Arc<Mutex<Vec<(String, Value)>>>) {
@@ -287,6 +298,20 @@ mod tests {
         assert!(prompts.open().is_empty());
         assert!(!format!("{:?}", lock(&log)).contains("fake-password"), "the events carry no answer");
         assert_eq!(prompts.answer(7, "yes", None).unwrap_err().code, "question_not_found");
+    }
+
+    #[tokio::test]
+    async fn a_question_carries_the_time_left_to_answer_and_open_lists_what_is_left_now() {
+        let (prompts, log) = prompts();
+        let mut r = request(8, PromptKind::Password, "op@jump's password: ");
+        r.deadline = Some(std::time::Instant::now() + Duration::from_secs(120));
+        let _ask = prompts.ask(r);
+        let sent = lock(&log)[0].1["answerWithinMs"].as_u64().expect("a limit");
+        assert!((119_000..=120_000).contains(&sent), "{sent}");
+        let listed = prompts.open()[0]["answerWithinMs"].as_u64().unwrap();
+        assert!(listed <= sent);
+        let _none = prompts.ask(request(9, PromptKind::Password, "again: "));
+        assert!(lock(&log)[1].1["answerWithinMs"].is_null(), "no limit: null");
     }
 
     #[tokio::test]

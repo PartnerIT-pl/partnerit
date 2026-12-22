@@ -17,6 +17,7 @@ use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::time::Duration;
 
 /// A question's answer, later.
 pub type Answer<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -189,6 +190,9 @@ pub struct UserRequest {
     pub conversation: String,
     /// The agent's words (checked for secrets before they are shown).
     pub message: String,
+    /// How long the call waits for the answer (`timeout_s` of the tool, at most [`crate::manager::MAX_ASK`]); the
+    /// window shows the time left.
+    pub wait: Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

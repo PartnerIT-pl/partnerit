@@ -324,6 +324,8 @@ impl LocalCore {
 /// A question of the core the page answers.
 struct Open {
     question: Question,
+    /// When the question arrived: its payload's `answerWithinMs` counts from then.
+    at: std::time::Instant,
     /// The `id` of the payload: the item of the services' queue (a number) or the approval (text).
     item: Option<Value>,
 }
@@ -414,7 +416,16 @@ impl Inner {
 
     /// The open questions the page is shown, in the form of the event `core-question`.
     fn page_questions(&self) -> Vec<Value> {
-        self.questions.values().filter(|o| for_page(&o.question.kind)).map(|o| shown_question(&o.question)).collect()
+        self.questions
+            .values()
+            .filter(|o| for_page(&o.question.kind))
+            .map(|o| {
+                // The page counts the time left from the moment it receives a question: a list read again later says what is left now.
+                let mut q = shown_question(&o.question);
+                partnerit_link::answer::age(&mut q["payload"], o.at.elapsed());
+                q
+            })
+            .collect()
     }
 }
 
@@ -1250,7 +1261,7 @@ impl CoreLink {
                 let item = serde_json::from_str::<Value>(q.payload.get()).ok().and_then(|p| p.get("id").cloned());
                 let shown = for_page(&q.kind).then(|| shown_question(&q));
                 let token_asked = (q.kind == REFRESH_TOKEN_QUESTION).then(|| Change::RefreshTokenAsked { id: q.id.clone(), payload: serde_json::from_str(q.payload.get()).unwrap_or(Value::Null) });
-                inner.questions.insert(q.id.clone(), Open { question: q, item });
+                inner.questions.insert(q.id.clone(), Open { question: q, item, at: std::time::Instant::now() });
                 drop(inner);
                 if let Some(shown) = shown {
                     self.emit("core-question", shown);
@@ -1449,7 +1460,16 @@ mod tests {
 
     fn open(id: &str, kind: &str) -> Open {
         let question: Question = serde_json::from_value(json!({ "id": id, "kind": kind, "payload": { "id": 7 } })).unwrap();
-        Open { item: Some(json!(7)), question }
+        Open { item: Some(json!(7)), question, at: std::time::Instant::now() }
+    }
+
+    #[test]
+    fn a_question_listed_again_has_the_time_left_by_then() {
+        let mut inner = Inner::default();
+        let question: Question = serde_json::from_value(json!({ "id": "q1", "kind": "pairing", "payload": { "id": 7, "answerWithinMs": 120000 } })).unwrap();
+        inner.questions.insert("q1".into(), Open { item: Some(json!(7)), question, at: std::time::Instant::now() - Duration::from_secs(30) });
+        let left = inner.page_questions()[0]["payload"]["answerWithinMs"].as_u64().unwrap();
+        assert!((89_000..=90_000).contains(&left), "{left}");
     }
 
     #[test]

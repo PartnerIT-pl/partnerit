@@ -48,6 +48,7 @@
 //! standard streams, a TLS stream, an RDP virtual channel) inside a tokio runtime, and depend on no window: the core
 //! program, the window and a headless test client use them alike.
 
+pub mod answer;
 mod conn;
 mod core;
 pub mod files;

@@ -82,6 +82,10 @@ pub struct RdpQuestionView {
     pub chain_valid: bool,
     pub account: Option<String>,
     pub domain: Option<String>,
+    /// Milliseconds left before the connection attempt gives up on the question ([`ASK_TIMEOUT`]) when this was sent;
+    /// the window counts down from its receipt.
+    #[serde(rename = "answerWithinMs")]
+    pub answer_within_ms: Option<u64>,
 }
 
 /// The whole queue, as the page gets it.
@@ -144,6 +148,8 @@ enum Reply {
 struct Waiting {
     view: RdpQuestionView,
     reply: Reply,
+    /// The client's time limit for the question, from when it was asked.
+    deadline: std::time::Instant,
 }
 
 #[derive(Default)]
@@ -214,7 +220,7 @@ impl WindowRdpPrompts {
     }
 
     pub fn view(&self) -> RdpPromptsView {
-        RdpPromptsView { questions: self.lock().waiting.iter().map(|w| w.view.clone()).collect() }
+        RdpPromptsView { questions: self.lock().waiting.iter().map(|w| RdpQuestionView { answer_within_ms: Some(crate::answer::left_ms(w.deadline)), ..w.view.clone() }).collect() }
     }
 
     fn changed(&self) {
@@ -235,7 +241,7 @@ impl WindowRdpPrompts {
             view.id = inner.next_id;
             inner.next_id += 1;
             let id = view.id;
-            inner.waiting.push(Waiting { view, reply });
+            inner.waiting.push(Waiting { view, reply, deadline: crate::answer::deadline_in(ASK_TIMEOUT) });
             drop(inner);
             self.changed();
             Some(Asked { id, owner: self.me.clone() })
@@ -334,6 +340,7 @@ impl RdpResponder for WindowRdpPrompts {
             chain_valid: q.chain_valid,
             account: None,
             domain: None,
+            answer_within_ms: None,
         };
         let (tx, rx) = oneshot::channel();
         let Some(asked) = self.push(view, Reply::Certificate(tx)) else { return Box::pin(async { TrustAnswer::Cancel }) };
@@ -357,6 +364,7 @@ impl RdpResponder for WindowRdpPrompts {
             chain_valid: false,
             account: Some(req.account),
             domain: req.domain,
+            answer_within_ms: None,
         };
         let (tx, rx) = oneshot::channel();
         let Some(asked) = self.push(view, Reply::Password(tx)) else { return Box::pin(async { PasswordAnswer::Cancel }) };

@@ -327,6 +327,85 @@ pub async fn fetch_latest(source: &Source) -> Result<Release, String> {
     parse_release(&body, source)
 }
 
+// ---------------------------------------------------------------- the notes of a release
+
+/// The notes of one release, for the "What's new?" dialog (job-96h4). `body` is the release's Markdown as written on
+/// GitHub; the page renders it safely.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseNotes {
+    /// Without the `v`.
+    pub version: String,
+    /// The release's title (the tag when it has none).
+    pub name: String,
+    pub body: String,
+    /// The release's page on GitHub.
+    pub url: String,
+    /// RFC 3339, as GitHub gives it; empty when it is not known.
+    pub published_at: String,
+}
+
+#[derive(Deserialize)]
+struct ApiNotes {
+    tag_name: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    html_url: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    published_at: Option<String>,
+}
+
+/// Reads the API's answer for the release tagged `v<version>`. `Err("not_found")`: a draft, a pre-release or another tag.
+pub fn parse_notes(body: &[u8], version: &str) -> Result<ReleaseNotes, &'static str> {
+    let r: ApiNotes = serde_json::from_slice(body).map_err(|_| "failed")?;
+    if r.draft || r.prerelease || r.tag_name != format!("v{version}") {
+        return Err("not_found");
+    }
+    let tag_page = format!("https://github.com/{REPO}/releases/tag/v{version}");
+    let url = if r.html_url.starts_with(&format!("https://github.com/{REPO}/releases/")) { r.html_url } else { tag_page };
+    let name = r.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or(r.tag_name);
+    Ok(ReleaseNotes { version: version.into(), name, body: r.body.unwrap_or_default(), url, published_at: r.published_at.unwrap_or_default() })
+}
+
+/// The version as it goes into a URL: digits, letters, dots and dashes only (a `v` in front is dropped).
+fn notes_version(v: &str) -> Option<&str> {
+    let v = v.trim();
+    let v = v.strip_prefix('v').unwrap_or(v);
+    (!v.is_empty() && v.len() <= 40 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')).then_some(v)
+}
+
+/// Asks for the release tagged `v<version>`. Errors are the page's codes: `offline` (no connection or no answer in
+/// time), `not_found` (no such release: a development build), `rate_limited`, `failed`.
+pub async fn fetch_notes(source: &Source, version: &str) -> Result<ReleaseNotes, &'static str> {
+    let version = notes_version(version).ok_or("not_found")?;
+    let url = format!("{}/repos/{REPO}/releases/tags/v{version}", source.api);
+    let r = client(source, CHECK_LIMIT)
+        .map_err(|_| "failed")?
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .send()
+        .await
+        .map_err(|e| if e.is_connect() || e.is_timeout() { "offline" } else { "failed" })?;
+    match r.status().as_u16() {
+        200..=299 => {}
+        404 => return Err("not_found"),
+        429 => return Err("rate_limited"),
+        // GitHub answers 403 when the unauthenticated limit is used up (and says so in this header).
+        403 if r.headers().get("x-ratelimit-remaining").and_then(|v| v.to_str().ok()) == Some("0") => return Err("rate_limited"),
+        _ => return Err("failed"),
+    }
+    let body = read_limited(r, RELEASE_MAX).await.map_err(|_| "failed")?;
+    parse_notes(&body, version)
+}
+
 async fn read_limited(mut r: reqwest::Response, max: usize) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
     while let Some(chunk) = r.chunk().await.map_err(|e| e.to_string())? {
@@ -827,6 +906,8 @@ pub struct Updates {
     busy: AtomicBool,
     /// A Windows hand-over of the previous process whose installer did not install, until it is reported.
     pending: Mutex<Option<(Job, Failure)>>,
+    /// The release notes asked for so far, by version, for the window's lifetime (only answers, never failures).
+    notes: Mutex<BTreeMap<String, ReleaseNotes>>,
 }
 
 fn detect_here(exe: &Path) -> Install {
@@ -883,7 +964,7 @@ impl Updates {
         let source = build_source();
         let check = if source.is_some() { Check::Running } else { Check::Off };
         let pending = Mutex::new(take_handover(&config_dir.join(HANDOVER_FILE)));
-        Arc::new(Updates { emit, source, check: Mutex::new(check), window: OnceLock::new(), local_core: OnceLock::new(), cores: Mutex::new(cores), file, busy: AtomicBool::new(false), pending })
+        Arc::new(Updates { emit, source, check: Mutex::new(check), window: OnceLock::new(), local_core: OnceLock::new(), cores: Mutex::new(cores), file, busy: AtomicBool::new(false), pending, notes: Mutex::new(BTreeMap::new()) })
     }
 
     /// Reports a failed hand-over of the previous process once the page asks for the status (its listeners are up by
@@ -922,6 +1003,23 @@ impl Updates {
             };
             (me.emit)(STATUS_EVENT, serde_json::to_value(me.status(false)).unwrap_or(Value::Null));
         });
+    }
+
+    /// The release notes of `version`, from the memory or from GitHub (a development build with no source of its own
+    /// asks GitHub too: its version may be a published one; the self-test build never asks it).
+    pub async fn release_notes(&self, version: &str) -> Result<ReleaseNotes, &'static str> {
+        let key = notes_version(version).ok_or("not_found")?.to_string();
+        if let Some(n) = lock(&self.notes).get(&key) {
+            return Ok(n.clone());
+        }
+        let source = match &self.source {
+            Some(s) => s.clone(),
+            None if cfg!(feature = "ui-selftest") => return Err("offline"),
+            None => Source::github(),
+        };
+        let n = fetch_notes(&source, &key).await?;
+        lock(&self.notes).insert(key, n.clone());
+        Ok(n)
     }
 
     fn latest(&self) -> Option<Release> {
@@ -1538,6 +1636,14 @@ pub async fn update_core_start(updates: tauri::State<'_, Arc<Updates>>, links: t
         };
     }
     updates.inner().start_local_core(links.inner().clone(), part)
+}
+
+/// The notes of the release tagged `v<version>` (default: this window's version), asked from GitHub once per version
+/// and kept for the window's lifetime. Errors: `offline`, `not_found`, `rate_limited`, `failed`.
+#[tauri::command]
+pub async fn release_notes(updates: tauri::State<'_, Arc<Updates>>, version: Option<String>) -> Result<ReleaseNotes, PageError> {
+    let version = version.unwrap_or_else(|| partnerit_link::VERSION.to_string());
+    updates.release_notes(&version).await.map_err(PageError::new)
 }
 
 #[cfg(test)]

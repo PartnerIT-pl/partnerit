@@ -418,7 +418,8 @@ impl Keys {
     /// the key to `authorized_windows`, writes `window_key_paired` and journals the change. `Err` is the refusal's
     /// code and message.
     async fn admit(&self, ui: &link_ui::LinkUi, key: &WindowKey, window: &str, transport: partnerit_link::Transport) -> Result<(), (&'static str, &'static str)> {
-        let payload = serde_json::value::to_raw_value(&serde_json::json!({ "key": key.to_text(), "window": window, "transport": transport })).expect("serialises");
+        // `answerWithinMs`: the time the core waits for the confirmation, for the window's countdown.
+        let payload = serde_json::value::to_raw_value(&serde_json::json!({ "key": key.to_text(), "window": window, "transport": transport, "answerWithinMs": CONFIRMATION_TIME_LIMIT.as_millis() as u64 })).expect("serialises");
         let by = match ui.confirm_pairing(&payload, CONFIRMATION_TIME_LIMIT).await {
             Confirmation::NoWindow => "pairing",
             Confirmation::Confirmed => "confirmed",

@@ -145,6 +145,10 @@ pub struct WebQuestionView {
     /// site in this session, not for the host.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outside: Option<OutsideView>,
+    /// Milliseconds left before the manager gives up on the question when this was sent ([`ASK_TIMEOUT`]; for `ask_user`
+    /// the call's own wait); the window counts down from its receipt.
+    #[serde(rename = "answerWithinMs")]
+    pub answer_within_ms: Option<u64>,
 }
 
 /// The whole queue, as the page gets it.
@@ -232,6 +236,7 @@ impl Reply {
 struct Waiting {
     view: WebQuestionView,
     reply: Reply,
+    deadline: std::time::Instant,
 }
 
 #[derive(Default)]
@@ -318,7 +323,7 @@ impl WindowWebPrompts {
     }
 
     pub fn view(&self) -> WebPromptsView {
-        WebPromptsView { questions: self.lock().waiting.iter().map(|w| w.view.clone()).collect() }
+        WebPromptsView { questions: self.lock().waiting.iter().map(|w| WebQuestionView { answer_within_ms: Some(crate::answer::left_ms(w.deadline)), ..w.view.clone() }).collect() }
     }
 
     fn changed(&self) {
@@ -326,7 +331,7 @@ impl WindowWebPrompts {
     }
 
     /// Queues a question; `None` after the end of the login.
-    fn push(&self, mut view: WebQuestionView, reply: Reply) -> Option<Asked> {
+    fn push(&self, mut view: WebQuestionView, reply: Reply, limit: Duration) -> Option<Asked> {
         if !self.operator.attached() {
             self.refuse(&view);
             return None;
@@ -338,7 +343,7 @@ impl WindowWebPrompts {
         view.id = inner.next_id;
         inner.next_id += 1;
         let id = view.id;
-        inner.waiting.push(Waiting { view, reply });
+        inner.waiting.push(Waiting { view, reply, deadline: crate::answer::deadline_in(limit) });
         drop(inner);
         self.changed();
         Some(Asked { id, owner: self.me.clone() })
@@ -459,8 +464,13 @@ impl WindowWebPrompts {
 
     /// Queues the question and returns the future of its answer, or the safe answer at once after the end.
     fn ask<T: Send + 'static>(&self, view: WebQuestionView, wrap: impl FnOnce(oneshot::Sender<T>) -> Reply, safe: T) -> Answer<T> {
+        self.ask_within(view, wrap, safe, ASK_TIMEOUT)
+    }
+
+    /// [`Self::ask`] with the limit the manager enforces on this question.
+    fn ask_within<T: Send + 'static>(&self, view: WebQuestionView, wrap: impl FnOnce(oneshot::Sender<T>) -> Reply, safe: T, limit: Duration) -> Answer<T> {
         let (tx, rx) = oneshot::channel();
-        let Some(asked) = self.push(view, wrap(tx)) else { return Box::pin(async move { safe }) };
+        let Some(asked) = self.push(view, wrap(tx), limit) else { return Box::pin(async move { safe }) };
         Box::pin(async move {
             let _asked = asked;
             rx.await.unwrap_or(safe)
@@ -558,7 +568,7 @@ impl WebResponder for WindowWebPrompts {
             conversation: Some(q.conversation),
             ..WebQuestionView::default()
         };
-        self.ask(view, Reply::User, UserAnswer::Declined)
+        self.ask_within(view, Reply::User, UserAnswer::Declined, q.wait)
     }
 
     fn file_chooser(&self, q: FileQuestion) -> Answer<FileAnswer> {
@@ -658,6 +668,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_question_carries_the_time_left_and_ask_user_its_own_wait() {
+        let (p, seen) = prompts();
+        let _s = p.secret(secret());
+        let _u = p.ask_user(UserRequest { session: "ai-web-panel".into(), purpose: "p".into(), origin: "o".into(), conversation: "conv-1".into(), message: "Log in".into(), wait: Duration::from_secs(600) });
+        let left: Vec<u64> = p.view().questions.iter().map(|q| q.answer_within_ms.expect("a limit")).collect();
+        assert!(left[0] <= 120_000 && left[0] > 110_000, "{left:?}");
+        assert!(left[1] <= 600_000 && left[1] > 590_000, "{left:?}");
+        let sent = serde_json::to_value(seen.lock().unwrap().last().unwrap()).unwrap();
+        assert!(sent["questions"][1]["answerWithinMs"].as_u64().is_some_and(|ms| ms > 590_000), "{sent}");
+    }
+
+    #[tokio::test]
     async fn every_kind_goes_to_the_page_and_the_answers_come_back_and_no_secret_is_in_an_event() {
         let (p, seen) = prompts();
 
@@ -704,7 +726,7 @@ mod tests {
             AuthAnswer::Cancel => panic!("cancelled"),
         }
 
-        let u = p.ask_user(UserRequest { session: "ai-web-panel".into(), purpose: "p".into(), origin: "https://panel.example.test".into(), conversation: "conv-1".into(), message: "Log in, please".into() });
+        let u = p.ask_user(UserRequest { session: "ai-web-panel".into(), purpose: "p".into(), origin: "https://panel.example.test".into(), conversation: "conv-1".into(), message: "Log in, please".into(), wait: ASK_TIMEOUT });
         let q = p.view().questions[0].clone();
         assert_eq!((q.kind, q.message.as_deref(), q.conversation.as_deref()), ("ask_user", Some("Log in, please"), Some("conv-1")));
         p.answer(q.id, WebChoice::Done, None, None).unwrap();
@@ -736,7 +758,7 @@ mod tests {
 
         let a = p.origin(origin());
         let b = p.auth(auth());
-        let c = p.ask_user(UserRequest { session: "s".into(), purpose: "p".into(), origin: "o".into(), conversation: "c".into(), message: "m".into() });
+        let c = p.ask_user(UserRequest { session: "s".into(), purpose: "p".into(), origin: "o".into(), conversation: "c".into(), message: "m".into(), wait: ASK_TIMEOUT });
         assert_eq!(p.view().questions.iter().map(|q| q.kind).collect::<Vec<_>>(), ["origin", "auth", "ask_user"], "oldest first");
         p.cancel_all();
         assert_eq!(a.await, OriginAnswer::Refuse);
@@ -815,7 +837,7 @@ mod tests {
         let (operator, here) = crate::operator::switchable();
         p.set_operator(operator.clone());
         let quick = std::time::Duration::from_millis(200);
-        let user = || UserRequest { session: "ai-web-panel".into(), purpose: "check the backups".into(), origin: "https://panel.example.test".into(), conversation: "conv-1".into(), message: "Log in with your security key".into() };
+        let user = || UserRequest { session: "ai-web-panel".into(), purpose: "check the backups".into(), origin: "https://panel.example.test".into(), conversation: "conv-1".into(), message: "Log in with your security key".into(), wait: Duration::from_secs(300) };
         let cert = || CertificateQuestion {
             session: "ai-web-panel".into(),
             purpose: "check the backups".into(),

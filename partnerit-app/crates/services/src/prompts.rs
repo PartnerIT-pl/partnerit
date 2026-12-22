@@ -41,6 +41,9 @@ pub struct QuestionView {
     /// Answered with buttons (accept / refuse), not with a text field.
     pub yes_no: bool,
     pub host_key: bool,
+    /// Milliseconds left before the question is cancelled when this was sent; the window counts down from its receipt.
+    #[serde(rename = "answerWithinMs")]
+    pub answer_within_ms: Option<u64>,
 }
 
 /// Information only: "touch your security key".
@@ -111,6 +114,7 @@ impl AnswerError {
 struct Waiting {
     view: QuestionView,
     reply: oneshot::Sender<PromptAnswer>,
+    deadline: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -172,7 +176,10 @@ impl WindowPrompts {
     /// The queue as the page sees it.
     pub fn view(&self) -> PromptsView {
         let inner = self.lock();
-        PromptsView { questions: inner.waiting.iter().map(|w| w.view.clone()).collect(), notices: inner.notices.clone() }
+        PromptsView {
+            questions: inner.waiting.iter().map(|w| QuestionView { answer_within_ms: w.deadline.map(crate::answer::left_ms), ..w.view.clone() }).collect(),
+            notices: inner.notices.clone(),
+        }
     }
 
     fn changed(&self) {
@@ -233,6 +240,7 @@ fn view_of(req: &PromptRequest) -> QuestionView {
         fingerprint: req.fingerprint.clone(),
         yes_no: req.kind.is_yes_no(),
         host_key: req.kind.is_host_key(),
+        answer_within_ms: req.deadline.map(crate::answer::left_ms),
     }
 }
 
@@ -252,7 +260,7 @@ impl PromptResponder for WindowPrompts {
             if inner.closed {
                 return Box::pin(async { PromptAnswer::Cancel });
             }
-            inner.waiting.push(Waiting { view: view_of(&req), reply: tx });
+            inner.waiting.push(Waiting { view: view_of(&req), reply: tx, deadline: req.deadline });
         }
         self.changed();
         Box::pin(async move { rx.await.unwrap_or(PromptAnswer::Cancel) })
@@ -300,6 +308,7 @@ mod tests {
             text: text.into(),
             fingerprint: if kind.is_host_key() { Some("SHA256:fake".into()) } else { None },
             conversation: Some("conv-prompts-test".into()),
+            deadline: Some(std::time::Instant::now() + std::time::Duration::from_secs(120)),
         }
     }
 
@@ -311,6 +320,21 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let s = seen.clone();
         (Arc::new(WindowPrompts::new(move |v| s.lock().unwrap().push(v))), seen)
+    }
+
+    #[tokio::test]
+    async fn a_question_carries_the_time_left_to_answer() {
+        let (p, seen) = prompts();
+        let _q = p.ask(req(1, PromptKind::Password, "tester@127.0.0.1's password: "));
+        let left = p.view().questions[0].answer_within_ms.expect("a limit");
+        assert!(left <= 120_000 && left > 110_000, "{left}");
+        let sent = serde_json::to_value(seen.lock().unwrap().last().unwrap()).unwrap();
+        assert!(sent["questions"][0]["answerWithinMs"].as_u64().is_some(), "{sent}");
+        // A question made without a limit has none.
+        let mut r = req(2, PromptKind::Password, "again: ");
+        r.deadline = None;
+        let _n = p.ask(r);
+        assert_eq!(p.view().questions[1].answer_within_ms, None);
     }
 
     #[tokio::test]

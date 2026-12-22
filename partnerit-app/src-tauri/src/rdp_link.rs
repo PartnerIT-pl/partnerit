@@ -197,6 +197,8 @@ struct Open {
     /// The question as the page sees it (`RdpQuestionView`).
     view: Value,
     answer: oneshot::Sender<Answer>,
+    /// When the logon gives up on the question ([`ASK_TIME_LIMIT`]).
+    deadline: Instant,
 }
 
 /// The window's own RDP questions: the server certificate and the password of an RDP link's logon.
@@ -211,7 +213,7 @@ pub struct RdpPrompts {
     emit: Emit,
     open: Mutex<BTreeMap<u64, Open>>,
     /// The core's own open RDP questions per core, as its latest `rdp-prompts` event or `rdp_prompts_pending` gave them.
-    from_cores: Mutex<BTreeMap<String, Vec<Value>>>,
+    from_cores: Mutex<BTreeMap<String, (Instant, Vec<Value>)>>,
     next: AtomicU64,
 }
 
@@ -242,14 +244,34 @@ impl RdpPrompts {
 
     /// The open RDP questions of the core `core` as the page gets them: the core's own, then the window's.
     pub fn view(&self, core: &str) -> Value {
-        let mut questions: Vec<Value> = lock(&self.from_cores).get(core).cloned().unwrap_or_default();
+        let mut questions = self.core_questions(core);
         questions.extend(self.window_questions(core));
         json!({ "questions": questions })
     }
 
-    /// The window's own open questions of the core `core`.
+    /// The core's own questions as they were kept, with the time left to answer (`answerWithinMs`) lowered by the time
+    /// since they arrived: the page counts from the moment it receives a list, so a list that is sent again must not
+    /// give a question its whole time again.
+    fn core_questions(&self, core: &str) -> Vec<Value> {
+        let kept = lock(&self.from_cores).get(core).cloned();
+        let Some((at, mut questions)) = kept else { return Vec::new() };
+        for q in &mut questions {
+            partnerit_link::answer::age(q, at.elapsed());
+        }
+        questions
+    }
+
+    /// The window's own open questions of the core `core`, with the time left to answer (`answerWithinMs`).
     fn window_questions(&self, core: &str) -> Vec<Value> {
-        lock(&self.open).values().filter(|o| o.core == core).map(|o| o.view.clone()).collect()
+        lock(&self.open)
+            .values()
+            .filter(|o| o.core == core)
+            .map(|o| {
+                let mut v = o.view.clone();
+                v["answerWithinMs"] = json!(partnerit_link::answer::left_ms(o.deadline));
+                v
+            })
+            .collect()
     }
 
     /// Whether the core `core` has open questions of the window.
@@ -268,7 +290,7 @@ impl RdpPrompts {
         if questions.is_empty() {
             from_cores.remove(core);
         } else {
-            from_cores.insert(core.to_string(), questions);
+            from_cores.insert(core.to_string(), (Instant::now(), questions));
         }
     }
 
@@ -294,7 +316,7 @@ impl RdpPrompts {
         match from_core {
             Ok(mut v) => {
                 self.keep_core_questions(core, &v);
-                let mut questions = v.get("questions").and_then(Value::as_array).cloned().unwrap_or_default();
+                let mut questions = self.core_questions(core);
                 questions.extend(self.window_questions(core));
                 v["questions"] = Value::Array(questions);
                 Ok(v)
@@ -309,7 +331,7 @@ impl RdpPrompts {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         view["id"] = json!(id);
         let (answer, wait) = oneshot::channel();
-        lock(&self.open).insert(id, Open { core: core.to_string(), view, answer });
+        lock(&self.open).insert(id, Open { core: core.to_string(), view, answer, deadline: Instant::now() + ASK_TIME_LIMIT });
         self.publish(core);
         (Asked { prompts: self.clone(), id, core: core.to_string() }, wait)
     }
@@ -1091,6 +1113,21 @@ pub(crate) mod tests {
         assert_eq!(ids(last()), vec![w], "a link that ended takes the core's questions away, not the window's");
         drop(window);
         assert_eq!(last(), json!([]));
+    }
+
+    /// The window's own question has the time left of its limit, and the core's list is told what is left of it when the
+    /// list is sent again, not its whole time again.
+    #[tokio::test]
+    async fn the_questions_carry_the_time_left_to_answer() {
+        let (prompts, _sink) = prompts();
+        let _window = ask_password(&prompts, "rdp:c");
+        let left = |q: &Value| q["answerWithinMs"].as_u64().unwrap();
+        let w = prompts.view("rdp:c")["questions"][0].clone();
+        assert!((110_000..=120_000).contains(&left(&w)), "{w}");
+        prompts.core_event("rdp:other", &json!({ "questions": [{ "id": 9, "kind": "password", "answerWithinMs": 100_000 }] }));
+        lock(&prompts.from_cores).get_mut("rdp:other").unwrap().0 = Instant::now() - Duration::from_secs(40);
+        let core = prompts.view("rdp:other")["questions"][0].clone();
+        assert!((59_000..=60_000).contains(&left(&core)), "{core}");
     }
 
     #[tokio::test]

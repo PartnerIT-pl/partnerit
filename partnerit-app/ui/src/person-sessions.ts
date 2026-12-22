@@ -166,6 +166,9 @@ export interface HandoverQuestion {
   outside?: Outside
   asked_at_ms: number
   expires_at_ms: number
+  /** Milliseconds left to answer when the core sent this (not a moment of its clock); null: no limit. Count down from the
+   *  receipt with `deadlineFrom` (answer-deadline.ts). */
+  answerWithinMs?: number | null
   /** When the core closes it unanswered, on this page's clock (performance.now()); set by the page (`setQuestions`). */
   until?: number
 }

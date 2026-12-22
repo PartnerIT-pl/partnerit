@@ -1733,6 +1733,9 @@ pub struct HoldView {
     pub summary: String,
     /// Time left before the hold is refused, when this was sent; the page counts down.
     pub remaining_ms: u64,
+    /// The same as `remaining_ms`, under the name every timed question of the window carries (`answerWithinMs`).
+    #[serde(rename = "answerWithinMs")]
+    pub answer_within_ms: Option<u64>,
     pub sections: Vec<SectionView>,
     /// The incident of the secret that `command` shows as a marker (`incident_evidence` shows the value).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1791,6 +1794,7 @@ pub fn hold_view(
         summary: s.summary.clone(),
         incident,
         remaining_ms: s.remaining.as_millis() as u64,
+        answer_within_ms: Some(s.remaining.as_millis() as u64),
         sections: s
             .report
             .sections

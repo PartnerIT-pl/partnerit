@@ -135,6 +135,7 @@ macro_rules! commands {
             updates::update_window_plan,
             updates::update_window_start,
             updates::update_core_start,
+            updates::release_notes,
             cores::cores_list,
             cores::cores_detect,
             cores::core_register_wss,
