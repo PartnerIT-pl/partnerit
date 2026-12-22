@@ -2,7 +2,7 @@
 //! the operator's computer, and how it rewrites it.
 //!
 //! An allow-list of method names alone would let the core read the workstation's files (`Page.navigate file://…`,
-//! `DOM.setFileInputFiles` with a workstation path, `Target.createTarget file://…`), so five methods also have
+//! `DOM.setFileInputFiles` with a workstation path, `Target.createTarget file://…`), so six methods also have
 //! parameter rules:
 //! - `Page.navigate`: only `http` and `https` URLs with a host, and `about:blank`;
 //! - `Target.createTarget`: only `about:blank`;
@@ -10,11 +10,13 @@
 //!   navigation hold's approval);
 //! - `DOM.setFileInputFiles`: only paths relative to the session's staging directory, resolved there, canonicalised
 //!   and compared by path components;
-//! - `Browser.setDownloadBehavior`: forced to `allowAndName` into the session's download directory, events on.
+//! - `Browser.setDownloadBehavior`: forced to `allowAndName` into the session's download directory, events on;
+//! - `Emulation.setUserAgentOverride`: only `userAgent` (a string) and `userAgentMetadata` (an object).
 //!
 //! `Fetch.enable` always keeps `handleAuthRequests` on: the window answers its own proxy's challenge, and without the
 //! flag a page would stall on it (spike check 3). Every other method must be on [`ALLOW`], the commands the web layer
-//! of the core sends (`crates/web`); a test below fails when that layer sends one that is missing.
+//! of the core sends (`crates/web`); a test below fails when that layer sends one that is missing. The few the web
+//! layer sends only to a browser it started itself are on [`CORE_BROWSER_ONLY`] instead, and stay refused here.
 //!
 //! What the list still allows is stated in the plan: `Runtime.evaluate` and `Runtime.callFunctionOn` run scripts in the
 //! page, and `Input.*` types into what has focus, as the core's own browser lets it. The gate protects against
@@ -44,6 +46,7 @@ pub const ALLOW: &[&str] = &[
     "DOM.setFileInputFiles",
     "Emulation.setDeviceMetricsOverride",
     "Emulation.setFocusEmulationEnabled",
+    "Emulation.setUserAgentOverride",
     "Fetch.continueRequest",
     "Fetch.continueWithAuth",
     "Fetch.enable",
@@ -78,6 +81,15 @@ pub const ALLOW: &[&str] = &[
     "Target.setAutoAttach",
     "Target.setDiscoverTargets",
 ];
+
+/// Commands the web layer sends only to a browser the core started itself, never to one the window hosts: they stay
+/// off [`ALLOW`] and are refused here (job-3cus). `session.rs` sends them in `client_hints`, which reads the client
+/// hints in a short-lived `chrome://version/` tab and skips that for a window-hosted browser. That tab could not open
+/// here anyway: `Target.createTarget` opens only `about:blank`, and `chrome://version/` shows the person's browser
+/// executable, profile path and command line. Without that tab, `Target.attachToTarget` would only let the core attach
+/// to targets that are not the session's auto-attached tabs (the browser target, workers, the window's own check tabs
+/// of `egress.rs` while they live), and `Target.getTargets` would list them.
+pub const CORE_BROWSER_ONLY: &[&str] = &["Target.attachToTarget", "Target.getTargets"];
 
 /// The events the core's web layer handles (informational: the window forwards every event but its own proxy's
 /// authentication challenge).
@@ -187,6 +199,18 @@ impl Gate {
             }
             "Fetch.enable" => {
                 params.insert("handleAuthRequests".into(), json!(true));
+            }
+            "Emulation.setUserAgentOverride" => {
+                // Only the identity the session's pages see: the user agent of a headless local browser without its
+                // headless token, with the browser's client hints when the core has them (`session.rs`,
+                // `override_user_agent`). `acceptLanguage` and `platform` are not sent by the web layer and stay out.
+                if !params.get("userAgent").is_some_and(|v| v.as_str().is_some_and(|u| !u.is_empty() && !u.chars().any(char::is_control))) {
+                    return refuse("Emulation.setUserAgentOverride needs a userAgent string");
+                }
+                if params.get("userAgentMetadata").is_some_and(|m| !m.is_object()) {
+                    return refuse("userAgentMetadata must be an object");
+                }
+                params.retain(|k, _| k == "userAgent" || k == "userAgentMetadata");
             }
             "Browser.setDownloadBehavior" => {
                 params = serde_json::Map::new();
@@ -354,6 +378,32 @@ mod tests {
         assert_eq!(on_event(&t("chrome://gpu", "service_worker")), EventAction::Forward, "only page targets");
     }
 
+    #[test]
+    fn the_user_agent_override_carries_only_the_user_agent_and_its_client_hints() {
+        let (_d, g) = gate();
+        let meta = json!({"brands": [{"brand": "Chromium", "version": "159"}], "platform": "Linux", "mobile": false});
+        let ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
+        let ok = g.check(&cmd("Emulation.setUserAgentOverride", json!({"userAgent": ua, "userAgentMetadata": meta, "acceptLanguage": "xx", "platform": "Win32"}))).unwrap();
+        assert_eq!(ok["params"], json!({"userAgent": ua, "userAgentMetadata": meta}));
+        assert_eq!(ok["sessionId"], json!("S1"));
+        assert!(g.check(&cmd("Emulation.setUserAgentOverride", json!({"userAgent": ua}))).is_ok(), "without client hints");
+        for bad in [json!({}), json!({"userAgent": ""}), json!({"userAgent": 3}), json!({"userAgent": "a\nb"}), json!({"userAgent": ua, "userAgentMetadata": "x"})] {
+            assert!(g.check(&cmd("Emulation.setUserAgentOverride", bad.clone())).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn commands_for_the_cores_own_browser_are_refused() {
+        let (_d, g) = gate();
+        for m in CORE_BROWSER_ONLY {
+            assert!(!ALLOW.contains(m), "{m} is on both lists");
+            let e = g.check(&cmd(m, json!({"targetId": "T1", "flatten": true}))).unwrap_err();
+            assert!(e.0.contains("allow-list"), "{m}: {e:?}");
+        }
+        // `client_hints`'s tab: never opened in the person's browser, also not in the background.
+        assert!(g.check(&cmd("Target.createTarget", json!({"url": "chrome://version/", "background": true}))).is_err());
+    }
+
     /// Every protocol method named in the non-test code of `crates/web/src` (outside this module) is either a command
     /// on the allow-list or a known event: a new command of the web layer fails here until the list says it is safe.
     #[test]
@@ -380,7 +430,7 @@ mod tests {
                     && domain.chars().all(|c| c.is_ascii_alphabetic())
                     && name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
                     && name.chars().all(|c| c.is_ascii_alphanumeric());
-                if is_method && !ALLOW.contains(&lit) && !EVENTS.contains(&lit) {
+                if is_method && !ALLOW.contains(&lit) && !EVENTS.contains(&lit) && !CORE_BROWSER_ONLY.contains(&lit) {
                     unknown.push(format!("{}: {lit}", path.file_name().unwrap().to_string_lossy()));
                 }
             }

@@ -224,9 +224,16 @@ impl WebSession {
         let mut seq = self.inner.tabs_seq.subscribe();
         if let Some(ua) = self.inner.browser.user_agent_override() {
             let mut p = json!({"userAgent": ua});
-            match self.client_hints().await {
-                Ok(m) => p["userAgentMetadata"] = m,
-                Err(e) => tracing::warn!("the browser's client hints could not be read; pages see none: {e}"),
+            if self.inner.browser.in_window_host() {
+                // The window's gate keeps the person's browser from opening `chrome://version/` and from attaching to
+                // other targets (`local/gate.rs`, `CORE_BROWSER_ONLY`). Only a headless local browser (the tests) gets
+                // here; one the person sees has no headless token to replace.
+                tracing::info!("a browser on the operator's computer: its client hints are not read; pages see none");
+            } else {
+                match self.client_hints().await {
+                    Ok(m) => p["userAgentMetadata"] = m,
+                    Err(e) => tracing::warn!("the browser's client hints could not be read; pages see none: {e}"),
+                }
             }
             let _ = self.inner.user_agent.set(p);
         }
