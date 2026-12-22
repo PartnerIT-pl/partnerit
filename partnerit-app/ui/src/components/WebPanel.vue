@@ -81,17 +81,14 @@ const asked = computed(() => askedInPage(props.tab.name, core))
 // it fails, the row's tabs (origin and path only) stand in.
 const tabsRead = ref<WebTabs | null>(null)
 let lastRead = 0
-watch(
-  () => row.value,
-  async () => {
-    if (!row.value) return
-    const mine = ++lastRead
-    const read = await api.webTabs(props.tab.name, core).catch(() => null)
-    // Reads can overlap and answer out of order: only the newest one counts.
-    if (mine === lastRead) tabsRead.value = read
-  },
-  { immediate: true },
-)
+async function readTabs(): Promise<void> {
+  if (!row.value) return
+  const mine = ++lastRead
+  const read = await api.webTabs(props.tab.name, core).catch(() => null)
+  // Reads can overlap and answer out of order: only the newest one counts.
+  if (mine === lastRead) tabsRead.value = read
+}
+watch(() => row.value, readTabs, { immediate: true })
 const tabs = computed(() => {
   const read = tabsRead.value
   if (!read) return page.value?.tabs ?? []
@@ -130,13 +127,18 @@ async function act(fn: () => Promise<unknown>): Promise<boolean> {
 /** What the field shows while the user does not edit it: the page's address (origin and path). */
 const typed = ref('')
 const editing = ref(false)
-watch(
-  currentUrl,
-  (url) => {
-    if (!editing.value) typed.value = url
-  },
-  { immediate: true },
-)
+/** An address the user opened is on its way: the field keeps it until the navigation has ended. */
+let opening = false
+/**
+ * The field shows the current address after every read of the tabs, not only when that address changes (job-x8tv). After
+ * the user opened an address, the field held the typed text; when the reads never showed another address in between
+ * (an older read that would have shown the opened page was dropped for a newer one), Back to the page before changed
+ * nothing the field followed, and it kept the typed address although the page was back.
+ */
+function followPage(): void {
+  if (!editing.value && !opening) typed.value = currentUrl.value
+}
+watch([currentUrl, tabsRead], followPage, { immediate: true })
 watch(control, (c) => {
   if (c !== 'user') {
     editing.value = false
@@ -151,7 +153,17 @@ async function go(): Promise<void> {
   const v = typed.value.trim()
   if (control.value !== 'user' || !v) return
   editing.value = false
-  if (await act(() => api.webUserNavigate(props.tab.name, withScheme(v), core))) desktop.focus()
+  opening = true
+  let ok = false
+  try {
+    ok = await act(() => api.webUserNavigate(props.tab.name, withScheme(v), core))
+  } finally {
+    opening = false
+  }
+  // Where the page is now (a redirect, or a refusal that kept the page before), not the typed text.
+  followPage()
+  void readTabs()
+  if (ok) desktop.focus()
 }
 
 function resetAddress(): void {
