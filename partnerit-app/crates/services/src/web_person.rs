@@ -19,7 +19,8 @@
 //! through these arguments or the audit log.
 //!
 //! Without a `hostId`, once the page is loaded, its certificate good or accepted by the person, the way in is recorded on
-//! the host at the typed address, which is recorded when nobody knew it (`person_record.rs`). A page that did not load and a cancelled attempt record nothing.
+//! the host at the typed address, which is recorded when nobody knew it (`person_record.rs`); with a `hostId`, on the host
+//! the person chose (job-9joi). A page that did not load and a cancelled attempt record nothing.
 //!
 //! The result is `{session, url, placement, external}`: the session's name (open its view with `web_view_open`; the
 //! row in `sessions` has `kind: "web"` and the `person` object), the page as origin and path, `core` or `local`, and
@@ -173,6 +174,21 @@ pub async fn user_web_open(services: &Arc<Services>, link: Option<u64>, a: UserW
             let _ = crate::rt::spawn_blocking(move || {
                 if let Some(services) = me.upgrade() {
                     crate::person_record::record_by_address(&services, "web", &typed, &way);
+                }
+            })
+            .await;
+        });
+    } else {
+        // A panel of a host the person chose: its way in is recorded on that host once the page loaded (job-9joi; the
+        // knowledge layer takes the host from the session, `chosen_host`). Before, nothing was recorded.
+        let (me, session) = (Arc::downgrade(services), opened.session.clone());
+        crate::rt::spawn(async move {
+            if attempt.ended().await != AttemptState::Succeeded {
+                return;
+            }
+            let _ = crate::rt::spawn_blocking(move || {
+                if let Some(layer) = me.upgrade().and_then(|s| s.running().and_then(|r| r.knowledge.clone())) {
+                    layer.record_session_connection("web", &session);
                 }
             })
             .await;

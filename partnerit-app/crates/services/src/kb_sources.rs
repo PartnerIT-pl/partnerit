@@ -4,13 +4,14 @@
 //!
 //! Each far end is the one the plan names (job-4lj.73): an RDP session's server certificate with the computer name it
 //! names; a VNC session's tunnel end (the SSH host key when the VNC server runs on the tunnel's host, else the
-//! server's address); a web session's page origin. The matching rules are `partnerit_kb_tools::sources`'.
+//! server's address), or the server's address for a direct session; a web session's page origin. A person's session
+//! for a host the person chose names that host as well (`chosen_host`, job-9joi). The matching rules are `partnerit_kb_tools::sources`'.
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use partnerit_identity::ConversationId;
-use partnerit_kb_tools::sources::{rdp_far_end, vnc_far_end, web_far_end, BoxFuture};
+use partnerit_kb_tools::sources::{rdp_far_end, vnc_direct_far_end, vnc_far_end, web_far_end, BoxFuture};
 use partnerit_kb_tools::{Connection, FarEnd, KnowledgeLayer, PsOutput, SessionSource, SourceFail};
 use partnerit_rdp_tools::RdpManager;
 use partnerit_vnc_tools::VncManager;
@@ -138,8 +139,15 @@ impl SessionSource for VncSource {
         if !m.standing(session)?.passed {
             return Some(not_judged());
         }
-        let view = s.tunnel_view();
-        Some(vnc_far_end(view.as_ref().map(|v| (v.ssh_target.as_str(), v.remote.as_str(), v.host_fingerprints.as_slice()))))
+        Some(match s.tunnel_view() {
+            Some(v) => vnc_far_end(Some((v.ssh_target.as_str(), v.remote.as_str(), v.host_fingerprints.as_slice()))),
+            None => vnc_direct_far_end(&s.target.host),
+        })
+    }
+
+    fn chosen_host(&self, session: &str) -> Option<String> {
+        let m = self.0.upgrade()?;
+        m.list().into_iter().find(|s| s.name == session && s.state != ENDED)?.person?.host_id
     }
 
     fn connection(&self, session: &str) -> Option<Connection> {
@@ -199,6 +207,11 @@ impl SessionSource for WebSource {
             return Some(not_judged());
         }
         Some(web_far_end(&s.origin))
+    }
+
+    fn chosen_host(&self, session: &str) -> Option<String> {
+        let m = self.0.upgrade()?;
+        m.list().into_iter().find(|s| s.name == session && s.state != ENDED)?.person?.host_id
     }
 
     fn connection(&self, session: &str) -> Option<Connection> {

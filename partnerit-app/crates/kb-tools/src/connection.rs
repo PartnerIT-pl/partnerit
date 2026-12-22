@@ -67,10 +67,12 @@ impl KnowledgeLayer {
     }
 
     /// Records the connection of the named session of `protocol`, when its host is the registry's and it is logged
-    /// in. A failure is logged and never reaches the caller: the login succeeded.
+    /// in. A session the person opened for a host they chose is recorded on that host ([`crate::SessionSource::chosen_host`],
+    /// job-9joi). A failure is logged and never reaches the caller: the login succeeded.
     pub fn record_session_connection(&self, protocol: &str, session: &str) {
         // A host that is seen here for the first time starts where the one who opened the session works.
         let holder;
+        let mut chosen = None;
         let (s, c) = match protocol {
             "ssh" => {
                 let Some(ssh) = self.ssh() else { return };
@@ -83,12 +85,18 @@ impl KnowledgeLayer {
                 let Some(src) = self.sources().into_iter().find(|s| s.protocol() == other) else { return };
                 let Some(c) = src.connection(session) else { return };
                 holder = if src.person_custody(session).is_none() { src.holder(session) } else { None };
+                chosen = src.chosen_host(session);
                 (SessionRef { protocol: src.protocol(), name: session.to_string(), source: Some(src) }, c)
             }
         };
         // A session whose host the registry cannot tell (still connecting, ambiguous, a changed key) records nothing.
         let view = holder.map_or_else(|| self.whole(), |who| self.view_of(&self.scope_of(&who)));
-        let HostOf::Known(host) = self.host_of(&s, &view) else { return };
+        let found = match chosen.and_then(|id| view.host(&id)).filter(Host::is_host) {
+            // The person's choice in the window; the core is recorded as reaching it, as for a host found by its far end.
+            Some(h) => self.reached_host(h, &view),
+            None => self.host_of(&s, &view),
+        };
+        let HostOf::Known(host) = found else { return };
         if let Err(e) = self.record_connection(&host, s.protocol, &c) {
             eprintln!("[PartnerIT] the connection to host {} could not be recorded: {e}", host.short_id());
         }

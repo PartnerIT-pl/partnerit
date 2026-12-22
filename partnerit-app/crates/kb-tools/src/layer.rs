@@ -212,6 +212,11 @@ impl KnowledgeLayer {
         let _ = self.core.set(core);
     }
 
+    /// [`KnowledgeLayer::reached`] for a host already known by its id.
+    pub(crate) fn reached_host(&self, host: Host, view: &View) -> HostOf {
+        self.reached(HostOf::Known(host), view)
+    }
+
     /// Records that this core reached the host, when the core is named and the host is the registry's.
     fn reached(&self, host: HostOf, view: &View) -> HostOf {
         let (HostOf::Known(h), Some(core)) = (&host, self.core.get()) else { return host };

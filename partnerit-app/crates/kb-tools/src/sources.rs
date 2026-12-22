@@ -12,7 +12,7 @@
 //!   (and the window asks which system it belongs to); a changed key or name, or clones that cannot be told apart, are
 //!   refused until the person decides in the application.
 //! - [`FarEnd::Address`]: only a network name or address is known (a web page's origin, a VNC server behind a tunnel to
-//!   another machine). It is matched against the addresses the registry has seen the hosts at, whatever the port: one
+//!   another machine, a VNC server reached directly). It is matched against the addresses the registry has seen the hosts at, whatever the port: one
 //!   host is that host; several are ambiguous and the agent asks the person and names the `host`; none is not
 //!   identified. An address alone never creates a host: the registry's identity is a fingerprint.
 //! - [`FarEnd::Unknown`]: no host of the registry can be meant (a server on the core's own computer, a session still
@@ -94,6 +94,13 @@ pub trait SessionSource: Send + Sync {
     }
     /// The far end of the named session; `None` when there is no such session.
     fn far_end(&self, session: &str) -> Option<FarEnd>;
+    /// The registry host (its id) the person chose when opening the named session in the window, as the session keeps it;
+    /// `None` for an agent's session, a session opened by address, or no such session. Its way in is recorded on that host
+    /// ([`crate::KnowledgeLayer::record_session_connection`], job-9joi): a panel's origin or a VNC server's address is often
+    /// none the registry has seen the host at, and the person's choice says which host it is.
+    fn chosen_host(&self, _session: &str) -> Option<String> {
+        None
+    }
     /// How the named session came in, for the access entry it used; `None` when the source cannot say. Called after a
     /// successful login, never for a session that is still connecting.
     fn connection(&self, _session: &str) -> Option<Connection> {
@@ -152,12 +159,14 @@ pub fn rdp_far_end(host: &str, port: u16, server_name: Option<&str>, certificate
     }
 }
 
-/// The far end of a VNC session: through an SSH tunnel to a server on the tunnel's own host, that host's SSH key; through
-/// a tunnel to another machine, that machine's address as the SSH host sees it; a direct session is on this computer.
-/// `ssh_target` is `account@host:port`, `remote` is `host:port`.
+/// The far end of a VNC session through an SSH tunnel: to a server on the tunnel's own host, that host's SSH key; to
+/// another machine, that machine's address as the SSH host sees it. `ssh_target` is `account@host:port`, `remote` is
+/// `host:port`. A direct session is [`vnc_direct_far_end`]; `None` is a session whose address is not known.
 pub fn vnc_far_end(tunnel: Option<(&str, &str, &[String])>) -> FarEnd {
     let Some((ssh_target, remote, fingerprints)) = tunnel else {
-        return FarEnd::Unknown { reason: "the VNC server runs on the core's own computer (a direct session), which is not a host of the registry".into() };
+        // Until job-9joi every session without a tunnel was taken for one on the core's own computer, so a direct session
+        // to a host of the registry was never matched (and recorded no way in).
+        return FarEnd::Unknown { reason: "the VNC server's address is not known".into() };
     };
     let remote_host = host_part(remote).unwrap_or_default();
     if remote_host.is_empty() || is_loopback(&remote_host) {
@@ -173,6 +182,16 @@ pub fn vnc_far_end(tunnel: Option<(&str, &str, &[String])>) -> FarEnd {
         return FarEnd::Evidence { evidence: Evidence::new(host, port, None, fps), what: format!("the host key of the tunnel's SSH host {at}") };
     }
     FarEnd::Address { host: remote_host, what: format!("the VNC server's address {remote} as the tunnel's SSH host {ssh_target} sees it") }
+}
+
+/// The far end of a direct VNC session (no tunnel): the address connected to, matched like a web page's origin. A loopback
+/// address is the core's own computer, which is not a host of the registry. VNC shows no fingerprint of the server.
+pub fn vnc_direct_far_end(host: &str) -> FarEnd {
+    match host_part(host) {
+        None => FarEnd::Unknown { reason: "the VNC server's address is not known".into() },
+        Some(h) if is_loopback(&h) => FarEnd::Unknown { reason: "the VNC server runs on the core's own computer, which is not a host of the registry".into() },
+        Some(h) => FarEnd::Address { what: format!("the VNC server's address {host}"), host: h },
+    }
 }
 
 /// The far end of a web session: the host of the current page's origin.
@@ -227,6 +246,10 @@ mod tests {
         }
         assert!(matches!(vnc_far_end(Some(("admin@jump:22", "10.0.0.7:5900", &fps))), FarEnd::Address { host, .. } if host == "10.0.0.7"));
         assert!(matches!(vnc_far_end(None), FarEnd::Unknown { .. }));
+        assert!(matches!(vnc_direct_far_end("VNC01.example.test"), FarEnd::Address { host, .. } if host == "vnc01.example.test"));
+        assert!(matches!(vnc_direct_far_end("10.0.0.9"), FarEnd::Address { host, .. } if host == "10.0.0.9"));
+        assert!(matches!(vnc_direct_far_end("127.0.0.1"), FarEnd::Unknown { .. }) && matches!(vnc_direct_far_end("localhost"), FarEnd::Unknown { .. }));
+        assert!(matches!(vnc_direct_far_end(""), FarEnd::Unknown { .. }));
         assert!(matches!(web_far_end("https://grafana.example.test"), FarEnd::Address { host, .. } if host == "grafana.example.test"));
         assert!(matches!(web_far_end("http://127.0.0.1:3000"), FarEnd::Unknown { .. }));
         assert!(matches!(web_far_end("about:blank"), FarEnd::Unknown { .. }));

@@ -10,7 +10,7 @@ mod common;
 use common::*;
 use partnerit_identity::ConversationId;
 use partnerit_kb::Kb;
-use partnerit_kb_tools::sources::{rdp_far_end, vnc_far_end, web_far_end, BoxFuture};
+use partnerit_kb_tools::sources::{rdp_far_end, vnc_direct_far_end, vnc_far_end, web_far_end, BoxFuture};
 use partnerit_kb_tools::{register_tools_with, CollectRequest, Connection, FarEnd, Options, PsOutput, SessionSource, Settings, SourceFail, Status};
 use partnerit_mcp::{CliKind, Host, HostConfig};
 use partnerit_secrets::{Incident, IncidentSink};
@@ -36,11 +36,13 @@ struct Fake {
     connection: Mutex<Option<Connection>>,
     /// The sessions in the person's custody and the conversation each was handed to.
     person: Mutex<Vec<(String, Option<ConversationId>)>>,
+    /// The host the person chose for a session: session name, host id.
+    chosen: Mutex<Vec<(String, String)>>,
 }
 
 impl Fake {
     fn new(protocol: &'static str, sessions: Vec<(&str, FarEnd)>) -> Arc<Fake> {
-        Arc::new(Fake { protocol, sessions: Mutex::new(sessions.into_iter().map(|(n, f)| (n.to_string(), f)).collect()), admin: false, labels: Mutex::new(Vec::new()), connection: Mutex::new(None), person: Mutex::new(Vec::new()) })
+        Arc::new(Fake { protocol, sessions: Mutex::new(sessions.into_iter().map(|(n, f)| (n.to_string(), f)).collect()), admin: false, labels: Mutex::new(Vec::new()), connection: Mutex::new(None), person: Mutex::new(Vec::new()), chosen: Mutex::new(Vec::new()) })
     }
 }
 
@@ -63,6 +65,9 @@ impl SessionSource for Fake {
     }
     fn far_end(&self, session: &str) -> Option<FarEnd> {
         self.sessions.lock().unwrap().iter().find(|(n, _)| n == session).map(|(_, f)| f.clone())
+    }
+    fn chosen_host(&self, session: &str) -> Option<String> {
+        self.chosen.lock().unwrap().iter().find(|(n, _)| n == session).map(|(_, h)| h.clone())
     }
     fn session_key(&self, session: &str) -> Option<String> {
         Some(format!("{}-{session}", self.protocol))
@@ -438,5 +443,50 @@ async fn an_agents_access_entry_is_checked_and_a_login_through_a_source_becomes_
     assert_eq!(entries.len(), 2);
     let panel = entries.iter().find(|e| e.protocol == "web").unwrap();
     assert!(panel.needs_confirmation, "an agent's entry waits for the person");
+    fx.finish().await;
+}
+
+/// Job-9joi: the person's direct VNC session to a known host, and the person's web session for a host they chose, record
+/// their way in on that host. A direct VNC session was taken for one on the core's own computer, and a panel's origin is
+/// no address the registry has seen the host at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_direct_vnc_session_and_a_web_session_for_a_chosen_host_record_their_way_in() {
+    let script = Script::new();
+    let fx = Fx::new(script, |_| {}).await;
+    let data = tempfile::tempdir().unwrap();
+    let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
+    std::fs::create_dir_all(data.path().join("registry")).unwrap();
+    let systems = Arc::new(partnerit_systems::Registry::open(&data.path().join("registry")).unwrap());
+    let host = Host::new(HostConfig { app_version: "test".into(), user_id: None }, fx.audit.clone());
+    let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
+    let db = systems.create_host(&partnerit_systems::Evidence::new("db.example.test", 22, Some("db"), vec![ssh_fp("ZGJmYWtla2V5")])).unwrap();
+    let vnc = Fake::new("vnc", vec![("user-vnc-db", vnc_direct_far_end("db.example.test")), ("user-vnc-local", vnc_direct_far_end("127.0.0.1"))]);
+    *vnc.connection.lock().unwrap() = Some(Connection { address: Some("db.example.test".into()), port: Some(5901), ..Connection::default() });
+    vnc.person.lock().unwrap().extend([("user-vnc-db".to_string(), None), ("user-vnc-local".to_string(), None)]);
+    let web = Fake::new("web", vec![("user-web-grafana", web_far_end("https://grafana.example.test"))]);
+    *web.connection.lock().unwrap() = Some(Connection { url: Some("https://grafana.example.test:3000/".into()), ..Connection::default() });
+    web.person.lock().unwrap().push(("user-web-grafana".into(), None));
+    layer.add_session_source(vnc.clone());
+    layer.add_session_source(web.clone());
+    let of = |protocol: &str| kb.access_entries(&db.id, &[], false).into_iter().filter(|e| e.protocol == protocol).collect::<Vec<_>>();
+
+    // A direct VNC session to the host's address: recorded on it. One on the core's own computer records nothing.
+    layer.record_session_connection("vnc", "user-vnc-local");
+    assert!(of("vnc").is_empty());
+    layer.record_session_connection("vnc", "user-vnc-db");
+    let e = of("vnc");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!((e[0].address.as_deref(), e[0].port), (Some("db.example.test"), Some(5901)));
+
+    // The panel's origin alone names no host; the person's choice does.
+    layer.record_session_connection("web", "user-web-grafana");
+    assert!(of("web").is_empty(), "an origin the registry has not seen names no host");
+    web.chosen.lock().unwrap().push(("user-web-grafana".into(), db.id.clone()));
+    layer.record_session_connection("web", "user-web-grafana");
+    let e = of("web");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].url.as_deref().is_some_and(|u| u.starts_with("https://grafana.example.test")), "{e:?}");
+    assert_eq!(systems.hosts().len(), 1, "no host was added");
     fx.finish().await;
 }
