@@ -44,6 +44,9 @@ pub mod framing;
 pub mod input;
 pub mod origin;
 mod page;
+#[cfg(feature = "proxy")]
+pub mod proxy;
+pub mod route;
 mod session;
 pub mod snapshot;
 pub mod tls;

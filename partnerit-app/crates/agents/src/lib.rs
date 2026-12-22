@@ -1558,6 +1558,8 @@ mod tests {
             "asked of the user", "Passwords and one-time codes are entered by the user", "tmux_web_ask_user", "passkey",
             "approval like a destructive command", "replaces any other browser or browser", "automation. Do not start a browser",
             "Playwright", "debugging port", "`curl` or `wget`", "tmux_web_release", "`placement: \"local\"`", "needs the person's window to be connected",
+            // A panel reachable only through an SSH host (job-vygv): `via`, never a tunnel of the agent's own shell.
+            "give `via`", "`ssh -L`", "give `via` to `tmux_web_open` instead", "keeps that name", "Do not run `ssh -L` or another port forward in your own shell",
             // The display session of work package 9.17c: what it is for, how a program is started, the screenshot loop,
             // approvals, credentials, and that the shell must not drive the display.
             "tmux_display_open", "tmux_display_run", "tmux_display_screenshot", "tmux_display_click", "tmux_display_close", "display_session_disconnected",

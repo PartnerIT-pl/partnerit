@@ -47,6 +47,9 @@ pub struct PersonOpen {
     /// Learns the session's name before anything is asked, and how the first load ended. The session exists while the
     /// page loads, so a cancel is carried out by the caller, who ends it ([`WebManager::disconnect_by_user`]).
     pub attempt: Attempt,
+    /// The SSH host the panel is reached through (job-vygv): the tunnel is opened in the person's name first (its
+    /// questions go to the window; the person's cancel of `attempt` ends it), and ends with the session.
+    pub via: Option<crate::tunnel::WebVia>,
 }
 
 /// A person session that was started (the page loads on; the person answers its questions in the window).
@@ -129,17 +132,55 @@ impl WebManager {
             return Err(Fail::new(code::BLOCKED, "blocked_secret", format!("BLOCKED (secret in the address, rule {}): nothing was opened.", found.rule)));
         }
         let placement = crate::local::placement(None, self.web_local()).unwrap_or(Placement::Core);
-        let _one = self.open_lock.lock().await;
         let base = person_name_base(&o.url, o.label.as_deref());
-        let mut name = base.clone();
-        let mut i = 2;
-        while self.by_name(&name).is_some_and(|s| !s.ended()) {
-            name = format!("{base}-{i}");
-            i += 1;
-        }
-        o.attempt.named(&name);
+        let free_name = || {
+            let mut name = base.clone();
+            let mut i = 2;
+            while self.by_name(&name).is_some_and(|s| !s.ended()) {
+                name = format!("{base}-{i}");
+                i += 1;
+            }
+            name
+        };
+        // Through a tunnel (job-vygv): the tunnel first, named after the session, outside the open lock (its SSH questions
+        // must not hold up other opens, job-0nd). The name is chosen under the lock and checked again after.
+        let tunnel = match &o.via {
+            Some(v) => {
+                let name = {
+                    let _one = self.open_lock.lock().await;
+                    free_name()
+                };
+                o.attempt.named(&name);
+                Some((name.clone(), self.open_tunnel(&Opener::Person(&o), &o.url, &name, v).await?))
+            }
+            None => None,
+        };
+        let _one = self.open_lock.lock().await;
+        let name = match &tunnel {
+            Some((name, t)) => {
+                if self.by_name(name).is_some_and(|s| !s.ended()) {
+                    t.close("the session name was taken meanwhile").await;
+                    return Err(Fail::new(code::BUSY, "name_taken", format!("Another session named '{name}' was opened meanwhile. Nothing was opened; open the panel again.")));
+                }
+                name.clone()
+            }
+            None => {
+                let name = free_name();
+                o.attempt.named(&name);
+                name
+            }
+        };
         let purpose = "the person's own session";
-        let s = self.start_session(&name, &o.url, &origin, purpose, placement, Opener::Person(&o)).await?;
+        let tunnel = tunnel.map(|(_, t)| t);
+        let s = match self.start_session(&name, &o.url, &origin, purpose, placement, Opener::Person(&o), tunnel.clone()).await {
+            Ok(s) => s,
+            Err(f) => {
+                if let Some(t) = &tunnel {
+                    t.close("the browser of the web session could not be started").await;
+                }
+                return Err(f);
+            }
+        };
         drop(_one);
         let (me, s2, url, attempt) = (self.me.clone(), s.clone(), o.url.clone(), FailOnDrop(o.attempt.clone()));
         let wait = self.settings.question_timeout + self.settings.load_wait;

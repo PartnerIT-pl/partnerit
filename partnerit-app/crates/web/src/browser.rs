@@ -132,11 +132,14 @@ pub struct LaunchOptions {
     pub device_scale: f64,
     /// The default timeout of a protocol call.
     pub call_timeout: Duration,
+    /// More switches after those of every start: the session proxy of a tunnelled session (job-vygv,
+    /// `partnerit-web-tools`). Empty otherwise.
+    pub extra_switches: Vec<String>,
 }
 
 impl LaunchOptions {
     pub fn new(profile_root: impl Into<PathBuf>) -> LaunchOptions {
-        LaunchOptions { executable: None, profile_root: profile_root.into(), device_scale: 1.0, call_timeout: Duration::from_secs(15) }
+        LaunchOptions { executable: None, profile_root: profile_root.into(), device_scale: 1.0, call_timeout: Duration::from_secs(15), extra_switches: Vec::new() }
     }
 }
 
@@ -281,7 +284,7 @@ static PROFILE_SEQ: AtomicU64 = AtomicU64::new(0);
 impl Browser {
     /// Starts the browser with a fresh profile and waits for its first answer.
     pub async fn launch(opts: &LaunchOptions) -> Result<(Browser, mpsc::Receiver<Event>)> {
-        let st = start(opts, &[], true, PREFERENCES)?;
+        let st = start(opts, &opts.extra_switches, true, PREFERENCES)?;
         let (conn, events) = Connection::new(st.to_browser, st.from_browser, opts.call_timeout);
         let host = Host::Child { pid: st.pid, profile: st.profile, exited: st.exited };
         Browser::first_answer(Browser { conn, exe: st.exe, version: String::new(), user_agent: String::new(), host, closed: AtomicBool::new(false) }, events).await

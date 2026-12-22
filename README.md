@@ -368,7 +368,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Sessions panel | who has control of each session (you, an agent by its name, or nobody yet), the last command, background jobs, taking control (the agents wait) and giving it back; what waits for you stands first, with the agent that asks and what it needs, and a button beside the menu in the top bar counts it; the menu counts all sessions when nothing waits. The address stands beside a session's name when it does not plainly belong to it or two sessions have the same name; a display is listed only while a program runs on it; an agent's **Show** goes to its terminal. Closing the tab of an agent whose graphical programs still run asks first whether to leave them running; when the agent ended by itself, the same question waits here, and programs you keep are yours, with **Show** and **Close the programs** | works; lists SSH, RDP, VNC and web sessions (the last three are in progress) |
 | `tmux_rdp_*` | RDP built into PartnerIT: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and Windows 11 (local account); not Windows Server or domain accounts |
 | `tmux_vnc_*` | VNC, directly or through an SSH tunnel | in progress: tested against TigerVNC only |
-| `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core | in progress: tested against local test pages only; on a Windows core checked with Edge on the Windows 11 test VM, the local-browser mode on Windows not yet |
+| `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core; a panel reachable only through an SSH host is opened through an SSH tunnel the core opens (`via`), keeping its real address | in progress: tested against local test pages only; on a Windows core checked with Edge on the Windows 11 test VM, the local-browser mode on Windows not yet; `via` tested on a Linux core with the browser on the core against a test container, not with the local-browser mode, not on Windows, and without a field in the window's dialogs yet |
 | `tmux_display_*`, display sessions | programs with a graphical interface on a core, in a desktop the core owns (Xvnc on Linux, the account's session on Windows), which agents and you can see and operate | in progress: the core's side tested on Linux and on the Windows 11 test VM; the separate windows tested in the real window on Linux (`e2e-window.sh` case `display-window`) |
 | Files and clipboard | files to a web page's file chooser and kept downloads back; clipboard text of RDP, VNC and display sessions both ways, checked for secrets | in progress: built and tested without a real web session between two computers |
 | Several cores | the local core and remote cores reached over SSH, WSS or RDP, linked at once; every tab, question and hold stays with its core | in progress: linking, pairing and routing tested; the window's screens checked in its preview, not yet in a window test with two linked cores |
@@ -834,6 +834,20 @@ browser's certificate. "Show" opens the page in a tab where you can take control
 core the browser starts too: checked with Edge on the Windows 11 test VM (open, read and close a test page through the
 core; the browser and its helpers end with the session or with the core). The local-browser mode on a Windows
 workstation is not tested yet.
+
+**A panel behind an SSH host** (what you would reach with `ssh -L`): `tmux_web_open` takes `via`, the SSH account and
+host, and the agents are told to use it instead of a tunnel of their own. The core opens the SSH tunnel as it does for
+VNC: its host-key and password questions are yours, in the window, and the agent never sees them. The browser keeps the
+panel's real address, so its certificate is checked (and asked about) for that name, and virtual hosts and cookies work
+as they do on the panel's own network; only that host and port go through the tunnel, every other site the page uses is
+reached from the core directly. With `to` the SSH host connects to another name or port (for example its own
+`localhost:8443`). The tunnel shows under its session in the Sessions panel data, ends with the session, and ends the
+session when it drops; the audit log has its opening and closing (`ssh_forward_opened`, `ssh_forward_closed`) and the
+session's `web_opened` names it. The knowledge base records the way in with `via`. A panel you open yourself from a
+host's web access entry that has `via` goes through the tunnel the same way. In progress: tested on a Linux core with
+the browser on the core against a test container; the direct-connection dialog has no field for typing `via` yet, and
+the session's card does not show its tunnel yet; the local-browser mode routes the tunnelled connection the same way but
+is not tested with it; the core's SSH layer, and so `via`, does not run on a Windows core.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-browser-dark.png">

@@ -279,6 +279,7 @@ mod tests {
                 view: (1280, 800),
                 placement: "core",
                 person: None,
+                tunnel: None,
             }],
             ..SessionLists::default()
         }

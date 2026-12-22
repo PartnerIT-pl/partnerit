@@ -29,7 +29,10 @@ getrandom = { version = "0.3", optional = true }
 [features]
 # The window's side of the opt-in local-browser mode: the browser on the operator's computer, its proxy, the DevTools
 # gate and the link's streams. The window and the test window turn it on; the core does not need it.
-window = ["dep:partnerit-link", "dep:httparse", "dep:getrandom", "tokio/net", "tokio/io-util"]
+window = ["proxy", "dep:partnerit-link"]
+# The session proxy alone (`src/proxy.rs`): the window's local-browser sessions, and the core's own browser of a session
+# that reaches its panel through a tunnel (job-vygv, `partnerit-web-tools`).
+proxy = ["dep:httparse", "dep:getrandom", "tokio/net", "tokio/io-util"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"

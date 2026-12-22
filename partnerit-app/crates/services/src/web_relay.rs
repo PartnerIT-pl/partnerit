@@ -8,7 +8,8 @@
 //!   `{"browser_ended": true}` when the browser ended on its side.
 //! - `relay.open {target: "web", session, token, host, port}`: one connection of the browser's proxy. The relay rule
 //!   (`relay_rule.rs`) decides; the core connects only to an address the rule saw. A refusal is `relay_refused` with
-//!   the rule's `reason`.
+//!   the rule's `reason`. The tunnelled `host:port` of a session opened with `via` (job-vygv) goes to its tunnel's
+//!   local end instead (a Unix socket in the private directory, or a port on 127.0.0.1), without a lookup.
 //!
 //! Every other relay target is refused by the core program as before.
 
@@ -17,11 +18,17 @@ pub use partnerit_web_tools::local::BROWSER_QUESTION;
 pub use partnerit_web_tools::WindowLink;
 use partnerit_link::{OpenStream, StreamItem};
 use partnerit_web::framing::Framer;
+use partnerit_web::route::LocalEnd;
+use partnerit_web_tools::RelayTarget;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// A connection the relay carries: TCP to the host, or the local end of the session's tunnel.
+trait Conn: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Conn for T {}
 
 /// The longest wait for a connection of a local session to open.
 const CONNECT_LIMIT: Duration = Duration::from_secs(15);
@@ -144,19 +151,37 @@ pub async fn web(services: &Arc<Services>, open: OpenStream) {
     }
     let Ok(p) = serde_json::from_str::<Params>(open.params.get()) else { return refuse_recorded(services, open, "", "invalid_target") };
     let Some(r) = services.running() else { return refuse(open, "no_session") };
-    let addrs = match r.web.mgr.relay_decide(&p.session, &p.token, &p.host, p.port).await {
+    let target = match r.web.mgr.relay_decide(&p.session, &p.token, &p.host, p.port).await {
         Ok(a) => a,
         Err(e) => return refuse_recorded(services, open, &p.session, e.reason),
     };
-    let tcp = match tokio::time::timeout(CONNECT_LIMIT, tokio::net::TcpStream::connect(&addrs[..])).await {
+    let connected = tokio::time::timeout(CONNECT_LIMIT, async {
+        match target {
+            RelayTarget::Addresses(addrs) => {
+                let tcp = tokio::net::TcpStream::connect(&addrs[..]).await?;
+                let _ = tcp.set_nodelay(true);
+                Ok::<Box<dyn Conn>, std::io::Error>(Box::new(tcp))
+            }
+            RelayTarget::Tunnel(LocalEnd::Tcp(port)) => {
+                let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+                let _ = tcp.set_nodelay(true);
+                Ok(Box::new(tcp) as Box<dyn Conn>)
+            }
+            #[cfg(unix)]
+            RelayTarget::Tunnel(LocalEnd::Unix(path)) => Ok(Box::new(tokio::net::UnixStream::connect(path).await?) as Box<dyn Conn>),
+            #[cfg(not(unix))]
+            RelayTarget::Tunnel(LocalEnd::Unix(_)) => Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no Unix sockets")),
+        }
+    })
+    .await;
+    let conn: Box<dyn Conn> = match connected {
         Ok(Ok(t)) => t,
         Ok(Err(e)) => return open.refuse("relay_failed", json!({ "detail": format!("{}", e.kind()) })),
         Err(_) => return open.refuse("relay_failed", json!({ "detail": "the host did not answer in time" })),
     };
-    let _ = tcp.set_nodelay(true);
     let stream = open.accept(&raw(json!({ "target": "web" })));
     let (sender, mut receiver) = (stream.sender, stream.receiver);
-    let (mut from, mut to) = tcp.into_split();
+    let (mut from, mut to) = tokio::io::split(conn);
     let writing = crate::rt::spawn(async move {
         while let Some(item) = receiver.recv().await {
             match item {

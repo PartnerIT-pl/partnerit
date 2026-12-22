@@ -1,0 +1,150 @@
+//! The tunnel of a web session (job-vygv): a panel reachable only through an SSH host, as a person reaches it with
+//! `ssh -L`. The web tools do not start `ssh` themselves: the application gives the manager an opener
+//! ([`WebManager::set_tunnels`](crate::WebManager::set_tunnels)), which the services implement with the SSH layer's
+//! `SshManager::open_forward` (a visible terminal of the core, the password window, the host-key evidence, the
+//! `ssh_forward_*` audit records), exactly as the VNC tools' `via` does.
+//!
+//! The same shape as `partnerit-vnc-tools`' `tunnel.rs` on purpose: that trait belongs to the VNC tools, so the web tools
+//! keep their own small copy rather than depend on the VNC crate. [`Tunnel`] is not SSH-specific: a `kubectl
+//! port-forward` the core runs (job-kps7) is one more implementation, with a TCP local end.
+
+use partnerit_desktop_tools::Fail;
+use partnerit_identity::ConversationId;
+use partnerit_tool_common::attempt::Attempt;
+use partnerit_web::route::LocalEnd;
+use std::future::Future;
+use std::pin::Pin;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// One open tunnel to a `host:port` as its far side sees it.
+pub trait Tunnel: Send + Sync {
+    /// The local end the session's connections to the tunnelled origin go to.
+    fn local_end(&self) -> LocalEnd;
+    /// What kind of tunnel it is: `ssh` (an SSH forward); `kubernetes` for job-kps7.
+    fn kind(&self) -> &'static str;
+    /// What it goes through: `account@host:port` of the SSH end.
+    fn through(&self) -> String;
+    /// `host:port` as seen from the far side.
+    fn remote(&self) -> String;
+    /// The host-key fingerprints `ssh` accepted (empty for other kinds).
+    fn host_fingerprints(&self) -> Vec<String>;
+    /// Why it ended, once it has.
+    fn ended(&self) -> Option<String>;
+    fn wait_ended(&self) -> BoxFuture<'_, String>;
+    fn close<'a>(&'a self, reason: &'a str) -> BoxFuture<'a, ()>;
+}
+
+/// Opens SSH tunnels.
+pub trait Tunnels: Send + Sync {
+    /// A local forward through `ssh_target` (`account@host`, port `ssh_port` or 22) to `remote_host:remote_port` as
+    /// seen from the SSH host, in the agent's name. `name` names it (the web session's name, so the sessions panel shows
+    /// the two together).
+    fn open<'a>(&'a self, who: &'a ConversationId, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
+
+    /// [`Tunnels::open`] in the person's name (the person's own web session): its records and its password window name no
+    /// conversation, and the person's cancel of `attempt` ends it.
+    fn open_for_person<'a>(&'a self, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str, attempt: &'a Attempt) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
+}
+
+/// The SSH host a web session goes through (`tmux_web_open`'s `via`, `user_web_open`'s `via`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebVia {
+    /// `account@host` of the SSH end (a port given as `account@host:port` is moved to `port`).
+    pub target: String,
+    /// The SSH port (default 22).
+    pub port: Option<i64>,
+    /// The `host[:port]` the SSH host connects to, as it sees it; default the URL's host and port.
+    pub to: Option<String>,
+}
+
+impl WebVia {
+    /// `account@host[:port]`: a port only after the host (`host:22`, `[v6]:22`); a bare IPv6 address has several colons
+    /// and no port. `None` without an account or a host. The same reading as the person's VNC `via`.
+    pub fn parse(text: &str) -> Option<WebVia> {
+        let v = text.trim();
+        let (account, hostport) = v.split_once('@')?;
+        if account.is_empty() || hostport.is_empty() {
+            return None;
+        }
+        let (host, port) = match hostport.rsplit_once(':') {
+            Some((h, p)) if (!h.contains(':') || (h.starts_with('[') && h.ends_with(']'))) && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => (h, Some(p.parse::<i64>().ok()?)),
+            _ => (hostport, None),
+        };
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        (!host.is_empty()).then(|| WebVia { target: format!("{account}@{host}"), port, to: None })
+    }
+
+    /// `account@host[:port]` as shown and recorded.
+    pub fn label(&self) -> String {
+        match self.port {
+            Some(p) => format!("{}:{p}", self.target),
+            None => self.target.clone(),
+        }
+    }
+
+    /// The SSH host's name or address.
+    pub fn ssh_host(&self) -> &str {
+        self.target.rsplit_once('@').map_or(self.target.as_str(), |(_, h)| h)
+    }
+
+    /// The SSH account.
+    pub fn account(&self) -> Option<&str> {
+        self.target.split_once('@').map(|(a, _)| a)
+    }
+}
+
+/// Where the SSH host connects: `to` when given (`host[:port]`, the port defaulting to the URL's), else the URL's own
+/// host and port. `Err` with the reason when `to` is not a host and port.
+pub fn forward_destination(to: Option<&str>, url_host: &str, url_port: u16) -> Result<(String, u16), String> {
+    let Some(to) = to.map(str::trim).filter(|t| !t.is_empty()) else { return Ok((url_host.to_string(), url_port)) };
+    let (host, port) = if let Some(v6) = to.strip_prefix('[') {
+        let (h, tail) = v6.split_once(']').ok_or("an IPv6 address in brackets has no closing bracket")?;
+        match tail.strip_prefix(':') {
+            Some(p) => (h, p.parse::<u16>().map_err(|_| format!("'{p}' is not a port number"))?),
+            None if tail.is_empty() => (h, url_port),
+            None => return Err("text after the IPv6 address".into()),
+        }
+    } else {
+        match to.rsplit_once(':') {
+            Some((h, p)) if !h.contains(':') => (h, p.parse::<u16>().map_err(|_| format!("'{p}' is not a port number"))?),
+            Some(_) => return Err("an IPv6 address must be written in brackets, as [address]:port".into()),
+            None => (to, url_port),
+        }
+    };
+    let ok = !host.is_empty() && !host.starts_with('-') && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'));
+    if !ok {
+        return Err("the host must be a DNS name or an IP address".into());
+    }
+    if port == 0 {
+        return Err("0 is not a port to connect to".into());
+    }
+    Ok((host.to_ascii_lowercase(), port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn via_texts() {
+        let v = WebVia::parse("tester@bastion.example.test:2222").unwrap();
+        assert_eq!((v.target.as_str(), v.port, v.label().as_str(), v.ssh_host(), v.account()), ("tester@bastion.example.test", Some(2222), "tester@bastion.example.test:2222", "bastion.example.test", Some("tester")));
+        assert_eq!(WebVia::parse("tester@[2001:db8::5]:22").unwrap().target, "tester@2001:db8::5");
+        assert_eq!(WebVia::parse("tester@2001:db8::5").unwrap().port, None);
+        assert!(WebVia::parse("@host").is_none() && WebVia::parse("tester@").is_none() && WebVia::parse("host:22").is_none());
+    }
+
+    #[test]
+    fn destinations() {
+        assert_eq!(forward_destination(None, "panel.internal.example.test", 443).unwrap(), ("panel.internal.example.test".into(), 443));
+        assert_eq!(forward_destination(Some("localhost:8443"), "panel.internal.example.test", 443).unwrap(), ("localhost".into(), 8443));
+        assert_eq!(forward_destination(Some("127.0.0.1"), "panel.internal.example.test", 8006).unwrap(), ("127.0.0.1".into(), 8006));
+        assert_eq!(forward_destination(Some("[::1]:9090"), "a.test", 443).unwrap(), ("::1".into(), 9090));
+        assert!(forward_destination(Some("::1:9090"), "a.test", 443).is_err());
+        assert!(forward_destination(Some("-oProxyCommand=x"), "a.test", 443).is_err());
+        assert!(forward_destination(Some("a.test:0"), "a.test", 443).is_err());
+        assert!(forward_destination(Some("a.test:x"), "a.test", 443).is_err());
+        assert!(forward_destination(Some("a b"), "a.test", 443).is_err());
+    }
+}

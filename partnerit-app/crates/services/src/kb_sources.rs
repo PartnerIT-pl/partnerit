@@ -11,7 +11,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use partnerit_identity::ConversationId;
-use partnerit_kb_tools::sources::{rdp_far_end, vnc_direct_far_end, vnc_far_end, web_far_end, BoxFuture};
+use partnerit_kb_tools::sources::{rdp_far_end, vnc_direct_far_end, vnc_far_end, web_far_end_via, BoxFuture};
 use partnerit_kb_tools::{Connection, FarEnd, KnowledgeLayer, PsOutput, SessionSource, SourceFail};
 use partnerit_rdp_tools::RdpManager;
 use partnerit_vnc_tools::VncManager;
@@ -206,7 +206,9 @@ impl SessionSource for WebSource {
         if !m.standing(session)?.passed {
             return Some(not_judged());
         }
-        Some(web_far_end(&s.origin))
+        // Through a tunnel (`via`, job-vygv) a panel on the SSH host's own loopback is that host, known by its key.
+        let tunnel = m.session(session).and_then(|x| x.tunnel_view());
+        Some(web_far_end_via(&s.origin, tunnel.as_ref().map(|t| (t.through.as_str(), t.remote.as_str(), t.host_fingerprints.as_slice()))))
     }
 
     fn chosen_host(&self, session: &str) -> Option<String> {
@@ -217,8 +219,9 @@ impl SessionSource for WebSource {
     fn connection(&self, session: &str) -> Option<Connection> {
         let m = self.0.upgrade()?;
         let s = m.list().into_iter().find(|s| s.name == session && s.state != ENDED)?;
-        // The origin only: the page the session is on now changes while it works, the panel it reached does not.
-        Some(Connection { url: Some(s.origin), ..Connection::default() })
+        // The origin only: the page the session is on now changes while it works, the panel it reached does not. A panel
+        // reached through an SSH tunnel records that way in as `via` (`account@host:port` of the SSH end, job-vygv).
+        Some(Connection { url: Some(s.origin), via: s.tunnel.map(|t| t.via), ..Connection::default() })
     }
 
     fn session_key(&self, session: &str) -> Option<String> {

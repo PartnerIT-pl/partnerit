@@ -189,6 +189,8 @@ pub struct Session {
     opened_origin: String,
     /// Questions about the page open now (a new origin, a certificate, an HTTP login): a hand-over waits for none.
     questions_open: AtomicUsize,
+    /// The SSH tunnel the panel is reached through (`via`, job-vygv, `tunnelled.rs`); `None` for a direct session.
+    tunnel: Option<Arc<tunnelled::SessionTunnel>>,
 }
 
 impl Session {
@@ -303,6 +305,8 @@ pub struct SessionInfo {
     pub placement: &'static str,
     /// The person's own session: the custody (`person.rs`); `None` for an agent's session.
     pub person: Option<person::PersonInfo>,
+    /// The SSH tunnel the panel is reached through (`via`); `None` for a direct session.
+    pub tunnel: Option<tunnelled::TunnelInfo>,
 }
 
 /// What a gated call read from the page before the action lock, to be read again under it (job-4edi,
@@ -356,7 +360,7 @@ pub enum WaitFor {
 const PROTOCOL: &str = "web";
 
 /// Who opens a session.
-enum Opener<'a> {
+pub(crate) enum Opener<'a> {
     Agent(&'a ConversationId),
     Person(&'a person::PersonOpen),
 }
@@ -391,6 +395,8 @@ pub struct WebManager {
     watchers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     download_listener: Mutex<Option<DownloadListener>>,
     local: Arc<LocalBrowsers>,
+    /// Opens the SSH tunnels of `via` (`tunnelled.rs`); unset: `via` is refused.
+    tunnels: OnceLock<Arc<dyn crate::tunnel::Tunnels>>,
 }
 
 fn make_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
@@ -484,6 +490,7 @@ impl WebManager {
             watchers: Mutex::new(Vec::new()),
             download_listener: Mutex::new(None),
             local: Arc::new(LocalBrowsers::default()),
+            tunnels: OnceLock::new(),
         })
     }
 
@@ -665,7 +672,7 @@ impl WebManager {
     // ---- choosing a session
 
     fn setup_instructions() -> &'static str {
-        "Open a web session with tmux_web_open: the address of the system's web panel and what you need it for. The user answers the questions about new sites and certificates and enters passwords in the application's window; you do not see them."
+        "Open a web session with tmux_web_open: the address of the system's web panel and what you need it for, and `via` (the SSH account and host) when the panel is reachable only through an SSH host. The user answers the questions about new sites and certificates and enters passwords (also the SSH password of a tunnel) in the application's window; you do not see them."
     }
 
     /// The named session; without a name, the one this conversation holds, or the only one.
@@ -964,7 +971,13 @@ impl WebManager {
 
     /// `tmux_web_open` with its `placement` (`core` or `local`; without it the core's setting `web_local` decides).
     pub async fn open_placed(&self, who: &ConversationId, url: &str, purpose: &str, name: Option<&str>, placement: Option<&str>) -> Result<Value, Fail> {
-        let r = self.open_raw(who, url, purpose, name, placement).await;
+        self.open_via(who, url, purpose, name, placement, None).await
+    }
+
+    /// `tmux_web_open` with its `placement` and its `via`: the SSH host the panel is reached through (job-vygv,
+    /// `tunnelled.rs`).
+    pub async fn open_via(&self, who: &ConversationId, url: &str, purpose: &str, name: Option<&str>, placement: Option<&str>, via: Option<crate::tunnel::WebVia>) -> Result<Value, Fail> {
+        let r = self.open_raw(who, url, purpose, name, placement, via).await;
         let named = match &r {
             Ok(v) => v["session"].as_str().map(str::to_string),
             Err(f) => f.data["session"].as_str().map(str::to_string),
@@ -995,7 +1008,7 @@ impl WebManager {
         Ok(origin)
     }
 
-    async fn open_raw(&self, who: &ConversationId, url: &str, purpose: &str, name: Option<&str>, placement: Option<&str>) -> Result<Value, Fail> {
+    async fn open_raw(&self, who: &ConversationId, url: &str, purpose: &str, name: Option<&str>, placement: Option<&str>, via: Option<crate::tunnel::WebVia>) -> Result<Value, Fail> {
         let origin = Self::check_url(url)?;
         let placement = crate::local::placement(placement, self.web_local())
             .map_err(|p| Fail::usage(partnerit_desktop_tools::limits::not_one_of("placement", shown(&p), "`core` (the browser on the core's computer, the default) and `local` (on the operator's computer)", "the page is opened by one of these two browsers")))?;
@@ -1015,23 +1028,40 @@ impl WebManager {
         };
         let gated = self.workspace_gate.of(who);
         if let Some(gate) = &gated {
-            gate.before_connect(who, &[Address::new(origin.as_str(), None)], PROTOCOL).await?;
-        }
-        let one = self.open_lock.lock().await;
-        if let Some(s) = self.by_name(&name) {
-            if !s.ended() {
-                if !self.workspace_gate.usable(who, PROTOCOL, &name) {
-                    return Err(Fail::new(code::BUSY, "name_taken", format!("The session name '{name}' is taken. Give another `name`.")));
-                }
-                return Err(Fail::new(
-                    code::BUSY,
-                    "already_open",
-                    format!("Web session '{name}' is already open; use it (tmux_web_navigate, tmux_web_snapshot), or give another `name` for a second one."),
-                )
-                .with("session", json!(name)));
+            // Through a tunnel the SSH host is reached too (job-vygv): one question names both, as for VNC's `via`.
+            let mut ends = vec![Address::new(origin.as_str(), None)];
+            if let Some(v) = &via {
+                ends.insert(0, tunnelled::ssh_address(v));
             }
+            gate.before_connect(who, &ends, PROTOCOL).await?;
         }
-        let s = self.start_session(&name, url, &origin, purpose, placement, Opener::Agent(who)).await?;
+        // The tunnel first, before the open lock: its SSH questions may take the person a while, and a lock held through
+        // them would hold up every other open (job-0nd). A name already in use is refused before any question.
+        let tunnel = match &via {
+            Some(v) => {
+                if let Some(f) = self.by_name(&name).filter(|s| !s.ended()).map(|_| self.name_in_use(who, &name)) {
+                    return Err(f);
+                }
+                Some(self.open_tunnel(&Opener::Agent(who), url, &name, v).await?)
+            }
+            None => None,
+        };
+        let one = self.open_lock.lock().await;
+        if self.by_name(&name).is_some_and(|s| !s.ended()) {
+            if let Some(t) = &tunnel {
+                t.close("the session name was taken meanwhile").await;
+            }
+            return Err(self.name_in_use(who, &name));
+        }
+        let s = match self.start_session(&name, url, &origin, purpose, placement, Opener::Agent(who), tunnel.clone()).await {
+            Ok(s) => s,
+            Err(f) => {
+                if let Some(t) = &tunnel {
+                    t.close("the browser of the web session could not be started").await;
+                }
+                return Err(f);
+            }
+        };
         // The lock keeps two opens of one name apart; from here the listed session does (`already_open`). Held through the
         // first load before job-0nd, so a question about one session's certificate or origin (up to the question limit)
         // held up every other open; the person's open (`person.rs`) already let go at this point.
@@ -1056,9 +1086,25 @@ impl WebManager {
         }
         let mut notes = t.notes.clone();
         notes.extend(self.person_session_note(&origin, who));
+        if let Some(tun) = &s.tunnel {
+            v["tunnel"] = tun.json();
+            notes.push(format!(
+                "The page keeps its own name ({origin}); its connections go through the SSH tunnel through {}, every other site's directly from the core. The tunnel closes with the session.",
+                tun.tunnel.through()
+            ));
+        }
         self.after(&s, &mut v, None, None, &notes).await;
         v["next"] = json!("Take a snapshot (tmux_web_snapshot) to read the page and get the references of its elements.");
         Ok(v)
+    }
+
+    /// The refusal of an open whose session name is in use.
+    fn name_in_use(&self, who: &ConversationId, name: &str) -> Fail {
+        if !self.workspace_gate.usable(who, PROTOCOL, name) {
+            return Fail::new(code::BUSY, "name_taken", format!("The session name '{name}' is taken. Give another `name`."));
+        }
+        Fail::new(code::BUSY, "already_open", format!("Web session '{name}' is already open; use it (tmux_web_navigate, tmux_web_snapshot), or give another `name` for a second one."))
+            .with("session", json!(name))
     }
 
     /// Sets the workspace gate (once). Sessions opened before it count as passed.
@@ -1112,7 +1158,7 @@ impl WebManager {
 
     /// Starts the browser of a new session `name` and lists the session (no navigation yet): the agent's open, or the
     /// person's own session (`person.rs`), which the person holds from the start.
-    async fn start_session(&self, name: &str, url: &str, origin: &str, purpose: &str, placement: Placement, opener: Opener<'_>) -> Result<Arc<Session>, Fail> {
+    async fn start_session(&self, name: &str, url: &str, origin: &str, purpose: &str, placement: Placement, opener: Opener<'_>, tunnel: Option<Arc<tunnelled::SessionTunnel>>) -> Result<Arc<Session>, Fail> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let downloads = self.settings.download_root().join(format!("web-{id}"));
         make_private_dir(&self.settings.download_root()).and_then(|_| make_private_dir(&downloads)).map_err(|e| Fail::new(code::NOT_AVAILABLE, "io_error", format!("The session's download directory could not be made: {e}")))?;
@@ -1120,7 +1166,19 @@ impl WebManager {
         launch.executable = self.settings.browser.clone();
         launch.device_scale = self.settings.device_scale;
         let call_timeout = launch.call_timeout;
-        let opts = SessionOptions { launch, download_dir: downloads.clone(), viewport: self.settings.viewport };
+        // A tunnelled session's browser on the core reaches its panel through the core's session proxy; a local one
+        // through the relay, which routes it ([`WebManager::relay_decide`]). Both keep the panel's own name.
+        if let (Placement::Core, Some(t)) = (placement, &tunnel) {
+            match self.core_proxy(t).await {
+                Ok(switches) => launch.extra_switches = switches,
+                Err(f) => {
+                    let _ = std::fs::remove_dir_all(&downloads);
+                    return Err(f);
+                }
+            }
+        }
+        let routes = tunnel.as_ref().map(|t| t.routes.clone()).unwrap_or_default();
+        let opts = SessionOptions { launch, download_dir: downloads.clone(), viewport: self.settings.viewport, routes };
         let launched = match placement {
             Placement::Core => WebSession::launch(opts).await.map(|(w, rx)| (w, rx, None)),
             Placement::Local => match self.local.launch(name, call_timeout).await {
@@ -1193,10 +1251,16 @@ impl WebManager {
             },
             opened_origin: origin.to_string(),
             questions_open: AtomicUsize::new(0),
+            tunnel,
         });
         let exe = web.browser().executable().clone();
         event(&self.audit, &ctx, Event::SessionOpened { transport: "web".into() });
         let mut opened = json!({"url": origin_and_path(url), "origin": origin, "purpose": purpose, "browser": format!("{:?}", exe.kind).to_lowercase(), "version": web.browser().version(), "placement": placement.as_str()});
+        if let Some(t) = &s.tunnel {
+            opened["via"] = json!(t.tunnel.through());
+            opened["tunnel"] = json!(t.tunnel.kind());
+            opened["remote"] = json!(t.tunnel.remote());
+        }
         if let Opener::Person(p) = &opener {
             // The person's own session (design 6.3): `opened_by: "user"` and no conversation.
             opened["opened_by"] = json!("user");
@@ -1449,6 +1513,10 @@ impl WebManager {
     }
 
     async fn ask_auth(&self, s: &Arc<Session>, a: partnerit_web::AuthRequest) {
+        // The challenge of the tunnelled session's own proxy: answered with its credential, no question (`tunnelled.rs`).
+        if self.answer_proxy(s, &a) {
+            return;
+        }
         let _open = person::QuestionOpen::new(s);
         let q = AuthQuestion { session: s.name(), purpose: s.purpose.clone(), origin: a.origin.clone(), url: a.url.clone(), realm: a.realm.clone(), scheme: a.scheme.clone(), proxy: a.proxy };
         let outcome = match self.ask(self.responder.auth(q)).await {
@@ -1613,10 +1681,12 @@ impl WebManager {
         let weak = self.me.clone();
         let s2 = s.clone();
         let h = tokio::spawn(async move {
-            let reason = s2.web.wait_ended().await;
+            // A tunnel that ends on its own ends the session (`tunnelled.rs`).
+            let reason = WebManager::wait_session_end(&s2).await;
             // The profile is removed by the library's close; it is safe to call twice.
             let _ = s2.web.close().await;
             let note = s2.end_note.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            WebManager::close_tunnel(&s2, note.as_deref().unwrap_or("the web session ended")).await;
             if let Some(m) = weak.upgrade() {
                 m.cleanup(&s2, reason.code(), &note.unwrap_or_else(|| reason.message()));
             }
@@ -1639,6 +1709,9 @@ impl WebManager {
             self.local.forget(t);
         }
         let mut ended = json!({"code": code, "reason": reason});
+        if s.tunnel.is_some() {
+            ended["tunnelled"] = json!(true);
+        }
         if s.person.is_some() {
             ended["opened_by"] = json!("user");
         }
@@ -1657,6 +1730,8 @@ impl WebManager {
     async fn end_session(&self, s: &Arc<Session>, reason: &str) {
         s.end_note.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(|| reason.to_string());
         let _ = s.web.close().await;
+        // The tunnel goes before the session is reported gone, so a caller that ends every session finds none left.
+        Self::close_tunnel(s, reason).await;
         let code = s.web.end_reason().map(|r| r.code()).unwrap_or("client_disconnected");
         self.cleanup(s, code, reason);
     }
@@ -2455,6 +2530,9 @@ impl WebManager {
                 "lease": self.book.leases().describe(&s.id(), who).to_string(),
                 "edited_by_user": s.edits_in(&tab).iter().map(element_json).collect::<Vec<_>>(),
             });
+            if let Some(t) = &s.tunnel {
+                v["tunnel"] = t.json();
+            }
             self.after(&s, &mut v, None, None, &[]).await;
             Ok(v)
         }
@@ -2479,7 +2557,11 @@ impl WebManager {
                     Some(h) if h == who => "this conversation".to_string(),
                     Some(h) => format!("HELD: other conversation {}, idle {}s", h.id8(), i.idle_secs),
                 };
-                json!({"session": i.name, "state": i.state, "url": i.url, "title": i.title, "purpose": i.purpose, "tabs": i.tabs, "lease": lease})
+                let mut row = json!({"session": i.name, "state": i.state, "url": i.url, "title": i.title, "purpose": i.purpose, "tabs": i.tabs, "lease": lease});
+                if let Some(t) = &i.tunnel {
+                    row["via"] = json!(t.via);
+                }
+                row
             })
             .collect();
         json!({
@@ -2518,6 +2600,7 @@ impl WebManager {
                     view: ((f64::from(w) * d).round() as u32, (f64::from(h) * d).round() as u32),
                     placement: s.placement.as_str(),
                     person: self.person_info(&s),
+                    tunnel: s.tunnel_info(),
                 }
             })
             .collect()
@@ -2811,7 +2894,7 @@ impl WebManager {
     /// A connection of a local session's browser (`relay.open {target: "web", session, token, host, port}`), decided by
     /// the relay rule (`relay_rule.rs`): the addresses to connect to (only those the rule saw), or the refusal. A host
     /// the rule asks about holds the connection until the person's answer (one question per host and session).
-    pub async fn relay_decide(&self, session: &str, token: &str, host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, RelayRefusal> {
+    pub async fn relay_decide(&self, session: &str, token: &str, host: &str, port: u16) -> Result<tunnelled::RelayTarget, RelayRefusal> {
         let s = self.local_session(session, token).ok_or(RelayRefusal { reason: "no_session" })?;
         let host = host.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase();
         // Test-driver builds only: every host the browser asks for, recorded before the rule decides (the rule's quiet
@@ -2820,6 +2903,11 @@ impl WebManager {
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_relay_asked", json!({"host": host, "port": port}));
         if host.is_empty() || port == 0 {
             return Err(RelayRefusal { reason: "invalid_target" });
+        }
+        // The session's tunnelled `host:port` (job-vygv): the session's own opened origin, so the rule's first step would
+        // pass it; it goes to the tunnel's local end, without a lookup (its name may resolve only beyond the tunnel).
+        if let Some(t) = Self::tunnel_route(&s, &host, port) {
+            return Ok(t);
         }
         let addrs: Vec<std::net::SocketAddr> = match host.parse::<std::net::IpAddr>() {
             Ok(ip) => vec![std::net::SocketAddr::new(ip, port)],
@@ -2833,7 +2921,7 @@ impl WebManager {
             let approved = s.web.allowed_hosts();
             let answered = s.relay_hosts.lock().unwrap_or_else(|p| p.into_inner()).get(&host).copied();
             match crate::relay_rule::decide(&crate::relay_rule::Facts { host: &host, approved_hosts: &approved, answered, addresses: &ips }) {
-                crate::relay_rule::Verdict::Allow(_) => return Ok(addrs),
+                crate::relay_rule::Verdict::Allow(_) => return Ok(tunnelled::RelayTarget::Addresses(addrs)),
                 crate::relay_rule::Verdict::RefuseQuietly(reason) => return Err(RelayRefusal { reason }),
                 crate::relay_rule::Verdict::Refuse(reason) => {
                     record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_relay_refused", json!({"host": host, "port": port, "reason": reason}));
@@ -2916,6 +3004,8 @@ pub fn find_element(snapshot: &str, role: Option<&str>, name: Option<&str>) -> O
 }
 
 mod person;
+mod tunnelled;
+pub use tunnelled::{RelayTarget, TunnelInfo, TunnelView};
 pub use person::{PersonInfo, PersonOpen, PersonOpened};
 
 #[cfg(test)]

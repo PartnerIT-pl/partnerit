@@ -207,6 +207,29 @@ pub fn web_far_end(origin: &str) -> FarEnd {
     }
 }
 
+/// The far end of a web session that reaches its panel through an SSH tunnel (`via`, job-vygv). `tunnel` is the SSH
+/// end (`account@host:port`), the panel's `host:port` as the SSH host sees it, and the host-key fingerprints `ssh`
+/// accepted. A panel on the SSH host's own loopback is that host, known by its host key, as for a tunnelled VNC server
+/// ([`vnc_far_end`]); any other is the page's origin, matched by the panel's own name ([`web_far_end`]), which the
+/// browser kept.
+pub fn web_far_end_via(origin: &str, tunnel: Option<(&str, &str, &[String])>) -> FarEnd {
+    let Some((ssh_target, remote, fingerprints)) = tunnel else { return web_far_end(origin) };
+    let remote_host = host_part(remote).unwrap_or_default();
+    if remote_host.is_empty() || is_loopback(&remote_host) {
+        return match vnc_far_end(Some((ssh_target, remote, fingerprints))) {
+            FarEnd::Evidence { evidence, what } => FarEnd::Evidence { evidence, what: format!("{what}, which serves the page {origin} on its own loopback") },
+            other => other,
+        };
+    }
+    match web_far_end(origin) {
+        FarEnd::Unknown { .. } if is_loopback(&host_part(origin).unwrap_or_default()) => {
+            FarEnd::Address { host: remote_host, what: format!("the panel's address {remote} as the tunnel's SSH host {ssh_target} sees it") }
+        }
+        FarEnd::Address { host, what } => FarEnd::Address { host, what: format!("{what}, reached through the SSH tunnel through {ssh_target}") },
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,5 +277,29 @@ mod tests {
         assert!(matches!(web_far_end("http://127.0.0.1:3000"), FarEnd::Unknown { .. }));
         assert!(matches!(web_far_end("about:blank"), FarEnd::Unknown { .. }));
         assert!(matches!(web_far_end("null"), FarEnd::Unknown { .. }));
+    }
+
+    #[test]
+    fn tunnelled_web_far_ends() {
+        let fp = vec!["SHA256:FaKeKeYfOrTeStS0nLy (ED25519)".to_string()];
+        // The panel on the SSH host's own loopback: that host, by its key.
+        match web_far_end_via("https://panel.internal.example.test", Some(("tester@bastion.example.test:22", "localhost:8443", &fp))) {
+            FarEnd::Evidence { evidence, what } => {
+                assert_eq!(evidence.address, "bastion.example.test:22");
+                assert!(what.contains("panel.internal.example.test"), "{what}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // A panel elsewhere: its own name, which the browser kept.
+        match web_far_end_via("https://panel.internal.example.test", Some(("tester@bastion.example.test:22", "panel.internal.example.test:443", &fp))) {
+            FarEnd::Address { host, what } => assert!(host == "panel.internal.example.test" && what.contains("bastion.example.test"), "{host} {what}"),
+            other => panic!("{other:?}"),
+        }
+        // A loopback URL forwarded to another host: that host as the SSH host sees it.
+        match web_far_end_via("https://localhost:8443", Some(("tester@bastion.example.test:22", "10.0.0.7:443", &fp))) {
+            FarEnd::Address { host, .. } => assert_eq!(host, "10.0.0.7"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(web_far_end_via("https://panel.example.test", None), FarEnd::Address { .. }));
     }
 }

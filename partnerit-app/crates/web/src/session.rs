@@ -33,11 +33,14 @@ pub struct SessionOptions {
     pub download_dir: PathBuf,
     /// The CSS size of a tab's viewport until a view sets its own.
     pub viewport: (u32, u32),
+    /// The origins the session reaches through a tunnel (job-vygv): the certificate of such an origin is read through
+    /// the tunnel's local end ([`crate::route`]). Empty for most sessions.
+    pub routes: crate::route::Routes,
 }
 
 impl SessionOptions {
     pub fn new(profile_root: impl Into<PathBuf>, download_dir: impl Into<PathBuf>) -> SessionOptions {
-        SessionOptions { launch: LaunchOptions::new(profile_root), download_dir: download_dir.into(), viewport: (1280, 800) }
+        SessionOptions { launch: LaunchOptions::new(profile_root), download_dir: download_dir.into(), viewport: (1280, 800), routes: Default::default() }
     }
 }
 
@@ -156,6 +159,8 @@ pub(crate) struct Inner {
     /// for a browser with a window. Set once, in `setup_browser`, before the first target is set up.
     user_agent: OnceLock<Value>,
     download_dir: PathBuf,
+    /// The tunnelled origins (job-vygv): their certificate is read through the tunnel.
+    routes: crate::route::Routes,
     st: Mutex<State>,
     events: mpsc::Sender<SessionEvent>,
     ended: watch::Sender<Option<EndReason>>,
@@ -224,6 +229,7 @@ impl WebSession {
             viewport: opts.viewport,
             user_agent: OnceLock::new(),
             download_dir,
+            routes: opts.routes.clone(),
             st: Mutex::new(State::default()),
             events: tx,
             ended: watch::channel(None).0,
@@ -1381,10 +1387,14 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
 async fn certificate_error(ws: WebSession, event: i64, url: String, error: String) {
     let origin = origin_of(&url).unwrap_or_default();
     let fingerprint = match host_port(&origin) {
-        Some((host, port)) => tokio::task::spawn_blocking(move || crate::tls::fetch_fingerprint(&host, port, Duration::from_secs(5)))
-            .await
-            .ok()
-            .and_then(|r| r.map_err(|e| tracing::warn!("reading the certificate of {origin}: {e}")).ok()),
+        // A tunnelled origin's certificate is read through the same tunnel as the browser's (job-vygv).
+        Some((host, port)) => {
+            let via = ws.inner.routes.find(&host, port).cloned();
+            tokio::task::spawn_blocking(move || crate::tls::fetch_fingerprint_via(&host, port, via.as_ref(), Duration::from_secs(5)))
+                .await
+                .ok()
+                .and_then(|r| r.map_err(|e| tracing::warn!("reading the certificate of {origin}: {e}")).ok())
+        }
         None => None,
     };
     let inner = &ws.inner;

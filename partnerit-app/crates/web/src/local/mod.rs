@@ -24,7 +24,8 @@
 pub mod egress;
 pub mod gate;
 pub mod host;
-pub mod proxy;
+/// The session's proxy, now `crate::proxy` (shared with the core's tunnelled sessions, job-vygv); the old path stays.
+pub use crate::proxy;
 
 use crate::browser::{self, BrowserExe, LaunchOptions};
 use crate::error::{Result, WebError};

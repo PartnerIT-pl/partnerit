@@ -94,7 +94,7 @@ async fn a_local_browser_opens_a_page_through_its_relays() {
     });
 
     let (browser, events) = Browser::in_window(channel.clone(), records, lb.executable().clone(), Duration::from_secs(10)).await.expect("the core connects");
-    let opts = SessionOptions { launch: LaunchOptions::new(root.path().join("core")), download_dir: root.path().join("downloads"), viewport: (1024, 700) };
+    let opts = SessionOptions { launch: LaunchOptions::new(root.path().join("core")), download_dir: root.path().join("downloads"), viewport: (1024, 700), routes: Default::default() };
     let (ws, mut session_events) = WebSession::start(browser, events, opts).await.expect("the session starts");
     tokio::spawn(async move { while session_events.recv().await.is_some() {} });
     let tab = ws.tabs()[0].tab.clone();

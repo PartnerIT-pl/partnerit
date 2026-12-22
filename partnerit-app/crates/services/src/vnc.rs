@@ -180,7 +180,7 @@ pub async fn vnc_session_disconnect(services: &Arc<Services>, name: String) -> R
 /// `partnerit-vnc-window-test-<pid>-<n>`, published on 127.0.0.1 only, have the visibly fake passwords of the images, and
 /// are stopped (they run with `--rm`) when the test ends. Without docker the tests print SKIP and pass.
 #[cfg(all(test, target_os = "linux"))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::desktop_view::{FLAG_KEY, FLAG_LAST, FORMAT_JPEG, FORMAT_PALETTE, FORMAT_STORE, WINDOW};
     use crate::sessions::{tunnel_rows, vnc_rows_with, HolderView};
@@ -200,7 +200,7 @@ mod tests {
     /// The visibly fake VNC password of the test images (`tests/vnc/Dockerfile`); the server uses its first 8 bytes.
     const PASSWORD: &str = "test-only-fake-vnc-pw";
     /// The visibly fake SSH password of the account `tester` (`tests/vnc-ssh/Dockerfile`).
-    const SSH_PASSWORD: &str = "test-only-fake-ssh-pw";
+    pub(crate) const SSH_PASSWORD: &str = "test-only-fake-ssh-pw";
     static COUNTER: AtomicU32 = AtomicU32::new(0);
 
     fn docker(args: &[&str]) -> std::io::Result<std::process::Output> {
@@ -540,17 +540,18 @@ mod tests {
     /// The SSH layer of the window against the container, as `services.rs` builds it: the pseudo-terminals in this
     /// process, the askpass endpoint answering through the window's `WindowPrompts`, and a fake page that answers the
     /// SSH questions.
-    struct SshSide {
-        mgr: Arc<partnerit_ssh::SshManager>,
-        client: partnerit_core_client::Client,
-        pty: Arc<partnerit_pty::server::Core>,
-        askpass: Arc<partnerit_ssh::askpass::AskpassService>,
-        page: tokio::task::JoinHandle<()>,
-        told: Arc<Mutex<Vec<String>>>,
-        dir: tempfile::TempDir,
+    // Shared with the tunnelled web session's test (`web_tunnel.rs`).
+    pub(crate) struct SshSide {
+        pub(crate) mgr: Arc<partnerit_ssh::SshManager>,
+        pub(crate) client: partnerit_core_client::Client,
+        pub(crate) pty: Arc<partnerit_pty::server::Core>,
+        pub(crate) askpass: Arc<partnerit_ssh::askpass::AskpassService>,
+        pub(crate) page: tokio::task::JoinHandle<()>,
+        pub(crate) told: Arc<Mutex<Vec<String>>>,
+        pub(crate) dir: tempfile::TempDir,
     }
 
-    async fn ssh_side(audit: Arc<Writer>) -> SshSide {
+    pub(crate) async fn ssh_side(audit: Arc<Writer>) -> SshSide {
         use partnerit_core_client::{EnvPolicy, InProcessTransport};
         use partnerit_ssh::askpass::{AskpassConfig, AskpassService};
         let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

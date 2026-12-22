@@ -96,6 +96,12 @@ fn reply(status: &str, content_type: &str, body: &str) -> Vec<u8> {
     format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
 }
 
+impl super::proxy::OwnPages for ProxyCheck {
+    fn answer(&self, method: &str, target: &str) -> Option<Vec<u8>> {
+        ProxyCheck::answer(self, method, target)
+    }
+}
+
 impl ProxyCheck {
     /// A new check with a random token and the window's listener on `127.0.0.1`.
     pub async fn start() -> std::io::Result<Arc<ProxyCheck>> {

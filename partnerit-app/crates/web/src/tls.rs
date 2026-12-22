@@ -53,6 +53,13 @@ pub fn fingerprint_der(der: &[u8]) -> String {
 /// Connects to `host:port`, completes a TLS handshake and returns the server certificate's fingerprint. Blocking; run it
 /// off the async runtime.
 pub fn fetch_fingerprint(host: &str, port: u16, timeout: Duration) -> Result<String, String> {
+    fetch_fingerprint_via(host, port, None, timeout)
+}
+
+/// [`fetch_fingerprint`] for an origin the session reaches through a tunnel (job-vygv): the TCP connection goes to the
+/// tunnel's local end `via`, the handshake still names `host` (the server name the browser sends), so the certificate
+/// read is the one the browser gets through the same tunnel. Without `via`, the host itself.
+pub fn fetch_fingerprint_via(host: &str, port: u16, via: Option<&crate::route::LocalEnd>, timeout: Duration) -> Result<String, String> {
     // The application's one provider (job-yd4.5 (3); this was `ring`, deprecated in rustls 0.23.48).
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let rec = Arc::new(Recorder { provider: provider.clone(), seen: Mutex::new(None) });
@@ -68,22 +75,28 @@ pub fn fetch_fingerprint(host: &str, port: u16, timeout: Duration) -> Result<Str
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let name = ServerName::try_from(host.to_owned()).map_err(|e| e.to_string())?;
     let mut conn = rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?;
-    // Every address of the name in turn, as the browser does (`localhost` gives `::1` first, and a server may listen
-    // on 127.0.0.1 only).
-    let mut last = "no address".to_owned();
-    let mut sock = None;
-    for addr in (host, port).to_socket_addrs().map_err(|e| e.to_string())? {
-        match TcpStream::connect_timeout(&addr, timeout) {
-            Ok(s) => {
-                sock = Some(s);
-                break;
+    let mut sock: Box<dyn crate::route::ReadWrite> = match via {
+        Some(end) => end.connect_blocking(timeout).map_err(|e| format!("the tunnel's local end {end}: {e}"))?,
+        None => {
+            // Every address of the name in turn, as the browser does (`localhost` gives `::1` first, and a server may
+            // listen on 127.0.0.1 only).
+            let mut last = "no address".to_owned();
+            let mut sock = None;
+            for addr in (host, port).to_socket_addrs().map_err(|e| e.to_string())? {
+                match TcpStream::connect_timeout(&addr, timeout) {
+                    Ok(s) => {
+                        sock = Some(s);
+                        break;
+                    }
+                    Err(e) => last = e.to_string(),
+                }
             }
-            Err(e) => last = e.to_string(),
+            let sock = sock.ok_or(last)?;
+            sock.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+            sock.set_write_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+            Box::new(sock)
         }
-    }
-    let mut sock = sock.ok_or(last)?;
-    sock.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
-    sock.set_write_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+    };
     while conn.is_handshaking() {
         conn.complete_io(&mut sock).map_err(|e| e.to_string())?;
     }

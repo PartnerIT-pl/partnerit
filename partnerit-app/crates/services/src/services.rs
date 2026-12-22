@@ -1008,6 +1008,9 @@ impl Services {
             }));
         }
         web.mgr.set_approvals(approvals.clone());
+        // A panel reachable only through an SSH host (`via`, job-vygv): the SSH layer opens the tunnel, as for VNC.
+        #[cfg(unix)]
+        web.mgr.set_tunnels(Arc::new(crate::web_tunnel::SshTunnels(ssh.clone())));
         partnerit_web_tools::register_tools(host.registry(), &web.mgr).map_err(|e| format!("the web tools: {e:?}"))?;
         // The person's own web sessions for `session_request` (`web_person.rs`, job-w646.6).
         let web_persons: Arc<dyn partnerit_tool_common::person::PersonSessions> = web.mgr.clone();
@@ -1377,7 +1380,8 @@ impl Services {
                 eprintln!("[PartnerIT] ending the display sessions timed out");
             }
             r.display_tools.settle().await;
-            // The web has no dependency on the other layers: its sessions are browsers of their own.
+            // The web before SSH: its sessions are browsers of their own, but a tunnelled one's tunnel is an `ssh` process
+            // of the SSH layer, which the session closes itself (with the end of the login as the reason).
             if tokio::time::timeout(END_LIMIT, r.web.end(reason)).await.is_err() {
                 eprintln!("[PartnerIT] ending the web sessions timed out");
             }
@@ -1528,7 +1532,7 @@ impl Services {
         }
         let display = tokio::time::timeout(END_LIMIT, r.display.end_sessions()).await.unwrap_or_default();
         r.display_tools.settle().await;
-        // The same order as the end of the login: the web on its own, VNC before SSH (its tunnels are ssh), RDP.
+        // The same order as the end of the login: the web and VNC before SSH (their tunnels are ssh), RDP.
         let web = tokio::time::timeout(END_LIMIT, r.web.end_sessions(reason)).await.unwrap_or(0);
         let vnc = tokio::time::timeout(END_LIMIT, r.vnc.end_sessions(reason)).await.unwrap_or(0);
         let ssh = r.ssh.list().len();
@@ -2100,6 +2104,7 @@ mod tests {
             view: (1280, 800),
             placement: "core",
             person: None,
+            tunnel: None,
         };
         let v = hold_view(&status(Some("web-2")), None, &[], &[], &[], &[web]);
         assert_eq!(v.origin, OriginView::Web { session: "ai-web-panel".into(), origin: Some("https://panel.example.test".into()) });

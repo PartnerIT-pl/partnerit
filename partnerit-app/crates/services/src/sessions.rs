@@ -56,15 +56,17 @@
 //!   view follows the panel after `web_view_resize`). `web` is the page: `origin`, `url` (origin and path, never a
 //!   query or a fragment), `title`, `purpose` (what the agent opened the session for), `tabs` (every tab with `tab` (an
 //!   identifier), `url`, `title` and `current`, which tab the agents act on and the view shows) and `dialog` (`{kind,
-//!   message, default_prompt}` while a script dialog waits for an answer, else null). Titles, URLs, purposes and
+//!   message, default_prompt}` while a script dialog waits for an answer, else null), `placement`, and `via` and
+//!   `via_remote` (job-vygv: `account@host:port` of the SSH host the panel is reached through and the panel's
+//!   `host:port` as that host sees it; null for a direct session). Titles, URLs, purposes and
 //!   dialog texts are the page's own and are redacted for secrets like every other text of a row. The person's own
 //!   web sessions (`user-web-<host>`, opened with `user_web_open`, job-w646.6) carry `person` as the SSH ones do
 //!   (`host_differs` is always false; `logged_in` means the first page loaded) and the command `session_take_back`
 //!   with `kind: "web"`; while the person holds such a session it is `PAUSED` with `paused.by` the person (the person
 //!   has control: the view takes their input, address bar and tabs), and after a hand-over it is `READY` with the
 //!   agent as `holder`.
-//! - `tunnel` (the SSH tunnel of a tunnelled VNC session, from `SshManager::forwards()`): `name` is the VNC session's
-//!   name (the page shows the two together); `target` is `account@host:port` of the SSH end, `host` its host, `account`
+//! - `tunnel` (the SSH tunnel of a tunnelled VNC or web session, from `SshManager::forwards()`): `name` is the
+//!   session's name (the page shows the two together); `target` is `account@host:port` of the SSH end, `host` its host, `account`
 //!   its account; `phase` `ready` and `state` `OPEN` (a closed tunnel leaves the list); no holder, no commands: it ends
 //!   with its session, and a session ends when its tunnel does. `tunnel` has `local` (on this machine: the path of
 //!   the Unix socket in the private runtime directory on Unix since job-rrg.3, `127.0.0.1:<port>` on Windows) and
@@ -196,6 +198,11 @@ pub struct WebPageView {
     /// Where the browser runs: `core` (the core's computer) or `local` (the window's computer, every connection through
     /// the core).
     pub placement: &'static str,
+    /// The SSH tunnel the panel is reached through (`via`, job-vygv): `account@host:port` of the SSH end; null for a
+    /// direct session. The tunnel has its own `tunnel` row with the session's name, as a tunnelled VNC session's has.
+    pub via: Option<String>,
+    /// The panel's `host:port` as the SSH host sees it; null without a tunnel.
+    pub via_remote: Option<String>,
 }
 
 /// An SSH tunnel of a VNC session.
@@ -560,7 +567,17 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
         desktop: Some(DesktopView { width: i.view.0.min(u32::from(u16::MAX)) as u16, height: i.view.1.min(u32::from(u16::MAX)) as u16 }),
         vnc: None,
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), false, p.loaded)),
-        web: Some(WebPageView { origin: i.origin.clone(), url: i.url, title: i.title, purpose: i.purpose, tabs, dialog, placement: i.placement }),
+        web: Some(WebPageView {
+            origin: i.origin.clone(),
+            url: i.url,
+            title: i.title,
+            purpose: i.purpose,
+            tabs,
+            dialog,
+            placement: i.placement,
+            via: i.tunnel.as_ref().map(|t| t.via.clone()),
+            via_remote: i.tunnel.map(|t| t.remote),
+        }),
         tunnel: None,
         workspaces: Vec::new(),
         name: i.name,
@@ -568,7 +585,7 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
     }
 }
 
-/// The rows of the SSH tunnels (`SshManager::forwards()`; today only the VNC sessions open them).
+/// The rows of the SSH tunnels (`SshManager::forwards()`: those of tunnelled VNC and web sessions).
 pub fn tunnel_rows(ssh: &SshManager) -> Vec<SessionRow> {
     ssh.forwards().into_iter().map(tunnel_row).collect()
 }

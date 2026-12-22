@@ -3,7 +3,7 @@
 //!
 //! # `user_web_open`
 //!
-//! Arguments (camelCase, as the page writes them): `{hostId?, entry?, url?, label?, attempt?}`.
+//! Arguments (camelCase, as the page writes them): `{hostId?, entry?, url?, label?, attempt?, via?, viaTo?}`.
 //! - `hostId` + `entry`: the panel's address comes from that access entry of the host (`host_access`; protocol `web`,
 //!   its `url`). A `url` given as well overrides the entry's (the person edited it in the menu).
 //! - Without `entry`: `url` is required.
@@ -11,6 +11,14 @@
 //!   host.
 //!
 //! - `attempt`: names the attempt for `user_open_cancel` (`attempts.rs`). It lasts until the page is loaded.
+//! - `via` (job-vygv): `account@host[:port]` of an SSH host the panel is reached through (what a person does with
+//!   `ssh -L`); default the access entry's `via`. The core opens the tunnel in the person's name first: its questions
+//!   (host key, password) are the window's SSH questions, the person's `user_open_cancel` ends it. The browser keeps the
+//!   panel's real address; only the URL's own `host:port` goes through the tunnel, which ends with the session and
+//!   shows as the session's `tunnel` row. `viaTo`: `host[:port]` the SSH host connects to, as it sees the panel
+//!   (default the URL's host and port; for a panel on the SSH host's own loopback, for example `localhost:8443`).
+//!   Errors: `bad_via` (not `account@host[:port]`), and the tunnel's own kinds (`no_tunnel`, `usage`, the SSH layer's
+//!   connect failures) with the SSH layer's message.
 //!
 //! The session is a web session of this core (the window sends the command to the core the person chose, design 5),
 //! in the person's custody, with the person in control from the start; the browser runs where the core's setting
@@ -58,6 +66,10 @@ pub struct UserWebOpen {
     pub url: Option<String>,
     pub label: Option<String>,
     pub attempt: Option<String>,
+    /// `account@host[:port]` of the SSH host to tunnel through.
+    pub via: Option<String>,
+    /// `host[:port]` the SSH host connects to (default the URL's host and port).
+    pub via_to: Option<String>,
 }
 
 /// The result of `user_web_open`.
@@ -86,6 +98,17 @@ struct Panel {
     host_id: Option<String>,
     entry: Option<String>,
     label: Option<String>,
+    /// The access entry's `via` (`account@host[:port]`), when it has one.
+    via: Option<String>,
+}
+
+/// The tunnel of `user_web_open`: the person's `via` (else the entry's) and `viaTo`.
+fn choose_via(code: &'static str, given: Option<&str>, entry_via: Option<&str>, to: Option<&str>) -> Result<Option<partnerit_web_tools::WebVia>, ApiError> {
+    let text = given.map(str::trim).filter(|v| !v.is_empty()).or(entry_via.map(str::trim).filter(|v| !v.is_empty()));
+    let Some(text) = text else { return Ok(None) };
+    let mut via = partnerit_web_tools::WebVia::parse(text).ok_or_else(|| error(code, "bad_via", format!("The SSH host to tunnel through must be account@host[:port], not '{text}'.")))?;
+    via.to = to.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+    Ok(Some(via))
 }
 
 fn error(code: &'static str, kind: &str, detail: impl Into<String>) -> ApiError {
@@ -120,6 +143,7 @@ fn resolve(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, 
     if let Some(Err(why)) = host.as_ref().map(crate::registry::host_only) {
         return Err(error(code, "not_a_host", format!("{why}: no web page is opened for it.")));
     }
+    let mut entry_via = None;
     let entry_url = match entry {
         None => None,
         Some(id) => {
@@ -128,6 +152,7 @@ fn resolve(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, 
             };
             let found = kb.access_entries(&h.id, &h.systems, false).into_iter().find(|e| e.protocol == "web" && e.id == id);
             let found = found.ok_or_else(|| error(code, "no_entry", format!("Host {} has no web access entry '{id}'.", h.short_id())))?;
+            entry_via = found.via.clone();
             found.url
         }
     };
@@ -137,6 +162,7 @@ fn resolve(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, 
         host_id: host.as_ref().map(|h| h.id.clone()).or_else(|| host_id.map(str::to_string)),
         entry: entry.map(str::to_string),
         label: host.and_then(|h| h.shown_name().map(str::to_string)),
+        via: entry_via,
     })
 }
 
@@ -149,6 +175,7 @@ fn local_window(services: &Services, link: Option<u64>) -> bool {
 pub async fn user_web_open(services: &Arc<Services>, link: Option<u64>, a: UserWebOpen) -> Result<UserWebOpened, ApiError> {
     const CODE: &str = "user_web_open_failed";
     let panel = resolve(services, CODE, a.host_id.as_deref(), a.entry.as_deref(), a.url.as_deref())?;
+    let via = choose_via(CODE, a.via.as_deref(), panel.via.as_deref(), a.via_to.as_deref())?;
     let r = services.require()?;
     let started = crate::attempts::begin(services, a.attempt.as_deref(), "web", CODE)?;
     let attempt = started.attempt.clone();
@@ -157,7 +184,7 @@ pub async fn user_web_open(services: &Arc<Services>, link: Option<u64>, a: UserW
     let opened = r
         .web
         .mgr
-        .open_person(PersonOpen { url: panel.url, by: services.user_label(), host_id: panel.host_id, entry: panel.entry, label, attempt: attempt.clone() })
+        .open_person(PersonOpen { url: panel.url, by: services.user_label(), host_id: panel.host_id, entry: panel.entry, label, attempt: attempt.clone(), via })
         .await
         .map_err(|f| crate::attempts::open_failed(&started, CODE, f.kind, &f.message))?;
     if attempt.is_cancelled() {
@@ -166,7 +193,9 @@ pub async fn user_web_open(services: &Arc<Services>, link: Option<u64>, a: UserW
     }
     started.keep(None);
     if let Some(typed) = typed {
-        let (me, way) = (Arc::downgrade(services), partnerit_kb_tools::Connection { url: Some(opened.url.clone()), ..Default::default() });
+        // A tunnelled panel's way in names its SSH end (`via`), as the session's own connection does (`kb_sources.rs`).
+        let via = r.web.mgr.session(&opened.session).and_then(|s| s.tunnel_view()).map(|t| t.through);
+        let (me, way) = (Arc::downgrade(services), partnerit_kb_tools::Connection { url: Some(opened.url.clone()), via, ..Default::default() });
         crate::rt::spawn(async move {
             if attempt.ended().await != AttemptState::Succeeded {
                 return;
@@ -227,6 +256,17 @@ pub fn web_open_external(services: &Arc<Services>, link: Option<u64>, a: WebOpen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tunnel_is_the_persons_or_the_entrys() {
+        let c = "user_web_open_failed";
+        assert_eq!(choose_via(c, None, None, Some("localhost:8443")).unwrap(), None, "no tunnel without via");
+        let v = choose_via(c, Some(" tester@bastion.example.test:2222 "), Some("other@jump.example.test"), Some("localhost:8443")).unwrap().unwrap();
+        assert_eq!((v.target.as_str(), v.port, v.to.as_deref()), ("tester@bastion.example.test", Some(2222), Some("localhost:8443")));
+        let v = choose_via(c, Some(""), Some("other@jump.example.test"), None).unwrap().unwrap();
+        assert_eq!((v.target.as_str(), v.port, v.to), ("other@jump.example.test", None, None), "the entry's via when the person gave none");
+        assert_eq!(choose_via(c, Some("jump.example.test"), None, None).unwrap_err().data["kind"], "bad_via");
+    }
 
     #[test]
     fn the_panel_address_is_the_persons_or_the_entrys_and_only_http() {

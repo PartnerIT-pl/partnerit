@@ -1,7 +1,13 @@
-//! The window's HTTP proxy of one local-browser session (spike 9.19a, checks 1 to 5): on `127.0.0.1` at a random port,
-//! the only way out of the session's browser. Every connection it makes is a relay stream of the authenticated link to
-//! the core, which resolves the name and opens the TCP connection (`relay.open {target: "web"}`); the proxy itself
-//! never connects anywhere and never looks a name up.
+//! The HTTP proxy of one web session's browser: on `127.0.0.1` at a random port, the browser's only way out. Its
+//! [`Opener`] decides where each connection goes; the proxy itself never connects anywhere and never looks a name up.
+//!
+//! - The window's local-browser session (spike 9.19a, checks 1 to 5): every connection is a relay stream of the
+//!   authenticated link to the core, which resolves the name and opens the TCP connection (`relay.open {target:
+//!   "web"}`); `crate::local` starts it.
+//! - The core's own browser of a session that reaches a panel through a tunnel (job-vygv): the tunnelled `host:port`
+//!   goes to the tunnel's local end ([`crate::route`]), every other one straight to the host, as the browser itself
+//!   would connect without a proxy. Moved out of `local` (and out of the `window` feature, into `proxy`) for this; the
+//!   behaviour is unchanged.
 //!
 //! - **The credential.** A random per-session credential (HTTP Basic). Every request without it, and every request
 //!   with another, is answered `407` and the connection closed, so no other process of the workstation can use the
@@ -19,7 +25,6 @@
 //! - **Refusals.** A relay the core refuses (the relay rule) is answered `403`, one it cannot open `502`, a request the
 //!   proxy cannot read `400`; each with a short fixed body and no text of the request.
 
-use super::egress::ProxyCheck;
 use base64::Engine;
 use std::future::Future;
 use std::io;
@@ -32,6 +37,13 @@ use tokio::net::{TcpListener, TcpStream};
 pub const MAX_HEAD: usize = 64 * 1024;
 /// The largest chunk-size or trailer line.
 const MAX_LINE: usize = 8 * 1024;
+
+/// Pages the proxy answers itself, before the credential is checked and without opening anything (the local-browser
+/// mode's launch check, `crate::local::egress`).
+pub trait OwnPages: Send + Sync {
+    /// The whole answer to a request, or `None` when the request is not one of these pages.
+    fn answer(&self, method: &str, target: &str) -> Option<Vec<u8>>;
+}
 
 /// A relay stream to a target, as the window's link gives it.
 pub trait Upstream: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -98,8 +110,8 @@ impl LocalProxy {
         LocalProxy::start_checked(credential, opener, None).await
     }
 
-    /// [`LocalProxy::start`] that also answers the pages of the launch check ([`super::egress`]) while it runs.
-    pub async fn start_checked(credential: Arc<Credential>, opener: Opener, check: Option<Arc<ProxyCheck>>) -> io::Result<LocalProxy> {
+    /// [`LocalProxy::start`] that also answers the pages of the launch check (`crate::local::egress`) while it runs.
+    pub async fn start_checked(credential: Arc<Credential>, opener: Opener, check: Option<Arc<dyn OwnPages>>) -> io::Result<LocalProxy> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
         let task = tokio::spawn(async move {
@@ -366,7 +378,7 @@ fn open_failure(e: &OpenError) -> Vec<u8> {
 }
 
 /// One connection of the browser to the proxy.
-async fn serve(client: TcpStream, credential: &Credential, opener: &Opener, check: Option<&ProxyCheck>) {
+async fn serve(client: TcpStream, credential: &Credential, opener: &Opener, check: Option<&dyn OwnPages>) {
     let (cr, mut cw) = client.into_split();
     let mut cr = Buffered::new(cr);
     // The relay stream kept for the next request to the same authority.
@@ -380,7 +392,7 @@ async fn serve(client: TcpStream, credential: &Credential, opener: &Opener, chec
             let _ = cw.write_all(&response("400 Bad Request", "", "")).await;
             return;
         };
-        // The launch check's pages are answered here, without the credential and without a relay ([`super::egress`]).
+        // The launch check's pages are answered here, without the credential and without a relay (`crate::local::egress`).
         if let Some(answer) = check.and_then(|c| c.answer(&head.method, &head.target)) {
             let _ = cw.write_all(&answer).await;
             return;

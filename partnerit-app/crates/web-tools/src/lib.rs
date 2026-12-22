@@ -25,8 +25,10 @@ pub mod mask;
 pub mod relay_rule;
 pub mod responder;
 pub mod tools;
+pub mod tunnel;
 
-pub use manager::{default_name, find_element, DownloadListener, KeptDownload, PersonInfo, PersonOpen, PersonOpened, RelayRefusal, Session, SessionInfo, WaitFor, WebManager, WebSettings};
+pub use manager::{default_name, find_element, DownloadListener, KeptDownload, PersonInfo, PersonOpen, PersonOpened, RelayRefusal, RelayTarget, Session, SessionInfo, TunnelInfo, TunnelView, WaitFor, WebManager, WebSettings};
+pub use tunnel::WebVia;
 pub use local::{LocalBrowsers, Placement, Plugged, WindowLink};
 pub use partnerit_desktop_tools::{code, Fail};
 pub use responder::*;

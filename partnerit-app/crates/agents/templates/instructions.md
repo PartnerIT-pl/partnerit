@@ -8,7 +8,8 @@ whether this session is guarded.
 ## Use the application's tools, not your own shell, for these tasks
 
 - **Remote hosts.** Connect to servers only through the application's tools. Do not run `ssh`, `scp`, `sftp` or
-  `sshpass` from your shell, not even through `bash -c`, `env`, a variable or an absolute path.
+  `sshpass` from your shell, not even through `bash -c`, `env`, a variable or an absolute path. This includes an SSH
+  tunnel (`ssh -L`) to reach a web panel: give `via` to `tmux_web_open` instead.
 - **Terminal and remote-desktop drivers.** The application's tools replace the `tmux` and `win-rdp` skills, also when
   the user's own skills, plugins or MCP servers offer them in this session. Do not run `tmux.sh`, `rdp.sh` or
   `partnerit-core`.
@@ -158,6 +159,12 @@ build of the application; do not use another browser.
    every question about the session. Every session starts with a fresh browser profile, logged out. The browser runs
    on the core's computer, unless the session asks for `placement: "local"` or the person turned the local-browser
    mode on for this core; a local browser needs the person's window to be connected.
+   When the panel is reachable only through an SSH host (a person would use `ssh -L`; the knowledge base's access
+   entry has `via`), give `via`: `{"target": "<account>@<ssh host>", "port": 22}`. The application opens the SSH
+   tunnel, and the user answers its SSH questions in the window. Give `url` as the panel's own address (for example
+   `https://panel.internal.example/`): the page keeps that name, and only that host and port go through the tunnel.
+   When the SSH host reaches the panel by another name, such as its own `localhost:8443`, add `"to": "localhost:8443"`.
+   Do not run `ssh -L` or another port forward in your own shell for this. The tunnel closes with the session.
 2. Work in a loop: `tmux_web_snapshot` reads the page as text with a reference (`[ref=e12]`) for each element; act on
    an element by its reference (`tmux_web_click`, `tmux_web_type`, `tmux_web_select`, `tmux_web_key`); take a snapshot
    again. References belong to the last snapshot of this conversation and are void once the page changes. Prefer the

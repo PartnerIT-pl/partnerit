@@ -87,6 +87,32 @@ fn seconds(a: &Map<String, Value>, key: &str, max: Duration) -> Result<Option<Du
     }
 }
 
+/// `tmux_web_open`'s `via`: `{"target", "port"}` as `tmux_vnc_connect`'s, `target` may also carry the port
+/// (`<account>@<host>:<port>`, as the knowledge base records `via`), and `to`. A string is refused: the MCP host's type
+/// check refuses it before the tool runs anyway, and the refusal here says the same for any other caller.
+fn via_arg(a: &Map<String, Value>) -> Result<Option<crate::tunnel::WebVia>, Fail> {
+    use crate::tunnel::WebVia;
+    let malformed = || Fail::usage("`via` has the wrong form: it is the SSH host to tunnel through, as {\"target\": \"<account>@<ssh host>\", \"port\": 22, \"to\": \"<host>[:<port>]\"} (only `target` is required). Nothing was opened. Give it in this form, or leave `via` out for a direct connection.");
+    match a.get("via") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(o)) => {
+            let target = o.get("target").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| Fail::usage("`via` has no `target`: the tunnel needs the SSH account and host to go through, as <account>@<ssh host>. Nothing was opened. Give `via.target`, or leave `via` out for a direct connection."))?;
+            let mut via = WebVia::parse(target).ok_or_else(|| Fail::usage(format!("`via.target` is '{}', but <account>@<ssh host>[:<port>] is expected: the tunnel needs the SSH account and host to go through. Nothing was opened. Ask the user for the SSH account and host; never for the password.", partnerit_desktop_tools::shown(target))))?;
+            match o.get("port") {
+                None | Some(Value::Null) => {}
+                Some(p) => via.port = Some(p.as_i64().ok_or_else(|| Fail::usage("`via.port` is not a whole number: it is the TCP port of the SSH server (usually 22). Nothing was opened. Give an integer, or leave `via.port` out for 22."))?),
+            }
+            match o.get("to") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(t)) => via.to = Some(t.clone()),
+                Some(_) => return Err(Fail::usage("`via.to` is not a string: it is host[:port] as the SSH host sees the panel. Nothing was opened. Give a string, or leave `via.to` out to use the URL's own host and port.")),
+            }
+            Ok(Some(via))
+        }
+        Some(_) => Err(malformed()),
+    }
+}
+
 /// Registers the tools on `registry`. Each call writes an audit summary of its arguments ([`summarise_args`]: URLs
 /// as origin and path, the length of typed text, never a secret).
 pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), RegistryError> {
@@ -103,20 +129,32 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
     reg(
         "tmux_web_open",
         Reach::Connects,
-        "Open a system's web panel (an administration page: a router, a hypervisor, a monitoring or backup console) in the PartnerIT application's own browser, visible to the user in the application. Use it whenever the work needs a web page of a system; for a shell prefer the SSH tools. This browser replaces any other: do not start a browser, Playwright, a WebDriver or a debugging port from your shell. A fresh browser profile is used and removed when the session ends. The site you open is allowed; every OTHER site the page leads to (a link, a redirect, a new tab) is asked of the user first, and so is an unknown certificate. NEVER ask for a password: when the page wants one, type into the password field (tmux_web_type) and the application asks the user, who enters it; you never see it. Returns the session name and the page; then take a snapshot.",
+        "Open a system's web panel (an administration page: a router, a hypervisor, a monitoring or backup console) in the PartnerIT application's own browser, visible to the user in the application. Use it whenever the work needs a web page of a system; for a shell prefer the SSH tools. This browser replaces any other: do not start a browser, Playwright, a WebDriver or a debugging port from your shell. A fresh browser profile is used and removed when the session ends. The site you open is allowed; every OTHER site the page leads to (a link, a redirect, a new tab) is asked of the user first, and so is an unknown certificate. NEVER ask for a password: when the page wants one, type into the password field (tmux_web_type) and the application asks the user, who enters it; you never see it. A panel reachable only through an SSH host (what a person reaches with `ssh -L`): give `via`, the SSH account and host; the application opens the SSH tunnel (the user answers its SSH questions in the window) and the page keeps its real address, so give `url` as the panel's own address. Never run ssh, `ssh -L` or another port forward in your own shell for this. Returns the session name and the page (and the tunnel); then take a snapshot.",
         schema(
             json!({
                 "url": {"type": "string", "description": "The full address, http:// or https://"},
                 "purpose": {"type": "string", "description": "What you need the page for, in one sentence: the user sees it in every question about this session"},
                 "name": {"type": "string", "description": "Optional session name ai-<host-or-task> (default ai-web-<host>)"},
                 "placement": {"type": "string", "enum": ["core", "local"], "description": "Where the browser runs. `core` (the default): on the PartnerIT core's computer, the user watches it in the application. `local`: on the user's own computer, every connection still going through the core; use it only when the user asks for it. A local session works only while the user's application window is connected (otherwise calls fail with web_window_detached)."},
+                // An object, as `tmux_vnc_connect`'s `via` (the MCP host checks the type, so there is no string form).
+                "via": {
+                    "type": "object",
+                    "description": "SSH tunnel for a panel reachable only through an SSH host (no password: the user types it in the window). Only the URL's own host and port go through the tunnel; the browser keeps the panel's name for its certificate and cookies. The tunnel closes with the session.",
+                    "properties": {
+                        "target": {"type": "string", "description": "<account>@<ssh host>, or <account>@<ssh host>:<ssh port> as the knowledge base records `via`"},
+                        "port": {"type": "integer", "description": "SSH port, default 22 (or the port in `target`)"},
+                        "to": {"type": "string", "description": "host[:port] the SSH host connects to, as it sees the panel (for example localhost:8443 when the panel listens only on the SSH host itself); default the URL's host and port"},
+                    },
+                    "required": ["target"],
+                },
             }),
             &["url", "purpose"],
         ),
         handler(mgr, |m, c, a| async move {
             let url = need(&a, "url")?.to_string();
             let purpose = need(&a, "purpose")?.to_string();
-            m.open_placed(&c.conversation, &url, &purpose, str_arg(&a, "name"), str_arg(&a, "placement")).await
+            let via = via_arg(&a)?;
+            m.open_via(&c.conversation, &url, &purpose, str_arg(&a, "name"), str_arg(&a, "placement"), via).await
         }),
     )?;
 
@@ -367,4 +405,30 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
         }),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod via_tests {
+    use super::*;
+
+    fn via(v: Value) -> Result<Option<crate::tunnel::WebVia>, Fail> {
+        let mut a = Map::new();
+        a.insert("via".into(), v);
+        via_arg(&a)
+    }
+
+    #[test]
+    fn via_forms() {
+        assert_eq!(via_arg(&Map::new()).unwrap(), None);
+        assert_eq!(via(Value::Null).unwrap(), None);
+        let v = via(json!({"target": "tester@bastion.example.test:2222"})).unwrap().unwrap();
+        assert_eq!((v.target.as_str(), v.port, v.to), ("tester@bastion.example.test", Some(2222), None));
+        let v = via(json!({"target": "tester@bastion.example.test", "port": 22, "to": "localhost:8443"})).unwrap().unwrap();
+        assert_eq!((v.target.as_str(), v.port, v.to.as_deref()), ("tester@bastion.example.test", Some(22), Some("localhost:8443")));
+        for bad in [json!("tester@bastion.example.test"), json!({"target": "bastion.example.test"}), json!(""), json!(5), json!({"port": 22}), json!({"target": "t@h", "port": "x"}), json!({"target": "t@h", "to": 5})] {
+            let f = via(bad.clone()).unwrap_err();
+            assert_eq!(f.kind, "usage", "{bad}");
+            assert!(f.message.contains("Nothing was opened"), "{bad}: {}", f.message);
+        }
+    }
 }

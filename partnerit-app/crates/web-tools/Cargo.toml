@@ -25,7 +25,8 @@ partnerit-mcp = { path = "../mcp" }
 partnerit-secrets = { path = "../secrets" }
 # The person sessions' trait of the hand-over tool (`src/manager/person.rs`).
 partnerit-tool-common = { path = "../tool-common" }
-partnerit-web = { path = "../web" }
+# `proxy`: the core's session proxy of a tunnelled session's browser (`src/manager/tunnelled.rs`, job-vygv).
+partnerit-web = { path = "../web", features = ["proxy"] }
 # `net`: the relay rule of a local session resolves the names its browser asks for.
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net"] }
 serde_json = "1"
