@@ -274,6 +274,11 @@ like the core and its terminals. A launch without working guards is visible in t
   agent's own shell for a cluster or an account of another workspace, which is at most corrected by its text; and the text of an earlier conversation that
   you resume in an agent of another workspace. An agent started without a workspace sees everything. To keep work strictly
   apart, use separate accounts or separate cores.
+- **The web browser's checks come after the fact or by sample.** The browser does not show its own certificate before
+  the decision, so an accepted certificate is compared with the browser's only when the page has loaded: the request
+  that brought the page was already sent, and only the tab's own page is compared, not its frames, scripts or
+  background requests. The local-browser mode's start check catches a browser policy that sends everything or loopback
+  past the core, or that allows WebRTC over UDP, but not a proxy script that sends only some names directly.
 - **Codex CLI's shell has no terminal.** Its `write_stdin` tool would type into a running program past the hooks, so
   each launch turns off the terminal mode of `exec_command`: a started program gets no input, and `write_stdin` can only
   read its output or interrupt it. Programs that need a terminal do not run in Codex's shell. A Codex launch also denies
@@ -815,7 +820,9 @@ removed when the session ends. Sites see the browser's ordinary user agent, not 
 sign-in pages give a headless browser no session cookie and then ask you to allow cookies. Every site new to a session, a certificate, a password, a one-time code and an HTTP
 login are questions in the window, and their answers never reach the agent. The agents read the page as text and
 click, type, select and answer dialogs; a click on Delete and the like waits for approval with a picture of the
-element; secrets on a page are redacted. "Show" opens the page in a tab where you can take control. On a Windows
+element; secrets on a page are redacted. An accepted certificate is checked again against the certificate the
+browser itself received once the page loads; when they differ, the tab is emptied and you are asked about the
+browser's certificate. "Show" opens the page in a tab where you can take control. On a Windows
 core the browser starts too: checked with Edge on the Windows 11 test VM (open, read and close a test page through the
 core; the browser and its helpers end with the session or with the core). The local-browser mode on a Windows
 workstation is not tested yet.
@@ -829,7 +836,10 @@ workstation is not tested yet.
 core in Settings) runs a core's browser on your own computer while the core stays in charge: the core drives it and opens
 every connection the page makes, so the page reaches only what the core reaches. Sites approved in the session pass
 (with the rest of the same registrable domain); a host whose resolved address is loopback, private, link-local or
-carrier-grade NAT is refused; every other host waits for your answer. When the window's link breaks, the session's
+carrier-grade NAT is refused; every other host waits for your answer. Before the core gets the browser, the window
+checks that it really sends its traffic through the core (a managed browser policy can override the switches PartnerIT
+starts it with) and allows no WebRTC over UDP; otherwise the local browser does not start. Its profile lies in a fresh
+directory only you can read. When the window's link breaks, the session's
 calls are refused; the browser never moves to the core's computer. Tested with a Linux workstation against a jumphost
 container and local test pages.
 </details>
