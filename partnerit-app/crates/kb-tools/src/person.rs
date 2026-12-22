@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use partnerit_audit::{Context, Event};
 use partnerit_beads::{Filter, IssueUpdate};
 use partnerit_kb::Target;
-use partnerit_systems::{Host, PlacementScope, ProductionMark, RecordKind};
+use partnerit_systems::{Host, PlacementScope, ProductionMark, Provider, RecordKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -200,6 +200,8 @@ pub struct EksAccount {
     pub account: String,
     pub cluster: String,
     pub region: String,
+    /// `eks` or `aks`.
+    pub service: &'static str,
 }
 
 /// One cluster or cloud account of the registry.
@@ -243,8 +245,12 @@ pub struct FreeContext {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FreeProfile {
+    /// `aws` or `azure`.
+    pub provider: &'static str,
     pub config: String,
+    /// For Azure the id of the subscription, and `label` its name.
     pub profile: String,
+    pub label: Option<String>,
     pub region: Option<String>,
     pub login: &'static str,
     /// The account the file says it reaches, when it says it.
@@ -269,6 +275,8 @@ pub struct TargetsView {
     /// This core has a `kubectl` and its files; otherwise no cluster can be linked here.
     pub kube: bool,
     pub aws: bool,
+    /// This core has an `az` and its profile file.
+    pub azure: bool,
     pub records: Vec<TargetRow>,
     pub records_total: usize,
     /// Contexts of this core that reach no cluster record.
@@ -341,6 +349,9 @@ pub struct ContextLinkInput {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileLinkInput {
+    /// `aws` (the default) or `azure`; for Azure `profile` is the id of a subscription.
+    #[serde(default)]
+    pub provider: Option<String>,
     pub profile: String,
     #[serde(default)]
     pub region: Option<String>,
@@ -558,7 +569,7 @@ impl KnowledgeLayer {
             label: label_of(h),
             identity_confirmed: !h.awaits_identity(),
             addresses: h.addresses.iter().map(|a| shown(&a.address)).collect(),
-            account: (h.kind == RecordKind::Cluster).then(|| self.account_of_cluster(h)).flatten().map(|ClusterAccount { record, account, cluster, region }| EksAccount { record, account, cluster: shown(&cluster), region }),
+            account: (h.kind == RecordKind::Cluster).then(|| self.account_of_cluster(h)).flatten().map(|ClusterAccount { record, account, cluster, region, service }| EksAccount { record, account, cluster: shown(&cluster), region, service }),
             production: h.production,
             counts_as_production: h.is_production(None),
             systems: self.placements_of(h),
@@ -581,20 +592,21 @@ impl KnowledgeLayer {
     /// contexts and profiles that reach none. `discover` reads the files that changed first (no cluster is contacted); without
     /// it only what the layer holds is shown.
     pub async fn targets_view(&self, discover: bool) -> TargetsView {
-        let (kube, aws) = (self.has_kube(), self.has_aws());
+        let (kube, aws, azure) = (self.has_kube(), self.has_aws(), self.has_azure());
         let contexts = if discover && kube { self.discover_contexts(Asker::Person).await } else { self.contexts() };
-        let profiles = if discover && aws { self.discover_profiles(Asker::Person).await } else { self.profiles() };
+        let profiles = if discover && (aws || azure) { self.discover_profiles(Asker::Person).await } else { self.profiles() };
         let all = self.targets_of_kind();
         let mut problems: Vec<FileTrouble> = contexts.problems.iter().map(|p: &FileProblem| FileTrouble { tool: "kubeconfig", config: shown(&p.config), state: p.state }).collect();
-        problems.extend(profiles.problems.iter().map(|p| FileTrouble { tool: "aws", config: shown(&p.config), state: p.state }));
+        problems.extend(profiles.problems.iter().map(|p| FileTrouble { tool: if p.config.ends_with("azureProfile.json") { "az" } else { "aws" }, config: shown(&p.config), state: p.state }));
         TargetsView {
             core: self.core_label().0,
             kube,
             aws,
+            azure,
             records_total: all.len(),
             records: all.iter().take(LISTED).map(|h| self.target_row(h)).collect(),
             contexts_free: contexts.contexts.iter().filter(|c: &&ContextView| c.record.is_none()).take(LISTED).map(|c| FreeContext { config: shown(&c.config), context: shown(&c.context), namespace: c.namespace.as_deref().map(shown), server: c.server.as_deref().map(shown), current: c.current }).collect(),
-            profiles_free: profiles.profiles.iter().filter(|p: &&ProfileView| p.record.is_none()).take(LISTED).map(|p| FreeProfile { config: shown(&p.config), profile: shown(&p.profile), region: p.region.clone(), login: p.login, account: p.account.clone(), role: p.role.as_deref().map(shown) }).collect(),
+            profiles_free: profiles.profiles.iter().filter(|p: &&ProfileView| p.record.is_none()).take(LISTED).map(|p| FreeProfile { provider: p.provider, config: shown(&p.config), profile: shown(&p.profile), label: p.label.as_deref().map(shown), region: p.region.clone(), login: p.login, account: p.account.clone(), role: p.role.as_deref().map(shown) }).collect(),
             problems,
             left_out: contexts.left_out + profiles.left_out,
         }
@@ -708,7 +720,12 @@ impl KnowledgeLayer {
     /// Links a profile of this core to the account it reaches, by the person. Contacts AWS.
     pub async fn link_profile_by_person(&self, by: &str, input: &ProfileLinkInput) -> Done<LinkAnswer> {
         let wanted = self.wanted_placement(&input.system_id, &input.scope, RecordKind::CloudAccount)?;
-        let req = ProfileLink { profile: &input.profile, region: input.region.as_deref(), name: input.name.as_deref().map(str::trim).filter(|n| !n.is_empty()), adder: None };
+        let provider = match input.provider.as_deref() {
+            None | Some("aws") => None,
+            Some("azure") => Some(Provider::Azure),
+            Some(_) => return Err(code("bad_provider")),
+        };
+        let req = ProfileLink { provider, profile: &input.profile, region: input.region.as_deref(), name: input.name.as_deref().map(str::trim).filter(|n| !n.is_empty()), adder: None };
         let linked = self.link_profile(Asker::Person, &req).await?;
         if linked.profile.is_none() {
             self.revive_retired(by, &linked.record, "cloud", |b| b.profile.as_deref() == Some(input.profile.as_str()));

@@ -308,11 +308,13 @@ const AGENT_ENV: &[&str] = &[
     // Codex CLI's login variables (work package C1): `codex exec` is logged in by them without `auth.json`.
     "CODEX_API_KEY",
     "CODEX_ACCESS_TOKEN",
-    // Where kubectl and the AWS CLI keep their configuration: paths, no secrets (job-iwj4.4). An agent then sees the
+    // Where kubectl, the AWS CLI and the Azure CLI keep their configuration: paths, no secrets (job-iwj4.4). An agent then sees the
     // contexts the core found.
     "KUBECONFIG",
     "AWS_CONFIG_FILE",
     "AWS_SHARED_CREDENTIALS_FILE",
+    // The directory of the Azure CLI's profile (a path); the token caches in it are never read by PartnerIT.
+    "AZURE_CONFIG_DIR",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",

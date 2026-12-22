@@ -46,7 +46,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use partnerit_audit::{Context, Event};
 use partnerit_kb::{aws as aws_kb, AccessEntry, AwsProfile, BindingInput};
-use partnerit_systems::{Host, PlacementScope, RecordKind, System, View};
+use partnerit_systems::{Host, PlacementScope, Provider, RecordKind, System, View};
 use serde::Serialize;
 use serde_json::json;
 
@@ -123,15 +123,22 @@ pub struct AwsState {
     failed: Mutex<std::collections::HashMap<String, Instant>>,
 }
 
-fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// A profile of this core, linked or not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProfileView {
+    /// `aws` or `azure`.
+    pub provider: &'static str,
     pub config: String,
+    /// The name of the profile; for Azure the id of the subscription.
     pub profile: String,
+    /// For Azure the name people gave the subscription, when it can be shown.
+    pub label: Option<String>,
+    /// The profile a command without `--profile` uses (AWS: `default`), or the subscription of a command without `--subscription`.
+    pub default: bool,
     pub region: Option<String>,
     /// `sso`, `role`, `instance`, `static`, `process` or `unknown`.
     pub login: &'static str,
@@ -168,13 +175,16 @@ pub struct LinkedAccountSystem {
 /// A profile of this core that reaches an account record. From memory, without a command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LinkedProfile {
+    /// `aws` or `azure`.
+    pub provider: &'static str,
     pub record: String,
     pub label: String,
     pub binding: String,
     pub config: String,
     pub profile: String,
     pub region: Option<String>,
-    /// How a command for it starts: `aws --profile shop --region eu-central-1`.
+    /// How a command for it starts: `aws --profile shop --region eu-central-1`; for Azure `az ... --subscription <id>` (the
+    /// subscription is an option of every command, not a prefix).
     pub command: String,
     pub state: Option<String>,
     pub verified_at: Option<String>,
@@ -190,9 +200,13 @@ pub struct LinkedProfile {
 /// A profile in use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Named {
+    pub provider: Provider,
     /// The path of the configuration file as stored (`~/.aws/config`).
     pub config: String,
+    /// For Azure a subscription in the shape of a profile: its id as the name and as the account, no region, no role.
     pub profile: AwsProfile,
+    /// For Azure the name of the subscription.
+    pub label: Option<String>,
 }
 
 /// `aws --profile <p> --region <r>`.
@@ -309,22 +323,24 @@ impl KnowledgeLayer {
         held(&self.aws.failed).insert(Self::profile_key(c, region), Instant::now());
     }
 
-    /// Runs one `aws` command and records it. `collector` gives the limits and is the label of the record; `record` is the
-    /// account, when it is known.
-    pub(crate) async fn awscli(&self, by: Asker<'_>, record: Option<&Host>, collector: &str, args: &[String], most: Duration, first: bool) -> Answer {
-        let setup = self.aws_setup();
+    /// Runs one `aws` or `az` command and records it. `collector` gives the limits and is the label of the record; `record` is the
+    /// account, when it is known. Both CLIs leave the same audit record (`kb_local_command`).
+    pub(crate) async fn cloud_cli(&self, provider: Provider, by: Asker<'_>, record: Option<&Host>, collector: &str, args: &[String], most: Duration, first: bool) -> Answer {
+        let azure = provider == Provider::Azure;
+        let program = if azure { self.azure_setup().map(|s| &s.program) } else { self.aws_setup().map(|s| &s.program) };
         let def = partnerit_kb::account_collector(collector);
         let limits = Limits { time: most.min(Duration::from_secs(def.map_or(10, |c| u64::from(c.timeout_secs)))), output: def.map_or(16 * 1024, |c| c.max_output_bytes) };
-        let name = setup.map(|s| s.program.name()).unwrap_or_else(|| "aws".into());
+        let tool = if azure { "az" } else { "aws" };
+        let name = program.map(|p| p.name()).unwrap_or_else(|| tool.into());
         let command = shown_command(&name, args);
         let nothing = |t: Trouble| Answer { out: LocalOutput::default(), run: CommandRun { command: command.clone(), outcome: t.state(), seconds: 0.0 }, trouble: Some(t) };
-        let Some(setup) = setup else { return nothing(Trouble::ToolMissing) };
-        let out = match setup.program.run(args, limits).await {
+        let Some(program) = program else { return nothing(Trouble::ToolMissing) };
+        let out = match program.run(args, limits).await {
             Ok(o) => o,
             Err(StartError::NotFound) => return nothing(Trouble::ToolMissing),
-            Err(StartError::Failed(why)) => return nothing(Trouble::Failed(format!("aws could not be started: {why}"))),
+            Err(StartError::Failed(why)) => return nothing(Trouble::Failed(format!("{tool} could not be started: {why}"))),
         };
-        let trouble = aws_trouble_of(&out, first);
+        let trouble = if azure { crate::azure::azure_trouble_of(&out, first) } else { aws_trouble_of(&out, first) };
         let outcome = match &trouble {
             None => "ok",
             Some(Trouble::NotReadable) => "not_readable",
@@ -370,7 +386,14 @@ impl KnowledgeLayer {
     /// Reads the AWS files when they changed since the last time, and brings the bindings in step with them (see the module).
     /// Contacts nothing and starts nothing.
     pub async fn discover_profiles(&self, _by: Asker<'_>) -> Profiles {
-        let Some(setup) = self.aws_setup() else { return Profiles::default() };
+        self.discover_aws_files().await;
+        self.discover_azure_files().await;
+        self.profiles()
+    }
+
+    /// The AWS half of [`KnowledgeLayer::discover_profiles`].
+    async fn discover_aws_files(&self) {
+        let Some(setup) = self.aws_setup() else { return };
         let one = self.aws.discovering.lock().await;
         let files = [setup.config_file.clone(), setup.credentials_file.clone()];
         let stamp = files.clone().map(|f| f.and_then(|f| std::fs::metadata(f).ok()).filter(|m| m.is_file()).map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len())));
@@ -393,11 +416,10 @@ impl KnowledgeLayer {
             }
             *held(&self.aws.read) = Some(read);
         }
-        for a in self.accounts() {
-            self.follow_profiles(&a);
+        for a in self.accounts().iter().filter(|a| a.provider != Some(Provider::Azure)) {
+            self.follow_profiles(a);
         }
         drop(one);
-        self.profiles()
     }
 
     /// The bindings of one account against the files as they were read.
@@ -451,8 +473,18 @@ impl KnowledgeLayer {
 
     /// The profiles found by the last discovery and what each is linked to. From memory.
     pub fn profiles(&self) -> Profiles {
+        let mut all = self.aws_profiles();
+        let azure = self.azure_profiles();
+        all.profiles.extend(azure.profiles);
+        all.problems.extend(azure.problems);
+        all.left_out += azure.left_out;
+        all
+    }
+
+    /// The AWS half of [`KnowledgeLayer::profiles`].
+    fn aws_profiles(&self) -> Profiles {
         let Some(setup) = self.aws_setup() else { return Profiles::default() };
-        let linked = self.linked_profiles();
+        let linked: Vec<LinkedProfile> = self.linked_profiles().into_iter().filter(|l| l.provider == "aws").collect();
         let config = setup.config_file.as_ref().map(|f| setup.shown(f)).unwrap_or_default();
         let read = held(&self.aws.read);
         let Some(r) = read.as_ref() else { return Profiles::default() };
@@ -462,7 +494,7 @@ impl KnowledgeLayer {
                 .iter()
                 .map(|p| {
                     let l = linked.iter().find(|l| l.profile == p.name);
-                    ProfileView { config: config.clone(), profile: p.name.clone(), region: p.region.clone(), login: p.login, account: p.account.clone(), role: p.role.clone(), record: l.map(|l| l.record.clone()), binding: l.map(|l| l.binding.clone()), state: l.and_then(|l| l.state.clone()) }
+                    ProfileView { provider: "aws", config: config.clone(), profile: p.name.clone(), label: None, default: p.name == "default", region: p.region.clone(), login: p.login, account: p.account.clone(), role: p.role.clone(), record: l.map(|l| l.record.clone()), binding: l.map(|l| l.binding.clone()), state: l.and_then(|l| l.state.clone()) }
                 })
                 .collect(),
             problems: r.problem.clone().into_iter().collect(),
@@ -483,7 +515,7 @@ impl KnowledgeLayer {
     pub(crate) fn found_profiles(&self, pick: impl Fn(&AwsProfile) -> bool) -> Vec<Named> {
         let Some(setup) = self.aws_setup() else { return Vec::new() };
         let config = setup.config_file.as_ref().map(|f| setup.shown(f)).unwrap_or_default();
-        held(&self.aws.read).as_ref().map(|r| r.profiles.iter().filter(|p| pick(p)).map(|p| Named { config: config.clone(), profile: p.clone() }).collect()).unwrap_or_default()
+        held(&self.aws.read).as_ref().map(|r| r.profiles.iter().filter(|p| pick(p)).map(|p| Named { provider: Provider::Aws, config: config.clone(), profile: p.clone(), label: None }).collect()).unwrap_or_default()
     }
 
     /// Every profile of this core that is linked to an account, by the account's name. From memory, without a command. For the
@@ -506,6 +538,9 @@ impl KnowledgeLayer {
     /// [`KnowledgeLayer::linked_profiles_of`] with the systems of the view.
     pub(crate) fn linked_profiles_for(&self, account: &Host, view: &View) -> Vec<LinkedProfile> {
         let systems: Vec<System> = self.systems_of(account, view);
+        let azure = account.provider == Some(Provider::Azure);
+        let provider = if azure { "azure" } else { "aws" };
+        let tenant = if azure { self.kb.facts(&account.id).into_iter().find(|f| f.key == "cloud.tenant").map(|f| f.value.display()).filter(|t| partnerit_kb::azure::uuid(t)) } else { None };
         let mut entries = self.own_profile_bindings(account, false);
         entries.sort_by_key(|e| {
             let b = e.binding.clone().unwrap_or_default();
@@ -521,16 +556,23 @@ impl KnowledgeLayer {
             .filter_map(|e| {
                 let b = e.binding?;
                 let (config, profile) = (b.config?, b.profile?);
-                let command = match &b.region {
-                    Some(r) => aws_for(&profile, r),
-                    None => shown_command("aws", &["--profile".to_string(), profile.clone()]),
+                let command = match (&b.region, azure) {
+                    (_, true) => crate::azure::azure_for(&profile),
+                    (Some(r), _) => aws_for(&profile, r),
+                    (None, _) => shown_command("aws", &["--profile".to_string(), profile.clone()]),
+                };
+                let login_command = match (b.state.as_deref() == Some("login_expired"), azure) {
+                    (false, _) => None,
+                    (true, true) => crate::azure::login_command(tenant.as_deref(), b.login.as_deref()),
+                    (true, false) => login_command(&profile, b.login.as_deref()),
                 };
                 Some(LinkedProfile {
+                    provider,
                     record: account.id.clone(),
                     label: account.machine_name.as_deref().map(clean).unwrap_or_else(|| host_label(account)),
                     binding: e.id,
                     command,
-                    login_command: if b.state.as_deref() == Some("login_expired") { login_command(&profile, b.login.as_deref()) } else { None },
+                    login_command,
                     config,
                     region: b.region,
                     profile,

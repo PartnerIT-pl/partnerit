@@ -13,7 +13,7 @@ const check = (ok: boolean, message: string, detail = '') => {
 const fact = (key: string, value: unknown): Fact => ({ fact_id: key, key, value }) as Fact
 
 const keys = [
-  'k8s.version', 'k8s.distribution', 'k8s.uid', 'k8s.ns.count', 'k8s.cloud.account', 'k8s.cloud.record', 'k8s.cloud.cluster', 'k8s.cloud.region', 'cloud.account', 'cloud.partition', 'cloud.alias',
+  'k8s.version', 'k8s.distribution', 'k8s.uid', 'k8s.ns.count', 'k8s.cloud.account', 'k8s.cloud.record', 'k8s.cloud.cluster', 'k8s.cloud.region', 'k8s.cloud.service', 'cloud.account', 'cloud.partition', 'cloud.alias', 'cloud.tenant',
   'k8s.storageclass[gp3]', 'k8s.ingressclass[nginx].controller', 'k8s.ingressclass[nginx].default', 'k8s.api[argoproj.io].kinds',
   'ns[shop].exists', 'ns[shop].purpose', 'ns[shop].workload_count', 'ns[shop].host_count', 'ns[shop].workload[deploy/web]', 'ns[shop].workload[deploy/web].containers', 'ns[shop].workload[deploy/web].owner',
   'ns[shop].gitops[flux:apps/shop]', 'ns[shop].gitops[argocd:shop].path', 'ns[shop].gitops[argocd:shop].automated', 'ns[shop].gitops[argocd:shop].self_heal', 'ns[shop].gitops[flux:apps/shop].suspended',
@@ -41,4 +41,6 @@ const storage = storageClassOf('ebs.csi.aws.com, default, expandable')
 check(storage.driver === 'ebs.csi.aws.com' && storage.isDefault && storage.expandable && !storageClassOf('efs.csi.aws.com').isDefault, 'a storage class is split into its driver and properties')
 const sync = (facts: Record<string, unknown>) => syncOf(Object.fromEntries(Object.entries(facts).map(([key, value]) => [key, fact(key, value)])))
 check(sync({ automated: true, self_heal: true }) === 'healing' && sync({ automated: true, self_heal: false }) === 'automated' && sync({ automated: false }) === 'manual' && sync({ suspended: true }) === 'suspended' && sync({ suspended: false }) === 'running' && sync({}) === null, 'what happens to a manual change follows from the properties of the application')
+const aks = placeOf('region[westeurope].resource[aks:cluster/prod-aks].version')
+check(aks?.family === 'eks' && aks.name === 'aks:cluster/prod-aks' && placeOf('cloud.tenant')?.family === 'about' && placeOf('k8s.cloud.service')?.family === 'about', 'an AKS cluster shares the family of an EKS cluster; the tenant and the service of a cluster are facts of the record')
 process.exit(fails ? 1 : 0)

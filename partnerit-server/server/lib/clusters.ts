@@ -323,7 +323,7 @@ export const identityOf = (kind: RecordKind, fingerprints: Array<{ kind: string 
 
 /** The facts about a whole record that say what it is, none of them part of a scope. */
 const ABOUT_KEYS = [
-  'k8s.version', 'k8s.distribution', 'k8s.ns.count', 'k8s.cloud.account', 'k8s.cloud.record', 'k8s.cloud.cluster', 'k8s.cloud.region', 'cloud.account', 'cloud.partition', 'cloud.alias',
+  'k8s.version', 'k8s.distribution', 'k8s.ns.count', 'k8s.cloud.account', 'k8s.cloud.record', 'k8s.cloud.cluster', 'k8s.cloud.region', 'k8s.cloud.service', 'cloud.account', 'cloud.partition', 'cloud.alias', 'cloud.tenant',
 ] as const
 
 /** What the facts say a record is; null where nobody read it or where the caller may not read the fact. */
@@ -335,8 +335,8 @@ export interface RecordAbout {
   account: string | null
   partition: string | null
   alias: string | null
-  /** For an EKS cluster: the account it runs in, and the record of that account when the caller may read it. */
-  eks: { account: string | null; cluster: string | null; region: string | null; record: { host_id: string; label: string | null } | null } | null
+  /** For an EKS or AKS cluster: the account it runs in, and the record of that account when the caller may read it. */
+  eks: { account: string | null; cluster: string | null; region: string | null; /** `aks` for an AKS cluster; absent or `eks` for an EKS one. */ service: string | null; record: { host_id: string; label: string | null } | null } | null
 }
 
 const valueOf = (value: unknown): unknown => (isRecord(value) ? (value.v ?? null) : null)
@@ -364,7 +364,7 @@ async function aboutOf(scope: Scope, hostIds: string[]): Promise<(hostId: string
   const rows = accounts.length ? await scope.db.select().from(registryHost).where(and(inArray(registryHost.hostId, accounts), eq(registryHost.kind, 'cloud_account'), hostRecordsVisible(scope))) : []
   const readable = new Map(rows.map((r) => [r.hostId, { host_id: r.hostId, label: r.givenName ?? r.machineName }]))
   return (id) => {
-    const eks = { account: said(id, 'k8s.cloud.account'), cluster: said(id, 'k8s.cloud.cluster'), region: said(id, 'k8s.cloud.region') }
+    const eks = { account: said(id, 'k8s.cloud.account'), cluster: said(id, 'k8s.cloud.cluster'), region: said(id, 'k8s.cloud.region'), service: said(id, 'k8s.cloud.service') }
     return {
       version: said(id, 'k8s.version'), distribution: said(id, 'k8s.distribution'), namespaces: said(id, 'k8s.ns.count'),
       account: said(id, 'cloud.account'), partition: said(id, 'cloud.partition'), alias: said(id, 'cloud.alias'),

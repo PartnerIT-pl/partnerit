@@ -39,11 +39,11 @@ use crate::reader::{scope_by, CLOUD};
 pub const LINKED_ACCOUNT_KIND: &str = "kb_account_linked";
 
 /// Longest time a tool call waits for the checks of [`KnowledgeLayer::ensure_account_checked`].
-const CHECK_BUDGET: Duration = Duration::from_secs(12);
+pub(crate) const CHECK_BUDGET: Duration = Duration::from_secs(12);
 /// A profile whose last check failed is tried again after this time.
-const RETRY: Duration = Duration::from_secs(60);
+pub(crate) const RETRY: Duration = Duration::from_secs(60);
 /// Most `aws` processes of one collection (design: 40). A scope has no size limit, so a part that reads a place at a time (a namespace, a region) raises this by what it needs ([`Run::allow`]); the time of the collection still ends it, and what was not read is reported.
-const MAX_COMMANDS: usize = 40;
+pub(crate) const MAX_COMMANDS: usize = 40;
 
 /// What a live check of one profile found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -61,6 +61,8 @@ pub struct ProfileCheck {
 /// A profile to link.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProfileLink<'a> {
+    /// The provider of the account; `None` is AWS. For Azure `profile` is the id of a subscription (or its name, when only one has it).
+    pub provider: Option<Provider>,
     pub profile: &'a str,
     /// The region the commands use; default the profile's own.
     pub region: Option<&'a str>,
@@ -88,7 +90,7 @@ pub struct AccountRequest {
     pub system: Option<String>,
     /// A profile of this name; `None`: the best one that is linked.
     pub profile: Option<String>,
-    /// Only these collectors (`aws.eks`, `aws.resources`); `None`: all.
+    /// Only these collectors (`aws.eks`, `aws.resources`; for Azure `azure.groups`, `azure.aks`, `azure.resources`); `None`: all.
     pub collectors: Option<Vec<String>>,
     /// Also what is younger than 24 hours.
     pub refresh: bool,
@@ -118,11 +120,13 @@ pub struct AccountReport {
 pub struct ClusterAccount {
     /// The account record.
     pub record: String,
-    /// The 12 digits.
+    /// The 12 digits of an AWS account, or the id of an Azure subscription.
     pub account: String,
-    /// The name of the cluster in EKS and its region.
+    /// The name of the cluster in EKS (or AKS) and its region (location).
     pub cluster: String,
     pub region: String,
+    /// `eks` or `aks`.
+    pub service: &'static str,
 }
 
 /// What a check read.
@@ -133,34 +137,40 @@ struct Probe {
     alias_read: bool,
 }
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     partnerit_audit::format_rfc3339_millis(OffsetDateTime::now_utc())
 }
 
 /// A run of commands for one profile, with its time and the number of its processes.
-struct Run<'a> {
-    by: Asker<'a>,
-    record: Option<&'a Host>,
-    until: Instant,
-    commands: Vec<CommandRun>,
+pub(crate) struct Run<'a> {
+    pub(crate) provider: Provider,
+    pub(crate) by: Asker<'a>,
+    pub(crate) record: Option<&'a Host>,
+    pub(crate) until: Instant,
+    pub(crate) commands: Vec<CommandRun>,
     /// Why nothing more runs.
-    stopped: Option<Trouble>,
-    out_of_budget: bool,
-    max_commands: usize,
+    pub(crate) stopped: Option<Trouble>,
+    pub(crate) out_of_budget: bool,
+    pub(crate) max_commands: usize,
 }
 
 impl<'a> Run<'a> {
-    fn new(by: Asker<'a>, record: Option<&'a Host>, budget: Duration) -> Self {
-        Run { by, record, until: Instant::now() + budget, commands: Vec::new(), stopped: None, out_of_budget: false, max_commands: MAX_COMMANDS }
+    /// A run for the provider of `record` (AWS for none).
+    pub(crate) fn new(by: Asker<'a>, record: Option<&'a Host>, budget: Duration) -> Self {
+        Self::of(record.and_then(|r| r.provider).unwrap_or(Provider::Aws), by, record, budget)
+    }
+
+    pub(crate) fn of(provider: Provider, by: Asker<'a>, record: Option<&'a Host>, budget: Duration) -> Self {
+        Run { provider, by, record, until: Instant::now() + budget, commands: Vec::new(), stopped: None, out_of_budget: false, max_commands: MAX_COMMANDS }
     }
 
     /// Room for `more` commands on top of those that ran: a scope with many places needs one or two for each.
-    fn allow(&mut self, more: usize) {
+    pub(crate) fn allow(&mut self, more: usize) {
         self.max_commands = self.max_commands.max(self.commands.len() + more);
     }
 
     /// `None` when the run is over; the reason is in the run.
-    async fn ask(&mut self, layer: &KnowledgeLayer, collector: &str, args: Vec<String>) -> Option<Answer> {
+    pub(crate) async fn ask(&mut self, layer: &KnowledgeLayer, collector: &str, args: Vec<String>) -> Option<Answer> {
         if self.stopped.is_some() || self.out_of_budget {
             return None;
         }
@@ -169,7 +179,9 @@ impl<'a> Run<'a> {
             self.out_of_budget = true;
             return None;
         }
-        let a = layer.awscli(self.by, self.record, collector, &args, left, self.commands.is_empty()).await;
+        // `az account show` only reads the profile file, so for Azure the first command that asks the service is the second one.
+        let first = self.commands.len() < if self.provider == Provider::Azure { 2 } else { 1 };
+        let a = layer.cloud_cli(self.provider, self.by, self.record, collector, &args, left, first).await;
         self.commands.push(a.run.clone());
         self.stopped = a.trouble.clone().filter(Trouble::ends_the_run);
         Some(a)
@@ -226,7 +238,7 @@ impl KnowledgeLayer {
         account
     }
 
-    fn audit_account_link(&self, by: Asker<'_>, record: &Host, c: &Named, region: &str, how: &str, from: Option<&str>) {
+    pub(crate) fn audit_account_link(&self, by: Asker<'_>, record: &Host, c: &Named, region: &str, how: &str, from: Option<&str>) {
         let (conversation, call) = Self::asked_by(by);
         let ctx = Context { user_id: self.user_id(), conversation, host_id: Some(record.id.clone()), ..Context::default() };
         let data = json!({"record": record.id, "name": host_label(record), "profile": c.profile.name, "config": c.config, "region": region, "login": c.profile.login, "how": how, "from": from, "by": by.name(), "call_id": call});
@@ -235,6 +247,9 @@ impl KnowledgeLayer {
 
     /// Checks one profile that is or was linked to `account`, and writes what came of it.
     async fn verify_profile(&self, run: &mut Run<'_>, account: &Host, c: &Named, region: &str) -> ProfileCheck {
+        if c.provider == Provider::Azure {
+            return self.verify_subscription(run, account, c).await;
+        }
         let by = run.by;
         let result = |record: &Host, state, message| {
             if state != "ok" {
@@ -283,7 +298,7 @@ impl KnowledgeLayer {
     }
 
     /// A check as the one who asked may read it: see [`KnowledgeLayer::check_now`].
-    fn profile_check_for(&self, view: &View, asked: &Host, check: ProfileCheck) -> ProfileCheck {
+    pub(crate) fn profile_check_for(&self, view: &View, asked: &Host, check: ProfileCheck) -> ProfileCheck {
         if check.record == asked.id || view.standing(&check.record).is_some() {
             return check;
         }
@@ -291,15 +306,20 @@ impl KnowledgeLayer {
         ProfileCheck { record: asked.id.clone(), state: "moved", message, ..check }
     }
 
-    fn profile_binding_id(&self, c: &Named) -> String {
+    pub(crate) fn profile_binding_id(&self, c: &Named) -> String {
         partnerit_kb::binding_id(&self.core_label().0, &c.config, &c.profile.name)
     }
 
     /// The linked profiles of an account with what the files say now: (profile, region, linked).
-    fn profile_candidates(&self, account: &Host) -> Vec<(Named, String, LinkedProfile)> {
+    pub(crate) fn profile_candidates(&self, account: &Host) -> Vec<(Named, String, LinkedProfile)> {
+        let azure = account.provider == Some(Provider::Azure);
         self.linked_profiles_of(account)
             .into_iter()
             .filter_map(|l| {
+                if azure {
+                    // A subscription has no region: the commands name the subscription.
+                    return Some((self.found_subscriptions(|s| s.id == l.profile).pop()?, String::new(), l));
+                }
                 let named = self.found_profiles(|p| p.name == l.profile).pop()?;
                 let region = region_of(&named, l.region.as_deref())?;
                 Some((named, region, l))
@@ -322,7 +342,7 @@ impl KnowledgeLayer {
         // The work is on the whole record; what the checks say is made for the one who asks.
         let account = &self.stored(&account.id).unwrap_or_else(|| account.clone());
         let view = self.view_by(by);
-        if self.aws_setup().is_none() || account.kind != RecordKind::CloudAccount || self.settings.effective(&account.id, &account.systems).switches.collection_disabled {
+        if !self.has_cloud_cli_for(account) || account.kind != RecordKind::CloudAccount || self.settings.effective(&account.id, &account.systems).switches.collection_disabled {
             return Vec::new();
         }
         self.discover_profiles(by).await;
@@ -356,7 +376,7 @@ impl KnowledgeLayer {
     pub async fn check_profiles_now(&self, by: Asker<'_>, account: &Host, profile: Option<&str>) -> Vec<ProfileCheck> {
         let account = &self.stored(&account.id).unwrap_or_else(|| account.clone());
         let view = self.view_by(by);
-        if self.aws_setup().is_none() || self.settings.effective(&account.id, &account.systems).switches.collection_disabled {
+        if !self.has_cloud_cli_for(account) || self.settings.effective(&account.id, &account.systems).switches.collection_disabled {
             return Vec::new();
         }
         self.discover_profiles(by).await;
@@ -373,6 +393,9 @@ impl KnowledgeLayer {
     /// Links a profile of this core to the account it reaches; an account the registry does not know is added. Contacts AWS. A
     /// refusal says what stands in the way, and nothing was recorded.
     pub async fn link_profile(&self, by: Asker<'_>, req: &ProfileLink<'_>) -> Result<LinkedAccount, Refusal> {
+        if req.provider == Some(Provider::Azure) {
+            return self.link_subscription(by, req).await;
+        }
         if self.aws_setup().is_none() {
             return Err(Refusal::new("unavailable", "This core has no access to the AWS files."));
         }
@@ -442,6 +465,9 @@ impl KnowledgeLayer {
         let account = self.stored(account).filter(|h| view.standing(&h.id).is_some()).filter(|h| h.kind == RecordKind::CloudAccount).ok_or_else(|| Refusal::new("not_an_account", "There is no such cloud account in the registry."))?;
         if let Some(s) = req.system.as_ref().filter(|s| !account.systems.contains(s)) {
             return Err(Refusal::new("not_in_system", format!("The account {} does not belong to the system {}.", host_label(&account), clean(s))));
+        }
+        if account.provider == Some(Provider::Azure) {
+            return self.collect_azure_account(by, &account, req, started).await;
         }
         let runnable = [aws_kb::AWS_EKS, aws_kb::AWS_RESOURCES];
         if let Some(unknown) = req.collectors.iter().flatten().find(|c| !runnable.contains(&c.as_str())) {
@@ -648,7 +674,9 @@ impl KnowledgeLayer {
     pub fn account_of_cluster(&self, cluster: &Host) -> Option<ClusterAccount> {
         let facts = self.kb.facts(&cluster.id);
         let get = |k: &str| facts.iter().find(|f| f.key == k).map(|f| f.value.display());
-        Some(ClusterAccount { record: get("k8s.cloud.record")?, account: get("k8s.cloud.account")?, cluster: get("k8s.cloud.cluster")?, region: get("k8s.cloud.region")? })
+        // Records written before AKS was read have no service: they are EKS clusters.
+        let service = if get("k8s.cloud.service").as_deref() == Some("aks") { "aks" } else { "eks" };
+        Some(ClusterAccount { record: get("k8s.cloud.record")?, account: get("k8s.cloud.account")?, cluster: get("k8s.cloud.cluster")?, region: get("k8s.cloud.region")?, service })
     }
 
     /// A3: the resources with the tags of each system, in each of its regions.
@@ -714,7 +742,7 @@ impl KnowledgeLayer {
         }
     }
 
-    fn record_account_collected(&self, by: Asker<'_>, account: &Host, c: &Named, r: &AccountReport) {
+    pub(crate) fn record_account_collected(&self, by: Asker<'_>, account: &Host, c: &Named, r: &AccountReport) {
         let (conversation, call) = Self::asked_by(by);
         let ctx = Context { user_id: self.user_id(), conversation, system_id: if let [only] = account.systems.as_slice() { Some(only.clone()) } else { None }, host_id: Some(account.id.clone()), session_key: None };
         let count = |st: Status| r.collectors.iter().filter(|c| c.status == st).count();
@@ -734,7 +762,7 @@ fn runnable(id: &str) -> bool {
     matches!(id, aws_kb::AWS_EKS | aws_kb::AWS_RESOURCES)
 }
 
-fn fail(entry: &mut CollectorReport, t: Option<&Trouble>) {
+pub(crate) fn fail(entry: &mut CollectorReport, t: Option<&Trouble>) {
     match t {
         None => entry.status = Status::NotRun,
         Some(t) => {
@@ -747,7 +775,7 @@ fn fail(entry: &mut CollectorReport, t: Option<&Trouble>) {
     }
 }
 
-fn younger(at: &str, than: Duration) -> bool {
+pub(crate) fn younger(at: &str, than: Duration) -> bool {
     parse_ts(at).is_some_and(|t| OffsetDateTime::now_utc() - t < than)
 }
 

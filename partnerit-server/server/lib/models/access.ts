@@ -23,7 +23,7 @@ const CLOUD_FIELDS = ['core', 'config', 'profile', 'region', 'identity', 'login'
 /** The fields an entry of `protocol` can have, in the order the view lists them. */
 export const accessFields = (protocol: string): readonly string[] => (protocol === 'k8s' ? K8S_FIELDS : protocol === 'cloud' ? CLOUD_FIELDS : ACCESS_FIELDS)
 const BINDING_STATES = ['ok', 'login_expired', 'unreachable', 'moved', 'ambiguous']
-const LOGINS = ['sso', 'role', 'instance', 'static', 'process', 'unknown']
+const LOGINS = ['sso', 'role', 'instance', 'static', 'process', 'unknown', 'user', 'service_principal']
 const MAX_RIGHTS_BYTES = 300
 
 /** Who wrote a fact of the family; it decides which fields are allowed. */

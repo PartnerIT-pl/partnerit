@@ -12,7 +12,7 @@ export interface FactPlace {
   family: Family | 'about'
   /** The namespace or the region the thing is in; null for a thing of the whole record. */
   part: string | null
-  /** The thing: `deploy/web`, `argocd:shop`, `shop.example.test`, `eks:cluster/prod-eu`. For `about` the key. */
+  /** The thing: `deploy/web`, `argocd:shop`, `shop.example.test`, `eks:cluster/prod-eu` (an AKS cluster is `aks:cluster/…` and shares the family `eks`). For `about` the key. */
   name: string
   /** The property of the thing; an empty string for its own value. */
   field: string
@@ -31,7 +31,7 @@ const FIELDS: Record<Family, readonly string[]> = {
   resource: ['', 'tags'],
 }
 export const ABOUT_KEYS = [
-  'k8s.version', 'k8s.distribution', 'k8s.uid', 'k8s.ns.count', 'k8s.cloud.account', 'k8s.cloud.cluster', 'k8s.cloud.region', 'k8s.cloud.record', 'cloud.account', 'cloud.alias', 'cloud.partition',
+  'k8s.version', 'k8s.distribution', 'k8s.uid', 'k8s.ns.count', 'k8s.cloud.account', 'k8s.cloud.cluster', 'k8s.cloud.region', 'k8s.cloud.record', 'k8s.cloud.service', 'cloud.account', 'cloud.alias', 'cloud.partition', 'cloud.tenant',
 ] as const
 
 /** Where the fact of a cluster or an account belongs, or null for a key of no known shape. */
@@ -42,7 +42,7 @@ export function placeOf(key: string): FactPlace | null {
     if (inside) {
       const [, base, part, family, name, field = ''] = inside as unknown as [string, string, string, Family, string, string?]
       if ((base === 'region') !== (family === 'resource')) return null
-      return { family: family === 'resource' && name.startsWith('eks:cluster/') ? 'eks' : family, part, name, field }
+      return { family: family === 'resource' && (name.startsWith('eks:cluster/') || name.startsWith('aks:cluster/')) ? 'eks' : family, part, name, field }
     }
     const namespace = /^ns\[([^\]]+)\]\.([a-z_]+)$/.exec(key)
     if (namespace) return { family: 'ns', part: null, name: namespace[1]!, field: namespace[2]! }

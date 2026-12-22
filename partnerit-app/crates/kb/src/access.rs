@@ -52,7 +52,7 @@ const CLOUD_FIELDS: [&str; 11] = ["core", "config", "profile", "region", "identi
 /// login that no longer counts; no answer; another server in the configuration file; a cluster the registry cannot tell;
 /// a credential plugin that waits for a person; no `kubectl` on the core; an error PartnerIT does not know.
 const BINDING_STATES: [&str; 8] = ["ok", "login_expired", "unreachable", "moved", "ambiguous", "needs_person", "tool_missing", "failed"];
-const LOGINS: [&str; 6] = ["sso", "role", "instance", "static", "process", "unknown"];
+const LOGINS: [&str; 8] = ["sso", "role", "instance", "static", "process", "unknown", "user", "service_principal"];
 /// Longest summary of rights, in bytes: a few words for each of some thirty namespaces.
 const MAX_RIGHTS_BYTES: usize = 1000;
 
@@ -529,7 +529,7 @@ fn binding_value(key: &str, field: &str, value: &Value) -> Result<Value> {
             t
         }
         "state" => one_of(&BINDING_STATES, "must be ok, login_expired, unreachable, moved, ambiguous, needs_person, tool_missing or failed")?,
-        "login" => one_of(&LOGINS, "must be sso, role, instance, static, process or unknown")?,
+        "login" => one_of(&LOGINS, "must be sso, role, instance, static, process, user, service_principal or unknown")?,
         "verified_at" => {
             let b = t.as_bytes();
             let shape = (20..=30).contains(&b.len()) && b[4] == b'-' && b[7] == b'-' && b[10] == b'T' && b[13] == b':' && b[16] == b':' && b[b.len() - 1] == b'Z';

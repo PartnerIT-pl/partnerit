@@ -379,6 +379,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O, also to an address you type (the host is recorded after the login): the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | works: tested in the real window against test containers (`e2e-window.sh` case `direct`), and through a jumphost core at the level of the core's commands (`e2e-jumphost.sh` case `direct`) |
 | Kubernetes clusters in the knowledge base | the core finds the `kubectl` contexts of its computer and reads, with `kubectl` and read-only, what an agent needs to use the right cluster: version, rights, namespaces, workloads and what manages them (Argo CD, Flux, Helm), the repository and path of the Argo CD applications and Flux kustomizations that own them, storage and ingress classes, and the host names of ingresses and HTTP routes with the services behind them | in progress: agents link clusters and read them (the core's side is tested against k3s in a container, the agents' tools and texts against a stand-in for `kubectl`; not tested yet with a real agent); in Systems you link a context, say which namespaces belong to which system, answer whether it is production, check, collect and delete; these screens pass in the real window against k3s (`e2e-window.sh` case `cluster`); the server shows uploaded clusters read-only |
 | AWS accounts in the knowledge base | the core finds the profiles in `~/.aws/config` (names and a few fields, no key), and for a profile that was linked checks with `aws sts get-caller-identity` which account it reaches, then reads the alias, the EKS clusters of the regions of a system and the resources that carry the tags of a system | in progress: tested against moto (an emulated AWS) in a container and with a fake `aws`; real AWS and SSO were not tried, so AWS is not listed as supported; agents link a profile with `kb_add_cloud_account` and read an account with `kb_collect` and `kb_system`, and you do the same and more in Systems (tried with fake data only); the server shows uploaded accounts read-only |
+| Azure subscriptions in the knowledge base | the core finds the subscriptions in the Azure CLI's `azureProfile.json` (ids, names, tenant, how it logs in; no token cache is ever opened), and for a linked one checks with `az account show` and one `az group list` call that the login works, then reads the resource groups, the AKS clusters of the locations of a system and the resources of its resource group and tags; an AKS cluster is linked to the kubectl context with the same address | in progress: tested with a fake `az` (a shell script) only; no real Azure subscription was tried, and Windows (`az.cmd`) was not tried at all, so Azure is not listed as supported; agents link a subscription with `kb_add_cloud_account` and `provider` azure, and read it with `kb_collect` and `kb_system`; the server shows uploaded subscriptions read-only like AWS accounts |
 | Open issues | Beads, one database per system (and one per system group, and a general one), synchronised with the server; the view Issues (Ctrl+Shift+I) with an overview, a tree, filters by system and host, comments, changes, and "Give to an agent" | works on Linux: the agents' `bd` tool and the view are tested in the real window, with a stand-in for Claude Code as the agent (`e2e-window.sh` case `issues`: create, comment, close, reopen, an agent's issue, filters by system and host, "Give to an agent"); the tree and the edit form are checked in the preview only |
 | Workspaces | groups of systems and hosts, for example of one client, one inside another; Systems, Issues, Audit and Incidents each have a workspace filter, and an agent started in one is given only what is in it and asks you before it connects to a known host outside it | works on Linux: tested in the real window with a stand-in for Claude Code as the agent in a workspace, and with the question before an SSH connection (`e2e-window.sh` case `workspaces`); the question before RDP, VNC, web and cluster connections is not tested in the window yet. On the server's pages the filter does not find the audit records and incidents of an SSH session by its host, only by the workspace its agent was started in |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
@@ -641,7 +642,8 @@ servers. It runs `kubectl config view` for it and prints no other field, so no t
 it contacts no cluster. A file that did not change is not read again, and without `kubectl` on the core nothing is read.
 Each command is a record in the audit log ("Command run by the core to read a cluster or an account"). Agents get `KUBECONFIG`,
 `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` as your login shell sets them, so their `kubectl` and `aws` use the same
-files as yours; on Windows these are the account's own variables.
+files as yours; on Windows these are the account's own variables. `AZURE_CONFIG_DIR` is passed on from the core's own environment
+(the login shell is not asked for it).
 
 **Clusters in the knowledge base.** An agent that needs a cluster links its context with `kb_add_cluster`. The core then asks
 the cluster who it is (version, the identifier of the namespace `kube-system`, the public certificate, the account's name),
@@ -705,6 +707,27 @@ the command to start with, the state of the login (with the command for you to r
 tags, the EKS clusters and the resources of its tags only, and for an EKS cluster the account it belongs to. `kb_collect` with
 `account` reads them now. A held `aws` command that names a linked profile says which account and system it acts on; a
 command without `--profile` is not refused, because it is right with an instance role.
+
+**The subscriptions of `az`.** Azure works like AWS, with the Azure CLI. The core reads `azureProfile.json` in `~/.azure` (or in
+`AZURE_CONFIG_DIR`) in its own process, without running `az`: the id, name and tenant of each subscription, which one is the
+default, and whether a user or a service principal logs in (never the user name). The token caches of the same directory
+(`msal_token_cache*`, `accessTokens.json`, `service_principal_entries*`) are never opened. Without `az` or the file nothing is
+read. `az account show` only reads that file and contacts nothing, so linking a subscription runs one more command that asks
+Azure, `az group list` (only a count); a login that may not list resource groups still counts as a working one. A collection
+adds `az group list`, `az aks list` and `az resource list`. Every command is read-only, names only the fields it needs
+(`--query`), always carries `--subscription <id>`, and is a record in the audit log ("Command run by the core to read a cluster
+or an account"). An expired login is a state with the command for you to run (`az login`, with the tenant): PartnerIT never
+starts a login, and never runs `az account get-access-token`.
+
+An agent links a subscription with `kb_add_cloud_account` and `provider` azure (`profile` is the subscription's id or name) and
+says which locations, resource group and tags belong to which system with `kb_set_scope`. `regions` are Azure locations
+(`westeurope`). A resource group is kept as the reserved tag `azure/resource-group`, because the scope of a system has no field
+of its own for it; a system therefore names at most one resource group, and a resource belongs to it when it lies in that group and has the other tags too.
+The start instructions list a linked subscription in the same index (`az ... --subscription <id>`); `kb_system` gives each
+system its subscription, resource groups, AKS clusters and the resources of its part only, and for an AKS cluster the
+subscription it belongs to. An AKS cluster is linked to the registered cluster with the same API server address. The rest (an
+agent only adds to a scope, you are notified, refusals) is as for AWS. Not done: other clouds (Google Cloud is next), a
+resource group as a field of the scope, and any use of the Azure CLI on Windows.
 
 **Clusters and accounts on the server.** Knowledge, "Clusters and accounts" lists what the cores uploaded, with filters by
 kind, provider and system. The page of one record says what it is and whether its identity was confirmed, which part of it
@@ -1269,7 +1292,7 @@ tag pushed by hand, but is left out of releases (`--os linux,linux-arm64,windows
   line in `~/.bashrc` behind its interactive guard does not count. Override it with `path = "..."` in `core.toml`.
 - `KUBECONFIG`, `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` are read from the same login shell at the start of the core:
   set them in your login profile, not in `~/.bashrc`, and restart the core after a change. With `path` set in `core.toml` the
-  shell is not run, so they are not read either.
+  shell is not run, so they are not read either. `AZURE_CONFIG_DIR` is not read from the shell: set it where you start the core.
 - On a Windows core, install an agent CLI with its official installer or with npm. PartnerIT reads npm's `.cmd`
   launcher (and Pi installer's `pi.cmd`) and starts the program behind it, never through `cmd.exe`, so it refuses a
   batch file of any other shape. Claude Code's installer puts `claude.exe` in `%USERPROFILE%\.local\bin`; add that

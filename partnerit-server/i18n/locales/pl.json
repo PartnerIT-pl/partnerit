@@ -1154,6 +1154,7 @@
       "noProvider": "Nie zapisano",
       "runsIn": "Działa w",
       "eksCluster": "Klaster EKS",
+      "aksCluster": "Klaster AKS",
       "version": "Wersja",
       "accountNumber": "Numer konta",
       "namespaceCount": "{count} w całym klastrze",
@@ -1325,12 +1326,14 @@
       "k8s_uid": "Identyfikator klastra",
       "k8s_ns_count": "Przestrzenie nazw w całym klastrze",
       "k8s_cloud_account": "Działa na koncie",
-      "k8s_cloud_cluster": "Nazwa w EKS",
+      "k8s_cloud_cluster": "Nazwa w EKS lub AKS",
       "k8s_cloud_region": "Region",
       "k8s_cloud_record": "Rekord konta",
-      "cloud_account": "Numer konta",
-      "cloud_alias": "Alias konta",
-      "cloud_partition": "Partycja"
+      "cloud_account": "Numer konta lub identyfikator subskrypcji",
+      "cloud_alias": "Alias konta lub nazwa subskrypcji",
+      "cloud_partition": "Partycja",
+      "cloud_tenant": "Dzierżawa Azure (tenant)",
+      "k8s_cloud_service": "Usługa chmurowa klastra"
     }
   },
   "confidence": {

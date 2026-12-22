@@ -25,6 +25,7 @@
 mod access;
 mod freebsd;
 pub mod aws;
+pub mod azure;
 pub mod kubernetes;
 mod linux;
 mod util;
@@ -235,10 +236,15 @@ pub fn collector(id: &str) -> Option<&'static Collector> {
     collectors().iter().find(|c| c.id == id)
 }
 
+/// The collector of a cloud account, of any provider.
+pub fn account_collector(id: &str) -> Option<&'static aws::AccountCollector> {
+    aws::account_collector(id).or_else(|| azure::account_collector(id))
+}
+
 /// The identifier and the command of a collector of a host or of a cluster, as facts and runs carry them.
 pub(crate) fn definition(id: &str) -> Option<(&'static str, &'static str)> {
     collector(id).map(|c| (c.id, c.command.as_str())).or_else(|| kubernetes::cluster_collector(id).map(|c| (c.id, c.command)))
-        .or_else(|| aws::account_collector(id).map(|c| (c.id, c.command)))
+        .or_else(|| account_collector(id).map(|c| (c.id, c.command)))
 }
 
 /// The commands to run on a host of `platform`, in table order: privileged collectors only with

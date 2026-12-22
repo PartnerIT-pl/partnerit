@@ -15,12 +15,13 @@ use std::time::{Duration, Instant};
 use partnerit_classify::cloud::{cloud_risks, CloudRisk, CloudTool, Scope};
 use partnerit_classify::Dialect;
 use partnerit_gate::measure::ClusterName;
-use partnerit_kb::{aws as aws_kb, Fact, PlacementScope};
+use partnerit_kb::{aws as aws_kb, azure as azure_kb, Fact, PlacementScope};
 use partnerit_mcp::{CallContext, ToolError, ToolOutput};
-use partnerit_systems::{Adder, Error as RegistryError, Host, RecordKind, ScopeChange, System, View};
+use partnerit_systems::{Adder, Error as RegistryError, Host, Provider, RecordKind, ScopeChange, System, View};
 use serde_json::{json, Map, Value as Json};
 
 use crate::aws::{aws_message, LinkedAccountSystem, LinkedProfile};
+use crate::azure::azure_message;
 use crate::aws_check::{AccountRequest, LinkedAccount, ProfileCheck, ProfileLink};
 use crate::clusters::{how_arg, others_text};
 use crate::collect::Caller;
@@ -62,7 +63,17 @@ pub(crate) fn profile_advice(l: &LinkedProfile) -> Option<String> {
         Some(_) => return Some("The last check failed: call kb_targets with `verify` to read why.".into()),
         None => return Some("No check has confirmed this profile yet: call kb_targets with `verify`.".into()),
     };
-    Some(format!("{}. What is recorded is from earlier checks.", capitalised(&aws_message(&trouble, &name(&l.profile), l.login.as_deref()))))
+    let text = if l.provider == "azure" { azure_message(&trouble, &name(&l.profile), l.login_command.as_deref()) } else { aws_message(&trouble, &name(&l.profile), l.login.as_deref()) };
+    Some(format!("{}. What is recorded is from earlier checks.", capitalised(&text)))
+}
+
+/// A tag of a scope as it is written for people: the resource group of an Azure scope is no tag.
+fn scope_tag_text(k: &str, v: &str) -> String {
+    if k == azure_kb::RESOURCE_GROUP_TAG {
+        format!("resource group {v}")
+    } else {
+        format!("{k}={v}")
+    }
 }
 
 /// `shop (eu-central-1; Project=shop-example)`; `shop (whole account)`.
@@ -79,7 +90,7 @@ fn account_places(systems: &[LinkedAccountSystem]) -> String {
                 parts.push(few(&s.regions, 3));
             }
             if !s.tags.is_empty() {
-                parts.push(few(&s.tags.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>(), 2));
+                parts.push(few(&s.tags.iter().map(|(k, v)| scope_tag_text(k, v)).collect::<Vec<_>>(), 2));
             }
             if parts.is_empty() { format!("{} (whole account)", s.prefix) } else { format!("{} ({})", s.prefix, parts.join("; ")) }
         })
@@ -99,8 +110,13 @@ fn system_scope_json(account: &Host, s: &System) -> Json {
         if !regions.is_empty() {
             v["regions"] = json!(regions);
         }
+        // The resource group of an Azure scope stands as a tag of its own key; an agent reads it as what it is.
+        let (group, tags): (Vec<_>, Vec<_>) = tags.into_iter().partition(|(k, _)| k == azure_kb::RESOURCE_GROUP_TAG);
+        if let Some((_, g)) = group.into_iter().next() {
+            v["resource_groups"] = json!([g]);
+        }
         if !tags.is_empty() {
-            v["tags"] = json!(tags);
+            v["tags"] = json!(tags.into_iter().collect::<BTreeMap<_, _>>());
         }
     }
     v
@@ -148,21 +164,48 @@ impl KnowledgeLayer {
 
     /// The scope a call asks for. The whole account only when the call says so: an agent cannot narrow it again. Everything the
     /// collectors could not use is refused here, before anything is contacted.
-    fn account_scope(&self, ctx: &CallContext, view: &View, a: &Map<String, Json>, system: &str) -> Result<Wanted, ToolError> {
+    fn account_scope(&self, ctx: &CallContext, view: &View, a: &Map<String, Json>, system: &str, provider: Provider) -> Result<Wanted, ToolError> {
         let system = view.find_system(system).ok_or_else(|| self.unknown_system(&ctx.conversation, view, system))?;
+        let azure = provider == Provider::Azure;
         let regions = Self::list_arg(a, "regions")?;
-        let tags = Self::tags_arg(a)?;
+        let mut tags = Self::tags_arg(a)?;
+        let groups = Self::list_arg(a, "resource_groups")?;
         let whole = a.get("whole_account").and_then(Json::as_bool).unwrap_or(false);
-        let named = !regions.is_empty() || !tags.is_empty();
-        if let Some(r) = regions.iter().find(|r| !(aws_kb::region_name(r) && r.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))) {
-            return Err(fail("invalid_argument", format!("{:?} is not a region as AWS names it, for example eu-central-1. Nothing was changed.", name(r))));
+        if azure {
+            if tags.contains_key(azure_kb::RESOURCE_GROUP_TAG) {
+                return Err(fail("invalid_argument", format!("{:?} is the key under which PartnerIT keeps a resource group; name the group in `resource_groups`. Nothing was changed.", azure_kb::RESOURCE_GROUP_TAG)));
+            }
+            if groups.len() > 1 {
+                return Err(fail("one_resource_group", "A system names one resource group of a subscription: more would need a part of the subscription that is a union of groups, which a scope cannot say yet. Give the one that holds the system, and tags for the rest; or ask the user to place the system in PartnerIT. Nothing was changed."));
+            }
+            if let Some(g) = groups.iter().find(|g| !azure_kb::group_name(g)) {
+                return Err(fail("invalid_argument", format!("{:?} is not a resource group name that the core can search with: use letters, digits and . _ - : + @ only. Nothing was changed.", name(g))));
+            }
+            if let Some(g) = groups.first() {
+                tags.insert(azure_kb::RESOURCE_GROUP_TAG.to_string(), g.clone());
+            }
+        } else if !groups.is_empty() {
+            return Err(fail("usage", "`resource_groups` is for an Azure subscription; an AWS account is divided by `regions` and `tags`. Nothing was changed."));
         }
-        if tags.iter().any(|(k, v)| !aws_kb::filter_word(k) || !aws_kb::filter_word(v)) {
-            return Err(fail("invalid_argument", "A tag key and a tag value are written with letters, digits and . _ - : / = + @ only, so that the core can search with them. Nothing was changed."));
+        let named = !regions.is_empty() || !tags.is_empty();
+        if azure {
+            if let Some(r) = regions.iter().find(|r| !azure_kb::location_name(r)) {
+                return Err(fail("invalid_argument", format!("{:?} is not a location as Azure names it, for example westeurope. Nothing was changed.", name(r))));
+            }
+            if tags.iter().any(|(k, v)| (k != azure_kb::RESOURCE_GROUP_TAG && !azure_kb::filter_word(k)) || !azure_kb::filter_word(v)) {
+                return Err(fail("invalid_argument", "A tag key and a tag value are written with letters, digits and . _ - : / + @ only, so that the core can search with them. Nothing was changed."));
+            }
+        } else {
+            if let Some(r) = regions.iter().find(|r| !(aws_kb::region_name(r) && r.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))) {
+                return Err(fail("invalid_argument", format!("{:?} is not a region as AWS names it, for example eu-central-1. Nothing was changed.", name(r))));
+            }
+            if tags.iter().any(|(k, v)| !aws_kb::filter_word(k) || !aws_kb::filter_word(v)) {
+                return Err(fail("invalid_argument", "A tag key and a tag value are written with letters, digits and . _ - : / = + @ only, so that the core can search with them. Nothing was changed."));
+            }
         }
         match (named, whole) {
-            (false, false) => Err(fail("scope_required", format!("Say which part of the account belongs to the system {}: give `regions` and `tags`, or `whole_account` true when the account serves only this system. Nothing was changed. When you cannot tell, ask the user.", system_list(std::slice::from_ref(&system))))),
-            (true, true) => Err(fail("usage", "`regions` or `tags` and `whole_account` were all given: naming parts and taking the whole account contradict each other. Nothing was changed. Give `regions` and `tags`, or `whole_account` true, not both")),
+            (false, false) => Err(fail("scope_required", format!("Say which part of the account belongs to the system {}: give {}, or `whole_account` true when the account serves only this system. Nothing was changed. When you cannot tell, ask the user.", system_list(std::slice::from_ref(&system)), if azure { "`regions` (the locations, for example westeurope), `resource_groups` and `tags`" } else { "`regions` and `tags`" }))),
+            (true, true) => Err(fail("usage", "`regions`, `resource_groups` or `tags` and `whole_account` were all given: naming parts and taking the whole account contradict each other. Nothing was changed. Give the parts, or `whole_account` true, not both")),
             _ => Ok(Wanted { system, scope: PlacementScope { regions, tags, ..PlacementScope::default() } }),
         }
     }
@@ -238,20 +281,30 @@ impl KnowledgeLayer {
     /// `kb_add_cloud_account`.
     pub(crate) async fn tool_add_cloud_account(&self, ctx: CallContext, a: Map<String, Json>) -> Result<ToolOutput, ToolError> {
         self.refuse_secrets_deep(&ctx, "kb_add_cloud_account", &a)?;
-        let profile = str_arg(&a, "profile").ok_or_else(|| fail("usage", "parameter `profile` is required: the name of an AWS profile of this core (kb_targets lists them)"))?;
+        let provider = match str_arg(&a, "provider") {
+            None | Some("aws") => Provider::Aws,
+            Some("azure") => Provider::Azure,
+            Some(_) => return Err(fail("usage", "`provider` is `aws` (the default) or `azure`. Nothing was contacted or changed.")),
+        };
+        let profile = str_arg(&a, "profile").ok_or_else(|| fail("usage", "parameter `profile` is required: the name of an AWS profile of this core, or for `azure` the id (or the name) of a subscription of this core (kb_targets lists them)"))?;
+        if provider == Provider::Azure && a.contains_key("region") {
+            return Err(fail("usage", "`region` belongs to an AWS profile: a subscription has no region, and its locations are given as `regions` with `system`. Nothing was contacted or changed."));
+        }
         let how = how_arg(&a)?;
         let mut scope = ctx.scope.clone();
         let mut view = self.view_of(&scope);
         // Everything that can be refused without AWS comes first: nothing is contacted or recorded then.
         let wanted = match str_arg(&a, "system") {
-            Some(s) => Some(self.account_scope(&ctx, &view, &a, s)?),
-            None if ["regions", "tags", "whole_account"].iter().any(|k| a.contains_key(*k)) => return Err(fail("usage", "`regions`, `tags` and `whole_account` say what belongs to a system, and no `system` was given, so they have nothing to apply to. Nothing was changed. Give `system` too, or leave them out")),
+            Some(s) => Some(self.account_scope(&ctx, &view, &a, s, provider)?),
+            None if ["regions", "tags", "whole_account", "resource_groups"].iter().any(|k| a.contains_key(*k)) => return Err(fail("usage", "`regions`, `resource_groups`, `tags` and `whole_account` say what belongs to a system, and no `system` was given, so they have nothing to apply to. Nothing was changed. Give `system` too, or leave them out")),
             None => None,
         };
         let who = caller(&ctx);
         let agent = author_of(&ctx);
-        let req = ProfileLink { profile, region: str_arg(&a, "region"), name: str_arg(&a, "name"), adder: Some(Adder { agent: &agent, why: how }) };
-        let before = self.linked_profiles().iter().any(|l| l.profile == profile && l.state.as_deref() == Some("ok") && req.region.is_none_or(|r| l.region.as_deref() == Some(r)));
+        let req = ProfileLink { provider: Some(provider), profile, region: str_arg(&a, "region"), name: str_arg(&a, "name"), adder: Some(Adder { agent: &agent, why: how }) };
+        // An Azure subscription may be named by its name: the profile of its link is its id.
+        let id = if provider == Provider::Azure { self.found_subscriptions(|s| s.id.eq_ignore_ascii_case(profile) || s.label.as_deref() == Some(profile)).first().map(|n| n.profile.name.clone()) } else { None };
+        let before = self.linked_profiles().iter().any(|l| l.profile == id.as_deref().unwrap_or(profile) && l.state.as_deref() == Some("ok") && req.region.is_none_or(|r| l.region.as_deref() == Some(r)));
         let linked: LinkedAccount = self.link_profile(Asker::Agent(&who), &req).await.map_err(|r| fail(&r.code, r.message))?;
         if view.standing(&linked.record.id).is_none() {
             // Linked after the person allowed the account, which the scope of this call does not say yet.
@@ -287,7 +340,7 @@ impl KnowledgeLayer {
         }
         let view = self.view(ctx);
         let account = self.find_account(&view, given).ok_or_else(|| self.unknown_account(&view, given))?;
-        let wanted = self.account_scope(ctx, &view, a, system)?;
+        let wanted = self.account_scope(ctx, &view, a, system, account.provider.unwrap_or(Provider::Aws))?;
         let placed = self.add_account_place(ctx, &view, &account, &wanted, how)?;
         let account = view.host(&account.id).unwrap_or(account);
         Ok(output(&self.account_result(&view, &account, Some(&wanted), placed)))
@@ -359,7 +412,7 @@ impl KnowledgeLayer {
         let mut v = json!({
             "accounts": linked,
             "accounts_total": accounts.iter().filter(|a| !self.linked_profiles_for(a, view).is_empty()).count(),
-            "profiles_not_linked": free.iter().take(LISTED).map(|p| json!({"profile": name(&p.profile), "config": p.config, "region": p.region, "login": p.login, "account_in_file": p.account.as_deref().map(name), "role_in_file": p.role.as_deref().map(name)})).collect::<Vec<_>>(),
+            "profiles_not_linked": free.iter().take(LISTED).map(|p| json!({"provider": p.provider, "profile": name(&p.profile), "subscription_name": p.label.as_deref().map(name), "config": p.config, "region": p.region, "login": p.login, "account_in_file": p.account.as_deref().map(name), "role_in_file": p.role.as_deref().map(name)})).collect::<Vec<_>>(),
             "profiles_not_linked_total": free.len(),
         });
         if found.left_out > 0 {
@@ -494,9 +547,13 @@ impl KnowledgeLayer {
             None => self.kb.facts_seen(self.seen(view).sight(), &account.id).0.into_iter().filter(|f| f.key.starts_with("cloud.")).collect(),
         };
         let text = |k: &str| facts.iter().find(|f| f.key == k).map(|f| name(&f.value.display()));
-        let mut head = format!("AWS account {}.", name(&label_of(account)));
+        let azure = account.provider == Some(Provider::Azure);
+        let mut head = format!("{} {}.", if azure { "Azure subscription" } else { "AWS account" }, name(&label_of(account)));
         if let Some(n) = text("cloud.account") {
-            head.push_str(&format!(" Number {n}."));
+            head.push_str(&format!(" {} {n}.", if azure { "Subscription id" } else { "Number" }));
+        }
+        if let Some(t) = text("cloud.tenant").filter(|_| azure) {
+            head.push_str(&format!(" Tenant {t}."));
         }
         if account.is_production(system) {
             head.push_str(" Marked as production.");
@@ -512,7 +569,10 @@ impl KnowledgeLayer {
                     head.push_str(&format!(" Last confirmed {} ago from this core.", age_text(age)));
                 }
                 must.extend(profile_advice(&l));
-                if !unusable(l.state.as_deref()) {
+                if !unusable(l.state.as_deref()) && azure {
+                    must.push(command(&l.command).map_or_else(|| format!("Subscription {:?}: kb_targets has the details.", name(&l.profile)), |c| format!("Use: {c} (the option goes in every az command)")));
+                    must.push("Always write `--subscription`; ask for little with `--query` and `--output json`.".into());
+                } else if !unusable(l.state.as_deref()) {
                     // The region of the system, not the profile's own: the profile may be used for several accounts' regions.
                     let start = scope.regions.first().map_or_else(|| l.command.clone(), |r| crate::aws::aws_for(&l.profile, r));
                     let also = if scope.regions.len() > 1 { format!("  (also region {})", few(&scope.regions[1..], 7)) } else { String::new() };
@@ -524,24 +584,29 @@ impl KnowledgeLayer {
         let mut rest: Vec<String> = Vec::new();
         if system.is_some() {
             if scope.is_empty() {
-                must.push("The system has the whole account: no regions or tags were named for it, so no resources are collected.".into());
+                must.push(format!("The system has the whole {}: no {} were named for it, so no resources are collected.", if azure { "subscription" } else { "account" }, if azure { "locations, resource group or tags" } else { "regions or tags" }));
             } else {
                 let mut part: Vec<String> = Vec::new();
                 if !scope.regions.is_empty() {
-                    part.push(format!("regions {}", few(&scope.regions, 8)));
+                    part.push(format!("{} {}", if azure { "locations" } else { "regions" }, few(&scope.regions, 8)));
                 }
-                if !scope.tags.is_empty() {
-                    part.push(format!("tags {}", few(&scope.tags.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>(), 8)));
+                if let Some(g) = scope.tags.get(azure_kb::RESOURCE_GROUP_TAG).filter(|_| azure) {
+                    part.push(format!("resource group {}", name(g)));
                 }
-                must.push(format!("The system's part of the account: {}.", part.join("; ")));
+                let real: Vec<String> = scope.tags.iter().filter(|(k, _)| k.as_str() != azure_kb::RESOURCE_GROUP_TAG).map(|(k, v)| format!("{k}={v}")).collect();
+                if !real.is_empty() {
+                    part.push(format!("tags {}", few(&real, 8)));
+                }
+                must.push(format!("The system's part of the {}: {}.", if azure { "subscription" } else { "account" }, part.join("; ")));
             }
             rest.extend(self.eks_lines(&facts, view));
+            rest.extend(group_lines(&facts));
             rest.extend(resource_lines(&facts));
             if scope.tags.is_empty() && !scope.is_empty() {
-                rest.push("No tags are named for this system, so only its EKS clusters are collected, not its other resources.".into());
+                rest.push(if azure { "No tags or resource group are named for this system, so only its resource groups and AKS clusters are collected, not its other resources.".into() } else { "No tags are named for this system, so only its EKS clusters are collected, not its other resources.".into() });
             }
             if rest.is_empty() && !scope.is_empty() {
-                rest.push("Nothing was collected yet: kb_collect with `account` and `system` reads the regions.".into());
+                rest.push(format!("Nothing was collected yet: kb_collect with `account` and `system` reads the {}.", if azure { "locations" } else { "regions" }));
             }
         }
         let mut out = head;
@@ -561,19 +626,20 @@ impl KnowledgeLayer {
 
     /// One line per EKS cluster of the facts, with the cluster of the registry that has its address.
     fn eks_lines(&self, facts: &[Fact], view: &View) -> Vec<String> {
-        let mut by: BTreeMap<(String, String), BTreeMap<&str, String>> = BTreeMap::new();
+        let mut by: BTreeMap<(String, String, &'static str), BTreeMap<&str, String>> = BTreeMap::new();
         for f in facts {
-            let Some((region, rest)) = f.key.strip_prefix("region[").and_then(|k| k.split_once("].resource[eks:cluster/")) else { continue };
-            let Some((cluster, field)) = rest.split_once("].") else { continue };
-            by.entry((region.to_string(), cluster.to_string())).or_default().insert(if field == "tags" { "tags" } else { field }, f.value.display());
+            let Some((region, rest)) = f.key.strip_prefix("region[").and_then(|k| k.split_once("].resource[").map(|(r, rest)| (r, rest))) else { continue };
+            let Some(rest) = rest.strip_prefix("eks:cluster/").map(|r| ("EKS", r)).or_else(|| rest.strip_prefix("aks:cluster/").map(|r| ("AKS", r))) else { continue };
+            let Some((cluster, field)) = rest.1.split_once("].") else { continue };
+            by.entry((region.to_string(), cluster.to_string(), rest.0)).or_default().insert(if field == "tags" { "tags" } else { field }, f.value.display());
         }
         let clusters = self.clusters_in(view);
         by.iter()
             .take(10)
-            .map(|((region, cluster), fields)| {
+            .map(|((region, cluster, service), fields)| {
                 let version = fields.get("version").map(|v| format!(", Kubernetes {}", name(v))).unwrap_or_default();
                 let known = fields.get("endpoint").and_then(|e| clusters.iter().find(|c| c.has_address(e))).map(|c| format!(" Registered as the cluster {}: use kb_system for its kubectl context.", name(&label_of(c)))).unwrap_or_default();
-                format!("EKS cluster {} in {}{version}.{known}", name(cluster), name(region))
+                format!("{service} cluster {} in {}{version}.{known}", name(cluster), name(region))
             })
             .collect()
     }
@@ -583,6 +649,9 @@ impl KnowledgeLayer {
         let a = self.account_of_cluster(cluster)?;
         // An account outside the workspace is not mentioned, nor is the number that the cluster has of it.
         let record = view.host(&a.record)?;
+        if a.service == "aks" {
+            return Some(format!("It is the AKS cluster {} of the Azure subscription {} (id {}) in {}: az needs that subscription.", name(&a.cluster), name(&label_of(&record)), name(&a.account), name(&a.region)));
+        }
         Some(format!("It is the EKS cluster {} of the AWS account {} (number {}) in {}: aws needs that account's profile.", name(&a.cluster), name(&label_of(&record)), name(&a.account), name(&a.region)))
     }
 
@@ -597,11 +666,15 @@ impl KnowledgeLayer {
 
     /// `N AWS profiles are not linked to an account ...`, or nothing.
     pub(crate) fn unlinked_profiles_text(&self, view: &View) -> Option<String> {
-        match self.profiles_in(view).profiles.iter().filter(|p| p.record.is_none()).count() {
+        let all = self.profiles_in(view);
+        let count = |provider: &str| all.profiles.iter().filter(|p| p.record.is_none() && p.provider == provider).count();
+        let text = |n: usize, one: &str, many: &str| match n {
             0 => None,
-            1 => Some("1 AWS profile is not linked to an account: kb_targets lists it.".into()),
-            n => Some(format!("{n} AWS profiles are not linked to an account: kb_targets lists them.")),
-        }
+            1 => Some(format!("1 {one} is not linked to an account: kb_targets lists it.")),
+            n => Some(format!("{n} {many} are not linked to an account: kb_targets lists them.")),
+        };
+        let parts: Vec<String> = [text(count("aws"), "AWS profile", "AWS profiles"), text(count("azure"), "Azure subscription", "Azure subscriptions")].into_iter().flatten().collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
     }
 
     /// The line of an account in the index of the start instructions.
@@ -625,11 +698,14 @@ impl KnowledgeLayer {
         let linked = self.linked_profiles();
         cloud_risks(line, dialect)
             .into_iter()
-            .filter(|r| r.tool == CloudTool::Aws)
+            .filter(|r| matches!(r.tool, CloudTool::Aws | CloudTool::Az))
             .filter_map(|risk| {
-                let profile = risk.scopes.iter().find(|(s, _)| *s == Scope::Profile).and_then(|(_, v)| v.clone()).filter(|p| !p.contains(['$', '`', '%']))?;
+                let azure = risk.tool == CloudTool::Az;
+                let scope = if azure { Scope::Subscription } else { Scope::Profile };
+                let profile = risk.scopes.iter().find(|(s, _)| *s == scope).and_then(|(_, v)| v.clone()).filter(|p| !p.contains(['$', '`', '%']))?;
                 let region = risk.scopes.iter().find(|(s, _)| *s == Scope::Region).and_then(|(_, v)| v.clone()).filter(|r| !r.contains(['$', '`', '%']));
-                let mut of = linked.iter().filter(|l| l.profile == profile);
+                // A subscription is named by its id or by its name.
+                let mut of = linked.iter().filter(|l| if azure { l.provider == "azure" && (l.profile.eq_ignore_ascii_case(&profile) || l.label == profile) } else { l.provider == "aws" && l.profile == profile });
                 let (l, other) = (of.next()?, of.next());
                 if other.is_some_and(|o| o.record != l.record) {
                     return None;
@@ -667,13 +743,25 @@ fn profile_json(l: &LinkedProfile) -> Json {
     v
 }
 
-/// The resources of the facts other than EKS clusters, by region.
+/// The resource groups of the facts, by location.
+fn group_lines(facts: &[Fact]) -> Vec<String> {
+    let mut by: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for f in facts {
+        let Some((region, rest)) = f.key.strip_prefix("region[").and_then(|k| k.split_once("].resource[group:")) else { continue };
+        if let Some(group) = rest.strip_suffix(']') {
+            by.entry(region).or_default().push(group);
+        }
+    }
+    by.iter().map(|(region, list)| format!("Resource groups of the system in {}: {}.", name(region), few(list, 20))).collect()
+}
+
+/// The resources of the facts other than EKS and AKS clusters and resource groups, by region.
 fn resource_lines(facts: &[Fact]) -> Vec<String> {
     let mut by: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for f in facts {
         let Some((region, rest)) = f.key.strip_prefix("region[").and_then(|k| k.split_once("].resource[")) else { continue };
         let Some(resource) = rest.strip_suffix(']') else { continue };
-        if !resource.starts_with("eks:cluster/") {
+        if !resource.starts_with("eks:cluster/") && !resource.starts_with("aks:cluster/") && !resource.starts_with("group:") {
             by.entry(region).or_default().push(resource);
         }
     }

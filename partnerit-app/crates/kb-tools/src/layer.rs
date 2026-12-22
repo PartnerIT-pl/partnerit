@@ -71,6 +71,8 @@ pub struct KnowledgeLayer {
     pub(crate) kube: crate::kube::KubeState,
     /// The AWS profiles of this core (see [`crate::aws`]).
     pub(crate) aws: crate::aws::AwsState,
+    /// The Azure subscriptions of this core (see [`crate::azure`]).
+    pub(crate) azure: crate::azure::AzureState,
     /// The report of the last collection of each cluster and account since this core started (`person.rs`).
     pub(crate) last_collections: Mutex<std::collections::HashMap<String, KeptCollection>>,
     /// Asks the person before an agent uses a record of another workspace ([`KnowledgeLayer::set_workspace_gate`]).
