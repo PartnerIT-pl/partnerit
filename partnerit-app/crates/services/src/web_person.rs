@@ -3,7 +3,7 @@
 //!
 //! # `user_web_open`
 //!
-//! Arguments (camelCase, as the page writes them): `{hostId?, entry?, url?, label?, attempt?, via?, viaTo?}`.
+//! Arguments (camelCase, as the page writes them): `{hostId?, entry?, url?, label?, attempt?, via?, viaTo?, kubernetes?}`.
 //! - `hostId` + `entry`: the panel's address comes from that access entry of the host (`host_access`; protocol `web`,
 //!   its `url`). A `url` given as well overrides the entry's (the person edited it in the menu).
 //! - Without `entry`: `url` is required.
@@ -19,6 +19,14 @@
 //!   (default the URL's host and port; for a panel on the SSH host's own loopback, for example `localhost:8443`).
 //!   Errors: `bad_via` (not `account@host[:port]`), and the tunnel's own kinds (`no_tunnel`, `usage`, the SSH layer's
 //!   connect failures) with the SSH layer's message.
+//! - `kubernetes` (job-kps7): `{context?, kubeconfig?, namespace, service?, pod?, port}`, a service (or a pod) inside a
+//!   cluster that the core reaches through `kubectl port-forward` with a linked context; default the access entry's
+//!   `kubernetes` (`<namespace>/service/<name>:<port>`, an entry of a cluster's record). `context` defaults to this
+//!   core's first linked context of `hostId` (a cluster). `hostId` may name a cluster only with a forward. The browser
+//!   keeps the URL's name; the forward shows as the session's `tunnel` row (kind `kubernetes`) and ends with it; the way in
+//!   is recorded on the cluster's record. Not together with `via`. Errors: `bad_kubernetes` (malformed, or with `via`),
+//!   `no_context` (no linked context of the cluster on this core), and the forward's own kinds (`not_linked`,
+//!   `unknown_context`, `needs_kubeconfig`, `context_unusable`, `tool_missing`, `forward_failed`).
 //!
 //! The session is a web session of this core (the window sends the command to the core the person chose, design 5),
 //! in the person's custody, with the person in control from the start; the browser runs where the core's setting
@@ -70,6 +78,21 @@ pub struct UserWebOpen {
     pub via: Option<String>,
     /// `host[:port]` the SSH host connects to (default the URL's host and port).
     pub via_to: Option<String>,
+    /// A service or a pod inside a cluster, reached through the core's `kubectl port-forward` (job-kps7).
+    pub kubernetes: Option<UserKube>,
+}
+
+/// `user_web_open`'s `kubernetes`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserKube {
+    /// A linked context of this core; default the first linked context of `hostId`.
+    pub context: Option<String>,
+    pub kubeconfig: Option<String>,
+    pub namespace: String,
+    pub service: Option<String>,
+    pub pod: Option<String>,
+    pub port: u16,
 }
 
 /// The result of `user_web_open`.
@@ -100,6 +123,30 @@ struct Panel {
     label: Option<String>,
     /// The access entry's `via` (`account@host[:port]`), when it has one.
     via: Option<String>,
+    /// The access entry's `kubernetes` (`<namespace>/service/<name>:<port>`), when it has one.
+    kubernetes: Option<String>,
+}
+
+/// The forward of `user_web_open`: the person's `kubernetes` (else the entry's), with the context the person gave or the
+/// first linked context of the cluster `cluster` on this core.
+fn choose_kube(code: &'static str, given: Option<&UserKube>, entry: Option<&str>, cluster_context: impl FnOnce() -> Option<String>) -> Result<Option<partnerit_web_tools::WebKube>, ApiError> {
+    let bad = |d: &str| error(code, "bad_kubernetes", d.to_string());
+    let mut k = match (given, entry) {
+        (Some(g), _) => {
+            let some = |v: &Option<String>| v.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+            let (service, pod) = (some(&g.service), some(&g.pod));
+            if service.is_some() == pod.is_some() || g.namespace.trim().is_empty() || g.port == 0 {
+                return Err(bad("A forward needs a namespace, exactly one of a service and a pod, and its port."));
+            }
+            partnerit_web_tools::WebKube { context: some(&g.context).unwrap_or_default(), kubeconfig: some(&g.kubeconfig), namespace: g.namespace.trim().to_string(), service, pod, port: g.port }
+        }
+        (None, Some(e)) => partnerit_web_tools::WebKube::from_entry("", e).ok_or_else(|| bad(&format!("The access entry's forward '{e}' is not <namespace>/service/<name>:<port>.")))?,
+        (None, None) => return Ok(None),
+    };
+    if k.context.is_empty() {
+        k.context = cluster_context().ok_or_else(|| error(code, "no_context", "No context of this core is linked to this cluster: link one in Systems, or name the context."))?;
+    }
+    Ok(Some(k))
 }
 
 /// The tunnel of `user_web_open`: the person's `via` (else the entry's) and `viaTo`.
@@ -135,15 +182,23 @@ fn choose_url(code: &'static str, given: Option<&str>, entry_url: Option<&str>) 
 }
 
 fn resolve(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, entry: Option<&str>, url: Option<&str>) -> Result<Panel, ApiError> {
+    resolve_with(services, code, host_id, entry, url, false)
+}
+
+/// [`resolve`]; `forward`: the person gave a `kubernetes` forward, so `hostId` may be a cluster (job-kps7). A cluster's
+/// entry with a forward is allowed too.
+fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, entry: Option<&str>, url: Option<&str>, forward: bool) -> Result<Panel, ApiError> {
     let r = services.require()?;
     let host = match (host_id, &r.systems) {
         (Some(id), Some(reg)) => reg.host(&id.trim().to_ascii_lowercase()),
         _ => None,
     };
-    if let Some(Err(why)) = host.as_ref().map(crate::registry::host_only) {
+    let cluster = host.as_ref().is_some_and(|h| h.kind == partnerit_systems::RecordKind::Cluster);
+    if let Some(Err(why)) = host.as_ref().filter(|_| !cluster).map(crate::registry::host_only) {
         return Err(error(code, "not_a_host", format!("{why}: no web page is opened for it.")));
     }
     let mut entry_via = None;
+    let mut entry_kube = None;
     let entry_url = match entry {
         None => None,
         Some(id) => {
@@ -153,9 +208,14 @@ fn resolve(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, 
             let found = kb.access_entries(&h.id, &h.systems, false).into_iter().find(|e| e.protocol == "web" && e.id == id);
             let found = found.ok_or_else(|| error(code, "no_entry", format!("Host {} has no web access entry '{id}'.", h.short_id())))?;
             entry_via = found.via.clone();
+            entry_kube = found.kubernetes.clone();
             found.url
         }
     };
+    if cluster && !forward && entry_kube.is_none() {
+        let why = host.as_ref().map(|h| format!("{} is a cluster", h.short_id())).unwrap_or_default();
+        return Err(error(code, "not_a_host", format!("{why}: a page inside it is opened with a forward to its service.")));
+    }
     let url = choose_url(code, url, entry_url.as_deref())?;
     Ok(Panel {
         url,
@@ -163,6 +223,7 @@ fn resolve(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, 
         entry: entry.map(str::to_string),
         label: host.and_then(|h| h.shown_name().map(str::to_string)),
         via: entry_via,
+        kubernetes: entry_kube,
     })
 }
 
@@ -174,17 +235,33 @@ fn local_window(services: &Services, link: Option<u64>) -> bool {
 /// `user_web_open`: see the module.
 pub async fn user_web_open(services: &Arc<Services>, link: Option<u64>, a: UserWebOpen) -> Result<UserWebOpened, ApiError> {
     const CODE: &str = "user_web_open_failed";
-    let panel = resolve(services, CODE, a.host_id.as_deref(), a.entry.as_deref(), a.url.as_deref())?;
-    let via = choose_via(CODE, a.via.as_deref(), panel.via.as_deref(), a.via_to.as_deref())?;
+    let panel = resolve_with(services, CODE, a.host_id.as_deref(), a.entry.as_deref(), a.url.as_deref(), a.kubernetes.is_some())?;
     let r = services.require()?;
+    let cluster_context = || {
+        let (layer, id) = (r.knowledge.clone()?, panel.host_id.clone()?);
+        let cluster = r.systems.as_ref()?.host(&id)?;
+        layer.linked_contexts_of(&cluster).into_iter().next().map(|l| l.context)
+    };
+    let kubernetes = choose_kube(CODE, a.kubernetes.as_ref(), panel.kubernetes.as_deref(), cluster_context)?;
+    // A forward replaces the entry's SSH host: the two are two ways to a panel, and the person chose this one.
+    let via = if kubernetes.is_some() {
+        if a.via.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+            return Err(error(CODE, "bad_kubernetes", "A panel is reached either through an SSH host or through a Kubernetes cluster, not both."));
+        }
+        None
+    } else {
+        choose_via(CODE, a.via.as_deref(), panel.via.as_deref(), a.via_to.as_deref())?
+    };
     let started = crate::attempts::begin(services, a.attempt.as_deref(), "web", CODE)?;
     let attempt = started.attempt.clone();
-    let typed = panel.host_id.is_none().then(|| panel.url.clone());
+    // A forwarded panel's way in goes on the cluster's record (the knowledge layer finds it from the session), never on a
+    // host at the typed address.
+    let typed = (panel.host_id.is_none() && kubernetes.is_none()).then(|| panel.url.clone());
     let label = a.label.clone().filter(|l| !l.trim().is_empty()).or(panel.label);
     let opened = r
         .web
         .mgr
-        .open_person(PersonOpen { url: panel.url, by: services.user_label(), host_id: panel.host_id, entry: panel.entry, label, attempt: attempt.clone(), via })
+        .open_person(PersonOpen { url: panel.url, by: services.user_label(), host_id: panel.host_id, entry: panel.entry, label, attempt: attempt.clone(), via, kubernetes })
         .await
         .map_err(|f| crate::attempts::open_failed(&started, CODE, f.kind, &f.message))?;
     if attempt.is_cancelled() {
@@ -266,6 +343,23 @@ mod tests {
         let v = choose_via(c, Some(""), Some("other@jump.example.test"), None).unwrap().unwrap();
         assert_eq!((v.target.as_str(), v.port, v.to), ("other@jump.example.test", None, None), "the entry's via when the person gave none");
         assert_eq!(choose_via(c, Some("jump.example.test"), None, None).unwrap_err().data["kind"], "bad_via");
+    }
+
+    #[test]
+    fn the_forward_is_the_persons_or_the_entrys_with_a_linked_context() {
+        let c = "user_web_open_failed";
+        let given = UserKube { context: None, kubeconfig: None, namespace: "shop".into(), service: Some("grafana".into()), pod: None, port: 3000 };
+        assert_eq!(choose_kube(c, None, None, || None).unwrap(), None, "no forward without one");
+        let k = choose_kube(c, Some(&given), Some("other/service/x:80"), || Some("k3s-demo".into())).unwrap().unwrap();
+        assert_eq!((k.context.as_str(), k.remote()), ("k3s-demo", "shop/service/grafana:3000".to_string()), "the person's forward, the cluster's context");
+        let k = choose_kube(c, None, Some("shop/pod/web-0:8080"), || Some("k3s-demo".into())).unwrap().unwrap();
+        assert_eq!(k.remote(), "shop/pod/web-0:8080", "the entry's forward when the person gave none");
+        let named = UserKube { context: Some("other".into()), ..given.clone() };
+        assert_eq!(choose_kube(c, Some(&named), None, || None).unwrap().unwrap().context, "other");
+        assert_eq!(choose_kube(c, Some(&given), None, || None).unwrap_err().data["kind"], "no_context");
+        let both = UserKube { pod: Some("p".into()), ..given.clone() };
+        assert_eq!(choose_kube(c, Some(&both), None, || Some("x".into())).unwrap_err().data["kind"], "bad_kubernetes");
+        assert_eq!(choose_kube(c, None, Some("shop/deployment/x:80"), || Some("x".into())).unwrap_err().data["kind"], "bad_kubernetes");
     }
 
     #[test]

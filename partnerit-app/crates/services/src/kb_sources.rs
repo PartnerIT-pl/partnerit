@@ -208,6 +208,13 @@ impl SessionSource for WebSource {
         }
         // Through a tunnel (`via`, job-vygv) a panel on the SSH host's own loopback is that host, known by its key.
         let tunnel = m.session(session).and_then(|x| x.tunnel_view());
+        // Through the core's port-forward (`kubernetes`, job-kps7) the panel is part of the cluster its context reaches.
+        if let Some(t) = tunnel.as_ref().filter(|t| t.kind == "kubernetes") {
+            return Some(match &t.record {
+                Some(record) => FarEnd::Record { record: record.clone(), what: format!("the cluster of the context {:?} (the page {} is forwarded to {})", t.through, s.origin, t.remote) },
+                None => FarEnd::Unknown { reason: "the cluster of its port-forward is not known".into() },
+            });
+        }
         Some(web_far_end_via(&s.origin, tunnel.as_ref().map(|t| (t.through.as_str(), t.remote.as_str(), t.host_fingerprints.as_slice()))))
     }
 
@@ -221,7 +228,11 @@ impl SessionSource for WebSource {
         let s = m.list().into_iter().find(|s| s.name == session && s.state != ENDED)?;
         // The origin only: the page the session is on now changes while it works, the panel it reached does not. A panel
         // reached through an SSH tunnel records that way in as `via` (`account@host:port` of the SSH end, job-vygv).
-        Some(Connection { url: Some(s.origin), via: s.tunnel.map(|t| t.via), ..Connection::default() })
+        // Through the core's port-forward (job-kps7) the way in is what it forwards to, on the cluster's record.
+        Some(match s.tunnel {
+            Some(t) if t.kind == "kubernetes" => Connection { url: Some(s.origin), kubernetes: Some(t.remote), ..Connection::default() },
+            t => Connection { url: Some(s.origin), via: t.map(|t| t.via), ..Connection::default() },
+        })
     }
 
     fn session_key(&self, session: &str) -> Option<String> {

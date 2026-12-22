@@ -1,5 +1,9 @@
 //! The manager's side of a web session that reaches its panel through an SSH tunnel (job-vygv; `tmux_web_open`'s and
-//! `user_web_open`'s `via`).
+//! `user_web_open`'s `via`), or through a `kubectl port-forward` the core runs (job-kps7; their `kubernetes`).
+//!
+//! A `kubernetes` tunnel is opened by the application's [`KubeTunnels`] (the knowledge layer: linked contexts, the
+//! workspace rules of a cluster, the `kube_forward_*` records) and has a TCP local end on 127.0.0.1; everything below
+//! (the session proxy, the relay, the certificate probe, the end with the session) is the same for both kinds.
 //!
 //! The tunnel is opened before the session's browser starts (and before the open lock is taken, so a password question
 //! of one tunnel holds up no other open, job-0nd), named after the session (the sessions panel shows the tunnel's row
@@ -22,7 +26,7 @@
 //! - The certificate the person is asked about is read through the same tunnel (`partnerit_web::tls`).
 
 use super::*;
-use crate::tunnel::{forward_destination, Tunnel, Tunnels, WebVia};
+use crate::tunnel::{forward_destination, KubeTunnels, Tunnel, Tunnels, WebKube, WebThrough, WebVia};
 use partnerit_web::proxy::{Credential, LocalProxy, OpenError, Opener as ProxyOpener, Upstream};
 use partnerit_web::route::{url_authority, LocalEnd, Route, Routes};
 
@@ -45,34 +49,58 @@ impl SessionTunnel {
         self.tunnel.close(reason).await;
     }
 
-    /// What the agent's results say about it.
+    /// What the agent's results say about it. A `kubernetes` tunnel names its context and what it forwards to.
     pub(crate) fn json(&self) -> Value {
         let tunnelled: Vec<String> = self.routes.iter().map(|r| if r.host.contains(':') { format!("[{}]:{}", r.host, r.port) } else { format!("{}:{}", r.host, r.port) }).collect();
-        json!({"kind": self.tunnel.kind(), "via": self.tunnel.through(), "remote": self.tunnel.remote(), "tunnelled": tunnelled})
+        match self.tunnel.kind() {
+            "kubernetes" => json!({"kind": "kubernetes", "context": self.tunnel.through(), "forward": self.tunnel.remote(), "tunnelled": tunnelled}),
+            kind => json!({"kind": kind, "via": self.tunnel.through(), "remote": self.tunnel.remote(), "tunnelled": tunnelled}),
+        }
+    }
+
+    /// As a sentence names it.
+    pub(crate) fn label(&self) -> String {
+        match self.tunnel.kind() {
+            "kubernetes" => format!("the kubectl port-forward to {} with the context {:?}, run by the core", self.tunnel.remote(), self.tunnel.through()),
+            _ => format!("the SSH tunnel through {}", self.tunnel.through()),
+        }
+    }
+
+    /// The local end as a person reads it.
+    fn local_text(&self) -> String {
+        match self.tunnel.local_end() {
+            LocalEnd::Tcp(p) => format!("127.0.0.1:{p}"),
+            LocalEnd::Unix(p) => p.display().to_string(),
+        }
     }
 }
 
 /// What a session's tunnel connects, for a reader outside the web tools (the knowledge base, the workspace gate).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TunnelView {
-    /// `ssh` (`kubernetes` once job-kps7 adds it).
+    /// `ssh` or `kubernetes`.
     pub kind: &'static str,
-    /// `account@host:port` of the SSH end.
+    /// `account@host:port` of the SSH end; the context's name for `kubernetes`.
     pub through: String,
-    /// The panel's `host:port` as the SSH host sees it.
+    /// The panel's `host:port` as the SSH host sees it; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`.
     pub remote: String,
-    /// The host-key fingerprints `ssh` accepted, as printed (`SHA256:<digest> (<algorithm>)`).
+    /// The host-key fingerprints `ssh` accepted, as printed (`SHA256:<digest> (<algorithm>)`); empty for `kubernetes`.
     pub host_fingerprints: Vec<String>,
+    /// The cluster record a `kubernetes` tunnel's context reaches.
+    pub record: Option<String>,
 }
 
 /// A session's tunnel as the sessions panel lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TunnelInfo {
+    /// `ssh` or `kubernetes`.
     pub kind: &'static str,
-    /// `account@host:port` of the SSH end.
+    /// `account@host:port` of the SSH end; the context's name for `kubernetes`.
     pub via: String,
-    /// The panel's `host:port` as the SSH host sees it.
+    /// The panel's `host:port` as the SSH host sees it; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`.
     pub remote: String,
+    /// The local end: `127.0.0.1:<port>`, or the path of a Unix socket.
+    pub local: String,
 }
 
 /// Where a connection of a local session's browser goes (`relay.open {target: "web"}`).
@@ -130,11 +158,11 @@ fn proxy_opener(routes: Routes) -> ProxyOpener {
 impl Session {
     /// The ends of the session's tunnel; `None` for a session without one.
     pub fn tunnel_view(&self) -> Option<TunnelView> {
-        self.tunnel.as_ref().map(|t| TunnelView { kind: t.tunnel.kind(), through: t.tunnel.through(), remote: t.tunnel.remote(), host_fingerprints: t.tunnel.host_fingerprints() })
+        self.tunnel.as_ref().map(|t| TunnelView { kind: t.tunnel.kind(), through: t.tunnel.through(), remote: t.tunnel.remote(), host_fingerprints: t.tunnel.host_fingerprints(), record: t.tunnel.record() })
     }
 
     pub(crate) fn tunnel_info(&self) -> Option<TunnelInfo> {
-        self.tunnel.as_ref().map(|t| TunnelInfo { kind: t.tunnel.kind(), via: t.tunnel.through(), remote: t.tunnel.remote() })
+        self.tunnel.as_ref().map(|t| TunnelInfo { kind: t.tunnel.kind(), via: t.tunnel.through(), remote: t.tunnel.remote(), local: t.local_text() })
     }
 }
 
@@ -145,10 +173,46 @@ impl WebManager {
         self.tunnels.set(tunnels).is_ok()
     }
 
-    /// Opens the tunnel of `via` for the page `url` of the session `name`: to `via.to`, or the URL's own host and port,
+    /// Connects the knowledge layer that opens the `kubectl port-forward`s of `kubernetes` (job-kps7). Without it
+    /// `kubernetes` is refused.
+    pub fn set_kube_tunnels(&self, tunnels: Arc<dyn KubeTunnels>) -> bool {
+        self.kube_tunnels.set(tunnels).is_ok()
+    }
+
+    /// Opens the tunnel of `through` for the page `url` of the session `name`.
+    pub(crate) async fn open_tunnel(&self, opener: &Opener<'_>, url: &str, name: &str, through: &WebThrough) -> Result<Arc<SessionTunnel>, Fail> {
+        match through {
+            WebThrough::Ssh(v) => self.open_ssh_tunnel(opener, url, name, v).await,
+            WebThrough::Kubernetes(k) => self.open_kube_tunnel(opener, url, name, k).await,
+        }
+    }
+
+    /// The `kubectl port-forward` of `kubernetes` for the page `url`: only the URL's own `host:port` goes to it, so the
+    /// browser keeps the name the agent gave (an ingress host or the service's DNS name) for TLS, `Host` and cookies.
+    async fn open_kube_tunnel(&self, opener: &Opener<'_>, url: &str, name: &str, kube: &WebKube) -> Result<Arc<SessionTunnel>, Fail> {
+        let tunnels = self.kube_tunnels.get().ok_or_else(|| {
+            Fail::new(code::NOT_AVAILABLE, "no_tunnel", "Kubernetes port-forwards are not available in this application (no knowledge layer or no kubectl on this core), so `kubernetes` cannot be used. Nothing was opened. Tell the user; do not run kubectl port-forward yourself.")
+        })?;
+        let (url_host, url_port) = url_authority(url).ok_or_else(|| Fail::usage(format!("`url` '{}' names no host and port to forward. Nothing was opened. Give the full address.", shown(&origin_and_path(url)))))?;
+        let opened = match opener {
+            Opener::Agent(who) => tunnels.open(who, kube, name).await,
+            Opener::Person(p) => tunnels.open_for_person(kube, name, &p.attempt).await,
+        };
+        let t: Arc<dyn Tunnel> = match opened {
+            Ok(t) => Arc::from(t),
+            Err(f) => {
+                let message = format!("The web page {} was not opened: the kubectl port-forward to {} failed.\n{}", origin_and_path(url), kube.remote(), f.message);
+                return Err(Fail { message, ..f });
+            }
+        };
+        let routes = Routes::new(vec![Route { host: url_host, port: url_port, end: t.local_end() }]);
+        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new() }))
+    }
+
+    /// Opens the SSH tunnel of `via` for the page `url` of the session `name`: to `via.to`, or the URL's own host and port,
     /// as the SSH host sees it. The SSH questions (host key, password) go to the window; nothing of them reaches the
     /// caller.
-    pub(crate) async fn open_tunnel(&self, opener: &Opener<'_>, url: &str, name: &str, via: &WebVia) -> Result<Arc<SessionTunnel>, Fail> {
+    async fn open_ssh_tunnel(&self, opener: &Opener<'_>, url: &str, name: &str, via: &WebVia) -> Result<Arc<SessionTunnel>, Fail> {
         let tunnels = self.tunnels.get().ok_or_else(|| {
             Fail::new(code::NOT_AVAILABLE, "no_tunnel", "SSH tunnels are not available in this application, so `via` cannot be used. Nothing was opened. Tell the user; do not look for another route to the panel.")
         })?;
@@ -211,7 +275,8 @@ impl WebManager {
         tokio::select! {
             r = s.web.wait_ended() => r,
             why = t.tunnel.wait_ended() => {
-                s.end_note.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(|| format!("the SSH tunnel ended: {why}"));
+                let what = if t.tunnel.kind() == "kubernetes" { "the kubectl port-forward" } else { "the SSH tunnel" };
+                s.end_note.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(|| format!("{what} ended: {why}"));
                 let _ = s.web.close().await;
                 s.web.wait_ended().await
             }

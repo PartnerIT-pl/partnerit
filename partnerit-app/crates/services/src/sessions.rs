@@ -58,14 +58,17 @@
 //!   identifier), `url`, `title` and `current`, which tab the agents act on and the view shows) and `dialog` (`{kind,
 //!   message, default_prompt}` while a script dialog waits for an answer, else null), `placement`, and `via` and
 //!   `via_remote` (job-vygv: `account@host:port` of the SSH host the panel is reached through and the panel's
-//!   `host:port` as that host sees it; null for a direct session). Titles, URLs, purposes and
+//!   `host:port` as that host sees it; null for a direct session), and `kubernetes` and `kubernetes_forward` (job-kps7:
+//!   the context and `<namespace>/<service|pod>/<name>:<port>` of the core's port-forward; null otherwise). Titles, URLs, purposes and
 //!   dialog texts are the page's own and are redacted for secrets like every other text of a row. The person's own
 //!   web sessions (`user-web-<host>`, opened with `user_web_open`, job-w646.6) carry `person` as the SSH ones do
 //!   (`host_differs` is always false; `logged_in` means the first page loaded) and the command `session_take_back`
 //!   with `kind: "web"`; while the person holds such a session it is `PAUSED` with `paused.by` the person (the person
 //!   has control: the view takes their input, address bar and tabs), and after a hand-over it is `READY` with the
 //!   agent as `holder`.
-//! - `tunnel` (the SSH tunnel of a tunnelled VNC or web session, from `SshManager::forwards()`): `name` is the
+//! - `tunnel` (the SSH tunnel of a tunnelled VNC or web session, from `SshManager::forwards()`, and the core's
+//!   `kubectl port-forward` of a web session's `kubernetes`, job-kps7, with `tunnel.kind` `kubernetes`, `target` and `host`
+//!   the context, `account` empty, `tunnel.remote` `<namespace>/<service|pod>/<name>:<port>`): `name` is the
 //!   session's name (the page shows the two together); `target` is `account@host:port` of the SSH end, `host` its host, `account`
 //!   its account; `phase` `ready` and `state` `OPEN` (a closed tunnel leaves the list); no holder, no commands: it ends
 //!   with its session, and a session ends when its tunnel does. `tunnel` has `local` (on this machine: the path of
@@ -203,14 +206,21 @@ pub struct WebPageView {
     pub via: Option<String>,
     /// The panel's `host:port` as the SSH host sees it; null without a tunnel.
     pub via_remote: Option<String>,
+    /// The kubectl context of the core's `kubectl port-forward` the panel is reached through (`kubernetes`, job-kps7);
+    /// null otherwise. The forward has its own `tunnel` row with the session's name.
+    pub kubernetes: Option<String>,
+    /// What it forwards to: `<namespace>/<service|pod>/<name>:<port>`; null without one.
+    pub kubernetes_forward: Option<String>,
 }
 
-/// An SSH tunnel of a VNC session.
+/// The tunnel of a VNC or web session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TunnelView {
-    /// `127.0.0.1:<port>` on this machine.
+    /// `ssh` (an SSH forward) or `kubernetes` (the core's `kubectl port-forward` of a web session, job-kps7).
+    pub kind: &'static str,
+    /// `127.0.0.1:<port>` on this machine (or the path of the SSH forward's Unix socket).
     pub local: String,
-    /// `host:port` as the SSH host sees it.
+    /// `host:port` as the SSH host sees it; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`.
     pub remote: String,
 }
 
@@ -575,8 +585,10 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
             tabs,
             dialog,
             placement: i.placement,
-            via: i.tunnel.as_ref().map(|t| t.via.clone()),
-            via_remote: i.tunnel.map(|t| t.remote),
+            via: i.tunnel.as_ref().filter(|t| t.kind != "kubernetes").map(|t| t.via.clone()),
+            via_remote: i.tunnel.as_ref().filter(|t| t.kind != "kubernetes").map(|t| t.remote.clone()),
+            kubernetes: i.tunnel.as_ref().filter(|t| t.kind == "kubernetes").map(|t| t.via.clone()),
+            kubernetes_forward: i.tunnel.filter(|t| t.kind == "kubernetes").map(|t| t.remote),
         }),
         tunnel: None,
         workspaces: Vec::new(),
@@ -609,12 +621,44 @@ fn tunnel_row(f: ForwardInfo) -> SessionRow {
         desktop: None,
         vnc: None,
         web: None,
-        tunnel: Some(TunnelView { local: f.local, remote: f.remote }),
+        tunnel: Some(TunnelView { kind: "ssh", local: f.local, remote: f.remote }),
         person: None,
         workspaces: Vec::new(),
         name: f.name,
         target: f.target,
     }
+}
+
+/// The rows of the core's `kubectl port-forward`s of web sessions (job-kps7): one per tunnelled session, named after it,
+/// as an SSH forward's row is. `target` and `host` are the context, `account` is empty.
+pub fn kube_tunnel_rows(web: &WebManager) -> Vec<SessionRow> {
+    web.list()
+        .into_iter()
+        .filter(|i| i.state != "ENDED")
+        .filter_map(|i| i.tunnel.filter(|t| t.kind == "kubernetes").map(|t| (i.name, t)))
+        .map(|(name, t)| SessionRow {
+            kind: "tunnel",
+            host: t.via.clone(),
+            systems: Vec::new(),
+            system_assigned: false,
+            account: String::new(),
+            phase: "ready",
+            state: "OPEN",
+            holder: None,
+            lease_left_secs: None,
+            paused: None,
+            jobs: Vec::new(),
+            last_command: None,
+            desktop: None,
+            vnc: None,
+            web: None,
+            tunnel: Some(TunnelView { kind: "kubernetes", local: t.local, remote: t.remote }),
+            person: None,
+            workspaces: Vec::new(),
+            name,
+            target: t.via,
+        })
+        .collect()
 }
 
 /// Every row of every kind: SSH, RDP, VNC, web, then the tunnels.
@@ -624,6 +668,7 @@ pub fn rows_of(r: &Running) -> Vec<SessionRow> {
     rows.extend(vnc_rows(&r.vnc.mgr, &r.agents));
     rows.extend(web_rows(&r.web.mgr, &r.agents));
     rows.extend(tunnel_rows(&r.ssh));
+    rows.extend(kube_tunnel_rows(&r.web.mgr));
     if let Some(registry) = r.systems.as_deref() {
         fill_workspaces_by_address(&mut rows, registry);
     }
@@ -719,6 +764,7 @@ pub fn watch(ui: Arc<dyn UiPort>, host: &partnerit_mcp::Host, ssh: &Arc<SshManag
             now.extend(vnc_rows(&vnc.mgr, &agents));
             now.extend(web_rows(&web.mgr, &agents));
             now.extend(tunnel_rows(&ssh));
+            now.extend(kube_tunnel_rows(&web.mgr));
             let mut compare = now.clone();
             for r in &mut compare {
                 r.lease_left_secs = None;
@@ -912,7 +958,7 @@ mod tests {
             created_ms: 0,
         });
         assert_eq!((t.kind, t.state, t.phase, t.host.as_str(), t.account.as_str(), t.target.as_str()), ("tunnel", "OPEN", "ready", "gate.example.test", "tester", "tester@gate.example.test:22"));
-        assert_eq!(t.tunnel, Some(TunnelView { local: "127.0.0.1:40001".into(), remote: "localhost:5901".into() }));
+        assert_eq!(t.tunnel, Some(TunnelView { kind: "ssh", local: "127.0.0.1:40001".into(), remote: "localhost:5901".into() }));
         assert!(t.holder.is_none() && t.desktop.is_none() && t.vnc.is_none());
         let v = serde_json::to_value(&t).unwrap();
         assert_eq!(v["tunnel"]["remote"], "localhost:5901");

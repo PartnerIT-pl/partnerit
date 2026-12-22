@@ -436,6 +436,14 @@ impl KnowledgeLayer {
                 }
                 self.observe(&evidence, &format!("the {} session '{session}' ({what})", s.protocol), view)
             }
+            // The cluster of a web session forwarded by the core (job-kps7): the record the core's own context reaches.
+            Some(FarEnd::Record { record, what }) => match view.host(&record) {
+                Some(h) => HostOf::Known(h),
+                None => HostOf::Refused {
+                    status: crate::reader::OUTSIDE,
+                    message: format!("The {} session '{session}' reaches {what}, which is outside your workspace. Nothing is read from or written to the knowledge base for it.", s.protocol),
+                },
+            },
             Some(FarEnd::Address { host, what }) => {
                 let matched: Vec<Host> = view
                     .hosts()

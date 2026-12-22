@@ -397,6 +397,8 @@ pub struct WebManager {
     local: Arc<LocalBrowsers>,
     /// Opens the SSH tunnels of `via` (`tunnelled.rs`); unset: `via` is refused.
     tunnels: OnceLock<Arc<dyn crate::tunnel::Tunnels>>,
+    /// Opens the `kubectl port-forward`s of `kubernetes` (`tunnelled.rs`, job-kps7); unset: `kubernetes` is refused.
+    kube_tunnels: OnceLock<Arc<dyn crate::tunnel::KubeTunnels>>,
 }
 
 fn make_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
@@ -491,6 +493,7 @@ impl WebManager {
             download_listener: Mutex::new(None),
             local: Arc::new(LocalBrowsers::default()),
             tunnels: OnceLock::new(),
+            kube_tunnels: OnceLock::new(),
         })
     }
 
@@ -672,7 +675,7 @@ impl WebManager {
     // ---- choosing a session
 
     fn setup_instructions() -> &'static str {
-        "Open a web session with tmux_web_open: the address of the system's web panel and what you need it for, and `via` (the SSH account and host) when the panel is reachable only through an SSH host. The user answers the questions about new sites and certificates and enters passwords (also the SSH password of a tunnel) in the application's window; you do not see them."
+        "Open a web session with tmux_web_open: the address of the system's web panel and what you need it for, and `via` (the SSH account and host) when the panel is reachable only through an SSH host, or `kubernetes` (context, namespace, service, port) when it is reachable only inside a Kubernetes cluster. The user answers the questions about new sites and certificates and enters passwords (also the SSH password of a tunnel) in the application's window; you do not see them."
     }
 
     /// The named session; without a name, the one this conversation holds, or the only one.
@@ -977,7 +980,13 @@ impl WebManager {
     /// `tmux_web_open` with its `placement` and its `via`: the SSH host the panel is reached through (job-vygv,
     /// `tunnelled.rs`).
     pub async fn open_via(&self, who: &ConversationId, url: &str, purpose: &str, name: Option<&str>, placement: Option<&str>, via: Option<crate::tunnel::WebVia>) -> Result<Value, Fail> {
-        let r = self.open_raw(who, url, purpose, name, placement, via).await;
+        self.open_through(who, url, purpose, name, placement, via.map(crate::tunnel::WebThrough::Ssh)).await
+    }
+
+    /// `tmux_web_open` with its `placement` and the way to the panel when it is not direct: an SSH host (`via`, job-vygv) or a
+    /// `kubectl port-forward` the core runs (`kubernetes`, job-kps7), both in `tunnelled.rs`.
+    pub async fn open_through(&self, who: &ConversationId, url: &str, purpose: &str, name: Option<&str>, placement: Option<&str>, through: Option<crate::tunnel::WebThrough>) -> Result<Value, Fail> {
+        let r = self.open_raw(who, url, purpose, name, placement, through).await;
         let named = match &r {
             Ok(v) => v["session"].as_str().map(str::to_string),
             Err(f) => f.data["session"].as_str().map(str::to_string),
@@ -1008,7 +1017,7 @@ impl WebManager {
         Ok(origin)
     }
 
-    async fn open_raw(&self, who: &ConversationId, url: &str, purpose: &str, name: Option<&str>, placement: Option<&str>, via: Option<crate::tunnel::WebVia>) -> Result<Value, Fail> {
+    async fn open_raw(&self, who: &ConversationId, url: &str, purpose: &str, name: Option<&str>, placement: Option<&str>, through: Option<crate::tunnel::WebThrough>) -> Result<Value, Fail> {
         let origin = Self::check_url(url)?;
         let placement = crate::local::placement(placement, self.web_local())
             .map_err(|p| Fail::usage(partnerit_desktop_tools::limits::not_one_of("placement", shown(&p), "`core` (the browser on the core's computer, the default) and `local` (on the operator's computer)", "the page is opened by one of these two browsers")))?;
@@ -1028,21 +1037,22 @@ impl WebManager {
         };
         let gated = self.workspace_gate.of(who);
         if let Some(gate) = &gated {
-            // Through a tunnel the SSH host is reached too (job-vygv): one question names both, as for VNC's `via`.
+            // Through a tunnel the SSH host is reached too (job-vygv): one question names both, as for VNC's `via`. The cluster
+            // of a `kubectl port-forward` (job-kps7) is asked about by its opener, by the record its context reaches.
             let mut ends = vec![Address::new(origin.as_str(), None)];
-            if let Some(v) = &via {
+            if let Some(crate::tunnel::WebThrough::Ssh(v)) = &through {
                 ends.insert(0, tunnelled::ssh_address(v));
             }
             gate.before_connect(who, &ends, PROTOCOL).await?;
         }
         // The tunnel first, before the open lock: its SSH questions may take the person a while, and a lock held through
         // them would hold up every other open (job-0nd). A name already in use is refused before any question.
-        let tunnel = match &via {
-            Some(v) => {
+        let tunnel = match &through {
+            Some(t) => {
                 if let Some(f) = self.by_name(&name).filter(|s| !s.ended()).map(|_| self.name_in_use(who, &name)) {
                     return Err(f);
                 }
-                Some(self.open_tunnel(&Opener::Agent(who), url, &name, v).await?)
+                Some(self.open_tunnel(&Opener::Agent(who), url, &name, t).await?)
             }
             None => None,
         };
@@ -1089,8 +1099,8 @@ impl WebManager {
         if let Some(tun) = &s.tunnel {
             v["tunnel"] = tun.json();
             notes.push(format!(
-                "The page keeps its own name ({origin}); its connections go through the SSH tunnel through {}, every other site's directly from the core. The tunnel closes with the session.",
-                tun.tunnel.through()
+                "The page keeps its own name ({origin}); its connections go through {}, every other site's directly from the core. The tunnel closes with the session.",
+                tun.label()
             ));
         }
         self.after(&s, &mut v, None, None, &notes).await;
@@ -1257,9 +1267,15 @@ impl WebManager {
         event(&self.audit, &ctx, Event::SessionOpened { transport: "web".into() });
         let mut opened = json!({"url": origin_and_path(url), "origin": origin, "purpose": purpose, "browser": format!("{:?}", exe.kind).to_lowercase(), "version": web.browser().version(), "placement": placement.as_str()});
         if let Some(t) = &s.tunnel {
-            opened["via"] = json!(t.tunnel.through());
             opened["tunnel"] = json!(t.tunnel.kind());
-            opened["remote"] = json!(t.tunnel.remote());
+            if t.tunnel.kind() == "kubernetes" {
+                // job-kps7: the context and what it forwards to; the `kube_forward_*` records have the command.
+                opened["context"] = json!(t.tunnel.through());
+                opened["forward"] = json!(t.tunnel.remote());
+            } else {
+                opened["via"] = json!(t.tunnel.through());
+                opened["remote"] = json!(t.tunnel.remote());
+            }
         }
         if let Opener::Person(p) = &opener {
             // The person's own session (design 6.3): `opened_by: "user"` and no conversation.
@@ -2559,7 +2575,7 @@ impl WebManager {
                 };
                 let mut row = json!({"session": i.name, "state": i.state, "url": i.url, "title": i.title, "purpose": i.purpose, "tabs": i.tabs, "lease": lease});
                 if let Some(t) = &i.tunnel {
-                    row["via"] = json!(t.via);
+                    row[if t.kind == "kubernetes" { "kubernetes" } else { "via" }] = json!(t.via);
                 }
                 row
             })

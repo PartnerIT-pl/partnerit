@@ -1560,6 +1560,8 @@ mod tests {
             "Playwright", "debugging port", "`curl` or `wget`", "tmux_web_release", "`placement: \"local\"`", "needs the person's window to be connected",
             // A panel reachable only through an SSH host (job-vygv): `via`, never a tunnel of the agent's own shell.
             "give `via`", "`ssh -L`", "give `via` to `tmux_web_open` instead", "keeps that name", "Do not run `ssh -L` or another port forward in your own shell",
+            // A panel reachable only inside a cluster (job-kps7): `kubernetes`, the core's port-forward, never the agent's.
+            "give `kubernetes` to `tmux_web_open`", "do not run\n  `kubectl port-forward` in your shell", "The core runs and supervises `kubectl port-forward`", "lists the\n   cluster's ingress hosts",
             // The display session of work package 9.17c: what it is for, how a program is started, the screenshot loop,
             // approvals, credentials, and that the shell must not drive the display.
             "tmux_display_open", "tmux_display_run", "tmux_display_screenshot", "tmux_display_click", "tmux_display_close", "display_session_disconnected",

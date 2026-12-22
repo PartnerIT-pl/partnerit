@@ -37,6 +37,7 @@ fn connection(protocol: &str, address: &str, port: i64, account: &str) -> Connec
         account: Some(account.into()),
         domain: None,
         via: None,
+        kubernetes: None,
         core: "alice@jump-example (core-aaaa)".into(),
         command: format!("connected to {address}:{port} from jump-example"),
     }
@@ -201,6 +202,34 @@ fn a_connection_records_the_way_in_once_and_ssh_on_2222_becomes_an_entry() {
     assert_eq!(all[4].url.as_deref(), Some("https://panel.example.test:4443/admin"));
     assert_eq!(all[2].domain.as_deref(), Some("EXAMPLE"));
     assert_eq!(all[3].via.as_deref(), Some("admin@web.example.test:22"));
+
+    // A web panel behind an SSH host keeps its SSH end (job-vygv), a panel inside a cluster what the core forwards to
+    // (job-kps7); a malformed forward is left out and named, the rest of the way in is recorded.
+    let tunnelled = ConnectionInput { url: Some("https://inner.example.test/".into()), port: None, account: None, via: Some("admin@bastion.example.test:22".into()), ..connection("web", "inner.example.test", 443, "x") };
+    kb.record_connection(HOST_A, &tunnelled, None).unwrap();
+    let kube = ConnectionInput { url: Some("http://grafana.shop.example.test/".into()), port: None, account: None, kubernetes: Some("shop/service/grafana:3000".into()), ..connection("web", "grafana.shop.example.test", 80, "x") };
+    kb.record_connection(HOST_A, &kube, None).unwrap();
+    let bad = ConnectionInput { url: Some("http://bad.shop.example.test/".into()), port: None, account: None, kubernetes: Some("shop/deployment/x:80".into()), ..connection("web", "bad.shop.example.test", 80, "x") };
+    assert_eq!(kb.record_connection(HOST_A, &bad, None).unwrap().refused, ["kubernetes"]);
+    let all = entries(&kb);
+    let of = |host: &str| all.iter().find(|e| e.url.as_deref().is_some_and(|u| u.contains(host))).unwrap_or_else(|| panic!("{host}: {all:?}")).clone();
+    assert_eq!(of("//inner.example.test").via.as_deref(), Some("admin@bastion.example.test:22"));
+    assert_eq!(of("//grafana.shop.example.test").kubernetes.as_deref(), Some("shop/service/grafana:3000"));
+    assert_eq!(of("//bad.shop.example.test").kubernetes, None);
+    let mut ssh_kube = connection("ssh", "web.example.test", 2200, "root");
+    ssh_kube.kubernetes = Some("shop/service/grafana:3000".into());
+    assert_eq!(kb.record_connection(HOST_A, &ssh_kube, None).unwrap().refused, ["kubernetes"], "only a web entry has a forward");
+}
+
+#[test]
+fn kubernetes_forward_texts() {
+    use partnerit_kb::valid_kubernetes_forward as ok;
+    for good in ["shop/service/grafana:3000", "a/pod/web-0:8080", "kube-system/service/x.y-z:1", "n/service/s:65535"] {
+        assert!(ok(good), "{good}");
+    }
+    for bad in ["shop/service/grafana", "shop/deployment/x:80", "Shop/service/x:80", "shop/service/-x:80", "shop/service/x:0", "shop/service/x:65536", "shop//x:80", "shop/service/x/y:80", "-a/service/x:80", "shop/service/x:8o"] {
+        assert!(!ok(bad), "{bad}");
+    }
 }
 
 #[test]

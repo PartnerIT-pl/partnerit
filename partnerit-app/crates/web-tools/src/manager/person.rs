@@ -50,6 +50,9 @@ pub struct PersonOpen {
     /// The SSH host the panel is reached through (job-vygv): the tunnel is opened in the person's name first (its
     /// questions go to the window; the person's cancel of `attempt` ends it), and ends with the session.
     pub via: Option<crate::tunnel::WebVia>,
+    /// A service or a pod inside a cluster (job-kps7): the core's `kubectl port-forward` is opened in the person's name
+    /// first and ends with the session. Not together with `via`.
+    pub kubernetes: Option<crate::tunnel::WebKube>,
 }
 
 /// A person session that was started (the page loads on; the person answers its questions in the window).
@@ -144,7 +147,13 @@ impl WebManager {
         };
         // Through a tunnel (job-vygv): the tunnel first, named after the session, outside the open lock (its SSH questions
         // must not hold up other opens, job-0nd). The name is chosen under the lock and checked again after.
-        let tunnel = match &o.via {
+        let through = match (&o.via, &o.kubernetes) {
+            (Some(_), Some(_)) => return Err(Fail::usage("A panel is reached either through an SSH host or through a Kubernetes cluster, not both. Nothing was opened.")),
+            (Some(v), None) => Some(crate::tunnel::WebThrough::Ssh(v.clone())),
+            (None, Some(k)) => Some(crate::tunnel::WebThrough::Kubernetes(k.clone())),
+            (None, None) => None,
+        };
+        let tunnel = match &through {
             Some(v) => {
                 let name = {
                     let _one = self.open_lock.lock().await;

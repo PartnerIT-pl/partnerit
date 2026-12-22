@@ -396,6 +396,7 @@ mod tests {
             account: Some("admin".into()),
             domain: None,
             via: None,
+            kubernetes: None,
             core: "alice@jump-example (core-aaaa)".into(),
             command: "connected to web01.example.test from jump-example".into(),
         }

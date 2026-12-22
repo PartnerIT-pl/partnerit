@@ -1129,6 +1129,9 @@ impl Services {
                         // The RDP, VNC and web sessions: the tools find their hosts too, and the Windows collectors run
                         // through an RDP session's worker.
                         crate::kb_sources::attach(&layer, &rdp.mgr, &vnc.mgr, &web.mgr);
+                        // A panel reachable only inside a cluster (`kubernetes`, job-kps7): the layer runs the port-forward
+                        // with the linked context, under the cluster rules of an agent's kubectl command.
+                        web.mgr.set_kube_tunnels(crate::web_kube::forwards(&layer));
                         Some(layer)
                     }
                     Err(e) => {

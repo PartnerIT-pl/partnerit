@@ -134,8 +134,10 @@ pub struct ConnectionInput {
     pub account: Option<String>,
     /// The Windows domain of the account (RDP).
     pub domain: Option<String>,
-    /// `account@host:port` of the SSH end of a VNC tunnel.
+    /// `account@host:port` of the SSH end of a VNC or web tunnel.
     pub via: Option<String>,
+    /// What a web panel inside a Kubernetes cluster is forwarded to (`<namespace>/service/<name>:<port>`), job-kps7.
+    pub kubernetes: Option<String>,
     /// The core that connected: `<account>@<computer> (<instance>)`.
     pub core: String,
     /// What the fact's command field says, for example `connected to web01:2222 from jump-01`.

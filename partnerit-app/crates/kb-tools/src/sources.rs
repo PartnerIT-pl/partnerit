@@ -36,6 +36,9 @@ pub enum FarEnd {
     Address { host: String, what: String },
     /// No host of the registry can be meant; `reason` says why, for the agent.
     Unknown { reason: String },
+    /// A record the core itself reached, by its identifier: the cluster a web session's `kubectl port-forward` runs
+    /// against (job-kps7). `what` says how, for a message.
+    Record { record: String, what: String },
 }
 
 /// How a logged-in session came in, as its source knows it: what a connection fact records (names, ports and
@@ -52,8 +55,11 @@ pub struct Connection {
     pub account: Option<String>,
     /// The Windows domain of the account (RDP).
     pub domain: Option<String>,
-    /// `account@host:port` of the SSH end of the tunnel a VNC session runs through.
+    /// `account@host:port` of the SSH end of the tunnel a VNC or web session runs through.
     pub via: Option<String>,
+    /// What the core forwards a web panel inside a cluster to (`<namespace>/service/<name>:<port>`, job-kps7); the session
+    /// is recorded on the cluster's record.
+    pub kubernetes: Option<String>,
 }
 
 /// A failure of a source's command channel: the kind word (`no_worker`, `paused`, `held_by_other_conversation`,

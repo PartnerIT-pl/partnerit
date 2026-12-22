@@ -41,7 +41,7 @@ pub const ACCESS_PREFIX: &str = "access.";
 pub const ACCESS_PROTOCOLS: [&str; 4] = ["ssh", "rdp", "vnc", "web"];
 
 /// The fields of an entry, in the order the view lists them.
-pub const ACCESS_FIELDS: [&str; 12] = ["address", "port", "display", "url", "product", "label", "account", "domain", "via", "reached_from", "last_used", "retired"];
+pub const ACCESS_FIELDS: [&str; 13] = ["address", "port", "display", "url", "product", "label", "account", "domain", "via", "kubernetes", "reached_from", "last_used", "retired"];
 
 /// The protocols whose entries are bindings (see the module).
 pub const BINDING_PROTOCOLS: [&str; 2] = ["k8s", "cloud"];
@@ -55,6 +55,29 @@ const BINDING_STATES: [&str; 8] = ["ok", "login_expired", "unreachable", "moved"
 const LOGINS: [&str; 6] = ["sso", "role", "instance", "static", "process", "unknown"];
 /// Longest summary of rights, in bytes: a few words for each of some thirty namespaces.
 const MAX_RIGHTS_BYTES: usize = 1000;
+
+/// A DNS label as Kubernetes names a namespace: 1 to 63 of a-z, 0-9 and '-', not starting or ending with '-'.
+pub fn valid_kubernetes_namespace(s: &str) -> bool {
+    (1..=63).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !s.starts_with('-') && !s.ends_with('-')
+}
+
+/// A DNS subdomain as Kubernetes names a service or a pod: 1 to 253 of a-z, 0-9, '-' and '.', starting and ending with a
+/// letter or digit.
+pub fn valid_kubernetes_name(s: &str) -> bool {
+    let edge = |b: Option<u8>| b.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    (1..=253).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.') && edge(s.bytes().next()) && edge(s.bytes().last())
+}
+
+/// `<namespace>/service/<name>:<port>` or `<namespace>/pod/<name>:<port>`: the `kubernetes` field of a web entry.
+pub fn valid_kubernetes_forward(s: &str) -> bool {
+    let Some((path, port)) = s.rsplit_once(':') else { return false };
+    let port_ok = !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u32>().is_ok_and(|p| (1..=65535).contains(&p));
+    let mut parts = path.split('/');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(ns), Some("service" | "pod"), Some(name), None) => port_ok && valid_kubernetes_namespace(ns) && valid_kubernetes_name(name),
+        _ => false,
+    }
+}
 
 pub fn is_binding_protocol(protocol: &str) -> bool {
     BINDING_PROTOCOLS.contains(&protocol)
@@ -329,7 +352,11 @@ pub(crate) fn check_fact(key: &str, value: &Value, writer: Writer) -> Result<Opt
         ("reached_from" | "last_used", Writer::Agent | Writer::Person) => return denied("written only by a successful connection"),
         ("port", _) if protocol == "web" => return denied("a web entry has a url, not a port"),
         ("url", _) if protocol != "web" => return denied("only a web entry has a url"),
-        ("display" | "via", _) if protocol != "vnc" => return denied("only a vnc entry has this field"),
+        ("display", _) if protocol != "vnc" => return denied("only a vnc entry has this field"),
+        // A web panel behind an SSH host has `via` too (job-vygv): before, only a VNC entry had one, so the way in of a
+        // tunnelled web session lost its SSH end.
+        ("via", _) if protocol != "vnc" && protocol != "web" => return denied("only a vnc or web entry has this field"),
+        ("kubernetes", _) if protocol != "web" => return denied("only a web entry has this field"),
         ("domain", _) if protocol != "rdp" => return denied("only an rdp entry has a domain"),
         _ => {}
     }
@@ -377,6 +404,13 @@ pub(crate) fn check_fact(key: &str, value: &Value, writer: Writer) -> Result<Opt
             });
             if !ok {
                 return Err(invalid("access value", key, "must be account@host:port"));
+            }
+            Value::Text(t)
+        }
+        "kubernetes" => {
+            let t = text_of(key, value)?;
+            if !valid_kubernetes_forward(&t) {
+                return Err(invalid("access value", key, "must be <namespace>/service/<name>:<port> or <namespace>/pod/<name>:<port>"));
             }
             Value::Text(t)
         }
@@ -572,6 +606,11 @@ pub struct AccessEntry {
     pub account: Option<String>,
     pub domain: Option<String>,
     pub via: Option<String>,
+    /// A web panel inside a Kubernetes cluster (job-kps7), on the cluster's record: what the core forwards to,
+    /// `<namespace>/service/<name>:<port>` or `<namespace>/pod/<name>:<port>`. The context is this core's binding of the
+    /// cluster, so it is not part of the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kubernetes: Option<String>,
     /// The cores that connected through this entry: `<account>@<computer> (<instance>)`.
     pub reached_from: Vec<String>,
     /// The day of the newest successful login through this entry (`YYYY-MM-DD`).
@@ -748,6 +787,7 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
             account: text("account"),
             domain: text("domain"),
             via: text("via"),
+            kubernetes: text("kubernetes"),
             reached_from,
             last_used: text("last_used"),
             retired,

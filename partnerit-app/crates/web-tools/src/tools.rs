@@ -113,6 +113,37 @@ fn via_arg(a: &Map<String, Value>) -> Result<Option<crate::tunnel::WebVia>, Fail
     }
 }
 
+/// `tmux_web_open`'s `kubernetes` (job-kps7): `{"context", "namespace", "service" | "pod", "port", "kubeconfig"?}`. The
+/// names are checked as Kubernetes names by the knowledge layer before anything runs; here only the form.
+fn kube_arg(a: &Map<String, Value>) -> Result<Option<crate::tunnel::WebKube>, Fail> {
+    use crate::tunnel::WebKube;
+    const FORM: &str = "{\"context\": \"<kubectl context>\", \"namespace\": \"<namespace>\", \"service\": \"<service>\", \"port\": <service port>}";
+    let o = match a.get("kubernetes") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Object(o)) => o,
+        Some(_) => return Err(Fail::usage(format!("`kubernetes` has the wrong form: it is the service inside the cluster to forward to, as {FORM} (or `pod` instead of `service`). Nothing was opened. Give it in this form, or leave `kubernetes` out for a direct connection."))),
+    };
+    let text = |k: &str| -> Result<Option<String>, Fail> {
+        match o.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(t)) if !t.trim().is_empty() => Ok(Some(t.trim().to_string())),
+            Some(_) => Err(Fail::usage(format!("`kubernetes.{k}` is not a non-empty string. Nothing was opened. Give it as {FORM}."))),
+        }
+    };
+    let context = text("context")?.ok_or_else(|| Fail::usage(format!("`kubernetes` has no `context`: the kubectl context of this core that reaches the cluster (kb_targets lists them). Nothing was opened. Give it as {FORM}.")))?;
+    let namespace = text("namespace")?.ok_or_else(|| Fail::usage(format!("`kubernetes` has no `namespace`. Nothing was opened. Give it as {FORM}.")))?;
+    let (service, pod) = (text("service")?, text("pod")?);
+    if service.is_some() == pod.is_some() {
+        return Err(Fail::usage(format!("`kubernetes` needs exactly one of `service` and `pod`: what the core forwards to (prefer the service). Nothing was opened. Give it as {FORM}.")));
+    }
+    let port = match o.get("port") {
+        Some(p) => p.as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0),
+        None => None,
+    }
+    .ok_or_else(|| Fail::usage(format!("`kubernetes.port` is missing or not a port number from 1 to 65535: the port of the service (or the pod), not the URL's. Nothing was opened. Give it as {FORM}.")))?;
+    Ok(Some(WebKube { context, kubeconfig: text("kubeconfig")?, namespace, service, pod, port }))
+}
+
 /// Registers the tools on `registry`. Each call writes an audit summary of its arguments ([`summarise_args`]: URLs
 /// as origin and path, the length of typed text, never a secret).
 pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), RegistryError> {
@@ -129,7 +160,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
     reg(
         "tmux_web_open",
         Reach::Connects,
-        "Open a system's web panel (an administration page: a router, a hypervisor, a monitoring or backup console) in the PartnerIT application's own browser, visible to the user in the application. Use it whenever the work needs a web page of a system; for a shell prefer the SSH tools. This browser replaces any other: do not start a browser, Playwright, a WebDriver or a debugging port from your shell. A fresh browser profile is used and removed when the session ends. The site you open is allowed; every OTHER site the page leads to (a link, a redirect, a new tab) is asked of the user first, and so is an unknown certificate. NEVER ask for a password: when the page wants one, type into the password field (tmux_web_type) and the application asks the user, who enters it; you never see it. A panel reachable only through an SSH host (what a person reaches with `ssh -L`): give `via`, the SSH account and host; the application opens the SSH tunnel (the user answers its SSH questions in the window) and the page keeps its real address, so give `url` as the panel's own address. Never run ssh, `ssh -L` or another port forward in your own shell for this. Returns the session name and the page (and the tunnel); then take a snapshot.",
+        "Open a system's web panel (an administration page: a router, a hypervisor, a monitoring or backup console) in the PartnerIT application's own browser, visible to the user in the application. Use it whenever the work needs a web page of a system; for a shell prefer the SSH tools. This browser replaces any other: do not start a browser, Playwright, a WebDriver or a debugging port from your shell. A fresh browser profile is used and removed when the session ends. The site you open is allowed; every OTHER site the page leads to (a link, a redirect, a new tab) is asked of the user first, and so is an unknown certificate. NEVER ask for a password: when the page wants one, type into the password field (tmux_web_type) and the application asks the user, who enters it; you never see it. A panel reachable only through an SSH host (what a person reaches with `ssh -L`): give `via`, the SSH account and host; the application opens the SSH tunnel (the user answers its SSH questions in the window) and the page keeps its real address, so give `url` as the panel's own address. A panel reachable only inside a Kubernetes cluster (what a person reaches with `kubectl port-forward`): give `kubernetes` with a linked context of this core (kb_targets), the namespace, the service and its port; the core runs and supervises the port-forward, and the page keeps the address you give (the ingress host the knowledge base lists for the service, or the service's DNS name such as http://grafana.monitoring.svc:3000/). Never run ssh, `ssh -L`, `kubectl port-forward` or another port forward in your own shell for this. Returns the session name and the page (and the tunnel); then take a snapshot.",
         schema(
             json!({
                 "url": {"type": "string", "description": "The full address, http:// or https://"},
@@ -147,14 +178,33 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
                     },
                     "required": ["target"],
                 },
+                // job-kps7: not together with `via`.
+                "kubernetes": {
+                    "type": "object",
+                    "description": "kubectl port-forward run by the core, for a panel reachable only inside a Kubernetes cluster (not together with `via`). The context must be linked to a cluster of the registry (kb_targets lists the linked ones; kb_add_cluster links one); a cluster outside your workspace is asked of the user. Only the URL's own host and port go to the forward, so give `url` with the name the panel expects (an ingress host from kb_system, or the service DNS name). The forward closes with the session.",
+                    "properties": {
+                        "context": {"type": "string", "description": "A linked kubectl context of this core"},
+                        "namespace": {"type": "string", "description": "The namespace of the service or pod"},
+                        "service": {"type": "string", "description": "The service to forward to (give this or `pod`)"},
+                        "pod": {"type": "string", "description": "A pod to forward to, when there is no service"},
+                        "port": {"type": "integer", "description": "The port of the service or pod (not the URL's port)"},
+                        "kubeconfig": {"type": "string", "description": "The context's configuration file as kb_targets names it, only when several files have a context of that name"},
+                    },
+                    "required": ["context", "namespace", "port"],
+                },
             }),
             &["url", "purpose"],
         ),
         handler(mgr, |m, c, a| async move {
             let url = need(&a, "url")?.to_string();
             let purpose = need(&a, "purpose")?.to_string();
-            let via = via_arg(&a)?;
-            m.open_via(&c.conversation, &url, &purpose, str_arg(&a, "name"), str_arg(&a, "placement"), via).await
+            let through = match (via_arg(&a)?, kube_arg(&a)?) {
+                (Some(_), Some(_)) => return Err(Fail::usage("`via` and `kubernetes` are two ways to the panel: an SSH host, or a port-forward into a Kubernetes cluster. Nothing was opened. Give only the one the panel needs.")),
+                (Some(v), None) => Some(crate::tunnel::WebThrough::Ssh(v)),
+                (None, Some(k)) => Some(crate::tunnel::WebThrough::Kubernetes(k)),
+                (None, None) => None,
+            };
+            m.open_through(&c.conversation, &url, &purpose, str_arg(&a, "name"), str_arg(&a, "placement"), through).await
         }),
     )?;
 
@@ -410,6 +460,37 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
 #[cfg(test)]
 mod via_tests {
     use super::*;
+
+    fn kube(v: Value) -> Result<Option<crate::tunnel::WebKube>, Fail> {
+        let mut a = Map::new();
+        a.insert("kubernetes".into(), v);
+        kube_arg(&a)
+    }
+
+    #[test]
+    fn kubernetes_forms() {
+        assert_eq!(kube_arg(&Map::new()).unwrap(), None);
+        let k = kube(json!({"context": "k3s-demo", "namespace": "shop", "service": "grafana", "port": 3000})).unwrap().unwrap();
+        assert_eq!((k.context.as_str(), k.namespace.as_str(), k.service.as_deref(), k.pod, k.port, k.kubeconfig), ("k3s-demo", "shop", Some("grafana"), None, 3000, None));
+        let k = kube(json!({"context": "c", "namespace": "n", "pod": "web-0", "port": 80, "kubeconfig": "~/.kube/other"})).unwrap().unwrap();
+        assert_eq!((k.pod.as_deref(), k.kubeconfig.as_deref()), (Some("web-0"), Some("~/.kube/other")));
+        for bad in [
+            json!("k3s-demo"),
+            json!({"namespace": "n", "service": "s", "port": 80}),
+            json!({"context": "c", "service": "s", "port": 80}),
+            json!({"context": "c", "namespace": "n", "port": 80}),
+            json!({"context": "c", "namespace": "n", "service": "s", "pod": "p", "port": 80}),
+            json!({"context": "c", "namespace": "n", "service": "s"}),
+            json!({"context": "c", "namespace": "n", "service": "s", "port": 0}),
+            json!({"context": "c", "namespace": "n", "service": "s", "port": 70000}),
+            json!({"context": "c", "namespace": "n", "service": "s", "port": "80"}),
+            json!({"context": 5, "namespace": "n", "service": "s", "port": 80}),
+        ] {
+            let f = kube(bad.clone()).unwrap_err();
+            assert_eq!(f.kind, "usage", "{bad}");
+            assert!(f.message.contains("Nothing was opened"), "{bad}: {}", f.message);
+        }
+    }
 
     fn via(v: Value) -> Result<Option<crate::tunnel::WebVia>, Fail> {
         let mut a = Map::new();

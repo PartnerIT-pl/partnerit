@@ -368,7 +368,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Sessions panel | who has control of each session (you, an agent by its name, or nobody yet), the last command, background jobs, taking control (the agents wait) and giving it back; what waits for you stands first, with the agent that asks and what it needs, and a button beside the menu in the top bar counts it; the menu counts all sessions when nothing waits. The address stands beside a session's name when it does not plainly belong to it or two sessions have the same name; a display is listed only while a program runs on it; an agent's **Show** goes to its terminal. Closing the tab of an agent whose graphical programs still run asks first whether to leave them running; when the agent ended by itself, the same question waits here, and programs you keep are yours, with **Show** and **Close the programs** | works; lists SSH, RDP, VNC and web sessions (the last three are in progress) |
 | `tmux_rdp_*` | RDP built into PartnerIT: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and Windows 11 (local account); not Windows Server or domain accounts |
 | `tmux_vnc_*` | VNC, directly or through an SSH tunnel | in progress: tested against TigerVNC only |
-| `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core; a panel reachable only through an SSH host is opened through an SSH tunnel the core opens (`via`), keeping its real address | in progress: tested against local test pages only; on a Windows core checked with Edge on the Windows 11 test VM, the local-browser mode on Windows not yet; `via` tested on a Linux core with the browser on the core against a test container, not with the local-browser mode, not on Windows, and without a field in the window's dialogs yet |
+| `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core; a panel reachable only through an SSH host is opened through an SSH tunnel the core opens (`via`), and a panel reachable only inside a Kubernetes cluster through a `kubectl port-forward` the core runs (`kubernetes`), both keeping its real address | in progress: tested against local test pages only; on a Windows core checked with Edge on the Windows 11 test VM, the local-browser mode on Windows not yet; `via` tested on a Linux core with the browser on the core against a test container, not with the local-browser mode, not on Windows, and without a field in the window's dialogs yet; `kubernetes` tested on a Linux core with the browser on the core against a k3s test container, not with the local-browser mode, not on Windows, and without a field in the window's dialogs yet |
 | `tmux_display_*`, display sessions | programs with a graphical interface on a core, in a desktop the core owns (Xvnc on Linux, the account's session on Windows), which agents and you can see and operate | in progress: the core's side tested on Linux and on the Windows 11 test VM; the separate windows tested in the real window on Linux (`e2e-window.sh` case `display-window`) |
 | Files and clipboard | files to a web page's file chooser and kept downloads back; clipboard text of RDP, VNC and display sessions both ways, checked for secrets | in progress: built and tested without a real web session between two computers |
 | Several cores | the local core and remote cores reached over SSH, WSS or RDP, linked at once; every tab, question and hold stays with its core | in progress: linking, pairing and routing tested; the window's screens checked in its preview, not yet in a window test with two linked cores |
@@ -848,6 +848,25 @@ host's web access entry that has `via` goes through the tunnel the same way. In 
 the browser on the core against a test container; the direct-connection dialog has no field for typing `via` yet, and
 the session's card does not show its tunnel yet; the local-browser mode routes the tunnelled connection the same way but
 is not tested with it; the core's SSH layer, and so `via`, does not run on a Windows core.
+
+**A panel inside a Kubernetes cluster** (what you would reach with `kubectl port-forward`): `tmux_web_open` takes
+`kubernetes`, a kubectl context of the core with the namespace, the service (or a pod) and its port, and the agents are
+told to use it instead of a port-forward of their own. The core runs `kubectl port-forward` itself, with the same rules
+as an agent's kubectl commands: only a context linked to a cluster of the registry is used (an unlinked one is refused
+with the advice to link it or ask you), a context whose file now names another server is refused, and a cluster outside
+the agent's workspace is asked of you first. `kubectl` listens on 127.0.0.1 on a port it chooses; the core waits until
+it is forwarding, starts it again on the same port when it ends on its own (at most three times in two minutes), and
+otherwise ends the session. The browser keeps the address the agent gave: an ingress host that `kb_system` lists for
+the service, or the service's DNS name; only that host and port go to the forward. The forward shows under its session
+in the Sessions panel data (a `tunnel` row of kind `kubernetes`) and ends with the session; the audit log has its
+command, its opening, restarts and closing (`kube_forward_opened`, `kube_forward_restarted`, `kube_forward_closed`,
+`kube_forward_failed`), never kubectl's output. The knowledge base records the way in on the cluster's record: a web
+entry with the URL and what the core forwards to (`kubernetes`, for example `monitoring/service/grafana:3000`); opening
+that entry yourself uses the core's first linked context of the cluster. Unlike the SSH tunnel's private socket, the
+forward's port on 127.0.0.1 can be reached by every local user of the core's computer while it is open, because
+`kubectl` offers nothing else. In progress: tested on a Linux core with the browser on the core, against a stand-in
+for `kubectl` and once against a k3s test container; the direct-connection dialog has no field for a forward yet, the
+session's card does not show it, and the local-browser mode and a Windows core are not tested with it.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-browser-dark.png">

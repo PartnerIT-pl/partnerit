@@ -428,6 +428,8 @@ fn reaches(host: &Host, target: &str, far: Option<&FarEnd>) -> bool {
     match far {
         Some(FarEnd::Evidence { evidence, .. }) => host.may_be(evidence),
         Some(FarEnd::Address { host: at, .. }) => host.addresses.iter().any(|a| host_part(&a.address).as_deref() == Some(at)),
+        // A web session forwarded into a cluster (job-kps7) reaches the cluster's record.
+        Some(FarEnd::Record { record, .. }) => host.id == *record,
         Some(FarEnd::Unknown { .. }) | None => {
             let at = target.rsplit_once('@').map_or(target, |(_, h)| h);
             host.addresses.iter().any(|a| a.address.eq_ignore_ascii_case(at))

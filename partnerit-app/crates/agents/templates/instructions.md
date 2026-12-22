@@ -9,7 +9,9 @@ whether this session is guarded.
 
 - **Remote hosts.** Connect to servers only through the application's tools. Do not run `ssh`, `scp`, `sftp` or
   `sshpass` from your shell, not even through `bash -c`, `env`, a variable or an absolute path. This includes an SSH
-  tunnel (`ssh -L`) to reach a web panel: give `via` to `tmux_web_open` instead.
+  tunnel (`ssh -L`) to reach a web panel: give `via` to `tmux_web_open` instead. Likewise, to reach a web panel that
+  is reachable only inside a Kubernetes cluster, give `kubernetes` to `tmux_web_open`; do not run
+  `kubectl port-forward` in your shell.
 - **Terminal and remote-desktop drivers.** The application's tools replace the `tmux` and `win-rdp` skills, also when
   the user's own skills, plugins or MCP servers offer them in this session. Do not run `tmux.sh`, `rdp.sh` or
   `partnerit-core`.
@@ -165,6 +167,17 @@ build of the application; do not use another browser.
    `https://panel.internal.example/`): the page keeps that name, and only that host and port go through the tunnel.
    When the SSH host reaches the panel by another name, such as its own `localhost:8443`, add `"to": "localhost:8443"`.
    Do not run `ssh -L` or another port forward in your own shell for this. The tunnel closes with the session.
+   When the panel is reachable only inside a Kubernetes cluster (a person would use `kubectl port-forward`), give
+   `kubernetes`: `{"context": "<linked context>", "namespace": "<namespace>", "service": "<service>", "port": <port>}`
+   (`pod` instead of `service` only when there is no service). The core runs and supervises `kubectl port-forward`
+   with that context, under the same rules as your kubectl commands: the context must be linked to a cluster
+   (`kb_targets` lists the linked ones, `kb_add_cluster` links one, or ask the user), and a cluster outside your
+   workspace is asked of the user. Find the target in the knowledge base: `kb_system` for the system lists the
+   cluster's ingress hosts with the services behind them; the service's port is in `kubectl get service` (with
+   `--context` and `-n`). Give `url` with the name the panel expects: the
+   ingress host (for example `https://grafana.shop.example/`), or the service's DNS name
+   (`http://grafana.monitoring.svc:3000/`). The page keeps that name; only that host and port go to the forward.
+   Do not run `kubectl port-forward` in your own shell for this. The forward closes with the session.
 2. Work in a loop: `tmux_web_snapshot` reads the page as text with a reference (`[ref=e12]`) for each element; act on
    an element by its reference (`tmux_web_click`, `tmux_web_type`, `tmux_web_select`, `tmux_web_key`); take a snapshot
    again. References belong to the last snapshot of this conversation and are void once the page changes. Prefer the

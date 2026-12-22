@@ -21,12 +21,16 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub trait Tunnel: Send + Sync {
     /// The local end the session's connections to the tunnelled origin go to.
     fn local_end(&self) -> LocalEnd;
-    /// What kind of tunnel it is: `ssh` (an SSH forward); `kubernetes` for job-kps7.
+    /// What kind of tunnel it is: `ssh` (an SSH forward) or `kubernetes` (a `kubectl port-forward` the core runs, job-kps7).
     fn kind(&self) -> &'static str;
-    /// What it goes through: `account@host:port` of the SSH end.
+    /// What it goes through: `account@host:port` of the SSH end; the context's name for `kubernetes`.
     fn through(&self) -> String;
-    /// `host:port` as seen from the far side.
+    /// `host:port` as seen from the far side; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`.
     fn remote(&self) -> String;
+    /// The registry record the tunnel reaches when the core knows it: the cluster of a `kubernetes` tunnel.
+    fn record(&self) -> Option<String> {
+        None
+    }
     /// The host-key fingerprints `ssh` accepted (empty for other kinds).
     fn host_fingerprints(&self) -> Vec<String>;
     /// Why it ended, once it has.
@@ -45,6 +49,79 @@ pub trait Tunnels: Send + Sync {
     /// [`Tunnels::open`] in the person's name (the person's own web session): its records and its password window name no
     /// conversation, and the person's cancel of `attempt` ends it.
     fn open_for_person<'a>(&'a self, ssh_target: &'a str, ssh_port: Option<i64>, remote_host: &'a str, remote_port: u16, name: &'a str, attempt: &'a Attempt) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
+}
+
+/// Opens `kubectl port-forward` tunnels (job-kps7): the application implements it with the knowledge layer, which knows
+/// the contexts of the core, the clusters they are linked to and the workspace rules of a cluster.
+pub trait KubeTunnels: Send + Sync {
+    /// A forward to `kube` for the agent's session `name`. A context that is not linked, a cluster outside the agent's
+    /// workspace the person did not allow, or a `kubectl` that does not start is a `Fail` whose message says what to do.
+    fn open<'a>(&'a self, who: &'a ConversationId, kube: &'a WebKube, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
+
+    /// [`KubeTunnels::open`] for the person's own session; the person's cancel of `attempt` ends it.
+    fn open_for_person<'a>(&'a self, kube: &'a WebKube, name: &'a str, attempt: &'a Attempt) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
+}
+
+/// A service or a pod inside a cluster that a web session reaches through a `kubectl port-forward` the core runs
+/// (`tmux_web_open`'s and `user_web_open`'s `kubernetes`, job-kps7).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebKube {
+    /// The name of a linked kubectl context of the core.
+    pub context: String,
+    /// Its configuration file (`~/.kube/config`), when several files have a context of that name.
+    pub kubeconfig: Option<String>,
+    pub namespace: String,
+    /// The service; exactly one of `service` and `pod`.
+    pub service: Option<String>,
+    pub pod: Option<String>,
+    /// The port of the service or the pod.
+    pub port: u16,
+}
+
+impl WebKube {
+    /// `<namespace>/<service|pod>/<name>:<port>`.
+    pub fn remote(&self) -> String {
+        let (kind, name) = match (&self.service, &self.pod) {
+            (Some(s), _) => ("service", s.as_str()),
+            (None, Some(p)) => ("pod", p.as_str()),
+            (None, None) => ("service", ""),
+        };
+        format!("{}/{kind}/{name}:{}", self.namespace, self.port)
+    }
+
+    /// From the knowledge base's `kubernetes` field of a web entry (`<namespace>/service/<name>:<port>`) and a context.
+    pub fn from_entry(context: &str, entry: &str) -> Option<WebKube> {
+        let (path, port) = entry.rsplit_once(':')?;
+        let mut parts = path.splitn(3, '/');
+        let (namespace, kind, name) = (parts.next()?, parts.next()?, parts.next()?);
+        let port = port.parse::<u16>().ok().filter(|p| *p != 0)?;
+        let mut k = WebKube { context: context.to_string(), namespace: namespace.to_string(), port, ..WebKube::default() };
+        match kind {
+            "service" => k.service = Some(name.to_string()),
+            "pod" => k.pod = Some(name.to_string()),
+            _ => return None,
+        }
+        Some(k)
+    }
+}
+
+/// How a web session reaches its panel when it is not direct.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebThrough {
+    /// An SSH tunnel through an SSH host (`via`, job-vygv).
+    Ssh(WebVia),
+    /// A `kubectl port-forward` the core runs (`kubernetes`, job-kps7).
+    Kubernetes(WebKube),
+}
+
+impl WebThrough {
+    /// As the agent's results and the messages name it.
+    pub fn label(&self) -> String {
+        match self {
+            WebThrough::Ssh(v) => format!("the SSH tunnel through {}", v.label()),
+            WebThrough::Kubernetes(k) => format!("the kubectl port-forward to {} with the context {:?}", k.remote(), k.context),
+        }
+    }
 }
 
 /// The SSH host a web session goes through (`tmux_web_open`'s `via`, `user_web_open`'s `via`).
@@ -133,6 +210,14 @@ mod tests {
         assert_eq!(WebVia::parse("tester@[2001:db8::5]:22").unwrap().target, "tester@2001:db8::5");
         assert_eq!(WebVia::parse("tester@2001:db8::5").unwrap().port, None);
         assert!(WebVia::parse("@host").is_none() && WebVia::parse("tester@").is_none() && WebVia::parse("host:22").is_none());
+    }
+
+    #[test]
+    fn kube_entries() {
+        let k = WebKube::from_entry("k3s-demo", "shop/service/grafana:3000").unwrap();
+        assert_eq!((k.namespace.as_str(), k.service.as_deref(), k.pod.clone(), k.port, k.remote()), ("shop", Some("grafana"), None, 3000, "shop/service/grafana:3000".to_string()));
+        assert_eq!(WebKube::from_entry("c", "shop/pod/web-0:80").unwrap().pod.as_deref(), Some("web-0"));
+        assert!(WebKube::from_entry("c", "shop/deployment/x:80").is_none() && WebKube::from_entry("c", "shop/service/x").is_none() && WebKube::from_entry("c", "shop/service/x:0").is_none());
     }
 
     #[test]

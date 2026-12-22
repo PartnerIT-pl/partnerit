@@ -50,6 +50,7 @@ mod connection;
 mod hook;
 pub mod kube;
 pub mod kube_check;
+pub mod kube_forward;
 mod layer;
 mod reader;
 pub mod local;
@@ -72,6 +73,7 @@ pub use collect::{wrapped_command, Caller, CollectReport, CollectRequest, Collec
 pub use aws::{AwsSetup, LinkedAccountSystem, LinkedProfile, ProfileView, Profiles};
 pub use aws_check::{AccountReport, AccountRequest, ClusterAccount, LinkedAccount, ProfileCheck, ProfileLink};
 pub use kube::{Asker, CommandRun, ContextView, Contexts, KubeSetup, LinkedContext, LinkedSystem};
+pub use kube_forward::{ForwardBy, ForwardRequest, ForwardTarget, PortForward};
 pub use kube_check::{ClusterReport, ClusterRequest, ContextCheck, Decision, LinkRequest, Linked, Undecided};
 pub use reader::LaunchScopes;
 pub use layer::{KnowledgeLayer, NewHostCallback, NewSystemCallback, Options};

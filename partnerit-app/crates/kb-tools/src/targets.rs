@@ -91,7 +91,7 @@ pub(crate) fn state_advice(state: Option<&str>) -> Option<&'static str> {
 }
 
 /// A context whose cluster is not certain must not be used.
-fn unusable(state: Option<&str>) -> bool {
+pub(crate) fn unusable(state: Option<&str>) -> bool {
     matches!(state, Some("moved" | "ambiguous"))
 }
 

@@ -182,7 +182,7 @@ impl Trouble {
 ///
 /// Standard error also carries what a credential plugin printed, for example an address and a code for a login. Only the
 /// line `kubectl` wrote itself is ever kept; the rest is compared with known texts and dropped.
-fn trouble_of(o: &LocalOutput, first: bool) -> Option<Trouble> {
+pub(crate) fn trouble_of(o: &LocalOutput, first: bool) -> Option<Trouble> {
     if o.timed_out {
         return Some(if first { Trouble::NeedsPerson } else { Trouble::Failed("kubectl gave no answer within its time limit".into()) });
     }

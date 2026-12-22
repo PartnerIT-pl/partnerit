@@ -66,6 +66,9 @@ pub mod web_prompts;
 pub mod web_relay;
 #[cfg(unix)]
 pub mod web_tunnel;
+pub mod web_kube;
+#[cfg(all(test, target_os = "linux"))]
+mod web_kube_tests;
 pub mod web_view;
 pub mod workspace_gate;
 pub mod workspaces;
