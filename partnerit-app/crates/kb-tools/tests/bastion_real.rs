@@ -47,9 +47,26 @@ fn env_or(name: &str, default: &str) -> String {
 async fn fetch(port: u16) -> std::io::Result<String> {
     let mut c = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
     c.write_all(b"GET / HTTP/1.0\r\nHost: panel.internal.example.test\r\n\r\n").await?;
-    let mut out = String::new();
-    tokio::time::timeout(Duration::from_secs(30), c.read_to_string(&mut out)).await.map_err(|_| std::io::Error::other("no answer"))??;
-    Ok(out)
+    // Read until the body is complete by its Content-Length, not until the connection ends: a Bastion tunnel does not pass
+    // the server's close on to the local socket (seen in the real run of 2026-12-22), as a browser does not need it either.
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let n = tokio::time::timeout_at(deadline, c.read(&mut buf)).await.map_err(|_| std::io::Error::other("no answer"))??;
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&out);
+        if let Some(head_end) = text.find("\r\n\r\n") {
+            let length = text[..head_end].lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().ok())).flatten();
+            if length.is_some_and(|len| out.len() >= head_end + 4 + len) {
+                break;
+            }
+        }
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// The page through the tunnel, retried while the Bastion host sets up its first connection.
