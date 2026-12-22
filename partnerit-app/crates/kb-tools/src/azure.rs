@@ -169,6 +169,8 @@ pub(crate) fn azure_trouble_of(o: &LocalOutput, first: bool) -> Option<Trouble> 
         "az login --scope",
         "doesn't exist in cloud",
         "No subscription found",
+        // The real text of a subscription that is not in the profile file (a logout, or no access any more).
+        "not found. Check the spelling and casing",
     ]) {
         Trouble::LoginExpired
     } else if has(&["To sign in, use a web browser", "Enter the code", "enter the code"]) {

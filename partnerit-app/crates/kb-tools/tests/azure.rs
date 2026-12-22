@@ -34,7 +34,7 @@ while [ $# -gt 0 ]; do case "$1" in --subscription) s=$2;; esac; shift; done
 how=$(cat "$F/subs/$s" 2>/dev/null)
 denied() { echo "ERROR: (AuthorizationFailed) The client 'alice@example.test' with object id '00000000-0000-4000-8000-000000000abc' does not have authorization to perform action '$1' over scope '/subscriptions/$s' or the scope is invalid." >&2; exit 1; }
 if [ "$a" = "account show" ]; then
-  [ "$how" = loggedout ] && { echo "ERROR: Please run 'az login' to setup account." >&2; exit 1; }
+  [ "$how" = loggedout ] && { echo "ERROR: Subscription '$s' not found. Check the spelling and casing and try again." >&2; exit 1; }
   id=$(cat "$F/subs/$s.account" 2>/dev/null || echo "$s")
   printf '{"id":"%s","name":"Shop Production","tenant":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","state":"Enabled","cloud":"AzureCloud","login":"%s"}' "$id" "$([ "$s" = 11111111-2222-4333-8444-777777777777 ] && echo servicePrincipal || echo user)"
   exit 0

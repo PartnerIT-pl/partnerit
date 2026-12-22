@@ -45,7 +45,7 @@ pub const AZURE_ENV: [(&str, &str); 5] = [
     ("AZURE_CORE_LOGIN_EXPERIENCE_V2", "off"),
 ];
 /// Most subscriptions taken from the file.
-pub const MAX_SUBSCRIPTIONS: usize = 100;
+pub const MAX_SUBSCRIPTIONS: usize = 2000;
 /// Most AKS clusters kept of one subscription.
 pub const MAX_AKS: usize = 50;
 /// Most resource groups or resources kept of one request (the command asks for one more: that one is "incomplete").
@@ -299,6 +299,8 @@ pub fn parse_profile(text: &str) -> Option<(Vec<AzureSubscription>, usize)> {
             login,
         });
     }
+    out.sort_by_key(|s| (!s.default, s.state.as_deref() != Some("Enabled")));
+    // Over the limit, the default one stays and the enabled ones come before the others.
     out.truncate(MAX_SUBSCRIPTIONS);
     Some((out, left_out))
 }
