@@ -92,6 +92,9 @@ struct CertQuestion {
     origin: String,
     fingerprint: Option<String>,
     events: Vec<i64>,
+    /// Asked because the browser's own certificate for the origin differed from the one decided on (job-ppmv): no
+    /// request waits for it, and an acceptance lifts the origin's block.
+    mismatch: bool,
 }
 
 #[derive(Default)]
@@ -107,6 +110,9 @@ pub(crate) struct State {
     certs: HashMap<(String, String), bool>,
     cert_questions: HashMap<u64, CertQuestion>,
     cert_by_key: HashMap<(String, Option<String>), u64>,
+    /// Origins whose page came with another certificate than the one decided on (job-ppmv): their certificate errors
+    /// are refused without a question until the certificate the browser received is accepted.
+    cert_blocked: HashSet<String>,
     auth: HashMap<u64, (String, String)>,
     choosers: HashMap<u64, (String, i64)>,
     downloads: HashMap<String, String>,
@@ -690,6 +696,9 @@ impl WebSession {
             if let Some(fp) = &q.fingerprint {
                 st.certs.insert((q.origin.clone(), fp.clone()), accept);
             }
+            if q.mismatch && accept {
+                st.cert_blocked.remove(&q.origin);
+            }
             q
         };
         for ev in q.events {
@@ -942,12 +951,18 @@ fn handle(ws: &WebSession, ev: Event) {
             let size = p.get("receivedBytes").and_then(Value::as_f64).unwrap_or(0.0) as u64;
             inner.emit(SessionEvent::DownloadFinished { id: guid, completed: state == "completed", path, size });
         }
-        "Security.certificateError" => {
+        // The browser target's event only: with `Security.enable` on the tabs too (for their security state), the browser
+        // reports the same error on the tab's session as well, and it is answered once.
+        "Security.certificateError" if from.is_none() => {
             let event = p.get("eventId").and_then(Value::as_i64).unwrap_or_default();
             let url = str_of(p, "requestURL").to_owned();
             let error = str_of(p, "errorType").to_owned();
             let ws = ws.clone();
             tokio::spawn(async move { certificate_error(ws, event, url, error).await });
+        }
+        "Security.visibleSecurityStateChanged" => {
+            let Some(s) = from else { return };
+            page_security_state(ws, s, p);
         }
         "Page.screencastFrame" => {
             let Some(s) = from else { return };
@@ -1097,6 +1112,9 @@ async fn setup_page(ws: WebSession, target: String, s: String, waiting: bool) {
     ws.inner.emit(SessionEvent::TabOpened { tab: target.clone(), opener, url });
     let after = vec![
         ("Page.enable", json!({})),
+        // The tab's security state carries the certificate the browser itself received for the document
+        // (`page_security_state`, job-ppmv).
+        ("Security.enable", json!({})),
         ("Page.setInterceptFileChooserDialog", json!({"enabled": true})),
         ("Emulation.setDeviceMetricsOverride", json!({"width": w, "height": h, "deviceScaleFactor": ws.inner.dsf, "mobile": false})),
         // A headless page has no window focus; with this it behaves as the focused page (focus events, `:focus`).
@@ -1210,6 +1228,12 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
     let id = inner.id();
     let q = {
         let mut st = inner.st();
+        if st.cert_blocked.contains(&origin) {
+            drop(st);
+            tracing::info!("a certificate error of {origin} refused: its page came with another certificate than the one checked");
+            ws.answer_cert_event(event, false);
+            return;
+        }
         if let Some(fp) = &fingerprint {
             if let Some(accept) = st.certs.get(&(origin.clone(), fp.clone())).copied() {
                 drop(st);
@@ -1225,12 +1249,86 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
             }
         }
         st.cert_by_key.insert(key, id);
-        st.cert_questions.insert(id, CertQuestion { origin: origin.clone(), fingerprint: fingerprint.clone(), events: vec![event] });
+        st.cert_questions.insert(id, CertQuestion { origin: origin.clone(), fingerprint: fingerprint.clone(), events: vec![event], mismatch: false });
         CertificateQuestion { id, url: origin_and_path(&url), origin, error, fingerprint }
     };
     if !inner.emit(SessionEvent::Certificate(q)) {
         let _ = ws.answer_certificate(id, false);
     }
+}
+
+/// The error the question shows when the browser's own certificate differed from the one decided on.
+pub const CERT_DIFFERS_FROM_CHECK: &str = "ERR_CERT_DIFFERS_FROM_CHECK";
+
+/// The SHA-256 fingerprint of the certificate a tab's document came with, from `Security.visibleSecurityStateChanged`,
+/// when the browser loaded it past a certificate error (a certificate the browser trusts was no decision of this
+/// library). `None` otherwise.
+fn received_certificate(p: &Value) -> Option<String> {
+    use base64::Engine;
+    let cs = &p["visibleSecurityState"]["certificateSecurityState"];
+    cs.get("certificateNetworkError").and_then(Value::as_str).filter(|e| !e.is_empty())?;
+    let leaf = cs["certificate"].as_array()?.first()?.as_str()?;
+    let der = base64::engine::general_purpose::STANDARD.decode(leaf).ok()?;
+    Some(crate::tls::fingerprint_der(&der))
+}
+
+/// Whether the certificate the browser received for `origin` is one accepted for it.
+fn received_was_accepted(certs: &HashMap<(String, String), bool>, origin: &str, received: &str) -> bool {
+    certs.get(&(origin.to_owned(), received.to_owned())).copied() == Some(true)
+}
+
+/// A tab's security state changed (job-ppmv, audit finding F-16e218e47e). The decision on a certificate error is made
+/// on the fingerprint of this library's own connection (`tls.rs`), because the browser's error event carries no
+/// certificate, and the protocol shows none before the decision (measured with Chromium 159: `Network.getCertificate`
+/// answers only after the document commits, and then with the first resource of the origin it finds; a DevTools
+/// "continue" leaves no exception in the browser). A server, or someone on the way to it, could give that connection
+/// one certificate and the browser another. So the first moment the browser's own certificate is visible, at the
+/// commit of the tab's document, it is checked against the certificates accepted for the origin. Another one: the tab
+/// is emptied (`about:blank`), the origin's certificate errors are refused from then on, and the person is asked about
+/// the certificate the browser actually received; accepting it lifts the block.
+///
+/// Deliberately weaker than a decision on the browser's own connection, which the protocol does not allow: the request
+/// that brought the document has been sent by then (with the origin's cookies), and only a tab's own document is
+/// checked, not its frames, scripts or background requests.
+fn page_security_state(ws: &WebSession, s: String, p: &Value) {
+    let Some(received) = received_certificate(p) else { return };
+    let ws = ws.clone();
+    tokio::spawn(async move {
+        // A tab's own session (a frame's security state is its tab's).
+        if !ws.inner.st().sessions.get(&s).is_some_and(|ts| !ts.is_frame) {
+            return;
+        }
+        // The committed entry's address (the tab's own record may not have the new address yet).
+        let Ok(h) = ws.inner.conn.call("Page.getNavigationHistory", json!({}), Some(&s)).await else { return };
+        let url = h["currentIndex"].as_u64().and_then(|i| h["entries"].get(i as usize)).map(|e| str_of(e, "url").to_owned()).unwrap_or_default();
+        let Some(origin) = origin_of(&url).filter(|o| o.starts_with("https://")) else { return };
+        let inner = &ws.inner;
+        let id = inner.id();
+        let q = {
+            let mut st = inner.st();
+            if received_was_accepted(&st.certs, &origin, &received) {
+                return;
+            }
+            st.cert_blocked.insert(origin.clone());
+            // The accepted certificates of the origin were decided on this library's connection, which no longer
+            // speaks for the browser's.
+            st.certs.retain(|(o, _), accept| o != &origin || !*accept);
+            let key = (origin.clone(), Some(received.clone()));
+            let asked = st.cert_by_key.get(&key).is_some_and(|q| st.cert_questions.contains_key(q));
+            if !asked {
+                st.cert_by_key.insert(key, id);
+                st.cert_questions.insert(id, CertQuestion { origin: origin.clone(), fingerprint: Some(received.clone()), events: Vec::new(), mismatch: true });
+            }
+            (!asked).then(|| CertificateQuestion { id, url: origin_and_path(&url), origin: origin.clone(), error: CERT_DIFFERS_FROM_CHECK.into(), fingerprint: Some(received.clone()) })
+        };
+        tracing::warn!("the page of {origin} came with another certificate than the one checked; the tab is emptied and the origin's certificate errors refused");
+        inner.conn.post("Page.navigate", json!({"url": "about:blank"}), Some(&s));
+        if let Some(q) = q {
+            if !inner.emit(SessionEvent::Certificate(q)) {
+                let _ = ws.answer_certificate(id, false);
+            }
+        }
+    });
 }
 
 /// Moves a finished download (saved under its id) to its suggested name, made safe and unique.
@@ -1270,5 +1368,29 @@ mod tests {
         assert_eq!(finish_download(d.path(), "g1", "report.txt").unwrap(), d.path().join("report.txt"));
         assert_eq!(finish_download(d.path(), "g2", "report.txt").unwrap(), d.path().join("report (1).txt"));
         assert_eq!(finish_download(d.path(), "g3", "../../etc/passwd").unwrap(), d.path().join("_.._etc_passwd"));
+    }
+
+    #[test]
+    fn the_received_certificate_is_read_only_past_a_certificate_error() {
+        use base64::Engine;
+        let der = b"FAKE certificate bytes";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+        let state = |error: Value| json!({"visibleSecurityState": {"securityState": "insecure-broken", "certificateSecurityState": {"certificate": [b64, "aW50ZXJtZWRpYXRl"], "certificateNetworkError": error}}});
+        assert_eq!(received_certificate(&state(json!("net::ERR_CERT_AUTHORITY_INVALID"))), Some(crate::tls::fingerprint_der(der)));
+        // A trusted certificate, or a page without one: nothing this library decided.
+        assert_eq!(received_certificate(&state(Value::Null)), None);
+        assert_eq!(received_certificate(&state(json!(""))), None);
+        assert_eq!(received_certificate(&json!({"visibleSecurityState": {"securityState": "neutral"}})), None);
+    }
+
+    #[test]
+    fn only_an_accepted_certificate_of_the_same_origin_passes() {
+        let mut certs = HashMap::new();
+        certs.insert(("https://a.test".to_owned(), "AA".to_owned()), true);
+        certs.insert(("https://a.test".to_owned(), "BB".to_owned()), false);
+        assert!(received_was_accepted(&certs, "https://a.test", "AA"));
+        assert!(!received_was_accepted(&certs, "https://a.test", "BB"), "refused");
+        assert!(!received_was_accepted(&certs, "https://a.test", "CC"), "never decided");
+        assert!(!received_was_accepted(&certs, "https://b.test", "AA"), "accepted for another origin");
     }
 }

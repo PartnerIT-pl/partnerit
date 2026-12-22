@@ -442,6 +442,22 @@ fn ssh_askpass_dir() -> PathBuf {
     base.join(format!("pit-ssh-{}", std::process::id()))
 }
 
+/// The directory of one link's local web sessions (profiles, downloads, staged files): a fresh, unpredictable name in
+/// the temporary directory, made with mode 0700 and checked for its owner when the first local browser starts
+/// (`partnerit_web::local::private_root`, job-qir9). It used to be `partnerit-web-local-<pid>/<core>` in the shared
+/// `/tmp`, which another local account could make first. Not `XDG_RUNTIME_DIR` (where `ssh_askpass_dir` puts a
+/// socket): a browser profile and its downloads can be large, and that directory is a small memory file system that
+/// the desktop session's own sockets need. On Windows the temporary directory is already the user's own.
+fn web_local_root() -> PathBuf {
+    let base = std::env::temp_dir();
+    partnerit_web::local::root_in(&base).unwrap_or_else(|e| {
+        // No random source, so no name that another account cannot make first: the empty path, which no directory
+        // can be made at, and the local mode refuses to start (`io_error`).
+        eprintln!("[PartnerIT] no random name for the local web sessions' directory: {e}");
+        PathBuf::new()
+    })
+}
+
 /// The person's desktop, for the programs of a local core.
 fn desktop() -> Option<Box<RawValue>> {
     let mut d = serde_json::Map::new();
@@ -628,8 +644,7 @@ impl Drop for CoreLink {
 impl CoreLink {
     /// The link to the core `core` of the list, reached at `endpoint`; nothing is linked before [`CoreLink::connect`].
     pub fn new(core: &str, endpoint: Endpoint, shared: Arc<Shared>) -> Arc<CoreLink> {
-        // Profiles, downloads and staged files of the local web sessions: a private directory of this window process.
-        let root = std::env::temp_dir().join(format!("partnerit-web-local-{}", std::process::id())).join(core.replace(['/', '\\'], "_"));
+        let root = web_local_root();
         let web = partnerit_web::local::host::WindowHost::new(partnerit_web::local::LocalOptions::new(root));
         Arc::new(CoreLink { core: core.to_string(), endpoint: Mutex::new(endpoint), shared, inner: Mutex::default(), state_changed: tokio::sync::Notify::new(), retry_now: tokio::sync::Notify::new(), web })
     }
@@ -1414,6 +1429,22 @@ mod tests {
         for (kind, queue) in [("ssh_password", Some("ssh")), ("host_key", Some("ssh")), ("su_password", Some("ssh")), ("ssh_notice", Some("ssh_notice")), ("rdp_certificate", Some("rdp")), ("vnc_password", Some("vnc")), ("web_sign_in", Some("web")), ("approval", Some("approvals")), ("session_handover", Some("sessions")), ("workspace_connect", Some("sessions")), ("pairing", None), ("refresh_token", None)] {
             assert_eq!(queue_of(kind), queue, "{kind}");
         }
+    }
+
+    /// job-qir9: the local web sessions' directory is not predictable and becomes this user's private directory.
+    #[test]
+    fn the_local_web_root_is_unpredictable_and_private() {
+        let (a, b) = (web_local_root(), web_local_root());
+        assert_ne!(a, b);
+        assert_eq!(a.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(a.file_name().unwrap().to_string_lossy().starts_with(&format!("partnerit-web-local-{}-", std::process::id())));
+        partnerit_web::local::private_root(&a).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        std::fs::remove_dir(&a).unwrap();
     }
 
     fn open(id: &str, kind: &str) -> Open {

@@ -7,7 +7,9 @@
 //!   fresh profile, its only way out the session's proxy ([`proxy`]): `--proxy-server=http://127.0.0.1:<port>`,
 //!   `--proxy-bypass-list=<-loopback>` (so `localhost` goes to the core too), `--disable-quic`, and
 //!   `--webrtc-ip-handling-policy=disable_non_proxied_udp` together with the profile preference
-//!   `webrtc.ip_handling_policy` (the spike found the plan's `--force-…` spelling ignored).
+//!   `webrtc.ip_handling_policy` (the spike found the plan's `--force-…` spelling ignored). A managed browser policy
+//!   takes priority over switches and preferences, so before the core gets the browser the window checks what it
+//!   actually does ([`egress`]) and refuses the session when it goes past the proxy.
 //! - [`Bridge`]: the browser's pipe on one side, the core's stream on the other (`relay.open {target: "cdp"}`, attached
 //!   and detached as the link comes and goes). From the core only what the gate passes reaches the pipe
 //!   ([`gate`]); a refused command is answered with an error at once. From the browser everything is forwarded but
@@ -19,6 +21,7 @@
 //! - The link's side ([`host`]): the core asks the window to start a browser (the window's own link question
 //!   [`host::BROWSER_QUESTION`]); the window opens the streams.
 
+pub mod egress;
 pub mod gate;
 pub mod host;
 pub mod proxy;
@@ -29,7 +32,7 @@ use crate::framing::{encode, Framer};
 use gate::{EventAction, Gate, WINDOW_IDS};
 use proxy::{Credential, LocalProxy, Opener};
 use serde_json::{json, Value};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -61,8 +64,8 @@ pub fn local_preferences() -> String {
 pub struct LocalOptions {
     /// A configured browser; `None` finds one.
     pub executable: Option<PathBuf>,
-    /// The window's directory for local sessions (made with mode 0700): profiles under `profiles/`, each session's
-    /// downloads and staged files under `sessions/<token>/`.
+    /// The window's directory for local sessions ([`root_in`], made and checked by [`private_root`]): profiles under
+    /// `profiles/`, each session's downloads and staged files under `sessions/<token>/`.
     pub root: PathBuf,
     /// Headless: only the test window. The person's window shows the browser.
     pub headless: bool,
@@ -84,6 +87,8 @@ struct BridgeState {
     /// The proxy challenges already answered (a second challenge of the same request is cancelled, not looped).
     answered: HashSet<String>,
     ended: bool,
+    /// The window's own calls that wait for their answers ([`Bridge::window_call`]).
+    waiting: HashMap<u64, tokio::sync::oneshot::Sender<Value>>,
 }
 
 /// The browser's pipe and the core's stream of one session.
@@ -107,7 +112,7 @@ fn record(v: &Value) -> Vec<u8> {
 impl Bridge {
     fn new(gate: Gate, credential: Arc<Credential>, to_pipe: std::sync::mpsc::Sender<Vec<u8>>) -> Arc<Bridge> {
         Arc::new(Bridge {
-            st: Mutex::new(BridgeState { out: None, generation: 0, held: VecDeque::new(), held_bytes: 0, answered: HashSet::new(), ended: false }),
+            st: Mutex::new(BridgeState { out: None, generation: 0, held: VecDeque::new(), held_bytes: 0, answered: HashSet::new(), ended: false, waiting: HashMap::new() }),
             to_pipe: Mutex::new(Some(to_pipe)),
             gate,
             credential,
@@ -169,14 +174,42 @@ impl Bridge {
     }
 
     fn own_call(&self, method: &str, params: Value, session: Option<&str>) {
+        let id = self.own_id();
+        self.send_own(id, method, params, session);
+    }
+
+    fn own_id(&self) -> u64 {
         // Within the window's range: [WINDOW_IDS, i32::MAX] (gate.rs).
         let n = self.next_id.fetch_add(1, Ordering::Relaxed) - WINDOW_IDS;
-        let id = WINDOW_IDS + n % (i32::MAX as u64 - WINDOW_IDS + 1);
+        WINDOW_IDS + n % (i32::MAX as u64 - WINDOW_IDS + 1)
+    }
+
+    fn send_own(&self, id: u64, method: &str, params: Value, session: Option<&str>) {
         let mut m = json!({"id": id, "method": method, "params": params});
         if let Some(s) = session {
             m["sessionId"] = json!(s);
         }
         self.to_browser(&m);
+    }
+
+    /// A window's own call on the browser target that waits for its answer (at most 10 s); `None` without one. The
+    /// answer, like every answer to the window's calls, never reaches the core.
+    pub async fn window_call(&self, method: &str, params: Value) -> Option<Value> {
+        let id = self.own_id();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        lock(&self.st).waiting.insert(id, tx);
+        self.send_own(id, method, params, None);
+        let r = tokio::time::timeout(std::time::Duration::from_secs(10), rx).await.ok().and_then(|r| r.ok());
+        lock(&self.st).waiting.remove(&id);
+        r
+    }
+
+    /// Drops what the browser said before the core's first stream (the launch check's answers never get here; this is
+    /// for anything else the check made it say).
+    fn forget_held(&self) {
+        let mut st = lock(&self.st);
+        st.held.clear();
+        st.held_bytes = 0;
     }
 
     fn to_core(&self, mut rec: Vec<u8>, droppable: bool) {
@@ -238,7 +271,10 @@ impl Bridge {
     /// A record from the browser's pipe.
     fn from_browser(&self, raw: Vec<u8>) {
         let Ok(msg) = serde_json::from_slice::<Value>(&raw) else { return };
-        if msg.get("id").and_then(Value::as_u64).is_some_and(|id| id >= WINDOW_IDS) {
+        if let Some(id) = msg.get("id").and_then(Value::as_u64).filter(|id| *id >= WINDOW_IDS) {
+            if let Some(tx) = lock(&self.st).waiting.remove(&id) {
+                let _ = tx.send(msg);
+            }
             return;
         }
         match gate::on_event(&msg) {
@@ -281,6 +317,57 @@ impl std::fmt::Debug for LocalBrowser {
     }
 }
 
+/// A fresh path for the directory of one link's local sessions under `base`: `partnerit-web-local-<pid>-<random>`.
+/// The random part keeps another local account from making the directory first (job-qir9, audit finding
+/// F-07c9922d2f: the name used to be predictable from the process id); [`private_root`] makes it.
+pub fn root_in(base: &Path) -> std::io::Result<PathBuf> {
+    let mut b = [0u8; 12];
+    getrandom::fill(&mut b).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let r: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    Ok(base.join(format!("partnerit-web-local-{}-{r}", std::process::id())))
+}
+
+/// Makes `root` (its parent must exist) a directory only this user may open, or checks that it already is one (job-qir9):
+/// on Unix made with mode 0700, and an existing one must be a real directory (not a link) of this user with no access
+/// for others; anything else is refused, as the askpass directory is (`crates/ssh/src/askpass.rs`). Everything of the
+/// local sessions (profiles, downloads, staged uploads) lives below it, so its subdirectories need no check of their own.
+pub fn private_root(root: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        match std::fs::DirBuilder::new().mode(0o700).create(root) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        let m = std::fs::symlink_metadata(root)?;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        if !m.is_dir() || m.uid() != me || m.mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{} is not a private directory of this user (owner {}, mode {:o})", root.display(), m.uid(), m.mode() & 0o7777),
+            ));
+        }
+    }
+    // Windows: the base is the per-user temporary directory inside the user's profile, whose access list lets no other
+    // standard account in, and a new directory inherits it (as the askpass directory does, `crates/ssh/src/askpass.rs`);
+    // an existing one must be a real directory, not a link or a junction (`is_symlink` covers both).
+    #[cfg(not(unix))]
+    {
+        match std::fs::create_dir(root) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        let m = std::fs::symlink_metadata(root)?;
+        if !m.is_dir() || m.file_type().is_symlink() {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("{} is not a directory of its own", root.display())));
+        }
+    }
+    Ok(())
+}
+
 fn private_dir(p: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(p)?;
     #[cfg(unix)]
@@ -299,11 +386,16 @@ impl LocalBrowser {
             return Err(WebError::LaunchFailed("bad session token".into()));
         }
         let io = |e: std::io::Error| WebError::Io(e.to_string());
+        private_root(&opts.root).map_err(|e| {
+            tracing::warn!("the local browser's directory is refused: {e}");
+            io(e)
+        })?;
         let dir = opts.root.join("sessions").join(token);
         private_dir(&dir.join("downloads")).map_err(io)?;
         private_dir(&dir.join("staging")).map_err(io)?;
         let credential = Arc::new(Credential::random().map_err(io)?);
-        let proxy = LocalProxy::start(credential.clone(), opener).await.map_err(io)?;
+        let check = egress::ProxyCheck::start().await.map_err(io)?;
+        let proxy = LocalProxy::start_checked(credential.clone(), opener, Some(check.clone())).await.map_err(io)?;
         let mut launch = LaunchOptions::new(opts.root.join("profiles"));
         launch.executable = opts.executable.clone();
         let mut extra = local_switches(proxy.port());
@@ -355,7 +447,7 @@ impl LocalBrowser {
             let _ = exited.wait_for(|e| *e).await;
             watcher.end();
         });
-        Ok(Arc::new(LocalBrowser {
+        let lb = Arc::new(LocalBrowser {
             session: session.to_string(),
             token: token.to_string(),
             exe: started.exe,
@@ -365,7 +457,15 @@ impl LocalBrowser {
             bridge,
             _proxy: proxy,
             staged: AtomicU64::new(0),
-        }))
+        });
+        // Before the core gets the browser: does it really go out only through the proxy (job-as27)?
+        if let Err(why) = egress::run(&lb.bridge, &check).await {
+            tracing::warn!("the local browser does not keep to PartnerIT's proxy, so the session is refused (a managed browser policy may set its proxy or WebRTC): {why}");
+            lb.close();
+            return Err(WebError::LaunchFailed(format!("the browser does not use PartnerIT's proxy: {why}")));
+        }
+        lb.bridge.forget_held();
+        Ok(lb)
     }
 
     pub fn session(&self) -> &str {
@@ -494,6 +594,41 @@ mod tests {
         b.from_core(g, br#"{"partnerit":{"remove_download":"g-1"}}"#);
         assert!(!d.path().join("downloads/g-1").exists());
         assert!(pipe.try_recv().is_err(), "a control record never reaches the browser");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_root_is_private_and_a_foreign_one_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tempfile::tempdir().unwrap();
+        let (a, b) = (root_in(base.path()).unwrap(), root_in(base.path()).unwrap());
+        assert_ne!(a, b, "the name is not predictable");
+        assert!(a.file_name().unwrap().to_str().unwrap().starts_with(&format!("partnerit-web-local-{}-", std::process::id())));
+        private_root(&a).unwrap();
+        assert_eq!(std::fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o700);
+        private_root(&a).expect("this user's own private directory, again");
+        // Made by someone else beforehand: open to others, or a link to elsewhere.
+        std::fs::create_dir(&b).unwrap();
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(private_root(&b).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        let link = base.path().join("link");
+        std::os::unix::fs::symlink(&a, &link).unwrap();
+        assert_eq!(private_root(&link).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(private_root(&base.path().join("missing/parent")).is_err(), "only the last directory is made");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_does_not_start_in_a_foreign_root() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("squatted");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let opener: Opener = Arc::new(|_, _| Box::pin(async { Err(proxy::OpenError::Refused("test".into())) }));
+        let e = LocalBrowser::start(&LocalOptions::new(&root), "s", "t1", opener).await.unwrap_err();
+        assert_eq!(e.code(), "io_error", "{e}");
+        assert!(!root.join("sessions").exists() && !root.join("profiles").exists(), "nothing was made in it");
     }
 
     #[test]

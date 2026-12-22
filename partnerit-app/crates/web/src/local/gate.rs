@@ -4,7 +4,7 @@
 //! An allow-list of method names alone would let the core read the workstation's files (`Page.navigate file://…`,
 //! `DOM.setFileInputFiles` with a workstation path, `Target.createTarget file://…`), so five methods also have
 //! parameter rules:
-//! - `Page.navigate`: only `http` and `https` URLs with a host;
+//! - `Page.navigate`: only `http` and `https` URLs with a host, and `about:blank`;
 //! - `Target.createTarget`: only `about:blank`;
 //! - `Fetch.continueRequest`: only `requestId` (a rewritten URL, method, body or headers would bypass the
 //!   navigation hold's approval);
@@ -95,6 +95,7 @@ pub const EVENTS: &[&str] = &[
     "Page.loadEventFired",
     "Page.screencastFrame",
     "Security.certificateError",
+    "Security.visibleSecurityStateChanged",
     "Target.attachedToTarget",
     "Target.detachedFromTarget",
     "Target.targetCrashed",
@@ -166,8 +167,10 @@ impl Gate {
         let str_of = |p: &serde_json::Map<String, Value>, k: &str| p.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
         match method {
             "Page.navigate" => {
-                if !url_allowed(&str_of(&params, "url"), false) {
-                    return refuse("only http and https addresses are navigated to");
+                // `about:blank` too: the session empties a tab whose page came with another certificate than the one
+                // checked (job-ppmv).
+                if !url_allowed(&str_of(&params, "url"), true) {
+                    return refuse("only http and https addresses and about:blank are navigated to");
                 }
             }
             "Target.createTarget" => {
@@ -298,12 +301,12 @@ mod tests {
     }
 
     #[test]
-    fn navigations_take_only_http_and_https() {
+    fn navigations_take_only_http_https_and_about_blank() {
         let (_d, g) = gate();
-        for url in ["file:///etc/passwd", "chrome://settings", "chrome-untrusted://x", "devtools://devtools", "view-source:http://a.test/", "javascript:alert(1)", "data:text/html,x", "blob:http://a.test/1", "ftp://a.test/", "", " http://a.test/", "http://", "about:blank", "http:///x"] {
+        for url in ["file:///etc/passwd", "chrome://settings", "chrome-untrusted://x", "devtools://devtools", "view-source:http://a.test/", "javascript:alert(1)", "data:text/html,x", "blob:http://a.test/1", "ftp://a.test/", "", " http://a.test/", "http://", "about:blank#x", "about:srcdoc", "http:///x"] {
             assert!(g.check(&cmd("Page.navigate", json!({"url": url}))).is_err(), "{url:?}");
         }
-        for url in ["http://a.test/", "https://a.test:8443/x?y#z", "HTTPS://A.TEST/"] {
+        for url in ["http://a.test/", "https://a.test:8443/x?y#z", "HTTPS://A.TEST/", "about:blank"] {
             assert!(g.check(&cmd("Page.navigate", json!({"url": url}))).is_ok(), "{url:?}");
         }
         assert!(g.check(&cmd("Target.createTarget", json!({"url": "file:///etc/passwd"}))).is_err());

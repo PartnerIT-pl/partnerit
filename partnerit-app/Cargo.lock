@@ -5073,6 +5073,7 @@ dependencies = [
  "httparse",
  "libc",
  "partnerit-link",
+ "rcgen",
  "rustls",
  "serde",
  "serde_json",

@@ -56,12 +56,16 @@ pub fn fetch_fingerprint(host: &str, port: u16, timeout: Duration) -> Result<Str
     // The application's one provider (job-yd4.5 (3); this was `ring`, deprecated in rustls 0.23.48).
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let rec = Arc::new(Recorder { provider: provider.clone(), seen: Mutex::new(None) });
-    let config = rustls::ClientConfig::builder_with_provider(provider)
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
         .dangerous()
         .with_custom_certificate_verifier(rec.clone())
         .with_no_client_auth();
+    // The protocols the browser offers (job-ppmv): without them a server could tell this connection from the browser's
+    // by the missing ALPN alone and give the two different certificates. Other differences of the handshake remain;
+    // the session checks the certificate the browser received when its page commits (`session.rs`).
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let name = ServerName::try_from(host.to_owned()).map_err(|e| e.to_string())?;
     let mut conn = rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?;
     // Every address of the name in turn, as the browser does (`localhost` gives `::1` first, and a server may listen

@@ -115,3 +115,40 @@ async fn a_local_browser_opens_a_page_through_its_relays() {
     let _ = ws.close().await;
     lb.close();
 }
+
+/// job-as27's check (audit finding F-836534da7c): a browser whose settings send its connections past the session's
+/// proxy is refused before the core gets it. A managed browser policy cannot be set in a test, so later switches,
+/// which take priority over the local mode's own the way a policy does, stand in for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_browser_that_bypasses_its_proxy_is_refused() {
+    if find_browser(None).is_err() {
+        eprintln!("SKIPPED: no Chromium-family browser is installed");
+        return;
+    }
+    for (what, switch) in [
+        ("no proxy at all", "--no-proxy-server"),
+        ("loopback past the proxy", "--proxy-bypass-list=127.0.0.1"),
+        ("WebRTC over UDP", "--webrtc-ip-handling-policy=default_public_and_private_interfaces"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let seen = opened.clone();
+        let opener: Opener = Arc::new(move |host: String, p: u16| {
+            let seen = seen.clone();
+            Box::pin(async move {
+                seen.lock().unwrap().push(format!("{host}:{p}"));
+                Err::<Box<dyn Upstream>, _>(OpenError::Refused("the check needs no relay".into()))
+            })
+        });
+        let mut opts = LocalOptions::new(root.path().join("window"));
+        opts.headless = true;
+        opts.extra_switches = vec!["--no-sandbox".into(), switch.into()];
+        let started = std::time::Instant::now();
+        let r = LocalBrowser::start(&opts, "ai-web-local", "w1", opener).await;
+        let e = r.expect_err(what);
+        assert_eq!(e.code(), "launch_failed", "{what}: {e}");
+        assert!(e.to_string().contains("proxy"), "{what}: {e}");
+        eprintln!("{what}: refused after {:?}: {e}", started.elapsed());
+        assert!(opened.lock().unwrap().is_empty(), "{what}: the check opened relays: {:?}", opened.lock().unwrap());
+    }
+}

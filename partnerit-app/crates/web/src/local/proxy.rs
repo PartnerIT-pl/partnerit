@@ -19,6 +19,7 @@
 //! - **Refusals.** A relay the core refuses (the relay rule) is answered `403`, one it cannot open `502`, a request the
 //!   proxy cannot read `400`; each with a short fixed body and no text of the request.
 
+use super::egress::ProxyCheck;
 use base64::Engine;
 use std::future::Future;
 use std::io;
@@ -94,6 +95,11 @@ pub struct LocalProxy {
 impl LocalProxy {
     /// Starts the proxy on `127.0.0.1` at a port the system chooses.
     pub async fn start(credential: Arc<Credential>, opener: Opener) -> io::Result<LocalProxy> {
+        LocalProxy::start_checked(credential, opener, None).await
+    }
+
+    /// [`LocalProxy::start`] that also answers the pages of the launch check ([`super::egress`]) while it runs.
+    pub async fn start_checked(credential: Arc<Credential>, opener: Opener, check: Option<Arc<ProxyCheck>>) -> io::Result<LocalProxy> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
         let task = tokio::spawn(async move {
@@ -102,10 +108,10 @@ impl LocalProxy {
                 tokio::select! {
                     a = listener.accept() => match a {
                         Ok((s, _)) => {
-                            let (c, o) = (credential.clone(), opener.clone());
+                            let (c, o, k) = (credential.clone(), opener.clone(), check.clone());
                             conns.spawn(async move {
                                 let _ = s.set_nodelay(true);
-                                serve(s, &c, &o).await
+                                serve(s, &c, &o, k.as_deref()).await
                             });
                         }
                         Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
@@ -360,7 +366,7 @@ fn open_failure(e: &OpenError) -> Vec<u8> {
 }
 
 /// One connection of the browser to the proxy.
-async fn serve(client: TcpStream, credential: &Credential, opener: &Opener) {
+async fn serve(client: TcpStream, credential: &Credential, opener: &Opener, check: Option<&ProxyCheck>) {
     let (cr, mut cw) = client.into_split();
     let mut cr = Buffered::new(cr);
     // The relay stream kept for the next request to the same authority.
@@ -374,6 +380,11 @@ async fn serve(client: TcpStream, credential: &Credential, opener: &Opener) {
             let _ = cw.write_all(&response("400 Bad Request", "", "")).await;
             return;
         };
+        // The launch check's pages are answered here, without the credential and without a relay ([`super::egress`]).
+        if let Some(answer) = check.and_then(|c| c.answer(&head.method, &head.target)) {
+            let _ = cw.write_all(&answer).await;
+            return;
+        }
         if !head.get("proxy-authorization").is_some_and(|v| credential.matches(v)) {
             let _ = cw.write_all(&auth_required()).await;
             return;

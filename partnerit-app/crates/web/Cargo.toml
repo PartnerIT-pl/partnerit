@@ -49,3 +49,6 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 tokio = { version = "=1.54.1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "process"] }
 tempfile = "=3.27.0"
+# The certificates of the split-certificate server in `tests/certificate_binding.rs`, made in the test (the version and
+# features `crates/rdp` already uses).
+rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "aws_lc_rs"] }

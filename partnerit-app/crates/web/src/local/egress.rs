@@ -1,0 +1,298 @@
+//! The launch check of a local browser's way out (job-as27, audit finding F-836534da7c): before the core gets the
+//! browser, the window checks that the browser really sends its connections through the session's proxy and keeps
+//! WebRTC off the workstation's own network, and refuses the session when it does not.
+//!
+//! The switches of the local mode (`--proxy-server`, `--proxy-bypass-list=<-loopback>`,
+//! `--webrtc-ip-handling-policy`) are only one source of the browser's settings: a managed browser policy (`ProxyMode`,
+//! `ProxySettings`, `WebRtcIPHandlingPolicy`, set by an administrator for the workstation's Chrome, Chromium or Edge)
+//! takes priority over them, and the browser then connects from the workstation itself, past the core's relay rule.
+//! Reading the policies would mean one place per browser and system (files, the registry, the cloud); the check
+//! instead watches what the browser does:
+//!
+//! 1. a background tab opens `http://partnerit-proxy-check.invalid/<token>/name` (a reserved name that never
+//!    resolves): only the proxy can answer it, and it does so itself, without relaying;
+//! 2. the page served there gathers WebRTC candidates without any server and reports how many are UDP ones (the
+//!    switch's policy gathers none; a browser that may use UDP directly gathers the workstation's host candidate);
+//! 3. a second tab opens `http://127.0.0.1:<port>/<token>/loopback`, where `<port>` is a listener of the window: the
+//!    proxy answers it when the browser sends loopback through the proxy, the listener sees it when the browser
+//!    connects directly.
+//!
+//! The browser passes when the proxy saw both pages, the report says no UDP candidate, and the listener saw nothing.
+//! Anything else (a direct connection, a UDP candidate, or no answer within [`CHECK_TIMEOUT`]) ends the launch with
+//! `launch_failed`. The token is random per launch; requests without it are answered `404` and recorded nowhere.
+//!
+//! Limits: the check covers a policy that sends everything, or loopback, directly; a PAC script that sends only some
+//! other names or networks directly (for example the company's own) is not seen. It guards against a mistake in the
+//! workstation's setup, not against a hostile program; it is no security boundary.
+
+use super::proxy::absolute_http;
+use super::Bridge;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+
+/// The reserved name of the check's first page (RFC 6761: `.invalid` never resolves).
+pub const CHECK_HOST: &str = "partnerit-proxy-check.invalid";
+
+/// How long the browser has to load the check's pages.
+pub const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// What the check has seen so far.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Seen {
+    /// The first page came through the proxy.
+    pub name: bool,
+    /// The loopback page came through the proxy.
+    pub loopback: bool,
+    /// The WebRTC report: the number of UDP candidates.
+    pub udp: Option<u32>,
+    /// The browser connected to the window's listener directly.
+    pub direct: bool,
+}
+
+impl Seen {
+    /// `Some(Ok)` when the browser passed, `Some(Err(why))` when it failed, `None` while undecided.
+    pub fn verdict(&self) -> Option<Result<(), String>> {
+        if self.direct {
+            return Some(Err("the browser connected to 127.0.0.1 directly, not through PartnerIT's proxy".into()));
+        }
+        if let Some(n) = self.udp.filter(|n| *n > 0) {
+            return Some(Err(format!("the browser may use WebRTC over UDP directly ({n} UDP candidate(s))")));
+        }
+        (self.name && self.loopback && self.udp == Some(0)).then_some(Ok(()))
+    }
+}
+
+/// The check of one launch: the proxy answers its pages, the window's listener catches direct connections.
+pub struct ProxyCheck {
+    token: String,
+    port: u16,
+    active: AtomicBool,
+    seen: watch::Sender<Seen>,
+    listener: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl std::fmt::Debug for ProxyCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxyCheck").field("port", &self.port).finish()
+    }
+}
+
+/// The check page: gathers WebRTC candidates without a server (at most 3 s) and reports the UDP ones.
+fn page(token: &str) -> String {
+    format!(
+        "<!doctype html><title>PartnerIT</title><script>(async()=>{{let udp=0;try{{const pc=new RTCPeerConnection({{iceServers:[]}});\
+         pc.createDataChannel('c');pc.onicecandidate=e=>{{if(e.candidate&&/ udp /i.test(e.candidate.candidate||''))udp++}};\
+         await pc.setLocalDescription(await pc.createOffer());await new Promise(r=>{{const t=setTimeout(r,3000);\
+         pc.onicegatheringstatechange=()=>{{if(pc.iceGatheringState==='complete'){{clearTimeout(t);r()}}}}}});pc.close()}}catch(e){{}}\
+         fetch('/{token}/webrtc?udp='+udp,{{cache:'no-store'}})}})()</script>"
+    )
+}
+
+fn reply(status: &str, content_type: &str, body: &str) -> Vec<u8> {
+    format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+}
+
+impl ProxyCheck {
+    /// A new check with a random token and the window's listener on `127.0.0.1`.
+    pub async fn start() -> std::io::Result<Arc<ProxyCheck>> {
+        let mut b = [0u8; 16];
+        getrandom::fill(&mut b).map_err(|e| std::io::Error::other(e.to_string()))?;
+        let token: String = b.iter().map(|x| format!("{x:02x}")).collect();
+        let l = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = l.local_addr()?.port();
+        let check = Arc::new(ProxyCheck { token, port, active: AtomicBool::new(true), seen: watch::channel(Seen::default()).0, listener: Mutex::new(None) });
+        let weak = Arc::downgrade(&check);
+        let task = tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let weak = weak.clone();
+                tokio::spawn(async move {
+                    let mut got = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    let read = tokio::time::timeout(Duration::from_secs(5), async {
+                        while !got.windows(4).any(|w| w == b"\r\n\r\n") && got.len() < 16 * 1024 {
+                            match s.read(&mut buf).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => got.extend_from_slice(&buf[..n]),
+                            }
+                        }
+                    });
+                    let _ = read.await;
+                    let Some(c) = weak.upgrade() else { return };
+                    // Only the browser knows the token: another program that happens to connect proves nothing.
+                    if c.active.load(Ordering::SeqCst) && String::from_utf8_lossy(&got).contains(&c.token) {
+                        c.seen.send_modify(|s| s.direct = true);
+                    }
+                    let _ = s.write_all(&reply("404 Not Found", "text/plain", "")).await;
+                });
+            }
+        });
+        *check.listener.lock().unwrap_or_else(|p| p.into_inner()) = Some(task);
+        Ok(check)
+    }
+
+    /// The URLs the browser opens: the first page and the loopback page.
+    pub fn urls(&self) -> [String; 2] {
+        [format!("http://{CHECK_HOST}/{}/name", self.token), format!("http://127.0.0.1:{}/{}/loopback", self.port, self.token)]
+    }
+
+    /// The proxy's answer to a request for one of the check's pages, before its credential is asked for (the browser
+    /// has no answer to the proxy's challenge yet: the core enables that later). `None`: not the check's.
+    pub fn answer(&self, method: &str, target: &str) -> Option<Vec<u8>> {
+        if !self.active.load(Ordering::SeqCst) || method.eq_ignore_ascii_case("CONNECT") {
+            return None;
+        }
+        let ((host, port), path) = absolute_http(target)?;
+        let mine = format!("/{}/", self.token);
+        if host == CHECK_HOST && port == 80 {
+            let Some(rest) = path.strip_prefix(&mine) else { return Some(reply("404 Not Found", "text/plain", "")) };
+            if rest == "name" {
+                self.seen.send_modify(|s| s.name = true);
+                return Some(reply("200 OK", "text/html; charset=utf-8", &page(&self.token)));
+            }
+            if let Some(n) = rest.strip_prefix("webrtc?udp=").and_then(|n| n.parse::<u32>().ok()) {
+                self.seen.send_modify(|s| s.udp = Some(n));
+                return Some(reply("204 No Content", "text/plain", ""));
+            }
+            return Some(reply("404 Not Found", "text/plain", ""));
+        }
+        if host == "127.0.0.1" && port == self.port {
+            if path.strip_prefix(&mine) == Some("loopback") {
+                self.seen.send_modify(|s| s.loopback = true);
+                return Some(reply("200 OK", "text/html; charset=utf-8", "<!doctype html><title>PartnerIT</title>"));
+            }
+            return Some(reply("404 Not Found", "text/plain", ""));
+        }
+        None
+    }
+
+    /// Waits for the verdict, at most `within`.
+    pub async fn verdict(&self, within: Duration) -> Result<(), String> {
+        let mut rx = self.seen.subscribe();
+        let decided = tokio::time::timeout(within, async { rx.wait_for(|s| s.verdict().is_some()).await.map(|s| s.clone()) }).await;
+        match decided {
+            Ok(Ok(s)) => s.verdict().expect("decided"),
+            Ok(Err(_)) => Err("the check ended".into()),
+            Err(_) => {
+                let s = self.seen.borrow().clone();
+                Err(format!(
+                    "the browser did not load the check pages through PartnerIT's proxy within {} s (first page {}, loopback page {}, WebRTC report {})",
+                    within.as_secs(),
+                    if s.name { "seen" } else { "not seen" },
+                    if s.loopback { "seen" } else { "not seen" },
+                    if s.udp.is_some() { "seen" } else { "not seen" }
+                ))
+            }
+        }
+    }
+
+    /// Ends the check: the proxy forgets its pages and the listener closes.
+    pub fn finish(&self) {
+        self.active.store(false, Ordering::SeqCst);
+        if let Some(t) = self.listener.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            t.abort();
+        }
+    }
+}
+
+impl Drop for ProxyCheck {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+/// Runs the check on a started browser through the window's own calls on its pipe; the tabs it opened are closed and
+/// gone before it returns.
+pub async fn run(bridge: &Bridge, check: &ProxyCheck) -> Result<(), String> {
+    let mut targets = Vec::new();
+    for url in check.urls() {
+        // An ordinary background tab, which the person's browser window shows for a moment. Not a hidden one
+        // (`hidden: true`): measured with Chromium 159, a hidden tab does not get the browser's WebRTC setting and
+        // reports a UDP candidate with the switch in place, so it would check something other than the session's tabs.
+        match bridge.window_call("Target.createTarget", serde_json::json!({"url": url, "background": true})).await {
+            Some(r) if r["result"]["targetId"].is_string() => targets.push(r["result"]["targetId"].clone()),
+            Some(r) => return Err(format!("the browser did not open the check's tab: {}", r["error"])),
+            None => return Err("the browser did not answer".into()),
+        }
+    }
+    let verdict = check.verdict(CHECK_TIMEOUT).await;
+    check.finish();
+    for t in &targets {
+        let _ = bridge.window_call("Target.closeTarget", serde_json::json!({"targetId": t})).await;
+    }
+    // A tab still listed when the core turns auto-attach on would be taken for the session's first tab (as in
+    // `session.rs`, `client_hints`): wait, briefly, until the check's tabs are gone.
+    let until = std::time::Instant::now() + Duration::from_secs(3);
+    while std::time::Instant::now() < until {
+        let Some(r) = bridge.window_call("Target.getTargets", serde_json::json!({})).await else { break };
+        let listed = r["result"]["targetInfos"].as_array().is_some_and(|l| l.iter().any(|i| targets.contains(&i["targetId"])));
+        if !listed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    verdict
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_proxy_answers_only_the_check_pages_with_the_token() {
+        let c = ProxyCheck::start().await.unwrap();
+        let [name, loopback] = c.urls();
+        assert!(c.answer("CONNECT", &format!("{CHECK_HOST}:443")).is_none());
+        assert!(c.answer("GET", "http://example.test/").is_none(), "other targets go the usual way");
+        let other = String::from_utf8(c.answer("GET", &format!("http://{CHECK_HOST}/wrong/name")).unwrap()).unwrap();
+        assert!(other.starts_with("HTTP/1.1 404"), "{other}");
+        assert!(String::from_utf8(c.answer("GET", &format!("http://{CHECK_HOST}/favicon.ico")).unwrap()).unwrap().starts_with("HTTP/1.1 404"), "the reserved name is never relayed");
+        assert_eq!(c.seen.borrow().clone(), Seen::default());
+        let p = String::from_utf8(c.answer("GET", &name).unwrap()).unwrap();
+        assert!(p.starts_with("HTTP/1.1 200") && p.contains("RTCPeerConnection"), "{p}");
+        assert!(c.answer("GET", &loopback).is_some());
+        assert_eq!(c.seen.borrow().verdict(), None, "no WebRTC report yet");
+        let token = name.split('/').nth(3).unwrap().to_string();
+        c.answer("GET", &format!("http://{CHECK_HOST}/{token}/webrtc?udp=0"));
+        assert_eq!(c.verdict(Duration::from_secs(1)).await, Ok(()));
+        c.finish();
+        assert!(c.answer("GET", &name).is_none(), "after the check the proxy treats the name as any other");
+    }
+
+    #[tokio::test]
+    async fn a_direct_connection_or_a_udp_candidate_fails() {
+        let c = ProxyCheck::start().await.unwrap();
+        let [_, loopback] = c.urls();
+        // A program without the token proves nothing.
+        let port = c.port;
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+        let mut sink = Vec::new();
+        let _ = s.read_to_end(&mut sink).await;
+        assert!(!c.seen.borrow().direct);
+        // The browser connecting directly does.
+        let path = loopback.split_once(&format!(":{port}")).unwrap().1.to_string();
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes()).await.unwrap();
+        let _ = s.read_to_end(&mut sink).await;
+        let v = c.verdict(Duration::from_secs(2)).await;
+        assert!(v.as_ref().is_err_and(|e| e.contains("directly")), "{v:?}");
+
+        let c = ProxyCheck::start().await.unwrap();
+        let [name, _] = c.urls();
+        let token = name.split('/').nth(3).unwrap().to_string();
+        c.answer("GET", &format!("http://{CHECK_HOST}/{token}/webrtc?udp=2"));
+        let v = c.verdict(Duration::from_secs(1)).await;
+        assert!(v.as_ref().is_err_and(|e| e.contains("UDP")), "{v:?}");
+    }
+
+    #[tokio::test]
+    async fn no_answer_is_a_failure() {
+        let c = ProxyCheck::start().await.unwrap();
+        let v = c.verdict(Duration::from_millis(200)).await;
+        assert!(v.as_ref().is_err_and(|e| e.contains("not seen")), "{v:?}");
+    }
+}

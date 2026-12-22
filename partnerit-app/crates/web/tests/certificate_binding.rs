@@ -1,0 +1,212 @@
+//! job-ppmv (audit finding F-16e218e47e): a certificate decision made on this library's own connection must not let
+//! the browser keep a page that came with another certificate. The test's HTTPS server gives the library's connection
+//! one certificate and the browser another, told apart by the GREASE cipher suites (RFC 8701) that Chromium offers and
+//! rustls does not: one way a server, or someone on the way to it, can tell the two connections apart.
+//!
+//! Needs an installed Chromium-family browser (skipped without one); no container. The certificates are made here.
+
+use partnerit_web::*;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::sign::CertifiedKey;
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::Notify;
+
+const WAIT: Duration = Duration::from_secs(20);
+
+struct Cert {
+    key: Arc<CertifiedKey>,
+    fingerprint: String,
+}
+
+fn cert(provider: &rustls::crypto::CryptoProvider) -> Cert {
+    let kp = rcgen::KeyPair::generate().expect("key");
+    let c = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).expect("params").self_signed(&kp).expect("cert");
+    let der: CertificateDer<'static> = c.der().clone();
+    let key = provider.key_provider.load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(kp.serialize_der()))).expect("signing key");
+    Cert { fingerprint: tls::fingerprint_der(&der), key: Arc::new(CertifiedKey::new(vec![der], key)) }
+}
+
+/// The checked certificate for every client but a browser while `split` is on; the browser then gets the other.
+#[derive(Debug)]
+struct Split {
+    checked: Arc<CertifiedKey>,
+    other: Arc<CertifiedKey>,
+    split: Arc<AtomicBool>,
+}
+
+fn grease(v: u16) -> bool {
+    v & 0x0f0f == 0x0a0a && (v >> 8) == (v & 0xff)
+}
+
+impl ResolvesServerCert for Split {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let browser = hello.cipher_suites().iter().any(|c| grease(u16::from(*c)));
+        Some(if browser && self.split.load(Ordering::SeqCst) { self.other.clone() } else { self.checked.clone() })
+    }
+}
+
+/// Starts the server; returns its port.
+fn serve(resolver: Split) -> u16 {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(resolver));
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    // No resumption: every connection shows its certificate.
+    config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+    config.send_tls13_tickets = 0;
+    let config = Arc::new(config);
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let config = config.clone();
+            std::thread::spawn(move || {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+                let Ok(conn) = rustls::ServerConnection::new(config) else { return };
+                let mut tls = rustls::StreamOwned::new(conn, s);
+                let mut got = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match tls.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let page = "<!doctype html><title>Bound page</title><h1>Virtual machines</h1>";
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+                let _ = tls.write_all(reply.as_bytes());
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            });
+        }
+    });
+    port
+}
+
+struct Log {
+    events: Arc<Mutex<Vec<SessionEvent>>>,
+    notify: Arc<Notify>,
+}
+
+impl Log {
+    fn mark(&self) -> usize {
+        self.events.lock().unwrap().len()
+    }
+    fn since(&self, from: usize) -> Vec<SessionEvent> {
+        self.events.lock().unwrap()[from..].to_vec()
+    }
+    async fn certificate(&self, from: usize, what: &str) -> CertificateQuestion {
+        let until = Instant::now() + WAIT;
+        loop {
+            let n = self.notify.notified();
+            if let Some(q) = self.since(from).into_iter().find_map(|e| match e {
+                SessionEvent::Certificate(q) => Some(q),
+                _ => None,
+            }) {
+                return q;
+            }
+            assert!(Instant::now() < until, "no {what}; events: {:?}", self.since(from));
+            let _ = tokio::time::timeout(Duration::from_millis(200), n).await;
+        }
+    }
+}
+
+fn questions(events: &[SessionEvent]) -> Vec<CertificateQuestion> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::Certificate(q) => Some(q.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_with_another_certificate_than_the_checked_one_is_not_kept() {
+    if let Err(e) = find_browser(None) {
+        eprintln!("SKIPPED: no Chromium-family browser: {e}");
+        return;
+    }
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let (checked, other) = (cert(&provider), cert(&provider));
+    assert_ne!(checked.fingerprint, other.fingerprint);
+    let split = Arc::new(AtomicBool::new(false));
+    let port = serve(Split { checked: checked.key.clone(), other: other.key.clone(), split: split.clone() });
+    let origin = format!("https://127.0.0.1:{port}");
+
+    let profile_root = tempfile::tempdir().unwrap();
+    let downloads = tempfile::tempdir().unwrap();
+    let (ws, mut rx) = WebSession::launch(SessionOptions::new(profile_root.path(), downloads.path())).await.expect("the browser starts");
+    let tab = ws.first_tab().expect("a first tab");
+    let log = Log { events: Arc::new(Mutex::new(Vec::new())), notify: Arc::new(Notify::new()) };
+    {
+        let (events, notify, ws) = (log.events.clone(), log.notify.clone(), ws.clone());
+        tokio::spawn(async move {
+            while let Some(e) = rx.recv().await {
+                if let SessionEvent::Navigation(n) = &e {
+                    if n.question {
+                        ws.answer_navigation(n.id, true).unwrap();
+                    }
+                }
+                events.lock().unwrap().push(e);
+                notify.notify_waiters();
+            }
+        });
+    }
+    // The checked certificate is known (as the application's known certificates are decided ahead).
+    ws.decide_certificate(&origin, &checked.fingerprint, true);
+    let navigate = |path: &str| {
+        let (ws, tab, url) = (ws.clone(), tab.clone(), format!("{origin}{path}"));
+        tokio::spawn(async move { ws.navigate(&tab, &url, WAIT).await })
+    };
+
+    // Both connections get the same certificate: the page loads, nobody is asked.
+    let m = log.mark();
+    let n = navigate("/same").await.unwrap().expect("the navigation");
+    assert_eq!(n.title, "Bound page", "{n:?}");
+    assert!(questions(&log.since(m)).is_empty(), "{:?}", log.since(m));
+
+    // The browser gets another certificate than the library's connection: the page is not kept, and the person is
+    // asked about the certificate the browser received.
+    split.store(true, Ordering::SeqCst);
+    let m = log.mark();
+    let nav = navigate("/split");
+    let q = log.certificate(m, "question about the browser's certificate").await;
+    assert_eq!((q.origin.as_str(), q.fingerprint.as_deref(), q.error.as_str()), (origin.as_str(), Some(other.fingerprint.as_str()), "ERR_CERT_DIFFERS_FROM_CHECK"));
+    let _ = nav.await;
+    let until = Instant::now() + WAIT;
+    while ws.tabs().iter().find(|t| t.tab == tab).is_some_and(|t| t.url != "about:blank") {
+        assert!(Instant::now() < until, "the tab still shows the page: {:?}", ws.tabs());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let s = ws.snapshot(&tab).await.unwrap();
+    assert!(!s.text.contains("Virtual machines"), "{}", s.text);
+
+    // While unanswered, the origin's certificate errors are refused without a question, the known certificate too.
+    let m = log.mark();
+    let n = navigate("/again").await.unwrap().expect("the navigation");
+    assert!(n.error.is_some() && n.title != "Bound page", "{n:?}");
+    assert!(questions(&log.since(m)).is_empty(), "{:?}", log.since(m));
+
+    // Accepting the browser's certificate lifts the block. The checked certificate was decided on the library's
+    // connection alone, so it is asked again; accepted, the browser's page (with the accepted certificate) stays.
+    ws.answer_certificate(q.id, true).unwrap();
+    let m = log.mark();
+    let nav = navigate("/accepted");
+    let q = log.certificate(m, "question about the checked certificate").await;
+    assert_eq!((q.fingerprint.as_deref(), q.error.as_str()), (Some(checked.fingerprint.as_str()), "ERR_CERT_AUTHORITY_INVALID"));
+    ws.answer_certificate(q.id, true).unwrap();
+    let n = nav.await.unwrap().expect("the navigation");
+    assert_eq!(n.title, "Bound page", "{n:?}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(questions(&log.since(m)).len(), 1, "{:?}", log.since(m));
+    assert!(ws.tabs().iter().any(|t| t.tab == tab && t.url.ends_with("/accepted")), "{:?}", ws.tabs());
+    let _ = ws.close().await;
+}
