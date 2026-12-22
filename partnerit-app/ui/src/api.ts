@@ -1239,8 +1239,17 @@ export type RdpInput =
 /** The filters of the audit view (src-tauri/src/audit_view.rs). An empty field selects everything. */
 /** What `view_shown_note` logs about one show of a view (views.rs `ViewShown`). */
 export interface ViewShownNote {
+  /** `opened`: a new view's first picture; `shown`: a view shown again after a hide. */
+  event: 'opened' | 'shown'
   kind: 'rdp' | 'vnc' | 'web' | 'display' | 'install'
+  /** The transport of the view's core (`unknown` when the window has no row for it). */
+  core: 'local' | 'wss' | 'ssh' | 'rdp' | 'unknown'
   hidden_ms: number
+  /** From the open or the show to the first message drawn, and to the key picture drawn; -1 when none came. */
+  first_ms: number
+  key_ms: number
+  /** Bytes of the messages drawn from the open or the show up to and with the key picture's first message. */
+  key_bytes: number
   width: number
   height: number
   queued: number

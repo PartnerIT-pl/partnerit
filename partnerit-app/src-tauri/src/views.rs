@@ -258,13 +258,39 @@ pub enum ShownKind {
     Install,
 }
 
-/// What the page reports about one show of a view, about two seconds after it: only kinds, numbers and flags, so no
-/// text of the page, of the session or of the user can reach the log.
+/// `opened`: a new view's first picture; `shown`: a view shown again after a hide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShownEvent {
+    Opened,
+    Shown,
+}
+
+/// The transport of the view's core, as the window's list of cores has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShownCore {
+    Local,
+    Wss,
+    Ssh,
+    Rdp,
+    Unknown,
+}
+
+/// What the page reports about one open or show of a view, once its key picture is drawn (or after 30 s): only kinds,
+/// numbers and flags, so no text of the page, of the session or of the user can reach the log.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct ViewShown {
+    pub event: ShownEvent,
     pub kind: ShownKind,
-    /// How long the view was hidden, in milliseconds.
+    pub core: ShownCore,
+    /// How long the view was hidden, in milliseconds (0 for an open).
     pub hidden_ms: u64,
+    /// From the open or the show to the first message drawn and to the key picture drawn, in milliseconds; -1: none.
+    pub first_ms: i64,
+    pub key_ms: i64,
+    /// Bytes drawn from the open or the show up to and with the key picture's first message.
+    pub key_bytes: u64,
     pub width: u32,
     pub height: u32,
     /// Messages waiting in the page when the view was shown, and drawn since.
@@ -300,10 +326,15 @@ fn utc(since_epoch: std::time::Duration) -> String {
 
 fn view_shown_line(at: std::time::Duration, n: &ViewShown) -> String {
     format!(
-        "{} view shown kind={} hidden_ms={} canvas={}x{} queued={} drawn={} key_asked={} key_arrived={} uniform={} context_lost={}\n",
+        "{} view {} kind={} core={} hidden_ms={} first_ms={} key_ms={} key_bytes={} canvas={}x{} queued={} drawn={} key_asked={} key_arrived={} uniform={} context_lost={}\n",
         utc(at),
+        format!("{:?}", n.event).to_lowercase(),
         format!("{:?}", n.kind).to_lowercase(),
+        format!("{:?}", n.core).to_lowercase(),
         n.hidden_ms,
+        n.first_ms,
+        n.key_ms,
+        n.key_bytes,
         n.width,
         n.height,
         n.queued,
@@ -358,10 +389,10 @@ mod tests {
 
     #[test]
     fn a_show_is_one_line_of_kinds_numbers_and_flags() {
-        let n: ViewShown = serde_json::from_value(json!({"kind": "rdp", "hidden_ms": 1500, "width": 1024, "height": 768, "queued": 0, "drawn": 2, "key_asked": true, "key_arrived": true, "uniform": false, "context_lost": 0})).unwrap();
+        let n: ViewShown = serde_json::from_value(json!({"event": "shown", "kind": "rdp", "core": "ssh", "hidden_ms": 1500, "first_ms": 40, "key_ms": 180, "key_bytes": 250000, "width": 1024, "height": 768, "queued": 0, "drawn": 2, "key_asked": true, "key_arrived": true, "uniform": false, "context_lost": 0})).unwrap();
         let line = view_shown_line(std::time::Duration::from_millis(1_766_400_000_123), &n);
-        assert_eq!(line, "2025-12-22T10:40:00.123Z view shown kind=rdp hidden_ms=1500 canvas=1024x768 queued=0 drawn=2 key_asked=true key_arrived=true uniform=false context_lost=0\n");
-        assert!(serde_json::from_value::<ViewShown>(json!({"kind": "something else", "hidden_ms": 0, "width": 0, "height": 0, "queued": 0, "drawn": 0, "key_asked": false, "key_arrived": false, "uniform": true, "context_lost": 0})).is_err(), "only the known kinds");
+        assert_eq!(line, "2025-12-22T10:40:00.123Z view shown kind=rdp core=ssh hidden_ms=1500 first_ms=40 key_ms=180 key_bytes=250000 canvas=1024x768 queued=0 drawn=2 key_asked=true key_arrived=true uniform=false context_lost=0\n");
+        assert!(serde_json::from_value::<ViewShown>(json!({"event": "shown", "kind": "something else", "core": "local", "hidden_ms": 0, "first_ms": -1, "key_ms": -1, "key_bytes": 0, "width": 0, "height": 0, "queued": 0, "drawn": 0, "key_asked": false, "key_arrived": false, "uniform": true, "context_lost": 0})).is_err(), "only the known kinds");
     }
 
     #[test]

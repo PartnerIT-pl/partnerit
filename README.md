@@ -1228,11 +1228,13 @@ tag pushed by hand, but is left out of releases (`--os linux,linux-arm64,windows
   host's name or short id from the Systems view.
 - Do not open PartnerIT's Beads databases with a `bd` you installed yourself: the bundled `bd` 1.3.4 may have another
   database schema.
-- When the picture of a desktop or a web page is missing after you come back to its tab, the window has noted each return
-  to such a tab in `views.log` (on Linux `~/.local/share/pl.partnerit.app/logs/`, on Windows
-  `%LOCALAPPDATA%\pl.partnerit.app\logs\`, on macOS `~/Library/Logs/pl.partnerit.app/`): the kind of session, how long
-  the tab was hidden, the canvas's size, what was drawn after it and whether the canvas was of one colour. It holds no
-  picture, no text of the session and nothing you typed; attach its last lines to a bug report.
+- When the picture of a desktop or a web page is missing or slow to appear after you open it or come back to its tab, the
+  window has noted each opening of such a view and each return to its tab in `views.log` (on Linux
+  `~/.local/share/pl.partnerit.app/logs/`, on Windows `%LOCALAPPDATA%\pl.partnerit.app\logs\`, on macOS
+  `~/Library/Logs/pl.partnerit.app/`): the kind of session, where its core runs (`local`, or the transport to a core on
+  another computer), how long the tab was hidden, the milliseconds until the first drawn update and until the whole
+  picture, the bytes of that picture, the canvas's size, what was drawn and whether the canvas was of one colour. It
+  holds no picture, no text of the session and nothing you typed; attach its last lines to a bug report.
 - Force the interface language for one run: `LC_ALL=pl_PL.UTF-8 LANGUAGE= partnerit-app`. Text for agents, audit
   records and logs stays in English.
 

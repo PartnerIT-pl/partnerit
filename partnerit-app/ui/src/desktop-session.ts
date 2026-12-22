@@ -27,6 +27,7 @@
 // kept or logged: it may be a password.
 import { markRaw, reactive } from 'vue'
 import { api, asApiError, Channel, installApi, shownCore, type ApiError, type DesktopEndCode, type RdpInput, type RdpViewMessage, type RdpViewOpened, type ViewShownNote } from './api'
+import { coreRow } from './cores'
 import { CanvasSurface, PictureDecoder } from './desktop-picture'
 
 export interface DesktopState {
@@ -148,6 +149,8 @@ export class DesktopSession {
   /** Times the canvas's 2D context was lost since the view opened. */
   private contextLost = 0
   private noteTimer = 0
+  /** The open or the show whose first picture is being timed (see `watchFirstPicture`). */
+  private timing: { event: 'opened' | 'shown'; at: number; hiddenMs: number; keyAsked: boolean; queued: number; drawn: number; bytes: number; keys: number; first: number; key: number; keyBytes: number } | null = null
   private disposed = false
   private queue: Queued[] = []
   private drawing = false
@@ -178,6 +181,8 @@ export class DesktopSession {
       this.picture = new PictureDecoder(this.surface, () => this.askKey())
     }
     this.listen(canvas)
+    // A new view's first picture is a key picture: its time is noted too.
+    this.watchFirstPicture('opened', 0, false)
     try {
       const channel = new Channel<RdpViewMessage>()
       channel.onmessage = (m) => this.onMessage(m)
@@ -219,29 +224,58 @@ export class DesktopSession {
     requestAnimationFrame(() => {
       if (this.visible && !this.disposed) this.surface?.touch()
     })
-    const hiddenMs = Math.round(performance.now() - hiddenAt)
-    const queued = this.queue.length
-    const drawn = this.stats.rects
-    const keys = this.picture?.stats.keys ?? 0
     const keyAsked = this.view !== null
+    this.watchFirstPicture('shown', Math.round(performance.now() - hiddenAt), keyAsked)
     if (keyAsked) this.askKey()
+  }
+
+  /**
+   * Notes in the window's view log how long the first picture took after an open or a show (job-7328): written once the
+   * key picture is drawn, or after 30 s.
+   */
+  private watchFirstPicture(event: 'opened' | 'shown', hiddenMs: number, keyAsked: boolean): void {
     clearTimeout(this.noteTimer)
-    this.noteTimer = window.setTimeout(() => {
-      if (this.disposed) return
-      const note: ViewShownNote = {
-        kind: this.protocol,
-        hidden_ms: hiddenMs,
-        width: this.canvas?.width ?? 0,
-        height: this.canvas?.height ?? 0,
-        queued,
-        drawn: this.stats.rects - drawn,
-        key_asked: keyAsked,
-        key_arrived: (this.picture?.stats.keys ?? 0) > keys,
-        uniform: this.surface?.looksUniform() ?? true,
-        context_lost: this.contextLost,
-      }
-      api.viewShownNote(note).catch(() => {})
-    }, 2000)
+    this.timing = { event, at: performance.now(), hiddenMs, keyAsked, queued: this.queue.length, drawn: this.stats.rects, bytes: this.stats.bytes, keys: this.picture?.stats.keys ?? 0, first: -1, key: -1, keyBytes: 0 }
+    this.noteTimer = window.setTimeout(() => this.writeNote(), 30000)
+  }
+
+  /** After each drawn message: the first one and the key picture of an open or a show are timed. */
+  private timeDrawn(): void {
+    const t = this.timing
+    if (!t) return
+    const ms = Math.round(performance.now() - t.at)
+    if (t.first < 0) t.first = ms
+    if (t.key < 0 && (this.picture?.stats.keys ?? 0) > t.keys) {
+      t.key = ms
+      t.keyBytes = this.stats.bytes - t.bytes
+      clearTimeout(this.noteTimer)
+      // A moment later, so the rest of the key picture is drawn before the canvas is sampled.
+      this.noteTimer = window.setTimeout(() => this.writeNote(), 500)
+    }
+  }
+
+  private writeNote(): void {
+    const t = this.timing
+    this.timing = null
+    if (!t || this.disposed) return
+    const note: ViewShownNote = {
+      event: t.event,
+      kind: this.protocol,
+      core: this.protocol === 'install' ? 'unknown' : (coreRow(this.core ?? shownCore())?.transport ?? 'unknown'),
+      hidden_ms: t.hiddenMs,
+      first_ms: t.first,
+      key_ms: t.key,
+      key_bytes: t.keyBytes,
+      width: this.canvas?.width ?? 0,
+      height: this.canvas?.height ?? 0,
+      queued: t.queued,
+      drawn: this.stats.rects - t.drawn,
+      key_asked: t.keyAsked,
+      key_arrived: t.key >= 0,
+      uniform: this.surface?.looksUniform() ?? true,
+      context_lost: this.contextLost,
+    }
+    api.viewShownNote(note).catch(() => {})
   }
 
   focus(): void {
@@ -293,6 +327,7 @@ export class DesktopSession {
         const m = this.queue.shift()!
         if (m instanceof ArrayBuffer) {
           await this.draw(m)
+          this.timeDrawn()
           this.acks++
           this.flushAcks()
         } else if (m.type === 'size') {

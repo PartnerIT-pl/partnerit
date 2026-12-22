@@ -13,7 +13,7 @@ import { api, asApiError } from './api'
 import { services } from './services'
 import { workspace } from './workspace'
 import { pressInRowMenu, pressTool } from './selftest-menu'
-import { hiddenStillStep, hiddenTabSteps } from './selftest-hidden'
+import { NOISE, heldStep, hiddenStillStep, hiddenTabSteps } from './selftest-hidden'
 
 interface CallResult {
   text: string
@@ -192,6 +192,16 @@ export async function rdpCase(k: RdpKit): Promise<void> {
     if (r.is_error) throw new Error(`tmux_rdp_type failed: ${r.text.slice(0, 300)}`)
   })
   await hiddenStillStep(k, 'RDP', 'rdp', desktop, 'long', 10000)
+
+  // The terminal filled with cells of random colours while the tab is hidden: pictures of hundreds of KB held, as a
+  // photo or a wallpaper gives (job-7328; the plain terminal's pictures are a few KB and never reach the pacing).
+  await heldStep(k, 'RDP', desktop, async () => {
+    for (const [tool, args] of [['tmux_rdp_type', { text: NOISE, session: name }], ['tmux_rdp_key', { keys: ['Return'], session: name }]] as const) {
+      const r = await k.call(tool, args)
+      if (r.is_error) throw new Error(`${tool} failed: ${r.text.slice(0, 300)}`)
+    }
+    return 'the terminal filled with cells of random colours'
+  }, () => (inRow('session-desktop') as HTMLButtonElement).click())
 
   await step('Disconnect, confirmed, ends the session: the desktop says so and the row leaves', async () => {
     pressInRowMenu(row(), 'session-disconnect')

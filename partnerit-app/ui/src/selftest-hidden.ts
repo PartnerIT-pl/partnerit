@@ -29,6 +29,11 @@ export interface HiddenKit {
   waitFor: <T>(what: string, fn: () => T | undefined | false | null, ms?: number) => Promise<T>
 }
 
+/**
+ * A shell command for the test desktops' terminal (bash): a screen of cells of random colours (256-colour backgrounds).
+ * Without the letter q: the VNC case checks that no q typed ever reaches its X session.
+ */
+export const NOISE = "; for i in {1..6000}; do printf '\\e[48;5;%dm  ' $((RANDOM % 256)); done; printf '\\e[0m\\n'"
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const pixels = (c: HTMLCanvasElement) => c.getContext('2d')!.getImageData(0, 0, c.width, c.height)
 
@@ -161,3 +166,44 @@ export async function hiddenTabSteps(k: HiddenKit, what: string, name: string, s
     return `${off} pixels differ`
   })
 }
+
+/**
+ * The owner's later report (2026-12-22, a local core): after a tab switch or a new page the first picture took over ten
+ * seconds. The step changes the session much while its tab is hidden for `hideMs` (pictures of hundreds of KB wait,
+ * unacknowledged, in the link's window), shows the tab and times the key picture asked for at the show, then opens a new
+ * view of the session and times its first picture. Acknowledgements held that long can take the link's measured rate
+ * down (job-7yv9); measured here they did not delay the key picture.
+ */
+export async function heldStep(k: HiddenKit, what: string, tab: () => DesktopTab | undefined, change: () => Promise<string>, show: () => void, hideMs = 10000): Promise<void> {
+  const limit = 3000
+  await k.step(`job-7328: ${what}: after a large change while its tab was hidden ${hideMs / 1000} s, the key picture comes within ${limit / 1000} s of the show, and a new view's first picture too`, async () => {
+    const t = tab()!
+    await settledView(k, t, 'the picture to be drawn')
+    openViewTab('audit')
+    const panel = document.querySelector<HTMLElement>(`[data-testid=panel-${t.key}]`)!
+    await k.waitFor('the tab to be hidden', () => panel.offsetParent === null, 5000)
+    const changed = await change()
+    await sleep(hideMs)
+    const keys = t.desktop.stats.keys
+    const drawn = t.desktop.stats.rects
+    const at = performance.now()
+    document.getElementById(`tabbtn-${t.key}`)!.click()
+    await k.waitFor('the key picture after the show', () => t.desktop.stats.keys > keys, 60000)
+    const keyMs = Math.round(performance.now() - at)
+    const held = t.desktop.stats.rects - drawn
+    await settledView(k, t, 'the picture to be drawn after the show')
+    // A new view of the session on the same core.
+    await closeTab(t.key)
+    await k.waitFor('the tab to close', () => !tab(), 5000)
+    const opened = performance.now()
+    show()
+    const fresh = await k.waitFor('the new tab', () => tab(), 5000)
+    await k.waitFor('the new view\'s key picture', () => fresh.desktop.stats.keys > 0, 60000)
+    const openMs = Math.round(performance.now() - opened)
+    await settledView(k, fresh, 'the new view to be drawn')
+    const said = `${changed}; key picture ${keyMs} ms after the show (${held} messages drawn by then); a new view's key picture ${openMs} ms after Show`
+    if (keyMs > limit || openMs > limit) throw new Error(said)
+    return said
+  })
+}
+
