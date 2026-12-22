@@ -69,6 +69,8 @@ export interface PictureStats {
   failed: number
   /** Key pictures asked for. */
   keysAsked: number
+  /** Key pictures received (their first message). */
+  keys: number
 }
 
 /**
@@ -77,7 +79,7 @@ export interface PictureStats {
  * until it comes, since copies and references would build on a wrong picture.
  */
 export class PictureDecoder {
-  readonly stats: PictureStats = { jpeg: 0, palette: 0, copy: 0, refs: 0, skipped: 0, failed: 0, keysAsked: 0 }
+  readonly stats: PictureStats = { jpeg: 0, palette: 0, copy: 0, refs: 0, skipped: 0, failed: 0, keysAsked: 0, keys: 0 }
   private readonly surface: Surface
   private readonly askKey: () => void
   private next: number | null = null
@@ -104,7 +106,10 @@ export class PictureDecoder {
     const key = (h.flags & FLAG_KEY) !== 0
     if (this.next !== null && h.seq !== this.next && !key) this.lose()
     this.next = (h.seq + 1) & 0xffff
-    if (key) this.waiting = false
+    if (key) {
+      this.waiting = false
+      this.stats.keys++
+    }
     if (this.waiting) {
       this.stats.skipped++
       return false
@@ -228,6 +233,33 @@ export class CanvasSurface implements Surface {
 
   constructor(ctx: CanvasRenderingContext2D) {
     this.ctx = ctx
+  }
+
+  /**
+   * Writes one pixel of the canvas back unchanged. WebKitGTK (2.54, seen in a nested Xvnc and in a headless sway with the
+   * GPU) shows a canvas whose element was `display: none` without its picture when nothing was drawn into it between
+   * hiding and showing, although the canvas still holds the picture; any drawing brings the whole picture back on the
+   * screen (job-7328). Called whenever the view is shown.
+   */
+  touch(): void {
+    if (this.ctx.canvas.width && this.ctx.canvas.height) this.ctx.putImageData(this.ctx.getImageData(0, 0, 1, 1), 0, 0)
+  }
+
+  /**
+   * Whether the canvas looks blank: nine sampled pixels of one colour (a diagnostic; a real desktop can be one colour
+   * too). Reads only those pixels, never keeps them.
+   */
+  looksBlank(): boolean {
+    const { width, height } = this.ctx.canvas
+    if (!width || !height) return true
+    const seen = new Set<number>()
+    for (const fy of [0.2, 0.5, 0.8]) {
+      for (const fx of [0.2, 0.5, 0.8]) {
+        const p = this.ctx.getImageData(Math.floor(width * fx), Math.floor(height * fy), 1, 1).data
+        seen.add((p[0] << 16) | (p[1] << 8) | p[2])
+      }
+    }
+    return seen.size === 1
   }
 
   putPixels(x: number, y: number, width: number, height: number, rgba: Uint8ClampedArray): void {

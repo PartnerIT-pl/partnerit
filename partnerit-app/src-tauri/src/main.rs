@@ -96,6 +96,7 @@ macro_rules! commands {
             app_state::agent_choice_set,
             terminals::terminal_subscribe,
             terminals::terminal_ack,
+            views::view_shown_note,
             views::rdp_view_open,
             views::rdp_view_ack,
             views::rdp_view_close,

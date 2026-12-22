@@ -466,6 +466,12 @@ check_hidden_shots() {
     if [ -n "$diff" ] && [ "$diff" -le 400 ] 2>/dev/null; then pass "$c: on the screen, the picture \"$2\" matches \"$1\" ($diff pixels differ, canvas $rb)"
     else fail "$c: on the screen, the picture \"$2\" differs from \"$1\" in $diff pixels (canvas $rb; job-7328: the picture of a tab shown again is lost)"; fi
   done
+  # The window's view log: one line per show after a hide, the key picture asked for and arrived, the canvas not blank.
+  local shows good
+  shows=$(grep -c " view shown kind=$c " "$PARTNERIT_SELFTEST_DIR/views.log" 2>/dev/null)
+  good=$(grep " view shown kind=$c " "$PARTNERIT_SELFTEST_DIR/views.log" 2>/dev/null | grep -c "key_asked=true key_arrived=true blank=false")
+  if [ "${shows:-0}" -ge 4 ] && [ "$good" = "$shows" ]; then pass "$c: the view log notes each show ($shows), each with its key picture arrived and the canvas not blank"
+  else fail "$c: the view log notes ${shows:-0} shows, $good of them with the key picture arrived and the canvas not blank"; fi
 }
 
 # The two containers of the vnc case (tests/vnc, then tests/vnc-ssh, which is built on it; removed when stopped).

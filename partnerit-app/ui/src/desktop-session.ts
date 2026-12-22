@@ -11,16 +11,22 @@
 //
 // A hidden view draws nothing (performance/efficient-background-processing: no rendering work off screen). It simply
 // stops acknowledging: Rust then waits and merges, and when the view is shown again the waiting rectangles are drawn
-// and the merged ones follow, so the picture is current at once and nothing piles up in the page.
+// and the merged ones follow, so nothing piles up in the page.
 // A web page's browser sends no picture of what it skipped meanwhile; the core asks it for the current page once the
 // view has caught up (crates/web/src/view.rs, job-7vpp).
+// The window itself can lose the picture on the screen (job-7328): WebKitGTK shows a canvas whose element was
+// `display: none` without its picture when nothing was drawn into it between hiding and showing (a still desktop or
+// page), although the canvas still holds it. So every show after a hide writes one pixel back (any drawing brings the
+// whole picture back) and asks the core for a key picture, which redraws the whole canvas; a canvas whose 2D context
+// was lost and restored asks for one too. Each such show is noted in the window's view log two seconds later
+// (`view_shown_note`: kinds, numbers and flags only).
 //
 // The user's mouse, wheel and keyboard go to the session only while the user has control (the session is paused for
 // the agents); the core drops them otherwise as well. They travel on the view's stream of the link, which has no
 // answer, so a drop is not reported back; the input call fails only when the view is not open. What is typed is never
 // kept or logged: it may be a password.
 import { markRaw, reactive } from 'vue'
-import { api, asApiError, Channel, installApi, shownCore, type ApiError, type DesktopEndCode, type RdpInput, type RdpViewMessage, type RdpViewOpened } from './api'
+import { api, asApiError, Channel, installApi, shownCore, type ApiError, type DesktopEndCode, type RdpInput, type RdpViewMessage, type RdpViewOpened, type ViewShownNote } from './api'
 import { CanvasSurface, PictureDecoder } from './desktop-picture'
 
 export interface DesktopState {
@@ -53,6 +59,8 @@ export interface DesktopStats {
   failed: number
   skipped: number
   keysAsked: number
+  /** Key pictures received. */
+  keys: number
   /** Input events sent (never their content). */
   sent: number
 }
@@ -124,7 +132,7 @@ export class DesktopSession {
   /** The core of the session (its id on the list of cores): the active core when the tab was made, unless named. */
   readonly core: string | null
   readonly state: DesktopState = reactive({ status: 'starting', width: 0, height: 0, pointer: null, reason: null, code: null, error: null, problem: null })
-  readonly stats: DesktopStats = { rects: 0, jpeg: 0, palette: 0, copy: 0, refs: 0, bytes: 0, failed: 0, skipped: 0, keysAsked: 0, sent: 0 }
+  readonly stats: DesktopStats = { rects: 0, jpeg: 0, palette: 0, copy: 0, refs: 0, bytes: 0, failed: 0, skipped: 0, keysAsked: 0, keys: 0, sent: 0 }
   canvas: HTMLCanvasElement | null = null
   /** Whether the user has control now (the session's row says it); input is dropped otherwise. */
   inputAllowed: () => boolean = () => false
@@ -135,6 +143,11 @@ export class DesktopSession {
   private surface: CanvasSurface | null = null
   private picture: PictureDecoder | null = null
   private visible = false
+  /** When the view was hidden after having been shown (`performance.now()`), until it is shown again. */
+  private hiddenAt: number | null = null
+  /** Times the canvas's 2D context was lost since the view opened. */
+  private contextLost = 0
+  private noteTimer = 0
   private disposed = false
   private queue: Queued[] = []
   private drawing = false
@@ -185,8 +198,50 @@ export class DesktopSession {
 
   /** The panel is shown or hidden: a hidden view draws nothing and acknowledges nothing (see the head). */
   setVisible(visible: boolean): void {
+    const was = this.visible
     this.visible = visible
-    if (visible) void this.drain()
+    if (!visible) {
+      if (was) this.hiddenAt = performance.now()
+      return
+    }
+    if (!was) this.shownAgain()
+    void this.drain()
+  }
+
+  /** The view is shown after having been hidden: the picture is brought back on the screen and asked for whole. */
+  private shownAgain(): void {
+    const hiddenAt = this.hiddenAt
+    this.hiddenAt = null
+    if (hiddenAt === null || this.disposed) return
+    // Now, and once more after the panel's `display` changed: the panel calls this from a watcher, before the page is
+    // updated, and the drawing that brings the picture back must not depend on that order.
+    this.surface?.touch()
+    requestAnimationFrame(() => {
+      if (this.visible && !this.disposed) this.surface?.touch()
+    })
+    const hiddenMs = Math.round(performance.now() - hiddenAt)
+    const queued = this.queue.length
+    const drawn = this.stats.rects
+    const keys = this.picture?.stats.keys ?? 0
+    const keyAsked = this.view !== null
+    if (keyAsked) this.askKey()
+    clearTimeout(this.noteTimer)
+    this.noteTimer = window.setTimeout(() => {
+      if (this.disposed) return
+      const note: ViewShownNote = {
+        kind: this.protocol,
+        hidden_ms: hiddenMs,
+        width: this.canvas?.width ?? 0,
+        height: this.canvas?.height ?? 0,
+        queued,
+        drawn: this.stats.rects - drawn,
+        key_asked: keyAsked,
+        key_arrived: (this.picture?.stats.keys ?? 0) > keys,
+        blank: this.surface?.looksBlank() ?? true,
+        context_lost: this.contextLost,
+      }
+      api.viewShownNote(note).catch(() => {})
+    }, 2000)
   }
 
   focus(): void {
@@ -206,6 +261,7 @@ export class DesktopSession {
   async dispose(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
+    clearTimeout(this.noteTimer)
     this.releaseAll()
     cancelAnimationFrame(this.moveFrame)
     for (const off of this.detach.splice(0)) off()
@@ -271,7 +327,7 @@ export class DesktopSession {
     // A message that cannot be drawn is still acknowledged, so the stream goes on; the decoder asks for a key.
     await picture.apply(buf)
     const p = picture.stats
-    Object.assign(this.stats, { jpeg: p.jpeg, palette: p.palette, copy: p.copy, refs: p.refs, failed: p.failed, skipped: p.skipped, keysAsked: p.keysAsked })
+    Object.assign(this.stats, { jpeg: p.jpeg, palette: p.palette, copy: p.copy, refs: p.refs, failed: p.failed, skipped: p.skipped, keysAsked: p.keysAsked, keys: p.keys })
   }
 
   /** Asks the core for a key picture: not the user's input, so it goes whoever has control. */
@@ -448,6 +504,11 @@ export class DesktopSession {
       if (this.live()) this.send(this.keyEvent(e.code, key, false))
     })
     on('blur', () => this.releaseAll())
+    // A lost 2D context comes back empty: the whole picture is asked for again (job-7328).
+    on('contextlost', () => {
+      this.contextLost++
+    })
+    on('contextrestored', () => this.askKey())
     if (this.protocol !== 'web') return
     // What an input method composed, and a paste: inserted as text. The canvas is not editable, so the paste event goes
     // to the focused canvas or to the document; either way it is taken while the canvas has the keyboard.

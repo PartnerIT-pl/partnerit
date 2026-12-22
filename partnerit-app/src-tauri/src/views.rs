@@ -245,6 +245,104 @@ view_commands!(Kind::Vnc, vnc_view_open, vnc_view_ack, vnc_view_close, vnc_view_
 view_commands!(Kind::Web, web_view_open, web_view_ack, web_view_close, web_view_input);
 view_commands!(Kind::Display, display_view_open, display_view_ack, display_view_close, display_view_input);
 
+// ---- the view log (job-7328)
+
+/// The kinds of view the page notes: the four of the core and the window's own RDP view of a core's installation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShownKind {
+    Rdp,
+    Vnc,
+    Web,
+    Display,
+    Install,
+}
+
+/// What the page reports about one show of a view, about two seconds after it: only kinds, numbers and flags, so no
+/// text of the page, of the session or of the user can reach the log.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct ViewShown {
+    pub kind: ShownKind,
+    /// How long the view was hidden, in milliseconds.
+    pub hidden_ms: u64,
+    pub width: u32,
+    pub height: u32,
+    /// Messages waiting in the page when the view was shown, and drawn since.
+    pub queued: u32,
+    pub drawn: u32,
+    /// A key picture was asked for at the show, and one arrived since.
+    pub key_asked: bool,
+    pub key_arrived: bool,
+    /// Nine sampled pixels of the canvas are of one colour.
+    pub blank: bool,
+    /// The canvas's 2D context was lost (and restored) this many times since the view opened.
+    pub context_lost: u32,
+}
+
+/// The view log's size at which it is moved to `views.log.1` (the one older copy kept).
+const VIEW_LOG_MAX: u64 = 512 * 1024;
+
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ` of a time since the epoch (UTC; days to a civil date as in Howard Hinnant's algorithm).
+fn utc(since_epoch: std::time::Duration) -> String {
+    let secs = since_epoch.as_secs();
+    let (days, rem) = ((secs / 86_400) as i64, secs % 86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z", rem / 3600, rem / 60 % 60, rem % 60, since_epoch.subsec_millis())
+}
+
+fn view_shown_line(at: std::time::Duration, n: &ViewShown) -> String {
+    format!(
+        "{} view shown kind={} hidden_ms={} canvas={}x{} queued={} drawn={} key_asked={} key_arrived={} blank={} context_lost={}\n",
+        utc(at),
+        format!("{:?}", n.kind).to_lowercase(),
+        n.hidden_ms,
+        n.width,
+        n.height,
+        n.queued,
+        n.drawn,
+        n.key_asked,
+        n.key_arrived,
+        n.blank,
+        n.context_lost
+    )
+}
+
+/// Appends `line` to `views.log` in `dir`, moving a full log to `views.log.1` first.
+fn append_view_log(dir: &std::path::Path, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join("views.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() >= VIEW_LOG_MAX) {
+        std::fs::rename(&path, dir.join("views.log.1"))?;
+    }
+    std::fs::OpenOptions::new().create(true).append(true).open(&path)?.write_all(line.as_bytes())
+}
+
+/// The page notes one show of a view in the window's view log: `views.log` in the window's log directory (on Linux
+/// `~/.local/share/pl.partnerit.app/logs`), or in the self-test's directory during a self-test. A diagnostic for the
+/// picture of a tab shown again (job-7328); a failure to write is ignored.
+#[tauri::command]
+pub fn view_shown_note(app: tauri::AppHandle, note: ViewShown) {
+    use tauri::Manager;
+    let dir = match std::env::var_os("PARTNERIT_SELFTEST_DIR") {
+        Some(d) => std::path::PathBuf::from(d),
+        None => match app.path().app_log_dir() {
+            Ok(d) => d,
+            Err(_) => return,
+        },
+    };
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let _ = append_view_log(&dir, &view_shown_line(at, &note));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,6 +354,25 @@ mod tests {
         assert_eq!(acknowledged(&mut waiting, 5), 1, "only what is still unacknowledged");
         assert_eq!(acknowledged(&mut waiting, 1), 0);
         assert_eq!(waiting, 0);
+    }
+
+    #[test]
+    fn a_show_is_one_line_of_kinds_numbers_and_flags() {
+        let n: ViewShown = serde_json::from_value(json!({"kind": "rdp", "hidden_ms": 1500, "width": 1024, "height": 768, "queued": 0, "drawn": 2, "key_asked": true, "key_arrived": true, "blank": false, "context_lost": 0})).unwrap();
+        let line = view_shown_line(std::time::Duration::from_millis(1_766_400_000_123), &n);
+        assert_eq!(line, "2025-12-22T10:40:00.123Z view shown kind=rdp hidden_ms=1500 canvas=1024x768 queued=0 drawn=2 key_asked=true key_arrived=true blank=false context_lost=0\n");
+        assert!(serde_json::from_value::<ViewShown>(json!({"kind": "something else", "hidden_ms": 0, "width": 0, "height": 0, "queued": 0, "drawn": 0, "key_asked": false, "key_arrived": false, "blank": true, "context_lost": 0})).is_err(), "only the known kinds");
+    }
+
+    #[test]
+    fn the_view_log_keeps_one_older_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("views.log"), vec![b'x'; VIEW_LOG_MAX as usize]).unwrap();
+        append_view_log(dir.path(), "new\n").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("views.log")).unwrap(), "new\n");
+        assert_eq!(std::fs::metadata(dir.path().join("views.log.1")).unwrap().len(), VIEW_LOG_MAX);
+        append_view_log(dir.path(), "next\n").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("views.log")).unwrap(), "new\nnext\n");
     }
 
     #[test]

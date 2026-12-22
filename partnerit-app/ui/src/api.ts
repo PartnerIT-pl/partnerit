@@ -1237,6 +1237,20 @@ export type RdpInput =
   | { type: 'refresh' }
 
 /** The filters of the audit view (src-tauri/src/audit_view.rs). An empty field selects everything. */
+/** What `view_shown_note` logs about one show of a view (views.rs `ViewShown`). */
+export interface ViewShownNote {
+  kind: 'rdp' | 'vnc' | 'web' | 'display' | 'install'
+  hidden_ms: number
+  width: number
+  height: number
+  queued: number
+  drawn: number
+  key_asked: boolean
+  key_arrived: boolean
+  blank: boolean
+  context_lost: number
+}
+
 export interface AuditFilter {
   conversation: string | null
   /** Session names: a record matches when its `data.session` (or its `session` key) is one of them. */
@@ -1503,6 +1517,8 @@ export const api = {
   rdpSessionTakeover: (name: string, conversation: string, core?: string | null) => invoke<string | null>('rdp_session_takeover', { name, conversation, ...on(core) }),
   rdpSessionDisconnect: (name: string, core?: string | null) => invoke<void>('rdp_session_disconnect', { name, ...on(core) }),
   rdpViewOpen: (name: string, onFrame: Channel<RdpViewMessage>, core?: string | null) => invoke<RdpViewOpened>('rdp_view_open', { name, onFrame, ...on(core) }),
+  /** One show of a view in the window's view log (a diagnostic, job-7328): kinds, numbers and flags only. */
+  viewShownNote: (note: ViewShownNote) => invoke<void>('view_shown_note', { note }),
   rdpViewAck: (view: number, count: number, core?: string | null) => invoke<void>('rdp_view_ack', { view, count, ...on(core) }),
   rdpViewClose: (view: number, core?: string | null) => invoke<void>('rdp_view_close', { view, ...on(core) }),
   /** Sent on the view's stream (src-tauri/src/views.rs) and applied only while the user has control; answers 0. Refused

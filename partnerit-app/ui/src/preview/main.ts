@@ -1353,6 +1353,8 @@ mockIPC(
         const view = D.openView(row.name, row.desktop, row.host, (m) => channel.onmessage(m), kind === 'web' ? 'web' : kind === 'vnc' ? 'x11' : 'windows')
         return { view, width: row.desktop.width, height: row.desktop.height, control: row.paused ? 'user' : 'agent' }
       }
+      case 'view_shown_note':
+        return null
       case 'rdp_view_ack':
       case 'vnc_view_ack':
       case 'web_view_ack':
