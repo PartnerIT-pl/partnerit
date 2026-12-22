@@ -231,6 +231,13 @@ fn key_reference(v: &[u8]) -> bool {
     variable || file || pkcs11 || named
 }
 
+/// Whether `r` is a Go type followed by `=` (`Token = …`, `*pkg.Token = …`, `[]byte = …`): the rest of `var name Type = …`.
+fn go_type_then_assignment(r: &[u8]) -> bool {
+    let n = r.iter().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'*' | b'[' | b']')).count();
+    let after = r[n..].trim_ascii_start();
+    n > 0 && r[..n].iter().any(u8::is_ascii_alphabetic) && after.starts_with(b"=") && !after.starts_with(b"==")
+}
+
 /// An assignment as the `config.*` rules capture it in `k`.
 struct Assignment<'a> {
     /// Whether a keyword of a programming language stands before the key (`let`, `const`, `pub`).
@@ -264,11 +271,14 @@ impl<'a> Assignment<'a> {
             rest.iter().position(|c| !(c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))).unwrap_or(rest.len())
         };
         let (key, rest) = rest.split_at(end);
+        // Go declares the type behind the name with a space (`var token Token = parser`, job-txin): read as `token: Token =
+        // parser`, so that the type is not taken for the key of an assignment.
+        let go = declared && rest.first().is_some_and(u8::is_ascii_whitespace) && go_type_then_assignment(rest.trim_ascii_start());
         let rest = rest.strip_prefix(b"\"").or_else(|| rest.strip_prefix(b"'")).unwrap_or(rest).trim_ascii_start();
-        let colon = rest.starts_with(b":") && !rest.starts_with(b":=");
+        let colon = go || rest.starts_with(b":") && !rest.starts_with(b":=");
         let separator = rest.iter().take_while(|c| matches!(c, b':' | b'=' | b'>')).count();
         // After `:` the value itself may start with `:` (`password: :x`), but not without a space in between.
-        let rest = rest[if colon { 1 } else { separator.min(2) }..].trim_ascii_start();
+        let rest = rest[if go { 0 } else if colon { 1 } else { separator.min(2) }..].trim_ascii_start();
         // `password: Summer = "Summer"`: the type is not the value. Behind a bare value after `:` stands at most a comment.
         let behind = rest.strip_prefix(value).map(|r| r.strip_prefix(b",").unwrap_or(r).trim_ascii_start());
         let bare = behind.is_some_and(|r| !colon || r.is_empty() || r.starts_with(b"#"));
@@ -776,6 +786,8 @@ mod tests {
         let key = |k: &'static str, v: &str| (Assignment::of(k.as_bytes(), v.as_bytes()).key, Assignment::of(k.as_bytes(), v.as_bytes()).colon);
         assert_eq!(key("let t: Token = parser;", "parser"), (&b"t"[..], false));
         assert_eq!(key("let t: Token", "Token"), (&b"t"[..], true));
+        assert_eq!(key("var t Token = parser", "parser"), (&b"t"[..], false));
+        assert!(bare("var t Token = parser", "parser") && !bare("var t Token = \"Fk9Q7zX3\"", "Fk9Q7zX3"));
         for (v, declared) in [
             ("Bearer fk9q7z3x", false), ("cat -n Fk9Q7zX3", false), ("a ${b} Fk9Q7zX3", true), ("correct horse", true), ("a $b", true),
         ] {

@@ -277,10 +277,11 @@ macro_rules! declared_type {
 
 /// The keywords of a declaration in front of the key, or also its name, when the key is the type: `let token: Token = parser`
 /// has no match at `token`, because only a quoted literal counts behind a type, and without the declaration in `k` the check
-/// would take `Token = parser` for an assignment.
+/// would take `Token = parser` for an assignment. Go writes the type behind the name without a colon (`var token Token =
+/// parser`, job-txin); the third alternative takes that form, and the check reads it as `token: Token = parser`.
 macro_rules! declaration {
     () => {
-        r"(?:(?:(?:let|const|var|val|mut|static|pub)\s+)*|(?:(?:let|const|var|val|mut|static|pub)\s+)+[a-z_][a-z0-9_]*\s*:\s*(?:[&*]|'[a-z_]+\s+|mut\s+|dyn\s+|[a-z_][a-z0-9_]*::)*)"
+        r"(?:(?:(?:let|const|var|val|mut|static|pub)\s+)*|(?:(?:let|const|var|val|mut|static|pub)\s+)+[a-z_][a-z0-9_]*\s*:\s*(?:[&*]|'[a-z_]+\s+|mut\s+|dyn\s+|[a-z_][a-z0-9_]*::)*|(?:var|const)\s+[a-z_][a-z0-9_]*\s+(?:\*|\[\]|[a-z_][a-z0-9_]*\.)*)"
     };
 }
 
