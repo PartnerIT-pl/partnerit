@@ -57,7 +57,7 @@ const evidence = (kinds: string[]) => kinds.map((kind) => t(`knowledge.records.e
                   <NuxtLink v-if="data.about.eks.record" :to="recordPage(data.about.eks.record.host_id)">{{ data.about.eks.record.label ?? data.about.eks.account }}</NuxtLink>{{ ' ' }}
                   <code v-if="data.about.eks.account">{{ data.about.eks.account }}</code>
                 </span>
-                <span v-if="data.about.eks.cluster">{{ t(data.about.eks.service === 'aks' ? 'knowledge.records.aksCluster' : 'knowledge.records.eksCluster') }} <code>{{ data.about.eks.cluster }}</code><template v-if="data.about.eks.region">, {{ t('knowledge.ways.region') }} <code>{{ data.about.eks.region }}</code></template></span>
+                <span v-if="data.about.eks.cluster">{{ t(`knowledge.records.${data.about.eks.service === 'aks' ? 'aksCluster' : data.about.eks.service === 'gke' ? 'gkeCluster' : 'eksCluster'}`) }} <code>{{ data.about.eks.cluster }}</code><template v-if="data.about.eks.region">, {{ t('knowledge.ways.region') }} <code>{{ data.about.eks.region }}</code></template></span>
               </span>
             </dd>
           </template>

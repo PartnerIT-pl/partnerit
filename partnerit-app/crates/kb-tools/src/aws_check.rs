@@ -61,7 +61,7 @@ pub struct ProfileCheck {
 /// A profile to link.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProfileLink<'a> {
-    /// The provider of the account; `None` is AWS. For Azure `profile` is the id of a subscription (or its name, when only one has it).
+    /// The provider of the account; `None` is AWS. For Azure `profile` is the id of a subscription (or its name, when only one has it); for Google Cloud the id of a project (or the name of a gcloud configuration that names one).
     pub provider: Option<Provider>,
     pub profile: &'a str,
     /// The region the commands use; default the profile's own.
@@ -90,7 +90,7 @@ pub struct AccountRequest {
     pub system: Option<String>,
     /// A profile of this name; `None`: the best one that is linked.
     pub profile: Option<String>,
-    /// Only these collectors (`aws.eks`, `aws.resources`; for Azure `azure.groups`, `azure.aks`, `azure.resources`); `None`: all.
+    /// Only these collectors (`aws.eks`, `aws.resources`; for Azure `azure.groups`, `azure.aks`, `azure.resources`; for Google Cloud `gcp.gke`, `gcp.instances`); `None`: all.
     pub collectors: Option<Vec<String>>,
     /// Also what is younger than 24 hours.
     pub refresh: bool,
@@ -120,12 +120,12 @@ pub struct AccountReport {
 pub struct ClusterAccount {
     /// The account record.
     pub record: String,
-    /// The 12 digits of an AWS account, or the id of an Azure subscription.
+    /// The 12 digits of an AWS account, the id of an Azure subscription or the number of a Google Cloud project.
     pub account: String,
-    /// The name of the cluster in EKS (or AKS) and its region (location).
+    /// The name of the cluster in EKS (or AKS, GKE) and its region (location).
     pub cluster: String,
     pub region: String,
-    /// `eks` or `aks`.
+    /// `eks`, `aks` or `gke`.
     pub service: &'static str,
 }
 
@@ -247,8 +247,10 @@ impl KnowledgeLayer {
 
     /// Checks one profile that is or was linked to `account`, and writes what came of it.
     async fn verify_profile(&self, run: &mut Run<'_>, account: &Host, c: &Named, region: &str) -> ProfileCheck {
-        if c.provider == Provider::Azure {
-            return self.verify_subscription(run, account, c).await;
+        match c.provider {
+            Provider::Azure => return self.verify_subscription(run, account, c).await,
+            Provider::Gcp => return self.verify_project(run, account, c).await,
+            Provider::Aws => {}
         }
         let by = run.by;
         let result = |record: &Host, state, message| {
@@ -312,13 +314,16 @@ impl KnowledgeLayer {
 
     /// The linked profiles of an account with what the files say now: (profile, region, linked).
     pub(crate) fn profile_candidates(&self, account: &Host) -> Vec<(Named, String, LinkedProfile)> {
-        let azure = account.provider == Some(Provider::Azure);
+        let provider = account.provider;
         self.linked_profiles_of(account)
             .into_iter()
             .filter_map(|l| {
-                if azure {
-                    // A subscription has no region: the commands name the subscription.
+                // A subscription and a project have no region: the commands name the subscription or the project.
+                if provider == Some(Provider::Azure) {
                     return Some((self.found_subscriptions(|s| s.id == l.profile).pop()?, String::new(), l));
+                }
+                if provider == Some(Provider::Gcp) {
+                    return Some((self.found_projects(|p| p.id == l.profile).pop()?, String::new(), l));
                 }
                 let named = self.found_profiles(|p| p.name == l.profile).pop()?;
                 let region = region_of(&named, l.region.as_deref())?;
@@ -393,8 +398,10 @@ impl KnowledgeLayer {
     /// Links a profile of this core to the account it reaches; an account the registry does not know is added. Contacts AWS. A
     /// refusal says what stands in the way, and nothing was recorded.
     pub async fn link_profile(&self, by: Asker<'_>, req: &ProfileLink<'_>) -> Result<LinkedAccount, Refusal> {
-        if req.provider == Some(Provider::Azure) {
-            return self.link_subscription(by, req).await;
+        match req.provider {
+            Some(Provider::Azure) => return self.link_subscription(by, req).await,
+            Some(Provider::Gcp) => return self.link_project(by, req).await,
+            _ => {}
         }
         if self.aws_setup().is_none() {
             return Err(Refusal::new("unavailable", "This core has no access to the AWS files."));
@@ -466,8 +473,10 @@ impl KnowledgeLayer {
         if let Some(s) = req.system.as_ref().filter(|s| !account.systems.contains(s)) {
             return Err(Refusal::new("not_in_system", format!("The account {} does not belong to the system {}.", host_label(&account), clean(s))));
         }
-        if account.provider == Some(Provider::Azure) {
-            return self.collect_azure_account(by, &account, req, started).await;
+        match account.provider {
+            Some(Provider::Azure) => return self.collect_azure_account(by, &account, req, started).await,
+            Some(Provider::Gcp) => return self.collect_gcp_account(by, &account, req, started).await,
+            _ => {}
         }
         let runnable = [aws_kb::AWS_EKS, aws_kb::AWS_RESOURCES];
         if let Some(unknown) = req.collectors.iter().flatten().find(|c| !runnable.contains(&c.as_str())) {
@@ -675,7 +684,11 @@ impl KnowledgeLayer {
         let facts = self.kb.facts(&cluster.id);
         let get = |k: &str| facts.iter().find(|f| f.key == k).map(|f| f.value.display());
         // Records written before AKS was read have no service: they are EKS clusters.
-        let service = if get("k8s.cloud.service").as_deref() == Some("aks") { "aks" } else { "eks" };
+        let service = match get("k8s.cloud.service").as_deref() {
+            Some("aks") => "aks",
+            Some("gke") => "gke",
+            _ => "eks",
+        };
         Some(ClusterAccount { record: get("k8s.cloud.record")?, account: get("k8s.cloud.account")?, cluster: get("k8s.cloud.cluster")?, region: get("k8s.cloud.region")?, service })
     }
 

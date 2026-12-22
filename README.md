@@ -380,6 +380,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Kubernetes clusters in the knowledge base | the core finds the `kubectl` contexts of its computer and reads, with `kubectl` and read-only, what an agent needs to use the right cluster: version, rights, namespaces, workloads and what manages them (Argo CD, Flux, Helm), the repository and path of the Argo CD applications and Flux kustomizations that own them, storage and ingress classes, and the host names of ingresses and HTTP routes with the services behind them | in progress: agents link clusters and read them (the core's side is tested against k3s in a container, the agents' tools and texts against a stand-in for `kubectl`; not tested yet with a real agent); in Systems you link a context, say which namespaces belong to which system, answer whether it is production, check, collect and delete; these screens pass in the real window against k3s (`e2e-window.sh` case `cluster`); the server shows uploaded clusters read-only |
 | AWS accounts in the knowledge base | the core finds the profiles in `~/.aws/config` (names and a few fields, no key), and for a profile that was linked checks with `aws sts get-caller-identity` which account it reaches, then reads the alias, the EKS clusters of the regions of a system and the resources that carry the tags of a system | in progress: tested against moto (an emulated AWS) in a container and with a fake `aws`; real AWS and SSO were not tried, so AWS is not listed as supported; agents link a profile with `kb_add_cloud_account` and read an account with `kb_collect` and `kb_system`, and you do the same and more in Systems (tried with fake data only); the server shows uploaded accounts read-only |
 | Azure subscriptions in the knowledge base | the core finds the subscriptions in the Azure CLI's `azureProfile.json` (ids, names, tenant, how it logs in; no token cache is ever opened), and for a linked one checks with `az account show` and one `az group list` call that the login works, then reads the resource groups, the AKS clusters of the locations of a system and the resources of its resource group and tags; an AKS cluster is linked to the kubectl context with the same address | in progress: tested with a fake `az` (a shell script) only; no real Azure subscription was tried, and Windows (`az.cmd`) was not tried at all, so Azure is not listed as supported; agents link a subscription with `kb_add_cloud_account` and `provider` azure, and read it with `kb_collect` and `kb_system`; the server shows uploaded subscriptions read-only like AWS accounts |
+| Google Cloud projects in the knowledge base | the core finds the projects in the `gcloud` configurations (`active_config`, `configurations/config_*`: project, region, zone, whether a person or a service account logs in; no credential file is ever opened), and for a linked one checks with one `gcloud projects describe` call that the login works and which project number it is, then reads the GKE clusters of the regions of a system and its Compute Engine instances that carry its labels (name, zone, network tags); a GKE cluster is linked to the kubectl context with the same address | in progress: tested with a fake `gcloud` (a shell script) only; no real Google Cloud project was tried, and Windows (`gcloud.cmd`) was not tried at all, so Google Cloud is not listed as supported; agents link a project with `kb_add_cloud_account` and `provider` gcp, and read it with `kb_collect` and `kb_system`; the server shows uploaded projects read-only like AWS accounts |
 | Open issues | Beads, one database per system (and one per system group, and a general one), synchronised with the server; the view Issues (Ctrl+Shift+I) with an overview, a tree, filters by system and host, comments, changes, and "Give to an agent" | works on Linux: the agents' `bd` tool and the view are tested in the real window, with a stand-in for Claude Code as the agent (`e2e-window.sh` case `issues`: create, comment, close, reopen, an agent's issue, filters by system and host, "Give to an agent"); the tree and the edit form are checked in the preview only |
 | Workspaces | groups of systems and hosts, for example of one client, one inside another; Systems, Issues, Audit and Incidents each have a workspace filter, and an agent started in one is given only what is in it and asks you before it connects to a known host outside it | works on Linux: tested in the real window with a stand-in for Claude Code as the agent in a workspace, and with the question before an SSH connection (`e2e-window.sh` case `workspaces`); the question before RDP, VNC, web and cluster connections is not tested in the window yet. On the server's pages the filter does not find the audit records and incidents of an SSH session by its host, only by the workspace its agent was started in |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
@@ -642,8 +643,8 @@ servers. It runs `kubectl config view` for it and prints no other field, so no t
 it contacts no cluster. A file that did not change is not read again, and without `kubectl` on the core nothing is read.
 Each command is a record in the audit log ("Command run by the core to read a cluster or an account"). Agents get `KUBECONFIG`,
 `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` as your login shell sets them, so their `kubectl` and `aws` use the same
-files as yours; on Windows these are the account's own variables. `AZURE_CONFIG_DIR` is passed on from the core's own environment
-(the login shell is not asked for it).
+files as yours; on Windows these are the account's own variables. `AZURE_CONFIG_DIR` and `CLOUDSDK_CONFIG` are passed on from the core's own environment
+(the login shell is not asked for them).
 
 **Clusters in the knowledge base.** An agent that needs a cluster links its context with `kb_add_cluster`. The core then asks
 the cluster who it is (version, the identifier of the namespace `kube-system`, the public certificate, the account's name),
@@ -726,8 +727,38 @@ of its own for it; a system therefore names at most one resource group, and a re
 The start instructions list a linked subscription in the same index (`az ... --subscription <id>`); `kb_system` gives each
 system its subscription, resource groups, AKS clusters and the resources of its part only, and for an AKS cluster the
 subscription it belongs to. An AKS cluster is linked to the registered cluster with the same API server address. The rest (an
-agent only adds to a scope, you are notified, refusals) is as for AWS. Not done: other clouds (Google Cloud is next), a
-resource group as a field of the scope, and any use of the Azure CLI on Windows.
+agent only adds to a scope, you are notified, refusals) is as for AWS. Not done: a resource group as a field of the scope,
+and any use of the Azure CLI on Windows.
+
+**The configurations of `gcloud`.** Google Cloud works like AWS and Azure, with the Google Cloud CLI. The core reads the
+directory of the CLI (`CLOUDSDK_CONFIG`, else `~/.config/gcloud`, on Windows `%APPDATA%\gcloud`) in its own process, without
+running `gcloud`: the file `active_config` and the files `configurations/config_<name>`. Of each configuration only four keys
+are looked at, the project, `compute/region`, `compute/zone` and whether the account is a service account or a person (the
+name of the account is dropped as it is read). `credentials.db`, `access_tokens.db`, `legacy_credentials/` and
+`application_default_credentials.json` are never opened, and a link in place of a configuration file is not followed. Without
+`gcloud` or the directory nothing is read. A project is known by its **id**: the id is what every command names
+(`--project <id>`), what the held-command text recognises, and the same project can stand in several configurations (a `prod`
+and an `admin` with another login). `kb_add_cloud_account` with `provider` gcp takes the id, or the name of a configuration that
+names exactly one project; the link is stored under the id. A configuration names a project but does not prove that the login
+works, so linking runs one command that asks Google, `gcloud projects describe`: it gives the project's number (what identifies
+the account in the registry) and shows an expired login.
+Commands run with the person's *active* configuration, so its login is the one that is tested; PartnerIT never changes it.
+A collection adds `gcloud container clusters list` and, for each system that names labels, `gcloud compute instances list
+--filter labels.…`. Every command is read-only, prints only named fields (`--format json(<fields>)`; a whole cluster object
+holds the credentials of the legacy basic authentication), always names the project, has no prompt, and is a record in the audit
+log ("Command run by the core to read a cluster or an account"). An expired login is a state with the command for you to run
+(`gcloud auth login`); PartnerIT never starts a login, and never runs `gcloud auth print-access-token`. A command that waits
+for a code or a browser is stopped after its time limit and shown as a login that waits for a person.
+
+An agent says which regions and labels belong to which system with `kb_set_scope` (`regions` are regions such as `europe-west1`,
+not zones, because the facts of a collection are filed by region; `tags` are the labels of the resources). Instances are read
+only with the labels of a system, a GKE cluster belongs to a system's labels when its own labels match. An instance is kept with
+its zone and its network tags, which will be the targets of an IAP tunnel (not done yet). The start instructions list a linked
+project in the same index (`gcloud ... --project <id>`); `kb_system` gives each system its project, GKE clusters and the
+instances of its part only, and for a GKE cluster the project it belongs to. A GKE cluster is linked to the registered cluster
+with the same API server address. The rest (an agent only adds to a scope, you are notified, refusals) is as for AWS. Not done:
+Cloud Asset Inventory (other kinds of resources), a zone as a field of the scope, the IAP tunnels, and any use of the Google
+Cloud CLI on Windows.
 
 **Clusters and accounts on the server.** Knowledge, "Clusters and accounts" lists what the cores uploaded, with filters by
 kind, provider and system. The page of one record says what it is and whether its identity was confirmed, which part of it
@@ -1292,7 +1323,7 @@ tag pushed by hand, but is left out of releases (`--os linux,linux-arm64,windows
   line in `~/.bashrc` behind its interactive guard does not count. Override it with `path = "..."` in `core.toml`.
 - `KUBECONFIG`, `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` are read from the same login shell at the start of the core:
   set them in your login profile, not in `~/.bashrc`, and restart the core after a change. With `path` set in `core.toml` the
-  shell is not run, so they are not read either. `AZURE_CONFIG_DIR` is not read from the shell: set it where you start the core.
+  shell is not run, so they are not read either. `AZURE_CONFIG_DIR` and `CLOUDSDK_CONFIG` are not read from the shell: set them where you start the core.
 - On a Windows core, install an agent CLI with its official installer or with npm. PartnerIT reads npm's `.cmd`
   launcher (and Pi installer's `pi.cmd`) and starts the program behind it, never through `cmd.exe`, so it refuses a
   batch file of any other shape. Claude Code's installer puts `claude.exe` in `%USERPROFILE%\.local\bin`; add that

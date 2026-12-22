@@ -47,6 +47,8 @@ pub mod aws;
 pub mod aws_check;
 pub mod azure;
 pub mod azure_check;
+pub mod gcp;
+pub mod gcp_check;
 pub mod collect;
 mod connection;
 mod hook;
@@ -75,6 +77,7 @@ use partnerit_ssh::SshManager;
 pub use collect::{wrapped_command, Caller, CollectReport, CollectRequest, CollectorReport, Refusal, Status, COLLECT_TOOL, PLATFORM_PROBE};
 pub use aws::{AwsSetup, LinkedAccountSystem, LinkedProfile, ProfileView, Profiles};
 pub use azure::AzureSetup;
+pub use gcp::GcpSetup;
 pub use aws_check::{AccountReport, AccountRequest, ClusterAccount, LinkedAccount, ProfileCheck, ProfileLink};
 pub use kube::{Asker, CommandRun, ContextView, Contexts, KubeSetup, LinkedContext, LinkedSystem};
 pub use kube_forward::{ForwardBy, ForwardRequest, ForwardTarget, PortForward};
@@ -116,7 +119,7 @@ pub fn register_tools_with(
     settings: Settings,
     options: Options,
 ) -> Result<Arc<KnowledgeLayer>, RegistryError> {
-    let layer = Arc::new(KnowledgeLayer { kb, ssh: Arc::downgrade(ssh), systems, beads, audit, incidents, settings, options, new_host: Default::default(), new_system: Default::default(), sources: Default::default(), core: Default::default(), kube: Default::default(), aws: Default::default(), azure: Default::default(), last_collections: Default::default(), gate: Default::default(), scopes: Default::default() });
+    let layer = Arc::new(KnowledgeLayer { kb, ssh: Arc::downgrade(ssh), systems, beads, audit, incidents, settings, options, new_host: Default::default(), new_system: Default::default(), sources: Default::default(), core: Default::default(), kube: Default::default(), aws: Default::default(), azure: Default::default(), gcp: Default::default(), last_collections: Default::default(), gate: Default::default(), scopes: Default::default() });
     tools::register(registry, &layer)?;
     // Without a hook the connect result is as before; a second layer does not replace the first.
     ssh.set_connect_hook(layer.clone());

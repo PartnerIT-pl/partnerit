@@ -200,7 +200,7 @@ pub struct EksAccount {
     pub account: String,
     pub cluster: String,
     pub region: String,
-    /// `eks` or `aks`.
+    /// `eks`, `aks` or `gke`.
     pub service: &'static str,
 }
 
@@ -245,10 +245,10 @@ pub struct FreeContext {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FreeProfile {
-    /// `aws` or `azure`.
+    /// `aws`, `azure` or `gcp`.
     pub provider: &'static str,
     pub config: String,
-    /// For Azure the id of the subscription, and `label` its name.
+    /// For Azure the id of the subscription, and `label` its name; for Google Cloud the id of the project, and `label` the gcloud configuration that names it.
     pub profile: String,
     pub label: Option<String>,
     pub region: Option<String>,
@@ -261,7 +261,7 @@ pub struct FreeProfile {
 /// A file that could not be searched.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileTrouble {
-    /// `kubeconfig` or `aws`.
+    /// `kubeconfig`, `aws`, `az` or `gcloud`.
     pub tool: &'static str,
     pub config: String,
     /// `tool_missing` or `unreadable`.
@@ -277,6 +277,8 @@ pub struct TargetsView {
     pub aws: bool,
     /// This core has an `az` and its profile file.
     pub azure: bool,
+    /// This core has a `gcloud` and its configurations.
+    pub gcp: bool,
     pub records: Vec<TargetRow>,
     pub records_total: usize,
     /// Contexts of this core that reach no cluster record.
@@ -349,7 +351,7 @@ pub struct ContextLinkInput {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileLinkInput {
-    /// `aws` (the default) or `azure`; for Azure `profile` is the id of a subscription.
+    /// `aws` (the default), `azure` or `gcp`; for Azure `profile` is the id of a subscription, for Google Cloud the id of a project (or the name of a gcloud configuration that names one).
     #[serde(default)]
     pub provider: Option<String>,
     pub profile: String,
@@ -592,17 +594,18 @@ impl KnowledgeLayer {
     /// contexts and profiles that reach none. `discover` reads the files that changed first (no cluster is contacted); without
     /// it only what the layer holds is shown.
     pub async fn targets_view(&self, discover: bool) -> TargetsView {
-        let (kube, aws, azure) = (self.has_kube(), self.has_aws(), self.has_azure());
+        let (kube, aws, azure, gcp) = (self.has_kube(), self.has_aws(), self.has_azure(), self.has_gcp());
         let contexts = if discover && kube { self.discover_contexts(Asker::Person).await } else { self.contexts() };
-        let profiles = if discover && (aws || azure) { self.discover_profiles(Asker::Person).await } else { self.profiles() };
+        let profiles = if discover && (aws || azure || gcp) { self.discover_profiles(Asker::Person).await } else { self.profiles() };
         let all = self.targets_of_kind();
         let mut problems: Vec<FileTrouble> = contexts.problems.iter().map(|p: &FileProblem| FileTrouble { tool: "kubeconfig", config: shown(&p.config), state: p.state }).collect();
-        problems.extend(profiles.problems.iter().map(|p| FileTrouble { tool: if p.config.ends_with("azureProfile.json") { "az" } else { "aws" }, config: shown(&p.config), state: p.state }));
+        problems.extend(profiles.problems.iter().map(|p| FileTrouble { tool: if p.config.ends_with("azureProfile.json") { "az" } else if p.config.ends_with("configurations") { "gcloud" } else { "aws" }, config: shown(&p.config), state: p.state }));
         TargetsView {
             core: self.core_label().0,
             kube,
             aws,
             azure,
+            gcp,
             records_total: all.len(),
             records: all.iter().take(LISTED).map(|h| self.target_row(h)).collect(),
             contexts_free: contexts.contexts.iter().filter(|c: &&ContextView| c.record.is_none()).take(LISTED).map(|c| FreeContext { config: shown(&c.config), context: shown(&c.context), namespace: c.namespace.as_deref().map(shown), server: c.server.as_deref().map(shown), current: c.current }).collect(),
@@ -723,6 +726,7 @@ impl KnowledgeLayer {
         let provider = match input.provider.as_deref() {
             None | Some("aws") => None,
             Some("azure") => Some(Provider::Azure),
+            Some("gcp") => Some(Provider::Gcp),
             Some(_) => return Err(code("bad_provider")),
         };
         let req = ProfileLink { provider, profile: &input.profile, region: input.region.as_deref(), name: input.name.as_deref().map(str::trim).filter(|n| !n.is_empty()), adder: None };

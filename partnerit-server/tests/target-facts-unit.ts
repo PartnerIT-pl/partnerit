@@ -43,4 +43,6 @@ const sync = (facts: Record<string, unknown>) => syncOf(Object.fromEntries(Objec
 check(sync({ automated: true, self_heal: true }) === 'healing' && sync({ automated: true, self_heal: false }) === 'automated' && sync({ automated: false }) === 'manual' && sync({ suspended: true }) === 'suspended' && sync({ suspended: false }) === 'running' && sync({}) === null, 'what happens to a manual change follows from the properties of the application')
 const aks = placeOf('region[westeurope].resource[aks:cluster/prod-aks].version')
 check(aks?.family === 'eks' && aks.name === 'aks:cluster/prod-aks' && placeOf('cloud.tenant')?.family === 'about' && placeOf('k8s.cloud.service')?.family === 'about', 'an AKS cluster shares the family of an EKS cluster; the tenant and the service of a cluster are facts of the record')
+const gke = placeOf('region[europe-west1].resource[gke:cluster/prod-gke].endpoint')
+check(gke?.family === 'eks' && gke.name === 'gke:cluster/prod-gke' && gke.part === 'europe-west1' && placeOf('region[europe-west1].resource[compute:instances/europe-west1-b/web-1].tags')?.family === 'resource', 'a GKE cluster shares the family of an EKS cluster; an instance is a resource with its zone in its name')
 process.exit(fails ? 1 : 0)

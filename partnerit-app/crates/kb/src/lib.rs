@@ -51,6 +51,7 @@ pub use changes::{Change, ChangeEvent, UNASSIGNED_SYSTEM_ID};
 pub use collect::{SSH_HOST_KEYS_COLLECTOR, SSH_HOST_KEYS_KEY, collector, collectors, parse, plan, Collector, CollectorCommand, ParseResult, ParsedFact, PlanOptions, Platform, SecretHit, Shell, Unparsed, WINDOWS_ADMIN_PROBE};
 pub use collect::aws::{self, account_collectors, AccountCollector, AwsProfile};
 pub use collect::azure::{self, AzureSubscription};
+pub use collect::gcp::{self, GcpProject};
 pub use collect::account_collector;
 pub use collect::kubernetes::{self, cluster_collector, cluster_collectors, ClusterCollector, KubeContext, Versions};
 pub use error::{Error, Result};

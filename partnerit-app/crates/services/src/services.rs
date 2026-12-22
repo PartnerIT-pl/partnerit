@@ -182,7 +182,7 @@ pub struct Running {
 }
 
 impl Running {
-    /// Looks for the Kubernetes contexts, the AWS profiles and the Azure subscriptions of this machine in the files that changed, beside whatever called it:
+    /// Looks for the Kubernetes contexts, the AWS profiles and the Azure subscriptions and the Google Cloud projects of this machine in the files that changed, beside whatever called it:
     /// names and addresses, without contact with a cluster or an account (`partnerit_kb_tools::kube`, `::aws`).
     pub(crate) fn discover_contexts(&self) {
         let Some(layer) = self.knowledge.clone().filter(|l| l.has_kube() || l.has_cloud()) else { return };
@@ -1115,6 +1115,7 @@ impl Services {
                             // kubectl reads no file of the person for aws or az either.
                             layer.set_aws(partnerit_kb_tools::AwsSetup::following(setup, |k| std::env::var_os(k)));
                             layer.set_azure(partnerit_kb_tools::AzureSetup::following(setup, |k| std::env::var_os(k)));
+                            layer.set_gcp(partnerit_kb_tools::GcpSetup::following(setup, |k| std::env::var_os(k)));
                         }
                         // The pre-tool hook corrects a kubectl command without a context and names the cluster of a held one.
                         let names = systems.clone();

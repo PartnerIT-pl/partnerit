@@ -332,21 +332,23 @@ impl KnowledgeLayer {
 }
 
 impl KnowledgeLayer {
-    /// Whether this core has the CLI that reads `account`: `az` for an Azure subscription, `aws` for the rest.
+    /// Whether this core has the CLI that reads `account`: `az` for an Azure subscription, `gcloud` for a Google Cloud project,
+    /// `aws` for the rest.
     pub(crate) fn has_cloud_cli_for(&self, account: &Host) -> bool {
         match account.provider {
             Some(Provider::Azure) => self.has_azure(),
+            Some(Provider::Gcp) => self.has_gcp(),
             _ => self.has_aws(),
         }
     }
 
     /// Whether this core has any CLI of a cloud.
     pub fn has_cloud(&self) -> bool {
-        self.has_aws() || self.has_azure()
+        self.has_aws() || self.has_azure() || self.has_gcp()
     }
 
     /// Whether a file of any cloud's setup changed since it was read, or was not read yet.
     pub(crate) fn cloud_files_changed(&self) -> bool {
-        self.aws_files_changed() || self.azure_files_changed()
+        self.aws_files_changed() || self.azure_files_changed() || self.gcp_files_changed()
     }
 }

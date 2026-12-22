@@ -975,7 +975,7 @@
       "host": "Description of the host",
       "area": "Description of the system group",
       "cluster": "Description of the cluster",
-      "cloud_account": "Description of the account"
+      "cloud_account": "Account number, subscription id or project number"
     },
     "versions": "Versions",
     "version": "Version",
@@ -1155,6 +1155,7 @@
       "runsIn": "Runs in",
       "eksCluster": "EKS cluster",
       "aksCluster": "AKS cluster",
+      "gkeCluster": "GKE cluster",
       "version": "Version",
       "accountNumber": "Account number",
       "namespaceCount": "{count} in the whole cluster",
@@ -1326,11 +1327,11 @@
       "k8s_uid": "Identifier of the cluster",
       "k8s_ns_count": "Namespaces in the whole cluster",
       "k8s_cloud_account": "Runs in the account",
-      "k8s_cloud_cluster": "Name in EKS or AKS",
+      "k8s_cloud_cluster": "Name in EKS, AKS or GKE",
       "k8s_cloud_region": "Region",
       "k8s_cloud_record": "Record of the account",
       "cloud_account": "Account number or subscription id",
-      "cloud_alias": "Alias of the account or name of the subscription",
+      "cloud_alias": "Alias of the account, name of the subscription or id of the project",
       "cloud_partition": "Partition",
       "cloud_tenant": "Azure tenant",
       "k8s_cloud_service": "Cloud service of the cluster"

@@ -336,7 +336,7 @@ export interface RecordAbout {
   partition: string | null
   alias: string | null
   /** For an EKS or AKS cluster: the account it runs in, and the record of that account when the caller may read it. */
-  eks: { account: string | null; cluster: string | null; region: string | null; /** `aks` for an AKS cluster; absent or `eks` for an EKS one. */ service: string | null; record: { host_id: string; label: string | null } | null } | null
+  eks: { account: string | null; cluster: string | null; region: string | null; /** `aks` for an AKS cluster, `gke` for a GKE one; absent or `eks` for an EKS one. */ service: string | null; record: { host_id: string; label: string | null } | null } | null
 }
 
 const valueOf = (value: unknown): unknown => (isRecord(value) ? (value.v ?? null) : null)

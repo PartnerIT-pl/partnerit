@@ -130,12 +130,12 @@ pub(crate) fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// A profile of this core, linked or not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProfileView {
-    /// `aws` or `azure`.
+    /// `aws`, `azure` or `gcp`.
     pub provider: &'static str,
     pub config: String,
-    /// The name of the profile; for Azure the id of the subscription.
+    /// The name of the profile; for Azure the id of the subscription, for Google Cloud the id of the project.
     pub profile: String,
-    /// For Azure the name people gave the subscription, when it can be shown.
+    /// For Azure the name people gave the subscription, for Google Cloud the configuration that names the project, when it can be shown.
     pub label: Option<String>,
     /// The profile a command without `--profile` uses (AWS: `default`), or the subscription of a command without `--subscription`.
     pub default: bool,
@@ -175,7 +175,7 @@ pub struct LinkedAccountSystem {
 /// A profile of this core that reaches an account record. From memory, without a command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LinkedProfile {
-    /// `aws` or `azure`.
+    /// `aws`, `azure` or `gcp`.
     pub provider: &'static str,
     pub record: String,
     pub label: String,
@@ -326,11 +326,18 @@ impl KnowledgeLayer {
     /// Runs one `aws` or `az` command and records it. `collector` gives the limits and is the label of the record; `record` is the
     /// account, when it is known. Both CLIs leave the same audit record (`kb_local_command`).
     pub(crate) async fn cloud_cli(&self, provider: Provider, by: Asker<'_>, record: Option<&Host>, collector: &str, args: &[String], most: Duration, first: bool) -> Answer {
-        let azure = provider == Provider::Azure;
-        let program = if azure { self.azure_setup().map(|s| &s.program) } else { self.aws_setup().map(|s| &s.program) };
+        let program = match provider {
+            Provider::Azure => self.azure_setup().map(|s| &s.program),
+            Provider::Gcp => self.gcp_setup().map(|s| &s.program),
+            Provider::Aws => self.aws_setup().map(|s| &s.program),
+        };
         let def = partnerit_kb::account_collector(collector);
         let limits = Limits { time: most.min(Duration::from_secs(def.map_or(10, |c| u64::from(c.timeout_secs)))), output: def.map_or(16 * 1024, |c| c.max_output_bytes) };
-        let tool = if azure { "az" } else { "aws" };
+        let tool = match provider {
+            Provider::Azure => "az",
+            Provider::Gcp => "gcloud",
+            Provider::Aws => "aws",
+        };
         let name = program.map(|p| p.name()).unwrap_or_else(|| tool.into());
         let command = shown_command(&name, args);
         let nothing = |t: Trouble| Answer { out: LocalOutput::default(), run: CommandRun { command: command.clone(), outcome: t.state(), seconds: 0.0 }, trouble: Some(t) };
@@ -340,7 +347,11 @@ impl KnowledgeLayer {
             Err(StartError::NotFound) => return nothing(Trouble::ToolMissing),
             Err(StartError::Failed(why)) => return nothing(Trouble::Failed(format!("{tool} could not be started: {why}"))),
         };
-        let trouble = if azure { crate::azure::azure_trouble_of(&out, first) } else { aws_trouble_of(&out, first) };
+        let trouble = match provider {
+            Provider::Azure => crate::azure::azure_trouble_of(&out, first),
+            Provider::Gcp => crate::gcp::gcp_trouble_of(&out, first),
+            Provider::Aws => aws_trouble_of(&out, first),
+        };
         let outcome = match &trouble {
             None => "ok",
             Some(Trouble::NotReadable) => "not_readable",
@@ -388,6 +399,7 @@ impl KnowledgeLayer {
     pub async fn discover_profiles(&self, _by: Asker<'_>) -> Profiles {
         self.discover_aws_files().await;
         self.discover_azure_files().await;
+        self.discover_gcp_files().await;
         self.profiles()
     }
 
@@ -416,7 +428,7 @@ impl KnowledgeLayer {
             }
             *held(&self.aws.read) = Some(read);
         }
-        for a in self.accounts().iter().filter(|a| a.provider != Some(Provider::Azure)) {
+        for a in self.accounts().iter().filter(|a| matches!(a.provider, None | Some(Provider::Aws))) {
             self.follow_profiles(a);
         }
         drop(one);
@@ -478,6 +490,10 @@ impl KnowledgeLayer {
         all.profiles.extend(azure.profiles);
         all.problems.extend(azure.problems);
         all.left_out += azure.left_out;
+        let gcp = self.gcp_profiles();
+        all.profiles.extend(gcp.profiles);
+        all.problems.extend(gcp.problems);
+        all.left_out += gcp.left_out;
         all
     }
 
@@ -539,7 +555,8 @@ impl KnowledgeLayer {
     pub(crate) fn linked_profiles_for(&self, account: &Host, view: &View) -> Vec<LinkedProfile> {
         let systems: Vec<System> = self.systems_of(account, view);
         let azure = account.provider == Some(Provider::Azure);
-        let provider = if azure { "azure" } else { "aws" };
+        let gcp = account.provider == Some(Provider::Gcp);
+        let provider = if azure { "azure" } else if gcp { "gcp" } else { "aws" };
         let tenant = if azure { self.kb.facts(&account.id).into_iter().find(|f| f.key == "cloud.tenant").map(|f| f.value.display()).filter(|t| partnerit_kb::azure::uuid(t)) } else { None };
         let mut entries = self.own_profile_bindings(account, false);
         entries.sort_by_key(|e| {
@@ -556,15 +573,17 @@ impl KnowledgeLayer {
             .filter_map(|e| {
                 let b = e.binding?;
                 let (config, profile) = (b.config?, b.profile?);
-                let command = match (&b.region, azure) {
-                    (_, true) => crate::azure::azure_for(&profile),
-                    (Some(r), _) => aws_for(&profile, r),
-                    (None, _) => shown_command("aws", &["--profile".to_string(), profile.clone()]),
+                let command = match (&b.region, azure, gcp) {
+                    (_, true, _) => crate::azure::azure_for(&profile),
+                    (_, _, true) => crate::gcp::gcp_for(&profile),
+                    (Some(r), ..) => aws_for(&profile, r),
+                    (None, ..) => shown_command("aws", &["--profile".to_string(), profile.clone()]),
                 };
-                let login_command = match (b.state.as_deref() == Some("login_expired"), azure) {
-                    (false, _) => None,
-                    (true, true) => crate::azure::login_command(tenant.as_deref(), b.login.as_deref()),
-                    (true, false) => login_command(&profile, b.login.as_deref()),
+                let login_command = match (b.state.as_deref() == Some("login_expired"), azure, gcp) {
+                    (false, ..) => None,
+                    (true, true, _) => crate::azure::login_command(tenant.as_deref(), b.login.as_deref()),
+                    (true, _, true) => crate::gcp::login_command(b.login.as_deref()),
+                    (true, false, false) => login_command(&profile, b.login.as_deref()),
                 };
                 Some(LinkedProfile {
                     provider,

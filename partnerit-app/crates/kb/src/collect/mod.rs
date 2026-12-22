@@ -26,6 +26,7 @@ mod access;
 mod freebsd;
 pub mod aws;
 pub mod azure;
+pub mod gcp;
 pub mod kubernetes;
 mod linux;
 mod util;
@@ -238,7 +239,7 @@ pub fn collector(id: &str) -> Option<&'static Collector> {
 
 /// The collector of a cloud account, of any provider.
 pub fn account_collector(id: &str) -> Option<&'static aws::AccountCollector> {
-    aws::account_collector(id).or_else(|| azure::account_collector(id))
+    aws::account_collector(id).or_else(|| azure::account_collector(id)).or_else(|| gcp::account_collector(id))
 }
 
 /// The identifier and the command of a collector of a host or of a cluster, as facts and runs carry them.

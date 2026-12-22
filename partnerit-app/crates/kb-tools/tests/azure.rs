@@ -363,7 +363,7 @@ async fn an_agent_links_a_subscription_places_a_system_and_reads_it() {
         (json!({"provider": "azure", "profile": SHOP, "system": "shop", "tags": {"Project": "a b,c"}, "how": "x"}), "invalid_argument"),
         (json!({"provider": "azure", "profile": SHOP, "system": "shop", "tags": {"Project": token}, "how": "x"}), "secret_refused"),
         (json!({"provider": "azure", "profile": SHOP, "region": "westeurope", "how": "x"}), "usage"),
-        (json!({"provider": "gcp", "profile": SHOP, "how": "x"}), "usage"),
+        (json!({"provider": "gcloud", "profile": SHOP, "how": "x"}), "usage"),
         (json!({"provider": "aws", "profile": "x", "system": "shop", "resource_groups": ["rg"], "how": "x"}), "usage"),
         (json!({"provider": "azure", "profile": "nothing", "how": "x"}), "unknown_profile"),
     ] {
