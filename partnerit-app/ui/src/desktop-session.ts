@@ -12,6 +12,8 @@
 // A hidden view draws nothing (performance/efficient-background-processing: no rendering work off screen). It simply
 // stops acknowledging: Rust then waits and merges, and when the view is shown again the waiting rectangles are drawn
 // and the merged ones follow, so the picture is current at once and nothing piles up in the page.
+// A web page's browser sends no picture of what it skipped meanwhile; the core asks it for the current page once the
+// view has caught up (crates/web/src/view.rs, job-7vpp).
 //
 // The user's mouse, wheel and keyboard go to the session only while the user has control (the session is paused for
 // the agents); the core drops them otherwise as well. They travel on the view's stream of the link, which has no

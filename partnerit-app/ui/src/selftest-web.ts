@@ -16,9 +16,12 @@
 // navigates with the window's own controls (the commands web_user_*): an address typed into the address bar, an address
 // on the HTTPS port (the certificate question is asked, checked and answered), Back, a new tab, the first tab selected
 // and the second closed; at each step the tab strip and the address agree with `web_tabs`, and with one tab left there
-// is no close button. Then (job-5fx) the agent opens the page behind HTTP basic authentication: the window asks for the
-// account and the password (the realm, the scheme, the warning about plain HTTP), the case types the fake ones and the
-// page loads. The agent puts the keyboard on the widgets page's Fruit list and asks the user (`tmux_web_ask_user`): the
+// is no close button. Then (job-7vpp) the user takes control and gives it back, another tab is shown while the agent
+// presses a button of the events page six times, and the page's tab is shown again: the picture drawn then is the one a
+// view opened afresh on the page shows, and the agent's next click is in the audit log. Then (job-5fx) the agent opens
+// the page behind HTTP basic authentication: the window asks for the account and the password (the realm, the scheme,
+// the warning about plain HTTP), the case types the fake ones and the page loads.
+// The agent puts the keyboard on the widgets page's Fruit list and asks the user (`tmux_web_ask_user`): the
 // dialog quotes the agent's words, "Do it in the page" gives the user control and leaves the request above the page; the
 // keyboard leaves the list, a click on the list opens the window's own listbox over it, beta is chosen with the arrow
 // keys and Enter, and "Done" gives control back, which is the agent's answer `done`; the page shows `select=b`. The user
@@ -31,7 +34,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { api, asApiError, type WebTabs } from './api'
 import { services } from './services'
-import { workspace } from './workspace'
+import { closeTab, openViewTab, workspace } from './workspace'
 import { pressBeside, pressInRowMenu, pressTool } from './selftest-menu'
 
 interface CallResult {
@@ -280,7 +283,7 @@ export async function webCase(k: WebKit): Promise<void> {
         const t = await api.webTabs(name)
         const shown = strip()
         const current = t.tabs.find((x) => x.tab === t.active)
-        last = `web_tabs ${JSON.stringify(t)}; strip ${JSON.stringify(shown.map(({ tab, current }) => ({ tab, current })))}; address "${address()?.value}"`
+        last = `web_tabs ${JSON.stringify(t)}; strip ${JSON.stringify(shown.map(({ tab, current }) => ({ tab, current })))}; address "${address()?.value}"; row "${inRow('session-page-url')?.textContent?.trim()}"; problem ${JSON.stringify(page()?.desktop.state.problem ?? null)}`
         const same = shown.length === t.tabs.length && t.tabs.every((x, i) => shown[i].tab === x.tab && shown[i].current === (x.tab === t.active))
         return same && current && address()?.value === current.url && check(t) ? t : null
       }, 20000)
@@ -383,6 +386,88 @@ export async function webCase(k: WebKit): Promise<void> {
     await waitFor('the address to be read-only', () => address().readOnly && !byId('web-go'), 5000)
     if (byId('web-back')?.getAttribute('aria-disabled') !== 'true') throw new Error('Back is not disabled')
     return address().value
+  })
+
+  // job-7vpp (the owner's report of 2026-12-22): after "Give back control", another tab and back, the page showed an old
+  // picture. A hidden tab stops acknowledging the view's pictures, so the browser stopped at its frames in flight and
+  // skipped the later changes; once the tab was shown and caught up, it sent nothing new on a still page. Small changes
+  // show it (a whole new page is a whole picture, which replaces the waiting ones on the link and lets the browser go
+  // on): the agent presses a button that adds a letter to a line of the page, while the tab is hidden. The core now asks
+  // the browser for the current page when the view caught up; the picture drawn after coming back must be that of a view
+  // opened afresh on the same page.
+  const pixels = (c: HTMLCanvasElement) => c.getContext('2d')!.getImageData(0, 0, c.width, c.height)
+  /** How many pixels differ clearly (lossy parts of the picture stay within the tolerance); every one for another size. */
+  const differ = (a: ImageData, b: ImageData) => {
+    if (a.width !== b.width || a.height !== b.height) return a.width * a.height
+    let n = 0
+    for (let i = 0; i < a.data.length; i += 4) {
+      if (Math.abs(a.data[i] - b.data[i]) > 48 || Math.abs(a.data[i + 1] - b.data[i + 1]) > 48 || Math.abs(a.data[i + 2] - b.data[i + 2]) > 48) n++
+    }
+    return n
+  }
+  /** Waits until the view has drawn nothing new for `quiet` ms. */
+  const settled = async (what: string, quiet = 1500) => {
+    let last = -1
+    let since = performance.now()
+    await waitFor(what, () => {
+      const n = page()?.desktop.stats.rects ?? -1
+      if (n !== last) {
+        last = n
+        since = performance.now()
+      }
+      return performance.now() - since >= quiet
+    }, 20000)
+  }
+  let drawnBack: ImageData | null = null
+  const auditFilter = { conversation: null, sessions: [], session_keys: [], servers: [], kinds: [] as string[], outcomes: [], text: null, from: null, to: null }
+
+  await step('job-7vpp: Take control, Give back control, another tab while the agent presses a button, back: the page is drawn as it is now', async () => {
+    const tab = page()!
+    await ok('tmux_web_navigate', { url: `${other}/events` })
+    await settled('the events page to be drawn')
+    ;(byId('desktop-take') as HTMLButtonElement).click()
+    await waitFor('the bar to say the user has control', () => bar()?.dataset.control === 'user', 10000)
+    ;(byId('desktop-give-back') as HTMLButtonElement).click()
+    await waitFor('the bar to say the agents drive', () => bar()?.dataset.control === 'agent', 10000)
+    await waitFor('the row to say ready', () => inRow('session-state')?.dataset.state === 'READY', 10000)
+    openViewTab('audit')
+    const panel = byId(`panel-${tab.key}`)!
+    await waitFor('the page tab to be hidden', () => panel.offsetParent === null, 5000)
+    // The agent changes the page in small steps while its tab is hidden: more pictures than the view lets go unacknowledged.
+    const head = (await api.auditPage(auditFilter, null, 1, null)).head_seq
+    const button = refOf(await ok('tmux_web_snapshot', {}), 'Click me')
+    const presses = 6
+    for (let i = 0; i < presses; i++) await ok('tmux_web_click', { reference: button })
+    const clicks = await api.auditPage({ ...auditFilter, kinds: ['web_click'] }, null, 20, head)
+    const mine = clicks.records.filter((r) => r.seq > head && (r.session === name || r.data.session === name)).length
+    if (mine !== presses) throw new Error(`${mine} web_click records of session ${name} after ${head}, expected ${presses}`)
+    await sleep(800)
+    const hidden = tab.desktop.stats.rects
+    document.getElementById(`tabbtn-${tab.key}`)!.click()
+    await waitFor('the page tab to be shown', () => workspace.activeKey === tab.key && panel.offsetParent !== null, 5000)
+    await settled('the page to be drawn after coming back')
+    drawnBack = pixels(canvas()!)
+    return `${tab.desktop.stats.rects - hidden} messages drawn after coming back`
+  })
+
+  await step('job-7vpp: the picture after coming back is the page as a new view of it shows it, and the agent works on the page', async () => {
+    if (!drawnBack) throw new Error('the step before drew nothing')
+    // A view opened afresh starts with the browser's current page: the reference.
+    await closeTab(page()!.key)
+    await waitFor('the page tab to close', () => !page(), 5000)
+    ;(inRow('session-desktop') as HTMLButtonElement).click()
+    const fresh = await waitFor('the page tab again', () => page(), 5000)
+    await waitFor('frames drawn', () => fresh.desktop.stats.rects > 0, 30000)
+    await settled('the new view to be drawn')
+    const off = differ(drawnBack, pixels(canvas()!))
+    if (off > 20) throw new Error(`${off} pixels of the picture drawn after coming back differ from the page now`)
+    // The agent's next action goes through: its record is in the audit log.
+    const head = (await api.auditPage(auditFilter, null, 1, null)).head_seq
+    await ok('tmux_web_click', { reference: refOf(await ok('tmux_web_snapshot', {}), 'Click me') })
+    const clicked = await api.auditPage({ ...auditFilter, kinds: ['web_click'] }, null, 20, head)
+    const record = clicked.records.find((r) => r.seq > head && (r.session === name || r.data.session === name))
+    if (!record) throw new Error(`no web_click record of session ${name} after ${head}`)
+    return `${off} pixels differ; web_click #${record.seq} ${JSON.stringify(record.data)}`
   })
 
   // ---- HTTP authentication: the window asks for the account and the password, the page loads

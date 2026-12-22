@@ -1051,3 +1051,45 @@ async fn focused_element_and_the_default_button_of_a_form() {
     assert!(h.ws.tabs().iter().any(|t| t.tab == h.tab && t.title == "Virtual machines"));
     h.finish().await;
 }
+
+/// job-7vpp: a view that stopped acknowledging (the window's tab was hidden) while the agent worked had the browser skip
+/// the later changes; once it acknowledged, the browser sent nothing more on a still page, and the view stayed on an
+/// intermediate picture. Now the view gets the current page soon after it catches up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_that_catches_up_gets_the_current_page() {
+    skip_without_browser!();
+    let h = H::new(Nav::AllowAll).await;
+    h.open("/login").await;
+    let mut frames = h.ws.view(&h.tab, (800, 600), 3, Screencast::default()).await.unwrap();
+    // Shown: every frame is acknowledged until the page is still.
+    let until = Instant::now() + Duration::from_millis(1500);
+    while let Ok(Some(_)) = tokio::time::timeout(until.saturating_duration_since(Instant::now()), frames.next()).await {
+        frames.ack(1);
+    }
+    // Hidden: frames are taken but not acknowledged while the agent goes on working.
+    h.open("/table").await;
+    h.ws.navigate(&h.tab, &h.c.url("/admin"), WAIT).await.unwrap();
+    let snap = h.snap().await;
+    h.ws.click(&refs(&snap, "link", "Hosts").into_iter().next().expect("a Hosts link")).await.unwrap();
+    let mut held = Vec::new();
+    while let Ok(Some(f)) = tokio::time::timeout(Duration::from_millis(800), frames.next()).await {
+        held.push(f);
+    }
+    assert_eq!(h.ws.unacked_frames(&h.tab), 3, "the browser's frames in flight reached the limit ({} taken)", held.len());
+    let last_held = held.last().expect("frames while hidden").clone();
+    // Shown again: what was taken is acknowledged; a frame of the current page follows on a still page.
+    frames.ack(held.len());
+    let f = tokio::time::timeout(SETTLE + Duration::from_secs(3), frames.next()).await.expect("a frame after catching up").expect("the view runs");
+    frames.ack(1);
+    assert!(f.seq > last_held.seq);
+    assert_ne!(f.png, last_held.png, "the frame after catching up shows the page as it is now");
+    // And nothing more on the still page: the restart is not repeated.
+    let mut more = 0;
+    while let Ok(Some(_)) = tokio::time::timeout(SETTLE * 3, frames.next()).await {
+        more += 1;
+        frames.ack(1);
+    }
+    assert!(more <= 1, "{more} frames on a still page after the current one");
+    drop(frames);
+    h.finish().await;
+}

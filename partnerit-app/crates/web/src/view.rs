@@ -9,6 +9,14 @@
 //! ([`FrameStream::ack`]), so the view's drawing speed sets the rate. At most `max_unacked` frames are handed out
 //! unacknowledged; a frame that arrives beyond that is held (unacknowledged to the browser) until the view catches up.
 //!
+//! The browser skips what changes while `max_unacked` frames are in flight to it (held ones count), and it does not
+//! send the skipped state once it may send again: it sends a frame only when the page draws something new. A view that
+//! stops acknowledging (the window's tab is hidden, job-7vpp) therefore got the frames of the first changes only, and
+//! after it caught up the picture stayed on that intermediate state (a page half loaded, a field before the agent typed
+//! into it) until the page changed again. So when the browser may have skipped a change (its frames in flight reached
+//! the limit, or a frame was dropped) and the view has since acknowledged every frame, the view waits [`SETTLE`] for a
+//! frame and, when none comes, restarts the screencast: the browser's first frame of a screencast is the current page.
+//!
 //! The screencast's parameters ([`Screencast`]: the share of the viewport's size the pictures are scaled to, every n-th
 //! frame) are the view's and may change while it runs ([`WebSession::set_screencast`]). A scaled picture is smaller
 //! than the viewport ([`Frame::view_width`]); the desktop view keeps the default, the whole viewport.
@@ -60,6 +68,9 @@ impl Default for Screencast {
     }
 }
 
+/// How long a view that caught up waits for a frame before it asks the browser for the current page (see the head).
+pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// Numbers the views, so that a stream that was replaced does not stop its successor when it is dropped.
 static NEXT_VIEW: AtomicU64 = AtomicU64::new(1);
 
@@ -75,6 +86,11 @@ pub(crate) struct View {
     held: VecDeque<(i64, Frame)>,
     seq: u64,
     pub css: (u32, u32),
+    /// The browser may have skipped a change since the view last caught up: its frames in flight reached `max`, or a
+    /// frame was dropped.
+    skipped: bool,
+    /// A check after [`SETTLE`] is waiting (at most one at a time).
+    settling: bool,
 }
 
 /// The PNG signature.
@@ -130,6 +146,8 @@ pub(crate) fn on_frame(ws: &WebSession, session: &str, p: &Value) {
         if view.tx.try_send(frame).is_ok() {
             view.unacked.push_back(id);
         } else {
+            // Dropped (the stream's buffer still holds frames of a screencast that was restarted): the view lacks it.
+            view.skipped = true;
             ack(id);
         }
     } else {
@@ -141,6 +159,10 @@ pub(crate) fn on_frame(ws: &WebSession, session: &str, p: &Value) {
                 ack(old);
             }
         }
+    }
+    // The browser holds back further frames while this many are in flight, and skips the changes meanwhile.
+    if view.unacked.len() + view.held.len() >= view.max {
+        view.skipped = true;
     }
 }
 
@@ -193,7 +215,7 @@ impl WebSession {
         {
             let mut st = self.inner.st();
             let t = st.tabs.get_mut(tab).ok_or_else(|| WebError::NoSuchTab(tab.to_owned()))?;
-            t.view = Some(View { generation, tx, max, cast, unacked: VecDeque::new(), held: VecDeque::new(), seq: 0, css });
+            t.view = Some(View { generation, tx, max, cast, unacked: VecDeque::new(), held: VecDeque::new(), seq: 0, css, skipped: false, settling: false });
         }
         self.resize_view(tab, css).await?;
         Ok(FrameStream { rx, tab: tab.to_owned(), generation, inner: std::sync::Arc::downgrade(&self.inner) })
@@ -240,6 +262,11 @@ impl WebSession {
             let _ = c.call("Page.stopScreencast", json!({}), Some(&s)).await;
         }
         c.call("Emulation.setDeviceMetricsOverride", json!({"width": css.0, "height": css.1, "deviceScaleFactor": d, "mobile": false}), Some(&s)).await?;
+        self.start_screencast(&s, css, cast, max).await
+    }
+
+    async fn start_screencast(&self, s: &str, css: (u32, u32), cast: Screencast, max: usize) -> Result<()> {
+        let d = self.inner.dsf;
         let scale = cast.scale.clamp(0.1, 1.0);
         let (w, h) = ((css.0 as f64 * d * scale).round() as u32, (css.1 as f64 * d * scale).round() as u32);
         let params = json!({
@@ -249,8 +276,30 @@ impl WebSession {
             "everyNthFrame": cast.every_nth_frame.max(1),
             "maxFramesInFlight": max,
         });
-        c.call("Page.startScreencast", params, Some(&s)).await?;
+        self.inner.conn.call("Page.startScreencast", params, Some(s)).await?;
         Ok(())
+    }
+
+    /// [`SETTLE`] after the view caught up from a time the browser may have skipped changes: when no frame came
+    /// meanwhile, the screencast restarts and the browser sends the current page. Nothing when the view was replaced,
+    /// a frame came, or frames are in flight again.
+    async fn settle(&self, tab: String, generation: u64, seq: u64) {
+        tokio::time::sleep(SETTLE).await;
+        let (session, css, cast, max) = {
+            let mut st = self.inner.st();
+            let Some(t) = st.tabs.get_mut(&tab) else { return };
+            let session = t.session.clone();
+            let Some(v) = t.view.as_mut().filter(|v| v.generation == generation) else { return };
+            v.settling = false;
+            if v.seq != seq || !v.unacked.is_empty() || !v.held.is_empty() {
+                return;
+            }
+            (session, v.css, v.cast, v.max)
+        };
+        let _ = self.inner.conn.call("Page.stopScreencast", json!({}), Some(&session)).await;
+        if let Err(e) = self.start_screencast(&session, css, cast, max).await {
+            tracing::debug!("the screencast of tab {tab} did not restart: {e}");
+        }
     }
 
     /// The view drew `count` frames: acknowledges them to the browser and hands out held ones.
@@ -268,7 +317,18 @@ impl WebSession {
             if v.tx.try_send(f).is_ok() {
                 v.unacked.push_back(id);
             } else {
+                v.skipped = true;
                 self.inner.conn.post("Page.screencastFrameAck", json!({"sessionId": id}), Some(&session));
+            }
+        }
+        // Caught up after the browser may have skipped a change: look again in a moment (see the head). Outside a
+        // runtime (never in the application) the check is left out.
+        if v.skipped && !v.settling && v.unacked.is_empty() && v.held.is_empty() {
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                v.skipped = false;
+                v.settling = true;
+                let (ws, tab, generation, seq) = (self.clone(), tab.to_owned(), v.generation, v.seq);
+                rt.spawn(async move { ws.settle(tab, generation, seq).await });
             }
         }
     }
