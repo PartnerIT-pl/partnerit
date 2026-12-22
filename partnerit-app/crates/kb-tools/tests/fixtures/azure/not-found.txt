@@ -1,0 +1,1 @@
+ERROR: Subscription '00000000-0000-4000-8000-000000000000' not found. Check the spelling and casing and try again.

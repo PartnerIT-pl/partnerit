@@ -1,0 +1,8 @@
+{
+  "cloud": "AzureCloud",
+  "id": "00000000-0000-4000-8000-000000000001",
+  "login": "user",
+  "name": "Azure for Students",
+  "state": "Enabled",
+  "tenant": "00000000-0000-4000-8000-000000000002"
+}

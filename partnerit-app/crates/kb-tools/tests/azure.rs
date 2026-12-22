@@ -432,3 +432,77 @@ async fn an_expired_login_is_a_sentence_for_the_person_and_a_held_az_command_nam
     assert!(names("az group delete --name rg-shop-prod --yes").is_empty());
     assert!(names(&format!("az group delete --name rg --subscription {LAB} --yes")).is_empty(), "a subscription that is not linked is not named");
 }
+
+// ---- the outputs of a real az, sanitised (tests/fixtures/azure; azure_real_aks.sh writes them)
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/azure");
+
+/// An `az` that answers with the fixture files, for the subscription of `account-show.json` only.
+const SERVING: &str = r#"#!/bin/sh
+F=@FIX@
+echo "$*" >> "@DIR@/azlog"
+all="$*"; a="$1 $2"; s=
+while [ $# -gt 0 ]; do case "$1" in --subscription) s=$2;; esac; shift; done
+[ "$s" = "@SUB@" ] || { cat "$F/not-found.txt" >&2; exit 1; }
+case "$a" in
+  "account show") cat "$F/account-show.json" ;;
+  "group list") case "$all" in *"length(@)"*) cat "$F/group-count.json" ;; *) cat "$F/group-list.json" ;; esac ;;
+  "aks list") cat "$F/aks-list.json" ;;
+  "resource list") cat "$F/resource-list.json" ;;
+  *) echo "az: error: unknown command" >&2; exit 2 ;;
+esac
+"#;
+
+fn fixture(name: &str) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(format!("{FIXTURES}/{name}")).unwrap()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_captured_outputs_of_a_real_az_run_the_whole_flow() {
+    let account = fixture("account-show.json");
+    let (sub, tenant) = (account["id"].as_str().unwrap().to_string(), account["tenant"].as_str().unwrap().to_string());
+    let (rg, cluster) = (fixture("group-list.json")[0].clone(), fixture("aks-list.json")[0].clone());
+    let (group, location, name, fqdn) = (rg["name"].as_str().unwrap(), rg["location"].as_str().unwrap(), cluster["name"].as_str().unwrap(), cluster["fqdn"].as_str().unwrap());
+    assert!(![sub.as_str(), tenant.as_str()].iter().any(|id| !id.starts_with("00000000-0000-4000-8000-")), "a fixture holds a real id");
+    let other = "00000000-0000-4000-8000-0000000000aa";
+
+    let w = world().await;
+    std::fs::create_dir_all(w.path("home/.azure")).unwrap();
+    let entry = |id: &str, n: &str| format!("{{\"id\":\"{id}\",\"name\":\"{n}\",\"state\":\"Enabled\",\"user\":{{\"name\":\"user@example.test\",\"type\":\"user\"}},\"isDefault\":false,\"tenantId\":\"{tenant}\",\"environmentName\":\"AzureCloud\"}}");
+    std::fs::write(w.path(FILE), format!("{{\"subscriptions\":[{},{}]}}", entry(&sub, "Fixture"), entry(other, "Elsewhere"))).unwrap();
+    let az = program(&w, "az", &SERVING.replace("@FIX@", FIXTURES).replace("@SUB@", &sub));
+    let home = w.path("home");
+    let env = partnerit_kb::azure::AZURE_ENV.iter().map(|(k, v)| (k.into(), v.into())).collect();
+    w.layer.set_azure(AzureSetup { program: LocalProgram { program: az.into(), env, directory: Some(home.clone()) }, profile_file: Some(w.path(FILE)), home: Some(home) });
+
+    // What the CLI prints of a subscription that is not there is a login for the person, not a crash.
+    assert_eq!(link(&w, other).await.unwrap_err().code, "login_expired");
+    commands(&w);
+
+    // Link with a part of the subscription, read it, and the cluster is linked to the registered one with the same address.
+    w.systems.create_system("Billing", "billing", None, "person").unwrap();
+    let ClusterAddition::Created(aks) = w.systems.add_cluster(&ClusterEvidence::new(&format!("https://{fqdn}:443"), Some("00000000-0000-4000-8000-0000000fa4e4"), None).unwrap(), "aks", None, None).unwrap() else { panic!("not created") };
+    let a = w.ok("kb_add_cloud_account", json!({"provider": "azure", "profile": sub, "system": "billing", "regions": [location], "resource_groups": [group], "tags": {"system": "billing-test"}, "how": "the fixtures"})).await;
+    assert_eq!(a["profiles"][0]["state"], "ok", "{a}");
+    let id = a["account"].as_str().unwrap().to_string();
+    let r = w.layer.collect_account(Asker::Person, &id, &AccountRequest { refresh: true, ..Default::default() }).await.unwrap();
+    assert_eq!((r.outcome, r.clusters_linked), ("collected", 1), "{r:?}");
+    let facts: std::collections::BTreeMap<String, String> = w.kb.facts(&id).into_iter().map(|f| (f.key, f.value.display())).collect();
+    let key = format!("region[{location}].resource[aks:cluster/{name}]");
+    for field in ["version", "endpoint", "tags"] {
+        assert!(facts.contains_key(&format!("{key}.{field}")), "{field} in {:?}", facts.keys().collect::<Vec<_>>());
+    }
+    assert_eq!(facts[&format!("{key}.version")], cluster["version"].as_str().unwrap());
+    assert!(facts[&format!("{key}.tags")].contains(&format!("azure/resource-group={group}")));
+    assert!(facts.contains_key(&format!("region[{location}].resource[group:{group}]")), "the resource group is a fact too");
+    let k: std::collections::BTreeMap<String, String> = w.kb.facts(&aks.id).into_iter().map(|f| (f.key, f.value.display())).collect();
+    for (key, want) in [("k8s.cloud.cluster", name), ("k8s.cloud.region", location), ("k8s.cloud.service", "aks"), ("k8s.cloud.account", sub.as_str())] {
+        assert_eq!(k.get(key).map(String::as_str), Some(want), "{key}");
+    }
+    let d = w.ok("kb_system", json!({"system": "billing"})).await;
+    let digest = d["accounts"][0]["digest"].as_str().unwrap();
+    assert!(digest.contains(&format!("AKS cluster {name} in {location}")) && digest.contains("Registered as the cluster"), "{digest}");
+    assert!(w.ok("kb_system", json!({"host": aks.short_id()})).await.to_string().contains("It is the AKS cluster"));
+    let cmds = commands(&w);
+    assert!(cmds.iter().all(|c| c.contains(&format!("--subscription {sub} "))), "{cmds:?}");
+}
