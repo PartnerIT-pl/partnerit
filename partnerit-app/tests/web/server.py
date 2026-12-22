@@ -64,7 +64,7 @@ LOGIN = page("Login", """
  <label>Comment <textarea name="comment" id="comment"></textarea></label><br>
  <button type="submit" id="submit">Sign in</button>
 </form>
-<p><small>Fake account: admin / FAKE-password-123, any code.</small></p>""")
+<p><small>Fake account: admin, the password of FAKE_PASSWORD in tests/web/server.py, any code.</small></p>""")
 
 TABLE_ROWS = "".join(
     f"<tr><td>{i}</td><td>vm-{i:03d}</td><td>running</td><td><button class=del data-id={i}>Delete</button></td></tr>"
@@ -188,7 +188,7 @@ INDEX = page("PartnerIT web test pages", """<p>Every password on these pages is 
 <li><a href="/widgets">select, date, dialogs, file, download, new tab</a></li>
 <li><a href="/frames">password fields in frames and shadow DOM</a></li><li><a href="/long">long page</a></li>
 <li><a href="/admin">realistic admin page</a></li><li><a href="/events">input events (isTrusted)</a></li>
-<li><a href="/basic">HTTP basic auth (admin / FAKE-password-123)</a></li>
+<li><a href="/basic">HTTP basic auth (the fake account of the login form)</a></li>
 <li><a href="/secret">a page with a fake key</a></li><li><a href="/anim">animation</a></li>
 <li><a id="redir" href="/redirect?to={CROSS}/table">redirect to another origin</a></li></ul>""")
 

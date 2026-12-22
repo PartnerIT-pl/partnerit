@@ -15,10 +15,8 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e_assert  # noqa: E402
 
-# Visibly fake values of the test pages (tests/web/server.py). The pages print the password in two hint texts; those
-# are taken out before a file is searched.
+# Visibly fake values of the test pages (tests/web/server.py). The pages do not print the password (job-k4b).
 PASSWORD = "FAKE-password-123"
-PAGE_HINTS = ["Fake account: admin / FAKE-password-123, any code.", "HTTP basic auth (admin / FAKE-password-123)"]
 SECRET_KEY = "FAKEfakeFAKEfakeFAKEfakeFAKEfakeFAKEfake"
 QUERY_VALUE = "FAKE-query-value"
 
@@ -142,8 +140,6 @@ def check(name, st, args):
         for p in st.rglob("*"):
             if p.is_file() and p.suffix != ".png":
                 text = p.read_text(errors="replace")
-                for h in PAGE_HINTS:
-                    text = text.replace(h, "")
                 if PASSWORD in text:
                     hits.append(f"{p.name}: password")
                 if SECRET_KEY in text:

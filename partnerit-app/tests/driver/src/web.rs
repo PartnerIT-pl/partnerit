@@ -121,9 +121,8 @@ impl Web {
 
 /// The fake AWS secret access key of the page `/secret` (`tests/web/server.py`), in the format the detector knows.
 const SECRET_KEY: &str = "FAKEfakeFAKEfakeFAKEfakeFAKEfakeFAKEfake";
-/// The fake password of the test pages: the answer script gives it, and the pages print it in two hints.
+/// The fake password of the test pages: the answer script gives it; the pages do not print it (job-k4b).
 const PASSWORD: &str = "FAKE-password-123";
-const PAGE_HINTS: &[&str] = &["Fake account: admin / FAKE-password-123, any code.", "HTTP basic auth (admin / FAKE-password-123)"];
 
 /// The reference of the first element `- <role> "<name>" ... [ref=eN]` of a snapshot's text.
 fn reference(snapshot: &str, role: &str, name: &str) -> String {
@@ -405,11 +404,7 @@ pub(crate) async fn cmd_web_cases(o: Opts) -> R<()> {
     let v = k.call("snapshot-after-close", &c1, "tmux_web_snapshot", json!({"session": name})).await;
     k.check("close: a call on the ended session says it has ended", v["message"].as_str().unwrap_or("").contains("ended"), v.clone());
 
-    // The steps, without the pages' own hint texts (they name the fake password the pages accept).
-    let mut text = serde_json::to_string_pretty(&std::mem::take(&mut k.steps))?;
-    for h in PAGE_HINTS {
-        text = text.replace(h, "");
-    }
+    let text = serde_json::to_string_pretty(&std::mem::take(&mut k.steps))?;
     std::fs::write(o.state.join("web-cases.json"), &text)?;
     let mut checks = std::mem::take(&mut k.checks);
     let hits: Vec<String> = files_containing(&o.state, SECRET_KEY);
