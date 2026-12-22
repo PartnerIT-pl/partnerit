@@ -4294,6 +4294,22 @@
   .desktop-panel:has(> .handover-tab) > .desktop-foot {
     display: none;
   }
+
+  /* There 40 % was the question's title and its buttons and nothing of what it asks (800 x 600 at 200 % text), in a
+     part that scrolled inside a tab that scrolls as a whole. The question is shown whole instead and the tab scrolls
+     once, as a dialog does in a short window: the buttons stay docked at the tab's lower edge while the question is in
+     view, and the page's address, its tabs and the page follow below it (job-2lid). */
+  .desktop-panel > .handover-tab {
+    max-block-size: none;
+  }
+
+  .desktop-panel > .handover-tab > .handover-card {
+    overflow: visible;
+  }
+
+  .desktop-panel > .handover-tab > .handover-card > .actions {
+    inset-block-end: 0;
+  }
 }
 
 .desktop-panel > .handover-tab > .handover-card {

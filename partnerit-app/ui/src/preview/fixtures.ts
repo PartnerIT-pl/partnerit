@@ -376,6 +376,8 @@ const SERVERS = [
   { address: 'db-01.example.test:2222', hostId: '3f0c1b5e-0000-4000-8000-0000000000a2' },
 ]
 
+/** The refusals of failed tool calls, in turn; the last is one the window has no words for, so it shows the code. */
+const FAILED_CODES = ['session_ended', 'held_by_other_conversation', 'paused', 'element_changed', 'browser_gone_sideways']
 const KINDS = ['session_opened', 'tool_call_started', 'ssh_command_sent', 'ssh_command_result', 'approval_requested', 'ssh_command_blocked', 'secret_detected', 'ssh_connect_failed', 'ssh_su', 'tool_call_finished']
 
 /** Records of an agent launch among the newest: it moved, ended by itself, another one was ended with its tab, and one
@@ -456,7 +458,7 @@ function record(seq: number): AuditRecord {
   if (kind === 'secret_detected') Object.assign(data, { rule: 'text.secret.github.token', route: 'command', reached: { model: 'no', host: 'no', disk: 'no' } })
   if (kind === 'ssh_connect_failed') Object.assign(data, { target: 'demo-admin@db-01.example.test', port: 2222, reason: seq % 2 ? 'password_change_required' : 'authentication_failed', questions: 3, last_line: '' })
   if (kind === 'ssh_su') Object.assign(data, { account: 'root', host: 'web-01.example.test', purpose: 'restart demo-app', outcome: seq % 20 === 18 ? 'no_shell' : 'ok' })
-  if (kind === 'tool_call_finished') Object.assign(data, { tool: 'tmux_ssh_run', call_id: `call-${seq}`, outcome: seq % 3 ? { status: 'ok' } : { status: 'error', code: 'session_ended' }, duration_ms: 412, output_bytes: 1830 })
+  if (kind === 'tool_call_finished') Object.assign(data, { tool: 'tmux_ssh_run', call_id: `call-${seq}`, outcome: seq % 3 ? { status: 'ok' } : { status: 'error', code: FAILED_CODES[Math.floor(seq / 30) % FAILED_CODES.length] }, duration_ms: 412, output_bytes: 1830 })
   return {
     v: 1, seq, prev: `fakehash${String(seq - 1).padStart(4, '0')}`, ts: iso((200 - seq) * 47_000), device: 'device-fake-01', user: ACCOUNT,
     conversation: seq % 2 ? 'conv-demo-0001' : null, system: null, host: server && seq % 4 ? server.hostId : null, session: special ? null : String(data.session), kind, data,
@@ -715,6 +717,11 @@ export const webQuestions: Record<string, WebQuestion> = {
     id: 54, kind: 'certificate', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://admin.example.test', url: 'https://admin.example.test/users',
     error: 'ERR_CERT_AUTHORITY_INVALID', fingerprint: 'SHA256:FAKE44presented44FAKE44presented44FAKE44presented44FAKE44present',
     known_fingerprint: 'SHA256:FAKE55trusted5555FAKE55trusted5555FAKE55trusted5555FAKE55trusted55',
+  },
+  // The browser's own certificate differed from the one checked (`CERT_DIFFERS_FROM_CHECK`, crates/web/src/session.rs).
+  'certificate-differs': {
+    id: 63, kind: 'certificate', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://admin.example.test', url: 'https://admin.example.test/users',
+    error: 'ERR_CERT_DIFFERS_FROM_CHECK', fingerprint: 'SHA256:FAKE66received66FAKE66received66FAKE66received66FAKE66receive',
   },
   password: {
     id: 55, kind: 'secret', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://sso.example.test', secret_kind: 'password',

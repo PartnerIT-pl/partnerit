@@ -117,6 +117,9 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
       <p v-if="current.kind === 'certificate_changed'" id="rdp-prompt-changed" class="message" data-tone="danger" data-testid="rdp-prompt-changed">
         <Icon name="alert" /><span>{{ t('rdp.prompt.changed', { target: current.target }) }}</span>
       </p>
+      <!-- A fact about the certificate, not advice: the help and the main button stay as they are. It is read with the
+           sentence above it, so it stays in view with it and does not scroll away with the fingerprints (job-2lid). -->
+      <p v-if="current.kind === 'certificate_changed' && current.chain_valid" data-testid="rdp-prompt-vouched">{{ t('rdp.prompt.changedVouched') }}</p>
       <p v-else id="rdp-prompt-text" class="field-hint">
         {{
           current.kind === 'password'
@@ -141,8 +144,6 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
             <span class="quoted-label">{{ t('rdp.prompt.presentedFingerprint') }}</span>
             <code class="fingerprint" data-tone="danger" data-testid="rdp-prompt-fingerprint">{{ current.fingerprint }}</code>
           </p>
-          <!-- A fact about the certificate, not advice: the help under it and the main button stay as they are. -->
-          <p v-if="current.chain_valid" data-testid="rdp-prompt-vouched">{{ t('rdp.prompt.changedVouched') }}</p>
           <p class="field-hint">{{ t('rdp.prompt.changedHelp') }}</p>
         </template>
         <template v-else-if="current.kind === 'certificate_unknown'">

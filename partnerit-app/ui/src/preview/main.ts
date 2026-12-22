@@ -115,7 +115,7 @@
 //   desktop=web-tabs|web-select|web-dialog|web-prompt|web-asked  the page with three tabs (user's control), with the
 //                         window's list of the page's drop-down open, with a confirm dialog of the page (user's
 //                         control), with a prompt dialog (the agents drive), with the agent's request done in the page
-//   dialog=web-origin|web-origin-agent|web-certificate|web-certificate-changed|web-password|web-code|web-auth|web-ask
+//   dialog=web-origin|web-origin-agent|web-certificate|web-certificate-changed|web-certificate-differs|web-password|web-code|web-auth|web-ask
 //                         a question of a web session
 //   dialog=web-file|web-files|web-download  the page's file chooser (one file, several) and a download the page started
 //   files=chosen|sending|failed  with dialog=web-file(s): files named, the first being sent, or one refused as too large

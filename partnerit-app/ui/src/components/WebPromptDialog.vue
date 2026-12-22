@@ -72,17 +72,23 @@ const currentKey = computed(() => (current.value ? itemKey(current.value.core, c
 const busy = computed(() => currentKey.value !== null && sending.value === currentKey.value)
 
 const changed = computed(() => current.value?.kind === 'certificate' && Boolean(current.value.known_fingerprint))
+/** The browser's own certificate was another than the one checked for the site (`CERT_DIFFERS_FROM_CHECK` of
+ *  crates/web/src/session.rs): the tab was emptied and the site is blocked in the session until the person trusts it.
+ *  Said plainly, as a changed certificate is, with Refuse as the primary button. */
+const differs = computed(() => current.value?.kind === 'certificate' && !changed.value && current.value.error === 'ERR_CERT_DIFFERS_FROM_CHECK')
+/** A certificate question whose safe answer is the only one: a changed certificate, or one that differs from the check. */
+const alarming = computed(() => changed.value || differs.value)
 const otp = computed(() => current.value?.secret_kind === 'one-time-code')
 /** The kind as the page names it: a changed certificate and a one-time code have titles of their own. */
 const variant = computed(() => {
   const q = current.value
   if (!q) return ''
-  if (q.kind === 'certificate') return changed.value ? 'certificateChanged' : 'certificate'
+  if (q.kind === 'certificate') return changed.value ? 'certificateChanged' : differs.value ? 'certificateDiffers' : 'certificate'
   if (q.kind === 'secret') return otp.value ? 'code' : 'password'
   if (q.kind === 'file_chooser') return q.multiple ? 'files' : 'file'
   return q.kind
 })
-const ICON: Record<string, IconName> = { origin: 'globe', host: 'server', certificate: 'fingerprint', certificateChanged: 'alert', password: 'lock', code: 'hash', auth: 'user', ask_user: 'message', file: 'upload', files: 'upload', download: 'download' }
+const ICON: Record<string, IconName> = { origin: 'globe', host: 'server', certificate: 'fingerprint', certificateChanged: 'alert', certificateDiffers: 'alert', password: 'lock', code: 'hash', auth: 'user', ask_user: 'message', file: 'upload', files: 'upload', download: 'download' }
 
 /** Who leads to the new site, in words. */
 function causeText(q: WebQuestion): string {
@@ -320,12 +326,12 @@ async function doInPage(q: WebQuestion): Promise<void> {
     v-if="current"
     :key="currentKey!"
     labelledby="web-prompt-title"
-    :describedby="changed ? 'web-prompt-changed' : 'web-prompt-text'"
+    :describedby="changed ? 'web-prompt-changed' : differs ? 'web-prompt-differs' : 'web-prompt-text'"
     @cancel="dismiss()"
     @dismissed="dismiss()"
   >
     <div class="modal-body prompt" data-testid="web-prompt" :data-kind="current.kind" :data-variant="variant">
-      <div class="modal-head" :data-tone="changed ? 'danger' : undefined">
+      <div class="modal-head" :data-tone="alarming ? 'danger' : undefined">
         <Icon :name="ICON[variant] ?? 'globe'" />
         <h2 id="web-prompt-title" data-testid="web-prompt-title">{{ t(`web.prompt.kind.${variant}`) }}</h2>
       </div>
@@ -333,6 +339,9 @@ async function doInPage(q: WebQuestion): Promise<void> {
       <!-- What the question is about, in one sentence; a changed certificate is said first and plainly. -->
       <p v-if="changed" id="web-prompt-changed" class="message" data-tone="danger" data-testid="web-prompt-changed">
         <Icon name="alert" /><span>{{ t('web.prompt.certificate.changed', { origin: current.origin }) }}</span>
+      </p>
+      <p v-else-if="differs" id="web-prompt-differs" class="message" data-tone="danger" data-testid="web-prompt-differs">
+        <Icon name="alert" /><span>{{ t('web.prompt.certificate.differs', { origin: current.origin }) }}</span>
       </p>
       <p v-else-if="current.kind === 'origin'" id="web-prompt-text" class="field-hint" data-testid="web-prompt-cause" :data-cause="current.cause ?? ''">{{ causeText(current) }}</p>
       <p v-else-if="current.kind === 'host'" id="web-prompt-text" class="field-hint" data-testid="web-prompt-asked-by" :data-origin="current.origin">{{ t('web.prompt.host.text', { origin: current.origin }) }}</p>
@@ -430,7 +439,8 @@ async function doInPage(q: WebQuestion): Promise<void> {
             <span class="quoted-label">{{ t('rdp.prompt.fingerprint') }}</span>
             <code class="fingerprint" data-testid="web-prompt-fingerprint">{{ current.fingerprint }}</code>
           </p>
-          <p class="message" data-tone="warning"><Icon name="alert" /><span>{{ t('web.prompt.certificate.help') }}</span></p>
+          <p v-if="differs" class="field-hint">{{ t('web.prompt.certificate.differsHelp') }}</p>
+          <p v-else class="message" data-tone="warning"><Icon name="alert" /><span>{{ t('web.prompt.certificate.help') }}</span></p>
         </template>
         <template v-else-if="current.kind === 'origin'">
           <!-- The site is on a host outside the agent's workspace. Unlike a hand-over, the answer covers the site alone. -->
@@ -488,7 +498,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
         <button type="button" class="btn" data-testid="web-prompt-refuse" autofocus :disabled="busy" @click="send(currentKey!, 'refuse')">{{ t('web.prompt.origin.refuse') }}</button>
         <button type="button" class="btn" data-testid="web-prompt-allow" :disabled="busy" @click="send(currentKey!, 'allow')">{{ t('web.prompt.host.allow') }}</button>
       </div>
-      <div v-else-if="current.kind === 'certificate' && !changed" class="actions">
+      <div v-else-if="current.kind === 'certificate' && !alarming" class="actions">
         <button type="button" class="btn" data-testid="web-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
         <button type="button" class="btn" data-testid="web-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.accept') }}</button>
       </div>

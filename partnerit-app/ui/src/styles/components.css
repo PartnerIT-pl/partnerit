@@ -798,6 +798,24 @@
     padding-inline: 0;
   }
 
+  /* A question with a field (a password) brings the field into view when it opens, which scrolled the heading out:
+     the heading stays docked above the content instead, as the row of buttons below it does (job-2lid). */
+  .modal .modal-body:has(> .prompt-form) {
+    padding-block-start: 0;
+    scroll-padding-block-start: 3.5rem;
+  }
+
+  .modal .modal-body:has(> .prompt-form) > .modal-head {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    flex: none;
+    margin: 0 calc(-1 * var(--space-5)) calc(-1 * var(--space-2));
+    padding: var(--space-3) var(--space-5) var(--space-2);
+    border-block-end: var(--border-width) solid var(--border);
+    background: var(--surface);
+  }
+
   .tab-question {
     inset-block-start: var(--space-1);
     max-block-size: calc(100% - 2 * var(--space-1));

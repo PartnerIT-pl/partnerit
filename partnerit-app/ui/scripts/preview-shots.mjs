@@ -690,6 +690,7 @@ const VIEWS = [
   ['web-origin-agent', 'dialog=web-origin-agent'],
   ['web-certificate', 'dialog=web-certificate'],
   ['web-certificate-changed', 'dialog=web-certificate-changed'],
+  ['web-certificate-differs', 'dialog=web-certificate-differs'],
   ['web-password', 'dialog=web-password'],
   ['web-code', 'dialog=web-code'],
   ['web-auth', 'dialog=web-auth'],

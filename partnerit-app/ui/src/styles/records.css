@@ -430,3 +430,12 @@
 .incident-notice [data-testid='incident-next'] {
   font-weight: var(--weight-strong);
 }
+
+/* ---- audit: why a tool call failed, under its badge in the outcome column */
+
+.outcome-reason {
+  display: block;
+  margin-block-start: var(--space-1);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}

@@ -83,6 +83,16 @@ const OUTCOME: Record<string, { tone: 'success' | 'warning' | 'danger' | 'neutra
 const kindText = (kind: string) => (te(`audit.kind.${kind}`) ? t(`audit.kind.${kind}`) : kind)
 const outcomeText = (o: string | null) => (o ? t(`audit.outcome.${o}`) : '')
 
+/** Why a tool call failed, in a few words: the kind of refusal the tool gave (`outcome.code`), next to its "Failed".
+ *  A code the catalogue does not know is shown as it is, as text of the record, breakable after its underscores in a
+ *  narrow column. Held calls have their own badge. */
+function toolReason(r: AuditRecord): { text: string; code: boolean } | null {
+  if (r.kind !== 'tool_call_finished' || outcomeOf(r) !== 'failed') return null
+  const code = (r.data?.outcome as { code?: unknown } | undefined)?.code
+  if (typeof code !== 'string' || !code) return null
+  return te(`audit.toolCode.${code}`) ? { text: t(`audit.toolCode.${code}`), code: false } : { text: code, code: true }
+}
+
 const when = (ts: string) => logTime(ts)
 
 function who(r: AuditRecord): string {
@@ -705,6 +715,7 @@ onBeforeUnmount(() => {
               </td>
               <td :data-label="t('audit.col.outcome')" data-testid="audit-outcome" :data-outcome="outcomeOf(r) ?? ''" :data-empty="!outcomeOf(r)">
                 <StatusBadge v-if="outcomeOf(r)" :tone="OUTCOME[outcomeOf(r)!]?.tone ?? 'neutral'" :icon="OUTCOME[outcomeOf(r)!]?.icon">{{ outcomeText(outcomeOf(r)) }}</StatusBadge>
+                <template v-for="why in [toolReason(r)]" :key="r.seq"><span v-if="why" class="outcome-reason muted" data-testid="audit-outcome-reason"><code v-if="why.code"><template v-for="(part, i) in why.text.split('_')" :key="i"><template v-if="i">_<wbr /></template>{{ part }}</template></code><template v-else>{{ why.text }}</template></span></template>
               </td>
             </tr>
             <tr v-if="expanded.has(r.seq)" :id="`audit-detail-${r.seq}`" class="detail-row" data-testid="audit-detail" :data-seq="r.seq">
