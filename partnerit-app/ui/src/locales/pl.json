@@ -1638,6 +1638,7 @@
     "system": {
       "prefix": "Prefiks",
       "area": "Grupa systemów",
+      "areas": "Grupy systemów",
       "noArea": "bez grupy systemów",
       "created": "Nazwany",
       "createdBy": "{time}, {user}"
@@ -1678,8 +1679,8 @@
         "nameHint": "Dla ludzi, np. „Sklep” albo „Rozliczenia”. Do 100 znaków.",
         "prefix": "Prefiks",
         "prefixHint": "Początek identyfikatorów zadań systemu: od 2 do 12 małych liter i cyfr, np. sklep.",
-        "area": "Grupa systemów",
-        "areaHint": "Systemy z tą samą grupą mają wspólne zadania i opis, na przykład handel. Małe litery, cyfry, - i _.",
+        "area": "Grupy systemów",
+        "areaHint": "Systemy w tej samej grupie mają wspólne zadania i opis, na przykład handel. Małe litery, cyfry, - i _. Enter albo przecinek dodaje grupę; najwyżej 16.",
         "system": "System",
         "systemChoose": "Wybierz system",
         "systemOption": "{name} ({prefix})"
@@ -1699,7 +1700,8 @@
         "nameRefused": "Ta nazwa nie została przyjęta. Użyj od 1 do 100 znaków bez znaków sterujących.",
         "prefix": "Prefiks ma od 2 do 12 znaków: małe litery od a do z i cyfry, na początku litera.",
         "prefixTaken": "Inny system ma tu już prefiks {prefix}. W jednym obszarze roboczym każdy prefiks występuje tylko raz.",
-        "area": "Nazwa grupy systemów ma do 63 znaków: małe litery, cyfry, - i _, na początku litera albo cyfra.",
+        "area": "Zaznaczona grupa systemów jest niezgodna z regułą. Grupa ma do 63 znaków: małe litery, cyfry, - i _, na początku litera albo cyfra.",
+        "areasMany": "System może należeć najwyżej do {max} grup systemów. Usuń nadmiarowe.",
         "system": "Wybierz system."
       },
       "titleMore": "Dodaj {host} do systemu",
@@ -1709,7 +1711,7 @@
     "report": {
       "title": "{host} dołączony do systemu {system}",
       "label": "Co zrobiło dołączenie",
-      "created": "System został dodany na tej stacji z nazwą, prefiksem i grupą systemów, które zna serwer.",
+      "created": "System został dodany na tej stacji z nazwą, prefiksem i grupami systemów, które zna serwer.",
       "existing": "Ta stacja miała już ten system; host został do niego dodany.",
       "differs": "Zostaje tak jak na tej stacji, na serwerze jest inaczej: {fields}.",
       "field": {
@@ -4855,5 +4857,14 @@
   "timeLeft": {
     "answerWithin": "Odpowiedz w ciągu {time}",
     "soon": "Na odpowiedź zostało {n} s."
+  },
+  "tokenField": {
+    "remove": "Usuń {value}",
+    "broken": "(niezgodne z regułą)",
+    "added": "Dodano: {values}",
+    "removed": "Usunięto: {value}",
+    "repeated": "{value} już jest na liście",
+    "full": "To już najwięcej, {max}. Usuń jedną, żeby dodać inną.",
+    "suggestions": "Podpowiedzi"
   }
 }

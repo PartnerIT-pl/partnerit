@@ -27,6 +27,8 @@
 //   kbout=1               with kbsel=web01: taken out of its first system (Shop)
 //   kbchoose=1            with a host without a system (kbsel=web04, a clone): "Choose a system" pressed
 //   hostpick=new|attach0|attach1|existing  an option chosen; hostsubmit=1 sends the form
+//   kbareas=1|5|bad|full|suggest   with kbform=system or hostpick=new: the system groups field with one group, five, one that
+//                         breaks the rule, sixteen (the most), or its suggestions open (Down pressed in the empty field)
 //   hosterr=prefix|offline   naming is refused (the prefix is taken) or the attach finds the server offline
 //   kbdelete=open|typed|wrong|done|missing|busy   with a system shown (kbsel=shop): "Delete system…" pressed; the
 //                         name typed; a wrong name typed and Delete pressed; the system deleted; deleted elsewhere
@@ -344,6 +346,22 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
     i.value = v
     i.dispatchEvent(new Event(i.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
   }
+  /** The system groups field as `kbareas` asks; the text typed ends with a comma, so every group is added. */
+  const fillAreas = async (testid: string) => {
+    const kind = q.get('kbareas')
+    const groups: Record<string, string> = {
+      '1': 'retail,',
+      '5': 'retail, finance, office, infrastructure, eu-west-production,',
+      bad: 'retail, Billing EU!,',
+      full: `${Array.from({ length: 16 }, (_, i) => `group-${i + 1}`).join(' ')} `,
+    }
+    if (!kind) return
+    const i = el<HTMLInputElement>(testid)
+    i?.focus()
+    if (kind === 'suggest') i?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    else if (groups[kind]) put(testid, groups[kind])
+    await nextTick()
+  }
   /** The menu beside Connect on the page of the shown item. */
   const pressInMenu = (item: string) => pressInRowMenu(document.querySelector<HTMLElement>('.kb-detail-head'), item)
   /** Scrolls the page of the shown item until `testid` starts at its top. */
@@ -427,6 +445,7 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
         await until(() => el('system-form') || el('host-form'))
         await new Promise((r) => setTimeout(r, 100))
         if (form === 'system-similar') put('system-form-name', 'Shop')
+        if (form === 'system') await fillAreas('system-form-area')
         if (form === 'host-added') {
           put('host-form-address', 'backup01.example.test')
           put('host-form-name', 'Backup')
@@ -544,7 +563,8 @@ export function kbPreview(q: URLSearchParams, standalone: boolean, clouds: { hos
         }
         set('host-system-name', 'Mail')
         set('host-system-prefix', q.get('hosterr') === 'prefix' ? 'shop' : 'mail')
-        set('host-system-area', 'office')
+        if (q.get('kbareas')) await fillAreas('host-system-area')
+        else set('host-system-area', 'office')
       }
       if (pick === 'existing') {
         const s = el<HTMLSelectElement>('host-system-existing')

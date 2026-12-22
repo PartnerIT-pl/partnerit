@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// "Add system" and "Edit system" (job-7qhx.23): the name, the prefix of its issues and, when systems are grouped, its area.
+// "Add system" and "Edit system" (job-7qhx.23): the name, the prefix of its issues and, when systems are grouped, its
+// system groups (several, job-hzwk: TokenField.vue, with the groups other systems have as suggestions).
 // A form in a native modal dialog (forms/forms, ui-components/dialog), the same fields and rules as in the question about
 // a new host (HostSystemDialog.vue).
 //
@@ -7,17 +8,18 @@
 // exist, nothing was created; the form names them and offers to add this one all the same.
 // Editing: the prefix starts the identifiers of the system's issues. A changed one gives them new identifiers, and the form
 // says so before it is saved. When the core cannot read the issues, the prefix is text with the reason, not a field that refuses.
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, type ApiError } from '../api'
 import { kbApi, type SystemEditInfo, type SystemHead, type SystemRow } from '../kb-api'
 import { kbErrorText } from '../kb-text'
 import { issues } from '../issues'
-import { addSystem, areasValid, splitAreas, updateSystem } from '../registry'
+import { addSystem, areasProblem, knownAreas, AREA_RULE, MAX_AREAS, updateSystem, writeArea } from '../registry'
 import { workspaceOfSystem } from '../system-place'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
+import TokenField from './ui/TokenField.vue'
 import { chosen, hasWorkspaces } from '../workspace-scope'
 import { placeInWorkspace } from '../workspace-text'
 import WorkspaceSelect from './WorkspaceSelect.vue'
@@ -26,7 +28,8 @@ const props = defineProps<{ system: SystemRow | null }>()
 const emit = defineEmits<{ cancel: []; /** `added`: it is new; `documentLater`: its document will be written later. */ saved: [system: SystemHead, added: boolean, documentLater: boolean, renamed?: number]; show: [id: string] }>()
 const { t, te } = useI18n()
 const form = ref<HTMLFormElement | null>(null)
-const f = reactive({ name: props.system?.name ?? '', prefix: props.system?.prefix ?? '', area: props.system?.areas.join(', ') ?? '' })
+const areaField = ref<InstanceType<typeof TokenField> | null>(null)
+const f = reactive({ name: props.system?.name ?? '', prefix: props.system?.prefix ?? '', areas: [...(props.system?.areas ?? [])] })
 const errors = reactive<Record<'name' | 'prefix' | 'area', string | null>>({ name: null, prefix: null, area: null })
 const problem = ref<string | null>(null)
 const similar = ref<SystemHead[]>([])
@@ -72,9 +75,16 @@ function validate(): boolean {
   const name = f.name.trim()
   errors.name = !name ? t('registry.dialog.error.nameRequired') : [...name].length > 100 ? t('registry.dialog.error.nameLong') : null
   errors.prefix = prefixFixed.value || /^[a-z][a-z0-9]{1,11}$/.test(f.prefix.trim()) ? null : t('registry.dialog.error.prefix')
-  errors.area = areasValid(splitAreas(f.area)) ? null : t('registry.dialog.error.area')
+  errors.area = areaError()
   return !errors.name && !errors.prefix && !errors.area
 }
+
+/** The error of the system groups; checked again on every change, so a marked group is explained at once. */
+function areaError(): string | null {
+  const problem = areasProblem(f.areas)
+  return problem && t(`registry.dialog.error.${problem}`, { max: MAX_AREAS })
+}
+watch(() => [...f.areas], () => (errors.area = areaError()))
 
 function refuse(e: ApiError): void {
   const field = typeof e.data?.field === 'string' ? e.data.field : ''
@@ -82,7 +92,7 @@ function refuse(e: ApiError): void {
   if (e.code === 'registry_prefix_taken') errors.prefix = t('registry.dialog.error.prefixTaken', { prefix: f.prefix.trim() })
   else if (e.code === 'system_prefix_fixed') errors.prefix = kbErrorText(t, te, e)
   else if (e.code === 'registry_invalid' && field === 'prefix') errors.prefix = t('registry.dialog.error.prefix')
-  else if (e.code === 'registry_invalid' && field.startsWith('area')) errors.area = t('registry.dialog.error.area')
+  else if (e.code === 'registry_invalid' && field.startsWith('area')) errors.area = t(field === 'areas' ? 'registry.dialog.error.areasMany' : 'registry.dialog.error.area', { max: MAX_AREAS })
   else if (e.code === 'registry_invalid') errors.name = t(secret ? 'registry.dialog.error.nameSecret' : 'registry.dialog.error.nameRefused')
   else problem.value = kbErrorText(t, te, e)
 }
@@ -95,9 +105,10 @@ async function focusError(): Promise<void> {
 async function save(another = false): Promise<void> {
   if (busy.value) return
   problem.value = null
+  areaField.value?.commit()
   if (!validate()) return focusError()
   busy.value = true
-  const [name, prefix, areas] = [f.name.trim(), f.prefix.trim(), splitAreas(f.area)]
+  const [name, prefix, areas] = [f.name.trim(), f.prefix.trim(), [...f.areas]]
   try {
     if (props.system) {
       const done = await updateSystem({ system: props.system.id, name, areas, ...(prefixFixed.value ? {} : { prefix }) })
@@ -147,7 +158,7 @@ async function save(another = false): Promise<void> {
       <p v-if="renames" class="message" data-tone="info" role="status" data-testid="system-form-renames"><Icon name="info" /><span>{{ issueCount ? t('kb.system.renamesCount', { n: issueCount, ...renames }) : t('kb.system.renames', renames) }}</span></p>
       <FormField id="system-form-area" :label="t('registry.dialog.field.area')" optional :hint="t('registry.dialog.field.areaHint')" :error="errors.area" error-testid="system-form-area-error">
         <template #default="{ describedby, invalid }">
-          <input id="system-form-area" v-model="f.area" class="input" type="text" name="system-area" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="system-form-area" @input="errors.area = null" />
+          <TokenField id="system-form-area" ref="areaField" v-model="f.areas" :label="t('registry.dialog.field.area')" :suggestions="knownAreas()" :rule="AREA_RULE" :max="MAX_AREAS" :normalize="writeArea" name="system-area" :describedby="describedby" :invalid="invalid" testid="system-form-area" />
         </template>
       </FormField>
       <FormField v-if="!system && hasWorkspaces()" id="system-form-workspace" :label="t('workspaces.one')" :hint="t('workspaces.form.where')">

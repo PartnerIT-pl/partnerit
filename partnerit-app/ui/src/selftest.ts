@@ -2627,11 +2627,17 @@ Then report the exact output of step 2.`
       return `lookup ${lookup}; keyboard on ${(document.activeElement as HTMLElement | null)?.dataset.testid}`
     })
 
-    await step('naming a new system: a wrong prefix is refused at its field, then the system is stored with the host', async () => {
+    await step('naming a new system: a wrong prefix is refused at its field, then the system is stored with the host and its system groups', async () => {
       byId('host-choice-new')?.click()
       await sleep(50)
       input('host-system-name', NAME)
       input('host-system-prefix', 'X')
+      // The system groups field (job-hzwk): a comma ends a group, "Retail" is written in lower case, the repeat is dropped,
+      // and "web", still typed, is added when the form is sent.
+      input('host-system-area', 'Retail, ops, retail, web')
+      await sleep(50)
+      const typed = [...document.querySelectorAll<HTMLElement>('[data-testid=host-system-area-item]')].map((e) => e.dataset.value).join()
+      if (typed !== 'retail,ops') throw new Error(`the groups field holds "${typed}"`)
       byId('host-submit')!.click()
       await waitFor('the prefix to be refused', () => byId('host-prefix-error'), 3000)
       if ((await invoke<unknown[]>('registry_systems_list')).length) throw new Error('a system was stored with a wrong prefix')
@@ -2639,12 +2645,13 @@ Then report the exact output of step 2.`
       byId('host-submit')!.click()
       await waitFor('the question to close', () => !byId('host-dialog'), 10000)
       await waitFor('the notification of the placement', () => byId('toast-host-placed'), 5000)
-      const systems = await invoke<{ id: string; name: string; prefix: string; hosts: { host_id: string }[] }[]>('registry_systems_list')
+      const systems = await invoke<{ id: string; name: string; prefix: string; areas: string[]; hosts: { host_id: string }[] }[]>('registry_systems_list')
       const sys = systems.find((s) => s.name === NAME)
       if (!sys || sys.prefix !== PREFIX || !sys.hosts.some((h) => h.host_id === hostId)) throw new Error(`the registry holds ${JSON.stringify(systems)}`)
+      if (sys.areas.join() !== 'retail,ops,web') throw new Error(`the system is in the groups ${JSON.stringify(sys.areas)}`)
       systemId = sys.id
       if (byId('kb-count')) throw new Error('the Systems tool still counts a waiting host')
-      return `system ${sys.id.slice(0, 8)} "${sys.name}" (${sys.prefix}) with the host`
+      return `system ${sys.id.slice(0, 8)} "${sys.name}" (${sys.prefix}, groups ${sys.areas.join(', ')}) with the host`
     })
 
     await step('the Systems view (still open) lists the system with its host, and no host without a system', async () => {

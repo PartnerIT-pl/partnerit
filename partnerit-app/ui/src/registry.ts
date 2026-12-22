@@ -207,14 +207,17 @@ export const AREA_RULE = /^[a-z0-9][a-z0-9_-]{0,62}$/
 /** The most system groups a system may be in (partnerit-systems `MAX_AREAS`). */
 export const MAX_AREAS = 16
 
-/** System groups typed as one text, separated by commas (an interim field until the form has a multi-value field):
- *  trimmed, empty items and repeats dropped, in the order typed. */
-export function splitAreas(text: string): string[] {
-  return [...new Set(text.split(',').map((a) => a.trim()).filter(Boolean))]
-}
+/** How a typed system group is written: the rule has lower-case letters only, so "Retail" is taken as "retail". */
+export const writeArea = (area: string): string => area.trim().toLowerCase()
 
-/** Whether every group follows the rule and there are not too many. */
 export const areasValid = (areas: string[]): boolean => areas.length <= MAX_AREAS && areas.every((a) => AREA_RULE.test(a))
+
+/** What is wrong with a list of system groups, as the key of its error text; null when nothing is. */
+export const areasProblem = (areas: string[]): 'area' | 'areasMany' | null =>
+  !areas.every((a) => AREA_RULE.test(a)) ? 'area' : areas.length > MAX_AREAS ? 'areasMany' : null
+
+/** The system groups the window knows, for suggestions, sorted. */
+export const knownAreas = (): string[] => [...new Set(kb.systems.flatMap((s) => s.areas))].sort()
 
 export async function updateSystem(change: SystemChange): Promise<SystemUpdated> {
   const answer = await kbApi.systemUpdate(change)

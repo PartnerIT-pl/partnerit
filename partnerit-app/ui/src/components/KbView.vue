@@ -55,6 +55,7 @@ import KbTargets from './KbTargets.vue'
 import OpenIssues from './OpenIssues.vue'
 import SystemDeleteConfirm from './SystemDeleteConfirm.vue'
 import SystemForm from './SystemForm.vue'
+import TagList from './ui/TagList.vue'
 import TargetCollection from './TargetCollection.vue'
 import TargetDelete from './TargetDelete.vue'
 import TargetLink from './TargetLink.vue'
@@ -458,11 +459,11 @@ watch(() => kb.unassigned, pruneWaiting)
             <StatusBadge v-if="selTarget?.counts_as_production" data-testid="kb-production">{{ t('targets.production.badge') }}</StatusBadge>
             <StatusBadge v-if="selHost?.connected === false" tone="warning" data-testid="kb-not-connected">{{ t('registry.added.notConnected') }}</StatusBadge>
           </h3>
-          <!-- Where it is: the address and the systems of a host; the prefix and the area of a system. -->
-          <p class="kb-ident" data-testid="kb-ident">
+          <!-- Where it is: the address and the systems of a host; the prefix and the system groups of a system. -->
+          <div class="kb-ident" data-testid="kb-ident">
             <template v-if="selSystem">
               <span><span class="muted">{{ t('registry.system.prefix') }}</span> <code>{{ selSystem.prefix }}</code></span>
-              <span v-if="selSystem.areas.length"><span class="muted">{{ t('registry.system.area') }}</span> <code>{{ selSystem.areas.join(', ') }}</code></span>
+              <div v-if="selSystem.areas.length" class="entry-tags"><span class="muted">{{ t(selSystem.areas.length > 1 ? 'registry.system.areas' : 'registry.system.area') }}</span> <TagList :values="selSystem.areas" :label="t(selSystem.areas.length > 1 ? 'registry.system.areas' : 'registry.system.area')" testid="kb-system-areas" /></div>
             </template>
             <template v-else-if="selHost">
               <code v-if="selHost.address && selHost.address !== selName" class="kb-address" data-testid="kb-address">{{ selHost.address }}</code>
@@ -485,7 +486,7 @@ watch(() => kb.unassigned, pruneWaiting)
                 <span v-for="p in hostSystems" :key="p.id"><button type="button" class="btn-link" data-testid="kb-host-system-link" :data-system="p.id" @click="follow({ kind: 'system', id: p.id })">{{ systemWords(t, p) }}</button></span>
               </span>
             </template>
-          </p>
+          </div>
           <p v-if="addedText" class="muted kb-added" data-testid="kb-added" :data-connected="selHost ? selHost.connected !== false : undefined">{{ addedText }}</p>
           <div class="actions">
             <button

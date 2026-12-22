@@ -229,6 +229,42 @@
   color: var(--accent);
 }
 
+/* ---- tags: several short values side by side (TagList.vue, and the values of TokenField.vue). Quieter than a badge:
+   a thin border, no fill, the interface's font; they wrap, and a long value breaks instead of widening the page. */
+.tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tag {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: 0 var(--space-2);
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* A label and its tags on one line of facts ("System groups retail finance"); the tags wrap under the label's line. */
+.entry-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  align-items: baseline;
+  min-inline-size: 0;
+}
+
 /* ---- toolbar (ui-components/toolbar): one tab stop, arrows move */
 .toolbar {
   display: flex;
@@ -876,7 +912,7 @@
   scroll-padding-block-start: 3.5rem;
 }
 
-.modal .modal-body :is(.core-register-busy, .install-uac, .message) {
+.modal .modal-body :is(.core-register-busy, .install-uac, .message, .token-field-list, .token-field-items > .tag, .field-error) {
   scroll-margin-block-end: 5rem;
 }
 
@@ -1297,6 +1333,96 @@
 .input[aria-invalid='true'] {
   border-color: var(--danger);
   border-width: 2px;
+}
+
+/* ---- token field (TokenField.vue): an input with its suggestions under it, then the values as tags with a remove button. */
+.token-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.token-field-control {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+/* The suggestions stand in the flow under the input, not over the form: in a dialog at 800 x 600 or at 200 % text a
+   floating list would cover the dialog's buttons or be cut by its edge. The form moves down while the list is open. */
+.token-field-list {
+  max-block-size: min(12rem, 30vh);
+  margin: 0;
+  padding: var(--space-1) 0;
+  overflow-y: auto;
+  list-style: none;
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.token-field-option {
+  display: flex;
+  align-items: center;
+  min-block-size: var(--target-size);
+  padding: 0 var(--space-2);
+  overflow-wrap: anywhere;
+  cursor: default;
+}
+
+.token-field-option[data-active='true'] {
+  background: var(--accent-soft);
+  outline: var(--border-width) solid var(--accent);
+  outline-offset: calc(-1 * var(--border-width));
+}
+
+.token {
+  padding-inline-end: 0;
+}
+
+.token-text {
+  min-inline-size: 0;
+}
+
+.token[data-invalid] {
+  border-color: var(--danger);
+  border-width: 2px;
+  color: var(--danger);
+}
+
+.token-mark {
+  flex: none;
+}
+
+/* The remove button: the tag's whole height, at least the target size wide, so it is easy to hit. */
+.token-remove {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  min-inline-size: 1.5rem;
+  min-block-size: 1.5rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-inline-start: var(--border-width) solid var(--border);
+  border-start-end-radius: var(--radius-sm);
+  border-end-end-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.token-remove:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.token-remove:focus-visible {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-width));
 }
 
 .field-optional {

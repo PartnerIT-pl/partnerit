@@ -929,7 +929,7 @@
     "emptyHint": "Stacje przesyłają to, co odczytały o zarządzanych systemach: fakty z poleceniem źródłowym, notatki i wersje dokumentów.",
     "system": "System",
     "prefix": "Prefiks",
-    "area": "Grupa systemów",
+    "area": "Grupy systemów",
     "hosts": "Hosty",
     "facts": "Zebrane fakty",
     "documents": "Dokumenty",

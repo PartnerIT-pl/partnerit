@@ -929,7 +929,7 @@
     "emptyHint": "The stations upload what they read about the managed systems: facts with their source command, notes and document versions.",
     "system": "System",
     "prefix": "Prefix",
-    "area": "System group",
+    "area": "System groups",
     "hosts": "Hosts",
     "facts": "Collected facts",
     "documents": "Documents",

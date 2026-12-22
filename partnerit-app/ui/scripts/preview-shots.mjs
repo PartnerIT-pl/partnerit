@@ -791,6 +791,11 @@ const VIEWS = [
   ['kb-note-changed', 'view=kb&kbsel=web01&kbnote=changed&noteerr=changed'],
   ['kb-form-system', 'view=kb&kbform=system'],
   ['kb-form-system-similar', 'view=kb&kbform=system-similar'],
+  ['kb-form-system-areas-1', 'view=kb&kbform=system&kbareas=1'],
+  ['kb-form-system-areas-5', 'view=kb&kbform=system&kbareas=5'],
+  ['kb-form-system-areas-bad', 'view=kb&kbform=system&kbareas=bad'],
+  ['kb-form-system-areas-full', 'view=kb&kbform=system&kbareas=full'],
+  ['kb-form-system-areas-suggest', 'view=kb&kbform=system&kbareas=suggest'],
   ['kb-move-picked', 'view=kb&kbsel=shop&kbmove=picked'],
   ['kb-move-one', 'view=kb&kbsel=web01&ws=tree&kbtwin=1&kbmove=one'],
   ['kb-move-new', 'view=kb&kbsel=shop&ws=tree&kbmove=new'],
@@ -845,6 +850,7 @@ const VIEWS = [
   ['kb-host-toast', 'host=unknown'],
   ['kb-host-known', 'host=known&hostdialog=1&hostpick=attach1'],
   ['kb-host-unknown', 'host=unknown&hostdialog=1&hostpick=new'],
+  ['kb-host-unknown-areas', 'host=unknown&hostdialog=1&hostpick=new&kbareas=5'],
   ['kb-host-offline', 'host=offline&hostdialog=1&hostpick=existing'],
   ['kb-host-standalone', 'mode=standalone&host=offline&hostdialog=1'],
   ['kb-host-prefix', 'host=unknown&hostdialog=1&hostpick=new&hosterr=prefix&hostsubmit=1'],
@@ -1525,6 +1531,7 @@ const KEYS = {
   Enter: [13, 'Enter', '\r'],
   Tab: [9, 'Tab'],
   Delete: [46, 'Delete'],
+  Backspace: [8, 'Backspace'],
   Home: [36, 'Home'],
   End: [35, 'End'],
   PageDown: [34, 'PageDown'],
@@ -4392,6 +4399,39 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=system-form-prefix]')`)
     await sleep(150)
     ok(!(await shown('system-form-renames')), 'nothing is said about the issues while the prefix is as it was', 'said')
+    // The system groups field (TokenField.vue, job-hzwk): Shop is in retail and eu-west.
+    const groups = () => evaluate(`[...document.querySelectorAll('[data-testid=system-form-area-item]')].map((e) => e.dataset.value).join()`)
+    const areaAttr = (a) => evaluate(`document.querySelector('[data-testid=system-form-area]').getAttribute('${a}')`)
+    await evaluate(`document.querySelector('[data-testid=system-form-area]').focus()`)
+    await page('Input.insertText', { text: 'Ops,' })
+    await sleep(100)
+    ok((await groups()) === 'retail,eu-west,ops', 'a comma ends a group, written in lower case', await groups())
+    await page('Input.insertText', { text: 'ops ' })
+    await sleep(100)
+    ok((await groups()) === 'retail,eu-west,ops' && /already in the list/.test(await evaluate(`document.querySelector('.token-field [role=status]').textContent`)), 'a repeat is dropped, and the screen reader hears why', await groups())
+    await key('Backspace')
+    ok((await groups()) === 'retail,eu-west', 'Backspace in the empty field removes the last group', await groups())
+    await key('ArrowDown')
+    const first = await evaluate(`document.querySelector('[data-testid=system-form-area-option]')?.dataset.value ?? ''`)
+    ok((await areaAttr('aria-expanded')) === 'true' && (await areaAttr('aria-activedescendant')) && first, 'Down opens the suggestions with the first one marked', `${await areaAttr('aria-expanded')} ${first}`)
+    await key('Escape')
+    ok((await shown('system-form')) && (await areaAttr('aria-expanded')) === 'false' && (await active()) === 'system-form-area', 'Escape closes the suggestions, not the dialog', await active())
+    await key('ArrowDown')
+    await key('Enter')
+    ok((await groups()) === `retail,eu-west,${first}` && (await areaAttr('aria-expanded')) === 'false', 'Enter takes the marked suggestion, and the list closes', await groups())
+    await page('Input.insertText', { text: 'bad!' })
+    await key('Enter')
+    ok((await evaluate(`Boolean(document.querySelector('[data-testid=system-form-area-item][data-invalid]'))`)) && (await shown('system-form-area-error')) && (await areaAttr('aria-describedby'))?.includes('system-form-area-error'), 'a group against the rule is marked at once, and the field says why', await areaAttr('aria-describedby'))
+    await key('Tab')
+    ok((await active()) === 'system-form-area-remove', 'Tab goes on to the groups, one stop for all of them', await active())
+    await key('End')
+    await key('Delete')
+    ok((await groups()) === `retail,eu-west,${first}` && !(await shown('system-form-area-error')) && (await active()) === 'system-form-area-remove', 'Delete on a group removes it, its error goes, and the keyboard stays on the groups', await groups())
+    await key('Home')
+    await key('ArrowRight')
+    await key('Enter')
+    ok((await groups()) === `retail,${first}`, 'Left and Right move between the groups, and Enter on one removes it', await groups())
+    await evaluate(`document.querySelector('[data-testid=system-form-name]').focus()`)
     await fill('system-form-prefix', 'store')
     await sleep(100)
     ok(/shop-… becomes store-…/.test(await evaluate(`document.querySelector('[data-testid=system-form-renames]')?.textContent ?? ''`)), 'a changed prefix says what happens to the issues before it is saved', '')

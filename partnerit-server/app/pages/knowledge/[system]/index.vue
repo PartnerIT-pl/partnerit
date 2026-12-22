@@ -94,7 +94,7 @@ function otherSystems(hostId: string): AlsoIn[] {
             <dd><NuxtLink v-if="workspaces.path(system.workspace)" :to="{ path: '/knowledge', query: { workspace: system.workspace } }">{{ workspaces.path(system.workspace) }}</NuxtLink><span v-else class="muted">{{ t('workspaces.none') }}</span></dd>
           </template>
           <dt>{{ t('knowledge.area') }}</dt>
-          <dd><template v-if="system.areas?.length">{{ system.areas.join(', ') }}</template><NoValue v-else /></dd>
+          <dd><span v-if="system.areas?.length" class="tags" data-testid="system-areas"><span v-for="a in system.areas" :key="a" class="tag">{{ a }}</span></span><NoValue v-else /></dd>
           <dt>{{ t('knowledge.firstSeen') }}</dt>
           <dd><TimeUtc :value="system.first_seen_at" zone /></dd>
           <dt>{{ t('knowledge.lastSeen') }}</dt>

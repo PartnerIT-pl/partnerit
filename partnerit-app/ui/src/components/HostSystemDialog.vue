@@ -4,10 +4,10 @@
 //
 // One form with one group of radio buttons (forms/forms: a few exclusive options are radio buttons, all visible):
 //   - attach to a system the organisation's server knows for this machine (one option per candidate, with what makes
-//     the choice possible: prefix, area, the hosts the server takes for the same machine and who saw them last, a
+//     the choice possible: prefix, system groups, the hosts the server takes for the same machine and who saw them last, a
 //     warning when another system uses the prefix, a mark when this workstation has the system already and one when
 //     this host is in it already);
-//   - name a new system (name, prefix, area);
+//   - name a new system (name, prefix, system groups: TokenField.vue);
 //   - assign to a system this workstation already has (not one the host is in).
 // A host may be in several systems. For a host that has systems already the same dialog adds one more: the title
 // says so, the systems it is in are named, and the button that leaves is "Cancel" (nothing waits).
@@ -25,7 +25,7 @@ import { asApiError, type ApiError } from '../api'
 import type { AttachReport, Candidate, CandidateHost } from '../kb-api'
 import { cloneGroups, listNames } from '../clones'
 import { kbErrorText, shortId, when } from '../kb-text'
-import { announcePlacement, areasValid, askServer, assignHost, attachHost, closeHostDialog, createSystem, hostName, registry, serverMode, showInKb, splitAreas } from '../registry'
+import { announcePlacement, AREA_RULE, areasProblem, askServer, assignHost, attachHost, closeHostDialog, createSystem, hostName, knownAreas, MAX_AREAS, registry, serverMode, showInKb, writeArea } from '../registry'
 import FormField from './ui/FormField.vue'
 import { systemOption } from '../system-place'
 import Icon from './ui/Icon.vue'
@@ -33,6 +33,8 @@ import LoadingState from './ui/LoadingState.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 import StatusBadge from './ui/StatusBadge.vue'
+import TagList from './ui/TagList.vue'
+import TokenField from './ui/TokenField.vue'
 
 const { t, te, locale } = useI18n()
 // The dialog of this opening (the parent keys the component by it), so nothing here reads a dialog that has closed.
@@ -58,7 +60,8 @@ const single = computed(() => options.value.length === 1)
 const ready = computed(() => d.systems !== null)
 
 const choice = ref<string | null>(null)
-const fields = reactive({ name: '', prefix: '', area: '', system: '' })
+const fields = reactive({ name: '', prefix: '', areas: [] as string[], system: '' })
+const areaField = ref<InstanceType<typeof TokenField> | null>(null)
 const errors = reactive({ choice: '', name: '', prefix: '', area: '', system: '' })
 const problem = ref<ApiError | null>(null)
 const problemEl = ref<HTMLElement | null>(null)
@@ -134,11 +137,18 @@ function validate(): boolean {
     if (!n) errors.name = t('registry.dialog.error.nameRequired')
     else if ([...n].length > 100) errors.name = t('registry.dialog.error.nameLong')
     if (!PREFIX.test(fields.prefix.trim())) errors.prefix = t('registry.dialog.error.prefix')
-    if (!areasValid(splitAreas(fields.area))) errors.area = t('registry.dialog.error.area')
+    errors.area = areaError()
   }
   if (choice.value === 'existing' && !fields.system) errors.system = t('registry.dialog.error.system')
   return !(errors.name || errors.prefix || errors.area || errors.system)
 }
+
+/** The error of the system groups, again on every change, so a marked group is explained at once. */
+function areaError(): string {
+  const problem = areasProblem(fields.areas)
+  return problem ? t(`registry.dialog.error.${problem}`, { max: MAX_AREAS }) : ''
+}
+watch(() => [...fields.areas], () => (errors.area = areaError()))
 
 /** After a refusal the keyboard is on the first field that needs a correction. */
 async function focusFirstInvalid(): Promise<void> {
@@ -159,7 +169,7 @@ function placeError(e: ApiError): boolean {
   const secret = /secret/i.test(String(e.data?.detail ?? ''))
   if (field === 'system name') errors.name = t(secret ? 'registry.dialog.error.nameSecret' : 'registry.dialog.error.nameRefused')
   else if (field === 'prefix') errors.prefix = t('registry.dialog.error.prefix')
-  else if (field === 'area identifier' || field === 'areas') errors.area = t('registry.dialog.error.area')
+  else if (field === 'area identifier' || field === 'areas') errors.area = t(field === 'areas' ? 'registry.dialog.error.areasMany' : 'registry.dialog.error.area', { max: MAX_AREAS })
   else return false
   return true
 }
@@ -167,6 +177,7 @@ function placeError(e: ApiError): boolean {
 async function submit(): Promise<void> {
   if (busy.value) return
   problem.value = null
+  if (choice.value === 'new') areaField.value?.commit()
   if (!validate()) {
     await focusFirstInvalid()
     return
@@ -180,7 +191,7 @@ async function submit(): Promise<void> {
       await nextTick()
       reportHeading.value?.focus()
     } else {
-      const placement = picked === 'new' ? await createSystem(fields.name.trim(), fields.prefix.trim(), splitAreas(fields.area)) : await assignHost(fields.system)
+      const placement = picked === 'new' ? await createSystem(fields.name.trim(), fields.prefix.trim(), [...fields.areas]) : await assignHost(fields.system)
       closeHostDialog()
       announcePlacement(who, placement)
     }
@@ -298,12 +309,12 @@ const rejected = computed(() => (report.value ? [...report.value.import.facts_re
               <span>{{ t('registry.dialog.attach', { system: candidateName(c) }) }}</span>
             </label>
             <div :id="`host-candidate-${i}`" class="host-choice-body">
-              <p class="entry-line">
+              <div class="entry-line">
                 <StatusBadge v-if="c.placed" tone="info" icon="check" data-testid="host-candidate-placed">{{ t('registry.dialog.candidate.placed') }}</StatusBadge>
                 <StatusBadge v-else-if="c.local" icon="check" data-testid="host-candidate-local">{{ t('registry.dialog.candidate.local') }}</StatusBadge>
                 <span v-if="c.prefix" class="muted">{{ t('registry.system.prefix') }} <code>{{ c.prefix }}</code></span>
-                <span v-if="c.areas?.length" class="muted">{{ t('registry.system.area') }} <code>{{ c.areas.join(', ') }}</code></span>
-              </p>
+                <div v-if="c.areas?.length" class="entry-tags"><span class="muted">{{ t(c.areas.length > 1 ? 'registry.system.areas' : 'registry.system.area') }}</span> <TagList :values="c.areas" :label="t(c.areas.length > 1 ? 'registry.system.areas' : 'registry.system.area')" testid="host-candidate-areas" /></div>
+              </div>
               <p v-if="c.collision" class="message" data-tone="warning" data-testid="host-candidate-collision">
                 <Icon name="alert" /><span>{{ t('registry.dialog.candidate.collision', { prefix: c.prefix ?? '' }) }}</span>
               </p>
@@ -345,49 +356,32 @@ const rejected = computed(() => (report.value ? [...report.value.import.facts_re
                   />
                 </template>
               </FormField>
-              <div class="field-row">
-                <FormField id="host-system-prefix" :label="t('registry.dialog.field.prefix')" :hint="t('registry.dialog.field.prefixHint')" :error="errors.prefix" error-testid="host-prefix-error">
-                  <template #default="{ describedby, invalid }">
-                    <input
-                      id="host-system-prefix"
-                      v-model="fields.prefix"
-                      name="system-prefix"
-                      type="text"
-                      class="input mono"
-                      required
-                      maxlength="12"
-                      autocomplete="off"
-                      autocapitalize="none"
-                      autocorrect="off"
-                      spellcheck="false"
-                      :aria-describedby="describedby"
-                      :aria-invalid="invalid"
-                      data-testid="host-system-prefix"
-                      @input="errors.prefix = ''"
-                    />
-                  </template>
-                </FormField>
-                <FormField id="host-system-area" :label="t('registry.dialog.field.area')" optional :hint="t('registry.dialog.field.areaHint')" :error="errors.area" error-testid="host-area-error">
-                  <template #default="{ describedby, invalid }">
-                    <input
-                      id="host-system-area"
-                      v-model="fields.area"
-                      name="system-area"
-                      type="text"
-                      class="input mono"
-                      maxlength="63"
-                      autocomplete="off"
-                      autocapitalize="none"
-                      autocorrect="off"
-                      spellcheck="false"
-                      :aria-describedby="describedby"
-                      :aria-invalid="invalid"
-                      data-testid="host-system-area"
-                      @input="errors.area = ''"
-                    />
-                  </template>
-                </FormField>
-              </div>
+              <FormField id="host-system-prefix" :label="t('registry.dialog.field.prefix')" :hint="t('registry.dialog.field.prefixHint')" :error="errors.prefix" error-testid="host-prefix-error">
+                <template #default="{ describedby, invalid }">
+                  <input
+                    id="host-system-prefix"
+                    v-model="fields.prefix"
+                    name="system-prefix"
+                    type="text"
+                    class="input mono"
+                    required
+                    maxlength="12"
+                    autocomplete="off"
+                    autocapitalize="none"
+                    autocorrect="off"
+                    spellcheck="false"
+                    :aria-describedby="describedby"
+                    :aria-invalid="invalid"
+                    data-testid="host-system-prefix"
+                    @input="errors.prefix = ''"
+                  />
+                </template>
+              </FormField>
+              <FormField id="host-system-area" :label="t('registry.dialog.field.area')" optional :hint="t('registry.dialog.field.areaHint')" :error="errors.area" error-testid="host-area-error">
+                <template #default="{ describedby, invalid }">
+                  <TokenField id="host-system-area" ref="areaField" v-model="fields.areas" :label="t('registry.dialog.field.area')" :suggestions="knownAreas()" :rule="AREA_RULE" :max="MAX_AREAS" :normalize="writeArea" name="system-area" :describedby="describedby" :invalid="invalid" testid="host-system-area" />
+                </template>
+              </FormField>
             </div>
           </div>
 

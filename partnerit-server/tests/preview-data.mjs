@@ -433,7 +433,7 @@ function registry(entries) {
   return entries.map(([kind, body, at]) => ({ seq: ++seq, at, kind, ...body }))
 }
 const registryA = registry([
-  ['system_created', { system_id: S1, name: 'Billing', prefix: 'bil', area: 'finance', created_by: 'operator-a' }, '2026-11-20T11:00:00.000Z'],
+  ['system_created', { system_id: S1, name: 'Billing', prefix: 'bil', areas: ['finance', 'eu-west'], created_by: 'operator-a' }, '2026-11-20T11:00:00.000Z'],
   ['host_created', { host_id: H(1), machine_name: 'web1', address: 'web1.example.test:22', fingerprints: [fingerprint('web1')] }, '2026-11-20T11:01:00.000Z'],
   ['host_assigned', { host_id: H(1), system_id: S1 }, '2026-11-20T11:02:00.000Z'],
   ['host_address_added', { host_id: H(1), address: '192.0.2.10:22' }, '2026-11-20T11:03:00.000Z'],
@@ -441,7 +441,7 @@ const registryA = registry([
   ['host_assigned', { host_id: H(2), system_id: S1 }, '2026-11-21T11:02:00.000Z'],
   ['host_created', { host_id: H(6), machine_name: 'web2', address: 'web2.example.test:22', fingerprints: [fingerprint('web1'), certificate('db1')] }, '2026-11-22T11:01:00.000Z'],
   ['host_assigned', { host_id: H(6), system_id: S1 }, '2026-11-22T11:02:00.000Z'],
-  ['system_created', { system_id: S6, name: 'Build farm', prefix: 'bld', area: 'engineering', created_by: 'operator-a' }, '2026-11-23T11:00:00.000Z'],
+  ['system_created', { system_id: S6, name: 'Build farm', prefix: 'bld', areas: ['engineering', 'ci', 'eu-west'], created_by: 'operator-a' }, '2026-11-23T11:00:00.000Z'],
   ['host_created', { host_id: H(7), machine_name: 'build7', address: 'build7.example.test:22', fingerprints: [fingerprint('mail1')] }, '2026-11-23T11:01:00.000Z'],
   ['host_assigned', { host_id: H(7), system_id: S6 }, '2026-11-23T11:02:00.000Z'],
 ])
@@ -450,7 +450,7 @@ const registryB = registry([
   ['system_created', { system_id: S2, name: 'Mail relay', prefix: 'ml', area: 'infrastructure', created_by: 'operator-b' }, '2026-11-24T11:00:00.000Z'],
   ['host_created', { host_id: H(3), machine_name: 'mail1', address: 'mail1.example.test:22', fingerprints: [fingerprint('mail1')] }, '2026-11-24T11:01:00.000Z'],
   ['host_assigned', { host_id: H(3), system_id: S2 }, '2026-11-24T11:02:00.000Z'],
-  ['system_adopted', { system_id: S1, name: 'Billing', prefix: 'bil', area: 'finance', created_by: 'operator-b' }, '2026-12-01T09:01:00.000Z'],
+  ['system_adopted', { system_id: S1, name: 'Billing', prefix: 'bil', areas: ['finance', 'eu-west'], created_by: 'operator-b' }, '2026-12-01T09:01:00.000Z'],
   ['host_assigned', { host_id: H(3), system_id: S1 }, '2026-12-01T09:02:00.000Z'],
   ['system_created', { system_id: S5, name: 'Billing (second station)', prefix: 'bil', area: null, created_by: 'operator-b' }, '2026-12-02T09:00:00.000Z'],
   ['host_created', { host_id: H(13), machine_name: 'MAIL1', address: 'mail1.example.test:22', fingerprints: [fingerprint('mail1')] }, '2026-12-02T09:01:00.000Z'],

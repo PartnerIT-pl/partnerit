@@ -58,7 +58,7 @@ export const addedHost: HostRow = { ...host(INTRA01, 'intra01', [INTRANET], 1, '
 /** The systems without their hosts (the mock lists each host under each of its systems). */
 export const systems: Omit<SystemRow, 'hosts'>[] = [
   { id: BILLING, name: 'Billing', prefix: 'bill', areas: ['finance'], created_at: ago(900), created_by: 'alice' },
-  { id: SHOP, name: 'Shop', prefix: 'shop', areas: ['retail'], created_at: ago(600), created_by: 'alice' },
+  { id: SHOP, name: 'Shop', prefix: 'shop', areas: ['retail', 'eu-west'], created_at: ago(600), created_by: 'alice' },
 ]
 
 /** kbtwin=1: another system with the same name and prefix, in another workspace, with a host of its own. */
@@ -75,7 +75,7 @@ export const overview: Overview = {
       id: SHOP,
       name: 'Shop',
       prefix: 'shop',
-      areas: ['retail'],
+      areas: ['retail', 'eu-west'],
       notes: 1,
       document: doc(true, `${KB}/systems/${SHOP}/ARCHITECTURE.md`, ago(1)),
       switches: { collection_disabled: false, disabled_count: 1 },

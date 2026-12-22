@@ -1638,6 +1638,7 @@
     "system": {
       "prefix": "Prefix",
       "area": "System group",
+      "areas": "System groups",
       "noArea": "no system group",
       "created": "Named",
       "createdBy": "{time} by {user}"
@@ -1678,8 +1679,8 @@
         "nameHint": "For people, for example “Shop” or “Billing”. Up to 100 characters.",
         "prefix": "Prefix",
         "prefixHint": "Starts the identifiers of the system's issues: 2 to 12 lower-case letters and digits, for example shop.",
-        "area": "System group",
-        "areaHint": "Systems with the same group share issues and a description, for example retail. Lower-case letters, digits, - and _.",
+        "area": "System groups",
+        "areaHint": "Systems in the same group share issues and a description, for example retail. Lower-case letters, digits, - and _. Enter or a comma adds a group; up to 16.",
         "system": "System",
         "systemChoose": "Choose a system",
         "systemOption": "{name} ({prefix})"
@@ -1699,7 +1700,8 @@
         "nameRefused": "This name was not accepted. Use 1 to 100 characters without control characters.",
         "prefix": "The prefix has 2 to 12 characters: lower-case letters a to z and digits, starting with a letter.",
         "prefixTaken": "Another system here already has the prefix {prefix}. Within one workspace every prefix is used once.",
-        "area": "The system group has up to 63 characters: lower-case letters, digits, - and _, starting with a letter or a digit.",
+        "area": "A marked system group does not follow the rule. A group has up to 63 characters: lower-case letters, digits, - and _, starting with a letter or a digit.",
+        "areasMany": "A system can be in at most {max} system groups. Remove the extra ones.",
         "system": "Choose a system."
       },
       "titleMore": "Add {host} to a system",
@@ -1709,7 +1711,7 @@
     "report": {
       "title": "{host} is attached to {system}",
       "label": "What the attach did",
-      "created": "The system was added to this workstation with the name, prefix and system group the server knows.",
+      "created": "The system was added to this workstation with the name, prefix and system groups the server knows.",
       "existing": "This workstation already had this system; the host was added to it.",
       "differs": "Kept as on this workstation, different on the server: {fields}.",
       "field": {
@@ -4855,5 +4857,14 @@
   "timeLeft": {
     "answerWithin": "Answer within {time}",
     "soon": "{n} seconds left to answer."
+  },
+  "tokenField": {
+    "remove": "Remove {value}",
+    "broken": "(does not follow the rule)",
+    "added": "Added: {values}",
+    "removed": "Removed: {value}",
+    "repeated": "{value} is already in the list",
+    "full": "That is the most, {max}. Remove one to add another.",
+    "suggestions": "Suggestions"
   }
 }
