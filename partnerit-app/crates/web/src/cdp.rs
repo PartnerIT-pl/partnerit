@@ -110,6 +110,11 @@ impl Connection {
         f.write_all(&bytes).map_err(|e| if e.kind() == std::io::ErrorKind::NotConnected { WebError::WindowDetached } else { WebError::BrowserEnded })
     }
 
+    /// The time a call waits for its answer unless it names another.
+    pub(crate) fn default_timeout(&self) -> Duration {
+        self.default_timeout
+    }
+
     /// A call and its result, with the connection's default timeout.
     pub async fn call(&self, method: &str, params: Value, session: Option<&str>) -> Result<Value> {
         self.call_timeout(method, params, session, self.default_timeout).await

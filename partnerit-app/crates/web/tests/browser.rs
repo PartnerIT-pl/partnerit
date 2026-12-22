@@ -1093,3 +1093,142 @@ async fn a_view_that_catches_up_gets_the_current_page() {
     drop(frames);
     h.finish().await;
 }
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// The tab's state after the library's own navigation
+
+/// A one-page HTTP server on 127.0.0.1 for a page of the test's own (every path answers `body`).
+fn serve_page(body: &'static str) -> u16 {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let _ = write!(s, "HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        }
+    });
+    port
+}
+
+/// Polls the listed tab until `f` accepts it.
+async fn listed_until(h: &H, what: &str, within: Duration, f: impl Fn(&TabInfo) -> bool) -> TabInfo {
+    let until = Instant::now() + within;
+    loop {
+        let t = h.ws.tabs().into_iter().find(|t| t.tab == h.tab).expect("the tab");
+        if f(&t) {
+            return t;
+        }
+        assert!(Instant::now() < until, "{what}: the tab is listed as {t:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// job-ling, job-lho6: the browser's answer to a navigation comes by another way than its events, and a load event of the
+/// document before counted as the new one's, so a navigation could return while the tab was still listed at the old
+/// address (a new session's tab at about:blank). The listed tab must show the new page as soon as the call returns.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_navigation_returns_with_the_tab_listed_at_its_page() {
+    skip_without_browser!();
+    for _ in 0..3 {
+        let h = H::new(Nav::AllowAll).await;
+        let https = format!("https://127.0.0.1:{}", h.c.https);
+        h.ws.decide_certificate(&https, &h.c.cert(), true);
+        let redirect = h.c.url(&format!("/redirect?to={}", h.c.cross("/long")));
+        for url in [h.c.url("/login"), h.c.cross("/table"), format!("{https}/widgets"), redirect] {
+            let n = h.ws.navigate(&h.tab, &url, WAIT).await.unwrap();
+            let listed = h.ws.tabs().into_iter().find(|t| t.tab == h.tab).unwrap();
+            assert!(n.loaded, "{n:?}");
+            assert_eq!(listed.url, n.url, "listed when {url} returned");
+        }
+        h.finish().await;
+    }
+}
+
+/// job-2zi: the browser reports a new address before the new document has its title, and does not report a change of the
+/// title, so the listed title stayed the address. The listed tab gets the page's title after the load, and a title the
+/// page sets by script a moment later.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_listed_title_follows_the_page() {
+    skip_without_browser!();
+    let h = H::new(Nav::AllowAll).await;
+    let port = serve_page("<!doctype html><title>First title</title><p>A page of the test</p><script>setTimeout(() => { document.title = 'Later title' }, 400)</script>");
+    let m = h.mark();
+    let n = h.ws.navigate(&h.tab, &format!("http://127.0.0.1:{port}/"), WAIT).await.unwrap();
+    assert_eq!(n.title, "First title");
+    listed_until(&h, "the title after the load", Duration::from_secs(5), |t| t.title == "First title" || t.title == "Later title").await;
+    listed_until(&h, "the title set by script", Duration::from_secs(5), |t| t.title == "Later title").await;
+    h.wait_event(m, "the title reported", |e| matches!(e, SessionEvent::TabChanged { title, .. } if title == "Later title").then_some(())).await;
+    // The test pages too: their titles are in the document.
+    h.open("/table").await;
+    listed_until(&h, "the title of the table page", Duration::from_secs(5), |t| t.title == "Virtual machines").await;
+    h.finish().await;
+}
+
+/// job-4wo: a redirect to a refused origin left the browser's own "blocked" page (in the system's language) as the tab's
+/// document, and the agent read it. The tab keeps the page it had, and the navigation fails naming the refused address.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_redirect_keeps_the_page_before() {
+    skip_without_browser!();
+    let h = H::new(Nav::Manual).await;
+    h.ws.decide_origin(&format!("http://127.0.0.1:{}", h.c.http), true);
+    h.ws.decide_origin(&format!("http://localhost:{}", h.c.http), false);
+    h.open("/table").await;
+    let to = h.c.cross("/long");
+    let e = h.ws.navigate(&h.tab, &h.c.url(&format!("/redirect?to={to}")), WAIT).await.expect_err("a refused redirect");
+    match &e {
+        WebError::NavigationRefused(d) => assert!(d.contains("localhost") && d.ends_with("/long"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let s = h.ws.snapshot(&h.tab).await.unwrap();
+    assert_eq!(s.title, "Virtual machines", "{}", s.text);
+    let listed = h.ws.tabs().into_iter().find(|t| t.tab == h.tab).unwrap();
+    assert!(listed.url.ends_with("/table") && !listed.url.starts_with("chrome-error"), "{listed:?}");
+    // A question answered with a refusal: the same.
+    let m = h.mark();
+    let (ws, tab, url) = (h.ws.clone(), h.tab.clone(), h.c.url(&format!("/redirect?to=https://127.0.0.1:{}/login", h.c.https)));
+    let nav = tokio::spawn(async move { ws.navigate(&tab, &url, WAIT).await });
+    let q = h
+        .wait_event(m, "the redirect's question", |e| match e {
+            SessionEvent::Navigation(n) if n.question => Some(n.clone()),
+            _ => None,
+        })
+        .await;
+    h.ws.answer_navigation(q.id, false).unwrap();
+    assert!(matches!(nav.await.unwrap(), Err(WebError::NavigationRefused(_))));
+    assert_eq!(h.ws.snapshot(&h.tab).await.unwrap().title, "Virtual machines");
+    // A link to a refused origin (the page's own navigation): the page stays too.
+    h.open("/").await;
+    let s = h.snap().await;
+    h.ws.click(&one_ref(&s, "link", "redirect to another origin")).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let s = h.ws.snapshot(&h.tab).await.unwrap();
+    assert_eq!(s.title, "PartnerIT web test pages", "{}", s.text);
+    h.finish().await;
+}
+
+/// job-3wnj: Back right after a navigation to another site, while the browser swaps the tab's page, answered
+/// `Not attached to an active page`. It must wait for the new page instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn back_during_a_page_swap_goes_back() {
+    skip_without_browser!();
+    let h = H::new(Nav::AllowAll).await;
+    let https = format!("https://127.0.0.1:{}", h.c.https);
+    h.ws.decide_certificate(&https, &h.c.cert(), true);
+    for round in 0..5 {
+        h.ws.navigate(&h.tab, &h.c.cross("/table"), WAIT).await.unwrap();
+        // Not awaited: Back is pressed as soon as the tab lists the new site, while the page may still be swapped.
+        let (ws, tab, url) = (h.ws.clone(), h.tab.clone(), format!("{https}/widgets"));
+        let nav = tokio::spawn(async move { ws.navigate(&tab, &url, WAIT).await });
+        listed_until(&h, "the other site", WAIT, |t| t.url.starts_with(&https)).await;
+        let n = h.ws.back(&h.tab, WAIT).await.unwrap_or_else(|e| panic!("round {round}: {e}"));
+        let _ = nav.await;
+        assert!(n.url.ends_with("/table"), "round {round}: {n:?}");
+        listed_until(&h, "the page before", WAIT, |t| t.url.ends_with("/table")).await;
+    }
+    h.finish().await;
+}

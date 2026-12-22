@@ -47,6 +47,14 @@ pub(crate) fn fetch_params() -> Value {
     json!({"patterns": [{"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"}], "handleAuthRequests": true})
 }
 
+/// How long a call to a tab is repeated while the browser swaps the tab's page ([`WebSession::call_tab`]).
+const SWAP_WAIT: Duration = Duration::from_secs(5);
+
+/// Whether a protocol error means that the tab's page is being swapped for one in another process.
+fn is_swap_message(m: &str) -> bool {
+    m.contains("Not attached to an active page")
+}
+
 /// The key of an element in one document generation of one target: (protocol session, epoch, backend node id).
 pub(crate) type NodeKey = (String, u64, i64);
 
@@ -70,6 +78,11 @@ pub(crate) struct Tab {
     pub baseline: Option<HashMap<NodeKey, (String, bool)>>,
     /// A navigation this library asked for (its URL and when), for the `api` cause.
     pub api_nav: Option<(String, Instant)>,
+    /// The loader of the document the tab's root frame committed last (`Page.frameNavigated`): a navigation of this
+    /// library waits for the commit of its own loader before it looks for the load (job-ling, job-lho6).
+    pub loader: String,
+    /// The address of the tab's last top-level document request that the session refused (job-4wo).
+    pub refused: Option<String>,
 }
 
 /// A protocol session of a target the library keeps: a tab's or a cross-process frame's.
@@ -83,9 +96,17 @@ pub(crate) struct TargetSession {
     pub epoch: u64,
 }
 
+/// A document request held at the request stage: its protocol session and request id, and for a tab's own document
+/// the tab and the address (a refusal is recorded on the tab, job-4wo).
+struct Held {
+    session: String,
+    request: String,
+    top: Option<(String, String)>,
+}
+
 struct NavQuestion {
     origin: String,
-    held: Vec<(String, String)>,
+    held: Vec<Held>,
 }
 
 struct CertQuestion {
@@ -444,23 +465,66 @@ impl WebSession {
         tokio::time::timeout(left, rx.wait_for(|v| *v > from)).await.map(|r| r.is_ok()).unwrap_or(false)
     }
 
+    /// A call to a tab's own protocol session that the browser cannot answer while it swaps the tab's page for one in
+    /// another process (a navigation to another site): it answers `Not attached to an active page` until the new page
+    /// is attached (job-3wnj: the user's Back failed with it). Such a call is repeated, for at most [`SWAP_WAIT`] in
+    /// all (and never past `timeout`).
+    pub(crate) async fn call_tab(&self, method: &str, params: Value, session: &str, timeout: Duration) -> Result<Value> {
+        let until = Instant::now() + timeout.min(SWAP_WAIT);
+        let end = Instant::now() + timeout;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.inner.conn.call_timeout(method, params.clone(), Some(session), left).await {
+                Err(WebError::Protocol(_, m)) if is_swap_message(&m) && Instant::now() < until => tokio::time::sleep(Duration::from_millis(50)).await,
+                r => return r,
+            }
+        }
+    }
+
     /// Waits until the tab's document has loaded (`document.readyState` is `complete`, or the next load event), at
     /// most `timeout`. False when it did not.
     pub async fn wait_for_load(&self, tab: &str, timeout: Duration) -> Result<bool> {
         let until = Instant::now() + timeout;
         let s = self.tab_session(tab)?;
         let from = *self.seq_rx(tab, |t| &t.load_seq)?.borrow();
-        let r = self
-            .inner
-            .conn
-            .call_timeout("Runtime.evaluate", json!({"expression": "document.readyState", "returnByValue": true}), Some(&s), timeout)
-            .await;
+        // Repeated while the page is swapped: had the question failed, only the next load event would have counted, and
+        // a page that had loaded meanwhile made the wait last until `timeout` (job-3wnj).
+        let r = self.call_tab("Runtime.evaluate", json!({"expression": "document.readyState", "returnByValue": true}), &s, timeout).await;
         if let Ok(v) = r {
             if v["result"]["value"] == "complete" {
                 return Ok(true);
             }
         }
         Ok(self.wait_seq(tab, |t| &t.load_seq, from, until).await)
+    }
+
+    /// Waits until the tab's root frame has committed the document of `loader`. False when it did not before `until`
+    /// (or the tab is gone).
+    async fn wait_commit(&self, tab: &str, loader: &str, until: Instant) -> bool {
+        let Ok(mut rx) = self.seq_rx(tab, |t| &t.nav_seq) else { return false };
+        let committed = |ws: &WebSession| ws.inner.st().tabs.get(tab).is_some_and(|t| t.loader == loader);
+        loop {
+            rx.borrow_and_update();
+            if committed(self) {
+                return true;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || !matches!(tokio::time::timeout(left, rx.changed()).await, Ok(Ok(()))) {
+                return committed(self);
+            }
+        }
+    }
+
+    /// The refusal recorded on the tab since `refused` was cleared, as the error of the navigation that caused it.
+    fn take_refusal(&self, tab: &str) -> Option<WebError> {
+        let url = self.inner.st().tabs.get_mut(tab).and_then(|t| t.refused.take())?;
+        Some(WebError::NavigationRefused(origin_and_path(&url)))
+    }
+
+    fn clear_refusal(&self, tab: &str) {
+        if let Some(t) = self.inner.st().tabs.get_mut(tab) {
+            t.refused = None;
+        }
     }
 
     /// The tab's URL and title as the browser has them now. [`WebSession::tabs`] keeps what the last target event said,
@@ -516,8 +580,8 @@ impl WebSession {
         self.refuse_if_dialog(tab)?;
         let s = self.tab_session(tab)?;
         let until = Instant::now() + wait;
-        let load0 = *self.seq_rx(tab, |t| &t.load_seq)?.borrow();
         self.mark_api_nav(tab, url);
+        self.clear_refusal(tab);
         let (v, dialog) = match self.call_or_dialog(tab, "Page.navigate", json!({"url": url}), &s, wait).await {
             Err(WebError::ProtocolTimeout(_)) => return Err(WebError::NavigationPending(url.to_owned())),
             r => r?,
@@ -529,16 +593,34 @@ impl WebSession {
         }
         let v = v.unwrap_or_default();
         let error = v["errorText"].as_str().filter(|e| !e.is_empty()).map(str::to_owned);
-        if error.as_deref() == Some("net::ERR_BLOCKED_BY_CLIENT") {
-            return Err(WebError::NavigationRefused(origin_and_path(url)));
+        if error.is_some() {
+            // Refused by the session: the address it refused (a redirect's, when a hop was refused), and the tab keeps
+            // the document it had (see `release_request`).
+            if let Some(e) = self.take_refusal(tab) {
+                return Err(e);
+            }
+            if error.as_deref() == Some("net::ERR_BLOCKED_BY_CLIENT") {
+                return Err(WebError::NavigationRefused(origin_and_path(url)));
+            }
         }
-        // A same-document navigation (a fragment) has no loader and no load event.
+        // A same-document navigation (a fragment) has no loader and no load event. Otherwise the commit of this
+        // navigation's own loader is waited for first, then its load: the browser's answer comes by another way than
+        // its events, and a load event of the document before (a tab's first about:blank) counted as this one's, so the
+        // call returned with the tab still listed at the old address (job-ling, job-lho6).
         let loaded = if error.is_some() {
             false
-        } else if v.get("loaderId").and_then(Value::as_str).is_none() {
-            true
+        } else if let Some(loader) = v.get("loaderId").and_then(Value::as_str) {
+            if self.wait_commit(tab, loader, until).await {
+                let left = until.saturating_duration_since(Instant::now());
+                self.wait_for_load(tab, left).await.unwrap_or(false)
+            } else {
+                if let Some(e) = self.take_refusal(tab) {
+                    return Err(e);
+                }
+                false
+            }
         } else {
-            self.wait_seq(tab, |t| &t.load_seq, load0, until).await
+            true
         };
         self.navigated(tab, loaded, error).await
     }
@@ -546,6 +628,7 @@ impl WebSession {
     async fn history_move(&self, tab: &str, wait: Duration, act: impl std::future::Future<Output = Result<Value>>) -> Result<Navigated> {
         let until = Instant::now() + wait;
         let nav0 = *self.seq_rx(tab, |t| &t.nav_seq)?.borrow();
+        self.clear_refusal(tab);
         act.await?;
         let committed = self.wait_seq(tab, |t| &t.nav_seq, nav0, until).await;
         if let Some(d) = self.dialog(tab) {
@@ -554,6 +637,9 @@ impl WebSession {
             return Ok(n);
         }
         if !committed {
+            if let Some(e) = self.take_refusal(tab) {
+                return Err(e);
+            }
             // Held for an answer about the origin, or slow.
             return self.navigated(tab, false, None).await;
         }
@@ -570,7 +656,7 @@ impl WebSession {
     pub async fn back(&self, tab: &str, wait: Duration) -> Result<Navigated> {
         self.refuse_if_dialog(tab)?;
         let s = self.tab_session(tab)?;
-        let h = self.inner.conn.call("Page.getNavigationHistory", json!({}), Some(&s)).await?;
+        let h = self.call_tab("Page.getNavigationHistory", json!({}), &s, self.inner.conn.default_timeout()).await?;
         let i = h["currentIndex"].as_i64().unwrap_or(0);
         if i <= 0 {
             return Err(WebError::NoHistory);
@@ -578,8 +664,8 @@ impl WebSession {
         let entry = &h["entries"][(i - 1) as usize];
         let id = entry["id"].clone();
         self.mark_api_nav(tab, entry["url"].as_str().unwrap_or_default());
-        let conn = self.inner.conn.clone();
-        self.history_move(tab, wait, async move { conn.call("Page.navigateToHistoryEntry", json!({"entryId": id}), Some(&s)).await }).await
+        let ws = self.clone();
+        self.history_move(tab, wait, async move { ws.call_tab("Page.navigateToHistoryEntry", json!({"entryId": id}), &s, ws.inner.conn.default_timeout()).await }).await
     }
 
     /// Loads the tab's page again.
@@ -588,8 +674,8 @@ impl WebSession {
         let s = self.tab_session(tab)?;
         let url = self.inner.st().tabs.get(tab).map(|t| t.url.clone()).unwrap_or_default();
         self.mark_api_nav(tab, &url);
-        let conn = self.inner.conn.clone();
-        self.history_move(tab, wait, async move { conn.call("Page.reload", json!({}), Some(&s)).await }).await
+        let ws = self.clone();
+        self.history_move(tab, wait, async move { ws.call_tab("Page.reload", json!({}), &s, ws.inner.conn.default_timeout()).await }).await
     }
 
     // ----------------------------------------------------------------------------------------------------------------
@@ -605,18 +691,27 @@ impl WebSession {
             st.origins.insert(q.origin.clone(), allow);
             q
         };
-        for (s, rid) in q.held {
-            self.release_request(&s, &rid, allow);
+        for h in q.held {
+            self.release_request(&h, allow);
         }
         Ok(())
     }
 
-    fn release_request(&self, session: &str, request: &str, allow: bool) {
+    /// Lets a held request go on, or refuses it. A refusal aborts the request (`Aborted`, not `BlockedByClient`): the
+    /// browser then keeps the document the tab or frame had, where `BlockedByClient` committed the browser's own error
+    /// page, in the system's language, which the agent then read as the page (job-4wo). A refused top-level request is
+    /// recorded on its tab, so the library's navigation that caused it fails with [`WebError::NavigationRefused`].
+    fn release_request(&self, h: &Held, allow: bool) {
         if allow {
-            self.inner.conn.post("Fetch.continueRequest", json!({"requestId": request}), Some(session));
-        } else {
-            self.inner.conn.post("Fetch.failRequest", json!({"requestId": request, "errorReason": "BlockedByClient"}), Some(session));
+            self.inner.conn.post("Fetch.continueRequest", json!({"requestId": h.request}), Some(&h.session));
+            return;
         }
+        if let Some((tab, url)) = &h.top {
+            if let Some(t) = self.inner.st().tabs.get_mut(tab) {
+                t.refused = Some(url.clone());
+            }
+        }
+        self.inner.conn.post("Fetch.failRequest", json!({"requestId": h.request, "errorReason": "Aborted"}), Some(&h.session));
     }
 
     /// Decides an origin ahead of any request (for example the address the owner opened the session with, when the
@@ -826,6 +921,7 @@ fn handle(ws: &WebSession, ev: Event) {
                     let url = str_of(frame, "url").to_owned();
                     let changed = t.ready && t.url != url;
                     t.url = url;
+                    t.loader = str_of(frame, "loaderId").to_owned();
                     t.baseline = None;
                     Inner::bump(&t.nav_seq);
                     // Said here too: `Target.targetInfoChanged` that comes later finds this address already recorded, so
@@ -838,9 +934,26 @@ fn handle(ws: &WebSession, ev: Event) {
         }
         "Page.loadEventFired" => {
             let Some(s) = from else { return };
-            let st = inner.st();
-            if let Some(t) = st.tabs.values().find(|t| t.session == s) {
-                Inner::bump(&t.load_seq);
+            let tab = {
+                let st = inner.st();
+                st.tabs.iter().find(|(_, t)| t.session == s).map(|(id, t)| {
+                    Inner::bump(&t.load_seq);
+                    id.clone()
+                })
+            };
+            if let Some(tab) = tab {
+                refresh_title(ws, tab);
+            }
+        }
+        "Page.navigatedWithinDocument" => {
+            // A page that changes its address by script (`history.pushState`) usually sets a new title too.
+            let Some(s) = from else { return };
+            if str_of(p, "frameId") != inner.st().sessions.get(&s).map(|t| t.target.as_str()).unwrap_or_default() {
+                return;
+            }
+            let tab = inner.st().sessions.get(&s).filter(|t| !t.is_frame).map(|t| t.tab.clone());
+            if let Some(tab) = tab {
+                refresh_title(ws, tab);
             }
         }
         "Page.javascriptDialogOpening" => {
@@ -986,6 +1099,41 @@ fn handle(ws: &WebSession, ev: Event) {
     }
 }
 
+/// When the tab's title is read again after a load ([`refresh_title`]): at once, then a second and three seconds later,
+/// for a page that sets its title by script after the load.
+const TITLE_READS: [Duration; 3] = [Duration::ZERO, Duration::from_secs(1), Duration::from_secs(2)];
+
+/// Reads the tab's title from the browser again (job-2zi). The browser's `Target.targetInfoChanged` comes when the
+/// address changes, before the new document has its title, and not when the title changes (measured: a page with a
+/// `<title>`, and one that set its title by script after the load, stayed listed with the address as the title), so
+/// [`WebSession::tabs`] and the rows built on it kept the address. The address is not taken from this answer: the
+/// events keep it, and the browser may still name the page before while it swaps a page (`Page.frameNavigated`).
+fn refresh_title(ws: &WebSession, tab: String) {
+    let inner = Arc::downgrade(&ws.inner);
+    tokio::spawn(async move {
+        for delay in TITLE_READS {
+            tokio::time::sleep(delay).await;
+            let Some(i) = inner.upgrade() else { return };
+            let Ok(info) = i.conn.call("Target.getTargetInfo", json!({"targetId": tab}), None).await else { return };
+            let title = info["targetInfo"]["title"].as_str().unwrap_or_default().to_owned();
+            let changed = {
+                let mut st = i.st();
+                match st.tabs.get_mut(&tab) {
+                    None => return,
+                    Some(t) if t.ready && !title.is_empty() && t.title != title => {
+                        t.title = title;
+                        Some((t.url.clone(), t.title.clone()))
+                    }
+                    Some(_) => None,
+                }
+            };
+            if let Some((url, title)) = changed {
+                i.emit(SessionEvent::TabChanged { tab: tab.clone(), url, title });
+            }
+        }
+    });
+}
+
 fn tab_gone(ws: &WebSession, tab: &str) {
     let inner = &ws.inner;
     {
@@ -1040,6 +1188,8 @@ fn attached(ws: &WebSession, parent: Option<String>, p: &Value) {
                         view: None,
                         baseline: None,
                         api_nav: None,
+                        loader: String::new(),
+                        refused: None,
                     },
                 );
                 st.sessions.insert(s.clone(), TargetSession { target: target.clone(), tab: target.clone(), parent: None, is_frame: false, epoch: 0 });
@@ -1157,15 +1307,16 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
     let redirect = p.get("redirectedRequestId").is_some();
     let origin = origin_of(&url).unwrap_or_else(|| "invalid:".into());
     let id = inner.id();
-    let (req, decision) = {
+    let (req, decision, held) = {
         let mut st = inner.st();
         let st = &mut *st;
         let Some(tab) = st.sessions.get(s).map(|t| t.tab.clone()) else {
-            // (Posting needs no lock of the state.)
-            ws.release_request(s, &rid, false);
+            // Not a tab's own document: the refusal takes no lock of the state.
+            ws.release_request(&Held { session: s.to_owned(), request: rid, top: None }, false);
             return;
         };
         let top_level = frame_id == tab;
+        let held = Held { session: s.to_owned(), request: rid.clone(), top: top_level.then(|| (tab.clone(), url.clone())) };
         let mut cause = None;
         if redirect {
             cause = Some("redirect".to_owned());
@@ -1191,19 +1342,24 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
             if let Some(q) = st.nav_by_origin.get(&origin).copied() {
                 // A question about this origin is open: the request waits for the same answer.
                 if let Some(nq) = st.nav_questions.get_mut(&q) {
-                    nq.held.push((s.to_owned(), rid));
+                    nq.held.push(held);
                 }
                 return;
             }
             st.nav_by_origin.insert(origin.clone(), id);
-            st.nav_questions.insert(id, NavQuestion { origin: origin.clone(), held: vec![(s.to_owned(), rid.clone())] });
+            st.nav_questions.insert(id, NavQuestion { origin: origin.clone(), held: vec![held] });
+            req.url = url;
+            (req, decision, None)
+        } else {
+            req.url = url;
+            (req, decision, Some(held))
         }
-        req.url = url;
-        (req, decision)
     };
     match decision {
         Some(allow) => {
-            ws.release_request(s, &rid, allow);
+            if let Some(h) = held {
+                ws.release_request(&h, allow);
+            }
             inner.emit(SessionEvent::Navigation(req));
         }
         None => {
@@ -1214,8 +1370,8 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
                     st.nav_by_origin.remove(&origin);
                     st.nav_questions.remove(&id)
                 };
-                for (s, rid) in q.map(|q| q.held).unwrap_or_default() {
-                    ws.release_request(&s, &rid, false);
+                for h in q.map(|q| q.held).unwrap_or_default() {
+                    ws.release_request(&h, false);
                 }
             }
         }
