@@ -41,7 +41,7 @@ pub const ACCESS_PREFIX: &str = "access.";
 pub const ACCESS_PROTOCOLS: [&str; 4] = ["ssh", "rdp", "vnc", "web"];
 
 /// The fields of an entry, in the order the view lists them.
-pub const ACCESS_FIELDS: [&str; 15] = ["address", "port", "display", "url", "product", "label", "account", "domain", "via", "kubernetes", "aws_ssm", "gcp_iap", "reached_from", "last_used", "retired"];
+pub const ACCESS_FIELDS: [&str; 16] = ["address", "port", "display", "url", "product", "label", "account", "domain", "via", "kubernetes", "aws_ssm", "gcp_iap", "azure_bastion", "reached_from", "last_used", "retired"];
 
 /// The protocols whose entries are bindings (see the module).
 pub const BINDING_PROTOCOLS: [&str; 2] = ["k8s", "cloud"];
@@ -122,6 +122,17 @@ pub fn valid_gcp_iap_forward(s: &str) -> bool {
     let Some((path, port)) = s.rsplit_once(':') else { return false };
     let port_ok = !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u32>().is_ok_and(|p| (1..=65535).contains(&p));
     port_ok && path.split_once('/').is_some_and(|(zone, instance)| crate::gcp::zone_name(zone) && valid_gcp_instance_name(instance))
+}
+
+/// `<bastion resource group>/<bastion>/<VM resource group>/<VM>:<port>`: the `azure_bastion` field of a web entry (job-jh8v),
+/// what the core forwards to through an Azure Bastion native-client tunnel. The subscription is the record's binding, and
+/// the VM is always in that subscription (the core refuses another), so neither is part of the text.
+pub fn valid_azure_bastion_forward(s: &str) -> bool {
+    use crate::azure::{bastion_name, resource_group_name, vm_name};
+    let Some((path, port)) = s.rsplit_once(':') else { return false };
+    let port_ok = !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u32>().is_ok_and(|p| (1..=65535).contains(&p));
+    let parts: Vec<&str> = path.split('/').collect();
+    port_ok && matches!(parts.as_slice(), [g, b, vg, v] if resource_group_name(g) && bastion_name(b) && resource_group_name(vg) && vm_name(v))
 }
 
 pub fn is_binding_protocol(protocol: &str) -> bool {
@@ -401,7 +412,7 @@ pub(crate) fn check_fact(key: &str, value: &Value, writer: Writer) -> Result<Opt
         // A web panel behind an SSH host has `via` too (job-vygv): before, only a VNC entry had one, so the way in of a
         // tunnelled web session lost its SSH end.
         ("via", _) if protocol != "vnc" && protocol != "web" => return denied("only a vnc or web entry has this field"),
-        ("kubernetes" | "aws_ssm" | "gcp_iap", _) if protocol != "web" => return denied("only a web entry has this field"),
+        ("kubernetes" | "aws_ssm" | "gcp_iap" | "azure_bastion", _) if protocol != "web" => return denied("only a web entry has this field"),
         ("domain", _) if protocol != "rdp" => return denied("only an rdp entry has a domain"),
         _ => {}
     }
@@ -470,6 +481,13 @@ pub(crate) fn check_fact(key: &str, value: &Value, writer: Writer) -> Result<Opt
             let t = text_of(key, value)?;
             if !valid_gcp_iap_forward(&t) {
                 return Err(invalid("access value", key, "must be <zone>/<instance>:<port>"));
+            }
+            Value::Text(t)
+        }
+        "azure_bastion" => {
+            let t = text_of(key, value)?;
+            if !valid_azure_bastion_forward(&t) {
+                return Err(invalid("access value", key, "must be <bastion resource group>/<bastion>/<VM resource group>/<VM>:<port>"));
             }
             Value::Text(t)
         }
@@ -680,6 +698,11 @@ pub struct AccessEntry {
     /// the entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gcp_iap: Option<String>,
+    /// A web panel on a private Azure VM (job-jh8v), on the subscription's record: what the core forwards to through an
+    /// Azure Bastion native-client tunnel, `<bastion resource group>/<bastion>/<VM resource group>/<VM>:<port>`. The
+    /// subscription is the record's binding, so it is not part of the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub azure_bastion: Option<String>,
     /// The cores that connected through this entry: `<account>@<computer> (<instance>)`.
     pub reached_from: Vec<String>,
     /// The day of the newest successful login through this entry (`YYYY-MM-DD`).
@@ -859,6 +882,7 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
             kubernetes: text("kubernetes"),
             aws_ssm: text("aws_ssm"),
             gcp_iap: text("gcp_iap"),
+            azure_bastion: text("azure_bastion"),
             reached_from,
             last_used: text("last_used"),
             retired,

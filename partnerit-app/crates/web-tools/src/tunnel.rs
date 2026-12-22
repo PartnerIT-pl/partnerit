@@ -23,17 +23,18 @@ pub trait Tunnel: Send + Sync {
     /// The local end the session's connections to the tunnelled origin go to.
     fn local_end(&self) -> LocalEnd;
     /// What kind of tunnel it is: `ssh` (an SSH forward), `kubernetes` (a `kubectl port-forward` the core runs, job-kps7)
-    /// `aws_ssm` (a Session Manager port forward the core runs, job-m9st) or `gcp_iap` (an IAP TCP forward the core runs,
-    /// job-3ie8).
+    /// `aws_ssm` (a Session Manager port forward the core runs, job-m9st), `gcp_iap` (an IAP TCP forward the core runs,
+    /// job-3ie8) or `azure_bastion` (an Azure Bastion tunnel the core runs, job-jh8v).
     fn kind(&self) -> &'static str;
     /// What it goes through: `account@host:port` of the SSH end; the context's name for `kubernetes`; the AWS profile's
-    /// name for `aws_ssm`; the Google Cloud project's id for `gcp_iap`.
+    /// name for `aws_ssm`; the Google Cloud project's id for `gcp_iap`; the Azure subscription's id for `azure_bastion`.
     fn through(&self) -> String;
     /// `host:port` as seen from the far side; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`;
-    /// `<instance>:<port>` or `<instance>/<host>:<port>` for `aws_ssm`; `<zone>/<instance>:<port>` for `gcp_iap`.
+    /// `<instance>:<port>` or `<instance>/<host>:<port>` for `aws_ssm`; `<zone>/<instance>:<port>` for `gcp_iap`;
+    /// `<bastion resource group>/<bastion>/<VM resource group>/<VM>:<port>` for `azure_bastion`.
     fn remote(&self) -> String;
     /// The registry record the tunnel reaches when the core knows it: the cluster of a `kubernetes` tunnel, the account of
-    /// an `aws_ssm` one, the project's account record of a `gcp_iap` one.
+    /// an `aws_ssm` one, the project's account record of a `gcp_iap` one, the subscription's of an `azure_bastion` one.
     fn record(&self) -> Option<String> {
         None
     }
@@ -90,6 +91,66 @@ pub trait IapTunnels: Send + Sync {
 
     /// [`IapTunnels::open`] for the person's own session; the person's cancel of `attempt` ends it.
     fn open_for_person<'a>(&'a self, iap: &'a WebIap, name: &'a str, attempt: &'a Attempt) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
+}
+
+/// Opens Azure Bastion tunnels (job-jh8v): the application implements it with the knowledge layer, which knows the Azure
+/// subscriptions of the core, the accounts they are linked to and the workspace rules of an account.
+pub trait BastionTunnels: Send + Sync {
+    /// A tunnel to `bastion` for the agent's session `name`. A subscription that is not linked, an account outside the
+    /// agent's workspace the person did not allow, an expired login, a missing az or bastion extension, a Bastion host
+    /// without native-client tunnels or an az that does not start is a `Fail` whose message says what to do.
+    fn open<'a>(&'a self, who: &'a ConversationId, bastion: &'a WebBastion, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
+
+    /// [`BastionTunnels::open`] for the person's own session; the person's cancel of `attempt` ends it.
+    fn open_for_person<'a>(&'a self, bastion: &'a WebBastion, name: &'a str, attempt: &'a Attempt) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
+}
+
+/// A private Azure virtual machine that a web session reaches through an Azure Bastion native-client tunnel the core runs
+/// (`tmux_web_open`'s and `user_web_open`'s `azure_bastion`, job-jh8v).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebBastion {
+    /// The id of a linked Azure subscription of the core (the Bastion host's and the virtual machine's).
+    pub subscription: String,
+    /// The name of the Bastion host.
+    pub bastion: String,
+    /// The resource group of the Bastion host.
+    pub resource_group: String,
+    /// The resource id of the virtual machine.
+    pub target: String,
+    /// The port on the virtual machine.
+    pub port: u16,
+}
+
+impl WebBastion {
+    /// `<bastion resource group>/<bastion>/<VM resource group>/<VM>:<port>`; the whole target when it is not the id of a
+    /// virtual machine (the knowledge layer refuses it before anything runs).
+    pub fn remote(&self) -> String {
+        let parts: Vec<&str> = self.target.split('/').collect();
+        let vm = match parts.as_slice() {
+            ["", _, _, _, group, _, _, _, name] => format!("{group}/{name}"),
+            _ => self.target.clone(),
+        };
+        format!("{}/{}/{}:{}", self.resource_group, self.bastion, vm, self.port)
+    }
+
+    /// From the knowledge base's `azure_bastion` field of a web entry
+    /// (`<bastion resource group>/<bastion>/<VM resource group>/<VM>:<port>`) and a subscription: the VM is in it.
+    pub fn from_entry(subscription: &str, entry: &str) -> Option<WebBastion> {
+        let (path, port) = entry.rsplit_once(':')?;
+        let port = port.parse::<u16>().ok().filter(|p| *p != 0)?;
+        let parts: Vec<&str> = path.split('/').collect();
+        let [group, bastion, vm_group, vm] = parts.as_slice() else { return None };
+        if [group, bastion, vm_group, vm].iter().any(|p| p.is_empty()) {
+            return None;
+        }
+        Some(WebBastion {
+            subscription: subscription.to_string(),
+            bastion: bastion.to_string(),
+            resource_group: group.to_string(),
+            target: format!("/subscriptions/{subscription}/resourceGroups/{vm_group}/providers/Microsoft.Compute/virtualMachines/{vm}"),
+            port,
+        })
+    }
 }
 
 /// A private Compute Engine instance that a web session reaches through an IAP TCP forward the core runs
@@ -212,6 +273,8 @@ pub enum WebThrough {
     AwsSsm(WebSsm),
     /// An IAP TCP forward the core runs (`gcp_iap`, job-3ie8).
     GcpIap(WebIap),
+    /// An Azure Bastion tunnel the core runs (`azure_bastion`, job-jh8v).
+    AzureBastion(WebBastion),
 }
 
 impl WebThrough {
@@ -222,6 +285,7 @@ impl WebThrough {
             WebThrough::Kubernetes(k) => format!("the kubectl port-forward to {} with the context {:?}", k.remote(), k.context),
             WebThrough::AwsSsm(s) => format!("the Session Manager port forward to {} with the AWS profile {:?}", s.remote(), s.profile),
             WebThrough::GcpIap(i) => format!("the IAP TCP forward to {} in the Google Cloud project {:?}", i.remote(), i.project),
+            WebThrough::AzureBastion(b) => format!("the Azure Bastion tunnel to {} in the subscription {:?}", b.remote(), b.subscription),
         }
     }
 }
@@ -320,6 +384,18 @@ mod tests {
         assert_eq!((k.namespace.as_str(), k.service.as_deref(), k.pod.clone(), k.port, k.remote()), ("shop", Some("grafana"), None, 3000, "shop/service/grafana:3000".to_string()));
         assert_eq!(WebKube::from_entry("c", "shop/pod/web-0:80").unwrap().pod.as_deref(), Some("web-0"));
         assert!(WebKube::from_entry("c", "shop/deployment/x:80").is_none() && WebKube::from_entry("c", "shop/service/x").is_none() && WebKube::from_entry("c", "shop/service/x:0").is_none());
+    }
+
+    #[test]
+    fn bastion_entries() {
+        let sub = "11111111-2222-4333-8444-555555555555";
+        let b = WebBastion::from_entry(sub, "rg-net/bastion-1/rg-apps/grafana-1:3000").unwrap();
+        assert_eq!((b.resource_group.as_str(), b.bastion.as_str(), b.port), ("rg-net", "bastion-1", 3000));
+        assert_eq!(b.target, format!("/subscriptions/{sub}/resourceGroups/rg-apps/providers/Microsoft.Compute/virtualMachines/grafana-1"));
+        assert_eq!(b.remote(), "rg-net/bastion-1/rg-apps/grafana-1:3000", "the entry's text again");
+        for bad in ["bastion-1/rg-apps/grafana-1:3000", "rg-net/bastion-1/rg-apps/grafana-1", "rg-net/bastion-1/rg-apps/grafana-1:0", "rg-net//rg-apps/grafana-1:80", "a/b/c/d/e:80"] {
+            assert!(WebBastion::from_entry(sub, bad).is_none(), "{bad}");
+        }
     }
 
     #[test]

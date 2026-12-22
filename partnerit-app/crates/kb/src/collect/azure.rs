@@ -136,6 +136,49 @@ pub fn group_name(s: &str) -> bool {
     filter_word(s) && !s.starts_with('-') && !s.contains('/')
 }
 
+/// The name of a resource group as it may stand in a Bastion tunnel's arguments and in a web entry's `azure_bastion`
+/// (job-jh8v): ASCII letters, digits and `. _ - ( )`, at most 90, never beginning with a dash (an option) and never ending
+/// in a period, as Azure allows it except that Azure also allows other Unicode letters, which this refuses.
+pub fn resource_group_name(s: &str) -> bool {
+    (1..=90).contains(&s.len()) && !s.starts_with('-') && !s.ends_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-()".contains(&b))
+}
+
+/// The name of a Bastion host as Azure allows it: letters, digits, `_ . -`, at most 80, beginning with a letter or a digit
+/// and ending with a letter, a digit or `_` (job-jh8v).
+pub fn bastion_name(s: &str) -> bool {
+    (1..=80).contains(&s.len())
+        && s.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && s.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
+
+/// The name of a virtual machine: letters, digits, `. _ -`, at most 64 (Azure's limit for Linux; Windows allows 15),
+/// beginning with a letter or a digit and not ending in a period or a dash (job-jh8v).
+pub fn vm_name(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && !s.ends_with(['.', '-'])
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// The parts of a virtual machine's resource id
+/// (`/subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.Compute/virtualMachines/<name>`): the subscription in
+/// lower case, the group and the name. The fixed words are matched without regard to case, as Azure does; `None` for
+/// anything else (another kind of resource, a child resource, a name [`resource_group_name`] or [`vm_name`] refuses).
+pub fn vm_resource_id(s: &str) -> Option<(String, String, String)> {
+    let parts: Vec<&str> = s.split('/').collect();
+    let [empty, subs, sub, groups, group, providers, namespace, kind, name] = parts.as_slice() else { return None };
+    let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let sub = sub.to_ascii_lowercase();
+    (empty.is_empty() && is(subs, "subscriptions") && uuid(&sub) && is(groups, "resourceGroups") && resource_group_name(group) && is(providers, "providers") && is(namespace, "Microsoft.Compute") && is(kind, "virtualMachines") && vm_name(name))
+        .then(|| (sub, group.to_string(), name.to_string()))
+}
+
+/// The resource id of a virtual machine, as [`vm_resource_id`] reads it.
+pub fn vm_id_of(subscription: &str, group: &str, name: &str) -> String {
+    format!("/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.Compute/virtualMachines/{name}")
+}
+
 /// A name that is shown as a label (the name of a subscription): letters, digits, space and `. _ - ( )`, at most 64, and nothing that looks like a secret.
 pub fn label_name(s: &str) -> bool {
     let s = s.trim();

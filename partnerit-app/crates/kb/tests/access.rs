@@ -38,7 +38,7 @@ fn connection(protocol: &str, address: &str, port: i64, account: &str) -> Connec
         domain: None,
         via: None,
         kubernetes: None,
-        aws_ssm: None, gcp_iap: None,
+        aws_ssm: None, gcp_iap: None, azure_bastion: None,
         core: "alice@jump-example (core-aaaa)".into(),
         command: format!("connected to {address}:{port} from jump-example"),
     }
@@ -246,6 +246,44 @@ fn a_connection_records_the_way_in_once_and_ssh_on_2222_becomes_an_entry() {
     let mut ssh_iap = connection("ssh", "web.example.test", 2202, "root");
     ssh_iap.gcp_iap = Some("europe-west1-b/web-1:22".into());
     assert_eq!(kb.record_connection(HOST_A, &ssh_iap, None).unwrap().refused, ["gcp_iap"], "only a web entry has a forward");
+
+    // A panel on a private Azure VM keeps what the core forwards to through Azure Bastion (job-jh8v).
+    let bastion = ConnectionInput { url: Some("http://grafana.internal.example.test:3001/".into()), port: None, account: None, azure_bastion: Some("rg-net/bastion-1/rg-apps/grafana-1:3000".into()), ..connection("web", "grafana.internal.example.test", 3001, "x") };
+    kb.record_connection(HOST_A, &bastion, None).unwrap();
+    let bad = ConnectionInput { url: Some("https://bad3.internal.example.test/".into()), port: None, account: None, azure_bastion: Some("bastion-1/grafana-1:3000".into()), ..connection("web", "bad3.internal.example.test", 443, "x") };
+    assert_eq!(kb.record_connection(HOST_A, &bad, None).unwrap().refused, ["azure_bastion"]);
+    let all = entries(&kb);
+    let of = |host: &str| all.iter().find(|e| e.url.as_deref().is_some_and(|u| u.contains(host))).unwrap_or_else(|| panic!("{host}: {all:?}")).clone();
+    assert_eq!(of("//grafana.internal.example.test:3001").azure_bastion.as_deref(), Some("rg-net/bastion-1/rg-apps/grafana-1:3000"));
+    assert_eq!(of("//bad3.internal.example.test").azure_bastion, None);
+    let mut ssh_bastion = connection("ssh", "web.example.test", 2203, "root");
+    ssh_bastion.azure_bastion = Some("rg-net/bastion-1/rg-apps/web-1:22".into());
+    assert_eq!(kb.record_connection(HOST_A, &ssh_bastion, None).unwrap().refused, ["azure_bastion"], "only a web entry has a forward");
+}
+
+#[test]
+fn azure_bastion_forward_texts() {
+    use partnerit_kb::valid_azure_bastion_forward as ok;
+    for good in ["rg-net/bastion-1/rg-apps/grafana-1:3000", "Net.RG(1)/b_/vmrg/VM.01:65535", "a/b/c/d:1"] {
+        assert!(ok(good), "{good}");
+    }
+    for bad in ["rg-net/bastion-1/rg-apps/grafana-1", "bastion-1/rg-apps/grafana-1:3000", "rg-net/bastion-1/rg-apps/grafana-1:0", "rg-net/bastion-1/rg-apps/grafana-1:65536", "-rg/bastion-1/rg-apps/grafana-1:80", "rg-net/-b/rg-apps/grafana-1:80", "rg-net/bastion-1/rg-apps/vm-:80", "rg-net/bastion-1/rg-apps/a b:80", "rg-net/bastion-1/rg-apps/grafana-1/x:80", "rg./bastion-1/rg-apps/grafana-1:80"] {
+        assert!(!ok(bad), "{bad}");
+    }
+    use partnerit_kb::azure::vm_resource_id as id;
+    let sub = "11111111-2222-4333-8444-555555555555";
+    assert_eq!(id(&format!("/subscriptions/{sub}/resourceGroups/rg-apps/providers/Microsoft.Compute/virtualMachines/grafana-1")), Some((sub.into(), "rg-apps".into(), "grafana-1".into())));
+    assert_eq!(id(&format!("/SUBSCRIPTIONS/{}/resourcegroups/rg-apps/providers/microsoft.compute/VIRTUALMACHINES/grafana-1", sub.to_uppercase())), Some((sub.into(), "rg-apps".into(), "grafana-1".into())), "the fixed words and the id in any case");
+    for bad in [
+        format!("/subscriptions/{sub}/resourceGroups/rg-apps/providers/Microsoft.Network/bastionHosts/b1"),
+        format!("/subscriptions/{sub}/resourceGroups/rg-apps/providers/Microsoft.Compute/virtualMachines/grafana-1/extensions/x"),
+        format!("subscriptions/{sub}/resourceGroups/rg-apps/providers/Microsoft.Compute/virtualMachines/grafana-1"),
+        format!("/subscriptions/not-a-uuid/resourceGroups/rg-apps/providers/Microsoft.Compute/virtualMachines/grafana-1"),
+        format!("/subscriptions/{sub}/resourceGroups/-rg/providers/Microsoft.Compute/virtualMachines/grafana-1"),
+        format!("/subscriptions/{sub}/resourceGroups/rg-apps/providers/Microsoft.Compute/virtualMachines/--port=1"),
+    ] {
+        assert_eq!(id(&bad), None, "{bad}");
+    }
 }
 
 #[test]

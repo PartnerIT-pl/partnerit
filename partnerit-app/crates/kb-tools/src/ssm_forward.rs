@@ -360,10 +360,11 @@ impl KnowledgeLayer {
     /// The linked profile a request names (see the module).
     fn ssm_profile(&self, req: &SsmRequest) -> Result<LinkedProfile, Refusal> {
         let name = crate::targets::name(&req.profile);
-        let linked: Vec<LinkedProfile> = self.linked_profiles().into_iter().filter(|l| l.profile == req.profile).collect();
+        // Only `aws` bindings: a Google Cloud project or an Azure subscription could carry the same text (job-ngw7).
+        let linked: Vec<LinkedProfile> = self.linked_profiles().into_iter().filter(|l| l.provider == "aws" && l.profile == req.profile).collect();
         // The binding to use first: a confirmed one, else the newest (the order of `linked_profiles_for`).
         let Some(l) = linked.iter().find(|l| l.state.as_deref() == Some("ok")).or(linked.first()).cloned() else {
-            let known = self.profiles().profiles.iter().any(|p| p.profile == req.profile);
+            let known = self.profiles().profiles.iter().any(|p| p.provider == "aws" && p.profile == req.profile);
             return Err(if known {
                 Refusal::new("not_linked", format!("The AWS profile {name} is not linked to an account of PartnerIT's registry, so the core does not forward through it. Nothing was opened. Link it with kb_add_cloud_account when your work needs that account, or ask the user."))
             } else {

@@ -199,6 +199,40 @@ fn iap_arg(a: &Map<String, Value>) -> Result<Option<crate::tunnel::WebIap>, Fail
     Ok(Some(WebIap { project, zone, instance, port }))
 }
 
+/// `tmux_web_open`'s `azure_bastion` (job-jh8v): `{"subscription", "bastion", "resource_group", "target", "port"}`. The
+/// names, the resource id and that the VM is in the subscription are checked by the knowledge layer before anything runs;
+/// here only the form. No `target_ip`: the bastion extension takes an IP address only with IP-based connection and only for
+/// the ports 22 and 3389, never a web panel's (see `kb-tools/src/bastion_forward.rs`).
+fn bastion_arg(a: &Map<String, Value>) -> Result<Option<crate::tunnel::WebBastion>, Fail> {
+    use crate::tunnel::WebBastion;
+    const FORM: &str = "{\"subscription\": \"<linked Azure subscription id>\", \"bastion\": \"<Bastion host name>\", \"resource_group\": \"<the Bastion host's resource group>\", \"target\": \"<resource id of the VM>\", \"port\": <port on the VM>}";
+    let o = match a.get("azure_bastion") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Object(o)) => o,
+        Some(_) => return Err(Fail::usage(format!("`azure_bastion` has the wrong form: it is the private Azure VM to forward to through an Azure Bastion host, as {FORM}. Nothing was opened. Give it in this form, or leave `azure_bastion` out for a direct connection."))),
+    };
+    let text = |k: &str| -> Result<Option<String>, Fail> {
+        match o.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(t)) if !t.trim().is_empty() => Ok(Some(t.trim().to_string())),
+            Some(_) => Err(Fail::usage(format!("`azure_bastion.{k}` is not a non-empty string. Nothing was opened. Give it as {FORM}."))),
+        }
+    };
+    if o.contains_key("target_ip") {
+        return Err(Fail::usage(format!("`azure_bastion.target_ip` is not taken: Azure Bastion tunnels to an IP address only on ports 22 and 3389, never to a web panel. Nothing was opened. Give the VM's resource id as `target`: {FORM}.")));
+    }
+    let subscription = text("subscription")?.ok_or_else(|| Fail::usage(format!("`azure_bastion` has no `subscription`: the id of a linked Azure subscription of this core (kb_targets lists them). Nothing was opened. Give it as {FORM}.")))?;
+    let bastion = text("bastion")?.ok_or_else(|| Fail::usage(format!("`azure_bastion` has no `bastion`: the name of the Bastion host. Nothing was opened. Give it as {FORM}.")))?;
+    let resource_group = text("resource_group")?.ok_or_else(|| Fail::usage(format!("`azure_bastion` has no `resource_group`: the resource group of the Bastion host. Nothing was opened. Give it as {FORM}.")))?;
+    let target = text("target")?.ok_or_else(|| Fail::usage(format!("`azure_bastion` has no `target`: the resource id of the virtual machine. Nothing was opened. Give it as {FORM}.")))?;
+    let port = match o.get("port") {
+        Some(p) => p.as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0),
+        None => None,
+    }
+    .ok_or_else(|| Fail::usage(format!("`azure_bastion.port` is missing or not a port number from 1 to 65535: the port on the VM, not the URL's. Nothing was opened. Give it as {FORM}.")))?;
+    Ok(Some(WebBastion { subscription, bastion, resource_group, target, port }))
+}
+
 /// Registers the tools on `registry`. Each call writes an audit summary of its arguments ([`summarise_args`]: URLs
 /// as origin and path, the length of typed text, never a secret).
 pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), RegistryError> {
@@ -215,7 +249,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
     reg(
         "tmux_web_open",
         Reach::Connects,
-        "Open a system's web panel (an administration page: a router, a hypervisor, a monitoring or backup console) in the PartnerIT application's own browser, visible to the user in the application. Use it whenever the work needs a web page of a system; for a shell prefer the SSH tools. This browser replaces any other: do not start a browser, Playwright, a WebDriver or a debugging port from your shell. A fresh browser profile is used and removed when the session ends. The site you open is allowed; every OTHER site the page leads to (a link, a redirect, a new tab) is asked of the user first, and so is an unknown certificate. NEVER ask for a password: when the page wants one, type into the password field (tmux_web_type) and the application asks the user, who enters it; you never see it. A panel reachable only through an SSH host (what a person reaches with `ssh -L`): give `via`, the SSH account and host; the application opens the SSH tunnel (the user answers its SSH questions in the window) and the page keeps its real address, so give `url` as the panel's own address. A panel reachable only inside a Kubernetes cluster (what a person reaches with `kubectl port-forward`): give `kubernetes` with a linked context of this core (kb_targets), the namespace, the service and its port; the core runs and supervises the port-forward, and the page keeps the address you give (the ingress host the knowledge base lists for the service, or the service's DNS name such as http://grafana.monitoring.svc:3000/). A panel on a private AWS host reachable only through Session Manager (an instance in a private subnet, or an internal load balancer the instance reaches): give `aws_ssm` with a linked AWS profile of this core (kb_targets), the instance id and the port (and `remote_host` for a host the instance reaches); the core runs and supervises the Session Manager port forward, and the page keeps the address you give (the panel's own name, for example the internal load balancer's DNS name). A panel on a private Google Cloud Compute Engine instance (no external address) reachable only through IAP TCP forwarding: give `gcp_iap` with a linked Google Cloud project of this core (kb_targets), the zone, the instance's name and the port; the core runs and supervises the IAP forward, and the page keeps the address you give (the panel's own name, for example the instance's internal DNS name). Never run ssh, `ssh -L`, `kubectl port-forward`, `aws ssm start-session`, `gcloud compute start-iap-tunnel` or another port forward in your own shell for this. Returns the session name and the page (and the tunnel); then take a snapshot.",
+        "Open a system's web panel (an administration page: a router, a hypervisor, a monitoring or backup console) in the PartnerIT application's own browser, visible to the user in the application. Use it whenever the work needs a web page of a system; for a shell prefer the SSH tools. This browser replaces any other: do not start a browser, Playwright, a WebDriver or a debugging port from your shell. A fresh browser profile is used and removed when the session ends. The site you open is allowed; every OTHER site the page leads to (a link, a redirect, a new tab) is asked of the user first, and so is an unknown certificate. NEVER ask for a password: when the page wants one, type into the password field (tmux_web_type) and the application asks the user, who enters it; you never see it. A panel reachable only through an SSH host (what a person reaches with `ssh -L`): give `via`, the SSH account and host; the application opens the SSH tunnel (the user answers its SSH questions in the window) and the page keeps its real address, so give `url` as the panel's own address. A panel reachable only inside a Kubernetes cluster (what a person reaches with `kubectl port-forward`): give `kubernetes` with a linked context of this core (kb_targets), the namespace, the service and its port; the core runs and supervises the port-forward, and the page keeps the address you give (the ingress host the knowledge base lists for the service, or the service's DNS name such as http://grafana.monitoring.svc:3000/). A panel on a private AWS host reachable only through Session Manager (an instance in a private subnet, or an internal load balancer the instance reaches): give `aws_ssm` with a linked AWS profile of this core (kb_targets), the instance id and the port (and `remote_host` for a host the instance reaches); the core runs and supervises the Session Manager port forward, and the page keeps the address you give (the panel's own name, for example the internal load balancer's DNS name). A panel on a private Google Cloud Compute Engine instance (no external address) reachable only through IAP TCP forwarding: give `gcp_iap` with a linked Google Cloud project of this core (kb_targets), the zone, the instance's name and the port; the core runs and supervises the IAP forward, and the page keeps the address you give (the panel's own name, for example the instance's internal DNS name). A panel on a private Azure virtual machine (no public address) reachable only through Azure Bastion: give `azure_bastion` with a linked Azure subscription of this core (kb_targets), the Bastion host's name and resource group, the VM's resource id and the port; the core runs and supervises the Bastion tunnel, and the page keeps the address you give (the panel's own name, for example the VM's private DNS name). Never run ssh, `ssh -L`, `kubectl port-forward`, `aws ssm start-session`, `gcloud compute start-iap-tunnel`, `az network bastion tunnel` or another port forward in your own shell for this. Returns the session name and the page (and the tunnel); then take a snapshot.",
         schema(
             json!({
                 "url": {"type": "string", "description": "The full address, http:// or https://"},
@@ -271,19 +305,33 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
                     },
                     "required": ["project", "zone", "instance", "port"],
                 },
+                // job-jh8v: not together with `via`, `kubernetes`, `aws_ssm` or `gcp_iap`.
+                "azure_bastion": {
+                    "type": "object",
+                    "description": "Azure Bastion native-client tunnel run by the core (az network bastion tunnel), for a panel on a private Azure virtual machine without a public address (not together with `via`, `kubernetes`, `aws_ssm` or `gcp_iap`). The subscription must be linked to an account of the registry (kb_targets lists the linked ones; kb_add_cloud_account with provider azure links one), and the VM must be in it; a subscription outside your workspace is asked of the user. The Bastion host needs the Standard or Premium SKU with native client support; when it lacks it, or the core lacks the az extension bastion, the call says so: tell the user, do not change the Bastion host and do not install the extension. Only the URL's own host and port go to the tunnel, so give `url` with the panel's real name. An expired login is refused with the command the user runs; never log in yourself. The tunnel closes with the session.",
+                    "properties": {
+                        "subscription": {"type": "string", "description": "The id of a linked Azure subscription of this core (the Bastion host's and the VM's)"},
+                        "bastion": {"type": "string", "description": "The name of the Azure Bastion host"},
+                        "resource_group": {"type": "string", "description": "The resource group of the Bastion host"},
+                        "target": {"type": "string", "description": "The resource id of the virtual machine: /subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.Compute/virtualMachines/<name>"},
+                        "port": {"type": "integer", "description": "The port on the VM (not the URL's port)"},
+                    },
+                    "required": ["subscription", "bastion", "resource_group", "target", "port"],
+                },
             }),
             &["url", "purpose"],
         ),
         handler(mgr, |m, c, a| async move {
             let url = need(&a, "url")?.to_string();
             let purpose = need(&a, "purpose")?.to_string();
-            let through = match (via_arg(&a)?, kube_arg(&a)?, ssm_arg(&a)?, iap_arg(&a)?) {
-                (Some(v), None, None, None) => Some(crate::tunnel::WebThrough::Ssh(v)),
-                (None, Some(k), None, None) => Some(crate::tunnel::WebThrough::Kubernetes(k)),
-                (None, None, Some(s), None) => Some(crate::tunnel::WebThrough::AwsSsm(s)),
-                (None, None, None, Some(i)) => Some(crate::tunnel::WebThrough::GcpIap(i)),
-                (None, None, None, None) => None,
-                _ => return Err(Fail::usage("`via`, `kubernetes`, `aws_ssm` and `gcp_iap` are four ways to the panel: an SSH host, a port-forward into a Kubernetes cluster, a Session Manager port forward to a private AWS host, or an IAP TCP forward to a private Google Cloud instance. Nothing was opened. Give only the one the panel needs.")),
+            let through = match (via_arg(&a)?, kube_arg(&a)?, ssm_arg(&a)?, iap_arg(&a)?, bastion_arg(&a)?) {
+                (Some(v), None, None, None, None) => Some(crate::tunnel::WebThrough::Ssh(v)),
+                (None, Some(k), None, None, None) => Some(crate::tunnel::WebThrough::Kubernetes(k)),
+                (None, None, Some(s), None, None) => Some(crate::tunnel::WebThrough::AwsSsm(s)),
+                (None, None, None, Some(i), None) => Some(crate::tunnel::WebThrough::GcpIap(i)),
+                (None, None, None, None, Some(b)) => Some(crate::tunnel::WebThrough::AzureBastion(b)),
+                (None, None, None, None, None) => None,
+                _ => return Err(Fail::usage("`via`, `kubernetes`, `aws_ssm`, `gcp_iap` and `azure_bastion` are five ways to the panel: an SSH host, a port-forward into a Kubernetes cluster, a Session Manager port forward to a private AWS host, an IAP TCP forward to a private Google Cloud instance, or an Azure Bastion tunnel to a private Azure VM. Nothing was opened. Give only the one the panel needs.")),
             };
             m.open_through(&c.conversation, &url, &purpose, str_arg(&a, "name"), str_arg(&a, "placement"), through).await
         }),
@@ -558,6 +606,36 @@ mod via_tests {
         let mut a = Map::new();
         a.insert("gcp_iap".into(), v);
         iap_arg(&a)
+    }
+
+    fn bastion(v: Value) -> Result<Option<crate::tunnel::WebBastion>, Fail> {
+        let mut a = Map::new();
+        a.insert("azure_bastion".into(), v);
+        bastion_arg(&a)
+    }
+
+    #[test]
+    fn azure_bastion_forms() {
+        assert_eq!(bastion_arg(&Map::new()).unwrap(), None);
+        let vm = "/subscriptions/11111111-2222-4333-8444-555555555555/resourceGroups/rg-apps/providers/Microsoft.Compute/virtualMachines/grafana-1";
+        let ok = json!({"subscription": "11111111-2222-4333-8444-555555555555", "bastion": "bastion-1", "resource_group": "rg-net", "target": vm, "port": 3000});
+        let b = bastion(ok.clone()).unwrap().unwrap();
+        assert_eq!((b.subscription.as_str(), b.bastion.as_str(), b.resource_group.as_str(), b.target.as_str(), b.port), ("11111111-2222-4333-8444-555555555555", "bastion-1", "rg-net", vm, 3000));
+        let without = |k: &str| {
+            let mut o = ok.clone();
+            o.as_object_mut().unwrap().remove(k);
+            o
+        };
+        let with = |k: &str, v: Value| {
+            let mut o = ok.clone();
+            o[k] = v;
+            o
+        };
+        for bad in [json!("bastion-1"), without("subscription"), without("bastion"), without("resource_group"), without("target"), without("port"), with("port", json!(0)), with("port", json!(70000)), with("bastion", json!(5)), with("target", json!("")), with("target_ip", json!("10.0.0.4"))] {
+            let f = bastion(bad.clone()).unwrap_err();
+            assert_eq!(f.kind, "usage", "{bad}");
+            assert!(f.message.contains("Nothing was opened"), "{bad}: {}", f.message);
+        }
     }
 
     #[test]

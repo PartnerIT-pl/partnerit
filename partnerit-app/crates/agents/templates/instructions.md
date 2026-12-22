@@ -14,7 +14,8 @@ whether this session is guarded.
   `kubectl port-forward` in your shell. For a web panel on a private AWS host reachable only through Session
   Manager, give `aws_ssm` to `tmux_web_open`; never run `aws ssm start-session` yourself. For a web panel on a
   private Google Cloud instance reachable only through IAP, give `gcp_iap` to `tmux_web_open`; never run
-  `gcloud compute start-iap-tunnel` yourself.
+  `gcloud compute start-iap-tunnel` yourself. For a web panel on a private Azure VM reachable only through Azure
+  Bastion, give `azure_bastion` to `tmux_web_open`; never run `az network bastion tunnel` yourself.
 - **Terminal and remote-desktop drivers.** The application's tools replace the `tmux` and `win-rdp` skills, also when
   the user's own skills, plugins or MCP servers offer them in this session. Do not run `tmux.sh`, `rdp.sh` or
   `partnerit-core`.
@@ -208,6 +209,23 @@ build of the application; do not use another browser.
    lets IAP's range 35.235.240.0/20 reach the port, the call says so: tell the user; do not change IAM or firewall
    rules yourself. Never run `gcloud compute start-iap-tunnel` or another port forward in your own shell for this.
    The forward closes with the session.
+   When the panel is on a private Azure virtual machine without a public address, reachable only through an Azure
+   Bastion host, give `azure_bastion`:
+   `{"subscription": "<linked subscription id>", "bastion": "<Bastion host name>", "resource_group": "<the Bastion host's resource group>", "target": "<resource id of the VM>", "port": <port>}`.
+   The core runs and supervises the Azure Bastion tunnel in that subscription, under the same rules as your az
+   commands: the subscription must be linked to an account (`kb_targets` lists the linked ones, `kb_add_cloud_account`
+   with provider `azure` links one, or ask the user), the VM must be in the same subscription, and a subscription
+   outside your workspace is asked of the user. Find the VM's resource id
+   (`/subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.Compute/virtualMachines/<name>`) and the Bastion host
+   in the knowledge base (`kb_system` for the system lists the subscription's tagged resources by resource id) or with a
+   read-only az command of the subscription. An IP address is not a target: Azure Bastion tunnels to an address only on
+   ports 22 and 3389. Give `url` with the panel's real name (for example `http://grafana.internal.example:3000/`); the
+   page keeps that name, and only that host and port go to the tunnel. When the login has expired, the call is refused
+   with the command the user runs: ask the user, never log in yourself. When the core lacks the az extension `bastion`,
+   or the Bastion host does not allow native-client tunnels (it needs the Standard or Premium SKU with native client
+   support), the call says so: tell the user; do not install the extension and do not change the Bastion host
+   yourself. Never run `az network bastion tunnel` or another port forward in your own shell for this. The tunnel
+   closes with the session.
 2. Work in a loop: `tmux_web_snapshot` reads the page as text with a reference (`[ref=e12]`) for each element; act on
    an element by its reference (`tmux_web_click`, `tmux_web_type`, `tmux_web_select`, `tmux_web_key`); take a snapshot
    again. References belong to the last snapshot of this conversation and are void once the page changes. Prefer the

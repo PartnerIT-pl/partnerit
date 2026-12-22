@@ -57,6 +57,7 @@ pub mod kube_check;
 pub mod kube_forward;
 pub mod ssm_forward;
 pub mod iap_forward;
+pub mod bastion_forward;
 mod layer;
 mod reader;
 pub mod local;
@@ -84,6 +85,7 @@ pub use kube::{Asker, CommandRun, ContextView, Contexts, KubeSetup, LinkedContex
 pub use kube_forward::{ForwardBy, ForwardRequest, ForwardTarget, PortForward};
 pub use ssm_forward::{SsmForward, SsmRequest};
 pub use iap_forward::{IapForward, IapRequest};
+pub use bastion_forward::{BastionForward, BastionRequest};
 pub use kube_check::{ClusterReport, ClusterRequest, ContextCheck, Decision, LinkRequest, Linked, Undecided};
 pub use reader::LaunchScopes;
 pub use layer::{KnowledgeLayer, NewHostCallback, NewSystemCallback, Options};

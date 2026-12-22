@@ -38,7 +38,7 @@ pub enum FarEnd {
     Unknown { reason: String },
     /// A record the core itself reached, by its identifier: the cluster a web session's `kubectl port-forward` runs
     /// against (job-kps7), or the cloud account a Session Manager port forward runs in (job-m9st), or the Google Cloud project of an IAP
-    /// forward (job-3ie8). `what` says how, for a message.
+    /// forward (job-3ie8), or the Azure subscription of a Bastion tunnel (job-jh8v). `what` says how, for a message.
     Record { record: String, what: String },
 }
 
@@ -67,6 +67,10 @@ pub struct Connection {
     /// What the core forwards a web panel on a private Compute Engine instance to through IAP TCP forwarding
     /// (`<zone>/<instance>:<port>`, job-3ie8); the session is recorded on the project's record.
     pub gcp_iap: Option<String>,
+    /// What the core forwards a web panel on a private Azure VM to through an Azure Bastion tunnel
+    /// (`<bastion resource group>/<bastion>/<VM resource group>/<VM>:<port>`, job-jh8v); the session is recorded on the
+    /// subscription's record.
+    pub azure_bastion: Option<String>,
 }
 
 /// A failure of a source's command channel: the kind word (`no_worker`, `paused`, `held_by_other_conversation`,

@@ -58,6 +58,7 @@ impl KnowledgeLayer {
             kubernetes: c.kubernetes.clone(),
             aws_ssm: c.aws_ssm.clone(),
             gcp_iap: c.gcp_iap.clone(),
+            azure_bastion: c.azure_bastion.clone(),
             core,
             command: format!("connected to {target}{from}"),
         };

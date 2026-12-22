@@ -146,6 +146,10 @@ pub struct ConnectionInput {
     /// (`<zone>/<instance>:<port>`), job-3ie8.
     #[serde(default)]
     pub gcp_iap: Option<String>,
+    /// What a web panel on a private Azure VM is forwarded to through an Azure Bastion tunnel
+    /// (`<bastion resource group>/<bastion>/<VM resource group>/<VM>:<port>`), job-jh8v.
+    #[serde(default)]
+    pub azure_bastion: Option<String>,
     /// The core that connected: `<account>@<computer> (<instance>)`.
     pub core: String,
     /// What the fact's command field says, for example `connected to web01:2222 from jump-01`.

@@ -1140,6 +1140,9 @@ impl Services {
                         // A panel on a private Compute Engine instance (`gcp_iap`, job-3ie8): the layer runs the IAP TCP
                         // forward in the linked project, under the account rules of PartnerIT's gcloud commands.
                         web.mgr.set_iap_tunnels(crate::web_iap::forwards(&layer));
+                        // A panel on a private Azure VM (`azure_bastion`, job-jh8v): the layer runs the Azure Bastion
+                        // tunnel in the linked subscription, under the account rules of PartnerIT's az commands.
+                        web.mgr.set_bastion_tunnels(crate::web_bastion::forwards(&layer));
                         Some(layer)
                     }
                     Err(e) => {

@@ -1566,6 +1566,8 @@ mod tests {
             "give `aws_ssm` to `tmux_web_open`; never run `aws ssm start-session` yourself", "`\"remote_host\": \"<host>\"`", "supervises the Session Manager port forward", "never log in yourself",
             // A panel on a private Google Cloud instance (job-3ie8): `gcp_iap`, the core's IAP forward, never the agent's.
             "give `gcp_iap` to `tmux_web_open`; never run\n  `gcloud compute start-iap-tunnel` yourself", "runs and supervises the IAP forward", "`compute:instances/<zone>/<name>`", "do not change IAM or firewall\n   rules yourself",
+            // A panel on a private Azure VM (job-jh8v): `azure_bastion`, the core's Bastion tunnel, never the agent's.
+            "give `azure_bastion` to `tmux_web_open`; never run `az network bastion tunnel` yourself", "runs and supervises the Azure Bastion tunnel", "An IP address is not a target", "do not install the extension and do not change the Bastion host",
             // The display session of work package 9.17c: what it is for, how a program is started, the screenshot loop,
             // approvals, credentials, and that the shell must not drive the display.
             "tmux_display_open", "tmux_display_run", "tmux_display_screenshot", "tmux_display_click", "tmux_display_close", "display_session_disconnected",

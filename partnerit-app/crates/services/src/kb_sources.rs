@@ -231,6 +231,14 @@ impl SessionSource for WebSource {
                 None => FarEnd::Unknown { reason: "the project of its IAP forward is not known".into() },
             });
         }
+        // Through the core's Azure Bastion tunnel (`azure_bastion`, job-jh8v) the VM is a resource of the linked
+        // subscription: the subscription's account record is the session's host.
+        if let Some(t) = tunnel.as_ref().filter(|t| t.kind == "azure_bastion") {
+            return Some(match &t.record {
+                Some(record) => FarEnd::Record { record: record.clone(), what: format!("the Azure subscription {:?} (the page {} is forwarded to {} through Azure Bastion)", t.through, s.origin, t.remote) },
+                None => FarEnd::Unknown { reason: "the subscription of its Azure Bastion tunnel is not known".into() },
+            });
+        }
         Some(web_far_end_via(&s.origin, tunnel.as_ref().map(|t| (t.through.as_str(), t.remote.as_str(), t.host_fingerprints.as_slice()))))
     }
 
@@ -251,6 +259,8 @@ impl SessionSource for WebSource {
             Some(t) if t.kind == "aws_ssm" => Connection { url: Some(s.origin), aws_ssm: Some(t.remote), ..Connection::default() },
             // job-3ie8: what the IAP forward reaches, on the project's record.
             Some(t) if t.kind == "gcp_iap" => Connection { url: Some(s.origin), gcp_iap: Some(t.remote), ..Connection::default() },
+            // job-jh8v: what the Azure Bastion tunnel reaches, on the subscription's record.
+            Some(t) if t.kind == "azure_bastion" => Connection { url: Some(s.origin), azure_bastion: Some(t.remote), ..Connection::default() },
             t => Connection { url: Some(s.origin), via: t.map(|t| t.via), ..Connection::default() },
         })
     }

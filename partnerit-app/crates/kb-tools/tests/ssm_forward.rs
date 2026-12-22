@@ -10,9 +10,9 @@ mod common;
 use common::*;
 use partnerit_kb::Kb;
 use partnerit_kb_tools::local::LocalProgram;
-use partnerit_kb_tools::{register_tools_with, Asker, AwsSetup, ForwardBy, KnowledgeLayer, Options, ProfileLink, Settings, SsmRequest};
+use partnerit_kb_tools::{register_tools_with, Asker, AwsSetup, ForwardBy, GcpSetup, KnowledgeLayer, Options, ProfileLink, Settings, SsmRequest};
 use partnerit_mcp::{Host, HostConfig};
-use partnerit_systems::{CoreRef, Registry};
+use partnerit_systems::{CoreRef, Provider, Registry};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -198,4 +198,34 @@ async fn the_core_forwards_through_a_linked_profile_restarts_it_and_ends_it() {
         assert!(!text.contains(never), "the CLI's output is not recorded: {never}");
     }
     assert!(!std::fs::read_to_string(w.path("state/log")).unwrap().contains("sso login"), "PartnerIT never logs in");
+}
+
+/// job-ngw7: a linked binding of another provider whose profile is the same text is never taken for an AWS profile. A
+/// Google Cloud project `shop-example-123` is linked; an `aws_ssm` forward naming that text is refused as an unknown AWS
+/// profile, and no `aws` runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_google_cloud_project_of_the_same_name_is_no_aws_profile() {
+    if std::process::Command::new("python3").arg("--version").output().is_err() {
+        println!("SKIP: no python3 for the stand-ins");
+        return;
+    }
+    const PROJECT: &str = "shop-example-123";
+    let w = world().await;
+    let gcloud_dir = w.path("home/.config/gcloud");
+    std::fs::create_dir_all(gcloud_dir.join("configurations")).unwrap();
+    std::fs::write(gcloud_dir.join("active_config"), "prod\n").unwrap();
+    std::fs::write(gcloud_dir.join("configurations/config_prod"), format!("[core]\naccount = alice@example.test\nproject = {PROJECT}\n")).unwrap();
+    let stand_in = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/gcp-iap/fake_gcloud.py");
+    let gcloud = w.path("gcloud");
+    std::fs::write(&gcloud, format!("#!/bin/sh\nexec python3 -I '{}' '{}' 127.0.0.1:9 \"$@\"\n", stand_in.display(), w.path("state").display())).unwrap();
+    std::fs::set_permissions(&gcloud, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = w.path("home");
+    let env = partnerit_kb::gcp::GCLOUD_ENV.iter().map(|(k, v)| (k.into(), v.into())).collect();
+    w.layer.set_gcp(GcpSetup { program: LocalProgram { program: gcloud.into(), env, directory: Some(home.clone()) }, config_dir: Some(gcloud_dir), active: None, home: Some(home) });
+    w.layer.link_profile(Asker::Person, &ProfileLink { provider: Some(Provider::Gcp), profile: PROJECT, ..ProfileLink::default() }).await.unwrap_or_else(|r| panic!("{r:?}"));
+    assert!(w.layer.linked_profiles().iter().any(|l| l.provider == "gcp" && l.profile == PROJECT), "the project is linked");
+    let r = w.layer.open_ssm_forward(ForwardBy::Agent(&conv(92)), &req(PROJECT, None)).await.err().expect("refused");
+    assert_eq!(r.code, "unknown_profile", "{r:?}");
+    assert!(!w.path("state/ssm-log").exists(), "no aws ran with the project as its profile");
+    assert!(w.audit("ssm_forward_opened").is_empty());
 }

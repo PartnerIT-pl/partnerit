@@ -58,7 +58,7 @@ pub use error::{Error, Result};
 pub use history::{Compaction, COMPACT_MIN_RECORDS};
 pub use import::{ImportReport, ImportSet, ImportedAgentFact, ImportedFact, ImportedNote, NoteDocument, Rejected, MAX_IMPORTED_COMMAND_BYTES, MAX_IMPORT_ITEMS};
 pub use merge::HostMerge;
-pub use access::{reduce_url as reduce_access_url, check_person_fact, default_id as default_access_id, is_access_key, parse_access_key, valid_account, valid_address, valid_id as valid_access_id, AccessDiffers, AccessEntry, AccessKey, AccessOutdated, AccessSource, SourceKind, ACCESS_FIELDS, ACCESS_PREFIX, ACCESS_PROTOCOLS, MAX_ACCESS_ID, access_fields, binding_id, is_binding_protocol, valid_aws_instance_id, valid_aws_remote_host, valid_aws_ssm_forward, valid_gcp_iap_forward, valid_gcp_instance_name, valid_kubernetes_forward, valid_kubernetes_name, valid_kubernetes_namespace, AccessBinding, BINDING_PROTOCOLS};
+pub use access::{reduce_url as reduce_access_url, check_person_fact, default_id as default_access_id, is_access_key, parse_access_key, valid_account, valid_address, valid_id as valid_access_id, AccessDiffers, AccessEntry, AccessKey, AccessOutdated, AccessSource, SourceKind, ACCESS_FIELDS, ACCESS_PREFIX, ACCESS_PROTOCOLS, MAX_ACCESS_ID, access_fields, binding_id, is_binding_protocol, valid_aws_instance_id, valid_aws_remote_host, valid_aws_ssm_forward, valid_azure_bastion_forward, valid_gcp_iap_forward, valid_gcp_instance_name, valid_kubernetes_forward, valid_kubernetes_name, valid_kubernetes_namespace, AccessBinding, BINDING_PROTOCOLS};
 pub use access_store::BindingInput;
 pub use partnerit_systems::{PlacementScope, RecordKind};
 pub use scope::{key_fits_kind, rights_in_scope, rights_in_scopes, Limits, Sight};

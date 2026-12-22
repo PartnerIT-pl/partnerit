@@ -4,7 +4,7 @@
 //! # `user_web_open`
 //!
 //! Arguments (camelCase, as the page writes them): `{hostId?, entry?, url?, label?, attempt?, via?, viaTo?, kubernetes?,
-//! awsSsm?, gcpIap?}`.
+//! awsSsm?, gcpIap?, azureBastion?}`.
 //! - `hostId` + `entry`: the panel's address comes from that access entry of the host (`host_access`; protocol `web`,
 //!   its `url`). A `url` given as well overrides the entry's (the person edited it in the menu).
 //! - Without `entry`: `url` is required.
@@ -45,6 +45,18 @@
 //!   project's record. Not together with another way. Errors: `bad_gcp_iap` (malformed, or with another way),
 //!   `no_project` (no linked project of the account on this core), and the forward's own kinds (`not_linked`,
 //!   `unknown_project`, `project_unusable`, `login_expired`, `tool_missing`, `forward_failed`).
+//! - `azureBastion` (job-jh8v): `{subscription?, bastion, resourceGroup, target, port}`, a private Azure VM the core reaches
+//!   through an Azure Bastion native-client tunnel in a linked subscription (`target` is the VM's resource id); default the
+//!   access entry's `azure_bastion` (`<bastion resource group>/<bastion>/<VM resource group>/<VM>:<port>`, an entry of a
+//!   subscription's account record). `subscription` defaults to this core's first linked Azure subscription of `hostId`.
+//!   As for `gcpIap`: `hostId` may name a cloud account with it, the browser keeps the URL's name, the tunnel shows as the
+//!   session's `tunnel` row (kind `azure_bastion`) and ends with it, the way in is recorded on the subscription's record.
+//!   Not together with another way. Errors: `bad_azure_bastion` (malformed, or with another way), `no_subscription` (no
+//!   linked subscription of the account on this core), and the tunnel's own kinds (`not_linked`, `unknown_subscription`,
+//!   `subscription_unusable`, `login_expired`, `tool_missing`, `forward_failed`).
+//!
+//! Each default binding (`awsSsm`'s profile, `gcpIap`'s project, `azureBastion`'s subscription) is taken only from the
+//! account's bindings of that provider (job-ngw7: before, `awsSsm` took the first binding of any provider).
 //!
 //! The session is a web session of this core (the window sends the command to the core the person chose, design 5),
 //! in the person's custody, with the person in control from the start; the browser runs where the core's setting
@@ -102,6 +114,21 @@ pub struct UserWebOpen {
     pub aws_ssm: Option<UserSsm>,
     /// A private Compute Engine instance, reached through the core's IAP TCP forward (job-3ie8).
     pub gcp_iap: Option<UserIap>,
+    /// A private Azure VM, reached through the core's Azure Bastion tunnel (job-jh8v).
+    pub azure_bastion: Option<UserBastion>,
+}
+
+/// `user_web_open`'s `azureBastion`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserBastion {
+    /// A linked Azure subscription of this core; default the first linked subscription of `hostId`.
+    pub subscription: Option<String>,
+    pub bastion: String,
+    pub resource_group: String,
+    /// The resource id of the VM.
+    pub target: String,
+    pub port: u16,
 }
 
 /// `user_web_open`'s `gcpIap`.
@@ -173,6 +200,40 @@ struct Panel {
     aws_ssm: Option<String>,
     /// The access entry's `gcp_iap` (`<zone>/<instance>:<port>`), when it has one.
     gcp_iap: Option<String>,
+    /// The access entry's `azure_bastion` (`<bastion group>/<bastion>/<VM group>/<VM>:<port>`), when it has one.
+    azure_bastion: Option<String>,
+}
+
+/// The first of an account's linked bindings (`(provider, profile)`, in the order to use them) of `provider` (job-ngw7): a
+/// binding of another provider is never the default of a forward, even when it comes first.
+fn first_of<'a>(linked: impl IntoIterator<Item = (&'a str, String)>, provider: &str) -> Option<String> {
+    linked.into_iter().find(|(p, _)| *p == provider).map(|(_, profile)| profile)
+}
+
+/// The Azure Bastion tunnel of `user_web_open` (job-jh8v): the person's `azureBastion` (else the entry's), with the
+/// subscription the person gave or the first linked subscription of the account on this core.
+fn choose_bastion(code: &'static str, given: Option<&UserBastion>, entry: Option<&str>, account_subscription: impl FnOnce() -> Option<String>) -> Result<Option<partnerit_web_tools::WebBastion>, ApiError> {
+    let bad = |d: &str| error(code, "bad_azure_bastion", d.to_string());
+    let mut b = match (given, entry) {
+        (Some(g), _) => {
+            if g.bastion.trim().is_empty() || g.resource_group.trim().is_empty() || g.target.trim().is_empty() || g.port == 0 {
+                return Err(bad("An Azure Bastion tunnel needs the Bastion host's name and resource group, the VM's resource id and the port."));
+            }
+            let subscription = g.subscription.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).unwrap_or_default();
+            partnerit_web_tools::WebBastion { subscription, bastion: g.bastion.trim().to_string(), resource_group: g.resource_group.trim().to_string(), target: g.target.trim().to_string(), port: g.port }
+        }
+        (None, Some(e)) => partnerit_web_tools::WebBastion::from_entry("", e).ok_or_else(|| bad(&format!("The access entry's tunnel '{e}' is not <bastion resource group>/<bastion>/<VM resource group>/<VM>:<port>.")))?,
+        (None, None) => return Ok(None),
+    };
+    if b.subscription.is_empty() {
+        let s = account_subscription().ok_or_else(|| error(code, "no_subscription", "No Azure subscription of this core is linked to this account: link one in Systems, or name the subscription."))?;
+        // An entry names the VM without its subscription: it is the record's.
+        if given.is_none() {
+            b = partnerit_web_tools::WebBastion::from_entry(&s, entry.unwrap_or_default()).unwrap_or(b);
+        }
+        b.subscription = s;
+    }
+    Ok(Some(b))
 }
 
 /// The IAP forward of `user_web_open` (job-3ie8): the person's `gcpIap` (else the entry's), with the project the person
@@ -294,6 +355,7 @@ fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&s
     let mut entry_kube = None;
     let mut entry_ssm = None;
     let mut entry_iap = None;
+    let mut entry_bastion = None;
     let entry_url = match entry {
         None => None,
         Some(id) => {
@@ -306,6 +368,7 @@ fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&s
             entry_kube = found.kubernetes.clone();
             entry_ssm = found.aws_ssm.clone();
             entry_iap = found.gcp_iap.clone();
+            entry_bastion = found.azure_bastion.clone();
             found.url
         }
     };
@@ -313,9 +376,9 @@ fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&s
         let why = host.as_ref().map(|h| format!("{} is a cluster", h.short_id())).unwrap_or_default();
         return Err(error(code, "not_a_host", format!("{why}: a page inside it is opened with a forward to its service.")));
     }
-    if account && !forward && entry_ssm.is_none() && entry_iap.is_none() {
+    if account && !forward && entry_ssm.is_none() && entry_iap.is_none() && entry_bastion.is_none() {
         let why = host.as_ref().map(|h| format!("{} is a cloud account", h.short_id())).unwrap_or_default();
-        return Err(error(code, "not_a_host", format!("{why}: a page on one of its private hosts is opened with a Session Manager or IAP forward to the instance.")));
+        return Err(error(code, "not_a_host", format!("{why}: a page on one of its private hosts is opened with a Session Manager, IAP or Azure Bastion forward to the instance.")));
     }
     let url = choose_url(code, url, entry_url.as_deref())?;
     Ok(Panel {
@@ -327,6 +390,7 @@ fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&s
         kubernetes: entry_kube,
         aws_ssm: entry_ssm,
         gcp_iap: entry_iap,
+        azure_bastion: entry_bastion,
     })
 }
 
@@ -338,7 +402,7 @@ fn local_window(services: &Services, link: Option<u64>) -> bool {
 /// `user_web_open`: see the module.
 pub async fn user_web_open(services: &Arc<Services>, link: Option<u64>, a: UserWebOpen) -> Result<UserWebOpened, ApiError> {
     const CODE: &str = "user_web_open_failed";
-    let panel = resolve_with(services, CODE, a.host_id.as_deref(), a.entry.as_deref(), a.url.as_deref(), a.kubernetes.is_some() || a.aws_ssm.is_some() || a.gcp_iap.is_some())?;
+    let panel = resolve_with(services, CODE, a.host_id.as_deref(), a.entry.as_deref(), a.url.as_deref(), a.kubernetes.is_some() || a.aws_ssm.is_some() || a.gcp_iap.is_some() || a.azure_bastion.is_some())?;
     let r = services.require()?;
     let cluster_context = || {
         let (layer, id) = (r.knowledge.clone()?, panel.host_id.clone()?);
@@ -348,27 +412,40 @@ pub async fn user_web_open(services: &Arc<Services>, link: Option<u64>, a: UserW
     let account_profile = || {
         let (layer, id) = (r.knowledge.clone()?, panel.host_id.clone()?);
         let account = r.systems.as_ref()?.host(&id)?;
-        layer.linked_profiles_of(&account).into_iter().next().map(|l| l.profile)
+        // Only the account's AWS bindings (job-ngw7).
+        first_of(layer.linked_profiles_of(&account).into_iter().map(|l| (l.provider, l.profile)), "aws")
     };
     // Only the account's Google Cloud bindings: their profile is the project id (job-ip5j).
     let account_project = || {
         let (layer, id) = (r.knowledge.clone()?, panel.host_id.clone()?);
         let account = r.systems.as_ref()?.host(&id)?;
-        layer.linked_profiles_of(&account).into_iter().find(|l| l.provider == "gcp").map(|l| l.profile)
+        first_of(layer.linked_profiles_of(&account).into_iter().map(|l| (l.provider, l.profile)), "gcp")
+    };
+    // Only the account's Azure bindings: their profile is the subscription id (job-n7uc).
+    let account_subscription = || {
+        let (layer, id) = (r.knowledge.clone()?, panel.host_id.clone()?);
+        let account = r.systems.as_ref()?.host(&id)?;
+        first_of(layer.linked_profiles_of(&account).into_iter().map(|l| (l.provider, l.profile)), "azure")
     };
     let via_given = a.via.as_deref().is_some_and(|v| !v.trim().is_empty());
     // The person's own choice of a way wins over the entry's; two ways the person gave are refused.
-    if a.gcp_iap.is_some() && (a.kubernetes.is_some() || a.aws_ssm.is_some() || via_given) {
-        return Err(error(CODE, "bad_gcp_iap", "A panel is reached through one way only: an SSH host, a Kubernetes cluster, AWS Session Manager or Google Cloud IAP."));
+    const ONE_WAY: &str = "A panel is reached through one way only: an SSH host, a Kubernetes cluster, AWS Session Manager, Google Cloud IAP or Azure Bastion.";
+    if a.azure_bastion.is_some() && (a.kubernetes.is_some() || a.aws_ssm.is_some() || a.gcp_iap.is_some() || via_given) {
+        return Err(error(CODE, "bad_azure_bastion", ONE_WAY));
     }
-    let gcp_iap = choose_iap(CODE, a.gcp_iap.as_ref(), if a.kubernetes.is_some() || a.aws_ssm.is_some() || via_given { None } else { panel.gcp_iap.as_deref() }, account_project)?;
+    let other_given = a.kubernetes.is_some() || a.aws_ssm.is_some() || a.gcp_iap.is_some() || via_given;
+    let azure_bastion = choose_bastion(CODE, a.azure_bastion.as_ref(), if other_given { None } else { panel.azure_bastion.as_deref() }, account_subscription)?;
+    if a.gcp_iap.is_some() && (a.kubernetes.is_some() || a.aws_ssm.is_some() || via_given) {
+        return Err(error(CODE, "bad_gcp_iap", ONE_WAY));
+    }
+    let gcp_iap = if azure_bastion.is_some() { None } else { choose_iap(CODE, a.gcp_iap.as_ref(), if a.kubernetes.is_some() || a.aws_ssm.is_some() || via_given { None } else { panel.gcp_iap.as_deref() }, account_project)? };
     if a.aws_ssm.is_some() && (a.kubernetes.is_some() || a.via.as_deref().is_some_and(|v| !v.trim().is_empty())) {
         return Err(error(CODE, "bad_aws_ssm", "A panel is reached through one way only: an SSH host, a Kubernetes cluster or AWS Session Manager."));
     }
-    let aws_ssm = if gcp_iap.is_some() { None } else { choose_ssm(CODE, a.aws_ssm.as_ref(), if a.kubernetes.is_some() { None } else { panel.aws_ssm.as_deref() }, account_profile)? };
-    let kubernetes = if aws_ssm.is_some() || gcp_iap.is_some() { None } else { choose_kube(CODE, a.kubernetes.as_ref(), panel.kubernetes.as_deref(), cluster_context)? };
+    let aws_ssm = if gcp_iap.is_some() || azure_bastion.is_some() { None } else { choose_ssm(CODE, a.aws_ssm.as_ref(), if a.kubernetes.is_some() { None } else { panel.aws_ssm.as_deref() }, account_profile)? };
+    let kubernetes = if aws_ssm.is_some() || gcp_iap.is_some() || azure_bastion.is_some() { None } else { choose_kube(CODE, a.kubernetes.as_ref(), panel.kubernetes.as_deref(), cluster_context)? };
     // A forward replaces the entry's SSH host: the two are two ways to a panel, and the person chose this one.
-    let via = if aws_ssm.is_some() || gcp_iap.is_some() {
+    let via = if aws_ssm.is_some() || gcp_iap.is_some() || azure_bastion.is_some() {
         None
     } else if kubernetes.is_some() {
         if a.via.as_deref().is_some_and(|v| !v.trim().is_empty()) {
@@ -382,12 +459,12 @@ pub async fn user_web_open(services: &Arc<Services>, link: Option<u64>, a: UserW
     let attempt = started.attempt.clone();
     // A forwarded panel's way in goes on the cluster's record (the knowledge layer finds it from the session), never on a
     // host at the typed address.
-    let typed = (panel.host_id.is_none() && kubernetes.is_none() && aws_ssm.is_none() && gcp_iap.is_none()).then(|| panel.url.clone());
+    let typed = (panel.host_id.is_none() && kubernetes.is_none() && aws_ssm.is_none() && gcp_iap.is_none() && azure_bastion.is_none()).then(|| panel.url.clone());
     let label = a.label.clone().filter(|l| !l.trim().is_empty()).or(panel.label);
     let opened = r
         .web
         .mgr
-        .open_person(PersonOpen { url: panel.url, by: services.user_label(), host_id: panel.host_id, entry: panel.entry, label, attempt: attempt.clone(), via, kubernetes, aws_ssm, gcp_iap })
+        .open_person(PersonOpen { url: panel.url, by: services.user_label(), host_id: panel.host_id, entry: panel.entry, label, attempt: attempt.clone(), via, kubernetes, aws_ssm, gcp_iap, azure_bastion })
         .await
         .map_err(|f| crate::attempts::open_failed(&started, CODE, f.kind, &f.message))?;
     if attempt.is_cancelled() {
@@ -486,6 +563,36 @@ mod tests {
         let both = UserKube { pod: Some("p".into()), ..given.clone() };
         assert_eq!(choose_kube(c, Some(&both), None, || Some("x".into())).unwrap_err().data["kind"], "bad_kubernetes");
         assert_eq!(choose_kube(c, None, Some("shop/deployment/x:80"), || Some("x".into())).unwrap_err().data["kind"], "bad_kubernetes");
+    }
+
+    #[test]
+    fn a_default_binding_is_one_of_its_provider() {
+        // job-ngw7: a Google Cloud project that comes first is no AWS profile, and the other way round.
+        let linked = || vec![("gcp", "shop-example-123".to_string()), ("aws", "shop-sso".to_string()), ("azure", "11111111-2222-4333-8444-555555555555".to_string())];
+        assert_eq!(first_of(linked(), "aws").as_deref(), Some("shop-sso"));
+        assert_eq!(first_of(linked(), "gcp").as_deref(), Some("shop-example-123"));
+        assert_eq!(first_of(linked(), "azure").as_deref(), Some("11111111-2222-4333-8444-555555555555"));
+        assert_eq!(first_of(vec![("gcp", "shop-example-123".to_string())], "aws"), None, "no AWS binding, no profile");
+    }
+
+    #[test]
+    fn the_bastion_tunnel_is_the_persons_or_the_entrys_with_a_linked_subscription() {
+        let c = "user_web_open_failed";
+        let sub = "11111111-2222-4333-8444-555555555555";
+        let vm = format!("/subscriptions/{sub}/resourceGroups/rg-apps/providers/Microsoft.Compute/virtualMachines/grafana-1");
+        let given = UserBastion { subscription: None, bastion: "bastion-1".into(), resource_group: "rg-net".into(), target: vm.clone(), port: 3000 };
+        assert_eq!(choose_bastion(c, None, None, || None).unwrap(), None, "no tunnel without one");
+        let b = choose_bastion(c, Some(&given), Some("rg-x/b-x/rg-y/other:80"), || Some(sub.into())).unwrap().unwrap();
+        assert_eq!((b.subscription.as_str(), b.remote()), (sub, "rg-net/bastion-1/rg-apps/grafana-1:3000".to_string()), "the person's tunnel, the account's subscription");
+        let b = choose_bastion(c, None, Some("rg-net/bastion-2/rg-apps/panel-2:8443"), || Some(sub.into())).unwrap().unwrap();
+        assert_eq!((b.bastion.as_str(), b.port, b.subscription.as_str()), ("bastion-2", 8443, sub), "the entry's tunnel when the person gave none");
+        assert_eq!(b.target, format!("/subscriptions/{sub}/resourceGroups/rg-apps/providers/Microsoft.Compute/virtualMachines/panel-2"), "the entry's VM in the account's subscription");
+        let named = UserBastion { subscription: Some("11111111-2222-4333-8444-666666666666".into()), ..given.clone() };
+        assert_eq!(choose_bastion(c, Some(&named), None, || None).unwrap().unwrap().subscription, "11111111-2222-4333-8444-666666666666");
+        assert_eq!(choose_bastion(c, Some(&given), None, || None).unwrap_err().data["kind"], "no_subscription");
+        let zero = UserBastion { port: 0, ..given.clone() };
+        assert_eq!(choose_bastion(c, Some(&zero), None, || Some("x".into())).unwrap_err().data["kind"], "bad_azure_bastion");
+        assert_eq!(choose_bastion(c, None, Some("bastion-1/grafana-1:80"), || Some("x".into())).unwrap_err().data["kind"], "bad_azure_bastion");
     }
 
     #[test]
