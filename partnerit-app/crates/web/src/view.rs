@@ -17,6 +17,15 @@
 //! the limit, or a frame was dropped) and the view has since acknowledged every frame, the view waits [`SETTLE`] for a
 //! frame and, when none comes, restarts the screencast: the browser's first frame of a screencast is the current page.
 //!
+//! A new size (the view opens, the window is resized): the browser's first frames after `Emulation.
+//! setDeviceMetricsOverride` can still be of the viewport before, scaled into the new frame size (job-j35e: a view opened
+//! at 800x600 on a tab of 1280x800 got a first frame of 800x500). The window would draw that picture at the wrong size and
+//! map the user's pointer by it, and its size would jump with the next frame. So until a frame of the new size comes, for
+//! at most [`RESIZE_GRACE`], frames whose picture is another size are acknowledged and dropped;
+//! when none of the new size comes meanwhile, the screencast is restarted as after a skip (above). Dropping was chosen
+//! over waiting for the new metrics before the screencast starts: the browser gives no event when its compositor has
+//! drawn at the new size, and a frame already in flight would come anyway.
+//!
 //! The screencast's parameters ([`Screencast`]: the share of the viewport's size the pictures are scaled to, every n-th
 //! frame) are the view's and may change while it runs ([`WebSession::set_screencast`]). A scaled picture is smaller
 //! than the viewport ([`Frame::view_width`]); the desktop view keeps the default, the whole viewport.
@@ -71,6 +80,9 @@ impl Default for Screencast {
 /// How long a view that caught up waits for a frame before it asks the browser for the current page (see the head).
 pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
 
+/// How long after a new size frames of another viewport size are dropped (see the head).
+pub const RESIZE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Numbers the views, so that a stream that was replaced does not stop its successor when it is dropped.
 static NEXT_VIEW: AtomicU64 = AtomicU64::new(1);
 
@@ -91,6 +103,8 @@ pub(crate) struct View {
     skipped: bool,
     /// A check after [`SETTLE`] is waiting (at most one at a time).
     settling: bool,
+    /// When the view got its size, until a frame of that size came: frames of another size are dropped meanwhile.
+    resized: Option<std::time::Instant>,
 }
 
 /// The PNG signature.
@@ -127,6 +141,31 @@ pub(crate) fn on_frame(ws: &WebSession, session: &str, p: &Value) {
         return;
     };
     let m = &p["metadata"];
+    if let Some(at) = view.resized {
+        // The picture's own size, not the frame's metadata: measured, a stale frame's metadata already names the new
+        // viewport while its picture is the old one scaled into the new bounds (800x500 for 800x600).
+        let scale = view.cast.scale.clamp(0.1, 1.0);
+        let (w, h) = ((f64::from(view.css.0) * inner.dsf * scale).round(), (f64::from(view.css.1) * inner.dsf * scale).round());
+        if (f64::from(width) - w).abs() <= 2.0 && (f64::from(height) - h).abs() <= 2.0 {
+            view.resized = None;
+        } else if at.elapsed() < RESIZE_GRACE {
+            // A frame of the viewport before the new size: never shown. The browser sends the next one when the page
+            // draws at the new size; should it not, the view asks for the current page (as after a skipped change).
+            ack(id);
+            view.skipped = true;
+            if !view.settling && view.unacked.is_empty() && view.held.is_empty() {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    view.skipped = false;
+                    view.settling = true;
+                    let (ws, tab, generation, seq) = (ws.clone(), tab_id.clone(), view.generation, view.seq);
+                    rt.spawn(async move { ws.settle(tab, generation, seq).await });
+                }
+            }
+            return;
+        } else {
+            view.resized = None;
+        }
+    }
     view.seq += 1;
     let (vw, vh) = (f64::from(view.css.0) * inner.dsf, f64::from(view.css.1) * inner.dsf);
     let frame = Frame {
@@ -215,7 +254,7 @@ impl WebSession {
         {
             let mut st = self.inner.st();
             let t = st.tabs.get_mut(tab).ok_or_else(|| WebError::NoSuchTab(tab.to_owned()))?;
-            t.view = Some(View { generation, tx, max, cast, unacked: VecDeque::new(), held: VecDeque::new(), seq: 0, css, skipped: false, settling: false });
+            t.view = Some(View { generation, tx, max, cast, unacked: VecDeque::new(), held: VecDeque::new(), seq: 0, css, skipped: false, settling: false, resized: None });
         }
         self.resize_view(tab, css).await?;
         Ok(FrameStream { rx, tab: tab.to_owned(), generation, inner: std::sync::Arc::downgrade(&self.inner) })
@@ -244,6 +283,9 @@ impl WebSession {
         let mut max = 3;
         let restart = match self.inner.st().tabs.get_mut(tab).and_then(|t| t.view.as_mut()) {
             Some(v) => {
+                if v.css != css || v.seq == 0 {
+                    v.resized = Some(std::time::Instant::now());
+                }
                 v.css = css;
                 cast = v.cast;
                 max = v.max;
