@@ -12,6 +12,7 @@
 //   - `core-install-finished` `{plan, outcome}`: the run's end (the run command answers the same outcome).
 // Only the run being watched is kept. Output lines are the computer's own words (never an answer: the window takes the
 // typed password out of them before they are sent); the page keeps the last OUTPUT_MAX of them.
+import { noteDeadline } from './question-deadlines'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { reactive } from 'vue'
 import type { InstallOutcome, InstallSessionEvent, InstallSudoQuestion, InstallUacEvent } from './api'
@@ -76,7 +77,10 @@ export async function listenInstall(): Promise<() => void> {
   )
   offs.push(
     await listen<InstallSudoQuestion>('core-install-sudo-prompt', ({ payload: p }) => {
-      if (mine(p)) installRun.sudo = p
+      if (mine(p)) {
+        noteDeadline('sudo', p.plan, p)
+        installRun.sudo = p
+      }
     }),
   )
   offs.push(

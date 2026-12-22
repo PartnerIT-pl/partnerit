@@ -277,6 +277,17 @@ if (q.get('missing')) forceMissing(q.get('missing')!.split(',') as Feature[])
 
 const screen = q.get('screen') ?? 'workspace'
 const dialog = q.get('dialog')
+// The time left to answer each timed question, as a core sends it (`answerWithinMs`, job-7sat): a password asked a
+// moment ago, a host key that has waited, the 5 minutes of a desktop or web question, the long wait of an agent's
+// question to the person. answerms=<ms> gives every question that time instead (answerms=8000: the last seconds),
+// answerms=none no limit.
+const answerMs = q.get('answerms')
+const within = (normal: number): number | null => (answerMs === 'none' ? null : answerMs && Number.isFinite(Number(answerMs)) ? Number(answerMs) : normal)
+for (const x of Object.values(F.questions)) x.answerWithinMs = within(x.host_key ? 47_000 : 112_000)
+for (const x of Object.values(F.rdpQuestions)) x.answerWithinMs = within(4 * 60_000 + 10_000)
+for (const x of Object.values(F.vncQuestions)) x.answerWithinMs = within(4 * 60_000 + 10_000)
+for (const x of Object.values(F.webQuestions)) x.answerWithinMs = within(x.kind === 'ask_user' ? 14 * 60_000 + 20_000 : 4 * 60_000 + 10_000)
+for (const x of Object.values(F.linkQuestions)) x.answerWithinMs = within(112_000)
 const toast = q.get('toast')
 const empty = q.get('empty') === '1'
 let endedHolds: EndedHoldView[] = q.get('ended') === '1' ? F.endedHolds : []
@@ -708,7 +719,7 @@ function runInstall(plan: string): Promise<InstallOutcome> {
           for (const st of steps) if (st.id > at.id) await doStep(st.id, st.kind)
           installFinish?.(installed)
         }
-        void emit('core-install-sudo-prompt', { plan, id: 77, host: installProbeView?.host ?? '', kind: s === 'install-su' ? 'su' : 'sudo', account: s === 'install-su' ? 'root' : 'deploy' })
+        void emit('core-install-sudo-prompt', { plan, id: 77, host: installProbeView?.host ?? '', kind: s === 'install-su' ? 'su' : 'sudo', account: s === 'install-su' ? 'root' : 'deploy', answerWithinMs: within(112_000) })
         return
       }
       if (s.startsWith('install-failed') && at) {
@@ -2106,7 +2117,7 @@ async function coresScenario(): Promise<void> {
         kind: 'pairing',
         core: null,
         session: null,
-        payload: { key: 'FAKE-window-key-not-real', window: `window-0000-fake-${n}`, transport: n === 1 ? 'wss' : 'local' },
+        payload: { key: 'FAKE-window-key-not-real', window: `window-0000-fake-${n}`, transport: n === 1 ? 'wss' : 'local', answerWithinMs: within(118_000) },
       })
     ask(1)
     if (q.get('questions') === '2') ask(2)

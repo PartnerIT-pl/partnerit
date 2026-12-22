@@ -14,6 +14,7 @@
 // of those lists carries its `core`, and every lookup that matches a tab to an agent or a session names the tab's core:
 // terminal ids and session names are each core's own, so a tab of one core never matches another core's agent or
 // session, whichever core is active.
+import { noteDeadlines } from './question-deadlines'
 import { reactive, watch } from 'vue'
 import { cores, itemKey } from './cores'
 import { readTools } from './tools'
@@ -259,6 +260,7 @@ function merged<T extends { core?: string }>(by: Map<string, T[]>): T[] {
 }
 
 function setPrompts(core: string, view: PromptsView): void {
+  noteDeadlines('ssh', core, view.questions)
   asked.prompts.set(core, view)
   const all = [...asked.prompts.entries()]
   services.prompts = {
@@ -268,16 +270,19 @@ function setPrompts(core: string, view: PromptsView): void {
 }
 
 function setRdp(core: string, questions: RdpQuestion[]): void {
+  noteDeadlines('rdp', core, questions)
   asked.rdp.set(core, questions)
   services.rdpPrompts = merged(asked.rdp)
 }
 
 function setVnc(core: string, questions: VncQuestion[]): void {
+  noteDeadlines('vnc', core, questions)
   asked.vnc.set(core, questions)
   services.vncPrompts = merged(asked.vnc)
 }
 
 function setWeb(core: string, questions: WebQuestion[]): void {
+  noteDeadlines('web', core, questions)
   asked.web.set(core, questions)
   services.webPrompts = merged(asked.web)
   forgetAnswered()

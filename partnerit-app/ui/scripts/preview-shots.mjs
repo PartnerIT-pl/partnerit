@@ -638,6 +638,9 @@ const VIEWS = [
   ['incidents-refused', 'view=incidents&incact=confirm&increfuse=1'],
   ['incidents-none', 'view=incidents&empty=1'],
   ['prompt-password', 'dialog=password'],
+  // The time left to answer (job-7sat): its last seconds, and a question without a limit, which shows none.
+  ['prompt-password-soon', 'dialog=password&answerms=8000'],
+  ['prompt-password-nolimit', 'dialog=password&answerms=none'],
   ['prompt-again', 'dialog=again'],
   ['prompt-passphrase', 'dialog=passphrase'],
   ['prompt-code', 'dialog=code'],
@@ -5175,6 +5178,22 @@ async function keyChecks(mode, extra) {
   // What's new? (job-96h4): Enter on the status bar's item opens the notes with the keyboard on Close; the list of
   // commits is folded, the technical line is not shown, a heading's emoji is not read out; a link goes to the browser;
   // Escape gives the keyboard back to the item. A failure's Try again keeps the keyboard in the dialog.
+  // The time left to answer (job-7sat): quiet text in the row of buttons, nothing without a limit, and one polite note,
+  // once, when 10 seconds are left; the ticking itself is never in a live region.
+  await group(mode, 'the time left to answer', async (ok) => {
+    await open(`dialog=password&answerms=none${extra}`)
+    await waitFor(`document.querySelector('[data-testid=prompt-field]')`)
+    ok(!(await shown('prompt-time')), 'a question without a limit shows no time', '')
+    await open(`dialog=password&answerms=12500${extra}`)
+    await waitFor(`document.querySelector('[data-testid=prompt-time]')`)
+    const first = await evaluate(`(() => { const t = document.querySelector('[data-testid=prompt-time]'); const line = t.closest('.time-left'); return JSON.stringify({ text: t.textContent, inRow: Boolean(line.closest('.actions')), live: Boolean(t.closest('[aria-live]')), note: line.querySelector('[aria-live]').textContent }) })()`)
+    const f = JSON.parse(first)
+    ok(/^Answer within 0:1[23]$/.test(f.text) && f.inRow && !f.live && f.note === '', 'the time is in the row of buttons, not in a live region, with no note yet', first)
+    await sleep(3500)
+    const later = await evaluate(`JSON.stringify([document.querySelector('[data-testid=prompt-time]').textContent, document.querySelector('.time-left [aria-live]').textContent, document.querySelector('.time-left').hasAttribute('data-soon')])`)
+    const [text, note, soon] = JSON.parse(later)
+    ok(/^Answer within 0:(09|10)$/.test(text) && /^(9|10) seconds left to answer\.$/.test(note) && soon, 'at 10 seconds one note is said and the line takes the text colour', later)
+  })
   await group(mode, "what's new", async (ok) => {
     await open(`tab=1&update=current&notes=ready&notesopen=0${extra}`)
     await waitFor(`document.querySelector('[data-testid=whats-new-entry]')`)

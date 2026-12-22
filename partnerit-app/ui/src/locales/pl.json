@@ -4851,5 +4851,9 @@
       "rate_limited": "GitHub ogranicza liczbę zapytań i na razie odmówił. Spróbuj za kilka minut albo przeczytaj opis na GitHubie.",
       "failed": "Nie udało się odczytać informacji o wydaniu. Spróbuj ponownie albo przeczytaj je na GitHubie."
     }
+  },
+  "timeLeft": {
+    "answerWithin": "Odpowiedz w ciągu {time}",
+    "soon": "Na odpowiedź zostało {n} s."
   }
 }

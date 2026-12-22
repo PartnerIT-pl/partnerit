@@ -210,7 +210,9 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
   `git reset --hard`, a migration, `kubectl delete` or `aws ec2 terminate-instances` is held, whether the agent sends
   it to a server or runs it in its own shell, also inside `sh -c '…'`, `xargs` or `timeout`.
   PartnerIT measures what it would touch without changing anything, for example "Files to delete: 1284, about
-  312.0 MB". Only your Approve lets it run, and only once; no answer within 10 minutes refuses it.
+  312.0 MB". Only your Approve lets it run, and only once; no answer within 10 minutes refuses it. This question, a
+  password or host-key question and every other question with a time limit show the time left in small text beside
+  their buttons.
 - **Secrets are redacted, and every step is recorded.** A secret in a tool's output is replaced with a marker before
   it reaches the model, and each case becomes an incident for you to decide: a real secret, or not a leak. Tool calls, held commands and
   agent launches go into a local audit log whose records are linked by hashes, so a changed record shows as a break.

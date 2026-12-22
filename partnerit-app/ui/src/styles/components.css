@@ -150,6 +150,32 @@
   align-items: center;
 }
 
+/* The time left to answer (ui/TimeLeft.vue, job-7sat): quiet text at the start of a question's row of buttons, the
+   buttons at the end. Numbers of equal width, so the line does not shift each second; in the last 10 seconds the normal
+   text colour, nothing louder. */
+.time-left {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.time-left[data-soon] {
+  color: var(--text);
+}
+
+.actions > .time-left {
+  margin-inline-end: auto;
+}
+
+/* A question card in a narrow side panel: the time on a line of its own above the two answers, which stay together. */
+.handover .actions > .time-left {
+  flex-basis: 100%;
+}
+
 .actions-end {
   justify-content: flex-end;
 }

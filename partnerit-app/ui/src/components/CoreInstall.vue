@@ -41,6 +41,7 @@
 // progress is a <progress> with the count of finished steps (ui-components/progress); each step that starts is said in a
 // polite region inside this view (the page's own regions wait while a modal dialog is open).
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { deadlineOf } from '../question-deadlines'
 import { useI18n } from 'vue-i18n'
 import {
   asApiError,
@@ -1040,6 +1041,7 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
           :answer="answerSudo"
           :facts="sudoFacts"
           :field-label="sudoLabel"
+          :until="installRun.sudo ? deadlineOf('sudo', installRun.sudo.plan, installRun.sudo.id) : null"
           id-base="core-install-sudo"
         />
       </section>

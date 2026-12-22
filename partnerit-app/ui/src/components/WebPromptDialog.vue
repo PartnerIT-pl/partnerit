@@ -38,6 +38,8 @@
 // no WebView offers to keep it.
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { deadlineOf } from '../question-deadlines'
+import TimeLeft from './ui/TimeLeft.vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type ApiError, type WebChoice, type WebQuestion } from '../api'
 import { pickFiles } from '../dialogs'
@@ -62,6 +64,8 @@ const queue = computed(() => services.webPrompts.filter((q) => !services.askInPa
 const current = computed(() =>
   linkAsking() || sshQuestionInView.value || services.rdpPrompts.length || services.vncPrompts.length ? null : (queue.value[0] ?? null),
 )
+/** When the core ends this question by itself (question-deadlines.ts); null without a limit. */
+const until = computed(() => (current.value ? deadlineOf('web', current.value?.core, current.value?.id ?? '') : null))
 const waiting = computed(() => Math.max(0, queue.value.length - 1))
 const field = ref<HTMLInputElement | null>(null)
 const account = ref<HTMLInputElement | null>(null)
@@ -491,26 +495,32 @@ async function doInPage(q: WebQuestion): Promise<void> {
 
       <!-- A new site and an unknown certificate: two plain buttons, and the refusal has the keyboard. -->
       <div v-if="current.kind === 'origin'" class="actions">
+        <TimeLeft :until="until" testid="web-prompt-time" />
         <button type="button" class="btn" data-testid="web-prompt-refuse" autofocus :disabled="busy" @click="send(currentKey!, 'refuse')">{{ t('web.prompt.origin.refuse') }}</button>
         <button type="button" class="btn" data-testid="web-prompt-allow" :disabled="busy" @click="send(currentKey!, 'allow')">{{ t('web.prompt.origin.allow') }}</button>
       </div>
       <div v-else-if="current.kind === 'host'" class="actions">
+        <TimeLeft :until="until" testid="web-prompt-time" />
         <button type="button" class="btn" data-testid="web-prompt-refuse" autofocus :disabled="busy" @click="send(currentKey!, 'refuse')">{{ t('web.prompt.origin.refuse') }}</button>
         <button type="button" class="btn" data-testid="web-prompt-allow" :disabled="busy" @click="send(currentKey!, 'allow')">{{ t('web.prompt.host.allow') }}</button>
       </div>
       <div v-else-if="current.kind === 'certificate' && !alarming" class="actions">
+        <TimeLeft :until="until" testid="web-prompt-time" />
         <button type="button" class="btn" data-testid="web-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
         <button type="button" class="btn" data-testid="web-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.accept') }}</button>
       </div>
       <div v-else-if="current.kind === 'certificate'" class="actions">
+        <TimeLeft :until="until" testid="web-prompt-time" />
         <button type="button" class="btn btn-primary" data-testid="web-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
         <button type="button" class="btn btn-danger" data-testid="web-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</button>
       </div>
       <div v-else-if="current.kind === 'download'" class="actions">
+        <TimeLeft :until="until" testid="web-prompt-time" />
         <button type="button" class="btn" data-testid="web-prompt-download-refuse" autofocus :disabled="busy" @click="keepDownload(currentKey!, false)">{{ t('web.prompt.download.refuse') }}</button>
         <button type="button" class="btn" data-testid="web-prompt-download-keep" :disabled="busy" @click="keepDownload(currentKey!, true)"><Icon name="download" />{{ t('web.prompt.download.keep') }}</button>
       </div>
       <div v-else-if="current.kind === 'file_chooser'" class="actions">
+        <TimeLeft :until="until" testid="web-prompt-time" />
         <button v-if="uploading" type="button" class="btn" data-testid="web-prompt-files-stop" @click="stopUpload()">{{ t('web.prompt.files.stop') }}</button>
         <button v-else type="button" class="btn" data-testid="web-prompt-files-refuse" :disabled="busy" @click="refuseFiles(currentKey!)">{{ t('web.prompt.files.refuse') }}</button>
         <button ref="uploadButton" type="button" class="btn btn-primary" data-testid="web-prompt-files-upload" :disabled="busy || uploading || !chosen.length" @click="upload(currentKey!)">
@@ -518,6 +528,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
         </button>
       </div>
       <div v-else-if="current.kind === 'ask_user'" class="actions">
+        <TimeLeft :until="until" testid="web-prompt-time" />
         <button type="button" class="btn" data-testid="web-prompt-decline" :disabled="busy" @click="send(currentKey!, 'declined')">{{ t('web.ask.decline') }}</button>
         <button type="button" class="btn btn-primary" data-testid="web-prompt-in-page" autofocus :disabled="busy" @click="doInPage(current)">
           <Icon name="keyboard" />{{ t('web.ask.inPageButton') }}
@@ -566,6 +577,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
           />
         </FormField>
         <div class="actions">
+          <TimeLeft :until="until" testid="web-prompt-time" />
           <button type="button" class="btn" data-testid="web-prompt-cancel" :disabled="busy" @click="send(currentKey!, 'cancel')">{{ t('prompt.cancel') }}</button>
           <button type="submit" class="btn btn-primary" data-testid="web-prompt-submit" :disabled="busy">{{ current.kind === 'auth' ? t('web.prompt.auth.submit') : t('web.prompt.secret.submit') }}</button>
         </div>

@@ -7,6 +7,7 @@
 // (lists, tags, the status bar, dialogs), and a sentence that would quote it ("the PartnerIT core “This computer”")
 // has a form of its own for it instead (`namedText`). A registered core is named by the person, or by Rust after its
 // address.
+import { deadlineFrom } from './answer-deadline'
 import { listen } from '@tauri-apps/api/event'
 import { reactive, watch } from 'vue'
 import { coresApi, listenCore, type ApiError, type CoreLinkState, type CoreLogin, type CoreQuestion, type CoreRow, type CoresView, type Delegation } from './api'
@@ -20,6 +21,15 @@ export const cores = reactive({ view: null as CoresView | null, questions: [] as
 
 /** How long a core waits for the answer about a pairing (`CONFIRMATION_TIME_LIMIT`, crates/link/src/pairing.rs). */
 const PAIRING_ANSWER_MS = 120_000
+
+/** A question with its deadline on this page's clock: the time left the core sent with it (`answerWithinMs` in its
+ *  payload, answer-deadline.ts); for a pairing whose arrival the page sees and whose core sent none, the pairing's
+ *  limit. A question read from the list of open ones keeps no limit without the core's. */
+function timed(q: CoreQuestion, arrived: boolean): CoreQuestion {
+  const within = (q.payload as { answerWithinMs?: number | null } | null)?.answerWithinMs
+  const until = deadlineFrom(within) ?? (arrived && q.kind === 'pairing' ? performance.now() + PAIRING_ANSWER_MS : null)
+  return until === null ? q : { ...q, until }
+}
 
 /** Keeps a question of `core` unless the page has it (question ids are each core's own). */
 function addQuestion(q: CoreQuestion, core: string): void {
@@ -37,7 +47,7 @@ export async function initCores(): Promise<void> {
   await listen<CoresView>('cores-changed', (e) => {
     cores.view = e.payload
   })
-  await listenCore<CoreQuestion>('core-question', (q, core) => addQuestion(q.kind === 'pairing' ? { ...q, until: performance.now() + PAIRING_ANSWER_MS } : q, core))
+  await listenCore<CoreQuestion>('core-question', (q, core) => addQuestion(timed(q, true), core))
   await listenCore<{ id: string }>('core-question-withdrawn', (w, core) => {
     cores.questions = cores.questions.filter((q) => !(q.id === w.id && q.core === core))
   })
@@ -58,7 +68,7 @@ export async function initCores(): Promise<void> {
     },
   )
   cores.view = await coresApi.list()
-  for (const q of await coresApi.questionsOpen()) addQuestion(q.payload, q.core)
+  for (const q of await coresApi.questionsOpen()) addQuestion(timed(q.payload, false), q.core)
 }
 
 /**
@@ -71,7 +81,7 @@ export async function reloadCoreQuestions(core: string): Promise<void> {
     if (!linkUp(core)) return
     // A question the page already has keeps what it knows of it (when it ends).
     const known = new Map(cores.questions.filter((q) => q.core === core).map((q) => [q.id, q]))
-    cores.questions = [...cores.questions.filter((q) => q.core !== core), ...open.map((q) => known.get(q.payload.id) ?? { ...q.payload, core })]
+    cores.questions = [...cores.questions.filter((q) => q.core !== core), ...open.map((q) => known.get(q.payload.id) ?? { ...timed(q.payload, false), core })]
   } catch {
     // The link is down again: the next link reads them anew.
   }

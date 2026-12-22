@@ -94,12 +94,12 @@ watch(() => [side(), view(), workspace.activeKey], () => requestAnimationFrame(o
     <div class="handover-card">
       <component :is="place === 'panel' ? 'h5' : 'h3'" :id="`${id}-title`" class="handover-title"><Icon name="workspace" /><span>{{ t('workspaces.ask.title', { agent: holderWords(t, { ...q.agent, workspace: null }, q.core) }) }}</span></component>
       <p class="muted handover-where" data-testid="connect-ask-where">{{ where }}</p>
-      <p v-if="q.until" class="handover-time"><TimeLeft :until="q.until" testid="connect-ask-time" /></p>
       <OutsideHosts :of="q" />
       <p v-if="q.stage === 'identity'" class="handover-gets" data-testid="connect-ask-identity">{{ t('workspaces.ask.identity') }}</p>
       <p :id="`${id}-means`" class="handover-gets" data-testid="connect-ask-means">{{ t(several ? 'workspaces.ask.meansMany' : 'workspaces.ask.means') }}</p>
       <p v-if="problem" class="message" data-tone="warning" role="alert" data-testid="connect-ask-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       <div class="actions">
+        <TimeLeft :until="q.until" label="approvals.timeLeft" testid="connect-ask-time" />
         <button ref="refuse" type="button" class="btn" :aria-disabled="sending" data-testid="connect-ask-refuse" @click="answerConnectAsk(q, 'refuse')"><Icon name="x" />{{ t('person.question.refuse') }}</button>
         <button type="button" class="btn" :aria-disabled="sending" data-testid="connect-ask-allow" @click="answerConnectAsk(q, 'allow')"><Icon name="check" />{{ t(several ? 'workspaces.ask.allowMany' : 'workspaces.ask.allow') }}</button>
       </div>

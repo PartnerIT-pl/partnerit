@@ -25,6 +25,8 @@
 // only (`rdp_prompt_answer`): no v-model, no store, no event, no log. Autocomplete is off, so that no WebView offers to
 // keep it.
 import { computed, ref, watch } from 'vue'
+import { deadlineOf } from '../question-deadlines'
+import TimeLeft from './ui/TimeLeft.vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type RdpChoice, type RdpQuestion } from '../api'
 import { declined } from '../connect-attempt'
@@ -43,6 +45,8 @@ const { t, te } = useI18n()
 // A question of ssh for the core's link or an SSH question on screen goes first; the RDP question waits until none is
 // shown (an SSH question waiting on a tab the person is not looking at holds nothing back: ssh-questions.ts).
 const current = computed(() => (linkAsking() || sshQuestionInView.value ? null : (services.rdpPrompts[0] ?? null)))
+/** When the core ends this question by itself (question-deadlines.ts); null without a limit. */
+const until = computed(() => (current.value ? deadlineOf('rdp', current.value?.core, current.value?.id ?? '') : null))
 const waiting = computed(() => Math.max(0, services.rdpPrompts.length - 1))
 const field = ref<HTMLInputElement | null>(null)
 const problem = ref<string | null>(null)
@@ -186,10 +190,12 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
       </ScrollArea>
       <!-- A certificate: exactly two buttons, the refusal first, and it has the keyboard. -->
       <div v-if="current.kind === 'certificate_unknown'" class="actions">
+        <TimeLeft :until="until" testid="rdp-prompt-time" />
         <button type="button" class="btn" data-testid="rdp-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
         <button type="button" class="btn" data-testid="rdp-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.accept') }}</button>
       </div>
       <div v-else-if="current.kind === 'certificate_changed'" class="actions">
+        <TimeLeft :until="until" testid="rdp-prompt-time" />
         <button type="button" class="btn btn-primary" data-testid="rdp-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
         <button type="button" class="btn btn-danger" data-testid="rdp-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</button>
       </div>
@@ -212,6 +218,7 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
           />
         </FormField>
         <div class="actions">
+          <TimeLeft :until="until" testid="rdp-prompt-time" />
           <button type="button" class="btn" data-testid="rdp-prompt-cancel" :disabled="busy" @click="send(currentKey!, 'cancel')">{{ t('prompt.cancel') }}</button>
           <button type="submit" class="btn btn-primary" data-testid="rdp-prompt-submit" :disabled="busy">{{ t('rdp.prompt.submit') }}</button>
         </div>

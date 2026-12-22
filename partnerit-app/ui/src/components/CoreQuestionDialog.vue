@@ -79,7 +79,6 @@ function forget(answered: CoreQuestion): void {
         <Icon name="key" />
         <h2 id="core-question-title">{{ namedText(t, 'cores.question.pairing.title', askingCore) }}</h2>
       </div>
-      <p v-if="current.until"><TimeLeft :until="current.until" testid="core-question-time" /></p>
       <!-- The text scrolls when the window is small or the text large; the answers stay in view under it. -->
       <ScrollArea :label="t('cores.question.scroll')">
       <div id="core-question-text" class="stack">
@@ -97,6 +96,7 @@ function forget(answered: CoreQuestion): void {
       </ScrollArea>
       <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="core-question-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       <div class="actions">
+        <TimeLeft :until="current.until" label="approvals.timeLeft" testid="core-question-time" />
         <button ref="declineButton" type="button" class="btn" autofocus :disabled="sending === itemKey(current.core, current.id)" data-testid="core-question-decline" @click="answer(current, 'decline')">
           {{ t('cores.question.pairing.decline') }}
         </button>

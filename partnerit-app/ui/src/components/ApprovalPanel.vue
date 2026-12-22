@@ -185,7 +185,7 @@ function showTab(tab: Tab): void {
     >
       <div class="entry-line">
         <StatusBadge tone="warning" icon="shield" class="hold-mark">{{ t('approvals.held') }}</StatusBadge>
-        <TimeLeft :until="heldUntil(h)" testid="hold-time" />
+        <TimeLeft :until="heldUntil(h)" label="approvals.timeLeft" :note="h === services.holds[0]" testid="hold-time" />
       </div>
       <!-- Who asks and where it runs, then the command: together they say what is about to happen, so they come first
            and are in view when the panel opens, also at 800 x 600 and 200 % text. -->

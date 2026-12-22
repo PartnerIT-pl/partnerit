@@ -15,6 +15,8 @@
 // only (`vnc_prompt_answer`): no v-model, no store, no event, no log. Autocomplete is off, so that no WebView offers to
 // keep it (a deliberate difference from forms/forms, which wants autofill for the sign-in of a site).
 import { computed, ref, watch } from 'vue'
+import { deadlineOf } from '../question-deadlines'
+import TimeLeft from './ui/TimeLeft.vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type VncChoice, type VncQuestion } from '../api'
 import { declined } from '../connect-attempt'
@@ -33,6 +35,8 @@ const { t, te } = useI18n()
 const current = computed(() =>
   linkAsking() || sshQuestionInView.value || services.rdpPrompts.length ? null : (services.vncPrompts[0] ?? null),
 )
+/** When the core ends this question by itself (question-deadlines.ts); null without a limit. */
+const until = computed(() => (current.value ? deadlineOf('vnc', current.value?.core, current.value?.id ?? '') : null))
 const waiting = computed(() => Math.max(0, services.vncPrompts.length - 1))
 const field = ref<HTMLInputElement | null>(null)
 const problem = ref<string | null>(null)
@@ -151,6 +155,7 @@ async function send(key: string, choice: VncChoice): Promise<void> {
           </template>
         </FormField>
         <div class="actions">
+          <TimeLeft :until="until" testid="vnc-prompt-time" />
           <button type="button" class="btn" data-testid="vnc-prompt-cancel" :disabled="busy" @click="send(currentKey!, 'cancel')">{{ t('prompt.cancel') }}</button>
           <button type="submit" class="btn btn-primary" data-testid="vnc-prompt-submit" :disabled="busy">{{ t('vnc.prompt.submit') }}</button>
         </div>

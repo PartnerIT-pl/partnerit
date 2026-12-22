@@ -4851,5 +4851,9 @@
       "rate_limited": "GitHub limits how often it answers and refused for now. Try again in a few minutes, or read the notes on GitHub.",
       "failed": "The release notes could not be read. Try again, or read them on GitHub."
     }
+  },
+  "timeLeft": {
+    "answerWithin": "Answer within {time}",
+    "soon": "{n} seconds left to answer."
   }
 }

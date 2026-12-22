@@ -12,6 +12,7 @@
 //
 // The question's text is ssh's own English text and public. A typed answer never comes here: the dialog reads it from
 // its field, sends it with `ssh_link_prompt_answer` and empties the field.
+import { noteDeadline } from './question-deadlines'
 import { listen } from '@tauri-apps/api/event'
 import { reactive, watch } from 'vue'
 import { linkApi, type SshLinkNotice, type SshLinkQuestion } from './api'
@@ -40,6 +41,7 @@ export function clearSshLinkNotice(): void {
 export const linkAsking = (): boolean => sshLink.questions.length > 0
 
 function add(q: SshLinkQuestion): void {
+  noteDeadline('sshlink', '', q)
   if (!sshLink.questions.some((x) => x.id === q.id)) sshLink.questions.push(q)
   clearSshLinkNotice()
 }

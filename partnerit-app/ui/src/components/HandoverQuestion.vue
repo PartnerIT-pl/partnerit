@@ -128,7 +128,6 @@ const answer = (choice: 'grant' | 'refuse') => void answerQuestion(props.q, choi
     <div class="handover-card">
       <component :is="place === 'panel' ? 'h5' : 'h3'" :id="`${id}-title`" class="handover-title"><Icon name="agent" /><span>{{ t('person.question.title', { agent, session }) }}</span></component>
       <p class="muted handover-where" data-testid="handover-where">{{ where }}</p>
-      <p v-if="q.until" class="handover-time"><TimeLeft :until="q.until" testid="handover-time" /></p>
       <div v-if="q.purpose" class="handover-purpose">
         <p class="handover-label">{{ t('person.question.purpose') }}</p>
         <blockquote class="handover-quote" data-testid="handover-purpose"><p>{{ q.purpose }}</p></blockquote>
@@ -156,6 +155,7 @@ const answer = (choice: 'grant' | 'refuse') => void answerQuestion(props.q, choi
       </FormField>
       <p v-if="problem" class="message" data-tone="warning" role="alert" data-testid="handover-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       <div class="actions">
+        <TimeLeft :until="q.until" label="approvals.timeLeft" testid="handover-time" />
         <button ref="refuse" type="button" class="btn" :aria-disabled="sending" data-testid="handover-refuse" @click="answer('refuse')"><Icon name="x" />{{ t('person.question.refuse') }}</button>
         <button type="button" class="btn" :aria-disabled="sending" data-testid="handover-grant" @click="answer('grant')"><Icon name="agent" />{{ t('person.question.grant') }}</button>
       </div>

@@ -27,6 +27,8 @@
 // after a wrong password. It is a new question with an empty field, and it says so; only the fact that an answer was
 // sent is remembered for that, never the answer.
 import { computed, ref } from 'vue'
+import { deadlineOf } from '../question-deadlines'
+import TimeLeft from './ui/TimeLeft.vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type PromptChoice, type Question } from '../api'
 import { sessionOf } from '../services'
@@ -54,12 +56,16 @@ const props = withDefaults(
     fieldLabel?: string
     /** The base of the element ids. */
     idBase?: string
+    /** When the question ends by itself, for a question that is not a core's ssh question (with `answer`). */
+    until?: number | null
   }>(),
-  { asker: undefined, answer: undefined, facts: undefined, fieldLabel: undefined, idBase: 'prompt' },
+  { asker: undefined, answer: undefined, facts: undefined, fieldLabel: undefined, idBase: 'prompt', until: undefined },
 )
 const { t, te } = useI18n()
 const q = computed(() => props.question)
 const key = computed(() => itemKey(q.value.core, q.value.id))
+/** The time left to answer (question-deadlines.ts): the core's ssh question's, or the one the parent gives. */
+const until = computed(() => (props.until !== undefined ? props.until : props.answer ? null : deadlineOf('ssh', q.value.core, q.value.id)))
 const field = ref<HTMLInputElement | null>(null)
 const refuse = ref<HTMLButtonElement | null>(null)
 const problem = ref<string | null>(null)
@@ -192,6 +198,7 @@ defineExpose({ cancel: () => send('cancel'), first })
     </ScrollArea>
     <!-- Yes or no: exactly two buttons. The refusing one has the keyboard; neither looks like the primary action. -->
     <div v-if="question.yes_no" class="actions">
+      <TimeLeft :until="until" testid="prompt-time" />
       <button ref="refuse" type="button" class="btn" data-testid="prompt-refuse" autofocus :disabled="busy" @click="send('no')">
         {{ question.host_key ? t('prompt.refuse') : t('prompt.deny') }}
       </button>
@@ -218,6 +225,7 @@ defineExpose({ cancel: () => send('cancel'), first })
         />
       </FormField>
       <div class="actions">
+        <TimeLeft :until="until" testid="prompt-time" />
         <button type="button" class="btn" data-testid="prompt-cancel" :disabled="busy" @click="send('cancel')">{{ t('prompt.cancel') }}</button>
         <button type="submit" class="btn btn-primary" data-testid="prompt-submit" :disabled="busy">{{ t('prompt.submit') }}</button>
       </div>

@@ -25,6 +25,8 @@
 // (`ssh_link_prompt_answer`): no v-model, no store, no event, no log. Autocomplete is off (one-time-code for the
 // server's questions), so no WebView offers to keep an SSH credential.
 import { computed, ref, watch } from 'vue'
+import { deadlineOf } from '../question-deadlines'
+import TimeLeft from './ui/TimeLeft.vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, linkApi, type SshLinkChoice, type SshLinkQuestion } from '../api'
 import { coreLabel, cores } from '../cores'
@@ -40,6 +42,8 @@ const AGAIN_MS = 20_000
 
 const { t, te } = useI18n()
 const current = computed(() => sshLink.questions[0] ?? null)
+/** When the core ends this question by itself (question-deadlines.ts); null without a limit. */
+const until = computed(() => (current.value ? deadlineOf('sshlink', '', current.value?.id ?? '') : null))
 const waiting = computed(() => Math.max(0, sshLink.questions.length - 1))
 const field = ref<HTMLInputElement | null>(null)
 const problem = ref<string | null>(null)
@@ -163,6 +167,7 @@ async function send(id: number, choice: SshLinkChoice): Promise<void> {
       </ScrollArea>
       <!-- Yes or no: exactly two buttons. The refusing one has the keyboard; neither looks like the primary action. -->
       <div v-if="current.yes_no" class="actions">
+        <TimeLeft :until="until" testid="ssh-link-time" />
         <button type="button" class="btn" data-testid="ssh-link-prompt-refuse" autofocus :disabled="busy" @click="send(current.id, 'no')">
           {{ hostKey(current) ? t('prompt.refuse') : t('prompt.deny') }}
         </button>
@@ -189,6 +194,7 @@ async function send(id: number, choice: SshLinkChoice): Promise<void> {
           />
         </FormField>
         <div class="actions">
+          <TimeLeft :until="until" testid="ssh-link-time" />
           <button type="button" class="btn" data-testid="ssh-link-prompt-cancel" :disabled="busy" @click="send(current.id, 'cancel')">{{ t('prompt.cancel') }}</button>
           <button type="submit" class="btn btn-primary" data-testid="ssh-link-prompt-submit" :disabled="busy">{{ t('prompt.submit') }}</button>
         </div>
