@@ -235,7 +235,10 @@ export class TerminalSession {
   private ackBusy = false
   private pendingInput = ''
   private inputBusy = false
-  private resizeTimer: number | undefined
+  /** A refit waits for the frame to settle; it sends the size at its end. */
+  private fitTimer: number | undefined
+  /** The size of a grid xterm resized by itself (a fit outside `scheduleFit`) is sent a moment later. */
+  private sendTimer: number | undefined
   private typedAt = 0
   /** Whether the person's own input is recent enough for a program to replace the clipboard (OSC 52). */
   readonly copyGate = new CopyGate()
@@ -316,13 +319,18 @@ export class TerminalSession {
     try {
       await api.coreReady()
       if (this.disposed) return
-      const { id, size } = await this.opener(this.term.cols, this.term.rows)
+      const opened = { cols: this.term.cols, rows: this.term.rows }
+      const { id, size } = await this.opener(opened.cols, opened.rows)
       this.id = id
       if (size) {
         this.fixedSize = size
         this.term.resize(size.cols, size.rows)
       }
-      this.lastSize = `${this.term.cols}x${this.term.rows}`
+      // What the core has is the size the terminal was opened at (job-bu32). The grid may have been fitted again while
+      // the core opened it (an agent's launch takes seconds), and nothing could be sent without the id: the refit below
+      // sends the grid's size when it differs. Taking the grid's size here hid that difference, and the program kept
+      // the older size, taller than the tab, until the next resize.
+      this.lastSize = `${(size ?? opened).cols}x${(size ?? opened).rows}`
       this.scheduleFit()
       if (this.disposed) {
         // Closed while it opened: the close is the person's unless the page dropped the tab (`dispose`).
@@ -505,7 +513,8 @@ export class TerminalSession {
     this.disposed = true
     this.closedByPerson = byPerson
     for (const type of PERSON_INPUT) this.host?.removeEventListener(type, this.notePersonInput, true)
-    window.clearTimeout(this.resizeTimer)
+    window.clearTimeout(this.fitTimer)
+    window.clearTimeout(this.sendTimer)
     this.observer?.disconnect()
     for (const q of WATCHED) q.removeEventListener('change', this.onScheme)
     window.removeEventListener(TOKENS_CHANGED_EVENT, this.onScheme)
@@ -600,8 +609,8 @@ export class TerminalSession {
   }
 
   private scheduleFit(): void {
-    window.clearTimeout(this.resizeTimer)
-    this.resizeTimer = window.setTimeout(() => {
+    window.clearTimeout(this.fitTimer)
+    this.fitTimer = window.setTimeout(() => {
       if (this.disposed) return
       // The system's text scale changed: everything around the terminal grew or shrank, so its host did too.
       if (this.term.options.fontSize !== fontSize()) this.term.options.fontSize = fontSize()
@@ -611,9 +620,11 @@ export class TerminalSession {
     }, RESIZE_DEBOUNCE_MS)
   }
 
+  // Its own timer (job-bu32): with one timer for both, a grid resized while a refit waited cancelled that refit, and a
+  // change of the text size it was to take.
   private scheduleResize(): void {
-    window.clearTimeout(this.resizeTimer)
-    this.resizeTimer = window.setTimeout(() => this.sendSize(), RESIZE_DEBOUNCE_MS)
+    window.clearTimeout(this.sendTimer)
+    this.sendTimer = window.setTimeout(() => this.sendSize(), RESIZE_DEBOUNCE_MS)
   }
 
   private sendSize(): void {

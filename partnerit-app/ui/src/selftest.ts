@@ -1798,12 +1798,66 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
   }
   const tabTitle = (tab: Tab) => byId(`tab-${tab.key}`)?.querySelector('[data-testid=tab-title]')?.textContent?.trim() ?? ''
 
+  /**
+   * job-bu32: the stand-in's `/size` says how many rows and columns its terminal has and writes a marker on the last
+   * row, as Claude Code draws its mode line under its status bar. The program's size must be the grid the tab draws,
+   * and the whole last row of that grid must be on the screen: inside the terminal's frame and every box that clips
+   * it, and not under anything else of the page. Returns what was measured.
+   */
+  /** A bar of the test's own above a tab's terminal, a few lines high; the caller removes it. */
+  function squeeze(tab: Tab): HTMLElement {
+    const panel = byId(`panel-${tab.key}`)!
+    const bar = document.createElement('div')
+    bar.className = 'term-bar'
+    bar.style.blockSize = '4em'
+    bar.dataset.testid = 'selftest-squeeze'
+    panel.insertBefore(bar, panel.querySelector('.term-stage'))
+    return bar
+  }
+
+  async function lastRowShown(tab: Tab): Promise<string> {
+    const s = tab.session
+    const term = s.term
+    // The debounce of a refit and of the size sent to the core, and the core's round trip.
+    await sleep(600)
+    const sizes = () => bufferLines(term).filter((l) => l.startsWith('PARTNERIT-SIZE: '))
+    const before = sizes().length
+    type(s, '/size\r')
+    const said = await waitFor('the size the program reads', () => sizes().length > before && sizes().pop()!, 10000)
+    const [rows, cols] = said.slice('PARTNERIT-SIZE: '.length).trim().split(' ').map(Number)
+    const b = term.buffer.active
+    const last = () => b.getLine(b.baseY + term.rows - 1)?.translateToString(true) ?? ''
+    await waitFor('the marker on the last row', () => last().includes('PARTNERIT-LAST-ROW'), 5000)
+    const host = s.host!
+    const screen = host.querySelector('.xterm-screen')!.getBoundingClientRect()
+    const cellH = screen.height / term.rows
+    const rowTop = screen.top + (term.rows - 1) * cellH
+    const rowBottom = screen.top + term.rows * cellH
+    // The lowest edge that still shows: the frame's content box and every ancestor that clips, and the window.
+    const box = host.getBoundingClientRect()
+    let shown = box.top + host.clientTop + host.clientHeight
+    for (let p = host.parentElement; p && p !== document.body; p = p.parentElement) {
+      if (getComputedStyle(p).overflowY === 'visible') continue
+      const r = p.getBoundingClientRect()
+      shown = Math.min(shown, r.top + p.clientTop + p.clientHeight)
+    }
+    shown = Math.min(shown, window.innerHeight)
+    const at = document.elementFromPoint(screen.left + Math.min(3, term.cols / 2) * (screen.width / term.cols), (rowTop + rowBottom) / 2)
+    const facts = `program ${rows}x${cols}, grid ${term.rows}x${term.cols}, cell ${cellH.toFixed(2)} px, last row ${rowTop.toFixed(1)}-${rowBottom.toFixed(1)}, shown to ${shown.toFixed(1)}, frame ${host.clientHeight} px, ${host.dataset.renderer}, dpr ${window.devicePixelRatio}`
+    if (rows !== term.rows || cols !== term.cols) throw new Error(`the program's terminal is not the drawn grid: ${facts}`)
+    if (b.viewportY !== b.baseY) throw new Error(`the terminal is not scrolled to its end (${b.viewportY} of ${b.baseY}): ${facts}`)
+    if (rowBottom > shown + 0.5) throw new Error(`the last row is cut off at the bottom: ${facts}`)
+    if (!at || !host.contains(at)) throw new Error(`the last row is under ${at ? `${at.tagName.toLowerCase()}.${[...at.classList].join('.')}` : 'nothing of the page'}: ${facts}`)
+    return facts
+  }
+
   async function agentCase(): Promise<void> {
     let workdir = ''
     let guarded!: Tab
     let unguarded!: Tab
     let pid1 = 0
     let pid2 = 0
+    let squeezedWhileStarting: HTMLElement | null = null
 
     await step('the workspace opens and the MCP socket offers the SSH, approval and bd tools', async () => {
       await workspaceOpens()
@@ -1844,8 +1898,33 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       return `${tools.length} tools; pid ${pid1}; "${bar.textContent?.trim()}"`
     })
 
+    await step("the agent's terminal shows its last row, also after a bar above it comes and goes and at 200 % text (job-bu32)", async () => {
+      const first = await lastRowShown(guarded)
+      // A bar that appears above the terminal (a launch's warnings, the hand-over of a session): the terminal gets shorter.
+      const bar = squeeze(guarded)
+      await waitFor('the terminal to get shorter under the bar', () => guarded.session.term.rows < Number(first.match(/grid (\d+)x/)![1]), 5000)
+      const withBar = await lastRowShown(guarded)
+      bar.remove()
+      const rowsWithBar = guarded.session.term.rows
+      await waitFor('the terminal to get taller again', () => guarded.session.term.rows > rowsWithBar, 5000)
+      const after = await lastRowShown(guarded)
+      // The system's text scale at 200 %: the bar above wraps and the letters grow.
+      const size = guarded.session.term.options.fontSize
+      document.documentElement.style.fontSize = '200%'
+      try {
+        await waitFor('the terminal to take the larger text', () => guarded.session.term.options.fontSize !== size, 5000)
+        const large = await lastRowShown(guarded)
+        return `${first}; with a bar: ${withBar}; without: ${after}; 200 %: ${large}`
+      } finally {
+        document.documentElement.style.fontSize = ''
+        await waitFor('the terminal to take the normal text again', () => guarded.session.term.options.fontSize === size, 5000)
+      }
+    })
+
     await step('a launch without the session-start hook is shown plainly as not guarded', async () => {
       unguarded = await startThroughForm('claude', `${workdir}/unguarded`)
+      // job-bu32: the frame gets shorter while the launch is still starting, before the page knows the terminal's id.
+      if (unguarded.session.id === null) squeezedWhileStarting = squeeze(unguarded)
       const a = await agentRunning(unguarded)
       if (a.guard === 'guarded') throw new Error('a launch without hooks is shown as guarded')
       const bar = await waitFor('the not-guarded state', () => {
@@ -1859,6 +1938,14 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (label !== tr('agent.guard.notGuardedShort')) throw new Error(`the tab label reads "${label}"`)
       pid2 = await waitFor('the second stand-in pid', () => standInPid(unguarded))
       return `"${bar.textContent?.trim()}"; tab "${label}"`
+    })
+
+    await step('a terminal whose frame got shorter while its agent started gives the program the size it draws (job-bu32)', async () => {
+      if (!squeezedWhileStarting) throw new Error('the launch had its terminal before the frame could change: nothing was tested')
+      const facts = await lastRowShown(unguarded)
+      squeezedWhileStarting.remove()
+      squeezedWhileStarting = null
+      return facts
     })
 
     await step("an agent's card in the Sessions panel is named like its tab, and Show goes to its terminal", async () => {

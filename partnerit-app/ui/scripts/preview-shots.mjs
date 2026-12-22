@@ -9,7 +9,7 @@
 //   commas, --keys the groups of keyboard checks whose title does; a text that matches no group is a failure)
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --readme [--only <substring>]
 //   (takes the pictures of the README again, README_PICTURES below, light and dark, straight into branding/)
-//   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --eval '<query>' '<expression>' [--width N] [--height N] [--scale N] [--dark] [--forced]
+//   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --eval '<query>' '<expression>' [--width N] [--height N] [--scale N] [--dark] [--forced] [--shot <name>]
 // Writes PNG files to partnerit-app/tmp/ui-preview/ (git-ignored).
 //
 // Every screenshot is followed by a layout check of the same page (`LINT` lines): a control outside the window or
@@ -231,6 +231,8 @@ if (args.includes('--eval')) {
   await setup({ width: num('--width', 1280), height: num('--height', 800), scale: num('--scale', 1), dark: args.includes('--dark'), forced: args.includes('--forced') })
   await open(args[i + 1])
   console.log(JSON.stringify(await evaluate(args[i + 2]), null, 1))
+  // --shot <name>: a screenshot of the page after the expression, in partnerit-app/tmp/ui-preview/<name>.png.
+  if (args.includes('--shot')) await shot(args[args.indexOf('--shot') + 1])
   ws.close()
   cleanup()
   process.exit(0)
