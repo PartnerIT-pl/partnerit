@@ -105,6 +105,7 @@ pub const EVENTS: &[&str] = &[
     "Page.javascriptDialogClosed",
     "Page.javascriptDialogOpening",
     "Page.loadEventFired",
+    "Page.navigatedWithinDocument",
     "Page.screencastFrame",
     "Security.certificateError",
     "Security.visibleSecurityStateChanged",
