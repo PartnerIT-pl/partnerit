@@ -864,9 +864,6 @@ mod tests {
         let events = told.lock().unwrap().join("\n");
         assert!(!events.contains(PASSWORD), "no event has the password");
         for r in &results {
-            let mut r = r.clone();
-            // The test page prints its own hint (`tests/web/server.py`).
-            r = r.replace("Fake account: admin / FAKE-password-123, any code.", "").replace("admin / FAKE-password-123", "");
             assert!(!r.contains(PASSWORD), "a tool result has the password: {r}");
         }
         assert!(!audit_text.contains("agent-typed-text") && !audit_text.contains("zażółć"), "no typed text in the audit log");
