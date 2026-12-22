@@ -26,7 +26,7 @@
 //! - The certificate the person is asked about is read through the same tunnel (`partnerit_web::tls`).
 
 use super::*;
-use crate::tunnel::{forward_destination, KubeTunnels, SsmTunnels, Tunnel, Tunnels, WebKube, WebSsm, WebThrough, WebVia};
+use crate::tunnel::{forward_destination, IapTunnels, KubeTunnels, SsmTunnels, Tunnel, Tunnels, WebIap, WebKube, WebSsm, WebThrough, WebVia};
 use partnerit_web::proxy::{Credential, LocalProxy, OpenError, Opener as ProxyOpener, Upstream};
 use partnerit_web::route::{url_authority, LocalEnd, Route, Routes};
 
@@ -55,6 +55,7 @@ impl SessionTunnel {
         match self.tunnel.kind() {
             "kubernetes" => json!({"kind": "kubernetes", "context": self.tunnel.through(), "forward": self.tunnel.remote(), "tunnelled": tunnelled}),
             "aws_ssm" => json!({"kind": "aws_ssm", "profile": self.tunnel.through(), "forward": self.tunnel.remote(), "tunnelled": tunnelled}),
+            "gcp_iap" => json!({"kind": "gcp_iap", "project": self.tunnel.through(), "forward": self.tunnel.remote(), "tunnelled": tunnelled}),
             kind => json!({"kind": kind, "via": self.tunnel.through(), "remote": self.tunnel.remote(), "tunnelled": tunnelled}),
         }
     }
@@ -64,6 +65,7 @@ impl SessionTunnel {
         match self.tunnel.kind() {
             "kubernetes" => format!("the kubectl port-forward to {} with the context {:?}, run by the core", self.tunnel.remote(), self.tunnel.through()),
             "aws_ssm" => format!("the Session Manager port forward to {} with the AWS profile {:?}, run by the core", self.tunnel.remote(), self.tunnel.through()),
+            "gcp_iap" => format!("the IAP TCP forward to {} in the Google Cloud project {:?}, run by the core", self.tunnel.remote(), self.tunnel.through()),
             _ => format!("the SSH tunnel through {}", self.tunnel.through()),
         }
     }
@@ -80,26 +82,26 @@ impl SessionTunnel {
 /// What a session's tunnel connects, for a reader outside the web tools (the knowledge base, the workspace gate).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TunnelView {
-    /// `ssh`, `kubernetes` or `aws_ssm` (job-m9st).
+    /// `ssh`, `kubernetes`, `aws_ssm` (job-m9st) or `gcp_iap` (job-3ie8).
     pub kind: &'static str,
-    /// `account@host:port` of the SSH end; the context's name for `kubernetes`; the AWS profile for `aws_ssm`.
+    /// `account@host:port` of the SSH end; the context's name for `kubernetes`; the AWS profile for `aws_ssm`; the project id for `gcp_iap`.
     pub through: String,
-    /// The panel's `host:port` as the SSH host sees it; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`; `<instance>[/<host>]:<port>` for `aws_ssm`.
+    /// The panel's `host:port` as the SSH host sees it; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`; `<instance>[/<host>]:<port>` for `aws_ssm`; `<zone>/<instance>:<port>` for `gcp_iap`.
     pub remote: String,
     /// The host-key fingerprints `ssh` accepted, as printed (`SHA256:<digest> (<algorithm>)`); empty for `kubernetes`.
     pub host_fingerprints: Vec<String>,
-    /// The cluster record a `kubernetes` tunnel's context reaches; the account record of an `aws_ssm` tunnel's profile.
+    /// The cluster record a `kubernetes` tunnel's context reaches; the account record of an `aws_ssm` tunnel's profile or of a `gcp_iap` tunnel's project.
     pub record: Option<String>,
 }
 
 /// A session's tunnel as the sessions panel lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TunnelInfo {
-    /// `ssh`, `kubernetes` or `aws_ssm` (job-m9st).
+    /// `ssh`, `kubernetes`, `aws_ssm` (job-m9st) or `gcp_iap` (job-3ie8).
     pub kind: &'static str,
-    /// `account@host:port` of the SSH end; the context's name for `kubernetes`; the AWS profile for `aws_ssm`.
+    /// `account@host:port` of the SSH end; the context's name for `kubernetes`; the AWS profile for `aws_ssm`; the project id for `gcp_iap`.
     pub via: String,
-    /// The panel's `host:port` as the SSH host sees it; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`; `<instance>[/<host>]:<port>` for `aws_ssm`.
+    /// The panel's `host:port` as the SSH host sees it; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`; `<instance>[/<host>]:<port>` for `aws_ssm`; `<zone>/<instance>:<port>` for `gcp_iap`.
     pub remote: String,
     /// The local end: `127.0.0.1:<port>`, or the path of a Unix socket.
     pub local: String,
@@ -187,13 +189,42 @@ impl WebManager {
         self.ssm_tunnels.set(tunnels).is_ok()
     }
 
+    /// Connects the knowledge layer that opens the IAP TCP forwards of `gcp_iap` (job-3ie8). Without it `gcp_iap` is
+    /// refused.
+    pub fn set_iap_tunnels(&self, tunnels: Arc<dyn IapTunnels>) -> bool {
+        self.iap_tunnels.set(tunnels).is_ok()
+    }
+
     /// Opens the tunnel of `through` for the page `url` of the session `name`.
     pub(crate) async fn open_tunnel(&self, opener: &Opener<'_>, url: &str, name: &str, through: &WebThrough) -> Result<Arc<SessionTunnel>, Fail> {
         match through {
             WebThrough::Ssh(v) => self.open_ssh_tunnel(opener, url, name, v).await,
             WebThrough::Kubernetes(k) => self.open_kube_tunnel(opener, url, name, k).await,
             WebThrough::AwsSsm(s) => self.open_ssm_tunnel(opener, url, name, s).await,
+            WebThrough::GcpIap(i) => self.open_iap_tunnel(opener, url, name, i).await,
         }
+    }
+
+    /// The IAP TCP forward of `gcp_iap` for the page `url` (job-3ie8): only the URL's own `host:port` goes to it, so the
+    /// browser keeps the panel's real name (an internal DNS name of the instance) for TLS, `Host` and cookies.
+    async fn open_iap_tunnel(&self, opener: &Opener<'_>, url: &str, name: &str, iap: &WebIap) -> Result<Arc<SessionTunnel>, Fail> {
+        let tunnels = self.iap_tunnels.get().ok_or_else(|| {
+            Fail::new(code::NOT_AVAILABLE, "no_tunnel", "IAP TCP forwards are not available in this application (no knowledge layer or no Google Cloud setup on this core), so `gcp_iap` cannot be used. Nothing was opened. Tell the user; do not run gcloud compute start-iap-tunnel yourself.")
+        })?;
+        let (url_host, url_port) = url_authority(url).ok_or_else(|| Fail::usage(format!("`url` '{}' names no host and port to forward. Nothing was opened. Give the full address.", shown(&origin_and_path(url)))))?;
+        let opened = match opener {
+            Opener::Agent(who) => tunnels.open(who, iap, name).await,
+            Opener::Person(p) => tunnels.open_for_person(iap, name, &p.attempt).await,
+        };
+        let t: Arc<dyn Tunnel> = match opened {
+            Ok(t) => Arc::from(t),
+            Err(f) => {
+                let message = format!("The web page {} was not opened: the IAP TCP forward to {} failed.\n{}", origin_and_path(url), iap.remote(), f.message);
+                return Err(Fail { message, ..f });
+            }
+        };
+        let routes = Routes::new(vec![Route { host: url_host, port: url_port, end: t.local_end() }]);
+        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new() }))
     }
 
     /// The Session Manager port forward of `aws_ssm` for the page `url` (job-m9st): only the URL's own `host:port` goes to
@@ -310,6 +341,7 @@ impl WebManager {
                 let what = match t.tunnel.kind() {
                     "kubernetes" => "the kubectl port-forward",
                     "aws_ssm" => "the Session Manager port forward",
+                    "gcp_iap" => "the IAP TCP forward",
                     _ => "the SSH tunnel",
                 };
                 s.end_note.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(|| format!("{what} ended: {why}"));

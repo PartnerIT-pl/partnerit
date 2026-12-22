@@ -70,6 +70,9 @@ pub mod web_kube;
 pub mod web_ssm;
 #[cfg(all(test, target_os = "linux"))]
 mod web_ssm_tests;
+pub mod web_iap;
+#[cfg(all(test, target_os = "linux"))]
+mod web_iap_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod web_kube_tests;
 pub mod web_view;

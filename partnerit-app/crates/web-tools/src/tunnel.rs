@@ -23,16 +23,17 @@ pub trait Tunnel: Send + Sync {
     /// The local end the session's connections to the tunnelled origin go to.
     fn local_end(&self) -> LocalEnd;
     /// What kind of tunnel it is: `ssh` (an SSH forward), `kubernetes` (a `kubectl port-forward` the core runs, job-kps7)
-    /// or `aws_ssm` (a Session Manager port forward the core runs, job-m9st).
+    /// `aws_ssm` (a Session Manager port forward the core runs, job-m9st) or `gcp_iap` (an IAP TCP forward the core runs,
+    /// job-3ie8).
     fn kind(&self) -> &'static str;
     /// What it goes through: `account@host:port` of the SSH end; the context's name for `kubernetes`; the AWS profile's
-    /// name for `aws_ssm`.
+    /// name for `aws_ssm`; the Google Cloud project's id for `gcp_iap`.
     fn through(&self) -> String;
     /// `host:port` as seen from the far side; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`;
-    /// `<instance>:<port>` or `<instance>/<host>:<port>` for `aws_ssm`.
+    /// `<instance>:<port>` or `<instance>/<host>:<port>` for `aws_ssm`; `<zone>/<instance>:<port>` for `gcp_iap`.
     fn remote(&self) -> String;
     /// The registry record the tunnel reaches when the core knows it: the cluster of a `kubernetes` tunnel, the account of
-    /// an `aws_ssm` one.
+    /// an `aws_ssm` one, the project's account record of a `gcp_iap` one.
     fn record(&self) -> Option<String> {
         None
     }
@@ -77,6 +78,47 @@ pub trait SsmTunnels: Send + Sync {
 
     /// [`SsmTunnels::open`] for the person's own session; the person's cancel of `attempt` ends it.
     fn open_for_person<'a>(&'a self, ssm: &'a WebSsm, name: &'a str, attempt: &'a Attempt) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
+}
+
+/// Opens IAP TCP forwards (job-3ie8): the application implements it with the knowledge layer, which knows the Google
+/// Cloud projects of the core, the accounts they are linked to and the workspace rules of an account.
+pub trait IapTunnels: Send + Sync {
+    /// A forward to `iap` for the agent's session `name`. A project that is not linked, an account outside the agent's
+    /// workspace the person did not allow, an expired login, a missing gcloud, a refused IAP permission, a missing firewall
+    /// rule or a gcloud that does not start is a `Fail` whose message says what to do.
+    fn open<'a>(&'a self, who: &'a ConversationId, iap: &'a WebIap, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
+
+    /// [`IapTunnels::open`] for the person's own session; the person's cancel of `attempt` ends it.
+    fn open_for_person<'a>(&'a self, iap: &'a WebIap, name: &'a str, attempt: &'a Attempt) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
+}
+
+/// A private Compute Engine instance that a web session reaches through an IAP TCP forward the core runs
+/// (`tmux_web_open`'s and `user_web_open`'s `gcp_iap`, job-3ie8).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebIap {
+    /// The id of a linked Google Cloud project of the core.
+    pub project: String,
+    /// The zone of the instance.
+    pub zone: String,
+    /// The instance's name.
+    pub instance: String,
+    /// The port on the instance.
+    pub port: u16,
+}
+
+impl WebIap {
+    /// `<zone>/<instance>:<port>`.
+    pub fn remote(&self) -> String {
+        format!("{}/{}:{}", self.zone, self.instance, self.port)
+    }
+
+    /// From the knowledge base's `gcp_iap` field of a web entry (`<zone>/<instance>:<port>`) and a project.
+    pub fn from_entry(project: &str, entry: &str) -> Option<WebIap> {
+        let (path, port) = entry.rsplit_once(':')?;
+        let port = port.parse::<u16>().ok().filter(|p| *p != 0)?;
+        let (zone, instance) = path.split_once('/')?;
+        (!zone.is_empty() && !instance.is_empty() && !instance.contains('/')).then(|| WebIap { project: project.to_string(), zone: zone.to_string(), instance: instance.to_string(), port })
+    }
 }
 
 /// A private AWS host that a web session reaches through a Session Manager port forward the core runs
@@ -168,6 +210,8 @@ pub enum WebThrough {
     Kubernetes(WebKube),
     /// A Session Manager port forward the core runs (`aws_ssm`, job-m9st).
     AwsSsm(WebSsm),
+    /// An IAP TCP forward the core runs (`gcp_iap`, job-3ie8).
+    GcpIap(WebIap),
 }
 
 impl WebThrough {
@@ -177,6 +221,7 @@ impl WebThrough {
             WebThrough::Ssh(v) => format!("the SSH tunnel through {}", v.label()),
             WebThrough::Kubernetes(k) => format!("the kubectl port-forward to {} with the context {:?}", k.remote(), k.context),
             WebThrough::AwsSsm(s) => format!("the Session Manager port forward to {} with the AWS profile {:?}", s.remote(), s.profile),
+            WebThrough::GcpIap(i) => format!("the IAP TCP forward to {} in the Google Cloud project {:?}", i.remote(), i.project),
         }
     }
 }
@@ -275,6 +320,13 @@ mod tests {
         assert_eq!((k.namespace.as_str(), k.service.as_deref(), k.pod.clone(), k.port, k.remote()), ("shop", Some("grafana"), None, 3000, "shop/service/grafana:3000".to_string()));
         assert_eq!(WebKube::from_entry("c", "shop/pod/web-0:80").unwrap().pod.as_deref(), Some("web-0"));
         assert!(WebKube::from_entry("c", "shop/deployment/x:80").is_none() && WebKube::from_entry("c", "shop/service/x").is_none() && WebKube::from_entry("c", "shop/service/x:0").is_none());
+    }
+
+    #[test]
+    fn iap_entries() {
+        let i = WebIap::from_entry("shop-prod-123", "europe-west1-b/grafana-1:3000").unwrap();
+        assert_eq!((i.project.as_str(), i.zone.as_str(), i.instance.as_str(), i.port, i.remote()), ("shop-prod-123", "europe-west1-b", "grafana-1", 3000, "europe-west1-b/grafana-1:3000".to_string()));
+        assert!(WebIap::from_entry("p", "grafana-1:3000").is_none() && WebIap::from_entry("p", "z/:80").is_none() && WebIap::from_entry("p", "z/a:0").is_none() && WebIap::from_entry("p", "z/a/b:80").is_none() && WebIap::from_entry("p", "z/a").is_none());
     }
 
     #[test]

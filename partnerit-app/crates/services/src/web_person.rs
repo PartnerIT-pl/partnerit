@@ -4,7 +4,7 @@
 //! # `user_web_open`
 //!
 //! Arguments (camelCase, as the page writes them): `{hostId?, entry?, url?, label?, attempt?, via?, viaTo?, kubernetes?,
-//! awsSsm?}`.
+//! awsSsm?, gcpIap?}`.
 //! - `hostId` + `entry`: the panel's address comes from that access entry of the host (`host_access`; protocol `web`,
 //!   its `url`). A `url` given as well overrides the entry's (the person edited it in the menu).
 //! - Without `entry`: `url` is required.
@@ -37,6 +37,14 @@
 //!   together with `via` or `kubernetes`. Errors: `bad_aws_ssm` (malformed, or with another way), `no_profile` (no
 //!   linked profile of the account on this core), and the forward's own kinds (`not_linked`, `unknown_profile`,
 //!   `profile_unusable`, `login_expired`, `tool_missing`, `forward_failed`).
+//! - `gcpIap` (job-3ie8): `{project?, zone, instance, port}`, a private Compute Engine instance the core reaches through an
+//!   IAP TCP forward in a linked Google Cloud project; default the access entry's `gcp_iap` (`<zone>/<instance>:<port>`,
+//!   an entry of a project's account record). `project` defaults to this core's first linked project of `hostId` (a cloud
+//!   account of Google Cloud). As for `awsSsm`: `hostId` may name a cloud account with it, the browser keeps the URL's
+//!   name, the forward shows as the session's `tunnel` row (kind `gcp_iap`) and ends with it, the way in is recorded on the
+//!   project's record. Not together with another way. Errors: `bad_gcp_iap` (malformed, or with another way),
+//!   `no_project` (no linked project of the account on this core), and the forward's own kinds (`not_linked`,
+//!   `unknown_project`, `project_unusable`, `login_expired`, `tool_missing`, `forward_failed`).
 //!
 //! The session is a web session of this core (the window sends the command to the core the person chose, design 5),
 //! in the person's custody, with the person in control from the start; the browser runs where the core's setting
@@ -92,6 +100,19 @@ pub struct UserWebOpen {
     pub kubernetes: Option<UserKube>,
     /// A private AWS host, reached through the core's Session Manager port forward (job-m9st).
     pub aws_ssm: Option<UserSsm>,
+    /// A private Compute Engine instance, reached through the core's IAP TCP forward (job-3ie8).
+    pub gcp_iap: Option<UserIap>,
+}
+
+/// `user_web_open`'s `gcpIap`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserIap {
+    /// A linked Google Cloud project of this core; default the first linked project of `hostId`.
+    pub project: Option<String>,
+    pub zone: String,
+    pub instance: String,
+    pub port: u16,
 }
 
 /// `user_web_open`'s `awsSsm`.
@@ -150,6 +171,29 @@ struct Panel {
     kubernetes: Option<String>,
     /// The access entry's `aws_ssm` (`<instance>[/<host>]:<port>`), when it has one.
     aws_ssm: Option<String>,
+    /// The access entry's `gcp_iap` (`<zone>/<instance>:<port>`), when it has one.
+    gcp_iap: Option<String>,
+}
+
+/// The IAP forward of `user_web_open` (job-3ie8): the person's `gcpIap` (else the entry's), with the project the person
+/// gave or the first linked project of the account on this core.
+fn choose_iap(code: &'static str, given: Option<&UserIap>, entry: Option<&str>, account_project: impl FnOnce() -> Option<String>) -> Result<Option<partnerit_web_tools::WebIap>, ApiError> {
+    let bad = |d: &str| error(code, "bad_gcp_iap", d.to_string());
+    let mut i = match (given, entry) {
+        (Some(g), _) => {
+            if g.zone.trim().is_empty() || g.instance.trim().is_empty() || g.port == 0 {
+                return Err(bad("An IAP forward needs the zone, the instance's name and the port."));
+            }
+            let project = g.project.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).unwrap_or_default();
+            partnerit_web_tools::WebIap { project, zone: g.zone.trim().to_string(), instance: g.instance.trim().to_string(), port: g.port }
+        }
+        (None, Some(e)) => partnerit_web_tools::WebIap::from_entry("", e).ok_or_else(|| bad(&format!("The access entry's forward '{e}' is not <zone>/<instance>:<port>.")))?,
+        (None, None) => return Ok(None),
+    };
+    if i.project.is_empty() {
+        i.project = account_project().ok_or_else(|| error(code, "no_project", "No Google Cloud project of this core is linked to this account: link one in Systems, or name the project."))?;
+    }
+    Ok(Some(i))
 }
 
 /// The Session Manager forward of `user_web_open` (job-m9st): the person's `awsSsm` (else the entry's), with the profile
@@ -233,7 +277,8 @@ fn resolve(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, 
 
 /// [`resolve`]; `forward`: the person gave a `kubernetes` forward, so `hostId` may be a cluster (job-kps7). A cluster's
 /// entry with a forward is allowed too.
-/// A cloud account is allowed the same way with an `awsSsm` forward or an entry that has one (job-m9st).
+/// A cloud account is allowed the same way with an `awsSsm` forward or an entry that has one (job-m9st), or a `gcpIap` one
+/// (job-3ie8).
 fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, entry: Option<&str>, url: Option<&str>, forward: bool) -> Result<Panel, ApiError> {
     let r = services.require()?;
     let host = match (host_id, &r.systems) {
@@ -248,6 +293,7 @@ fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&s
     let mut entry_via = None;
     let mut entry_kube = None;
     let mut entry_ssm = None;
+    let mut entry_iap = None;
     let entry_url = match entry {
         None => None,
         Some(id) => {
@@ -259,6 +305,7 @@ fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&s
             entry_via = found.via.clone();
             entry_kube = found.kubernetes.clone();
             entry_ssm = found.aws_ssm.clone();
+            entry_iap = found.gcp_iap.clone();
             found.url
         }
     };
@@ -266,9 +313,9 @@ fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&s
         let why = host.as_ref().map(|h| format!("{} is a cluster", h.short_id())).unwrap_or_default();
         return Err(error(code, "not_a_host", format!("{why}: a page inside it is opened with a forward to its service.")));
     }
-    if account && !forward && entry_ssm.is_none() {
+    if account && !forward && entry_ssm.is_none() && entry_iap.is_none() {
         let why = host.as_ref().map(|h| format!("{} is a cloud account", h.short_id())).unwrap_or_default();
-        return Err(error(code, "not_a_host", format!("{why}: a page on one of its private hosts is opened with a Session Manager forward to the instance.")));
+        return Err(error(code, "not_a_host", format!("{why}: a page on one of its private hosts is opened with a Session Manager or IAP forward to the instance.")));
     }
     let url = choose_url(code, url, entry_url.as_deref())?;
     Ok(Panel {
@@ -279,6 +326,7 @@ fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&s
         via: entry_via,
         kubernetes: entry_kube,
         aws_ssm: entry_ssm,
+        gcp_iap: entry_iap,
     })
 }
 
@@ -290,7 +338,7 @@ fn local_window(services: &Services, link: Option<u64>) -> bool {
 /// `user_web_open`: see the module.
 pub async fn user_web_open(services: &Arc<Services>, link: Option<u64>, a: UserWebOpen) -> Result<UserWebOpened, ApiError> {
     const CODE: &str = "user_web_open_failed";
-    let panel = resolve_with(services, CODE, a.host_id.as_deref(), a.entry.as_deref(), a.url.as_deref(), a.kubernetes.is_some() || a.aws_ssm.is_some())?;
+    let panel = resolve_with(services, CODE, a.host_id.as_deref(), a.entry.as_deref(), a.url.as_deref(), a.kubernetes.is_some() || a.aws_ssm.is_some() || a.gcp_iap.is_some())?;
     let r = services.require()?;
     let cluster_context = || {
         let (layer, id) = (r.knowledge.clone()?, panel.host_id.clone()?);
@@ -302,14 +350,25 @@ pub async fn user_web_open(services: &Arc<Services>, link: Option<u64>, a: UserW
         let account = r.systems.as_ref()?.host(&id)?;
         layer.linked_profiles_of(&account).into_iter().next().map(|l| l.profile)
     };
+    // Only the account's Google Cloud bindings: their profile is the project id (job-ip5j).
+    let account_project = || {
+        let (layer, id) = (r.knowledge.clone()?, panel.host_id.clone()?);
+        let account = r.systems.as_ref()?.host(&id)?;
+        layer.linked_profiles_of(&account).into_iter().find(|l| l.provider == "gcp").map(|l| l.profile)
+    };
+    let via_given = a.via.as_deref().is_some_and(|v| !v.trim().is_empty());
     // The person's own choice of a way wins over the entry's; two ways the person gave are refused.
+    if a.gcp_iap.is_some() && (a.kubernetes.is_some() || a.aws_ssm.is_some() || via_given) {
+        return Err(error(CODE, "bad_gcp_iap", "A panel is reached through one way only: an SSH host, a Kubernetes cluster, AWS Session Manager or Google Cloud IAP."));
+    }
+    let gcp_iap = choose_iap(CODE, a.gcp_iap.as_ref(), if a.kubernetes.is_some() || a.aws_ssm.is_some() || via_given { None } else { panel.gcp_iap.as_deref() }, account_project)?;
     if a.aws_ssm.is_some() && (a.kubernetes.is_some() || a.via.as_deref().is_some_and(|v| !v.trim().is_empty())) {
         return Err(error(CODE, "bad_aws_ssm", "A panel is reached through one way only: an SSH host, a Kubernetes cluster or AWS Session Manager."));
     }
-    let aws_ssm = choose_ssm(CODE, a.aws_ssm.as_ref(), if a.kubernetes.is_some() { None } else { panel.aws_ssm.as_deref() }, account_profile)?;
-    let kubernetes = if aws_ssm.is_some() { None } else { choose_kube(CODE, a.kubernetes.as_ref(), panel.kubernetes.as_deref(), cluster_context)? };
+    let aws_ssm = if gcp_iap.is_some() { None } else { choose_ssm(CODE, a.aws_ssm.as_ref(), if a.kubernetes.is_some() { None } else { panel.aws_ssm.as_deref() }, account_profile)? };
+    let kubernetes = if aws_ssm.is_some() || gcp_iap.is_some() { None } else { choose_kube(CODE, a.kubernetes.as_ref(), panel.kubernetes.as_deref(), cluster_context)? };
     // A forward replaces the entry's SSH host: the two are two ways to a panel, and the person chose this one.
-    let via = if aws_ssm.is_some() {
+    let via = if aws_ssm.is_some() || gcp_iap.is_some() {
         None
     } else if kubernetes.is_some() {
         if a.via.as_deref().is_some_and(|v| !v.trim().is_empty()) {
@@ -323,12 +382,12 @@ pub async fn user_web_open(services: &Arc<Services>, link: Option<u64>, a: UserW
     let attempt = started.attempt.clone();
     // A forwarded panel's way in goes on the cluster's record (the knowledge layer finds it from the session), never on a
     // host at the typed address.
-    let typed = (panel.host_id.is_none() && kubernetes.is_none() && aws_ssm.is_none()).then(|| panel.url.clone());
+    let typed = (panel.host_id.is_none() && kubernetes.is_none() && aws_ssm.is_none() && gcp_iap.is_none()).then(|| panel.url.clone());
     let label = a.label.clone().filter(|l| !l.trim().is_empty()).or(panel.label);
     let opened = r
         .web
         .mgr
-        .open_person(PersonOpen { url: panel.url, by: services.user_label(), host_id: panel.host_id, entry: panel.entry, label, attempt: attempt.clone(), via, kubernetes, aws_ssm })
+        .open_person(PersonOpen { url: panel.url, by: services.user_label(), host_id: panel.host_id, entry: panel.entry, label, attempt: attempt.clone(), via, kubernetes, aws_ssm, gcp_iap })
         .await
         .map_err(|f| crate::attempts::open_failed(&started, CODE, f.kind, &f.message))?;
     if attempt.is_cancelled() {
@@ -427,6 +486,23 @@ mod tests {
         let both = UserKube { pod: Some("p".into()), ..given.clone() };
         assert_eq!(choose_kube(c, Some(&both), None, || Some("x".into())).unwrap_err().data["kind"], "bad_kubernetes");
         assert_eq!(choose_kube(c, None, Some("shop/deployment/x:80"), || Some("x".into())).unwrap_err().data["kind"], "bad_kubernetes");
+    }
+
+    #[test]
+    fn the_iap_forward_is_the_persons_or_the_entrys_with_a_linked_project() {
+        let c = "user_web_open_failed";
+        let given = UserIap { project: None, zone: "europe-west1-b".into(), instance: "grafana-1".into(), port: 3000 };
+        assert_eq!(choose_iap(c, None, None, || None).unwrap(), None, "no forward without one");
+        let i = choose_iap(c, Some(&given), Some("europe-west1-c/other:80"), || Some("shop-prod-123".into())).unwrap().unwrap();
+        assert_eq!((i.project.as_str(), i.remote()), ("shop-prod-123", "europe-west1-b/grafana-1:3000".to_string()), "the person's forward, the account's project");
+        let i = choose_iap(c, None, Some("europe-west1-c/panel-2:8443"), || Some("shop-prod-123".into())).unwrap().unwrap();
+        assert_eq!((i.zone.as_str(), i.instance.as_str(), i.port), ("europe-west1-c", "panel-2", 8443), "the entry's forward when the person gave none");
+        let named = UserIap { project: Some("other-project".into()), ..given.clone() };
+        assert_eq!(choose_iap(c, Some(&named), None, || None).unwrap().unwrap().project, "other-project");
+        assert_eq!(choose_iap(c, Some(&given), None, || None).unwrap_err().data["kind"], "no_project");
+        let zero = UserIap { port: 0, ..given.clone() };
+        assert_eq!(choose_iap(c, Some(&zero), None, || Some("x".into())).unwrap_err().data["kind"], "bad_gcp_iap");
+        assert_eq!(choose_iap(c, None, Some("grafana-1:80"), || Some("x".into())).unwrap_err().data["kind"], "bad_gcp_iap");
     }
 
     #[test]

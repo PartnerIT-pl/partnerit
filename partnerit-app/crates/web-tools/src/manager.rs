@@ -401,6 +401,8 @@ pub struct WebManager {
     kube_tunnels: OnceLock<Arc<dyn crate::tunnel::KubeTunnels>>,
     /// Opens the Session Manager port forwards of `aws_ssm` (`tunnelled.rs`, job-m9st); unset: `aws_ssm` is refused.
     ssm_tunnels: OnceLock<Arc<dyn crate::tunnel::SsmTunnels>>,
+    /// Opens the IAP TCP forwards of `gcp_iap` (`tunnelled.rs`, job-3ie8); unset: `gcp_iap` is refused.
+    iap_tunnels: OnceLock<Arc<dyn crate::tunnel::IapTunnels>>,
 }
 
 fn make_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
@@ -497,6 +499,7 @@ impl WebManager {
             tunnels: OnceLock::new(),
             kube_tunnels: OnceLock::new(),
             ssm_tunnels: OnceLock::new(),
+            iap_tunnels: OnceLock::new(),
         })
     }
 
@@ -678,7 +681,7 @@ impl WebManager {
     // ---- choosing a session
 
     fn setup_instructions() -> &'static str {
-        "Open a web session with tmux_web_open: the address of the system's web panel and what you need it for, and `via` (the SSH account and host) when the panel is reachable only through an SSH host, or `kubernetes` (context, namespace, service, port) when it is reachable only inside a Kubernetes cluster, or `aws_ssm` (profile, instance id, port) when it is on a private AWS host reachable only through Session Manager. The user answers the questions about new sites and certificates and enters passwords (also the SSH password of a tunnel) in the application's window; you do not see them."
+        "Open a web session with tmux_web_open: the address of the system's web panel and what you need it for, and `via` (the SSH account and host) when the panel is reachable only through an SSH host, or `kubernetes` (context, namespace, service, port) when it is reachable only inside a Kubernetes cluster, or `aws_ssm` (profile, instance id, port) when it is on a private AWS host reachable only through Session Manager, or `gcp_iap` (project, zone, instance, port) when it is on a private Google Cloud instance reachable only through IAP. The user answers the questions about new sites and certificates and enters passwords (also the SSH password of a tunnel) in the application's window; you do not see them."
     }
 
     /// The named session; without a name, the one this conversation holds, or the only one.
@@ -1042,7 +1045,7 @@ impl WebManager {
         if let Some(gate) = &gated {
             // Through a tunnel the SSH host is reached too (job-vygv): one question names both, as for VNC's `via`. The cluster
             // of a `kubectl port-forward` (job-kps7) is asked about by its opener, by the record its context reaches, and so
-            // is the account of a Session Manager forward (job-m9st).
+            // is the account of a Session Manager forward (job-m9st) and the project of an IAP forward (job-3ie8).
             let mut ends = vec![Address::new(origin.as_str(), None)];
             if let Some(crate::tunnel::WebThrough::Ssh(v)) = &through {
                 ends.insert(0, tunnelled::ssh_address(v));
@@ -1279,6 +1282,10 @@ impl WebManager {
             } else if t.tunnel.kind() == "aws_ssm" {
                 // job-m9st: the profile and what it forwards to; the `ssm_forward_*` records have the command.
                 opened["profile"] = json!(t.tunnel.through());
+                opened["forward"] = json!(t.tunnel.remote());
+            } else if t.tunnel.kind() == "gcp_iap" {
+                // job-3ie8: the project and what it forwards to; the `iap_forward_*` records have the command.
+                opened["project"] = json!(t.tunnel.through());
                 opened["forward"] = json!(t.tunnel.remote());
             } else {
                 opened["via"] = json!(t.tunnel.through());
@@ -2587,6 +2594,8 @@ impl WebManager {
                         "kubernetes" => row["kubernetes"] = json!(t.via),
                         // job-m9st: the profile and what the Session Manager forward reaches.
                         "aws_ssm" => row["aws_ssm"] = json!({"profile": t.via, "forward": t.remote}),
+                        // job-3ie8: the project and what the IAP forward reaches.
+                        "gcp_iap" => row["gcp_iap"] = json!({"project": t.via, "forward": t.remote}),
                         _ => row["via"] = json!(t.via),
                     }
                 }

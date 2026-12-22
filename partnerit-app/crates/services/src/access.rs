@@ -398,6 +398,7 @@ mod tests {
             via: None,
             kubernetes: None,
             aws_ssm: None,
+            gcp_iap: None,
             core: "alice@jump-example (core-aaaa)".into(),
             command: "connected to web01.example.test from jump-example".into(),
         }

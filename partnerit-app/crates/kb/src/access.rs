@@ -41,7 +41,7 @@ pub const ACCESS_PREFIX: &str = "access.";
 pub const ACCESS_PROTOCOLS: [&str; 4] = ["ssh", "rdp", "vnc", "web"];
 
 /// The fields of an entry, in the order the view lists them.
-pub const ACCESS_FIELDS: [&str; 14] = ["address", "port", "display", "url", "product", "label", "account", "domain", "via", "kubernetes", "aws_ssm", "reached_from", "last_used", "retired"];
+pub const ACCESS_FIELDS: [&str; 15] = ["address", "port", "display", "url", "product", "label", "account", "domain", "via", "kubernetes", "aws_ssm", "gcp_iap", "reached_from", "last_used", "retired"];
 
 /// The protocols whose entries are bindings (see the module).
 pub const BINDING_PROTOCOLS: [&str; 2] = ["k8s", "cloud"];
@@ -107,6 +107,21 @@ pub fn valid_aws_ssm_forward(s: &str) -> bool {
             Some((target, host)) => valid_aws_instance_id(target) && valid_aws_remote_host(host),
             None => valid_aws_instance_id(path),
         }
+}
+
+/// The name of a Compute Engine instance as Google allows it (a lower-case letter, then lower-case letters, digits and
+/// dashes, at most 63, not ending in a dash): `gcloud compute start-iap-tunnel`'s first argument (job-3ie8). It never
+/// begins with a dash, so it cannot be taken for an option.
+pub fn valid_gcp_instance_name(s: &str) -> bool {
+    (1..=63).contains(&s.len()) && s.starts_with(|c: char| c.is_ascii_lowercase()) && !s.ends_with('-') && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// `<zone>/<instance>:<port>`: the `gcp_iap` field of a web entry (job-3ie8), what the core forwards to through IAP TCP
+/// forwarding.
+pub fn valid_gcp_iap_forward(s: &str) -> bool {
+    let Some((path, port)) = s.rsplit_once(':') else { return false };
+    let port_ok = !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u32>().is_ok_and(|p| (1..=65535).contains(&p));
+    port_ok && path.split_once('/').is_some_and(|(zone, instance)| crate::gcp::zone_name(zone) && valid_gcp_instance_name(instance))
 }
 
 pub fn is_binding_protocol(protocol: &str) -> bool {
@@ -386,7 +401,7 @@ pub(crate) fn check_fact(key: &str, value: &Value, writer: Writer) -> Result<Opt
         // A web panel behind an SSH host has `via` too (job-vygv): before, only a VNC entry had one, so the way in of a
         // tunnelled web session lost its SSH end.
         ("via", _) if protocol != "vnc" && protocol != "web" => return denied("only a vnc or web entry has this field"),
-        ("kubernetes" | "aws_ssm", _) if protocol != "web" => return denied("only a web entry has this field"),
+        ("kubernetes" | "aws_ssm" | "gcp_iap", _) if protocol != "web" => return denied("only a web entry has this field"),
         ("domain", _) if protocol != "rdp" => return denied("only an rdp entry has a domain"),
         _ => {}
     }
@@ -448,6 +463,13 @@ pub(crate) fn check_fact(key: &str, value: &Value, writer: Writer) -> Result<Opt
             let t = text_of(key, value)?;
             if !valid_aws_ssm_forward(&t) {
                 return Err(invalid("access value", key, "must be <instance id>:<port> or <instance id>/<host>:<port>"));
+            }
+            Value::Text(t)
+        }
+        "gcp_iap" => {
+            let t = text_of(key, value)?;
+            if !valid_gcp_iap_forward(&t) {
+                return Err(invalid("access value", key, "must be <zone>/<instance>:<port>"));
             }
             Value::Text(t)
         }
@@ -653,6 +675,11 @@ pub struct AccessEntry {
     /// so it is not part of the entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aws_ssm: Option<String>,
+    /// A web panel on a private Compute Engine instance (job-3ie8), on the project's record: what the core forwards to
+    /// through IAP TCP forwarding, `<zone>/<instance>:<port>`. The project is the record's binding, so it is not part of
+    /// the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gcp_iap: Option<String>,
     /// The cores that connected through this entry: `<account>@<computer> (<instance>)`.
     pub reached_from: Vec<String>,
     /// The day of the newest successful login through this entry (`YYYY-MM-DD`).
@@ -831,6 +858,7 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
             via: text("via"),
             kubernetes: text("kubernetes"),
             aws_ssm: text("aws_ssm"),
+            gcp_iap: text("gcp_iap"),
             reached_from,
             last_used: text("last_used"),
             retired,

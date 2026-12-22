@@ -37,7 +37,8 @@ pub enum FarEnd {
     /// No host of the registry can be meant; `reason` says why, for the agent.
     Unknown { reason: String },
     /// A record the core itself reached, by its identifier: the cluster a web session's `kubectl port-forward` runs
-    /// against (job-kps7), or the cloud account a Session Manager port forward runs in (job-m9st). `what` says how, for a message.
+    /// against (job-kps7), or the cloud account a Session Manager port forward runs in (job-m9st), or the Google Cloud project of an IAP
+    /// forward (job-3ie8). `what` says how, for a message.
     Record { record: String, what: String },
 }
 
@@ -63,6 +64,9 @@ pub struct Connection {
     /// What the core forwards a web panel on a private AWS host to through Session Manager (`<instance id>:<port>` or
     /// `<instance id>/<host>:<port>`, job-m9st); the session is recorded on the account's record.
     pub aws_ssm: Option<String>,
+    /// What the core forwards a web panel on a private Compute Engine instance to through IAP TCP forwarding
+    /// (`<zone>/<instance>:<port>`, job-3ie8); the session is recorded on the project's record.
+    pub gcp_iap: Option<String>,
 }
 
 /// A failure of a source's command channel: the kind word (`no_worker`, `paused`, `held_by_other_conversation`,

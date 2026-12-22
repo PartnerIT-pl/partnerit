@@ -106,6 +106,9 @@ impl Kb {
         if let Some(k) = &input.aws_ssm {
             try_field("aws_ssm", Value::Text(k.clone()));
         }
+        if let Some(k) = &input.gcp_iap {
+            try_field("gcp_iap", Value::Text(k.clone()));
+        }
         let get = |f: &str| checked.iter().find(|(n, _)| *n == f).map(|(_, v)| v.clone());
         let (address, port, display, url) = (get("address").map(|v| v.display()), get("port").and_then(int), get("display").and_then(int), get("url").map(|v| v.display()));
         let command = clean_command(&input.command);

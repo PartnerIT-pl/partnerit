@@ -56,6 +56,7 @@ pub mod kube;
 pub mod kube_check;
 pub mod kube_forward;
 pub mod ssm_forward;
+pub mod iap_forward;
 mod layer;
 mod reader;
 pub mod local;
@@ -82,6 +83,7 @@ pub use aws_check::{AccountReport, AccountRequest, ClusterAccount, LinkedAccount
 pub use kube::{Asker, CommandRun, ContextView, Contexts, KubeSetup, LinkedContext, LinkedSystem};
 pub use kube_forward::{ForwardBy, ForwardRequest, ForwardTarget, PortForward};
 pub use ssm_forward::{SsmForward, SsmRequest};
+pub use iap_forward::{IapForward, IapRequest};
 pub use kube_check::{ClusterReport, ClusterRequest, ContextCheck, Decision, LinkRequest, Linked, Undecided};
 pub use reader::LaunchScopes;
 pub use layer::{KnowledgeLayer, NewHostCallback, NewSystemCallback, Options};

@@ -61,7 +61,8 @@
 //!   `host:port` as that host sees it; null for a direct session), and `kubernetes` and `kubernetes_forward` (job-kps7:
 //!   the context and `<namespace>/<service|pod>/<name>:<port>` of the core's port-forward; null otherwise), and `aws_ssm`
 //!   and `aws_ssm_forward` (job-m9st: the AWS profile and `<instance>[/<host>]:<port>` of the core's Session Manager port
-//!   forward; null otherwise). Titles, URLs, purposes and
+//!   forward; null otherwise), and `gcp_iap` and `gcp_iap_forward` (job-3ie8: the Google Cloud project and
+//!   `<zone>/<instance>:<port>` of the core's IAP TCP forward; null otherwise). Titles, URLs, purposes and
 //!   dialog texts are the page's own and are redacted for secrets like every other text of a row. The person's own
 //!   web sessions (`user-web-<host>`, opened with `user_web_open`, job-w646.6) carry `person` as the SSH ones do
 //!   (`host_differs` is always false; `logged_in` means the first page loaded) and the command `session_take_back`
@@ -72,7 +73,9 @@
 //!   `kubectl port-forward` of a web session's `kubernetes`, job-kps7, with `tunnel.kind` `kubernetes`, `target` and `host`
 //!   the context, `account` empty, `tunnel.remote` `<namespace>/<service|pod>/<name>:<port>`; and the core's Session Manager
 //!   port forward of a web session's `aws_ssm`, job-m9st, with `tunnel.kind` `aws_ssm`, `target` and `host` the AWS profile,
-//!   `account` empty, `tunnel.remote` `<instance>[/<host>]:<port>`): `name` is the
+//!   `account` empty, `tunnel.remote` `<instance>[/<host>]:<port>`; and the core's IAP TCP forward of a web session's
+//!   `gcp_iap`, job-3ie8, with `tunnel.kind` `gcp_iap`, `target` and `host` the project id, `account` empty, `tunnel.remote`
+//!   `<zone>/<instance>:<port>`): `name` is the
 //!   session's name (the page shows the two together); `target` is `account@host:port` of the SSH end, `host` its host, `account`
 //!   its account; `phase` `ready` and `state` `OPEN` (a closed tunnel leaves the list); no holder, no commands: it ends
 //!   with its session, and a session ends when its tunnel does. `tunnel` has `local` (on this machine: the path of
@@ -220,18 +223,24 @@ pub struct WebPageView {
     pub aws_ssm: Option<String>,
     /// What it forwards to: `<instance>:<port>` or `<instance>/<host>:<port>`; null without one.
     pub aws_ssm_forward: Option<String>,
+    /// The Google Cloud project of the core's IAP TCP forward the panel is reached through (`gcp_iap`, job-3ie8); null
+    /// otherwise. The forward has its own `tunnel` row with the session's name.
+    pub gcp_iap: Option<String>,
+    /// What it forwards to: `<zone>/<instance>:<port>`; null without one.
+    pub gcp_iap_forward: Option<String>,
 }
 
 /// The tunnel of a VNC or web session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TunnelView {
     /// `ssh` (an SSH forward), `kubernetes` (the core's `kubectl port-forward` of a web session, job-kps7) or `aws_ssm` (the
-    /// core's Session Manager port forward of a web session, job-m9st).
+    /// core's Session Manager port forward of a web session, job-m9st) or `gcp_iap` (the core's IAP TCP forward of a web
+    /// session, job-3ie8).
     pub kind: &'static str,
     /// `127.0.0.1:<port>` on this machine (or the path of the SSH forward's Unix socket).
     pub local: String,
     /// `host:port` as the SSH host sees it; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`;
-    /// `<instance>[/<host>]:<port>` for `aws_ssm`.
+    /// `<instance>[/<host>]:<port>` for `aws_ssm`; `<zone>/<instance>:<port>` for `gcp_iap`.
     pub remote: String,
 }
 
@@ -601,7 +610,9 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
             kubernetes: i.tunnel.as_ref().filter(|t| t.kind == "kubernetes").map(|t| t.via.clone()),
             kubernetes_forward: i.tunnel.as_ref().filter(|t| t.kind == "kubernetes").map(|t| t.remote.clone()),
             aws_ssm: i.tunnel.as_ref().filter(|t| t.kind == "aws_ssm").map(|t| t.via.clone()),
-            aws_ssm_forward: i.tunnel.filter(|t| t.kind == "aws_ssm").map(|t| t.remote),
+            aws_ssm_forward: i.tunnel.as_ref().filter(|t| t.kind == "aws_ssm").map(|t| t.remote.clone()),
+            gcp_iap: i.tunnel.as_ref().filter(|t| t.kind == "gcp_iap").map(|t| t.via.clone()),
+            gcp_iap_forward: i.tunnel.filter(|t| t.kind == "gcp_iap").map(|t| t.remote),
         }),
         tunnel: None,
         workspaces: Vec::new(),
@@ -642,14 +653,15 @@ fn tunnel_row(f: ForwardInfo) -> SessionRow {
     }
 }
 
-/// The rows of the core's `kubectl port-forward`s (job-kps7) and Session Manager port forwards (job-m9st) of web sessions:
-/// one per tunnelled session, named after it, as an SSH forward's row is. `target` and `host` are the context or the AWS
-/// profile, `account` is empty. (The SSH forwards of web sessions come from the SSH layer, `tunnel_rows`.)
+/// The rows of the core's `kubectl port-forward`s (job-kps7), Session Manager port forwards (job-m9st) and IAP TCP
+/// forwards (job-3ie8) of web sessions:
+/// one per tunnelled session, named after it, as an SSH forward's row is. `target` and `host` are the context, the AWS
+/// profile or the Google Cloud project, `account` is empty. (The SSH forwards of web sessions come from the SSH layer, `tunnel_rows`.)
 pub fn kube_tunnel_rows(web: &WebManager) -> Vec<SessionRow> {
     web.list()
         .into_iter()
         .filter(|i| i.state != "ENDED")
-        .filter_map(|i| i.tunnel.filter(|t| t.kind == "kubernetes" || t.kind == "aws_ssm").map(|t| (i.name, t)))
+        .filter_map(|i| i.tunnel.filter(|t| matches!(t.kind, "kubernetes" | "aws_ssm" | "gcp_iap")).map(|t| (i.name, t)))
         .map(|(name, t)| SessionRow {
             kind: "tunnel",
             host: t.via.clone(),

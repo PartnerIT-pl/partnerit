@@ -56,6 +56,9 @@ pub struct PersonOpen {
     /// A private AWS host (job-m9st): the core's Session Manager port forward is opened in the person's name first and
     /// ends with the session. Not together with `via` or `kubernetes`.
     pub aws_ssm: Option<crate::tunnel::WebSsm>,
+    /// A private Compute Engine instance (job-3ie8): the core's IAP TCP forward is opened in the person's name first and
+    /// ends with the session. Not together with another way.
+    pub gcp_iap: Option<crate::tunnel::WebIap>,
 }
 
 /// A person session that was started (the page loads on; the person answers its questions in the window).
@@ -150,12 +153,13 @@ impl WebManager {
         };
         // Through a tunnel (job-vygv): the tunnel first, named after the session, outside the open lock (its SSH questions
         // must not hold up other opens, job-0nd). The name is chosen under the lock and checked again after.
-        let through = match (&o.via, &o.kubernetes, &o.aws_ssm) {
-            (Some(v), None, None) => Some(crate::tunnel::WebThrough::Ssh(v.clone())),
-            (None, Some(k), None) => Some(crate::tunnel::WebThrough::Kubernetes(k.clone())),
-            (None, None, Some(s)) => Some(crate::tunnel::WebThrough::AwsSsm(s.clone())),
-            (None, None, None) => None,
-            _ => return Err(Fail::usage("A panel is reached through one way only: an SSH host, a Kubernetes cluster or AWS Session Manager. Nothing was opened.")),
+        let through = match (&o.via, &o.kubernetes, &o.aws_ssm, &o.gcp_iap) {
+            (Some(v), None, None, None) => Some(crate::tunnel::WebThrough::Ssh(v.clone())),
+            (None, Some(k), None, None) => Some(crate::tunnel::WebThrough::Kubernetes(k.clone())),
+            (None, None, Some(s), None) => Some(crate::tunnel::WebThrough::AwsSsm(s.clone())),
+            (None, None, None, Some(i)) => Some(crate::tunnel::WebThrough::GcpIap(i.clone())),
+            (None, None, None, None) => None,
+            _ => return Err(Fail::usage("A panel is reached through one way only: an SSH host, a Kubernetes cluster, AWS Session Manager or Google Cloud IAP. Nothing was opened.")),
         };
         let tunnel = match &through {
             Some(v) => {

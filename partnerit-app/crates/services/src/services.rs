@@ -1137,6 +1137,9 @@ impl Services {
                         // A panel on a private AWS host (`aws_ssm`, job-m9st): the layer runs the Session Manager port
                         // forward with the linked profile, under the account rules of PartnerIT's aws commands.
                         web.mgr.set_ssm_tunnels(crate::web_ssm::forwards(&layer));
+                        // A panel on a private Compute Engine instance (`gcp_iap`, job-3ie8): the layer runs the IAP TCP
+                        // forward in the linked project, under the account rules of PartnerIT's gcloud commands.
+                        web.mgr.set_iap_tunnels(crate::web_iap::forwards(&layer));
                         Some(layer)
                     }
                     Err(e) => {

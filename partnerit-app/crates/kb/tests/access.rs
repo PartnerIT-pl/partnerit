@@ -38,7 +38,7 @@ fn connection(protocol: &str, address: &str, port: i64, account: &str) -> Connec
         domain: None,
         via: None,
         kubernetes: None,
-        aws_ssm: None,
+        aws_ssm: None, gcp_iap: None,
         core: "alice@jump-example (core-aaaa)".into(),
         command: format!("connected to {address}:{port} from jump-example"),
     }
@@ -233,6 +233,30 @@ fn a_connection_records_the_way_in_once_and_ssh_on_2222_becomes_an_entry() {
     let mut ssh_ssm = connection("ssh", "web.example.test", 2201, "root");
     ssh_ssm.aws_ssm = Some("i-0123456789abcdef0:22".into());
     assert_eq!(kb.record_connection(HOST_A, &ssh_ssm, None).unwrap().refused, ["aws_ssm"], "only a web entry has a forward");
+
+    // A panel on a private Compute Engine instance keeps what the core forwards to through IAP (job-3ie8).
+    let iap = ConnectionInput { url: Some("http://grafana.internal.example.test:3000/".into()), port: None, account: None, gcp_iap: Some("europe-west1-b/grafana-1:3000".into()), ..connection("web", "grafana.internal.example.test", 3000, "x") };
+    kb.record_connection(HOST_A, &iap, None).unwrap();
+    let bad = ConnectionInput { url: Some("https://bad2.internal.example.test/".into()), port: None, account: None, gcp_iap: Some("grafana-1:3000".into()), ..connection("web", "bad2.internal.example.test", 443, "x") };
+    assert_eq!(kb.record_connection(HOST_A, &bad, None).unwrap().refused, ["gcp_iap"]);
+    let all = entries(&kb);
+    let of = |host: &str| all.iter().find(|e| e.url.as_deref().is_some_and(|u| u.contains(host))).unwrap_or_else(|| panic!("{host}: {all:?}")).clone();
+    assert_eq!(of("//grafana.internal.example.test").gcp_iap.as_deref(), Some("europe-west1-b/grafana-1:3000"));
+    assert_eq!(of("//bad2.internal.example.test").gcp_iap, None);
+    let mut ssh_iap = connection("ssh", "web.example.test", 2202, "root");
+    ssh_iap.gcp_iap = Some("europe-west1-b/web-1:22".into());
+    assert_eq!(kb.record_connection(HOST_A, &ssh_iap, None).unwrap().refused, ["gcp_iap"], "only a web entry has a forward");
+}
+
+#[test]
+fn gcp_iap_forward_texts() {
+    use partnerit_kb::valid_gcp_iap_forward as ok;
+    for good in ["europe-west1-b/grafana-1:3000", "us-central1-a/a:80", "northamerica-northeast2-c/panel-01:65535"] {
+        assert!(ok(good), "{good}");
+    }
+    for bad in ["europe-west1-b/grafana-1", "grafana-1:3000", "europe-west1-b/grafana-1:0", "europe-west1-b/grafana-1:65536", "europe-west1/grafana-1:80", "europe-west1-b/-x:80", "europe-west1-b/Grafana:80", "europe-west1-b/x-:80", "europe-west1-b/1x:80", "europe-west1-b/a/b:80", "europe-west1-b/:80", "europe-west1-b/a b:80"] {
+        assert!(!ok(bad), "{bad}");
+    }
 }
 
 #[test]

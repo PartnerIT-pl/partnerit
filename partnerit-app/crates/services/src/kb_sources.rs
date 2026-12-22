@@ -223,6 +223,14 @@ impl SessionSource for WebSource {
                 None => FarEnd::Unknown { reason: "the account of its Session Manager forward is not known".into() },
             });
         }
+        // Through the core's IAP forward (`gcp_iap`, job-3ie8) the instance is a resource of the linked project: the
+        // project's account record is the session's host.
+        if let Some(t) = tunnel.as_ref().filter(|t| t.kind == "gcp_iap") {
+            return Some(match &t.record {
+                Some(record) => FarEnd::Record { record: record.clone(), what: format!("the Google Cloud project {:?} (the page {} is forwarded to {} through IAP)", t.through, s.origin, t.remote) },
+                None => FarEnd::Unknown { reason: "the project of its IAP forward is not known".into() },
+            });
+        }
         Some(web_far_end_via(&s.origin, tunnel.as_ref().map(|t| (t.through.as_str(), t.remote.as_str(), t.host_fingerprints.as_slice()))))
     }
 
@@ -241,6 +249,8 @@ impl SessionSource for WebSource {
             Some(t) if t.kind == "kubernetes" => Connection { url: Some(s.origin), kubernetes: Some(t.remote), ..Connection::default() },
             // job-m9st: what the Session Manager forward reaches, on the account's record.
             Some(t) if t.kind == "aws_ssm" => Connection { url: Some(s.origin), aws_ssm: Some(t.remote), ..Connection::default() },
+            // job-3ie8: what the IAP forward reaches, on the project's record.
+            Some(t) if t.kind == "gcp_iap" => Connection { url: Some(s.origin), gcp_iap: Some(t.remote), ..Connection::default() },
             t => Connection { url: Some(s.origin), via: t.map(|t| t.via), ..Connection::default() },
         })
     }

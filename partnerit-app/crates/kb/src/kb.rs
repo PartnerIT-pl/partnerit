@@ -142,6 +142,10 @@ pub struct ConnectionInput {
     /// `<instance id>/<host>:<port>`), job-m9st.
     #[serde(default)]
     pub aws_ssm: Option<String>,
+    /// What a web panel on a private Compute Engine instance is forwarded to through IAP TCP forwarding
+    /// (`<zone>/<instance>:<port>`), job-3ie8.
+    #[serde(default)]
+    pub gcp_iap: Option<String>,
     /// The core that connected: `<account>@<computer> (<instance>)`.
     pub core: String,
     /// What the fact's command field says, for example `connected to web01:2222 from jump-01`.

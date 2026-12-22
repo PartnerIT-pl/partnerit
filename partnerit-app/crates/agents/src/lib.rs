@@ -1564,6 +1564,8 @@ mod tests {
             "give `kubernetes` to `tmux_web_open`", "do not run\n  `kubectl port-forward` in your shell", "The core runs and supervises `kubectl port-forward`", "lists the\n   cluster's ingress hosts",
             // A panel on a private AWS host (job-m9st): `aws_ssm`, the core's Session Manager forward, never the agent's.
             "give `aws_ssm` to `tmux_web_open`; never run `aws ssm start-session` yourself", "`\"remote_host\": \"<host>\"`", "supervises the Session Manager port forward", "never log in yourself",
+            // A panel on a private Google Cloud instance (job-3ie8): `gcp_iap`, the core's IAP forward, never the agent's.
+            "give `gcp_iap` to `tmux_web_open`; never run\n  `gcloud compute start-iap-tunnel` yourself", "runs and supervises the IAP forward", "`compute:instances/<zone>/<name>`", "do not change IAM or firewall\n   rules yourself",
             // The display session of work package 9.17c: what it is for, how a program is started, the screenshot loop,
             // approvals, credentials, and that the shell must not drive the display.
             "tmux_display_open", "tmux_display_run", "tmux_display_screenshot", "tmux_display_click", "tmux_display_close", "display_session_disconnected",

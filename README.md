@@ -368,7 +368,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Sessions panel | who has control of each session (you, an agent by its name, or nobody yet), the last command, background jobs, taking control (the agents wait) and giving it back; what waits for you stands first, with the agent that asks and what it needs, and a button beside the menu in the top bar counts it; the menu counts all sessions when nothing waits. The address stands beside a session's name when it does not plainly belong to it or two sessions have the same name; a display is listed only while a program runs on it; an agent's **Show** goes to its terminal. Closing the tab of an agent whose graphical programs still run asks first whether to leave them running; when the agent ended by itself, the same question waits here, and programs you keep are yours, with **Show** and **Close the programs** | works; lists SSH, RDP, VNC and web sessions (the last three are in progress) |
 | `tmux_rdp_*` | RDP built into PartnerIT: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and Windows 11 (local account); not Windows Server or domain accounts |
 | `tmux_vnc_*` | VNC, directly or through an SSH tunnel | in progress: tested against TigerVNC only |
-| `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core; a panel reachable only through an SSH host is opened through an SSH tunnel the core opens (`via`), a panel reachable only inside a Kubernetes cluster through a `kubectl port-forward` the core runs (`kubernetes`), and a panel on a private AWS host through a Session Manager port forward the core runs (`aws_ssm`), all keeping its real address | in progress: tested against local test pages only; on a Windows core checked with Edge on the Windows 11 test VM, the local-browser mode on Windows not yet; `via` tested on a Linux core with the browser on the core against a test container, not with the local-browser mode, not on Windows, and without a field in the window's dialogs yet; `kubernetes` tested on a Linux core with the browser on the core against a k3s test container, not with the local-browser mode, not on Windows, and without a field in the window's dialogs yet; `aws_ssm` tested on a Linux core with the browser on the core against a stand-in for `aws` and its plugin only, not against AWS, not with the local-browser mode, not on Windows, and without a field in the window's dialogs yet |
+| `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core; a panel reachable only through an SSH host is opened through an SSH tunnel the core opens (`via`), a panel reachable only inside a Kubernetes cluster through a `kubectl port-forward` the core runs (`kubernetes`), a panel on a private AWS host through a Session Manager port forward the core runs (`aws_ssm`), and a panel on a private Google Cloud instance through an IAP TCP forward the core runs (`gcp_iap`), all keeping its real address | in progress: tested against local test pages only; on a Windows core checked with Edge on the Windows 11 test VM, the local-browser mode on Windows not yet; `via` tested on a Linux core with the browser on the core against a test container, not with the local-browser mode, not on Windows, and without a field in the window's dialogs yet; `kubernetes` tested on a Linux core with the browser on the core against a k3s test container, not with the local-browser mode, not on Windows, and without a field in the window's dialogs yet; `aws_ssm` tested on a Linux core with the browser on the core against a stand-in for `aws` and its plugin only, not against AWS, not with the local-browser mode, not on Windows, and without a field in the window's dialogs yet; `gcp_iap` tested the same way against a stand-in for `gcloud` only, not against Google Cloud |
 | `tmux_display_*`, display sessions | programs with a graphical interface on a core, in a desktop the core owns (Xvnc on Linux, the account's session on Windows), which agents and you can see and operate | in progress: the core's side tested on Linux and on the Windows 11 test VM; the separate windows tested in the real window on Linux (`e2e-window.sh` case `display-window`) |
 | Files and clipboard | files to a web page's file chooser and kept downloads back; clipboard text of RDP, VNC and display sessions both ways, checked for secrets | in progress: built and tested without a real web session between two computers |
 | Several cores | the local core and remote cores reached over SSH, WSS or RDP, linked at once; every tab, question and hold stays with its core | in progress: linking, pairing and routing tested; the window's screens checked in its preview, not yet in a window test with two linked cores |
@@ -753,12 +753,13 @@ for a code or a browser is stopped after its time limit and shown as a login tha
 An agent says which regions and labels belong to which system with `kb_set_scope` (`regions` are regions such as `europe-west1`,
 not zones, because the facts of a collection are filed by region; `tags` are the labels of the resources). Instances are read
 only with the labels of a system, a GKE cluster belongs to a system's labels when its own labels match. An instance is kept with
-its zone and its network tags, which will be the targets of an IAP tunnel (not done yet). The start instructions list a linked
+its zone and its network tags; a web panel on such an instance is opened through an IAP TCP forward the core runs
+(`gcp_iap`, see "A panel on a private Google Cloud instance"). The start instructions list a linked
 project in the same index (`gcloud ... --project <id>`); `kb_system` gives each system its project, GKE clusters and the
 instances of its part only, and for a GKE cluster the project it belongs to. A GKE cluster is linked to the registered cluster
 with the same API server address. The rest (an agent only adds to a scope, you are notified, refusals) is as for AWS. Not done:
-Cloud Asset Inventory (other kinds of resources), a zone as a field of the scope, the IAP tunnels, and any use of the Google
-Cloud CLI on Windows.
+Cloud Asset Inventory (other kinds of resources), a zone as a field of the scope, IAP tunnels for anything but a web panel
+(SSH or RDP through IAP), and any use of the Google Cloud CLI on Windows.
 
 **Clusters and accounts on the server.** Knowledge, "Clusters and accounts" lists what the cores uploaded, with filters by
 kind, provider and system. The page of one record says what it is and whether its identity was confirmed, which part of it
@@ -945,6 +946,31 @@ Linux core with the browser on the core against a stand-in for `aws` and the plu
 the direct-connection dialog has no field for it yet, the session's card does not show it, the local-browser mode and
 a Windows core are not tested with it, and the account collection does not list EC2 instances yet (the agents find
 the instance with a read-only `aws ec2 describe-instances`).
+
+**A panel on a private Google Cloud instance** (what you would reach with `gcloud compute start-iap-tunnel`): a
+Compute Engine instance without an external address, reached through Identity-Aware Proxy's TCP forwarding.
+`tmux_web_open` takes `gcp_iap`, a linked Google Cloud project of the core with the instance's zone, its name and the
+port; the agents are told to use it and never to start an IAP tunnel of their own. The core runs `gcloud compute
+start-iap-tunnel` itself, with your active gcloud configuration and the same rules as its other `gcloud` commands: only
+a project linked to an account of the registry is used (an unlinked one is refused with the advice to link it or ask
+you), and a project outside the agent's workspace is asked of you first. An expired login is refused with the command
+you run (`gcloud auth login`); PartnerIT never starts a login. A core without `gcloud` refuses with that. When IAP
+refuses the login (it needs the role IAP-secured Tunnel User, `roles/iap.tunnelResourceAccessor`) or no firewall rule
+lets IAP's range 35.235.240.0/20 reach the port, the refusal says which, and the agents are told not to change IAM or
+firewall rules themselves. The core picks a free port on 127.0.0.1, waits until gcloud prints that it is listening,
+starts the tunnel again on the same port when it ends on its own (at most three times in two minutes), and otherwise
+ends the web session; closing the session ends gcloud with a termination signal first. The browser keeps the panel's
+real name; only that host and port go to the forward. The forward shows under its session in the Sessions panel data (a
+`tunnel` row of kind `gcp_iap`) and ends with the session; the audit log has its command, its opening, restarts and
+closing (`iap_forward_opened`, `iap_forward_restarted`, `iap_forward_closed`, `iap_forward_failed`), never gcloud's
+output. The knowledge base records the way in on the project's account record: a web entry with the URL and what the
+core forwards to (`gcp_iap`, for example `europe-west1-b/grafana-1:3000`); opening that entry yourself uses the core's
+first linked project of the account. The project's collection already lists the instances that carry a system's labels,
+with their network tags, so the agents can find the instance there. As with `aws_ssm`, the forward's port on 127.0.0.1
+can be reached by every local user of the core's computer while it is open. In progress: tested on a Linux core with the
+browser on the core against a stand-in for `gcloud`, not against a real Google Cloud project; the direct-connection
+dialog has no field for it yet, the session's card does not show it, and the local-browser mode and a Windows core are
+not tested with it.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-browser-dark.png">

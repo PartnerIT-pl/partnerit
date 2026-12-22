@@ -498,8 +498,9 @@ async fn supervise(shared: Arc<Shared>, mut running: Running, program: LocalProg
     let _ = shared.ended.send(Some(reason));
 }
 
-/// The process group of one CLI and its plugin (Unix); on Windows the CLI is ended by its handle.
-struct Group(Option<u32>);
+/// The process group of one CLI and its plugin (Unix); on Windows the CLI is ended by its handle. Shared with
+/// [`crate::iap_forward`] (job-3ie8).
+pub(crate) struct Group(pub(crate) Option<u32>);
 
 impl Group {
     fn pid(&self) -> Option<i32> {
@@ -507,7 +508,7 @@ impl Group {
     }
 
     /// A termination signal to the group; it stays known for the kill.
-    fn terminate(&self) {
+    pub(crate) fn terminate(&self) {
         #[cfg(unix)]
         if let Some(pid) = self.pid() {
             // SAFETY: a signal to the process group the child leads (`process_group(0)`); an error (gone) is ignored.
@@ -515,7 +516,7 @@ impl Group {
         }
     }
 
-    fn kill(&mut self) {
+    pub(crate) fn kill(&mut self) {
         #[cfg(unix)]
         if let Some(pid) = self.pid() {
             // SAFETY: as in `terminate`.

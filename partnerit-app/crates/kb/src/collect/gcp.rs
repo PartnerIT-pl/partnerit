@@ -83,7 +83,7 @@ const COLLECTORS: [AccountCollector; 4] = [
     },
     AccountCollector {
         id: GCP_INSTANCES,
-        purpose: "The Compute Engine instances that carry the labels of a system: name, zone and network tags (the future targets of an IAP tunnel)",
+        purpose: "The Compute Engine instances that carry the labels of a system: name, zone and network tags (the targets of a web session's IAP tunnel)",
         command: "gcloud compute instances list --project <project> --filter <labels of the system> --format=json(<name, zone, network tags, labels>)",
         timeout_secs: 40,
         max_output_bytes: 64 * 1024,

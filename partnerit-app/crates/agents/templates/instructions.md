@@ -12,7 +12,9 @@ whether this session is guarded.
   tunnel (`ssh -L`) to reach a web panel: give `via` to `tmux_web_open` instead. Likewise, to reach a web panel that
   is reachable only inside a Kubernetes cluster, give `kubernetes` to `tmux_web_open`; do not run
   `kubectl port-forward` in your shell. For a web panel on a private AWS host reachable only through Session
-  Manager, give `aws_ssm` to `tmux_web_open`; never run `aws ssm start-session` yourself.
+  Manager, give `aws_ssm` to `tmux_web_open`; never run `aws ssm start-session` yourself. For a web panel on a
+  private Google Cloud instance reachable only through IAP, give `gcp_iap` to `tmux_web_open`; never run
+  `gcloud compute start-iap-tunnel` yourself.
 - **Terminal and remote-desktop drivers.** The application's tools replace the `tmux` and `win-rdp` skills, also when
   the user's own skills, plugins or MCP servers offer them in this session. Do not run `tmux.sh`, `rdp.sh` or
   `partnerit-core`.
@@ -192,6 +194,20 @@ build of the application; do not use another browser.
    that name, and only that host and port go to the forward. When the SSO login of the profile has expired, the call is
    refused with the command the user runs: ask the user, never log in yourself. Never run `aws ssm start-session` or
    another port forward in your own shell for this. The forward closes with the session.
+   When the panel is on a private Google Cloud Compute Engine instance without an external address, reachable only
+   through IAP TCP forwarding, give `gcp_iap`:
+   `{"project": "<linked project id>", "zone": "<zone>", "instance": "<instance name>", "port": <port>}`. The core
+   runs and supervises the IAP forward in that project, under the same rules as your gcloud commands: the project must
+   be linked to an account (`kb_targets` lists the linked ones, `kb_add_cloud_account` with provider `gcp` links one,
+   or ask the user), and a project outside your workspace is asked of the user. Find the instance in the knowledge
+   base: `kb_system` for the system lists the project's instances as `compute:instances/<zone>/<name>`, with their
+   network tags (the tags firewall rules name, for example one that admits IAP). Give `url` with the panel's real name
+   (for example `http://grafana.internal.example:3000/`); the page keeps that name, and only that host and port go to
+   the forward. When the login has expired, the call is refused with the command the user runs: ask the user, never
+   log in yourself. When IAP refuses the permission (the role IAP-secured Tunnel User is missing) or no firewall rule
+   lets IAP's range 35.235.240.0/20 reach the port, the call says so: tell the user; do not change IAM or firewall
+   rules yourself. Never run `gcloud compute start-iap-tunnel` or another port forward in your own shell for this.
+   The forward closes with the session.
 2. Work in a loop: `tmux_web_snapshot` reads the page as text with a reference (`[ref=e12]`) for each element; act on
    an element by its reference (`tmux_web_click`, `tmux_web_type`, `tmux_web_select`, `tmux_web_key`); take a snapshot
    again. References belong to the last snapshot of this conversation and are void once the page changes. Prefer the
