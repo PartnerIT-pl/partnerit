@@ -53,6 +53,9 @@ pub struct PersonOpen {
     /// A service or a pod inside a cluster (job-kps7): the core's `kubectl port-forward` is opened in the person's name
     /// first and ends with the session. Not together with `via`.
     pub kubernetes: Option<crate::tunnel::WebKube>,
+    /// A private AWS host (job-m9st): the core's Session Manager port forward is opened in the person's name first and
+    /// ends with the session. Not together with `via` or `kubernetes`.
+    pub aws_ssm: Option<crate::tunnel::WebSsm>,
 }
 
 /// A person session that was started (the page loads on; the person answers its questions in the window).
@@ -147,11 +150,12 @@ impl WebManager {
         };
         // Through a tunnel (job-vygv): the tunnel first, named after the session, outside the open lock (its SSH questions
         // must not hold up other opens, job-0nd). The name is chosen under the lock and checked again after.
-        let through = match (&o.via, &o.kubernetes) {
-            (Some(_), Some(_)) => return Err(Fail::usage("A panel is reached either through an SSH host or through a Kubernetes cluster, not both. Nothing was opened.")),
-            (Some(v), None) => Some(crate::tunnel::WebThrough::Ssh(v.clone())),
-            (None, Some(k)) => Some(crate::tunnel::WebThrough::Kubernetes(k.clone())),
-            (None, None) => None,
+        let through = match (&o.via, &o.kubernetes, &o.aws_ssm) {
+            (Some(v), None, None) => Some(crate::tunnel::WebThrough::Ssh(v.clone())),
+            (None, Some(k), None) => Some(crate::tunnel::WebThrough::Kubernetes(k.clone())),
+            (None, None, Some(s)) => Some(crate::tunnel::WebThrough::AwsSsm(s.clone())),
+            (None, None, None) => None,
+            _ => return Err(Fail::usage("A panel is reached through one way only: an SSH host, a Kubernetes cluster or AWS Session Manager. Nothing was opened.")),
         };
         let tunnel = match &through {
             Some(v) => {

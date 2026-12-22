@@ -38,6 +38,7 @@ fn connection(protocol: &str, address: &str, port: i64, account: &str) -> Connec
         domain: None,
         via: None,
         kubernetes: None,
+        aws_ssm: None,
         core: "alice@jump-example (core-aaaa)".into(),
         command: format!("connected to {address}:{port} from jump-example"),
     }
@@ -219,6 +220,30 @@ fn a_connection_records_the_way_in_once_and_ssh_on_2222_becomes_an_entry() {
     let mut ssh_kube = connection("ssh", "web.example.test", 2200, "root");
     ssh_kube.kubernetes = Some("shop/service/grafana:3000".into());
     assert_eq!(kb.record_connection(HOST_A, &ssh_kube, None).unwrap().refused, ["kubernetes"], "only a web entry has a forward");
+
+    // A panel on a private AWS host keeps what the core forwards to through Session Manager (job-m9st).
+    let ssm = ConnectionInput { url: Some("https://panel.internal.example.test/".into()), port: None, account: None, aws_ssm: Some("i-0123456789abcdef0/internal-lb.example.test:443".into()), ..connection("web", "panel.internal.example.test", 443, "x") };
+    kb.record_connection(HOST_A, &ssm, None).unwrap();
+    let bad = ConnectionInput { url: Some("https://bad.internal.example.test/".into()), port: None, account: None, aws_ssm: Some("web-01:443".into()), ..connection("web", "bad.internal.example.test", 443, "x") };
+    assert_eq!(kb.record_connection(HOST_A, &bad, None).unwrap().refused, ["aws_ssm"]);
+    let all = entries(&kb);
+    let of = |host: &str| all.iter().find(|e| e.url.as_deref().is_some_and(|u| u.contains(host))).unwrap_or_else(|| panic!("{host}: {all:?}")).clone();
+    assert_eq!(of("//panel.internal.example.test").aws_ssm.as_deref(), Some("i-0123456789abcdef0/internal-lb.example.test:443"));
+    assert_eq!(of("//bad.internal.example.test").aws_ssm, None);
+    let mut ssh_ssm = connection("ssh", "web.example.test", 2201, "root");
+    ssh_ssm.aws_ssm = Some("i-0123456789abcdef0:22".into());
+    assert_eq!(kb.record_connection(HOST_A, &ssh_ssm, None).unwrap().refused, ["aws_ssm"], "only a web entry has a forward");
+}
+
+#[test]
+fn aws_ssm_forward_texts() {
+    use partnerit_kb::valid_aws_ssm_forward as ok;
+    for good in ["i-0123456789abcdef0:8080", "i-01234567:80", "mi-0123456789abcdef0:443", "i-0123456789abcdef0/internal-lb.eu-central-1.elb.amazonaws.com:443", "i-0123456789abcdef0/10.0.1.5:65535"] {
+        assert!(ok(good), "{good}");
+    }
+    for bad in ["i-0123456789abcdef0", "i-0123456789abcdef0:0", "i-0123456789abcdef0:65536", "web-01:80", "i-XYZ:80", "i-0123456789ABCDEF0:80", "mi-01234567:80", "i-0123456789abcdef0/:80", "i-0123456789abcdef0/-x:80", "i-0123456789abcdef0/a,host=b:80", "i-0123456789abcdef0/a/b:80", "i-0123456789abcdef0:8o"] {
+        assert!(!ok(bad), "{bad}");
+    }
 }
 
 #[test]

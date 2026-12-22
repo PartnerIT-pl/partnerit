@@ -144,6 +144,33 @@ fn kube_arg(a: &Map<String, Value>) -> Result<Option<crate::tunnel::WebKube>, Fa
     Ok(Some(WebKube { context, kubeconfig: text("kubeconfig")?, namespace, service, pod, port }))
 }
 
+/// `tmux_web_open`'s `aws_ssm` (job-m9st): `{"profile", "target", "port", "remote_host"?}`. The profile, the instance id
+/// and the host are checked by the knowledge layer before anything runs; here only the form.
+fn ssm_arg(a: &Map<String, Value>) -> Result<Option<crate::tunnel::WebSsm>, Fail> {
+    use crate::tunnel::WebSsm;
+    const FORM: &str = "{\"profile\": \"<linked AWS profile>\", \"target\": \"<instance id i-...>\", \"port\": <port on the instance>} (add \"remote_host\" for a host the instance reaches)";
+    let o = match a.get("aws_ssm") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Object(o)) => o,
+        Some(_) => return Err(Fail::usage(format!("`aws_ssm` has the wrong form: it is the private AWS host to forward to through Session Manager, as {FORM}. Nothing was opened. Give it in this form, or leave `aws_ssm` out for a direct connection."))),
+    };
+    let text = |k: &str| -> Result<Option<String>, Fail> {
+        match o.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(t)) if !t.trim().is_empty() => Ok(Some(t.trim().to_string())),
+            Some(_) => Err(Fail::usage(format!("`aws_ssm.{k}` is not a non-empty string. Nothing was opened. Give it as {FORM}."))),
+        }
+    };
+    let profile = text("profile")?.ok_or_else(|| Fail::usage(format!("`aws_ssm` has no `profile`: the linked AWS profile of this core that reaches the account (kb_targets lists them). Nothing was opened. Give it as {FORM}.")))?;
+    let target = text("target")?.ok_or_else(|| Fail::usage(format!("`aws_ssm` has no `target`: the id of the instance the Session Manager session runs on. Nothing was opened. Give it as {FORM}.")))?;
+    let port = match o.get("port") {
+        Some(p) => p.as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0),
+        None => None,
+    }
+    .ok_or_else(|| Fail::usage(format!("`aws_ssm.port` is missing or not a port number from 1 to 65535: the port on the instance (or on `remote_host`), not the URL's. Nothing was opened. Give it as {FORM}.")))?;
+    Ok(Some(WebSsm { profile, target, port, remote_host: text("remote_host")? }))
+}
+
 /// Registers the tools on `registry`. Each call writes an audit summary of its arguments ([`summarise_args`]: URLs
 /// as origin and path, the length of typed text, never a secret).
 pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), RegistryError> {
@@ -160,7 +187,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
     reg(
         "tmux_web_open",
         Reach::Connects,
-        "Open a system's web panel (an administration page: a router, a hypervisor, a monitoring or backup console) in the PartnerIT application's own browser, visible to the user in the application. Use it whenever the work needs a web page of a system; for a shell prefer the SSH tools. This browser replaces any other: do not start a browser, Playwright, a WebDriver or a debugging port from your shell. A fresh browser profile is used and removed when the session ends. The site you open is allowed; every OTHER site the page leads to (a link, a redirect, a new tab) is asked of the user first, and so is an unknown certificate. NEVER ask for a password: when the page wants one, type into the password field (tmux_web_type) and the application asks the user, who enters it; you never see it. A panel reachable only through an SSH host (what a person reaches with `ssh -L`): give `via`, the SSH account and host; the application opens the SSH tunnel (the user answers its SSH questions in the window) and the page keeps its real address, so give `url` as the panel's own address. A panel reachable only inside a Kubernetes cluster (what a person reaches with `kubectl port-forward`): give `kubernetes` with a linked context of this core (kb_targets), the namespace, the service and its port; the core runs and supervises the port-forward, and the page keeps the address you give (the ingress host the knowledge base lists for the service, or the service's DNS name such as http://grafana.monitoring.svc:3000/). Never run ssh, `ssh -L`, `kubectl port-forward` or another port forward in your own shell for this. Returns the session name and the page (and the tunnel); then take a snapshot.",
+        "Open a system's web panel (an administration page: a router, a hypervisor, a monitoring or backup console) in the PartnerIT application's own browser, visible to the user in the application. Use it whenever the work needs a web page of a system; for a shell prefer the SSH tools. This browser replaces any other: do not start a browser, Playwright, a WebDriver or a debugging port from your shell. A fresh browser profile is used and removed when the session ends. The site you open is allowed; every OTHER site the page leads to (a link, a redirect, a new tab) is asked of the user first, and so is an unknown certificate. NEVER ask for a password: when the page wants one, type into the password field (tmux_web_type) and the application asks the user, who enters it; you never see it. A panel reachable only through an SSH host (what a person reaches with `ssh -L`): give `via`, the SSH account and host; the application opens the SSH tunnel (the user answers its SSH questions in the window) and the page keeps its real address, so give `url` as the panel's own address. A panel reachable only inside a Kubernetes cluster (what a person reaches with `kubectl port-forward`): give `kubernetes` with a linked context of this core (kb_targets), the namespace, the service and its port; the core runs and supervises the port-forward, and the page keeps the address you give (the ingress host the knowledge base lists for the service, or the service's DNS name such as http://grafana.monitoring.svc:3000/). A panel on a private AWS host reachable only through Session Manager (an instance in a private subnet, or an internal load balancer the instance reaches): give `aws_ssm` with a linked AWS profile of this core (kb_targets), the instance id and the port (and `remote_host` for a host the instance reaches); the core runs and supervises the Session Manager port forward, and the page keeps the address you give (the panel's own name, for example the internal load balancer's DNS name). Never run ssh, `ssh -L`, `kubectl port-forward`, `aws ssm start-session` or another port forward in your own shell for this. Returns the session name and the page (and the tunnel); then take a snapshot.",
         schema(
             json!({
                 "url": {"type": "string", "description": "The full address, http:// or https://"},
@@ -192,17 +219,30 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<WebManager>) -> Result<(), 
                     },
                     "required": ["context", "namespace", "port"],
                 },
+                // job-m9st: not together with `via` or `kubernetes`.
+                "aws_ssm": {
+                    "type": "object",
+                    "description": "Session Manager port forward run by the core, for a panel on a private AWS host (not together with `via` or `kubernetes`). The profile must be linked to an account of the registry (kb_targets lists the linked ones; kb_add_cloud_account links one); an account outside your workspace is asked of the user. Without `remote_host` the forward reaches the port on the instance itself (document AWS-StartPortForwardingSession), with it a host the instance reaches (AWS-StartPortForwardingSessionToRemoteHost). Only the URL's own host and port go to the forward, so give `url` with the panel's real name. An expired SSO login is refused with the command the user runs; never log in yourself. The forward closes with the session.",
+                    "properties": {
+                        "profile": {"type": "string", "description": "A linked AWS profile of this core"},
+                        "target": {"type": "string", "description": "The instance id (i-...) the Session Manager session runs on; it must be a managed node"},
+                        "port": {"type": "integer", "description": "The port on the instance, or on remote_host (not the URL's port)"},
+                        "remote_host": {"type": "string", "description": "A DNS name or IPv4 address the instance connects to, such as an internal load balancer; leave out for the instance itself"},
+                    },
+                    "required": ["profile", "target", "port"],
+                },
             }),
             &["url", "purpose"],
         ),
         handler(mgr, |m, c, a| async move {
             let url = need(&a, "url")?.to_string();
             let purpose = need(&a, "purpose")?.to_string();
-            let through = match (via_arg(&a)?, kube_arg(&a)?) {
-                (Some(_), Some(_)) => return Err(Fail::usage("`via` and `kubernetes` are two ways to the panel: an SSH host, or a port-forward into a Kubernetes cluster. Nothing was opened. Give only the one the panel needs.")),
-                (Some(v), None) => Some(crate::tunnel::WebThrough::Ssh(v)),
-                (None, Some(k)) => Some(crate::tunnel::WebThrough::Kubernetes(k)),
-                (None, None) => None,
+            let through = match (via_arg(&a)?, kube_arg(&a)?, ssm_arg(&a)?) {
+                (Some(v), None, None) => Some(crate::tunnel::WebThrough::Ssh(v)),
+                (None, Some(k), None) => Some(crate::tunnel::WebThrough::Kubernetes(k)),
+                (None, None, Some(s)) => Some(crate::tunnel::WebThrough::AwsSsm(s)),
+                (None, None, None) => None,
+                _ => return Err(Fail::usage("`via`, `kubernetes` and `aws_ssm` are three ways to the panel: an SSH host, a port-forward into a Kubernetes cluster, or a Session Manager port forward to a private AWS host. Nothing was opened. Give only the one the panel needs.")),
             };
             m.open_through(&c.conversation, &url, &purpose, str_arg(&a, "name"), str_arg(&a, "placement"), through).await
         }),
@@ -465,6 +505,36 @@ mod via_tests {
         let mut a = Map::new();
         a.insert("kubernetes".into(), v);
         kube_arg(&a)
+    }
+
+    fn ssm(v: Value) -> Result<Option<crate::tunnel::WebSsm>, Fail> {
+        let mut a = Map::new();
+        a.insert("aws_ssm".into(), v);
+        ssm_arg(&a)
+    }
+
+    #[test]
+    fn aws_ssm_forms() {
+        assert_eq!(ssm_arg(&Map::new()).unwrap(), None);
+        let s = ssm(json!({"profile": "shop-sso", "target": "i-0123456789abcdef0", "port": 8080})).unwrap().unwrap();
+        assert_eq!((s.profile.as_str(), s.target.as_str(), s.port, s.remote_host), ("shop-sso", "i-0123456789abcdef0", 8080, None));
+        let s = ssm(json!({"profile": "p", "target": "i-0123456789abcdef0", "port": 443, "remote_host": "internal-lb.example.test"})).unwrap().unwrap();
+        assert_eq!(s.remote_host.as_deref(), Some("internal-lb.example.test"));
+        for bad in [
+            json!("i-0123456789abcdef0"),
+            json!({"target": "i-0123456789abcdef0", "port": 80}),
+            json!({"profile": "p", "port": 80}),
+            json!({"profile": "p", "target": "i-0123456789abcdef0"}),
+            json!({"profile": "p", "target": "i-0123456789abcdef0", "port": 0}),
+            json!({"profile": "p", "target": "i-0123456789abcdef0", "port": 70000}),
+            json!({"profile": "p", "target": "i-0123456789abcdef0", "port": "80"}),
+            json!({"profile": "p", "target": 5, "port": 80}),
+            json!({"profile": "p", "target": "i-0123456789abcdef0", "port": 80, "remote_host": ""}),
+        ] {
+            let f = ssm(bad.clone()).unwrap_err();
+            assert_eq!(f.kind, "usage", "{bad}");
+            assert!(f.message.contains("Nothing was opened"), "{bad}: {}", f.message);
+        }
     }
 
     #[test]

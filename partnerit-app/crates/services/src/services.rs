@@ -1132,6 +1132,9 @@ impl Services {
                         // A panel reachable only inside a cluster (`kubernetes`, job-kps7): the layer runs the port-forward
                         // with the linked context, under the cluster rules of an agent's kubectl command.
                         web.mgr.set_kube_tunnels(crate::web_kube::forwards(&layer));
+                        // A panel on a private AWS host (`aws_ssm`, job-m9st): the layer runs the Session Manager port
+                        // forward with the linked profile, under the account rules of PartnerIT's aws commands.
+                        web.mgr.set_ssm_tunnels(crate::web_ssm::forwards(&layer));
                         Some(layer)
                     }
                     Err(e) => {

@@ -148,7 +148,7 @@ pub enum ForwardBy<'a> {
 }
 
 impl ForwardBy<'_> {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             ForwardBy::Agent(_) => "agent",
             ForwardBy::Person => "person",

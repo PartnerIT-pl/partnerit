@@ -1562,6 +1562,8 @@ mod tests {
             "give `via`", "`ssh -L`", "give `via` to `tmux_web_open` instead", "keeps that name", "Do not run `ssh -L` or another port forward in your own shell",
             // A panel reachable only inside a cluster (job-kps7): `kubernetes`, the core's port-forward, never the agent's.
             "give `kubernetes` to `tmux_web_open`", "do not run\n  `kubectl port-forward` in your shell", "The core runs and supervises `kubectl port-forward`", "lists the\n   cluster's ingress hosts",
+            // A panel on a private AWS host (job-m9st): `aws_ssm`, the core's Session Manager forward, never the agent's.
+            "give `aws_ssm` to `tmux_web_open`; never run `aws ssm start-session` yourself", "`\"remote_host\": \"<host>\"`", "supervises the Session Manager port forward", "never log in yourself",
             // The display session of work package 9.17c: what it is for, how a program is started, the screenshot loop,
             // approvals, credentials, and that the shell must not drive the display.
             "tmux_display_open", "tmux_display_run", "tmux_display_screenshot", "tmux_display_click", "tmux_display_close", "display_session_disconnected",

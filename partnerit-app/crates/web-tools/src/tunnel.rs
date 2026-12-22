@@ -6,7 +6,8 @@
 //!
 //! The same shape as `partnerit-vnc-tools`' `tunnel.rs` on purpose: that trait belongs to the VNC tools, so the web tools
 //! keep their own small copy rather than depend on the VNC crate. [`Tunnel`] is not SSH-specific: a `kubectl
-//! port-forward` the core runs (job-kps7) is one more implementation, with a TCP local end.
+//! port-forward` the core runs (job-kps7) and a Session Manager port forward the core runs (job-m9st) are two more
+//! implementations, with a TCP local end.
 
 use partnerit_desktop_tools::Fail;
 use partnerit_identity::ConversationId;
@@ -21,13 +22,17 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub trait Tunnel: Send + Sync {
     /// The local end the session's connections to the tunnelled origin go to.
     fn local_end(&self) -> LocalEnd;
-    /// What kind of tunnel it is: `ssh` (an SSH forward) or `kubernetes` (a `kubectl port-forward` the core runs, job-kps7).
+    /// What kind of tunnel it is: `ssh` (an SSH forward), `kubernetes` (a `kubectl port-forward` the core runs, job-kps7)
+    /// or `aws_ssm` (a Session Manager port forward the core runs, job-m9st).
     fn kind(&self) -> &'static str;
-    /// What it goes through: `account@host:port` of the SSH end; the context's name for `kubernetes`.
+    /// What it goes through: `account@host:port` of the SSH end; the context's name for `kubernetes`; the AWS profile's
+    /// name for `aws_ssm`.
     fn through(&self) -> String;
-    /// `host:port` as seen from the far side; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`.
+    /// `host:port` as seen from the far side; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`;
+    /// `<instance>:<port>` or `<instance>/<host>:<port>` for `aws_ssm`.
     fn remote(&self) -> String;
-    /// The registry record the tunnel reaches when the core knows it: the cluster of a `kubernetes` tunnel.
+    /// The registry record the tunnel reaches when the core knows it: the cluster of a `kubernetes` tunnel, the account of
+    /// an `aws_ssm` one.
     fn record(&self) -> Option<String> {
         None
     }
@@ -60,6 +65,55 @@ pub trait KubeTunnels: Send + Sync {
 
     /// [`KubeTunnels::open`] for the person's own session; the person's cancel of `attempt` ends it.
     fn open_for_person<'a>(&'a self, kube: &'a WebKube, name: &'a str, attempt: &'a Attempt) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
+}
+
+/// Opens Session Manager port forwards (job-m9st): the application implements it with the knowledge layer, which knows
+/// the AWS profiles of the core, the accounts they are linked to and the workspace rules of an account.
+pub trait SsmTunnels: Send + Sync {
+    /// A forward to `ssm` for the agent's session `name`. A profile that is not linked, an account outside the agent's
+    /// workspace the person did not allow, an expired login, a missing plugin or a CLI that does not start is a `Fail`
+    /// whose message says what to do.
+    fn open<'a>(&'a self, who: &'a ConversationId, ssm: &'a WebSsm, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
+
+    /// [`SsmTunnels::open`] for the person's own session; the person's cancel of `attempt` ends it.
+    fn open_for_person<'a>(&'a self, ssm: &'a WebSsm, name: &'a str, attempt: &'a Attempt) -> BoxFuture<'a, Result<Box<dyn Tunnel>, Fail>>;
+}
+
+/// A private AWS host that a web session reaches through a Session Manager port forward the core runs
+/// (`tmux_web_open`'s and `user_web_open`'s `aws_ssm`, job-m9st): the instance itself, or a host it reaches.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebSsm {
+    /// The name of a linked AWS profile of the core.
+    pub profile: String,
+    /// The instance id (`i-...`, or `mi-...` for a managed node) the session runs on.
+    pub target: String,
+    /// The port on the instance, or on `remote_host`.
+    pub port: u16,
+    /// A host the instance connects to (an internal load balancer, a database); `None`: the instance itself.
+    pub remote_host: Option<String>,
+}
+
+impl WebSsm {
+    /// `<instance>:<port>` or `<instance>/<host>:<port>`.
+    pub fn remote(&self) -> String {
+        match &self.remote_host {
+            Some(h) => format!("{}/{h}:{}", self.target, self.port),
+            None => format!("{}:{}", self.target, self.port),
+        }
+    }
+
+    /// From the knowledge base's `aws_ssm` field of a web entry (`<instance>:<port>` or `<instance>/<host>:<port>`) and a
+    /// profile.
+    pub fn from_entry(profile: &str, entry: &str) -> Option<WebSsm> {
+        let (path, port) = entry.rsplit_once(':')?;
+        let port = port.parse::<u16>().ok().filter(|p| *p != 0)?;
+        let (target, remote_host) = match path.split_once('/') {
+            Some((t, h)) if !h.is_empty() => (t, Some(h.to_string())),
+            Some(_) => return None,
+            None => (path, None),
+        };
+        (target.starts_with("i-") || target.starts_with("mi-")).then(|| WebSsm { profile: profile.to_string(), target: target.to_string(), port, remote_host })
+    }
 }
 
 /// A service or a pod inside a cluster that a web session reaches through a `kubectl port-forward` the core runs
@@ -112,6 +166,8 @@ pub enum WebThrough {
     Ssh(WebVia),
     /// A `kubectl port-forward` the core runs (`kubernetes`, job-kps7).
     Kubernetes(WebKube),
+    /// A Session Manager port forward the core runs (`aws_ssm`, job-m9st).
+    AwsSsm(WebSsm),
 }
 
 impl WebThrough {
@@ -120,6 +176,7 @@ impl WebThrough {
         match self {
             WebThrough::Ssh(v) => format!("the SSH tunnel through {}", v.label()),
             WebThrough::Kubernetes(k) => format!("the kubectl port-forward to {} with the context {:?}", k.remote(), k.context),
+            WebThrough::AwsSsm(s) => format!("the Session Manager port forward to {} with the AWS profile {:?}", s.remote(), s.profile),
         }
     }
 }
@@ -218,6 +275,15 @@ mod tests {
         assert_eq!((k.namespace.as_str(), k.service.as_deref(), k.pod.clone(), k.port, k.remote()), ("shop", Some("grafana"), None, 3000, "shop/service/grafana:3000".to_string()));
         assert_eq!(WebKube::from_entry("c", "shop/pod/web-0:80").unwrap().pod.as_deref(), Some("web-0"));
         assert!(WebKube::from_entry("c", "shop/deployment/x:80").is_none() && WebKube::from_entry("c", "shop/service/x").is_none() && WebKube::from_entry("c", "shop/service/x:0").is_none());
+    }
+
+    #[test]
+    fn ssm_entries() {
+        let s = WebSsm::from_entry("shop-sso", "i-0123456789abcdef0:8080").unwrap();
+        assert_eq!((s.target.as_str(), s.port, s.remote_host.clone(), s.remote()), ("i-0123456789abcdef0", 8080, None, "i-0123456789abcdef0:8080".to_string()));
+        let s = WebSsm::from_entry("p", "i-0123456789abcdef0/internal-lb.example.test:443").unwrap();
+        assert_eq!((s.remote_host.as_deref(), s.port), (Some("internal-lb.example.test"), 443));
+        assert!(WebSsm::from_entry("p", "i-01/:80").is_none() && WebSsm::from_entry("p", "host:80").is_none() && WebSsm::from_entry("p", "i-01:0").is_none() && WebSsm::from_entry("p", "i-01").is_none());
     }
 
     #[test]

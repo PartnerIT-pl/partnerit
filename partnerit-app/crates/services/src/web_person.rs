@@ -3,7 +3,8 @@
 //!
 //! # `user_web_open`
 //!
-//! Arguments (camelCase, as the page writes them): `{hostId?, entry?, url?, label?, attempt?, via?, viaTo?, kubernetes?}`.
+//! Arguments (camelCase, as the page writes them): `{hostId?, entry?, url?, label?, attempt?, via?, viaTo?, kubernetes?,
+//! awsSsm?}`.
 //! - `hostId` + `entry`: the panel's address comes from that access entry of the host (`host_access`; protocol `web`,
 //!   its `url`). A `url` given as well overrides the entry's (the person edited it in the menu).
 //! - Without `entry`: `url` is required.
@@ -27,6 +28,15 @@
 //!   is recorded on the cluster's record. Not together with `via`. Errors: `bad_kubernetes` (malformed, or with `via`),
 //!   `no_context` (no linked context of the cluster on this core), and the forward's own kinds (`not_linked`,
 //!   `unknown_context`, `needs_kubeconfig`, `context_unusable`, `tool_missing`, `forward_failed`).
+//! - `awsSsm` (job-m9st): `{profile?, target, port, remoteHost?}`, a private AWS host the core reaches through a Session
+//!   Manager port forward with a linked AWS profile: the instance `target` itself, or `remoteHost` as the instance reaches
+//!   it; default the access entry's `aws_ssm` (`<instance>:<port>` or `<instance>/<host>:<port>`, an entry of an account's
+//!   record). `profile` defaults to this core's first linked profile of `hostId` (a cloud account). `hostId` may name a
+//!   cloud account only with a forward. As for `kubernetes`: the browser keeps the URL's name, the forward shows as the
+//!   session's `tunnel` row (kind `aws_ssm`) and ends with it, the way in is recorded on the account's record. Not
+//!   together with `via` or `kubernetes`. Errors: `bad_aws_ssm` (malformed, or with another way), `no_profile` (no
+//!   linked profile of the account on this core), and the forward's own kinds (`not_linked`, `unknown_profile`,
+//!   `profile_unusable`, `login_expired`, `tool_missing`, `forward_failed`).
 //!
 //! The session is a web session of this core (the window sends the command to the core the person chose, design 5),
 //! in the person's custody, with the person in control from the start; the browser runs where the core's setting
@@ -80,6 +90,19 @@ pub struct UserWebOpen {
     pub via_to: Option<String>,
     /// A service or a pod inside a cluster, reached through the core's `kubectl port-forward` (job-kps7).
     pub kubernetes: Option<UserKube>,
+    /// A private AWS host, reached through the core's Session Manager port forward (job-m9st).
+    pub aws_ssm: Option<UserSsm>,
+}
+
+/// `user_web_open`'s `awsSsm`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserSsm {
+    /// A linked AWS profile of this core; default the first linked profile of `hostId`.
+    pub profile: Option<String>,
+    pub target: String,
+    pub port: u16,
+    pub remote_host: Option<String>,
 }
 
 /// `user_web_open`'s `kubernetes`.
@@ -125,6 +148,29 @@ struct Panel {
     via: Option<String>,
     /// The access entry's `kubernetes` (`<namespace>/service/<name>:<port>`), when it has one.
     kubernetes: Option<String>,
+    /// The access entry's `aws_ssm` (`<instance>[/<host>]:<port>`), when it has one.
+    aws_ssm: Option<String>,
+}
+
+/// The Session Manager forward of `user_web_open` (job-m9st): the person's `awsSsm` (else the entry's), with the profile
+/// the person gave or the first linked profile of the account on this core.
+fn choose_ssm(code: &'static str, given: Option<&UserSsm>, entry: Option<&str>, account_profile: impl FnOnce() -> Option<String>) -> Result<Option<partnerit_web_tools::WebSsm>, ApiError> {
+    let bad = |d: &str| error(code, "bad_aws_ssm", d.to_string());
+    let some = |v: &Option<String>| v.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+    let mut s = match (given, entry) {
+        (Some(g), _) => {
+            if g.target.trim().is_empty() || g.port == 0 {
+                return Err(bad("A Session Manager forward needs the instance id and the port."));
+            }
+            partnerit_web_tools::WebSsm { profile: some(&g.profile).unwrap_or_default(), target: g.target.trim().to_string(), port: g.port, remote_host: some(&g.remote_host) }
+        }
+        (None, Some(e)) => partnerit_web_tools::WebSsm::from_entry("", e).ok_or_else(|| bad(&format!("The access entry's forward '{e}' is not <instance>:<port> or <instance>/<host>:<port>.")))?,
+        (None, None) => return Ok(None),
+    };
+    if s.profile.is_empty() {
+        s.profile = account_profile().ok_or_else(|| error(code, "no_profile", "No AWS profile of this core is linked to this account: link one in Systems, or name the profile."))?;
+    }
+    Ok(Some(s))
 }
 
 /// The forward of `user_web_open`: the person's `kubernetes` (else the entry's), with the context the person gave or the
@@ -187,6 +233,7 @@ fn resolve(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, 
 
 /// [`resolve`]; `forward`: the person gave a `kubernetes` forward, so `hostId` may be a cluster (job-kps7). A cluster's
 /// entry with a forward is allowed too.
+/// A cloud account is allowed the same way with an `awsSsm` forward or an entry that has one (job-m9st).
 fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, entry: Option<&str>, url: Option<&str>, forward: bool) -> Result<Panel, ApiError> {
     let r = services.require()?;
     let host = match (host_id, &r.systems) {
@@ -194,11 +241,13 @@ fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&s
         _ => None,
     };
     let cluster = host.as_ref().is_some_and(|h| h.kind == partnerit_systems::RecordKind::Cluster);
-    if let Some(Err(why)) = host.as_ref().filter(|_| !cluster).map(crate::registry::host_only) {
+    let account = host.as_ref().is_some_and(|h| h.kind == partnerit_systems::RecordKind::CloudAccount);
+    if let Some(Err(why)) = host.as_ref().filter(|_| !cluster && !account).map(crate::registry::host_only) {
         return Err(error(code, "not_a_host", format!("{why}: no web page is opened for it.")));
     }
     let mut entry_via = None;
     let mut entry_kube = None;
+    let mut entry_ssm = None;
     let entry_url = match entry {
         None => None,
         Some(id) => {
@@ -209,12 +258,17 @@ fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&s
             let found = found.ok_or_else(|| error(code, "no_entry", format!("Host {} has no web access entry '{id}'.", h.short_id())))?;
             entry_via = found.via.clone();
             entry_kube = found.kubernetes.clone();
+            entry_ssm = found.aws_ssm.clone();
             found.url
         }
     };
     if cluster && !forward && entry_kube.is_none() {
         let why = host.as_ref().map(|h| format!("{} is a cluster", h.short_id())).unwrap_or_default();
         return Err(error(code, "not_a_host", format!("{why}: a page inside it is opened with a forward to its service.")));
+    }
+    if account && !forward && entry_ssm.is_none() {
+        let why = host.as_ref().map(|h| format!("{} is a cloud account", h.short_id())).unwrap_or_default();
+        return Err(error(code, "not_a_host", format!("{why}: a page on one of its private hosts is opened with a Session Manager forward to the instance.")));
     }
     let url = choose_url(code, url, entry_url.as_deref())?;
     Ok(Panel {
@@ -224,6 +278,7 @@ fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&s
         label: host.and_then(|h| h.shown_name().map(str::to_string)),
         via: entry_via,
         kubernetes: entry_kube,
+        aws_ssm: entry_ssm,
     })
 }
 
@@ -235,16 +290,28 @@ fn local_window(services: &Services, link: Option<u64>) -> bool {
 /// `user_web_open`: see the module.
 pub async fn user_web_open(services: &Arc<Services>, link: Option<u64>, a: UserWebOpen) -> Result<UserWebOpened, ApiError> {
     const CODE: &str = "user_web_open_failed";
-    let panel = resolve_with(services, CODE, a.host_id.as_deref(), a.entry.as_deref(), a.url.as_deref(), a.kubernetes.is_some())?;
+    let panel = resolve_with(services, CODE, a.host_id.as_deref(), a.entry.as_deref(), a.url.as_deref(), a.kubernetes.is_some() || a.aws_ssm.is_some())?;
     let r = services.require()?;
     let cluster_context = || {
         let (layer, id) = (r.knowledge.clone()?, panel.host_id.clone()?);
         let cluster = r.systems.as_ref()?.host(&id)?;
         layer.linked_contexts_of(&cluster).into_iter().next().map(|l| l.context)
     };
-    let kubernetes = choose_kube(CODE, a.kubernetes.as_ref(), panel.kubernetes.as_deref(), cluster_context)?;
+    let account_profile = || {
+        let (layer, id) = (r.knowledge.clone()?, panel.host_id.clone()?);
+        let account = r.systems.as_ref()?.host(&id)?;
+        layer.linked_profiles_of(&account).into_iter().next().map(|l| l.profile)
+    };
+    // The person's own choice of a way wins over the entry's; two ways the person gave are refused.
+    if a.aws_ssm.is_some() && (a.kubernetes.is_some() || a.via.as_deref().is_some_and(|v| !v.trim().is_empty())) {
+        return Err(error(CODE, "bad_aws_ssm", "A panel is reached through one way only: an SSH host, a Kubernetes cluster or AWS Session Manager."));
+    }
+    let aws_ssm = choose_ssm(CODE, a.aws_ssm.as_ref(), if a.kubernetes.is_some() { None } else { panel.aws_ssm.as_deref() }, account_profile)?;
+    let kubernetes = if aws_ssm.is_some() { None } else { choose_kube(CODE, a.kubernetes.as_ref(), panel.kubernetes.as_deref(), cluster_context)? };
     // A forward replaces the entry's SSH host: the two are two ways to a panel, and the person chose this one.
-    let via = if kubernetes.is_some() {
+    let via = if aws_ssm.is_some() {
+        None
+    } else if kubernetes.is_some() {
         if a.via.as_deref().is_some_and(|v| !v.trim().is_empty()) {
             return Err(error(CODE, "bad_kubernetes", "A panel is reached either through an SSH host or through a Kubernetes cluster, not both."));
         }
@@ -256,12 +323,12 @@ pub async fn user_web_open(services: &Arc<Services>, link: Option<u64>, a: UserW
     let attempt = started.attempt.clone();
     // A forwarded panel's way in goes on the cluster's record (the knowledge layer finds it from the session), never on a
     // host at the typed address.
-    let typed = (panel.host_id.is_none() && kubernetes.is_none()).then(|| panel.url.clone());
+    let typed = (panel.host_id.is_none() && kubernetes.is_none() && aws_ssm.is_none()).then(|| panel.url.clone());
     let label = a.label.clone().filter(|l| !l.trim().is_empty()).or(panel.label);
     let opened = r
         .web
         .mgr
-        .open_person(PersonOpen { url: panel.url, by: services.user_label(), host_id: panel.host_id, entry: panel.entry, label, attempt: attempt.clone(), via, kubernetes })
+        .open_person(PersonOpen { url: panel.url, by: services.user_label(), host_id: panel.host_id, entry: panel.entry, label, attempt: attempt.clone(), via, kubernetes, aws_ssm })
         .await
         .map_err(|f| crate::attempts::open_failed(&started, CODE, f.kind, &f.message))?;
     if attempt.is_cancelled() {
@@ -360,6 +427,23 @@ mod tests {
         let both = UserKube { pod: Some("p".into()), ..given.clone() };
         assert_eq!(choose_kube(c, Some(&both), None, || Some("x".into())).unwrap_err().data["kind"], "bad_kubernetes");
         assert_eq!(choose_kube(c, None, Some("shop/deployment/x:80"), || Some("x".into())).unwrap_err().data["kind"], "bad_kubernetes");
+    }
+
+    #[test]
+    fn the_ssm_forward_is_the_persons_or_the_entrys_with_a_linked_profile() {
+        let c = "user_web_open_failed";
+        let given = UserSsm { profile: None, target: "i-0123456789abcdef0".into(), port: 8080, remote_host: None };
+        assert_eq!(choose_ssm(c, None, None, || None).unwrap(), None, "no forward without one");
+        let s = choose_ssm(c, Some(&given), Some("i-0123456789abcdef1:80"), || Some("shop-sso".into())).unwrap().unwrap();
+        assert_eq!((s.profile.as_str(), s.remote()), ("shop-sso", "i-0123456789abcdef0:8080".to_string()), "the person's forward, the account's profile");
+        let s = choose_ssm(c, None, Some("i-0123456789abcdef0/internal-lb.example.test:443"), || Some("shop-sso".into())).unwrap().unwrap();
+        assert_eq!((s.remote_host.as_deref(), s.port), (Some("internal-lb.example.test"), 443), "the entry's forward when the person gave none");
+        let named = UserSsm { profile: Some("other".into()), ..given.clone() };
+        assert_eq!(choose_ssm(c, Some(&named), None, || None).unwrap().unwrap().profile, "other");
+        assert_eq!(choose_ssm(c, Some(&given), None, || None).unwrap_err().data["kind"], "no_profile");
+        let zero = UserSsm { port: 0, ..given.clone() };
+        assert_eq!(choose_ssm(c, Some(&zero), None, || Some("x".into())).unwrap_err().data["kind"], "bad_aws_ssm");
+        assert_eq!(choose_ssm(c, None, Some("host.example.test:80"), || Some("x".into())).unwrap_err().data["kind"], "bad_aws_ssm");
     }
 
     #[test]

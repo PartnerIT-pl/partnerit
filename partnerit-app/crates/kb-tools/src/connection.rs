@@ -56,6 +56,7 @@ impl KnowledgeLayer {
             domain: c.domain.clone(),
             via: c.via.clone(),
             kubernetes: c.kubernetes.clone(),
+            aws_ssm: c.aws_ssm.clone(),
             core,
             command: format!("connected to {target}{from}"),
         };

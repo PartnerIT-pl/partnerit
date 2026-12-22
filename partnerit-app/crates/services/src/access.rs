@@ -397,6 +397,7 @@ mod tests {
             domain: None,
             via: None,
             kubernetes: None,
+            aws_ssm: None,
             core: "alice@jump-example (core-aaaa)".into(),
             command: "connected to web01.example.test from jump-example".into(),
         }

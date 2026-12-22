@@ -51,6 +51,7 @@ mod hook;
 pub mod kube;
 pub mod kube_check;
 pub mod kube_forward;
+pub mod ssm_forward;
 mod layer;
 mod reader;
 pub mod local;
@@ -74,6 +75,7 @@ pub use aws::{AwsSetup, LinkedAccountSystem, LinkedProfile, ProfileView, Profile
 pub use aws_check::{AccountReport, AccountRequest, ClusterAccount, LinkedAccount, ProfileCheck, ProfileLink};
 pub use kube::{Asker, CommandRun, ContextView, Contexts, KubeSetup, LinkedContext, LinkedSystem};
 pub use kube_forward::{ForwardBy, ForwardRequest, ForwardTarget, PortForward};
+pub use ssm_forward::{SsmForward, SsmRequest};
 pub use kube_check::{ClusterReport, ClusterRequest, ContextCheck, Decision, LinkRequest, Linked, Undecided};
 pub use reader::LaunchScopes;
 pub use layer::{KnowledgeLayer, NewHostCallback, NewSystemCallback, Options};

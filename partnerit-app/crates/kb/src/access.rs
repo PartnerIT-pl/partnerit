@@ -41,7 +41,7 @@ pub const ACCESS_PREFIX: &str = "access.";
 pub const ACCESS_PROTOCOLS: [&str; 4] = ["ssh", "rdp", "vnc", "web"];
 
 /// The fields of an entry, in the order the view lists them.
-pub const ACCESS_FIELDS: [&str; 13] = ["address", "port", "display", "url", "product", "label", "account", "domain", "via", "kubernetes", "reached_from", "last_used", "retired"];
+pub const ACCESS_FIELDS: [&str; 14] = ["address", "port", "display", "url", "product", "label", "account", "domain", "via", "kubernetes", "aws_ssm", "reached_from", "last_used", "retired"];
 
 /// The protocols whose entries are bindings (see the module).
 pub const BINDING_PROTOCOLS: [&str; 2] = ["k8s", "cloud"];
@@ -77,6 +77,36 @@ pub fn valid_kubernetes_forward(s: &str) -> bool {
         (Some(ns), Some("service" | "pod"), Some(name), None) => port_ok && valid_kubernetes_namespace(ns) && valid_kubernetes_name(name),
         _ => false,
     }
+}
+
+/// The identifier of an EC2 instance (`i-` and 8 or 17 hexadecimal digits) or of a hybrid managed node of Systems Manager
+/// (`mi-` and 17), as Session Manager takes it for `--target` (job-m9st).
+pub fn valid_aws_instance_id(s: &str) -> bool {
+    let hex = |t: &str| t.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    match (s.strip_prefix("i-"), s.strip_prefix("mi-")) {
+        (Some(t), _) => (t.len() == 8 || t.len() == 17) && hex(t),
+        (_, Some(t)) => t.len() == 17 && hex(t),
+        _ => false,
+    }
+}
+
+/// The host a Session Manager port forward connects to from the instance (`AWS-StartPortForwardingSessionToRemoteHost`'s
+/// `host`): a DNS name or an IPv4 address, at most 253 characters. No IPv6 address: the parameter is one text and the
+/// form of an IPv6 address in it is not documented, so it is not offered.
+pub fn valid_aws_remote_host(s: &str) -> bool {
+    (1..=253).contains(&s.len()) && !s.starts_with('-') && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+}
+
+/// `<instance>:<port>` or `<instance>/<host>:<port>`: the `aws_ssm` field of a web entry (job-m9st), what the core forwards
+/// to through Session Manager.
+pub fn valid_aws_ssm_forward(s: &str) -> bool {
+    let Some((path, port)) = s.rsplit_once(':') else { return false };
+    let port_ok = !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u32>().is_ok_and(|p| (1..=65535).contains(&p));
+    port_ok
+        && match path.split_once('/') {
+            Some((target, host)) => valid_aws_instance_id(target) && valid_aws_remote_host(host),
+            None => valid_aws_instance_id(path),
+        }
 }
 
 pub fn is_binding_protocol(protocol: &str) -> bool {
@@ -356,7 +386,7 @@ pub(crate) fn check_fact(key: &str, value: &Value, writer: Writer) -> Result<Opt
         // A web panel behind an SSH host has `via` too (job-vygv): before, only a VNC entry had one, so the way in of a
         // tunnelled web session lost its SSH end.
         ("via", _) if protocol != "vnc" && protocol != "web" => return denied("only a vnc or web entry has this field"),
-        ("kubernetes", _) if protocol != "web" => return denied("only a web entry has this field"),
+        ("kubernetes" | "aws_ssm", _) if protocol != "web" => return denied("only a web entry has this field"),
         ("domain", _) if protocol != "rdp" => return denied("only an rdp entry has a domain"),
         _ => {}
     }
@@ -411,6 +441,13 @@ pub(crate) fn check_fact(key: &str, value: &Value, writer: Writer) -> Result<Opt
             let t = text_of(key, value)?;
             if !valid_kubernetes_forward(&t) {
                 return Err(invalid("access value", key, "must be <namespace>/service/<name>:<port> or <namespace>/pod/<name>:<port>"));
+            }
+            Value::Text(t)
+        }
+        "aws_ssm" => {
+            let t = text_of(key, value)?;
+            if !valid_aws_ssm_forward(&t) {
+                return Err(invalid("access value", key, "must be <instance id>:<port> or <instance id>/<host>:<port>"));
             }
             Value::Text(t)
         }
@@ -611,6 +648,11 @@ pub struct AccessEntry {
     /// cluster, so it is not part of the entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kubernetes: Option<String>,
+    /// A web panel on a private AWS host (job-m9st), on the account's record: what the core forwards to through Session
+    /// Manager, `<instance id>:<port>` or `<instance id>/<host>:<port>`. The profile is this core's binding of the account,
+    /// so it is not part of the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aws_ssm: Option<String>,
     /// The cores that connected through this entry: `<account>@<computer> (<instance>)`.
     pub reached_from: Vec<String>,
     /// The day of the newest successful login through this entry (`YYYY-MM-DD`).
@@ -788,6 +830,7 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
             domain: text("domain"),
             via: text("via"),
             kubernetes: text("kubernetes"),
+            aws_ssm: text("aws_ssm"),
             reached_from,
             last_used: text("last_used"),
             retired,

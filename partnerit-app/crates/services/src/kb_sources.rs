@@ -215,6 +215,14 @@ impl SessionSource for WebSource {
                 None => FarEnd::Unknown { reason: "the cluster of its port-forward is not known".into() },
             });
         }
+        // Through the core's Session Manager forward (`aws_ssm`, job-m9st) the panel's instance is a resource of the
+        // account its profile reaches: the account's record is the session's host.
+        if let Some(t) = tunnel.as_ref().filter(|t| t.kind == "aws_ssm") {
+            return Some(match &t.record {
+                Some(record) => FarEnd::Record { record: record.clone(), what: format!("the AWS account of the profile {:?} (the page {} is forwarded to {} through Session Manager)", t.through, s.origin, t.remote) },
+                None => FarEnd::Unknown { reason: "the account of its Session Manager forward is not known".into() },
+            });
+        }
         Some(web_far_end_via(&s.origin, tunnel.as_ref().map(|t| (t.through.as_str(), t.remote.as_str(), t.host_fingerprints.as_slice()))))
     }
 
@@ -231,6 +239,8 @@ impl SessionSource for WebSource {
         // Through the core's port-forward (job-kps7) the way in is what it forwards to, on the cluster's record.
         Some(match s.tunnel {
             Some(t) if t.kind == "kubernetes" => Connection { url: Some(s.origin), kubernetes: Some(t.remote), ..Connection::default() },
+            // job-m9st: what the Session Manager forward reaches, on the account's record.
+            Some(t) if t.kind == "aws_ssm" => Connection { url: Some(s.origin), aws_ssm: Some(t.remote), ..Connection::default() },
             t => Connection { url: Some(s.origin), via: t.map(|t| t.via), ..Connection::default() },
         })
     }

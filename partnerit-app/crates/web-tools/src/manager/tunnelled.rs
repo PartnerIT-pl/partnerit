@@ -26,7 +26,7 @@
 //! - The certificate the person is asked about is read through the same tunnel (`partnerit_web::tls`).
 
 use super::*;
-use crate::tunnel::{forward_destination, KubeTunnels, Tunnel, Tunnels, WebKube, WebThrough, WebVia};
+use crate::tunnel::{forward_destination, KubeTunnels, SsmTunnels, Tunnel, Tunnels, WebKube, WebSsm, WebThrough, WebVia};
 use partnerit_web::proxy::{Credential, LocalProxy, OpenError, Opener as ProxyOpener, Upstream};
 use partnerit_web::route::{url_authority, LocalEnd, Route, Routes};
 
@@ -54,6 +54,7 @@ impl SessionTunnel {
         let tunnelled: Vec<String> = self.routes.iter().map(|r| if r.host.contains(':') { format!("[{}]:{}", r.host, r.port) } else { format!("{}:{}", r.host, r.port) }).collect();
         match self.tunnel.kind() {
             "kubernetes" => json!({"kind": "kubernetes", "context": self.tunnel.through(), "forward": self.tunnel.remote(), "tunnelled": tunnelled}),
+            "aws_ssm" => json!({"kind": "aws_ssm", "profile": self.tunnel.through(), "forward": self.tunnel.remote(), "tunnelled": tunnelled}),
             kind => json!({"kind": kind, "via": self.tunnel.through(), "remote": self.tunnel.remote(), "tunnelled": tunnelled}),
         }
     }
@@ -62,6 +63,7 @@ impl SessionTunnel {
     pub(crate) fn label(&self) -> String {
         match self.tunnel.kind() {
             "kubernetes" => format!("the kubectl port-forward to {} with the context {:?}, run by the core", self.tunnel.remote(), self.tunnel.through()),
+            "aws_ssm" => format!("the Session Manager port forward to {} with the AWS profile {:?}, run by the core", self.tunnel.remote(), self.tunnel.through()),
             _ => format!("the SSH tunnel through {}", self.tunnel.through()),
         }
     }
@@ -78,26 +80,26 @@ impl SessionTunnel {
 /// What a session's tunnel connects, for a reader outside the web tools (the knowledge base, the workspace gate).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TunnelView {
-    /// `ssh` or `kubernetes`.
+    /// `ssh`, `kubernetes` or `aws_ssm` (job-m9st).
     pub kind: &'static str,
-    /// `account@host:port` of the SSH end; the context's name for `kubernetes`.
+    /// `account@host:port` of the SSH end; the context's name for `kubernetes`; the AWS profile for `aws_ssm`.
     pub through: String,
-    /// The panel's `host:port` as the SSH host sees it; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`.
+    /// The panel's `host:port` as the SSH host sees it; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`; `<instance>[/<host>]:<port>` for `aws_ssm`.
     pub remote: String,
     /// The host-key fingerprints `ssh` accepted, as printed (`SHA256:<digest> (<algorithm>)`); empty for `kubernetes`.
     pub host_fingerprints: Vec<String>,
-    /// The cluster record a `kubernetes` tunnel's context reaches.
+    /// The cluster record a `kubernetes` tunnel's context reaches; the account record of an `aws_ssm` tunnel's profile.
     pub record: Option<String>,
 }
 
 /// A session's tunnel as the sessions panel lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TunnelInfo {
-    /// `ssh` or `kubernetes`.
+    /// `ssh`, `kubernetes` or `aws_ssm` (job-m9st).
     pub kind: &'static str,
-    /// `account@host:port` of the SSH end; the context's name for `kubernetes`.
+    /// `account@host:port` of the SSH end; the context's name for `kubernetes`; the AWS profile for `aws_ssm`.
     pub via: String,
-    /// The panel's `host:port` as the SSH host sees it; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`.
+    /// The panel's `host:port` as the SSH host sees it; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`; `<instance>[/<host>]:<port>` for `aws_ssm`.
     pub remote: String,
     /// The local end: `127.0.0.1:<port>`, or the path of a Unix socket.
     pub local: String,
@@ -179,12 +181,42 @@ impl WebManager {
         self.kube_tunnels.set(tunnels).is_ok()
     }
 
+    /// Connects the knowledge layer that opens the Session Manager port forwards of `aws_ssm` (job-m9st). Without it
+    /// `aws_ssm` is refused.
+    pub fn set_ssm_tunnels(&self, tunnels: Arc<dyn SsmTunnels>) -> bool {
+        self.ssm_tunnels.set(tunnels).is_ok()
+    }
+
     /// Opens the tunnel of `through` for the page `url` of the session `name`.
     pub(crate) async fn open_tunnel(&self, opener: &Opener<'_>, url: &str, name: &str, through: &WebThrough) -> Result<Arc<SessionTunnel>, Fail> {
         match through {
             WebThrough::Ssh(v) => self.open_ssh_tunnel(opener, url, name, v).await,
             WebThrough::Kubernetes(k) => self.open_kube_tunnel(opener, url, name, k).await,
+            WebThrough::AwsSsm(s) => self.open_ssm_tunnel(opener, url, name, s).await,
         }
+    }
+
+    /// The Session Manager port forward of `aws_ssm` for the page `url` (job-m9st): only the URL's own `host:port` goes to
+    /// it, so the browser keeps the panel's real name (an internal load balancer's or the instance's private DNS name) for
+    /// TLS, `Host` and cookies.
+    async fn open_ssm_tunnel(&self, opener: &Opener<'_>, url: &str, name: &str, ssm: &WebSsm) -> Result<Arc<SessionTunnel>, Fail> {
+        let tunnels = self.ssm_tunnels.get().ok_or_else(|| {
+            Fail::new(code::NOT_AVAILABLE, "no_tunnel", "Session Manager port forwards are not available in this application (no knowledge layer or no AWS setup on this core), so `aws_ssm` cannot be used. Nothing was opened. Tell the user; do not run aws ssm start-session yourself.")
+        })?;
+        let (url_host, url_port) = url_authority(url).ok_or_else(|| Fail::usage(format!("`url` '{}' names no host and port to forward. Nothing was opened. Give the full address.", shown(&origin_and_path(url)))))?;
+        let opened = match opener {
+            Opener::Agent(who) => tunnels.open(who, ssm, name).await,
+            Opener::Person(p) => tunnels.open_for_person(ssm, name, &p.attempt).await,
+        };
+        let t: Arc<dyn Tunnel> = match opened {
+            Ok(t) => Arc::from(t),
+            Err(f) => {
+                let message = format!("The web page {} was not opened: the Session Manager port forward to {} failed.\n{}", origin_and_path(url), ssm.remote(), f.message);
+                return Err(Fail { message, ..f });
+            }
+        };
+        let routes = Routes::new(vec![Route { host: url_host, port: url_port, end: t.local_end() }]);
+        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new() }))
     }
 
     /// The `kubectl port-forward` of `kubernetes` for the page `url`: only the URL's own `host:port` goes to it, so the
@@ -275,7 +307,11 @@ impl WebManager {
         tokio::select! {
             r = s.web.wait_ended() => r,
             why = t.tunnel.wait_ended() => {
-                let what = if t.tunnel.kind() == "kubernetes" { "the kubectl port-forward" } else { "the SSH tunnel" };
+                let what = match t.tunnel.kind() {
+                    "kubernetes" => "the kubectl port-forward",
+                    "aws_ssm" => "the Session Manager port forward",
+                    _ => "the SSH tunnel",
+                };
                 s.end_note.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(|| format!("{what} ended: {why}"));
                 let _ = s.web.close().await;
                 s.web.wait_ended().await

@@ -265,7 +265,7 @@ async fn run(c: Cluster) {
     let (text, is_error) = call("tmux_web_open", json!({"url": URL, "purpose": "read the cluster's dashboard", "name": "ai-grafana", "kubernetes": {"context": "nope", "namespace": "monitoring", "service": "grafana", "port": 3000}})).await;
     assert!(is_error && text.contains("Nothing was opened") && text.contains("kb_targets"), "{text}");
     let (text, is_error) = call("tmux_web_open", json!({"url": URL, "purpose": "x", "kubernetes": kube, "via": {"target": "tester@bastion.example.test"}})).await;
-    assert!(is_error && text.contains("`via` and `kubernetes`"), "{text}");
+    assert!(is_error && text.contains("`via`, `kubernetes` and `aws_ssm`"), "{text}");
     let (text, is_error) = call("tmux_web_open", json!({"url": URL, "purpose": "x", "kubernetes": {"context": "k3s-demo", "namespace": "-n", "service": "grafana", "port": 3000}})).await;
     assert!(is_error && text.contains("namespace"), "{text}");
     assert!(web.mgr.list().is_empty() && fx.audit_records("kube_forward_opened").is_empty(), "nothing was opened");

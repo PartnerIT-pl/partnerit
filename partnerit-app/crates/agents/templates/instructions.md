@@ -11,7 +11,8 @@ whether this session is guarded.
   `sshpass` from your shell, not even through `bash -c`, `env`, a variable or an absolute path. This includes an SSH
   tunnel (`ssh -L`) to reach a web panel: give `via` to `tmux_web_open` instead. Likewise, to reach a web panel that
   is reachable only inside a Kubernetes cluster, give `kubernetes` to `tmux_web_open`; do not run
-  `kubectl port-forward` in your shell.
+  `kubectl port-forward` in your shell. For a web panel on a private AWS host reachable only through Session
+  Manager, give `aws_ssm` to `tmux_web_open`; never run `aws ssm start-session` yourself.
 - **Terminal and remote-desktop drivers.** The application's tools replace the `tmux` and `win-rdp` skills, also when
   the user's own skills, plugins or MCP servers offer them in this session. Do not run `tmux.sh`, `rdp.sh` or
   `partnerit-core`.
@@ -178,6 +179,19 @@ build of the application; do not use another browser.
    ingress host (for example `https://grafana.shop.example/`), or the service's DNS name
    (`http://grafana.monitoring.svc:3000/`). The page keeps that name; only that host and port go to the forward.
    Do not run `kubectl port-forward` in your own shell for this. The forward closes with the session.
+   When the panel is on a private AWS host reachable only through Session Manager (an instance in a private subnet,
+   or a host such an instance reaches, like an internal load balancer), give `aws_ssm`:
+   `{"profile": "<linked AWS profile>", "target": "<instance id i-...>", "port": <port>}`, and add
+   `"remote_host": "<host>"` when the panel is not on the instance itself but on a host it reaches. The core runs and
+   supervises the Session Manager port forward with that profile, under the same rules as your aws commands: the
+   profile must be linked to an account (`kb_targets` lists the linked ones, `kb_add_cloud_account` links one, or ask
+   the user), and an account outside your workspace is asked of the user. The instance must be a managed node of
+   Session Manager; find it in the knowledge base (`kb_system` for the system lists the account's resources) or with a
+   read-only `aws ec2 describe-instances` or `aws ssm describe-instance-information` (start it with the profile's
+   `use`). Give `url` with the panel's real name (for example `https://internal-panel.shop.example/`); the page keeps
+   that name, and only that host and port go to the forward. When the SSO login of the profile has expired, the call is
+   refused with the command the user runs: ask the user, never log in yourself. Never run `aws ssm start-session` or
+   another port forward in your own shell for this. The forward closes with the session.
 2. Work in a loop: `tmux_web_snapshot` reads the page as text with a reference (`[ref=e12]`) for each element; act on
    an element by its reference (`tmux_web_click`, `tmux_web_type`, `tmux_web_select`, `tmux_web_key`); take a snapshot
    again. References belong to the last snapshot of this conversation and are void once the page changes. Prefer the

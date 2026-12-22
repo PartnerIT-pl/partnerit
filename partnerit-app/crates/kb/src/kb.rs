@@ -138,6 +138,10 @@ pub struct ConnectionInput {
     pub via: Option<String>,
     /// What a web panel inside a Kubernetes cluster is forwarded to (`<namespace>/service/<name>:<port>`), job-kps7.
     pub kubernetes: Option<String>,
+    /// What a web panel on a private AWS host is forwarded to through Session Manager (`<instance id>:<port>` or
+    /// `<instance id>/<host>:<port>`), job-m9st.
+    #[serde(default)]
+    pub aws_ssm: Option<String>,
     /// The core that connected: `<account>@<computer> (<instance>)`.
     pub core: String,
     /// What the fact's command field says, for example `connected to web01:2222 from jump-01`.

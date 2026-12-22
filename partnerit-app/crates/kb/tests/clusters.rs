@@ -233,7 +233,7 @@ fn nothing_secret_enters_through_the_fields_of_a_binding() {
     assert!(check_person_fact(&key("k8s", "state"), &Value::text("ok")).is_err());
     assert_eq!(check_person_fact(&key("cloud", "label"), &Value::text("main account")).unwrap(), Value::text("main account"));
     // A login is no check.
-    let login = ConnectionInput { protocol: "k8s".into(), id: None, address: Some("api.example.test".into()), port: Some(6443), display: None, url: None, account: None, domain: None, via: None, kubernetes: None, core: CORE.into(), command: "x".into() };
+    let login = ConnectionInput { protocol: "k8s".into(), id: None, address: Some("api.example.test".into()), port: Some(6443), display: None, url: None, account: None, domain: None, via: None, kubernetes: None, aws_ssm: None, core: CORE.into(), command: "x".into() };
     assert!(kb.record_connection(HOST_A, &login, None).is_err());
 
     // The same form is asked of what another core's check sent.
