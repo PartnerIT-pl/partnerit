@@ -9,11 +9,14 @@
 //!
 //! - **Browsers** by program name (the last path component, case-insensitive, `.exe` and a macOS bundle's spaces
 //!   normalised: `Google Chrome` is `google-chrome`): Chromium, Chrome, Edge, Brave, Firefox, Safari, Vivaldi, Opera
-//!   and a few others, and the system's "default browser" commands (`sensible-browser`, `x-www-browser`).
-//! - **Browser automation** by program name (`playwright`, `puppeteer`, `chromedriver`, `geckodriver`,
-//!   `msedgedriver`, `webdriver`, `selenium*`, `agent-browser`, `browser-use`, ...), through package runners (`npx`,
-//!   `pnpm dlx`, `yarn dlx`, `npm exec`, `bunx`, `uvx`, `pipx run`, `uv run`, `poetry run`) and as Python modules
-//!   (`python -m playwright`).
+//!   and a few others, each as it is or with a release channel (`-stable`, `-beta`, `-esr`, ...), and the system's
+//!   "default browser" commands (`sensible-browser`, `x-www-browser`).
+//! - **Browser automation** by exact program name (`playwright`, `puppeteer`, `chromedriver`, `geckodriver`,
+//!   `msedgedriver`, `selenium-server`, `webdriver-manager`, `agent-browser`, `browser-use`, ...), through package
+//!   runners (`npx`, `pnpm dlx`, `yarn dlx`, `npm exec`, `bunx`, `uvx`, `pipx run`, `uv run`, `poetry run`) with the
+//!   packages of those tools (`@playwright/mcp`, `puppeteer-core`, `selenium-webdriver`, ...), and as Python modules
+//!   (`python -m playwright`). A name that only resembles one (`firefox-notes`, `selenium-tests.sh`,
+//!   `eslint-plugin-playwright`) is not a browser (owner's decision of 2026-12-22, job-wjc).
 //! - **A debugging port or pipe** on any command: a word that is exactly `--remote-debugging-port[=N]`,
 //!   `--remote-debugging-pipe`, `--remote-debugging-address[=A]`, or Firefox's `--marionette` /
 //!   `--start-debugger-server`.
@@ -36,12 +39,24 @@
 //! (`node test.js` that requires Puppeteer, `python -c "..."`), or inside a container (`docker run` of a browser
 //! image). The guards protect against mistakes, not against an agent set on getting around them.
 
-/// Browsers, by exact normalised name.
+/// Browsers, by normalised name. A name counts as it is or with a release channel after it ([`CHANNELS`]:
+/// `google-chrome-stable`, `firefox-esr`, `brave-browser-nightly`, `firefox-developer-edition`). Owner's decision of
+/// 2026-12-22 (job-wjc): only browsers themselves are refused, not every program whose name starts like one
+/// (`firefox-notes`, `brave-new-world.sh` stay allowed).
 const BROWSERS: &[&str] = &[
     "chrome",
     "chrome-headless-shell",
     "headless_shell",
+    "chromium",
+    "chromium-browser",
+    "chromium-freeworld",
+    "google-chrome",
     "msedge",
+    "microsoft-edge",
+    "brave",
+    "brave-browser",
+    "firefox",
+    "vivaldi",
     "safari",
     "opera",
     "librewolf",
@@ -53,11 +68,13 @@ const BROWSERS: &[&str] = &[
     "gnome-www-browser",
 ];
 
-/// Browsers, by normalised name prefix (`google-chrome-stable`, `microsoft-edge-beta`, `brave-browser`,
-/// `firefox-esr`, `chromium-browser`).
-const BROWSER_PREFIXES: &[&str] = &["chromium", "google-chrome", "microsoft-edge", "brave", "firefox", "vivaldi"];
+/// Release channels and builds that may follow a browser's name.
+const CHANNELS: &[&str] =
+    &["stable", "beta", "dev", "unstable", "canary", "nightly", "esr", "snapshot", "developer-edition", "for-testing", "technology-preview", "bin", "gx"];
 
-/// Browser automation: a program or package whose normalised name contains one of these.
+/// Browser automation programs, by normalised name. A name counts as it is or followed by `-` and a version
+/// (`selenium-server-4.20.0` of `java -jar`). Owner's decision of 2026-12-22 (job-wjc): exact tools, not every name
+/// that contains `selenium`, `webdriver` or `playwright` (`selenium-tests.sh`, `webdriver-check` stay allowed).
 const AUTOMATION: &[&str] = &[
     "playwright",
     "puppeteer",
@@ -66,14 +83,36 @@ const AUTOMATION: &[&str] = &[
     "msedgedriver",
     "safaridriver",
     "operadriver",
-    "webdriver",
-    "selenium",
+    "selenium-server",
+    "selenium-standalone",
+    "selenium-manager",
+    "seleniumbase",
+    "sbase",
+    "webdriver-manager",
+    "wdio",
     "agent-browser",
     "browser-use",
     "browser_use",
-    "chrome-devtools",
-    "browserbase",
+    "chrome-devtools-mcp",
 ];
+
+/// Packages a package runner may start that drive a browser, by exact name (without a version), besides the programs
+/// of [`AUTOMATION`] and the browsers.
+const AUTOMATION_PACKAGES: &[&str] = &[
+    "playwright-core",
+    "playwright-chromium",
+    "playwright-firefox",
+    "playwright-webkit",
+    "puppeteer-core",
+    "selenium-webdriver",
+    "webdriverio",
+    "chrome-remote-interface",
+    "chrome-launcher",
+    "@modelcontextprotocol/server-puppeteer",
+];
+
+/// Package scopes whose every package is browser automation.
+const AUTOMATION_SCOPES: &[&str] = &["@playwright/", "@puppeteer/", "@wdio/", "@browserbasehq/"];
 
 /// Python modules that start a browser or drive one (`python -m <module>`).
 const PYTHON_MODULES: &[&str] = &["playwright", "selenium", "browser_use", "pyppeteer", "undetected_chromedriver", "seleniumbase", "helium"];
@@ -100,11 +139,19 @@ fn normalise(word: &str) -> String {
 }
 
 fn is_browser(name: &str) -> bool {
-    BROWSERS.contains(&name) || BROWSER_PREFIXES.iter().any(|p| name.starts_with(p))
+    BROWSERS.iter().any(|b| match name.strip_prefix(b) {
+        Some("") => true,
+        Some(rest) => rest.strip_prefix('-').is_some_and(|c| CHANNELS.contains(&c)),
+        None => false,
+    })
 }
 
 fn is_automation(name: &str) -> bool {
-    AUTOMATION.iter().any(|a| name.contains(a))
+    AUTOMATION.iter().any(|a| match name.strip_prefix(a) {
+        Some("") => true,
+        Some(rest) => rest.strip_prefix('-').is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit())),
+        None => false,
+    })
 }
 
 /// A package spec of a package runner (`@playwright/mcp@latest`, `playwright@1.50`, `chrome-devtools-mcp`): whether it
@@ -117,7 +164,10 @@ fn automation_package(spec: &str) -> bool {
         Some(i) if i > 0 => &s[..i],
         _ => s,
     };
-    is_automation(name) || name.split('/').any(|part| is_browser(part) || part.contains("chrome") || part.contains("chromium") || part.contains("firefox"))
+    is_automation(name)
+        || AUTOMATION_PACKAGES.contains(&name)
+        || AUTOMATION_SCOPES.iter().any(|scope| name.starts_with(scope))
+        || name.rsplit('/').next().is_some_and(is_browser)
 }
 
 /// Is `word` exactly a debugging option of a browser?
@@ -346,7 +396,7 @@ fn opener(name: &str, args: &[&str]) -> Option<String> {
             if matches!(*a, "-a" | "-b") {
                 if let Some(app) = args.get(k + 1) {
                     let app = normalise(app);
-                    if is_browser(&app) || app.contains("chrome") || app.contains("firefox") || app.contains("safari") || app.contains("edge") {
+                    if is_browser(&app) {
                         return Some(format!("open -a {app}"));
                     }
                 }
@@ -402,6 +452,10 @@ mod tests {
         assert!(!automation_package("eslint"));
         assert!(!automation_package("@scope/tool@2"));
         assert!(!automation_package("chromatic"));
+        assert!(automation_package("puppeteer-core@22"));
+        assert!(automation_package("@wdio/cli"));
+        assert!(!automation_package("eslint-plugin-playwright"));
+        assert!(!automation_package("chrome-aws-lambda-layer-docs"));
     }
 
     #[test]
@@ -416,5 +470,17 @@ mod tests {
         assert_eq!(hit("npx eslint tests/playwright.config.ts"), None);
         assert_eq!(hit("npm install playwright"), None);
         assert_eq!(hit("python -m pip install playwright"), None);
+    }
+
+    /// job-wjc: browsers and automation tools themselves, not names that resemble them.
+    #[test]
+    fn only_the_tools_themselves() {
+        for name in ["firefox-esr", "firefox-developer-edition", "google-chrome-canary", "brave-browser-nightly", "microsoft-edge-beta", "opera-gx"] {
+            assert_eq!(hit(name).as_deref(), Some(name));
+        }
+        assert_eq!(hit("java -jar selenium-server-4.20.0.jar standalone").as_deref(), Some("java -jar selenium-server-4.20.0"));
+        for line in ["./firefox-notes", "brave-new-world.sh", "./selenium-tests.sh", "webdriver-check", "chromium-build-helper", "npx eslint-plugin-playwright", "open -a Edgeview x"] {
+            assert_eq!(hit(line), None, "{line}");
+        }
     }
 }

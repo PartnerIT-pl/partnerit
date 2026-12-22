@@ -573,7 +573,9 @@ the servers of its `.mcp.json` are switched off unless you enable them yourself,
 as not guarded). Broad permissions and `bypassPermissions` mode do not weaken the guards.
 
 The agent's own shell may not reach around PartnerIT's browser: browsers, browser automation, DevTools ports and
-opening a web address in your browser are refused; `curl` and `wget` stay allowed.
+opening a web address in your browser are refused; `curl` and `wget` stay allowed. Browsers and automation tools
+are recognised by their own program and package names (with release channels such as `firefox-esr`); a program only
+named like one, such as `./firefox-notes` or `selenium-tests`, runs.
 
 On each system the agents plan their work in its Beads issues: they read the open issues first, continue a matching
 one or create one, claim it, note progress and close it with what was done and how it was checked; what they leave

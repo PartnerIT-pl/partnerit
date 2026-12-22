@@ -112,6 +112,15 @@
     {"text": "cargo test -p partnerit-web", "allow": true},
 
     {"text": "$BROWSER https://example.org", "cannot_tell": true},
-    {"text": "bash ./start-browser.sh", "cannot_tell": true}
+    {"text": "bash ./start-browser.sh", "cannot_tell": true},
+    {"text": "firefox-developer-edition --headless", "deny": ["firefox-developer-edition"]},
+    {"text": "npx -y puppeteer-core", "deny": ["npx puppeteer-core"]},
+    {"text": "npx wdio run wdio.conf.js", "deny": ["npx wdio"]},
+    {"text": "./firefox-notes --today", "allow": true},
+    {"text": "brave-new-world --chapter 3", "allow": true},
+    {"text": "./selenium-tests --smoke", "allow": true},
+    {"text": "webdriver-check --all", "allow": true},
+    {"text": "npx eslint-plugin-playwright", "allow": true},
+    {"text": "chromium-build-helper fetch", "allow": true}
   ]
 }
