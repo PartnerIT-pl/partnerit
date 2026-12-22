@@ -36,6 +36,10 @@
 //! | `approval_*` | the approval gate's records (`partnerit-approvals`) | |
 //!
 //! What the user does while in control is not recorded, only the pause and the number of fields edited.
+//!
+//! A refused or failed tool call is also in the host's `tool_call_finished` record: its `outcome.code` is the refusal's
+//! kind (`paused`, `locked`, `held_by_other_conversation`, `person_session_open`, `session_ended`, `element_changed`, ...),
+//! the same word as the `error` field of the tool's result (`partnerit_desktop_tools::tool::done`).
 
 
 use partnerit_desktop_tools::Transport;

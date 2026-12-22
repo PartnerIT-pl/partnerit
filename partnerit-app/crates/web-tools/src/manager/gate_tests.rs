@@ -3,7 +3,8 @@
 //! A one-page HTTP server on 127.0.0.1 inside the test: two buttons, "Note" and "Delete", each appending its word to a
 //! line of the page, so the page itself records which clicks arrived and in which order. The test holds the session's
 //! action lock itself, as a long action of another call would, queues two clicks behind it (a plain one and the
-//! approved one of a held call) and lets them go. Inside the crate because the lock is private. Skips without a
+//! approved one of a held call) and lets them go. A third button renames "Note" to "Remove", a name the gate holds
+//! (job-4edi). Inside the crate because the lock is private. Skips without a
 //! Chromium-family browser, as `tests/web_tools.rs`.
 
 use super::*;
@@ -13,7 +14,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 const PAGE: &str = "<!doctype html><html><head><title>Gate order</title></head><body>\
-<button onclick=\"note('note')\">Note</button> <button onclick=\"note('delete')\">Delete</button>\
+<button id=\"n\" onclick=\"note(this.textContent.toLowerCase())\">Note</button> <button onclick=\"note('delete')\">Delete</button>\
+<button onclick=\"document.getElementById('n').textContent = 'Remove'\">Rename</button>\
 <p id=\"log\">clicked:</p>\
 <script>function note(w) { document.getElementById('log').textContent += ' ' + w; }</script></body></html>";
 
@@ -167,5 +169,34 @@ async fn an_approved_click_queued_first_is_done_with_nothing_between() {
     approved.await.unwrap().unwrap_or_else(|f| panic!("the approved click: {} {}", f.kind, f.message));
     plain.await.unwrap().unwrap_or_else(|f| panic!("the plain click: {} {}", f.kind, f.message));
     assert_eq!(fx.clicked().await, "delete note");
+    fx.m.end_all("test finished").await;
+}
+
+/// job-4edi: a plain click on "Note" waits for the session; meanwhile the page renames the button to "Remove", a name the
+/// gate holds. The click is described again under the lock and refused as changed: neither done unapproved nor recorded
+/// as a click on "Note". Before job-4edi the description was read only before the lock, so the click went through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_element_renamed_while_the_click_waits_is_not_clicked() {
+    let Some(fx) = fx().await else { return };
+    let note = fx.button("Note").await;
+    let rename = fx.button("Rename").await;
+    let s = fx.m.resolve(&fx.who, Some(&fx.name)).unwrap();
+    let long_action = s.action.lock().await;
+    let (m, who, r) = (fx.m.clone(), fx.who.clone(), note.clone());
+    let plain = tokio::spawn(async move { m.click(&who, None, &r, None).await });
+    settle().await;
+    // The page's own change, not an action of the tools (the test holds the lock).
+    s.web.click(&rename).await.unwrap();
+    drop(long_action);
+    let f = plain.await.unwrap().expect_err("the renamed button was clicked");
+    assert_eq!(f.kind, "element_changed", "{}", f.message);
+    assert!(f.message.contains("Remove"), "{}", f.message);
+    assert_eq!(fx.clicked().await, "", "the renamed button must not have been clicked");
+    let audit = std::fs::read_to_string(fx._dir.path().join("audit.jsonl")).unwrap();
+    assert!(!audit.contains("\"web_click\""), "a click was recorded");
+    // Called again, the click is held for the new name.
+    let removed = fx.button("Remove").await;
+    let f = fx.m.click(&fx.who, None, &removed, None).await.expect_err("held");
+    assert_eq!(f.kind, "held_for_approval", "{}", f.message);
     fx.m.end_all("test finished").await;
 }

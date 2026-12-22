@@ -288,6 +288,24 @@ pub struct SessionInfo {
     pub person: Option<person::PersonInfo>,
 }
 
+/// What a gated call read from the page before the action lock, to be read again under it (job-4edi,
+/// [`WebManager::gated`]).
+#[derive(Default)]
+struct Recheck<'a> {
+    /// The element by its reference, as described.
+    element: Option<(&'a str, &'a ElementInfo)>,
+    /// The focused element of a tab (a key without a reference), or none.
+    focused: Option<(&'a str, Option<&'a ElementInfo>)>,
+    /// The option of the element's list, by its index and label.
+    option: Option<(usize, &'a str)>,
+    /// The button a field submits its form through (Enter), or none.
+    submit: Option<(&'a str, Option<&'a ElementInfo>)>,
+    /// The open dialog of a tab: its kind and message.
+    dialog: Option<(&'a str, &'a str, &'a str)>,
+    /// Whether an element that became a password or one-time-code field counts as the same (`type` asks the user then).
+    secret_may_change: bool,
+}
+
 /// A held call through the gate.
 struct GateCall<'a> {
     tool: &'static str,
@@ -342,6 +360,7 @@ pub struct WebManager {
     /// Asks the person before an agent of a workspace works on a host of another one (`partnerit_tool_common::workspace`).
     workspace_gate: GateSlot,
     next_id: AtomicU64,
+    /// Keeps two opens of one session name apart until the session is listed (not through its first load, job-0nd).
     open_lock: tokio::sync::Mutex<()>,
     approvals: OnceLock<Arc<Approvals>>,
     /// The session's input count when each hold was made, by approval id.
@@ -766,17 +785,80 @@ impl WebManager {
 
     /// The gate of an action under the lock of [`WebManager::action_for_gate`]: the lock, the user's pause checked again
     /// after the wait, the gate, and the lock to hold through the action.
-    async fn gated<'a>(&self, s: &'a Arc<Session>, who: &ConversationId, call: &GateCall<'_>, block: Option<Block>, approval: Option<&str>) -> Result<tokio::sync::MutexGuard<'a, ()>, Fail> {
+    ///
+    /// What the call read from the page before the lock (the element, the option, the focused element, the dialog) is
+    /// read again under it and must be the same (`recheck`, job-4edi): another action, or the page itself, may have
+    /// changed it while this call waited, and then the gate's decision and the recorded description would be about
+    /// another element than the one acted on. The element is not described under the lock in the first place because
+    /// the gate's decision depends on it: a call the gate holds takes no lock, and a password field is handed to the
+    /// user without holding the session (see `action_for_gate`).
+    async fn gated<'a>(&self, s: &'a Arc<Session>, who: &ConversationId, call: &GateCall<'_>, block: Option<Block>, approval: Option<&str>, recheck: &Recheck<'_>) -> Result<tokio::sync::MutexGuard<'a, ()>, Fail> {
         let g = self.action_for_gate(s, &block, approval).await?;
         // The human may have taken control while this call waited.
         self.not_paused(s)?;
+        if g.is_some() {
+            // Before the gate, so an approval is not used up by a call that then does nothing.
+            self.recheck(s, recheck).await?;
+        }
         self.gate(s, who, call, block, approval).await?;
         // Only reached without a lock when the gate let a call through that `action_for_gate` expected it to hold,
         // which it does not do; taken here then, as before.
         match g {
             Some(g) => Ok(g),
-            None => self.action(s).await,
+            None => {
+                let g = self.action(s).await?;
+                self.recheck(s, recheck).await?;
+                Ok(g)
+            }
         }
+    }
+
+    /// Reads again under the action lock what a gated call read before it (job-4edi); see [`WebManager::gated`].
+    async fn recheck(&self, s: &Session, r: &Recheck<'_>) -> Result<(), Fail> {
+        let changed = |what: String| {
+            Fail::new(code::BUSY, "element_changed", format!(
+                "The page changed while this call waited for the session: {what}. Nothing was done, because the check of the call was about what the page showed before. Take a snapshot and call again."
+            ))
+            .with("session", json!(s.name()))
+        };
+        let same = |a: &ElementInfo, b: &ElementInfo| a.tab == b.tab && a.role == b.role && a.name == b.name && a.tag == b.tag && (r.secret_may_change || a.secret == b.secret);
+        if let Some((reference, seen)) = r.element {
+            let now = s.web.describe(reference).await.map_err(|e| self.fail(s, e))?;
+            if !same(seen, &now) {
+                return Err(changed(format!("the element {reference} was {} and is now {}", describe_el(seen), describe_el(&now))));
+            }
+        }
+        if let Some((tab, seen)) = r.focused {
+            let now = s.web.focused(tab).await.map_err(|e| self.fail(s, e))?;
+            let alike = match (seen, &now) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.reference == b.reference && same(a, b),
+                _ => false,
+            };
+            if !alike {
+                return Err(changed("another element has the focus".into()));
+            }
+        }
+        if let (Some((reference, _)), Some((index, label))) = (r.element, r.option) {
+            let info = s.web.select_options(reference).await.map_err(|e| self.fail(s, e))?;
+            if info.options.get(index).map(|o| o.label.as_str()) != Some(label) {
+                return Err(changed(format!("the list no longer has the option {} in its place", serde_json::to_string(label).unwrap_or_default())));
+            }
+        }
+        if let Some((field, seen)) = r.submit {
+            let now = s.web.default_button(field).await.ok().flatten();
+            if now.as_ref().map(|b| (&b.role, &b.name)) != seen.map(|b| (&b.role, &b.name)) {
+                return Err(changed("the button that submits the form is another one".into()));
+            }
+        }
+        if let Some((tab, kind, message)) = r.dialog {
+            match s.web.dialog(tab) {
+                Some(d) if d.kind == kind && d.message == message => {}
+                Some(_) => return Err(changed("another dialog of the page is open".into())),
+                None => return Err(self.fail(s, WebError::NoDialog)),
+            }
+        }
+        Ok(())
     }
 
     /// The tool's error for a library error.
@@ -922,10 +1004,13 @@ impl WebManager {
             }
         }
         let s = self.start_session(&name, url, &origin, purpose, placement, Opener::Agent(who)).await?;
+        // The lock keeps two opens of one name apart; from here the listed session does (`already_open`). Held through the
+        // first load before job-0nd, so a question about one session's certificate or origin (up to the question limit)
+        // held up every other open; the person's open (`person.rs`) already let go at this point.
+        drop(one);
         if let Some(gate) = &gated {
             // A web page shows no identity the registry knows (it has no fingerprint of a web server's certificate), so this
             // is the address again, for a host recorded meanwhile. Nothing was sent to the page yet.
-            drop(one);
             self.identify(gate, &s, who).await?;
         }
         let (web, tab) = (s.web.clone(), s.current_tab());
@@ -1437,13 +1522,15 @@ impl WebManager {
     /// read here, refuses a changed one, and inserts in the same step, so the value cannot land in another field. An answer given while the user has
     /// control is still put in: it is the user's own input.
     ///
-    /// The caller must not hold the action lock.
-    async fn ask_secret(&self, s: &Arc<Session>, el: &ElementInfo) -> &'static str {
+    /// The caller must not hold the action lock. Returns the outcome and whether the user was asked (not when the field
+    /// was gone before the question, job-txin).
+    async fn ask_secret(&self, s: &Arc<Session>, el: &ElementInfo) -> (&'static str, bool) {
         let kind = el.secret.unwrap_or(partnerit_web::SecretKind::Password);
         let field = s.web.field_state(&el.reference).await;
         // The origin that gets the value: a frame's own, which may not be the tab's. (A sandboxed frame has none.)
         let origin = field.as_ref().ok().and_then(|f| origin_of(&f.origin)).unwrap_or_else(|| s.origin_of_tab(&el.tab));
         let q = SecretQuestion { session: s.name(), purpose: s.purpose.clone(), origin: origin.clone(), kind, role: el.role.clone(), name: el.name.clone(), reference: el.reference.clone() };
+        let asked = field.is_ok();
         let outcome = match field {
             // The field is gone already: nothing to ask for.
             Err(_) => "failed",
@@ -1464,14 +1551,14 @@ impl WebManager {
         };
         let rec = if outcome == "provided" { "web_secret_provided" } else { "web_secret_cancelled" };
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), rec, json!({"kind": kind.as_str(), "origin": origin, "role": el.role, "name": el.name, "outcome": outcome}));
-        outcome
+        (outcome, asked)
     }
 
     /// The refusal to type into a password or one-time-code field, turned into the question to the user.
     async fn secret_field(&self, s: &Arc<Session>, who: &ConversationId, el: &ElementInfo, tool: &str) -> Fail {
         let kind = el.secret.unwrap_or(partnerit_web::SecretKind::Password);
         record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "web_input_blocked", json!({"tool": tool, "category": "secret_field", "kind": kind.as_str(), "role": el.role, "name": el.name}));
-        let outcome = self.ask_secret(s, el).await;
+        let (outcome, asked) = self.ask_secret(s, el).await;
         let field = format!("'{}' is a {} field", el.name, kind.as_str());
         let msg = match outcome {
             "provided" => format!("Not typed: {field}, and only the user enters its value. The user was asked in the application and entered it; the field now holds the user's value, which you do not see. Continue (for example submit the form)."),
@@ -1483,12 +1570,13 @@ impl WebManager {
                     .with(operator::FIELD, json!("none"));
             }
             "timed_out" => format!("Not typed: {field}, and only the user enters its value. The user was asked but did not answer within {} s. Ask the user (tmux_web_ask_user) when they are there.", self.settings.question_timeout.as_secs()),
+            _ if !asked => format!("Not typed: {field}, and only the user enters its value. The field was gone before the user could be asked, so nobody was asked; take a new snapshot."),
             _ => format!("Not typed: {field}, and only the user enters its value. The value could not be put into the field (the page or the field changed); take a new snapshot."),
         };
         Fail::new(code::BLOCKED, "refused_field", msg)
             .with("session", json!(s.name()))
             .with("field", json!({"reference": el.reference, "role": el.role, "name": el.name, "kind": kind.as_str()}))
-            .with("asked_user", json!(true))
+            .with("asked_user", json!(asked))
             .with("user_answer", json!(outcome))
     }
 
@@ -1899,7 +1987,8 @@ impl WebManager {
                 element: Some((el.role.clone(), el.name.clone())),
                 secret: None,
             };
-            let _g = self.gated(&s, who, &call, guard::decide_label(&el.name), approval).await?;
+            let recheck = Recheck { element: Some((reference, &el)), ..Recheck::default() };
+            let _g = self.gated(&s, who, &call, guard::decide_label(&el.name), approval, &recheck).await?;
             self.not_paused(&s)?;
             s.ctx.note_send();
             let out = s.web.click(reference).await.map_err(|e| self.fail(&s, e))?;
@@ -1942,7 +2031,10 @@ impl WebManager {
                 element: Some((el.role.clone(), el.name.clone())),
                 secret: secret.as_ref(),
             };
-            let _g = self.gated(&s, who, &call, guard::decide_text(text), approval).await?;
+            // A field that became a password field meanwhile is not a change here: the library refuses to type into it, and
+            // the user is asked below.
+            let recheck = Recheck { element: Some((reference, &el)), secret_may_change: true, ..Recheck::default() };
+            let _g = self.gated(&s, who, &call, guard::decide_text(text), approval, &recheck).await?;
             self.not_paused(&s)?;
             s.ctx.note_send();
             let typed = s.web.type_text(reference, text, clear).await;
@@ -2004,7 +2096,8 @@ impl WebManager {
                 element: Some((el.role.clone(), el.name.clone())),
                 secret: None,
             };
-            let _g = self.gated(&s, who, &call, guard::decide_label(&opt.label), approval).await?;
+            let recheck = Recheck { element: Some((reference, &el)), option: Some((index, &opt.label)), ..Recheck::default() };
+            let _g = self.gated(&s, who, &call, guard::decide_label(&opt.label), approval, &recheck).await?;
             self.not_paused(&s)?;
             s.ctx.note_send();
             // By the index of the option the gate showed: two options may share a value (the library chooses by
@@ -2057,6 +2150,8 @@ impl WebManager {
             let mut label = name_of_key.clone();
             let mut display = format!("press {key} on {page}");
             let mut action = UnmeasuredAction::SendWebKeys;
+            // The button an Enter in a field submits the form through, when it was looked up (job-4edi re-checks it).
+            let mut submit: Option<(String, Option<ElementInfo>)> = None;
             if block.is_none() && guard::activates(&kp) {
                 if let Some(el) = &target {
                     if let Some(b) = guard::decide_label(&el.name) {
@@ -2071,7 +2166,9 @@ impl WebManager {
             if block.is_none() && kp.key == "Enter" && kp.modifiers == 0 {
                 if let Some(el) = &target {
                     if el.tag == "input" {
-                        if let Ok(Some(b)) = s.web.default_button(&el.reference).await {
+                        let found = s.web.default_button(&el.reference).await.ok().flatten();
+                        submit = Some((el.reference.clone(), found.clone()));
+                        if let Some(b) = found {
                             if let Some(bl) = guard::decide_label(&b.name) {
                                 block = Some(bl);
                                 picture = Some(b.reference.clone());
@@ -2097,7 +2194,13 @@ impl WebManager {
                 element: target.as_ref().map(|e| (e.role.clone(), e.name.clone())),
                 secret: None,
             };
-            let _g = self.gated(&s, who, &call, block, approval).await?;
+            let recheck = Recheck {
+                element: reference.zip(target.as_ref()),
+                focused: if reference.is_none() { Some((tab.as_str(), target.as_ref())) } else { None },
+                submit: submit.as_ref().map(|(f, b)| (f.as_str(), b.as_ref())),
+                ..Recheck::default()
+            };
+            let _g = self.gated(&s, who, &call, block, approval, &recheck).await?;
             self.not_paused(&s)?;
             s.ctx.note_send();
             if let Some(r) = reference {
@@ -2159,7 +2262,8 @@ impl WebManager {
                 element: None,
                 secret: secret.as_ref(),
             };
-            let _g = self.gated(&s, who, &call, block, approval).await?;
+            let recheck = Recheck { dialog: Some((tab.as_str(), d.kind.as_str(), d.message.as_str())), ..Recheck::default() };
+            let _g = self.gated(&s, who, &call, block, approval, &recheck).await?;
             self.not_paused(&s)?;
             s.ctx.note_send();
             if let (Some(w), Some(_)) = (&secret, text) {

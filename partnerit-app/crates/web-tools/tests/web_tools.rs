@@ -28,8 +28,6 @@ static SEQ: AtomicUsize = AtomicUsize::new(0);
 const PASSWORD: &str = "FAKE-password-123";
 /// The fake AWS secret access key of `/secret`.
 const SECRET_KEY: &str = "FAKEfakeFAKEfakeFAKEfakeFAKEfakeFAKEfake";
-/// Where the test pages print the fake password themselves (hints for a person testing by hand).
-const PAGE_HINTS: &[&str] = &["Fake account: admin / FAKE-password-123, any code.", "HTTP basic auth (admin / FAKE-password-123)"];
 
 // ---------------------------------------------------------------------------------------------------------------
 // The environment
@@ -186,11 +184,13 @@ struct Script {
     asked: Mutex<Asked>,
     manager: OnceLock<Weak<WebManager>>,
     user: Mutex<Option<UserStep>>,
+    /// When set, a certificate question is answered only after the test notifies it (job-0nd).
+    certificate_hold: Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 impl Script {
     fn new() -> Arc<Script> {
-        Arc::new(Script { origins: Mutex::default(), certificates: Mutex::default(), asked: Mutex::default(), manager: OnceLock::new(), user: Mutex::new(None) })
+        Arc::new(Script { origins: Mutex::default(), certificates: Mutex::default(), asked: Mutex::default(), manager: OnceLock::new(), user: Mutex::new(None), certificate_hold: Mutex::new(None) })
     }
     fn origin(&self, origin: &str, allow: bool) {
         self.origins.lock().unwrap().insert(origin.to_string(), allow);
@@ -212,7 +212,13 @@ impl WebResponder for Script {
     fn certificate(&self, q: CertificateQuestion) -> Answer<CertificateAnswer> {
         let accept = self.certificates.lock().unwrap().get(&q.origin).copied().unwrap_or(false);
         self.asked.lock().unwrap().certificates.push(q);
-        Box::pin(async move { if accept { CertificateAnswer::Accept } else { CertificateAnswer::Refuse } })
+        let hold = self.certificate_hold.lock().unwrap().clone();
+        Box::pin(async move {
+            if let Some(h) = hold {
+                h.notified().await;
+            }
+            if accept { CertificateAnswer::Accept } else { CertificateAnswer::Refuse }
+        })
     }
     fn secret(&self, q: SecretQuestion) -> Answer<SecretAnswer> {
         let password = q.kind == partnerit_web::SecretKind::Password;
@@ -340,13 +346,9 @@ impl Fx {
         }
     }
 
-    /// The fake password is in no result (outside the pages' own hint text), audit record or incident.
+    /// The fake password is in no result, audit record or incident (the test pages do not print it, job-k4b).
     fn assert_no_password(&self) {
         for s in self.seen.lock().unwrap().iter() {
-            let mut s = s.clone();
-            for h in PAGE_HINTS {
-                s = s.replace(h, "");
-            }
             assert!(!s.contains(PASSWORD), "the password in a result: {s}");
         }
         assert!(!self.audit_text().contains(PASSWORD), "the password in the audit log");
@@ -426,6 +428,13 @@ async fn open_snapshot_type_click_lease_and_takeover() {
     assert!(!is_error && text.contains("[ref="), "{text}");
     let (text, is_error) = host.call_tool_direct(&a, partnerit_mcp::CliKind::Claude, "tmux_web_snapshot", Some(serde_json::Map::new())).await;
     assert!(is_error && text.contains("LOST"), "{text}");
+    // job-awg2: the audit record of a refused call names the refusal kind (`outcome.code`), not only that it failed.
+    assert!(fx.m.pause_by_user(&name, "user-test").await);
+    let (text, is_error) = host.call_tool_direct(&b, partnerit_mcp::CliKind::Claude, "tmux_web_snapshot", Some(serde_json::Map::new())).await;
+    assert!(is_error && text.contains("\"paused\""), "{text}");
+    assert!(fx.m.resume_by_user(&name).await.is_some());
+    let codes: Vec<String> = fx.of_kind("tool_call_finished").iter().filter(|r| r["data"]["outcome"]["status"] == "error").map(|r| r["data"]["outcome"]["code"].as_str().unwrap_or_default().to_string()).collect();
+    assert_eq!(codes, ["held_by_other_conversation", "paused"], "{:?}", fx.of_kind("tool_call_finished"));
     for t in TOOL_NAMES {
         assert!(t.starts_with("tmux_web_"));
     }
@@ -562,8 +571,8 @@ async fn password_field_is_refused_and_asked_and_the_login_completes() {
     let a = conv("conversation-a-1111");
     fx.ok(fx.m.open(&a, &fx.c.url("/login"), "sign in to the test panel", None).await);
     let snap = fx.snapshot(&a).await;
-    // The page's hint is the only place the password is printed, never a field.
-    assert!(snap.lines().filter(|l| l.contains(PASSWORD)).all(|l| PAGE_HINTS.iter().any(|h| l.contains(h))), "{snap}");
+    // The page does not print the password anywhere.
+    assert!(!snap.contains(PASSWORD), "{snap}");
     let (user, pw, otp) = (reference(&snap, "textbox", "User"), reference(&snap, "textbox", "Password"), reference(&snap, "textbox", "One-time code"));
     fx.ok(fx.m.type_text(&a, None, &user, "admin", true, None).await);
     // The agent's text never reaches a password field; the user is asked and provides it.
@@ -684,6 +693,35 @@ async fn certificate_asked_with_fingerprint_accepted_and_remembered_for_its_orig
     let recs = fx.of_kind("web_certificate");
     assert!(recs.iter().any(|r| r["data"]["outcome"] == "accepted" && r["data"]["by"] == "user" && r["data"]["fingerprint"] == fp.as_str()), "{recs:?}");
     assert!(recs.iter().any(|r| r["data"]["outcome"] == "refused" && r["data"]["origin"] == other.as_str()), "{recs:?}");
+    fx.finish().await;
+}
+
+/// job-0nd: a certificate question during one session's first load does not hold up another session's open (the open
+/// lock used to be held through the first load, up to the question limit).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_in_one_open_does_not_hold_up_another_open() {
+    skip_without_browser!();
+    let fx = Fx::new().await;
+    let (a, b) = (conv("conversation-a-1111"), conv("conversation-b-2222"));
+    let https = format!("https://127.0.0.1:{}", fx.c.https);
+    fx.script.certificate(&https, true);
+    let hold = Arc::new(tokio::sync::Notify::new());
+    *fx.script.certificate_hold.lock().unwrap() = Some(hold.clone());
+    let (m, url) = (fx.m.clone(), format!("{https}/table"));
+    let first = tokio::spawn(async move { m.open(&a, &url, "check the TLS panel", Some("ai-web-tls")).await });
+    wait_until("the certificate question", || fx.script.asked(|q| q.certificates.len()) == 1).await;
+    let started = Instant::now();
+    let second = tokio::time::timeout(Duration::from_secs(15), fx.m.open(&b, &fx.c.url("/login"), "sign in to the test panel", Some("ai-web-plain"))).await.expect("the second open waited for the first one's question");
+    let v = fx.ok(second);
+    assert_eq!(v["page"]["title"], "Login", "{v}");
+    assert!(!first.is_finished(), "the first open ended before its question was answered");
+    eprintln!("the second open took {:?} while the first one's question was open", started.elapsed());
+    // A third open of the first one's name is still refused while that session loads.
+    let f = fx.err(fx.m.open(&b, &format!("{https}/login"), "check the TLS panel", Some("ai-web-tls")).await);
+    assert_eq!(f.kind, "already_open", "{}", f.message);
+    hold.notify_one();
+    let v = fx.ok(tokio::time::timeout(Duration::from_secs(30), first).await.expect("the first open ends after the answer").unwrap());
+    assert_eq!(v["page"]["title"], "Virtual machines", "{v}");
     fx.finish().await;
 }
 

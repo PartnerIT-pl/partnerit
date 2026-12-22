@@ -307,3 +307,26 @@ async fn a_field_in_a_frame_is_asked_with_the_frames_origin() {
     assert!(snap.contains("\"outer:\""), "{snap}");
     fx.m.end_all("test finished").await;
 }
+
+/// job-txin: a field that is gone before the question is not asked about, and the result says that nobody was asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_field_gone_before_the_question_is_not_asked_about() {
+    let Some(mut fx) = fx("").await else { return };
+    let pw = fx.reference("textbox \"Password\"").await;
+    let el = fx.s.web.describe(&pw).await.unwrap();
+    assert!(el.secret.is_some());
+    // A new document: the field's node is gone with the old one. (A field removed from a page that stays is still
+    // described by its node, so the question is put and the answer fails, as in `an_answer_for_a_changed_field_goes_nowhere`.)
+    fx.m.navigate(&fx.who, None, &format!("{}?again", fx.url)).await.unwrap_or_else(|f| panic!("{}", f.message));
+    let f = tokio::time::timeout(Duration::from_secs(30), fx.m.secret_field(&fx.s, &fx.who, &el, "type")).await.expect("the user was asked about a field that is gone");
+    assert_eq!((f.kind, f.data["user_answer"].as_str(), f.data["asked_user"].as_bool()), ("refused_field", Some("failed"), Some(false)), "{}", f.message);
+    assert!(f.message.contains("nobody was asked"), "{}", f.message);
+    assert!(fx.questions.try_recv().is_err(), "the user was asked about a field that is gone");
+    // A question that was put, and answered, says so.
+    fx.m.navigate(&fx.who, None, &fx.url).await.unwrap_or_else(|f| panic!("{}", f.message));
+    let (call, _, answer) = fx.ask().await;
+    answer.send(SecretAnswer::Cancel).unwrap();
+    let f = call.await.unwrap().expect_err("refused");
+    assert_eq!((f.data["user_answer"].as_str(), f.data["asked_user"].as_bool()), (Some("cancelled"), Some(true)));
+    fx.m.end_all("test finished").await;
+}
