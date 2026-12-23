@@ -1,0 +1,7 @@
+[package]
+name = "partnerit-osc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The bound on an operating system command in a terminal's output, for the core's screen model and the guard's"

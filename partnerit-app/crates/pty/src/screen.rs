@@ -35,7 +35,18 @@
 //! Every other query passes through to the clients. A query split between two reads of the terminal is held back
 //! (at most [`HOLD_MAX`] bytes) until the rest arrives, and so is any escape sequence cut by the end of a read; held
 //! bytes are neither in the model nor sent to anyone yet, so the paint and the live bytes always agree.
+//!
+//! # What a program can make the model keep
+//!
+//! Everything here has a bound the program does not decide: the grid (at most [`MAX_SIZE`] squared, 22 bytes of text a
+//! cell), the history ([`HISTORY_ROWS`] and [`HISTORY_BYTES`]; a line without an end is rows of it), the held-back tail
+//! ([`HOLD_MAX`]), the keyboard stacks, the title (512 characters) and an operating system command (`partnerit-osc`,
+//! which the emulator would otherwise keep until its end). The emulator keeps nothing of the other string sequences
+//! (DCS, APC, PM, SOS). Of the operating system commands the model uses only the title; a link, a copied text (OSC 52) or
+//! a working directory (OSC 7) is not in the paint. The clients get every byte of all of them.
 
+use partnerit_osc::OscBound;
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::num::NonZeroU16;
 use vt100::capture::{basic_formatted_to_plain, BasicFormattedCaptureState, RowContents};
@@ -215,6 +226,8 @@ pub struct Model {
     key_flags: [KeyFlags; 2],
     /// Held-back bytes: an escape sequence cut by the end of the last read.
     pending: Vec<u8>,
+    /// Bounds an operating system command for the emulator alone: the clients get it whole.
+    osc: OscBound,
 }
 
 struct Csi {
@@ -314,6 +327,7 @@ impl Model {
             focus_reporting: false,
             key_flags: [KeyFlags::default(), KeyFlags::default()],
             pending: Vec::new(),
+            osc: OscBound::default(),
         }
     }
 
@@ -344,7 +358,7 @@ impl Model {
         if bytes.is_empty() {
             return;
         }
-        self.parser.process(bytes);
+        self.parser.process(&self.osc.bound(Cow::Borrowed(bytes)));
         out.extend_from_slice(bytes);
         if self.main.is_some() && !self.parser.screen().alternate_screen() {
             self.main = None;
@@ -811,6 +825,40 @@ mod tests {
         // The paint of a terminal that never used the protocol only empties the receiver's stack.
         let fresh = String::from_utf8(Model::new(20, 4).paint(0)).unwrap();
         assert!(fresh.contains(KEY_FLAGS_CLEAR) && !fresh.contains("\x1b[>"));
+    }
+
+    /// The memory of this process, in bytes.
+    #[cfg(target_os = "linux")]
+    fn resident() -> usize {
+        std::fs::read_to_string("/proc/self/statm").unwrap().split(' ').nth(1).unwrap().parse::<usize>().unwrap() * 4096
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_string_without_an_end_takes_no_memory_and_reaches_the_clients_whole() {
+        let part = vec![b'x'; 64 * 1024];
+        for start in [b"\x1b]52;c;".as_slice(), b"\x1b]2;", b"\x1bPq", b"\x1b_G", b"\x1b^"] {
+            let mut m = Model::new(40, 5);
+            feed_all(&mut m, &[b"before ", start]);
+            let before = resident();
+            for _ in 0..2048 {
+                assert!(m.process(&part).out == part, "the clients get every byte");
+            }
+            let grown = resident().saturating_sub(before);
+            assert!(grown < 48 * 1024 * 1024, "{grown} bytes for 128 MiB after {start:?}");
+            assert_eq!(m.process(b"\x1b\\after").out, b"\x1b\\after");
+            assert_eq!(m.read(0).text, "before after");
+        }
+    }
+
+    #[test]
+    fn a_long_title_is_kept_as_far_as_it_is_shown() {
+        let mut m = Model::new(40, 5);
+        let long = vec![b't'; 200_000];
+        feed_all(&mut m, &[b"\x1b]2;", &long, &long, b"\x07$ "]);
+        assert_eq!(m.title(), "t".repeat(512));
+        feed_all(&mut m, &[b"\x1b]2;next\x07"]);
+        assert_eq!((m.title(), m.read(0).text.as_str()), ("next", "$"));
     }
 
     #[test]

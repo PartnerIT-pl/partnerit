@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 partnerit-core-client = { path = "../core-client" }
 partnerit-identity = { path = "../identity" }
+partnerit-osc = { path = "../osc" }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 # The screen model. Chosen over alacritty_terminal and termwiz, see `src/screen.rs`.
 vt100 = "0.18"

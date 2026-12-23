@@ -21,7 +21,7 @@ use crate::rpc::RpcError;
 use crate::screen::{self, Model};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -29,6 +29,10 @@ use tokio::sync::{mpsc, watch};
 /// Bytes an attach may have waiting for credit before its backlog is replaced by a repaint (the previous core's
 /// threshold).
 const ATTACH_LIMIT: usize = 4 * 1024 * 1024;
+
+/// Answers to a program's queries that may wait until it reads its input. A program that asks and never reads gets no
+/// answer to what it asks beyond this; what a person or an agent types always waits.
+const REPLIES_WAITING: usize = 64 * 1024;
 
 /// Why a program ended, when the core ended it.
 pub const RUNNING: u8 = 0;
@@ -77,6 +81,40 @@ struct Claim {
     active: u64,
 }
 
+/// The input on its way to the program.
+struct Input {
+    tx: mpsc::UnboundedSender<(Vec<u8>, bool)>,
+    /// Bytes of the core's own answers in the queue.
+    replies: Arc<AtomicUsize>,
+}
+
+/// The program's end of [`Input`].
+struct InputQueue {
+    rx: mpsc::UnboundedReceiver<(Vec<u8>, bool)>,
+    replies: Arc<AtomicUsize>,
+}
+
+impl Input {
+    fn queue() -> (Input, InputQueue) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let replies = Arc::new(AtomicUsize::new(0));
+        (Input { tx, replies: replies.clone() }, InputQueue { rx, replies })
+    }
+
+    fn send(&self, bytes: Vec<u8>) {
+        let _ = self.tx.send((bytes, false));
+    }
+
+    /// The answers to one read of the program's output, whole or not at all.
+    fn reply(&self, bytes: Vec<u8>) {
+        if bytes.is_empty() || self.replies.load(Ordering::SeqCst) >= REPLIES_WAITING {
+            return;
+        }
+        self.replies.fetch_add(bytes.len(), Ordering::SeqCst);
+        let _ = self.tx.send((bytes, true));
+    }
+}
+
 struct State {
     model: Model,
     labels: BTreeMap<String, String>,
@@ -86,7 +124,7 @@ struct State {
     tick: u64,
     finish: Option<Finish>,
     master: Option<Arc<Master>>,
-    input: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    input: Option<Input>,
 }
 
 pub struct Term {
@@ -120,7 +158,7 @@ impl Term {
         let (cols, rows) = screen::clamp_size(spec.size.0, spec.size.1);
         let spawned = pty::spawn(&spec.argv, &spec.cwd, &spec.env, cols, rows)?;
         let master = Arc::new(spawned.master);
-        let (input, input_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (input, input_rx) = Input::queue();
         let term = Arc::new(Term {
             address: spec.address,
             argv: spec.argv,
@@ -328,7 +366,7 @@ impl Term {
             self.touch(&mut st, sink.key, None);
         }
         if let Some(tx) = &st.input {
-            let _ = tx.send(bytes);
+            tx.send(bytes);
         }
     }
 
@@ -350,7 +388,7 @@ impl Term {
         let st = self.lock();
         if st.model.focus_reporting() {
             if let Some(tx) = &st.input {
-                let _ = tx.send(if focused { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() });
+                tx.send(if focused { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() });
             }
         }
     }
@@ -378,10 +416,8 @@ impl Term {
     fn on_output(&self, bytes: &[u8]) {
         let mut st = self.lock();
         let p = st.model.process(bytes);
-        if !p.replies.is_empty() {
-            if let Some(tx) = &st.input {
-                let _ = tx.send(p.replies);
-            }
+        if let Some(tx) = &st.input {
+            tx.reply(p.replies);
         }
         broadcast(&st, &p.out);
     }
@@ -497,8 +533,11 @@ fn broadcast(st: &State, bytes: &[u8]) {
     }
 }
 
-async fn write_input(master: Arc<Master>, mut rx: mpsc::UnboundedReceiver<Vec<u8>>) {
-    while let Some(bytes) = rx.recv().await {
+async fn write_input(master: Arc<Master>, mut input: InputQueue) {
+    while let Some((bytes, reply)) = input.rx.recv().await {
+        if reply {
+            input.replies.fetch_sub(bytes.len(), Ordering::SeqCst);
+        }
         if master.write_all(&bytes).await.is_err() {
             return;
         }
@@ -553,4 +592,33 @@ async fn pump(term: Arc<Term>, master: Arc<Master>, mut child: pty::Child) {
         }
     }
     term.finish(status);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_nobody_reads_are_bounded_and_typed_input_is_not() {
+        let (input, mut queue) = Input::queue();
+        let answers = vec![b'a'; 1000];
+        for _ in 0..10_000 {
+            input.reply(answers.clone());
+            input.send(b"typed".to_vec());
+        }
+        let (mut replies, mut typed) = (0, 0);
+        while let Ok((bytes, reply)) = queue.rx.try_recv() {
+            if reply {
+                replies += bytes.len();
+                queue.replies.fetch_sub(bytes.len(), Ordering::SeqCst);
+            } else {
+                typed += 1;
+            }
+        }
+        assert!((REPLIES_WAITING..REPLIES_WAITING + 1000).contains(&replies), "{replies}");
+        assert_eq!(typed, 10_000);
+        // The program reads again: it is answered again.
+        input.reply(answers);
+        assert_eq!(queue.rx.try_recv().map(|(b, r)| (b.len(), r)), Ok((1000, true)));
+    }
 }

@@ -79,6 +79,7 @@
 //! before the repaint; `run` reads the live stream, and a repaint during a run ends it with a protocol error rather
 //! than with output stitched from a paint.
 
+use partnerit_osc::OscBound;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::num::NonZeroU16;
@@ -194,45 +195,8 @@ pub struct ScreenModel {
     carry: Vec<u8>,
     /// Reused buffer of [`ScreenModel::process`].
     scratch: Vec<u8>,
-    /// Where the last chunk ended (see [`ScreenModel::bound_osc`]).
-    osc: Osc,
-}
-
-/// The most bytes of one operating system command (OSC: `ESC ]` up to BEL or `ESC \`) that reach the emulator. `vte`
-/// keeps the whole command until its end, which the program writing to the terminal decides, and the model uses none
-/// of them: a window title or a link is a few hundred bytes, and of the large ones (a copied text, a picture) nothing
-/// is shown here. The bytes above the bound are left out; the text after the command is read as always.
-const OSC_MAX: usize = 64 * 1024;
-
-/// Whether a chunk ended inside an operating system command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Osc {
-    No,
-    /// After an ESC: the next byte says what it starts.
-    Escape,
-    /// Inside a command that has this many bytes so far.
-    Inside(usize),
-}
-
-/// The bytes that end an operating system command in `vte`: BEL, CAN, SUB, and ESC (the start of `ESC \`).
-fn ends_osc(b: u8) -> bool {
-    matches!(b, 0x07 | 0x18 | 0x1A | 0x1B)
-}
-
-/// Where `bytes` end, for a chunk that starts after an ESC (`escape`) or in plain text. Only the last ESC matters: an
-/// ESC starts a new sequence wherever it stands.
-fn osc_at_the_end(bytes: &[u8], escape: bool) -> Osc {
-    let rest = match bytes.iter().rposition(|&b| b == 0x1B) {
-        Some(i) => &bytes[i + 1..],
-        None if escape => bytes,
-        None => return Osc::No,
-    };
-    // `vte` carries out a control character between the ESC and the next byte and waits on; CAN and SUB cancel.
-    match rest.iter().position(|&b| (b >= 0x20 && b != 0x7F) || matches!(b, 0x18 | 0x1A)) {
-        None => Osc::Escape,
-        Some(i) if rest[i] == b']' && !rest[i + 1..].iter().any(|&b| ends_osc(b)) => Osc::Inside(rest.len() - i - 1),
-        Some(_) => Osc::No,
-    }
+    /// Bounds an operating system command that has no end (job-fyd6); the model uses none of them.
+    osc: OscBound,
 }
 
 /// Tabs (see "Tabs" in the module documentation): the first cell of a tab of width `w` (1 to 8 columns) holds
@@ -340,7 +304,7 @@ impl ScreenModel {
             repainted: None,
             carry: Vec::new(),
             scratch: Vec::new(),
-            osc: Osc::No,
+            osc: OscBound::default(),
         }
     }
 
@@ -353,7 +317,7 @@ impl ScreenModel {
         self.generation += 1;
         self.status = ModelStatus::Live;
         self.carry.clear();
-        self.osc = Osc::No;
+        self.osc = OscBound::default();
         self.process(paint);
         // What the paint showed is older than this moment. Below the cursor, rows the paint left blank can only be
         // written later; when it showed text below the cursor, only lines past its bottom row are later.
@@ -374,7 +338,7 @@ impl ScreenModel {
 
     fn process(&mut self, bytes: &[u8]) {
         let bytes = self.neutralise(bytes);
-        let bytes = self.bound_osc(bytes);
+        let bytes = self.osc.bound(bytes);
         // Fast path: a chunk without a tab goes to the emulator whole (`contains` on bytes is a `memchr`).
         if !bytes.contains(&b'\t') {
             self.parser.process(&bytes);
@@ -433,24 +397,6 @@ impl ScreenModel {
             i += 1;
         }
         Cow::Owned(out)
-    }
-
-    /// Leaves out the bytes of an operating system command beyond [`OSC_MAX`].
-    fn bound_osc<'a>(&mut self, mut bytes: Cow<'a, [u8]>) -> Cow<'a, [u8]> {
-        if let Osc::Inside(before) = self.osc {
-            let end = bytes.iter().position(|&b| ends_osc(b));
-            let inside = end.unwrap_or(bytes.len());
-            let keep = OSC_MAX.saturating_sub(before).min(inside);
-            if keep < inside {
-                bytes.to_mut().drain(keep..inside);
-            }
-            if end.is_none() {
-                self.osc = Osc::Inside(before + inside);
-                return bytes;
-            }
-        }
-        self.osc = osc_at_the_end(&bytes, self.osc == Osc::Escape);
-        bytes
     }
 
     /// One tab byte of the stream (see "Tabs" in the module documentation): puts into `out` what the emulator gets
@@ -831,19 +777,19 @@ mod tests {
                 }
                 let mut passed = 0;
                 for _ in 0..100 {
-                    passed += m.bound_osc(Cow::Borrowed(&part)).len();
+                    passed += m.osc.bound(Cow::Borrowed(&part)).len();
                     m.feed(&part);
                 }
-                assert!(passed <= OSC_MAX, "{passed} bytes for {start:?}");
+                assert!(passed <= partnerit_osc::OSC_MAX, "{passed} bytes for {start:?}");
                 m.feed(end);
-                assert_eq!(m.osc, Osc::No);
+                assert_eq!(m.osc, OscBound::default());
                 m.feed(b"after");
                 assert!(m.last_nonblank_line().ends_with("after") && !m.last_nonblank_line().contains('x'), "{:?}", m.visible_lines());
             }
         }
         // Plain text of any length passes whole, also after a sequence that is not such a command.
         let mut m = model(40, 5, b"\x1b[31m\x1b]0;title\x07\x1b(B");
-        assert!((0..100).all(|_| m.bound_osc(Cow::Borrowed(&part)).len() == part.len()));
+        assert!((0..100).all(|_| m.osc.bound(Cow::Borrowed(&part)).len() == part.len()));
     }
 
     #[test]
