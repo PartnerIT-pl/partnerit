@@ -590,9 +590,10 @@ default; also a core whose key store cannot be used): memory only, with the copy
 issues raises `rotation` and is announced by the event `auth`, which carries no token; the window then fetches it with
 `auth.refresh_token` and keeps it with that rotation. The window also compares the rotation at every link. After a
 restart the core holds no token: when a window attaches it asks the question `refresh_token` (payload `{server,
-device_id}`, choices `provide` with the token as the answer's `value`, and `none`). The core takes a copy only while it
-holds none and renews with it at once; a copy the server refuses as out of date is dropped and ends nothing (the core is
-then signed in again by delegation or a new login).
+device_id}`, choices `provide` with the token as the answer's `value`, and `none`). The window answers with the copy
+that came over the links of this core, and only for the device it was issued to; another core's device gets `none`. The
+core takes a copy only while it holds none and renews with it at once; a copy the server refuses as out of date is
+dropped and ends nothing (the core is then signed in again by delegation or a new login).
 
 **Single sign-on by delegation.** One interactive login signs in every core the window uses. For a core that is not
 signed in (the target), the window asks it for `auth.challenge`, signs the delegation with its window key, and sends
@@ -604,7 +605,8 @@ base64url without padding (`partnerit_link::WindowKeyPair::sign_delegation`). Th
 it was registered at an interactive login (the window adds `window_key` to the authorization request in its login
 view). The window then hands the code to the target (`auth.complete_delegated`), which gets its own tokens and refresh
 family; the delegating core never sees them. These three commands, like every `auth.*` command, are window commands
-only: an agent's MCP call cannot reach them.
+only: an agent's MCP call cannot reach them. The window signs no delegation for a target that names the device of another
+signed-in core it is linked to.
 
 ### 5.7 The relay to the server
 

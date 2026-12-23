@@ -285,6 +285,7 @@ impl Controller {
         for (id, on) in cores.web_local_choices() {
             links.shared().set_web_local(&id, on);
         }
+        let copies = TokenCopies::new(copies_place(key_store), cores.recorded_devices());
         let this = Arc::new(Controller {
             app,
             links: links.clone(),
@@ -298,7 +299,7 @@ impl Controller {
             emit_lock: Mutex::new(()),
             inner: Mutex::new(Inner { file, server, auth: BTreeMap::new(), last_emitted: None, changing: None, notice: None, login_error: None }),
             login: LoginView::new(),
-            copies: TokenCopies::new(copies_place(key_store)),
+            copies,
             sso: Mutex::default(),
         });
         let weak = Arc::downgrade(&this);
@@ -314,9 +315,6 @@ impl Controller {
         let link = self.links.get(core);
         match change {
             Change::Auth(status) => {
-                if let Some(device) = status.get("device_id").and_then(Value::as_str) {
-                    self.cores.note_device(core, device);
-                }
                 if let Some(link) = &link {
                     self.copies.on_status(link, &status);
                 }
@@ -434,6 +432,12 @@ impl Controller {
     /// of the core that did; else the last core tried and the reason.
     async fn sign_in_by_delegation(&self, target: &Arc<CoreLink>, mark: LinkMark) -> Result<String, (Option<String>, PageError)> {
         let target_end = target.link_end().map_err(|e| (None, e))?;
+        let taken: Vec<String> = lock(&self.inner)
+            .auth
+            .iter()
+            .filter(|(core, status)| core.as_str() != target.core_id() && sso::signed_in(status))
+            .filter_map(|(_, status)| status["device_id"].as_str().map(str::to_string))
+            .collect();
         let mut last = (None, PageError::new("sso_no_signed_in_core"));
         for source in self.delegation_sources(target.core_id()) {
             let id = source.core_id().to_string();
@@ -451,7 +455,7 @@ impl Controller {
             };
             // The delegating core renews its ticket first; its new refresh token comes as its own `auth` event, and the
             // window copies it from there (`token_copy.rs`).
-            match sso::sign_in(&target_end, &source_end, self.links.shared().key()).await {
+            match sso::sign_in(&target_end, &source_end, self.links.shared().key(), |d| taken.iter().any(|t| t == d)).await {
                 Ok(_) => return Ok(id),
                 // The window's key is not accepted for delegations: no other core can help.
                 Err(e) if sso::KEY_REFUSALS.contains(&e.code.as_str()) => return Err((Some(id), e)),
@@ -743,9 +747,7 @@ impl Controller {
                 false
             }
         };
-        if let Some(device) = &entry.device_id {
-            self.copies.forget(device);
-        }
+        self.copies.forget(id, None);
         self.links.end(id);
         let was_active = self.links.active_id().as_deref() == Some(id);
         let next = self.cores.remove(id).map_err(api)?;
@@ -1084,9 +1086,7 @@ impl Controller {
             let device = status.and_then(|s| s.get("device_id")).and_then(Value::as_str).map(str::to_string);
             match link.call_json("auth.logout", Value::Null).await {
                 Ok(_) => {
-                    if let Some(device) = device {
-                        self.copies.forget(&device);
-                    }
+                    self.copies.forget(&core, device.as_deref());
                 }
                 Err(e) if is_active => refused = Some(e),
                 Err(e) => eprintln!("[PartnerIT] the core {core} was not logged out: {}", e.code),

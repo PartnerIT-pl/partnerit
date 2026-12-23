@@ -506,9 +506,9 @@ impl partnerit_auth::TokenStore for FileTokenStore {
 pub fn token_copy_place() -> Option<crate::token_copy::Place> {
     enabled().ok()?;
     let dir = std::path::PathBuf::from(std::env::var_os("PARTNERIT_SELFTEST_DIR")?).join("key-store");
-    Some(crate::token_copy::Place::Custom(Box::new(move |device: &str| {
-        let name: String = device.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
-        Box::new(FileTokenStore(dir.join(format!("refresh-token-{name}")))) as Box<dyn partnerit_auth::TokenStore>
+    Some(crate::token_copy::Place::Custom(Box::new(move |account: &str| {
+        let name: String = account.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
+        Box::new(FileTokenStore(dir.join(name))) as Box<dyn partnerit_auth::TokenStore>
     })))
 }
 

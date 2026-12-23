@@ -567,6 +567,7 @@ stop…" ends everything that core runs, after a question that lists what ends.
 **Logging in.** "Log in" opens the server's own page in a separate view, where you type the password and the TOTP
 code; the core never sees them. The view keeps nothing after it closes and reaches the server only through the core.
 The local core keeps its refresh token in the workstation's key store (Secret Service, Credential Manager, Keychain).
+For a core that only keeps the token in memory the window holds a copy there, and hands it to that core alone.
 
 **Single sign-on.** When the window links a core that is not signed in, it asks another linked core of the same server
 and user for a one-time code, signed with the window's key, and hands it to the new core. The server records every

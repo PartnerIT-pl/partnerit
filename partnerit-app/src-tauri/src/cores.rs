@@ -177,7 +177,9 @@ pub struct Entry {
     pub core_host: Option<String>,
     #[serde(default)]
     pub core_account: Option<String>,
-    /// The core's device on the server, once its login status named it (the key of the window's token copy).
+    /// The core's device on the server as versions up to v0.2.11 recorded it from the core's login status. Only read, to
+    /// find the core a token copy of that time belongs to (`token_copy.rs`); nothing writes it any more, because the
+    /// core chooses what its status names.
     #[serde(default)]
     pub device_id: Option<String>,
     /// The window links the core at its start, not only when the person makes it active.
@@ -691,9 +693,8 @@ impl Cores {
     }
 
     /// Adds an entry, or replaces the one with its id (a new registration of the same core). What the registration
-    /// does not carry stays with the core: the person's local-browser switch (`web_local`) and the core's device on the
-    /// server (`device_id`; the next login status names it again, so a stale one is overwritten, and it is what lets
-    /// the removal of the core forget the window's token copy).
+    /// does not carry stays with the core: the person's local-browser switch (`web_local`) and the device an
+    /// older version recorded (`device_id`), which names the core's token copy of that time.
     pub fn put(&self, mut entry: Entry) -> Result<(), PageError> {
         let mut st = lock(&self.state);
         let mut file = st.file.clone();
@@ -795,19 +796,17 @@ impl Cores {
         Ok(st.active.clone())
     }
 
-    /// Keeps the device the login status of the remote core `core` names (the key of the window's token copy).
-    pub fn note_device(&self, core: &str, device_id: &str) {
+    /// Records a device as versions up to v0.2.11 did.
+    #[cfg(test)]
+    fn record_device(&self, core: &str, device_id: &str) {
         let mut st = lock(&self.state);
-        let mut file = st.file.clone();
-        let Some(entry) = file.cores.iter_mut().find(|c| c.id == core) else { return };
-        if entry.device_id.as_deref() == Some(device_id) {
-            return;
-        }
-        entry.device_id = Some(device_id.to_string());
-        match save(&self.dir, &file) {
-            Ok(()) => st.file = file,
-            Err(e) => eprintln!("[PartnerIT] the list of cores was not saved: {e}"),
-        }
+        st.file.cores.iter_mut().find(|c| c.id == core).unwrap().device_id = Some(device_id.into());
+        save(&self.dir, &st.file).unwrap();
+    }
+
+    /// The devices an older version recorded, by core (`token_copy.rs`).
+    pub fn recorded_devices(&self) -> std::collections::BTreeMap<String, String> {
+        lock(&self.state).file.cores.iter().filter_map(|c| Some((c.id.clone(), c.device_id.clone()?))).collect()
     }
 
     pub fn view(&self) -> View {
@@ -925,7 +924,7 @@ pub(crate) mod tests {
         let proxied = Target { behind_proxy: true, ..Target::new("jump.example", "op") };
         cores.put(wss_entry(&proxied, "Jump".into(), paired(), true)).unwrap();
         cores.set_web_local("wss:op@jump.example:7443", true).unwrap();
-        cores.note_device("wss:op@jump.example:7443", "dev-1");
+        cores.record_device("wss:op@jump.example:7443", "dev-1");
         let row = &cores.view().cores[0];
         assert_eq!(row.behind_proxy, Some(true), "the page can show the present value");
         assert_eq!(serde_json::to_value(row).unwrap()["behind_proxy"], true);
@@ -937,7 +936,7 @@ pub(crate) mod tests {
         let entry = load(dir.path()).cores.remove(0);
         assert_eq!(entry.name, "Jump", "the name stays unless the person typed another");
         assert!(entry.web_local, "the local-browser switch is kept");
-        assert_eq!(entry.device_id.as_deref(), Some("dev-1"), "the device is kept; the next login status overwrites it");
+        assert_eq!(entry.device_id.as_deref(), Some("dev-1"), "the recorded device is kept: it names the token copy of an older version");
         assert!(entry.connect_at_start);
         assert_eq!((entry.instance.as_deref(), entry.core_host.as_deref(), entry.core_account.as_deref()), (Some("i-2"), Some("jump2"), Some("op2")), "renewed");
         let Address::Wss { behind_proxy, authority, .. } = &entry.address else { panic!("a WSS entry") };
@@ -962,7 +961,7 @@ pub(crate) mod tests {
         let ssh = |opts: &[&str]| ssh_entry(&SshRequest { name: None, destination: "op@db1".into(), options: opts.iter().map(|s| s.to_string()).collect(), forward_x11: false, x11_trusted: false, forward_agent: false, activate: false, connect_at_start: false }).unwrap();
         cores.put(ssh(&[])).unwrap();
         cores.set_web_local("ssh:op@db1", true).unwrap();
-        cores.note_device("ssh:op@db1", "dev-2");
+        cores.record_device("ssh:op@db1", "dev-2");
         cores.put(ssh(&["Port=2222"])).unwrap();
         let entry = load(dir.path()).cores.remove(0);
         assert!(matches!(&entry.address, Address::Ssh { options, .. } if options == &["Port=2222"]), "the form's options stand");
@@ -996,8 +995,9 @@ pub(crate) mod tests {
         assert_eq!(cores.endpoint("wss:op@jump.example:7443"), Some(Endpoint::Wss { target: t, authority: vec![1, 2, 3] }));
         assert_eq!(load(dir.path()).active.as_deref(), Some("wss:op@jump.example:7443"));
         assert_eq!(cores.to_open(), ["local", "wss:op@jump.example:7443", "ssh:op@db1"]);
-        cores.note_device("ssh:op@db1", "partnerit_dev_1");
+        cores.record_device("ssh:op@db1", "partnerit_dev_1");
         assert_eq!(load(dir.path()).cores[1].device_id.as_deref(), Some("partnerit_dev_1"), "the device is kept on its own core's entry");
+        assert_eq!(Cores::new(dir.path()).recorded_devices(), [("ssh:op@db1".to_string(), "partnerit_dev_1".to_string())].into());
         assert_eq!(cores.remove("wss:op@jump.example:7443").unwrap().as_deref(), Some(LOCAL));
         assert_eq!(load(dir.path()).active, None);
         assert_eq!(cores.activate("nothing").unwrap_err().code, "core_not_found");
