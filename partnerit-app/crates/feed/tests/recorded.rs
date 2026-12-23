@@ -35,6 +35,22 @@ fn is_time(s: &str) -> bool {
     s.len() >= 20 && s.as_bytes()[4] == b'-' && s.as_bytes()[10] == b'T' && s.ends_with('Z')
 }
 
+/// The same value with the keys of every object in alphabetical order. `serde_json` keeps an object in alphabetical order, unless
+/// a crate of the same build (classify, gate, patterns) turns on its `preserve_order`: then it keeps the order of insertion, and
+/// both the numbering of the ids in [`normalise`] and the text of the fixture would depend on which crates are built together
+/// with this one (job-81j5).
+fn sorted(value: Value) -> Value {
+    match value {
+        Value::Array(a) => Value::Array(a.into_iter().map(sorted).collect()),
+        Value::Object(o) => {
+            let mut entries: Vec<_> = o.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(entries.into_iter().map(|(k, v)| (k, sorted(v))).collect())
+        }
+        other => other,
+    }
+}
+
 /// Every time of an item becomes the same stable time that depends on the item's `seq` alone: the real times differ from run to run
 /// (they have the resolution of a second), and the order of the changes of a list is the order of their `seq`.
 fn retime(value: &mut Value, at: &str) {
@@ -155,12 +171,13 @@ fn the_items_of_clusters_and_accounts_are_what_the_server_folds() {
     assert!(registry_items.iter().any(|p| p["kind"] == "production_mark_set" && p["system_id"].is_null() && p["mark"] == "confirmed"), "the mark of the whole record has no system");
     assert!(kb_items.iter().any(|p| p["fact"]["key"].as_str().is_some_and(|k| k.starts_with("access.k8s["))), "the binding's facts are sent");
 
-    let mut recorded = json!({
+    let recorded = json!({
         "about": "Items the feeder writes for clusters and cloud accounts (partnerit-app/crates/feed/tests/recorded.rs); the server's tests fold them. Fake values.",
         "registry": registry_items,
         "kb": kb_items,
         "roles": {"machine": host.id, "cluster": cluster.id, "unconfirmed_cluster": unconfirmed.id, "account": account.id, "shop": shop, "billing": billing},
     });
+    let mut recorded = sorted(recorded);
     for list in ["registry", "kb"] {
         for item in recorded[list].as_array_mut().unwrap() {
             let seq = item["seq"].as_u64().unwrap();

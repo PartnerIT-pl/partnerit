@@ -732,7 +732,11 @@ mod tests {
         let (before, after, problem, renamed) = system_update(&f.stores(), &shop.id, Some("Shop front".into()), Some("shop".into()), Some(vec![])).unwrap();
         assert_eq!((after.name.as_str(), after.prefix.as_str(), after.areas.is_empty(), problem, renamed), ("Shop front", "shop", true, None, 0));
         let data = system_edits(&before, &after).unwrap();
-        assert_eq!((&data["changed"], &data["before"], &data["areas"]), (&json!(["areas", "name"]), &json!({"areas": ["retail", "eu"], "name": "Shop"}), &json!([])));
+        // `changed` lists the keys in the order of the map: alphabetical, or the order of insertion when a crate of the same build
+        // turns on serde_json's `preserve_order` (job-81j5). Which fields changed is what counts.
+        let mut changed: Vec<&str> = data["changed"].as_array().unwrap().iter().map(|k| k.as_str().unwrap()).collect();
+        changed.sort_unstable();
+        assert_eq!((changed, &data["before"], &data["areas"]), (vec!["areas", "name"], &json!({"areas": ["retail", "eu"], "name": "Shop"}), &json!([])));
         // The whole list is the new value; an absent list leaves it.
         let (_, after, _, _) = system_update(&f.stores(), &shop.id, None, None, Some(vec!["eu".into(), " retail ".into(), "eu".into()])).unwrap();
         assert_eq!(after.areas, ["eu", "retail"]);
