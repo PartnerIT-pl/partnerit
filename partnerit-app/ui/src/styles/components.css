@@ -930,8 +930,9 @@
   }
 
   :is(.modal-body, .modal-scroll)::-webkit-scrollbar-thumb {
+    /* Two borders as wide as half the bar: the colour is a control's boundary on a quiet band, a measured pair. */
+    border: 0.25rem solid var(--border-strong);
     border-radius: var(--radius-sm);
-    background: var(--border-strong);
   }
 
   :is(.modal-body, .modal-scroll)::-webkit-scrollbar-track {
