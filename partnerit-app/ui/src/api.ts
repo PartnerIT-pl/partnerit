@@ -994,8 +994,8 @@ export interface SessionRow {
   /** The core of the session (set by the page, services.ts): session names are each core's own. */
   core?: string
   /** `ssh`: the `session_*` commands act on it; `rdp`: the `rdp_session_*` and `rdp_view_*` commands; `vnc`: the
-   * `vnc_session_*` and `vnc_view_*` commands; `tunnel`: the SSH tunnel of the VNC session of the same name, no
-   * commands (it ends with its session); `web`: the `web_session_*` and `web_view_*` commands. */
+   * `vnc_session_*` and `vnc_view_*` commands; `tunnel`: the tunnel of the VNC or web session of the same name (it ends
+   * with its session; `web_session_disconnect` stops one that is still being opened); `web`: the `web_session_*` and `web_view_*` commands. */
   kind: 'ssh' | 'rdp' | 'vnc' | 'web' | 'tunnel'
   name: string
   /** SSH: `user@host:port` as typed; RDP: `host:port`. */
@@ -1012,7 +1012,7 @@ export interface SessionRow {
   account: string
   phase: 'connecting' | 'ready' | 'closed'
   /** SSH: READY, BUSY, BLOCKED, CONNECTING, CLOSED; RDP and VNC: READY, PAUSED (someone took control from the agents),
-   * ENDED; a tunnel: OPEN. */
+   * ENDED; a tunnel: OPEN, or CONNECTING while a forward of the core's own is being opened (`tunnel.local` is empty then). */
   state: 'READY' | 'BUSY' | 'BLOCKED' | 'CONNECTING' | 'CLOSED' | 'PAUSED' | 'ENDED' | 'OPEN'
   holder: SessionHolder | null
   /** Seconds until the holder's lease runs out when it stays idle, when the event was sent. */

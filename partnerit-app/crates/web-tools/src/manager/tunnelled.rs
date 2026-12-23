@@ -269,14 +269,26 @@ impl WebManager {
         self.openings.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|o| o.view.clone()).collect()
     }
 
-    /// Lists the forward of `through` as being opened for the session `name`; `None` for an SSH tunnel.
+    /// Called where the tunnel of the session `name` starts to be opened: lists a forward of the core's own as being opened;
+    /// `None` for an SSH tunnel. What was kept of an earlier session of that name goes with the retry, whatever the tunnel:
+    /// the page shows no tunnel row beside a web row of the same name, so the kept one would hide this one.
     pub(crate) fn opening(&self, name: &str, through: &WebThrough) -> Option<OpeningGuard> {
+        if self.forget_lost(name) {
+            self.bump();
+        }
         let (kind, via, remote) = through.core_forward()?;
         let tunnel = TunnelInfo { kind, via: way_text(via), remote: way_text(&remote), local: String::new(), restarts: None, end: None };
         let opening = Arc::new(Opening { view: OpeningTunnel { name: name.to_string(), tunnel }, stop: watch::channel(false).0 });
         self.openings.lock().unwrap_or_else(|p| p.into_inner()).push(opening.clone());
         self.bump();
         Some(OpeningGuard { me: self.me.clone(), opening })
+    }
+
+    /// True when the name of the ended session `s` is in use again: another session has it, or a forward is being opened
+    /// for one. Its end is not kept then ([`WebManager::keep_lost`]).
+    pub(crate) fn name_reused(&self, s: &Arc<Session>) -> bool {
+        let name = s.name();
+        self.openings.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|o| o.view.name == name) || self.all().iter().any(|x| !Arc::ptr_eq(x, s) && x.name() == name)
     }
 
     /// The person's Disconnect of a session whose forward is still being opened. False when there is none of that name.
@@ -293,7 +305,7 @@ impl WebManager {
 
     /// The sessions that are gone because their tunnel ended on its own, and those an agent asked for whose forward (one of
     /// the core's own) could not be opened: as [`WebManager::list`] had them last, `ENDED`, with [`TunnelInfo::end`]. A
-    /// session is told about for [`LOST_KEPT`], until one of its name is opened, or until the person disconnects it. The
+    /// session is told about for [`LOST_KEPT`], until the open of one of its name starts, or until the person disconnects it. The
     /// person's own failed open is not among them: its dialog says why.
     pub fn lost(&self) -> Vec<SessionInfo> {
         let mut lost = self.lost.lock().unwrap_or_else(|p| p.into_inner());
@@ -584,3 +596,7 @@ impl WebManager {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tunnelled_tests.rs"]
+mod tests;

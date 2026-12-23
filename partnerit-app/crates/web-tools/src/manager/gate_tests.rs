@@ -19,7 +19,7 @@ const PAGE: &str = "<!doctype html><html><head><title>Gate order</title></head><
 <p id=\"log\">clicked:</p>\
 <script>function note(w) { document.getElementById('log').textContent += ' ' + w; }</script></body></html>";
 
-struct Allow;
+pub(super) struct Allow;
 
 impl WebResponder for Allow {
     fn origin(&self, _q: OriginQuestion) -> Answer<OriginAnswer> {
@@ -40,7 +40,7 @@ impl WebResponder for Allow {
 }
 
 /// Serves [`PAGE`] for every request; its address.
-async fn page_server() -> String {
+pub(super) async fn page_server() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {

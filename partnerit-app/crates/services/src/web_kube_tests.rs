@@ -406,6 +406,24 @@ async fn run(c: Cluster) {
         assert!(is_error && !text.contains("tunnel_failure"), "{text}");
         let (row, phase, target, t) = state_of("ai-grafana-3");
         assert_eq!((row, phase, target.as_str(), t.state, t.restarts, t.reason.as_deref()), ("ENDED", "closed", "http://grafana.shop.example.test", "failed", 0, Some("failed")));
+        // While it is tried again the ended row is gone, which would hide the forward's own; Disconnect stops the retry and
+        // leaves nothing.
+        std::fs::write(state.join("pf-mode"), "silent").unwrap();
+        let person = async {
+            let until = Instant::now() + Duration::from_secs(20);
+            while kube_tunnel_rows(&web.mgr).is_empty() {
+                assert!(Instant::now() < until, "the retry has no row");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let (kept, rows) = (web_rows_with(&web.mgr, other), kube_tunnel_rows(&web.mgr));
+            assert!(web.mgr.disconnect_by_user("ai-grafana-3", "user-test").await);
+            (kept, rows)
+        };
+        let ((text, is_error), (kept, rows)) = tokio::join!(call("tmux_web_open", args.clone()), person);
+        assert!(is_error && text.contains("The user stopped this session"), "{text}");
+        assert!(kept.is_empty(), "the ended row hides the retry: {kept:?}");
+        assert_eq!(rows.iter().map(|r| (r.name.as_str(), r.state)).collect::<Vec<_>>(), [("ai-grafana-3", "CONNECTING")]);
+        assert!(web_rows_with(&web.mgr, other).is_empty() && kube_tunnel_rows(&web.mgr).is_empty());
         std::fs::remove_file(state.join("pf-mode")).unwrap();
         let (text, is_error) = call("tmux_web_open", args).await;
         assert!(!is_error, "{text}");

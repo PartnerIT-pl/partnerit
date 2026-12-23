@@ -1790,7 +1790,7 @@ impl WebManager {
         if s.cleaned.swap(true, Ordering::SeqCst) {
             return;
         }
-        if s.tunnel_end.get().is_some() {
+        if s.tunnel_end.get().is_some() && !self.name_reused(s) {
             let mut info = self.info(s);
             // The browser is gone, and with it the page it was on last.
             if info.origin.is_empty() {
