@@ -69,7 +69,7 @@ fn installs(dir: &Path, steps: Vec<Step>, privilege: &str, route: Route, file: O
     let rdp = RdpLinks::new(emit.clone(), dir.join("known.json"));
     // No release is reached (nothing listens there), and the files' signatures are the test key's.
     let release = Release { base: "http://127.0.0.1:1".into(), key: test_key().public.clone() };
-    let i = Installs::with_release(emit, Arc::new(move |line: &str| lock(&l).push(line.to_string())), ssh, rdp, "0.2.2".into(), release);
+    let i = Installs::with_release(emit, Arc::new(move |line: &str| lock(&l).push(line.to_string())), ssh, rdp, "0.2.2".into(), release, Programs::stand_ins(&dir.join("bin")));
     let target = SshTarget { host: "db1.test".into(), user: Some("op".into()), port: Some(2222), options: vec![] };
     let system = System { kernel: "Linux".into(), arch: "x86_64".into(), privilege: privilege.into(), ..System::default() };
     lock(&i.probes).insert("p1".into(), Probed { view: json!({ "register": target.register(), "rdp": { "port": 3389 } }), target, system: Some(system), windows: None });
@@ -309,6 +309,24 @@ async fn su_gets_root_s_password_at_its_prompt_and_nothing_else_does() {
     assert!(!outputs(&events).iter().any(|l| l == "never"));
 }
 
+/// A `sudo` or `su` the login account can change ends the run before the person is asked for a password.
+#[tokio::test]
+async fn an_untrusted_sudo_or_su_ends_the_run_before_any_password() {
+    for (install, privilege) in [(Install::System, "sudo_password"), (Install::ElevatedSu, "no_sudo")] {
+        let base = tempfile::Builder::new().prefix("pit-ci-").tempdir_in("/tmp").unwrap();
+        let (mut i, events, _) = installs(base.path(), vec![step(1, "install", Place::RemoteRoot, &["echo never"])], privilege, Route::Repository, None);
+        su_stand_ins(base.path());
+        // The stand-ins are this account's own, and now they are checked.
+        Arc::get_mut(&mut i).expect("the only holder").programs = Programs::stand_ins(&base.path().join("bin")).checked();
+        lock(&i.plans).get_mut("i1").unwrap().steps.install = Some(install);
+        let outcome = tokio::time::timeout(Duration::from_secs(30), i.run("i1", false)).await.unwrap().unwrap();
+        assert_eq!((outcome["state"].as_str(), outcome["code"].as_str()), (Some("failed"), Some("root_program_untrusted")), "{install:?} {outcome}");
+        assert!(outcome["detail"].as_str().is_some_and(|d| d.contains(&base.path().display().to_string())), "{outcome}");
+        assert!(!lock(&events).iter().any(|(n, _)| n == "core-install-sudo-prompt"), "nothing is asked");
+        assert!(!outputs(&events).iter().any(|l| l == "never"));
+    }
+}
+
 /// A second login as an administrator's account: `ssh` logs in as that account (`-l`), and sudo's question names it.
 #[tokio::test]
 async fn a_second_login_logs_in_as_the_administrator_and_sudo_asks_for_its_password() {
@@ -495,7 +513,7 @@ async fn a_release_without_the_project_s_signature_gets_no_plan() {
         let dir = tempfile::Builder::new().prefix("pit-ci-").tempdir_in("/tmp").unwrap();
         let ssh = SshLinks::new(Arc::new(|_, _| {}), dir.path().join("a"), dir.path().join("no-helper"));
         let rdp = RdpLinks::new(Arc::new(|_, _| {}), dir.path().join("known.json"));
-        let i = Installs::with_release(Arc::new(|_, _| {}), Arc::new(|_| {}), ssh, rdp, "0.2.2".into(), Release { base, key: test_key().public.clone() });
+        let i = Installs::with_release(Arc::new(|_, _| {}), Arc::new(|_| {}), ssh, rdp, "0.2.2".into(), Release { base, key: test_key().public.clone() }, Programs::system());
         let system = System { kernel: "Linux".into(), arch: "x86_64".into(), package_manager: Some("apt".into()), tools: vec!["dpkg".into(), "curl".into(), "sha256sum".into()], glibc: Some("2.36".into()), privilege: "root".into(), internet: Some(true), ..System::default() };
         let target = SshTarget { host: "db1.test".into(), user: None, port: None, options: vec![] };
         lock(&i.probes).insert("p1".into(), Probed { view: json!({ "register": target.register() }), target, system: Some(system), windows: None });

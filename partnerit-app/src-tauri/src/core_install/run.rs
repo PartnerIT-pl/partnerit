@@ -4,7 +4,7 @@
 
 use super::plan::{Place, Step};
 use super::probe::SshTarget;
-use super::script::{compose, marker_free_line, wrap, Marker, Markers, Root};
+use super::script::{compose, marker_free_line, wrap, Marker, Markers, Programs, Root};
 use partnerit_link::process::diagnose;
 use partnerit_link::Secret;
 use serde::Serialize;
@@ -41,7 +41,8 @@ pub enum Outcome {
     /// search finds), the one installed.
     Installed { version: String, core_reports: Option<String>, path: Option<String> },
     /// `code`: `ssh_auth_failed`, `ssh_host_key_failed`, `ssh_unreachable`, `remote_shell_unsupported`, `ssh_failed`,
-    /// `sudo_password_wrong`, `sudo_not_allowed`, `sudo_needs_tty`, `sudo_failed`, `su_password_wrong`, `su_failed`,
+    /// `root_program_untrusted` (no `sudo`, `su` or `script` the login account cannot change: `detail` says why; nothing
+    /// was asked or sent), `sudo_password_wrong`, `sudo_not_allowed`, `sudo_needs_tty`, `sudo_failed`, `su_password_wrong`, `su_failed`,
     /// `step_failed` (with the step and its exit code), `run_interrupted`, `version_mismatch` (with the version
     /// found), `core_not_found`, `core_shadowed` (installed, but a link would run another core: `detail` names it,
     /// `version` is the installed one), `download_failed`, `file_unreadable`, `windows_elevation_needs_consent`,
@@ -92,6 +93,8 @@ pub struct Spec<'a> {
     pub env: Option<BTreeMap<String, String>>,
     pub steps: &'a [Step],
     pub root: Root,
+    /// Where `sudo`, `su` and `script` are taken from.
+    pub programs: &'a Programs,
     /// The file the computer receives (the routes from the window).
     pub file: Option<PathBuf>,
     pub version: &'a str,
@@ -117,6 +120,8 @@ struct State {
     /// What the terminal said between the `su` and the `root` markers (why `su` refused), bounded.
     su_said: String,
     root: bool,
+    /// Why no program that gets a password is trusted.
+    untrusted: Option<String>,
     current: Option<usize>,
     ended: BTreeMap<usize, i32>,
     verify: Vec<String>,
@@ -177,7 +182,7 @@ pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receive
         },
         _ => None,
     };
-    let script = compose(&markers, &remote, spec.root, size);
+    let script = compose(&markers, &remote, spec.root, size, spec.programs);
     let mut c = Command::new(spec.program);
     c.args(spec.target.args(spec.env.is_none(), &wrap(&script))).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     super::probe::no_console(&mut c);
@@ -208,6 +213,10 @@ pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receive
                     Some(Marker::User) => lock(&state).user = true,
                     Some(Marker::Su) => lock(&state).su = true,
                     Some(Marker::Root) => lock(&state).root = true,
+                    Some(Marker::Untrusted(program, why)) => {
+                        sink.output(0, &format!("{program}: {why}"));
+                        lock(&state).untrusted = Some(why);
+                    }
                     Some(Marker::Begin(n)) => {
                         lock(&state).current = Some(n);
                         sink.step(n, "running", None);
@@ -409,6 +418,9 @@ pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receive
             None => "ssh_failed".to_string(),
         };
         return Outcome::failed(&code, None, last);
+    }
+    if let Some(why) = &s.untrusted {
+        return Outcome::failed("root_program_untrusted", None, Some(why.clone()));
     }
     // A failed step first: under `su` and in a per-user installation the receiving step runs before any root step.
     if let Some((n, rc)) = s.ended.iter().find(|(_, rc)| **rc != 0) {

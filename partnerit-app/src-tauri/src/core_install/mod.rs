@@ -68,7 +68,7 @@ use plan::{Inputs, Install, ReleaseFile, Route, Steps, Target, WindowsFacts};
 use probe::{SshProbe, SshTarget, System};
 use run::{Outcome, Sink};
 use view::{Message, Opened, UserInput, ViewSink, Views};
-use script::Root;
+use script::{Programs, Root};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -168,6 +168,7 @@ pub struct Installs {
     /// protocol is compatible with the window's (`probe::core_state`, job-q38c).
     version: String,
     release: Release,
+    programs: Programs,
     probes: Mutex<BTreeMap<String, Probed>>,
     plans: Mutex<BTreeMap<String, Planned>>,
     sudo: Mutex<BTreeMap<u64, oneshot::Sender<Option<Secret>>>>,
@@ -194,11 +195,11 @@ impl Installs {
 
     /// The same with another log and version (the tests install 0.2.2, the published release).
     pub fn with(emit: Emit, log: Log, ssh: Arc<SshLinks>, rdp: Arc<RdpLinks>, version: String) -> Arc<Installs> {
-        Installs::with_release(emit, log, ssh, rdp, version, Release::github())
+        Installs::with_release(emit, log, ssh, rdp, version, Release::github(), Programs::system())
     }
 
-    fn with_release(emit: Emit, log: Log, ssh: Arc<SshLinks>, rdp: Arc<RdpLinks>, version: String, release: Release) -> Arc<Installs> {
-        Arc::new(Installs { emit, log, ssh, rdp, version, release, probes: Mutex::default(), plans: Mutex::default(), sudo: Mutex::default(), next: AtomicU64::new(1), shown: Mutex::default(), views: Views::default() })
+    fn with_release(emit: Emit, log: Log, ssh: Arc<SshLinks>, rdp: Arc<RdpLinks>, version: String, release: Release, programs: Programs) -> Arc<Installs> {
+        Arc::new(Installs { emit, log, ssh, rdp, version, release, programs, probes: Mutex::default(), plans: Mutex::default(), sudo: Mutex::default(), next: AtomicU64::new(1), shown: Mutex::default(), views: Views::default() })
     }
 
     fn id(&self, prefix: &str) -> String {
@@ -628,7 +629,7 @@ impl Installs {
                 // endpoint it asks nothing.
                 let launch = self.ssh.askpass_launch(&session, &format!("PartnerIT core installation ssh {who}")).await.ok();
                 let program = self.ssh.program().to_owned();
-                let spec = run::Spec { program: &program, target: &target, env: launch.as_ref().map(|l| l.env()), steps: &steps.steps, root, file, version };
+                let spec = run::Spec { program: &program, target: &target, env: launch.as_ref().map(|l| l.env()), steps: &steps.steps, root, programs: &self.programs, file, version };
                 let outcome = run::run(spec, sink, cancel).await;
                 drop(launch);
                 outcome
