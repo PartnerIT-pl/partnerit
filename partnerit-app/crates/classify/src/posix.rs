@@ -69,6 +69,9 @@ pub enum PosixRisk {
     /// A PowerShell or `cmd` command of the agent's own shell on Windows ([`crate::windows_local`]). Not in the original and
     /// never produced by this module either. It is not measured: the local executor runs POSIX commands.
     PowerShell(PsRisk),
+    /// A line that [`crate::indirect`] could not read to its end: it is held because nobody can say what it does. Not in the
+    /// original, which passes what it does not understand (job-v05g). Not measured.
+    Unread,
 }
 
 impl PosixRisk {
@@ -83,6 +86,7 @@ impl PosixRisk {
             PosixRisk::Migrate { .. } => "migrate",
             PosixRisk::Cloud(risk) => risk.effect.kind(),
             PosixRisk::PowerShell(risk) => risk.kind_name(),
+            PosixRisk::Unread => "unread",
         }
     }
 
@@ -100,6 +104,7 @@ impl PosixRisk {
             PosixRisk::Migrate { tool, .. } => tool.label().into(),
             PosixRisk::Cloud(risk) => risk.label(),
             PosixRisk::PowerShell(risk) => risk.label(),
+            PosixRisk::Unread => "command nested too deep to read".into(),
         }
     }
 
@@ -111,7 +116,7 @@ impl PosixRisk {
             | PosixRisk::GitPushForce { dir, .. }
             | PosixRisk::GitCheckoutAll { dir, .. }
             | PosixRisk::Migrate { dir, .. } => dir.as_deref(),
-            PosixRisk::Cloud(_) | PosixRisk::PowerShell(_) => None,
+            PosixRisk::Cloud(_) | PosixRisk::PowerShell(_) | PosixRisk::Unread => None,
         }
     }
 }

@@ -22,7 +22,8 @@ use std::collections::BTreeMap;
 use std::mem::take;
 
 use crate::cloud::{field_matches, reveals, Form, Found, Reveal};
-use crate::detect::{assignment, detect_command, detect_in, substitution_spans, Dialect, DECLARATIONS, RESERVED};
+use crate::detect::{assignment, detect_command, detect_in, Dialect, DECLARATIONS, RESERVED};
+use crate::reading::substitution_spans;
 use crate::shell::{is_redirect_bare, is_redirect_joined, shell_scan, Sep, Token, Word};
 
 /// What kind of secret a command prints.

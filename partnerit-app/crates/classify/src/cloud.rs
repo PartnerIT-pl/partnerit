@@ -35,8 +35,8 @@ use std::cell::RefCell;
 
 use partnerit_patterns::posix::destructive_rule;
 
-use crate::detect::{detect_in, Dialect};
-use crate::posix::classify_segments;
+use crate::detect::{detect_risks, Dialect};
+use crate::posix::{classify_segments, PosixRisk};
 use crate::shell::{Segment, Word};
 
 pub use contexts::{kube_commands, Choice, KubeCommand};
@@ -240,7 +240,7 @@ struct Chosen {
 fn risks_at(line: &str, dialect: Dialect, depth: usize) -> Vec<CloudRisk> {
     let found: RefCell<Vec<CloudRisk>> = RefCell::new(Vec::new());
     let chosen = RefCell::new(Chosen::default());
-    detect_in(line, dialect, &|words| {
+    detect_risks(line, dialect, &|words| {
         // A command that runs its arguments on another machine: the rules apply there too. `ssh` from inside an SSH
         // session is read here; the agent's own shell may not run `ssh` at all.
         if let Some(inner) = carried(words) {
@@ -329,14 +329,14 @@ fn held_inside(line: &str, depth: usize) -> Option<String> {
         return Some("a command nested too deep to read".into());
     }
     let label = RefCell::new(None);
-    detect_in(line, Dialect::Posix, &|words| {
+    let unread = detect_risks(line, Dialect::Posix, &|words| {
         let segment = Segment { words: words.iter().map(|w| Word::plain(w)).collect(), sep: None };
         let risk = classify_segments(&[segment]).first().map(|r| r.label());
         let risk = risk.or_else(|| command(words, line, &mut Chosen::default(), depth + 1).map(|r| r.label()))?;
         label.borrow_mut().get_or_insert(risk.clone());
         Some(risk)
     });
-    label.into_inner().or_else(|| destructive_rule(line).map(|r| format!("rule {r}")))
+    label.into_inner().or_else(|| destructive_rule(line).map(|r| format!("rule {r}"))).or_else(|| unread.then(|| PosixRisk::Unread.label()))
 }
 
 /// The tool that a simple command runs, and the tool's arguments.
@@ -607,11 +607,11 @@ fn kubectl(words: &[&str], line: &str, chosen: &mut Chosen, depth: usize) -> Opt
             if rest.is_empty() {
                 objects.push(first.to_string());
             }
-            objects.extend(rest.iter().map(|n| if n.contains('/') { n.to_string() } else { format!("{first} {n}") }));
+            objects.extend(rest.iter().map(|n| if n.contains('/') && !n.contains("$(") { n.to_string() } else { format!("{first} {n}") }));
         }
         _ => objects.extend(named.iter().map(|w| w.to_string())),
     }
-    // The scanner ends a word at the parenthesis of `$(…)`.
+    // The PowerShell reading ends a word at the parenthesis of `$(…)`.
     for o in &mut objects {
         if o.ends_with('$') {
             o.push_str("(…)");

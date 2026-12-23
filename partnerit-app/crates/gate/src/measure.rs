@@ -98,8 +98,9 @@ fn cloud_body(risk: &CloudRisk) -> Body {
 }
 
 /// A PowerShell or `cmd` command of the agent's own shell. The local executor runs POSIX commands and the measurement script
-/// needs the worker of a remote desktop session, so nothing is measured and the section says so.
-fn unmeasured_powershell(title: &str) -> Body {
+/// needs the worker of a remote desktop session, so nothing is measured and the section says so. Also a line that could not be
+/// read.
+fn unmeasured(title: &str) -> Body {
     Body::new(Outcome::Failed { title: title.into() }, vec![Note::NoRule])
 }
 
@@ -165,8 +166,8 @@ pub async fn measure_all<E: Executors + ?Sized>(items: &[HoldItem], executors: &
                     let title = risk.label();
                     let body = if let PosixRisk::Cloud(c) = risk {
                         cloud_body(c)
-                    } else if let PosixRisk::PowerShell(_) = risk {
-                        unmeasured_powershell(&title)
+                    } else if let PosixRisk::PowerShell(_) | PosixRisk::Unread = risk {
+                        unmeasured(&title)
                     } else if !budget.take() {
                         too_many(&title)
                     } else {
@@ -194,6 +195,8 @@ pub async fn measure_all<E: Executors + ?Sized>(items: &[HoldItem], executors: &
                     let title = format!("{origin} · {}", risk.label());
                     let (body, server) = if let PosixRisk::Cloud(c) = risk {
                         (cloud_body(c), None)
+                    } else if let PosixRisk::Unread = risk {
+                        (unmeasured(&title), None)
                     } else if !budget.take() {
                         (too_many(&title), None)
                     } else {
@@ -302,7 +305,7 @@ async fn measure(risk: &PosixRisk, ctx: &mut Ctx<'_>) -> Body {
         PosixRisk::GitClean { args, .. } => measure_clean(args, ctx).await,
         PosixRisk::GitResetHard { .. } | PosixRisk::GitCheckoutAll { .. } => measure_discard(risk, ctx).await,
         PosixRisk::Cloud(c) => Ok(Some(cloud_body(c))),
-        PosixRisk::PowerShell(_) => Ok(Some(unmeasured_powershell(&risk.label()))),
+        PosixRisk::PowerShell(_) | PosixRisk::Unread => Ok(Some(unmeasured(&risk.label()))),
     };
     match result {
         Ok(Some(body)) => body,

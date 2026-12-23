@@ -30,7 +30,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::shell::{is_redirect_bare, is_redirect_joined, segments, shell_scan, split_assignment, Sep, Word};
+use crate::reading::{scan, substitution_spans};
+use crate::shell::{is_redirect_bare, is_redirect_joined, segments, split_assignment, Sep, Word};
 
 mod windows;
 
@@ -53,7 +54,7 @@ pub enum Unseen {
     ShellReadsStdin,
     /// After a wrapper, the next word is still an option: the wrapper's options were not understood.
     UnrecognisedOptions(String),
-    /// Nesting deeper than the scanner follows.
+    /// Nesting deeper than the scanner follows, or more work than [`WORK_PER_CHARACTER`] allows.
     TooDeep,
     /// `powershell -EncodedCommand` with text that does not decode (Base64 of UTF-16LE).
     EncodedCommand,
@@ -113,9 +114,8 @@ pub enum Dialect {
 
 /// Like [`detect_with`], for a line read by the shells of `dialect`.
 pub fn detect_in(line: &str, dialect: Dialect, matcher: &Matcher<'_>) -> Detection {
-    let mut ctx = Ctx { matcher, runs: Vec::new(), unseen: Vec::new(), windows: dialect == Dialect::Windows, nested: None };
-    let mut vars = BTreeMap::new();
-    ctx.scan_text(line, &mut vars, 0);
+    let mut ctx = Ctx::new(matcher, dialect == Dialect::Windows, line.len());
+    ctx.scan_text(line, &mut BTreeMap::new(), 0);
     fn dedup<T: PartialEq>(v: Vec<T>) -> Vec<T> {
         let mut seen = Vec::new();
         for r in v {
@@ -135,14 +135,33 @@ pub fn detect_in(line: &str, dialect: Dialect, matcher: &Matcher<'_>) -> Detecti
     }
 }
 
+/// Like [`detect_in`], for the rules that hold a command: reads also what only may run. `true` when a part of the line was not
+/// read, because it is nested too deep or takes too much work: then it has to be held as it is.
+///
+/// What it reads besides: the text behind a quote or a `${` that has no end. The terminal may already be inside a string
+/// that this quote ends.
+pub(crate) fn detect_risks(line: &str, dialect: Dialect, matcher: &Matcher<'_>) -> bool {
+    let mut ctx = Ctx::new(matcher, dialect == Dialect::Windows, line.len());
+    ctx.risks = true;
+    ctx.scan_text(line, &mut BTreeMap::new(), 0);
+    ctx.unseen.contains(&Unseen::TooDeep)
+}
+
 /// Offers the simple command `words` (without its redirections and leading assignments) to `matcher` as [`detect_in`]
 /// does, and hands every command text inside it (`sh -c '…'`, `eval '…'`, `watch '…'`) to `nested` with whether that text
 /// is for a Windows shell, instead of reading it. For [`crate::output`], which follows where each output goes.
 pub(crate) fn detect_command(words: Vec<Word>, vars: &BTreeMap<String, String>, windows: bool, matcher: &Matcher<'_>, nested: &dyn Fn(&str, bool)) {
-    Ctx { matcher, runs: Vec::new(), unseen: Vec::new(), windows, nested: Some(nested) }.command(words, vars, None, 0);
+    let mut ctx = Ctx::new(matcher, windows, words.iter().map(|w| w.w.len()).sum());
+    ctx.nested = Some(nested);
+    ctx.command(words, vars, None, 0);
 }
 
 const MAX_DEPTH: usize = 12;
+/// How much is read of one line: characters of command texts and words of commands, per character of the line, and on top
+/// for a short one. An ordinary line takes three or four per character. Without a limit a line in which each text carries
+/// two others would take work that doubles with each level.
+const WORK_PER_CHARACTER: usize = 24;
+const WORK_AT_LEAST: usize = 20_000;
 const SHELLS: [&str; 8] = ["bash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "fish"];
 /// Reserved words that may precede a command (only unquoted).
 pub(crate) const RESERVED: [&str; 12] = ["then", "do", "else", "elif", "if", "while", "until", "!", "{", "}", "coproc", "[["];
@@ -157,6 +176,29 @@ struct Ctx<'a> {
     windows: bool,
     /// Takes the command texts inside the command instead of [`Ctx::scan_text`] ([`detect_command`]).
     nested: Option<&'a dyn Fn(&str, bool)>,
+    /// Read for [`detect_risks`].
+    risks: bool,
+    /// What is left of [`WORK_PER_CHARACTER`].
+    work: usize,
+}
+
+impl<'a> Ctx<'a> {
+    fn new(matcher: &'a Matcher<'a>, windows: bool, length: usize) -> Ctx<'a> {
+        Ctx { matcher, runs: Vec::new(), unseen: Vec::new(), windows, nested: None, risks: false, work: length.saturating_mul(WORK_PER_CHARACTER).saturating_add(WORK_AT_LEAST) }
+    }
+
+    /// Takes `amount` of the work that is left; `false` when there is not enough.
+    fn work(&mut self, amount: usize) -> bool {
+        match self.work.checked_sub(amount) {
+            Some(left) => self.work = left,
+            None => {
+                self.work = 0;
+                self.unseen.push(Unseen::TooDeep);
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// Last path component.
@@ -184,190 +226,6 @@ fn simple_variable(w: &str) -> Option<&str> {
     let mut chars = inner.chars();
     let first = chars.next()?;
     ((first.is_ascii_alphabetic() || first == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')).then_some(inner)
-}
-
-/// `$(…)` starting at `t[i]` (`$`, `(`): the body and the index after the closing parenthesis.
-fn take_dollar_paren(t: &[char], i: usize) -> (String, usize) {
-    let mut depth = 1;
-    let mut j = i + 2;
-    while j < t.len() && depth > 0 {
-        match t[j] {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            _ => {}
-        }
-        j += 1;
-    }
-    let end = if depth == 0 { j - 1 } else { t.len() };
-    (t[i + 2..end].iter().collect(), j)
-}
-
-/// `` `…` `` starting at `t[i]`: the body and the index after the closing backtick.
-fn take_backtick(t: &[char], i: usize) -> (String, usize) {
-    let mut j = i + 1;
-    while j < t.len() && t[j] != '`' {
-        if t[j] == '\\' {
-            j += 1;
-        }
-        j += 1;
-    }
-    (t[i + 1..j.min(t.len())].iter().collect(), j + 1)
-}
-
-/// Substitutions in a heredoc body with an unquoted delimiter (quotes are plain text there).
-fn body_substitutions(body: &[char]) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < body.len() {
-        match body[i] {
-            '\\' => i += 1,
-            '$' if body.get(i + 1) == Some(&'(') => {
-                let (inner, next) = take_dollar_paren(body, i);
-                out.push(inner);
-                i = next;
-                continue;
-            }
-            '`' => {
-                let (inner, next) = take_backtick(body, i);
-                out.push(inner);
-                i = next;
-                continue;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    out
-}
-
-/// Bodies of the command substitutions the shell would run: `$(…)` and `` `…` `` outside single
-/// quotes (also inside double quotes, which the scanner keeps as one word) and in heredoc bodies
-/// with an unquoted delimiter. Comments and bodies of heredocs with a quoted delimiter are skipped.
-fn substitutions(text: &str) -> Vec<String> {
-    substitution_spans(&text.chars().collect::<Vec<_>>(), false).into_iter().map(|s| s.body).collect()
-}
-
-/// A command substitution in a line.
-pub(crate) struct Span {
-    /// Characters of the line it takes; for one in a heredoc body the empty range behind the heredoc's delimiter.
-    pub range: std::ops::Range<usize>,
-    pub body: String,
-    pub heredoc: bool,
-}
-
-/// The substitutions of [`substitutions`] with their places; with `process` also `<(…)`.
-pub(crate) fn substitution_spans(t: &[char], process: bool) -> Vec<Span> {
-    let n = t.len();
-    let mut out: Vec<Span> = Vec::new();
-    let span = |range, body| Span { range, body, heredoc: false };
-    let mut in_double = false;
-    // Heredocs waiting for the end of the line: delimiter, `<<-`, body expanded, where the delimiter ends.
-    let mut pending: Vec<(String, bool, bool, usize)> = Vec::new();
-    let mut i = 0;
-    while i < n {
-        let c = t[i];
-        if in_double {
-            match c {
-                '\\' => i += 1,
-                '"' => in_double = false,
-                '$' if t.get(i + 1) == Some(&'(') => {
-                    let (inner, next) = take_dollar_paren(t, i);
-                    out.push(span(i..next.min(n), inner));
-                    i = next;
-                    continue;
-                }
-                '`' => {
-                    let (inner, next) = take_backtick(t, i);
-                    out.push(span(i..next.min(n), inner));
-                    i = next;
-                    continue;
-                }
-                _ => {}
-            }
-            i += 1;
-            continue;
-        }
-        match c {
-            '\\' => i += 1,
-            '\'' => {
-                i = t[i + 1..].iter().position(|&x| x == '\'').map(|p| p + i + 1).unwrap_or(n);
-            }
-            '"' => in_double = true,
-            '#' if i == 0 || matches!(t[i - 1], ' ' | '\t' | '\n' | ';' | '&' | '|' | '(' | ')') => {
-                while i < n && t[i] != '\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            // A here-string is no heredoc, but its second `<` would start one below and hide a substitution in it.
-            '<' if t[i..].starts_with(&['<', '<', '<']) => {
-                i += 3;
-                continue;
-            }
-            '<' if t.get(i + 1) == Some(&'<') && t.get(i + 2) != Some(&'<') => {
-                let mut k = i + 2;
-                let strip = t.get(k) == Some(&'-');
-                if strip {
-                    k += 1;
-                }
-                while matches!(t.get(k), Some(' ' | '\t')) {
-                    k += 1;
-                }
-                let mut delim = String::new();
-                let mut quoted = false;
-                while k < n && !(crate::shell::is_js_space(t[k]) || matches!(t[k], ';' | '&' | '|' | '(' | ')' | '<' | '>')) {
-                    if matches!(t[k], '\'' | '"' | '\\') {
-                        quoted = true;
-                    } else {
-                        delim.push(t[k]);
-                    }
-                    k += 1;
-                }
-                if !delim.is_empty() {
-                    pending.push((delim, strip, !quoted, k));
-                }
-                i = k;
-                continue;
-            }
-            '\n' if !pending.is_empty() => {
-                let mut k = i + 1;
-                for (delim, strip, expands, at) in pending.drain(..) {
-                    let mut body: Vec<char> = Vec::new();
-                    while k < n {
-                        let end = t[k..].iter().position(|&x| x == '\n').map(|p| p + k).unwrap_or(n);
-                        let line = &t[k..end];
-                        let cmp = if strip { &line[line.iter().take_while(|&&x| x == '\t').count()..] } else { line };
-                        k = end + 1;
-                        if cmp.iter().copied().eq(delim.chars()) {
-                            break;
-                        }
-                        body.extend_from_slice(line);
-                        body.push('\n');
-                    }
-                    if expands {
-                        out.extend(body_substitutions(&body).into_iter().map(|body| Span { range: at..at, body, heredoc: true }));
-                    }
-                }
-                i = k;
-                continue;
-            }
-            '$' | '<' if t.get(i + 1) == Some(&'(') && (c == '$' || process) => {
-                let (inner, next) = take_dollar_paren(t, i);
-                out.push(span(i..next.min(n), inner));
-                i = next;
-                continue;
-            }
-            '`' => {
-                let (inner, next) = take_backtick(t, i);
-                out.push(span(i..next.min(n), inner));
-                i = next;
-                continue;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    out
 }
 
 /// The leading options of a wrapper, parsed: letters that take a value (attached or the next
@@ -479,13 +337,20 @@ impl Ctx<'_> {
             self.unseen.push(Unseen::TooDeep);
             return;
         }
-        for sub in substitutions(text) {
-            self.scan_text(&sub, &mut vars.clone(), depth + 1);
+        if !self.work(text.len()) {
+            return;
         }
+        for sub in substitution_spans(&text.chars().collect::<Vec<_>>(), true) {
+            self.scan_text(&sub.body, &mut vars.clone(), depth + 1);
+        }
+        let read = scan(text);
         let mut prev: Option<Sep> = None;
-        for seg in segments(&shell_scan(text, true)) {
+        for seg in segments(&read.tokens) {
             self.scan_simple_command(&seg.words, vars, prev, depth);
             prev = seg.sep;
+        }
+        if let Some(rest) = read.open.filter(|_| self.risks) {
+            self.scan_text(&rest, &mut vars.clone(), depth + 1);
         }
     }
 
@@ -560,6 +425,9 @@ impl Ctx<'_> {
         let mut peeled = false;
         loop {
             let Some(first) = words.first().cloned() else { return };
+            if !self.work(words.len()) {
+                return;
+            }
             if peeled && first.w.starts_with('-') && first.w != "-" {
                 self.unseen.push(Unseen::UnrecognisedOptions(first.w.clone()));
                 return;
@@ -863,8 +731,8 @@ impl Ctx<'_> {
         if stdin_file {
             self.unseen.push(Unseen::ScriptFile("<standard input redirection>".into()));
         } else if prev == Some(Sep::Pipe) || !crate::shell::SHELLS.contains(&self.command_name(&words[0].w).0.as_str()) {
-            // The scanner keeps heredoc bodies only for bash, sh, zsh and dash; for another shell
-            // the body is hidden from it.
+            // A heredoc for another shell than bash, sh, zsh and dash is read as well, but whether there is one is not
+            // known here.
             self.unseen.push(Unseen::ShellReadsStdin);
         }
         // Otherwise: a heredoc (its body is code, the scanner keeps it) or an interactive shell.
@@ -989,9 +857,10 @@ mod tests {
         assert_eq!(runs("runuser -u bob -- ssh -c aes256-ctr h"), ["ssh"]);
         assert_eq!(runs("taskset --cpu-list 0 ssh h"), ["ssh"]);
         no("taskset -p 1234");
-        cannot("ksh <<EOF\nssh h\nEOF");
-        cannot("sudo -i <<EOF\nssh h\nEOF");
-        cannot("su - bob <<EOF\nssh h\nEOF");
+        // A heredoc for these is code too (the port's own scanner, job-v05g).
+        assert_eq!(runs("ksh <<EOF\nssh h\nEOF"), ["ssh"]);
+        assert_eq!(runs("sudo -i <<EOF\nssh h\nEOF"), ["ssh"]);
+        assert_eq!(runs("su - bob <<EOF\nssh h\nEOF"), ["ssh"]);
         assert_eq!(runs("sudo --frobnicate ssh h"), ["ssh"]);
         cannot("nohup -- -x ssh h");
         no("echo it's # $(ssh h)");

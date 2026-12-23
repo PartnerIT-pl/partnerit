@@ -114,7 +114,8 @@ fn the_person_sees_what_and_where() {
     assert_eq!(r.objects, ["-f app.yaml", "--force"]);
     assert_eq!(r.scopes, [(Scope::Context, None), (Scope::ManifestNamespace, None)]);
     assert_eq!(one("kubectl delete pods --all -A").scopes, [(Scope::Context, None), (Scope::AllNamespaces, None)]);
-    assert_eq!(one("kubectl delete pod $(kubectl get pods -o name)").objects, ["pod $(…)"]);
+    assert_eq!(one("kubectl delete pod $(kubectl get pods -o name)").objects, ["pod $(kubectl get pods -o name)"]);
+    assert_eq!(one("kubectl delete pod $(cat /tmp/pods)").objects, ["pod $(cat /tmp/pods)"]);
 
     // What the line itself sets before the command.
     let r = one("export KUBECONFIG=/tmp/prod.yaml; kubectl config use-context prod && kubens shop && kubectl delete deploy web");

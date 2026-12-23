@@ -15,7 +15,7 @@
 
 use std::cell::RefCell;
 
-use crate::detect::{detect_in, Dialect};
+use crate::detect::{detect_risks, Dialect};
 use crate::posix::{classify_segments, PosixRisk};
 use crate::shell::{Segment, Word};
 
@@ -34,7 +34,7 @@ struct State {
 /// The risks in `line` that are not among `direct`, the risks the ported classifier found in it.
 pub(crate) fn indirect_risks(line: &str, direct: &[PosixRisk]) -> Vec<PosixRisk> {
     let state = RefCell::new(State::default());
-    detect_in(line, Dialect::Posix, &|words| {
+    let unread = detect_risks(line, Dialect::Posix, &|words| {
         let mut state = state.borrow_mut();
         let name = words.first().map(|w| w.rsplit('/').next().unwrap_or(w)).unwrap_or("");
         match name {
@@ -73,6 +73,9 @@ pub(crate) fn indirect_risks(line: &str, direct: &[PosixRisk]) -> Vec<PosixRisk>
         let absolute = matches!(&risk, PosixRisk::Remove { targets, .. } if targets.iter().all(|t| t.starts_with('/')));
         out.push(if moved && !absolute { in_dir(risk, Some("-".into())) } else { risk });
     }
+    if unread {
+        out.push(PosixRisk::Unread);
+    }
     out
 }
 
@@ -103,7 +106,7 @@ fn in_dir(mut risk: PosixRisk, to: Option<String>) -> PosixRisk {
         | PosixRisk::GitClean { dir, .. }
         | PosixRisk::GitResetHard { dir, .. }
         | PosixRisk::GitCheckoutAll { dir, .. } => *dir = to,
-        PosixRisk::Cloud(_) | PosixRisk::PowerShell(_) => {}
+        PosixRisk::Cloud(_) | PosixRisk::PowerShell(_) | PosixRisk::Unread => {}
     }
     risk
 }
@@ -150,6 +153,53 @@ mod tests {
         ] {
             assert_eq!(risks(line), [want], "{line}");
         }
+    }
+
+    /// Commands that a word holds, and quotes that the ported scanner reads differently (job-v05g).
+    #[test]
+    fn commands_inside_words_are_held() {
+        for (line, want) in [
+            ("echo \"`git reset --hard`\"", "git reset --hard @"),
+            ("echo \"$(git clean -fdx)\"", "git clean @"),
+            ("echo `git clean -fd`", "git clean @"),
+            ("echo $'\\'' ; rm -rf build #'", "rm -rf build@"),
+            ("$'rm' -rf build", "rm -rf build@"),
+            ("$'\\x72m' -rf build", "rm -rf build@"),
+            ("$\"rm\" -rf build", "rm -rf build@"),
+            ("x=\"$(echo \")\"; rm -rf build)\"", "rm -rf build@"),
+            ("x=\"$(echo ')' \"$(rm -rf build)\")\"", "rm -rf build@"),
+            ("echo \"${x:-$(rm -rf build)}\"", "rm -rf build@"),
+            ("echo $(( $(rm -rf build) + 1 ))", "rm -rf build@"),
+            ("diff <(rm -rf build) x", "rm -rf build@"),
+            ("echo \"`echo \\`rm -rf build\\``\"", "rm -rf build@"),
+            ("cat <<EOF\n$(rm -rf build)\nEOF", "rm -rf build@"),
+            ("cat <<E'O'F\nit's\nEOF\nx=\"$(rm -rf build)\"", "rm -rf build@"),
+            ("echo $$'a\\'; rm -rf build; echo ''", "rm -rf build@"),
+            ("echo \"$$\"'a\\'; rm -rf build; echo ''", "rm -rf build@"),
+            ("echo \"$(echo $$'a\\'; rm -rf build; echo '')\"", "rm -rf build@"),
+            // The end of the string is not in the text: the terminal may already be inside one.
+            ("it's; rm -rf build", "rm -rf build@"),
+        ] {
+            let found = risks(line);
+            assert!(found.iter().any(|r| r == want), "{line}: {found:?}");
+        }
+        for line in ["echo '$(rm -rf x)'", "echo \"\\$(rm -rf x)\"", "cat <<'EOF'\n$(rm -rf x)\nEOF", "echo \"$(ls \"$(pwd)\")\"", "echo $'rm -rf x'", "git commit -m \"$(cat <<'EOF'\nit's: rm -rf x\nEOF\n)\"", "echo $((1 << 2))"] {
+            assert_eq!(risks(line), Vec::<String>::new(), "{line}");
+        }
+    }
+
+    /// What is nested too deep to be read is held, after a bounded amount of work.
+    #[test]
+    fn a_line_that_is_not_read_is_held() {
+        let nested = (0..40).fold("ls".to_string(), |inner, _| format!("echo $({inner})"));
+        assert_eq!(risks(&nested), ["command nested too deep to read @"]);
+        let quoted = |n: usize| (0..n).fold("ls".to_string(), |inner, _| format!("sh -c '{}'", inner.replace('\'', "'\\''")));
+        assert_eq!(risks(&quoted(3)), Vec::<String>::new());
+        let started = std::time::Instant::now();
+        for text in ["$(".repeat(20_000), "`".repeat(40_001), "echo \"$(".repeat(8_000), "${x:-".repeat(9_000), "<<a ".repeat(10_000), "sh -c \"$X\" $(".repeat(4_000), "'\"".repeat(20_001)] {
+            let _ = risks(&text);
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
     }
 
     #[test]

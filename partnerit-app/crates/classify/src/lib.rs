@@ -3,6 +3,7 @@
 //! Port of the shell scanner and classifiers of the harness's blast-radius mod
 //! (`mods/claude/blast-radius/hooks/blast-radius.mjs:155-1064`):
 //! - [`shell`]: the POSIX line scanner (words, separators, heredocs);
+//! - `reading`: how bash cuts a line, for everything of the port's own that reads one (substitutions, `${…}`, open quotes);
 //! - [`posix`]: risky POSIX commands with their working directory ([`posix::PosixRisk`]);
 //! - [`powershell`]: the PowerShell scanner, argument parser and classifier ([`powershell::PsRisk`]);
 //! - [`guard`]: the drivers' guard decisions and the approval assessment for remote commands;
@@ -24,6 +25,7 @@ pub mod indirect;
 pub mod output;
 pub mod posix;
 pub mod powershell;
+mod reading;
 pub mod shell;
 mod windows_local;
 

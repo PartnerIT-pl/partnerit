@@ -77,7 +77,7 @@ fn risk_json(r: &PosixRisk) -> Value {
         }
         PosixRisk::Migrate { tool, .. } => json!({"kind": "migrate", "tool": tool.name(), "label": r.label(), "dir": dir}),
         // Added by `guard`, never by the ported classifier this test compares.
-        PosixRisk::Cloud(_) | PosixRisk::PowerShell(_) => unreachable!("the ported classifier knows no such command"),
+        PosixRisk::Cloud(_) | PosixRisk::PowerShell(_) | PosixRisk::Unread => unreachable!("the ported classifier knows no such command"),
     }
 }
 

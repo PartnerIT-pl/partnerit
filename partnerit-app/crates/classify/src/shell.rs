@@ -1,5 +1,5 @@
 //! POSIX shell line scanner: words and separators with quoting respected, heredoc bodies and
-//! comments skipped, no substitution performed. Port of `shellScan`, `heredocEnd`, `segments`,
+//! comments skipped, no substitution performed ([`crate::reading`] reads those). Port of `shellScan`, `heredocEnd`, `segments`,
 //! `stripLead` and `dropRedirects` of blast-radius (`blast-radius.mjs:162-347`).
 //!
 //! Character classes follow JavaScript, because the original runs there: "whitespace" is
@@ -85,12 +85,65 @@ pub fn js_basename(w: &str) -> &str {
     }
 }
 
+/// The text of a `$'…'` string that starts at `t[from]` (behind the opening quote), with its escapes decoded, and the index
+/// behind its closing quote; `None` when it has none.
+pub(crate) fn ansi_c(t: &[char], from: usize) -> Option<(Vec<char>, usize)> {
+    let mut out = Vec::new();
+    let mut i = from;
+    loop {
+        match *t.get(i)? {
+            '\'' => return Some((out, i + 1)),
+            '\\' => {
+                let c = *t.get(i + 1)?;
+                i += 2;
+                // Up to `most` digits of a character's number.
+                let number = |from: usize, radix: u32, most: usize| {
+                    let digits = t[from.min(t.len())..].iter().take(most).map_while(|c| c.to_digit(radix));
+                    digits.fold((0u32, from), |(value, end), d| (value.wrapping_mul(radix).wrapping_add(d), end + 1))
+                };
+                let (value, end) = match c {
+                    '0'..='7' => number(i - 1, 8, 3),
+                    'x' => number(i, 16, 2),
+                    'u' => number(i, 16, 4),
+                    'U' => number(i, 16, 8),
+                    'c' => (t.get(i).map_or(0, |c| *c as u32 & 0x1f), i + 1),
+                    _ => {
+                        match c {
+                            'a' => out.push('\u{07}'),
+                            'b' => out.push('\u{08}'),
+                            'e' | 'E' => out.push('\u{1B}'),
+                            'f' => out.push('\u{0C}'),
+                            'n' => out.push('\n'),
+                            'r' => out.push('\r'),
+                            't' => out.push('\t'),
+                            'v' => out.push('\u{0B}'),
+                            '\\' | '\'' | '"' | '?' => out.push(c),
+                            _ => out.extend(['\\', c]),
+                        }
+                        continue;
+                    }
+                };
+                out.extend(char::from_u32(value).filter(|c| *c != '\0'));
+                i = end;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+}
+
 struct Pending {
     delim: String,
     strip: bool,
 }
 
 /// `shellScan(text, skipHeredoc)`.
+///
+/// Deliberate difference (job-v05g): `$'…'` and `$"…"` are strings of their own. The original reads `$` and then `'…'`, so a
+/// `\'` in the first ended it, and the next quote hid the rest of the line; the `$` stayed at the word (`$rm`). Its other
+/// simplifications are kept here and made good in [`crate::reading`].
 pub fn shell_scan(text: &str, skip_heredoc: bool) -> Vec<Token> {
     let t: Vec<char> = text.chars().collect();
     let n = t.len();
@@ -116,7 +169,21 @@ pub fn shell_scan(text: &str, skip_heredoc: bool) -> Vec<Token> {
     let mut i = 0usize;
     while i < n {
         let c = t[i];
-        if c == '\'' {
+        if c == '$' && t.get(i + 1) == Some(&'$') {
+            // The number of the process, not the start of `$'…'`.
+            cur.get_or_insert_with(String::new).push_str("$$");
+            i += 2;
+            continue;
+        } else if c == '$' && t.get(i + 1) == Some(&'"') {
+            i += 1;
+            continue;
+        } else if let Some((string, end)) = (c == '$' && t.get(i + 1) == Some(&'\'')).then(|| ansi_c(&t, i + 2)).flatten() {
+            mark(&cur, &mut quote_start);
+            cur.get_or_insert_with(String::new).extend(string);
+            quoted = true;
+            i = end;
+            continue;
+        } else if c == '\'' {
             let end = t[i + 1..].iter().position(|&x| x == '\'').map(|p| p + i + 1).unwrap_or(n);
             mark(&cur, &mut quote_start);
             let s = cur.get_or_insert_with(String::new);
