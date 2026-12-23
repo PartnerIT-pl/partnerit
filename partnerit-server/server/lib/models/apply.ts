@@ -20,7 +20,7 @@ import { foldIncident, type IncidentRow } from './incidents'
 import { checkAccessFact, isAccessKey, isConnectionCollector } from './access'
 import { agentFactRow, upsertAgentFacts } from './agent-facts'
 import { applyLaunchWorkspaces, applyRegistry, deletedAmong, deletedHostsAmong, EPOCH, hostOf, purgeHosts, purgeSystems, upsertPlacements, type PlacementWrite } from './registry'
-import { clip, int, isRecord, payloadOf, whenBy, type ModelItem } from './util'
+import { clip, int, int4, isRecord, payloadOf, whenBy, type ModelItem } from './util'
 
 /** The database or a transaction of it. */
 export type Conn = PgDatabase<NodePgQueryResultHKT, typeof schema>
@@ -309,7 +309,7 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
           noteId, itemId: item.id, deviceId: item.deviceId, userId: item.userId, systemId, documentId, kind: clip(note.kind, 32), text: clip(note.text, Infinity),
           basis: clip(note.basis, Infinity), author: clip(note.author), createdAt: whenBy(note.created_at, item) ?? seen,
           refs: Array.isArray(note.refs) ? note.refs.map((r) => clip(r, Infinity)).filter((r) => r !== null) : [],
-          revision: Math.max(0, int(note.revision) ?? 0), editedAt: whenBy(note.edited_at, item), deletedAt: whenBy(note.deleted_at, item) ?? (item.kind === 'note_deleted' ? seen : null),
+          revision: Math.max(0, int4(note.revision) ?? 0), editedAt: whenBy(note.edited_at, item), deletedAt: whenBy(note.deleted_at, item) ?? (item.kind === 'note_deleted' ? seen : null),
         }
         if (row.deletedAt) Object.assign(row, { text: null, basis: null, refs: [] })
         notes.push(row)

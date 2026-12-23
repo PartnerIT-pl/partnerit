@@ -10,8 +10,8 @@ import {
 import { applyItems, type Conn } from './apply'
 import type { ModelItem } from './util'
 
-/** Raise it when a folding rule or a model table changes: the next `ensureModels` rebuilds. 19: notes and scopes are kept whole (they were cut to 8000 characters, 50 references, 32 namespaces, 8 regions and 8 tags). 20: a system has a list of groups (`areas`) instead of one `area`. 21: a placement's scope has `resource_groups` (Azure). 22: a time in a payload more than 15 minutes after the item was received counts as the time it was received. */
-export const MODELS_VERSION = 22
+/** Raise it when a folding rule or a model table changes: the next `ensureModels` rebuilds. 19: notes and scopes are kept whole (they were cut to 8000 characters, 50 references, 32 namespaces, 8 regions and 8 tags). 20: a system has a list of groups (`areas`) instead of one `area`. 21: a placement's scope has `resource_groups` (Azure). 22: a time in a payload more than 15 minutes after the item was received counts as the time it was received. 23: a number beyond the `integer` columns is held at their ends and a time outside the years 1970 to 9999 is no time. */
+export const MODELS_VERSION = 23
 const STATE_NAME = 'sync-models'
 const PAGE = 500
 
@@ -41,31 +41,79 @@ export function describeFailure(error: unknown): string {
   return error instanceof Error && /^\w{1,64}$/.test(error.name) ? `${error.name}` : 'unknown error'
 }
 
+/** SQLSTATE classes of a failure that says nothing about an item: the connection, resources, operator intervention, a rolled back transaction (and one that is already aborted). */
+const NOT_THE_ITEMS = /^(08|25|40|53|57|58|3D|3F)/
+
+/** The SQLSTATE code of a database failure (Drizzle wraps the driver's error in `cause`), or undefined. */
+function sqlstateOf(error: unknown): string | undefined {
+  const seen = new Set<unknown>()
+  for (let current: unknown = error; current && typeof current === 'object' && !seen.has(current); current = (current as { cause?: unknown }).cause) {
+    seen.add(current)
+    const code = (current as { code?: unknown }).code
+    if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return code
+  }
+  return undefined
+}
+
 /**
- * Folds the items an intake transaction has just stored. A failure of the folding must not refuse the upload: it is
- * rolled back to a savepoint and logged (error code, table and constraint; never a message or a payload), and the models are repaired by a rebuild.
+ * Folds `items` so that one the models cannot store never stops the others: the whole list is tried in a savepoint, and
+ * when that fails the list is halved until the failing items stand alone. A failing item is skipped (its rows roll back
+ * with its savepoint) and logged by its id, stream and number, its error code, table and constraint; never a message or a
+ * payload. A failure that is not about the items (the connection, a deadlock) is thrown, because skipping would then hide
+ * everything. Returns the number of items skipped; the stored item stays, so a rebuild skips it again.
+ */
+export async function foldIsolated(conn: Conn, items: ModelItem[]): Promise<number> {
+  if (items.length === 0) return 0
+  try {
+    await conn.transaction((savepoint) => applyItems(savepoint, items))
+    return 0
+  } catch (error) {
+    const code = sqlstateOf(error)
+    if (code && NOT_THE_ITEMS.test(code)) throw error
+    if (items.length === 1) {
+      const item = items[0]!
+      console.error(`read models: item ${item.id} (stream ${item.stream}, number ${item.number}) cannot be folded and is skipped (${describeFailure(error)})`)
+      return 1
+    }
+    const half = items.length >> 1
+    return (await foldIsolated(conn, items.slice(0, half))) + (await foldIsolated(conn, items.slice(half)))
+  }
+}
+
+/**
+ * Folds the items an intake transaction has just stored. A failure of the folding must not refuse the upload: an item that
+ * cannot be folded is skipped alone (see `foldIsolated`), and a failure that is not about the items is logged (error code,
+ * table and constraint; never a message or a payload) and the models are repaired by a rebuild.
  */
 export async function applyToModels(tx: Conn, items: ModelItem[]): Promise<void> {
   if (items.length === 0) return
   await tx.execute(lock(true))
   try {
-    await tx.transaction((savepoint) => applyItems(savepoint, items))
+    await foldIsolated(tx, items)
   } catch (error) {
     console.error(`read models: folding ${items.length} item(s) failed (${describeFailure(error)}); run \`npm run rebuild-models\``)
   }
 }
 
-/** Empties the models and replays every stored item. Blocks the intake for its duration (one transaction). Returns the number of items replayed. */
-export async function rebuildModels(db: Db): Promise<number> {
+export interface RebuildReport {
+  /** Items read from `sync_item`, the skipped ones included. */
+  replayed: number
+  /** Items that could not be folded and were left out of the models. */
+  skipped: number
+}
+
+/** Empties the models and replays every stored item. Blocks the intake for its duration (one transaction). An item that cannot be folded is skipped and counted. */
+export async function rebuildModelsReport(db: Db): Promise<RebuildReport> {
   return db.transaction(async (tx) => {
     await tx.execute(lock(false))
     for (const table of MODEL_TABLES) await tx.delete(table)
     let after = 0
     let replayed = 0
+    let skipped = 0
     for (;;) {
       const page = await tx.select().from(syncItem).where(gt(syncItem.id, after)).orderBy(asc(syncItem.id)).limit(PAGE)
       if (page.length === 0) break
-      await applyItems(tx, page)
+      skipped += await foldIsolated(tx, page)
       after = page[page.length - 1]!.id
       replayed += page.length
     }
@@ -73,13 +121,23 @@ export async function rebuildModels(db: Db): Promise<number> {
       .insert(readModelState)
       .values({ name: STATE_NAME, version: MODELS_VERSION })
       .onConflictDoUpdate({ target: readModelState.name, set: { version: MODELS_VERSION, rebuiltAt: sql`now()` } })
-    return replayed
+    return { replayed, skipped }
   })
+}
+
+/** Like `rebuildModelsReport`; returns the number of items replayed. */
+export async function rebuildModels(db: Db): Promise<number> {
+  return (await rebuildModelsReport(db)).replayed
+}
+
+/** Rebuilds when the models are missing or of another version. Returns what the rebuild did, or null when they were current. */
+export async function ensureModelsReport(db: Db): Promise<RebuildReport | null> {
+  const [state] = await db.select().from(readModelState)
+  if (state && state.version === MODELS_VERSION) return null
+  return rebuildModelsReport(db)
 }
 
 /** Rebuilds when the models are missing or of another version. Returns the number of items replayed, or null when they were current. */
 export async function ensureModels(db: Db): Promise<number | null> {
-  const [state] = await db.select().from(readModelState)
-  if (state && state.version === MODELS_VERSION) return null
-  return rebuildModels(db)
+  return (await ensureModelsReport(db))?.replayed ?? null
 }

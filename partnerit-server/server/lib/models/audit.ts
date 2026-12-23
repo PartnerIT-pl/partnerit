@@ -45,7 +45,7 @@ export function foldAudit(item: ModelItem): AuditRow {
     number: item.number,
     userId: item.userId,
     receivedAt: item.receivedAt,
-    seq: int(p.seq) ?? (item.object !== null && /^\d+$/.test(item.object) ? Number(item.object) : null),
+    seq: int(p.seq) ?? (item.object !== null && /^\d+$/.test(item.object) && Number.isSafeInteger(Number(item.object)) ? Number(item.object) : null),
     ts: when(p.ts),
     kind,
     whoUser: clip(p.user),

@@ -11,7 +11,7 @@
 // The record never holds the secret; only identifiers,
 // the rule name and the places are read here, and a marker, a correlation key and a location offset are not kept.
 import type { incident } from '../../db/schema'
-import { clip, int, isRecord, payloadOf, when, type ModelItem } from './util'
+import { clip, int, int4, isRecord, payloadOf, when, type ModelItem } from './util'
 
 export type IncidentRow = typeof incident.$inferInsert & { number: number; stateNumber: number }
 
@@ -114,7 +114,7 @@ export function foldIncident(previous: IncidentRow | undefined, item: ModelItem)
       sessionRef: clip(where.session),
       originKind: clip(origin.kind, 32),
       tool: clip(origin.tool),
-      occurrences: Math.max(1, int(p.occurrences) ?? 1),
+      occurrences: Math.max(1, int4(p.occurrences) ?? 1),
       reachModel: reach(p.reached, 'model'),
       reachHost: reach(p.reached, 'host'),
       reachDisk: reach(p.reached, 'disk'),

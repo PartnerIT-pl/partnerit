@@ -12,7 +12,7 @@
 //  - an event merges the fields of `record.issue` into the issue; `delete` marks it deleted; a later event revives it;
 //  - a complete export replaces every issue of the database and sets the position to `resume.seq`;
 //  - an issue body that the application withheld ({id, withheld}) leaves the identity and no fields.
-import { clip, int, isRecord, when } from './util'
+import { clip, int, int4, isRecord, when } from './util'
 
 export interface IssueState {
   issueId: string
@@ -50,7 +50,7 @@ export function readIssue(raw: unknown): Partial<Omit<IssueState, 'issueId' | 'd
   const out: Partial<Omit<IssueState, 'issueId' | 'deleted' | 'lastSeq'>> = {}
   if ('title' in raw) out.title = clip(raw.title, 1000)
   if ('status' in raw) out.status = clip(raw.status, 32)
-  if ('priority' in raw) out.priority = int(raw.priority)
+  if ('priority' in raw) out.priority = int4(raw.priority)
   if ('issue_type' in raw) out.issueType = clip(raw.issue_type, 32)
   if ('assignee' in raw) out.assignee = clip(raw.assignee)
   if ('labels' in raw) out.labels = Array.isArray(raw.labels) ? raw.labels.map((l) => clip(l, 100)).filter((l): l is string => l !== null).slice(0, 50) : []

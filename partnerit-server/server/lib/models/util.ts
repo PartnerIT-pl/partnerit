@@ -31,11 +31,19 @@ export function clip(value: unknown, max = 200): string | null {
   return typeof value === 'string' && value.length > 0 ? value.slice(0, max) : null
 }
 
-/** A date from an RFC 3339 string, or null. */
+/**
+ * The times the models store: from 1970-01-01 to the end of the year 9999. A time outside it is no time of any application
+ * (and its text form is not one PostgreSQL's `timestamp` reads), so it counts as absent.
+ */
+export const TIME_MIN = Date.UTC(1970, 0, 1)
+export const TIME_MAX = Date.UTC(9999, 11, 31, 23, 59, 59, 999)
+
+/** A date from an RFC 3339 string within TIME_MIN and TIME_MAX, or null. */
 export function when(value: unknown): Date | null {
   if (typeof value !== 'string') return null
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? null : date
+  const ms = date.getTime()
+  return Number.isNaN(ms) || ms < TIME_MIN || ms > TIME_MAX ? null : date
 }
 
 /**
@@ -55,8 +63,18 @@ export function whenBy(value: unknown, item: Pick<ModelItem, 'receivedAt'>): Dat
   return date && date.getTime() > item.receivedAt.getTime() + FUTURE_SKEW_MS ? item.receivedAt : date
 }
 
+/** A whole number that JavaScript holds exactly (the columns it is written to are `bigint`), or null. */
 export function int(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) ? value : null
+}
+
+export const INT4_MIN = -2147483648
+export const INT4_MAX = 2147483647
+
+/** Like `int`, for a column of type `integer`: a number beyond the column's range is held at its end (an honest client never sends one). */
+export function int4(value: unknown): number | null {
+  const n = int(value)
+  return n === null ? null : Math.min(INT4_MAX, Math.max(INT4_MIN, n))
 }
 
 /** The payload of an item as an object (a refused item has none). */
