@@ -538,10 +538,10 @@ export const kbApi = {
    *  the core runs on the system's issue database (`system_busy`; nothing was deleted). */
   systemDelete: (system: string, confirmName: string) => invoke<SystemDeleted>('registry_system_delete', { system, confirmName }),
   /** `areas`: the system groups (`[]`: none). Errors: `registry_invalid` (`data.field`: `area identifier` for one wrong
-   *  group, `areas` for more than 16), `registry_prefix_taken`. */
+   *  group, `areas` for more than 16), `registry_prefix_taken`, `registry_prefix_reserved`. */
   systemAdd: (name: string, prefix: string, areas: string[], another = false) => invoke<SystemAdded>('registry_system_add', { name, prefix, areas, another }),
   systemEditInfo: (system: string) => invoke<SystemEditInfo>('registry_system_edit_info', { system }),
-  /** Errors: `system_not_found`, `registry_invalid`, `registry_prefix_taken`, `system_prefix_fixed` (`data.reason`:
+  /** Errors: `system_not_found`, `registry_invalid`, `registry_prefix_taken`, `registry_prefix_reserved`, `system_prefix_fixed` (`data.reason`:
    *  `unknown`), `system_prefix_rename_failed` (nothing changed). `issues_renamed`: how many issues got a new identifier. */
   systemUpdate: (change: SystemChange) => invoke<SystemUpdated>('registry_system_update', { ...change }),
   /** Errors: `registry_invalid` (`data.field`), `registry_unknown_system`. */

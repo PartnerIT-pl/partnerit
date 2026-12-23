@@ -218,6 +218,8 @@ export const ASSEMBLED = [
   { file: 'crates/services/src/issues.rs', function: 'append', reason: 'the `kind` of a `Note`', kinds: () => issueKinds() },
   // `crates/services/src/workspaces.rs`: one function writes the record of every change of workspaces.
   { file: 'crates/services/src/workspaces.rs', function: 'append', reason: 'the `kind` of a `Record`', kinds: () => workspaceKinds() },
+  // `crates/services/src/registry.rs`: the local commands give their records to one closure, the kind is its first argument.
+  { file: 'crates/services/src/registry.rs', function: 'noted', callee: 'record_change', reason: 'the first argument of a `Note`', kinds: () => registryNoteKinds() },
   // `partnerit-core/src/install_info.rs`: the record of a window's update (job-q59c); `check()` chooses the kind from the
   // record's `event`.
   { file: 'partnerit-core/src/install_info.rs', function: 'record', callee: 'record_app_update', reason: 'the kind `check()` chooses from the `event`', kinds: () => appUpdateKinds() },
@@ -251,6 +253,16 @@ function issueKinds() {
 function workspaceKinds() {
   const found = [...readFileSync(join(appRoot, 'crates/services/src/workspaces.rs'), 'utf8').matchAll(/pub const [A-Z_]+: &str = "([a-z_]*workspace[a-z_]*)"/g)].map((m) => m[1])
   if (found.length < 6) throw new Error(`workspaces.rs: ${found.length} record kind(s) read, at least 6 expected`)
+  return found
+}
+
+/** The kinds of the `note(<CONSTANT>, ..)` calls of crates/services/src/registry.rs, resolved where the constants are. */
+function registryNoteKinds() {
+  const source = (file) => readFileSync(join(appRoot, file), 'utf8')
+  const names = [...new Set([...source('crates/services/src/registry.rs').split('#[cfg(test)]')[0].matchAll(/\bnote\((?:\w+::)*([A-Z_]+),/g)].map((m) => m[1]))]
+  const constants = source('crates/services/src/registry_person.rs') + source('crates/kb-tools/src/person.rs')
+  const found = names.map((n) => constants.match(new RegExp(`pub const ${n}: &str = "([a-z_]+)"`))?.[1]).filter(Boolean)
+  if (found.length < 4 || found.length !== names.length) throw new Error(`registry.rs: ${found.length} of ${names.length} record kind(s) resolved, at least 4 expected`)
   return found
 }
 

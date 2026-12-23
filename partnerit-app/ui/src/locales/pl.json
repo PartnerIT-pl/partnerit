@@ -1808,6 +1808,7 @@
       "registry_unknown_host": "Tego hosta nie ma już w rejestrze.",
       "registry_invalid": "Opis systemu z serwera nie przeszedł kontroli, na przykład dlatego, że zawiera sekret. Nic nie zostało zmienione.",
       "registry_prefix_taken": "Inny system ma tu już prefiks {prefix}. W jednym obszarze roboczym każdy prefiks występuje tylko raz.",
+      "registry_prefix_reserved": "Prefiks {prefix} należy do grupy systemów albo do zadań bez systemu. Wybierz inny.",
       "registry_error": "Nie udało się zmienić rejestru. Nic nie przepadło; spróbuj ponownie.",
       "system_name_mismatch": "Wpisana nazwa nie jest nazwą systemu. Wpisz ją dokładnie tak, jak wyżej; nic nie zostało usunięte.",
       "system_not_found": "Ten system już nie istnieje: mógł zostać usunięty gdzie indziej. Lista została odczytana ponownie.",

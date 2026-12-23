@@ -66,7 +66,7 @@ fn naming_assigning_and_renaming_are_each_one_record_of_the_person() {
     let cluster = registry.create_cluster(&seen, "prod-eu", None).unwrap().id;
     registry.place(&cluster, &shop, &Default::default()).unwrap();
     call("registry_host_unassign", json!({"hostId": cluster, "systemId": shop})).unwrap();
-    assert_eq!(call("registry_system_create", json!({"hostId": host, "name": "General", "prefix": "general", "areas": []})).unwrap_err(), "registry_prefix_taken");
+    assert_eq!(call("registry_system_create", json!({"hostId": host, "name": "General", "prefix": "general", "areas": []})).unwrap_err(), "registry_prefix_reserved");
     assert_eq!(call("registry_system_create", json!({"hostId": cluster, "name": "New", "prefix": "new1", "areas": []})).unwrap_err(), "registry_scope_required");
     let all = records();
     assert_eq!((all.len(), &all[5]["kind"], &all[5]["data"]["name"], registry.systems().len()), (6, &json!("target_unplaced"), &json!("prod-eu"), 1), "{all:#?}");

@@ -98,7 +98,8 @@
 //!   Errors (`data.detail` holds the English reason where there is one): `registry_unavailable`,
 //!   `registry_invalid` (`data.field` names the value: `system name`, `prefix`, `area identifier` (one
 //!   wrong group), `areas` (more than 16), `user identifier`; a name that looks like a secret is refused too, nothing stored), `registry_prefix_taken`
-//!   (`data.prefix`), `registry_unknown_host`, `registry_unknown_system`, `registry_error` (anything else, for example a file
+//!   (`data.prefix`), `registry_prefix_reserved` (no system has it: it belongs to the issues without a system or to a system
+//!   group; `data.prefix`), `registry_unknown_host`, `registry_unknown_system`, `registry_error` (anything else, for example a file
 //!   that cannot be written). The error `registry_host_in_other_system` no longer exists.
 //!
 //! - `registry_system_rename {system, name}` -> `SystemHead`: renames a local system (the name rule of `partnerit-systems`;
@@ -142,7 +143,7 @@ use crate::ui;
 use std::sync::Weak;
 
 use crate::error::ApiError;
-use crate::registry_person::{announce, host_edits, record, system_edits, HOST_CHANGED, SYSTEM_ADDED, SYSTEM_CHANGED};
+use crate::registry_person::{announce, host_edits, record_change, system_edits, HOST_CHANGED, SYSTEM_ADDED, SYSTEM_CHANGED};
 use crate::services::Services;
 use crate::sync::TicketFileTokens;
 use crate::workspaces::Places;
@@ -526,7 +527,8 @@ pub fn registry_error(e: partnerit_feed::partnerit_systems::Error) -> ApiError {
     use partnerit_feed::partnerit_systems::Error as E;
     match e {
         E::Invalid { what, reason, .. } => ApiError::with("registry_invalid", json!({ "detail": format!("{what} is not valid: {reason}"), "field": what })),
-        E::DuplicatePrefix(p) | E::ReservedPrefix(p) => ApiError::with("registry_prefix_taken", json!({ "prefix": p })),
+        E::ReservedPrefix(p) => ApiError::with("registry_prefix_reserved", json!({ "prefix": p })),
+        E::DuplicatePrefix(p) => ApiError::with("registry_prefix_taken", json!({ "prefix": p })),
         E::PrefixUsed { prefix, system, name } => ApiError::with("registry_prefix_taken", json!({ "prefix": prefix, "held_by": { "id": system, "name": name } })),
         E::UnknownHost(_) => ApiError::new("registry_unknown_host"),
         e @ E::WrongKind { .. } => detail("registry_invalid", e),
@@ -751,7 +753,7 @@ fn noted<T>(services: &Services, kb: Option<&Kb>, f: impl FnOnce(Note<'_>) -> Re
     let changed = std::cell::Cell::new(false);
     let done = f(&|kind, system, host, data| {
         changed.set(true);
-        record(services, &running, kind, system, host, data);
+        record_change(services, &running, kind, system, host, data);
     });
     if changed.get() {
         announce(services, kb);
@@ -949,7 +951,7 @@ mod tests {
         assert_eq!(super::system_create(&f.registry, None, &c.id, "New", "new1", &[], BY, &note).unwrap_err().code, "registry_scope_required");
         let other = host(&f.registry, 2, "db01");
         let (code, data) = code(super::system_create(&f.registry, None, &other.id, "General", "general", &[], BY, &note));
-        assert_eq!((code, &data["prefix"]), ("registry_prefix_taken", &json!("general")));
+        assert_eq!((code, &data["prefix"]), ("registry_prefix_reserved", &json!("general")));
         assert!(taken().is_empty() && f.registry.systems().len() == 2, "no system was left behind");
     }
 

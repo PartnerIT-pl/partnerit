@@ -1808,6 +1808,7 @@
       "registry_unknown_host": "This host is no longer in the registry.",
       "registry_invalid": "The server's description of this system did not pass a check, for example because it holds a secret. Nothing was changed.",
       "registry_prefix_taken": "Another system here already has the prefix {prefix}. Within one workspace every prefix is used once.",
+      "registry_prefix_reserved": "The prefix {prefix} belongs to a group of systems or to the issues without a system. Choose another one.",
       "registry_error": "The registry could not be changed. Nothing was lost; try again.",
       "system_name_mismatch": "The name you typed is not the system's name. Type it exactly as shown; nothing was deleted.",
       "system_not_found": "This system no longer exists: it may have been deleted elsewhere. The list has been read again.",

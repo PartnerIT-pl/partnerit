@@ -164,6 +164,10 @@ function placeError(e: ApiError): boolean {
     errors.prefix = t('registry.dialog.error.prefixTaken', { prefix: String(e.data?.prefix ?? fields.prefix) })
     return true
   }
+  if (e.code === 'registry_prefix_reserved' && choice.value === 'new') {
+    errors.prefix = kbErrorText(t, te, e)
+    return true
+  }
   if (e.code !== 'registry_invalid' || choice.value !== 'new') return false
   const field = e.data?.field
   const secret = /secret/i.test(String(e.data?.detail ?? ''))

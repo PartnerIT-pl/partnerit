@@ -14,7 +14,8 @@
 //!   same call with `another: true` goes on. The system has no host. (`registry_system_create` names a system for a host.)
 //!   Errors: `registry_invalid` (`data.field`: `system name`, `prefix`, `area identifier` for one wrong group, `areas` for
 //!   more than 16), `registry_prefix_taken`
-//!   (`data.prefix`; `another` does not help).
+//!   (`data.prefix`; `another` does not help), `registry_prefix_reserved` (`data.prefix`: no system has it, it belongs to the
+//!   issues without a system or to a system group).
 //! - `registry_host_add {address, port, machineName?, name?, systemId?, another?}` → `{state:"added", host:HostRow,
 //!   document_error}` or `{state:"similar", reason, hosts:[HostRow], can_go_on}`. Nobody connects: the host is `connected:
 //!   false` until the first connection to the same address and port, which completes the same record. `machineName` is the
@@ -32,7 +33,7 @@
 //!   (`issues_renamed`: how many issues got a new identifier). `areas` is the whole new list of system groups (trimmed,
 //!   repeats dropped, at most 16); `areas: []` takes the system out of every group (its issues stay in its own database;
 //!   each group's database stays with the group). Errors:
-//!   `system_not_found`, `registry_invalid`, `registry_prefix_taken` (also `data.held_by` for a system of the workspace),
+//!   `system_not_found`, `registry_invalid`, `registry_prefix_taken` (also `data.held_by` for a system of the workspace), `registry_prefix_reserved`,
 //!   `system_prefix_fixed` (`data.reason`: `unknown`), `system_prefix_rename_failed` (`data.detail`; nothing changed).
 //!   `registry_system_rename` stays and changes the name only.
 //! - `registry_host_update {hostId, name?, machineName?, address?, port?, systemIds?, another?}` → `{state:"changed",
@@ -234,7 +235,7 @@ pub fn system_update(s: &Stores<'_>, system: &str, name: Option<String>, prefix:
         if let (Some(b), Ok(t)) = (s.beads, BeadsTarget::system(&before.id)) {
             match b.prefix_available(&t, p) {
                 Ok(()) | Err(partnerit_beads::Error::InvalidPrefix { .. }) => {}
-                Err(_) => return Err(ApiError::with("registry_prefix_taken", json!({ "prefix": p }))),
+                Err(_) => return Err(ApiError::with("registry_prefix_reserved", json!({ "prefix": p }))),
             }
         }
     }
@@ -477,12 +478,12 @@ pub(crate) async fn with<T: Send + 'static>(services: &Arc<Services>, f: impl Fn
 /// The change is stored: a log that cannot be written must not turn it into an error for the person. Then the windows
 /// are told to read their lists again.
 pub(crate) fn note_change(services: &Services, running: &Running, s: &Stores<'_>, kind: &str, system: Option<&str>, host: Option<&str>, data: Value) {
-    record(services, running, kind, system, host, data);
+    record_change(services, running, kind, system, host, data);
     announce(services, s.kb);
 }
 
 /// The audit record of a change the person made.
-pub(crate) fn record(services: &Services, running: &Running, kind: &str, system: Option<&str>, host: Option<&str>, data: Value) {
+pub(crate) fn record_change(services: &Services, running: &Running, kind: &str, system: Option<&str>, host: Option<&str>, data: Value) {
     let ctx = Context { user_id: Some(services.user_label()), system_id: system.map(str::to_string), host_id: host.map(str::to_string), ..Context::default() };
     if let Err(e) = running.audit().append(&ctx, Event::Unknown { kind: kind.into(), data }) {
         eprintln!("[PartnerIT] the record {kind} could not be written to the audit log: {e}");
@@ -728,10 +729,10 @@ mod tests {
         assert!(system_edit_info(&f.stores(), &shop.id).unwrap().prefix_editable);
         update("web").unwrap();
         // Another database has the prefix: the system could never get its own. Also before that database exists.
-        assert_eq!(code(update("general")).0, "registry_prefix_taken");
-        assert_eq!(code(system_add(&f.stores(), "General", "general", &[], true, BY)).0, "registry_prefix_taken");
+        assert_eq!(code(update("general")).0, "registry_prefix_reserved");
+        assert_eq!(code(system_add(&f.stores(), "General", "general", &[], true, BY)).0, "registry_prefix_reserved");
         f.beads.as_ref().unwrap().database(BeadsTarget::General, "general").unwrap().ensure_created().unwrap();
-        assert_eq!(code(update("general")).0, "registry_prefix_taken");
+        assert_eq!(code(update("general")).0, "registry_prefix_reserved");
 
         let beads = f.beads.as_ref().unwrap();
         let db = beads.database(BeadsTarget::system(&shop.id).unwrap(), "web").unwrap();

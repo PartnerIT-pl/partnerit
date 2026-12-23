@@ -90,7 +90,7 @@ function refuse(e: ApiError): void {
   const field = typeof e.data?.field === 'string' ? e.data.field : ''
   const secret = typeof e.data?.detail === 'string' && e.data.detail.includes('secret')
   if (e.code === 'registry_prefix_taken') errors.prefix = t('registry.dialog.error.prefixTaken', { prefix: f.prefix.trim() })
-  else if (e.code === 'system_prefix_fixed') errors.prefix = kbErrorText(t, te, e)
+  else if (e.code === 'system_prefix_fixed' || e.code === 'registry_prefix_reserved') errors.prefix = kbErrorText(t, te, e)
   else if (e.code === 'registry_invalid' && field === 'prefix') errors.prefix = t('registry.dialog.error.prefix')
   else if (e.code === 'registry_invalid' && field.startsWith('area')) errors.area = t(field === 'areas' ? 'registry.dialog.error.areasMany' : 'registry.dialog.error.area', { max: MAX_AREAS })
   else if (e.code === 'registry_invalid') errors.name = t(secret ? 'registry.dialog.error.nameSecret' : 'registry.dialog.error.nameRefused')
