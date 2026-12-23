@@ -114,9 +114,27 @@ struct Harvest {
     buf: String,
     /// Start of a logical line whose last row wrapped: it continues on the top row of the screen.
     pending: String,
+    /// The length at which `pending` is closed as a line although its last row wrapped (see [`Harvest::new`]).
+    pending_max: usize,
     completed: Vec<String>,
     /// Reused buffer for one row with tab markers.
     row: String,
+}
+
+impl Harvest {
+    /// `pending` holds a logical line until a row of it ends without wrapping, and the program writing to the terminal
+    /// decides when that is. Its bound is the byte bound of the whole log (`log_max_bytes`, 32 MiB by default), so it is
+    /// met only by a line that alone fills the log: a 30 MB JSON document on one line is still one line. Memory for
+    /// one terminal's text is therefore at most the log (or one line of this length) and one unfinished line, about
+    /// 64 MiB by default.
+    ///
+    /// At the bound the part so far becomes a line of its own and the rest goes on as the next line. That line takes
+    /// the whole log, so everything older leaves it, as with any output longer than the log: a `run` whose start marker is
+    /// gone ends with an error, and a read from a baseline older than [`ScreenModel::oldest_line`] says so. The cut is
+    /// never given out as complete output.
+    fn new(opts: &ScreenOptions) -> Harvest {
+        Harvest { pending_max: opts.log_max_bytes.max(1), ..Harvest::default() }
+    }
 }
 
 /// `RowContents` does not say whether the row wrapped, but `write_formatted_basic` records it in the capture
@@ -148,6 +166,10 @@ impl vt100::Callbacks for Harvest {
         }
         if !last_row_wrapped(&self.state) {
             self.completed.push(std::mem::take(&mut self.pending));
+        } else if self.pending.len() >= self.pending_max {
+            // `push_str` doubled the buffer on the way: only the text is kept.
+            self.pending.shrink_to_fit();
+            self.completed.push(std::mem::take(&mut self.pending));
         }
     }
 }
@@ -172,6 +194,45 @@ pub struct ScreenModel {
     carry: Vec<u8>,
     /// Reused buffer of [`ScreenModel::process`].
     scratch: Vec<u8>,
+    /// Where the last chunk ended (see [`ScreenModel::bound_osc`]).
+    osc: Osc,
+}
+
+/// The most bytes of one operating system command (OSC: `ESC ]` up to BEL or `ESC \`) that reach the emulator. `vte`
+/// keeps the whole command until its end, which the program writing to the terminal decides, and the model uses none
+/// of them: a window title or a link is a few hundred bytes, and of the large ones (a copied text, a picture) nothing
+/// is shown here. The bytes above the bound are left out; the text after the command is read as always.
+const OSC_MAX: usize = 64 * 1024;
+
+/// Whether a chunk ended inside an operating system command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Osc {
+    No,
+    /// After an ESC: the next byte says what it starts.
+    Escape,
+    /// Inside a command that has this many bytes so far.
+    Inside(usize),
+}
+
+/// The bytes that end an operating system command in `vte`: BEL, CAN, SUB, and ESC (the start of `ESC \`).
+fn ends_osc(b: u8) -> bool {
+    matches!(b, 0x07 | 0x18 | 0x1A | 0x1B)
+}
+
+/// Where `bytes` end, for a chunk that starts after an ESC (`escape`) or in plain text. Only the last ESC matters: an
+/// ESC starts a new sequence wherever it stands.
+fn osc_at_the_end(bytes: &[u8], escape: bool) -> Osc {
+    let rest = match bytes.iter().rposition(|&b| b == 0x1B) {
+        Some(i) => &bytes[i + 1..],
+        None if escape => bytes,
+        None => return Osc::No,
+    };
+    // `vte` carries out a control character between the ESC and the next byte and waits on; CAN and SUB cancel.
+    match rest.iter().position(|&b| (b >= 0x20 && b != 0x7F) || matches!(b, 0x18 | 0x1A)) {
+        None => Osc::Escape,
+        Some(i) if rest[i] == b']' && !rest[i + 1..].iter().any(|&b| ends_osc(b)) => Osc::Inside(rest.len() - i - 1),
+        Some(_) => Osc::No,
+    }
 }
 
 /// Tabs (see "Tabs" in the module documentation): the first cell of a tab of width `w` (1 to 8 columns) holds
@@ -267,7 +328,7 @@ impl ScreenModel {
     /// A model of a `cols` x `rows` terminal. Its state is [`ModelStatus::Unknown`] until the first repaint.
     pub fn new(cols: u16, rows: u16, opts: ScreenOptions) -> ScreenModel {
         ScreenModel {
-            parser: vt100::Parser::new_with_callbacks(nz(rows), nz(cols), 0, Harvest::default()),
+            parser: vt100::Parser::new_with_callbacks(nz(rows), nz(cols), 0, Harvest::new(&opts)),
             cols: cols.max(1),
             rows: rows.max(1),
             opts,
@@ -279,18 +340,20 @@ impl ScreenModel {
             repainted: None,
             carry: Vec::new(),
             scratch: Vec::new(),
+            osc: Osc::No,
         }
     }
 
     /// Replaces the whole state with a fresh paint (`Output::Repaint`). Line numbers start again from zero.
     pub fn repaint(&mut self, paint: &[u8]) {
-        self.parser = vt100::Parser::new_with_callbacks(nz(self.rows), nz(self.cols), 0, Harvest::default());
+        self.parser = vt100::Parser::new_with_callbacks(nz(self.rows), nz(self.cols), 0, Harvest::new(&self.opts));
         self.log.clear();
         self.log_bytes = 0;
         self.log_total = 0;
         self.generation += 1;
         self.status = ModelStatus::Live;
         self.carry.clear();
+        self.osc = Osc::No;
         self.process(paint);
         // What the paint showed is older than this moment. Below the cursor, rows the paint left blank can only be
         // written later; when it showed text below the cursor, only lines past its bottom row are later.
@@ -311,6 +374,7 @@ impl ScreenModel {
 
     fn process(&mut self, bytes: &[u8]) {
         let bytes = self.neutralise(bytes);
+        let bytes = self.bound_osc(bytes);
         // Fast path: a chunk without a tab goes to the emulator whole (`contains` on bytes is a `memchr`).
         if !bytes.contains(&b'\t') {
             self.parser.process(&bytes);
@@ -369,6 +433,24 @@ impl ScreenModel {
             i += 1;
         }
         Cow::Owned(out)
+    }
+
+    /// Leaves out the bytes of an operating system command beyond [`OSC_MAX`].
+    fn bound_osc<'a>(&mut self, mut bytes: Cow<'a, [u8]>) -> Cow<'a, [u8]> {
+        if let Osc::Inside(before) = self.osc {
+            let end = bytes.iter().position(|&b| ends_osc(b));
+            let inside = end.unwrap_or(bytes.len());
+            let keep = OSC_MAX.saturating_sub(before).min(inside);
+            if keep < inside {
+                bytes.to_mut().drain(keep..inside);
+            }
+            if end.is_none() {
+                self.osc = Osc::Inside(before + inside);
+                return bytes;
+            }
+        }
+        self.osc = osc_at_the_end(&bytes, self.osc == Osc::Escape);
+        bytes
     }
 
     /// One tab byte of the stream (see "Tabs" in the module documentation): puts into `out` what the emulator gets
@@ -585,7 +667,10 @@ impl ScreenModel {
 
     /// Port of `pane_line_now` (`history_size + cursor_y`): the number of the cursor's logical line.
     pub fn line_now(&self) -> u64 {
-        self.log_total + self.visible().cursor_line as u64
+        // The cursor's logical line is the number of rows above it that end a line. The text is not read: this is asked
+        // for often while output runs, and an unfinished long line may be megabytes.
+        let screen = self.parser.screen();
+        self.log_total + (0..screen.cursor_position().0).filter(|r| !screen.row_wrapped(*r)).count() as u64
     }
 
     /// The oldest line number still available (older lines were dropped from the log).
@@ -707,6 +792,58 @@ mod tests {
         let (lines, _) = m.lines_from(0);
         assert_eq!(lines[0], "0123456789abcdefghij0123456789ABCDE");
         assert_eq!(m.line_now(), 0);
+    }
+
+    #[test]
+    fn a_line_without_an_end_is_bounded_and_the_cut_is_reported() {
+        const MAX: usize = 10_000;
+        let mut m = ScreenModel::new(100, 3, ScreenOptions { log_max_lines: 1000, log_max_bytes: MAX });
+        m.repaint(b"START\r\n");
+        // One line just below the bound stays one line.
+        m.feed(&[b'a'; MAX - 100]);
+        let (lines, first) = m.lines_from(0);
+        assert_eq!((first, lines[0].as_str(), lines[1].len()), (0, "START", MAX - 100));
+        // Fifty times the bound, still without an end.
+        for _ in 0..5000 {
+            m.feed(&[b'b'; 100]);
+            let held = m.parser.callbacks().pending.capacity() + m.log.iter().map(String::capacity).sum::<usize>();
+            assert!(held <= 4 * MAX, "{held} bytes are held for a line with a bound of {MAX}");
+            assert_eq!(m.line_now(), m.log_total() + m.visible().cursor_line as u64);
+        }
+        // What is left says that it is not all: the line before it is gone from the log.
+        let (_, first) = m.lines_from(0);
+        assert!(first > 0 && first == m.oldest_line());
+        // Lines after it are whole again.
+        m.feed(b"\r\nafter\r\n$ ");
+        let (lines, _) = m.lines_from(m.line_now() - 1);
+        assert_eq!(&lines[..2], ["after", "$ "]);
+    }
+
+    #[test]
+    fn an_operating_system_command_without_an_end_is_bounded() {
+        let part = vec![b'x'; 4096];
+        // Every way the start of the command can be split between chunks, and a control character inside it.
+        for start in [&[b"\x1b]0;t".as_slice()][..], &[b"\x1b", b"]0;t"], &[b"\x1b]", b"0;t"], &[b"\x1b\r", b"\n]0;t"], &[b"\x1b[1m\x1b]52;c;"]] {
+            for end in [b"\x07".as_slice(), b"\x1b\\"] {
+                let mut m = model(40, 5, b"before ");
+                for s in start {
+                    m.feed(s);
+                }
+                let mut passed = 0;
+                for _ in 0..100 {
+                    passed += m.bound_osc(Cow::Borrowed(&part)).len();
+                    m.feed(&part);
+                }
+                assert!(passed <= OSC_MAX, "{passed} bytes for {start:?}");
+                m.feed(end);
+                assert_eq!(m.osc, Osc::No);
+                m.feed(b"after");
+                assert!(m.last_nonblank_line().ends_with("after") && !m.last_nonblank_line().contains('x'), "{:?}", m.visible_lines());
+            }
+        }
+        // Plain text of any length passes whole, also after a sequence that is not such a command.
+        let mut m = model(40, 5, b"\x1b[31m\x1b]0;title\x07\x1b(B");
+        assert!((0..100).all(|_| m.bound_osc(Cow::Borrowed(&part)).len() == part.len()));
     }
 
     #[test]
