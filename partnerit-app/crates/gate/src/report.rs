@@ -82,7 +82,7 @@ pub enum Outcome {
     // ---- rm ----
     /// `rm` with no path arguments.
     RemoveNoPaths,
-    /// A path with a variable or substitution: not measured.
+    /// A path with a variable or substitution, or one in a place that cannot be read: not measured.
     RemoveDynamicPath { label: String },
     /// No path exists.
     RemoveNothing { targets: Vec<String> },
@@ -105,8 +105,8 @@ pub enum Outcome {
     ForcePush { reference: String, dropped: u64 },
     // ---- migrations ----
     MigrationsUnknownTool,
-    MigrationsListFailed { label: String },
-    Migrations { label: String, pending: u64 },
+    /// The status command of the tool runs code of the project, so it is only named.
+    MigrationsNotListed { label: String },
     // ---- PowerShell ----
     /// The risk itself, without a result (not measured, or nothing to count).
     PsRisk { label: String },
@@ -189,9 +189,7 @@ impl Outcome {
             Outcome::ForcePush { reference, dropped: 0 } => format!("force-push to {reference}: drops no commits"),
             Outcome::ForcePush { reference, dropped } => format!("force-push to {reference}: drops {}", count(*dropped, "commit", "commits")),
             Outcome::MigrationsUnknownTool => "run migrations".into(),
-            Outcome::MigrationsListFailed { label } => format!("run {label}"),
-            Outcome::Migrations { label, pending: 0 } => format!("run {label}: nothing pending"),
-            Outcome::Migrations { pending, .. } => format!("apply {}", count(*pending, "pending migration", "pending migrations")),
+            Outcome::MigrationsNotListed { label } => format!("run {label}: pending migrations not listed"),
             Outcome::PsRisk { label } => label.clone(),
             Outcome::PsNoResult { label } => format!("{label} (measurement returned nothing)"),
             Outcome::PsFailed { label } => format!("{label} (measurement failed)"),
@@ -336,6 +334,10 @@ pub enum Note {
     NoPaths,
     DynamicPath { paths: Vec<String> },
     PathsMissing,
+    /// Whether the paths exist, or what is in them, could not be found out.
+    PathsUnseen { targets: Vec<String> },
+    /// Part of the tree was not counted.
+    CountIncomplete,
     Paths { targets: Vec<String> },
     CountCapped { limit: u64 },
     CleanUnrecoverable,
@@ -346,8 +348,8 @@ pub enum Note {
     NoLocalCopy { reference: String },
     PushBasis { reference: String, source: String },
     UnknownMigrationTool,
-    ListerFailed { command: String },
-    FromLister { command: String },
+    /// The command that lists the pending migrations.
+    StatusCommand { command: String },
     DirectoryNotFound { dir: String },
     CdDash,
     TimedOut { seconds: u64 },
@@ -390,6 +392,10 @@ impl Note {
                 format!("The path contains a variable or a substitution ({}); only the shell that runs the command knows its value.", paths.join(" "))
             }
             Note::PathsMissing => "The paths do not exist, so rm has nothing to delete.".into(),
+            Note::PathsUnseen { targets } => {
+                format!("Paths: {}. It is not known what is there: a directory cannot be read by the account that measures, or only the shell that runs the command expands the path.", targets.join(" "))
+            }
+            Note::CountIncomplete => "Part of the paths could not be read, so there may be more files.".into(),
             Note::Paths { targets } => format!("Paths: {}", targets.join(" ")),
             Note::CountCapped { limit } => format!("Counting stopped after {limit} files."),
             Note::CleanUnrecoverable => "From git clean -n. Untracked files are not in git and cannot be recovered.".into(),
@@ -401,8 +407,9 @@ impl Note {
             }
             Note::PushBasis { reference, source } => format!("Commits on {reference} that {source} does not have, as of the last fetch."),
             Note::UnknownMigrationTool => "Cannot list pending migrations for this tool.".into(),
-            Note::ListerFailed { command } => format!("Could not list migrations ({command} returned an error)."),
-            Note::FromLister { command } => format!("From {command}."),
+            Note::StatusCommand { command } => {
+                format!("Not measured: the command that lists the pending migrations ({command}) loads code of the project, so nothing runs before you decide.")
+            }
             Note::DirectoryNotFound { dir } => format!("Directory {dir} not found, so the effect cannot be measured."),
             Note::CdDash => "The command line does not tell the directory this runs in, so the effect cannot be measured.".into(),
             Note::TimedOut { seconds } => format!("The measurement was stopped after {seconds} s (limit); the result may be incomplete."),

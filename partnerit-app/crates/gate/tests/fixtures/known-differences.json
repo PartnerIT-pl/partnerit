@@ -12,6 +12,12 @@
    "index": 22,
    "field": "more",
    "reason": "The lines cut to LIST_MAX are counted in `more` (5 here); the original listed them all and had no `more` for this measurement."
+  },
+  {
+   "section": "rm_script",
+   "index": 0,
+   "field": "text",
+   "reason": "The port says when something was not seen (a directory that cannot be read, a path that only the shell of the command expands) instead of counting it as nothing, looks up a name with brackets as it stands too, and replaces control characters in the listed names."
   }
  ]
 }

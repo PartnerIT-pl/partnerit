@@ -184,6 +184,10 @@ pub fn ps_measure_for(i: usize, risk: &PsRisk, limits: &Limits) -> PsPart {
                 if let Some(left) = risk.left() {
                     if ["get-service", "gsv"].contains(&ps_cmd(left).as_str()) {
                         left_args = ps_args(left);
+                        // Deliberate difference: the original described the service of the same name on this computer.
+                        if let Some(target) = ps_param(&left_args, &["computername", "cn"]) {
+                            return skip(risk, PsSkip::OtherComputer { computers: target.iter().map(|t| t.w.clone()).collect() });
+                        }
                         names = ps_param(&left_args, &["name"]).or(positional(&left_args, 0));
                     }
                 }
@@ -199,8 +203,20 @@ pub fn ps_measure_for(i: usize, risk: &PsRisk, limits: &Limits) -> PsPart {
             )
         }
         Some(DestructiveKind::Computer) => {
-            if let Some(target) = ps_param(&args, &["computername", "cn"]) {
+            // Deliberate difference: the original knew only the named parameter, but the names may also stand alone or come through
+            // the pipe.
+            let restart = cmd.ends_with("-computer");
+            // `shutdown /m \\web01 /r`
+            let machine = stage.iter().position(|t| matches!(t, PsToken::Word(w) if !restart && matches!(w.w.to_ascii_lowercase().as_str(), "/m" | "-m")));
+            if let Some(at) = machine {
+                let computers = stage.get(at + 1).into_iter().filter_map(|t| if let PsToken::Word(w) = t { Some(w.w.clone()) } else { None }).collect();
+                return skip(risk, PsSkip::OtherComputer { computers });
+            }
+            if let Some(target) = ps_param(&args, &["computername", "cn"]).or(positional(&args, 0).filter(|_| restart)) {
                 return skip(risk, PsSkip::OtherComputer { computers: target.iter().map(|t| t.w.clone()).collect() });
+            }
+            if restart && risk.left().is_some() {
+                return skip(risk, PsSkip::OtherComputer { computers: vec!["from the pipe".into()] });
             }
             part(
                 risk,

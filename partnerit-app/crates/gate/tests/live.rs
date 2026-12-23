@@ -19,7 +19,7 @@ use partnerit_gate::agent_text;
 use partnerit_gate::exec::{BoxFuture, DesktopState};
 use partnerit_gate::powershell::ps_measure_script;
 use partnerit_gate::remote::remote_line;
-use partnerit_gate::report::{Note, Outcome, Report, Unavailable};
+use partnerit_gate::report::{Note, Outcome, PsSkip, Report, Unavailable};
 use partnerit_gate::{
     measure_all, Decision, ExecError, ExecOutput, Executors, Gate, HoldItem, HoldRequest, Limits, LocalExecutor, ManualClock, PosixCommand, PosixExecutor, PowerShellExecutor, RemotePosixExecutor,
     SessionLineRunner, State,
@@ -306,28 +306,147 @@ async fn force_push_lists_the_commits_it_would_drop() {
 }
 
 #[tokio::test]
-async fn migrations_through_a_fake_lister_on_path() {
+async fn migrations_run_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("bin");
-    std::fs::create_dir(&bin).unwrap();
-    let alembic = bin.join("alembic");
-    std::fs::write(&alembic, "#!/bin/sh\n[ \"$*\" = \"history -r current:head\" ] || exit 2\necho 'a1 -> b2 (head), add users'\necho 'Rev: base'\necho '0f -> a1, create tables'\n").unwrap();
-    std::fs::set_permissions(&alembic, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let ran = tmp.path().join("ran");
+    for program in ["bin/alembic", "bin/python3", "bin/npx", "bin/rails"] {
+        std::fs::write(tmp.path().join(program), format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+        std::fs::set_permissions(tmp.path().join(program), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
     let exec = Local(LocalExecutor::new(tmp.path()).env("HOME", tmp.path()).env("PATH", &path));
-    let rep = measure_local_line("alembic upgrade head", &exec, &Limits::default()).await;
-    let s = &rep.sections[0];
-    assert_eq!(s.outcome, Outcome::Migrations { label: "alembic upgrade".into(), pending: 2 });
-    assert_eq!(s.items, ["a1 -> b2 (head), add users", "0f -> a1, create tables"]);
-    assert_eq!(s.notes, [Note::FromLister { command: "alembic history -r current:head".into() }]);
-    assert_eq!(rep.summary_en(), "apply 2 pending migrations");
-    // A lister that fails.
-    std::fs::write(&alembic, "#!/bin/sh\nexit 1\n").unwrap();
-    let rep = measure_local_line("alembic upgrade head", &exec, &Limits::default()).await;
-    assert_eq!(rep.sections[0].outcome, Outcome::MigrationsListFailed { label: "alembic upgrade".into() });
-    // No lister for the tool.
+    for (line, label, command) in [
+        ("alembic upgrade head", "alembic upgrade", "alembic history -r current:head"),
+        ("python3 manage.py migrate", "manage.py migrate", "python3 manage.py showmigrations --plan"),
+        ("bin/rails db:migrate", "db:migrate", "bin/rails db:migrate:status"),
+        ("npx prisma migrate deploy", "prisma migrate", "npx --no-install prisma migrate status"),
+    ] {
+        let rep = measure_local_line(line, &exec, &Limits::default()).await;
+        assert_eq!(rep.sections[0].outcome, Outcome::MigrationsNotListed { label: label.into() }, "{line}");
+        assert_eq!(rep.sections[0].notes, [Note::StatusCommand { command: command.into() }], "{line}");
+        assert!(!ran.exists(), "{line}: a program of the project ran before the decision");
+    }
     let rep = measure_local_line("./tool migrate", &exec, &Limits::default()).await;
     assert_eq!(rep.sections[0].outcome, Outcome::MigrationsUnknownTool);
+}
+
+/// What the measurement cannot see is not reported as nothing.
+#[tokio::test]
+async fn what_is_not_seen_is_unknown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    write(&home.join("app/[id]/page.tsx"), 10);
+    write(&home.join("app/i/page.tsx"), 10);
+    write(&home.join("srv/data/x"), 10);
+    write(&home.join("srv/logs/y"), 10);
+    write(&home.join("closed/inner/z"), 10);
+    write(&home.join("half/open/a"), 10);
+    write(&home.join("half/shut/b"), 10);
+    let mode = |path: &str, mode| std::fs::set_permissions(home.join(path), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    mode("closed", 0o000);
+    mode("half/shut", 0o000);
+    // Root reads everything, so there nothing is unseen.
+    let root = std::fs::read_dir(home.join("closed")).is_ok();
+    let exec = local_exec(home, home);
+    let l = Limits::default();
+    let mut wrong = Vec::new();
+    for line in [
+        "sudo rm -rf closed/inner",
+        "sudo rm -rf closed/inner/deeper/z",
+        "sudo rm -rf closed/*",
+        "sudo rm -rf closed/*/z",
+        "sudo rm -rf closed",
+        "rm -rf ~nobody/x",
+        "rm -rf srv/{data,logs}",
+        "rm -rf srv/{a..c}",
+    ] {
+        let section = measure_local_line(line, &exec, &l).await.sections.remove(0);
+        let needs_permission = line.contains("closed");
+        if !(root && needs_permission) && !matches!(section.outcome, Outcome::RemoveDynamicPath { .. }) {
+            wrong.push(format!("{line}: {:?} {:?}", section.outcome, section.notes));
+        }
+    }
+    for line in ["rm -rf srv/none", "sudo rm -rf none/deeper", "rm -rf srv/*.log", "rm -rf none/*/x", "sudo rm -rf /srv-none/x", "rm -rf srv/data/x/y"] {
+        let section = measure_local_line(line, &exec, &l).await.sections.remove(0);
+        if !matches!(section.outcome, Outcome::RemoveNothing { .. }) {
+            wrong.push(format!("{line}: {:?} {:?}", section.outcome, section.notes));
+        }
+    }
+    // A name with brackets as it stands, and what the pattern matches: the quotes are not known here.
+    let section = measure_local_line("rm -rf 'app/[id]'", &exec, &l).await.sections.remove(0);
+    if !matches!(section.outcome, Outcome::RemoveFiles { files: 2, .. }) {
+        wrong.push(format!("app/[id]: {:?}", section.outcome));
+    }
+    let section = measure_local_line("sudo rm -rf half", &exec, &l).await.sections.remove(0);
+    if !root && !(matches!(section.outcome, Outcome::RemoveFiles { files: 1, .. }) && section.notes.contains(&Note::CountIncomplete)) {
+        wrong.push(format!("half: {:?} {:?}", section.outcome, section.notes));
+    }
+    mode("closed", 0o755);
+    mode("half/shut", 0o755);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A restart or a service of another computer is not described with this one's data.
+#[test]
+fn powershell_measures_only_this_computer() {
+    let skipped = |text: &str| ps_measure_script(&ps_classify(text), &Limits::default()).parts[0].skip.clone();
+    for text in [
+        "Restart-Computer web01 -Force",
+        "Restart-Computer -Force web01",
+        "Stop-Computer 'web01','web02'",
+        "Stop-Computer -Comp web01",
+        "'web01' | Restart-Computer -Force",
+        "Get-Service -ComputerName web01 -Name W3SVC | Stop-Service",
+        "Get-Service W3SVC -cn web01 | Stop-Service",
+        "shutdown /r /m \\\\web01 /t 0",
+    ] {
+        assert!(matches!(skipped(text), Some(PsSkip::OtherComputer { .. })), "{text}: {:?}", skipped(text));
+    }
+    for text in ["Restart-Computer -Force", "shutdown /r /t 0", "Stop-Computer", "Get-Service W3SVC | Stop-Service", "Stop-Service -Name W3SVC"] {
+        assert_eq!(skipped(text), None, "{text}");
+    }
+}
+
+/// The dry run of `git clean` stays one, whatever words the command has.
+#[tokio::test]
+async fn a_dry_run_deletes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    git(home, home, &["init", "-q", "-b", "main"]);
+    write(&home.join("first"), 1);
+    git(home, home, &["add", "first"]);
+    git(home, home, &["commit", "-q", "-m", "first"]);
+    write(&home.join("untracked/a"), 10);
+    write(&home.join("b.log"), 10);
+    let exec = local_exec(home, home);
+    let before = snapshot(home);
+    for line in ["git clean -fde . -- --no-dry-run -f", "git clean -fd -e -- --no-dry-run -f", "git clean -fdxe -n", "git clean --excl . -fd -- --no-dry-run", "git clean -fd --no-dry-run", "git clean -fdq"] {
+        let rep = measure_local_line(line, &exec, &Limits::default()).await;
+        assert!(!rep.sections.is_empty(), "{line}");
+        assert_eq!(snapshot(home), before, "{line}: the measurement deleted a file");
+    }
+}
+
+/// `git checkout --force` loses staged changes; a push of several branches, or of one that does not exist, is not "no commits".
+#[tokio::test]
+async fn git_answers_for_the_whole_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    git(home, home, &["init", "-q", "-b", "main"]);
+    write(&home.join("first"), 1);
+    git(home, home, &["add", "first"]);
+    git(home, home, &["commit", "-q", "-m", "first"]);
+    write(&home.join("staged"), 10);
+    git(home, home, &["add", "staged"]);
+    let exec = local_exec(home, home);
+    let l = Limits::default();
+    assert_eq!(measure_local_line("git checkout -f", &exec, &l).await.sections[0].outcome, Outcome::DiscardChanges { files: 1 });
+    assert_eq!(measure_local_line("git checkout -- .", &exec, &l).await.sections[0].outcome, Outcome::DiscardChanges { files: 0 });
+    for line in ["git push -f origin main other", "git push --mirror --force origin", "git push -f --all", "git push -f origin 'refs/heads/*'"] {
+        assert!(matches!(measure_local_line(line, &exec, &l).await.sections[0].outcome, Outcome::Failed { .. }), "{line}");
+    }
 }
 
 // ---- the remote line through a local bash ------------------------------------------------------
@@ -449,7 +568,7 @@ impl SessionLineRunner for Canned {
 
 #[tokio::test]
 async fn ported_remote_measurement_case() {
-    let ex = Remote(RemotePosixExecutor::new(Canned("__BRHOST__ web01:/root\n__BRCWD__ /srv\n2 2048 1 0\n/srv/old/a\n/srv/old/b\n\n__BRRC__ 0\n")));
+    let ex = Remote(RemotePosixExecutor::new(Canned("__BRHOST__ web01:/root\n__BRCWD__ /srv\n2 2048 1 0 0\n/srv/old/a\n/srv/old/b\n\n__BRRC__ 0\n")));
     let rep = measure_all(&[remote_item("cd /srv && rm -rf /srv/old", true)], &ex, &Limits::default()).await;
     let s = &rep.sections[0];
     assert_eq!(s.server.as_deref(), Some("web01:/srv"));
@@ -459,6 +578,8 @@ async fn ported_remote_measurement_case() {
     let ex = Remote(RemotePosixExecutor::new(Canned("__BRHOST__ web01:/root\n__BRERR__ x\n\n__BRRC__ 124\n")));
     let rep = measure_all(&[remote_item("rm -rf old", false)], &ex, &Limits::default()).await;
     assert!(rep.sections[0].notes.contains(&Note::TimedOut { seconds: 18 }), "{:?}", rep.sections[0].notes);
+    // No count in the answer is not "nothing to delete".
+    assert_eq!(rep.sections[0].outcome, Outcome::Failed { title: "rm -rf".into() });
 }
 
 // ---- PowerShell with a fake worker ---------------------------------------------------------------
@@ -618,7 +739,7 @@ async fn guard_passes_every_generated_measurement() {
             assert_eq!(assess_posix(&line, ctx, false), Assessment::Pass, "the guard holds or refuses the measurement line for {:?}", c.argv);
         }
     }
-    for k in ["bash -c", "git status", "git diff", "git clean", "git rev-parse", "git log", "python3 manage.py", "alembic history", "bin/rails db:migrate:status", "npx --no-install", "true"] {
+    for k in ["bash -c", "git status", "git diff", "git clean", "git rev-parse", "git log", "true"] {
         assert!(kinds.contains(k) || kinds.iter().any(|x| x.starts_with(k)), "no {k} measurement among {kinds:?}");
     }
     // The PowerShell scripts: the measureCases of tests/zgodnosc-wzorcow.mjs and the whole

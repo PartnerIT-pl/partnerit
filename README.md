@@ -648,7 +648,9 @@ keys, Page Up and Down, Home and End while it is read-only; after **Take control
 the cursor, and Tab from the bar above reaches the frame, which scrolls.
 
 **Approval gate.** A held command has its impact measured read-only, on the server in the same session or in the
-agent's working directory. Only your approval lets the repeated call through, once, for exactly that command,
+agent's working directory. The measurement never runs code of the project, so a migration is held with the name of the
+command that lists what is pending, not with the list. What cannot be measured (a directory that only `root` reads,
+`~user`, `{a,b}`) is shown as not known, never as nothing. Only your approval lets the repeated call through, once, for exactly that command,
 conversation and session; a session that changed since the measurement withdraws the approval. The agent's call
 returns at once as a normal answer, not an error, so its CLI does not show it as a failed tool call: the first line
 says that nothing has run and gives the approval id, and the agent waits for your decision with `approval_wait`. The

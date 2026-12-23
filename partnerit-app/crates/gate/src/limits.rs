@@ -24,7 +24,6 @@ pub const POWERSHELL_TIMEOUT: Duration = Duration::from_secs(25);
 pub const RM_TIMEOUT: Duration = Duration::from_millis(20_000);
 pub const GIT_TIMEOUT: Duration = Duration::from_millis(15_000);
 pub const GIT_SHORT_TIMEOUT: Duration = Duration::from_millis(10_000);
-pub const MIGRATIONS_TIMEOUT: Duration = Duration::from_millis(20_000);
 /// `resolveDir`: resolving the directory of a local measurement.
 pub const RESOLVE_DIR_TIMEOUT: Duration = Duration::from_millis(5_000);
 

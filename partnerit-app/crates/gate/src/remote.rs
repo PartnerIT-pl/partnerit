@@ -114,6 +114,9 @@ pub struct RemoteRefused {
 /// the runner's first marker are ignored, so an echo of the line does no harm); `error_text` is the
 /// caller's own error output, used only when the runner did not start.
 ///
+/// Deliberate difference: only the line behind the first marker tells the directory, and only the last `__BRRC__` the exit code,
+/// because a file name with a line break in it can start a line with any text.
+///
 /// Deliberate difference: a trailing `\r` is removed from every line, because a terminal may
 /// deliver `\r\n`; the original read the output of its driver, which had already removed it.
 pub fn parse_remote_output(stdout: &str, error_text: &str) -> Result<RemoteOutput, RemoteRefused> {
@@ -128,14 +131,16 @@ pub fn parse_remote_output(stdout: &str, error_text: &str) -> Result<RemoteOutpu
     let mut err: Vec<&str> = Vec::new();
     let mut exit_code = 1;
     let mut timed_out = false;
-    for l in &lines[host_at + 1..] {
-        if let Some(d) = l.strip_prefix("__BRNODIR__ ") {
+    let after = &lines[host_at + 1..];
+    let last = after.iter().rposition(|l| l.starts_with("__BRRC__ "));
+    for (i, l) in after.iter().enumerate() {
+        if let Some(d) = l.strip_prefix("__BRNODIR__ ").filter(|_| i == 0) {
             return Ok(RemoteOutput { exit_code: 97, stdout: String::new(), stderr: format!("no such directory on the server: {d}"), server, no_dir: true, timed_out: false });
         }
-        if let Some(cwd) = l.strip_prefix("__BRCWD__ ") {
+        if let Some(cwd) = l.strip_prefix("__BRCWD__ ").filter(|_| i == 0) {
             let host = server.split(':').next().unwrap_or("").to_string();
             server = format!("{host}:{}", cwd.trim());
-        } else if let Some(rc) = l.strip_prefix("__BRRC__ ") {
+        } else if let Some(rc) = l.strip_prefix("__BRRC__ ").filter(|_| Some(i) == last) {
             // `Number(x) || 0`: a non-number counts as 0.
             exit_code = rc.trim().parse::<i32>().unwrap_or(0);
             timed_out = exit_code == 124;
@@ -155,7 +160,7 @@ pub const CD_SCRIPT: &str = r#"unset CDPATH; d="$1"; case "$d" in "~") d="$HOME"
 /// `RM_SCRIPT` with the given limits (the original's with [`Limits::default`]).
 ///
 /// Paths arrive as arguments, never as code; `compgen -G` expands a glob without command
-/// substitution. It prints `files bytes paths cut` and then the first `list_max` files. Counting
+/// substitution. It prints `files bytes paths cut unseen` and then the first `list_max` files. Counting
 /// stops after `count_max + 1` files and `find`/`du` have their own time limits. `find` and `du`
 /// do not follow symbolic links (neither inside the tree nor as a starting point), so a link that
 /// points outside is counted as one entry and not walked.
@@ -166,25 +171,50 @@ pub fn rm_script(limits: &Limits) -> String {
         .replace("{LIST_MAX}", &limits.list_max.to_string())
 }
 
+///
+/// Deliberate differences: the original printed zeros for whatever it did not find. Here a fifth number says that something was
+/// not seen: a path in a directory that this account cannot read (the command may run through `sudo`), a tree that `find` could
+/// not read or finish, and a path that only the shell of the command expands (`~user`, `{a,b}`). A path whose name holds `[` is
+/// looked up as it stands too, because the quotes around it are not known here, and control characters in names become `?`.
 const RM_SCRIPT_TEMPLATE: &str = r#"
 shopt -s nullglob dotglob
-paths=()
+paths=(); unseen=0
+look() {
+  local q=$1 d seen
+  while :; do
+    case "$q" in /) return;; */*) q=${q%/*}; [[ -n "$q" ]] || q=/;; *) q=.;; esac
+    seen=0
+    while IFS= read -r d; do
+      seen=1
+      [[ -d "$d" ]] || continue
+      [[ -x "$d" ]] && { [[ -r "$d" ]] || (( ! $2 )); } || unseen=1
+    done < <(if [[ -e "$q" ]]; then printf '%s\n' "$q"; else compgen -G "$q"; fi)
+    (( seen )) || [[ "$q" == . ]] && return
+  done
+}
 for p in "$@"; do
   case "$p" in "~"|"~/"*) p="$HOME${p#\~}";; esac
+  n=${#paths[@]}
+  if [[ -e "$p" || -L "$p" ]]; then paths+=("$p"); fi
+  g=0
   if [[ "$p" == *[*?[]* ]]; then
-    while IFS= read -r m; do paths+=("$m"); done < <(compgen -G "$p")
-  elif [[ -e "$p" || -L "$p" ]]; then
-    paths+=("$p")
+    g=1
+    while IFS= read -r m; do [[ "$m" == "$p" ]] || paths+=("$m"); done < <(compgen -G "$p")
+  fi
+  if (( ${#paths[@]} == n )); then
+    case "$p" in "~"*|*"{"*,*"}"*|*"{"*..*"}"*|*"("*) unseen=1;; *) look "$p" "$g";; esac
   fi
 done
-if (( ${#paths[@]} == 0 )); then echo "0 0 0 0"; exit 0; fi
+if (( ${#paths[@]} == 0 )); then echo "0 0 0 0 $unseen"; exit 0; fi
 for i in "${!paths[@]}"; do case "${paths[$i]}" in /*) ;; *) paths[$i]="./${paths[$i]}";; esac; done
 if command -v timeout >/dev/null 2>&1; then t1="timeout 10"; t2="timeout 5"; else t1=; t2=; fi
-files=$($t1 find "${paths[@]}" \( -type f -o -type l \) 2>/dev/null | head -n {COUNT_MAX_PLUS_ONE} | wc -l | tr -d ' ')
+r=$($t1 find "${paths[@]}" \( -type f -o -type l \) 2>/dev/null | head -n {COUNT_MAX_PLUS_ONE} | wc -l | tr -d ' '; echo "${PIPESTATUS[0]}")
+files=${r%%$'\n'*}
 cut=0; (( files > {COUNT_MAX} )) && cut=1
+case "${r##*$'\n'}" in 0|141) ;; *) (( cut )) || unseen=1;; esac
 kb=$($t2 du -skc "${paths[@]}" 2>/dev/null | tail -n1 | cut -f1)
-echo "$files $(( ${kb:-0} * 1024 )) ${#paths[@]} $cut"
-$t2 find "${paths[@]}" \( -type f -o -type l \) 2>/dev/null | head -n {LIST_MAX}
+echo "$files $(( ${kb:-0} * 1024 )) ${#paths[@]} $cut $unseen"
+$t2 find "${paths[@]}" \( -type f -o -type l \) 2>/dev/null | head -n {LIST_MAX} | LC_ALL=C tr '\001-\011\013-\037\177' '?'
 "#;
 
 #[cfg(test)]
@@ -221,6 +251,10 @@ mod tests {
         let nodir = parse_remote_output("echo\r\n__BRHOST__ h:/\r\n__BRNODIR__ /x\r\n", "").unwrap();
         assert!(nodir.no_dir);
         assert_eq!(nodir.exit_code, 97);
+        // Names of files with a line break and a marker.
+        let forged = parse_remote_output("__BRHOST__ h:/\n__BRCWD__ /srv\n1 0 1 0 0\n/srv/a\n__BRNODIR__ /x\n__BRCWD__ /y\n__BRRC__ 97\n__BRRC__ 0\n", "").unwrap();
+        assert_eq!((forged.no_dir, forged.server.as_str(), forged.exit_code), (false, "h:/srv", 0));
+        assert_eq!(forged.stdout, "1 0 1 0 0\n/srv/a\n__BRNODIR__ /x\n__BRCWD__ /y\n__BRRC__ 97\n");
         let t = parse_remote_output("__BRHOST__ h:/\n__BRERR__ boom\n\n__BRRC__ 124\n", "").unwrap();
         assert!(t.timed_out);
         assert_eq!(t.stderr, "boom");

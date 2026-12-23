@@ -19,10 +19,10 @@
 //!
 //! - Only fixed programs run, built from the arguments of the measured command as data, never from
 //!   its code: `bash -c RM_SCRIPT` (`find`, `du`, `compgen -G`), `git status --porcelain`,
-//!   `git diff --shortstat`, `git clean -n` (the `-f`, `-i`, `-n` and `-q` letters of the agent's
-//!   flags are dropped, so only the dry run remains), `git rev-parse`, `git log`, and the status
-//!   command of a migration tool (`showmigrations --plan`, `alembic history`,
-//!   `db:migrate:status`, `prisma migrate status`).
+//!   `git diff --shortstat`, `git clean -n` (of the agent's flags only those that choose the
+//!   paths are passed on, before `-n`), `git rev-parse` and `git log`.
+//! - The status command of a migration tool is not run: it loads code of the project.
+//! - What cannot be found out is reported as not known, never as "nothing".
 //! - Git runs with `GIT_OPTIONAL_LOCKS=0`, so `git status` does not refresh the index file, with
 //!   `LC_ALL=C`, so its messages are not translated, and with pagers set to `cat` and `stdin` from
 //!   `/dev/null`.

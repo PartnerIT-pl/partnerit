@@ -1,6 +1,6 @@
 //! Which measurements a hold gets, and running them into a [`Report`]. Port of `measureAll`,
 //! `sectionFor`, `measureLocal`, `measureTmux`, `measure`, `measureForced`, `measureRm`,
-//! `measureGit`, `measurePush`, `MIGRATION_LISTERS`, `measureMigrations` and `measureRdpExec`
+//! `measureGit`, `measurePush`, `measureMigrations` and `measureRdpExec`
 //! of blast-radius (`blast-radius.mjs:1069-1456`, `1745-1786`).
 //!
 //! A measurement never fails the hold: whatever goes wrong is reported in its section, and the
@@ -14,7 +14,7 @@ use partnerit_classify::shell::is_js_space;
 
 use crate::exec::{ExecError, ExecOutput, PosixCommand, PosixExecutor, PowerShellExecutor};
 use crate::format::cut;
-use crate::limits::{Limits, GIT_SHORT_TIMEOUT, GIT_TIMEOUT, MIGRATIONS_TIMEOUT, POWERSHELL_TIMEOUT, RM_TIMEOUT};
+use crate::limits::{Limits, GIT_SHORT_TIMEOUT, GIT_TIMEOUT, POWERSHELL_TIMEOUT, RM_TIMEOUT};
 use crate::powershell::{ps_measure_script, read_ps_measure};
 use crate::remote::rm_script;
 use crate::report::{Note, Outcome, Report, Section, Unavailable, UnmeasuredAction};
@@ -341,10 +341,16 @@ async fn measure_rm(risk: &PosixRisk, targets: &[String], ctx: &mut Ctx<'_>) -> 
         return Ok(None);
     }
     let lines: Vec<&str> = run.stdout.split('\n').filter(|l| !l.is_empty()).collect();
-    let head = lines.first().copied().unwrap_or("0 0 0 0");
-    let f: Vec<u64> = head.split(' ').map(|x| x.trim().parse().unwrap_or(0)).collect();
-    let field = |n: usize| f.get(n).copied().unwrap_or(0);
-    let (files, bytes, found, capped) = (field(0), field(1), field(2), field(3) != 0);
+    let numbers: Option<Vec<u64>> = lines.first().and_then(|head| head.split(' ').map(|x| x.trim().parse().ok()).collect());
+    // Deliberate difference: the original read a missing answer as four zeros, "delete nothing".
+    let Some(&[files, bytes, found, capped, unseen]) = numbers.as_deref() else {
+        let reason = cut(js_trim(&run.stderr), 200);
+        return Ok(Some(Body::failed(&risk.label(), if reason.is_empty() { "the count did not finish" } else { &reason })));
+    };
+    let (capped, unseen) = (capped != 0, unseen != 0);
+    if unseen && files == 0 {
+        return Ok(Some(Body::new(Outcome::RemoveDynamicPath { label: risk.label() }, vec![Note::PathsUnseen { targets: targets.to_vec() }])));
+    }
     if found == 0 {
         return Ok(Some(Body::new(Outcome::RemoveNothing { targets: targets.to_vec() }, vec![Note::PathsMissing])));
     }
@@ -358,39 +364,43 @@ async fn measure_rm(risk: &PosixRisk, targets: &[String], ctx: &mut Ctx<'_>) -> 
     if capped {
         notes.push(Note::CountCapped { limit: ctx.limits.count_max });
     }
+    if unseen {
+        notes.push(Note::CountIncomplete);
+    }
     Ok(Some(Body { outcome: Outcome::RemoveFiles { files, bytes, capped_at: capped.then_some(ctx.limits.count_max) }, items: rest, more, notes }))
 }
 
-/// The flags and paths of `git clean` for its dry run: `-f`, `-i`, `-n` and `-q` are dropped from
-/// letter groups, long options other than `--exclude` are dropped, `-e`/`--exclude` are kept.
+/// The dry run of a `git clean`: only the options that choose what is listed (`-d`, `-x`, `-X`, `--exclude`) are passed on,
+/// each in a form that takes no other word, then `-n` as the last option, then `--` and the paths.
+///
+/// Deliberate difference: the original passed on every other letter and `-e` with the word behind it, so a word of the command
+/// could take the place of `--` and what followed was read as options.
 pub fn clean_dry_run_args(args: &[String]) -> Vec<String> {
-    let mut flags = Vec::new();
+    let mut out = vec!["git".to_string(), "clean".into()];
     let mut paths = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        let a = &args[i];
+    let mut words = args.iter();
+    while let Some(a) = words.next() {
         if a == "--" {
-            paths.extend(args[i + 1..].iter().cloned());
-            break;
-        }
-        if a == "-e" || a == "--exclude" {
-            flags.push(a.clone());
-            flags.push(args.get(i + 1).cloned().unwrap_or_default());
-            i += 1;
-        } else if a.starts_with("--exclude=") || (a.starts_with("-e") && a.chars().nth(2).is_some_and(|c| !partnerit_classify::shell::is_js_line_terminator(c))) {
-            flags.push(a.clone());
-        } else if a.len() > 1 && a.starts_with('-') && a[1..].chars().all(|c| c.is_ascii_alphabetic()) {
-            let kept: String = a.chars().filter(|c| !"finq".contains(*c)).collect();
-            if kept != "-" {
-                flags.push(kept);
+            paths.extend(words.by_ref().cloned());
+        } else if let Some(long) = a.strip_prefix("--") {
+            // `--exclude`, also abbreviated; the other long options (`--force`, `--no-dry-run`) choose nothing.
+            let (name, value) = long.split_once('=').map_or((long, None), |(name, value)| (name, Some(value.to_string())));
+            if !name.is_empty() && "exclude".starts_with(name) {
+                out.push(format!("--exclude={}", value.or_else(|| words.next().cloned()).unwrap_or_default()));
             }
-        } else if !a.starts_with('-') {
+        } else if let Some(letters) = a.strip_prefix('-').filter(|l| !l.is_empty()) {
+            // The letters end at `e`, which takes the rest of the word or the next word as its pattern.
+            let (own, pattern) = letters.split_once('e').map_or((letters, None), |(own, pattern)| (own, Some(pattern)));
+            out.extend(own.chars().filter(|c| matches!(c, 'd' | 'x' | 'X')).map(|c| format!("-{c}")));
+            if let Some(pattern) = pattern {
+                let pattern = if pattern.is_empty() { words.next().cloned().unwrap_or_default() } else { pattern.to_string() };
+                out.push(format!("--exclude={pattern}"));
+            }
+        } else {
             paths.push(a.clone());
         }
-        i += 1;
     }
-    let mut out = vec!["git".to_string(), "clean".into(), "-n".into()];
-    out.extend(flags);
+    out.push("-n".into());
     out.push("--".into());
     out.extend(paths);
     out
@@ -412,9 +422,10 @@ async fn measure_clean(args: &[String], ctx: &mut Ctx<'_>) -> Measured {
     Ok(Some(Body::listed(Outcome::CleanPaths { paths: n }, gone, ctx.limits.list_max, vec![Note::CleanUnrecoverable])))
 }
 
-/// `measureGit` for `git reset --hard` and `git checkout`/`git restore` of the whole tree.
+/// `measureGit` for `git reset --hard` and `git checkout`/`git restore` of the whole tree. `git checkout --force` throws staged
+/// changes away too, like a reset.
 async fn measure_discard(risk: &PosixRisk, ctx: &mut Ctx<'_>) -> Measured {
-    let reset = matches!(risk, PosixRisk::GitResetHard { .. });
+    let reset = matches!(risk, PosixRisk::GitResetHard { .. }) || risk.label().ends_with("--force");
     let status = ctx.exec(&["git", "status", "--porcelain"], GIT_TIMEOUT).await?;
     if status.no_dir {
         return Ok(None);
@@ -435,6 +446,10 @@ async fn measure_discard(risk: &PosixRisk, ctx: &mut Ctx<'_>) -> Measured {
 /// `measurePush(risk, ctx)`.
 async fn measure_push(risk: &PosixRisk, args: &[String], ctx: &mut Ctx<'_>) -> Measured {
     let positional: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+    // Deliberate difference: only one branch is measured, so a push of several does not get the answer for the first of them.
+    if positional.len() > 2 || positional.iter().skip(1).any(|spec| spec.contains('*')) || args.iter().any(|a| matches!(a.as_str(), "--all" | "--branches" | "--mirror")) {
+        return Ok(Some(Body::failed(&risk.label(), "the push names several branches")));
+    }
     let remote = positional.first().map(|s| s.as_str()).unwrap_or("origin").to_string();
     let spec = positional.get(1).map(|s| s.as_str()).unwrap_or("");
     let spec = spec.strip_prefix('+').unwrap_or(spec);
@@ -470,70 +485,41 @@ async fn measure_push(risk: &PosixRisk, args: &[String], ctx: &mut Ctx<'_>) -> M
     }
     let range = format!("{source}..{reference}");
     let log = ctx.exec(&["git", "log", "--oneline", "--no-decorate", &range], GIT_TIMEOUT).await?;
+    if log.exit_code != 0 {
+        return Ok(Some(Body::failed(&risk.label(), &cut(js_trim(&log.stderr), 200))));
+    }
     let dropped: Vec<String> = log.stdout.split('\n').filter(|l| !l.is_empty()).map(String::from).collect();
     let n = dropped.len() as u64;
     let note = Note::PushBasis { reference: reference.clone(), source };
     Ok(Some(Body::listed(Outcome::ForcePush { reference, dropped: n }, dropped, ctx.limits.list_max, vec![note])))
 }
 
-/// A migration tool's status command and the selector of its pending lines.
-pub type MigrationLister = (&'static [&'static str], fn(&str) -> Option<String>);
-
-/// `MIGRATION_LISTERS[tool]`.
-pub fn migration_lister(tool: MigrationTool) -> Option<MigrationLister> {
-    fn django(l: &str) -> Option<String> {
-        l.starts_with("[ ]").then(|| l.chars().skip(4).collect())
-    }
-    fn alembic(l: &str) -> Option<String> {
-        l.contains("->").then(|| l.to_string())
-    }
-    fn rails(l: &str) -> Option<String> {
-        // `/^\s*down\b/`
-        let t = l.trim_start_matches(is_js_space);
-        let after = t.strip_prefix("down")?;
-        (!after.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| js_trim(l).to_string())
-    }
-    fn prisma(l: &str) -> Option<String> {
-        // `/^\s{2}\S/`
-        let mut c = l.chars();
-        let ok = c.next().is_some_and(is_js_space) && c.next().is_some_and(is_js_space) && c.next().is_some_and(|x| !is_js_space(x));
-        ok.then(|| js_trim(l).to_string())
-    }
+/// The command that lists the pending migrations of a tool.
+pub fn migration_status(tool: MigrationTool) -> Option<&'static str> {
     match tool {
-        MigrationTool::Django => Some((&["python3", "manage.py", "showmigrations", "--plan"], django)),
-        MigrationTool::Alembic => Some((&["alembic", "history", "-r", "current:head"], alembic)),
-        MigrationTool::Rails => Some((&["bin/rails", "db:migrate:status"], rails)),
-        MigrationTool::Prisma => Some((&["npx", "--no-install", "prisma", "migrate", "status"], prisma)),
+        MigrationTool::Django => Some("python3 manage.py showmigrations --plan"),
+        MigrationTool::Alembic => Some("alembic history -r current:head"),
+        MigrationTool::Rails => Some("bin/rails db:migrate:status"),
+        MigrationTool::Prisma => Some("npx --no-install prisma migrate status"),
         MigrationTool::Unknown => None,
     }
 }
 
 /// `measureMigrations(risk, ctx)`.
+///
+/// Deliberate difference: the original ran the status command of the tool and listed what is pending. That command loads the
+/// settings and the code of the project (`manage.py`, `env.py`, `config/application.rb`), which may do anything, before a person
+/// has decided. The person is told the command instead.
 async fn measure_migrations(risk: &PosixRisk, tool: MigrationTool, ctx: &mut Ctx<'_>) -> Measured {
-    let Some((argv, pending)) = migration_lister(tool) else {
-        // The original asked a remote session for its host here; the probe also finds a missing
-        // directory.
-        let probe = ctx.exec(&["true"], GIT_SHORT_TIMEOUT).await?;
-        if probe.no_dir {
-            return Ok(None);
-        }
-        return Ok(Some(Body::new(Outcome::MigrationsUnknownTool, vec![Note::UnknownMigrationTool])));
-    };
-    let command = argv.join(" ");
-    let label = risk.label();
-    let run = match ctx.exec(argv, MIGRATIONS_TIMEOUT).await {
-        Ok(r) => r,
-        Err(_) => ExecOutput { exit_code: -1, ..ExecOutput::default() },
-    };
-    if run.no_dir {
+    // The original asked a remote session for its host here; the probe also finds a missing directory.
+    let probe = ctx.exec(&["true"], GIT_SHORT_TIMEOUT).await?;
+    if probe.no_dir {
         return Ok(None);
     }
-    if run.exit_code != 0 {
-        return Ok(Some(Body::new(Outcome::MigrationsListFailed { label }, vec![Note::ListerFailed { command }])));
-    }
-    let found: Vec<String> = run.stdout.split('\n').filter_map(pending).collect();
-    let n = found.len() as u64;
-    Ok(Some(Body::listed(Outcome::Migrations { label, pending: n }, found, ctx.limits.list_max, vec![Note::FromLister { command }])))
+    Ok(Some(match migration_status(tool) {
+        Some(command) => Body::new(Outcome::MigrationsNotListed { label: risk.label() }, vec![Note::StatusCommand { command: command.into() }]),
+        None => Body::new(Outcome::MigrationsUnknownTool, vec![Note::UnknownMigrationTool]),
+    }))
 }
 
 /// `measureRdpExec(item, allowed)`: one section per risk, measured by one script in the worker.
@@ -630,23 +616,21 @@ mod tests {
     #[test]
     fn clean_keeps_only_the_dry_run() {
         let a = |v: &[&str]| clean_dry_run_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert_eq!(a(&["-fdx"]), ["git", "clean", "-n", "-dx", "--"]);
-        assert_eq!(a(&["-f", "--force", "-e", "*.log", "src"]), ["git", "clean", "-n", "-e", "*.log", "--", "src"]);
-        assert_eq!(a(&["-ffq", "--exclude=x", "-ex", "--", "a", "-b"]), ["git", "clean", "-n", "--exclude=x", "-ex", "--", "a", "-b"]);
+        assert_eq!(a(&["-fdx"]), ["git", "clean", "-d", "-x", "-n", "--"]);
+        assert_eq!(a(&["-f", "--force", "-e", "*.log", "src"]), ["git", "clean", "--exclude=*.log", "-n", "--", "src"]);
+        assert_eq!(a(&["-ffq", "--exclude=x", "-ex", "--", "a", "-b"]), ["git", "clean", "--exclude=x", "--exclude=x", "-n", "--", "a", "-b"]);
         assert_eq!(a(&["-i"]), ["git", "clean", "-n", "--"]);
+        // Whatever stands where, the last option is `-n` and what follows `--` is a path.
+        assert_eq!(a(&["-fde", ".", "--", "--no-dry-run", "-f"]), ["git", "clean", "-d", "--exclude=.", "-n", "--", "--no-dry-run", "-f"]);
+        assert_eq!(a(&["-fde", "--", "--no-dry-run", "-f"]), ["git", "clean", "-d", "--exclude=--", "-n", "--"]);
+        assert_eq!(a(&["-fdenx"]), ["git", "clean", "-d", "--exclude=nx", "-n", "--"]);
+        assert_eq!(a(&["--excl", "-f", "--no-dry-run", "x"]), ["git", "clean", "--exclude=-f", "-n", "--", "x"]);
+        assert_eq!(a(&["-fd", "-e"]), ["git", "clean", "-d", "--exclude=", "-n", "--"]);
     }
 
     #[test]
-    fn migration_listers() {
-        let (_, rails) = migration_lister(MigrationTool::Rails).unwrap();
-        assert_eq!(rails("   down    20240101000000  Create users").as_deref(), Some("down    20240101000000  Create users"));
-        assert_eq!(rails("  downgrade"), None);
-        assert_eq!(rails("   up     20240101000000  x"), None);
-        let (_, prisma) = migration_lister(MigrationTool::Prisma).unwrap();
-        assert_eq!(prisma("  20240101_init").as_deref(), Some("20240101_init"));
-        assert_eq!(prisma("   x"), None);
-        let (_, django) = migration_lister(MigrationTool::Django).unwrap();
-        assert_eq!(django("[ ]  app.0002_x").as_deref(), Some(" app.0002_x"));
-        assert!(migration_lister(MigrationTool::Unknown).is_none());
+    fn migrations_name_their_status_command() {
+        assert_eq!(migration_status(MigrationTool::Rails), Some("bin/rails db:migrate:status"));
+        assert_eq!(migration_status(MigrationTool::Unknown), None);
     }
 }
