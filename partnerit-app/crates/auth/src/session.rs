@@ -437,6 +437,17 @@ impl AuthManager {
         inner.owner = None;
     }
 
+    /// The server refused the device while a login was being finished. The device is forgotten, and an earlier login of it
+    /// that still stands ends like at a refused renewal: its ticket is the refused device's too. Without one there is
+    /// nothing to end.
+    fn device_refused(&self) {
+        let stands = !matches!(self.state(), SessionState::LoggedOut | SessionState::LoginRequired) || self.current_refresh().ok().flatten().is_some();
+        self.forget_device();
+        if stands {
+            self.terminate(EndReason::Revoked);
+        }
+    }
+
     // ---- tickets and tokens ----
 
     /// Verifies a token; on an unknown `kid` the keys are fetched once and the check is repeated.
@@ -583,7 +594,7 @@ impl AuthManager {
             Ok(tokens) => tokens,
             Err(error) => {
                 if matches!(&error, AuthError::Rejected { error, .. } if error == "invalid_client") {
-                    self.forget_device(); // revoked or deleted on the server: the next login registers again
+                    self.device_refused(); // revoked or deleted on the server: the next login registers again
                 }
                 return Err(error.into());
             }
@@ -663,7 +674,7 @@ impl AuthManager {
             Ok(tokens) => tokens,
             Err(error) => {
                 if matches!(&error, AuthError::Rejected { error, .. } if error == "invalid_client") {
-                    self.forget_device();
+                    self.device_refused();
                 }
                 return Err(error.into());
             }

@@ -243,21 +243,31 @@ fn an_expired_ticket_without_a_refresh_token_asks_for_a_login_at_once() {
 }
 
 #[test]
+fn a_login_refused_because_the_device_is_revoked_ends_the_login_that_stands() {
+    let rig = Rig::new();
+    let manager = rig.manager();
+    rig.login(&manager);
+    assert!(manager.may_start_work().is_ok());
+    rig.take_events();
+    rig.fake.state.lock().unwrap().token_override = Some((400, r#"{"error":"invalid_client"}"#.into()));
+    assert!(rig.try_login(&manager).is_err());
+    assert_eq!(manager.device_id(), None);
+    assert_eq!(rig.take_events(), [AuthEvent::EndAllSessions { reason: EndReason::Revoked }, AuthEvent::LoginRequired]);
+    assert!(rig.store.load().unwrap().is_none());
+    assert_eq!(manager.may_start_work(), Err(Refusal::LoginRequired));
+    // The next refusal finds nothing to end.
+    assert!(rig.try_login(&manager).is_err());
+    assert_eq!(rig.take_events(), []);
+}
+
+#[test]
 fn a_refresh_token_without_a_device_id_asks_for_a_login_instead_of_stalling() {
     let rig = Rig::new();
     let manager = rig.manager();
     rig.login(&manager);
-    // a second login is refused with invalid_client: the device is forgotten while the first session's token remains
-    rig.fake.state.lock().unwrap().token_override = Some((400, r#"{"error":"invalid_client"}"#.into()));
-    assert!(rig.try_login(&manager).is_err());
-    assert_eq!(manager.device_id(), None);
-    assert!(rig.store.load().unwrap().is_some());
-    rig.take_events();
     rig.clock.set(EXP + LEEWAY);
-    manager.tick();
-    assert_eq!(rig.take_events(), [AuthEvent::LoginRequired]);
-    assert_eq!(manager.state(), SessionState::LoginRequired);
-    // and the same for a start where device.json is gone but the key store still holds a token
+    // a start where device.json is gone but the key store still holds a token
+    drop(manager);
     std::fs::remove_file(rig.dir.path().join("data/device.json")).ok();
     let restarted = rig.manager();
     rig.take_events();
