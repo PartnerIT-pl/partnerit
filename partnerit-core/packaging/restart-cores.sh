@@ -246,7 +246,8 @@ EOF
         owner=$(stat -c %U "/proc/$pid" 2>/dev/null || echo "pid $pid")
         if is_needed "$pid"; then
             kept="${kept:+$kept, }$owner"
-        elif mark "$pid" && kill -TERM "$pid" 2>/dev/null; then
+        # Asked again: since the list was made the core may have ended and its number gone to another process.
+        elif mark "$pid" && replaced "$pid" && kill -TERM "$pid" 2>/dev/null; then
             pids="$pids $pid"
             note "$owner (outside systemd)"
         fi
