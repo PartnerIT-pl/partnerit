@@ -247,7 +247,7 @@ export const AUDIT_OUTCOMES = ['ok', 'error', 'refused', 'pending', 'approved', 
 export const INCIDENT_STATES = ['open', 'confirmed', 'dismissed', 'rejected'] as const
 /** Where a secret was found (`Route` in partnerit-app/crates/secrets/src/incident.rs; `agent_tool` is in older records only).
  *  `npm run check:i18n` compares the list with that source. */
-export const INCIDENT_ROUTES = ['tool_result', 'command', 'claude_code_tool', 'copilot_tool', 'codex_tool', 'opencode_tool', 'pi_tool', 'grok_tool', 'agent_tool', 'user_prompt'] as const
+export const INCIDENT_ROUTES = ['tool_result', 'command', 'claude_code_tool', 'copilot_tool', 'codex_tool', 'opencode_tool', 'pi_tool', 'grok_tool', 'antigravity_tool', 'agent_tool', 'user_prompt'] as const
 export const REACH_VALUES = ['yes', 'no', 'unknown'] as const
 export const ISSUE_STATUSES = ['open', 'in_progress', 'blocked', 'deferred', 'closed'] as const
 export const FLAG_KINDS = ['conflict', 'chain_break', 'secret_suspected'] as const

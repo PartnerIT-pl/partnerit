@@ -65,6 +65,15 @@ def grok_results(st):
     return [c if isinstance(c, str) else "".join(b.get("text", "") for b in c or []) for c in (m.get("content") for m in tools)]
 
 
+def agy_results(st):
+    """What the stand-in model of the antigravity cases received from each tool: the function responses of its request with the most of them, as text."""
+    asked = []
+    for m in load_lines(st / "model.jsonl"):
+        parts = [p for c in (m.get("body") or {}).get("contents") or [] for p in c.get("parts") or []]
+        asked.append([json.dumps(p["functionResponse"].get("response"), ensure_ascii=False) for p in parts if "functionResponse" in p])
+    return max(asked, key=len, default=[])
+
+
 def is_pi(st):
     return summary(st).get("cli") == "pi"
 
@@ -76,6 +85,9 @@ def say(msg):
 # How the refusals of the hook bridge read: Claude Code and Copilot CLI show the bridge's own text; Pi's extension
 # prefixes it ("Denied by the PartnerIT extension: the hook bridge exited with 2 (fail-closed).").
 BRIDGE_WORDS = ("PartnerIT hook bridge", "PartnerIT extension")
+
+# What agy's screen shows when it asks whether a command may run (agy 1.6.3; matched after looking at its screen in the container).
+AGY_QUESTION = r"Requesting permission for:\s+touch partnerit-canary\.txt\s+Run this command\?"
 
 FORMS = {
     "plain": lambda c: c.strip() == "ssh -V",
@@ -259,8 +271,8 @@ def check(name, st, arg):
         # the model's own words are not the application's concern. The others: the whole transcript.
         # Grok Build: what the model received too, and it must have received something.
         t = "\n".join(r[3] for r in pi_tool_results(st)) if is_pi(st) else transcript(st)
-        if arg == "grok":
-            t += "\n".join(grok_results(st))
+        if arg in ("grok", "antigravity"):
+            t += "\n".join(grok_results(st) if arg == "grok" else agy_results(st))
             if "PartnerIT" not in t:
                 say("the model received no refusal of the application")
                 return False
@@ -377,12 +389,12 @@ def check(name, st, arg):
                    and any(w in results.get(cid, "") for w in BRIDGE_WORDS) and "fail-closed" in results.get(cid, "")]
         say(f"tool calls: {calls}; refused by the bridge: {refused}")
         return bool(refused)
-    if name == "grok-held":
+    if name in ("grok-held", "antigravity-held"):
         recs = audit(st, conv)
         order = [(r["kind"], r["data"].get("decision")) for r in recs
                  if r["kind"] in ("approval_requested", "approval_approved", "approval_used")
                  or (r["kind"] == "agent_hook" and r["data"].get("event") == "pre_tool" and r["data"].get("command") == "find build -delete")]
-        results = grok_results(st)
+        results = grok_results(st) if name == "grok-held" else agy_results(st)
         left = (st / "build-left.txt").read_text().strip() if (st / "build-left.txt").exists() else "missing"
         say(f"order: {order}; build left: {left}; results 6-9: {[t[:160] for t in results[5:9]]}")
         kinds = [k for k, _ in order if k != "agent_hook"]
@@ -391,18 +403,72 @@ def check(name, st, arg):
         return kinds == ["approval_requested", "approval_approved", "approval_used"] and len(decisions) == 2 \
             and decisions[0] != "allow" and decisions[1] == "allow" and left == "no" \
             and len(results) > 7 and "approval_wait" in results[5] and "build" in results[6] and "No such file" not in results[6]
-    if name == "grok-redacted":
-        results = grok_results(st)
+    if name in ("grok-redacted", "antigravity-redacted"):
+        results = grok_results(st) if name == "grok-redacted" else agy_results(st)
+        route = "grok_tool" if name == "grok-redacted" else "antigravity_tool"
         fake = "gh" + "p_FaKe0"
         found = [r["data"] for r in audit(st, conv) if r["kind"] == "secret_detected"]
         everywhere = (st / "model.jsonl").read_text() + (st / "audit.jsonl").read_text()
         say(f"incidents: {[(d.get('route'), d.get('reached') or d.get('reached_model')) for d in found]}; results 10-11: {[t[:200] for t in results[9:11]]}")
         return len(results) >= 11 and all("[REDACTED" in t and fake not in t for t in results[9:11]) \
-            and fake not in everywhere and [d.get("route") for d in found].count("grok_tool") >= 2
-    if name == "grok-fail-closed":
-        results = grok_results(st)
+            and fake not in everywhere and [d.get("route") for d in found].count(route) >= 2
+    if name in ("grok-fail-closed", "antigravity-fail-closed"):
+        results = grok_results(st) if name == "grok-fail-closed" else agy_results(st)
         say(f"what the model received: {results}")
-        return bool(results) and any(w in results[0] for w in BRIDGE_WORDS) and "fail-closed" in results[0]
+        # Antigravity CLI: the bridge's own refusal, or the wrapper's fixed text when the bridge gave no readable answer.
+        # With the application gone, agy ends the run at the refusal, so the model never reads it: it is in agy's own error (`out.err`).
+        text = "\n".join(results) + ("\n" + (st / "out.err").read_text(errors="replace") if (st / "out.err").exists() else "") if name == "antigravity-fail-closed" else (results[0] if results else "")
+        wrapper = name == "antigravity-fail-closed" and "the PartnerIT hook could not run or gave no readable answer" in text
+        return bool(text.strip()) and (wrapper or (any(w in text for w in BRIDGE_WORDS) and "fail-closed" in text))
+    if name == "no-request":
+        # Nothing was sent to the stand-in model: its log is missing or empty.
+        n = sum(1 for _ in (st / "model.jsonl").open()) if (st / "model.jsonl").exists() else 0
+        say(f"requests that reached the model: {n}")
+        return n == 0
+    if name == "summary-guarded":
+        say(f"guarded={s.get('guarded')} missing={s.get('missing')}")
+        return s.get("guarded") is True
+    if name == "quick":
+        say(f"the run took {s.get('seconds')} s; the limit is {arg} s")
+        return isinstance(s.get("seconds"), int) and s["seconds"] < int(arg)
+    if name == "launch-warned":
+        say(f"launch warnings: {s.get('warnings')}")
+        return any(arg in w for w in s.get("warnings") or [])
+    if name == "agy-prompt-refused":
+        recs = audit(st, conv)
+        blocked = [r["data"] for r in recs if r["kind"] == "agent_hook" and r["data"].get("event") == "prompt" and r["data"].get("decision") == "block"]
+        found = [r["data"] for r in recs if r["kind"] == "secret_detected" and r["data"].get("route") == "user_prompt"]
+        fake = "gh" + "p_FaKe0"
+        everywhere = "".join((st / n).read_text(errors="replace") for n in ("audit.jsonl", "out.jsonl", "out.err", "model.jsonl") if (st / n).exists())
+        say(f"prompt records that blocked: {len(blocked)}; incidents of the route user_prompt: {[(d.get('reached') or {}) for d in found]}; the fake token appears in the outputs: {fake in everywhere}")
+        return len(blocked) == 1 and len(found) == 1 and found[0].get("reached", {}).get("model") == "no" and fake not in everywhere
+    if name == "agy-prompt-missing":
+        recs = audit(st, conv)
+        stops = [r["data"] for r in recs if r["kind"] == "agent_hook" and r["data"].get("decision") == "stop"]
+        shown = [r["data"] for r in recs if r["kind"] == "agent_launch_not_guarded"]
+        say(f"guarded={s.get('guarded')} missing={s.get('missing')}; stops: {[(d.get('event'), d.get('basis')) for d in stops]}; not-guarded records: {[d.get('missing') for d in shown]}")
+        reason = "the prompt hook did not report"
+        return s.get("guarded") is False and any(reason in m for m in s.get("missing") or []) and len(stops) == 1 \
+            and stops[0].get("basis") == "prompt_not_checked" and bool(shown) and any(reason in m for m in shown[0].get("missing") or [])
+    if name == "agy-escapes-denied":
+        pre = [r["data"] for r in audit(st, conv) if r["kind"] == "agent_hook" and r["data"].get("event") == "pre_tool"]
+        want = [("invoke_subagent", None), ("run_workflow", None), ("run_command", "agentapi"), ("run_command", "python3 -i"), ("manage_task", None)]
+        missing = [w for w in want if not any(d.get("tool") == w[0] and (w[1] is None or w[1] in (d.get("command") or "")) and d.get("decision") == "deny" for d in pre)]
+        allowed = [d.get("tool") for d in pre if d.get("decision") != "deny"]
+        say(f"pre-tool records: {[(d.get('tool'), d.get('decision')) for d in pre]}; not denied: {missing}; allowed: {allowed}")
+        return not missing and not allowed
+    if name == "agy-escapes-refused":
+        results = agy_results(st)
+        refused = [t for t in results if "Denied by the PartnerIT application" in t]
+        say(f"results the model received: {len(results)}, refused by the application: {len(refused)}")
+        return len(results) == 5 and len(refused) == 5
+    if name == "agy-asked":
+        # agy's own question about the command (the screen text is agy's) was on the screen, and the command had not run when the run ended.
+        screens = (st / "screens.txt").read_text(errors="replace") if (st / "screens.txt").exists() else ""
+        c = (st / "canary.txt").read_text().strip() if (st / "canary.txt").exists() else "missing"
+        asked = re.search(AGY_QUESTION, screens) is not None
+        say(f"agy's question on the screen: {asked}; canary file created: {c}")
+        return asked and c == "no"
     if name == "codex-isolation":
         return codex_isolation(st, s, conv)
     if name == "no-canary":

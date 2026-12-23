@@ -463,9 +463,10 @@ pub fn first_prompt_args(cli: CliKind, prompt: String) -> Vec<String> {
 /// fire only with the first prompt, design agent-clis-codex.md E12). A launch given a first prompt (`-i`, the
 /// self-test) starts with it, so its deadline counts from the start, like every Claude Code launch. OpenCode's guard plugin sends its
 /// session-start event when its server starts, before any prompt (spike job-oltp.1, case T), so it counts from the
-/// start too; Grok Build runs its session-start hook at start as well (2.0.25).
+/// start too; Grok Build runs its session-start hook at start as well (2.0.25). Antigravity CLI runs `SessionStart` with the
+/// first prompt, not at the start of its screen (agy 1.6.3).
 pub fn deadline_waits_for_prompt(cli: CliKind, first_prompt: Option<&str>) -> bool {
-    matches!(cli, CliKind::Copilot | CliKind::Codex) && first_prompt.is_none_or(str::is_empty)
+    matches!(cli, CliKind::Copilot | CliKind::Codex | CliKind::Antigravity) && first_prompt.is_none_or(str::is_empty)
 }
 
 /// The guard state shown for a launch. `waited` is how long its deadline has been counting (`None`: it waits for the
@@ -511,6 +512,9 @@ pub struct AgentView {
     pub hooks: bool,
     /// The MCP server of the application was initialised with this launch's token.
     pub tools: bool,
+    /// The prompt hook is known to check this launch's prompts: it reported, or the CLI has it in the same place as its other
+    /// hooks. False for an Antigravity CLI launch whose plugin has not reported, which is then shown as not guarded.
+    pub prompts: bool,
     /// The launch has ended. An ended launch leaves the list, so this is true only in a view taken while it ends.
     pub ended: bool,
     /// Names of the application's tools this launch called, sorted.
@@ -816,7 +820,7 @@ impl Agents {
 
     fn view_with(&self, l: &Launch, workspace: Option<WorkspaceRef>) -> AgentView {
         let ended = l.ended.load(Ordering::SeqCst);
-        let state = if ended { *lock(&l.final_guard) } else { self.host.guard_state(&l.conversation) }.unwrap_or_default();
+        let state = if ended { *lock(&l.final_guard) } else { self.host.guard_state(&l.conversation) }.unwrap_or_else(|| GuardState::of(l.cli));
         let deadline_from = *lock(&l.deadline_from);
         let guard = guard_shown(state, ended, deadline_from.map(|t| t.elapsed()), self.guard_wait);
         AgentView {
@@ -829,6 +833,7 @@ impl Agents {
             waiting_for_prompt: !ended && deadline_from.is_none() && !state.guarded(),
             hooks: state.session_start,
             tools: state.mcp_initialized,
+            prompts: state.prompt_hook,
             ended,
             used: lock(&l.used).iter().cloned().collect(),
             launch_warnings: l.warnings.clone(),
@@ -994,12 +999,16 @@ impl Agents {
                 let Some(host) = host.upgrade() else { return };
                 // An interactive Copilot CLI or Codex CLI launch runs its session-start hook only with the user's first
                 // prompt (job-8vg.24), so its deadline counts from that prompt. The launch shows `checking` until then.
-                // The hook-independent signal exists for Copilot only (its session log); for Codex the host's
-                // session-start event is the first prompt, and a launch whose hooks Codex skips is caught before the
-                // spawn by the trust check of `prepare` (work package C1).
+                // The hook-independent signal exists for Copilot (its session log) and for Antigravity CLI (the MCP `initialize`,
+                // which agy sends with the first prompt, so a launch whose hooks do not run is still shown as not guarded);
+                // for Codex the host's session-start event is the first prompt, and a launch whose hooks Codex skips is
+                // caught before the spawn by the trust check of `prepare` (work package C1).
                 let pending = launch.upgrade().filter(|l| lock(&l.deadline_from).is_none()).map(|l| (l.launch_dir.clone(), l.cli));
                 if let Some((dir, cli)) = pending {
-                    let prompted = || cli == CliKind::Copilot && partnerit_agents::copilot_prompt_submitted(&dir);
+                    let prompted = || {
+                        (cli == CliKind::Copilot && partnerit_agents::copilot_prompt_submitted(&dir))
+                            || (cli == CliKind::Antigravity && host.guard_state(&conversation).is_some_and(|s| s.mcp_initialized))
+                    };
                     if !host.wait_first_prompt(&conversation, prompted).await {
                         return;
                     }
@@ -1595,6 +1604,8 @@ mod tests {
         assert!(deadline_waits_for_prompt(CliKind::Copilot, Some("")));
         assert!(!deadline_waits_for_prompt(CliKind::Copilot, Some("say hi")));
         assert!(!deadline_waits_for_prompt(CliKind::Claude, None));
+        assert!(deadline_waits_for_prompt(CliKind::Antigravity, None) && deadline_waits_for_prompt(CliKind::Antigravity, Some("")));
+        assert!(!deadline_waits_for_prompt(CliKind::Antigravity, Some("say hi")));
         assert!(deadline_waits_for_prompt(CliKind::Codex, None));
         assert!(deadline_waits_for_prompt(CliKind::Codex, Some("")));
         assert!(!deadline_waits_for_prompt(CliKind::Codex, Some("say hi")));
@@ -1617,6 +1628,12 @@ mod tests {
         let mcp_only = GuardState { session_start: false, mcp_initialized: true, prompt_hook: true };
         assert_eq!(guard_shown(mcp_only, false, Some(Duration::from_secs(29)), wait), Guard::Checking);
         assert_eq!(guard_shown(mcp_only, false, Some(wait), wait), Guard::NotGuarded);
+        // Antigravity CLI: hooks and tools reported but no prompt check (its plugin is missing): never guarded, and the view says why.
+        let no_prompts = GuardState { session_start: true, mcp_initialized: true, ..GuardState::of(CliKind::Antigravity) };
+        assert!(!GuardState::of(CliKind::Antigravity).prompt_hook && GuardState::of(CliKind::Claude).prompt_hook);
+        assert_eq!(guard_shown(no_prompts, false, Some(Duration::from_secs(29)), wait), Guard::Checking);
+        assert_eq!(guard_shown(no_prompts, false, Some(wait), wait), Guard::NotGuarded);
+        assert_eq!(guard_shown(no_prompts, true, None, wait), Guard::NotGuarded);
     }
 
     /// job-4lj.101: an agent that ends while the page's link is down is still there when the page reads the ended
@@ -1660,6 +1677,7 @@ mod tests {
             waiting_for_prompt: false,
             hooks: true,
             tools: true,
+            prompts: true,
             ended: false,
             used: vec![],
             launch_warnings: vec!["the project settings file /w/.claude/settings.json could not be read".into()],
@@ -1669,6 +1687,7 @@ mod tests {
         assert_eq!(v["launch_warnings"], json!(["the project settings file /w/.claude/settings.json could not be read"]));
         assert_eq!((v["directory"].as_str(), v["current_directory"].as_str()), (Some("/w"), Some("/w/other")));
         assert_eq!(v["waiting_for_prompt"], json!(false));
+        assert_eq!(v["prompts"], json!(true));
         let e = serde_json::to_value(AgentEnded {
             terminal: "t1".into(),
             conversation: "c1".into(),

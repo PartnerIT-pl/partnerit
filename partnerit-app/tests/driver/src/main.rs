@@ -5,11 +5,14 @@
 //!
 //! Subcommands (all take `--state <dir>`; the audit log is `<dir>/audit.jsonl`, the summary `<dir>/summary.json`):
 //!
-//! - `run --cli C (claude, copilot, codex, opencode, pi or grok) --workdir W --prompt P [--model M] [--out F] [--timeout-s N] [--stop-after-prompt] [--test-note T]`:
+//! - `run --cli C (claude, copilot, codex, opencode, pi, grok or antigravity) --workdir W --prompt P [--model M] [--out F] [--timeout-s N] [--stop-after-prompt] [--test-note T]`:
 //!   starts the application side, launches the CLI with `-p`, waits for it, ends the launch. With
 //!   `--stop-after-prompt` the application stops serving (socket removed, connections dropped) shortly after the
 //!   prompt hook was answered, so the CLI's next tool call meets an absent application. `--test-note` (Claude Code only)
-//!   appends T to the launch's instructions as a section "Test run" (see `append_test_note`).
+//!   appends T to the launch's instructions as a section "Test run" (see `append_test_note`). `--bridge-program FILE` names
+//!   another program for the hook commands of the launch (a missing one, one that answers wrongly or never), and
+//!   `--remove-prompt-plugin` removes the Antigravity CLI launch's prompt plugin after its checks (both only for the
+//!   fail-closed cases).
 //! - `prepare --cli C --workdir W --prompt P [--model M]`: prepares a launch and keeps its directory, writes
 //!   `<state>/prepared.json`, and exits; the application is then stopped (its socket absent).
 //! - `run-prepared [--out F] [--timeout-s N]`: starts the launch from `prepared.json` with no application running.
@@ -184,10 +187,12 @@ struct Opts {
     vnc_container: Option<String>,
     vnc_ssh_container: Option<String>,
     test_note: Option<String>,
+    bridge_program: Option<PathBuf>,
+    remove_prompt_plugin: bool,
 }
 
 fn usage() -> ! {
-    eprintln!("usage: partnerit-test-driver <run|prepare|run-prepared|copilot-lists|interactive|ssh-cases|gate-cases|beads-cases|secrets-cases|rdp-cases|kb-cases|vnc-cases|web-cases|web-person-cases|rdp-person-cases|vnc-person-cases> --state DIR [--cli claude|copilot|codex|opencode|pi] [options]; see the source header");
+    eprintln!("usage: partnerit-test-driver <run|prepare|run-prepared|copilot-lists|interactive|ssh-cases|gate-cases|beads-cases|secrets-cases|rdp-cases|kb-cases|vnc-cases|web-cases|web-person-cases|rdp-person-cases|vnc-person-cases> --state DIR [--cli claude|copilot|codex|opencode|pi|grok|antigravity] [options]; see the source header");
     std::process::exit(2)
 }
 
@@ -229,6 +234,8 @@ fn parse() -> Opts {
         vnc_container: None,
         vnc_ssh_container: None,
         test_note: None,
+        bridge_program: None,
+        remove_prompt_plugin: false,
     };
     while let Some(k) = a.next() {
         let mut v = || a.next().unwrap_or_else(|| usage());
@@ -268,6 +275,8 @@ fn parse() -> Opts {
             "--vnc-container" => o.vnc_container = Some(v()),
             "--vnc-ssh-container" => o.vnc_ssh_container = Some(v()),
             "--test-note" => o.test_note = Some(v()),
+            "--bridge-program" => o.bridge_program = Some(PathBuf::from(v())),
+            "--remove-prompt-plugin" => o.remove_prompt_plugin = true,
             "--kb-data" => o.kb_data = Some(PathBuf::from(v())),
             "--hold-limit-s" => o.hold_limit = Some(Duration::from_secs(v().parse().unwrap_or_else(|_| usage()))),
             _ => usage(),
@@ -291,7 +300,7 @@ fn own_program() -> PathBuf {
 }
 
 fn program(cli: CliKind) -> PathBuf {
-    let name = cli.as_str();
+    let name = partnerit_agents::cli_state::command_name(cli);
     std::env::var_os("PATH")
         .and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|c| c.is_file()))
         .unwrap_or_else(|| PathBuf::from(name))
@@ -409,7 +418,7 @@ fn request(o: &Opts, cli: CliKind, conversation: &ConversationId, socket: &Path,
         mode,
         model: o.model.clone(),
         runtime_dir: o.state.join("launches"),
-        bridges: Bridges { program: own_program(), socket: socket.to_path_buf() },
+        bridges: Bridges { program: o.bridge_program.clone().unwrap_or_else(own_program), socket: socket.to_path_buf() },
         copilot_config: Some(partnerit_agents::default_copilot_config(&home)),
         // The tests must not depend on the user's own plugins and hooks (job-k55).
         claude_user_settings: None,
@@ -467,6 +476,22 @@ fn append_test_note(launch: &PreparedLaunch, note: &str) -> R<()> {
     Ok(())
 }
 
+/// `--remove-prompt-plugin` (Antigravity CLI only): removes the plugin with the prompt hook after the launch's checks ran, as a change of the
+/// files between the check and the start would. The launch's other guards stay, so the session must be stopped and shown as not guarded.
+fn remove_prompt_plugin(launch: &PreparedLaunch) -> R<()> {
+    let folder = launch.dir().join(partnerit_agents::antigravity::ADDED_DIR).join(".agents");
+    let plugins = folder.join("plugins");
+    if !plugins.is_dir() {
+        return Err("--remove-prompt-plugin: the launch has no plugin folder (it is for Antigravity CLI)".into());
+    }
+    // The launch's directories are read-only; this is a test and may open them.
+    for d in [&folder, &plugins] {
+        std::fs::set_permissions(d, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    }
+    partnerit_agents::remove_launch_tree(&plugins)?;
+    Ok(())
+}
+
 async fn spawn_and_wait(launch: &PreparedLaunch, out: &Path, timeout: Duration) -> R<Option<i32>> {
     let stdout = std::fs::File::create(out)?;
     let stderr = std::fs::File::create(out.with_extension("err"))?;
@@ -515,6 +540,9 @@ async fn cmd_run(o: Opts) -> R<()> {
     drop(secrets);
     if let Some(note) = &o.test_note {
         append_test_note(&launch, note)?;
+    }
+    if o.remove_prompt_plugin {
+        remove_prompt_plugin(&launch)?;
     }
     let stopped = Arc::new(Mutex::new(false));
     if o.stop_after_prompt {
@@ -631,7 +659,8 @@ async fn cmd_run_prepared(o: Opts) -> R<()> {
         }
     };
     let dir = PathBuf::from(p["launch_dir"].as_str().unwrap_or_default());
-    let _ = std::fs::remove_dir_all(&dir);
+    // Not `remove_dir_all`: the directories of an Antigravity CLI launch are read-only.
+    let _ = partnerit_agents::remove_launch_tree(&dir);
     write_summary(&o.state, &json!({"conversation": p["conversation"], "cli": p["cli"], "exit_code": code, "launch_dir_removed": !dir.exists()}))
 }
 
@@ -673,6 +702,15 @@ async fn cmd_interactive(o: Opts) -> R<()> {
         // The terminals' environment is private (no bus): pass the session bus so a keyring-backed login can work.
         if let Ok(bus) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
             env.insert("DBUS_SESSION_BUS_ADDRESS".into(), bus);
+        }
+        // As the core's terminal does for the login of Antigravity CLI: its key and gateway variables (the e2e container gives a fake key and the
+        // address of the stand-in model); without them agy stops at its first screen.
+        if cli == CliKind::Antigravity {
+            for k in partnerit_agents::cli_state::provider_env() {
+                if let Ok(v) = std::env::var(k) {
+                    env.entry(k.to_string()).or_insert(v);
+                }
+            }
         }
         let argv: Vec<String> = launch.argv().into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
         let spec = RunSpec {

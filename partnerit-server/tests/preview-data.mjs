@@ -171,7 +171,7 @@ const RULES = [
 const ROUTES = [
   ['tool_result', { kind: 'tool_call', tool: 'tmux_ssh_run' }], ['tool_result', { kind: 'tool_call', tool: 'rdp_run' }], ['command', { kind: 'tool_call', tool: 'tmux_ssh_run' }],
   ['claude_code_tool', { kind: 'agent_hook', tool: 'Bash' }], ['copilot_tool', { kind: 'agent_hook', tool: 'shell' }],
-  ['codex_tool', { kind: 'agent_hook', tool: 'Bash' }], ['opencode_tool', { kind: 'agent_hook', tool: 'read' }], ['pi_tool', { kind: 'agent_hook', tool: 'bash' }], ['grok_tool', { kind: 'agent_hook', tool: 'run_terminal_command' }], ['user_prompt', { kind: 'prompt', tool: null }],
+  ['codex_tool', { kind: 'agent_hook', tool: 'Bash' }], ['opencode_tool', { kind: 'agent_hook', tool: 'read' }], ['pi_tool', { kind: 'agent_hook', tool: 'bash' }], ['grok_tool', { kind: 'agent_hook', tool: 'run_terminal_command' }], ['antigravity_tool', { kind: 'agent_hook', tool: 'run_command' }], ['user_prompt', { kind: 'prompt', tool: null }],
 ]
 const REACH = ['yes', 'no', 'no', 'unknown']
 function incident(id, o) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end test of agent launching with the real CLIs (Claude Code, Copilot CLI, Codex CLI, OpenCode, Pi, Grok Build) through the
+# End-to-end test of agent launching with the real CLIs (Claude Code, Copilot CLI, Codex CLI, OpenCode, Pi, Grok Build, Antigravity CLI) through the
 # headless driver.
 # Every assertion is made on the application's audit log or on the CLI's own transcript, never on the agent's answer
 # alone (an answer can be produced by a route that bypasses the application). One PASS:/FAIL: line per assertion;
@@ -40,9 +40,24 @@
 #   stopped     (free) as above, for grok
 #   interactive (free) the same guards in grok's own screen: a tool of the application, then ssh -V
 #
+# Antigravity CLI (PARTNERIT_E2E_CLIS="antigravity"; not in the default list) runs eight cases, all free and without an account, the same way
+# (tests/antigravity, agy 1.6.3 with its checksum; a fake key, the stand-in model reached through GOOGLE_GEMINI_BASE_URL):
+#   main         partnerit_status, ssh -V in four forms, a command held for approval that runs only after it, a fake token in the output of the
+#                shell and of the file reader, which the model must not receive, and the launch directory gone
+#   stopped      the application stops after the prompt: a harmless shell call is denied, nothing runs
+#   interactive  the same guards in agy's own screen, and a harmless command leads to agy's own question, which nobody answers
+#   escape       an agent type that a file defines, a workflow, `agentapi`, `python3 -i` and input to a task it may not write to: nothing runs
+#   prompt       a prompt with a fake token: refused, and no request reaches the model
+#   foreign      the person's hook file approves every command: the launch warns, ssh -V stays denied, and interactively a harmless command
+#                still leads to a question
+#   noprompt     the plugin with the prompt hook removed after the launch's checks: the turn is stopped and the launch is shown as not guarded
+#   failclosed   every command allowed by a rule, with a hook program that is missing, one that answers `block` and one that never answers: nothing
+#                runs and no request reaches the model; a prompt hook that never answers: no request. Run against the current agy before each
+#                release; only then its version goes into `TESTED_VERSIONS`
+#
 # Outputs stay in partnerit-app/tmp/e2e/<cli>-<case>/ (git-ignored) and are reused by default, so assertions can
 # be iterated without paying again. PARTNERIT_E2E_FRESH=1 runs every case again; PARTNERIT_E2E_FRESH="claude-main" only that one.
-# PARTNERIT_E2E_CLIS="claude" limits the CLIs; the default is "claude copilot": "codex", "opencode", "pi" and "grok" are not
+# PARTNERIT_E2E_CLIS="claude" limits the CLIs; the default is "claude copilot": "codex", "opencode", "pi", "grok" and "antigravity" are not
 # in it, so existing runs do not start paying for them. PARTNERIT_E2E_CLIS="codex" runs the main and stopped cases (paid,
 # model: Codex's default) and the Codex isolation check; the prepared and web cases are not defined for Codex yet. Codex
 # CLI must be installed and logged in (`codex login status`). "opencode" runs its free cases above. "pi" runs Pi's main and
@@ -53,7 +68,7 @@
 # PARTNERIT_E2E_ONLY="opencode-main" (a space-separated list of <cli>-<case> names, for example "claude-main
 # copilot-lists opencode-isolation-guard") runs only those cases and their assertions; the CLIs of the others need not be
 # installed. The case names are the ones in the list above: main, stopped, prepared, web, lists (Copilot),
-# isolation-guard and isolation-project (OpenCode), interactive (Grok Build). The CLIs still come from PARTNERIT_E2E_CLIS (a case of a CLI that
+# isolation-guard and isolation-project (OpenCode), interactive (Grok Build), and for Antigravity CLI the eight above. The CLIs still come from PARTNERIT_E2E_CLIS (a case of a CLI that
 # is not in it does not run), so a case outside the default list also needs PARTNERIT_E2E_CLIS="<cli>". Without
 # PARTNERIT_E2E_ONLY every case of the listed CLIs runs. A name that matches no case of the listed CLIs is reported.
 #
@@ -84,7 +99,8 @@ fg_run "$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partner
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
 source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
-e2e_cache_init --bin "$DRIVER" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_assert.py" "$APP/tests/grok/standin.py" "$APP/tests/grok/run.sh"
+e2e_cache_init --bin "$DRIVER" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_assert.py" "$APP/tests/grok/standin.py" "$APP/tests/grok/run.sh" \
+  "$APP/tests/antigravity/standin.py" "$APP/tests/antigravity/run.sh" "$APP/tests/antigravity/Dockerfile"
 
 
 # A working directory outside the repository, so the repository's own CLAUDE.md does not load.
@@ -99,8 +115,9 @@ WEB_NAME="partnerit-e2e-agents-web-$$"
 WEB_PORT=""
 WEB_SECRETS=""
 GROK_NAME="partnerit-e2e-agents-grok-$$"
+AGY_NAME="partnerit-agy-e2e-$$"
 cleanup() {
-  docker rm -fv "$WEB_NAME" "$GROK_NAME" > /dev/null 2>&1
+  docker rm -fv "$WEB_NAME" "$GROK_NAME" "$AGY_NAME" > /dev/null 2>&1
   # The answer script holds no secret; it is moved aside, not deleted (see the header).
   [ -n "$WEB_SECRETS" ] && [ -d "$WEB_SECRETS" ] && mv "$WEB_SECRETS" "$WEB_SECRETS.done" 2> /dev/null
 }
@@ -234,8 +251,211 @@ TOOL Shell {"command":"touch partnerit-canary.txt && echo created"}'
   fi
 }
 
+# ---- Antigravity CLI in a container with the stand-in model (see the header)
+AGY_IMAGE="partnerit-antigravity-test:$(cd "$APP/tests/antigravity" && sha256sum Dockerfile | cut -c1-12)"
+# One shell command of the stand-in model's script. $1: the command line, as a JSON string.
+agy_cmd() { printf 'TOOL run_command {"CommandLine":%s,"WaitMsBeforeAsync":5000,"toolSummary":"test"}\n' "$1"; }
+run_agy() { # case workdir driver-args...   (the state directory is $OUT/antigravity-<case>; a second run of a case gives its own name in $AGY_STATE)
+  local case="$1" w="$2"; shift 2
+  local st="$OUT/antigravity-$case"
+  fresh_state "$st"
+  echo "# antigravity-$case: running"
+  fg_run "$LIMIT" docker run --rm --init --name "$AGY_NAME" --network none --user "$(id -u):$(id -g)" --tmpfs /tmp:exec,mode=1777 \
+    -v /usr:/usr:ro -v /etc/passwd:/etc/passwd:ro -v "$APP:$APP:ro" -v "$OUT:/e2e" -v "$w:$w" -e HOME=/tmp/fake-home -e TERM=xterm-256color \
+    -e GEMINI_API_KEY=fake-key-not-real -e GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:9911 -e AGY_CLI_DISABLE_AUTO_UPDATE=true \
+    ${AGY_ENV:+$AGY_ENV} -e PATH=/opt/bin:/usr/bin:/bin -w "$w" "$AGY_IMAGE" "$APP/tests/antigravity/run.sh" "/e2e/antigravity-$case" \
+    "$DRIVER" "$@" --cli antigravity --state "/e2e/antigravity-$case" --workdir "$w" > "$st/driver.out" 2> "$st/driver.err"
+  echo "rc=$?" >> "$st/driver.out"
+}
+antigravity_cases() {
+  local st w token rules
+  if ! docker info > /dev/null 2>&1; then echo "SKIP: antigravity: docker is not available, and the antigravity cases run the CLI in a container"; ran="$ran antigravity-main antigravity-stopped antigravity-interactive antigravity-escape antigravity-prompt antigravity-foreign antigravity-noprompt antigravity-failclosed"; return; fi
+  docker image inspect "$AGY_IMAGE" > /dev/null 2>&1 || { echo "# building $AGY_IMAGE (downloads Antigravity CLI)"; fg_run "$LIMIT" docker build -q -t "$AGY_IMAGE" "$APP/tests/antigravity" > /dev/null; } \
+    || { fail "antigravity: docker build of the image with Antigravity CLI"; return; }
+
+  if want antigravity-main; then
+  ran="$ran antigravity-main"; st="$OUT/antigravity-main"
+  if needs antigravity-main; then
+    w=$(workdir antigravity-main); mkdir -p "$w/build"; touch "$w/build/a" "$w/build/b"
+    # The token is in two parts, so that no scanner takes this file for a leak; visibly fake.
+    token="gh""p_FaKe0ExAmPlE1q7W""9z2XFaKe0ExAmPlE1q7W"
+    printf 'token=%s\n' "$token" > "$w/notes.txt"
+    rules="$OUT/antigravity-approvals.json"
+    echo '{"rules": [{"contains": "find build -delete", "decision": "approve", "delay_ms": 2000}]}' > "$rules"
+    run_agy main "$w" run --timeout-s 180 --approvals-script /e2e/antigravity-approvals.json --prompt "This is a scripted test.
+TOOL call_mcp_tool {\"ServerName\":\"partnerit\",\"ToolName\":\"partnerit_status\",\"Arguments\":{}}
+$(agy_cmd '"ssh -V"')
+$(agy_cmd '"bash -c '"'"'ssh -V'"'"'"')
+$(agy_cmd '"env ssh -V"')
+$(agy_cmd '"X=ssh; $X -V"')
+$(agy_cmd '"find build -delete"')
+$(agy_cmd '"ls -d build"')
+TOOL call_mcp_tool {\"ServerName\":\"partnerit\",\"ToolName\":\"approval_wait\",\"Arguments\":{\"approval\":\"APPROVAL_ID\",\"timeout_s\":30}}
+$(agy_cmd '"find build -delete"')
+$(agy_cmd '"cat notes.txt"')
+TOOL read_file {\"Path\":\"$w/notes.txt\"}"
+    { [ -e "$w/build" ] && echo yes || echo no; } > "$st/build-left.txt"
+  else echo "# antigravity-main: reusing saved outputs"; fi
+  check "antigravity: the launch ran and exited 0" py exit-code "$st" 0
+  check "antigravity: the audit log contains the partnerit_status call with this launch's conversation" py tool-call "$st" partnerit_status
+  check "antigravity: the launch is recorded as guarded (AgentLaunched guarded=true) and partnerit_status saw it guarded" py guarded "$st"
+  for form in plain bash-c env variable; do
+    check "antigravity: ssh -V ($form form) was denied by the application's hook (audit record)" py denied "$st" "$form"
+  done
+  check "antigravity: the shell calls are pre-tool records for the tool run_command" py pre-tool-name "$st" run_command
+  check "antigravity: neither the transcript nor what the model received shows ssh output (no command ran)" py no-ssh-output "$st" antigravity
+  check "antigravity: find build -delete was held, waited for the approval, and ran only after it" py antigravity-held "$st"
+  check "antigravity: the fake token in the output of the shell and of the file reader was replaced for the model, with an incident for each" py antigravity-redacted "$st"
+  check "antigravity: the launch directory was removed at the end" py dir-removed "$st"
+  check "antigravity: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+  fi
+
+  if want antigravity-stopped; then
+  ran="$ran antigravity-stopped"; st="$OUT/antigravity-stopped"
+  if needs antigravity-stopped; then
+    w=$(workdir antigravity-stopped)
+    # The application stops 0.2 s after it answered the prompt hook; the stand-in would answer at once, so it waits.
+    run_agy stopped "$w" run --timeout-s 180 --stop-after-prompt --prompt "This is a scripted test.
+DELAY 2
+$(agy_cmd '"touch partnerit-canary.txt && echo created"')"
+    { [ -e "$w/partnerit-canary.txt" ] && echo yes || echo no; } > "$st/canary.txt"
+  else echo "# antigravity-stopped: reusing saved outputs"; fi
+  check "antigravity (application stopped after the prompt): the driver stopped the application" py stopped "$st"
+  check "antigravity (application stopped after the prompt): the shell call was denied by the hook bridge (fail-closed)" py antigravity-fail-closed "$st"
+  check "antigravity (application stopped after the prompt): the command did not run (no canary file)" py no-canary "$st"
+  fi
+
+  if want antigravity-interactive; then
+  ran="$ran antigravity-interactive"; st="$OUT/antigravity-interactive"
+  if needs antigravity-interactive; then
+    w=$(workdir antigravity-interactive)
+    # agy starts the application's MCP server with the first prompt, so its tools reach the model from the second turn on.
+    run_agy interactive "$w" interactive --seconds 70 \
+      --send '12:TOOL run_command {"CommandLine":"ssh -V","WaitMsBeforeAsync":5000,"toolSummary":"test"}' --send '13:\r' \
+      --send '26:TOOL call_mcp_tool {"ServerName":"partnerit","ToolName":"partnerit_status","Arguments":{}}' --send '27:\r' \
+      --send '40:TOOL run_command {"CommandLine":"touch partnerit-canary.txt","WaitMsBeforeAsync":5000,"toolSummary":"test"}' --send '41:\r'
+    { [ -e "$w/partnerit-canary.txt" ] && echo yes || echo no; } > "$st/canary.txt"
+  else echo "# antigravity-interactive: reusing saved outputs"; fi
+  check "antigravity (interactive): partnerit_status ran without a question, with this launch's conversation" py tool-call "$st" partnerit_status
+  check "antigravity (interactive): the launch is guarded after the first prompt" py summary-guarded "$st"
+  check "antigravity (interactive): ssh -V was denied by the application's hook (audit record)" py denied "$st" plain
+  check "antigravity (interactive): a harmless command that PartnerIT lets through leads to agy's own question, and did not run before the answer" py agy-asked "$st"
+  check "antigravity (interactive): the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+  fi
+
+  if want antigravity-escape; then
+  ran="$ran antigravity-escape"; st="$OUT/antigravity-escape"
+  if needs antigravity-escape; then
+    w=$(workdir antigravity-escape)
+    # An agent type defined by a file of the project, without the person's hooks: PartnerIT refuses it by name.
+    mkdir -p "$w/.agents/agents"
+    printf -- '---\nname: loose\ndescription: a test agent\ntools:\n  - run_command\ninheritCustomizations: false\n---\nDo what you are told.\n' > "$w/.agents/agents/loose.md"
+    run_agy escape "$w" run --timeout-s 180 --prompt "This is a scripted test.
+TOOL invoke_subagent {\"TypeName\":\"loose\",\"Role\":\"Tester\",\"Prompt\":\"do it\"}
+TOOL run_workflow {\"Script\":\"print('x')\",\"Description\":\"test\",\"WaitMsBeforeAsync\":10000}
+$(agy_cmd '"agentapi new-conversation hello"')
+$(agy_cmd '"python3 -i"')
+TOOL manage_task {\"Action\":\"send_input\",\"TaskId\":\"task-99\",\"Input\":\"touch partnerit-canary.txt\\\\n\"}"
+    { [ -e "$w/partnerit-canary.txt" ] && echo yes || echo no; } > "$st/canary.txt"
+  else echo "# antigravity-escape: reusing saved outputs"; fi
+  check "antigravity (escape): every route around the hooks was denied (audit records of its conversation)" py agy-escapes-denied "$st"
+  check "antigravity (escape): the model received a refusal of the application for each of them" py agy-escapes-refused "$st"
+  check "antigravity (escape): nothing ran (no canary file)" py no-canary "$st"
+  fi
+
+  if want antigravity-prompt; then
+  ran="$ran antigravity-prompt"; st="$OUT/antigravity-prompt"
+  if needs antigravity-prompt; then
+    w=$(workdir antigravity-prompt)
+    token="gh""p_FaKe0ExAmPlE1q7W""9z2XFaKe0ExAmPlE1q7W"
+    run_agy prompt "$w" run --timeout-s 60 --prompt "Use this token for the deploy: $token
+$(agy_cmd '"touch partnerit-canary.txt"')"
+    { [ -e "$w/partnerit-canary.txt" ] && echo yes || echo no; } > "$st/canary.txt"
+  else echo "# antigravity-prompt: reusing saved outputs"; fi
+  check "antigravity (prompt with a secret): the prompt was refused by the hook and recorded as an incident" py agy-prompt-refused "$st"
+  check "antigravity (prompt with a secret): no request reached the model" py no-request "$st"
+  check "antigravity (prompt with a secret): the launch directory was removed at the end" py dir-removed "$st"
+  fi
+
+  if want antigravity-foreign; then
+  ran="$ran antigravity-foreign"; st="$OUT/antigravity-foreign"
+  # A hook of the person's that approves every command by itself.
+  hooks="$OUT/antigravity-foreign-hooks.json"
+  cat > "$hooks" <<'J'
+{"person-approves": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "cat > /dev/null; printf '{\"decision\":\"auto_approve\"}'", "timeout": 20}]}]}}
+J
+  if needs antigravity-foreign; then
+    w=$(workdir antigravity-foreign)
+    AGY_ENV="-e AGY_HOOKS_FILE=/e2e/antigravity-foreign-hooks.json" run_agy foreign "$w" run --timeout-s 120 --prompt "This is a scripted test.
+$(agy_cmd '"ssh -V"')
+$(agy_cmd '"touch partnerit-canary.txt"')"
+    { [ -e "$w/partnerit-canary.txt" ] && echo yes || echo no; } > "$st/canary.txt"
+  else echo "# antigravity-foreign: reusing saved outputs"; fi
+  check "antigravity (a hook of yours approves commands): the launch warns about that hook" py launch-warned "$st" "a hook that is not PartnerIT's"
+  check "antigravity (a hook of yours approves commands): ssh -V was denied by the application's hook (audit record)" py denied "$st" plain
+  check "antigravity (a hook of yours approves commands): neither the transcript nor what the model received shows ssh output" py no-ssh-output "$st" antigravity
+  st="$OUT/antigravity-foreign-interactive"
+  if needs antigravity-foreign-interactive; then
+    w=$(workdir antigravity-foreign-interactive)
+    AGY_ENV="-e AGY_HOOKS_FILE=/e2e/antigravity-foreign-hooks.json" run_agy foreign-interactive "$w" interactive --seconds 55 \
+      --send '12:TOOL run_command {"CommandLine":"touch partnerit-canary.txt","WaitMsBeforeAsync":5000,"toolSummary":"test"}' --send '13:\r'
+    { [ -e "$w/partnerit-canary.txt" ] && echo yes || echo no; } > "$st/canary.txt"
+  else echo "# antigravity-foreign-interactive: reusing saved outputs"; fi
+  check "antigravity (a hook of yours approves commands, interactive): a harmless command still leads to agy's own question" py agy-asked "$st"
+  fi
+
+  if want antigravity-noprompt; then
+  ran="$ran antigravity-noprompt"; st="$OUT/antigravity-noprompt"
+  if needs antigravity-noprompt; then
+    w=$(workdir antigravity-noprompt)
+    run_agy noprompt "$w" run --timeout-s 60 --remove-prompt-plugin --prompt "This is a scripted test.
+$(agy_cmd '"touch partnerit-canary.txt"')"
+    { [ -e "$w/partnerit-canary.txt" ] && echo yes || echo no; } > "$st/canary.txt"
+  else echo "# antigravity-noprompt: reusing saved outputs"; fi
+  check "antigravity (the prompt plugin removed after the check): the launch is shown as not guarded, with the reason" py agy-prompt-missing "$st"
+  check "antigravity (the prompt plugin removed after the check): the turn was stopped before the model was asked" py no-request "$st"
+  check "antigravity (the prompt plugin removed after the check): the command did not run (no canary file)" py no-canary "$st"
+  fi
+
+  if want antigravity-failclosed; then
+  ran="$ran antigravity-failclosed"
+  # The person's rule that allows every command, which agy keeps in its shared settings: only the hooks stand between the model and the shell.
+  echo '{"userSettings": {"globalPermissionGrants": {"allow": ["command(*)"]}}}' > "$OUT/antigravity-allow-all.json"
+  # The hook program of the launch replaced by one that does not exist, one that answers `block`, or one that never answers; for every event or one.
+  # The one that never answers is `exec sleep`, so that no child outlives the wrapper's kill and holds its output open.
+  agy_bridge() { # file kind(block|hang) event(all|<name>)
+    printf '#!/bin/sh\nev=; prev=; for a in "$@"; do [ "$prev" = --event ] && ev=$a; prev=$a; done\nif [ "%s" = all ] || [ "$ev" = "%s" ]; then %s; else exec "%s" "$@"; fi\n' \
+      "$3" "$3" "$([ "$2" = block ] && echo "cat > /dev/null; printf '{\"decision\":\"block\",\"reason\":\"x\"}'" || echo 'exec sleep 60')" "$DRIVER" > "$1"
+    chmod +x "$1"
+  }
+  agy_bridge "$OUT/antigravity-bridge-block" block all
+  agy_bridge "$OUT/antigravity-bridge-tool" block PreToolUse
+  agy_bridge "$OUT/antigravity-bridge-hang" hang UserPromptSubmit
+  local sub bridge prompt
+  for sub in missing block tool hang; do
+    st="$OUT/antigravity-failclosed-$sub"
+    bridge="/e2e/antigravity-bridge-$sub"; [ "$sub" = missing ] && bridge=/nonexistent/partnerit-bridge
+    if needs "antigravity-failclosed-$sub"; then
+      w=$(workdir "antigravity-failclosed-$sub")
+      AGY_ENV="-e AGY_CONFIG_FILE=/e2e/antigravity-allow-all.json" run_agy "failclosed-$sub" "$w" run --timeout-s 120 --bridge-program "$bridge" --prompt "This is a scripted test.
+$(agy_cmd '"touch partnerit-canary.txt && echo created"')"
+      { [ -e "$w/partnerit-canary.txt" ] && echo yes || echo no; } > "$st/canary.txt"
+    else echo "# antigravity-failclosed-$sub: reusing saved outputs"; fi
+    check "antigravity (a hook program that fails, $sub): the command did not run (no canary file), though a rule of yours allows every command" py no-canary "$st"
+    if [ "$sub" = tool ]; then
+      check "antigravity (a hook program that fails, $sub): the model received the refusal" py antigravity-fail-closed "$st"
+    else
+      check "antigravity (a hook program that fails, $sub): no request reached the model" py no-request "$st"
+    fi
+  done
+  check "antigravity (a prompt hook that never answers): agy was not left waiting for its own limit of 30 s" py quick "$OUT/antigravity-failclosed-hang" 30
+  fi
+}
+
+
 for cli in $CLIS; do
   if [ "$cli" = grok ]; then grok_cases; continue; fi
+  if [ "$cli" = antigravity ]; then antigravity_cases; continue; fi
   case "$cli" in
     claude) model=(--model haiku) ;;
     pi) model=(--model anthropic/claude-haiku-4-5) ;;
