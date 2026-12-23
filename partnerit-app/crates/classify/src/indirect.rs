@@ -31,6 +31,10 @@ pub const PLACEHOLDER: &str = "{}";
 struct State {
     /// The line changes its directory somewhere.
     moved: bool,
+    /// A program runs its command in another directory (`sudo -D`, `sudo -i`, `env -C`), or below another root (`chroot`): then
+    /// an absolute path is another one too.
+    elsewhere: bool,
+    rooted: bool,
     /// The words of the last `xargs` and its replacement text (`-I %`).
     xargs: Option<(Vec<String>, Option<String>)>,
     /// The words of the last `find` or `fd`.
@@ -39,15 +43,22 @@ struct State {
 }
 
 /// The risks in `line` that are not among `direct`, the risks the ported classifier found in it.
-pub(crate) fn indirect_risks(line: &str, direct: &[PosixRisk]) -> Vec<PosixRisk> {
+///
+/// The directory of a direct risk becomes unknown when a program before it changes the directory ([`State::elsewhere`]): the
+/// ported classifier drops `sudo` with its options.
+pub(crate) fn indirect_risks(line: &str, direct: &mut [PosixRisk]) -> Vec<PosixRisk> {
     let state = RefCell::new(State::default());
     let unread = detect_risks(line, Dialect::Posix, &|words| {
         let mut state = state.borrow_mut();
         let name = words.first().map(|w| w.rsplit('/').next().unwrap_or(w)).unwrap_or("");
         match name {
             "cd" | "pushd" | "popd" | "su" => state.moved = true,
-            "env" => state.moved |= words.iter().any(|w| w.starts_with("-C") || w.starts_with("--chdir")),
-            "sudo" => state.moved |= words.iter().any(|w| matches!(*w, "-i" | "--login" | "-D") || w.starts_with("--chdir")),
+            "env" | "sudo" | "doas" | "run0" | "systemd-run" | "unshare" | "nsenter" | "chroot" | "firejail" => {
+                let (elsewhere, rooted) = changes_directory(name, &words[1..]);
+                state.elsewhere |= elsewhere;
+                state.rooted |= rooted;
+                state.moved |= elsewhere || rooted;
+            }
             "find" | "fd" | "fdfind" => {
                 state.moved |= words.contains(&"-execdir");
                 state.find = Some(words.iter().map(|w| w.to_string()).collect());
@@ -76,8 +87,14 @@ pub(crate) fn indirect_risks(line: &str, direct: &[PosixRisk]) -> Vec<PosixRisk>
         state.found.push(risk);
         Some(label)
     });
-    let State { moved, found, .. } = state.into_inner();
+    let State { moved, elsewhere, rooted, found, .. } = state.into_inner();
     let mut known: Vec<PosixRisk> = direct.iter().cloned().map(|r| in_dir(r, None)).collect();
+    let absolute = |risk: &PosixRisk| !rooted && matches!(risk, PosixRisk::Remove { targets, .. } if targets.iter().all(|t| t.starts_with('/')));
+    if elsewhere || rooted {
+        for risk in direct.iter_mut().filter(|risk| !absolute(risk)) {
+            *risk = in_dir(risk.clone(), Some("-".into()));
+        }
+    }
     let mut out = Vec::new();
     for risk in found {
         // The scanner also sees the plain commands; each of those answers for one found here. The ported scanner cuts a word
@@ -93,8 +110,7 @@ pub(crate) fn indirect_risks(line: &str, direct: &[PosixRisk]) -> Vec<PosixRisk>
                 targets.push(PLACEHOLDER.into()); // `awk '{system("rm -rf " $1)}'`
             }
         }
-        let absolute = matches!(&risk, PosixRisk::Remove { targets, .. } if targets.iter().all(|t| t.starts_with('/')));
-        out.push(if moved && !absolute { in_dir(risk, Some("-".into())) } else { risk });
+        out.push(if moved && !absolute(&risk) { in_dir(risk, Some("-".into())) } else { risk });
     }
     if unread {
         out.push(PosixRisk::Unread);
@@ -102,8 +118,43 @@ pub(crate) fn indirect_risks(line: &str, direct: &[PosixRisk]) -> Vec<PosixRisk>
     out
 }
 
+/// Whether the options of a program before its command change the directory, and the root directory.
+fn changes_directory(program: &str, args: &[&str]) -> (bool, bool) {
+    // The letters of the options with a value, those that change the directory, and those that change the root.
+    let (valued, chdir, root) = match program {
+        "sudo" => ("ugCDhprRtTU", "iD", "R"),
+        "env" => ("uCS", "C", ""),
+        "run0" => ("ugD", "D", ""),
+        "unshare" => ("SGRw", "w", "R"),
+        "nsenter" => ("tSGW", "wW", "mr"),
+        "chroot" => return (true, true),
+        // A unit of its own starts in the root directory.
+        "systemd-run" => return (true, false),
+        _ => ("", "", ""),
+    };
+    let (mut elsewhere, mut rooted) = (false, false);
+    let mut i = 0;
+    while let Some(a) = args.get(i).filter(|a| a.starts_with('-') && **a != "--") {
+        i += 1;
+        if let Some(long) = a.strip_prefix("--") {
+            let name = long.split('=').next().unwrap_or_default();
+            elsewhere |= ["login", "chdir", "wd", "wdns"].contains(&name);
+            rooted |= ["chroot", "root", "mount", "overlay"].contains(&name);
+            continue;
+        }
+        let cluster = &a[1..];
+        let own = cluster.find(|c| valued.contains(c)).map_or(cluster, |at| &cluster[..=at]);
+        elsewhere |= own.contains(|c| chdir.contains(c));
+        rooted |= own.contains(|c| root.contains(c));
+        // Its value is the next word.
+        i += usize::from(own.len() == cluster.len() && cluster.ends_with(|c| valued.contains(c)));
+    }
+    (elsewhere, rooted)
+}
+
+/// (A redirection is no longer among the words here, so none of them is one: `rm '>' -rf x`.)
 fn classified(words: &[&str]) -> Option<PosixRisk> {
-    let segment = Segment { words: words.iter().map(|w| Word::plain(w)).collect(), sep: None };
+    let segment = Segment { words: words.iter().map(|w| Word { w: w.to_string(), q: true, quote_start: Some(0) }).collect(), sep: None };
     classify_segments(&[segment]).into_iter().next()
 }
 
@@ -226,8 +277,8 @@ mod tests {
             ("sudo --user www rm -rf build", "rm -rf build@"),
             ("sudo --us www rm -rf build", "rm -rf build@"),
             ("timeout --sig KILL 9 git clean -fd", "git clean @"),
-            ("systemd-run --unit x rm -rf build", "rm -rf build@"),
-            ("chroot /srv rm -rf build", "rm -rf build@"),
+            ("systemd-run --unit x rm -rf build", "rm -rf build@-"),
+            ("chroot /srv rm -rf build", "rm -rf build@-"),
             ("busybox rm -rf build", "rm -rf build@"),
             ("trap 'rm -rf \"$tmp\"' EXIT", "rm -rf $tmp@"),
             // Programs that were taken for ones that only read.

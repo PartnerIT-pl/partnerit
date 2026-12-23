@@ -4,7 +4,7 @@
 
 use crate::cloud::{is_cloud_tool, CloudRisk};
 use crate::powershell::PsRisk;
-use crate::shell::{is_js_space, is_redirect_bare, is_redirect_joined, segments, shell_scan, Segment, Sep};
+use crate::shell::{is_js_space, is_redirect_bare, is_redirect_joined, segments, shell_scan, Segment, Sep, Word};
 
 /// A migration tool recognised by the classifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -59,7 +59,7 @@ pub enum PosixRisk {
     GitClean { args: Vec<String>, dir: Option<String> },
     /// `git push` with `--force`, `-f`, `--force-with-lease…` or a `+refspec`.
     GitPushForce { args: Vec<String>, dir: Option<String> },
-    /// `git checkout .` / `git restore .` (not `restore --staged` alone).
+    /// `git checkout .` / `git restore .` (not `restore --staged` alone), and `git checkout -f`, `git switch -f`.
     GitCheckoutAll { command: CheckoutCommand, args: Vec<String>, dir: Option<String> },
     /// A database migration.
     Migrate { tool: MigrationTool, dir: Option<String> },
@@ -101,6 +101,7 @@ impl PosixRisk {
             PosixRisk::GitResetHard { .. } => "git reset --hard".into(),
             PosixRisk::GitClean { .. } => "git clean".into(),
             PosixRisk::GitPushForce { .. } => "git push --force".into(),
+            PosixRisk::GitCheckoutAll { args, .. } if !args.iter().any(|a| whole_tree(a)) => "git checkout --force".into(),
             PosixRisk::GitCheckoutAll { command, .. } => match command {
                 CheckoutCommand::Checkout => "git checkout -- .".into(),
                 CheckoutCommand::Restore => "git restore -- .".into(),
@@ -158,8 +159,7 @@ pub fn classify_segments(segs: &[Segment]) -> Vec<PosixRisk> {
     let mut scopes: Vec<Option<String>> = Vec::new();
     let mut pushed: Vec<Option<String>> = Vec::new();
     for seg in segs {
-        let words: Vec<&str> = seg.words.iter().map(|w| w.w.as_str()).collect();
-        match classify_words(&words, &dir, &mut pushed) {
+        match classify_words(&seg.words, &dir, &mut pushed) {
             Some(Step::Risk(r)) => risks.push(r),
             Some(Step::Cd(d)) => dir = d,
             None => {}
@@ -241,12 +241,39 @@ pub(crate) fn git_subcommand(args: &[&str]) -> usize {
     i.min(args.len())
 }
 
-fn classify_words(input: &[&str], dir: &Option<String>, pushed: &mut Vec<Option<String>>) -> Option<Step> {
+/// Whether `git clean` with the options `rest` only lists: the last of `-n`, `--dry-run` and `--no-dry-run` decides, and the
+/// pattern behind `-e` is no option.
+fn clean_is_dry(rest: &[String]) -> bool {
+    let mut dry = false;
+    let mut words = rest.iter().map(String::as_str);
+    while let Some(a) = words.next().filter(|a| *a != "--") {
+        if a.starts_with("--") {
+            if long(a, "--dry-run", "--d") {
+                dry = true;
+            } else if long(a, "--no-dry-run", "--no-d") {
+                dry = false;
+            } else if long(a, "--exclude", "--e") {
+                words.next();
+            }
+        } else if let Some(letters) = a.strip_prefix('-') {
+            let own = letters.split('e').next().unwrap_or_default();
+            dry |= own.contains('n');
+            if own.len() + 1 == letters.len() {
+                words.next(); // `-fe PATTERN`
+            }
+        }
+    }
+    dry
+}
+
+/// Deliberate difference: only an unquoted word is a redirection (`rm '>' -rf x` removes `x`); the original drops a quoted one
+/// and the word behind it too.
+fn classify_words(input: &[Word], dir: &Option<String>, pushed: &mut Vec<Option<String>>) -> Option<Step> {
     let mut words: Vec<String> = input
         .iter()
         .enumerate()
-        .filter(|(i, w)| !(is_redirect_bare(w) || is_redirect_joined(w) || (*i > 0 && is_redirect_bare(input[i - 1]))))
-        .map(|(_, w)| w.to_string())
+        .filter(|(i, w)| !((!w.q && (is_redirect_bare(&w.w) || is_redirect_joined(&w.w))) || (*i > 0 && !input[i - 1].q && is_redirect_bare(&input[i - 1].w))))
+        .map(|(_, w)| w.w.clone())
         .collect();
     strip_prefixes(&mut words);
     if words.first().map(String::as_str) == Some("sudo") {
@@ -312,7 +339,7 @@ fn classify_words(input: &[&str], dir: &Option<String>, pushed: &mut Vec<Option<
         if sub == Some("reset") && options().any(|a| long(a, "--hard", "--h")) {
             return Some(Step::Risk(PosixRisk::GitResetHard { args: rest, dir: git_dir }));
         }
-        if sub == Some("clean") && !options().any(|a| long(a, "--dry-run", "--d") || short(a, 'n', "e")) {
+        if sub == Some("clean") && !clean_is_dry(&rest) {
             return Some(Step::Risk(PosixRisk::GitClean { args: rest, dir: git_dir }));
         }
         // `--mirror` forces every branch and tag, and deletes the ones that are not here.
@@ -323,6 +350,15 @@ fn classify_words(input: &[&str], dir: &Option<String>, pushed: &mut Vec<Option<
         let staged = options().any(|a| long(a, "--staged", "--st") || short(a, 'S', "sU"));
         let worktree = options().any(|a| long(a, "--worktree", "--w") || short(a, 'W', "sU"));
         let staged_only = sub == Some("restore") && staged && !worktree;
+        // Deliberate difference: `git checkout -f` and `git switch -f` throw away every change in the working tree too.
+        let discards = match sub {
+            Some("checkout") => options().any(|a| long(a, "--force", "--f") || short(a, 'f', "bB")),
+            Some("switch") => options().any(|a| long(a, "--force", "--force") || long(a, "--discard-changes", "--di") || short(a, 'f', "cC")),
+            _ => false,
+        };
+        if discards {
+            return Some(Step::Risk(PosixRisk::GitCheckoutAll { command: CheckoutCommand::Checkout, args: rest, dir: git_dir }));
+        }
         if matches!(sub, Some("checkout" | "restore")) && rest.iter().any(|a| whole_tree(a)) && !staged_only {
             let command = if sub == Some("checkout") { CheckoutCommand::Checkout } else { CheckoutCommand::Restore };
             return Some(Step::Risk(PosixRisk::GitCheckoutAll { command, args: rest, dir: git_dir }));

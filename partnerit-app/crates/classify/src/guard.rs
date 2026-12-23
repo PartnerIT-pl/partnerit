@@ -265,7 +265,7 @@ fn classify_line_code(text: &str) -> Vec<PosixRisk> {
 /// Deliberate differences, added after the risks the original finds: a risk in a command that another one carries
 /// ([`crate::indirect`]), and the cluster and cloud commands ([`crate::cloud`]), which the original does not know.
 fn with_ports_own(mut risks: Vec<PosixRisk>, text: &str, dialect: Dialect) -> Vec<PosixRisk> {
-    let carried = indirect_risks(text, &risks);
+    let carried = indirect_risks(text, &mut risks);
     risks.extend(carried);
     if dialect == Dialect::Windows {
         crate::windows_local::add_windows_risks(&mut risks, text);

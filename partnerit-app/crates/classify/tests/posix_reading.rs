@@ -173,3 +173,71 @@ fn commands_that_other_programs_run() {
         ],
     );
 }
+
+#[test]
+fn options_of_the_commands_themselves() {
+    check(
+        &[
+            // A quoted word is no redirection.
+            "rm '>' -rf build",
+            "rm \"2>\" -rf build",
+            "sudo rm '>' -rf build",
+            "bash -c \"rm '>' -rf build\"",
+            "git push '<' --force",
+            // The last of the dry-run options decides, and a pattern is no option.
+            "git clean -fdx -e -n",
+            "git clean -fdx --exclude -n",
+            "git clean -fdxe -n",
+            "git clean -n --no-dry-run -fd",
+            "git clean -fd -- -n",
+            "git clean -e -- -n -fd --no-dry-run",
+            // Every change in the working tree is thrown away.
+            "git checkout -f",
+            "git checkout --force main",
+            "git checkout -qf main",
+            "git switch -f main",
+            "git switch --discard-changes main",
+        ],
+        &[
+            "rm notes.txt > -rf",
+            "rm notes.txt 2>/dev/null",
+            "git clean -fdx -e '*.log' -n",
+            "git clean -nfdx",
+            "git clean --no-dry-run --dry-run -fd",
+            "git clean -fdn -- src",
+            "git checkout -b f",
+            "git checkout main",
+            "git checkout -bf",
+            "git switch -c force",
+            "git checkout -- notes.txt",
+        ],
+    );
+    assert_eq!(labels("git checkout -f main"), ["git checkout --force"]);
+    assert_eq!(labels("git checkout -f ."), ["git checkout -- ."]);
+}
+
+/// Where the command runs is not known, so nothing is measured in the directory of the session.
+#[test]
+fn a_program_that_changes_the_directory() {
+    let dir = |line: &str| match assess_posix(line, Context::Job, true) {
+        Assessment::Hold { risks, .. } if risks.len() == 1 => risks[0].dir().map(str::to_string),
+        other => panic!("{line}: {other:?}"),
+    };
+    for line in [
+        "sudo -D /srv rm -rf build",
+        "sudo -iu app rm -rf build",
+        "sudo -i git reset --hard",
+        "sudo --login rm -rf build",
+        "env -C /srv rm -rf build",
+        "chroot /srv rm -rf build",
+        "chroot /srv rm -rf /build",
+        "sudo -R /srv rm -rf /build",
+        "systemd-run rm -rf build",
+        "nsenter -t 1 -m rm -rf /build",
+    ] {
+        assert_eq!(dir(line).as_deref(), Some("-"), "{line}");
+    }
+    for line in ["sudo rm -rf build", "sudo -u ivan rm -rf build", "sudo -uD rm -rf build", "sudo -D /srv rm -rf /build", "env A=b rm -rf build"] {
+        assert_eq!(dir(line), None, "{line}");
+    }
+}
