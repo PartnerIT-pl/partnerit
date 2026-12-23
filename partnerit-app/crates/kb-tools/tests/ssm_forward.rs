@@ -135,7 +135,13 @@ async fn the_core_forwards_through_a_linked_profile_restarts_it_and_ends_it() {
     assert!(fetch(f.local_port()).await.unwrap().ends_with("served"), "the forward reaches the panel");
     let log = std::fs::read_to_string(w.path("state/ssm-log")).unwrap();
     let want = format!(r#"--target {TARGET} --document-name AWS-StartPortForwardingSession --parameters {{"localPortNumber":["{}"],"portNumber":["8080"]}} --profile shop-sso --region eu-central-1"#, f.local_port());
-    assert_eq!(log.trim(), want);
+    // The parameters are JSON, compared as values: the order of their keys depends on the features of serde_json (job-46i1).
+    let split = |t: &str| {
+        let (head, rest) = t.split_once(" --parameters ").unwrap();
+        let (json, tail) = rest.split_once(" --profile ").unwrap();
+        (head.to_string(), serde_json::from_str::<serde_json::Value>(json).unwrap(), tail.to_string())
+    };
+    assert_eq!(split(log.trim()), split(&want));
     let opened = w.audit("ssm_forward_opened");
     assert_eq!(opened.len(), 1, "{opened:?}");
     let o = &opened[0];
