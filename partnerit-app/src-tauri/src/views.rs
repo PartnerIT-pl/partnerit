@@ -3,8 +3,9 @@
 //! commands and the channel it draws from:
 //!
 //! - `<kind>_view_open {name, onFrame}` opens the view and answers with the core's result (`view`, `width`, `height`,
-//!   `control`). The core's messages go to `onFrame` unchanged: its control messages (`size`, `pointer`, `closed`) as
-//!   JSON, its binary messages (the 16-byte header, then a picture, a copy or cached blocks; `crates/picture`) as bytes.
+//!   `control`). The core's messages go to `onFrame`: its control messages (`size`, `pointer`, `closed`) as JSON the
+//!   window has read and written again ([`page_json`]; a text that is not JSON ends the view, `closed` with the code
+//!   `view_message_invalid`), its binary messages (the 16-byte header, then a picture, a copy or cached blocks; `crates/picture`) as bytes.
 //! - `<kind>_view_ack {view, count}`: the page has drawn `count` binary messages; the window returns them to the core
 //!   as ACK, never more than it has passed to the page and not yet seen acknowledged. The core keeps at most three
 //!   binary messages unacknowledged on the stream and lets a whole picture replace the ones still waiting, so a slow page
@@ -142,6 +143,41 @@ enum Ended {
     Lost,
 }
 
+/// A control message of a core as the page may get it: read as JSON and written again; `None` when it is not JSON. The
+/// window does not trust a core's text further than that: Tauri puts a channel's JSON into a script it runs in the page
+/// (`tauri::ipc::Channel`), so only text this process wrote itself may go there.
+fn page_json(text: &str) -> Option<String> {
+    serde_json::from_str::<Value>(text).ok().map(|v| v.to_string())
+}
+
+/// The `closed` message of a view that ended because its core sent a control message that is not JSON.
+fn invalid_message() -> String {
+    json!({ "type": "closed", "code": "view_message_invalid", "reason": "the core sent a message of the view that is not valid JSON" }).to_string()
+}
+
+/// What became of a control message.
+#[derive(Debug, PartialEq)]
+enum Passed {
+    ToPage,
+    /// The page is not there any more.
+    PageGone,
+    /// It was not JSON: the page got the `closed` message instead, and the view must end.
+    Invalid,
+}
+
+fn pass_text(text: &str, ch: &Channel<InvokeResponseBody>) -> Passed {
+    match page_json(text) {
+        Some(json) => match ch.send(InvokeResponseBody::Json(json)) {
+            Ok(()) => Passed::ToPage,
+            Err(_) => Passed::PageGone,
+        },
+        None => {
+            let _ = ch.send(InvokeResponseBody::Json(invalid_message()));
+            Passed::Invalid
+        }
+    }
+}
+
 /// The `closed` message of a view the window could not open again.
 fn closed_message(code: &str) -> String {
     json!({ "type": "closed", "code": code, "reason": "the view could not be opened again after the link to the core broke" }).to_string()
@@ -175,11 +211,14 @@ async fn pass(mut view: WindowView, ch: &Channel<InvokeResponseBody>, from_page:
     loop {
         tokio::select! {
             item = view.recv() => match item {
-                Some(ViewItem::Message(ViewMessage::Text(t))) => {
-                    if ch.send(InvokeResponseBody::Json(t)).is_err() {
+                Some(ViewItem::Message(ViewMessage::Text(t))) => match pass_text(&t, ch) {
+                    Passed::ToPage => {}
+                    Passed::PageGone => break,
+                    Passed::Invalid => {
+                        eprintln!("[PartnerIT] a desktop view was closed: its core sent a message that is not valid JSON");
                         break;
                     }
-                }
+                },
                 Some(ViewItem::Message(ViewMessage::Binary(b))) => {
                     unacknowledged += 1;
                     if ch.send(InvokeResponseBody::Raw(b)).is_err() {
@@ -203,7 +242,7 @@ async fn pass(mut view: WindowView, ch: &Channel<InvokeResponseBody>, from_page:
             },
         }
     }
-    // The page left: the view is left, the session stays in the core.
+    // The page left, or the core's message was refused: the view is left, the session stays in the core.
     view.close();
     Ended::Done
 }
@@ -385,6 +424,32 @@ mod tests {
         assert_eq!(acknowledged(&mut waiting, 5), 1, "only what is still unacknowledged");
         assert_eq!(acknowledged(&mut waiting, 1), 0);
         assert_eq!(waiting, 0);
+    }
+
+    /// Only JSON the window wrote itself reaches the page; any other text ends the view with a reason.
+    #[test]
+    fn a_core_s_control_message_reaches_the_page_as_json_or_ends_the_view() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let log = sent.clone();
+        let ch: Channel<InvokeResponseBody> = Channel::new(move |b| {
+            match b {
+                InvokeResponseBody::Json(j) => log.lock().unwrap().push(j),
+                InvokeResponseBody::Raw(_) => panic!("no binary message was sent"),
+            }
+            Ok(())
+        });
+        assert_eq!(pass_text(" {\"type\": \"size\",\n \"width\": 800, \"title\": \"a\\u0022b\"} ", &ch), Passed::ToPage);
+        let got = sent.lock().unwrap().pop().unwrap();
+        assert!(!got.contains(['\n', ' ']), "written again: {got}");
+        assert_eq!(serde_json::from_str::<Value>(&got).unwrap(), json!({ "type": "size", "width": 800, "title": "a\"b" }));
+        for text in ["", "size", "{type: 1}", "{\"type\":\"size\"} x", "0}),f(),({a:0", "{\"a\":1},{\"b\":2}", "// {}", "undefined"] {
+            assert_eq!(pass_text(text, &ch), Passed::Invalid, "{text}");
+            let got: Value = serde_json::from_str(&sent.lock().unwrap().pop().unwrap()).expect("the page gets JSON");
+            assert_eq!((got["type"].as_str(), got["code"].as_str()), (Some("closed"), Some("view_message_invalid")), "{text}");
+            assert!(sent.lock().unwrap().is_empty(), "nothing else for {text}");
+        }
+        let gone: Channel<InvokeResponseBody> = Channel::new(|_| Err(tauri::Error::WindowNotFound));
+        assert_eq!(pass_text("{}", &gone), Passed::PageGone);
     }
 
     #[test]
