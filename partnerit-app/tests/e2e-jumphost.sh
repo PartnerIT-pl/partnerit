@@ -381,9 +381,14 @@ install_programs() {
   local pkg="$ROOT/partnerit-core/packaging"
   docker cp "$pkg/partnerit-core-front.service" "$C_CORE:/usr/lib/systemd/system/partnerit-core-front.service" >/dev/null || return 1
   docker cp "$pkg/partnerit-core@.service" "$C_CORE:/usr/lib/systemd/system/partnerit-core@.service" >/dev/null || return 1
+  docker cp "$pkg/partnerit-core-account@.service" "$C_CORE:/usr/lib/systemd/system/partnerit-core-account@.service" >/dev/null || return 1
+  # The account check both units ask PAM for (PAMName=partnerit-core), as the .deb installs it.
+  jh_exec mkdir -p /usr/lib/pam.d || return 1
+  docker cp "$pkg/pam/debian" "$C_CORE:/usr/lib/pam.d/partnerit-core" >/dev/null || return 1
   docker cp "$pkg/partnerit-core-front.rules" "$C_CORE:/usr/share/polkit-1/rules.d/50-partnerit-core-front.rules" >/dev/null || return 1
   docker cp "$pkg/partnerit-core-front.sysusers" "$C_CORE:/usr/lib/sysusers.d/partnerit-core-front.conf" >/dev/null || return 1
   jh_exec chown root:root /usr/lib/systemd/system/partnerit-core-front.service /usr/lib/systemd/system/partnerit-core@.service \
+    /usr/lib/systemd/system/partnerit-core-account@.service /usr/lib/pam.d/partnerit-core \
     /usr/share/polkit-1/rules.d/50-partnerit-core-front.rules /usr/lib/sysusers.d/partnerit-core-front.conf || return 1
   jh_exec systemd-sysusers partnerit-core-front.conf || return 1
   jh_exec systemctl daemon-reload || return 1
