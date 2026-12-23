@@ -571,6 +571,8 @@ impl HandOver {
             answer_within_ms: None,
             outside: self.gate().and_then(|g| g.outside_of_session(who, protocol, &name, ps.host_id.as_deref())),
         };
+        // The hosts outside the agent's workspace that the person is shown: a yes is about these.
+        let shown: Vec<String> = view.outside.iter().flat_map(|o| &o.hosts).map(|h| h.id.clone()).collect();
         let (tx, mut rx) = oneshot::channel();
         let id = {
             let mut st = self.lock();
@@ -630,7 +632,7 @@ impl HandOver {
                     share_lines = n;
                     handed = Some(h);
                     if let Some(gate) = self.gate() {
-                        gate.handed_over(who, protocol, &name, ps.host_id.as_deref(), started.elapsed());
+                        gate.handed_over(who, protocol, &name, ps.host_id.as_deref(), &shown, started.elapsed());
                     }
                     "granted"
                 }

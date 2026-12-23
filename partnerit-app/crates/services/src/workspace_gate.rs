@@ -344,8 +344,9 @@ impl WindowGate {
     }
 
     /// The person handed a session over, which answers the agent's own request about that host: it may use the host until it
-    /// ends, also after it gave the session back.
-    pub fn handed_over(&self, who: &ConversationId, protocol: &str, session: &str, host_id: Option<&str>, after: Duration) {
+    /// ends, also after it gave the session back. Only for the hosts the question showed (`shown`, their identifiers): the
+    /// session may have moved to another one since, and the person did not answer about that.
+    pub fn handed_over(&self, who: &ConversationId, protocol: &str, session: &str, host_id: Option<&str>, shown: &[String], after: Duration) {
         if self.workspace(who).is_none() {
             return;
         }
@@ -353,7 +354,7 @@ impl WindowGate {
             // The session's own recorder may be first; then the host is outside below, and granted.
             let _ = self.record_unknown(&view, &facts);
         }
-        let ids: Vec<String> = self.hosts_of_person_session(who, protocol, session, host_id).into_iter().map(|h| h.id).collect();
+        let ids: Vec<String> = self.hosts_of_person_session(who, protocol, session, host_id).into_iter().map(|h| h.id).filter(|id| shown.contains(id)).collect();
         if !ids.is_empty() && self.grant(who, &ids) {
             self.record(who, &ids, ANSWERED, json!({"stage": "identity", "protocol": protocol, "outcome": GateOutcome::HandedOver.as_str(), "after_s": after.as_secs()}));
         }

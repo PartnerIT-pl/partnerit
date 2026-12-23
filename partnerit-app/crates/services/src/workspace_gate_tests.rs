@@ -455,7 +455,10 @@ async fn a_hand_over_gives_the_permission_for_the_host_and_shows_where_it_is() {
     facts.evidence = Some(evidence("db01.example.test", "db01", 1));
     f.session("ssh", "user-db01", facts.clone());
     assert!(f.gate.usable(&a, "ssh", "user-db01"));
-    f.gate.handed_over(&a, "ssh", "user-db01", None, Duration::from_secs(4));
+    f.gate.handed_over(&a, "ssh", "user-db01", None, &[], Duration::from_secs(4));
+    assert!(f.granted(&a).is_empty() && f.records().is_empty(), "a host the question did not show is not granted");
+    let shown: Vec<String> = view.hosts.iter().map(|h| h.id.clone()).collect();
+    f.gate.handed_over(&a, "ssh", "user-db01", None, &shown, Duration::from_secs(4));
     assert_eq!(f.granted(&a), vec![f.theirs.id.clone()]);
     let recs = f.records();
     assert_eq!((recs.len(), recs[0]["kind"].as_str(), &recs[0]["data"]), (1, Some(ANSWERED), &json!({"stage": "identity", "protocol": "ssh", "outcome": "handed_over", "after_s": 4})));
