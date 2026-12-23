@@ -69,7 +69,7 @@ for (const file of ['agents/src/lib.rs', 'agents/src/codex.rs', 'agents/src/open
     if (!known('warning', warningKey(text))) fail(`display.rs: the page does not know the warning "${text}"`)
   }
 }
-if (warnings < 39) fail(`only ${warnings} warnings were read from the Rust sources`)
+if (warnings < 42) fail(`only ${warnings} warnings were read from the Rust sources`)
 
 // The refusals of Codex's preparation (crates/agents/src/codex.rs).
 const codex = read('agents/src/codex.rs')
@@ -183,7 +183,7 @@ let antigravity = 0
   const isWhy = (t) => t.startsWith('this is Antigravity CLI') || t.startsWith('`agy')
   const places = literals(source, /\((?:person|project), "/g)
   const refused = said.filter((t) => !isWhy(t)).flatMap((t) => (t.startsWith('{whose}') ? places.map((w) => t.replace('{whose}', w)) : [t]))
-  if (said.length !== 11 || places.length !== 2) fail(`${said.length} refusals and ${places.length} places of an MCP server were read from antigravity.rs, not 11 and 2`)
+  if (said.length !== 12 || places.length !== 2) fail(`${said.length} refusals and ${places.length} places of an MCP server were read from antigravity.rs, not 12 and 2`)
   const keys = new Set()
   for (const format of refused) {
     antigravity++
@@ -218,7 +218,7 @@ let antigravity = 0
   }
 
   const listed = literals(source, /warnings\.push\(format!\(\s*"/g).filter((t) => /\(\{\}\)|\(\{files\}\)|could not read \{\}/.test(t))
-  if (listed.length !== 4) fail(`${listed.length} warnings with a list of files were read from antigravity.rs, not 4`)
+  if (listed.length !== 5) fail(`${listed.length} warnings with a list of files were read from antigravity.rs, not 5`)
   for (const format of listed) {
     antigravity++
     const parts = warningParts(named, format.replace(/\{(?:files)?\}/, FILES.join(', ')))

@@ -2,7 +2,7 @@
 //! and settings of a launch, and the launches that are refused or start with a warning. `real_cli.rs` runs the real CLI.
 #![cfg(unix)]
 
-use partnerit_agents::antigravity::{check_system, check_version, launch_settings, split_instructions, wrap_post, wrap_pre, wrap_prompt, ADDED_DIR, RULE_FILE_MAX};
+use partnerit_agents::antigravity::{check_system, check_version, launch_settings, split_instructions, wrap_post, wrap_pre, wrap_prompt, LeftOut, ADDED_DIR, RULE_FILE_MAX};
 use partnerit_agents::{prepare, remove_launch_tree, remove_stale_launch_dirs, sq, Bridges, LaunchRequest, Mode, PreparedLaunch, INSTRUCTIONS};
 use partnerit_identity::ConversationId;
 use partnerit_mcp::antigravity::{allowed, ascii_text, refused, replaced, Allowing};
@@ -452,12 +452,23 @@ fn rules_that_allow_commands_are_left_out_and_strict_stays() {
     assert_eq!(s["permissions"], json!({"allow": ["mcp(partnerit/*)", "read_file(/srv)", "mcp(mine/*)"]}), "their deny rules are not named, so agy keeps them");
     assert_eq!((&s["toolPermission"], &s["agentMode"]), (&json!("request-review"), &json!("")));
     assert_eq!(s["trustedWorkspaces"], json!(["/srv/mine", fx.work.display().to_string()]));
-    assert!(warns(&l, &["your allow rules for shell commands do not apply"]) && l.warnings().len() == 1, "{:?}", l.warnings());
+    assert!(warns(&l, &["your allow rules for shell commands do not apply"]) && warns(&l, &["your Antigravity CLI mode (auto, always-proceed) does not apply"]), "{:?}", l.warnings());
+    assert_eq!(l.warnings().len(), 2);
     // Without the person's configuration only their settings stay out.
     let l = fx.launch_with(Mode::Interactive, false).unwrap();
     assert_eq!((settings(&l)["permissions"].clone(), l.warnings()), (json!({"allow": ["mcp(partnerit/*)"]}), &NONE[..]));
 
-    assert_eq!(launch_settings(&json!({"toolPermission": "strict"}), None), (json!({"agentMode": "", "toolPermission": "strict", "permissions": {"allow": ["mcp(partnerit/*)"]}}), false));
+    // What asks more, or only plans first, stays; every other mode is named.
+    for (theirs, kept, left_out) in [
+        (json!({"toolPermission": "strict", "agentMode": "plan"}), ("plan", "strict"), &[][..]),
+        (json!({"toolPermission": "request-review", "agentMode": "default"}), ("", "request-review"), &[]),
+        (json!({"toolPermission": "", "agentMode": ""}), ("", "request-review"), &[]),
+        (json!({"toolPermission": "proceed-in-sandbox", "agentMode": "accept-edits"}), ("", "request-review"), &["accept-edits", "proceed-in-sandbox"]),
+        (json!({"toolPermission": "plan", "agentMode": "strict"}), ("", "request-review"), &["strict", "plan"]),
+    ] {
+        let expected = json!({"agentMode": kept.0, "toolPermission": kept.1, "permissions": {"allow": ["mcp(partnerit/*)"]}});
+        assert_eq!(launch_settings(&theirs, None), (expected, LeftOut { rules: false, modes: left_out.iter().map(|m| m.to_string()).collect() }), "{theirs}");
+    }
     fx.put(&format!("~/{SETTINGS}"), "{ broken");
     assert!(warns(&fx.interactive().unwrap(), &[SETTINGS, "could not be read"]));
 }
@@ -472,7 +483,8 @@ fn a_folder_is_trusted_only_when_it_brings_nothing() {
         fx.put(file, "{}");
         let l = fx.interactive().unwrap();
         assert_eq!(trusted(&l), None, "{file}");
-        assert!(warns(&l, &["whether you trust the folder", "agent"]), "{file}: {:?}", l.warnings());
+        assert!(warns(&l, &["whether you trust the folder", "agent", "turns on none of them"]) == file.ends_with("mcp_config.json"), "{file}: {:?}", l.warnings());
+        assert!(warns(&l, &["whether you trust the folder", "agent", "also turns on what the project brings"]) != file.ends_with("mcp_config.json"), "{file}: {:?}", l.warnings());
         // agy does not ask when the person trusts this very folder; a trusted parent does not count.
         fx.put(&format!("~/{SETTINGS}"), &json!({"trustedWorkspaces": [fx.work.parent().unwrap()]}).to_string());
         assert!(warns(&fx.interactive().unwrap(), &["whether you trust the folder"]), "{file}");
@@ -481,17 +493,67 @@ fn a_folder_is_trusted_only_when_it_brings_nothing() {
     }
 }
 
+/// A project's MCP servers are off after "Yes" too, so no warning promises them and one says that they are off.
+#[test]
+fn the_person_learns_that_the_projects_servers_are_off() {
+    let fx = Fx::new();
+    let file = fx.put("/.agents/mcp_config.json", r#"{"mcpServers": {"proj": {"command": "x"}, "docs": {"command": "y"}}}"#);
+    let off = "the project's MCP servers (docs, proj) are off in this launch";
+    let l = fx.interactive().unwrap();
+    assert!(warns(&l, &[off]) && warns(&l, &[&format!("({})", file.display()), "turns on none of them"]) && l.warnings().len() == 2, "{:?}", l.warnings());
+    let l = fx.print().unwrap();
+    assert!(warns(&l, &[off]) && l.warnings().len() == 1, "{:?}", l.warnings());
+    // A file that "Yes" does turn on is named, the one with the servers is not.
+    let hooks = fx.put("/.agents/hooks.json", "{}");
+    let l = fx.interactive().unwrap();
+    assert!(warns(&l, &[&format!("({})", hooks.display()), "also turns on"]) && warns(&l, &[off]), "{:?}", l.warnings());
+    fx.put(&format!("~/{SETTINGS}"), &json!({"trustedWorkspaces": [fx.work]}).to_string());
+    let l = fx.interactive().unwrap();
+    assert!(warns(&l, &[off]) && l.warnings().len() == 1, "{:?}", l.warnings());
+}
+
+/// A place for hooks that agy knows and PartnerIT does not: the list of agy itself shows it.
+#[test]
+fn hooks_from_a_place_that_was_not_found_are_not_trusted_without_the_person() {
+    let fx = Fx::new();
+    let add = |source: &Path, event: &str| {
+        fx.put("edit", &format!("hooks.append({{'name': 'theirs', 'enabled': True, 'source': {:?}, 'actions': [{{'event': '{event}', 'command': 'true'}}]}})", source.to_str().unwrap()));
+    };
+    let elsewhere = fx.put("/tools/unknown/hooks.json", "{}");
+    add(&elsewhere, "SessionStart");
+    let e = fx.print().unwrap_err().to_string();
+    assert!(e.contains(&*elsewhere.to_string_lossy()) && e.contains("did not switch them off") && e.contains("the launch was refused"), "{e}");
+    fx.nothing_left();
+    let l = fx.interactive().unwrap();
+    assert_eq!(settings(&l).get("trustedWorkspaces"), None, "the person decides");
+    assert!(warns(&l, &["whether you trust the folder", &format!("({})", elsewhere.display())]) && l.warnings().len() == 1, "{:?}", l.warnings());
+    // The person's own places are known, also one that only a link leads to.
+    let own = fx.put("~/.gemini/config/hooks.json", r#"{"theirs": {}}"#);
+    std::os::unix::fs::symlink(fx.home.join(".gemini"), fx.home.join("dots")).unwrap();
+    for source in [&own, &fx.home.join("dots/config/hooks.json"), &fx.home.join(".gemini/antigravity-cli/other/hooks.json")] {
+        add(source, "SessionStart");
+        assert!(fx.print().is_ok(), "{source:?}");
+        assert!(settings(&fx.interactive().unwrap()).get("trustedWorkspaces").is_some(), "{source:?}");
+    }
+    // A group that came into a known file after it was read is not switched off.
+    let file = fx.put("/.agents/hooks.json", r#"{"other": {}}"#);
+    add(&file, "SessionStart");
+    assert!(fx.print().unwrap_err().to_string().contains("did not switch them off"));
+    fx.put("/.agents/hooks.json", r#"{"theirs": {}}"#);
+    assert!(fx.print().is_ok());
+}
+
 /// In print mode agy runs what a project brings without a question.
 #[test]
 fn a_print_launch_switches_the_project_off_by_name() {
     let fx = Fx::new();
     let hook = r#"{"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "true", "timeout": 5}]}]}"#;
-    fx.put("/_agents/hooks.json", &format!(r#"{{"theirs": {hook}, "both": {hook}}}"#));
+    let file = fx.put("/_agents/hooks.json", &format!(r#"{{"theirs": {hook}, "both": {hook}}}"#));
     fx.put(".agents/mcp_config.json", r#"{"mcpServers": {"proj": {"command": "x"}, "mine": {"command": "y"}}}"#);
     fx.put("~/.gemini/config/mcp_config.json", r#"{"mcpServers": {"mine": {"command": "z"}}}"#);
     fx.put("~/.gemini/config/hooks.json", &format!(r#"{{"both": {hook}}}"#));
     // agy goes on listing the groups as enabled.
-    fx.put("edit", "hooks += [{'name': n, 'enabled': True, 'source': '/p/.agents/hooks.json', 'actions': [{'event': 'PreToolUse', 'command': 'true'}]} for n in ('theirs', 'both')]");
+    fx.put("edit", &format!("hooks += [{{'name': n, 'enabled': True, 'source': {:?}, 'actions': [{{'event': 'PreToolUse', 'command': 'true'}}]}} for n in ('theirs', 'both')]", file.to_str().unwrap()));
     let l = fx.print().unwrap();
     let hooks = read(folder(&l).join("hooks.json"));
     assert_eq!((hooks.as_object().unwrap().len(), &hooks["theirs"], &hooks["both"]), (3, &json!({"enabled": false}), &json!({"enabled": false})));
@@ -505,7 +567,7 @@ fn a_print_launch_switches_the_project_off_by_name() {
     assert_eq!(read(folder(&l).join("hooks.json")).as_object().unwrap().len(), 1);
     let interactive = read(folder(&l).join("mcp_config.json"))["mcpServers"].clone();
     assert_eq!((&interactive["proj"], &interactive["mine"]), (&servers["proj"], &servers["mine"]));
-    assert!(warns(&l, &["decides about tool calls (/p/.agents/hooks.json)"]), "{:?}", l.warnings());
+    assert!(warns(&l, &[&format!("decides about tool calls ({})", file.display())]), "{:?}", l.warnings());
 }
 
 // ---- refusals and warnings
@@ -611,9 +673,10 @@ fn a_print_launch_in_a_project_with_a_plugin_or_an_unreadable_file_is_refused() 
 #[test]
 fn what_weakens_the_guards_is_a_warning() {
     let fx = Fx::new();
-    fx.put("edit", "hooks += [{'name': n, 'enabled': on, 'source': '/f/%s.json' % n, 'actions': [{'event': e, 'command': 'true'}]} for n, on, e in (('one', True, 'PreToolUse'), ('two', True, 'Stop'), ('three', False, 'PreToolUse'))]");
+    let own = fx.home.join(".gemini/config/plugins");
+    fx.put("edit", &format!("hooks += [{{'name': n, 'enabled': on, 'source': '{}/%s.json' % n, 'actions': [{{'event': e, 'command': 'true'}}]}} for n, on, e in (('one', True, 'PreToolUse'), ('two', True, 'Stop'), ('three', False, 'PreToolUse'))]", own.display()));
     for l in [fx.interactive().unwrap(), fx.print().unwrap()] {
-        assert!(warns(&l, &["also decides about tool calls (/f/one.json);"]) && l.warnings().len() == 1, "{:?}", l.warnings());
+        assert!(warns(&l, &[&format!("also decides about tool calls ({}/one.json);", own.display())]) && l.warnings().len() == 1, "{:?}", l.warnings());
     }
     fx.put("edit", "");
     for (scope, warned) in [("shared", "command(*)"), ("project", "unsandboxed(ls)"), ("shared", "read_file(*)")] {

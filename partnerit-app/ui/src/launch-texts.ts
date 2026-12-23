@@ -66,7 +66,10 @@ const WARNINGS: [RegExp, string][] = [
   [/^this is Antigravity CLI (?<version>\S+), and PartnerIT was tested with (?<known>[\d., ]+); a version may treat a guard hook that fails in another way, so watch what the agent does$/s, 'antigravityVersion'],
   [/^your Antigravity CLI settings file (?<path>.+) could not be read, so your allow rules and your permission mode do not apply in this launch$/s, 'antigravitySettingsUnread'],
   [/^your allow rules for shell commands do not apply in this launch, so Antigravity CLI asks about commands that it did not ask about before$/s, 'antigravityAllowRules'],
+  [/^your Antigravity CLI mode \((?<modes>.*)\) does not apply in this launch, so Antigravity CLI asks about actions that it did not ask about before$/s, 'antigravityMode'],
+  [/^the project's MCP servers \((?<servers>.*)\) are off in this launch, so the agent does not have their tools$/s, 'antigravityServersOff'],
   [/^the project brings files for Antigravity CLI \((?<files>.*)\), so it asks whether you trust the folder; its answer "Yes" also turns on what the project brings$/s, 'antigravityTrust'],
+  [/^the project has files for Antigravity CLI \((?<files>.*)\), so it asks whether you trust the folder; its answer "Yes" turns on none of them$/s, 'antigravityTrustNothing'],
   [/^PartnerIT could not read (?<files>.+), so it does not know which hooks, plugins, agents or MCP servers Antigravity CLI loads from there$/s, 'antigravityUnread'],
   [/^an agent that you choose in Antigravity CLI from one of these files runs without the application's guard hooks \((?<files>.*)\)$/s, 'antigravityUnhooked'],
   [/^the project defines a hook group named like your own group (?<name>.+); both are turned off in this launch$/s, 'antigravityGroupClash'],
@@ -92,6 +95,7 @@ const REFUSALS: [RegExp, string][] = [
   [/^the project defines an MCP server named (?<name>\S+), which would take the place/s, 'antigravityMcpTaken'],
   [/^the project brings a plugin \((?<path>.+)\), which Antigravity CLI would load without asking/s, 'antigravityPlugin'],
   [/^the project's file (?<path>.+) could not be read, so PartnerIT does not know what Antigravity CLI would load/s, 'antigravityUnread'],
+  [/^Antigravity CLI would run the hooks of (?<path>.+) without asking in print mode, and PartnerIT did not switch them off/s, 'antigravityUnknownHooks'],
   [/^the application's guard hooks are switched off in (?<path>.+), so the agent would not be guarded; the launch was refused/s, 'antigravityHooksOff'],
   [/^Antigravity CLI does not list the application's guard hooks as PartnerIT wrote them/s, 'antigravityHooks'],
   [/^Antigravity CLI does not list the application's plugin that checks your prompts.*\(`(?<setting>pluginsDisabled)`\)$/s, 'antigravityPrompts'],
@@ -244,6 +248,7 @@ export function refusalTexts(t: T, detail: string): { text: string; fix: CodePar
         fix: g.place ? codeParts(t, 'agent.refusal.antigravityMcpTakenFix', { directory: g.place }) : codeParts(t, 'agent.refusal.antigravityMcpTakenFixProject', {}),
       }
     case 'antigravityPlugin':
+    case 'antigravityUnknownHooks':
     case 'antigravityUnread':
     case 'antigravityHooksOff':
     case 'antigravityLaterGroup':

@@ -285,21 +285,41 @@ fn allows_commands(rule: &str) -> bool {
     }
 }
 
-/// The settings of the session, and whether allow rules of the person (`person`: their `settings.json`) were left out. A list here replaces the
+/// What a launch does not take from the person's settings.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Allow rules for commands.
+    pub rules: bool,
+    /// The values of `agentMode` and `toolPermission` with which agy asks less.
+    pub modes: Vec<String>,
+}
+
+/// The settings of the session, and what was left out of the person's (`person`: their `settings.json`). A list here replaces the
 /// person's list of that name; what is not named stays theirs, their deny and ask rules too.
 ///
-/// Rules that allow commands are left out, so that agy's own question stays as a second layer when a hook of ours should be gone. `trusted`: the
+/// Rules that allow commands and modes that approve something are left out, so that agy's own question stays as a second layer when a hook of ours should be
+/// gone. `strict` and `plan` stay: the first asks more, and with the second agy plans before it edits and asks the same questions. `trusted`: the
 /// folders for which agy's question about trust is skipped, `None` when the person answers it.
-pub fn launch_settings(person: &Value, trusted: Option<&[String]>) -> (Value, bool) {
+pub fn launch_settings(person: &Value, trusted: Option<&[String]>) -> (Value, LeftOut) {
     let theirs = person.pointer("/permissions/allow").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
     let (out, kept): (Vec<&str>, Vec<&str>) = theirs.partition(|r| allows_commands(r));
     let ours = format!("mcp({MCP_SERVER_NAME}/*)");
     let allow: Vec<&str> = std::iter::once(ours.as_str()).chain(kept.into_iter().filter(|r| *r != ours)).collect();
-    let strict = person.get("toolPermission").and_then(Value::as_str) == Some("strict");
+    let mut modes = Vec::new();
+    // The person's value of `key` where it is `kept`; another one than agy's asking form (`plain`) is left out.
+    let mut mode = |key: &str, kept: &str, plain: &[&str]| {
+        let theirs = person.get(key).and_then(Value::as_str).filter(|v| !v.is_empty() && !plain.contains(v))?;
+        if theirs != kept {
+            modes.push(theirs.to_string());
+        }
+        (theirs == kept).then(|| kept.to_string())
+    };
+    let agent_mode = mode("agentMode", "plan", &["default"]).unwrap_or_default();
+    let permission = mode("toolPermission", "strict", &["request-review"]).unwrap_or_else(|| "request-review".into());
     let mut settings = json!({
-        // agy's asking mode; a personal account otherwise starts in `auto`.
-        "agentMode": "",
-        "toolPermission": if strict { "strict" } else { "request-review" },
+        // Empty is agy's asking mode; a personal account otherwise starts in `auto`.
+        "agentMode": agent_mode,
+        "toolPermission": permission,
         "permissions": {"allow": allow},
     });
     if let Some(folders) = trusted {
@@ -307,7 +327,7 @@ pub fn launch_settings(person: &Value, trusted: Option<&[String]>) -> (Value, bo
         let all: BTreeSet<&str> = theirs.chain(folders.iter().map(String::as_str)).collect();
         settings["trustedWorkspaces"] = json!(all);
     }
-    (settings, !out.is_empty())
+    (settings, LeftOut { rules: !out.is_empty(), modes })
 }
 
 /// The working directory as agy may compare it: as it was given, and without symbolic links. agy trusts exactly the folder it starts in; an entry for a
@@ -378,6 +398,18 @@ fn check_places(project: &Discovered, person: &Discovered, print: bool) -> Resul
         ));
     }
     Ok(())
+}
+
+/// Refuses a print launch when agy lists hooks from a file that PartnerIT did not find itself ([`unknown_sources`]): agy would run them without asking.
+fn check_unknown(unknown: &BTreeSet<PathBuf>, print: bool) -> Result<(), String> {
+    match unknown.first().filter(|_| print) {
+        Some(p) => Err(format!(
+            "Antigravity CLI would run the hooks of {} without asking in print mode, and PartnerIT did not switch them off, because it does not know that place \
+             for hooks; the launch was refused. Start the agent interactively, or remove that file",
+            p.display()
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The answer of `agy --version`: a refusal, or the warning about a version that was not tested.
@@ -451,6 +483,22 @@ pub fn check_hooks(list: &[Value], ours: &Guards) -> Result<BTreeSet<String>, St
     Ok(foreign.map(|g| text(g, "source")).collect())
 }
 
+/// The files of hook groups that agy lists and that are neither the launch's nor the person's (`home`, `person`) nor found in the project. `off`: only a group
+/// that the launch switches off by name counts as found (print mode). It is the second net under [`discover`]: a place that agy knows and
+/// PartnerIT does not shows here.
+pub fn unknown_sources(list: &[Value], ours: &Guards, project: &Discovered, person: &Discovered, home: &Path, off: bool) -> BTreeSet<PathBuf> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let text = |g: &Value, k: &str| g.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let gemini = real(&home.join(".gemini"));
+    let known = |g: &Value| {
+        let source = real(Path::new(&text(g, "source")));
+        let is = |d: &Discovered| d.hooks.iter().any(|h| real(&h.path) == source);
+        let own = [ours.hooks_file(), ours.plugin_file()].iter().any(|p| real(p) == source);
+        own || source.starts_with(&gemini) || is(person) || (is(project) && (!off || ours.off.contains(&text(g, "name"))))
+    };
+    list.iter().filter(|g| !known(g)).map(|g| PathBuf::from(text(g, "source"))).collect()
+}
+
 /// Whether a rule lets commands run without agy's question although the launch leaves such rules out, from the scopes that `/permissions` lists: agy has
 /// more places for rules than the settings.
 pub fn check_permissions(scopes: &[Value]) -> bool {
@@ -497,13 +545,26 @@ fn paths<'a>(files: impl IntoIterator<Item = &'a PathBuf>) -> String {
     files.into_iter().map(|p| p.display().to_string()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", ")
 }
 
-/// The files of the project that agy turns on once the person trusts the folder. The project's MCP servers are not among them: the launch replaces them.
-fn brings(d: &Discovered) -> String {
+/// Warns that agy asks whether the person trusts the folder. The warning names the files that agy turns on after "Yes" (`more`: those that only agy found). The
+/// project's MCP servers are not among them, because the launch replaces them ([`mcp_servers`]).
+fn warn_about_trust(warnings: &mut Vec<String>, d: &Discovered, more: &BTreeSet<PathBuf>) {
     let hooks = d.hooks.iter().map(|h| &h.path);
     let agents = d.agents.iter().map(|a| &a.path);
-    let all: Vec<&PathBuf> = hooks.chain(agents).chain(&d.plugins).chain(&d.unreadable).collect();
-    // A folder with only rules, skills or servers.
-    paths(if all.is_empty() { d.folders.iter().chain(&d.named).collect() } else { all })
+    let mut all: Vec<&PathBuf> = hooks.chain(agents).chain(&d.plugins).chain(&d.unreadable).chain(more).collect();
+    if all.is_empty() {
+        // Rules, skills, or a manifest that names nothing.
+        let holds_more = |f: &&PathBuf| std::fs::read_dir(f).is_ok_and(|mut l| l.any(|e| e.is_ok_and(|e| !d.mcp_files.contains(&e.path()))));
+        all = d.folders.iter().filter(holds_more).chain(d.named.iter().filter(|p| p.exists())).collect();
+    }
+    if all.is_empty() {
+        let files = paths(if d.mcp_files.is_empty() { &d.folders } else { &d.mcp_files });
+        warnings.push(format!("the project has files for Antigravity CLI ({files}), so it asks whether you trust the folder; its answer \"Yes\" turns on none of them"));
+        return;
+    }
+    warnings.push(format!(
+        "the project brings files for Antigravity CLI ({}), so it asks whether you trust the folder; its answer \"Yes\" also turns on what the project brings",
+        paths(all)
+    ));
 }
 
 /// Prepares an Antigravity CLI launch in `dir`: the added directory, the settings and the command line.
@@ -550,15 +611,20 @@ pub(crate) fn prepare(launch: &mut PreparedLaunch, req: &LaunchRequest, dir: &Pa
     };
     let folder = folder_names(&req.workdir);
     let trusted = person_trusts(&req.home, &folder);
-    let (settings, left_out) = launch_settings(&settings, (print.is_none() && project.is_empty()).then_some(folder.as_slice()));
-    if left_out {
+    let theirs = settings;
+    let nothing = print.is_none() && project.is_empty();
+    let (settings, left_out) = launch_settings(&theirs, nothing.then_some(folder.as_slice()));
+    if left_out.rules {
         warnings.push("your allow rules for shell commands do not apply in this launch, so Antigravity CLI asks about commands that it did not ask about before".into());
     }
-    if print.is_none() && !project.is_empty() && !trusted {
-        warnings.push(format!(
-            "the project brings files for Antigravity CLI ({}), so it asks whether you trust the folder; its answer \"Yes\" also turns on what the project brings",
-            brings(&project)
-        ));
+    if !left_out.modes.is_empty() {
+        let modes = left_out.modes.join(", ");
+        warnings.push(format!("your Antigravity CLI mode ({modes}) does not apply in this launch, so Antigravity CLI asks about actions that it did not ask about before"));
+    }
+    // One that has the name of a server of the person has a warning of its own below.
+    let servers = project.mcp.difference(&person.mcp).map(String::as_str).collect::<Vec<_>>().join(", ");
+    if !servers.is_empty() {
+        warnings.push(format!("the project's MCP servers ({servers}) are off in this launch, so the agent does not have their tools"));
     }
     let unread: Vec<&PathBuf> = project.unreadable.iter().chain(&person.unreadable).collect();
     if !unread.is_empty() {
@@ -577,10 +643,21 @@ pub(crate) fn prepare(launch: &mut PreparedLaunch, req: &LaunchRequest, dir: &Pa
 
     // `--no-server`: a shared agy server would have the environment and the hooks of another start.
     let mut a: Vec<String> = vec!["--no-server".into(), "--add-dir".into(), added.to_string_lossy().into_owned(), "--settings".into(), settings.to_string()];
+    let settings_at = a.len() - 1;
     if let Some(m) = &req.model {
         a.extend(["--model".into(), m.clone()]);
     }
-    let foreign = check_hooks(&ask_list(launch, &req.program, &a, "/hooks", "hooks")?, &guards).map_err(refused)?;
+    let groups = ask_list(launch, &req.program, &a, "/hooks", "hooks")?;
+    let foreign = check_hooks(&groups, &guards).map_err(refused)?;
+    let unknown = unknown_sources(&groups, &guards, &project, &person, &req.home, print.is_some());
+    check_unknown(&unknown, print.is_some()).map_err(refused)?;
+    if nothing && !unknown.is_empty() {
+        // The project does bring something, so the person decides about the folder.
+        a[settings_at] = launch_settings(&theirs, None).0.to_string();
+    }
+    if print.is_none() && !(project.is_empty() && unknown.is_empty()) && !trusted {
+        warn_about_trust(&mut launch.warnings, &project, &unknown);
+    }
     if !foreign.is_empty() {
         let files = foreign.into_iter().collect::<Vec<_>>().join(", ");
         launch.warnings.push(format!(
