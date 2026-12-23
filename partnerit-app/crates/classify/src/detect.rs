@@ -388,10 +388,10 @@ impl Ctx<'_> {
         if !self.work(text.len()) {
             return;
         }
-        for sub in substitution_spans(&text.chars().collect::<Vec<_>>(), true) {
+        let read = scan(text);
+        for sub in substitution_spans(&text.chars().collect::<Vec<_>>(), true, &read.code) {
             self.scan_text(&sub.body, &mut vars.clone(), depth + 1);
         }
-        let read = scan(text);
         let mut prev: Option<Sep> = None;
         for seg in segments(&read.tokens) {
             let piped = if self.risks && seg.sep == Some(Sep::Pipe) { risks::written(&seg.words) } else { None };
@@ -512,7 +512,7 @@ impl Ctx<'_> {
                 }
             }
             // `{rm,-rf,x}`
-            if let Some(parts) = Some(&first).filter(|w| self.risks && !w.q).and_then(|w| risks::braces(&w.w)) {
+            if let Some(parts) = self.braced(&first) {
                 words.splice(0..1, parts.iter().map(|part| Word::plain(part)));
                 continue;
             }

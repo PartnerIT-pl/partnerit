@@ -14,15 +14,16 @@
 
 use std::collections::BTreeMap;
 
-use super::{basename, simple_variable, Ctx, Options, SHELLS};
+use super::{basename, simple_variable, Ctx, Options, Unseen, MAX_DEPTH, SHELLS};
 use crate::posix::git_subcommand;
+use crate::reading::behind_construct;
 use crate::shell::{Sep, Word};
 
 /// Programs that a variable may be named after. Those that are never held are here because others share their arguments
 /// (`$DOCKER rm -f web`, `$CP -rf a b`).
-const NAMED: [&str; 38] = [
-    "aws", "az", "bash", "chmod", "chown", "compose", "cp", "docker", "doas", "find", "gcloud", "git", "grep", "gsutil", "helm", "kubectl", "ln", "ls", "make", "mv", "nerdctl", "npm",
-    "oc", "pnpm", "podman", "python", "rm", "rsync", "scp", "sh", "ssh", "sudo", "svn", "systemctl", "tar", "xargs", "yarn", "zsh",
+const NAMED: [&str; 40] = [
+    "aws", "az", "bash", "chmod", "chown", "compose", "cp", "docker", "doas", "dotnet", "find", "gcloud", "git", "grep", "gsutil", "helm", "kubectl", "ln", "ls", "make", "mv", "nerdctl", "npm",
+    "oc", "pnpm", "podman", "python", "restic", "rm", "rsync", "scp", "sh", "ssh", "sudo", "svn", "systemctl", "tar", "xargs", "yarn", "zsh",
 ];
 /// Programs whose name behind an unknown word is a command that it runs (`$RUN git push --force`). Not `rm`: that is also a
 /// subcommand (`$X rm -f web`).
@@ -60,50 +61,96 @@ fn named(word: &str) -> Option<String> {
     if let Some((_, path)) = word.rsplit_once(")/") {
         return Some(basename(path).to_string()); // `$(brew --prefix)/bin/git`
     }
+    // A path tells the program in its last part: `$HOME/git/app/gradlew` is no `git`.
+    let word = last_part(word);
+    if word.is_empty() {
+        return None;
+    }
+    // Only a plain name: anything else (a cut `` `…` ``) would be an unknown word again.
+    if word.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '+')) {
+        return Some(word.to_string());
+    }
     let parts = word.split(|c: char| !c.is_ascii_alphanumeric()).map(str::to_ascii_lowercase);
     let known = |p: String| if p == "shell" { Some("sh".to_string()) } else { NAMED.contains(&p.as_str()).then_some(p) };
     parts.filter_map(known).last()
 }
 
-/// How many words the braces of one word may give; what more it gives is left out.
-const MAX_BRACE_WORDS: usize = 64;
-
-/// The words that bash makes of a word with `{a,b}`, some of them twice when braces nest; `None` when it has no such braces.
-pub(super) fn braces(word: &str) -> Option<Vec<String>> {
-    if !word.contains('{') || !word.contains(',') {
-        return None;
-    }
-    let t: Vec<char> = word.chars().collect();
-    let mut open: Vec<(usize, Vec<usize>)> = Vec::new();
-    for (i, c) in t.iter().enumerate() {
+/// What stands behind the last `/` of a word that is not in `${…}`.
+fn last_part(word: &str) -> &str {
+    let (mut depth, mut from) = (0usize, 0);
+    for (i, c) in word.char_indices() {
         match c {
-            '{' => open.push((i, Vec::new())),
-            ',' => open.last_mut().into_iter().for_each(|(_, commas)| commas.push(i)),
-            '}' => {
-                let Some((from, commas)) = open.pop() else { continue };
-                if commas.is_empty() || (from > 0 && t[from - 1] == '$') {
-                    continue;
-                }
-                let ends: Vec<usize> = commas.into_iter().chain([i]).collect();
-                let starts = std::iter::once(from + 1).chain(ends.iter().map(|end| end + 1));
-                let mut out = Vec::new();
-                for (start, end) in starts.zip(&ends) {
-                    let one: String = t[..from].iter().chain(&t[start..*end]).chain(&t[i + 1..]).collect();
-                    match braces(&one) {
-                        Some(more) => out.extend(more),
-                        None => out.push(one),
-                    }
-                    if out.len() >= MAX_BRACE_WORDS {
-                        break;
-                    }
-                }
-                out.truncate(MAX_BRACE_WORDS);
-                return Some(out.into_iter().filter(|w| !w.is_empty()).collect());
-            }
+            '{' if depth > 0 || word[..i].ends_with('$') => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            '/' if depth == 0 => from = i + 1,
             _ => {}
         }
     }
+    &word[from..]
+}
+
+/// How much is copied to expand the braces of one word.
+const MAX_BRACE_WORK: usize = 256 * 1024;
+
+/// The first `{a,b}` of `t` to be closed: where it starts, its commas, and where it ends. What stands in `$(…)`, `<(…)` and
+/// `${…}` is no brace expansion of this word.
+fn brace_group(t: &[char]) -> Option<(usize, Vec<usize>, usize)> {
+    let mut open: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut i = 0;
+    while i < t.len() {
+        if let Some(end) = behind_construct(t, i) {
+            i = end;
+            continue;
+        }
+        match t[i] {
+            '{' => open.push((i, Vec::new())),
+            ',' => open.last_mut().into_iter().for_each(|(_, commas)| commas.push(i)),
+            '}' => {
+                if let Some((from, commas)) = open.pop().filter(|(_, commas)| !commas.is_empty()) {
+                    return Some((from, commas, i));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
     None
+}
+
+/// The words that bash makes of a word with `{a,b}`, some of them twice when braces nest; `None` when it has no such braces.
+/// Takes what it copies from `work`; when that is not enough, the rest is left out and `work` is 0.
+fn braces(word: &str, work: &mut usize) -> Option<Vec<String>> {
+    if !word.contains('{') || !word.contains(',') {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut expanded = false;
+    // The next word is at the end.
+    let mut waiting: Vec<Vec<char>> = vec![word.chars().collect()];
+    while let Some(t) = waiting.pop() {
+        let Some(left) = work.checked_sub(t.len() + 1) else {
+            *work = 0;
+            break;
+        };
+        *work = left;
+        let Some((from, commas, to)) = brace_group(&t) else {
+            out.push(t.into_iter().collect::<String>());
+            continue;
+        };
+        expanded = true;
+        let ends: Vec<usize> = commas.into_iter().chain([to]).collect();
+        let around = t.len() - (to - from);
+        let Some(left) = work.checked_sub(around.saturating_mul(ends.len())) else {
+            *work = 0;
+            break;
+        };
+        *work = left;
+        let starts = std::iter::once(from + 1).chain(ends.iter().map(|end| end + 1));
+        let parts: Vec<Vec<char>> = starts.zip(&ends).map(|(start, end)| [&t[..from], &t[start..*end], &t[to + 1..]].concat()).collect();
+        waiting.extend(parts.into_iter().rev());
+    }
+    out.retain(|w| !w.is_empty());
+    (expanded || *work == 0).then_some(out)
 }
 
 /// The commands in an `awk` program: the strings behind `system(` and `|`, and before `| getline`.
@@ -203,6 +250,10 @@ impl Ctx<'_> {
         if !self.risks {
             return;
         }
+        if depth > MAX_DEPTH {
+            self.unseen.push(Unseen::TooDeep);
+            return;
+        }
         let Some((first, rest)) = words.split_first() else { return };
         if let Some(name) = named(&first.w) {
             let named = std::iter::once(Word::plain(&name)).chain(rest.iter().cloned()).collect();
@@ -216,6 +267,21 @@ impl Ctx<'_> {
         if let Some(label) = (self.matcher)(&offered) {
             self.runs.push(label);
         }
+    }
+
+    /// [`braces`] of a word that is not quoted. A word with too many of them counts as not read.
+    pub(super) fn braced(&mut self, word: &Word) -> Option<Vec<String>> {
+        if !self.risks || word.q {
+            return None;
+        }
+        let given = self.work.min(MAX_BRACE_WORK);
+        let mut left = given;
+        let words = braces(&word.w, &mut left);
+        self.work -= given - left;
+        if words.is_some() && left == 0 {
+            self.unseen.push(Unseen::TooDeep);
+        }
+        words
     }
 
     /// The words with the variables that the line assigns and without braces; `None` when that changes nothing. `name` stands for the command word.
@@ -234,7 +300,7 @@ impl Ctx<'_> {
             match value(w) {
                 Some(value) if w.q => out.push(value.clone()),
                 Some(value) => out.extend(value.split_whitespace().map(str::to_string)),
-                None => match Some(w).filter(|w| !w.q && self.work(w.w.len())).and_then(|w| braces(&w.w)) {
+                None => match self.braced(w) {
                     Some(parts) => out.extend(parts),
                     None => out.push(w.w.clone()),
                 },
@@ -293,6 +359,12 @@ mod tests {
             ("$(git rev-parse --show-toplevel)/gradlew", Some("gradlew")),
             ("$(git config x.y)", None),
             ("$CMD", None),
+            ("$HOME/git/app/gradlew", Some("gradlew")),
+            ("$HOME/git/$TOOL", None),
+            ("~/git/*/gradlew", Some("gradlew")),
+            ("$BIN/rm", Some("rm")),
+            ("x`cat a/b`", None),
+            ("$BIN/", None),
             ("$TRIM", None),
         ] {
             assert_eq!(named(word).as_deref(), name, "{word}");
@@ -301,14 +373,22 @@ mod tests {
 
     #[test]
     fn words_of_braces() {
-        let words = |w: &str| braces(w).map(|w| w.join(" "));
+        let words = |w: &str| braces(w, &mut 10_000).map(|w| w.join(" "));
         assert_eq!(words("{rm,-rf,x}").as_deref(), Some("rm -rf x"));
         assert_eq!(words("a{b,{c,d}}e").as_deref(), Some("abe ace abe ade"));
         assert_eq!(words("g{i,}t{,}").as_deref(), Some("git git gt gt"));
-        for none in ["{}", "{a}", "${x:-a,b}", "a,b", "}{,", "{a,b"] {
+        for none in ["{}", "{a}", "${x:-a,b}", "a,b", "}{,", "{a,b", "$(echo {a,b})", "<(echo {a,b})"] {
             assert_eq!(words(none), None, "{none}");
         }
-        assert_eq!(braces(&"{a,b}".repeat(30)).map(|w| w.len()), Some(MAX_BRACE_WORDS));
+        // Too many: bounded work, and the caller learns it.
+        for word in ["{a,b}".repeat(30), "{a,b}".repeat(20_000), "{,}".repeat(40), "{,}".repeat(20_000), format!("{}{}", "{a,".repeat(20_000), "}".repeat(20_000))] {
+            let mut work = MAX_BRACE_WORK;
+            assert!(braces(&word, &mut work).is_some());
+            assert_eq!(work, 0);
+        }
+        let mut work = MAX_BRACE_WORK;
+        assert_eq!(braces(&format!("{{{}}}", vec!["ab"; 300].join(",")), &mut work).map(|w| w.len()), Some(300));
+        assert!(work > 0);
     }
 
     #[test]

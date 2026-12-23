@@ -156,7 +156,7 @@ impl Walk {
         // PowerShell's backtick at the end of a line joins lines; in a POSIX shell it would open a substitution.
         let line = if self.windows { line.replace("`\r\n", " ").replace("`\n", " ") } else { line.to_string() };
         let chars: Vec<char> = line.chars().collect();
-        let mut spans = substitution_spans(&chars, true);
+        let mut spans = substitution_spans(&chars, true, &Default::default());
         spans.sort_by_key(|s| s.range.start);
         let first = self.substitutions.len();
         let mut lifted = String::with_capacity(line.len());

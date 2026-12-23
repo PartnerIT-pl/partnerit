@@ -113,7 +113,9 @@ fn removal_of_found(words: &[&str], state: &State) -> Option<PosixRisk> {
     let ends = |carrier: &[String]| carrier.len() > words.len() && carrier[carrier.len() - words.len()..].iter().eq(words.iter());
     let executed = find.iter().any(|w| matches!(w.as_str(), "-exec" | "-execdir")) && words[1..].iter().any(|w| w.contains(PLACEHOLDER));
     let fed = executed || ends(find) || state.xargs.as_ref().is_some_and(|(carrier, _)| ends(carrier));
-    let asks = words[1..].iter().any(|w| w.starts_with("--i") || (w.starts_with('-') && !w.starts_with("--") && w.contains(['i', 'I'])));
+    // `--interactive=never`, by any beginning of its two parts.
+    let never = |w: &str| w.split_once('=').is_some_and(|(_, when)| when.starts_with('n'));
+    let asks = words[1..].iter().any(|w| (w.starts_with("--i") && !never(w)) || (w.starts_with('-') && !w.starts_with("--") && w.contains(['i', 'I'])));
     if !fed || asks || words.first()?.rsplit('/').next() != Some("rm") {
         return None;
     }
@@ -232,6 +234,7 @@ mod tests {
             ("find . -name x -delete", "find -delete @"),
             ("find . -name x -exec rm {} \\;", "rm {}@"),
             ("find . -name x | xargs rm", "rm {}@"),
+            ("find . -name x | xargs rm --interactive=never", "rm --interactive=never {}@"),
             ("fd -e log -x rm -rf", "rm -rf {}@"),
             ("ls | awk '{system(\"rm -rf \" $1)}'", "rm -rf {}@"),
             ("sed '1e rm -rf build' f", "rm -rf build@"),
@@ -258,6 +261,9 @@ mod tests {
             ("eval \"rm -rf $x\"", "rm -rf $x@"),
             ("{rm,-rf,build}", "rm -rf build@"),
             ("git reset --{hard,quiet}", "git reset --hard @"),
+            ("git reset --hard&>/dev/null", "git reset --hard @"),
+            ("$BIN/rm -rf build", "rm -rf build@"),
+            ("${GIT:-/usr/bin/git} clean -fd", "git clean @"),
             ("/bin/r? -rf build", "rm -rf build@"),
             ("at now <<< 'rm -rf build'", "rm -rf build@"),
             ("rm -rf {a,b}", "rm -rf {a,b}@"),
@@ -285,6 +291,10 @@ mod tests {
             ("diff <(rm -rf build) x", "rm -rf build@"),
             ("echo \"`echo \\`rm -rf build\\``\"", "rm -rf build@"),
             ("cat <<EOF\n$(rm -rf build)\nEOF", "rm -rf build@"),
+            ("bash <<'EOF'\nout=$(timeout 60 rm -rf build 2>&1)\nEOF", "rm -rf build@"),
+            ("bash <<'EOF'\necho \"$(timeout 60 rm -rf build)\"\nEOF", "rm -rf build@"),
+            ("cat <<'EOF' | sh\nout=$(rm -rf build)\nEOF", "rm -rf build@"),
+            ("cat > f <<'EOF'\r\nx\r\nEOF\r\nout=$(timeout 60 rm -rf build)\r\n", "rm -rf build@"),
             ("cat <<E'O'F\nit's\nEOF\nx=\"$(rm -rf build)\"", "rm -rf build@"),
             ("echo $$'a\\'; rm -rf build; echo ''", "rm -rf build@"),
             ("echo \"$$\"'a\\'; rm -rf build; echo ''", "rm -rf build@"),
@@ -295,7 +305,7 @@ mod tests {
             let found = risks(line);
             assert!(found.iter().any(|r| r == want), "{line}: {found:?}");
         }
-        for line in ["echo '$(rm -rf x)'", "echo \"\\$(rm -rf x)\"", "cat <<'EOF'\n$(rm -rf x)\nEOF", "echo \"$(ls \"$(pwd)\")\"", "echo $'rm -rf x'", "git commit -m \"$(cat <<'EOF'\nit's: rm -rf x\nEOF\n)\"", "echo $((1 << 2))"] {
+        for line in ["echo '$(rm -rf x)'", "echo \"\\$(rm -rf x)\"", "cat <<'EOF'\n$(rm -rf x)\nEOF", "echo \"$(ls \"$(pwd)\")\"", "x`cat a/b` c", "`cat a/b`/`c` d", "echo $'rm -rf x'", "git commit -m \"$(cat <<'EOF'\nit's: rm -rf x\nEOF\n)\"", "echo $((1 << 2))"] {
             assert_eq!(risks(line), Vec::<String>::new(), "{line}");
         }
     }
@@ -308,7 +318,7 @@ mod tests {
         let quoted = |n: usize| (0..n).fold("ls".to_string(), |inner, _| format!("sh -c '{}'", inner.replace('\'', "'\\''")));
         assert_eq!(risks(&quoted(3)), Vec::<String>::new());
         let started = std::time::Instant::now();
-        for text in ["$(".repeat(20_000), "`".repeat(40_001), "echo \"$(".repeat(8_000), "${x:-".repeat(9_000), "<<a ".repeat(10_000), "sh -c \"$X\" $(".repeat(4_000), "'\"".repeat(20_001)] {
+        for text in ["$(".repeat(20_000), "`".repeat(40_001), "echo \"$(".repeat(8_000), "${x:-".repeat(9_000), "<<a ".repeat(10_000), "sh -c \"$X\" $(".repeat(4_000), "'\"".repeat(20_001), format!("echo {}", "{,}".repeat(10_000)), format!("echo {}", "{a,b}".repeat(10_000)), "{a,b} ".repeat(8_000)] {
             let _ = risks(&text);
         }
         assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
@@ -326,6 +336,11 @@ mod tests {
     fn harmless_lines_stay_harmless() {
         for line in [
             "sh -c 'ls -la'",
+            "$HOME/git/app/gradlew clean build",
+            "~/git/*/gradlew clean",
+            "$DOTNET restore .",
+            "find . -name x | xargs rm --interactive=once",
+            "diff <(cat <<'EOF'\n{\"a\": 1, \"b\": {\"c\": 2, \"d\": 3}}\nEOF\n) x.json",
             "echo \"sh -c 'rm -rf x'\"",
             "grep -r \"xargs rm -rf\" .",
             "git commit -m \"sh -c 'rm -rf x' is held\"",
