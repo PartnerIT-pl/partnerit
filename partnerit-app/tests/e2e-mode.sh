@@ -23,7 +23,7 @@
 #
 # Everything is in a private temporary directory per direction (configuration, the core's directories, data, TMPDIR),
 # removed at the end. Prints one PASS:/FAIL: line per assertion; exits 0 only when all pass.
-# Environment: PARTNERIT_SELFTEST_TARGET (cargo target directory of the release build, default ~/.cache/partnerit-selftest-target, the
+# Environment: PARTNERIT_SELFTEST_TARGET (cargo target directory of the release build, default partnerit-app/target/selftest of this checkout, the
 # one of e2e-window.sh), PARTNERIT_E2E_SKIP_BUILD=1 to reuse the build.
 set -uo pipefail
 APP=$(cd "$(dirname "$0")/.." && pwd)
@@ -33,7 +33,8 @@ source "$APP/tests/e2e_nested.sh"   # PARTNERIT_E2E_NESTED=1: the windows open o
 e2e_require_bd
 LIM=()
 [ -x "$ROOT/scripts/run-limited.sh" ] && LIM=("$ROOT/scripts/run-limited.sh")
-TARGET=${PARTNERIT_SELFTEST_TARGET:-$HOME/.cache/partnerit-selftest-target}
+# In the checkout: a target shared by worktrees served one checkout the crates of another (job-rchh).
+TARGET=${PARTNERIT_SELFTEST_TARGET:-$APP/target/selftest}
 BIN="$TARGET/release/partnerit-app"
 VERIFIER="$APP/crates/audit/tests/verify_chain.mjs"
 FAILS=0
@@ -58,7 +59,7 @@ if [ "${PARTNERIT_E2E_SKIP_BUILD:-0}" != 1 ]; then
   [ -d "$APP/ui/node_modules" ] || { echo "FAIL: $APP/ui/node_modules is missing: run 'npm ci' there (or, in a git worktree, link node_modules from the main checkout)"; exit 1; }
   fg_run in_dir "$APP/ui" "${LIM[@]}" npm run build >"${TMPDIR:-/tmp}/partnerit-mode-ui.$$.log" 2>&1 || { echo "FAIL: the page did not build"; tail -20 "${TMPDIR:-/tmp}/partnerit-mode-ui.$$.log"; exit 1; }
   echo "# building the terminal core (sidecars/build-core.sh)"
-  fg_run "${LIM[@]}" "$APP/sidecars/build-core.sh" >"${TMPDIR:-/tmp}/partnerit-mode-core.$$.log" 2>&1 || { echo "FAIL: the terminal core did not build"; tail -30 "${TMPDIR:-/tmp}/partnerit-mode-core.$$.log"; exit 1; }
+  fg_run "${LIM[@]}" -m 6G "$APP/sidecars/build-core.sh" >"${TMPDIR:-/tmp}/partnerit-mode-core.$$.log" 2>&1 || { echo "FAIL: the terminal core did not build"; tail -30 "${TMPDIR:-/tmp}/partnerit-mode-core.$$.log"; exit 1; }
   rm -f "${TMPDIR:-/tmp}/partnerit-mode-core.$$.log"
   echo "# building the window (release, feature ui-selftest, target $TARGET)"
   fg_run in_dir "$APP" env CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" -m 6G cargo build --release -p partnerit-app --features ui-selftest >"${TMPDIR:-/tmp}/partnerit-mode-cargo.$$.log" 2>&1 \

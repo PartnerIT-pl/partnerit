@@ -99,8 +99,12 @@ if command -v systemd-run >/dev/null 2>&1 && systemctl --user show-environment >
   # OOMPolicy on a scope needs systemd 253; older ones (Ubuntu 22.04's 249 on the arm64 release runner) refuse the
   # whole command with "Unknown assignment", so there the cap stays and the policy is left at its default.
   oom=(-p OOMPolicy=kill)
-  [ "$(systemctl --version 2>/dev/null | awk 'NR==1 {print $2+0}')" -ge 253 ] 2>/dev/null || oom=()
-  exec ${pre[@]+"${pre[@]}"} systemd-run --user --scope --quiet --collect --unit "$unit" -p MemoryMax="$limit" -p MemorySwapMax=0 ${oom[@]+"${oom[@]}"} -- "$@"
+  version=$(systemctl --version 2>/dev/null | awk 'NR==1 {print $2+0}')
+  [ "$version" -ge 253 ] 2>/dev/null || oom=()
+  # The arguments reach the command as they are: systemd 254 and later would replace ${NAME} in them (job-toa8).
+  literal=(--expand-environment=no)
+  [ "$version" -ge 254 ] 2>/dev/null || literal=()
+  exec ${pre[@]+"${pre[@]}"} systemd-run --user --scope --quiet --collect --unit "$unit" -p MemoryMax="$limit" -p MemorySwapMax=0 ${oom[@]+"${oom[@]}"} ${literal[@]+"${literal[@]}"} -- "$@"
 fi
 echo "run-limited: no systemd user manager here; running without a memory cap" >&2
 exec ${pre[@]+"${pre[@]}"} "$@"

@@ -172,7 +172,7 @@
 #
 # Prints one PASS:/FAIL: line per assertion; exits 0 only when all pass. The container, the server and the work
 # directory are removed at the end, also after a failure.
-# Environment: PARTNERIT_SELFTEST_TARGET (cargo target directory of the release build, default ~/.cache/partnerit-selftest-target; a
+# Environment: PARTNERIT_SELFTEST_TARGET (cargo target directory of the release build, default partnerit-app/target/selftest of this checkout; a
 # separate one, because the shared target/release has crashed the compiler), PARTNERIT_E2E_KEEP_WORK=1 to keep the work
 # directory (the windows' logs <case>.err, the reports, each case's core directory with core.log), PARTNERIT_E2E_SKIP_BUILD=1 to reuse the build (refused when a source is newer than the binary; PARTNERIT_E2E_STALE_OK=1 runs it anyway).
 set -uo pipefail
@@ -184,7 +184,8 @@ e2e_require_bd
 SERVER="$ROOT/partnerit-server"
 LIM=()
 [ -x "$ROOT/scripts/run-limited.sh" ] && LIM=("$ROOT/scripts/run-limited.sh")
-TARGET=${PARTNERIT_SELFTEST_TARGET:-$HOME/.cache/partnerit-selftest-target}
+# In the checkout: a target shared by worktrees served one checkout the crates of another (job-rchh).
+TARGET=${PARTNERIT_SELFTEST_TARGET:-$APP/target/selftest}
 BIN="$TARGET/release/partnerit-app"
 OUT="$APP/tmp/e2e-window"
 CLIS="${PARTNERIT_E2E_CLIS-claude copilot}"  # empty: the free agent part only
@@ -265,7 +266,7 @@ if [ "${PARTNERIT_E2E_SKIP_BUILD:-0}" != 1 ]; then
   [ -d "$APP/ui/node_modules" ] || { echo "FAIL: $APP/ui/node_modules is missing: run 'npm ci' there (or, in a git worktree, link node_modules from the main checkout)"; exit 1; }
   fg_run in_dir "$APP/ui" "${LIM[@]}" npm run build >"$WORK/ui-build.log" 2>&1 || { echo "FAIL: the page did not build"; tail -20 "$WORK/ui-build.log"; exit 1; }
   echo "# building the terminal core (sidecars/build-core.sh)"
-  fg_run "${LIM[@]}" "$APP/sidecars/build-core.sh" >>"$WORK/cargo-build.log" 2>&1 || { echo "FAIL: the terminal core did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
+  fg_run "${LIM[@]}" -m 6G "$APP/sidecars/build-core.sh" >>"$WORK/cargo-build.log" 2>&1 || { echo "FAIL: the terminal core did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }
   echo "# building the window (release, feature ui-selftest, target $TARGET)"
   fg_run in_dir "$APP" env CARGO_TARGET_DIR="$TARGET" "${LIM[@]}" -m 6G cargo build --release -p partnerit-app --features ui-selftest >"$WORK/cargo-build.log" 2>&1 \
     || { echo "FAIL: the window did not build"; tail -30 "$WORK/cargo-build.log"; exit 1; }

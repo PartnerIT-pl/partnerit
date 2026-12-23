@@ -48,7 +48,7 @@ if [ "${PARTNERIT_E2E_SKIP_BUILD:-0}" != 1 ]; then
   echo "# building the page and the window (debug, feature ui-selftest)"
   [ -d "$APP/ui/node_modules" ] || { echo "FAIL: $APP/ui/node_modules is missing: run 'npm ci' there (or, in a git worktree, link node_modules from the main checkout)"; exit 1; }
   fg_run in_dir "$APP/ui" "${LIM[@]}" npm run build >"$WORK/build.log" 2>&1 || { echo "FAIL: the page did not build"; tail -20 "$WORK/build.log"; exit 1; }
-  [ -x "$APP/sidecars/bin/partnerit-core-x86_64-unknown-linux-gnu" ] || fg_run "${LIM[@]}" "$APP/sidecars/build-core.sh" >"$WORK/build.log" 2>&1 || { echo "FAIL: the core did not build"; tail -20 "$WORK/build.log"; exit 1; }
+  [ -x "$APP/sidecars/bin/partnerit-core-x86_64-unknown-linux-gnu" ] || fg_run "${LIM[@]}" -m 6G "$APP/sidecars/build-core.sh" >"$WORK/build.log" 2>&1 || { echo "FAIL: the core did not build"; tail -20 "$WORK/build.log"; exit 1; }
   fg_run in_dir "$APP" "${LIM[@]}" -m 6G cargo build -p partnerit-app --features ui-selftest >"$WORK/build.log" 2>&1 || { echo "FAIL: the window did not build"; tail -30 "$WORK/build.log"; exit 1; }
 fi
 e2e_nested_start
