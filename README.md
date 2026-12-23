@@ -280,8 +280,9 @@ your own hooks, rules and settings stay in use. Each hook runs in a shell wrappe
 turns every other answer or a crash into a refusal; the check of prompts also has a time limit of 20 seconds, before agy's own limit of 30. The login is agy's own: your Google account, a Gemini API key (`GEMINI_API_KEY`) or a
 company gateway (the `AGY_LLM_GATEWAY_…` variables, which reach the agent); a launch of an agent that is not logged in is refused with `agy login`.
 Google Cloud default credentials (`AGY_ADC_AUTH`) are refused. In an interactive launch, agy's own question about a command stays: a command
-that PartnerIT lets through still asks you in agy's screen. A project's own MCP servers do not start in the launch; in an interactive launch, when the project brings hooks,
-a plugin or agents, agy asks you whether to trust the folder before anything of the project runs.
+that PartnerIT lets through still asks you in agy's screen. A project's own MCP servers do not start in the launch, and a warning names them; in an interactive launch, when the project brings hooks,
+a plugin or agents, agy asks you whether to trust the folder before anything of the project runs. agy's `plan` mode and `strict` tool permission from
+your settings apply in the launch; a mode that lets agy ask less (`auto`, `accept-edits`, `always-proceed`) does not, and a warning says so.
 Codex CLI, OpenCode and Pi get the same MCP server, hooks and instructions, and "Start agent" lists them with their login state.
 
 ## Protection limits
@@ -324,7 +325,8 @@ like the core and its terminals. A launch without working guards is visible in t
 - **Antigravity CLI.** What a command prints in its first seconds, before agy moves a long command to the background, and the
   text of a tool's error reach the model without a check for secrets; a secret found there is recorded as an incident that does not
   claim the model never saw it. Output that comes later (the end of a command, a task's status, its log) is checked and
-  redacted. Interactive shells and interpreters (`bash`, `python3 -i`), workflows (`run_workflow`), agent types that a file defines and a
+  redacted. Interactive shells and interpreters (`bash`, `python3 -i`), workflows (`run_workflow`), agent types that a file defines or can replace (agy's own
+  `research` and `image-generator` among them; `self` and types defined in the conversation work) and a
   second agent session (`agy`, `agentapi`) are refused, because commands run through them would not meet PartnerIT's hooks. Input to a
   running program is allowed only for a task that the agent started in the same session with a command PartnerIT could read as a
   whole; what is typed to it is checked as a shell line, so input to a program with commands of its own (a database client, a script of the
