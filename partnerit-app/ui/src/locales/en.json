@@ -4988,7 +4988,7 @@
     "restart": {
       "title": "Restart PartnerIT to use version {to}?",
       "installed": "Version {to} is installed on this computer, but this window still runs {from}.",
-      "tabs": "The window closes and starts again without its tabs, also those of cores on other computers. What runs in the cores goes on: Show in the Sessions and agents panel opens a tab for each agent again, but not for an ordinary terminal.",
+      "tabs": "The window closes and starts again without its tabs, also those of cores on other computers. What runs in the cores goes on. In a core that links with the new version, Show in the Sessions and agents panel opens a tab for each agent again, but not for an ordinary terminal.",
       "core": "If the core on this computer was upgraded too, it restarts by itself within seconds of the upgrade. That ends its terminals and agents, with or without this restart.",
       "cancel": "Cancel",
       "ok": "Restart the window",

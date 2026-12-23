@@ -5640,6 +5640,9 @@ async function keyChecks(mode, extra) {
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=update-dialog][data-step=restart]')`)
     await sleep(100)
+    // Some cores may stop linking with the new version, and the question has no list of them (job-rxth).
+    const tabs = await evaluate(`document.querySelector('[data-testid=update-restart-tabs]')?.textContent ?? ''`)
+    ok(/In a core that links with the new version, Show /.test(tabs), 'it promises Show only for a core that links with the new version', tabs)
     ok((await active()) === 'update-cancel', 'the question starts at Cancel', await active())
     await key('Escape')
     await sleep(200)

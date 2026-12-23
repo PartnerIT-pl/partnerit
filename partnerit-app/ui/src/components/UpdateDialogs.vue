@@ -246,6 +246,7 @@ function openCores(): void {
           <!-- The restart into the installed version: why, and what it does. -->
           <template v-else-if="run.step === 'restart'">
             <p data-testid="update-restart-installed">{{ t('updates.restart.installed', { from: run.from ?? '?', to: run.to ?? '?' }) }}</p>
+            <!-- No list of cores that will stop linking comes with this question, so the text says where Show works. -->
             <p data-testid="update-restart-tabs">{{ t('updates.restart.tabs') }}</p>
             <p class="muted" data-testid="update-restart-core">{{ t('updates.restart.core') }}</p>
           </template>

@@ -4988,7 +4988,7 @@
     "restart": {
       "title": "Uruchomić PartnerIT ponownie w wersji {to}?",
       "installed": "Na tym komputerze jest już zainstalowana wersja {to}, a to okno działa jeszcze w wersji {from}.",
-      "tabs": "Okno zamknie się i uruchomi ponownie bez swoich kart, także kart rdzeni na innych komputerach. To, co działa w rdzeniach, działa dalej: przycisk Pokaż w panelu Sesje i agenci otworzy nową kartę dla każdego agenta, ale nie dla zwykłego terminala.",
+      "tabs": "Okno zamknie się i uruchomi ponownie bez swoich kart, także kart rdzeni na innych komputerach. To, co działa w rdzeniach, działa dalej. W rdzeniu, który łączy się z nową wersją, przycisk Pokaż w panelu Sesje i agenci otworzy nową kartę dla każdego agenta, ale nie dla zwykłego terminala.",
       "core": "Jeśli zaktualizowano też rdzeń na tym komputerze, sam uruchomi się ponownie w ciągu kilku sekund od aktualizacji. To kończy jego terminale i agentów, niezależnie od ponownego uruchomienia okna.",
       "cancel": "Anuluj",
       "ok": "Uruchom okno ponownie",
