@@ -1,0 +1,64 @@
+{
+  "note": "Written by scripts/third-party-js.mjs collect: the packages with a module in a built chunk, and the direct dependencies that left none.",
+  "window": {
+    "reached": [
+      "@intlify/core-base@11.4.25",
+      "@intlify/message-compiler@11.4.25",
+      "@intlify/shared@11.4.25",
+      "@tauri-apps/api@2.13.0",
+      "@tauri-apps/plugin-dialog@2.9.0",
+      "@vue/reactivity@3.5.47",
+      "@vue/runtime-core@3.5.47",
+      "@vue/runtime-dom@3.5.47",
+      "@vue/shared@3.5.47",
+      "@xterm/addon-fit@0.11.0",
+      "@xterm/addon-unicode11@0.9.0",
+      "@xterm/addon-webgl@0.19.0",
+      "@xterm/xterm@6.0.0",
+      "vue-i18n@11.4.25"
+    ],
+    "notReached": [
+      "vue"
+    ]
+  },
+  "server": {
+    "reached": [
+      "@intlify/core-base@11.4.25",
+      "@intlify/message-compiler@11.4.25",
+      "@intlify/shared@11.4.25",
+      "@intlify/utils@0.14.1",
+      "@nuxtjs/i18n@10.8.0",
+      "@unhead/vue@3.5.5",
+      "@vue/reactivity@3.5.47",
+      "@vue/runtime-core@3.5.47",
+      "@vue/runtime-dom@3.5.47",
+      "@vue/shared@3.5.47",
+      "cookie-es@3.1.1",
+      "defu@6.1.7",
+      "destr@2.0.5",
+      "devalue@6.0.4",
+      "fnv1a-64@0.1.2",
+      "h3@1.15.11",
+      "hookable@6.1.2",
+      "klona@2.0.6",
+      "nostics@1.4.0",
+      "nuxt@4.7.1",
+      "object-identity@0.2.3",
+      "ofetch@1.5.1",
+      "ohash@2.0.12",
+      "ufo@1.6.4",
+      "unhead@3.5.5",
+      "uqr@0.1.3",
+      "vue-i18n@11.4.25",
+      "vue-router@5.6.1"
+    ],
+    "notReached": [
+      "@better-auth/oauth-provider",
+      "better-auth",
+      "drizzle-orm",
+      "pg",
+      "vue",
+      "zod"
+    ]
+  }
+}

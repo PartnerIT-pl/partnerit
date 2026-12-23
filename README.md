@@ -1485,6 +1485,14 @@ their authors. The notices are in [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES), 
 to the rules in `partnerit-app/crates/secrets/vendor/kingfisher/`; `scripts/kingfisher-rules.sh` takes a newer release of
 the catalog and prints what changes.
 
+The JavaScript libraries built into the window's page (Vue, vue-i18n, xterm.js and the packages they need) and into the
+client bundle of the server's pages are listed with their licence texts in [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES) (the
+window) and `partnerit-server/THIRD_PARTY_NOTICES` (the server image). Both are written by
+`node scripts/third-party-js.mjs write` from the lock files and the installed packages, never by hand, and list only the
+packages that have code left in a build (`node scripts/third-party-js.mjs collect` builds both bundles and records which, in
+`packaging/third-party-js/bundled.json`). `node scripts/third-party-js.mjs check` says when the notices are out of date (add
+`--rebuild` to build the bundles again and compare).
+
 The marks of the agent CLIs (`partnerit-app/ui/src/assets/cli-icons/`) are their owners' trademarks, used only to name
 each CLI. Claude Code, Copilot and OpenCode come from
 [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (MIT, © 2025 Material
