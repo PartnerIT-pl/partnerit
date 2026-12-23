@@ -79,7 +79,9 @@ setup() { # <family> <mode>
   cat <<EOF
 set -e
 case $family in
-  debian) export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq openssh-server sudo iproute2 >/dev/null; mkdir -p /run/sshd ;;
+  debian) export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq openssh-server sudo iproute2 >/dev/null; mkdir -p /run/sshd
+    # A computer with a default release: no source but the distribution's has it.
+    . /etc/os-release; echo "APT::Default-Release \"\$VERSION_CODENAME\";" > /etc/apt/apt.conf.d/99default-release ;;
   fedora) dnf install -y -q openssh-server sudo iproute >/dev/null ;;
   arch) pacman -Sy --noconfirm --needed openssh sudo iproute2 >/dev/null; echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/wheel ;;
 esac

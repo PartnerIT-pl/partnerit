@@ -591,9 +591,12 @@ fn release_file_step(b: &mut Builder, s: &System, file: &ReleaseFile, kind: &'st
 /// the package. Not `gpgv`, as for a release's checksum file: apt brings the program it checks with (`sqv` since Debian
 /// 13, which has no `gpgv`).
 ///
+/// The system's default release and pins do not count either: apt refuses a default release that no source has, and the
+/// one source here has none of the system's.
+///
 /// `update` ends with 0 when the repository could not be reached; `download` then finds no package and fails.
 fn release_deb() -> Vec<String> {
-    let own = "-o Dir::Etc::SourceList=\"$PWD/partnerit.list\" -o Dir::Etc::SourceParts=/dev/null -o Dir::State::Lists=\"$PWD/lists\" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= -o APT::Sandbox::User=root";
+    let own = "-o Dir::Etc::SourceList=\"$PWD/partnerit.list\" -o Dir::Etc::SourceParts=/dev/null -o Dir::State::Lists=\"$PWD/lists\" -o APT::Default-Release= -o Dir::Etc::Preferences=/dev/null -o Dir::Etc::PreferencesParts=/dev/null -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= -o APT::Sandbox::User=root";
     vec![
         // The repository is read over HTTPS; the computer may have a downloader and no certificates.
         format!("[ -e /etc/ssl/certs/ca-certificates.crt ] || {{ {APT} update && {APT} install -y ca-certificates; }}"),
@@ -1132,7 +1135,7 @@ mod tests {
         assert!(!r.concat().contains("partnerit-release.deb"), "never the bare file: {r:?}");
         assert!(r[at("printf 'deb ")].contains("[signed-by=%s] %s apt/") && r[at("printf 'deb ")].contains("\"$PWD/partnerit.gpg.asc\" 'https://github.com/PartnerIT-pl/partnerit/releases/download/'"), "{r:?}");
         for c in r.iter().filter(|c| c.contains("$PWD/lists")) {
-            assert!(c.contains("Dir::Etc::SourceParts=/dev/null") && c.contains("$PWD/partnerit.list"), "{c}");
+            assert!(["Dir::Etc::SourceParts=/dev/null", "$PWD/partnerit.list", "-o APT::Default-Release= ", "Dir::Etc::Preferences=/dev/null", "Dir::Etc::PreferencesParts=/dev/null"].iter().all(|o| c.contains(o)), "{c}");
         }
         assert!(at("BEGIN PGP PUBLIC KEY") < at(" download partnerit-release") && at(" download partnerit-release") < at("install -y ./partnerit-release_"), "{r:?}");
         assert!(!c.contains("curl -fsSL 'https://partnerit-pl"), "the key is not fetched");
