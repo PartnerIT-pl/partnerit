@@ -122,9 +122,11 @@
 //!
 //! What a person adds, edits and deletes by hand is in [`crate::registry_person`].
 //!
-//! What the library records stays as it is: the registry keeps its own change list (`system_created`,
-//! `host_assigned`, `host_unassigned`) and the knowledge base records `host_placed` and `document_regenerated`; the
-//! audit log gets nothing from these commands.
+//! The registry keeps its own change list (`system_created`, `host_assigned`, `host_unassigned`) and the knowledge base
+//! records `host_placed` and `document_regenerated`. The audit log gets a record of each change with the person who made it, in
+//! the form of [`crate::registry_person`]: `system_added` for a named system, `host_changed` with the systems before and
+//! after for a host that joins or leaves one (`target_unplaced` for a cluster or an account), `system_changed` for a new
+//! name. It is written right after the change is stored, before anything that can still fail, and not when nothing changed.
 
 use std::sync::Arc;
 
@@ -140,6 +142,7 @@ use crate::ui;
 use std::sync::Weak;
 
 use crate::error::ApiError;
+use crate::registry_person::{announce, host_edits, record, system_edits, HOST_CHANGED, SYSTEM_ADDED, SYSTEM_CHANGED};
 use crate::services::Services;
 use crate::sync::TicketFileTokens;
 use crate::workspaces::Places;
@@ -523,7 +526,7 @@ pub fn registry_error(e: partnerit_feed::partnerit_systems::Error) -> ApiError {
     use partnerit_feed::partnerit_systems::Error as E;
     match e {
         E::Invalid { what, reason, .. } => ApiError::with("registry_invalid", json!({ "detail": format!("{what} is not valid: {reason}"), "field": what })),
-        E::DuplicatePrefix(p) => ApiError::with("registry_prefix_taken", json!({ "prefix": p })),
+        E::DuplicatePrefix(p) | E::ReservedPrefix(p) => ApiError::with("registry_prefix_taken", json!({ "prefix": p })),
         E::PrefixUsed { prefix, system, name } => ApiError::with("registry_prefix_taken", json!({ "prefix": prefix, "held_by": { "id": system, "name": name } })),
         E::UnknownHost(_) => ApiError::new("registry_unknown_host"),
         e @ E::WrongKind { .. } => detail("registry_invalid", e),
@@ -547,15 +550,27 @@ fn regenerate(registry: &Registry, kb: &Kb, host: &str, system: &str, move_unpla
     run().unwrap_or_else(|e| Documents { error: Some(e.to_string()), ..Documents::default() })
 }
 
-/// Adds a placement: the host joins an existing local system, whatever other systems it is in.
-pub fn host_assign(registry: &Registry, kb: Option<&Kb>, host_id: &str, system_id: &str) -> Result<Placement, ApiError> {
-    let record = registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
-    // An empty scope means the whole cluster or account: that is said (`registry_target_place`), never an omission.
-    if !record.is_host() {
-        return Err(ApiError::with("registry_scope_required", json!({ "detail": format!("{} is a {}: place it with a scope", record.short_id(), record.kind.label()) })));
+/// Writes the audit record of a change that is stored: its kind, the system, the host and the data.
+pub type Note<'a> = &'a dyn Fn(&str, Option<&str>, Option<&str>, serde_json::Value);
+
+/// The record of a host whose systems changed. The new list is made from the old one: the host may be gone since the change.
+fn note_systems(note: Note<'_>, before: &Host, system_id: &str, change: impl FnOnce(&mut Host)) {
+    let mut after = before.clone();
+    change(&mut after);
+    if let Some(data) = host_edits(before, &after) {
+        note(HOST_CHANGED, Some(system_id), Some(&before.id), data);
     }
+}
+
+/// Adds a placement: the host joins an existing local system, whatever other systems it is in.
+pub fn host_assign(registry: &Registry, kb: Option<&Kb>, host_id: &str, system_id: &str, note: Note<'_>) -> Result<Placement, ApiError> {
+    let record = registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
+    needs_no_scope(&record)?;
     let first = record.systems.is_empty();
     registry.assign(host_id, system_id).map_err(registry_error)?;
+    if !record.systems.iter().any(|s| s == system_id) {
+        note_systems(note, &record, system_id, |h| h.systems.push(system_id.to_string()));
+    }
     let system = registry.system(system_id).ok_or_else(|| ApiError::new("registry_unknown_system"))?;
     let host = registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
     let documents = kb.map(|kb| regenerate(registry, kb, host_id, system_id, first)).unwrap_or_default();
@@ -563,7 +578,17 @@ pub fn host_assign(registry: &Registry, kb: Option<&Kb>, host_id: &str, system_i
     Ok(Placement { system: Some(head_of(&system, &places)), host: host_row(&host, &registry.clones(), &places), documents })
 }
 
-/// Names a new system and assigns the host to it. The host is checked before anything is created.
+/// An empty scope means the whole cluster or account: that is said (`registry_target_place`), never an omission.
+fn needs_no_scope(record: &Host) -> Result<(), ApiError> {
+    if record.is_host() {
+        return Ok(());
+    }
+    Err(ApiError::with("registry_scope_required", json!({ "detail": format!("{} is a {}: place it with a scope", record.short_id(), record.kind.label()) })))
+}
+
+/// Names a new system and assigns the host to it. The host is checked before anything is created: a cluster or an account
+/// would leave a system without it behind.
+#[allow(clippy::too_many_arguments)]
 pub fn system_create(
     registry: &Registry,
     kb: Option<&Kb>,
@@ -572,16 +597,27 @@ pub fn system_create(
     prefix: &str,
     areas: &[String],
     by: &str,
+    note: Note<'_>,
 ) -> Result<Placement, ApiError> {
-    registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
+    needs_no_scope(&registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?)?;
     let system = registry.create_system(name, prefix, areas, by).map_err(registry_error)?;
-    host_assign(registry, kb, host_id, &system.id)
+    note(SYSTEM_ADDED, Some(&system.id), None, json!({ "name": shown(&system.name), "prefix": system.prefix, "areas": system.areas }));
+    host_assign(registry, kb, host_id, &system.id, note)
 }
 
 /// Takes a host out of one system; its other placements stay.
-pub fn host_unassign(registry: &Registry, kb: Option<&Kb>, host_id: &str, system_id: &str) -> Result<Placement, ApiError> {
-    registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
+pub fn host_unassign(registry: &Registry, kb: Option<&Kb>, host_id: &str, system_id: &str, note: Note<'_>) -> Result<Placement, ApiError> {
+    let record = registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
     registry.unassign(host_id, system_id).map_err(registry_error)?;
+    if record.systems.iter().any(|s| s == system_id) {
+        if record.is_host() {
+            note_systems(note, &record, system_id, |h| h.systems.retain(|s| s != system_id));
+        } else {
+            // The same record as when it is taken out on its own page (`registry_target_unplace`).
+            let name = record.given_name.as_deref().or(record.machine_name.as_deref()).map_or_else(|| record.short_id(), shown);
+            note(partnerit_kb_tools::person::UNPLACED_KIND, Some(system_id), Some(&record.id), json!({ "name": name }));
+        }
+    }
     let host = registry.host(host_id).ok_or_else(|| ApiError::new("registry_unknown_host"))?;
     let system = registry.system(system_id);
     // Nothing moves in the knowledge base: the host's notes in the system it left stay there, unshown, and show again
@@ -666,10 +702,13 @@ pub fn system_delete(
 }
 
 /// Renames a system and writes its document again (a failure of that is only logged).
-pub fn system_rename(registry: &Registry, kb: Option<&Kb>, system_id: &str, name: &str) -> Result<SystemHead, ApiError> {
-    registry.system(system_id).ok_or_else(|| ApiError::new("system_not_found"))?;
+pub fn system_rename(registry: &Registry, kb: Option<&Kb>, system_id: &str, name: &str, note: Note<'_>) -> Result<SystemHead, ApiError> {
+    let before = registry.system(system_id).ok_or_else(|| ApiError::new("system_not_found"))?;
     registry.rename_system(system_id, name).map_err(registry_error)?;
     let system = registry.system(system_id).ok_or_else(|| ApiError::new("system_not_found"))?;
+    if let Some(data) = system_edits(&before, &system) {
+        note(SYSTEM_CHANGED, Some(system_id), None, data);
+    }
     if let (Some(kb), Ok(target)) = (kb, Target::system(system_id)) {
         if let Err(e) = kb.write_document(&target, &partnerit_feed::catalog_of(registry)) {
             eprintln!("[PartnerIT] the document of a renamed system could not be written again: {e}");
@@ -705,12 +744,27 @@ pub fn registry_hosts_unassigned(services: &Arc<Services>) -> Result<Vec<HostRow
     Ok(hosts_unassigned(&local(&services)?.0))
 }
 
+/// Runs `f` with what writes its audit records. Then, also when `f` failed after a change, the windows are told to read their
+/// lists again.
+fn noted<T>(services: &Services, kb: Option<&Kb>, f: impl FnOnce(Note<'_>) -> Result<T, ApiError>) -> Result<T, ApiError> {
+    let running = services.require_login()?;
+    let changed = std::cell::Cell::new(false);
+    let done = f(&|kind, system, host, data| {
+        changed.set(true);
+        record(services, &running, kind, system, host, data);
+    });
+    if changed.get() {
+        announce(services, kb);
+    }
+    done
+}
+
 /// Names a new system and assigns the observed host to it (see the module documentation).
 pub async fn registry_system_create(services: &Arc<Services>, host_id: String, name: String, prefix: String, areas: Vec<String>) -> Result<Placement, ApiError> {
     let services = services.clone();
     rt::spawn_blocking(move || {
         let (registry, kb) = local(&services)?;
-        system_create(&registry, kb.as_deref(), &host_id, &name, &prefix, &areas, &services.user_label())
+        noted(&services, kb.as_deref(), |note| system_create(&registry, kb.as_deref(), &host_id, &name, &prefix, &areas, &services.user_label(), note))
     })
     .await
     .map_err(|_| ApiError::new("unknown"))?
@@ -721,7 +775,7 @@ pub async fn registry_host_assign(services: &Arc<Services>, host_id: String, sys
     let services = services.clone();
     rt::spawn_blocking(move || {
         let (registry, kb) = local(&services)?;
-        host_assign(&registry, kb.as_deref(), &host_id, &system_id)
+        noted(&services, kb.as_deref(), |note| host_assign(&registry, kb.as_deref(), &host_id, &system_id, note))
     })
     .await
     .map_err(|_| ApiError::new("unknown"))?
@@ -732,7 +786,7 @@ pub async fn registry_host_unassign(services: &Arc<Services>, host_id: String, s
     let services = services.clone();
     rt::spawn_blocking(move || {
         let (registry, kb) = local(&services)?;
-        host_unassign(&registry, kb.as_deref(), &host_id, &system_id)
+        noted(&services, kb.as_deref(), |note| host_unassign(&registry, kb.as_deref(), &host_id, &system_id, note))
     })
     .await
     .map_err(|_| ApiError::new("unknown"))?
@@ -743,7 +797,7 @@ pub async fn registry_system_rename(services: &Arc<Services>, system: String, na
     let services = services.clone();
     rt::spawn_blocking(move || {
         let (registry, kb) = local(&services)?;
-        system_rename(&registry, kb.as_deref(), &system, &name)
+        noted(&services, kb.as_deref(), |note| system_rename(&registry, kb.as_deref(), &system, &name, note))
     })
     .await
     .map_err(|_| ApiError::new("unknown"))?
@@ -838,6 +892,65 @@ mod tests {
         // The two are never one machine, and the page gets a code it knows.
         assert_eq!(registry_error(f.registry.merge_hosts(&h.id, &c.id).unwrap_err()).code, "registry_invalid");
         assert_eq!(f.registry.hosts().len(), 2);
+    }
+
+    /// The four commands without a log; the records have their own test.
+    #[allow(clippy::too_many_arguments)]
+    fn system_create(r: &Registry, kb: Option<&Kb>, host: &str, name: &str, prefix: &str, areas: &[String], by: &str) -> Result<Placement, ApiError> {
+        super::system_create(r, kb, host, name, prefix, areas, by, &|_, _, _, _| {})
+    }
+    fn host_assign(r: &Registry, kb: Option<&Kb>, host: &str, system: &str) -> Result<Placement, ApiError> {
+        super::host_assign(r, kb, host, system, &|_, _, _, _| {})
+    }
+    fn host_unassign(r: &Registry, kb: Option<&Kb>, host: &str, system: &str) -> Result<Placement, ApiError> {
+        super::host_unassign(r, kb, host, system, &|_, _, _, _| {})
+    }
+    fn system_rename(r: &Registry, kb: Option<&Kb>, system: &str, name: &str) -> Result<SystemHead, ApiError> {
+        super::system_rename(r, kb, system, name, &|_, _, _, _| {})
+    }
+
+    /// Each change is noted once, before what can still fail, and nothing is noted when nothing changed (job-d4r7).
+    #[test]
+    fn every_change_is_noted_also_when_the_rest_fails() {
+        type Record = (String, Option<String>, Option<String>, serde_json::Value);
+        let f = fixture();
+        let notes = std::cell::RefCell::new(Vec::<Record>::new());
+        let note = |kind: &str, system: Option<&str>, host: Option<&str>, data: serde_json::Value| notes.borrow_mut().push((kind.into(), system.map(Into::into), host.map(Into::into), data));
+        let taken = || std::mem::take(&mut *notes.borrow_mut());
+        let h = host(&f.registry, 1, "web01");
+
+        let shop = super::system_create(&f.registry, None, &h.id, " Shop ", "shop", &["retail".into()], BY, &note).unwrap().system.unwrap();
+        let (s, id) = (Some(shop.id.clone()), Some(h.id.clone()));
+        assert_eq!(taken(), [
+            ("system_added".into(), s.clone(), None, json!({"name": "Shop", "prefix": "shop", "areas": ["retail"]})),
+            ("host_changed".into(), s.clone(), id.clone(), json!({"changed": ["systems"], "before": {"systems": []}, "systems": [shop.id]})),
+        ]);
+        super::host_assign(&f.registry, None, &h.id, &shop.id, &note).unwrap();
+        assert!(taken().is_empty(), "it was there already");
+        super::host_unassign(&f.registry, None, &h.id, &shop.id, &note).unwrap();
+        assert_eq!(taken(), [("host_changed".into(), s.clone(), id, json!({"changed": ["systems"], "before": {"systems": [shop.id]}, "systems": []}))]);
+        super::host_unassign(&f.registry, None, &h.id, &shop.id, &note).unwrap();
+        super::system_rename(&f.registry, None, &shop.id, "Shop", &note).unwrap();
+        assert!(taken().is_empty(), "nothing changed");
+        super::system_rename(&f.registry, None, &shop.id, "Web shop", &note).unwrap();
+        assert_eq!(taken(), [("system_changed".into(), s.clone(), None, json!({"changed": ["name"], "before": {"name": "Shop"}, "name": "Web shop"}))]);
+
+        // Halfway: the system is there and the host is gone before it could join. The system is on record.
+        let gone = |kind: &str, system: Option<&str>, h2: Option<&str>, data: serde_json::Value| {
+            note(kind, system, h2, data);
+            f.registry.delete_host(&h.id, BY).unwrap();
+        };
+        assert_eq!(super::system_create(&f.registry, None, &h.id, "Billing", "bill", &[], BY, &gone).unwrap_err().code, "registry_unknown_host");
+        assert_eq!(taken().iter().map(|r| (r.0.as_str(), r.3["prefix"].as_str())).collect::<Vec<_>>(), [("system_added", Some("bill"))]);
+
+        // Refused before anything is made: a cluster needs a scope, and the prefix of the general issues is no system's.
+        let seen = partnerit_feed::partnerit_systems::ClusterEvidence::new("https://k8s.example.test:6443", Some("00000000-0000-4000-8000-0000000fa4e2"), None).unwrap();
+        let c = f.registry.create_cluster(&seen, "shop-cluster", None).unwrap();
+        assert_eq!(super::system_create(&f.registry, None, &c.id, "New", "new1", &[], BY, &note).unwrap_err().code, "registry_scope_required");
+        let other = host(&f.registry, 2, "db01");
+        let (code, data) = code(super::system_create(&f.registry, None, &other.id, "General", "general", &[], BY, &note));
+        assert_eq!((code, &data["prefix"]), ("registry_prefix_taken", &json!("general")));
+        assert!(taken().is_empty() && f.registry.systems().len() == 2, "no system was left behind");
     }
 
     fn code(r: Result<Placement, ApiError>) -> (&'static str, serde_json::Value) {

@@ -93,6 +93,7 @@ impl KnowledgeLayer {
                 };
                 fail("prefix_taken", format!("The prefix {p:?} belongs to the system {holder}. Nothing was created. If that is the system you mean, use it; otherwise choose another prefix."))
             }
+            RegistryError::ReservedPrefix(p) => fail("prefix_taken", format!("The prefix {p:?} is reserved for the issues that belong to no system. Nothing was created. Choose another prefix.")),
             RegistryError::Invalid { .. } => fail("invalid_argument", format!("{e}. Nothing was created.")),
             e => fail("registry_error", registry_failure(&e)),
         })?;

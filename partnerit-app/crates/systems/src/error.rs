@@ -11,6 +11,9 @@ pub enum Error {
     /// A prefix is unique within one workspace ("no workspace" counts as one), not in the whole registry.
     #[error("the prefix {0:?} is already used by another system of the same workspace")]
     DuplicatePrefix(String),
+    /// The prefix of the issues that belong to no system ([`crate::GENERAL_PREFIX`]).
+    #[error("the prefix {0:?} is reserved for the issues that belong to no system")]
+    ReservedPrefix(String),
     /// A system cannot go to a workspace (or a workspace's content one level up) where its prefix is used: the other system.
     #[error("the prefix {prefix:?} is already used by the system {name:?} ({system}) in the place the system would go to")]
     PrefixUsed { prefix: String, system: String, name: String },

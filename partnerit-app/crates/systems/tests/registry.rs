@@ -334,12 +334,31 @@ fn issue_homes_for_hosts_in_none_one_and_two_systems() {
     assert!(matches!(r.issue_homes("nope"), Err(Error::UnknownHost(_))));
 }
 
+/// On every way that makes a system; one that the organisation has already is taken over as it is (job-d4r7).
+#[test]
+fn a_new_system_never_gets_the_prefix_of_the_general_issues() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let reserved = |e: Error| matches!(e, Error::ReservedPrefix(p) if p == "general");
+    assert!(reserved(r.create_system("General", "general", &[], "u").unwrap_err()));
+    assert!(reserved(r.create_system_by_person("General", "general", &[], "u", true).unwrap_err()));
+    assert!(reserved(r.create_system_by_agent("General", "general", &[], "claude:c1", "found it", true).unwrap_err()));
+    let from = r.create_system("Shop", "shop", &[], "u").unwrap();
+    let h = r.create_host(&Evidence::new("web01.example.test", 22, Some("web01"), vec![])).unwrap();
+    r.assign(&h.id, &from.id).unwrap();
+    let to = partnerit_systems::MoveTarget::New { id: r.new_system_id(), name: "General".into(), prefix: "general".into(), areas: vec![], workspace: None };
+    assert!(reserved(r.move_hosts(&[h.id.clone()], &from.id, &to, "u").unwrap_err()));
+    assert_eq!((r.systems().len(), r.host(&h.id).unwrap().systems), (1, vec![from.id.clone()]), "nothing changed");
+    r.adopt_system("5e5e5e5e-0000-4000-8000-0000000000a9", "General", "general", &[], "user-b").unwrap();
+}
+
 #[test]
 fn rules_match_partnerit_beads() {
     let prefixes = ["", "a", "ab", "Ab", "1ab", "a-b", "a_b", "abcdefghijkl", "abcdefghijklm", "a1", "ab ", "é1"];
     for p in prefixes {
         assert_eq!(partnerit_systems::validate_prefix(p).is_ok(), partnerit_beads::validate_prefix(p).is_ok(), "prefix {p:?}");
     }
+    assert_eq!(partnerit_systems::GENERAL_PREFIX, partnerit_beads::tool::general_prefix());
     let areas = ["", "a", "A", "-a", "_a", "a-b_c", "a b", &"a".repeat(63), &"a".repeat(64)];
     for a in areas {
         assert_eq!(partnerit_systems::validate_area(a).is_ok(), partnerit_beads::Target::area(a).is_ok(), "area {a:?}");

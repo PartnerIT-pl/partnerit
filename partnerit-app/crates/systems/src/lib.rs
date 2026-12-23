@@ -383,6 +383,10 @@ fn one_edit_apart(short: &[char], long: &[char]) -> bool {
     }
 }
 
+/// The prefix of the issue database for what belongs to no system (`partnerit_beads::general_prefix`, which a test compares):
+/// a system with it could never get its own issue database, whether or not that one exists yet.
+pub const GENERAL_PREFIX: &str = "general";
+
 /// The system that uses `prefix` in `workspace` (`None`: no workspace), other than `except`. A prefix is unique within one
 /// workspace, not in the whole registry: the issue databases are in directories named by the system's identifier, and an
 /// agent that names a prefix is refused when its scope holds it twice. A workspace that was deleted counts as the first
@@ -400,10 +404,15 @@ fn create_system_in(st: &mut State, now: &str, name: String, prefix: &str, areas
 
 #[allow(clippy::too_many_arguments)]
 fn create_system_with(st: &mut State, now: &str, id: String, name: String, prefix: &str, areas: Vec<String>, by: String, added_by_agent: Option<AddedByAgent>, workspace: Option<&str>) -> Result<System> {
+    // Every new system comes through here: a person's, an agent's and the target of a move. A system of the organisation that
+    // has the prefix already is still taken over (`adopt_system`): refusing it would only hide it on this core.
+    if prefix == GENERAL_PREFIX {
+        return Err(Error::ReservedPrefix(prefix.to_string()));
+    }
     if prefix_holder(st, prefix, workspace, None).is_some() {
         return Err(Error::DuplicatePrefix(prefix.to_string()));
     }
-    let s = System { id,  name, prefix: prefix.to_string(), areas, created_at: now.to_string(), created_by: by, added_by_agent, workspace: None, workspace_at: None };
+    let s = System { id, name, prefix: prefix.to_string(), areas, created_at: now.to_string(), created_by: by, added_by_agent, workspace: None, workspace_at: None };
     push_change(
         st,
         now,

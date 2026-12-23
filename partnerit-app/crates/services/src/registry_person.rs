@@ -72,7 +72,7 @@ use std::sync::Arc;
 use partnerit_audit::{Context, Event};
 use partnerit_beads::{Beads, Filter, IssueUpdate, Target as BeadsTarget};
 use partnerit_feed::partnerit_kb::{Kb, Target};
-use partnerit_feed::partnerit_systems::{Error, Host, HostConflict, HostEdit, HostEdited, PersonHostAddition, Registry, System, SystemAddition, SystemEdit};
+use partnerit_feed::partnerit_systems::{Error, GENERAL_PREFIX, Host, HostConflict, HostEdit, HostEdited, PersonHostAddition, Registry, System, SystemAddition, SystemEdit};
 use partnerit_kb_tools::{sources::host_part, FarEnd, Settings, SettingsTarget};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -220,6 +220,11 @@ pub fn system_update(s: &Stores<'_>, system: &str, name: Option<String>, prefix:
     let before = system_of(s.registry, system)?;
     let prefix = prefix.map(|p| p.trim().to_string()).filter(|p| *p != before.prefix);
     if let Some(p) = &prefix {
+        // As for a new system, also while the general issue database does not exist yet. Not in the registry's own edit: that
+        // also puts a prefix back when the issues could not follow.
+        if *p == GENERAL_PREFIX {
+            return Err(registry_error(Error::ReservedPrefix(p.clone())));
+        }
         let info = system_edit_info(s, system)?;
         if !info.prefix_editable {
             return Err(ApiError::with("system_prefix_fixed", json!({ "reason": info.prefix_reason, "issues_prefix": info.issues_prefix })));
@@ -472,11 +477,21 @@ pub(crate) async fn with<T: Send + 'static>(services: &Arc<Services>, f: impl Fn
 /// The change is stored: a log that cannot be written must not turn it into an error for the person. Then the windows
 /// are told to read their lists again.
 pub(crate) fn note_change(services: &Services, running: &Running, s: &Stores<'_>, kind: &str, system: Option<&str>, host: Option<&str>, data: Value) {
+    record(services, running, kind, system, host, data);
+    announce(services, s.kb);
+}
+
+/// The audit record of a change the person made.
+pub(crate) fn record(services: &Services, running: &Running, kind: &str, system: Option<&str>, host: Option<&str>, data: Value) {
     let ctx = Context { user_id: Some(services.user_label()), system_id: system.map(str::to_string), host_id: host.map(str::to_string), ..Context::default() };
     if let Err(e) = running.audit().append(&ctx, Event::Unknown { kind: kind.into(), data }) {
         eprintln!("[PartnerIT] the record {kind} could not be written to the audit log: {e}");
     }
-    crate::kb_view::send(&**services.ui(), crate::kb_view::Changed { kb_seq: s.kb.map_or(0, Kb::last_change), facts: true, settings: true, ..Default::default() });
+}
+
+/// Tells the windows to read their lists again.
+pub(crate) fn announce(services: &Services, kb: Option<&Kb>) {
+    crate::kb_view::send(&**services.ui(), crate::kb_view::Changed { kb_seq: kb.map_or(0, Kb::last_change), facts: true, settings: true, ..Default::default() });
 }
 
 /// `{changed:[field], before:{…}, …new values}` of the pairs that differ.
@@ -495,11 +510,11 @@ fn edits(pairs: &[(&str, Value, Value)]) -> Option<Value> {
     Some(Value::Object(out))
 }
 
-fn system_edits(a: &System, b: &System) -> Option<Value> {
+pub(crate) fn system_edits(a: &System, b: &System) -> Option<Value> {
     edits(&[("name", json!(a.name), json!(b.name)), ("prefix", json!(a.prefix), json!(b.prefix)), ("areas", json!(a.areas), json!(b.areas))])
 }
 
-fn host_edits(a: &Host, b: &Host) -> Option<Value> {
+pub(crate) fn host_edits(a: &Host, b: &Host) -> Option<Value> {
     let address = |h: &Host| json!(h.addresses.first().map(|x| &x.address));
     edits(&[
         ("name", json!(a.given_name), json!(b.given_name)),
@@ -712,7 +727,9 @@ mod tests {
         let update = |prefix: &str| system_update(&f.stores(), &shop.id, None, Some(prefix.into()), None);
         assert!(system_edit_info(&f.stores(), &shop.id).unwrap().prefix_editable);
         update("web").unwrap();
-        // Another database has the prefix: the system could never get its own.
+        // Another database has the prefix: the system could never get its own. Also before that database exists.
+        assert_eq!(code(update("general")).0, "registry_prefix_taken");
+        assert_eq!(code(system_add(&f.stores(), "General", "general", &[], true, BY)).0, "registry_prefix_taken");
         f.beads.as_ref().unwrap().database(BeadsTarget::General, "general").unwrap().ensure_created().unwrap();
         assert_eq!(code(update("general")).0, "registry_prefix_taken");
 

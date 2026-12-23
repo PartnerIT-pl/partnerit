@@ -233,6 +233,8 @@ async fn refusals_name_the_candidates_and_leave_nothing_behind() {
     assert!(text.contains("shop") && text.contains("another_system"), "{text}");
     let text = w.refused("kb_add_system", json!({"name": "Billing", "prefix": "shop", "why": HOW}), "prefix_taken").await;
     assert!(text.contains("Web shop"), "{text}");
+    let text = w.refused("kb_add_system", json!({"name": "General", "prefix": "general", "why": HOW}), "prefix_taken").await;
+    assert!(text.contains("belong to no system") && text.contains("another prefix"), "{text}");
     w.refused("kb_add_system", json!({"name": "Billing", "prefix": "Bad prefix", "why": HOW}), "invalid_argument").await;
     w.ok("kb_add_system", json!({"name": "Web-Shop", "prefix": "webs", "why": HOW, "another_system": true})).await;
 

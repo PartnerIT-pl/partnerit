@@ -58,7 +58,7 @@
 //! - `registry_target_scope_set {recordId, systemId, scope}` → `TargetRow`. Replaces the scope, also with a narrower one; only
 //!   the person may. Errors as for placing, and `target_not_placed` (the record is not in the system).
 //! - `registry_target_unplace {recordId, systemId}` → `TargetRow`. The scope and the mark of the placement end with it. Error
-//!   `target_not_placed`. (`registry_host_unassign` also does it, without an audit record.)
+//!   `target_not_placed`. (`registry_host_unassign` also does it, with the same audit record.)
 //! - `registry_target_production_set {recordId, systemId?, production}` → `TargetRow`. `production: true` sets the mark of the
 //!   record (no `systemId`) or of the placement; it also confirms a suggestion. `false` removes the mark or the suggestion, and a
 //!   removed suggestion does not come back for the same name. A suggestion alone changes nothing anywhere. Error
@@ -292,12 +292,12 @@ mod tests {
             other => panic!("{other:?}"),
         };
         for record in [&cluster, &account] {
-            let e = crate::registry::host_assign(&registry, None, &record.id, &system.id).unwrap_err();
+            let e = crate::registry::host_assign(&registry, None, &record.id, &system.id, &|_, _, _, _| {}).unwrap_err();
             assert_eq!(e.code, "registry_scope_required");
             assert!(registry.host(&record.id).unwrap().systems.is_empty(), "nothing was placed");
         }
         // The same call for a name that makes a system for a cluster is refused as well, before the system exists.
-        assert_eq!(crate::registry::system_create(&registry, None, &cluster.id, "New", "new1", &[], "alice.example").unwrap_err().code, "registry_scope_required");
+        assert_eq!(crate::registry::system_create(&registry, None, &cluster.id, "New", "new1", &[], "alice.example", &|_, _, _, _| {}).unwrap_err().code, "registry_scope_required");
     }
 
     #[test]

@@ -54,6 +54,8 @@ pub mod ssh_person;
 pub mod sync;
 pub mod terminals;
 #[cfg(all(test, unix))]
+mod registry_audit_tests;
+#[cfg(all(test, unix))]
 mod tool_reach_tests;
 pub mod tools_status;
 pub mod ui;

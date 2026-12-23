@@ -224,7 +224,10 @@ fn analyse(s: &Stores<'_>, m: &Move) -> Result<Analysis, ApiError> {
     if prefix_used_by.is_some() {
         problems.push("prefix_used");
     }
-    if !to_exists {
+    // Before anything is copied: the registry would refuse it only after the issues were.
+    if !to_exists && to_prefix == partnerit_feed::partnerit_systems::GENERAL_PREFIX {
+        problems.push("prefix_unavailable");
+    } else if !to_exists {
         if let (Some(b), Ok(t)) = (s.beads, BeadsTarget::system(&to_id)) {
             if b.prefix_available(&t, &to_prefix).is_err() && !problems.contains(&"prefix_used") {
                 problems.push("prefix_unavailable");
@@ -587,6 +590,9 @@ mod tests {
         let w = world();
         let s = w.f.stores();
         let new = NewSystem { name: "Alder".into(), prefix: "alder".into(), areas: vec![], workspace: Some(w.w2.clone()) };
+        // The prefix of the general issues is refused before anything is copied, whether or not their database exists.
+        let general = mv(&w.a, &[&w.h1, &w.h2], None, Some(NewSystem { prefix: "general".into(), ..new.clone() }));
+        assert_eq!(perform(&s, BY, &general).unwrap_err().data["problems"], json!(["prefix_unavailable"]));
         let m = mv(&w.a, &[&w.h1, &w.h2], None, Some(new));
         let a = analyse(&s, &m).unwrap();
         assert!(a.problems.is_empty(), "{:?}", a.problems);
