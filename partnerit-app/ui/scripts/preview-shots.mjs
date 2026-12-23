@@ -9,7 +9,7 @@
 //   commas, --keys the groups of keyboard checks whose title does; a text that matches no group is a failure)
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --readme [--only <substring>]
 //   (takes the pictures of the README again, README_PICTURES below, light and dark, straight into branding/)
-//   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --eval '<query>' '<expression>' [--width N] [--height N] [--scale N] [--dark] [--forced] [--shot <name>]
+//   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --eval '<query>' '<expression>' [--width N] [--height N] [--scale N] [--dark] [--forced] [--scrollbars] [--shot <name>]
 // Writes PNG files to partnerit-app/tmp/ui-preview/ (git-ignored).
 //
 // Every screenshot is followed by a layout check of the same page (`LINT` lines): a control outside the window or
@@ -93,7 +93,8 @@ const chrome = spawn(
     '--disable-gpu',
     // The terminal's WebGL renderer, drawn by the processor (terminal-session.ts).
     '--enable-unsafe-swiftshader',
-    '--hide-scrollbars',
+    // --scrollbars: drawn, as in the window, to look at them.
+    ...(args.includes('--scrollbars') ? [] : ['--hide-scrollbars']),
     '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
     '--proxy-server=127.0.0.1:9',
     '--proxy-bypass-list=127.0.0.1',
@@ -5387,6 +5388,25 @@ async function keyChecks(mode, extra) {
     const sent = await call('user_web_open')
     ok(sent?.kubernetes?.context === 'prod-eu' && sent.kubernetes.namespace === 'monitoring' && sent.kubernetes.service === 'grafana' && sent.kubernetes.port === 3000 && !sent.via && !sent.awsSsm, 'the command names the forward the person chose and nothing else', JSON.stringify(sent))
 
+    // At 800 x 600 with 200 % text (job-c14i): choosing a way brings its first field in view over the docked buttons, and
+    // the ways stay in view with the keyboard; the dialog that scrolls has a scrollbar of its own.
+    await setup({ width: 800, height: 600, scale: 2 })
+    for (const lang of ['', '&lang=pl']) for (const w of ['kubernetes', 'aws_ssm', 'gcp_iap', 'azure_bastion']) {
+      await open(`connectaddr=192.0.2.60&connectproto=web${lang}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=web-way-choice]')`)
+      await evaluate(`(() => { const i = document.querySelector('[data-testid=web-way-choice][data-way=${w}] input'); i.focus(); i.click() })()`)
+      await sleep(200)
+      const seen = await evaluate(`(() => {
+        const box = (e) => e.getBoundingClientRect()
+        const body = document.querySelector('.connect-dialog')
+        const over = box(body.querySelector('.actions')).top
+        const field = document.querySelector('.web-way > .field, .web-way > .field-row > .field')
+        const legend = document.querySelector('.web-way legend')
+        return { choice: box(document.querySelector('.web-way input:checked')).bottom < over && box(legend).top >= box(body).top, field: box(field.querySelector('input')).top < over && box(field.querySelector('label')).bottom < over, bar: getComputedStyle(body, '::-webkit-scrollbar').width !== 'auto' && body.scrollWidth <= body.clientWidth }
+      })()`)
+      ok(Object.values(seen).every(Boolean), `${w}${lang}: in a small window the way chosen and its first field are in view`, JSON.stringify(seen))
+    }
+    await setup({})
     // An expired login: the command to run is shown with Copy, and the form keeps the way.
     await open(`connectaddr=192.0.2.60&connectproto=web&webway=azure_bastion&webwayfill=1&webfail=login_expired&connectgo=1${extra}`)
     await waitFor(`document.querySelector('[data-testid=connect-problem]')`)

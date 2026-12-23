@@ -1616,6 +1616,19 @@ details.kb-collector-groups > .kb-collectors {
   margin: 0;
 }
 
+/* A short window at large text: the parts of the form stand closer, and what the core runs for the way is said after its
+   fields, so the first field stands right under the way chosen (WebWayFields.vue brings both into view). */
+@media (max-height: 25em) {
+  .connect-dialog,
+  .connect-dialog :is(.connect-fields, .web-way) {
+    gap: var(--space-2);
+  }
+
+  .web-way-note {
+    order: 1;
+  }
+}
+
 .connect-url {
   display: flex;
   flex-wrap: wrap;

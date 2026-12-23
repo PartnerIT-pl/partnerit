@@ -46,6 +46,22 @@ function set(field: WayField, value: string): void {
 function choose(w: WebWay): void {
   update({ way: w })
   emit('edited', 'way')
+  requestAnimationFrame(reveal)
+}
+
+/** In a small window the fields of the way just chosen begin under the dialog's docked buttons, so nothing seemed to
+ *  happen (job-c14i). The dialog scrolls until the first of them is in view, and no further than the start of the ways:
+ *  the one chosen stays in view with the keyboard, and the arrow keys go on choosing. */
+const root = ref<HTMLElement | null>(null)
+function reveal(): void {
+  const body = root.value?.closest<HTMLElement>('.modal-body')
+  const first = root.value?.querySelector(':scope > .field, :scope > .field-row > .field')
+  const row = body?.querySelector(':scope > .actions')
+  if (!body || !first || !row || body.scrollHeight <= body.clientHeight) return
+  const gap = parseFloat(getComputedStyle(root.value!).rowGap) || 0
+  const hidden = first.getBoundingClientRect().bottom + gap - row.getBoundingClientRect().top
+  const most = root.value!.getBoundingClientRect().top - body.getBoundingClientRect().top - gap
+  if (hidden > 0 && most > 0) body.scrollTop += Math.min(hidden, most)
 }
 
 // ---- the bindings of the core, as suggestions
@@ -102,7 +118,7 @@ const portHint = computed(() => (port.value ? t('web.way.hint.port', { port: por
 </script>
 
 <template>
-  <div class="web-way" data-testid="web-way" :data-way="way">
+  <div ref="root" class="web-way" data-testid="web-way" :data-way="way">
     <fieldset class="choice-list web-way-choices">
       <legend>{{ t('web.way.legend') }}</legend>
       <label v-for="w in WEB_WAYS" :key="w" class="choice" data-testid="web-way-choice" :data-way="w">

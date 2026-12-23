@@ -916,6 +916,29 @@
   scroll-margin-block-end: 5rem;
 }
 
+/* A dialog that scrolls shows its scrollbar all the time, not only while it moves as WebKitGTK and macOS do: with a long
+   form in a small window it says how much there is and where one is (job-c14i). Only a bar the page draws itself stays,
+   and the standard properties would switch that off. High contrast keeps the system's bar. */
+@media (forced-colors: none) {
+  :root :is(.modal-body, .modal-scroll) {
+    scrollbar-color: auto;
+  }
+
+  :is(.modal-body, .modal-scroll)::-webkit-scrollbar {
+    inline-size: 0.5rem;
+    block-size: 0.5rem;
+  }
+
+  :is(.modal-body, .modal-scroll)::-webkit-scrollbar-thumb {
+    border-radius: var(--radius-sm);
+    background: var(--border-strong);
+  }
+
+  :is(.modal-body, .modal-scroll)::-webkit-scrollbar-track {
+    background: var(--surface-2);
+  }
+}
+
 /* There is more below (scroll-ends.ts): the content fades out at a line, on the docked row or, where a part scrolls by
    itself, on its own lower edge. The same sign as at the ends of the tab strip, plus the line, because the scrollbars
    of some systems show only while one scrolls. It takes no room, so nothing moves when it comes and goes. */
