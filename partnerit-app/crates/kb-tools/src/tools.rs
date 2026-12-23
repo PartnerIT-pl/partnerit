@@ -549,6 +549,10 @@ impl KnowledgeLayer {
                     None => None,
                     Some(n) => match self.find_session(&ctx.conversation, &view, Some(n), protocol_arg.as_deref().filter(|p| !matches!(*p, "local" | "other"))) {
                         Ok(s) => Some(s),
+                        // The person's own session: the agent is told so and how to ask for it, whatever else it gives (job-n6dy).
+                        Err(("person_session_open", why)) => return Err(fail("person_session_open", format!("{why} The fact was not stored. When you did not learn it in that session, repeat the call without `session`: name the `protocol` you did learn it over."))),
+                        // A name of two open sessions says nothing about where the fact came from.
+                        Err(("session_ambiguous", why)) => return Err(fail("session_ambiguous", why)),
                         // A session that ended still names where the fact came from, with the protocol the agent gives.
                         Err(_) if protocol_arg.is_some() => Some(SessionRef { protocol: "", name: n.to_string(), source: None }),
                         Err((code, why)) => return Err(fail(code, format!("{why} Give `protocol` as well to record a session that is no longer open."))),

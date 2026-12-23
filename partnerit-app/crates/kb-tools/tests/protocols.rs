@@ -277,6 +277,22 @@ async fn a_person_session_is_read_only_after_the_hand_over() {
     }
     assert!(systems.hosts().is_empty(), "a refused read records no host");
 
+    // A fact about a named host is refused as well when it names the person's session, also with a protocol (job-n6dy).
+    let known = systems.create_host(&partnerit_systems::Evidence::new("db.example.test", 22, Some("db"), vec![])).unwrap();
+    let fact = |session: &'static str, protocol: &'static str| {
+        let host = host.clone();
+        let args = json!({"host": known.id, "subject": "role", "value": "the database", "basis": "the desktop", "session": session, "protocol": protocol});
+        async move { host.call_tool_direct(&conv(75), CliKind::Claude, "kb_fact", args.as_object().cloned()).await }
+    };
+    for (session, protocol) in [("user-win-example", "rdp"), ("user-win-example", "other"), ("user-vnc-tunnel", "vnc")] {
+        let (text, err) = fact(session, protocol).await;
+        assert!(err && text.starts_with("person_session_open: ") && text.contains("session_request") && text.contains("not stored") && text.contains("without `session`"), "{text}");
+    }
+    assert!(kb.agent_facts(&known.id, &[]).is_empty() && fx.audit_records("kb_fact_added").is_empty(), "nothing was stored");
+    let (text, err) = fact("ai-ended", "rdp").await;
+    assert!(!err && text.contains("ai-ended"), "a session that ended still names the source: {text}");
+    systems.delete_host(&known.id, "alice.example").unwrap();
+
     // Handed to conversation 76: it reads, the others (75, 77) are still refused.
     rdp.person.lock().unwrap()[0].1 = Some(conv(76));
     let (text, err) = call(76, "user-win-example", "rdp").await;
