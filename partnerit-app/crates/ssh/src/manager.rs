@@ -183,10 +183,16 @@ impl Fail {
             TermError::Usage(_) => "usage",
             TermError::Protocol { .. } => "protocol_error",
             TermError::Locked { .. } => "locked",
+            TermError::InputHeld => "password_question_open",
             TermError::NotOwner { .. } => "not_owner",
             TermError::JobStartFailed { .. } => "job_start_failed",
         };
-        Fail::new(e.exit_code(), kind, e.to_string())
+        let f = Fail::new(e.exit_code(), kind, e.to_string());
+        match e {
+            // Waiting for the user, not a failure (job-mltw): a normal result whose first line says nothing was sent.
+            TermError::InputHeld => f.pending("NOT SENT — the user is answering a password question in this terminal.", None),
+            _ => f,
+        }
     }
 
     /// Marks the failure as a pending state (see [`Fail::pending`]).
@@ -591,6 +597,12 @@ fn su_prompt(line: &str) -> bool {
     Regex::new(r"(?i)(hasło|password)[^:]*:\s*$").unwrap().is_match(line)
 }
 
+/// What the screen shows and the row the cursor is in. Not the cursor's column: the blank after `Password:` may arrive
+/// after the prompt was recognised.
+fn prompt_place(s: &SshSession) -> (Vec<String>, u16) {
+    s.term.with_model(|m| (m.visible_lines().iter().map(|l| l.trim_end().to_string()).collect(), m.cursor().0))
+}
+
 fn su_failed(line: &str) -> bool {
     Regex::new(r"(?i)(^su: |Błąd uwierzytelniania|Authentication failure|incorrect password|niepoprawne hasło)").unwrap().is_match(line)
 }
@@ -857,7 +869,8 @@ impl SshManager {
     /// such operation. The lock is taken after `ensure_ready` (which may finish a login, which takes it itself) and
     /// is never taken again inside: the gate's measurement and directory reads only use the terminal's lock.
     ///
-    /// Not taken by plain `keys` and `send_raw` (no approval involved): they are the rescue tools of a hung command,
+    /// Not taken by plain `keys` and `send_raw` (no approval involved; `su` holds those back by itself while the user
+    /// answers its password question, `TermSession::hold_input`): they are the rescue tools of a hung command,
     /// which the original also ran without the pane's lock, and they must not wait for the very `run` they interrupt.
     /// Their records are never internal ([`crate::audit::AuditObserver`]); they are always counted. A plain one typed
     /// between the gate's check and the approved send is not caught (a known gap, accepted to keep the rescue tools
@@ -2165,6 +2178,8 @@ impl SshManager {
         let watch = self.watch(&s, who, SendKind::Keys, &text, approval);
         let r = async {
             self.refuse_if_paused(&s, who, "tmux_ssh_keys")?;
+            // At once, before the approval gate could wait for the operation that asks for the password.
+            s.term.refuse_if_held().map_err(|e| self.term_error(&s, e).with("session", json!(s.name())))?;
             let _t = self.lease(&s, who, Duration::from_secs(30))?;
             let op = self.gate_operation(&s, SendKind::Keys, &text, approval).await?;
             self.refuse_at_password_prompt(&s, SendKind::Keys, &watch)?;
@@ -2193,6 +2208,8 @@ impl SshManager {
         let watch = self.watch(&s, who, SendKind::Raw, text, approval);
         let r = async {
             self.refuse_if_paused(&s, who, "tmux_ssh_send_raw")?;
+            // At once, before the approval gate could wait for the operation that asks for the password.
+            s.term.refuse_if_held().map_err(|e| self.term_error(&s, e).with("session", json!(s.name())))?;
             let _t = self.lease(&s, who, Duration::from_secs(30))?;
             self.ensure_ready(&s).await?;
             let op = self.gate_operation(&s, SendKind::Raw, text, approval).await?;
@@ -2540,6 +2557,15 @@ impl SshManager {
         // The whole exchange, from the identity probe to the new shell's probe, is one operation (job-4lj.137): its
         // probes are marked internal, and `su` moves the count of sends.
         let _op = self.operation(&s).await?;
+        // Until this call returns no `keys` and no `send_raw` reach the terminal (job-hhrb): the person's password goes to
+        // whatever reads there, so nobody else may end `su` or put another prompt in its place. Taken before the first
+        // probe: what was typed earlier arrives before the probe, so once the probe's markers are back nothing of it is
+        // left. The person can still cancel in the password window, or pause the session and use the keyboard.
+        //
+        // This covers input through the application only. A program the session's account left running on the server can
+        // still write to the terminal or end `su`; `asked` below notices a prompt that was replaced, not one that a
+        // program with the account's rights imitates from the start.
+        let _hold = s.term.hold_input();
         // Who and where, from the remote shell itself.
         s.ctx.set_internal(true);
         let id = s.term.run(":", RunOptions::default()).await;
@@ -2620,6 +2646,8 @@ impl SshManager {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
 
+        let asked = prompt_place(&s);
+
         // 2) The window. A cancel (or no window) interrupts su.
         let text = format!(
             "Password of account {account} on server {host} (su - in session {}){}",
@@ -2657,13 +2685,17 @@ impl SshManager {
                 return Err(Fail::new(code::NOT_READY, "su_cancelled", "The password window was closed without a password: su was interrupted with C-c; nothing was typed."));
             }
         };
-        if !s.term.with_model(|m| su_prompt(&m.last_nonblank_line())) {
+        // The same prompt, not only a prompt: anything written since the question was asked means that another program
+        // may be the one that reads now (job-hhrb; the original looked at the last line only).
+        if !s.term.with_model(|m| su_prompt(&m.last_nonblank_line())) || prompt_place(&s) != asked {
             drop(pw);
+            let _ = send(b"\x03");
+            back_at_prompt("C-c").await;
             su_record("prompt_gone");
             return Err(Fail::new(
                 code::NOT_READY,
                 "su_failed",
-                format!("The password prompt disappeared before the password was typed (su timed out?); NOTHING was typed. Last line: {}", s.shown_last_line(&self.incidents, "message")),
+                format!("The password prompt disappeared or something else was written to the terminal before the password was typed (su timed out?); NOTHING was typed, and C-c was sent. Last line: {}", s.shown_last_line(&self.incidents, "message")),
             ));
         }
         // 3) Typed straight into the terminal: not through the agent, the observer, the audit log or a tool result;

@@ -26,7 +26,8 @@
 //!   one (the original only warned there, against its own rule);
 //! * `keys` and `send-raw` wait for the screen to change from what it showed before the input, not for any byte
 //!   of the stream, and a `send-raw` whose input the terminal has not shown yet holds back the next command (see
-//!   [`TermSession::send_raw`]; job-8vg.33).
+//!   [`TermSession::send_raw`]; job-8vg.33);
+//! * `keys` and `send-raw` are refused while a credential is being typed (see [`TermSession::hold_input`]; job-hhrb).
 
 use crate::detect::{classify_screen, ForegroundInfo, PaneReport, PaneState, PromptPatterns};
 use crate::error::{NoObserver, Observer, PreSendCheck, SendKind, SendRequest, SessionEvent, TermError, AllowAll};
@@ -214,6 +215,8 @@ pub struct TermSession {
     shared: Arc<Shared>,
     state: Mutex<State>,
     lock: tokio::sync::Mutex<()>,
+    /// Taken for every byte this session types: a check and the typing it allows are one step ([`InputGate`]).
+    input: Mutex<InputGate>,
     patterns: PromptPatterns,
     pub(crate) cfg: SessionConfig,
     pump: tokio::task::JoinHandle<()>,
@@ -232,8 +235,30 @@ impl Drop for TermSession {
 /// Holds the terminal's lock for one operation.
 pub(crate) struct Locked<'a>(#[allow(dead_code)] tokio::sync::MutexGuard<'a, ()>);
 
-/// The terminal's lock held by the layer above; see [`TermSession::exclusive`]. Released when dropped.
-pub struct Exclusive<'a>(#[allow(dead_code)] Locked<'a>);
+/// What decides, at the moment of typing, whether `keys` and `send-raw` may type.
+#[derive(Default)]
+struct InputGate {
+    /// How many [`InputHold`]s exist.
+    held: u32,
+}
+
+/// While it exists, `keys` and `send-raw` are refused with [`TermError::InputHeld`]; see [`TermSession::hold_input`].
+pub struct InputHold<'a>(&'a TermSession);
+
+impl Drop for InputHold<'_> {
+    fn drop(&mut self) {
+        self.0.input().held -= 1;
+    }
+}
+
+/// The terminal's lock held by the layer above, and with it every other input; see [`TermSession::exclusive`]. Released
+/// when dropped.
+pub struct Exclusive<'a> {
+    #[allow(dead_code)]
+    hold: InputHold<'a>,
+    #[allow(dead_code)]
+    lock: Locked<'a>,
+}
 
 fn utc_now() -> String {
     let s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -315,6 +340,7 @@ impl TermSession {
             shared,
             state: Mutex::new(State { dirty: None, shell: None, pending_raw: None }),
             lock: tokio::sync::Mutex::new(()),
+            input: Mutex::new(InputGate::default()),
             patterns,
             cfg,
             pump,
@@ -685,10 +711,53 @@ impl TermSession {
 
     /// Exclusive use of the terminal for a sequence the layer above types itself (the `su` password exchange of
     /// `cmd_su`, which the original ran under the panel's `flock`): holds the lock every typing operation of this
-    /// session takes, so no `run`, job command or probe interleaves with it. `keys` and `send_raw` do not take the
-    /// lock (as in the original), so they stay usable as rescue tools.
+    /// session takes, so no `run`, job command or probe interleaves with it, and holds back `keys` and `send_raw`
+    /// ([`TermSession::hold_input`]).
+    ///
+    /// Deliberate difference from the original (job-hhrb): there `keys` and `send-raw` stayed usable during the
+    /// exchange, so an agent's parallel call could end the program that asks for the password and put another prompt in
+    /// its place before the person had answered.
     pub async fn exclusive(&self) -> Result<Exclusive<'_>, TermError> {
-        Ok(Exclusive(self.lock().await?))
+        let lock = self.lock().await?;
+        Ok(Exclusive { hold: self.hold_input(), lock })
+    }
+
+    /// Refuses `keys` and `send_raw` of every caller while the returned value lives (a credential is about to be
+    /// typed). It waits for nothing: an input that was being typed is out when this returns, and later ones are refused
+    /// before a byte is sent, because the check and the send are one step.
+    ///
+    /// An exchange takes it before its first own command, not only with [`TermSession::exclusive`]: whatever `keys` or
+    /// `send_raw` typed earlier reaches the terminal before that command, so when the command's markers come back, a
+    /// shell has read all of it and no earlier input is still on its way to the prompt that asks for the credential.
+    ///
+    /// Not held back: the person, whose input does not go through this session (the window writes to the terminal
+    /// itself), and the holder's own bytes ([`TermSession::attached`]). An ordinary command that hangs does not hold the
+    /// input either, so `keys` and `send_raw` stay the rescue tools there.
+    pub fn hold_input(&self) -> InputHold<'_> {
+        self.input().held += 1;
+        InputHold(self)
+    }
+
+    /// Whether `keys` and `send_raw` are refused now.
+    pub fn input_held(&self) -> bool {
+        self.input().held > 0
+    }
+
+    /// The refusal of [`TermSession::hold_input`], for a caller that wants it before its own checks.
+    pub fn refuse_if_held(&self) -> Result<(), TermError> {
+        self.refuse_held(&self.input())
+    }
+
+    fn refuse_held(&self, gate: &InputGate) -> Result<(), TermError> {
+        if gate.held == 0 {
+            return Ok(());
+        }
+        self.cfg.observer.event(&SessionEvent::Refused { reason: "the terminal is held for a password the user types" });
+        Err(TermError::InputHeld)
+    }
+
+    fn input(&self) -> std::sync::MutexGuard<'_, InputGate> {
+        self.input.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Forgets the detected shell: the next command detects it again and silences its history. For a new shell in the
@@ -765,17 +834,22 @@ impl TermSession {
 
     /// Port of `cmd_keys`: named keys (`C-c`, `q`, `Enter`, ...), then the screen. The rescue tool: it does not
     /// check the prompt and does not take the lock, and it lifts the dirty mark once the terminal is back at a
-    /// shell prompt.
+    /// shell prompt. Refused while a credential is being typed ([`TermSession::hold_input`]).
     pub async fn keys<S: AsRef<str>>(&self, names: &[S], baseline: Option<Baseline>) -> Result<InputOutput, TermError> {
         if names.is_empty() {
             return Err(TermError::Usage("`keys` is empty: at least one key is needed (for example C-c, q, Enter). Nothing was sent. Give the keys to press.".into()));
         }
         let text = names.iter().map(|s| s.as_ref()).collect::<Vec<_>>().join(" ");
-        self.check_send(SendKind::Keys, &text, false)?;
         self.require_live().await?;
-        self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Keys, text: &text });
-        let (bytes, before) = self.with_model(|m| (keys_bytes(names, m.application_cursor()), Snapshot::of(m)));
-        self.attached.send_input(&bytes).map_err(|e| TermError::TerminalGone { reason: e.to_string() })?;
+        let before = {
+            let gate = self.input();
+            self.refuse_held(&gate)?;
+            self.check_send(SendKind::Keys, &text, false)?;
+            self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Keys, text: &text });
+            let (bytes, before) = self.with_model(|m| (keys_bytes(names, m.application_cursor()), Snapshot::of(m)));
+            self.attached.send_input(&bytes).map_err(|e| TermError::TerminalGone { reason: e.to_string() })?;
+            before
+        };
         Ok(self.after_input(&before, self.cfg.keys_wait, 15, baseline).await)
     }
 
@@ -790,14 +864,19 @@ impl TermSession {
     /// (job-8vg.33). `keys` is not remembered that way: `C-u` at an empty prompt changes nothing on the screen and is
     /// the documented way to lift the dirty mark before the next command.
     pub async fn send_raw(&self, text: &str, baseline: Option<Baseline>) -> Result<InputOutput, TermError> {
-        self.check_send(SendKind::Raw, text, false)?;
         self.require_live().await?;
-        self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Raw, text });
-        let mut bytes = text.as_bytes().to_vec();
-        bytes.push(b'\r');
-        let before = self.with_model(Snapshot::of);
-        self.state.lock().unwrap().pending_raw = Some(before.clone());
-        self.attached.send_input(&bytes).map_err(|e| TermError::TerminalGone { reason: e.to_string() })?;
+        let before = {
+            let gate = self.input();
+            self.refuse_held(&gate)?;
+            self.check_send(SendKind::Raw, text, false)?;
+            self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Raw, text });
+            let mut bytes = text.as_bytes().to_vec();
+            bytes.push(b'\r');
+            let before = self.with_model(Snapshot::of);
+            self.state.lock().unwrap().pending_raw = Some(before.clone());
+            self.attached.send_input(&bytes).map_err(|e| TermError::TerminalGone { reason: e.to_string() })?;
+            before
+        };
         Ok(self.after_input(&before, self.cfg.raw_wait, 20, baseline).await)
     }
 }

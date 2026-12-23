@@ -650,3 +650,52 @@ async fn raw_input_not_yet_shown_holds_back_the_next_command() {
     drop(s);
     fx.finish().await;
 }
+
+/// job-hhrb: while the layer above has a credential typed, `keys` and `send_raw` type nothing; a hung command does not
+/// hold them back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_credential_exchange_holds_back_every_other_input() {
+    let fx = Fx::new().await;
+    let s = std::sync::Arc::new(fx.session(BASH, Some("$ "), test_config()).await);
+    run(&s, "true").await;
+
+    let refused = |e: TermError| {
+        assert!(matches!(e, TermError::InputHeld), "{e}");
+        assert_eq!(e.exit_code(), exit_code::LOCKED);
+        assert!(e.to_string().contains("NOTHING was sent"), "{e}");
+    };
+    let ex = s.exclusive().await.unwrap();
+    s.attached().send_input(b"read -rsp 'Password: ' p; echo \"[$p]\"\r").unwrap();
+    assert!(wait_for(Duration::from_secs(5), || (s.pane_state().last_line == "Password: ").then_some(())).await.is_some());
+    for k in ["C-c", "C-d", "Enter", "x"] {
+        refused(s.keys(&[k], None).await.unwrap_err());
+    }
+    refused(s.send_raw("not-the-password", None).await.unwrap_err());
+    // The holder's own bytes arrive, alone.
+    s.attached().send_input(b"visibly-fake\r").unwrap();
+    assert!(wait_for(Duration::from_secs(5), || s.capture(5, None).unwrap().contains("[visibly-fake]").then_some(())).await.is_some());
+    drop(ex);
+    assert!(!s.input_held());
+
+    // The hold alone leaves the session's own exchanges alone.
+    let hold = s.hold_input();
+    refused(s.keys(&["C-c"], None).await.unwrap_err());
+    assert_eq!(run(&s, "echo mine").await.output, "mine\n");
+    drop(hold);
+
+    // The rescue of a hung command, while its `run` still waits and holds the terminal's lock.
+    let hung = tokio::spawn({
+        let s = s.clone();
+        async move { s.run("sleep 30; echo late", RunOptions { timeout: Some(Duration::from_secs(20)), force: false }).await }
+    });
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let t0 = std::time::Instant::now();
+    s.keys(&["C-c"], None).await.unwrap();
+    assert!(wait_for(Duration::from_secs(5), || (s.pane_state().state == PaneState::Free).then_some(())).await.is_some());
+    assert!(t0.elapsed() < Duration::from_secs(6));
+    hung.abort();
+    let _ = hung.await;
+    assert_eq!(run(&s, "echo after").await.output, "after\n");
+    drop(s);
+    fx.finish().await;
+}

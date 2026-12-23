@@ -649,3 +649,65 @@ async fn right_hand_prompt_login_run_and_su() {
     drop(m);
     fx.finish_checked(ALL_SECRETS).await;
 }
+
+/// job-hhrb: from the start of `su` to its result nothing an agent sends with `keys` or `send_raw` reaches the terminal, so
+/// the program that asked for the password is the one that gets it. The person's cancel works, and afterwards the tools
+/// work again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_else_is_typed_while_su_waits_for_the_password() {
+    let test = "nothing_else_is_typed_while_su_waits";
+    let Some(sshd) = Sshd::start_auth(test, &[]) else { return };
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |s| opts(s, &[("StrictHostKeyChecking", "no")])).await;
+    let m: Arc<partnerit_ssh::SshManager> = fx.mgr().clone();
+    let c = conv(1);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    m.connect(&c, target("tester", sshd.port), None, false, None).await.unwrap();
+
+    for (answer, cancelled) in [(Answer::Late(Duration::from_secs(4), ROOT_PASSWORD), false), (Answer::Late(Duration::from_secs(4), ""), true)] {
+        let asked = script.kinds().len();
+        script.push(PromptKind::SuPassword, answer);
+        let su = tokio::spawn({
+            let (m, c) = (m.clone(), c.clone());
+            async move { m.su(&c, None, "root", Some("test"), None).await }
+        });
+        while script.kinds().len() == asked {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let t0 = Instant::now();
+        for k in ["C-c", "Enter", "q"] {
+            let f = err_of(m.keys(&c, None, &[k.to_string()], None).await, "password_question_open");
+            let headline = &f.pending.as_ref().expect("a normal answer, not an error").headline;
+            assert!(headline.starts_with("NOT SENT"), "{headline}");
+            assert!(f.message.contains("NOTHING was sent"), "{}", f.message);
+        }
+        err_of(m.send_raw(&c, None, "printf 'Password: '; read -r p; echo \"got $p\"", None).await, "password_question_open");
+        // Also what would first wait for an approval: refused at once, not after the exchange.
+        err_of(m.send_raw(&c, None, "rm -rf /tmp/partnerit-nothing", None).await, "password_question_open");
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+        // Reading works.
+        assert!(m.capture(&c, None, 5).await.unwrap()["screen"].as_str().unwrap().contains("Password:"));
+        if cancelled {
+            err_of(su.await.unwrap(), "su_cancelled");
+        } else {
+            let v = su.await.unwrap().unwrap();
+            assert_eq!(s(&v, "su"), "OK", "{v}");
+            m.send_raw(&c, None, "exit", None).await.unwrap();
+        }
+        assert_eq!(s(&m.run(&c, None, "id -un", None, None).await.unwrap(), "output").trim(), "tester");
+        m.keys(&c, None, &["C-u".to_string()], None).await.unwrap();
+    }
+    let sent = fx.audit_records("ssh_command_sent");
+    assert!(!sent.iter().any(|r| r.to_string().contains("read -r p")), "{sent:?}");
+
+    // A program the account left on the server replaces the prompt while the person answers: the password is not typed.
+    m.run(&c, None, "(sleep 6; pkill -x su; sleep 0.5; printf 'Password: ' > /dev/tty) >/dev/null 2>&1 &", None, None).await.unwrap();
+    script.push(PromptKind::SuPassword, Answer::Late(Duration::from_secs(9), ROOT_PASSWORD));
+    let f = err_of(m.su(&c, None, "root", None, None).await, "su_failed");
+    assert!(f.message.contains("NOTHING was typed"), "{}", f.message);
+    assert_eq!(s(&m.run(&c, None, "id -un", None, None).await.unwrap(), "output").trim(), "tester");
+
+    m.disconnect(&c, None).await.unwrap();
+    drop(m);
+    fx.finish_checked(ALL_SECRETS).await;
+}

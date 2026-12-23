@@ -69,6 +69,11 @@ pub enum TermError {
     #[error("ERROR: could not take the terminal's lock within {secs} s: another operation on this terminal (for example a follow or a long command) holds it, and only one operation at a time may type into a terminal. Nothing was sent. Check the jobs, wait a moment and call again.")]
     Locked { secs: u64 },
 
+    /// `keys` or `send-raw` while the layer above holds the terminal for a credential the person types
+    /// ([`crate::TermSession::hold_input`]).
+    #[error("REFUSED: this terminal is held while the user answers a password question in the application, so nothing else may be typed into it. NOTHING was sent. The user can answer or cancel the question; when the call that asked for the password has returned, call again. Reading the screen (capture, status) still works.")]
+    InputHeld,
+
     #[error("Job {job} does not belong to this conversation (or does not exist); refusing. Jobs of other conversations are invisible to this one: their results must not reach its context. Nothing was done; list your own jobs with tmux_ssh_jobs.")]
     NotOwner { job: String },
 
@@ -86,7 +91,7 @@ impl TermError {
             TermError::Blocked { .. } => BLOCKED,
             TermError::Usage(_) => USAGE,
             TermError::Protocol { .. } => PROTOCOL,
-            TermError::Locked { .. } => LOCKED,
+            TermError::Locked { .. } | TermError::InputHeld => LOCKED,
             TermError::NotOwner { .. } => NOT_OWNER,
             TermError::JobStartFailed { .. } => JOB_START_FAILED,
         }
