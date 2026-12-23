@@ -88,7 +88,7 @@ export function kindText(t: T, kind: string | undefined, provider: Provider | nu
 }
 /** The provider's name, for the texts that say whom PartnerIT contacts. */
 export const cloudName = (t: T, provider: Provider | null | undefined) => t(`targets.cloud.${provider ?? 'aws'}`)
-/** The text key's suffix of a record: `cluster`, `account` (AWS), `azure` or `gcp`. */
+/** The text key's suffix of a record: `cluster`, `account` (AWS), `azure` (a subscription) or `gcp` (a project). */
 export const textOf = (row: Pick<TargetRow, 'kind' | 'provider'>) => (row.kind === 'cluster' ? 'cluster' : row.provider === 'azure' || row.provider === 'gcp' ? row.provider : 'account')
 export const freeCount = () => (targets.view?.contexts_free.length ?? 0) + (targets.view?.profiles_free.length ?? 0)
 
@@ -258,13 +258,13 @@ export function loginCommand(way: Way, provider: Provider | null = null): string
 
 /** What the person does about the state of a way; empty while it works, or before the first check. */
 export function wayHint(t: T, way: Way, provider: Provider | null = null): string {
-  const of = way.context ? 'cluster' : 'account'
+  const of = textOf({ kind: way.context ? 'cluster' : 'cloud_account', provider })
   switch (way.meaning) {
     case 'needs_login':
     case 'needs_person':
       return t(`targets.way.hint.${way.meaning}`)
     case 'not_reached':
-      return t(`targets.way.hint.not_reached.${of}`, { cloud: cloudName(t, provider) })
+      return t(`targets.way.hint.not_reached.${way.context ? 'cluster' : 'account'}`, { cloud: cloudName(t, provider) })
     case 'tool_missing':
       return t('targets.way.hint.tool_missing', { tool: way.context ? 'kubectl' : PROVIDER_TOOL[provider ?? 'aws'] })
     case 'do_not_use':

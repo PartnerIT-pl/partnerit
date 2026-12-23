@@ -20,7 +20,9 @@
 //   targets=on|empty|none|fail  the fixtures; nothing is linked and nothing found; this core has no kubectl and no aws (as
 //                               without the parameter); the list cannot be read (registry_unavailable)
 //   targetsel=prod-eu|staging-eu|shop-aws|shop-azure|lab-gcp|archive-eu   the page of that record shown (with view=kb)
-//   targetstate=<state>         the state of the context prod-eu at its last check (login_expired, needs_person, ...)
+//   targetstate=<state>         the state of the first way of the record shown, else of prod-eu, at its last check
+//                               (login_expired, needs_person, moved, ambiguous, ...)
+//   targetways=elsewhere        the record shown is reached by another core only
 //   targetdo=check|collect|commands|link|link-question|link-answered|link-add|link-errors|link-refused|link-again|place|scope|scope-account|
 //            scope-bad (with targetsel=shop-azure: a resource group that breaks the rule typed, then Save)|
 //            unplace|unlink|delete|delete-typed|production|toast   what is pressed then, see `scenario`
@@ -163,8 +165,10 @@ export function targetsPreview(q: URLSearchParams) {
   const question = q.get('targetq')
   const refusal = q.get('targeterr')
   let rows: TargetRow[] = mode === 'empty' || mode === 'none' ? [] : fixtures()
+  const shown = SEL[q.get('targetsel') ?? ''] ?? PROD_EU
   const asked = q.get('targetstate') as WayState | null
-  if (asked) rows = rows.map((r) => (r.record_id === PROD_EU ? { ...r, ways: r.ways.map((w) => withState(w, asked)) } : r))
+  if (asked) rows = rows.map((r) => (r.record_id === shown ? { ...r, ways: r.ways.map((w) => withState(w, asked)) } : r))
+  if (q.get('targetways') === 'elsewhere') rows = rows.map((r) => (r.record_id === shown ? { ...r, ways: [], other_cores: r.ways.map((w) => ({ core: 'demo@jump.example.test (core-00000000000000000000000000000009)', config: w.config, context: w.context, profile: w.profile, region: w.region, state: 'ok', meaning: 'usable', verified_at: ago(2800) })) } : r))
   let freeContexts = mode === 'empty' || mode === 'none' ? [] : structuredClone(FREE_CONTEXTS)
   let freeProfiles = mode === 'empty' || mode === 'none' ? [] : structuredClone(FREE_PROFILES)
   let created = 0
@@ -283,6 +287,7 @@ export function targetsPreview(q: URLSearchParams) {
       collectors: row.kind === 'cluster'
         ? [ran('k8s.identity', { unchanged: 3 }), ran('k8s.workloads', { added: 3, superseded: 1, unchanged: 37 }), { ...ran('k8s.gitops', {}), status: 'failed', complete: false, reason: 'not readable' }, { ...ran('k8s.entry', {}), status: 'skipped' }]
         : [ran('aws.identity', { unchanged: 2 }), ran('aws.eks', { added: 1 })],
+      ...(row.kind === 'cluster' ? {} : { clusters_linked: 1 }),
       commands: row.ways.slice(0, 1).flatMap((w) => [{ command: `${w.command} ${w.context ? 'version -o json' : 'sts get-caller-identity'}`, outcome: 'ok', seconds: 0.4 }, { command: `${w.command} ${w.context ? 'get deployments,statefulsets -A -o name' : 'eks list-clusters'}`, outcome: 'ok', seconds: 0.5 }]),
     }
   }

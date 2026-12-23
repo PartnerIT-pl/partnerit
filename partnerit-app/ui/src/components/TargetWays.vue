@@ -14,7 +14,7 @@ import { kb } from '../kb'
 import { openKbDialog } from '../kb-dialogs'
 import { kbErrorText, when } from '../kb-text'
 import { app } from '../state'
-import { checkTarget, cloudName, loginCommand, meaningOf, providerOf, targets, unlinkWay, WAY_ICON, WAY_TONE, wayHint } from '../targets'
+import { checkTarget, cloudName, loginCommand, meaningOf, providerOf, targets, textOf, unlinkWay, WAY_ICON, WAY_TONE, wayHint } from '../targets'
 import type { TargetRow, Way } from '../targets-api'
 import CopyCommand from './ui/CopyCommand.vue'
 import Icon from './ui/Icon.vue'
@@ -23,7 +23,8 @@ import StatusBadge from './ui/StatusBadge.vue'
 
 const props = defineProps<{ target: TargetRow }>()
 const { t, te } = useI18n()
-const of = computed(() => (props.target.kind === 'cluster' ? 'cluster' : 'account'))
+/** What the texts call the record: a cluster, an account, a subscription or a project. */
+const of = computed(() => textOf(props.target))
 /** A cloud account's provider (AWS, Azure, Google Cloud): whom a check contacts and what its login is called. */
 const provider = computed(() => (props.target.kind === 'cluster' ? null : providerOf(props.target)))
 const cloud = computed(() => ({ cloud: cloudName(t, provider.value) }))
@@ -75,7 +76,7 @@ const gone = (w: { binding: string; context: string | null; profile: string | nu
         <Icon name="refresh" />{{ t(checking ? 'targets.ways.checking' : 'targets.ways.check') }}
       </button>
     </div>
-    <p v-if="target.ways.length" id="target-ways-hint" class="field-hint" data-testid="target-ways-hint">{{ t(target.collection_disabled ? `targets.collect.off.${of}` : `targets.ways.hint.${of}`, cloud) }}</p>
+    <p v-if="target.ways.length" id="target-ways-hint" class="field-hint" data-testid="target-ways-hint">{{ t(target.collection_disabled ? `targets.collect.off.${of}` : `targets.ways.hint.${target.kind === 'cluster' ? 'cluster' : 'account'}`, cloud) }}</p>
     <p v-else-if="target.other_cores.length" class="field-hint" data-testid="target-ways-elsewhere">{{ t(`targets.ways.elsewhere.${of}`, cloud) }}</p>
     <p v-else class="field-hint" data-testid="target-ways-none">{{ t(`targets.ways.none.${of}`, cloud) }}</p>
 

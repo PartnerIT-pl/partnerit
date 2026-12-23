@@ -4227,11 +4227,15 @@
       },
       "elsewhere": {
         "cluster": "No context of this core leads to this cluster. Only the cores below reach it.",
-        "account": "No login of this core leads to this account. Only the cores below reach it."
+        "account": "No login of this core leads to this account. Only the cores below reach it.",
+        "azure": "No login of this core leads to this subscription. Only the cores below reach it.",
+        "gcp": "No login of this core leads to this project. Only the cores below reach it."
       },
       "none": {
         "cluster": "No context of this core leads to this cluster. When kubectl on this core has one, link it from “Not linked yet” in the list.",
-        "account": "No login of this core leads to this account. When the {cloud} configuration of this core has one, link it from “Not linked yet” in the list."
+        "account": "No login of this core leads to this account. When the {cloud} configuration of this core has one, link it from “Not linked yet” in the list.",
+        "azure": "No login of this core leads to this subscription. When the {cloud} configuration of this core has one, link it from “Not linked yet” in the list.",
+        "gcp": "No login of this core leads to this project. When the {cloud} configuration of this core has one, link it from “Not linked yet” in the list."
       }
     },
     "other": {
@@ -4272,11 +4276,15 @@
         "tool_missing": "{tool} is missing on this core. Install it there, then check again.",
         "moved": {
           "cluster": "The file now names another server than the one that was checked, so this may be another cluster. A check asks the cluster who it is.",
-          "account": "The profile now leads to another account than the one that was checked."
+          "account": "The profile now leads to another account than the one that was checked.",
+          "azure": "This login now leads to another subscription than the one that was checked.",
+          "gcp": "This login now leads to another project than the one that was checked."
         },
         "ambiguous": {
           "cluster": "PartnerIT cannot tell whether this is still the same cluster: it was rebuilt, restored from a copy, or its address went to another one.",
-          "account": "PartnerIT cannot tell whether this is still the same account."
+          "account": "PartnerIT cannot tell whether this is still the same account.",
+          "azure": "PartnerIT cannot tell whether this is still the same subscription.",
+          "gcp": "PartnerIT cannot tell whether this is still the same project."
         },
         "failed": "The last check failed. Check again to read why."
       },
@@ -4287,7 +4295,9 @@
       "one": "{name}: {state}.",
       "ok": {
         "cluster": "{name} answered, and it is the same cluster.",
-        "account": "{name} answered, and it is the same account."
+        "account": "{name} answered, and it is the same account.",
+        "azure": "{name} answered, and it is the same subscription.",
+        "gcp": "{name} answered, and it is the same project."
       },
       "collection_disabled": "Nothing was contacted: collection is switched off for {name}. Switch it on under “Manage”.",
       "no_way_in": "Nothing was contacted: no context or profile of this core leads to {name}."
@@ -4388,7 +4398,9 @@
       },
       "off": {
         "cluster": "Collection is switched off for this cluster, so PartnerIT does not contact it. Switch it on under “Manage”.",
-        "account": "Collection is switched off for this account, so PartnerIT does not contact {cloud} for it. Switch it on under “Manage”."
+        "account": "Collection is switched off for this account, so PartnerIT does not contact {cloud} for it. Switch it on under “Manage”.",
+        "azure": "Collection is switched off for this subscription, so PartnerIT does not contact {cloud} for it. Switch it on under “Manage”.",
+        "gcp": "Collection is switched off for this project, so PartnerIT does not contact {cloud} for it. Switch it on under “Manage”."
       },
       "last": "Last collected {time}.",
       "never": "Nothing was collected yet.",
@@ -4399,7 +4411,11 @@
         "disabled": "Nothing was contacted: collection is switched off.",
         "not_collected": "Nothing was collected."
       },
-      "clustersLinked": "Clusters of this account linked: {n}.",
+      "clustersLinked": {
+        "account": "Clusters of this account linked: {n}.",
+        "azure": "Clusters of this subscription linked: {n}.",
+        "gcp": "Clusters of this project linked: {n}."
+      },
       "status": {
         "run": "nothing new",
         "fresh": "still fresh",
@@ -4521,20 +4537,26 @@
       "scroll": "What the deletion removes",
       "final": {
         "cluster": "This cannot be undone. The cluster itself is not touched.",
-        "account": "This cannot be undone. The account itself is not touched."
+        "account": "This cannot be undone. The account itself is not touched.",
+        "azure": "This cannot be undone. The subscription itself is not touched.",
+        "gcp": "This cannot be undone. The project itself is not touched."
       },
       "issues": "Issues about it stay, without its name: {n}.",
       "noIssues": "No issue is about it.",
       "issuesUnknown": "An issue database cannot be read now. Issues about it stay in any case.",
       "stays": {
         "cluster": "The cluster, what runs in it, your kubectl configuration and the audit log stay as they are.",
-        "account": "The account, its resources, your {cloud} configuration and the audit log stay as they are."
+        "account": "The account, its resources, your {cloud} configuration and the audit log stay as they are.",
+        "azure": "The subscription, its resources, your {cloud} configuration and the audit log stay as they are.",
+        "gcp": "The project, its resources, your {cloud} configuration and the audit log stay as they are."
       },
       "field": "To confirm, type its name: {name}",
       "notYet": "Type the name {name} first: it is deleted only when the name matches.",
       "ok": {
         "cluster": "Delete the cluster's entry",
-        "account": "Delete the account's entry"
+        "account": "Delete the account's entry",
+        "azure": "Delete the subscription's entry",
+        "gcp": "Delete the project's entry"
       }
     },
     "cloud": {

@@ -4820,6 +4820,46 @@ async function keyChecks(mode, extra) {
       const none = await evaluate(`document.querySelector('[data-testid=target-systems-none]')?.textContent ?? ''`)
       ok(title.startsWith(`Systems of this ${word} `) && none.startsWith(`This ${word} is in no system yet.`), `the systems of a record speak of the ${word}`, `${title} | ${none}`)
     }
+    // So do its ways in, the answer of a check, the collection and the deletion, in both languages.
+    for (const [sel, en, pl] of [
+      ['shop-aws', 'account', 'kont[oa]'],
+      ['shop-azure', 'subscription', 'subskrypcj[aię]'],
+      ['lab-gcp', 'project', 'projekt'],
+      ['prod-eu', 'cluster', 'klaster|klastra'],
+    ]) {
+      for (const [lang, word] of [['en', en], ['pl', pl]]) {
+        const said = {}
+        const read = async (name, id) => (said[name] = (await evaluate(`document.querySelector('[data-testid=${id}]')?.textContent.trim() ?? ''`)))
+        const show = (more = '') => open(`view=kb&targets=on&targetsel=${sel}&lang=${lang}${more}${extra}`)
+        await show('&targetways=elsewhere')
+        await read('elsewhere', 'target-ways-elsewhere')
+        for (const state of ['moved', 'ambiguous']) {
+          await show(`&targetstate=${state}`)
+          await read(state, 'target-way-hint')
+        }
+        await show('&targetoff=1')
+        await read('off', 'target-ways-hint')
+        await show('&targetstate=ok')
+        await evaluate(`document.querySelector('[data-testid=target-check]').click()`)
+        await waitFor(`document.querySelector('[data-testid=kb-status]')?.textContent.trim()`)
+        await read('check', 'kb-status')
+        if (sel !== 'prod-eu') {
+          await evaluate(`document.querySelector('[data-testid=target-collect]').click()`)
+          await waitFor(`document.querySelector('[data-testid=target-report-outcome]')`)
+          await read('linked', 'target-report-outcome')
+        }
+        while (await shown('target-way')) {
+          await menuItem('[data-testid=target-way]', 'target-way-unlink')
+          await sleep(200)
+        }
+        await read('none', (await shown('target-ways-none')) ? 'target-ways-none' : 'target-ways-elsewhere')
+        await menuItem('.kb-detail-head', 'target-delete-open')
+        await waitFor(`document.querySelector('[data-testid=target-delete-stays]')`)
+        for (const part of ['final', 'stays', 'ok']) await read(`delete ${part}`, `target-delete-${part}`)
+        const wrong = Object.entries(said).filter(([, text]) => !new RegExp(word, 'i').test(text) || (en !== 'account' && /account|kont[oa]\b/i.test(text)))
+        ok(!wrong.length, `${lang}: the ways, the check, the collection and the deletion of ${sel} speak of the ${en}`, JSON.stringify(wrong))
+      }
+    }
     // A Google Cloud project is called a project in every text of the question, and in the error (job-glff).
     await open(`view=kb&targets=on&targetsel=lab-gcp${extra}`)
     await menuItem('[data-testid=target-placement]', 'target-scope-change')

@@ -7,7 +7,7 @@ import { useI18n } from 'vue-i18n'
 import { asApiError } from '../api'
 import { kb } from '../kb'
 import { kbErrorText, when } from '../kb-text'
-import { cloudName, collectTarget, meaningOf, providerOf, targets } from '../targets'
+import { cloudName, collectTarget, meaningOf, providerOf, targets, textOf } from '../targets'
 import type { CollectorOutcome, TargetRow } from '../targets-api'
 import Icon from './ui/Icon.vue'
 import StatusBadge from './ui/StatusBadge.vue'
@@ -15,7 +15,6 @@ import StatusBadge from './ui/StatusBadge.vue'
 const props = defineProps<{ target: TargetRow }>()
 const { t, te } = useI18n()
 const problem = ref<string | null>(null)
-const of = computed(() => (props.target.kind === 'cluster' ? 'cluster' : 'account'))
 const collecting = computed(() => targets.contacting?.record === props.target.record_id && targets.contacting.what === 'collect')
 const last = computed(() => props.target.last_collection)
 const report = computed(() => last.value.report)
@@ -36,7 +35,7 @@ const outcome = computed(() => {
   if (!r) return ''
   const text = t(`targets.collect.outcome.${r.outcome}`)
   const state = r.check && meaningOf(r.check.state) !== 'usable' ? ` ${t('targets.check.one', { name: r.check.context ?? r.check.profile ?? '', state: t(`targets.way.state.${meaningOf(r.check.state)}`) })}` : ''
-  return text + state + (r.clusters_linked ? ` ${t('targets.collect.clustersLinked', { n: r.clusters_linked })}` : '')
+  return text + state + (r.clusters_linked ? ` ${t(`targets.collect.clustersLinked.${textOf(props.target)}`, { n: r.clusters_linked })}` : '')
 })
 
 const collectorName = (id: string) => (te(`targets.collector.${id.replace('.', '_')}`) ? t(`targets.collector.${id.replace('.', '_')}`) : id)
@@ -62,7 +61,7 @@ const numbers = (c: CollectorOutcome) =>
       </button>
     </div>
     <p v-if="target.collection_disabled" data-testid="target-collection-off">{{ t('targets.collect.offShort') }}</p>
-    <p v-else-if="target.ways.length" id="target-collect-hint" class="field-hint">{{ t(`targets.collect.hint.${of}`, { cloud: cloudName(t, providerOf(target)) }) }}</p>
+    <p v-else-if="target.ways.length" id="target-collect-hint" class="field-hint">{{ t(`targets.collect.hint.${target.kind === 'cluster' ? 'cluster' : 'account'}`, { cloud: cloudName(t, providerOf(target)) }) }}</p>
     <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="target-collect-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
     <p data-testid="target-collected">{{ last.at ? t('targets.collect.last', { time: when(last.at) }) : t('targets.collect.never') }}</p>
     <template v-if="report">

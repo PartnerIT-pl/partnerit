@@ -4227,11 +4227,15 @@
       },
       "elsewhere": {
         "cluster": "Żaden kontekst tego rdzenia nie prowadzi do tego klastra. Dostęp mają tylko rdzenie poniżej.",
-        "account": "Żadne logowanie tego rdzenia nie prowadzi do tego konta. Dostęp mają tylko rdzenie poniżej."
+        "account": "Żadne logowanie tego rdzenia nie prowadzi do tego konta. Dostęp mają tylko rdzenie poniżej.",
+        "azure": "Żadne logowanie tego rdzenia nie prowadzi do tej subskrypcji. Dostęp mają tylko rdzenie poniżej.",
+        "gcp": "Żadne logowanie tego rdzenia nie prowadzi do tego projektu. Dostęp mają tylko rdzenie poniżej."
       },
       "none": {
         "cluster": "Żaden kontekst tego rdzenia nie prowadzi do tego klastra. Gdy kubectl na tym rdzeniu będzie go miał, powiąż go na liście, w grupie „Jeszcze niepowiązane”.",
-        "account": "Żadne logowanie tego rdzenia nie prowadzi do tego konta. Gdy konfiguracja {cloud} tego rdzenia będzie je miała, powiąż je na liście, w grupie „Jeszcze niepowiązane”."
+        "account": "Żadne logowanie tego rdzenia nie prowadzi do tego konta. Gdy konfiguracja {cloud} tego rdzenia będzie je miała, powiąż je na liście, w grupie „Jeszcze niepowiązane”.",
+        "azure": "Żadne logowanie tego rdzenia nie prowadzi do tej subskrypcji. Gdy konfiguracja {cloud} tego rdzenia będzie je miała, powiąż je na liście, w grupie „Jeszcze niepowiązane”.",
+        "gcp": "Żadne logowanie tego rdzenia nie prowadzi do tego projektu. Gdy konfiguracja {cloud} tego rdzenia będzie je miała, powiąż je na liście, w grupie „Jeszcze niepowiązane”."
       }
     },
     "other": {
@@ -4272,11 +4276,15 @@
         "tool_missing": "Na tym rdzeniu brakuje programu {tool}. Zainstaluj go tam, a potem sprawdź ponownie.",
         "moved": {
           "cluster": "Plik wskazuje teraz inny serwer niż ten, który sprawdzono, więc to może być inny klaster. Sprawdzenie zapyta klaster o jego tożsamość.",
-          "account": "Profil prowadzi teraz do innego konta niż to, które sprawdzono."
+          "account": "Profil prowadzi teraz do innego konta niż to, które sprawdzono.",
+          "azure": "To logowanie prowadzi teraz do innej subskrypcji niż ta, którą sprawdzono.",
+          "gcp": "To logowanie prowadzi teraz do innego projektu niż ten, który sprawdzono."
         },
         "ambiguous": {
           "cluster": "PartnerIT nie wie, czy to nadal ten sam klaster: odbudowano go, odtworzono z kopii albo jego adres dostał inny klaster.",
-          "account": "PartnerIT nie wie, czy to nadal to samo konto."
+          "account": "PartnerIT nie wie, czy to nadal to samo konto.",
+          "azure": "PartnerIT nie wie, czy to nadal ta sama subskrypcja.",
+          "gcp": "PartnerIT nie wie, czy to nadal ten sam projekt."
         },
         "failed": "Ostatnie sprawdzenie się nie udało. Sprawdź ponownie, żeby zobaczyć powód."
       },
@@ -4287,7 +4295,9 @@
       "one": "{name}: {state}.",
       "ok": {
         "cluster": "{name} odpowiada i jest to ten sam klaster.",
-        "account": "{name} odpowiada i jest to to samo konto."
+        "account": "{name} odpowiada i jest to to samo konto.",
+        "azure": "{name} odpowiada i jest to ta sama subskrypcja.",
+        "gcp": "{name} odpowiada i jest to ten sam projekt."
       },
       "collection_disabled": "Z niczym się nie połączono: zbieranie jest wyłączone dla: {name}. Włączysz je w części „Zarządzaj”.",
       "no_way_in": "Z niczym się nie połączono: żaden kontekst ani profil tego rdzenia nie prowadzi do: {name}."
@@ -4388,7 +4398,9 @@
       },
       "off": {
         "cluster": "Zbieranie jest dla tego klastra wyłączone, więc PartnerIT się z nim nie łączy. Włączysz je w części „Zarządzaj”.",
-        "account": "Zbieranie jest dla tego konta wyłączone, więc PartnerIT nie łączy się w jego sprawie z {cloud}. Włączysz je w części „Zarządzaj”."
+        "account": "Zbieranie jest dla tego konta wyłączone, więc PartnerIT nie łączy się w jego sprawie z {cloud}. Włączysz je w części „Zarządzaj”.",
+        "azure": "Zbieranie jest dla tej subskrypcji wyłączone, więc PartnerIT nie łączy się w jej sprawie z {cloud}. Włączysz je w części „Zarządzaj”.",
+        "gcp": "Zbieranie jest dla tego projektu wyłączone, więc PartnerIT nie łączy się w jego sprawie z {cloud}. Włączysz je w części „Zarządzaj”."
       },
       "last": "Ostatnio zebrano {time}.",
       "never": "Nic jeszcze nie zebrano.",
@@ -4399,7 +4411,11 @@
         "disabled": "Z niczym się nie połączono: zbieranie jest wyłączone.",
         "not_collected": "Nic nie zebrano."
       },
-      "clustersLinked": "Powiązane klastry tego konta: {n}.",
+      "clustersLinked": {
+        "account": "Powiązane klastry tego konta: {n}.",
+        "azure": "Powiązane klastry tej subskrypcji: {n}.",
+        "gcp": "Powiązane klastry tego projektu: {n}."
+      },
       "status": {
         "run": "nic nowego",
         "fresh": "jeszcze aktualne",
@@ -4521,20 +4537,26 @@
       "scroll": "Co zostanie usunięte",
       "final": {
         "cluster": "Tego nie da się cofnąć. Sam klaster zostaje nietknięty.",
-        "account": "Tego nie da się cofnąć. Samo konto zostaje nietknięte."
+        "account": "Tego nie da się cofnąć. Samo konto zostaje nietknięte.",
+        "azure": "Tego nie da się cofnąć. Sama subskrypcja zostaje nietknięta.",
+        "gcp": "Tego nie da się cofnąć. Sam projekt zostaje nietknięty."
       },
       "issues": "Zadania na ten temat zostają, już bez nazwy: {n}.",
       "noIssues": "Żadne zadanie go nie dotyczy.",
       "issuesUnknown": "Nie można teraz odczytać bazy zadań. Zadania i tak zostają.",
       "stays": {
         "cluster": "Klaster, to, co w nim działa, Twoja konfiguracja kubectl i dziennik audytu zostają bez zmian.",
-        "account": "Konto, jego zasoby, Twoja konfiguracja {cloud} i dziennik audytu zostają bez zmian."
+        "account": "Konto, jego zasoby, Twoja konfiguracja {cloud} i dziennik audytu zostają bez zmian.",
+        "azure": "Subskrypcja, jej zasoby, Twoja konfiguracja {cloud} i dziennik audytu zostają bez zmian.",
+        "gcp": "Projekt, jego zasoby, Twoja konfiguracja {cloud} i dziennik audytu zostają bez zmian."
       },
       "field": "Aby potwierdzić, wpisz nazwę: {name}",
       "notYet": "Najpierw wpisz nazwę {name}: wpis zostanie usunięty dopiero wtedy, gdy nazwa się zgadza.",
       "ok": {
         "cluster": "Usuń wpis klastra",
-        "account": "Usuń wpis konta"
+        "account": "Usuń wpis konta",
+        "azure": "Usuń wpis subskrypcji",
+        "gcp": "Usuń wpis projektu"
       }
     },
     "cloud": {

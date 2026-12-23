@@ -7,7 +7,7 @@ import { useI18n } from 'vue-i18n'
 import { asApiError } from '../api'
 import { kbErrorText } from '../kb-text'
 import { isStandalone } from '../state'
-import { cloudName, deleteTarget, providerOf } from '../targets'
+import { cloudName, deleteTarget, providerOf, textOf } from '../targets'
 import { targetsApi, type TargetDeleted, type TargetDeleteInfo, type TargetRow } from '../targets-api'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
@@ -25,7 +25,8 @@ const nameError = ref<string | null>(null)
 const problem = ref<string | null>(null)
 const field = ref<HTMLInputElement | null>(null)
 const cancelButton = ref<HTMLButtonElement | null>(null)
-const of = props.target.kind === 'cluster' ? 'cluster' : 'account'
+/** What the texts call the record: a cluster, an account, a subscription or a project. */
+const of = textOf(props.target)
 const name = computed(() => info.value?.confirm_name ?? '')
 const matches = computed(() => Boolean(name.value) && typed.value.trim() === name.value)
 
