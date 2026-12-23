@@ -16,7 +16,6 @@
       "revoked": "Dostęp został odebrany na serwerze, a wszystko, co rdzeń PartnerIT uruchomił dla Ciebie, zostało zakończone. Zaloguj się ponownie albo zwróć się do administratora.",
       "offline_grace": "Serwer był niedostępny zbyt długo, więc sesja się zakończyła. Zaloguj się ponownie, gdy serwer będzie dostępny.",
       "expired_no_refresh": "Logowanie wygasło. Zaloguj się ponownie.",
-      "server_needed": "Logowanie wygasło, a serwer jest niedostępny. Aby kontynuować, potrzebny jest serwer.",
       "core_needs_login": "Rdzeń PartnerIT „{core}” wymaga ponownego logowania: jego logowanie się skończyło, a żaden inny rdzeń nie mógł go zalogować. Zaloguj się ponownie.",
       "core_needs_loginLocal": "Rdzeń PartnerIT na tym komputerze wymaga ponownego logowania: jego logowanie się skończyło, a żaden inny rdzeń nie mógł go zalogować. Zaloguj się ponownie."
     },

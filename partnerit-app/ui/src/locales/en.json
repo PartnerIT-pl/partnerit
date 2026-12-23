@@ -16,7 +16,6 @@
       "revoked": "Your access was revoked on the server, and everything the PartnerIT core ran for you has ended. Log in again, or ask your administrator.",
       "offline_grace": "The server could not be reached for too long, so the session ended. Log in again when the server is available.",
       "expired_no_refresh": "Your login has expired. Log in again.",
-      "server_needed": "Your login has expired and the server cannot be reached. The server is needed to continue.",
       "core_needs_login": "The PartnerIT core “{core}” needs a new login: its login has ended, and no other core could sign it in. Log in again.",
       "core_needs_loginLocal": "The PartnerIT core on this computer needs a new login: its login has ended, and no other core could sign it in. Log in again."
     },
