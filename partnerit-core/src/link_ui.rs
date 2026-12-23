@@ -78,8 +78,15 @@ struct Item {
     built: Instant,
 }
 
-/// The payload of a question made `age` ago: its `answerWithinMs` (milliseconds left when it was made) is lowered by
-/// the time that passed since, so a window that attaches later counts from the right time. Another payload is as it was.
+impl Item {
+    /// The payload as it is asked at `now`.
+    fn payload_at(&self, now: Instant) -> Box<RawValue> {
+        aged(&self.payload, now.saturating_duration_since(self.built))
+    }
+}
+
+/// The payload of a question made `age` ago: its `answerWithinMs` (milliseconds left when it was made; a hold's
+/// `remaining_ms` too) is lowered by the time that passed since, so a window that attaches later counts from the right time. Another payload is as it was.
 fn aged(payload: &RawValue, age: Duration) -> Box<RawValue> {
     if age.is_zero() {
         return payload.to_owned();
@@ -237,7 +244,7 @@ impl LinkUi {
             if st.asked.contains_key(&item.source) {
                 continue;
             }
-            let Ok(mut asked) = end.ask(&item.kind, Some(&self.instance), item.session.as_deref(), &aged(&item.payload, item.built.elapsed())) else { break };
+            let Ok(mut asked) = end.ask(&item.kind, Some(&self.instance), item.session.as_deref(), &item.payload_at(Instant::now())) else { break };
             let source = item.source.clone();
             let me = self.me.clone();
             let services = self.services.get().cloned();
@@ -357,6 +364,15 @@ fn items_of(queue: QuestionQueue, view: &RawValue) -> Vec<Item> {
     out
 }
 
+/// The pending holds as link questions.
+fn hold_items(holds: &RawValue) -> Vec<Item> {
+    serde_json::from_str::<Vec<Value>>(holds.get())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|h| h.get("id").and_then(Value::as_str).map(|id| item(Source::Approval(id.to_string()), "approval".into(), h)))
+        .collect()
+}
+
 fn item(source: Source, kind: String, v: &Value) -> Item {
     let session = v.get("session").and_then(Value::as_str).map(str::to_string);
     Item { source, kind, session, payload: serde_json::value::to_raw_value(v).expect("serialises"), built: Instant::now() }
@@ -423,12 +439,7 @@ impl UiPort for LinkUi {
 
     fn approvals(&self, holds: &RawValue) {
         self.emit(APPROVALS_EVENT, holds);
-        let items = serde_json::from_str::<Vec<Value>>(holds.get())
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|h| h.get("id").and_then(Value::as_str).map(|id| item(Source::Approval(id.to_string()), "approval".into(), h)))
-            .collect();
-        self.update("approvals", items);
+        self.update("approvals", hold_items(holds));
     }
 }
 
@@ -448,6 +459,17 @@ mod tests {
         assert_eq!(aged(&none, Duration::from_secs(5)).get(), none.get(), "no limit stays none");
         let plain = RawValue::from_string(r#"{"id":3}"#.into()).unwrap();
         assert_eq!(aged(&plain, Duration::from_secs(5)).get(), plain.get());
+    }
+
+    /// job-v5dy: a hold says the time left twice, and both are lowered when it is asked on a later link.
+    #[test]
+    fn a_stored_hold_asked_on_a_later_link_says_the_time_left_by_then() {
+        let holds = RawValue::from_string(r#"[{"id":"h1","command":"reboot","remaining_ms":120000,"answerWithinMs":120000}]"#.into()).unwrap();
+        let held = hold_items(&holds).remove(0);
+        for (after, left) in [(0, 120_000), (45, 75_000), (500, 0)] {
+            let v: Value = serde_json::from_str(held.payload_at(held.built + Duration::from_secs(after)).get()).unwrap();
+            assert_eq!((v["remaining_ms"].as_u64(), v["answerWithinMs"].as_u64()), (Some(left), Some(left)), "{after} s later");
+        }
     }
 
     #[test]

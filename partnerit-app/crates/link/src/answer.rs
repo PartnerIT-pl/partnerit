@@ -10,6 +10,10 @@ use std::time::{Duration, Instant};
 /// The JSON name of the field in every question's payload.
 pub const FIELD: &str = "answerWithinMs";
 
+/// The same time left under the name a hold of the approval gate has carried since before [`FIELD`]
+/// (`partnerit-services`' `HoldView::remaining_ms`); a hold has both.
+const HOLD_FIELD: &str = "remaining_ms";
+
 /// Milliseconds left until `deadline` (zero once it has passed).
 pub fn left_ms(deadline: Instant) -> u64 {
     deadline.saturating_duration_since(Instant::now()).as_millis() as u64
@@ -21,10 +25,14 @@ pub fn deadline_in(limit: Duration) -> Instant {
 }
 
 /// Lowers the `answerWithinMs` of `question` (a JSON object a window was or will be sent) by the `age` that passed since
-/// it was made, never below zero; a question without the field, or with `null` (no limit), stays as it is.
+/// it was made, never below zero; a question without the field, or with `null` (no limit), stays as it is. A hold's
+/// `remaining_ms` is lowered with it, so the two never disagree.
 pub fn age(question: &mut serde_json::Value, age: Duration) {
-    let Some(left) = question.get(FIELD).and_then(serde_json::Value::as_u64) else { return };
-    question[FIELD] = serde_json::Value::from(left.saturating_sub(age.as_millis() as u64));
+    for field in [FIELD, HOLD_FIELD] {
+        if let Some(left) = question.get(field).and_then(serde_json::Value::as_u64) {
+            question[field] = serde_json::Value::from(left.saturating_sub(age.as_millis() as u64));
+        }
+    }
 }
 
 #[cfg(test)]
