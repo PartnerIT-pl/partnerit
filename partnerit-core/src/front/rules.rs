@@ -80,10 +80,10 @@ pub fn shared_dir_sddl() -> String {
     "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)".to_string()
 }
 
-/// The front's log directory under `%ProgramData%`: SYSTEM and Administrators full, the front's account modify (it
-/// writes its log there), nobody else.
+/// The front's log directory under `%ProgramData%`: owned by Administrators, full for them and SYSTEM, the front's
+/// account modify (it writes its log there), nobody else.
 pub fn log_dir_sddl(front: &str) -> String {
-    format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;{front})")
+    format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;{front})")
 }
 
 /// The security descriptor of an account's task: the account, SYSTEM and Administrators full, the front read and
@@ -196,10 +196,34 @@ pub fn answer(id: u64, taken: bool) -> [u8; 9] {
     a
 }
 
-/// Whether `m` is the core's answer that it took connection `id`.
-pub fn is_taken(m: &[u8], id: u64) -> bool {
-    m.len() == 9 && m[0] == b'T' && m[1..] == id.to_le_bytes()
+/// The core's answer about connection `id`: whether it took it. `None` when `m` is not about `id`: the late answer
+/// about a connection the front stopped waiting for.
+pub fn answered(m: &[u8], id: u64) -> Option<bool> {
+    (m.len() == 9 && matches!(m[0], b'T' | b'F') && m[1..] == id.to_le_bytes()).then(|| m[0] == b'T')
 }
+
+/// How long the front waits for a core that connected to its pipe to say [`HELLO`].
+pub const HELLO_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Links to the front's pipe whose hello is awaited, of one logon session and of all together. An account's programs run
+/// in its own sessions, so one account does not use up the places of the others.
+pub const PENDING_PER_SESSION: usize = 8;
+pub const PENDING: usize = 256;
+
+/// `usri2_acct_expires` of an account that never expires (`TIMEQ_FOREVER`).
+const NEVER: u32 = u32::MAX;
+/// `UF_ACCOUNTDISABLE`.
+const DISABLED: u32 = 0x2;
+
+/// Whether an account with these flags (`usri2_flags`) and this expiry (`usri2_acct_expires`, seconds since 1970) may
+/// log in at `now`. A locked-out account may: strangers can lock an account out with wrong passwords, and a window
+/// proves a key, not a password.
+pub fn may_log_in(flags: u32, expires: u32, now: u64) -> bool {
+    flags & DISABLED == 0 && (expires == NEVER || expires == 0 || u64::from(expires) > now)
+}
+
+/// The size at which the service starts a new log file; the one before is kept as `front.log.1`.
+pub const LOG_SIZE: u64 = 10 * 1024 * 1024;
 
 #[cfg(test)]
 mod tests {
@@ -234,9 +258,19 @@ mod tests {
         assert_eq!(parse_connection(&m), Some((42, info)));
         assert_eq!(parse_connection(&m[..m.len() - 1]), None);
         assert_eq!(parse_connection(HELLO), None);
-        assert!(is_taken(&answer(42, true), 42));
-        assert!(!is_taken(&answer(42, true), 43));
-        assert!(!is_taken(&answer(42, false), 42));
+        assert_eq!(answered(&answer(42, true), 42), Some(true));
+        assert_eq!(answered(&answer(42, false), 42), Some(false));
+        assert_eq!(answered(&answer(42, true), 43), None, "a late answer is not taken for the next connection's");
+        assert_eq!(answered(b"", 42), None);
+    }
+
+    #[test]
+    fn a_disabled_or_expired_account_may_not_log_in() {
+        let now = 1_800_000_000;
+        assert!(may_log_in(0x201, NEVER, now) && may_log_in(0x201, 0, now) && may_log_in(0x201, now as u32 + 1, now));
+        assert!(!may_log_in(0x201 | DISABLED, NEVER, now), "disabled");
+        assert!(!may_log_in(0x201, now as u32, now) && !may_log_in(0x201, 1, now), "expired");
+        assert!(may_log_in(0x201 | 0x10, NEVER, now), "locked out by wrong passwords");
     }
 
     #[test]

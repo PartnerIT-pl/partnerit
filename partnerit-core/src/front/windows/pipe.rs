@@ -14,6 +14,10 @@
 //! a core whose WSS switch is set grants it to the front's SID alone ([`super::core_side`]). A core without the switch
 //! grants nothing, so the front cannot put a socket into it.
 //!
+//! The front's end of the pipe is overlapped, so every wait on it has a time limit ([`within`]) and a core that does not
+//! answer holds up neither the front nor another account's core. One account has one registered core, and only an
+//! account the front serves gets registered.
+//!
 //! The core checks the other end too: the pipe's owner must be the front's virtual account, so a process of another
 //! account that created the name before the front started does not receive the cores' registrations.
 
@@ -22,18 +26,19 @@ use crate::front::rules::{self, HELLO, PIPE, PROTOCOL_INFO_LEN};
 use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
-use windows_sys::Win32::Foundation::{GetLastError, ERROR_BROKEN_PIPE, ERROR_MORE_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::Networking::WinSock::{WSADuplicateSocketW, WSAGetLastError, WSASocketW, WSAStartup, FROM_PROTOCOL_INFO, INVALID_SOCKET, SOCKET, WSADATA, WSAPROTOCOL_INFOW, WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED};
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
 use windows_sys::Win32::Security::{RevertToSelf, OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY};
-use windows_sys::Win32::Storage::FileSystem::{CreateFileW, ReadFile, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, WriteFile, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, OPEN_EXISTING, READ_CONTROL, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE};
+use windows_sys::Win32::Storage::FileSystem::{CreateFileW, ReadFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, WriteFile, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, OPEN_EXISTING, READ_CONTROL, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE};
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, ImpersonateNamedPipeClient, PeekNamedPipe, SetNamedPipeHandleState, PIPE_READMODE_MESSAGE,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeClientSessionId, ImpersonateNamedPipeClient, PeekNamedPipe, SetNamedPipeHandleState, PIPE_READMODE_MESSAGE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentThread, OpenThreadToken, WaitForSingleObject, INFINITE};
 
 const _: () = assert!(std::mem::size_of::<WSAPROTOCOL_INFOW>() == PROTOCOL_INFO_LEN);
 
@@ -56,7 +61,66 @@ fn winsock() {
     unsafe { WSAStartup(0x0202, &mut data) };
 }
 
-/// Reads one message.
+/// Runs one operation on the overlapped handle `h` and waits for it at most `limit` (`None`: as long as it takes):
+/// how many bytes it moved, or `TimedOut` once it was cancelled. `start` starts it with the given `OVERLAPPED` and returns
+/// what the call returned; what the operation reads into or writes from must outlive this call.
+fn within(h: HANDLE, limit: Option<Duration>, start: impl FnOnce(*mut OVERLAPPED) -> i32) -> io::Result<u32> {
+    // SAFETY: a new manual-reset event, not signalled, owned by this function.
+    let event = Owned(unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) });
+    if event.0.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: plain data; the structure stays in place until the operation has ended (below).
+    let mut o: OVERLAPPED = unsafe { std::mem::zeroed() };
+    o.hEvent = event.0;
+    let mut moved = 0u32;
+    let mut cancelled = false;
+    if start(&mut o) == 0 {
+        // SAFETY: no preconditions.
+        let e = unsafe { GetLastError() };
+        if e != ERROR_IO_PENDING {
+            return Err(io::Error::from_raw_os_error(e as i32));
+        }
+        let ms = limit.map_or(INFINITE, |l| l.as_millis().min(u128::from(INFINITE - 1)) as u32);
+        // SAFETY: an open event; `o` is the operation's own.
+        cancelled = unsafe { WaitForSingleObject(event.0, ms) } != WAIT_OBJECT_0;
+        if cancelled {
+            // SAFETY: as above.
+            unsafe { CancelIoEx(h, &o) };
+        }
+    }
+    // The wait here ends at once, or as soon as the cancelled operation has ended: until then the system may still use
+    // `o` and the buffer.
+    // SAFETY: the operation's handle and structure.
+    if unsafe { GetOverlappedResult(h, &o, &mut moved, 1) } == 0 {
+        let e = io::Error::last_os_error();
+        return Err(if cancelled { io::Error::new(io::ErrorKind::TimedOut, "no answer in time") } else { e });
+    }
+    Ok(moved)
+}
+
+/// Reads one message from the front's end of a pipe, within `limit`.
+fn read_within(h: HANDLE, limit: Duration) -> io::Result<Vec<u8>> {
+    let mut buf = vec![0u8; MAX_MESSAGE];
+    let (at, len) = (buf.as_mut_ptr(), buf.len() as u32);
+    // SAFETY: the buffer is valid for its length and lives until `within` returns.
+    let n = within(h, Some(limit), |o| unsafe { ReadFile(h, at, len, std::ptr::null_mut(), o) })
+        .map_err(|e| if e.raw_os_error() == Some(ERROR_MORE_DATA as i32) { io::Error::other("a hand-off message was too long") } else { e })?;
+    buf.truncate(n as usize);
+    Ok(buf)
+}
+
+/// Writes one message to the front's end of a pipe, within `limit`.
+fn write_within(h: HANDLE, data: &[u8], limit: Duration) -> io::Result<()> {
+    // SAFETY: the data is valid for its length and lives until `within` returns.
+    let n = within(h, Some(limit), |o| unsafe { WriteFile(h, data.as_ptr(), data.len() as u32, std::ptr::null_mut(), o) })?;
+    if n as usize != data.len() {
+        return Err(io::Error::other("a hand-off message was cut short"));
+    }
+    Ok(())
+}
+
+/// Reads one message from the core's end, however long it takes.
 fn read_message(h: HANDLE) -> io::Result<Vec<u8>> {
     let mut buf = vec![0u8; MAX_MESSAGE];
     let mut n = 0u32;
@@ -89,8 +153,8 @@ fn write_message(h: HANDLE, data: &[u8]) -> io::Result<()> {
 pub struct CoreLink {
     pipe: Owned,
     pid: u32,
-    /// One hand-off at a time: a message and its answer belong together.
-    busy: Mutex<()>,
+    /// One hand-off at a time: a message and its answer belong together. Awaited without a thread.
+    busy: tokio::sync::Mutex<()>,
 }
 
 impl CoreLink {
@@ -98,18 +162,29 @@ impl CoreLink {
         self.pid
     }
 
-    /// Whether the core still holds its end of the pipe.
+    /// Whether the core still holds its end of the pipe. It does not wait: on an overlapped handle no other operation
+    /// holds it up.
     pub fn alive(&self) -> bool {
         let mut available = 0u32;
         // SAFETY: a pipe handle this link owns; nothing is read.
         unsafe { PeekNamedPipe(self.pipe.0, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut available, std::ptr::null_mut()) != 0 }
     }
 
-    /// Hands `socket` to the core (blocking): duplicates it into the core's process and waits for the core's answer.
-    /// The caller closes its own descriptor afterwards. `Err(Refused)` means the core does not let the front put a
-    /// socket into it (it granted nothing: its WSS switch is off).
-    pub fn hand(&self, socket: SOCKET, id: u64) -> Result<(), HandError> {
-        let _one = self.busy.lock().unwrap_or_else(|p| p.into_inner());
+    /// Hands `socket` to the core within `limit`: duplicates it into the core's process and waits for the core's answer.
+    /// The caller keeps its own descriptor open until this returns and closes it afterwards. `Err(Refused)` means the
+    /// core does not let the front put a socket into it (it granted nothing: its WSS switch is off).
+    pub async fn hand(self: Arc<Self>, socket: usize, id: u64, limit: Duration) -> Result<(), HandError> {
+        let deadline = Instant::now() + limit;
+        let Ok(_one) = tokio::time::timeout_at(deadline.into(), self.busy.lock()).await else { return Err(HandError::Busy) };
+        let link = self.clone();
+        // One thread per core at most, and for at most `limit`.
+        tokio::task::spawn_blocking(move || link.exchange(socket as SOCKET, id, deadline)).await.unwrap_or_else(|e| Err(HandError::Io(io::Error::other(e))))
+    }
+
+    /// The hand-off itself (blocking until `deadline`).
+    fn exchange(&self, socket: SOCKET, id: u64, deadline: Instant) -> Result<(), HandError> {
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let failed = |e: io::Error| if e.kind() == io::ErrorKind::TimedOut { HandError::Busy } else { HandError::Io(e) };
         // SAFETY: plain data, filled by the call.
         let mut info: WSAPROTOCOL_INFOW = unsafe { std::mem::zeroed() };
         // SAFETY: a socket the caller holds open; `info` is valid for writing.
@@ -121,12 +196,15 @@ impl CoreLink {
         }
         // SAFETY: WSAPROTOCOL_INFOW is plain data of PROTOCOL_INFO_LEN bytes (checked above).
         let bytes: &[u8; PROTOCOL_INFO_LEN] = unsafe { &*(&info as *const WSAPROTOCOL_INFOW as *const [u8; PROTOCOL_INFO_LEN]) };
-        write_message(self.pipe.0, &rules::connection_message(id, bytes)).map_err(HandError::Io)?;
-        let answer = read_message(self.pipe.0).map_err(HandError::Io)?;
-        if rules::is_taken(&answer, id) {
-            Ok(())
-        } else {
-            Err(HandError::NotTaken)
+        write_within(self.pipe.0, &rules::connection_message(id, bytes), left()).map_err(failed)?;
+        loop {
+            let answer = read_within(self.pipe.0, left()).map_err(failed)?;
+            match rules::answered(&answer, id) {
+                Some(true) => return Ok(()),
+                Some(false) => return Err(HandError::NotTaken),
+                // A late answer about a connection the front no longer waits for.
+                None => {}
+            }
         }
     }
 }
@@ -137,6 +215,9 @@ pub enum HandError {
     Refused,
     /// The core answered that it could not take the socket.
     NotTaken,
+    /// The core did not answer within the time limit. Its link stays.
+    Busy,
+    /// The link is over.
     Io(io::Error),
 }
 
@@ -145,14 +226,21 @@ impl std::fmt::Display for HandError {
         match self {
             HandError::Refused => f.write_str("the core does not let the front give it a connection (its WSS switch is off)"),
             HandError::NotTaken => f.write_str("the core could not take the connection"),
+            HandError::Busy => f.write_str("the core did not answer in time"),
             HandError::Io(e) => write!(f, "{e}"),
         }
     }
 }
 
+/// Whether the front serves the account with a SID (blocking).
+pub type Serves = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// The cores connected to the front's pipe, by the SID of their account.
 #[derive(Clone)]
 pub struct Cores {
+    serves: Serves,
+    /// Links whose hello is awaited, by the logon session of their process.
+    pending: Arc<Mutex<HashMap<u32, usize>>>,
     by_sid: Arc<Mutex<HashMap<String, Arc<CoreLink>>>>,
     /// Counts registrations, so a connection waiting for its core wakes when one connects.
     registered: Arc<watch::Sender<u64>>,
@@ -161,14 +249,24 @@ pub struct Cores {
 impl Cores {
     /// The live core of the account `sid`; a core whose end of the pipe is closed is forgotten.
     pub fn get(&self, sid: &str) -> Option<Arc<CoreLink>> {
-        let mut m = self.by_sid.lock().unwrap_or_else(|p| p.into_inner());
-        let link = m.get(sid)?.clone();
+        // The lock is not held while the system is asked about the pipe: it is every account's.
+        let link = self.by_sid.lock().unwrap_or_else(|p| p.into_inner()).get(sid)?.clone();
         if link.alive() {
             Some(link)
         } else {
-            m.remove(sid);
+            self.forget(sid, &link);
             None
         }
+    }
+
+    /// A place for one more link whose hello is awaited; `None` when its session or all together have too many.
+    fn pending(&self, session: u32) -> Option<Pending> {
+        let mut m = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        if m.get(&session).copied().unwrap_or(0) >= rules::PENDING_PER_SESSION || m.values().sum::<usize>() >= rules::PENDING {
+            return None;
+        }
+        *m.entry(session).or_default() += 1;
+        Some(Pending { session, of: self.pending.clone() })
     }
 
     pub fn forget(&self, sid: &str, link: &Arc<CoreLink>) {
@@ -183,10 +281,28 @@ impl Cores {
     }
 }
 
+/// One link whose hello is awaited; the count goes down when it is dropped.
+struct Pending {
+    session: u32,
+    of: Arc<Mutex<HashMap<u32, usize>>>,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        let mut m = self.of.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(n) = m.get_mut(&self.session) {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(&self.session);
+            }
+        }
+    }
+}
+
 /// Creates one instance of the front's pipe.
 fn instance(descriptor: &Descriptor, first: bool) -> io::Result<Owned> {
     let sa = descriptor.attributes();
-    let open = PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
+    let open = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
     // SAFETY: a NUL-terminated name and security attributes valid for the call.
     let h = unsafe {
         CreateNamedPipeW(sys::wide(PIPE).as_ptr(), open, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, MAX_MESSAGE as u32, MAX_MESSAGE as u32, 0, &sa)
@@ -198,12 +314,12 @@ fn instance(descriptor: &Descriptor, first: bool) -> io::Result<Owned> {
 }
 
 /// The front's pipe: binds its first instance (failing when another process serves the name already) and accepts the
-/// cores on a thread of its own from then on.
-pub fn listen() -> io::Result<Cores> {
+/// cores on a thread of its own from then on. Only the cores of accounts that `serves` names are registered.
+pub fn listen(serves: Serves) -> io::Result<Cores> {
     winsock();
     let descriptor = Descriptor::from_sddl(&rules::pipe_sddl(&sys::own_sid()?))?;
     let first = instance(&descriptor, true)?;
-    let cores = Cores { by_sid: Arc::default(), registered: Arc::new(watch::channel(0).0) };
+    let cores = Cores { serves, pending: Arc::default(), by_sid: Arc::default(), registered: Arc::new(watch::channel(0).0) };
     let accepting = cores.clone();
     std::thread::Builder::new().name("partnerit-front-pipe".into()).spawn(move || accept(accepting, descriptor, first))?;
     Ok(cores)
@@ -211,8 +327,11 @@ pub fn listen() -> io::Result<Cores> {
 
 fn accept(cores: Cores, descriptor: Descriptor, mut next: Owned) {
     loop {
-        // SAFETY: a pipe instance this thread owns; a synchronous wait for a client.
-        let connected = unsafe { ConnectNamedPipe(next.0, std::ptr::null_mut()) } != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+        // SAFETY: a pipe instance this thread owns.
+        let connected = match within(next.0, None, |o| unsafe { ConnectNamedPipe(next.0, o) }) {
+            Ok(_) => true,
+            Err(e) => e.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32),
+        };
         let pipe = std::mem::replace(&mut next, loop {
             match instance(&descriptor, false) {
                 Ok(i) => break i,
@@ -225,9 +344,21 @@ fn accept(cores: Cores, descriptor: Descriptor, mut next: Owned) {
         if !connected {
             continue;
         }
+        let mut session = 0u32;
+        // SAFETY: a connected pipe instance.
+        if unsafe { GetNamedPipeClientSessionId(pipe.0, &mut session) } == 0 {
+            continue;
+        }
+        let Some(place) = cores.pending(session) else {
+            partnerit_pty::debug(&format!("session {session} has too many unfinished links to the front; another one is closed"));
+            continue;
+        };
         let cores = cores.clone();
-        // Each core on a thread of its own: one that connects and says nothing holds only its own thread.
-        let _ = std::thread::Builder::new().name("partnerit-front-core".into()).spawn(move || register(cores, pipe));
+        // Each core on a thread of its own: one that connects and says nothing holds only its own thread, for a while.
+        let _ = std::thread::Builder::new().name("partnerit-front-core".into()).spawn(move || {
+            let _place = place;
+            register(cores, pipe)
+        });
     }
 }
 
@@ -239,12 +370,16 @@ fn register(cores: Cores, pipe: Owned) {
         return;
     }
     // A pipe server may impersonate its client only after it has read from the pipe.
-    match read_message(pipe.0) {
+    match read_within(pipe.0, rules::HELLO_LIMIT) {
         Ok(m) if m == HELLO => {}
         _ => return,
     }
     let Ok(sid) = client_sid(pipe.0) else { return };
-    let link = Arc::new(CoreLink { pipe, pid, busy: Mutex::new(()) });
+    if !(cores.serves)(&sid) {
+        partnerit_pty::debug(&format!("the front does not serve {sid}; its core's link is closed"));
+        return;
+    }
+    let link = Arc::new(CoreLink { pipe, pid, busy: tokio::sync::Mutex::new(()) });
     // A newer core of the same account replaces the older link (the older core has stopped, or is about to).
     cores.by_sid.lock().unwrap_or_else(|p| p.into_inner()).insert(sid.clone(), link);
     partnerit_pty::debug(&format!("the core of {sid} (pid {pid}) linked to the front"));
@@ -372,5 +507,84 @@ fn take<F: Fn(std::net::TcpStream)>(pipe: &Owned, handle: &F) -> io::Result<()> 
         let stream = unsafe { std::net::TcpStream::from_raw_socket(socket as u64) };
         write_message(pipe.0, &rules::answer(id, true))?;
         handle(stream);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One instance of a pipe of the test's own and its client's end, both as the front and a core open theirs.
+    fn pair(name: &str) -> (Owned, Owned) {
+        let name = sys::wide(&format!(r"\\.\pipe\partnerit-test-{name}-{}", std::process::id()));
+        // SAFETY: a NUL-terminated name; default security for a pipe of the test's own.
+        let server = Owned(unsafe {
+            CreateNamedPipeW(name.as_ptr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT, 1, MAX_MESSAGE as u32, MAX_MESSAGE as u32, 0, std::ptr::null())
+        });
+        assert_ne!(server.0, INVALID_HANDLE_VALUE, "{}", io::Error::last_os_error());
+        // SAFETY: as above.
+        let client = Owned(unsafe { CreateFileW(name.as_ptr(), CLIENT_ACCESS, 0, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) });
+        assert_ne!(client.0, INVALID_HANDLE_VALUE, "{}", io::Error::last_os_error());
+        let mode = PIPE_READMODE_MESSAGE;
+        // SAFETY: the client's own handle.
+        assert_ne!(unsafe { SetNamedPipeHandleState(client.0, &mode, std::ptr::null(), std::ptr::null()) }, 0);
+        (server, client)
+    }
+
+    #[test]
+    fn a_wait_on_the_pipe_ends_at_its_limit_and_loses_nothing() {
+        let (server, client) = pair("limit");
+        let t = Instant::now();
+        assert_eq!(read_within(server.0, Duration::from_millis(200)).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        write_message(client.0, HELLO).unwrap();
+        assert_eq!(read_within(server.0, Duration::from_secs(5)).unwrap(), HELLO);
+        // The other side reads nothing: once the pipe is full a write ends at its limit too.
+        let block = vec![0u8; MAX_MESSAGE];
+        let full = (0..64).find_map(|_| write_within(server.0, &block, Duration::from_millis(100)).err()).expect("a full pipe");
+        assert_eq!(full.kind(), io::ErrorKind::TimedOut);
+        drop(client);
+        assert_ne!(read_within(server.0, Duration::from_secs(5)).unwrap_err().kind(), io::ErrorKind::TimedOut, "a closed pipe is no slow one");
+    }
+
+    #[tokio::test]
+    async fn a_core_that_does_not_answer_keeps_its_link_and_holds_up_nobody() {
+        winsock();
+        let (server, client) = pair("busy");
+        let link = Arc::new(CoreLink { pipe: server, pid: std::process::id(), busy: tokio::sync::Mutex::new(()) });
+        let cores = Cores { serves: Arc::new(|_| true), pending: Arc::default(), by_sid: Arc::default(), registered: Arc::new(watch::channel(0).0) };
+        cores.by_sid.lock().unwrap().insert("S-1-5-21-1".into(), link.clone());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = std::os::windows::io::AsRawSocket::as_raw_socket(&listener) as usize;
+        let slow = tokio::spawn(link.clone().hand(socket, 1, Duration::from_millis(600)));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // While the core is awaited, asking for it or for another account's core does not wait.
+        let t = Instant::now();
+        assert!(cores.get("S-1-5-21-1").is_some() && cores.get("S-1-5-21-2").is_none());
+        assert!(t.elapsed() < Duration::from_millis(200), "{:?}", t.elapsed());
+        assert!(matches!(link.clone().hand(socket, 2, Duration::from_millis(100)).await, Err(HandError::Busy)));
+        assert!(matches!(slow.await.unwrap(), Err(HandError::Busy)));
+        assert!(cores.get("S-1-5-21-1").is_some(), "the link stays");
+        // The core wakes up: it answers the first connection late, then the third, whose answer counts.
+        let core = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (id, _) = rules::parse_connection(&read_message(client.0).unwrap()).unwrap();
+                write_message(client.0, &rules::answer(id, true)).unwrap();
+            }
+            client
+        });
+        link.clone().hand(socket, 3, Duration::from_secs(5)).await.unwrap();
+        drop(core.join().unwrap());
+        assert!(cores.get("S-1-5-21-1").is_none(), "a core that is gone is forgotten");
+    }
+
+    #[test]
+    fn links_that_say_nothing_have_a_limit_per_session() {
+        let cores = Cores { serves: Arc::new(|_| true), pending: Arc::default(), by_sid: Arc::default(), registered: Arc::new(watch::channel(0).0) };
+        let held: Vec<_> = (0..rules::PENDING_PER_SESSION).map(|_| cores.pending(1).unwrap()).collect();
+        assert!(cores.pending(1).is_none());
+        assert!(cores.pending(2).is_some(), "another session has its own places");
+        drop(held);
+        assert!(cores.pending(1).is_some());
     }
 }

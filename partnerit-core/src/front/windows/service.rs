@@ -10,7 +10,7 @@
 //! `Set-Service PartnerITFront -StartupType Automatic` (or `Manual`) and `Start-Service PartnerITFront`. `uninstall`
 //! stops and removes the service, the rule and both directories.
 
-use super::sys::{self, Descriptor};
+use super::sys;
 use crate::front::rules::{self, FIREWALL_RULE, SERVICE_ACCOUNT, SERVICE_DESCRIPTION, SERVICE_DISPLAY_NAME, SERVICE_NAME};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,6 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 use windows_sys::Win32::System::Services::{
     ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService, CreateServiceW, DeleteService, OpenSCManagerW, OpenServiceW, QueryServiceStatus, RegisterServiceCtrlHandlerExW, SetServiceStatus,
     StartServiceCtrlDispatcherW, SC_HANDLE, SC_MANAGER_ALL_ACCESS, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS, SERVICE_CONFIG_DESCRIPTION, SERVICE_CONFIG_SERVICE_SID_INFO, SERVICE_CONTROL_INTERROGATE,
@@ -98,7 +97,7 @@ pub fn install(group: &str, listen: Option<&str>) -> Result<(), String> {
     } else {
         println!("installed the service {SERVICE_NAME} (disabled), serving the accounts of the group {group_name} ({group_sid})");
         println!("program: {}", program_dir().join("partnerit-core.exe").display());
-        println!("log: {}", log_dir().join("front.log").display());
+        println!("log: {}", log_dir().join(LOG).display());
         println!("firewall rule: {FIREWALL_RULE} (TCP {})", port_of(listen));
         println!("Enable it with: Set-Service {SERVICE_NAME} -StartupType Automatic; Start-Service {SERVICE_NAME}");
     }
@@ -192,17 +191,16 @@ fn make_shared_dirs() -> Result<(), String> {
     Ok(())
 }
 
-/// The log directory, open to SYSTEM, Administrators and the front's account only.
+/// The log directory, open to SYSTEM, Administrators and the front's account only. A directory that is there already
+/// may be anyone's: it gets that owner and list, and log files in it are removed, because a file keeps the owner and
+/// list it was made with.
 fn make_log_dir() -> io::Result<()> {
     let dir = log_dir();
-    let descriptor = Descriptor::from_sddl(&rules::log_dir_sddl(&rules::front_sid()))?;
-    let sa = descriptor.attributes();
-    // SAFETY: a NUL-terminated path and security attributes valid for the call.
-    if unsafe { CreateDirectoryW(sys::wide(&dir.to_string_lossy()).as_ptr(), &sa) } == 0 {
-        let e = io::Error::last_os_error();
-        // ERROR_ALREADY_EXISTS: a directory kept from before; it keeps its own access list.
-        if e.raw_os_error() != Some(183) {
-            return Err(e);
+    crate::system_file::protect_folder_as(&dir, &rules::log_dir_sddl(&rules::front_sid()))?;
+    for name in [LOG, PREVIOUS_LOG] {
+        match std::fs::remove_file(dir.join(name)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io::Error::new(e.kind(), format!("{name} could not be removed: {e}"))),
+            _ => {}
         }
     }
     Ok(())
@@ -343,14 +341,37 @@ pub fn dispatch(run: Box<dyn Fn(Arc<tokio::sync::Notify>) -> i32 + Send + Sync>)
 }
 
 /// The service's log lines go to `front.log` in [`log_dir`]: a service has no console. The standard library reads the
-/// error handle at every write, so replacing it is enough (as `crate::daemon` does for a detached core).
+/// error handle at every write, so replacing it is enough (as `crate::daemon` does for a detached core). A new file is
+/// started at every start and whenever the current one has reached [`rules::LOG_SIZE`]; the one before is kept.
 pub fn log_to_file() {
-    use std::os::windows::io::IntoRawHandle;
-    use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE};
     let dir = log_dir();
-    let (current, previous) = (dir.join("front.log"), dir.join("front.log.1"));
-    let _ = std::fs::rename(&current, &previous);
-    let Ok(file) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&current) else { return };
-    // SAFETY: a valid handle that stays open for the process's whole life.
-    unsafe { SetStdHandle(STD_ERROR_HANDLE, file.into_raw_handle() as _) };
+    let Some(mut current) = next_log(&dir) else { return };
+    let _ = std::thread::Builder::new().name("partnerit-front-log".into()).spawn(move || {
+        // The file before the current one. A line may still be on its way to it when the handle is replaced, so it is
+        // closed a round later.
+        let mut _before = None;
+        loop {
+            std::thread::sleep(Duration::from_secs(10));
+            _before = None;
+            if current.metadata().is_ok_and(|m| m.len() >= rules::LOG_SIZE) {
+                let Some(next) = next_log(&dir) else { continue };
+                _before = Some(std::mem::replace(&mut current, next));
+            }
+        }
+    });
+}
+
+const LOG: &str = "front.log";
+const PREVIOUS_LOG: &str = "front.log.1";
+
+/// Starts a new log file and points the error handle to it; the caller keeps the file open while it is in use. When the
+/// old file cannot be renamed, it is emptied and used again.
+fn next_log(dir: &Path) -> Option<std::fs::File> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE};
+    let _ = std::fs::rename(dir.join(LOG), dir.join(PREVIOUS_LOG));
+    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(dir.join(LOG)).ok()?;
+    // SAFETY: a valid handle that stays open until another one has taken its place.
+    unsafe { SetStdHandle(STD_ERROR_HANDLE, file.as_raw_handle() as _) };
+    Some(file)
 }

@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 use std::io;
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
-use windows_sys::Win32::NetworkManagement::NetManagement::{NetApiBufferFree, NetUserGetLocalGroups, LG_INCLUDE_INDIRECT, LOCALGROUP_USERS_INFO_0, MAX_PREFERRED_LENGTH, NERR_UserNotFound};
+use windows_sys::Win32::NetworkManagement::NetManagement::{NetApiBufferFree, NetUserGetInfo, NetUserGetLocalGroups, LG_INCLUDE_INDIRECT, LOCALGROUP_USERS_INFO_0, MAX_PREFERRED_LENGTH, NERR_UserNotFound, USER_INFO_2};
 use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, SDDL_REVISION_1};
 use windows_sys::Win32::Security::{GetTokenInformation, LookupAccountNameW, LookupAccountSidW, SidTypeUser, TokenUser, PSID, SECURITY_ATTRIBUTES, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -196,6 +196,27 @@ pub fn local_groups(user: &str) -> io::Result<Option<Vec<String>>> {
     // SAFETY: allocated by NetUserGetLocalGroups.
     unsafe { NetApiBufferFree(buf.cast()) };
     Ok(Some(groups))
+}
+
+/// The flags and the expiry of a local user account (`usri2_flags`, `usri2_acct_expires`); `None` when there is none.
+pub fn account_state(user: &str) -> io::Result<Option<(u32, u32)>> {
+    let mut buf: *mut u8 = std::ptr::null_mut();
+    // SAFETY: the buffer is allocated by the call and freed below.
+    let rc = unsafe { NetUserGetInfo(std::ptr::null(), wide(user).as_ptr(), 2, &mut buf) };
+    if rc == NERR_UserNotFound {
+        return Ok(None);
+    }
+    if rc != 0 || buf.is_null() {
+        return Err(io::Error::other(format!("NetUserGetInfo failed with {rc}")));
+    }
+    // SAFETY: the call wrote a USER_INFO_2; the buffer is freed once.
+    let state = unsafe {
+        let info = &*(buf as *const USER_INFO_2);
+        let state = (info.usri2_flags, info.usri2_acct_expires);
+        NetApiBufferFree(buf.cast());
+        state
+    };
+    Ok(Some(state))
 }
 
 /// Closes a handle when dropped.

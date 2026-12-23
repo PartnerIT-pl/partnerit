@@ -123,13 +123,18 @@ fn refused_if_present(path: &Path, why: String) -> Checked {
 /// or, when it is there already, given them. A link in its place is refused, so nothing elsewhere is changed.
 #[cfg(windows)]
 pub fn protect_folder(dir: &Path) -> std::io::Result<()> {
-    windows::protect(dir)
+    windows::protect(dir, &crate::front::rules::shared_dir_sddl())
+}
+
+/// Like [`protect_folder`], with the owner and the access list of `sddl`.
+#[cfg(windows)]
+pub fn protect_folder_as(dir: &Path, sddl: &str) -> std::io::Result<()> {
+    windows::protect(dir, sddl)
 }
 
 #[cfg(windows)]
 mod windows {
     use super::{refusal, Ace, ALLOW};
-    use crate::front::rules;
     use crate::front::windows::sys::{sid_text, wide, Descriptor};
     use std::fs::{File, OpenOptions};
     use std::io;
@@ -199,8 +204,8 @@ mod windows {
         Ok(Some(list))
     }
 
-    pub fn protect(dir: &Path) -> io::Result<()> {
-        let descriptor = Descriptor::from_sddl(&rules::shared_dir_sddl())?;
+    pub fn protect(dir: &Path, sddl: &str) -> io::Result<()> {
+        let descriptor = Descriptor::from_sddl(sddl)?;
         let sa = descriptor.attributes();
         // SAFETY: a NUL-terminated path and security attributes valid for the call.
         if unsafe { CreateDirectoryW(wide(&dir.to_string_lossy()).as_ptr(), &sa) } != 0 {
