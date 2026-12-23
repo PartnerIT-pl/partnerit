@@ -3,7 +3,8 @@ same `Forwarding from` line and relays every connection to a local test server, 
 
 Usage: fake_port_forward.py <state dir> <backend host:port> <kubectl arguments...>
 The state directory gets `pf-log` (the arguments of every start) and `pf-pid` (the process of the current start). A file
-`pf-mode` there changes what it does: `notfound` fails as kubectl does for a missing service, `silent` never prints the
+`pf-mode` there changes what it does: `notfound` fails as kubectl does for a missing service, `expired` for a login the API server
+refuses, `silent` never prints the
 ready line, `taken` (a restart) waits until another program has the local port and says that it is ready all the same. Everything is fake: no cluster is contacted.
 """
 import os
@@ -22,6 +23,9 @@ mode_file = os.path.join(state, "pf-mode")
 mode = open(mode_file).read().strip() if os.path.exists(mode_file) else ""
 if mode == "notfound":
     sys.stderr.write('Error from server (NotFound): services "%s" not found\n' % args[-2].split("/")[-1])
+    sys.exit(1)
+if mode == "expired":
+    sys.stderr.write("error: You must be logged in to the server (Unauthorized)\n")
     sys.exit(1)
 if mode == "silent":
     threading.Event().wait()

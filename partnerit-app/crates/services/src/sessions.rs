@@ -260,14 +260,15 @@ pub struct WebTunnelState {
     /// The most restarts within `restart_window_secs` (the end after them is final); null when `restarts` is 0.
     pub restart_limit: Option<u32>,
     pub restart_window_secs: Option<u64>,
-    /// Why the forward's program had ended before the last restart (see `cause`).
+    /// Why the forward's program had ended before the last restart, a code of its records.
     pub restart_reason: Option<String>,
     /// When the last restart began (the core's clock).
     pub restarted_at_ms: Option<u64>,
     /// `ended`: `restarts_exhausted`, `restart_failed` or `ended`. `failed`: the code of the forward's `*_forward_failed`
     /// record.
     pub reason: Option<String>,
-    /// `ended`: why the forward's program ended the last time, when it is known: a code of its records.
+    /// `ended`: why the end was final, when it is known, a code of the forward's records: why its program could not be started
+    /// again (`restart_failed`), else why it ended the last time.
     pub cause: Option<String>,
     /// When it ended or failed (the core's clock).
     pub ended_at_ms: Option<u64>,

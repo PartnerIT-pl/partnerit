@@ -5804,6 +5804,11 @@ async function keyChecks(mode, extra) {
         ok(wanted.test((await text(kept, 'session-tunnel-gone')) ?? ''), `why, and what to do: ${query}`, await text(kept, 'session-tunnel-gone'))
       }
       ok((await text(kept, 'session-state')) === 'Not opened' && (await text(kept, 'session-page-title')) === null, 'a session that never opened says so and has no page', `${await text(kept, 'session-state')} / ${await text(kept, 'session-page-title')}`)
+      await show('webtunnel=kubernetes&webtunnelstate=gone', kept)
+      ok(Boolean(await text(kept, 'session-page-title')), 'one that is gone has the title of its last page', await text(kept, 'session-page-title'))
+      await show('webtunnel=kubernetes&webtunnelstate=gone&webtunnelpage=none', kept)
+      const [title, address] = [await text(kept, 'session-page-title'), await text(kept, 'session-page-url')]
+      ok(title === null && /^https?:\/\/./.test(address ?? ''), 'without a page it is not called untitled, and its address is the origin it was opened with', `${title} / ${address}`)
     })
     // 4. A kept row: nothing to show or to control, not counted, and Dismiss takes it away.
     await group(mode, 'the tunnels in the Sessions panel: a kept row', async (ok) => {

@@ -72,7 +72,7 @@ async fn host_echo() -> u16 {
                 }
                 let text = String::from_utf8_lossy(&buf).into_owned();
                 let host = text.lines().find_map(|l| l.strip_prefix("Host: ").or_else(|| l.strip_prefix("host: "))).unwrap_or("").trim().to_string();
-                let body = format!("<html><body><p>Host: {host}</p></body></html>");
+                let body = format!("<html><head><title>Panel</title></head><body><p>Host: {host}</p></body></html>");
                 let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
             });
         }
@@ -384,7 +384,7 @@ async fn run(c: Cluster) {
         assert_eq!((row, t.state, t.restarts, t.restart_limit, t.restart_window_secs, t.restart_reason.as_deref(), t.restarted_at_ms.is_some()), ("READY", "open", 1, Some(3), Some(120), Some("failed"), true));
         // Until it forwards again: a kill before that would be the restart's own failure.
         tokio::time::sleep(Duration::from_secs(1)).await;
-        std::fs::write(state.join("pf-mode"), "notfound").unwrap();
+        std::fs::write(state.join("pf-mode"), "expired").unwrap();
         kill();
         let until = Instant::now() + Duration::from_secs(30);
         // Until the session's end is recorded: the browser shows ENDED a moment before the record is written.
@@ -396,11 +396,14 @@ async fn run(c: Cluster) {
         assert!(web.mgr.list().is_empty() && kube_tunnel_rows(&web.mgr).is_empty());
         let (row, phase, target, t) = state_of("ai-grafana-2");
         assert_eq!((row, phase, target.as_str()), ("ENDED", "closed", "http://grafana.shop.example.test"));
-        assert_eq!((t.state, t.restarts, t.reason.as_deref(), t.cause.as_deref(), t.ended_at_ms.is_some()), ("ended", 2, Some("restart_failed"), Some("failed"), true));
+        assert_eq!((t.state, t.restarts, t.reason.as_deref(), t.cause.as_deref(), t.ended_at_ms.is_some()), ("ended", 2, Some("restart_failed"), Some("login_expired"), true), "why kubectl could not be started again, not why it had ended");
+        let page = web_rows_with(&web.mgr, other).into_iter().find(|r| r.name == "ai-grafana-2").and_then(|r| r.web).unwrap();
+        assert_eq!((page.title.as_str(), page.url.as_str()), ("Panel", URL), "the page it was on last");
         assert!(web.mgr.disconnect_by_user("ai-grafana-2", "user-test").await);
         assert!(web_rows_with(&web.mgr, other).is_empty() && !web.mgr.disconnect_by_user("ai-grafana-2", "user-test").await);
         // One that cannot be opened has a row with the code of its record; the agent's result has no field for it. A
         // session of the same name that opens takes its place.
+        std::fs::write(state.join("pf-mode"), "notfound").unwrap();
         let args = json!({"url": URL, "purpose": "read the cluster's dashboard", "name": "ai-grafana-3", "kubernetes": kube});
         let (text, is_error) = call("tmux_web_open", args.clone()).await;
         assert!(is_error && !text.contains("tunnel_failure"), "{text}");

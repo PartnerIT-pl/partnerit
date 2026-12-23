@@ -24,6 +24,7 @@
 //                          tunnel's row is there and its forward is being opened; waiting: it is open, the page is not there;
 //                          ended: as an older core sends it; restarted: the core started the forward again just now, or a
 //                          minute ago; gone, failed: the kept row of a session whose tunnel ended or did not open)
+//   webtunnelpage=none     with gone: the browser had no page when the tunnel ended
 //   webtunnelreason=<code>, webtunnelcause=<code>  with gone and failed: the core's codes
 //   connectgo=1            with connect or connectaddr: Connect pressed
 //   connectfail=1          an open command with an `attempt` fails, as nothing listens on the port (after its question,
@@ -258,6 +259,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         web.purpose = 'Read the disk usage panel'
         web.tabs = []
         if (state === 'failed') web.title = ''
+        if (q.get('webtunnelpage') === 'none') Object.assign(web, { title: '', url: '' })
         out.push({ ...row, name: 'ai-web-panel', state: 'ENDED', phase: 'closed', person: null, holder: null, paused: null, web })
         continue
       }

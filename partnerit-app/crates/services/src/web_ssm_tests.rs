@@ -210,7 +210,7 @@ async fn run() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     let end = web.mgr.lost().into_iter().find(|i| i.name == "ai-panel-2").and_then(|i| i.tunnel).and_then(|t| t.end).expect("the ended session is kept for its row (job-kti1)");
-    assert_eq!((end.failed, end.code.as_str(), end.cause.is_some()), (false, "restart_failed", true));
+    assert_eq!((end.failed, end.code.as_str(), end.cause.as_deref()), (false, "restart_failed", Some("target_not_connected")));
     mode(None);
     web.end("the test ended").await;
 

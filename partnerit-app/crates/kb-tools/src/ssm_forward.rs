@@ -495,7 +495,7 @@ async fn supervise(shared: Arc<Shared>, mut running: Running, program: LocalProg
         }
         match start(&program, &args, shared.local_port, &req, login.as_deref(), false).await {
             Ok(r) => running = r,
-            Err(f) => break format!("aws ssm start-session ended ({died}) and could not be started again: {}", f.message),
+            Err(f) => break format!("aws ssm start-session ended ({died}) and could not be started again ({}): {}", f.reason, f.message),
         }
     };
     rec.record(SSM_CLOSED, json!({"local_port": shared.local_port, "reason": reason, "restarts": restarts.len()}));

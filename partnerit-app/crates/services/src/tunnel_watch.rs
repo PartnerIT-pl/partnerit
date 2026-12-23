@@ -107,18 +107,19 @@ fn is_code(s: &str) -> bool {
 }
 
 /// The code of a forward's end from the knowledge layer's own two sentences (`<command> ended 4 times within 120 s
-/// (<code>)`, `<command> ended (<code>) and could not be started again: <message>`), and the code in them. Anything else is
-/// `ended`. The end-to-end tests of the forwards fail when the sentences change.
+/// (<code>)`, `<command> ended (<code>) and could not be started again (<code>): <message>`), and why it is final: the last
+/// end's code, or the failed start's, which can be another one (a pod replaced, then a login that had expired). Anything
+/// else is `ended`. The end-to-end tests of the forwards fail when the sentences change.
 pub(crate) fn end_code(ended: Option<String>) -> (&'static str, Option<String>) {
     let text = ended.unwrap_or_default();
-    let code = if text.contains(") and could not be started again") {
-        "restart_failed"
+    let (code, from) = if let Some((_, start)) = text.split_once(") and could not be started again") {
+        ("restart_failed", start)
     } else if text.contains(" times within ") {
-        "restarts_exhausted"
+        ("restarts_exhausted", text.as_str())
     } else {
         return ("ended", None);
     };
-    let cause = text.split_once('(').and_then(|(_, r)| r.split_once(')')).map(|(c, _)| c.to_string()).filter(|c| is_code(c));
+    let cause = from.split_once('(').and_then(|(_, r)| r.split_once(')')).map(|(c, _)| c.to_string()).filter(|c| is_code(c));
     (code, cause)
 }
 
@@ -148,7 +149,7 @@ mod tests {
     fn the_end_of_a_forward_is_a_code() {
         let of = |s: &str| end_code(Some(s.to_string()));
         assert_eq!(of("aws ssm start-session ended 4 times within 120 s (login_expired)"), ("restarts_exhausted", Some("login_expired".into())));
-        assert_eq!(of("kubectl port-forward ended (ended) and could not be started again: it (the service) does not exist"), ("restart_failed", Some("ended".into())));
+        assert_eq!(of("kubectl port-forward ended (failed) and could not be started again (login_expired): the login (of this context) has expired"), ("restart_failed", Some("login_expired".into())), "why it could not be started, not why it ended before");
         assert_eq!(of("closed by the agent"), ("ended", None));
         assert_eq!(end_code(None), ("ended", None));
     }

@@ -582,6 +582,7 @@ impl WebManager {
                     // With a note the session is being ended already, and its tunnel with it.
                     if note.is_none() {
                         *note = Some(format!("{what} ended: {why}"));
+                        let _ = s.last_page.set(s.page(&s.current_tab()));
                         let (code, cause) = t.tunnel.end_code();
                         let _ = s.tunnel_end.set(TunnelEnd { failed: false, code: code.into(), cause, at_ms: now_ms() });
                     }

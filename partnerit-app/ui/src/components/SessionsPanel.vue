@@ -662,9 +662,9 @@ async function handOver(): Promise<void> {
       <HandoverQuestion v-if="questionFor(s.kind, s.name, s.core)" :key="`q:${s.core}:${s.kind}:${s.name}`" :q="questionFor(s.kind, s.name, s.core)!" place="panel" />
       <HostQuestion v-if="hostQuestionOf(s.kind, s.name, s.core)" :key="`h:${s.core}:${s.kind}:${s.name}`" :q="hostQuestionOf(s.kind, s.name, s.core)!" place="panel" />
       <p v-if="needText(s, c)" class="message" data-tone="info" :data-testid="s.kind === 'web' && askedInPage(s.name, s.core ?? null) ? 'session-asked' : 'session-need'"><Icon name="message" /><span>{{ needText(s, c) }}</span></p>
-      <!-- A web session's page: its title, where its browser runs when that is this computer, a dialog that waits. -->
+      <!-- A web session's page: its title (a session that is gone may have had none), where its browser runs when that is this computer, a dialog that waits. -->
       <template v-if="s.kind === 'web' && s.web">
-        <p v-if="s.web.tunnel_state?.state !== 'failed'" class="session-page-title" data-testid="session-page-title">{{ s.web.title || t('web.tabs.untitled') }}</p>
+        <p v-if="s.web.title || !isKept(s)" class="session-page-title" data-testid="session-page-title">{{ s.web.title || t('web.tabs.untitled') }}</p>
         <p v-if="webTunnel(s)" class="session-note session-through" data-testid="session-through" :data-kind="webTunnel(s)!.kind" :data-state="s.state === 'ENDED' ? 'closed' : 'open'">
           <Icon name="tunnel" /><span>{{ tunnelLine(t, webTunnel(s)!) }}{{ s.state === 'ENDED' && !isKept(s) ? `. ${t('web.tunnel.closed')}` : '' }}</span>
         </p>
@@ -733,7 +733,7 @@ async function handOver(): Promise<void> {
             <span v-if="s.kind === 'vnc'" data-testid="session-security" :data-security="s.vnc?.security ?? ''">{{ securityText(s) }}</span>
           </p>
           <template v-if="s.kind === 'web' && s.web">
-            <p class="mono session-page-url" data-testid="session-page-url">{{ s.web.url }}</p>
+            <p class="mono session-page-url" data-testid="session-page-url">{{ s.web.url || s.web.origin }}</p>
             <p class="meta">
               <span v-if="s.web.purpose" data-testid="session-purpose">{{ t('web.row.purpose', { purpose: s.web.purpose }) }}</span>
               <span v-if="!isKept(s)" data-testid="session-tabs" :data-count="s.web.tabs.length">{{ t('web.row.tabs', { n: s.web.tabs.length }) }}</span>

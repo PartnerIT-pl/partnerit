@@ -39,7 +39,8 @@ pub struct TunnelEnd {
     /// Ended: `restarts_exhausted`, `restart_failed` or `ended`. Failed: the code of the `*_forward_failed` record, else the
     /// failure's kind.
     pub code: String,
-    /// Ended: the code of why the forward's program ended the last time, when it is known.
+    /// Ended: the code of why the forward's program could not be started again (`restart_failed`), else of why it ended the
+    /// last time; when it is known.
     pub cause: Option<String>,
     pub at_ms: u64,
 }

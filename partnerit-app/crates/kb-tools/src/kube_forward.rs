@@ -484,7 +484,7 @@ async fn supervise(shared: Arc<Shared>, mut running: Running, program: LocalProg
         }
         match start(&program, &restart_args).await {
             Ok((r, _)) => running = r,
-            Err(f) => break format!("kubectl port-forward ended ({died}) and could not be started again: {}", f.message),
+            Err(f) => break format!("kubectl port-forward ended ({died}) and could not be started again ({}): {}", f.reason, f.message),
         }
     };
     rec.record(FORWARD_CLOSED, json!({"local_port": shared.local_port, "reason": reason, "restarts": restarts.len()}));

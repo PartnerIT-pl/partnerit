@@ -981,7 +981,8 @@ export interface WebTunnelState {
   restarted_at_ms: number | null
   /** `ended`: `restarts_exhausted`, `restart_failed` or `ended`; `failed`: a code of the audit record. */
   reason: string | null
-  /** `ended`: why the program ended the last time, when it is known: a code as `restart_reason`. */
+  /** `ended`: why the end was final, when it is known, a code as `restart_reason`: why the program could not be started
+   *  again (`restart_failed`), else why it ended the last time. */
   cause: string | null
   ended_at_ms: number | null
 }

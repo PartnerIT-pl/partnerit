@@ -174,6 +174,8 @@ pub struct Session {
     end_note: Mutex<Option<String>>,
     /// Set when the session ends because its tunnel ended on its own (`tunnelled.rs`).
     tunnel_end: OnceLock<crate::tunnel::TunnelEnd>,
+    /// The URL and title of the page it was on then: the browser's tabs are gone before the row is kept.
+    last_page: OnceLock<(String, String)>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// Where the browser runs; for `Local` the token that names its streams on the link (`local.rs`).
     placement: Placement,
@@ -1281,6 +1283,7 @@ impl WebManager {
             cleaned: AtomicBool::new(false),
             end_note: Mutex::new(None),
             tunnel_end: OnceLock::new(),
+            last_page: OnceLock::new(),
             tasks: Mutex::new(Vec::new()),
             placement,
             local_token,
@@ -1792,7 +1795,6 @@ impl WebManager {
         }
         if s.tunnel_end.get().is_some() && !self.name_reused(s) {
             let mut info = self.info(s);
-            // The browser is gone, and with it the page it was on last.
             if info.origin.is_empty() {
                 info.origin = s.opened_origin.clone();
             }
@@ -2685,7 +2687,11 @@ impl WebManager {
         let holder = self.book.leases().holder(&s.id());
         let paused = if s.paused() { s.paused_by.lock().unwrap_or_else(|p| p.into_inner()).clone() } else { None };
         let tab = s.current_tab();
-        let (url, title) = s.page(&tab);
+        let mut page = s.page(&tab);
+        if page.0.is_empty() {
+            page = s.last_page.get().cloned().unwrap_or_default();
+        }
+        let (url, title) = page;
         let (w, h) = self.settings.viewport;
         let d = s.web.device_scale();
         SessionInfo {
