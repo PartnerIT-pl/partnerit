@@ -5038,11 +5038,13 @@ name = "partnerit-vnc"
 version = "0.2.11"
 dependencies = [
  "partnerit-credentials",
+ "partnerit-pipe",
  "socket2",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "vnc-rs",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

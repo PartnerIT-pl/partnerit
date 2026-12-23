@@ -73,6 +73,9 @@ pub enum ConnectError {
     TooManyAttempts(String),
     /// The server refused the connection with a reason before authentication.
     ServerRefused(String),
+    /// The port is on this computer and another person's account listens on it, named here (see `local_owner.rs`). Nothing
+    /// was sent to it and no password was asked for.
+    ForeignListener { account: String },
     /// The human cancelled the credential question.
     Cancelled,
     Protocol(String),
@@ -112,6 +115,10 @@ impl ConnectError {
             ConnectError::AuthenticationFailed { reason: Some(r) } => format!("authentication failed: {r}"),
             ConnectError::TooManyAttempts(r) => format!("too many authentication attempts: the server says '{r}'"),
             ConnectError::ServerRefused(r) => format!("the server refused the connection: {r}"),
+            ConnectError::ForeignListener { account } => format!(
+                "refused: another account of this computer listens on that port ({account}); nothing was sent to it and no \
+                 password was asked for"
+            ),
             ConnectError::Cancelled => "cancelled by the user".into(),
             ConnectError::Protocol(m) => format!("protocol error: {m}"),
         }

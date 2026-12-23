@@ -15,6 +15,7 @@ use vnc::{PixelFormat, VncConnector, VncEncoding, VncError, VncEvent};
 
 use crate::credentials::{CredentialAnswer, CredentialKind, CredentialRequest, CredentialSource, Credentials};
 use crate::error::{ConnectError, Stage};
+use crate::local_owner;
 use crate::manager::{NoObserver, SessionObserver};
 use partnerit_credentials::Secret;
 use crate::session::{check_size, Session, StartParams, DEFAULT_CLIPBOARD_LIMIT};
@@ -319,6 +320,12 @@ async fn tcp(target: &Target, options: &ConnectOptions) -> Result<TcpStream, Con
         Ok(Err(e)) => return Err(ConnectError::Unreachable(e.to_string())),
         Ok(Ok(s)) => s,
     };
+    if let (Ok(server), Ok(client)) = (stream.peer_addr(), stream.local_addr()) {
+        // Reads files of `/proc` or a table of the system: a millisecond or so, once per connection.
+        if let Some(account) = local_owner::foreign(server, client) {
+            return Err(ConnectError::ForeignListener { account });
+        }
+    }
     // Keys and pointer events are small and latency matters; a peer that vanished is noticed by keep-alive.
     let _ = stream.set_nodelay(true);
     let keepalive = TcpKeepalive::new().with_time(Duration::from_secs(30)).with_interval(Duration::from_secs(10));

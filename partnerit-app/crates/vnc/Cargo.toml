@@ -13,6 +13,17 @@ tokio = { version = "=1.54.1", features = ["rt", "sync", "time", "net", "macros"
 socket2 = { version = "=0.6.5", features = ["all"] }
 tracing = "=0.1.44"
 
+# Which process listens on a loopback port (`src/local_owner.rs`).
+[target.'cfg(windows)'.dependencies]
+partnerit-pipe = { path = "../pipe" }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_System_RemoteDesktop",
+] }
+
 [dev-dependencies]
 tokio = { version = "=1.54.1", features = ["rt", "rt-multi-thread", "sync", "time", "net", "macros", "io-util", "process"] }
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "std"] }

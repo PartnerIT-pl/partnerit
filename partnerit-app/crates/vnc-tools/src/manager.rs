@@ -849,6 +849,7 @@ impl VncManager {
                     ConnectError::AuthenticationFailed { .. } => "The server refused the password. Ask the user to check it and try again; never ask for the password.".to_string(),
                     ConnectError::TooManyAttempts(_) => "The server refuses further attempts for a while. Tell the user.".to_string(),
                     ConnectError::NoSupportedSecurity { .. } => "This server needs a security type the application's VNC client does not implement (for example VeNCrypt or TLS). Tell the user.".to_string(),
+                    ConnectError::ForeignListener { .. } => "Tell the user which account it is and ask which VNC server they mean; do not try other ports. If they mean that one, it is reached with `via`: an SSH connection to this computer signed in as that account.".to_string(),
                     _ if tunnel.is_some() => format!("The tunnel worked, but the VNC server did not answer at {} as the SSH host sees it: check the host and the port or display with the user.", target.label()),
                     _ => "Tell the user what failed.".to_string(),
                 };

@@ -885,6 +885,9 @@ account and NLA; not tested: Windows Server, domain accounts (Kerberos).
 **VNC** (on `vnc-rs`): VNC authentication or none. VNC is not encrypted. PartnerIT connects from the core directly to
 any address, and says that the desktop and every key cross the network readable; for a server that has SSH it opens an
 SSH tunnel instead (`via`), which the agents are told to prefer. VeNCrypt and TLS servers are not supported.
+On the core's own computer a port on which another person's account listens is refused before a password is asked for
+(on Linux; on a Windows core not tested yet; on macOS the owner is not known and nothing is refused); `via`, signed in as
+that account, reaches it.
 
 In the Sessions panel each desktop has **Show** (a tab where nothing you type is sent while the agents have
 control) and **Take control** (Ctrl+Shift+D; the agents pause and your mouse and keyboard go to the session; Ctrl+Alt+End
