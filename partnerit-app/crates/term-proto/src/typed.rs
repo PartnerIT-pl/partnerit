@@ -35,6 +35,14 @@ use crate::keys::{key_bytes, keys_bytes};
 /// Pieces remembered separately; beyond that the oldest are joined.
 const MAX_PIECES: usize = 64;
 
+/// Most keys in one call: each one is a place where a program may have stopped reading, so each is judged from.
+pub const MAX_KEYS: usize = 256;
+
+/// The refusal of a longer call.
+pub fn too_many_keys(n: usize) -> String {
+    format!("`keys` has {n} entries, the most is {MAX_KEYS}. Nothing was sent. Give text as one entry (\"ls -la\" instead of one key per letter), or split the keys over several calls.")
+}
+
 /// Leading words of a screen line that may be its prompt: the line is judged from each of them on.
 const PROMPT_WORDS: usize = 16;
 

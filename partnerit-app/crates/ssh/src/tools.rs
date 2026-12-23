@@ -223,6 +223,9 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
             if keys.is_empty() {
                 return Err(Fail::usage(limits::missing("keys", "a list of key names to press (for example C-c, q, Enter)", "Give at least one key and call again.")));
             }
+            if keys.len() > partnerit_term_proto::typed::MAX_KEYS {
+                return Err(Fail::usage(partnerit_term_proto::typed::too_many_keys(keys.len())));
+            }
             m.keys(&c.conversation, str_arg(&a, "session"), &keys, str_arg(&a, "approval")).await
         }),
     )?;

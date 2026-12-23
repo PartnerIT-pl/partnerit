@@ -699,3 +699,70 @@ async fn a_credential_exchange_holds_back_every_other_input() {
     drop(s);
     fx.finish().await;
 }
+
+/// Records what the pre-send check is asked to judge, and refuses nothing.
+#[derive(Default)]
+struct Judged(std::sync::Mutex<Vec<String>>);
+
+impl partnerit_term_proto::PreSendCheck for Judged {
+    fn check(&self, req: &partnerit_term_proto::SendRequest<'_>) -> Result<(), String> {
+        if let Some(t) = req.typed {
+            *self.0.lock().unwrap() = t.readings().iter().map(|r| r.text.clone()).collect();
+        }
+        Ok(())
+    }
+}
+
+/// job-dgyu: the check at the moment of typing sees the line as the terminal has it: what earlier calls and the person left
+/// there, and nothing from before a command of the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_check_sees_the_line_that_enter_runs() {
+    let fx = Fx::new().await;
+    let judged = std::sync::Arc::new(Judged::default());
+    let mut cfg = test_config();
+    cfg.pre_send = judged.clone();
+    let s = fx.session(BASH, Some("$ "), cfg).await;
+    run(&s, "true").await;
+    let seen = |t: &str| judged.0.lock().unwrap().iter().any(|r| r == t);
+    let settled = || async { assert!(wait_for(Duration::from_secs(5), || (s.pane_state().state == PaneState::Free).then_some(())).await.is_some()) };
+
+    s.keys(&["ec", "ho o"], None).await.unwrap();
+    s.keys(&["ne", "Enter"], None).await.unwrap();
+    assert!(seen("echo one"), "{judged:?}", judged = judged.0);
+    settled().await;
+
+    // The person's text, which no call typed.
+    s.attached().send_input(b"echo from-the-person").unwrap();
+    assert!(wait_for(Duration::from_secs(5), || s.capture(3, None).unwrap().contains("from-the-person").then_some(())).await.is_some());
+    s.line_changed_by_person();
+    s.keys(&["Enter"], None).await.unwrap();
+    assert!(seen("echo from-the-person"), "{judged:?}", judged = judged.0);
+    settled().await;
+
+    // An editing key and Enter: not in one call; after a look, the shown line is judged.
+    let e = s.keys(&["Up", "Enter"], None).await.unwrap_err();
+    assert!(matches!(e, TermError::LineUnknown { .. }) && e.exit_code() == exit_code::NOT_READY, "{e}");
+    s.keys(&["Up", "Up"], None).await.unwrap();
+    s.keys(&["Enter"], None).await.unwrap();
+    assert!(seen("echo one"), "{judged:?}", judged = judged.0);
+    settled().await;
+
+    // Keys that a program without a line editor only echoes: the shell will read them later, so Enter is refused.
+    s.send_raw("sleep 2", None).await.unwrap();
+    s.keys(&["Up"], None).await.unwrap();
+    let e = s.keys(&["Enter"], None).await.unwrap_err();
+    assert!(matches!(e, TermError::LineUnknown { .. }), "{e}");
+    s.keys(&["C-c"], None).await.unwrap();
+    settled().await;
+
+    // A command of the session clears the line, and what was typed on it.
+    s.keys(&["left"], None).await.unwrap();
+    s.keys(&["C-u"], None).await.unwrap();
+    assert_eq!(run(&s, "echo back").await.output, "back\n");
+    s.keys(&["Enter"], None).await.unwrap();
+    assert!(judged.0.lock().unwrap().is_empty(), "{judged:?}", judged = judged.0);
+
+    assert_eq!(s.keys(&vec!["x"; 257], None).await.unwrap_err().exit_code(), exit_code::USAGE);
+    drop(s);
+    fx.finish().await;
+}

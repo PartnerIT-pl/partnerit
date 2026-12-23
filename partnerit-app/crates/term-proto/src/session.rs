@@ -36,7 +36,7 @@ use crate::error::{NoObserver, Observer, PreSendCheck, SendKind, SendRequest, Se
 use crate::protocol::{extract, new_id, wrap_command, Markers, Parsed, ProtoError};
 use crate::screen::{ModelStatus, ScreenModel, ScreenOptions};
 use crate::shell::{parse_version, shell_key, ShellInfo, ShellKind, PROBE, SILENCE_HISTORY};
-use crate::typed::{read, Input, OnScreen, TypedInput, TypedLine};
+use crate::typed::{read, too_many_keys, Input, OnScreen, TypedInput, TypedLine, MAX_KEYS};
 use partnerit_core_client::{AttachedTerminal, Client, Output, Repainter, Subscription};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -974,6 +974,9 @@ impl TermSession {
     pub async fn keys<S: AsRef<str>>(&self, names: &[S], baseline: Option<Baseline>) -> Result<InputOutput, TermError> {
         if names.is_empty() {
             return Err(TermError::Usage("`keys` is empty: at least one key is needed (for example C-c, q, Enter). Nothing was sent. Give the keys to press.".into()));
+        }
+        if names.len() > MAX_KEYS {
+            return Err(TermError::Usage(too_many_keys(names.len())));
         }
         self.require_live().await?;
         let before = self.type_input(SendKind::Keys, |m| Input::keys(names, m.application_cursor()))?;
