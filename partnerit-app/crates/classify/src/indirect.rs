@@ -103,7 +103,7 @@ fn in_dir(mut risk: PosixRisk, to: Option<String>) -> PosixRisk {
         | PosixRisk::GitClean { dir, .. }
         | PosixRisk::GitResetHard { dir, .. }
         | PosixRisk::GitCheckoutAll { dir, .. } => *dir = to,
-        PosixRisk::Cloud(_) => {}
+        PosixRisk::Cloud(_) | PosixRisk::PowerShell(_) => {}
     }
     risk
 }

@@ -195,6 +195,9 @@ fn classify_line_code(text: &str) -> Vec<PosixRisk> {
 fn with_ports_own(mut risks: Vec<PosixRisk>, text: &str, dialect: Dialect) -> Vec<PosixRisk> {
     let carried = indirect_risks(text, &risks);
     risks.extend(carried);
+    if dialect == Dialect::Windows {
+        crate::windows_local::add_windows_risks(&mut risks, text);
+    }
     risks.extend(cloud_risks(text, dialect).into_iter().map(PosixRisk::Cloud));
     risks
 }
@@ -204,8 +207,11 @@ pub fn assess_local(command: &str) -> Vec<PosixRisk> {
     assess_local_in(command, Dialect::Posix)
 }
 
-/// [`assess_local`] for the shells of `dialect`. Only the cloud commands are also read as PowerShell and `cmd`; the
-/// original's risks are those of a POSIX line on every system.
+/// [`assess_local`] for the shells of `dialect`. On Windows the line is also read as PowerShell and `cmd`
+/// (`crate::windows_local`, and the cloud commands), next to the POSIX reading, which Git Bash would give it.
+///
+/// Everything found here is held for approval. Nothing is refused, also not what [`powershell_guard`] refuses over RDP: the
+/// POSIX risks of the agent's own shell are not refused either.
 pub fn assess_local_in(command: &str, dialect: Dialect) -> Vec<PosixRisk> {
     with_ports_own(classify_line(command), command, dialect)
 }

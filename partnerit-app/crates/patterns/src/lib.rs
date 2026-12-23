@@ -529,6 +529,15 @@ pub mod powershell {
         c.rules.iter().position(|(_, e)| texts.iter().any(|t| e.is_match(t))).map(|i| (c.rules[i].0, KINDS[i]))
     }
 
+    /// The kinds of the port's own expressions (`data/port-patterns.tsv`), in their order.
+    const ADDITION_KINDS: [DestructiveKind; 4] = [DestructiveKind::Service, DestructiveKind::Service, DestructiveKind::Other, DestructiveKind::Other];
+
+    /// First of the port's own destructive expressions that matches, with its kind.
+    pub fn addition_pattern(text: &str) -> Option<(RuleId, DestructiveKind)> {
+        let c = compiled_additions(PatternSet::RdpDestructive);
+        c.rules.iter().zip(ADDITION_KINDS).find(|((_, e), _)| e.is_match(text)).map(|((id, _), kind)| (*id, kind))
+    }
+
     /// One command of a PowerShell (or `cmd.exe`) text, as [`commands`] cuts it.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Command {
@@ -1048,6 +1057,16 @@ mod tests {
         for text in ["deluser bob", "sudo delgroup staff"] {
             port(text, "posix.destructive.port.user-group-delete-alias");
         }
+    }
+
+    #[test]
+    fn every_powershell_addition_has_a_kind() {
+        use powershell::{addition_pattern, DestructiveKind};
+        assert_eq!(addition_rules(PatternSet::RdpDestructive).len(), 4);
+        assert_eq!(addition_pattern("spsv x").unwrap().1, DestructiveKind::Service);
+        assert_eq!(addition_pattern("set-service x -status:stopped").unwrap().1, DestructiveKind::Service);
+        assert_eq!(addition_pattern("set-netfirewallprofile -enabled:false").unwrap().1, DestructiveKind::Other);
+        assert_eq!(addition_pattern("set-executionpolicy -executionpolicy unrestricted").unwrap().1, DestructiveKind::Other);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! (`blast-radius.mjs:718-857`). The gate uses the typed result to choose a read-only measurement.
 
 use crate::cloud::{is_cloud_tool, CloudRisk};
+use crate::powershell::PsRisk;
 use crate::shell::{is_js_space, is_redirect_bare, is_redirect_joined, segments, shell_scan, Segment, Sep};
 
 /// A migration tool recognised by the classifier.
@@ -65,6 +66,9 @@ pub enum PosixRisk {
     /// A dangerous command of a cluster or cloud client ([`crate::cloud`]). Not in the original and never produced by this
     /// module: [`crate::guard`] adds it. It has no directory, because it acts on a cluster or an account.
     Cloud(CloudRisk),
+    /// A PowerShell or `cmd` command of the agent's own shell on Windows ([`crate::windows_local`]). Not in the original and
+    /// never produced by this module either. It is not measured: the local executor runs POSIX commands.
+    PowerShell(PsRisk),
 }
 
 impl PosixRisk {
@@ -78,6 +82,7 @@ impl PosixRisk {
             PosixRisk::GitCheckoutAll { .. } => "git-checkout",
             PosixRisk::Migrate { .. } => "migrate",
             PosixRisk::Cloud(risk) => risk.effect.kind(),
+            PosixRisk::PowerShell(risk) => risk.kind_name(),
         }
     }
 
@@ -94,6 +99,7 @@ impl PosixRisk {
             },
             PosixRisk::Migrate { tool, .. } => tool.label().into(),
             PosixRisk::Cloud(risk) => risk.label(),
+            PosixRisk::PowerShell(risk) => risk.label(),
         }
     }
 
@@ -105,7 +111,7 @@ impl PosixRisk {
             | PosixRisk::GitPushForce { dir, .. }
             | PosixRisk::GitCheckoutAll { dir, .. }
             | PosixRisk::Migrate { dir, .. } => dir.as_deref(),
-            PosixRisk::Cloud(_) => None,
+            PosixRisk::Cloud(_) | PosixRisk::PowerShell(_) => None,
         }
     }
 }

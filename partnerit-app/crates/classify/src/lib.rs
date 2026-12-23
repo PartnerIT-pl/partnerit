@@ -10,6 +10,7 @@
 //!   Bash lines, the port's own);
 //! - [`browser`]: whether a local command starts a web browser or browser automation (the port's own, work package 8.5);
 //! - [`cloud`]: dangerous `kubectl`, `helm`, `aws` and other cloud commands (the port's own, job-iwj4.2);
+//! - `windows_local`: the PowerShell and `cmd` risks of the agent's own shell on Windows (the port's own, job-gbr8);
 //! - [`output`]: whether a command line prints the value of a secret, for the redaction of its output (the port's own,
 //!   job-cdhm).
 //!
@@ -24,6 +25,7 @@ pub mod output;
 pub mod posix;
 pub mod powershell;
 pub mod shell;
+mod windows_local;
 
 pub use browser::browser_launch;
 pub use cloud::CloudRisk;

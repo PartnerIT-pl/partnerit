@@ -1414,6 +1414,20 @@ async fn dangerous_cloud_commands_are_held_in_the_agents_shell() {
     v["cwd"] = json!("C:\\work");
     let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &v, 5000).await;
     assert!(is_claude_deny(&out) && out.contains("approval_wait"), "{out}");
+    // Its other risky commands too, and an approval lets one run (job-gbr8).
+    let mut v = claude_pre("Remove-Item -Recurse -Force .\\build");
+    v["cwd"] = json!("C:\\work");
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &v, 5000).await;
+    assert!(is_claude_deny(&out) && out.contains("approval_wait"), "{out}");
+    let held = panel.pending().into_iter().find(|h| h.command.starts_with("Remove-Item")).unwrap();
+    panel.decide(&held.id, PanelDecision::Approve).unwrap();
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &v, 5000).await;
+    assert!(!is_claude_deny(&out), "approved once: {out}");
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &v, 5000).await;
+    assert!(is_claude_deny(&out), "held again: {out}");
+    v["tool_input"]["command"] = json!("Remove-Item -Recurse -Force .\\build -WhatIf");
+    let (out, _, _) = hook("claude", "PreToolUse", &s, &key, &v, 5000).await;
+    assert!(!is_claude_deny(&out), "{out}");
 }
 
 /// Work package 1.7b: the approval gate for the agent's own shell commands, through the real hook bridge and the real

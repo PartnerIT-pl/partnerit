@@ -23,7 +23,8 @@ use crate::report::{Note, Outcome, Report, Section, Unavailable, UnmeasuredActio
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoldItem {
     /// A command line of the agent's own shell (the local hook): the risks of
-    /// [`partnerit_classify::guard::assess_local`], measured by the local executor.
+    /// [`partnerit_classify::guard::assess_local_in`], measured by the local executor (cloud, PowerShell and `cmd` commands
+    /// are not measured).
     Local { command: String, risks: Vec<PosixRisk> },
     /// A POSIX command for a remote session: the risks of an
     /// [`partnerit_classify::Assessment::Hold`] from [`partnerit_classify::guard::assess_posix`]. `origin` is what
@@ -96,6 +97,12 @@ fn cloud_body(risk: &CloudRisk) -> Body {
     Body { outcome: Outcome::Cloud { label: risk.label(), effect: risk.effect.name().into(), place: None }, items: risk.objects.clone(), more: 0, notes }
 }
 
+/// A PowerShell or `cmd` command of the agent's own shell. The local executor runs POSIX commands and the measurement script
+/// needs the worker of a remote desktop session, so nothing is measured and the section says so.
+fn unmeasured_powershell(title: &str) -> Body {
+    Body::new(Outcome::Failed { title: title.into() }, vec![Note::NoRule])
+}
+
 /// The sections of the cluster and cloud commands among `risks`: they need no measurement, so the local hook can tell the
 /// agent about them at once, while the rest of the command is still being measured.
 pub fn cloud_report(command: &str, risks: &[PosixRisk]) -> Report {
@@ -158,6 +165,8 @@ pub async fn measure_all<E: Executors + ?Sized>(items: &[HoldItem], executors: &
                     let title = risk.label();
                     let body = if let PosixRisk::Cloud(c) = risk {
                         cloud_body(c)
+                    } else if let PosixRisk::PowerShell(_) = risk {
+                        unmeasured_powershell(&title)
                     } else if !budget.take() {
                         too_many(&title)
                     } else {
@@ -293,6 +302,7 @@ async fn measure(risk: &PosixRisk, ctx: &mut Ctx<'_>) -> Body {
         PosixRisk::GitClean { args, .. } => measure_clean(args, ctx).await,
         PosixRisk::GitResetHard { .. } | PosixRisk::GitCheckoutAll { .. } => measure_discard(risk, ctx).await,
         PosixRisk::Cloud(c) => Ok(Some(cloud_body(c))),
+        PosixRisk::PowerShell(_) => Ok(Some(unmeasured_powershell(&risk.label()))),
     };
     match result {
         Ok(Some(body)) => body,

@@ -2,7 +2,8 @@
 //! in the pre-tool hook (the counterpart of blast-radius' `tool.call` handler for `Bash`, `blast-radius.mjs:64-138`).
 //!
 //! The hook must answer within the hook bridge's deadline (5 s), so it never waits for the user. For a risky command
-//! (`rm -r`, `git reset --hard`, `git push --force`, migrations, and dangerous `kubectl`, `helm` and cloud commands:
+//! (`rm -r`, `git reset --hard`, `git push --force`, migrations, and dangerous `kubectl`, `helm` and cloud commands; on a
+//! Windows line also the PowerShell and `cmd` commands that are held over RDP, which are not measured here:
 //! `partnerit_classify::guard::assess_local_in`) it registers a hold, starts the read-only measurement in the background and
 //! denies the call with the approval id. The agent waits with `approval_wait`; after an approval it repeats the identical
 //! command, and the hook lets exactly that call through once ([`partnerit_approvals::Approvals::redeem_matching`]).
@@ -260,6 +261,33 @@ mod tests {
     /// job-7qhx.15: after an expiry the agent is told that nothing ran, never to repeat the call as an approved one; a
     /// repeated command is held anew.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn risky_windows_commands_are_held_on_a_windows_line_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let audit = Arc::new(Writer::open(dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test".into() }, Arc::new(NoRedaction), Arc::new(SystemClock)).unwrap());
+        let (approvals, panel) = Approvals::new(audit, Config::new(Arc::new(NoRedaction), Some("user-test".into())));
+        let approvals = Arc::new(approvals);
+        for (i, (line, kind)) in [
+            (r"Remove-Item -Recurse -Force .\build", "ps-remove"),
+            ("Clear-EventLog -LogName Application", "ps-reg"),
+            (r"reg delete HKCU\Software\Fake /f", "ps-reg"),
+            ("Stop-Computer", "ps-computer"),
+            ("Format-Volume -DriveLetter D", "ps-disk"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(matches!(local_gate(&approvals, "conv-a", line, Dialect::Posix, None), LocalGate::Pass), "{line}");
+            let LocalGate::Held { approval, risks, .. } = local_gate(&approvals, "conv-a", line, Dialect::Windows, Some(r"C:\work")) else { panic!("{line} was not held") };
+            assert_eq!(risks, [kind], "{line}");
+            assert_eq!(panel.pending().len(), i + 1);
+            assert!(panel.pending().iter().any(|p| p.id.as_str() == approval), "{line}");
+        }
+        for line in ["Get-ChildItem -Recurse", "git status", "npm run build", "git commit -m \"it\u{2019}s done\"", r"Remove-Item -Recurse -Force .\build -WhatIf"] {
+            assert!(matches!(local_gate(&approvals, "conv-a", line, Dialect::Windows, Some(r"C:\work")), LocalGate::Pass), "{line}");
+        }
+    }
+
+    #[tokio::test]
     async fn after_an_expiry_the_agent_is_not_told_that_the_command_is_approved() {
         use partnerit_approvals::{ApprovalId, PanelDecision};
         let dir = tempfile::tempdir().unwrap();

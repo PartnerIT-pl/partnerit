@@ -37,6 +37,8 @@
 //!   `$Error` afterwards.
 //! - Nothing runs for a cluster or cloud command (`kubectl`, `helm`, `aws`, …): its section says what the command line
 //!   names, and which context, namespace or profile applies ([`measure::cloud_report`]).
+//! - Nothing runs for a PowerShell or `cmd` command of the agent's own shell on Windows either; its section says that it was
+//!   not measured.
 //! - Every measurement has a time limit and bounded output; a local measurement runs in its own
 //!   process group, which is killed at the limit.
 //! - The tests check that every generated measurement line and script passes `partnerit-classify`'s

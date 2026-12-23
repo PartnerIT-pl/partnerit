@@ -177,7 +177,7 @@ pub fn stage_text(stage: &[PsToken]) -> String {
 }
 
 /// [`stage_text`] with the words as PowerShell compares them ([`plain`]), after a space.
-fn stage_names(stage: &[PsToken]) -> String {
+pub(crate) fn stage_names(stage: &[PsToken]) -> String {
     let words = stage.iter().map(|t| match t {
         PsToken::Word(w) => plain(w),
         other => stage_text(std::slice::from_ref(other)),
@@ -325,16 +325,34 @@ pub enum PsRisk {
 impl PsRisk {
     /// The original's `kind`: `ps-remove` or `ps-<kind>`.
     pub fn kind(&self) -> String {
+        self.kind_name().into()
+    }
+
+    pub(crate) fn kind_name(&self) -> &'static str {
         match self {
-            PsRisk::Remove { .. } => "ps-remove".into(),
-            PsRisk::Destructive { kind, .. } => format!("ps-{}", kind.name()),
-            PsRisk::Cloud(risk) => risk.effect.kind().into(),
+            PsRisk::Remove { .. } => "ps-remove",
+            PsRisk::Destructive { kind, .. } => match kind {
+                DestructiveKind::Disk => "ps-disk",
+                DestructiveKind::Computer => "ps-computer",
+                DestructiveKind::Service => "ps-service",
+                DestructiveKind::Ad => "ps-ad",
+                DestructiveKind::Registry => "ps-reg",
+                DestructiveKind::Other => "ps-other",
+            },
+            PsRisk::Cloud(risk) => risk.effect.kind(),
         }
+    }
+
+    /// `/s`, with which `rd`, `rmdir`, `del` and `erase` of `cmd` remove a tree. Only [`crate::windows_local`] holds a
+    /// command for it.
+    pub(crate) fn is_cmd_recursive(stage: &[PsToken]) -> bool {
+        matches!(ps_cmd(stage).as_str(), "rd" | "rmdir" | "del" | "erase") && stage.iter().any(|t| matches!(t, PsToken::Word(w) if w.q == Quote::None && w.w.eq_ignore_ascii_case("/s")))
     }
 
     pub fn label(&self) -> String {
         match self {
             PsRisk::Remove { command, piped: true, .. } => format!("… | {command}"),
+            PsRisk::Remove { command, stage, .. } if PsRisk::is_cmd_recursive(stage) => format!("{command} /s"),
             PsRisk::Remove { command, flagged, .. } => format!("{command}{}", if *flagged { " -Recurse/-Force" } else { "" }),
             PsRisk::Destructive { label, .. } => label.clone(),
             PsRisk::Cloud(risk) => risk.label(),
@@ -357,7 +375,7 @@ impl PsRisk {
     }
 }
 
-const PS_REMOVE: [&str; 7] = ["remove-item", "ri", "rm", "rmdir", "rd", "del", "erase"];
+pub(crate) const PS_REMOVE: [&str; 7] = ["remove-item", "ri", "rm", "rmdir", "rd", "del", "erase"];
 
 /// Whether a stage's own (unquoted) words carry `-WhatIf` (or `-WhatIf:$true`), or the stage is
 /// `shutdown … /a`.
@@ -370,7 +388,7 @@ const PS_REMOVE: [&str; 7] = ["remove-item", "ri", "rm", "rmdir", "rd", "del", "
 /// (`partnerit_patterns::powershell::destructive_hit`).
 /// Words after a `<#` that the scanner did not take for a comment (in the middle of a word, or without its end) do not
 /// count.
-fn stage_is_exempt(stage: &[PsToken]) -> bool {
+pub(crate) fn stage_is_exempt(stage: &[PsToken]) -> bool {
     let own: Vec<String> = stage
         .iter()
         .filter_map(|t| if let PsToken::Word(w) = t { Some(w) } else { None })
@@ -404,17 +422,11 @@ fn split_background(stage: &[PsToken]) -> Vec<Stage> {
     parts.into_iter().filter(|p| !p.is_empty()).collect()
 }
 
-/// `psClassify(text)`: risky statement stages.
-///
-/// Deliberate difference: the original skips a whole statement when its text carries `-WhatIf` or
-/// `shutdown … /a`; here only the stage that carries it as its own parameter is skipped
-/// ([`stage_is_exempt`]), and a stage is cut at a background `&` ([`split_background`]), so the
-/// classifier finds the risks the port's guard refuses (`… -Recurse -Force | Out-Null -WhatIf`).
-pub fn ps_classify(text: &str) -> Vec<PsRisk> {
-    let mut risks = Vec::new();
+/// The pipeline stages of a text as commands, cut at a background `&` too: the stage, whether it is behind a pipe, and the
+/// stage before it in the pipeline.
+pub(crate) fn ps_units(text: &str) -> Vec<(Stage, bool, Option<Stage>)> {
+    let mut units = Vec::new();
     for stages in ps_statements(text) {
-        // (stage, piped, the stage before it in the pipeline)
-        let mut units: Vec<(Stage, bool, Option<Stage>)> = Vec::new();
         for (s, stage) in stages.iter().enumerate() {
             for (k, part) in split_background(stage).into_iter().enumerate() {
                 let piped = s > 0 && k == 0;
@@ -423,32 +435,43 @@ pub fn ps_classify(text: &str) -> Vec<PsRisk> {
                 units.push((part, piped, left));
             }
         }
-        for (stage, piped, left) in units {
-            if stage_is_exempt(&stage) {
-                continue;
+    }
+    units
+}
+
+/// `psClassify(text)`: risky statement stages.
+///
+/// Deliberate difference: the original skips a whole statement when its text carries `-WhatIf` or
+/// `shutdown … /a`; here only the stage that carries it as its own parameter is skipped
+/// ([`stage_is_exempt`]), and a stage is cut at a background `&` ([`split_background`]), so the
+/// classifier finds the risks the port's guard refuses (`… -Recurse -Force | Out-Null -WhatIf`).
+pub fn ps_classify(text: &str) -> Vec<PsRisk> {
+    let mut risks = Vec::new();
+    for (stage, piped, left) in ps_units(text) {
+        if stage_is_exempt(&stage) {
+            continue;
+        }
+        let stage = &stage;
+        let cmd = ps_cmd(stage);
+        let text1 = stage_text(stage);
+        if PS_REMOVE.contains(&cmd.as_str()) {
+            let args = ps_args(stage);
+            let flagged = ps_param(&args, &["recurse"]).is_some() || ps_param(&args, &["force"]).is_some();
+            if piped || flagged {
+                risks.push(PsRisk::Remove { command: cmd, piped, flagged, stage: stage.clone(), left });
             }
-            let stage = &stage;
-            let cmd = ps_cmd(stage);
-            let text1 = stage_text(stage);
-            if PS_REMOVE.contains(&cmd.as_str()) {
-                let args = ps_args(stage);
-                let flagged = ps_param(&args, &["recurse"]).is_some() || ps_param(&args, &["force"]).is_some();
-                if piped || flagged {
-                    risks.push(PsRisk::Remove { command: cmd, piped, flagged, stage: stage.clone(), left });
-                }
-                continue;
-            }
-            // Deliberate difference: the original tests its JavaScript copies of the expressions;
-            // this uses partnerit-patterns, i.e. the driver's grep semantics (line by line, glibc spaces
-            // and case folding). They differ only on unusual characters inside a stage.
-            let spaced = format!(" {text1}");
-            // The third text is deliberately added: the words as PowerShell compares them ([`plain`]).
-            let names = stage_names(stage);
-            if let Some((rule, kind)) = destructive_pattern_any(&[&spaced, &text1, &names]) {
-                let first = text1.split(' ').next().unwrap_or("");
-                let label = format!("{first}{}", if cmd == "reg" { " delete" } else { "" });
-                risks.push(PsRisk::Destructive { kind, rule, label, stage: stage.clone(), left });
-            }
+            continue;
+        }
+        // Deliberate difference: the original tests its JavaScript copies of the expressions;
+        // this uses partnerit-patterns, i.e. the driver's grep semantics (line by line, glibc spaces
+        // and case folding). They differ only on unusual characters inside a stage.
+        let spaced = format!(" {text1}");
+        // The third text is deliberately added: the words as PowerShell compares them ([`plain`]).
+        let names = stage_names(stage);
+        if let Some((rule, kind)) = destructive_pattern_any(&[&spaced, &text1, &names]) {
+            let first = text1.split(' ').next().unwrap_or("");
+            let label = format!("{first}{}", if cmd == "reg" { " delete" } else { "" });
+            risks.push(PsRisk::Destructive { kind, rule, label, stage: stage.clone(), left });
         }
     }
     risks

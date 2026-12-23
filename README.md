@@ -292,6 +292,9 @@ like the core and its terminals. A launch without working guards is visible in t
   that only one of them treats as data can therefore be refused: a heredoc line such as `ssh host`, or a quoted
   `'ssh'` at the start of a PowerShell statement. Not recognised: aliases and functions defined in the command, .NET
   and WMI calls that start a program, and a program name built from variables other than one literal assignment.
+  The approval gate reads the command the same two ways: next to the POSIX rules it holds PowerShell and `cmd` commands
+  such as `Remove-Item -Recurse`, `rd /s`, `Stop-Service`, `Stop-Computer`, `Format-Volume`, `reg delete` and
+  `Clear-EventLog`. These are held without a measured impact; a command with `-WhatIf` is not held.
 - **A cluster or cloud command is recognised by its text.** The rules see through options before the verb, full paths,
   `sudo`, `env`, `xargs`, `sh -c`, loops, `ssh` inside a session and a variable assigned in the same line. They do not
   know an alias (except `k`), a function or a variable set elsewhere, a script file, text piped into a shell, what
