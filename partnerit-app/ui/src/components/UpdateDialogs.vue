@@ -227,8 +227,9 @@ function openCores(): void {
               <Icon name="alert" /><span>{{ t(isCore ? 'updates.run.localCoreAlone' : run.method === 'terminal' ? 'updates.run.localCoreTerminal' : 'updates.run.localCore') }}</span>
             </p>
             <p v-if="run.restarts" data-testid="update-restarts">{{ run.method === 'terminal' ? t('updates.run.restartsTerminal') : t('updates.run.restarts', { to: run.to }) }}</p>
-            <!-- What the restart takes from the person, on every route: the tabs, also those of cores on other computers. -->
-            <p v-if="run.restarts" data-testid="update-tabs">{{ t(run.localCore ? 'updates.run.tabsOther' : 'updates.run.tabs') }}</p>
+            <!-- What the restart takes from the person, on every route: the tabs, also those of cores on other computers. Show
+                 works only in a core that links with the new version, so the text says so when the list below has any. -->
+            <p v-if="run.restarts" data-testid="update-tabs">{{ t(`updates.run.${run.localCore ? 'tabsOther' : 'tabs'}${run.mismatching?.length ? 'Linking' : ''}`) }}</p>
             <section v-if="run.mismatching?.length" class="update-mismatch" data-testid="update-mismatch-list" aria-labelledby="update-mismatch-title">
               <h3 id="update-mismatch-title">{{ t(mismatchAllKnown ? 'updates.run.mismatchTitle' : 'updates.run.mismatchMaybeTitle', { n: run.mismatching.length }) }}</h3>
               <p class="muted">{{ t(mismatchAllKnown ? 'updates.run.mismatchText' : 'updates.run.mismatchMaybeText', { to: run.to }) }}</p>

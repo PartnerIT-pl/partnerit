@@ -5571,6 +5571,13 @@ async function keyChecks(mode, extra) {
     await sleep(200)
     await key('End')
     await key('ArrowUp')
+    // Show is promised only for a core that links with the new version when the same dialog lists cores that will not.
+    for (const [n, local] of [[0, 0], [0, 1], [2, 0], [2, 1]]) {
+      await open(`tab=1&update=outdated&updmethod=${local ? 'package' : 'app_image'}&updlocal=${local}&updmismatch=${n}&upddialog=confirm${extra}`)
+      await waitFor(`document.querySelector('[data-testid=update-dialog][data-step=confirm]')`)
+      const text = await evaluate(`document.querySelector('[data-testid=update-tabs]')?.textContent ?? ''`)
+      ok((await shown('update-mismatch-list')) === n > 0 && /In a core that links with the new version, Show/.test(text) === n > 0 && /in those cores/.test(text) === Boolean(local), `with ${n} cores that stop linking (local core ${local}) the promise of Show ${n ? 'is limited to the others' : 'is for every core'}`, text)
+    }
     ok((await active()) === 'core-menu-update', 'the menu of cores has the core\'s update above Manage cores', await active())
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=update-command-dialog]')`)

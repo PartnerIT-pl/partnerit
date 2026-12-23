@@ -4960,6 +4960,8 @@
       "mismatchVersion": "wersja {version}",
       "ok": "Zaktualizuj do {to}",
       "okTerminal": "Otwórz polecenie w karcie",
+      "tabsLinking": "Uruchomi się bez swoich kart, także kart rdzeni na innych komputerach. To, co działa w rdzeniach, działa dalej. W rdzeniu, który łączy się z nową wersją, przycisk Pokaż w panelu Sesje i agenci otworzy nową kartę dla każdego agenta, ale nie dla zwykłego terminala.",
+      "tabsOtherLinking": "Uruchomi się bez swoich kart, także kart rdzeni na innych komputerach. To, co działa w tamtych rdzeniach, działa dalej. W rdzeniu, który łączy się z nową wersją, przycisk Pokaż w panelu Sesje i agenci otworzy nową kartę dla każdego agenta, ale nie dla zwykłego terminala.",
       "cancel": "Anuluj",
       "hide": "Ukryj",
       "close": "Zamknij",

@@ -4960,6 +4960,8 @@
       "mismatchVersion": "version {version}",
       "ok": "Update to {to}",
       "okTerminal": "Open the command in a tab",
+      "tabsLinking": "It comes back without its tabs, also those of cores on other computers. What runs in the cores goes on. In a core that links with the new version, Show in the Sessions and agents panel opens a tab for each agent again, but not for an ordinary terminal.",
+      "tabsOtherLinking": "It comes back without its tabs, also those of cores on other computers. What runs in those cores goes on. In a core that links with the new version, Show in the Sessions and agents panel opens a tab for each agent again, but not for an ordinary terminal.",
       "cancel": "Cancel",
       "hide": "Hide",
       "close": "Close",
