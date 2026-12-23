@@ -3898,6 +3898,8 @@
       "vncVia": "Through SSH {via}: the VNC traffic is encrypted.",
       "webLocal": "Opens in a tab of this window, through the local core.",
       "webCore": "Opens in a tab of this window, through the chosen core: the page sees that core's network.",
+      "foreignListener": "Another account of the core's computer listens on this port ({account}), so nothing was sent to it and no password was asked for. Check the port. If you mean that account's VNC server, edit this way in: enter that account with the computer's address in “Through SSH”.",
+      "editWay": "Edit this way in…",
       "openedExternally": "Opened in your browser: {url}",
       "accountNeeded": "Enter an account name."
     },
@@ -4020,7 +4022,7 @@
       "noRight": "The host refused the login: this account has no right to log on remotely. Use another account or have the right granted.",
       "busy": "Another person is signed in on this computer, and Windows did not let the session go. Try again when they have signed out.",
       "foreignListener": "Another account of the core's computer listens on this port ({account}), so nothing was sent to it and no password was asked for. Check the port. If you mean that account's VNC server, enter that account with the computer's address in “Through SSH” and connect again.",
-      "desktopTooLargeVnc": "The host's desktop is too large: a VNC session shows up to 8,294,400 pixels (3840x2160), each side up to 8192. Set a lower resolution on the host, then connect again.",
+      "desktopSizeVnc": "A VNC session cannot show a desktop of this size: it is empty, or larger than 8,294,400 pixels (3840x2160) or 8192 on a side. Check that the host has an active screen, set a resolution within these limits, then connect again.",
       "desktopTooLarge": "The host's desktop has {size} pixels, more than a session can show. Set a lower resolution on the host, then connect again."
     }
   },

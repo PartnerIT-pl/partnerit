@@ -9,6 +9,7 @@ import { nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError } from './api'
 import { attemptEnded, cancelAttempt, endAttempt, followAttempt, startAttempt, type ConnectAttempt } from './connect-attempt'
+import { connectError } from './connect-errors'
 import { announce, notify } from './notify'
 import { showView } from './panels'
 import { personApi, type RdpOpen, type SshOpen, type VncOpen, type WebOpen } from './person-sessions'
@@ -36,13 +37,16 @@ export function focusWithProblem(selector: string): void {
 
 /**
  * `close`: closes the dialog; `back`: opens it again with its present values; `returned`: the form is shown again after an
- * attempt (the dialog gives it the keyboard).
+ * attempt (the dialog gives it the keyboard). `recorded`: the dialog connects by a way in of the registry, which has no
+ * field for the SSH server of a VNC connection: what needs one is done by editing the way in (`needsEdit`).
  */
-export function useConnectRun(dialog: { close: () => void; back: () => () => void; returned: () => void }) {
+export function useConnectRun(dialog: { close: () => void; back: () => () => void; returned: () => void; recorded?: boolean }) {
   const { t, te } = useI18n()
   const problem = ref<string | null>(null)
   /** A command the person runs in their own terminal to fix the problem (a login that expired), shown to copy. */
   const problemCommand = ref<string | null>(null)
+  /** The way out of the problem is to edit the recorded way in. */
+  const needsEdit = ref(false)
   const request = shallowRef<ConnectRequest | null>(null)
   const attempt = ref<ConnectAttempt | null>(null)
   /** Cancel could not be delivered: the attempt goes on. */
@@ -72,6 +76,7 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
   async function run(r: ConnectRequest): Promise<void> {
     problem.value = null
     problemCommand.value = null
+    needsEdit.value = false
     if (r.kind === 'ssh') {
       openPersonTerminal(r.open, r.host, r.core, dialog.back())
       showView(null)
@@ -92,7 +97,9 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
       if (kind !== 'cancelled' && !a.cancelling && !a.declined) {
         // A web panel's tunnel failed: words for the way the person chose (web-ways.ts), else the error's own.
         const way = r.kind === 'web' ? wayProblem(t, te, err, r.tunnel ?? null, r.open) : null
-        problem.value = way?.text ?? errorText(t, te, err)
+        const known = dialog.recorded && r.kind === 'vnc' ? connectError(String((err.data as { detail?: string } | undefined)?.detail ?? '')) : null
+        needsEdit.value = known?.key === 'foreignListener'
+        problem.value = known && needsEdit.value ? t('connect.dialog.foreignListener', known.named) : (way?.text ?? errorText(t, te, err))
         problemCommand.value = way?.command ?? null
       }
     } finally {
@@ -144,5 +151,5 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
     if (again) void nextTick(again)
   }
 
-  return { problem, problemCommand, request, attempt, stuck, run, stop, dismiss, dismissed }
+  return { problem, problemCommand, needsEdit, request, attempt, stuck, run, stop, dismiss, dismissed }
 }

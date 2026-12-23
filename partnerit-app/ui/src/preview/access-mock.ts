@@ -23,7 +23,8 @@
 //                          webtunnelstate=open|opening|ended its state (opening: only the core's tunnel row is there yet)
 //   connectgo=1            with connect or connectaddr: Connect pressed
 //   connectfail=1          an open command with an `attempt` fails, as nothing listens on the port (after its question,
-//                          with connectwait=ask); an SSH login ends in its terminal
+//                          with connectwait=ask); an SSH login ends in its terminal; connectfail=foreign: another account
+//                          of the core's computer listens on the port
 //   picker=1               the picker "Connect to a host"; pickq=<text> typed into it
 //   accessdialog=add|edit  the access-entry dialog of the host shown (kbsel); accessproto=rdp|vnc|web the protocol
 //                          chosen; accesserr=secret|invalid: saved and refused as a secret, or sent with a bad port
@@ -348,7 +349,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       const fails = () => {
         without()
         ended(session)
-        reject({ code: `user_${kind}_open_failed`, data: { kind: 'connect_failed', detail: `${kind.toUpperCase()} connection to 192.0.2.60:${String(args.port ?? 443)} failed: connection refused: nothing listens on that port. Tell the user what failed.` } })
+        reject({ code: `user_${kind}_open_failed`, data: { kind: 'connect_failed', detail: `${kind.toUpperCase()} connection to 192.0.2.60:${String(args.port ?? 443)} failed: ${q.get('connectfail') === 'foreign' ? 'refused: another account of this computer listens on that port (bob, user id 1001); nothing was sent to it and no password was asked for. Tell the user which account it is.' : 'connection refused: nothing listens on that port. Tell the user what failed.'}` } })
       }
       const row = rows.get().find((s) => s.kind === kind && s.name === session)
       if (!early) without()

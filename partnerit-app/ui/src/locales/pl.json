@@ -3898,6 +3898,8 @@
       "vncVia": "Przez SSH {via}: ruch VNC jest szyfrowany.",
       "webLocal": "Otworzy się w karcie tego okna, przez lokalny rdzeń.",
       "webCore": "Otworzy się w karcie tego okna, przez wybrany rdzeń: strona widzi sieć tego rdzenia.",
+      "foreignListener": "Na tym porcie nasłuchuje inne konto na komputerze rdzenia ({account}), więc nic do niego nie wysłano i nie zapytano o hasło. Sprawdź port. Jeśli chodzi o serwer VNC tego konta, edytuj tę drogę dostępu: wpisz to konto i adres komputera w polu „Przez SSH”.",
+      "editWay": "Edytuj tę drogę dostępu…",
       "openedExternally": "Otwarto w Twojej przeglądarce: {url}",
       "accountNeeded": "Wpisz nazwę konta."
     },
@@ -4020,7 +4022,7 @@
       "noRight": "Host odrzucił logowanie: to konto nie ma prawa do logowania zdalnego. Użyj innego konta albo poproś o nadanie tego prawa.",
       "busy": "Na tym komputerze jest zalogowana inna osoba, a Windows nie zwolnił sesji. Spróbuj ponownie, gdy się wyloguje.",
       "foreignListener": "Na tym porcie nasłuchuje inne konto na komputerze rdzenia ({account}), więc nic do niego nie wysłano i nie zapytano o hasło. Sprawdź port. Jeśli chodzi o serwer VNC tego konta, wpisz to konto i adres komputera w polu „Przez SSH” i połącz się ponownie.",
-      "desktopTooLargeVnc": "Pulpit hosta jest za duży: sesja VNC pokazuje najwyżej 8 294 400 pikseli (3840x2160), a każdy bok może mieć najwyżej 8192. Ustaw na hoście mniejszą rozdzielczość i połącz się ponownie.",
+      "desktopSizeVnc": "Sesja VNC nie pokaże pulpitu o takim rozmiarze: jest pusty albo większy niż 8 294 400 pikseli (3840x2160) lub 8192 na jednym z boków. Sprawdź, czy host ma włączony ekran, ustaw rozdzielczość w tych granicach i połącz się ponownie.",
       "desktopTooLarge": "Pulpit hosta ma {size} pikseli, więcej, niż sesja może pokazać. Ustaw na hoście mniejszą rozdzielczość i połącz się ponownie."
     }
   },

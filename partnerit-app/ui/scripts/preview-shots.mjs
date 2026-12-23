@@ -891,6 +891,7 @@ const VIEWS = [
   ['dc-run', 'connectaddr=demo@192.0.2.60:3389&connectwait=slow&connectgo=1'],
   ['dc-run-question', 'connectaddr=demo@192.0.2.60:3389&connectwait=ask&connectgo=1'],
   ['dc-run-failed', 'connectaddr=demo@192.0.2.60:3389&connectfail=1&connectgo=1'],
+  ['dc-foreign', 'connect=db01&connectway=vnc:main&connectfail=foreign&connectgo=1'],
   ['dc-login', 'connectaddr=demo@192.0.2.60&connectwait=slow&connectgo=1'],
   ['dc-login-question', 'connectaddr=demo@192.0.2.60&connectwait=ask&connectgo=1'],
   ['dc-login-failed', 'connectaddr=demo@192.0.2.60&connectfail=1&connectgo=1'],
@@ -5084,6 +5085,35 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=connect-problem]')`)
     ok(!/nothing listens on that port\. Tell/.test(await evaluate(`document.querySelector('[data-testid=connect-problem]').textContent`)) && (await value('connect-account')) === 'demo', 'a failure is said in words with the form as typed', 'raw text')
 
+    // A VNC port of another account (job-rret): each dialog names a way out that it has. The one of a typed address has the
+    // field Through SSH; the one of a recorded way in has no such field and opens the entry, which has it, and comes back.
+    await open(`connectaddr=192.0.2.60:5901&connectproto=vnc&connectfail=foreign&connectgo=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-problem]')`)
+    ok(/bob, user id 1001/.test(await evaluate(`document.querySelector('[data-testid=connect-problem]').textContent`)) && (await shown('connect-via')) && !(await shown('connect-edit-way')), 'a typed address: the port of another account is named, and the field Through SSH is there', 'not')
+    await open(`connect=db01&connectway=vnc:main&connectfail=foreign&connectgo=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-problem]')`)
+    const refused = await evaluate(`document.querySelector('[data-testid=connect-problem]').textContent`)
+    ok(/bob, user id 1001/.test(refused) && /edit this way in/.test(refused) && !(await shown('connect-via')) && (await shown('connect-edit-way')), 'a recorded way in: the text sends to the entry, with a button that opens it', refused)
+    ok((await active()) === 'connect-edit-way', 'and the keyboard is on that button', await active())
+    await key('Enter')
+    await sleep(200)
+    ok((await evaluate(`document.querySelector('[data-testid=access-entry-dialog]')?.dataset.protocol`)) === 'vnc' && (await shown('access-entry-via')), 'the entry opens with its field Through SSH', await dialogs())
+    await evaluate(`(() => { const f = document.querySelector('[data-testid=access-entry-via]'); if (!f) return; f.value = 'bob@192.0.2.60:22'; f.dispatchEvent(new Event('input', { bubbles: true })); f.focus() })()`)
+    await key('Enter')
+    await sleep(500)
+    ok(await evaluate(`document.querySelector('[data-testid=connect-dialog] input[name=connect-way]:checked')?.value === 'vnc:main' && document.querySelector('[data-testid=connect-fields]').textContent.includes('bob@192.0.2.60:22')`), 'saved, the Connect dialog is back with that way in, now through SSH', await dialogs())
+    await setup({ width: 800, height: 600, scale: 2 })
+    for (const lang of ['', '&lang=pl']) {
+      await open(`connect=db01&connectway=vnc:main&connectfail=foreign&connectgo=1${lang}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=connect-problem]')`)
+      await sleep(300)
+      const place = await evaluate(`(() => { const r = (s) => document.querySelector(s)?.getBoundingClientRect(); const box = r('[data-testid=connect-dialog]'), text = r('[data-testid=connect-problem]'), row = r('[data-testid=connect-dialog] > .actions'); return [box.top, text.top, text.bottom, row.top].map(Math.round) })()`)
+      ok(place[1] >= place[0] && place[2] <= place[3], `800x600 at 200 % text${lang}: the whole message with its button is in view`, place.join())
+    }
+    await setup({})
+
+    await open(`connectaddr=demo@192.0.2.60:3389&connectfail=1&connectgo=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-problem]')`)
     const seen = await evaluate(`(() => { const r = (id) => document.querySelector('[data-testid=' + id + ']').getBoundingClientRect(); const box = document.querySelector('[data-testid=connect-dialog]').getBoundingClientRect(); const row = document.querySelector('[data-testid=connect-dialog] > .actions').getBoundingClientRect(); return r('connect-problem').top >= box.top && r('connect-address').bottom <= row.top })()`)
     ok(seen, 'the failure and the field that has the keyboard are both in view', 'one is scrolled away')
 

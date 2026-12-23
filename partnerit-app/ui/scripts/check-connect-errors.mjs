@@ -16,7 +16,7 @@ const wrong = []
 // Whole failures as the page gets them: the key, and what the sentence names in both languages.
 const WHOLE = [
   ['VNC connection to 127.0.0.1:5901 failed: refused: another account of this computer listens on that port (bob, user id 1001); nothing was sent to it and no password was asked for. Tell the user which account it is.', 'foreignListener', { account: 'bob, user id 1001' }],
-  ['VNC connection to 192.0.2.60:5900 failed: protocol error: the server announced a desktop size this VNC client does not open: it opens up to 8,294,400 pixels (3840x2160), each side up to 8192', 'desktopTooLargeVnc', {}],
+  ['VNC connection to 192.0.2.60:5900 failed: protocol error: the server announced a desktop size this VNC client does not open: it opens up to 8,294,400 pixels (3840x2160), each side up to 8192', 'desktopSizeVnc', {}],
   ['RDP connection to 192.0.2.60:3389 failed: protocol error: the server set a desktop of 16384x8192 pixels; this client opens one of at most 67108864 pixels', 'desktopTooLarge', { size: '16384x8192' }],
 ]
 for (const [detail, key, named] of WHOLE) {
@@ -24,6 +24,8 @@ for (const [detail, key, named] of WHOLE) {
   if (got?.key !== key || JSON.stringify(got.named) !== JSON.stringify(named)) wrong.push(`"${detail}" is read as ${JSON.stringify(got)}, expected ${key} with ${JSON.stringify(named)}`)
   for (const l of ['en', 'pl']) for (const n of Object.keys(named)) if (!texts(l)[key]?.includes(`{${n}}`)) wrong.push(`${l}: connect.error.${key} does not name the ${n}`)
 }
+// The VNC sentence stands for an empty desktop too: its text may not call the desktop too large only.
+for (const [l, empty] of [['en', /empty/], ['pl', /pusty/]]) if (!empty.test(texts(l).desktopSizeVnc ?? '')) wrong.push(`${l}: connect.error.desktopSizeVnc does not name the empty desktop`)
 for (const [re, key] of KNOWN) {
   for (const part of re.source.split('|')) if (!sentences.some((s) => new RegExp(part).test(s))) wrong.push(`no sentence of the RDP or VNC client matches /${part}/ (${key})`)
   if (!catalogue[key]) wrong.push(`connect.error.${key} is missing`)

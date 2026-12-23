@@ -20,7 +20,8 @@ export const KNOWN: readonly [RegExp, string][] = [
   [/no right to log on remotely/, 'noRight'],
   [/another account is signed in|refused to let its session go/, 'busy'],
   [/another account of this computer listens on that port \((?<account>.+)\); nothing was sent/, 'foreignListener'],
-  [/a desktop size this VNC client does not open/, 'desktopTooLargeVnc'],
+  // The VNC library refuses an empty desktop (0 pixels wide or high) and one too large with the same error.
+  [/a desktop size this VNC client does not open/, 'desktopSizeVnc'],
   [/the server set a desktop of (?<size>.+) pixels; this client opens/, 'desktopTooLarge'],
   // A desktop without any pixels has the same sentence and is not too large: it is shown as the core wrote it.
   [/the server announced a desktop of (?!0x)(?!\d+x0 )(?<size>.+) pixels; this client opens/, 'desktopTooLarge'],

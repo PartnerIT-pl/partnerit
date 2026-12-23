@@ -85,7 +85,7 @@ const entry = computed(() => entries.value.find((e) => keyOf(e) === chosen.value
 const account = ref('')
 const port = ref('')
 const domain = ref('')
-const { problem, problemCommand, request, attempt, stuck, run, stop, dismiss, dismissed } = useConnectRun({ close, back, returned })
+const { problem, problemCommand, needsEdit, request, attempt, stuck, run, stop, dismiss, dismissed } = useConnectRun({ close, back, returned, recorded: true })
 /** How the web panel is reached, for this connection; `wayErrors` what is wrong with its fields. */
 const way = ref<WayDraft>(emptyWay())
 const wayErrors = ref<Partial<Record<WayField, string>>>({})
@@ -207,6 +207,7 @@ async function connect(external = false): Promise<void> {
   // not the one this dialog shows a moment later: Enter pressed that early does nothing (job-7g4n).
   if (!e || !core.value || busy.value || attempt.value) return
   problem.value = null
+  needsEdit.value = false
   const p = readPort()
   // SSH and RDP need an account (the core refuses them without one): said here, before anything is tried.
   errors.value = {
@@ -262,9 +263,10 @@ async function connect(external = false): Promise<void> {
   else if (e.protocol === 'vnc') await run({ ...to, kind: 'vnc', target, open: { ...named, address, ...(byDisplay ? { display: number } : { port: number }), via: e.via, account: acc } })
 }
 
-/** The form is back after an attempt: the keyboard goes to the chosen way, where Enter connects again. */
+/** The form is back after an attempt: the keyboard goes to the chosen way, where Enter connects again, or, when only a
+ *  corrected way in can connect, to the button that opens it, which keeps the message above it in view. */
 function returned(): void {
-  void nextTick(() => focusWithProblem('[data-testid=connect-dialog] input[name=connect-way]:checked'))
+  void nextTick(() => focusWithProblem(needsEdit.value ? '[data-testid=connect-edit-way]' : '[data-testid=connect-dialog] input[name=connect-way]:checked'))
 }
 
 /** Opens this dialog again as it is now. */
@@ -308,6 +310,13 @@ function add(): void {
   close()
   openEntryDialog(props.hostId, null, null, true)
 }
+/** The chosen way in, to correct it; the entry dialog comes back here with it chosen. */
+function editWay(): void {
+  const e = entry.value
+  if (!e) return
+  close()
+  openEntryDialog(props.hostId, null, e, true)
+}
 function ask(): void {
   close()
   openAskAgent(props.hostId)
@@ -326,7 +335,7 @@ function ask(): void {
       <!-- Above what the keyboard returns to, so both are in view in a small window. -->
       <div v-if="problem" class="message" data-tone="danger" role="alert" data-testid="connect-problem">
         <Icon name="alert" />
-        <div class="stack"><p>{{ problem }}</p><template v-if="problemCommand"><CopyCommand :command="problemCommand" testid="connect-problem-command" /><p>{{ t('web.way.problem.runYourself') }}</p></template></div>
+        <div class="stack"><p>{{ problem }}</p><template v-if="problemCommand"><CopyCommand :command="problemCommand" testid="connect-problem-command" /><p>{{ t('web.way.problem.runYourself') }}</p></template><div v-if="needsEdit && entry"><button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="connect-edit-way" @click="editWay()"><Icon name="sliders" />{{ t('connect.dialog.editWay') }}</button></div></div>
       </div>
       <LoadingState v-if="ways.loading && !ways.data" :label="t('common.loading')" :text="t('common.loading')" />
       <p v-else-if="ways.problem" class="message" data-tone="danger" data-testid="connect-load-problem"><Icon name="alert" /><span>{{ kbErrorText(t, te, ways.problem) }}</span></p>
