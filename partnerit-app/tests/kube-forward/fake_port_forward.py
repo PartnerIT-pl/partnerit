@@ -4,12 +4,13 @@ same `Forwarding from` line and relays every connection to a local test server, 
 Usage: fake_port_forward.py <state dir> <backend host:port> <kubectl arguments...>
 The state directory gets `pf-log` (the arguments of every start) and `pf-pid` (the process of the current start). A file
 `pf-mode` there changes what it does: `notfound` fails as kubectl does for a missing service, `silent` never prints the
-ready line. Everything is fake: no cluster is contacted.
+ready line, `taken` (a restart) waits until another program has the local port and says that it is ready all the same. Everything is fake: no cluster is contacted.
 """
 import os
 import socket
 import sys
 import threading
+import time
 
 state, backend = sys.argv[1], sys.argv[2]
 args = sys.argv[3:]
@@ -28,9 +29,19 @@ if mode == "silent":
 local, remote = args[-1].rsplit(":", 1)
 listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-listener.bind(("127.0.0.1", int(local) if local else 0))
+wanted = int(local) if local else 0
+if mode == "taken":
+    while True:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(("127.0.0.1", wanted))
+            except OSError:
+                break
+        time.sleep(0.02)
+    wanted = 0
+listener.bind(("127.0.0.1", wanted))
 listener.listen(16)
-print("Forwarding from 127.0.0.1:%d -> %s" % (listener.getsockname()[1], remote), flush=True)
+print("Forwarding from 127.0.0.1:%d -> %s" % (int(local) if local else listener.getsockname()[1], remote), flush=True)
 print("Forwarding from [::1]:%d -> %s" % (listener.getsockname()[1], remote), flush=True)
 bhost, bport = backend.rsplit(":", 1)
 

@@ -131,7 +131,7 @@ async fn connect_end(end: &LocalEnd) -> std::io::Result<Box<dyn Upstream>> {
         #[cfg(not(unix))]
         LocalEnd::Unix(_) => Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "a Unix socket on a system without Unix sockets")),
         LocalEnd::Tcp(port) => {
-            let s = tokio::net::TcpStream::connect(("127.0.0.1", *port)).await?;
+            let s = partnerit_web::route::connect_tcp(*port).await?;
             let _ = s.set_nodelay(true);
             Ok(Box::new(s))
         }

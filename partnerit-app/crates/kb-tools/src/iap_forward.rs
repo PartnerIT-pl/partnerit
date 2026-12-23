@@ -45,11 +45,13 @@
 //!
 //! The local end is a TCP port, which every local user of the core's computer could connect to while it is open: gcloud
 //! offers nothing else. Said in the README.
+//! Another account could also listen on it itself while the tool does not yet, or not any more: see [`crate::kube_forward`]
+//! for the check (`port_taken`).
 //!
 //! When gcloud ends on its own (the network dropped, the instance was stopped), the core starts it again on the same
 //! local port, at most [`RESTARTS`] times in [`RESTART_WINDOW`]; after that, or when the restart fails, the forward ends
 //! and the web session ends with it. [`IapForward::close`] ends it with the session: a termination signal first, so
-//! gcloud closes its WebSocket connections to IAP cleanly, and a kill after [`TERM_GRACE`], as for Session Manager.
+//! gcloud closes its WebSocket connections to IAP cleanly, and a kill after [`crate::ssm_forward::TERM_GRACE`], as for Session Manager.
 //!
 //! # Audit records
 //!
@@ -77,11 +79,11 @@ use crate::aws::LinkedProfile;
 use crate::collect::Refusal;
 use crate::gcp::{gcp_message, gcp_trouble_of, login_command};
 use crate::kube::Trouble;
-use crate::kube_forward::ForwardBy;
+use crate::kube_forward::{port_taken, ForwardBy, PORT_TAKEN_ADVICE};
 use crate::layer::KnowledgeLayer;
 use crate::local::{shown_command, LocalOutput, LocalProgram};
 use crate::reader::{CLOUD, OUTSIDE};
-use crate::ssm_forward::Group;
+use crate::ssm_forward::{end, Group};
 
 pub const IAP_OPENED: &str = "iap_forward_opened";
 pub const IAP_FAILED: &str = "iap_forward_failed";
@@ -93,8 +95,6 @@ pub const READY_LIMIT: Duration = Duration::from_secs(30);
 /// How many times a forward that ended on its own is started again within [`RESTART_WINDOW`].
 pub const RESTARTS: usize = 3;
 pub const RESTART_WINDOW: Duration = Duration::from_secs(120);
-/// How long gcloud has to end after the termination signal.
-pub const TERM_GRACE: Duration = Duration::from_secs(3);
 /// Most bytes of standard error kept for the classification of a failure.
 const MAX_STDERR: usize = 16 * 1024;
 
@@ -324,7 +324,7 @@ impl KnowledgeLayer {
         let command = shown_command("gcloud", &args);
         let data = || json!({"zone": req.zone, "instance": req.instance, "port": req.port, "command": command, "by": by.name()});
         let login = linked.login.clone();
-        let running = match start(&setup.program, &args, req, login.as_deref(), true).await {
+        let running = match start(&setup.program, &args, local_port, req, login.as_deref(), true).await {
             Ok(r) => r,
             Err(f) => {
                 let mut d = data();
@@ -335,6 +335,7 @@ impl KnowledgeLayer {
                     "tool_missing" => " Tell the user.",
                     _ => match f.reason.as_str() {
                         "iap_not_allowed" | "iap_backend_unreachable" => " Tell the user; do not change IAM or firewall rules and do not start gcloud compute start-iap-tunnel yourself.",
+                        "port_taken" => PORT_TAKEN_ADVICE,
                         "needs_person" | "unreachable" => " Ask the user; do not start gcloud compute start-iap-tunnel yourself.",
                         _ => " Check the project, the zone, the instance and the port, or ask the user. Do not start gcloud compute start-iap-tunnel yourself.",
                     },
@@ -373,7 +374,7 @@ impl KnowledgeLayer {
 }
 
 /// Starts gcloud and waits for its `Listening on port`.
-async fn start(program: &LocalProgram, args: &[String], req: &IapRequest, login: Option<&str>, first: bool) -> Result<Running, StartFailure> {
+async fn start(program: &LocalProgram, args: &[String], local_port: u16, req: &IapRequest, login: Option<&str>, first: bool) -> Result<Running, StartFailure> {
     let mut cmd = tokio::process::Command::new(&program.program);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("PARTNERIT_")) {
@@ -440,7 +441,13 @@ async fn start(program: &LocalProgram, args: &[String], req: &IapRequest, login:
         _ = child.wait() => Err(false),
     };
     match outcome {
-        Ok(()) => Ok(Running { child, group, stderr }),
+        Ok(()) => {
+            if let Some((message, reason)) = port_taken("gcloud", local_port) {
+                end(&mut child, &mut group).await;
+                return Err(StartFailure { code: "forward_failed", reason: reason.into(), message });
+            }
+            Ok(Running { child, group, stderr })
+        }
         Err(timed_out) => {
             group.kill();
             let _ = child.start_kill();
@@ -467,13 +474,7 @@ async fn supervise(shared: Arc<Shared>, mut running: Running, program: LocalProg
         };
         if let Some(why) = closed {
             // A termination signal lets gcloud close its connections to IAP; then the kill.
-            running.group.terminate();
-            if tokio::time::timeout(TERM_GRACE, running.child.wait()).await.is_err() {
-                running.group.kill();
-                let _ = running.child.start_kill();
-                let _ = tokio::time::timeout(Duration::from_secs(5), running.child.wait()).await;
-            }
-            running.group.kill();
+            end(&mut running.child, &mut running.group).await;
             break why;
         }
         running.group.kill();
@@ -491,7 +492,7 @@ async fn supervise(shared: Arc<Shared>, mut running: Running, program: LocalProg
         if close.borrow().is_some() {
             break close.borrow().clone().unwrap_or_default();
         }
-        match start(&program, &args, &req, login.as_deref(), false).await {
+        match start(&program, &args, shared.local_port, &req, login.as_deref(), false).await {
             Ok(r) => running = r,
             Err(f) => break format!("gcloud compute start-iap-tunnel ended ({died}) and could not be started again: {}", f.message),
         }

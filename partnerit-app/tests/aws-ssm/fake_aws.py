@@ -14,7 +14,8 @@ Usage: fake_aws.py <state dir> <backend host:port> <aws arguments...>
 The state directory gets `log` (every command), `ssm-log` (the arguments of every start-session), `ssm-pid` (the
 process of the current one) and `ssm-params` (its parameters as JSON). A file `mode` there changes what happens:
 `expired` fails every command as an expired SSO login does, `plugin-missing` fails start-session as the CLI does without
-the plugin, `not-connected` as for an instance that is not a connected managed node, `silent` never prints the ready line.
+the plugin, `not-connected` as for an instance that is not a connected managed node, `silent` never prints the ready line, `taken` waits until another program has the local port and
+says that it is ready all the same.
 """
 import json
 import os
@@ -22,6 +23,7 @@ import signal
 import socket
 import sys
 import threading
+import time
 
 state, backend = sys.argv[1], sys.argv[2]
 args = sys.argv[3:]
@@ -70,7 +72,17 @@ if mode == "silent":
 
 listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-listener.bind(("127.0.0.1", int(params["localPortNumber"][0])))
+wanted = int(params["localPortNumber"][0])
+if mode == "taken":
+    while True:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(("127.0.0.1", wanted))
+            except OSError:
+                break
+        time.sleep(0.02)
+    wanted = 0
+listener.bind(("127.0.0.1", wanted))
 listener.listen(16)
 
 

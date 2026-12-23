@@ -14,7 +14,8 @@ Usage: fake_gcloud.py <state dir> <backend host:port> <gcloud arguments...>
 The state directory gets `log` (every command), `iap-log` (the arguments of every start-iap-tunnel) and `iap-pid` (the
 process of the current one). A file `mode` there changes what happens: `expired` fails every command as an expired login
 does, `denied` fails start-iap-tunnel as IAP does without roles/iap.tunnelResourceAccessor (4033), `firewall` as IAP
-does when no firewall rule lets its range reach the port (4003), `silent` never prints the ready line. The error lines
+does when no firewall rule lets its range reach the port (4003), `silent` never prints the ready line, `taken` waits until another program has the local port and
+says that it is ready all the same. The error lines
 are the ones Google's troubleshooting pages quote.
 """
 import os
@@ -22,6 +23,7 @@ import signal
 import socket
 import sys
 import threading
+import time
 
 state, backend = sys.argv[1], sys.argv[2]
 args = sys.argv[3:]
@@ -60,7 +62,17 @@ if mode == "silent":
 
 listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-listener.bind((lhost, int(lport)))
+wanted = int(lport)
+if mode == "taken":
+    while True:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind((lhost, wanted))
+            except OSError:
+                break
+        time.sleep(0.02)
+    wanted = 0
+listener.bind((lhost, wanted))
 listener.listen(16)
 
 

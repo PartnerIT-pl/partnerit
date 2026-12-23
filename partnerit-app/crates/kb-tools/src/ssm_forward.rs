@@ -36,6 +36,8 @@
 //!
 //! The local end is a TCP port, which every local user of the core's computer could connect to while it is open: the plugin
 //! offers nothing else, as `kubectl` does not. Said in the README.
+//! Another account could also listen on it itself while the tool does not yet, or not any more: see [`crate::kube_forward`]
+//! for the check (`port_taken`).
 //!
 //! When the CLI ends on its own (the session timed out, the instance was stopped, the network dropped), the core starts it
 //! again on the same local port, at most [`RESTARTS`] times in [`RESTART_WINDOW`]; after that, or when the restart fails,
@@ -69,7 +71,7 @@ use tokio::sync::{oneshot, watch};
 use crate::aws::{aws_message, aws_trouble_of, LinkedProfile};
 use crate::collect::Refusal;
 use crate::kube::Trouble;
-use crate::kube_forward::ForwardBy;
+use crate::kube_forward::{port_taken, ForwardBy, PORT_TAKEN_ADVICE};
 use crate::layer::KnowledgeLayer;
 use crate::local::{shown_command, LocalOutput, LocalProgram};
 use crate::reader::{CLOUD, OUTSIDE};
@@ -330,7 +332,7 @@ impl KnowledgeLayer {
         let command = shown_command(&setup.program.name(), &args);
         let data = || json!({"region": linked.region, "target": req.target, "document": req.document(), "remote_host": req.remote_host, "port": req.port, "command": command, "by": by.name()});
         let login = linked.login.clone();
-        let running = match start(&setup.program, &args, req, login.as_deref(), true).await {
+        let running = match start(&setup.program, &args, local_port, req, login.as_deref(), true).await {
             Ok(r) => r,
             Err(f) => {
                 let mut d = data();
@@ -340,6 +342,7 @@ impl KnowledgeLayer {
                     "login_expired" => " Ask the user to log in; do not run aws sso login or any other login yourself.",
                     "tool_missing" => " Tell the user.",
                     _ => match f.reason.as_str() {
+                        "port_taken" => PORT_TAKEN_ADVICE,
                         "needs_person" | "unreachable" => " Ask the user; do not start aws ssm start-session yourself.",
                         _ => " Check the instance id, the port and the remote host, or ask the user. Do not start aws ssm start-session yourself.",
                     },
@@ -379,7 +382,7 @@ impl KnowledgeLayer {
 }
 
 /// Starts the CLI and waits for the plugin's `Waiting for connections`.
-async fn start(program: &LocalProgram, args: &[String], req: &SsmRequest, login: Option<&str>, first: bool) -> Result<Running, StartFailure> {
+async fn start(program: &LocalProgram, args: &[String], local_port: u16, req: &SsmRequest, login: Option<&str>, first: bool) -> Result<Running, StartFailure> {
     let mut cmd = tokio::process::Command::new(&program.program);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("PARTNERIT_")) {
@@ -439,7 +442,13 @@ async fn start(program: &LocalProgram, args: &[String], req: &SsmRequest, login:
         _ = child.wait() => Err(false),
     };
     match outcome {
-        Ok(()) => Ok(Running { child, group, stderr }),
+        Ok(()) => {
+            if let Some((message, reason)) = port_taken("the Session Manager plugin", local_port) {
+                end(&mut child, &mut group).await;
+                return Err(StartFailure { code: "forward_failed", reason: reason.into(), message });
+            }
+            Ok(Running { child, group, stderr })
+        }
         Err(timed_out) => {
             group.kill();
             let _ = child.start_kill();
@@ -466,13 +475,7 @@ async fn supervise(shared: Arc<Shared>, mut running: Running, program: LocalProg
         };
         if let Some(why) = closed {
             // The plugin ends its Session Manager session on a termination signal (see the module); then the kill.
-            running.group.terminate();
-            if tokio::time::timeout(TERM_GRACE, running.child.wait()).await.is_err() {
-                running.group.kill();
-                let _ = running.child.start_kill();
-                let _ = tokio::time::timeout(Duration::from_secs(5), running.child.wait()).await;
-            }
-            running.group.kill();
+            end(&mut running.child, &mut running.group).await;
             break why;
         }
         running.group.kill();
@@ -490,7 +493,7 @@ async fn supervise(shared: Arc<Shared>, mut running: Running, program: LocalProg
         if close.borrow().is_some() {
             break close.borrow().clone().unwrap_or_default();
         }
-        match start(&program, &args, &req, login.as_deref(), false).await {
+        match start(&program, &args, shared.local_port, &req, login.as_deref(), false).await {
             Ok(r) => running = r,
             Err(f) => break format!("aws ssm start-session ended ({died}) and could not be started again: {}", f.message),
         }
@@ -525,6 +528,18 @@ impl Group {
         }
         self.0 = None;
     }
+}
+
+/// Ends a CLI: a termination signal, then a kill after [`TERM_GRACE`]. Shared with [`crate::iap_forward`] and
+/// [`crate::bastion_forward`].
+pub(crate) async fn end(child: &mut tokio::process::Child, group: &mut Group) {
+    group.terminate();
+    if tokio::time::timeout(TERM_GRACE, child.wait()).await.is_err() {
+        group.kill();
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+    }
+    group.kill();
 }
 
 impl Drop for Group {

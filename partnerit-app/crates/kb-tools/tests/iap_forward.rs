@@ -6,6 +6,9 @@
 
 #[path = "../../ssh/tests/common/mod.rs"]
 mod common;
+#[cfg(target_os = "linux")]
+#[path = "../../local-owner/tests/common/mod.rs"]
+mod foreign;
 
 use common::*;
 use partnerit_kb::Kb;
@@ -199,4 +202,34 @@ async fn the_core_forwards_through_iap_in_a_linked_project_restarts_it_and_ends_
         assert!(!text.contains(never), "gcloud's output is not recorded: {never}");
     }
     assert!(!std::fs::read_to_string(w.path("state/log")).unwrap().contains("auth login"), "PartnerIT never logs in");
+}
+
+/// Another account of this computer takes the local port between the core's choice and the CLI's `listen` (job-2hcv).
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_forward_whose_port_another_account_took_is_not_handed_out() {
+    let Some(mut other) = foreign::Foreign::start("iap") else { return };
+    let w = world().await;
+    w.layer.link_profile(Asker::Person, &ProfileLink { provider: Some(Provider::Gcp), profile: PROJECT, ..ProfileLink::default() }).await.unwrap_or_else(|r| panic!("{r:?}"));
+    w.mode(Some("taken"));
+    let log = w.path("state/iap-log");
+    let taker = std::thread::spawn(move || {
+        for _ in 0..200 {
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            if let Some((_, rest)) = text.lines().next_back().and_then(|l| l.split_once("--local-host-port=127.0.0.1:")) {
+                other.listen(rest.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap());
+                return other;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("gcloud was not started");
+    });
+    let r = w.layer.open_iap_forward(ForwardBy::Agent(&conv(97)), &req(PROJECT)).await.err().expect("the port is another account's");
+    let _other = taker.join().unwrap();
+    assert!(r.code == "forward_failed" && r.message.contains("user id 12345") && r.message.contains("Nothing was opened"), "{r:?}");
+    let failed = w.audit("iap_forward_failed");
+    assert!(failed.len() == 1 && failed[0]["data"]["reason"] == "port_taken", "{failed:?}");
+    assert!(w.audit("iap_forward_opened").is_empty());
+    let pid = std::fs::read_to_string(w.path("state/iap-log").with_file_name("iap-pid")).unwrap();
+    assert!(!alive(pid.trim()), "gcloud ended");
 }

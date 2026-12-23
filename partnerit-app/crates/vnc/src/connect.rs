@@ -15,7 +15,6 @@ use vnc::{PixelFormat, VncConnector, VncEncoding, VncError, VncEvent};
 
 use crate::credentials::{CredentialAnswer, CredentialKind, CredentialRequest, CredentialSource, Credentials};
 use crate::error::{ConnectError, Stage};
-use crate::local_owner;
 use crate::manager::{NoObserver, SessionObserver};
 use partnerit_credentials::Secret;
 use crate::session::{check_size, Session, StartParams, DEFAULT_CLIPBOARD_LIMIT};
@@ -322,7 +321,7 @@ async fn tcp(target: &Target, options: &ConnectOptions) -> Result<TcpStream, Con
     };
     if let (Ok(server), Ok(client)) = (stream.peer_addr(), stream.local_addr()) {
         // Reads files of `/proc` or a table of the system: a millisecond or so, once per connection.
-        if let Some(account) = local_owner::foreign(server, client) {
+        if let Some(account) = partnerit_local_owner::foreign(server, client) {
             return Err(ConnectError::ForeignListener { account });
         }
     }

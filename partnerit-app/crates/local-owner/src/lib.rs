@@ -1,18 +1,27 @@
-//! Which account of this computer listens on a VNC port the client has just connected to.
+//! Which account of this computer listens on a loopback port.
 //!
-//! A VNC server proves nothing about itself: the client answers the challenge of whoever accepts the connection. Over the
-//! network that is what a direct connection is. On this computer it can be told apart: any account may listen
-//! on a free port such as 5901, and a password typed for one's own VNC server would go to another person's program. So
-//! after the TCP connect and before anything is sent, the listener's owner is looked up:
+//! Any account may listen on a free port, and whoever does gets what is sent to it. Two parts of the application connect to
+//! such a port with a password or a key of the person to follow, and ask here first, after the TCP connect and before
+//! anything is sent:
 //!
-//! - this account (also an `ssh` that PartnerIT started for a tunnel, which runs as this account), the system
-//!   and its service accounts are fine: only an administrator installs those (libvirt's virtual machines, for example, serve
-//!   their consoles as `qemu` or `libvirt-qemu`);
-//! - another person's account is refused ([`crate::ConnectError::ForeignListener`]). There is no "connect anyway": who
-//!   means that server can reach it through an SSH tunnel signed in as that account, which proves the right to it;
-//! - when no owner can be found, the connection goes on as before.
+//! - **The VNC client** ([`foreign`]): a server on this computer that the person named. A VNC server proves nothing about
+//!   itself: the client answers the challenge of whoever accepts the connection. Over the network that is what a direct
+//!   connection is; on this computer it can be told apart. This account, the system and its service accounts are fine:
+//!   only an administrator installs those (libvirt's virtual machines, for example, serve their consoles as `qemu` or
+//!   `libvirt-qemu`). Another person's account is refused. There is no "connect anyway": who means that server can reach
+//!   it through an SSH tunnel signed in as that account, which proves the right to it.
+//! - **A web session's tunnel** ([`connect`], [`connect_blocking`], [`taken`], job-2hcv): the local port of a command line
+//!   tool that PartnerIT started (`kubectl port-forward`, `aws ssm start-session`, `gcloud compute start-iap-tunnel`, `az
+//!   network bastion tunnel`; `ssh -L` on Windows). The core picks a free port and the tool binds it a moment, or some
+//!   seconds, later, and again after a restart, so the port is free in between while the session is already using it. The
+//!   tool runs as this account, so the rule is stricter: only this account's listener (on Linux also root's, which may do
+//!   anything here anyway: Docker's proxy, for a tool that is a wrapper around a container). It is asked at every
+//!   connection, not only when the tool is ready. Which program of this account it is, is not asked: a program of the same
+//!   account can read the tool's login itself.
 //!
-//! The other loopback tunnels of the application do not need this. On Linux and macOS an SSH tunnel for VNC ends in a Unix
+//! When no owner can be found, the connection goes on as before.
+//!
+//! The other loopback tunnels of the application do not need this. On Linux and macOS an SSH tunnel ends in a Unix
 //! socket in a directory only this account may open, and the link to a core compares the peer's account (`SO_PEERCRED`,
 //! the pipe's server process on Windows). TCP has no such question, so the system's list of sockets is read:
 //!
@@ -23,6 +32,8 @@
 //! - macOS: another account's sockets are shown to root only (`proc_pidinfo`, `lsof`), so the owner is not found
 //!   and nothing is refused.
 
+use std::io;
+use std::time::Duration;
 use std::net::{IpAddr, SocketAddr};
 
 /// One TCP socket of this computer.
@@ -35,10 +46,9 @@ struct Socket {
     owner: u32,
 }
 
-/// The owners of the socket that a connection from `client` to `server` reached: the best matching listener's (the
-/// exact address before a wildcard, the same IP version before the other), or, when it has stopped listening since, the
-/// accepted connection's.
-fn owners(sockets: &[Socket], server: SocketAddr, client: SocketAddr) -> Vec<u32> {
+/// The owners of the best matching listeners for a connection to `server`: the exact address before a wildcard, the same IP
+/// version before the other.
+fn listeners(sockets: &[Socket], server: SocketAddr) -> Vec<u32> {
     let rank = |s: &Socket| {
         let ip = s.local.ip();
         if s.remote.is_some() || s.local.port() != server.port() {
@@ -51,16 +61,30 @@ fn owners(sockets: &[Socket], server: SocketAddr, client: SocketAddr) -> Vec<u32
             None
         }
     };
-    if let Some(best) = sockets.iter().filter_map(rank).min() {
-        return sockets.iter().filter(|s| rank(s) == Some(best)).map(|s| s.owner).collect();
-    }
+    let best = sockets.iter().filter_map(rank).min();
+    sockets.iter().filter(|s| best.is_some() && rank(s) == best).map(|s| s.owner).collect()
+}
+
+/// The owners of the accepted end of a connection from `client` to `server`.
+fn accepted(sockets: &[Socket], server: SocketAddr, client: SocketAddr) -> Vec<u32> {
     let same = |a: SocketAddr, b: SocketAddr| a.port() == b.port() && a.ip().to_canonical() == b.ip().to_canonical();
     sockets.iter().filter(|s| same(s.local, server) && s.remote.is_some_and(|r| same(r, client))).map(|s| s.owner).collect()
 }
 
+/// The owners of the socket that a connection from `client` to `server` reached: the listener's or, when it has stopped
+/// listening since, the accepted connection's.
+fn owners(sockets: &[Socket], server: SocketAddr, client: SocketAddr) -> Vec<u32> {
+    let found = listeners(sockets, server);
+    if found.is_empty() {
+        accepted(sockets, server, client)
+    } else {
+        found
+    }
+}
+
 /// The other person's account that listens at `server`, for a connection from `client` that is already established;
 /// `None` when it is this account's or the system's, on another computer, or not known.
-pub(crate) fn foreign(server: SocketAddr, client: SocketAddr) -> Option<String> {
+pub fn foreign(server: SocketAddr, client: SocketAddr) -> Option<String> {
     // Also this computer's own address in a network: both ends have it then.
     let here = |ip: IpAddr| ip.to_canonical().is_loopback() || ip.to_canonical() == client.ip().to_canonical();
     if !here(server.ip()) {
@@ -68,9 +92,47 @@ pub(crate) fn foreign(server: SocketAddr, client: SocketAddr) -> Option<String> 
     }
     let found = owners(&sys::sockets(), server, client);
     if found.is_empty() {
-        tracing::info!(target: "partnerit_vnc", "whose VNC server listens on port {} of this computer is not known", server.port());
+        tracing::info!("whose program listens on port {} of this computer is not known", server.port());
     }
     found.into_iter().find(|o| !sys::trusted(*o)).map(sys::describe)
+}
+
+fn loopback(port: u16) -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], port))
+}
+
+/// The account that listens on `port` of 127.0.0.1 when it is not this one; `None` when it is, when nobody listens (yet) or
+/// when it is not known. Connects to nothing. For a tool that says it is ready: [`connect`] asks again each time.
+pub fn taken(port: u16) -> Option<String> {
+    listeners(&sys::sockets(), loopback(port)).into_iter().find(|o| !sys::ours(*o)).map(sys::describe)
+}
+
+/// Refuses an established connection to `port` whose other end is not this account's. Both the listener and the accepted
+/// connection count: a tool that has just bound the port again says nothing about a connection accepted before.
+fn check(sockets: &[Socket], port: u16, client: SocketAddr, ours: impl Fn(u32) -> bool) -> io::Result<()> {
+    let server = loopback(port);
+    let found = listeners(sockets, server).into_iter().chain(accepted(sockets, server, client)).find(|o| !ours(*o));
+    let Some(owner) = found else { return Ok(()) };
+    let who = sys::describe(owner);
+    tracing::warn!("another account of this computer ({who}) listens on the local port {port} of a tunnel; nothing was sent to it");
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("another account of this computer ({who}) listens on the tunnel's local port {port}; nothing was sent to it")))
+}
+
+/// Connects to a tunnel's local `port` on 127.0.0.1. `PermissionDenied`, before anything is sent, when another account
+/// listens there.
+pub async fn connect(port: u16) -> io::Result<tokio::net::TcpStream> {
+    let s = tokio::net::TcpStream::connect(loopback(port)).await?;
+    let client = s.local_addr()?;
+    // Reads files of `/proc` or a table of the system: a millisecond or so.
+    tokio::task::spawn_blocking(move || check(&sys::sockets(), port, client, sys::ours)).await.map_err(io::Error::other)??;
+    Ok(s)
+}
+
+/// [`connect`] for blocking code.
+pub fn connect_blocking(port: u16, timeout: Duration) -> io::Result<std::net::TcpStream> {
+    let s = std::net::TcpStream::connect_timeout(&loopback(port), timeout)?;
+    check(&sys::sockets(), port, s.local_addr()?, sys::ours)?;
+    Ok(s)
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -123,6 +185,12 @@ mod sys {
     pub(super) fn trusted(uid: u32) -> bool {
         let me = std::fs::metadata("/proc/self").map(|m| m.uid()).ok();
         uid < 1000 || (61184..=65519).contains(&uid) || Some(uid) == me
+    }
+
+    /// This account or root (see the module).
+    pub(super) fn ours(uid: u32) -> bool {
+        // SAFETY: `geteuid` has no preconditions and cannot fail.
+        uid == 0 || uid == unsafe { libc::geteuid() }
     }
 
     pub(super) fn describe(uid: u32) -> String {
@@ -204,6 +272,11 @@ mod sys {
         session_of(pid).is_none_or(|s| s == 0)
     }
 
+    /// This account's process. One whose account cannot be read is not: a tool that PartnerIT started can be.
+    pub(super) fn ours(pid: u32) -> bool {
+        partnerit_pipe::process_is_this_user(pid).unwrap_or(false)
+    }
+
     /// The session of a process. From the list of all processes: `ProcessIdToSessionId` opens the process, which another
     /// person's refuses.
     fn session_of(pid: u32) -> Option<u32> {
@@ -234,6 +307,10 @@ mod sys {
     }
 
     pub(super) fn trusted(_: u32) -> bool {
+        true
+    }
+
+    pub(super) fn ours(_: u32) -> bool {
         true
     }
 
@@ -276,6 +353,24 @@ mod tests {
         assert_eq!(owners(&all, "[::1]:5901".parse().unwrap(), "[::1]:40000".parse().unwrap()), [3]);
     }
 
+    #[test]
+    fn a_tunnel_is_used_only_when_both_ends_of_the_question_are_ours() {
+        let client: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+        let (ours, theirs) = (7, 8);
+        let ask = |sockets: &[Socket]| check(sockets, 5901, client, |o| o == ours);
+        let listens = |o| socket("127.0.0.1:5901", None, o);
+        let holds = |o| socket("127.0.0.1:5901", Some("127.0.0.1:40000"), o);
+        assert!(ask(&[listens(ours)]).is_ok());
+        assert!(ask(&[listens(ours), holds(ours)]).is_ok());
+        assert!(ask(&[]).is_ok(), "not known: as before");
+        assert!(ask(&[listens(ours), socket("0.0.0.0:5902", None, theirs), socket("127.0.0.1:5901", Some("127.0.0.1:40001"), theirs)]).is_ok(), "another port, another connection");
+        for refused in [vec![listens(theirs)], vec![socket("0.0.0.0:5901", None, theirs)], vec![socket("[::]:5901", None, theirs)], vec![holds(theirs)], vec![listens(ours), holds(theirs)]] {
+            let e = ask(&refused).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{refused:?}");
+            assert!(e.to_string().contains("nothing was sent"), "{e}");
+        }
+    }
+
     /// Lines of the kernel (Linux 7.3); the addresses are in the byte order of a little-endian machine.
     #[cfg(target_endian = "little")]
     #[test]
@@ -306,6 +401,11 @@ mod tests {
             assert_eq!(found.len(), 1, "{bind}");
             assert!(sys::trusted(found[0]));
             assert_eq!(foreign(server, client), None);
+            assert!(sys::ours(found[0]));
+            if server.is_ipv4() {
+                assert_eq!(taken(server.port()), None);
+                assert!(connect_blocking(server.port(), Duration::from_secs(5)).is_ok());
+            }
         }
     }
 

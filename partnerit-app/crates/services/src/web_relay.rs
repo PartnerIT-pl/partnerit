@@ -163,7 +163,7 @@ pub async fn web(services: &Arc<Services>, open: OpenStream) {
                 Ok::<Box<dyn Conn>, std::io::Error>(Box::new(tcp))
             }
             RelayTarget::Tunnel(LocalEnd::Tcp(port)) => {
-                let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+                let tcp = partnerit_web::route::connect_tcp(port).await?;
                 let _ = tcp.set_nodelay(true);
                 Ok(Box::new(tcp) as Box<dyn Conn>)
             }

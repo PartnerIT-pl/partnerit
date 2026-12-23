@@ -9,12 +9,18 @@
 //!
 //! The local end is whatever the tunnel offers: a Unix socket in the application's private directory (an SSH forward
 //! on Unix, `partnerit-ssh`) or a port on 127.0.0.1 (an SSH forward on Windows, and a `kubectl port-forward` run by the
-//! core, job-kps7). A route says nothing about how the tunnel was made.
+//! core, job-kps7). A route says nothing about how the tunnel was made. A port of 127.0.0.1 can be taken by another
+//! account of this computer while the tunnel's program is not (yet) listening, so every connection to one goes through
+//! [`connect_tcp`] or [`LocalEnd::connect_blocking`], which refuse another account's listener before anything is sent
+//! (job-2hcv, `partnerit-local-owner`). A Unix socket is in a directory only this account may open.
 
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Connects to a [`LocalEnd::Tcp`] port. `PermissionDenied` when another account of this computer listens there.
+pub use partnerit_local_owner::connect as connect_tcp;
 
 /// Where a tunnel's local end is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +55,7 @@ impl LocalEnd {
             #[cfg(not(unix))]
             LocalEnd::Unix(_) => Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "a Unix socket on a system without Unix sockets")),
             LocalEnd::Tcp(port) => {
-                let s = std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], *port)), timeout)?;
+                let s = partnerit_local_owner::connect_blocking(*port, timeout)?;
                 s.set_read_timeout(Some(timeout))?;
                 s.set_write_timeout(Some(timeout))?;
                 Ok(Box::new(s))

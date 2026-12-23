@@ -63,10 +63,12 @@
 //!
 //! The local end is a TCP port, which every local user of the core's computer could connect to while it is open: the
 //! extension offers nothing else. Said in the README.
+//! Another account could also listen on it itself while the tool does not yet, or not any more: see [`crate::kube_forward`]
+//! for the check (`port_taken`).
 //!
 //! When az ends on its own (the network dropped), the core starts it again on the same local port, at most [`RESTARTS`]
 //! times in [`RESTART_WINDOW`]; after that, or when the restart fails, the forward ends and the web session ends with it.
-//! [`BastionForward::close`] ends it with the session: a termination signal first, and a kill after [`TERM_GRACE`], as
+//! [`BastionForward::close`] ends it with the session: a termination signal first, and a kill after [`crate::ssm_forward::TERM_GRACE`], as
 //! for IAP.
 //!
 //! # Audit records
@@ -97,11 +99,11 @@ use crate::aws::LinkedProfile;
 use crate::azure::{azure_message, azure_trouble_of, login_command};
 use crate::collect::Refusal;
 use crate::kube::Trouble;
-use crate::kube_forward::ForwardBy;
+use crate::kube_forward::{port_taken, ForwardBy, PORT_TAKEN_ADVICE};
 use crate::layer::KnowledgeLayer;
 use crate::local::{shown_command, LocalOutput, LocalProgram};
 use crate::reader::{CLOUD, OUTSIDE};
-use crate::ssm_forward::Group;
+use crate::ssm_forward::{end, Group};
 
 pub const BASTION_OPENED: &str = "bastion_forward_opened";
 pub const BASTION_FAILED: &str = "bastion_forward_failed";
@@ -115,8 +117,6 @@ pub const SETTLE: Duration = Duration::from_millis(300);
 /// How many times a forward that ended on its own is started again within [`RESTART_WINDOW`].
 pub const RESTARTS: usize = 3;
 pub const RESTART_WINDOW: Duration = Duration::from_secs(120);
-/// How long az has to end after the termination signal.
-pub const TERM_GRACE: Duration = Duration::from_secs(3);
 /// Most bytes of standard error kept for the classification of a failure.
 const MAX_STDERR: usize = 16 * 1024;
 
@@ -379,7 +379,7 @@ impl KnowledgeLayer {
         let command = shown_command("az", &args);
         let data = || json!({"bastion": req.bastion, "resource_group": req.resource_group, "target": target, "port": req.port, "command": command, "by": by.name()});
         let login = login_command(self.subscription_tenant(&req.subscription).as_deref(), linked.login.as_deref());
-        let running = match start(&setup.program, &args, req, login.as_deref(), true).await {
+        let running = match start(&setup.program, &args, local_port, req, login.as_deref(), true).await {
             Ok(r) => r,
             Err(f) => {
                 let mut d = data();
@@ -391,6 +391,7 @@ impl KnowledgeLayer {
                     "tool_missing" => " Tell the user.",
                     _ => match f.reason.as_str() {
                         "bastion_no_native_client" | "bastion_not_allowed" => " Tell the user; do not change the Bastion host, roles or network rules, and do not start az network bastion tunnel yourself.",
+                        "port_taken" => PORT_TAKEN_ADVICE,
                         "needs_person" | "unreachable" => " Ask the user; do not start az network bastion tunnel yourself.",
                         _ => " Check the subscription, the Bastion host, its resource group, the virtual machine and the port, or ask the user. Do not start az network bastion tunnel yourself.",
                     },
@@ -429,7 +430,7 @@ impl KnowledgeLayer {
 }
 
 /// Starts az and waits for its ready line.
-async fn start(program: &LocalProgram, args: &[String], req: &BastionRequest, login: Option<&str>, first: bool) -> Result<Running, StartFailure> {
+async fn start(program: &LocalProgram, args: &[String], local_port: u16, req: &BastionRequest, login: Option<&str>, first: bool) -> Result<Running, StartFailure> {
     let mut cmd = tokio::process::Command::new(&program.program);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("PARTNERIT_")) {
@@ -506,6 +507,10 @@ async fn start(program: &LocalProgram, args: &[String], req: &BastionRequest, lo
                 group.kill();
                 return Err(classify(&LocalOutput { exit_code: Some(1), stderr: text, ..LocalOutput::default() }, first, req, login));
             }
+            if let Some((message, reason)) = port_taken("az", local_port) {
+                end(&mut child, &mut group).await;
+                return Err(StartFailure { code: "forward_failed", reason: reason.into(), message });
+            }
             Ok(Running { child, group, stderr })
         }
         Err(timed_out) => {
@@ -534,13 +539,7 @@ async fn supervise(shared: Arc<Shared>, mut running: Running, program: LocalProg
         };
         if let Some(why) = closed {
             // A termination signal lets az close its connections to the Bastion host; then the kill.
-            running.group.terminate();
-            if tokio::time::timeout(TERM_GRACE, running.child.wait()).await.is_err() {
-                running.group.kill();
-                let _ = running.child.start_kill();
-                let _ = tokio::time::timeout(Duration::from_secs(5), running.child.wait()).await;
-            }
-            running.group.kill();
+            end(&mut running.child, &mut running.group).await;
             break why;
         }
         running.group.kill();
@@ -558,7 +557,7 @@ async fn supervise(shared: Arc<Shared>, mut running: Running, program: LocalProg
         if close.borrow().is_some() {
             break close.borrow().clone().unwrap_or_default();
         }
-        match start(&program, &args, &req, login.as_deref(), false).await {
+        match start(&program, &args, shared.local_port, &req, login.as_deref(), false).await {
             Ok(r) => running = r,
             Err(f) => break format!("az network bastion tunnel ended ({died}) and could not be started again: {}", f.message),
         }

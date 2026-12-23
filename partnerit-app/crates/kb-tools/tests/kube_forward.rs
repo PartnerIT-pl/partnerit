@@ -5,6 +5,9 @@
 
 #[path = "../../ssh/tests/common/mod.rs"]
 mod common;
+#[cfg(target_os = "linux")]
+#[path = "../../local-owner/tests/common/mod.rs"]
+mod foreign;
 mod kube_world;
 
 use common::conv;
@@ -134,4 +137,30 @@ async fn the_core_forwards_through_a_linked_context_restarts_it_and_ends_it() {
     assert_eq!(w.state("prod").as_deref(), Some("moved"));
     let r = w.layer.open_port_forward(ForwardBy::Agent(&who), &req("prod")).await.err().unwrap();
     assert!(r.code == "context_unusable" && r.message.contains("Do not use this context"), "{r:?}");
+}
+
+/// Another account of this computer takes the local port while `kubectl` is started again (job-2hcv).
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_forward_ends_when_another_account_took_its_port_during_a_restart() {
+    let Some(mut other) = foreign::Foreign::start("kube") else { return };
+    let w = world().await;
+    w.config(FILE, &[("prod", A), ("lab", B)]);
+    let served = backend().await;
+    w.start_with(wrapper(&w, served));
+    w.link("prod").await.unwrap();
+    let f = w.layer.open_port_forward(ForwardBy::Person, &req("prod")).await.unwrap_or_else(|r| panic!("{r:?}"));
+    std::fs::write(w.path("pf-mode"), "taken").unwrap();
+    unsafe { libc::kill(std::fs::read_to_string(w.path("pf-pid")).unwrap().trim().parse().unwrap(), libc::SIGKILL) };
+    let port = f.local_port();
+    let _other = tokio::task::spawn_blocking(move || {
+        other.listen(port);
+        other
+    })
+    .await
+    .unwrap();
+    let why = tokio::time::timeout(Duration::from_secs(15), f.wait_ended()).await.expect("the forward ends");
+    assert!(why.contains("user id 12345") && why.contains("could not be started again"), "{why}");
+    assert!(!alive(std::fs::read_to_string(w.path("pf-pid")).unwrap().trim()), "kubectl ended");
+    assert_eq!((w.audit("kube_forward_restarted").len(), w.audit("kube_forward_closed").len()), (1, 1), "no restart after it");
 }

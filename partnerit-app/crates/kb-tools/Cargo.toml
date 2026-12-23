@@ -14,6 +14,7 @@ partnerit-classify = { path = "../classify" }
 partnerit-gate = { path = "../gate" }
 partnerit-identity = { path = "../identity" }
 partnerit-kb = { path = "../kb" }
+partnerit-local-owner = { path = "../local-owner" }
 partnerit-mcp = { path = "../mcp" }
 partnerit-secrets = { path = "../secrets" }
 partnerit-ssh = { path = "../ssh" }

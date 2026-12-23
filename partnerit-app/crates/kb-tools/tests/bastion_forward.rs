@@ -6,6 +6,9 @@
 
 #[path = "../../ssh/tests/common/mod.rs"]
 mod common;
+#[cfg(target_os = "linux")]
+#[path = "../../local-owner/tests/common/mod.rs"]
+mod foreign;
 
 use common::*;
 use partnerit_kb::Kb;
@@ -221,4 +224,34 @@ async fn the_core_tunnels_through_a_bastion_in_a_linked_subscription_restarts_it
     }
     let log = std::fs::read_to_string(w.path("state/log")).unwrap();
     assert!(!log.lines().any(|l| l.starts_with("login") || l.starts_with("extension")), "PartnerIT never logs in or installs an extension: {log}");
+}
+
+/// Another account of this computer takes the local port between the core's choice and the CLI's `listen` (job-2hcv).
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_forward_whose_port_another_account_took_is_not_handed_out() {
+    let Some(mut other) = foreign::Foreign::start("bastion") else { return };
+    let w = world().await;
+    w.layer.link_profile(Asker::Person, &ProfileLink { provider: Some(Provider::Azure), profile: SHOP, ..ProfileLink::default() }).await.unwrap_or_else(|r| panic!("{r:?}"));
+    w.mode(Some("taken"));
+    let log = w.path("state/bastion-log");
+    let taker = std::thread::spawn(move || {
+        for _ in 0..200 {
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            if let Some((_, rest)) = text.lines().next_back().and_then(|l| l.split_once("--port ")) {
+                other.listen(rest.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap());
+                return other;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("az was not started");
+    });
+    let r = w.layer.open_bastion_forward(ForwardBy::Agent(&conv(97)), &req(SHOP)).await.err().expect("the port is another account's");
+    let _other = taker.join().unwrap();
+    assert!(r.code == "forward_failed" && r.message.contains("user id 12345") && r.message.contains("Nothing was opened"), "{r:?}");
+    let failed = w.audit("bastion_forward_failed");
+    assert!(failed.len() == 1 && failed[0]["data"]["reason"] == "port_taken", "{failed:?}");
+    assert!(w.audit("bastion_forward_opened").is_empty());
+    let pid = std::fs::read_to_string(w.path("state/bastion-log").with_file_name("bastion-pid")).unwrap();
+    assert!(!alive(pid.trim()), "az ended");
 }

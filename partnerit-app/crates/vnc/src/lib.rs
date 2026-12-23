@@ -71,7 +71,6 @@ mod connect;
 mod credentials;
 mod error;
 pub mod keys;
-mod local_owner;
 mod manager;
 mod session;
 mod target;

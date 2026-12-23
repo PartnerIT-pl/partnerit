@@ -16,13 +16,15 @@ The state directory gets `log` (every command), `bastion-log` (the arguments of 
 process of the current one). A file `mode` there changes what happens: `expired` fails every Azure call as an expired
 login does, `noext` answers as az without the bastion extension does (the text seen in the azure-cli 2.94.1 container),
 `basic` refuses the tunnel as the extension does for a Basic or Developer SKU or without native client support,
-`notfound` as for an unknown Bastion host, `silent` never logs the ready line.
+`notfound` as for an unknown Bastion host, `silent` never logs the ready line, `taken` waits until another program has the local port and
+says that it is ready all the same.
 """
 import os
 import signal
 import socket
 import sys
 import threading
+import time
 
 state, backend = sys.argv[1], sys.argv[2]
 args = sys.argv[3:]
@@ -67,7 +69,17 @@ if mode == "basic":
 
 listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-listener.bind(("127.0.0.1", int(opt("--port"))))
+wanted = int(opt("--port"))
+if mode == "taken":
+    while True:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(("127.0.0.1", wanted))
+            except OSError:
+                break
+        time.sleep(0.02)
+    wanted = 0
+listener.bind(("127.0.0.1", wanted))
 listener.listen(16)
 
 

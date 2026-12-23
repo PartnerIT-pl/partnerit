@@ -73,7 +73,7 @@ pub enum ConnectError {
     TooManyAttempts(String),
     /// The server refused the connection with a reason before authentication.
     ServerRefused(String),
-    /// The port is on this computer and another person's account listens on it, named here (see `local_owner.rs`). Nothing
+    /// The port is on this computer and another person's account listens on it, named here (see `partnerit-local-owner`). Nothing
     /// was sent to it and no password was asked for.
     ForeignListener { account: String },
     /// The human cancelled the credential question.

@@ -949,7 +949,9 @@ command, its opening, restarts and closing (`kube_forward_opened`, `kube_forward
 entry with the URL and what the core forwards to (`kubernetes`, for example `monitoring/service/grafana:3000`); opening
 that entry yourself uses the core's first linked context of the cluster. Unlike the SSH tunnel's private socket, the
 forward's port on 127.0.0.1 can be reached by every local user of the core's computer while it is open, because
-`kubectl` offers nothing else. In progress: tested on a Linux core with the browser on the core, against a stand-in
+`kubectl` offers nothing else. The other way round, the session never sends anything to that port when another account
+of the core's computer listens on it instead of the tool (on Linux and Windows; macOS does not tell whose it is); the
+same holds for the AWS, Google Cloud and Azure tunnels below. In progress: tested on a Linux core with the browser on the core, against a stand-in
 for `kubectl` and once against a k3s test container; the Connect dialogs offer it under “How the panel is reached” and the session's card, its row and its tab show the tunnel (checked in the interface preview only, not yet in an end-to-end run of the window); the local-browser mode and a Windows core are not tested with it.
 
 **A panel on a private AWS host** (what you would reach with `aws ssm start-session --document-name

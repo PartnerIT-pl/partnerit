@@ -1,0 +1,27 @@
+[package]
+name = "partnerit-local-owner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Which account of this computer listens on a loopback port: the check before a VNC client or a web session's tunnel uses it"
+
+[dependencies]
+tokio = { version = "=1.54.1", features = ["net", "rt"] }
+tracing = "=0.1.44"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+partnerit-pipe = { path = "../pipe" }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_System_RemoteDesktop",
+] }
+
+[dev-dependencies]
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "io-util", "time"] }

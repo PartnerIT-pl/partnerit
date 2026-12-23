@@ -4654,6 +4654,7 @@ dependencies = [
  "partnerit-gate",
  "partnerit-identity",
  "partnerit-kb",
+ "partnerit-local-owner",
  "partnerit-mcp",
  "partnerit-pty",
  "partnerit-secrets",
@@ -4698,6 +4699,17 @@ dependencies = [
  "windows-sys 0.61.2",
  "zeroize",
  "zstd",
+]
+
+[[package]]
+name = "partnerit-local-owner"
+version = "0.2.11"
+dependencies = [
+ "libc",
+ "partnerit-pipe",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5044,13 +5056,12 @@ name = "partnerit-vnc"
 version = "0.2.11"
 dependencies = [
  "partnerit-credentials",
- "partnerit-pipe",
+ "partnerit-local-owner",
  "socket2",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "vnc-rs",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5081,6 +5092,7 @@ dependencies = [
  "httparse",
  "libc",
  "partnerit-link",
+ "partnerit-local-owner",
  "rcgen",
  "rustls",
  "serde",

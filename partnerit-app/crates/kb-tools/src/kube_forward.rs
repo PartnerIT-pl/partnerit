@@ -27,6 +27,11 @@
 //! open: `kubectl` offers nothing else (no Unix socket, no credential). A deliberate difference from the SSH tunnel of the
 //! web sessions, whose local end is a private Unix socket on Unix (job-rrg.3); said in the README.
 //!
+//! Another account could also listen on the port itself while `kubectl` does not: between a restart's two processes. So
+//! when `kubectl` says it is ready the core looks whose listener it is ([`partnerit_local_owner`]; Linux and Windows,
+//! macOS does not tell) and ends the forward when it is another account's; the web session asks again at every
+//! connection.
+//!
 //! When `kubectl` ends on its own (the pod behind the service was replaced, the connection to the API server dropped), the
 //! core starts it again on the same local port, at most [`RESTARTS`] times in [`RESTART_WINDOW`]; after that, or when the
 //! restart fails, the forward ends and the web session ends with it. [`PortForward::close`] ends it with the session.
@@ -69,6 +74,8 @@ pub const READY_LIMIT: Duration = Duration::from_secs(30);
 /// How many times a forward that ended on its own is started again within [`RESTART_WINDOW`].
 pub const RESTARTS: usize = 3;
 pub const RESTART_WINDOW: Duration = Duration::from_secs(120);
+/// What an agent does about [`port_taken`].
+pub(crate) const PORT_TAKEN_ADVICE: &str = " Open the page once more: another port is chosen then. When it happens again, stop and tell the user.";
 /// Most bytes of standard error kept for the classification of a failure.
 const MAX_STDERR: usize = 16 * 1024;
 
@@ -297,6 +304,7 @@ impl KnowledgeLayer {
                 let advice = match f.reason.as_str() {
                     "login_expired" | "needs_person" | "unreachable" => " Ask the user; do not log in or start kubectl yourself.",
                     "tool_missing" => " Tell the user.",
+                    "port_taken" => PORT_TAKEN_ADVICE,
                     _ => " Check the namespace, the name and the port (kb_system lists the services of a system's namespaces), or ask the user.",
                 };
                 return Err(Refusal::new("forward_failed", format!("kubectl port-forward to {} with the context {:?} did not start: {}. Nothing was opened.{advice}", req.remote(), linked.context, f.message)));
@@ -341,6 +349,15 @@ impl KnowledgeLayer {
         }
         Ok(l)
     }
+}
+
+/// The sentence and the reason (`port_taken`) of a forward whose local port another account of this computer listens on,
+/// once `tool` said it is ready; `None` when it does not, or when the system does not tell. Shared with
+/// [`crate::ssm_forward`], [`crate::iap_forward`] and [`crate::bastion_forward`], whose port is free from the moment the
+/// core chooses it until the tool listens.
+pub(crate) fn port_taken(tool: &str, port: u16) -> Option<(String, &'static str)> {
+    let who = partnerit_local_owner::taken(port)?;
+    Some((format!("another account of this computer ({who}) listens on the local port {port}, not {tool}; the forward was ended and nothing was sent to that port"), "port_taken"))
 }
 
 /// Starts `kubectl` and waits for `Forwarding from 127.0.0.1:<port>`.
@@ -404,7 +421,15 @@ async fn start(program: &LocalProgram, args: &[String]) -> Result<(Running, u16)
         _ = child.wait() => Err(None),
     };
     match outcome {
-        Ok(port) => Ok((Running { child, group, stderr }, port)),
+        Ok(port) => {
+            if let Some((message, reason)) = port_taken("kubectl", port) {
+                group.kill();
+                let _ = child.start_kill();
+                let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+                return Err(StartFailure { message, reason: reason.into() });
+            }
+            Ok((Running { child, group, stderr }, port))
+        }
         Err(timed_out) => {
             group.kill();
             let _ = child.start_kill();

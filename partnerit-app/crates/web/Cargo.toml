@@ -20,6 +20,8 @@ sha2 = "=0.10.9"
 # never installed as the process default.
 rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tracing = "=0.1.44"
+# Whose program listens on a tunnel's local TCP port (`src/route.rs`).
+partnerit-local-owner = { path = "../local-owner" }
 # The window's side of the local-browser mode (`src/local`): the link to the core, the proxy's request and response
 # heads (the version already in the lock file, through tungstenite), and the proxy's random credential.
 partnerit-link = { path = "../link", optional = true }
