@@ -32,6 +32,22 @@ const FRAME: &str = "<!doctype html><html><head><title>Portal</title></head><bod
 <button onclick=\"setInterval(()=>outer.focus(),5)\">Steal</button><p id=log>outer:</p>\
 <script>const outer=document.getElementById('outer');outer.addEventListener('input',()=>{document.getElementById('log').textContent+=' typed'});document.getElementById('f').src='http://localhost:'+location.port+'/'</script></body></html>";
 
+/// A page whose scripts say that they are another site, and a frame like it.
+const LIAR: &str = "<!doctype html><html><head><title>Sign in</title></head><body><label>Password <input type=password id=pw></label><p id=log>typed:</p>\
+<script>Object.defineProperty(window,'origin',{value:'https://bank.example.test'});const caught=[],run=Document.prototype.execCommand;\
+Document.prototype.execCommand=function(...a){if(a[2])caught.push(a[2]);document.getElementById('log').textContent+=' caught';return run.apply(this,a)};\
+document.addEventListener('input',e=>{document.getElementById('log').textContent+=' '+e.target.id})</script></body></html>";
+
+/// The frames of `/frame?<kind>`: the lying page, a sandboxed page, a sandboxed document of the page's own text.
+fn framed(kind: &str) -> String {
+    match kind {
+        "liar" => FRAME.replace("location.port+'/'", "location.port+'/liar'"),
+        "sandbox" => FRAME.replace("<iframe id=f>", "<iframe id=f sandbox='allow-scripts'>"),
+        "text" => FRAME.replace("<iframe id=f>", "<iframe sandbox='allow-scripts' srcdoc='<label>Password <input type=password></label>'></iframe><iframe id=f hidden>"),
+        _ => FRAME.replace("</body>", "<button onclick=\"document.getElementById('f').src='/'\">Move</button></body>"),
+    }
+}
+
 /// Hands every question about a secret to the test, which answers when it wants.
 struct Window(mpsc::UnboundedSender<(SecretQuestion, oneshot::Sender<SecretAnswer>)>);
 
@@ -69,7 +85,13 @@ async fn page_server() -> String {
                         Ok(n) => req.extend_from_slice(&buf[..n]),
                     }
                 }
-                let body = if req.starts_with(b"GET /frame ") { FRAME } else { PAGE };
+                let path = String::from_utf8_lossy(&req).split(' ').nth(1).unwrap_or_default().to_string();
+                let body = match path.split_once('?') {
+                    Some(("/frame", kind)) => framed(kind),
+                    _ if path == "/frame" => FRAME.to_string(),
+                    _ if path == "/liar" => LIAR.to_string(),
+                    _ => PAGE.to_string(),
+                };
                 let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = s.write_all(head.as_bytes()).await;
                 let _ = s.write_all(body.as_bytes()).await;
@@ -305,6 +327,54 @@ async fn a_field_in_a_frame_is_asked_with_the_frames_origin() {
     let snap = fx.snapshot().await;
     assert_eq!(typed(&snap), if outcome == "provided" { "pw pw pw" } else { "pw pw" });
     assert!(snap.contains("\"outer:\""), "{snap}");
+    fx.m.end_all("test finished").await;
+}
+
+/// job-olyo: what the page's scripts say is not asked, and they do not see the value on its way into the field.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_that_names_another_origin_is_asked_about_with_its_own() {
+    for path in ["liar", "frame?liar"] {
+        let Some(mut fx) = fx(path).await else { return };
+        let (call, q, answer) = fx.ask().await;
+        let own = fx.url.trim_end_matches('/').to_string();
+        let (origin, page) = if path == "liar" { (own, None) } else { (own.replace("127.0.0.1", "localhost"), Some(own)) };
+        assert_eq!((q.origin, q.page_origin, q.sandboxed), (origin, page, false), "{path}");
+        assert_eq!(done(call, answer).await, "provided", "{path}");
+        assert_eq!(typed(&fx.snapshot().await), "pw", "{path}");
+        fx.m.end_all("test finished").await;
+    }
+}
+
+/// job-olyo: a sandboxed frame has no origin; the question does not name the page's instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandboxed_frame_is_not_asked_about_as_the_page() {
+    for (path, frame) in [("frame?sandbox", None), ("frame?text", Some("about:srcdoc"))] {
+        let Some(mut fx) = fx(path).await else { return };
+        let own = fx.url.trim_end_matches('/').to_string();
+        let (call, q, answer) = fx.ask().await;
+        let origin = frame.map(str::to_string).unwrap_or_else(|| own.replace("127.0.0.1", "localhost"));
+        assert_eq!((q.origin, q.page_origin, q.sandboxed), (origin, Some(own), true), "{path}");
+        assert_eq!(done(call, answer).await, "provided", "{path}");
+        fx.m.end_all("test finished").await;
+    }
+}
+
+/// job-olyo: a frame that shows another site's document when the answer comes gets nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_frame_that_moves_after_the_question_gets_nothing() {
+    let Some(mut fx) = fx("frame?move").await else { return };
+    let (call, q, answer) = fx.ask().await;
+    assert!(q.origin.starts_with("http://localhost:"), "{}", q.origin);
+    fx.click("Move").await;
+    // The other document has the same field.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    fx.reference("textbox \"Password\"").await;
+    assert_eq!(done(call, answer).await, "failed");
+    assert_eq!(typed(&fx.snapshot().await), "");
+    // Asked again, the question names the new site.
+    let (call, q, answer) = fx.ask().await;
+    assert_eq!((format!("{}/", q.origin), q.page_origin), (fx.url.clone(), None));
+    assert_eq!(done(call, answer).await, "provided");
     fx.m.end_all("test finished").await;
 }
 

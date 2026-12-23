@@ -25,7 +25,8 @@
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 
-/// The commands the core's web layer sends (`crates/web/src`, the non-test code; spike 9.19a's list of 52).
+/// The commands the core's web layer sends (`crates/web/src`, the non-test code; spike 9.19a's list and
+/// those added since).
 pub const ALLOW: &[&str] = &[
     "Accessibility.getFullAXTree",
     "Accessibility.getPartialAXTree",
@@ -55,6 +56,7 @@ pub const ALLOW: &[&str] = &[
     "Input.dispatchMouseEvent",
     "Input.insertText",
     "Page.captureScreenshot",
+    "Page.createIsolatedWorld",
     "Page.enable",
     "Page.getFrameTree",
     "Page.getLayoutMetrics",
@@ -185,6 +187,10 @@ impl Gate {
                 if !url_allowed(&str_of(&params, "url"), true) {
                     return refuse("only http and https addresses and about:blank are navigated to");
                 }
+            }
+            "Page.createIsolatedWorld" => {
+                // Not `grantUniveralAccess`: such a world would read every other site's frames.
+                params.retain(|k, _| k == "frameId" || k == "worldName");
             }
             "Target.createTarget" => {
                 if str_of(&params, "url") != "about:blank" {
@@ -323,6 +329,13 @@ mod tests {
         assert!(g.check(&json!({"id": WINDOW_IDS, "method": "Runtime.evaluate"})).is_err(), "the window's id range");
         let a = refusal_answer(&cmd("IO.read", json!({})), &Refusal("x".into()));
         assert_eq!((a["id"].as_u64(), a["sessionId"].as_str(), a["error"]["code"].as_i64()), (Some(7), Some("S1"), Some(-32000)));
+    }
+
+    #[test]
+    fn a_script_world_of_the_core_has_no_access_to_other_sites() {
+        let (_d, g) = gate();
+        let out = g.check(&cmd("Page.createIsolatedWorld", json!({"frameId": "F1", "worldName": "partnerit", "grantUniveralAccess": true}))).unwrap();
+        assert_eq!(out["params"], json!({"frameId": "F1", "worldName": "partnerit"}));
     }
 
     #[test]

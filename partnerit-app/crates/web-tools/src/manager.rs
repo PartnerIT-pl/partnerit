@@ -1583,7 +1583,13 @@ impl WebManager {
     }
 
     async fn ask_file(&self, s: &Arc<Session>, f: partnerit_web::FileChooserRequest) {
-        let q = FileQuestion { session: s.name(), origin: s.origin_of_tab(&f.tab), multiple: f.multiple };
+        // The files go to the document the file input is in, as a password does.
+        let field = match &f.reference {
+            Some(r) => s.web.field_state(r).await.ok(),
+            None => None,
+        };
+        let (origin, page_origin, _) = field.map(|x| Self::destination(s, &f.tab, &x)).unwrap_or_else(|| (s.origin_of_tab(&f.tab), None, false));
+        let q = FileQuestion { session: s.name(), origin, page_origin, multiple: f.multiple };
         let (files, outcome) = match self.ask(self.responder.file_chooser(q)).await {
             Some(FileAnswer::Files(v)) if !v.is_empty() => (v, "allowed"),
             Some(_) => (Vec::new(), "refused"),
@@ -1648,6 +1654,17 @@ impl WebManager {
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_download", json!({"origin": origin, "url": url, "outcome": outcome}));
     }
 
+    /// Where a value given to a field goes, for the question to the user and the audit: the origin of the field's own
+    /// document, which may be a frame of another site than the tab's (consoles sign in that way, so it is said, not
+    /// refused), the page's origin when the two differ, and whether the frame is sandboxed.
+    fn destination(s: &Session, tab: &str, field: &partnerit_web::FieldState) -> (String, Option<String>, bool) {
+        let sandboxed = field.origin == "null";
+        let origin = if sandboxed { field.site.clone() } else { field.origin.clone() };
+        let page = s.origin_of_tab(tab);
+        let in_frame = sandboxed || page != origin;
+        (origin, in_frame.then_some(page), sandboxed)
+    }
+
     /// A password or one-time-code field: the user is asked, and the answer goes into the field and nowhere else.
     /// Returns `provided`, `cancelled`, `timed_out` or `failed`.
     ///
@@ -1662,14 +1679,13 @@ impl WebManager {
     async fn ask_secret(&self, s: &Arc<Session>, el: &ElementInfo) -> (&'static str, bool) {
         let kind = el.secret.unwrap_or(partnerit_web::SecretKind::Password);
         let field = s.web.field_state(&el.reference).await;
-        // The origin that gets the value: a frame's own, which may not be the tab's. (A sandboxed frame has none.)
-        let origin = field.as_ref().ok().and_then(|f| origin_of(&f.origin)).unwrap_or_else(|| s.origin_of_tab(&el.tab));
-        let q = SecretQuestion { session: s.name(), purpose: s.purpose.clone(), origin: origin.clone(), kind, role: el.role.clone(), name: el.name.clone(), reference: el.reference.clone() };
+        let to = field.as_ref().ok().map(|f| Self::destination(s, &el.tab, f));
         let asked = field.is_ok();
+        let question = |(origin, page_origin, sandboxed)| SecretQuestion { session: s.name(), purpose: s.purpose.clone(), origin, page_origin, sandboxed, kind, role: el.role.clone(), name: el.name.clone(), reference: el.reference.clone() };
         let outcome = match field {
             // The field is gone already: nothing to ask for.
             Err(_) => "failed",
-            Ok(field) => match self.ask(self.responder.secret(q)).await {
+            Ok(field) => match self.ask(self.responder.secret(question(to.clone().expect("the field was read")))).await {
                 Some(SecretAnswer::Provide(secret)) => match self.action(s).await {
                     Ok(_g) => {
                         s.ctx.note_send();
@@ -1685,7 +1701,13 @@ impl WebManager {
             },
         };
         let rec = if outcome == "provided" { "web_secret_provided" } else { "web_secret_cancelled" };
-        record_with(&self.audit, &s.ctx.user_context(), &s.name(), rec, json!({"kind": kind.as_str(), "origin": origin, "role": el.role, "name": el.name, "outcome": outcome}));
+        // No origin when the field was gone: nobody was asked about any.
+        let mut detail = json!({"kind": kind.as_str(), "origin": to.as_ref().map(|t| &t.0), "role": el.role, "name": el.name, "outcome": outcome});
+        if let Some((_, Some(page), sandboxed)) = &to {
+            detail["page_origin"] = json!(page);
+            detail["sandboxed"] = json!(sandboxed);
+        }
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), rec, detail);
         (outcome, asked)
     }
 

@@ -62,8 +62,49 @@ impl WebSession {
         r["object"]["objectId"].as_str().map(str::to_owned).ok_or_else(|| WebError::StaleReference(reference.to_owned()))
     }
 
+    /// The element as an object of a script world of our own in the element's frame, and whether it is one. There the
+    /// page's scripts have replaced nothing: neither what says whose document the field is in, nor what the user's
+    /// password passes through ([`dom::FILL_JS`]). The browser does not say which frame a node is in; it resolves the node
+    /// only in a world of its own frame, so the frames of the target are tried in turn.
+    ///
+    /// A window of an older version, which hosts the browser of a local session, refuses `Page.createIsolatedWorld`: the
+    /// element is then an object of the page's own world, as it was before (`false`).
+    async fn isolated_object_of(&self, reference: &str, rt: &RefTarget) -> Result<(String, bool)> {
+        let tree = self.node_call(reference, rt, "Page.getFrameTree", json!({})).await?;
+        let mut frames = Vec::new();
+        let mut next = vec![&tree["frameTree"]];
+        while let Some(t) = next.pop() {
+            frames.extend(t["frame"]["id"].as_str());
+            next.extend(t["childFrames"].as_array().into_iter().flatten());
+        }
+        for frame in frames {
+            let world = match self.inner.conn.call("Page.createIsolatedWorld", json!({"frameId": frame, "worldName": "partnerit"}), Some(&rt.session)).await {
+                Ok(w) => w,
+                Err(WebError::Protocol(_, m)) if m.contains("allow-list") => return Ok((self.object_of(reference, rt).await?, false)),
+                // The frame is gone meanwhile.
+                Err(WebError::Protocol(..)) => continue,
+                Err(e) => return Err(e),
+            };
+            let node = json!({"backendNodeId": rt.backend, "objectGroup": "partnerit", "executionContextId": world["executionContextId"]});
+            match self.inner.conn.call("DOM.resolveNode", node, Some(&rt.session)).await {
+                Ok(r) => {
+                    if let Some(id) = r["object"]["objectId"].as_str() {
+                        return Ok((id.to_owned(), true));
+                    }
+                }
+                Err(WebError::Protocol(..)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(WebError::StaleReference(reference.to_owned()))
+    }
+
     async fn call_on(&self, reference: &str, rt: &RefTarget, function: &str, args: Vec<Value>) -> Result<Value> {
         let object = self.object_of(reference, rt).await?;
+        self.call_object(reference, rt, object, function, args).await
+    }
+
+    async fn call_object(&self, reference: &str, rt: &RefTarget, object: String, function: &str, args: Vec<Value>) -> Result<Value> {
         let r = self
             .node_call(
                 reference,
@@ -453,7 +494,8 @@ impl WebSession {
     pub async fn field_state(&self, reference: &str) -> Result<FieldState> {
         let rt = self.resolve(reference)?;
         self.refuse_if_dialog(&rt.tab)?;
-        let v = self.call_on(reference, &rt, dom::FIELD_STATE_JS, vec![]).await?;
+        let (object, isolated) = self.isolated_object_of(reference, &rt).await?;
+        let v = self.call_object(reference, &rt, object, dom::FIELD_STATE_JS, vec![json!(isolated)]).await?;
         serde_json::from_value(v).map_err(|e| WebError::Protocol("field state".into(), e.to_string()))
     }
 
@@ -477,7 +519,13 @@ impl WebSession {
                 st.secret_values.insert(value_hash(secret));
             }
         }
-        let object = self.object_of(reference, &rt).await?;
+        let (object, isolated) = self.isolated_object_of(reference, &rt).await?;
+        if isolated != expected.isolated {
+            return Err(WebError::WrongElement("the field changed after the user was asked".into()));
+        }
+        // The browser lets no script of a sandboxed frame take the focus without the user's click; this is not a script's.
+        // It decides nothing: the script takes the focus itself where it may, and looks where the focus is.
+        let _ = self.node_call(reference, &rt, "DOM.focus", json!({"backendNodeId": rt.backend})).await;
         let call = json!({"objectId": object, "functionDeclaration": dom::FILL_JS, "arguments": [{"value": secret}, {"value": expected}], "returnByValue": true});
         let r = self.call_or_dialog(&rt.tab, "Runtime.callFunctionOn", call, &rt.session, INPUT_TIMEOUT).await;
         self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit"}), Some(&rt.session));

@@ -96,6 +96,12 @@ pub struct WebQuestionView {
     pub session: String,
     pub purpose: String,
     pub origin: String,
+    /// `secret`, `file_chooser`: the field is in a frame of `origin` inside a page of this origin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_origin: Option<String>,
+    /// `secret`: the frame is sandboxed; `origin` only says where its document was loaded from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandboxed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -531,6 +537,8 @@ impl WebResponder for WindowWebPrompts {
             session: q.session,
             purpose: q.purpose,
             origin: q.origin,
+            page_origin: q.page_origin,
+            sandboxed: q.sandboxed.then_some(true),
             secret_kind: Some(match q.kind {
                 SecretKind::Password => "password",
                 SecretKind::OneTimeCode => "one-time-code",
@@ -576,6 +584,7 @@ impl WebResponder for WindowWebPrompts {
             kind: "file_chooser",
             session: q.session,
             origin: q.origin,
+            page_origin: q.page_origin,
             multiple: Some(q.multiple),
             ..WebQuestionView::default()
         };
@@ -629,6 +638,8 @@ mod tests {
             session: "ai-web-panel".into(),
             purpose: "check the backups".into(),
             origin: "https://panel.example.test".into(),
+            page_origin: None,
+            sandboxed: false,
             kind: SecretKind::Password,
             role: "textbox".into(),
             name: "Password".into(),
@@ -665,6 +676,18 @@ mod tests {
         assert!(v["questions"][0].get("outside").is_none());
         assert_eq!(v["questions"][1]["outside"]["agent_workspace"]["name"], "Alpha");
         assert!(v["questions"][1].get("conversation").is_none());
+    }
+
+    /// The page learns where the value goes when that is not the page in the tab; an older page ignores the fields.
+    #[tokio::test]
+    async fn a_field_in_a_frame_says_which_page_the_frame_is_in() {
+        let (p, _) = prompts();
+        let _a = p.secret(secret());
+        let _b = p.secret(SecretQuestion { origin: "https://login.example.test".into(), page_origin: Some("https://panel.example.test".into()), sandboxed: true, ..secret() });
+        let v = serde_json::to_value(p.view()).unwrap();
+        assert!(v["questions"][0].get("page_origin").is_none() && v["questions"][0].get("sandboxed").is_none(), "{v}");
+        let q = &v["questions"][1];
+        assert_eq!((q["origin"].as_str(), q["page_origin"].as_str(), q["sandboxed"].as_bool()), (Some("https://login.example.test"), Some("https://panel.example.test"), Some(true)));
     }
 
     #[tokio::test]

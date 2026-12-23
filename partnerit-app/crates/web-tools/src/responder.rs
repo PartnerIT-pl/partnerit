@@ -110,7 +110,14 @@ pub enum CertificateAnswer {
 pub struct SecretQuestion {
     pub session: String,
     pub purpose: String,
+    /// Where the value goes: the origin of the document the field is in, a frame's own. For a sandboxed frame the origin
+    /// of its address; for a document without one its scheme (`about:srcdoc`).
     pub origin: String,
+    /// The origin of the page in the tab, when it is another one or the frame is sandboxed: the field is in a frame of
+    /// `origin` inside that page.
+    pub page_origin: Option<String>,
+    /// The field's document has no origin of its own (a sandboxed frame): `origin` only says where it was loaded from.
+    pub sandboxed: bool,
     pub kind: SecretKind,
     /// The field's accessible role and name (`textbox`, `Password`).
     pub role: String,
@@ -150,7 +157,9 @@ pub enum AuthAnswer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileQuestion {
     pub session: String,
+    /// The origin of the document that gets the files, with [`SecretQuestion::page_origin`].
     pub origin: String,
+    pub page_origin: Option<String>,
     pub multiple: bool,
 }
 

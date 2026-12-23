@@ -1138,6 +1138,10 @@ export interface WebQuestion {
   fingerprint?: string
   /** `certificate`: the fingerprint accepted before for this origin; set when the certificate changed. */
   known_fingerprint?: string
+  /** `secret`, `file_chooser`: the field is in a frame of `origin` inside a page of this origin. */
+  page_origin?: string
+  /** `secret`: that frame is sandboxed; `origin` only says where its document was loaded from (`about:srcdoc`: nowhere). */
+  sandboxed?: boolean
   /** `secret`: what the field takes. */
   secret_kind?: 'password' | 'one-time-code'
   /** `secret`: the field's accessible role and name (the page's own text). */

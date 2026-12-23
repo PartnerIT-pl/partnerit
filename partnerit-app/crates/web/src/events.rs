@@ -158,8 +158,14 @@ pub struct FieldState {
     /// The `type` in effect (`password`, `text`).
     pub input_type: String,
     pub autocomplete: String,
-    /// The origin of the field's own document: a frame's, not the tab's. `null` for a sandboxed frame.
+    /// The origin of the field's own document: a frame's, not the tab's. `null` for a sandboxed frame. Where the
+    /// browser gives no world of our own ([`FieldState::isolated`]), the same as `site`.
     pub origin: String,
+    /// The origin of the document's address, also for a sandboxed frame: where its script came from. A document without
+    /// such an address has the address's scheme (`about:srcdoc`, `data:`).
+    pub site: String,
+    /// Read in a world of our own, where the page's scripts cannot answer instead of the browser.
+    pub isolated: bool,
 }
 
 /// What an input call did.

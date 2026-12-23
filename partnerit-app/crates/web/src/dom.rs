@@ -147,12 +147,14 @@ pub const SELECT_ALL_JS: &str = "function(){if(typeof this.select==='function'){
 macro_rules! field_state {
     () => {
         "const d=e.ownerDocument,w=d.defaultView,s={tag:e.tagName.toLowerCase(),input_type:String(e.type||''),\
-         autocomplete:e.getAttribute('autocomplete')||'',origin:w?String(w.origin):''};"
+         autocomplete:e.getAttribute('autocomplete')||'',site:'',origin:'',isolated:isolated};\
+         if(w){const l=w.location;s.site=l.origin!=='null'?l.origin:l.protocol==='about:'?l.protocol+l.pathname:l.protocol;s.origin=isolated?w.origin:s.site}"
     };
 }
 
-/// Run on a field: its [`crate::FieldState`].
-pub const FIELD_STATE_JS: &str = concat!("function(){const e=this;", field_state!(), "return s}");
+/// Run on a field with (whether this is a world of our own): its [`crate::FieldState`]. In the page's own world only
+/// `window.location` is asked for the origin: a page can put any text in the place of `window.origin`, not of that.
+pub const FIELD_STATE_JS: &str = concat!("function(isolated){const e=this;", field_state!(), "return s}");
 
 /// Run on a field with (text, the expected [`crate::FieldState`]): replaces its content by the text. Returns `null`, or why
 /// nothing was inserted: `changed` (the field is another one now), `focus` (it does not take the focus: it left the page,
@@ -163,10 +165,10 @@ pub const FIELD_STATE_JS: &str = concat!("function(){const e=this;", field_state
 /// page that moved the focus a moment later got the password in a visible field (job-nwb8). The page sees the same
 /// trusted `input` event. Closed shadow roots are followed from the element outwards.
 pub const FILL_JS: &str = concat!(
-    "function(text,x){const e=this;",
+    "function(text,x){const e=this,isolated=x.isolated;",
     field_state!(),
     "const changed=()=>e.tagName.toLowerCase()!==x.tag||String(e.type||'')!==x.input_type||(e.getAttribute('autocomplete')||'')!==x.autocomplete;\
-     if(changed()||s.origin!==x.origin)return 'changed';\
+     if(changed()||s.origin!==x.origin||s.site!==x.site)return 'changed';\
      e.focus();e.select();if(changed())return 'changed';\
      if(!e.isConnected)return 'focus';\
      for(let n=e;n;){const r=n.getRootNode();if(r.activeElement!==n)return 'focus';n=r.host}\
