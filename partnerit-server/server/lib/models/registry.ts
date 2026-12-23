@@ -17,8 +17,11 @@
 // (or the host record) or has the role manager or admin. From anyone else it takes away only what that user's devices sent
 // (their facts, notes, document versions, Beads copies and the knowledge they uploaded), and the item is stored and
 // answered like any other, so a window's queue does not stall on it. The creator is the user of the earliest stored item
-// that creates the record (the order of storing, not a time the client wrote), and a role is read when the models are folded,
-// so a rebuild after a change of role follows the role of that moment.
+// that creates the record (the order of storing, not a time the client wrote), and a role is read when the models are folded.
+// A deletion that is accepted for everybody stays so (the table deletion_accepted, which a rebuild does not empty): a later
+// change of role, or the removal of the account of its sender, does not make it a stranger's deletion. A stranger's deletion
+// changes no placement either: the `host_unassigned` items its sender wrote with it are set aside (`restorePlacements`), so the
+// system keeps its hosts and the host record its systems for everybody else.
 //
 // A deleted host record (`host_deleted`, after its `host_unassigned` items) is a tombstone row too (registry_host_deleted)
 // and `purgeHosts` removes what the models hold of the record. The rule for stations that were offline (the same as in
@@ -36,13 +39,13 @@
 // a prefix used twice as a collision, and one machine placed in several systems as information (server/lib/registry.ts).
 import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
 import {
-  beadsDatabase, beadsIssue, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, registryAddress, registryAuthority, registryFingerprint, registryHost, registryHostDeleted,
+  beadsDatabase, beadsIssue, deletionAccepted, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, registryAddress, registryAuthority, registryFingerprint, registryHost, registryHostDeleted,
   registryLaunchWorkspace, registryPlacement, registryProduction, registryReach, registryScope,
   registrySystem, registrySystemDeleted, registryWorkspace, registryWorkspaceDeleted, syncItem, user,
 } from '../../db/schema'
 import type { Conn } from './apply'
 import { areasOf, clip, isRecord, payloadOf, when, whenBy, type ModelItem } from './util'
-import { MAX_WORKSPACE_CHAIN, MAX_WORKSPACE_ROWS } from '../constants'
+import { MAX_WORKSPACE_CHAIN, MAX_WORKSPACE_ROWS, MAX_WORKSPACES_PER_USER } from '../constants'
 import { checkLabel, LabelError } from '../device-labels'
 import { findSecret } from '../secret-check'
 
@@ -247,43 +250,64 @@ async function upsertHost(conn: Conn, row: typeof registryHost.$inferInsert): Pr
 type WorkspaceWrite = Partial<Pick<typeof registryWorkspace.$inferInsert, 'name' | 'nameAt' | 'nameItem' | 'parentId' | 'parentAt' | 'parentItem' | 'createdBy' | 'createdUserId' | 'createdDeviceId' | 'createdAt' | 'createdItem'>>
 
 /**
- * Whether a table of workspaces still has room for the identifier: a known one always has, a new one while the table holds
- * fewer than `MAX_WORKSPACE_ROWS` (the later arrivals of an organisation that made more are not stored; the items stay).
+ * Whether a table of workspaces still has room for the identifier, for the user of `item`: a known one always has, a new one
+ * while the live workspaces (those without a tombstone) are fewer than `MAX_WORKSPACE_ROWS` in all and than
+ * `MAX_WORKSPACES_PER_USER` of the user's own, and a tombstone of a workspace nobody stored while the tombstones of that kind
+ * are fewer than the same two. So deleting workspaces frees room, and one user cannot use up the room of the others. The
+ * later arrivals are not stored (the items stay), and that is logged by the item's number.
  */
-async function roomFor(conn: Conn, table: typeof registryWorkspace | typeof registryWorkspaceDeleted, workspaceId: string): Promise<boolean> {
+async function roomFor(conn: Conn, table: typeof registryWorkspace | typeof registryWorkspaceDeleted, workspaceId: string, item: { id: number; userId: string }): Promise<boolean> {
   const column = table === registryWorkspace ? registryWorkspace.workspaceId : registryWorkspaceDeleted.workspaceId
   const [known] = await conn.select({ id: column }).from(table).where(eq(column, workspaceId)).limit(1)
   if (known) return true
-  const [count] = await conn.select({ n: sql<number>`count(*)::int` }).from(table)
-  return (count?.n ?? 0) < MAX_WORKSPACE_ROWS
+  // A tombstone of a workspace that is stored is not a new thing (its row is counted); one of a workspace nobody stored is.
+  if (table === registryWorkspaceDeleted) {
+    const [stored] = await conn.select({ id: registryWorkspace.workspaceId }).from(registryWorkspace).where(eq(registryWorkspace.workspaceId, workspaceId)).limit(1)
+    if (stored) return true
+  }
+  const live = table === registryWorkspace
+    ? sql`select count(*)::int as total, count(*) filter (where owner_user_id = ${item.userId})::int as mine from registry_workspace w where not exists (select 1 from registry_workspace_deleted d where d.workspace_id = w.workspace_id)`
+    : sql`select count(*)::int as total, count(*) filter (where d.deleted_user_id = ${item.userId})::int as mine from registry_workspace_deleted d where not exists (select 1 from registry_workspace w where w.workspace_id = d.workspace_id)`
+  const result = await conn.execute(live)
+  const row = (result as unknown as { rows: Array<{ total: number; mine: number }> }).rows[0]
+  const fits = (row?.total ?? 0) < MAX_WORKSPACE_ROWS && (row?.mine ?? 0) < MAX_WORKSPACES_PER_USER
+  if (!fits) console.warn(`read models: item ${item.id} (a workspace) is not stored: the limit of workspaces is reached for its user or for the organisation`)
+  return fits
 }
 
-/** Whether a workspace may be put under `parentId`: the stored chain of parents from it is shorter than `MAX_WORKSPACE_CHAIN`, cycles included. */
+/**
+ * Whether a workspace may be put under `parentId`: the chain of distinct workspaces above it, as far as the stored parents go,
+ * is shorter than `MAX_WORKSPACE_CHAIN`. A chain that comes round to a workspace it already passed ends there (two moves made
+ * at the same time on two cores can close a cycle; the reading leaves the later edge out), so a cycle neither stops a
+ * workspace from keeping its parent nor makes the query run on.
+ */
 async function parentFits(conn: Conn, parentId: string | null | undefined): Promise<boolean> {
   if (!parentId) return true
   const result = await conn.execute(sql`
-    with recursive up(id, depth) as (
-      select ${parentId}::text, 1
+    with recursive up(id, depth, path) as (
+      select ${parentId}::text, 1, array[${parentId}::text]
       union all
-      select w.parent_id, up.depth + 1 from up join registry_workspace w on w.workspace_id = up.id
-      where w.parent_id is not null and up.depth < ${MAX_WORKSPACE_CHAIN}
+      select w.parent_id, up.depth + 1, up.path || w.parent_id from up join registry_workspace w on w.workspace_id = up.id
+      where w.parent_id is not null and w.parent_id <> all(up.path) and up.depth < ${MAX_WORKSPACE_CHAIN}
     ) select max(depth)::int as depth from up`)
   const depth = Number((result as unknown as { rows: Array<{ depth: number }> }).rows[0]?.depth ?? 1)
   return depth < MAX_WORKSPACE_CHAIN
 }
 
-async function upsertWorkspace(conn: Conn, workspaceId: string, write: WorkspaceWrite): Promise<void> {
-  if (!(await roomFor(conn, registryWorkspace, workspaceId))) return
+async function upsertWorkspace(conn: Conn, item: ModelItem, workspaceId: string, write: WorkspaceWrite): Promise<void> {
+  if (!(await roomFor(conn, registryWorkspace, workspaceId, item))) return
   // A parent that would make the chain too long is not stored: the workspace is then at the top, as a move to the top says.
   if (write.parentId && !(await parentFits(conn, write.parentId))) write = { ...write, parentId: null }
   const w = registryWorkspace
   const nameWins = greater(['name_at', 'name_item'], [w.nameAt, w.nameItem])
   const parentWins = greater(['parent_at', 'parent_item'], [w.parentAt, w.parentItem])
   // The creator is the earliest creation; a row without one (a rename or a move came first) takes the first that arrives.
+  // The owner is the user of the earliest item (the smallest id) that touched the row, whichever came first.
+  const ownerWins = sql`${w.ownerItem} is null or excluded."owner_item" < ${w.ownerItem}`
   const createdWins = sql`excluded."created_item" is not null and (${w.createdItem} is null or (excluded."created_at", excluded."created_item") < (${w.createdAt}, ${w.createdItem}))`
   await conn
     .insert(registryWorkspace)
-    .values({ workspaceId, name: null, nameAt: EPOCH, nameItem: 0, parentId: null, parentAt: EPOCH, parentItem: 0, ...write })
+    .values({ workspaceId, name: null, nameAt: EPOCH, nameItem: 0, parentId: null, parentAt: EPOCH, parentItem: 0, ownerUserId: item.userId, ownerItem: item.id, ...write })
     .onConflictDoUpdate({
       target: w.workspaceId,
       set: {
@@ -293,6 +317,8 @@ async function upsertWorkspace(conn: Conn, workspaceId: string, write: Workspace
         parentId: pick(parentWins, 'parent_id', w.parentId),
         parentAt: pick(parentWins, 'parent_at', w.parentAt),
         parentItem: pick(parentWins, 'parent_item', w.parentItem),
+        ownerUserId: pick(ownerWins, 'owner_user_id', w.ownerUserId),
+        ownerItem: pick(ownerWins, 'owner_item', w.ownerItem),
         createdBy: pick(createdWins, 'created_by', w.createdBy),
         createdUserId: pick(createdWins, 'created_user_id', w.createdUserId),
         createdDeviceId: pick(createdWins, 'created_device_id', w.createdDeviceId),
@@ -423,7 +449,7 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
         const workspaceId = clip(p.workspace_id)
         if (!workspaceId) break
         // An absent `parent_id` is the top level, as null is.
-        await upsertWorkspace(conn, workspaceId, {
+        await upsertWorkspace(conn, item, workspaceId, {
           name: clip(p.name, 200), nameAt: at, nameItem: item.id, parentId: clip(p.parent_id), parentAt: at, parentItem: item.id,
           createdBy: clip(p.created_by, 200), createdUserId: item.userId, createdDeviceId: item.deviceId, createdAt: at, createdItem: item.id,
         })
@@ -433,19 +459,19 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
         const workspaceId = clip(p.workspace_id)
         const name = clip(p.name, 200)
         if (!workspaceId || !name) break
-        await upsertWorkspace(conn, workspaceId, { name, nameAt: at, nameItem: item.id })
+        await upsertWorkspace(conn, item, workspaceId, { name, nameAt: at, nameItem: item.id })
         break
       }
       case 'workspace_moved': {
         const workspaceId = clip(p.workspace_id)
         if (!workspaceId) break
-        await upsertWorkspace(conn, workspaceId, { parentId: clip(p.parent_id), parentAt: at, parentItem: item.id })
+        await upsertWorkspace(conn, item, workspaceId, { parentId: clip(p.parent_id), parentAt: at, parentItem: item.id })
         break
       }
       case 'workspace_deleted': {
         const workspaceId = clip(p.workspace_id)
         if (!workspaceId) break
-        if (!(await roomFor(conn, registryWorkspaceDeleted, workspaceId))) break
+        if (!(await roomFor(conn, registryWorkspaceDeleted, workspaceId, item))) break
         const d = registryWorkspaceDeleted
         const earlier = smaller(['deleted_at', 'deleted_item'], [d.deletedAt, d.deletedItem])
         await conn
@@ -686,6 +712,9 @@ const MANAGER_ROLES = ['manager', 'admin']
 export async function deletionScopes(conn: Conn, kind: 'system_deleted' | 'host_deleted', ids: string[]): Promise<Map<string, DeletionScope>> {
   const out = new Map<string, DeletionScope>()
   if (ids.length === 0) return out
+  const accepted = new Set(
+    (await conn.select({ id: deletionAccepted.recordId }).from(deletionAccepted).where(and(eq(deletionAccepted.kind, kind === 'system_deleted' ? 'system' : 'host'), inArray(deletionAccepted.recordId, ids)))).map((r) => r.id),
+  )
   const sent = await conn
     .selectDistinct({ id: syncItem.subject, userId: syncItem.userId })
     .from(syncItem)
@@ -701,9 +730,15 @@ export async function deletionScopes(conn: Conn, kind: 'system_deleted' | 'host_
   const managers = new Set(roles.filter((r) => String(r.role ?? '').split(',').some((x) => MANAGER_ROLES.includes(x.trim()))).map((r) => r.id))
   for (const id of ids) {
     const users = [...new Set(sent.filter((r) => r.id === id).map((r) => r.userId))]
-    if (users.length > 0) out.set(id, { everyone: users.some((u) => managers.has(u) || creatorOf.get(id) === u), users })
+    const everyone = accepted.has(id) || users.some((u) => managers.has(u) || creatorOf.get(id) === u)
+    if (users.length > 0 || everyone) out.set(id, { everyone, users })
   }
   return out
+}
+
+/** Keeps that the deletions of `ids` were accepted for everybody, so that no later change of a role or an account undoes it. */
+async function keepAccepted(conn: Conn, kind: 'system' | 'host', ids: string[]): Promise<void> {
+  if (ids.length > 0) await conn.insert(deletionAccepted).values(ids.map((recordId) => ({ kind, recordId }))).onConflictDoNothing()
 }
 
 /**
@@ -715,10 +750,14 @@ export async function purgeSystems(conn: Conn, systemIds: string[]): Promise<voi
   if (systemIds.length === 0) return
   const scopes = await deletionScopes(conn, 'system_deleted', systemIds)
   const everyone = systemIds.filter((id) => scopes.get(id)?.everyone)
+  await keepAccepted(conn, 'system', everyone)
   await purgeSystemsOfAll(conn, everyone)
   for (const id of systemIds) {
     const scope = scopes.get(id)
-    if (scope && !scope.everyone) await purgeSystemsOf(conn, [id], scope.users)
+    if (scope && !scope.everyone) {
+      await purgeSystemsOf(conn, [id], scope.users)
+      await restorePlacements(conn, { systemId: id }, scope.users)
+    }
   }
 }
 
@@ -779,6 +818,50 @@ async function purgeSystemsOf(conn: Conn, systemIds: string[], userIds: string[]
   await conn.delete(beadsDatabase).where(theirs(beadsDatabase))
 }
 
+/**
+ * A stranger's deletion of a system (or of a host record) comes with a `host_unassigned` item for each placement, written by
+ * its sender just before it. Those items are part of the deletion that is not for everybody, so they do not unassign a host for
+ * the others: every placement of the system (or of the host) whose latest word, or whose end, is such an item is worked out
+ * again from the stored items of the registry stream without them. A placement that no other stored item states is dropped
+ * (an unassigned placement and none are the same to the readers). Idempotent, and the same at intake and in a rebuild, because
+ * it is done again after every fold that names the record.
+ */
+async function restorePlacements(conn: Conn, of: { systemId: string } | { hostId: string }, userIds: string[]): Promise<void> {
+  const p = registryPlacement
+  const inScope = 'systemId' in of ? eq(p.systemId, of.systemId) : eq(p.hostId, of.hostId)
+  const column = 'systemId' in of ? sql`${syncItem.payload}->>'system_id'` : sql`${syncItem.payload}->>'host_id'`
+  const recordId = 'systemId' in of ? of.systemId : of.hostId
+  const setAside = and(eq(syncItem.stream, 'registry'), eq(syncItem.kind, 'host_unassigned'), inArray(syncItem.userId, userIds), sql`${column} = ${recordId}`) as SQL
+  const ids = conn.select({ id: syncItem.id }).from(syncItem).where(setAside)
+  const affected = await conn.select().from(p).where(and(inScope, or(inArray(p.item, ids), inArray(p.endedItem, ids))))
+  if (affected.length === 0) return
+  const pairs = new Set(affected.map((row) => `${row.hostId}\u0000${row.systemId}`))
+  const stored = await conn
+    .select({ id: syncItem.id, kind: syncItem.kind, userId: syncItem.userId, payload: syncItem.payload, receivedAt: syncItem.receivedAt })
+    .from(syncItem)
+    .where(
+      and(
+        eq(syncItem.stream, 'registry'),
+        inArray(syncItem.kind, ['host_assigned', 'host_unassigned']),
+        isNull(syncItem.rejectedRule),
+        inArray(sql<string>`${syncItem.payload}->>'host_id'`, [...new Set(affected.map((row) => row.hostId))]),
+        inArray(sql<string>`${syncItem.payload}->>'system_id'`, [...new Set(affected.map((row) => row.systemId))]),
+      ),
+    )
+  const writes: PlacementWrite[] = []
+  for (const item of stored) {
+    const payload = payloadOf(item as unknown as ModelItem)
+    if (isRecord(payload.withheld)) continue
+    const hostId = clip(payload.host_id)
+    const systemId = clip(payload.system_id)
+    if (!hostId || !systemId || !pairs.has(`${hostId}\u0000${systemId}`)) continue
+    if (item.kind === 'host_unassigned' && userIds.includes(item.userId)) continue
+    writes.push({ hostId, systemId, assigned: item.kind === 'host_assigned', at: whenBy(payload.at, item) ?? item.receivedAt, item: item.id })
+  }
+  await conn.delete(p).where(and(inScope, or(inArray(p.item, ids), inArray(p.endedItem, ids))))
+  await upsertPlacements(conn, writes)
+}
+
 /** Those of `systemIds` that have a tombstone. */
 export async function deletedAmong(conn: Conn, systemIds: string[]): Promise<string[]> {
   if (systemIds.length === 0) return []
@@ -805,6 +888,7 @@ export async function purgeHosts(conn: Conn, hostIds: string[], items: number[] 
   if (hostIds.length === 0) return
   const scopes = await deletionScopes(conn, 'host_deleted', hostIds)
   const everyone = hostIds.filter((id) => scopes.get(id)?.everyone)
+  await keepAccepted(conn, 'host', everyone)
   // A record that is deleted for everybody has every stored item about it emptied once (the whole streams are read); after
   // that only the items stored since need it. Which deletion counts can become known later than the deletion (the creation
   // of the record arrives after it), so the tombstone says whether that one reading has been made.
@@ -819,7 +903,10 @@ export async function purgeHosts(conn: Conn, hostIds: string[], items: number[] 
   if (items !== null) await purgeHostsOfAll(conn, everyone.filter((id) => done.has(id)), items)
   for (const id of hostIds) {
     const scope = scopes.get(id)
-    if (scope && !scope.everyone) await purgeHostsOf(conn, [id], scope.users)
+    if (scope && !scope.everyone) {
+      await purgeHostsOf(conn, [id], scope.users)
+      await restorePlacements(conn, { hostId: id }, scope.users)
+    }
   }
 }
 

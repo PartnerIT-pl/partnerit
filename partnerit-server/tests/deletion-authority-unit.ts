@@ -10,7 +10,7 @@ import { applyItems } from '../server/lib/models/apply'
 import { rebuildModels } from '../server/lib/models/rebuild'
 import type { ModelItem } from '../server/lib/models/util'
 import { indexOf, storeBatch } from '../server/lib/sync'
-import { beadsDatabase, kbAgentFact, kbFact, kbNote, registryHost, registryHostDeleted, registrySystem, registrySystemDeleted, syncItem, user } from '../server/db/schema'
+import { beadsDatabase, kbAgentFact, kbFact, kbNote, registryHost, registryHostDeleted, registryPlacement, registrySystem, registrySystemDeleted, syncItem, user } from '../server/db/schema'
 
 let fails = 0
 const check = (ok: boolean, message: string, detail = '') => {
@@ -70,6 +70,7 @@ async function state(tx: any) {
     system: !!system,
     systemTombstones: (await tx.select().from(registrySystemDeleted).where(eq(registrySystemDeleted.systemId, SYS))).length,
     host: !!host,
+    placements: (await tx.select().from(registryPlacement).where(inArray(registryPlacement.systemId, [SYS]))).map((r: any) => `${r.hostId}>${r.systemId}:${r.assigned}`).sort().join(','),
     hostTombstones: (await tx.select().from(registryHostDeleted).where(eq(registryHostDeleted.hostId, HOST))).length,
     facts: by(await tx.select().from(kbFact).where(inArray(kbFact.hostId, [HOST])), 'userId'),
     agentFacts: by(await tx.select().from(kbAgentFact).where(inArray(kbAgentFact.hostId, [HOST])), 'userId'),
@@ -98,6 +99,8 @@ const content = (): Draft[] => {
   }
   return out
 }
+// What the application writes before a deletion: an unassignment of each placement (crates/systems/src/lib.rs `delete_system`, person.rs `delete_host`).
+const unassign = (device: string): Draft => reg(device, 'host_unassigned', '2026-12-20T10:59:59Z', { host_id: HOST, system_id: SYS })
 const deleteSystem = (device: string): Draft => reg(device, 'system_deleted', '2026-12-20T11:00:00Z', { system_id: SYS, deleted_by: 'x' })
 const deleteHost = (device: string): Draft => reg(device, 'host_deleted', '2026-12-20T11:00:01Z', { host_id: HOST, deleted_by: 'x' })
 
@@ -116,19 +119,24 @@ async function play(order: Draft[][], how: 'whole' | 'single' | 'rebuilt') {
 
 try {
   // ---- a user who did not create the records deletes them ----
-  const stranger = await play([content(), [deleteSystem(DEVICES.b), deleteHost(DEVICES.b)]], 'whole')
+  const stranger = await play([content(), [unassign(DEVICES.b), deleteSystem(DEVICES.b), deleteHost(DEVICES.b)]], 'whole')
   check(stranger.system && stranger.host && stranger.systemTombstones === 1 && stranger.hostTombstones === 1,
     'the deletion of another user\'s system and host record leaves them: the system and the record are still there, the tombstones are recorded', JSON.stringify(stranger))
+  check(stranger.placements === `${HOST}>${SYS}:true`, 'the unassignments that came with a stranger\'s deletion leave the host in the system for everybody else', JSON.stringify(stranger))
   check(stranger.facts === userOf(DEVICES.a) && stranger.agentFacts === userOf(DEVICES.a) && stranger.notes === userOf(DEVICES.a) && stranger.databases === userOf(DEVICES.a),
     'only the rows the deleting user\'s devices sent are taken away: the creator keeps facts, agent\'s facts, notes and the Beads copy', JSON.stringify(stranger))
   check(!stranger.items.includes('true'), 'no stored item is emptied by it')
   for (const [name, other] of [
-    ['one item per batch', await play([content(), [deleteSystem(DEVICES.b), deleteHost(DEVICES.b)]], 'single')],
-    ['the deletion first', await play([[deleteSystem(DEVICES.b), deleteHost(DEVICES.b)], content()], 'single')],
-    ['rebuilt', await play([content(), [deleteSystem(DEVICES.b), deleteHost(DEVICES.b)]], 'rebuilt')],
+    ['one item per batch', await play([content(), [unassign(DEVICES.b), deleteSystem(DEVICES.b), deleteHost(DEVICES.b)]], 'single')],
+    ['the deletion first', await play([[unassign(DEVICES.b), deleteSystem(DEVICES.b), deleteHost(DEVICES.b)], content()], 'single')],
+    ['rebuilt', await play([content(), [unassign(DEVICES.b), deleteSystem(DEVICES.b), deleteHost(DEVICES.b)]], 'rebuilt')],
   ] as const) {
     check(JSON.stringify(other) === JSON.stringify(stranger), `the result does not depend on the order, the batches nor a rebuild (${name})`, `${JSON.stringify(stranger)}\n${JSON.stringify(other)}`)
   }
+
+  // The same for the deletion of the host record alone: its placement in the system stays.
+  const hostOnly = await play([content(), [unassign(DEVICES.b), deleteHost(DEVICES.b)]], 'whole')
+  check(hostOnly.placements === `${HOST}>${SYS}:true` && hostOnly.host, 'a stranger\'s deletion of a host record leaves its placement in the system', JSON.stringify(hostOnly))
 
   // ---- the creator, a manager ----
   for (const [who, device] of [['the creator', DEVICES.a], ['a manager', DEVICES.m]] as const) {
@@ -146,8 +154,26 @@ try {
   }
 
   // ---- a stranger first, then the creator: the later deletion is for everybody ----
-  const both = await play([content(), [deleteSystem(DEVICES.b), deleteHost(DEVICES.b)], [deleteSystem(DEVICES.a), deleteHost(DEVICES.a)]], 'whole')
+  const both = await play([content(), [unassign(DEVICES.b), deleteSystem(DEVICES.b), deleteHost(DEVICES.b)], [unassign(DEVICES.a), deleteSystem(DEVICES.a), deleteHost(DEVICES.a)]], 'whole')
   check(!both.system && !both.host && both.facts === '' && both.notes === '', 'a stranger\'s deletion followed by the creator\'s still removes everything', JSON.stringify(both))
+
+  // ---- a deletion accepted for everybody stays so when the role of its sender is taken away or the account is removed ----
+  for (const how of ['the role is taken away', 'the account is removed'] as const) {
+    const result = await inRollback(async (tx) => {
+      await tx.insert(user).values({ id: userOf(DEVICES.m), name: 'Manager', email: 'da-manager@example.invalid', role: 'manager' })
+      await applyItems(tx, await store(tx, content()))
+      await applyItems(tx, await store(tx, [deleteSystem(DEVICES.m), deleteHost(DEVICES.m)]))
+      if (how === 'the role is taken away') await tx.update(user).set({ role: 'operator' }).where(eq(user.id, userOf(DEVICES.m)))
+      else await tx.delete(user).where(eq(user.id, userOf(DEVICES.m)))
+      // A core that still holds the records uploads again.
+      await applyItems(tx, await store(tx, [
+        reg(DEVICES.a, 'host_assigned', '2026-12-20T12:00:00Z', { host_id: HOST, system_id: SYS }),
+        kb(DEVICES.a, 'note_added', '2026-12-20T12:01:00Z', { system_id: SYS, document_id: `host:${HOST}`, note_id: 'da-late', note: noteOf('da-late', `host:${HOST}`, DEVICES.a) }),
+      ]))
+      return state(tx)
+    })
+    check(!result.system && !result.host && result.notes === '' && result.facts === '' && result.placements === '', `a deletion by a manager stays for everybody when ${how}`, JSON.stringify(result))
+  }
 
   // ---- the answer to the upload does not change: the item is stored, not refused ----
   const answers = await inRollback(async (tx) => {

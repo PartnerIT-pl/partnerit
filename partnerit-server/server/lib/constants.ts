@@ -44,6 +44,8 @@ export const CLIENT_IP_HEADER = 'x-partnerit-client-ip'
  * workspaces, deleted ones included, at the entrance and at reading (an edge that would make it longer is not used).
  */
 export const MAX_WORKSPACE_ROWS = 5000
+/** What one user may add to the shared workspaces: the application allows 500 per person. */
+export const MAX_WORKSPACES_PER_USER = 500
 export const MAX_WORKSPACE_CHAIN = 64
 
 /** Streams the synchronisation intake accepts (an allow list); each is numbered per device by the client. */

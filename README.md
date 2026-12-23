@@ -1156,7 +1156,8 @@ and its notes, generated document, collection settings and issue database are re
 synchronisation, on the server, which also refuses later uploads about it. Another core that still holds the system
 keeps its own copy. On the server a deletion removes the system or the host record for everybody only when the person who
 deleted it created it or is a manager or an administrator; from anyone else it removes only what that person's own cores
-uploaded about it, and the system, its notes and the other people's data stay.
+uploaded about it, and the system, its hosts, its notes and the other people's data stay (the hosts you unassigned while
+deleting stay in the system for the others). A deletion that the server accepted for everybody stays so, also when the role of the person who made it is taken away later or the account is removed.
 
 Direct connections. A host in the Systems view lists its ways in: SSH, RDP, VNC and web panels, as you
 entered them, as its configuration or a connection showed them, or as an agent suggested them, with where each comes
@@ -1197,7 +1198,7 @@ shared by the systems of a system group and a general one for issues of no syste
 <summary><b>Workspaces</b></summary>
 
 A workspace groups systems and hosts, for example of one client, a project or an environment, and can hold further
-workspaces (up to 8 levels in the application; the server holds at most 5000 workspaces and chains of up to 64 and ignores more). Until you make the first one (**Add workspace** in the Systems view, offered once it holds a
+workspaces (up to 8 levels in the application; the server holds at most 5000 workspaces, and 500 made by one person, and chains of up to 64 and ignores more; deleted workspaces do not count). Until you make the first one (**Add workspace** in the Systems view, offered once it holds a
 system or a host) the window shows nothing else of them.
 
 - **The Workspace filter** in Systems, Issues, Audit and Incidents, among each view's other filters, narrows that view to

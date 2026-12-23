@@ -340,6 +340,15 @@ export const registrySystem = pgTable(
 )
 
 /**
+ * A deletion of a system (`kind` `system`) or of a host record (`host`) that was accepted for everybody: its sender created
+ * the record or was a manager or an administrator when the deletion was folded. It is final: a later change of that person's
+ * role, or the removal of the account, does not turn the deletion into a stranger's. Unlike the model tables it is not folded
+ * from the stream again by a rebuild, because the role at the time of the rebuild is not the role at the time of the
+ * deletion; the migration that created it marked the deletions of the versions that let anybody delete for everybody.
+ */
+export const deletionAccepted = pgTable('deletion_accepted', { kind: text('kind').notNull(), recordId: text('record_id').notNull() }, (t) => [primaryKey({ columns: [t.kind, t.recordId] })])
+
+/**
  * The tombstone of a deleted system (`system_deleted` item of the registry stream): the identifier, who deleted it and
  * when. Folded from the stream like every model table: the earliest (time, item) wins, so the rows do not depend on the
  * order of arrival. While a row exists, every row any model holds of the system is removed after each fold and the
@@ -391,6 +400,9 @@ export const registryWorkspace = pgTable('registry_workspace', {
   createdDeviceId: text('created_device_id'),
   createdAt: timestamp('created_at'),
   createdItem: bigint('created_item', { mode: 'number' }),
+  /** The user of the first stored item (the smallest `owner_item`) that touched the row (a creation, a rename or a move): whose share of the limit it uses. */
+  ownerUserId: text('owner_user_id'),
+  ownerItem: bigint('owner_item', { mode: 'number' }),
 })
 
 /**
