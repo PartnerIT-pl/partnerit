@@ -664,6 +664,7 @@ const VIEWS = [
   ['desktop-agent', 'desktop=agent'],
   ['desktop-user', 'desktop=user'],
   ['desktop-closed', 'desktop=closed'],
+  ['desktop-view-closed', 'desktop=closed&endcode=view_message_invalid'],
   ['sessions-rdp', 'panel=sessions&scroll=rdp'],
   ['rdp-takeover', 'dialog=takeover'],
   ['rdp-disconnect', 'dialog=disconnect-rdp'],
@@ -1172,6 +1173,10 @@ const VIEWS = [
   ['install-add-done', 'dialog=core-add&cores=many&setup=install-done'],
   ['install-file', 'screen=core-setup&setup=install-file'],
   ['install-file-unverified', 'screen=core-setup&setup=install-file-unverified'],
+  ['install-file-unsigned', 'screen=core-setup&setup=install-file-unsigned'],
+  ['install-unsigned', 'screen=core-setup&setup=install-unsigned'],
+  ['install-bad-signature', 'screen=core-setup&setup=install-bad-signature'],
+  ['install-untrusted', 'screen=core-setup&setup=install-untrusted'],
   ['install-instructions', 'screen=core-setup&setup=install-instructions'],
   ['install-running', 'screen=core-setup&setup=install-running'],
   ['install-sudo', 'screen=core-setup&setup=install-sudo'],
@@ -1282,6 +1287,17 @@ const VIEWS = [
   ['upd-installing', 'tab=1&update=outdated&upddialog=installing'],
   ['upd-installing-win', 'tab=1&update=outdated&updmethod=installer&upddialog=installing'],
   ['upd-restarting', 'tab=1&update=outdated&upddialog=restarting'],
+  // A version installed already (job-ks9z): the restart offered, asked, done; the window's last words before it closes.
+  ['upd-restart', 'tab=1&update=outdated&updinstalled=1'],
+  ['upd-restart-ask', 'tab=1&update=outdated&updinstalled=1&upddialog=restart'],
+  ['upd-restart-waiting', 'tab=1&update=outdated&updinstalled=1&upddialog=restart-waiting'],
+  ['upd-restart-closing', 'tab=1&update=outdated&updinstalled=1&upddialog=restart-closing'],
+  ['upd-restart-failed', 'tab=1&update=outdated&updinstalled=1&upddialog=restart-failed'],
+  ['upd-restart-link-failed', 'screen=core-failed&link=version_mismatch&linkupdate=window&update=outdated&coreupd=window&updinstalled=1'],
+  ['upd-tab-window', 'tab=1&update=outdated&updmethod=terminal&upddialog=tab-window'],
+  ['upd-command-window', 'tab=1&update=outdated&updmethod=terminal&updstart=terminal&upddialog=command-window'],
+  ['upd-toast-restarting', 'tab=1&update=outdated&updmethod=terminal&upddialog=toast-restarting'],
+  ['upd-restarting-over', 'tab=1&update=outdated&updmethod=terminal&updstart=terminal&upddialog=restarting-over'],
   ['upd-failed', 'tab=1&update=outdated&updmethod=package_file&upddialog=failed&updcmd=1&upddetail=1'],
   ['upd-failed-signature', 'tab=1&update=outdated&upddialog=failed&updfail=update_signature_invalid'],
   ['upd-failed-cancelled', 'tab=1&update=outdated&upddialog=failed&updfail=update_cancelled'],
@@ -1367,7 +1383,7 @@ const MIDDLE = /^(iss|ws)-/
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
+const CRAMPED = new Set(['tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const BAR = /^(start|bar-|sessions-control)/
@@ -5436,6 +5452,38 @@ async function keyChecks(mode, extra) {
     await open(`tab=1&update=outdated&cores=remote&coreupd=outdated&upddialog=tab${extra}`)
     await waitFor(`document.querySelector('[data-testid=toast-update-tab]')`)
     ok(await evaluate(`window.__preview.calls.some((c) => c.cmd === 'terminal_open')`), 'a terminal tab opens on the core, with a note', '')
+  })
+  await group(mode, 'the restart into an installed version', async (ok) => {
+    // Offered as a button, in place of the update; its question starts at Cancel, and Escape gives the keyboard back.
+    await open(`tab=1&update=outdated&updinstalled=1${extra}`)
+    await waitFor(`document.querySelector('button[data-testid=update-window][data-state=restart]')`)
+    await evaluate(`document.querySelector('[data-testid=update-window]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=update-dialog][data-step=restart]')`)
+    await sleep(100)
+    ok((await active()) === 'update-cancel', 'the question starts at Cancel', await active())
+    await key('Escape')
+    await sleep(200)
+    ok(!(await shown('update-dialog')) && (await active()) === 'update-window' && (await count('update_window_restart')) === 0, 'Escape restarts nothing and returns to the bar', await active())
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=update-restart-ok]')`)
+    await key('Tab')
+    ok((await active()) === 'update-restart-ok', 'Tab reaches Restart the window', await active())
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=update-dialog][data-step=restarting]')`)
+    await sleep(100)
+    ok((await active()) === 'update-dialog-title' && (await count('update_window_restart')) === 1 && (await count('update_window_plan')) === 0, 'it asks the window once, plans no update, and the keyboard is on the heading', await active())
+    await key('Escape')
+    await sleep(200)
+    ok((await evaluate(`document.querySelector('[data-testid=update-window]')?.dataset.state`)) === 'restarting', 'hidden, the bar says that the window restarts', '')
+    // The last words after a command in a terminal: a notification that leaves the keyboard, or a dialog over a dialog.
+    await open(`tab=1&update=outdated&updmethod=terminal&upddialog=toast-restarting${extra}`)
+    await waitFor(`document.querySelector('[data-testid=toast-update-restarting]')`)
+    await sleep(150)
+    ok(!(await shown('update-dialog')) && (await evaluate(`[...document.querySelectorAll('[aria-live=assertive]')].some((e) => /restarting/.test(e.textContent))`)), 'the notification says it, announced at once, with no dialog', '')
+    await open(`tab=1&update=outdated&updmethod=terminal&updstart=terminal&upddialog=restarting-over${extra}`)
+    await waitFor(`document.querySelector('dialog:modal [data-testid=update-dialog][data-step=restarting]')`)
+    ok(!(await shown('update-command-dialog')), 'over the command to copy a dialog says it', '')
   })
   await group(mode, 'the compact window', async (ok) => {
     await setup({ width: 800, height: 600 })

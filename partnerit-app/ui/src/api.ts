@@ -1254,6 +1254,9 @@ export type DesktopEndCode =
   | 'ended'
   /** A web session's browser ended by itself. */
   | 'browser_ended'
+  /** The window ended the view: the core sent a control message that is not JSON (src-tauri/src/views.rs). The session itself
+   *  may go on in its core. */
+  | 'view_message_invalid'
 
 /** JSON messages on a desktop view's channel; the rectangles arrive as `ArrayBuffer`. */
 export type RdpViewControl =

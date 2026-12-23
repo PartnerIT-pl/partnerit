@@ -201,6 +201,9 @@
     "install_file_name_mismatch": "Plik musi się nazywać dokładnie {expected}, a wybrany plik to {got}.",
     "install_file_unreadable": "Nie udało się odczytać wybranego pliku.",
     "install_sums_unreadable": "Nie udało się odczytać pliku sum kontrolnych albo jest on większy niż 64 KiB.",
+    "install_signature_missing": "Wydanie nie ma podpisu {file} dla pliku sum kontrolnych, więc PartnerIT nie może sprawdzić pobranego pliku. Nic nie zostało skopiowane. Spróbuj ponownie później.",
+    "install_signature_invalid": "Podpis {file} nie pasuje do pliku sum kontrolnych i klucza PartnerIT. Nic nie zostało skopiowane. Jeśli pliki wybrano ręcznie, pobierz oba ponownie ze strony wydania PartnerIT.",
+    "install_sums_signature_missing": "Obok pliku sum kontrolnych nie ma jego podpisu. Umieść {file} z tego samego wydania w tym samym folderze i wybierz plik sum kontrolnych jeszcze raz.",
     "install_file_not_in_sums": "Plik sum kontrolnych nie zawiera {name}.",
     "install_file_checksum_mismatch": "SHA-256 pliku różni się od sumy z pliku sum kontrolnych. Nie instaluj go: pobierz go ponownie.",
     "install_probe_incomplete": "Sprawdzenie nie odczytało wszystkiego z komputera. Sprawdź ponownie.",
@@ -1227,6 +1230,7 @@
       "prompt_gone": "pytanie zostało wycofane",
       "authentication_failed": "błędne hasło",
       "no_shell": "konto nie ma powłoki logowania",
+      "su_not_trusted": "nie potwierdzono, że su jest programem systemowym; nie zapytano o hasło",
       "ok": "udane"
     },
     "tableLabel": "Zapisy audytu",
@@ -1281,6 +1285,7 @@
       "blocked_secret": "W treści był sekret",
       "clipboard_secret": "W schowku był sekret",
       "blocked": "Zatrzymane przez zabezpieczenie",
+      "su_not_trusted": "Nie potwierdzono, że su jest programem systemowym",
       "approval_not_valid": "Zgoda już nie obowiązywała",
       "cancelled": "Anulowano",
       "timeout": "Brak odpowiedzi na czas",
@@ -2362,9 +2367,11 @@
       "network_lost": "Połączenie z serwerem zostało zerwane.",
       "connection_closed": "Połączenie się zamknęło: po stronie serwera, sieci albo tunelu SSH.",
       "failed": "Połączenie się nie powiodło.",
+      "view_message_invalid": "Rdzeń wysłał komunikat, którego PartnerIT nie mógł odczytać. Sesja może nadal działać: sprawdź to w panelu Sesje i agenci.",
       "ended": "Sesja się zakończyła, bez zapisanego powodu.",
       "browser_ended": "Przeglądarka zakończyła się sama."
     },
+    "viewClosed": "Podgląd sesji {name} został zamknięty.",
     "why": {
       "adminDisconnect": "administrator rozłączył sesję",
       "adminLogoff": "administrator wylogował konto",
@@ -3070,7 +3077,8 @@
       "adviceUpdate": {
         "core": "Rdzeń jest starszy niż to okno. Zaktualizuj rdzeń.",
         "window": "Rdzeń jest nowszy niż to okno. Zaktualizuj to okno."
-      }
+      },
+      "adviceRestart": "Rdzeń jest nowszy niż to okno. Wersja {version} okna jest już zainstalowana: uruchom okno ponownie, aby z niej skorzystać."
     },
     "login": {
       "signedIn": "Zalogowano jako {name}",
@@ -3398,7 +3406,7 @@
         "size": "Rozmiar",
         "mib": "{n} MiB",
         "verified": "Jego SHA-256 zgadza się z sumą z {sums}.",
-        "unverified": "Żaden plik sum kontrolnych nie potwierdza tego pliku. Wybierz {sums} z tego samego wydania, żeby go sprawdzić, albo sam porównaj SHA-256 powyżej.",
+        "unverified": "Żaden plik sum kontrolnych nie potwierdza tego pliku. Aby go sprawdzić, wybierz {sums} z tego samego wydania, z podpisem {sums}.asc w tym samym folderze, albo sam porównaj SHA-256 powyżej.",
         "accept": "Sprawdziłem ten plik sam; zainstaluj go bez potwierdzonej sumy kontrolnej",
         "acceptNeeded": "Potwierdź plik albo wybierz jego plik sum kontrolnych.",
         "needed": "Najpierw wybierz {name}."
@@ -3495,6 +3503,7 @@
         "showPlan": "Pokaż plan",
         "forAccount": "Zainstaluj tylko dla tego konta",
         "said": "Komputer odpowiedział:",
+        "details": "Szczegóły techniczne",
         "code": {
           "ssh_auth_failed": "{host} nie przyjął logowania SSH.",
           "ssh_host_key_failed": "ssh nie przyjął klucza hosta {host}.",
@@ -3507,6 +3516,7 @@
           "sudo_failed": "sudo nie wykonało kroków roota.",
           "su_password_wrong": "su nie przyjęło hasła roota.",
           "su_failed": "su nie wykonało kroków roota.",
+          "root_program_untrusted": "PartnerIT nie mógł potwierdzić, że program dający uprawnienia roota na {host} jest programem systemowym. Nie zapytał o hasło i nic nie zostało zainstalowane.",
           "step_failed": "Krok „{step}” się nie powiódł.",
           "run_interrupted": "Połączenie zerwało się w trakcie kroku „{step}”.",
           "version_mismatch": "Po instalacji rdzeń na {host} nie podaje wersji {version}.",
@@ -3526,6 +3536,7 @@
           "sudo_not_allowed": "Pokaż plan i wybierz inny sposób: tylko dla tego konta albo przez konto administratora.",
           "sudo_needs_tty": "Pokaż plan i wybierz inny sposób: su z hasłem roota albo konto administratora.",
           "su_password_wrong": "Spróbuj ponownie i wpisz hasło roota.",
+          "root_program_untrusted": "Nazwę programu podają szczegóły techniczne. Poproś administratora {host} o jego sprawdzenie albo pokaż plan i wybierz inny sposób, na przykład tylko dla tego konta.",
           "step_failed": "Wyniki poleceń pokazują, co odpowiedział komputer. Usuń przyczynę na {host} i spróbuj ponownie albo wybierz w planie inny sposób.",
           "download_failed": "Sprawdź połączenie tego komputera z internetem albo wybierz plik sam w planie.",
           "version_mismatch": "Sprawdź, który pakiet partnerit-core jest zainstalowany na {host}.",
@@ -4896,7 +4907,12 @@
       "update": "Zaktualizuj do {latest}",
       "outdatedTip": "Zainstalowana wersja PartnerIT to {version}; najnowsze wydanie to {latest}.",
       "running": "Aktualizacja do {to}",
-      "runningTip": "Aktualizacja trwa. Otwórz ją, aby zobaczyć postęp."
+      "runningTip": "Aktualizacja trwa. Otwórz ją, aby zobaczyć postęp.",
+      "restart": "Uruchom ponownie w wersji {version}",
+      "restartShort": "Uruchom ponownie",
+      "restartTip": "Zainstalowany jest już PartnerIT {version}, a to okno działa jeszcze w wersji {running}.",
+      "restarting": "Ponowne uruchamianie",
+      "restartingTip": "Okno zamknie się i samo uruchomi ponownie."
     },
     "core": {
       "current": "Wersja {version}, najnowsza",
@@ -4927,7 +4943,9 @@
       "rights": "Uprawnienia",
       "localCore": "Rdzeń PartnerIT na tym komputerze też zostanie zaktualizowany: jego terminale i agenci zostaną zakończeni.",
       "localCoreAlone": "Jego terminale i agenci zostaną zakończeni, a rdzeń uruchomi się ponownie w nowej wersji.",
+      "localCoreTerminal": "Rdzeń PartnerIT na tym komputerze też zostanie zaktualizowany. Kilka sekund po zakończeniu polecenia jego terminale i agenci zostaną zakończeni, także karta z poleceniem.",
       "restarts": "Potem okno zamknie się i uruchomi ponownie w wersji {to}.",
+      "restartsTerminal": "Gdy polecenie zainstaluje nową wersję, okno zamknie się i samo uruchomi ponownie.",
       "mismatchTitle": "Te rdzenie przestaną łączyć się z oknem",
       "mismatchText": "Okno łączy się tylko ze zgodnym rdzeniem. Po aktualizacji wybierz każdy z nich na pasku stanu i zaktualizuj go do {to}.",
       "mismatchVersion": "wersja {version}",
@@ -4945,6 +4963,24 @@
       "mismatchMaybeText": "Wydanie {to} nie podaje, z którymi rdzeniami się łączy, więc okno nie wie tego z góry. Rdzeń, który przestanie się łączyć, zaktualizujesz z paska stanu.",
       "mismatchWill": "wersja {version}, przestanie się łączyć",
       "mismatchMay": "wersja {version}, może przestać się łączyć"
+    },
+    "restart": {
+      "title": "Uruchomić PartnerIT ponownie w wersji {to}?",
+      "installed": "Na tym komputerze jest już zainstalowana wersja {to}, a to okno działa jeszcze w wersji {from}.",
+      "tabs": "Okno zamknie się i uruchomi ponownie bez swoich kart. Agenci dalej działają w swoich rdzeniach: przycisk Pokaż w panelu Sesje i agenci otworzy dla każdego z nich nową kartę.",
+      "core": "Jeśli zaktualizowano też rdzeń na tym komputerze, sam uruchomi się ponownie w ciągu kilku sekund od aktualizacji. To kończy jego terminale i agentów, niezależnie od ponownego uruchomienia okna.",
+      "cancel": "Anuluj",
+      "ok": "Uruchom okno ponownie",
+      "runningTitle": "Ponowne uruchamianie PartnerIT",
+      "waiting": "Okno zamknie się i uruchomi ponownie w wersji {to}. Jeśli rdzeń na tym komputerze jest właśnie wymieniany, okno najpierw na niego poczeka, najwyżej 30 sekund.",
+      "closing": "Okno zamyka się teraz i samo uruchomi się ponownie w nowej wersji.",
+      "failedTitle": "Nie uruchomiono PartnerIT ponownie",
+      "window": "Uruchom okno ponownie w wersji {version}…",
+      "ready": "PartnerIT {version} jest zainstalowany. Na pasku stanu możesz ponownie uruchomić okno.",
+      "failure": {
+        "update_not_needed": "Okno działa już w zainstalowanej wersji, więc nie trzeba go uruchamiać ponownie.",
+        "failed": "Okno nie odpowiedziało. Zamknij PartnerIT i uruchom go ponownie samodzielnie."
+      }
     },
     "method": {
       "installer": "Okno pobiera z wydania instalator Windows, sprawdza jego sumę kontrolną i go uruchamia.",
@@ -5029,17 +5065,21 @@
       "titleLocal": "Zaktualizuj PartnerIT na tym komputerze",
       "where": "Uruchom to polecenie na {host} z konta, które może używać sudo; tam sudo zapyta o hasło. Okno go nie uruchamia.",
       "whereLocal": "Uruchom to polecenie w terminalu na tym komputerze; tam sudo zapyta o hasło.",
-      "relink": "Okno połączy się z rdzeniem ponownie, gdy jego wersja będzie zgodna z wersją okna."
+      "relink": "Okno połączy się z rdzeniem ponownie, gdy jego wersja będzie zgodna z wersją okna.",
+      "restarts": "Po zainstalowaniu nowej wersji okno zamknie się i samo uruchomi ponownie."
     },
     "tab": {
       "title": "Polecenie aktualizacji wpisano w nowej karcie na {host}",
       "titleLocal": "Polecenie aktualizacji wpisano w nowej karcie",
-      "text": "Sprawdź je i naciśnij Enter. sudo zapyta o hasło w karcie."
+      "text": "Sprawdź je i naciśnij Enter. sudo zapyta o hasło w karcie.",
+      "textWindow": "Sprawdź je i naciśnij Enter. sudo zapyta o hasło w karcie. Po zainstalowaniu nowej wersji okno samo uruchomi się ponownie."
     },
     "toast": {
       "failedWindow": "Nie zaktualizowano PartnerIT",
       "failedCore": "Nie zaktualizowano rdzenia na tym komputerze",
       "doneCore": "Rdzeń na tym komputerze został zaktualizowany",
+      "restartingTitle": "PartnerIT uruchamia się ponownie",
+      "restartingText": "Nowa wersja jest zainstalowana. Okno zamyka się teraz i samo uruchomi się ponownie.",
       "show": "Pokaż"
     },
     "wizard": {

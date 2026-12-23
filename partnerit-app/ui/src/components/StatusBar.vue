@@ -20,7 +20,8 @@
 // Versions (job-q59c; the state is update-state.ts', the dialogs UpdateDialogs.vue's). The window's version stands at the
 // start of the bar, which is otherwise empty: quiet text while it is the newest release, the state in words while the
 // one check of this start runs, when it could not be made, or when this build is newer than the release; a button in
-// the accent colour, "Update to <version>", when a newer release exists; and, while an update runs, a button with its
+// the accent colour, "Update to <version>", when a newer release exists, or "Restart to use <version>" when another version
+// is installed already than the one that runs (job-ks9z; an upgrade from outside the window, first: an update needs it); and, while an update runs, a button with its
 // progress that opens it again. In a compact window the words give way first and the button keeps its arrow and the new
 // version. The selected core's version is in its button's tooltip: a linked core is compatible with the window, and
 // its version is mostly the window's, so repeating it on the bar would say little. When the core needs an update of its
@@ -39,7 +40,7 @@ import { accountCore, accountName, accountRoles } from '../account-text'
 import { app } from '../state'
 import Icon, { type IconName } from './ui/Icon.vue'
 import MenuButton from './ui/MenuButton.vue'
-import { coreActionable, coreState, openCoreUpdate, openWindowUpdate, refreshCore, running, updates, windowState } from '../update-state'
+import { coreActionable, coreState, openCoreUpdate, openWindowUpdate, refreshCore, restartVersion, running, updates, windowState } from '../update-state'
 import type { Badge } from '../updates'
 
 const { t, te } = useI18n()
@@ -119,6 +120,31 @@ const win = computed(() => windowState())
 const winVersion = computed(() => updates.status?.window.version ?? '')
 const latest = computed(() => updates.status?.latest ?? '')
 const busy = computed(() => running())
+/** The version that is installed already and waits for a restart. */
+const installed = computed(() => restartVersion())
+const winButton = computed<'running' | 'restarting' | 'restart' | 'outdated' | null>(() => {
+  if (busy.value) return updates.restarting ? 'restarting' : 'running'
+  if (installed.value) return 'restart'
+  return win.value === 'outdated' ? 'outdated' : null
+})
+const winLong = computed(() => {
+  switch (winButton.value) {
+    case 'restarting':
+      return t('updates.bar.restarting')
+    case 'restart':
+      return t('updates.bar.restart', { version: installed.value })
+    case 'running':
+      return t('updates.bar.running', { to: latest.value }) + (percent.value === null ? '' : ` · ${percent.value} %`)
+    default:
+      return t('updates.bar.update', { latest: latest.value })
+  }
+})
+/** A compact bar: the share downloaded, the word of the restart, or the new version. */
+const winShort = computed(() => {
+  if (winButton.value === 'restarting') return t('updates.bar.restarting')
+  if (winButton.value === 'restart') return t('updates.bar.restartShort')
+  return winButton.value === 'running' && percent.value !== null ? `${percent.value} %` : latest.value
+})
 const WIN_ICON: Record<Badge, IconName> = { checking: 'refresh', current: 'check', outdated: 'arrowUp', newer: 'info', unknown: 'circle', mismatch: 'alert' }
 /** The state in words; for the newest version it is read out but not shown (the quiet case). */
 const winWords = computed(() => {
@@ -130,6 +156,8 @@ const winWords = computed(() => {
 const winTip = computed(() => {
   const s = updates.status
   if (!s || !win.value) return ''
+  if (winButton.value === 'restarting') return t('updates.bar.restartingTip')
+  if (winButton.value === 'restart') return t('updates.bar.restartTip', { version: installed.value, running: winVersion.value })
   if (busy.value) return t('updates.bar.runningTip', { to: latest.value })
   if (win.value === 'outdated') return t('updates.bar.outdatedTip', { version: winVersion.value, latest: latest.value })
   if (win.value === 'unknown') return t(s.check === 'off' ? 'updates.bar.offTip' : 'updates.bar.unknownTip')
@@ -203,21 +231,21 @@ function openCores(): void {
       </p>
       <!-- The window's version: a button while there is something to do (an update, or one that runs), text otherwise. -->
       <button
-        v-if="win === 'outdated' || busy"
+        v-if="winButton"
         v-tip="winTip"
         type="button"
         class="btn status-item update-indicator"
         data-tone="accent"
         data-testid="update-window"
-        :data-state="busy ? 'running' : win"
+        :data-state="winButton"
         :data-version="winVersion"
         :data-latest="latest"
         aria-haspopup="dialog"
         @click="openWindowUpdate"
       >
-        <Icon :name="busy ? 'refresh' : 'arrowUp'" />
-        <span class="update-long">{{ busy ? t('updates.bar.running', { to: latest }) : t('updates.bar.update', { latest }) }}<template v-if="busy && percent !== null"> · {{ percent }} %</template></span>
-        <span class="update-short" aria-hidden="true">{{ busy && percent !== null ? `${percent} %` : latest }}</span>
+        <Icon :name="winButton === 'outdated' ? 'arrowUp' : 'refresh'" />
+        <span class="update-long">{{ winLong }}</span>
+        <span class="update-short" aria-hidden="true">{{ winShort }}</span>
       </button>
       <p v-else-if="win" v-tip="winTip" class="status-text update-indicator" data-testid="update-window" :data-state="win" :data-version="winVersion" :data-latest="latest || undefined">
         <Icon :name="WIN_ICON[win]" />

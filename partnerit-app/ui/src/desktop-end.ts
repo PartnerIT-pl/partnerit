@@ -16,7 +16,7 @@ const KNOWN: [string, string][] = [
 ]
 const NOT_ANSWERING = 'the server stopped answering'
 /** Codes whose own sentence is the whole reason. */
-const COMPLETE = new Set(['client_disconnected', 'login_ended', 'window_closed', 'taken_over', 'connection_closed', 'browser_ended'])
+const COMPLETE = new Set(['client_disconnected', 'login_ended', 'window_closed', 'taken_over', 'connection_closed', 'browser_ended', 'view_message_invalid'])
 /** Beginnings that repeat the code's sentence. */
 const REPEATED = ['ended by the server: ', 'connection lost: ']
 

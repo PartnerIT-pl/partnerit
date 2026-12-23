@@ -451,7 +451,7 @@ async function giveBack(): Promise<void> {
     <div class="term-bar" :data-tone="barTone" data-testid="desktop-bar" :data-control="control">
       <template v-if="ended">
         <Icon name="power" />
-        <span class="term-bar-text" data-testid="desktop-ended">{{ t('web.view.ended', { name: tab.name }) }}</span>
+        <span class="term-bar-text" data-testid="desktop-ended">{{ t(state.code === 'view_message_invalid' ? 'desktop.viewClosed' : 'web.view.ended', { name: tab.name }) }}</span>
         <button v-tip="withKeys(t('terminal.close'), 'closeTab')" type="button" class="btn btn-sm term-bar-end" data-testid="desktop-close" @click="closeTab(tab.key)">
           <Icon name="x" />{{ t('rdp.view.close') }}
         </button>

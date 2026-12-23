@@ -9,7 +9,7 @@ import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CoreRow } from '../api'
 import { namedText } from '../cores'
-import { coreActionable, openCoreUpdate, openWindowUpdate, refreshCore, updates, windowState } from '../update-state'
+import { coreActionable, openCoreUpdate, openWindowUpdate, refreshCore, restartVersion, updates, windowState } from '../update-state'
 import Icon from './ui/Icon.vue'
 
 const props = defineProps<{ core: CoreRow }>()
@@ -27,9 +27,10 @@ const withWindow = computed(() => part.value?.method === 'with_window')
 const text = computed(() => (withWindow.value ? t('cores.tooOld.withWindow') : namedText(t, 'cores.tooOld.text', props.core)))
 const action = computed<'core' | 'window' | null>(() => {
   if (coreActionable(props.core.id)) return 'core'
-  return withWindow.value && windowState() === 'outdated' ? 'window' : null
+  return withWindow.value && (windowState() === 'outdated' || restartVersion()) ? 'window' : null
 })
 const label = computed(() => {
+  if (action.value === 'window' && restartVersion()) return t('updates.restart.window', { version: restartVersion() })
   if (action.value === 'window') return t('updates.failed.updateWindow', { latest: updates.status?.latest })
   if (part.value?.method === 'manual') return t('updates.core.releasePage')
   return t('updates.core.update', { target: part.value?.target ?? updates.status?.latest })

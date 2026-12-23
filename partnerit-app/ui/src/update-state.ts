@@ -5,12 +5,16 @@
 //   - the status of the core in use, read again when it changes, when its link changes and when the check answers;
 //   - the progress of a running update, from `app-update-progress`;
 //   - one dialog at a time: the run of an update (its confirmation, progress, failure or why it cannot start), a
-//     command to copy, or the core wizard's offer.
+//     command to copy, or the core wizard's offer;
+//   - a restart into a version that is installed already (`status.restart`, job-ks9z): an upgrade from outside the window.
+//     It is offered in place of the update, asked first, and never done by itself.
+// Just before the window closes for its new version it says so, whatever is open: in the run's dialog, else in a
+// notification, or in a dialog when another one covers the notifications (the update by a command in a terminal ends so).
 // A failure that comes while its dialog is closed is a notification with a button that opens it again, so the
 // keyboard is never taken from the terminal the person types in.
 import { reactive } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { notify } from './notify'
+import { announce, modalOpen, notify } from './notify'
 import { openCoreUpdateTab, onUpdateProgress, onUpdateStatus, updatesApi, updateWindow } from './update-actions'
 import { coreBadge, windowBadge, type Badge, type CorePart, type Elevation, type Mismatch, type UpdateBlocked, type UpdateMethod, type UpdatePlan, type UpdateProgress, type UpdateStatus } from './updates'
 
@@ -39,6 +43,10 @@ export type RunStep =
   | 'failed'
   /** There is an update, but the window cannot carry it out (`blocked`). */
   | 'blocked'
+  /** The new version is installed already: the person decides about the restart. */
+  | 'restart'
+  /** The window restarts: it waits for its local core, then closes. */
+  | 'restarting'
 
 export interface RunDialog {
   kind: 'run'
@@ -53,6 +61,8 @@ export interface RunDialog {
   mismatching?: Mismatch[]
   failure?: Failure
   blocked?: UpdateBlocked
+  /** A restart into an installed version, not an update: the failure's words and Try again follow it. */
+  restart?: boolean
 }
 
 export interface CommandDialog {
@@ -77,6 +87,8 @@ export const updates = reactive({
   /** The progress of the update that runs now (null when none runs). */
   progress: null as UpdateProgress | null,
   dialog: null as UpdateDialog | null,
+  /** The window restarts now: asked for by the person, or said by the window. */
+  restarting: false,
   /** Counts the person's requests to see a dialog (a click on a version, Show in a notification). The dialogs are keyed
    *  by it, so each request mounts the dialog anew and opens it as a modal, even when an earlier one was closed by the
    *  browser while its state stayed set (job-4sh4). */
@@ -104,7 +116,13 @@ function show(d: UpdateDialog): void {
 export async function initUpdates(): Promise<void> {
   if (started) return
   started = true
-  await onUpdateStatus((s) => (updates.status = s))
+  await onUpdateStatus((s) => {
+    const before = restartVersion()
+    updates.status = s
+    // The status bar shows it quietly; a screen reader hears of it once.
+    const now = restartVersion()
+    if (now && now !== before) announce(updateTexts.restartReady(now))
+  })
   await onUpdateProgress(onProgress)
   try {
     // The event may have come while the command was on its way: a status that is already done is not replaced by it.
@@ -127,8 +145,11 @@ export async function refreshCore(core: string): Promise<void> {
 export const windowState = (): Badge | null => (updates.status ? windowBadge(updates.status) : null)
 export const coreState = (core: string | null | undefined): Badge | null => (updates.status && core ? coreBadge(updates.cores[core] ?? null, updates.status.check) : null)
 
-/** Whether an update of the window or the local core runs now. */
-export const running = (): boolean => Boolean(updates.status?.busy || (updates.progress && !['done', 'failed'].includes(updates.progress.phase)))
+/** The version a restart of the window brings, when it is installed already; null otherwise. */
+export const restartVersion = (): string | null => updates.status?.restart?.version ?? null
+
+/** Whether an update of the window or the local core runs now, or the window restarts. */
+export const running = (): boolean => Boolean(updates.restarting || updates.status?.busy || (updates.progress && !['done', 'failed'].includes(updates.progress.phase)))
 
 /** Whether the core's version offers something to do: an update of its own (not one that comes with the window's, and
  *  not for a core that is newer than the window, where the window's update is the fix: `update: 'window'`). */
@@ -142,7 +163,8 @@ export function coreActionable(core: string | null | undefined): boolean {
 
 // ---- the window's update
 
-/** The click on the window's version: the run dialog (its confirmation), or why the update cannot start. */
+/** The click on the window's version: the run dialog (its confirmation), why the update cannot start, or the restart
+ *  into a version that is installed already (it comes first: an update after it starts from the installed version). */
 export async function openWindowUpdate(): Promise<void> {
   const s = updates.status
   // The version is offered as a button only once the status has come.
@@ -155,9 +177,10 @@ export async function openWindowUpdate(): Promise<void> {
   }
   // An update runs: the dialog shows its progress again.
   if (running()) {
-    show(hidden ?? { kind: 'run', target: updates.progress?.target ?? 'window', step: 'running', to: s.latest })
+    show(hidden ?? { kind: 'run', target: updates.progress?.target ?? 'window', step: updates.restarting ? 'restarting' : 'running', to: s.latest })
     return
   }
+  if (s.restart) return openRestart()
   const w = s.window
   if (!w.can_update && w.method !== 'terminal' && w.blocked) {
     show({ kind: 'run', target: 'window', step: 'blocked', from: w.version, to: s.latest, method: w.method, blocked: w.blocked })
@@ -165,6 +188,31 @@ export async function openWindowUpdate(): Promise<void> {
   }
   updates.shown++
   await runWindowUpdate()
+}
+
+/** The question before the restart into the installed version. */
+function openRestart(): void {
+  const s = updates.status
+  if (s?.restart) show({ kind: 'run', target: 'window', step: 'restart', from: s.window.version, to: s.restart.version, restart: true })
+}
+
+/** Restart was pressed: the window waits for its local core when that is being replaced, says `restarting` and closes. */
+export async function restartWindow(): Promise<void> {
+  const d = updates.dialog
+  if (d?.kind !== 'run' || d.step !== 'restart') return
+  const now: RunDialog = { ...d, step: 'restarting' }
+  updates.dialog = now
+  updates.restarting = true
+  try {
+    await updatesApi.restartWindow()
+  } catch (e) {
+    updates.restarting = false
+    hidden = null
+    const code = typeof e === 'object' && e !== null && typeof (e as { code?: unknown }).code === 'string' ? (e as { code: string }).code : 'failed'
+    updates.dialog = { ...now, step: 'failed', failure: { code } }
+    // What is installed may have changed again: the offer follows the window's answer.
+    updates.status = await updatesApi.status().catch(() => updates.status)
+  }
 }
 
 async function runWindowUpdate(): Promise<void> {
@@ -186,6 +234,14 @@ async function runWindowUpdate(): Promise<void> {
   parked = null
   switch (outcome.outcome) {
     case 'running':
+      // The new version was installed from outside while the question stood: only the restart is left.
+      if (restartVersion() !== null && restartVersion() === updates.status?.latest) {
+        updates.restarting = true
+        const now: RunDialog = { kind: 'run', target: 'window', step: 'restarting', to: updates.status?.latest }
+        if (away) hidden = now
+        else updates.dialog = now
+        break
+      }
       if (away) hidden = { ...away, step: 'running' }
       else if (d?.kind === 'run') updates.dialog = { ...d, step: 'running' }
       // The progress of a run that has only just started: no step is known yet.
@@ -265,7 +321,11 @@ export function answerConfirm(go: boolean): void {
 export function retry(): void {
   const d = updates.dialog
   if (d?.kind !== 'run') return
-  if (d.target === 'window') void runWindowUpdate()
+  if (d.restart) {
+    // The offer may be gone meanwhile (another version runs, or an update took over).
+    updates.dialog = null
+    void openWindowUpdate()
+  } else if (d.target === 'window') void runWindowUpdate()
   else {
     const part = updates.cores.local
     if (part) openCoreUpdate(part)
@@ -278,7 +338,7 @@ export function closeDialog(): void {
   if (d?.kind === 'run' && d.step === 'confirm') return answerConfirm(false)
   // The window's answer to Update is on its way: the dialog stays, so that what comes back is seen.
   if (d?.kind === 'run' && (d.step === 'starting' || d.step === 'loading')) return
-  hidden = d?.kind === 'run' && d.step === 'running' ? d : null
+  hidden = d?.kind === 'run' && (d.step === 'running' || d.step === 'restarting') ? d : null
   updates.dialog = null
 }
 
@@ -351,14 +411,18 @@ async function runCore(part: CorePart): Promise<void> {
 /** Texts of the notifications, set by the component that mounts the dialogs (it has the translations). */
 export const updateTexts = {
   tabTitle: (_core: string | null) => '',
-  tabText: '',
+  /** The note's text; `core` null: the window's own update, after which the window restarts. */
+  tabText: (_core: string | null) => '',
   failedTitle: (_target: RunTarget) => '',
   doneTitle: '',
+  restartReady: (_version: string) => '',
+  restartingTitle: '',
+  restartingText: '',
   show: '',
 }
 
 function tabNote(core: string | null): void {
-  notify({ key: 'update-tab', tone: 'info', icon: 'terminal', title: updateTexts.tabTitle(core), text: updateTexts.tabText, timeout: 12000, testid: 'toast-update-tab' })
+  notify({ key: 'update-tab', tone: 'info', icon: 'terminal', title: updateTexts.tabTitle(core), text: updateTexts.tabText(core), timeout: 12000, testid: 'toast-update-tab' })
 }
 
 function onProgress(p: UpdateProgress): void {
@@ -366,7 +430,7 @@ function onProgress(p: UpdateProgress): void {
   const was = hidden
   if (p.phase === 'done' || p.phase === 'failed') hidden = null
   const d = updates.dialog
-  const open = d?.kind === 'run' && d.target === p.target && ['starting', 'running'].includes(d.step)
+  const open = d?.kind === 'run' && d.target === p.target && ['starting', 'running', 'restarting'].includes(d.step)
   if (p.phase === 'failed') {
     const failure: Failure = { code: p.code ?? 'update_install_failed', detail: p.detail, command: p.command }
     if (open) updates.dialog = { ...(d as RunDialog), step: 'failed', failure }
@@ -388,6 +452,19 @@ function onProgress(p: UpdateProgress): void {
     return
   }
   if (updates.status && !updates.status.busy) updates.status = { ...updates.status, busy: true }
+  if (p.phase === 'restarting' && p.target === 'window') {
+    updates.restarting = true
+    if (!open) sayRestarting(was)
+  }
+}
+
+/** The window closes now, and no dialog of the update is open to say so (a command in a terminal installed it, or the
+ *  dialog was hidden). A notification is not seen behind a dialog, so a dialog says it there. */
+function sayRestarting(was: RunDialog | null): void {
+  const d: RunDialog = { ...(was ?? { kind: 'run', target: 'window' }), step: 'restarting' }
+  if (modalOpen()) return show(d)
+  hidden = d
+  notify({ key: 'update-restarting', tone: 'info', icon: 'refresh', title: updateTexts.restartingTitle, text: updateTexts.restartingText, testid: 'toast-update-restarting' }, 'assertive')
 }
 
 /** The release page in the system's browser. */

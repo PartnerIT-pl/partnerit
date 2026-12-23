@@ -19,6 +19,12 @@
 //                         and the progress events of that phase sent; failed: updfail=<code> (default
 //                         update_download_failed), updcmd=1 with a command to run instead, upddetail=1 with the detail
 //                         unfolded; toast-failed: the failure arrives while the dialog is hidden
+//   updinstalled=1        the newest version is installed already, from outside the window: the restart is offered
+//                         (upddialog=restart: its question; restart-waiting: confirmed, the window waits for its core;
+//                         restart-closing: the window closes; restart-failed: refused with updfail, default
+//                         update_not_needed)
+//   upddialog=toast-restarting|restarting-over  the window's last words after a command in a terminal: a notification,
+//                         or a dialog when another one (the command to copy) is open
 //   updstart=fail|terminal  the window's answer to Update: refused with updfail, or a terminal command for a tab
 //   notes=ready|old|long|empty|loading|offline|not_found|rate_limited|failed  "What's new?" (job-96h4) opened from the
 //                         status bar: the notes in the current format, in the format before it, many of them, none; the
@@ -98,6 +104,7 @@ export function updatesPreview(q: URLSearchParams, activeCore: () => string | nu
   const ELEVATION: Record<string, 'uac' | 'polkit' | 'sudo' | undefined> = { installer: 'uac', package: 'polkit', package_file: 'polkit', terminal: 'sudo' }
   const elevation = q.get('updelev') === 'none' ? undefined : ((q.get('updelev') as 'uac' | 'polkit' | 'sudo' | null) ?? ELEVATION[method])
   const dialog = q.get('upddialog')
+  let installed = q.get('updinstalled') === '1'
   const failCode = q.get('updfail') ?? 'update_download_failed'
   const COMMANDS: Record<string, string> = {
     terminal: 'sudo pacman -Syu',
@@ -132,6 +139,7 @@ export function updatesPreview(q: URLSearchParams, activeCore: () => string | nu
         command: method === 'terminal' ? COMMANDS.terminal : undefined,
       },
       busy: state === 'busy',
+      ...(installed ? { restart: { version: LATEST } } : {}),
     }
   }
   const windowVersion = () => status().window.version
@@ -182,7 +190,7 @@ export function updatesPreview(q: URLSearchParams, activeCore: () => string | nu
     method: blocked === 'manual' ? 'manual' : method,
     elevation,
     local_core_with_window: q.get('updlocal') !== '0' && method !== 'app_image',
-    restarts: method !== 'terminal',
+    restarts: method !== 'manual',
     mismatching: mismatching(),
   })
 
@@ -208,6 +216,13 @@ export function updatesPreview(q: URLSearchParams, activeCore: () => string | nu
           if (q.get('updstart') === 'fail') return { value: Promise.reject({ code: failCode, data: { detail: 'pkexec: not found' } }) }
           if (method === 'terminal' || q.get('updstart') === 'terminal') return { value: { started: 'terminal', command: COMMANDS.terminal, tab_core: q.get('updstart') === 'terminal' ? undefined : 'local' } }
           return { value: { started: 'running' } }
+        case 'update_window_restart':
+          if (dialog === 'restart-failed') {
+            const code = q.get('updfail') ?? 'update_not_needed'
+            if (code === 'update_not_needed') installed = false
+            return { value: Promise.reject({ code, data: null }) }
+          }
+          return { value: null }
         case 'release_notes': {
           const kind = q.get('notes') ?? 'ready'
           if (kind === 'loading') return { value: new Promise(() => {}) }
@@ -257,6 +272,21 @@ export function updatesPreview(q: URLSearchParams, activeCore: () => string | nu
         }
         return
       }
+      if (dialog === 'toast-restarting') {
+        await progress({ phase: 'restarting' })
+        await until(() => document.querySelector('[data-testid=toast-update-restarting]'))
+        return
+      }
+      if (dialog.startsWith('restart-') || dialog === 'restart') {
+        click('update-window')
+        await until(() => document.querySelector('[data-testid=update-dialog][data-step=restart]'))
+        if (dialog === 'restart') return
+        click('update-restart-ok')
+        await until(() => document.querySelector('[data-testid=update-dialog]:not([data-step=restart])'))
+        if (dialog === 'restart-closing') await progress({ phase: 'restarting' })
+        await sleep(100)
+        return
+      }
       if (document.querySelector('[data-testid=core-failed-update-window]')) click('core-failed-update-window')
       else click('update-window')
       if (dialog === 'blocked' || dialog === 'loading') {
@@ -266,6 +296,13 @@ export function updatesPreview(q: URLSearchParams, activeCore: () => string | nu
       await until(() => document.querySelector('[data-testid=update-dialog][data-step=confirm]'))
       if (dialog === 'confirm') return
       click('update-ok')
+      if (dialog === 'restarting-over') {
+        await until(() => document.querySelector('[data-testid=update-command-dialog]'))
+        await progress({ phase: 'restarting' })
+        await until(() => document.querySelector('[data-testid=update-dialog][data-step=restarting]'))
+        return
+      }
+      if (dialog === 'tab-window') return void (await until(() => document.querySelector('[data-testid=toast-update-tab]')))
       if (dialog === 'starting' || q.get('updstart')) return
       await until(() => document.querySelector('[data-testid=update-dialog][data-step=running]'))
       await nextTick()

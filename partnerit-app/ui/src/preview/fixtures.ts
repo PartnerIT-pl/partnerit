@@ -377,7 +377,7 @@ const SERVERS = [
 ]
 
 /** The refusals of failed tool calls, in turn; the last is one the window has no words for, so it shows the code. */
-const FAILED_CODES = ['session_ended', 'held_by_other_conversation', 'paused', 'element_changed', 'browser_gone_sideways']
+const FAILED_CODES = ['session_ended', 'held_by_other_conversation', 'paused', 'su_not_trusted', 'element_changed', 'browser_gone_sideways']
 const KINDS = ['session_opened', 'tool_call_started', 'ssh_command_sent', 'ssh_command_result', 'approval_requested', 'ssh_command_blocked', 'secret_detected', 'ssh_connect_failed', 'ssh_su', 'tool_call_finished']
 
 /** Records of an agent launch among the newest: it moved, ended by itself, another one was ended with its tab, and one

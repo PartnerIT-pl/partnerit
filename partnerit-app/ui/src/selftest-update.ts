@@ -7,7 +7,7 @@
 //   update-terminal  the window's update is a command for a terminal: the page asks for it as the dialog does, the script
 //                  plays the package manager, and the window restarts by itself.
 //   update-outside the package is upgraded without the window: the status names the installed version, and the window
-//                  restarts when it is asked to.
+//                  restarts when the person asks for it in the status bar.
 //   update-after   the window that the update started: it opens the workspace on the core that runs.
 // The two update cases end with the window's own exit, so their first window has no report: the script checks the rest.
 import { invoke } from '@tauri-apps/api/core'
@@ -135,7 +135,10 @@ export async function updateOutsideCase(k: UpdateKit): Promise<void> {
     // It stays until it is asked: a window that restarted by itself would not get to the signal.
     await new Promise((r) => setTimeout(r, 8000))
     await invoke('selftest_signal', { name: 'asked' })
-    await invoke('update_window_restart')
+    // As the person does it: the button of the status bar, then its question. The page calls `update_window_restart`.
+    const element = (testid: string, state = '') => document.querySelector<HTMLElement>(`[data-testid=${testid}]${state}`)
+    ;(await k.waitFor('the restart in the status bar', () => element('update-window', '[data-state=restart]'))).click()
+    ;(await k.waitFor('the question before the restart', () => element('update-restart-ok'))).click()
     await untilTheEnd()
   })
 }

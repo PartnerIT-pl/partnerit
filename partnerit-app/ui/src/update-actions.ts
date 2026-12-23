@@ -28,6 +28,9 @@ export const updatesApi = {
   coreStatus: (core: string) => invoke<CorePart>('update_core_status', { onCore: core }),
   plan: () => invoke<UpdatePlan>('update_window_plan'),
   startWindow: () => invoke<Started>('update_window_start'),
+  /** Restarts the window into the version that is installed already (`UpdateStatus.restart`). It answers, then the window
+   *  waits for its local core when that is being replaced; `app-update-progress` says `restarting` just before it closes. */
+  restartWindow: () => invoke<void>('update_window_restart'),
   startCore: (core: string) => invoke<Started>('update_core_start', { onCore: core }),
 }
 

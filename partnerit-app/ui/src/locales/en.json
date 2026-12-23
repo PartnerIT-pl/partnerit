@@ -201,6 +201,9 @@
     "install_file_name_mismatch": "The file must be named exactly {expected}; the chosen file is {got}.",
     "install_file_unreadable": "The chosen file could not be read.",
     "install_sums_unreadable": "The checksum file could not be read, or it is larger than 64 KiB.",
+    "install_signature_missing": "The release has no signature {file} for its checksum file, so PartnerIT cannot check the download. Nothing was copied. Try again later.",
+    "install_signature_invalid": "The signature {file} does not match the checksum file and the PartnerIT key. Nothing was copied. If you chose the files yourself, download both again from the PartnerIT release page.",
+    "install_sums_signature_missing": "The checksum file has no signature next to it. Put {file} from the same release in the same folder, then choose the checksum file again.",
     "install_file_not_in_sums": "The checksum file does not list {name}.",
     "install_file_checksum_mismatch": "The file’s SHA-256 is not the one the checksum file lists. Do not install it: download it again.",
     "install_probe_incomplete": "The check did not read the computer completely. Check again.",
@@ -1227,6 +1230,7 @@
       "prompt_gone": "the question was withdrawn",
       "authentication_failed": "wrong password",
       "no_shell": "the account has no login shell",
+      "su_not_trusted": "su could not be confirmed as the system’s own; no password was asked for",
       "ok": "succeeded"
     },
     "tableLabel": "Audit records",
@@ -1281,6 +1285,7 @@
       "blocked_secret": "A secret in the content",
       "clipboard_secret": "A secret on the clipboard",
       "blocked": "Stopped by a guard",
+      "su_not_trusted": "su could not be confirmed as the system’s own",
       "approval_not_valid": "The approval no longer applies",
       "cancelled": "Cancelled",
       "timeout": "No answer in time",
@@ -2362,9 +2367,11 @@
       "network_lost": "The connection to the server was lost.",
       "connection_closed": "The connection closed: by the server, the network or the SSH tunnel.",
       "failed": "The connection failed.",
+      "view_message_invalid": "The core sent a message that PartnerIT could not read. The session may still be running: check the Sessions and agents panel.",
       "ended": "The session ended for no recorded reason.",
       "browser_ended": "The browser ended by itself."
     },
+    "viewClosed": "The view of the session {name} closed.",
     "why": {
       "adminDisconnect": "an administrator disconnected the session",
       "adminLogoff": "an administrator logged the account off",
@@ -3070,7 +3077,8 @@
       "adviceUpdate": {
         "core": "The core is older than this window. Update the core.",
         "window": "The core is newer than this window. Update this window."
-      }
+      },
+      "adviceRestart": "The core is newer than this window. Version {version} of the window is installed already: restart the window to use it."
     },
     "login": {
       "signedIn": "Signed in as {name}",
@@ -3398,7 +3406,7 @@
         "size": "Size",
         "mib": "{n} MiB",
         "verified": "Its SHA-256 matches the one {sums} lists.",
-        "unverified": "No checksum file confirms this file. Choose {sums} from the same release to check it, or confirm the SHA-256 above yourself.",
+        "unverified": "No checksum file confirms this file. Choose {sums} from the same release to check it, with its signature {sums}.asc in the same folder, or confirm the SHA-256 above yourself.",
         "accept": "I checked this file myself; install it without a confirmed checksum",
         "acceptNeeded": "Confirm the file, or choose its checksum file.",
         "needed": "Choose {name} first."
@@ -3495,6 +3503,7 @@
         "showPlan": "Show the plan",
         "forAccount": "Install for this account only",
         "said": "The computer said:",
+        "details": "Technical details",
         "code": {
           "ssh_auth_failed": "{host} did not accept the SSH login.",
           "ssh_host_key_failed": "ssh did not accept the host key of {host}.",
@@ -3507,6 +3516,7 @@
           "sudo_failed": "sudo did not run the root steps.",
           "su_password_wrong": "su did not accept root’s password.",
           "su_failed": "su did not run the root steps.",
+          "root_program_untrusted": "PartnerIT could not confirm that the program that gives root rights on {host} is the system’s own. It did not ask for a password, and nothing was installed.",
           "step_failed": "The step “{step}” failed.",
           "run_interrupted": "The connection ended during the step “{step}”.",
           "version_mismatch": "After the installation, the core on {host} does not report version {version}.",
@@ -3526,6 +3536,7 @@
           "sudo_not_allowed": "Show the plan and choose another way: for this account only, or through an administrator’s account.",
           "sudo_needs_tty": "Show the plan and choose another way: su with root’s password, or an administrator’s account.",
           "su_password_wrong": "Try again and type root’s password.",
+          "root_program_untrusted": "The technical details name the program. Ask an administrator of {host} to check it, or show the plan and choose another way, for example for this account only.",
           "step_failed": "The output shows what the computer said. Fix the cause on {host} and try again, or choose another way in the plan.",
           "download_failed": "Check this computer’s internet connection, or choose the file yourself in the plan.",
           "version_mismatch": "Check which partnerit-core package is installed on {host}.",
@@ -4896,7 +4907,12 @@
       "update": "Update to {latest}",
       "outdatedTip": "PartnerIT {version} is installed; {latest} is the newest release.",
       "running": "Updating to {to}",
-      "runningTip": "The update runs. Open it to see its progress."
+      "runningTip": "The update runs. Open it to see its progress.",
+      "restart": "Restart to use {version}",
+      "restartShort": "Restart",
+      "restartTip": "PartnerIT {version} is installed; this window still runs {running}.",
+      "restarting": "Restarting",
+      "restartingTip": "The window closes and starts again by itself."
     },
     "core": {
       "current": "Version {version}, the newest",
@@ -4927,7 +4943,9 @@
       "rights": "Rights",
       "localCore": "The PartnerIT core on this computer is updated too: its terminals and agents end.",
       "localCoreAlone": "Its terminals and agents end, and it starts again in the new version.",
+      "localCoreTerminal": "The PartnerIT core on this computer is updated too. A few seconds after the command has finished, its terminals and agents end, the tab with the command too.",
       "restarts": "The window then closes and starts again in version {to}.",
+      "restartsTerminal": "When the command has installed the new version, the window closes and starts again by itself.",
       "mismatchTitle": "These cores will stop linking with the window",
       "mismatchText": "The window links only a compatible core. After the update, select each core in the status bar to update it to {to}.",
       "mismatchVersion": "version {version}",
@@ -4945,6 +4963,24 @@
       "mismatchMaybeText": "The release {to} does not say which cores it links with, so the window cannot tell in advance. A core that stops linking can be updated from the status bar.",
       "mismatchWill": "version {version}, will stop linking",
       "mismatchMay": "version {version}, may stop linking"
+    },
+    "restart": {
+      "title": "Restart PartnerIT to use version {to}?",
+      "installed": "Version {to} is installed on this computer, but this window still runs {from}.",
+      "tabs": "The window closes and starts again without its tabs. Agents keep running in their cores: Show in the Sessions and agents panel opens a tab for each again.",
+      "core": "If the core on this computer was upgraded too, it restarts by itself within seconds of the upgrade. That ends its terminals and agents, with or without this restart.",
+      "cancel": "Cancel",
+      "ok": "Restart the window",
+      "runningTitle": "Restarting PartnerIT",
+      "waiting": "The window closes and starts again in version {to}. If the core on this computer is being replaced, the window waits for it first, up to 30 seconds.",
+      "closing": "The window closes now and starts again by itself in its new version.",
+      "failedTitle": "PartnerIT was not restarted",
+      "window": "Restart the window to use {version}…",
+      "ready": "PartnerIT {version} is installed. The status bar offers a restart of the window.",
+      "failure": {
+        "update_not_needed": "The window already runs the installed version, so it needs no restart.",
+        "failed": "The window did not answer. Close PartnerIT and start it again yourself."
+      }
     },
     "method": {
       "installer": "The window downloads the release’s Windows installer, checks its checksum and runs it.",
@@ -5029,17 +5065,21 @@
       "titleLocal": "Update PartnerIT on this computer",
       "where": "Run this command on {host}, as an account that may use sudo; sudo asks for the password there. The window does not run it.",
       "whereLocal": "Run this command in a terminal on this computer; sudo asks for your password there.",
-      "relink": "The window links the core again once its version is compatible with the window’s."
+      "relink": "The window links the core again once its version is compatible with the window’s.",
+      "restarts": "When the new version is installed, the window closes and starts again by itself."
     },
     "tab": {
       "title": "The update command is typed in a new tab on {host}",
       "titleLocal": "The update command is typed in a new tab",
-      "text": "Check it and press Enter. sudo asks for the password in the tab."
+      "text": "Check it and press Enter. sudo asks for the password in the tab.",
+      "textWindow": "Check it and press Enter. sudo asks for the password in the tab. When the new version is installed, the window restarts by itself."
     },
     "toast": {
       "failedWindow": "PartnerIT was not updated",
       "failedCore": "The core on this computer was not updated",
       "doneCore": "The core on this computer is updated",
+      "restartingTitle": "PartnerIT is restarting",
+      "restartingText": "The new version is installed. The window closes now and starts again by itself.",
       "show": "Show"
     },
     "wizard": {

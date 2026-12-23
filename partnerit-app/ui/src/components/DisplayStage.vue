@@ -199,7 +199,7 @@ defineExpose({ chrome, focusBar })
     <p v-if="phase === 'error' && state.error" class="term-status" data-tone="danger" role="alert">
       <Icon name="alert" /><span data-testid="display-error">{{ errorText(t, te, state.error) }}</span>
     </p>
-    <DesktopEnd v-else-if="phase === 'ended'" :code="state.code" :reason="state.reason" :said="place === 'tab' ? t('display.ended') : t('display.endedWindow')" />
+    <DesktopEnd v-else-if="phase === 'ended'" :code="state.code" :reason="state.reason" :said="state.code === 'view_message_invalid' ? undefined : place === 'tab' ? t('display.ended') : t('display.endedWindow')" />
     <p v-if="place === 'tab'" :id="`${idBase}-foot`" class="desktop-foot" data-testid="display-foot">
       <span v-if="state.width" data-testid="display-size">{{
         fit.scale < 1

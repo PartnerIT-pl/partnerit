@@ -85,7 +85,8 @@ export function pauseTimers(on: boolean): void {
 
 const pending: { text: string; politeness: Politeness }[] = []
 
-function modalOpen(): boolean {
+/** Whether a modal dialog covers the page: a toast is then not seen. */
+export function modalOpen(): boolean {
   try {
     return document.querySelector('dialog:modal') !== null
   } catch {

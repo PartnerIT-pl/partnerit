@@ -104,6 +104,7 @@
 //                         commands with a secret, one for each thing that became of them
 //   dialog=vnc-password|vnc-via|vnc-apple  the password question of a VNC connection: direct, through an SSH tunnel, or
 //                         an Apple Remote Desktop server with the macOS account the agent named
+//   endcode=<code>        with desktop=closed: only the view ends, with this code; the session stays on the list
 //   desktop=vnc-agent|vnc-user|vnc-closed  the desktop of the tunnelled VNC session ai-build-01-vnc-5901 in a tab
 //   scroll=vnc            with panel=sessions: the panel scrolled to its first VNC row
 //   scroll=tunnel         with panel=sessions: the panel scrolled to the tunnel whose VNC session is not there yet
@@ -212,6 +213,8 @@
 //                         (sudo without a group; an administrator's login chosen), plan (an older core, the repository
 //                         route), plan-user (Change… to this account only), file (neither side online: the person's
 //                         file), file-unverified (a file chosen, no checksum file), instructions (glibc too old),
+//                         file-unsigned (the checksum file has no signature beside it), unsigned, bad-signature (the
+//                         release's checksum file), untrusted (sudo is not certainly the system's),
 //                         running, sudo, su (the password question in the run), done, failed, shadowed, cancelled.
 //                         RDP (tester on win11.example.test): rdp-check, rdp-password (the sign-in's password question),
 //                         rdp-question (an account without rights; an administrator's account typed), rdp-plan,
@@ -698,7 +701,7 @@ function runInstall(plan: string): Promise<InstallOutcome> {
     const installed: InstallOutcome = { state: 'installed', version: F.INSTALL_VERSION, core_reports: F.INSTALL_VERSION, path }
     void (async () => {
       const uac = F.uacScenario(s)
-      const stopAt = s === 'install-running' || s.startsWith('install-failed') ? 3 : ['install-sudo', 'install-su', 'install-cancelled', 'install-rdp-consent'].includes(s) || uac ? 2 : steps.length + 1
+      const stopAt = s === 'install-untrusted' ? 0 : s === 'install-running' || s.startsWith('install-failed') ? 3 : ['install-sudo', 'install-su', 'install-cancelled', 'install-rdp-consent'].includes(s) || uac ? 2 : steps.length + 1
       for (const st of steps) if (st.id < stopAt) await doStep(st.id, st.kind)
       const at = steps.find((x) => x.id === stopAt)
       if (uac && at) return runUacInstall(plan, uac, at.id, step, (o) => installFinish?.(o), installed)
@@ -734,6 +737,7 @@ function runInstall(plan: string): Promise<InstallOutcome> {
         await step(at.id, 'failed', 1)
         return installFinish?.({ state: 'failed', code: 'windows_elevation_needs_consent', step: at.id, detail: 'the session of this administrator is not elevated (UAC)', version: null })
       }
+      if (s === 'install-untrusted') return installFinish?.({ state: 'failed', code: 'root_program_untrusted', step: null, detail: '/usr/local/bin/sudo or a folder above it can be changed by the account that logged in, so it is not certain that it is the system\'s sudo', version: null })
       if (s === 'install-shadowed') return installFinish?.({ state: 'failed', code: 'core_shadowed', step: null, detail: '/usr/local/bin/partnerit-core', version: F.INSTALL_VERSION })
       installFinish?.(installed)
     })()
@@ -901,10 +905,14 @@ mockIPC(
         }
         return F.installRdpProbe(String(args.probe), String(args.account), q.get('setup'))
       case 'core_install_plan':
+        // `install-unsigned`, `install-bad-signature`: the release's checksum file has no signature, or not the project's.
+        if (q.get('setup') === 'install-unsigned') throw { code: 'install_signature_missing', data: { file: 'SHA256SUMS-linux.asc' } }
+        if (q.get('setup') === 'install-bad-signature') throw { code: 'install_signature_invalid', data: { file: 'SHA256SUMS-linux.asc', detail: 'the signature does not verify with the key BE95 BD2F E561 FCF3 B985 80D3 5E04 87A3 C99A 2DA3' } }
         installPlanView = F.installPlan(q.get('setup') ?? '', installProbeView!, args as { transport?: string; route?: string; install?: string; admin?: string }, ++installPlans)
         return installPlanView
       case 'core_install_file': {
         const verified = Boolean(args.sumsPath)
+        if (verified && q.get('setup') === 'install-file-unsigned') throw { code: 'install_sums_signature_missing', data: { file: 'SHA256SUMS-linux.asc' } }
         installPlanView = { ...installPlanView!, chosen: { sha256: F.FAKE_SHA, verified } }
         return { file: { name: installPlanView.file!.name, size: 10_394_112, sha256: F.FAKE_SHA, verified }, plan: installPlanView }
       }
@@ -1723,7 +1731,10 @@ async function workspaceScenario(): Promise<void> {
       workspace.desktops[0].desktop.onClick?.()
       await until(() => document.querySelector('[data-testid=web-select]'))
     }
-    if (shownDesktop.state === 'closed') {
+    if (shownDesktop.state === 'closed' && q.get('endcode')) {
+      D.endSession(shownDesktop.name, 'the core sent a message of the view that is not valid JSON', q.get('endcode')!)
+      await until(() => workspace.desktops[0]?.desktop.state.status === 'ended')
+    } else if (shownDesktop.state === 'closed') {
       if (shownDesktop.kind === 'web') D.endSession(shownDesktop.name, 'the user disconnected the session', 'client_disconnected')
       else if (shownDesktop.kind === 'vnc') D.endSession(shownDesktop.name, 'the VNC connection was closed (the stream ended)', 'connection_closed')
       else D.endSession(shownDesktop.name, 'the user logged off', 'server_ended')
@@ -2033,9 +2044,16 @@ async function installScenario(setup: string): Promise<void> {
       primary()
       return void (await installAt('plan', ' [data-install=user]'))
     case 'install-file-unverified':
+    case 'install-file-unsigned':
       await installAt('plan')
       click('core-install-pick')
-      return void (await until(() => document.querySelector('[data-testid=core-install-unverified]')))
+      await until(() => document.querySelector('[data-testid=core-install-unverified]'))
+      if (setup === 'install-file-unverified') return
+      click('core-install-pick-sums')
+      return void (await until(() => document.querySelector('[data-testid=core-install-problem]')))
+    case 'install-unsigned':
+    case 'install-bad-signature':
+      return void (await until(() => document.querySelector('[data-testid=core-install-problem]')))
     case 'install-su':
       await installAt('question')
       await choose('elevated_su')

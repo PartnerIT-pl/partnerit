@@ -108,6 +108,8 @@ const reason = ref<Reason>(props.transport === 'ssh' && props.probe.ssh.login ==
 const reasonError = ref<ApiError | null>(null)
 const busy = ref<null | 'login' | 'rdp' | 'check' | 'plan' | 'file' | 'run'>(null)
 const problem = ref<string | null>(null)
+/** The window's English detail of the problem, for the technical details only. */
+const problemDetail = ref<string | null>(null)
 
 // The person's choices, kept while the plan is made again.
 const install = ref<InstallKind | null>(null)
@@ -253,13 +255,19 @@ function afterCheck(): void {
   else void toStage(p.state === 'instructions' ? 'instructions' : 'plan')
 }
 
-async function showProblem(text: string): Promise<void> {
+async function showProblem(text: string, detail: string | null = null): Promise<void> {
   problem.value = text
+  problemDetail.value = detail
   await nextTick()
   problemEl.value?.focus()
 }
 
 const errorText = (e: ApiError) => coreErrorText(t, te, e)
+/** Why the signature of a checksum file does not verify: worth a look, not a sentence to show. */
+function signatureDetail(e: ApiError): string | null {
+  const detail = (e.data as { detail?: unknown } | null | undefined)?.detail
+  return e.code === 'install_signature_invalid' && typeof detail === 'string' ? detail : null
+}
 
 /** The SSH login again, now allowed to ask (a password, the host key), or the quiet one again. */
 async function check(interactive: boolean): Promise<void> {
@@ -344,7 +352,7 @@ async function makePlan(change: { install?: InstallKind | null; admin?: string; 
       choiceErrors.value = { admin: errorText(err) }
       await nextTick()
       adminField.value?.focus()
-    } else await showProblem(errorText(err))
+    } else await showProblem(errorText(err), signatureDetail(err))
     return false
   }
 }
@@ -438,7 +446,8 @@ async function sendFile(path: string, sums?: string): Promise<void> {
     plan.value = r.plan
     acceptUnverified.value = false
   } catch (e) {
-    await showProblem(errorText(asApiError(e)))
+    const err = asApiError(e)
+    await showProblem(errorText(err), signatureDetail(err))
   } finally {
     busy.value = null
   }
@@ -725,9 +734,10 @@ const failure = computed(() => {
   else text = t('cores.install.outcome.code.other', { code: o.code })
   const nextKey = o.code === 'windows_uac_declined' ? `${o.code}.${uacPrompt.value ?? 'unknown'}` : o.code
   const next = te(`cores.install.outcome.next.${nextKey}`) ? t(`cores.install.outcome.next.${nextKey}`, n) : null
-  // `core_shadowed` names the other core in its detail; elsewhere the detail is the last thing the computer said.
-  const detail = o.code === 'core_shadowed' ? null : o.detail
-  return { text, next, detail }
+  // `core_shadowed` names the other core in its detail, `root_program_untrusted` has the window's own English reason (for
+  // the technical details); elsewhere the detail is the last thing the computer said.
+  const own = o.code === 'root_program_untrusted'
+  return { text, next, detail: own || o.code === 'core_shadowed' ? null : o.detail, technical: own ? o.detail : null }
 })
 const userOffered = computed(() => plan.value?.installs.includes('user') ?? false)
 const elevationRefused = computed(() => ['windows_elevation_needs_consent', 'windows_not_administrator', 'windows_uac_unavailable'].includes(outcomeCode.value ?? ''))
@@ -1061,6 +1071,10 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
         </p>
         <p v-if="failure.detail" class="install-detail"><span class="quoted-label">{{ t('cores.install.outcome.said') }}</span> <code class="core-literal">{{ failure.detail }}</code></p>
         <p v-if="failure.next" class="field-hint" data-testid="core-install-next">{{ failure.next }}</p>
+        <details v-if="failure.technical" class="tools-failed-details" data-testid="core-install-technical">
+          <summary>{{ t('cores.install.outcome.details') }}</summary>
+          <code class="tools-failed-detail">{{ failure.technical }}</code>
+        </details>
       </template>
     </template>
 
@@ -1101,6 +1115,10 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
     <p v-if="problem" ref="problemEl" class="message" data-tone="danger" role="alert" tabindex="-1" data-testid="core-install-problem">
       <Icon name="alert" /><span>{{ problem }}</span>
     </p>
+    <details v-if="problem && problemDetail" class="tools-failed-details" data-testid="core-install-problem-detail">
+      <summary>{{ t('cores.install.outcome.details') }}</summary>
+      <code class="tools-failed-detail">{{ problemDetail }}</code>
+    </details>
     <div v-if="busy && busy !== 'run'" class="core-register-busy" role="status" data-testid="core-install-busy" :data-busy="busy">
       <LoadingState :label="busyText" />
       <span>{{ busyText }}</span>

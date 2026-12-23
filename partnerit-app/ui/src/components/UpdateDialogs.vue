@@ -14,6 +14,11 @@
 //     status bar shows it, and opens this again). A failure says what happened and what to do in words by its code,
 //     offers the terminal command the window names instead, keeps the window's English detail folded, and offers Try
 //     again where trying again can help. An update the window cannot carry out says why and leads to the release page.
+//   - The restart into a version that is installed already (job-ks9z): an upgrade from outside the window. It says that the
+//     window runs the older version, that the window comes back without its tabs, and what the upgrade itself does to the
+//     core on this computer. The keyboard starts at Cancel; Restart the window is the primary button. Then the wait
+//     for that core and the window's last words before it closes (also shown after an update by a command in a terminal,
+//     when another dialog covers the notifications).
 //   - A command to copy: an update of a core whose link is down (not compatible), or a terminal update with no core to open a tab on.
 //     It names the computer it is for and says that sudo asks there; the window runs nothing.
 //   - The core wizard's offer, for a core the wizard installed: where to start it.
@@ -28,7 +33,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { coreAddress, coreLabel, cores } from '../cores'
 import { ui } from '../panels'
-import { answerConfirm, closeDialog, dialogDismissed, openReleasePage, retry, updates, updateTexts, type RunDialog } from '../update-state'
+import { answerConfirm, closeDialog, dialogDismissed, openReleasePage, restartWindow, retry, updates, updateTexts, type RunDialog } from '../update-state'
 import type { Mismatch } from '../updates'
 import CopyCommand from './ui/CopyCommand.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
@@ -42,7 +47,10 @@ const { t, te, n } = useI18n()
 // The notifications are raised in update-state.ts, which has no translations of its own.
 onMounted(() => {
   updateTexts.tabTitle = (core) => (core && core !== 'local' ? t('updates.tab.title', { host: hostOf(core) }) : t('updates.tab.titleLocal'))
-  updateTexts.tabText = t('updates.tab.text')
+  updateTexts.tabText = (core) => t(core === null ? 'updates.tab.textWindow' : 'updates.tab.text')
+  updateTexts.restartReady = (version) => t('updates.restart.ready', { version })
+  updateTexts.restartingTitle = t('updates.toast.restartingTitle')
+  updateTexts.restartingText = t('updates.toast.restartingText')
   updateTexts.failedTitle = (target) => t(target === 'window' ? 'updates.toast.failedWindow' : 'updates.toast.failedCore')
   updateTexts.doneTitle = t('updates.toast.doneCore')
   updateTexts.show = t('updates.toast.show')
@@ -99,7 +107,12 @@ const title = computed(() => {
   switch (d.step) {
     case 'blocked':
       return t('updates.run.blockedTitle', { to })
+    case 'restart':
+      return t('updates.restart.title', { to })
+    case 'restarting':
+      return t('updates.restart.runningTitle')
     case 'failed':
+      if (d.restart) return t('updates.restart.failedTitle')
       return t(isCore.value ? 'updates.run.failedCoreTitle' : 'updates.run.failedTitle')
     case 'done':
       return t('updates.run.doneTitle', { to })
@@ -111,7 +124,7 @@ const title = computed(() => {
   }
 })
 
-const HEAD_ICON: Record<string, IconName> = { failed: 'alert', blocked: 'info', done: 'check' }
+const HEAD_ICON: Record<string, IconName> = { failed: 'alert', blocked: 'info', done: 'check', restart: 'refresh', restarting: 'refresh' }
 const headTone = computed(() => (run.value?.step === 'failed' ? 'danger' : undefined))
 
 const methodText = (d: RunDialog) => (d.method && te(`updates.method.${d.method}`) ? t(`updates.method.${d.method}`) : t('updates.method.manual'))
@@ -151,6 +164,7 @@ const RETRY = ['update_download_failed', 'update_checksum_mismatch', 'update_sig
 const failureText = computed(() => {
   const f = failure.value
   if (!f) return ''
+  if (run.value?.restart && te(`updates.restart.failure.${f.code}`)) return t(`updates.restart.failure.${f.code}`)
   return te(`updates.failure.${f.code}`) ? t(`updates.failure.${f.code}`) : t('updates.failure.other', { code: f.code })
 })
 const canRetry = computed(() => Boolean(failure.value && RETRY.includes(failure.value.code)))
@@ -209,9 +223,9 @@ function openCores(): void {
               <dd data-testid="update-elevation" :data-elevation="run.elevation ?? 'none'">{{ elevationText(run) }}</dd>
             </dl>
             <p v-if="run.localCore" class="message" data-tone="warning" data-testid="update-local-core">
-              <Icon name="alert" /><span>{{ t(isCore ? 'updates.run.localCoreAlone' : 'updates.run.localCore') }}</span>
+              <Icon name="alert" /><span>{{ t(isCore ? 'updates.run.localCoreAlone' : run.method === 'terminal' ? 'updates.run.localCoreTerminal' : 'updates.run.localCore') }}</span>
             </p>
-            <p v-if="run.restarts" data-testid="update-restarts">{{ t('updates.run.restarts', { to: run.to }) }}</p>
+            <p v-if="run.restarts" data-testid="update-restarts">{{ run.method === 'terminal' ? t('updates.run.restartsTerminal') : t('updates.run.restarts', { to: run.to }) }}</p>
             <section v-if="run.mismatching?.length" class="update-mismatch" data-testid="update-mismatch-list" aria-labelledby="update-mismatch-title">
               <h3 id="update-mismatch-title">{{ t(mismatchAllKnown ? 'updates.run.mismatchTitle' : 'updates.run.mismatchMaybeTitle', { n: run.mismatching.length }) }}</h3>
               <p class="muted">{{ t(mismatchAllKnown ? 'updates.run.mismatchText' : 'updates.run.mismatchMaybeText', { to: run.to }) }}</p>
@@ -224,6 +238,16 @@ function openCores(): void {
               </ul>
             </section>
           </template>
+
+          <!-- The restart into the installed version: why, and what it does. -->
+          <template v-else-if="run.step === 'restart'">
+            <p data-testid="update-restart-installed">{{ t('updates.restart.installed', { from: run.from ?? '?', to: run.to ?? '?' }) }}</p>
+            <p data-testid="update-restart-tabs">{{ t('updates.restart.tabs') }}</p>
+            <p class="muted" data-testid="update-restart-core">{{ t('updates.restart.core') }}</p>
+          </template>
+          <div v-else-if="run.step === 'restarting'" role="status" data-testid="update-restarting" :data-phase="updates.progress?.phase === 'restarting' ? 'closing' : 'waiting'">
+            <p>{{ updates.progress?.phase === 'restarting' ? t('updates.restart.closing') : t('updates.restart.waiting', { to: run.to ?? '?' }) }}</p>
+          </div>
 
           <!-- Waiting for the window: the plan being read, or its answer to Update. -->
           <div v-else-if="run.step === 'loading' || run.step === 'starting'" role="status" data-testid="update-waiting">
@@ -288,10 +312,14 @@ function openCores(): void {
           <button type="button" class="btn" autofocus data-testid="update-cancel" @click="answerConfirm(false)">{{ t('updates.run.cancel') }}</button>
           <button type="button" class="btn btn-primary" data-testid="update-ok" @click="answerConfirm(true)"><Icon :name="run.method === 'terminal' ? 'terminal' : 'arrowUp'" />{{ okText }}</button>
         </template>
+        <template v-else-if="run.step === 'restart'">
+          <button type="button" class="btn" autofocus data-testid="update-cancel" @click="cancel">{{ t('updates.restart.cancel') }}</button>
+          <button type="button" class="btn btn-primary" data-testid="update-restart-ok" @click="restartWindow"><Icon name="refresh" />{{ t('updates.restart.ok') }}</button>
+        </template>
         <template v-else-if="run.step === 'loading' || run.step === 'starting'">
           <button type="button" class="btn" disabled data-testid="update-cancel">{{ t('updates.run.cancel') }}</button>
         </template>
-        <template v-else-if="run.step === 'running'">
+        <template v-else-if="run.step === 'running' || run.step === 'restarting'">
           <button type="button" class="btn" data-testid="update-hide" @click="cancel">{{ t('updates.run.hide') }}</button>
         </template>
         <template v-else-if="run.step === 'failed'">
@@ -319,6 +347,7 @@ function openCores(): void {
       <div id="update-command-text" class="stack">
         <p>{{ commandWhere }}</p>
         <CopyCommand :command="command.command" testid="update-command" />
+        <p v-if="command.core === null" data-testid="update-command-restarts">{{ t('updates.command.restarts') }}</p>
         <p v-if="commandUnlinked" class="muted" data-testid="update-command-relink">{{ t('updates.command.relink') }}</p>
       </div>
       <div class="actions">

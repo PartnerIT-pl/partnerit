@@ -29,7 +29,7 @@ import { app } from '../state'
 import CoreAddDialog from './CoreAddDialog.vue'
 import BrandLockup from './ui/BrandLockup.vue'
 import Icon from './ui/Icon.vue'
-import { coreActionable, openCoreUpdate, openWindowUpdate, refreshCore, updates, windowState } from '../update-state'
+import { coreActionable, openCoreUpdate, openWindowUpdate, refreshCore, restartVersion, updates, windowState } from '../update-state'
 
 const { t, te } = useI18n()
 /** The link failures a new pairing of a WSS core repairs. */
@@ -51,6 +51,8 @@ const repairable = computed(() => core.value?.transport === 'wss' && REPAIR.incl
 /** What the person can do about it, where the reason alone does not say. */
 const advice = computed(() => {
   const { code, update } = failed.value
+  // The window's newer version is installed already: a restart is what is left (job-ks9z).
+  if (code === 'version_mismatch' && update === 'window' && restartVersion()) return t('cores.failed.adviceRestart', { version: restartVersion() })
   if (code === 'version_mismatch' && update) return t(`cores.failed.adviceUpdate.${update}`)
   return te(`cores.failed.advice.${code}`) ? t(`cores.failed.advice.${code}`) : null
 })
@@ -72,7 +74,7 @@ watch(
   { immediate: true },
 )
 const corePart = computed(() => (core.value ? updates.cores[core.value.id] : undefined))
-const windowOutdated = computed(() => mismatch.value && windowState() === 'outdated')
+const windowOutdated = computed(() => mismatch.value && (windowState() === 'outdated' || restartVersion() !== null))
 const coreUpdatable = computed(() => mismatch.value && failed.value.update !== 'window' && coreActionable(core.value?.id) && corePart.value?.method !== 'manual')
 /** The update offered first and as the primary action: the side the core named as too old, else the window's. */
 const firstUpdate = computed<'window' | 'core' | null>(() => {
@@ -125,7 +127,7 @@ function openCores(): void {
       </div>
       <dl v-if="mismatch && updates.status" class="facts core-failed-facts" data-testid="core-failed-versions">
         <dt>{{ t('updates.failed.window') }}</dt>
-        <dd data-testid="core-failed-window-version">{{ updates.status.window.version }}<template v-if="windowOutdated"> · {{ t('updates.failed.newest', { latest: updates.status.latest }) }}</template></dd>
+        <dd data-testid="core-failed-window-version">{{ updates.status.window.version }}<template v-if="windowState() === 'outdated'"> · {{ t('updates.failed.newest', { latest: updates.status.latest }) }}</template></dd>
         <dt>{{ t('updates.failed.core') }}</dt>
         <dd data-testid="core-failed-core-version">{{ corePart?.version ?? t('updates.failed.unknownVersion') }}</dd>
       </dl>
@@ -142,7 +144,7 @@ function openCores(): void {
           <Icon name="arrowUp" />{{ t('updates.failed.updateCore') }}
         </button>
         <button v-if="windowOutdated" type="button" :class="['btn', firstUpdate === 'window' ? 'btn-primary' : '']" aria-haspopup="dialog" data-testid="core-failed-update-window" @click="openWindowUpdate">
-          <Icon name="arrowUp" />{{ t('updates.failed.updateWindow', { latest: updates.status?.latest }) }}
+          <Icon :name="restartVersion() ? 'refresh' : 'arrowUp'" />{{ restartVersion() ? t('updates.restart.window', { version: restartVersion() }) : t('updates.failed.updateWindow', { latest: updates.status?.latest }) }}
         </button>
         <button v-if="coreUpdatable && firstUpdate !== 'core'" type="button" class="btn" aria-haspopup="dialog" data-testid="core-failed-update-core" @click="openCoreUpdate(corePart!)">
           <Icon name="arrowUp" />{{ t('updates.failed.updateCore') }}

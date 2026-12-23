@@ -49,6 +49,7 @@ expect('the server\'s own text', endWords('server_ended', 'ended by the server: 
 expect('a failure keeps its text', endWords('failed', 'protocol error: bad tag'), { sentence: true, why: { text: 'protocol error: bad tag' } })
 expect('an end from this window', endWords('client_disconnected', 'disconnected by the client'), { sentence: true, why: null })
 expect('a taken session', endWords('taken_over', 'another connection took over the session'), { sentence: true, why: null })
+expect('a view with an unreadable message', endWords('view_message_invalid', 'the core sent a message of the view that is not valid JSON'), { sentence: true, why: null })
 expect('no reason at all', endWords(null, ''), { sentence: true, why: null })
 expect('a reason without a code', endWords(null, 'x'), { sentence: false, why: { text: 'x' } })
 for (const l of ['en', 'pl']) for (const [, , , why] of ENDS) if (why && !catalogue(l).desktop.why[why.key]) wrong.push(`${l}: desktop.why.${why.key} is missing`)
