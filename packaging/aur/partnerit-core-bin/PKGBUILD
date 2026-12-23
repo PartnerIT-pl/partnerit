@@ -12,8 +12,8 @@ pkgdesc='PartnerIT core: pseudo-terminals, services and the link to the PartnerI
 arch=('x86_64' 'aarch64')
 url='https://github.com/PartnerIT-pl/partnerit'
 license=('AGPL-3.0-only')
-depends=('glibc')
-optdepends=('tigervnc: display sessions for programs with a graphical interface (Xvnc)' 'xorg-xrandr: sizes a display session to its programs' 'polkit: lets the front listener start the core of an account')
+depends=('glibc' 'pam')
+optdepends=('tigervnc: display sessions for programs with a graphical interface (Xvnc)' 'xorg-xrandr: sizes a display session to its programs' 'polkit: the front listener needs it to check an account and to start its core')
 backup=('etc/partnerit-core/core.toml')
 # Restarts the running cores on an upgrade (post_upgrade); scripts/aur.sh puts the file next to this one.
 install=partnerit-core.install
@@ -39,5 +39,8 @@ package() {
   # The files of the .deb as they are (see packaging/arch/partnerit-core/PKGBUILD).
   cp -r --no-preserve=ownership root/usr "$pkgdir/usr"
   [ ! -d root/etc ] || cp -r --no-preserve=ownership root/etc "$pkgdir/etc"
+  # The account phase of the cores the front listener starts: Arch's stack in place of Debian's.
+  sed -i 's/^@include common-account$/account  include   system-login/' "$pkgdir/usr/lib/pam.d/partnerit-core"
+  grep -q '^account  include   system-login$' "$pkgdir/usr/lib/pam.d/partnerit-core"
   install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

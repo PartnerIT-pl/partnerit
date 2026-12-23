@@ -5,15 +5,18 @@
 # One core runs per account: when a core of the account already runs (started over SSH or by the window), this one
 # finds the account's lock taken and ends at once (the unit then shows as failed, with "a core already runs here" in
 # its journal), and the running core, which links itself to the front, gets the connection.
+# systemd runs PAM's account phase first (PAMName=): an expired account, or one PAM refuses for another reason, gets no
+# core, and the unit fails with 224/PAM.
 
 [Unit]
 Description=PartnerIT core of %i (started on demand by the front listener)
 Documentation=https://github.com/PartnerIT-pl/partnerit
-After=network-online.target
+After=network-online.target systemd-user-sessions.service
 
 [Service]
 Type=exec
 User=%i
+PAMName=partnerit-core
 WorkingDirectory=~
 ExecStart=/usr/bin/partnerit-core serve
 # The core ends every program it started when it is asked to stop; what is left after that is killed.

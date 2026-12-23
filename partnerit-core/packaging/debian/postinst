@@ -11,6 +11,9 @@ if [ "$1" = configure ]; then
     if command -v systemd-sysusers >/dev/null 2>&1; then
         systemd-sysusers partnerit-core-front.conf || echo "partnerit-core: the user partnerit-front could not be created; run systemd-sysusers before enabling the front listener" >&2
     fi
+    if [ ! -e /etc/pam.d/common-account ] && [ ! -e /etc/pam.d/partnerit-core ]; then
+        echo "partnerit-core: this system has no PAM file common-account; before you enable the front listener, copy /usr/lib/pam.d/partnerit-core to /etc/pam.d/partnerit-core and name the account stack of this system there" >&2
+    fi
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload >/dev/null 2>&1 || true
     fi

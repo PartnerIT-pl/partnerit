@@ -1,0 +1,20 @@
+# Whether the system lets the account %i log in now. The front listener (partnerit-core-front.service) starts this unit
+# before it hands a connection to the account's core, also when that core already runs: systemd runs PAM's account phase
+# for it (PAMName=, /usr/lib/pam.d/partnerit-core), and the unit fails with 224/PAM when PAM refuses the account. The
+# front's own user may not read the expiry of an account. Nothing else runs here, and nothing enables the unit.
+
+[Unit]
+Description=PartnerIT login check of %i
+Documentation=https://github.com/PartnerIT-pl/partnerit
+After=systemd-user-sessions.service
+# Asked for every few connections of the account; the front limits how often.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=%i
+PAMName=partnerit-core
+ExecStart=/usr/bin/true
+TimeoutStartSec=10
+# Refusals stay in the journal, the start and end of every check do not.
+LogLevelMax=notice

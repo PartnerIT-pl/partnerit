@@ -6,7 +6,9 @@
 # It reads the server name of each TLS ClientHello without consuming it and hands the untouched connection to the
 # account's core over /run/partnerit-core-front/handoff.sock; it sees no plaintext and holds no key. When the account's
 # core is not running it starts partnerit-core@<account>.service (allowed by the package's polkit rule,
-# /usr/share/polkit-1/rules.d/50-partnerit-core-front.rules). Keep the port behind the VPN: it is reachable before
+# /usr/share/polkit-1/rules.d/50-partnerit-core-front.rules). Before every hand-over it starts
+# partnerit-core-account@<account>.service the same way, which asks PAM whether the account may log in; without polkit
+# the front can do neither and serves nobody. Keep the port behind the VPN: it is reachable before
 # authentication.
 
 [Unit]

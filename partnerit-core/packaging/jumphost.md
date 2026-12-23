@@ -13,8 +13,9 @@ enables and starts nothing: no service runs after the installation.
 - `/etc/partnerit-core/core.toml`: the system configuration. SSH links are on and WSS links are off.
 - `/etc/needrestart/conf.d/partnerit-core.conf`: keeps `needrestart` (Debian, Ubuntu) from restarting the cores inside
   the package operation (see "Upgrading").
-- `partnerit-core-front.service`, `partnerit-core@.service`, a polkit rule and a `sysusers.d` file for the front
-  listener (see below). They are installed disabled.
+- `partnerit-core-front.service`, `partnerit-core@.service`, `partnerit-core-account@.service`, a polkit rule and a
+  `sysusers.d` file for the front listener (see below). They are installed disabled.
+- `/usr/lib/pam.d/partnerit-core`: the PAM service that decides whether an account may have a core started for it.
 
 ## Starting a core
 
@@ -66,7 +67,32 @@ WSS is off. To accept links from windows over WSS, the administrator does all th
 3. runs `systemctl enable --now partnerit-core-front.service`.
 
 The listener is reachable before authentication: keep its port (`[::]:7443` by default) behind the VPN, or leave it
-disabled and use SSH.
+disabled and use SSH. It starts the units below through systemd, which polkit allows it: polkit has to be installed and
+running.
+
+### Which accounts get a core
+
+The listener hands a connection only to an account of the group that may log in now. It asks before
+every hand-over (an answer counts for ten seconds), also when the account's core already runs, by starting
+`partnerit-core-account@<account>.service`, which runs PAM's account phase; `partnerit-core@<account>.service` runs the same phase before it starts a core. Refused are:
+
+- an expired account (`usermod --expiredate`, `chage -E`);
+- an account whose shell is `nologin` or `false`;
+- every account while `/etc/nologin` or `/run/nologin` exists;
+- an account that a rule of the PAM service refuses.
+
+When the check cannot run, nobody is served. A refusal and a failed check are in the listener's journal
+(`journalctl -u partnerit-core-front`); PAM's reason is in the journal of the account's check unit.
+
+A locked password (`passwd -l`, `usermod -L`) does not refuse an account, as it does not refuse a login with an SSH key.
+To take an operator's access away, let the account expire or remove it from the group, and end its core
+(`systemctl stop partnerit-core@<account>.service`; for a core started outside systemd, `partnerit-core stop` as that
+account): links that are open already go on until the core ends. To take away one window only, revoke its key
+(`partnerit-core windows revoke <key>`): the core cuts that window's link within seconds.
+
+The PAM service uses the system's own account stack (`common-account` on Debian and Ubuntu, `password-auth` on Fedora and
+RHEL, `system-login` on Arch). Rules that only `sshd` has, such as `pam_access`, do not apply to it. To add one, copy the
+file to `/etc/pam.d/partnerit-core`, which goes before the package's file, and edit the copy.
 
 ### Limits
 

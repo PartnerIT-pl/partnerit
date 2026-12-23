@@ -2,7 +2,7 @@
 #
 # Repackages the core's release .deb (cargo-deb, scripts/release.sh) into a .pkg.tar.zst: nothing is compiled here.
 # scripts/arch.sh runs makepkg on this file in an archlinux container; it sets PARTNERIT_PKGVER and puts the .deb and the
-# LICENSE next to this file. It installs exactly what the .deb holds: /usr/bin/partnerit-core (the one program: askpass and the agents' bridges are its modes), the pinned
+# LICENSE next to this file. It installs what the .deb holds (only the PAM file names Arch's account stack): /usr/bin/partnerit-core (the one program: askpass and the agents' bridges are its modes), the pinned
 # bd below /usr/lib/partnerit-core, the system configuration /etc/partnerit-core/core.toml (kept on upgrade), the jumphost
 # notes, and the front listener's units, polkit rule and sysusers file (not enabled). The window's package needs this
 # package and carries no core of its own.
@@ -14,8 +14,8 @@ pkgdesc='PartnerIT core: pseudo-terminals, services and the link to the PartnerI
 arch=('x86_64' 'aarch64')
 url='https://github.com/PartnerIT-pl/partnerit'
 license=('AGPL-3.0-only')
-depends=('glibc')
-optdepends=('tigervnc: display sessions for programs with a graphical interface (Xvnc)' 'xorg-xrandr: sizes a display session to its programs' 'polkit: lets the front listener start the core of an account')
+depends=('glibc' 'pam')
+optdepends=('tigervnc: display sessions for programs with a graphical interface (Xvnc)' 'xorg-xrandr: sizes a display session to its programs' 'polkit: the front listener needs it to check an account and to start its core')
 backup=('etc/partnerit-core/core.toml' 'etc/needrestart/conf.d/partnerit-core.conf')
 # Restarts the running cores on an upgrade (post_upgrade).
 install=partnerit-core.install
@@ -42,5 +42,8 @@ package() {
   # or started.
   cp -r --no-preserve=ownership root/usr "$pkgdir/usr"
   [ ! -d root/etc ] || cp -r --no-preserve=ownership root/etc "$pkgdir/etc"
+  # The account phase of the cores the front listener starts: Arch's stack in place of Debian's.
+  sed -i 's/^@include common-account$/account  include   system-login/' "$pkgdir/usr/lib/pam.d/partnerit-core"
+  grep -q '^account  include   system-login$' "$pkgdir/usr/lib/pam.d/partnerit-core"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

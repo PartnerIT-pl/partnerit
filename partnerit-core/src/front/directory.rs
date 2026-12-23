@@ -1,6 +1,12 @@
 //! Which accounts the front serves: the account named by the server name `<account>.<jumphost>`, when it exists, is not
-//! root, and belongs to the group the administrator allows (`group` in the `[front]` section of the system file), as
-//! its primary group or as a member.
+//! root, has a login shell, and belongs to the group the administrator allows (`group` in the `[front]` section of the
+//! system file), as its primary group or as a member.
+//!
+//! Before each hand-over the front also asks whether the system lets the account log in now
+//! ([`Directory::may_log_in`]): an expired account and one the PAM account phase refuses get no core, also when their
+//! core already runs. The front's own user may not read the account's expiry (`/etc/shadow`), so systemd asks PAM for
+//! it: the unit `partnerit-core-account@<account>.service` runs `true` as the account behind the same PAM service as
+//! the account's core.
 
 use std::ffi::{CStr, CString};
 use std::io;
@@ -23,6 +29,10 @@ pub trait Directory: Send + Sync {
 
     /// Whether the front serves an account with this uid: its core may link itself to the front.
     fn serves_uid(&self, uid: u32) -> bool;
+
+    /// Whether the system lets `account` log in now. It may take a few seconds. An error means that it could not be
+    /// asked; the front then hands nothing over.
+    fn may_log_in(&self, account: &str) -> io::Result<bool>;
 }
 
 /// The account a server name names: its first label, when the name has at least two labels and that label could be an
@@ -57,6 +67,7 @@ impl Group {
     fn serves(&self, account: &Entry) -> bool {
         // root is never served: its core would be the machine's.
         account.uid != 0
+            && logs_in(&account.shell)
             && matches!(group(&self.name), Ok(Some((gid, members))) if gid == account.gid || members.contains(&account.name))
     }
 }
@@ -73,6 +84,28 @@ impl Directory for Group {
     fn serves_uid(&self, uid: u32) -> bool {
         matches!(entry(Who::Uid(uid)), Ok(Some(e)) if self.serves(&e))
     }
+
+    fn may_log_in(&self, account: &str) -> io::Result<bool> {
+        let unit = format!("partnerit-core-account@{account}.service");
+        let Err(failed) = systemctl(&["start", "--no-ask-password", &unit]) else { return Ok(true) };
+        let status = systemctl(&["show", "--property=ExecMainStatus", "--value", &unit])?;
+        if refused(status.trim()) {
+            return Ok(false);
+        }
+        Err(failed)
+    }
+}
+
+/// Whether the exit status of `partnerit-core-account@.service` means that the account may not log in: 224 (`PAM`) is
+/// PAM's refusal and 217 (`USER`) an account that is gone (systemd.exec(5), "Process Exit Codes").
+fn refused(status: &str) -> bool {
+    matches!(status, "224" | "217")
+}
+
+/// Whether an account with this login shell can log in at all. `nologin` and `false` are how administrators close an
+/// account to people; over SSH they stop `partnerit-core stdio` too. An empty shell is `/bin/sh` (passwd(5)).
+fn logs_in(shell: &str) -> bool {
+    !matches!(shell.rsplit('/').next(), Some("nologin" | "false"))
 }
 
 /// Where `systemctl` may be. Fixed places, not the front's `PATH`.
@@ -94,6 +127,7 @@ struct Entry {
     name: String,
     uid: u32,
     gid: u32,
+    shell: String,
 }
 
 enum Who<'a> {
@@ -129,7 +163,7 @@ fn entry(who: Who<'_>) -> io::Result<Option<Entry>> {
         // SAFETY: the call succeeded, so the entry's strings are NUL-terminated and lie in `buf`.
         unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
     };
-    Ok(Some(Entry { name: text(pwd.pw_name), uid: pwd.pw_uid, gid: pwd.pw_gid }))
+    Ok(Some(Entry { name: text(pwd.pw_name), uid: pwd.pw_uid, gid: pwd.pw_gid, shell: text(pwd.pw_shell) }))
 }
 
 /// The gid and the member names of the group `name`.
@@ -190,6 +224,24 @@ mod tests {
         assert!(Group::new("no-such-group-partnerit").is_err());
         assert!(!g.serves_uid(0));
         assert!(!g.serves_uid(u32::MAX - 7), "nobody has this uid");
+    }
+
+    #[test]
+    fn an_account_without_a_login_shell_is_not_served() {
+        for shell in ["/usr/sbin/nologin", "/sbin/nologin", "/bin/false", "/usr/bin/false"] {
+            assert!(!logs_in(shell), "{shell}");
+        }
+        for shell in ["/bin/bash", "/usr/bin/fish", ""] {
+            assert!(logs_in(shell), "{shell}");
+        }
+    }
+
+    #[test]
+    fn only_a_refusal_by_the_system_counts_as_one() {
+        assert!(refused("224") && refused("217"));
+        for other in ["0", "1", "203", ""] {
+            assert!(!refused(other), "{other}");
+        }
     }
 
     #[test]

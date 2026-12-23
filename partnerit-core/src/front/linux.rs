@@ -9,7 +9,9 @@
 //! 3. serves only accounts of the group the administrator allows (`group` in the system file's `[front]` section;
 //!    [`super::directory`]); an unknown account and one that is not allowed get the same answer, a TLS `unrecognized_name`
 //!    alert;
-//! 4. counts the source and the account against the account's limits, and hands the untouched connection to the account's core over the hand-off socket ([`super::handoff`]); when no core of
+//! 4. counts the source and the account against the account's limits, and asks whether the system lets the account log in
+//!    now ([`Directory::may_log_in`]); an account that is expired or refused by PAM gets the answer of step 3;
+//! 5. hands the untouched connection to the account's core over the hand-off socket ([`super::handoff`]); when no core of
 //!    the account is connected, it asks for one ([`Starter`]: the template unit `partnerit-core@<account>.service`, which
 //!    the front may start through the package's polkit rule) and holds the connection until that core connects or
 //!    [`Config::core_time_limit`] passes.
@@ -63,6 +65,10 @@ pub struct Config {
     pub core_time_limit: Duration,
     /// How long a linked core may take to accept one connection.
     pub hand_time_limit: Duration,
+    /// How long the front waits for the system's answer whether an account may log in.
+    pub login_time_limit: Duration,
+    /// How long such an answer is used for the account's next connections.
+    pub login_answer_lasts: Duration,
 }
 
 impl Config {
@@ -74,6 +80,8 @@ impl Config {
             hello_time_limit: Duration::from_secs(5),
             core_time_limit: Duration::from_secs(30),
             hand_time_limit: Duration::from_secs(3),
+            login_time_limit: Duration::from_secs(15),
+            login_answer_lasts: Duration::from_secs(10),
         }
     }
 }
@@ -115,6 +123,10 @@ pub enum Refusal {
     UnknownAccount(String),
     NotAllowed(String),
     AccountLimit(String),
+    /// The system does not let the account log in: it is expired, or PAM's account phase refuses it.
+    NoLogin(String),
+    /// The system could not be asked whether the account may log in.
+    LoginUnknown(String),
     /// The account's core is linked and took the connection neither at once nor within the time limit.
     CoreBusy(String),
     /// The account's core did not connect within the time limit (or could not be asked for).
@@ -133,6 +145,8 @@ impl std::fmt::Display for Refusal {
             Refusal::UnknownAccount(a) => write!(f, "no account {a:?}"),
             Refusal::NotAllowed(a) => write!(f, "the account {a:?} is not in the front's group"),
             Refusal::AccountLimit(a) => write!(f, "the account {a:?} is over its limit"),
+            Refusal::NoLogin(a) => write!(f, "the system does not let the account {a:?} log in"),
+            Refusal::LoginUnknown(a) => write!(f, "whether the account {a:?} may log in is not known"),
             Refusal::CoreBusy(a) => write!(f, "the core of {a:?} takes no connections"),
             Refusal::NoCore(a) => write!(f, "the core of {a:?} did not connect"),
         }
@@ -168,12 +182,17 @@ impl Drop for LinkPlace {
     }
 }
 
+/// The system's last answer whether an account may log in, and when it came. The lock of one account is held while the
+/// system is asked, so the account's connections ask once together.
+type LoginAnswer = Arc<tokio::sync::Mutex<Option<(Instant, bool)>>>;
+
 struct Shared {
     config: Config,
     directory: Arc<dyn Directory>,
     starter: Arc<dyn Starter>,
     counters: Counters,
     cores: Mutex<Cores>,
+    logins: Mutex<HashMap<u32, LoginAnswer>>,
     /// Counts registrations, so a waiting connection wakes when a core connects.
     registered: watch::Sender<u64>,
     observer: Option<mpsc::UnboundedSender<Outcome>>,
@@ -197,6 +216,7 @@ impl Front {
             directory,
             starter,
             cores: Mutex::new(Cores::default()),
+            logins: Mutex::new(HashMap::new()),
             registered: watch::channel(0).0,
             observer: None,
         });
@@ -321,6 +341,29 @@ impl Shared {
         Some(LinkPlace { uid, shared: self.clone() })
     }
 
+    /// Whether the system lets `account` log in, asked at most once per [`Config::login_answer_lasts`].
+    async fn may_log_in(&self, uid: u32, account: &str) -> io::Result<bool> {
+        let answer = self.logins.lock().unwrap_or_else(|p| p.into_inner()).entry(uid).or_default().clone();
+        let asked = async {
+            let mut answer = answer.lock_owned().await;
+            if let Some((at, may)) = *answer {
+                if at.elapsed() < self.config.login_answer_lasts {
+                    return Ok(may);
+                }
+            }
+            let (directory, account) = (self.directory.clone(), account.to_string());
+            // The lock goes along: when this connection gives up waiting, the next one waits for the same answer.
+            tokio::task::spawn_blocking(move || {
+                let may = directory.may_log_in(&account)?;
+                *answer = Some((Instant::now(), may));
+                Ok(may)
+            })
+            .await
+            .map_err(io::Error::other)?
+        };
+        tokio::time::timeout(self.config.login_time_limit, asked).await.unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "no answer in time")))
+    }
+
     /// Asks for the core of `account`, at most once per core time limit.
     async fn ask_for_core(self: &Arc<Self>, uid: u32, account: &str) -> io::Result<()> {
         {
@@ -388,6 +431,18 @@ async fn connection(shared: Arc<Shared>, stream: TcpStream, source: IpAddr) {
         close(stream, peeked, &[]).await;
         return shared.outcome(refuse(Refusal::AccountLimit(account)));
     };
+    match shared.may_log_in(uid, &account).await {
+        Ok(true) => {}
+        Ok(false) => {
+            close(stream, peeked, &UNRECOGNIZED_NAME).await;
+            return shared.outcome(refuse(Refusal::NoLogin(account)));
+        }
+        Err(e) => {
+            partnerit_pty::log(&format!("the system could not be asked whether {account} may log in: {e}"));
+            close(stream, peeked, &[]).await;
+            return shared.outcome(refuse(Refusal::LoginUnknown(account)));
+        }
+    }
     let deadline = Instant::now() + shared.config.core_time_limit;
     let mut registered = shared.registered.subscribe();
     loop {

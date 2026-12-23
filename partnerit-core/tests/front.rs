@@ -10,7 +10,7 @@ use partnerit_core::front::{Config, Front, Outcome, Refusal, Starter};
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -23,6 +23,14 @@ use tokio::sync::mpsc;
 struct Accounts {
     /// The front does not serve the test's uid any more.
     not_served: AtomicBool,
+    /// The system does not let `operator` log in.
+    expired: AtomicBool,
+    /// The system cannot be asked about `operator`.
+    unanswered: AtomicBool,
+    /// How long the system takes to answer for `second`, in milliseconds.
+    slow_second: AtomicU64,
+    /// How many times the system was asked.
+    asked: AtomicUsize,
 }
 
 impl Directory for Accounts {
@@ -37,6 +45,18 @@ impl Directory for Accounts {
 
     fn serves_uid(&self, asked: u32) -> bool {
         asked == uid() && !self.not_served.load(SeqCst)
+    }
+
+    fn may_log_in(&self, account: &str) -> io::Result<bool> {
+        self.asked.fetch_add(1, SeqCst);
+        if account == "second" {
+            std::thread::sleep(Duration::from_millis(self.slow_second.load(SeqCst)));
+            return Ok(true);
+        }
+        if self.unanswered.load(SeqCst) {
+            return Err(io::Error::other("no answer"));
+        }
+        Ok(!self.expired.load(SeqCst))
     }
 }
 
@@ -373,6 +393,55 @@ async fn a_core_that_takes_nothing_costs_only_its_own_account_and_keeps_its_link
     let _again = from("127.0.0.1", &bed, "operator").await;
     assert!(matches!(bed.outcome().await, Outcome::Handed { .. }));
     assert!(tokio::time::timeout(Duration::from_secs(5), core.next()).await.unwrap().unwrap().is_some());
+}
+
+#[tokio::test]
+async fn an_account_that_may_not_log_in_gets_no_core_although_its_core_runs() {
+    let mut bed = bed(|c| c.login_answer_lasts = Duration::from_millis(200)).await;
+    let core = bed.core().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    bed.accounts.expired.store(true, SeqCst);
+    for _ in 0..2 {
+        let mut client = from("127.0.0.1", &bed, "operator").await;
+        assert_eq!(read_to_end(&mut client).await, UNRECOGNIZED_NAME);
+        assert!(matches!(bed.outcome().await, Outcome::Refused { why: Refusal::NoLogin(a), .. } if a == "operator"));
+    }
+    assert!(bed.asked.0.lock().unwrap().is_empty(), "no core is started for it either");
+    assert!(tokio::time::timeout(Duration::from_millis(100), core.next()).await.is_err(), "its core got nothing");
+
+    // Without an answer nothing is handed over.
+    bed.accounts.unanswered.store(true, SeqCst);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let mut client = from("127.0.0.1", &bed, "operator").await;
+    assert!(read_to_end(&mut client).await.is_empty());
+    assert!(matches!(bed.outcome().await, Outcome::Refused { why: Refusal::LoginUnknown(_), .. }));
+
+    bed.accounts.unanswered.store(false, SeqCst);
+    bed.accounts.expired.store(false, SeqCst);
+    let before = bed.accounts.asked.load(SeqCst);
+    for _ in 0..3 {
+        let _client = from("127.0.0.1", &bed, "operator").await;
+        assert!(matches!(bed.outcome().await, Outcome::Handed { .. }));
+    }
+    assert_eq!(bed.accounts.asked.load(SeqCst), before + 1, "an answer serves the connections that follow it closely");
+}
+
+#[tokio::test]
+async fn a_slow_answer_about_one_account_does_not_hold_up_another() {
+    let mut bed = bed(|c| c.login_time_limit = Duration::from_millis(700)).await;
+    let _core = bed.core().await;
+    bed.accounts.slow_second.store(3000, SeqCst);
+    let mut waiting = Vec::new();
+    for _ in 0..5 {
+        waiting.push(from("127.0.0.2", &bed, "second").await);
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let _client = from("127.0.0.1", &bed, "operator").await;
+    assert!(matches!(bed.outcome().await, Outcome::Handed { account, .. } if account == "operator"));
+    for _ in 0..5 {
+        assert!(matches!(bed.outcome().await, Outcome::Refused { why: Refusal::LoginUnknown(a), .. } if a == "second"));
+    }
+    assert_eq!(bed.accounts.asked.load(SeqCst), 2, "the five connections asked once together");
 }
 
 #[tokio::test]

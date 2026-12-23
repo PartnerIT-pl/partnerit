@@ -176,25 +176,30 @@ with its own cookie and no TCP port, read by the core's VNC client and opened by
 `PARTNERIT_CORE_DISPLAY=0` or `display = false` in a `core.toml`) switches display sessions off; without `Xvnc`
 installed they are refused with the package to install.
 
-`partnerit-core front [--listen <address>] [--system-config <file>] [--handoff <socket>]` is the front listener (Linux),
-run by `partnerit-core-front.service` as the user `partnerit-front`; the package installs it disabled, with the template
-unit `partnerit-core@.service`, the polkit rule `50-partnerit-core-front.rules` (its user may start that template unit
-and nothing else) and `sysusers.d/partnerit-core-front.conf` (the files are in `packaging/`). It needs `group` in the
-system file's `[front]` section and refuses to start without it. It peeks at the TLS ClientHello (`MSG_PEEK`; a hello
-split into at most four records, 16 KiB at most, within 5 s), routes by the first label of the server name, and passes
-the connection's descriptor with `SCM_RIGHTS` over its `SOCK_SEQPACKET` socket `/run/partnerit-core-front/handoff.sock`
-to the core whose peer credentials are that account's. The account's core (not a core with `--state-dir`) links itself
-to that socket, again every 5 s while it is not there, after checking that the front's user owns the socket and that
-its directory is writable by its owner alone. A core has 3 s to take a
-connection; when it does not, that connection is closed, the core keeps its link and the other accounts are served
-meanwhile. The limits: 60 connections per source (an IPv6 source is its /64), 30 per source and account and 600 per
-account a minute; at one time 16 per source, 8 per source and account, 128 per account and 1024 in all may wait for
-their core. A core whose `wss` switch is set serves what it is handed (`src/wss.rs`,
+`partnerit-core front [--listen <address>] [--system-config <file>] [--handoff <socket>]` is the front listener
+(Linux), run by `partnerit-core-front.service` as the user `partnerit-front`; the package installs it disabled, with
+the template unit `partnerit-core@.service`, the account check `partnerit-core-account@.service` with its PAM service
+`/usr/lib/pam.d/partnerit-core`, the polkit rule `50-partnerit-core-front.rules` (its user may start those two template
+units and nothing else) and `sysusers.d/partnerit-core-front.conf` (the files are in `packaging/`). It needs `group` in
+the system file's `[front]` section and refuses to start without it. It peeks at the TLS ClientHello (`MSG_PEEK`; a
+hello split into at most four records, 16 KiB at most, within 5 s), routes by the first label of the server name, and
+passes the connection's descriptor with `SCM_RIGHTS` over its `SOCK_SEQPACKET` socket
+`/run/partnerit-core-front/handoff.sock` to the core whose peer credentials are that account's. The account's core (not
+a core with `--state-dir`) links itself to that socket, again every 5 s while it is not there, after checking that the
+front's user owns the socket and that its directory is writable by its owner alone. Before each hand-over the front
+asks PAM's account phase, through the check unit, whether the account may log in (an answer counts for ten seconds),
+also when its core already runs: an expired account, one without a login shell or one PAM refuses gets no core
+([`packaging/jumphost.md`](packaging/jumphost.md) has the details). On Windows an account that is disabled or expired
+gets none. A core has 3 s to take a connection; when it does not, that connection is closed, the core keeps its link
+and the other accounts are served meanwhile. The limits: 60 connections per source (an IPv6 source is its /64), 30 per
+source and account and 600 per account a minute; at one time 16 per source, 8 per source and account, 128 per account
+and 1024 in all may wait for their core. A core whose `wss` switch is set serves what it is handed (`src/wss.rs`,
 `partnerit_link::wss`): TLS 1.3 with its own certificate authority (made at its first start with the switch set, in
 `<data>/wss/authority.pem` and `authority.key`, 0600) or the `tls_cert`/`tls_key` chain, a WebSocket on
-`/partnerit-link`, and the link's handshake with the window key bound to the TLS exporter value (with
-`behind_proxy`, to the authority the window pinned). A window pairs over it with a code from `partnerit-core pair`, and the core sends its authority with
-its proof of the code. With the switch off the core closes a handed connection before TLS and logs why.
+`/partnerit-link`, and the link's handshake with the window key bound to the TLS exporter value (with `behind_proxy`,
+to the authority the window pinned). A window pairs over it with a code from `partnerit-core pair`, and the core sends
+its authority with its proof of the code. With the switch off the core closes a handed connection before TLS and logs
+why.
 
 Status: `serve`, `start`, `stop`, `pair`, `windows` and `config show` work on Linux in the standalone mode and in the
 server mode; `stdio` carries a link over SSH (the window runs `ssh -T <account>@<jumphost> partnerit-core stdio`) and a

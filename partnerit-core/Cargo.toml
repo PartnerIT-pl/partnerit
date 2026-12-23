@@ -116,7 +116,8 @@ copyright = "PartnerIT"
 section = "admin"
 priority = "optional"
 extended-description = "The PartnerIT core: it owns pseudo-terminals, runs the services (SSH, RDP, VNC and web sessions, agents, the approval gate, the audit log) and serves the link to a PartnerIT window. The PartnerIT window needs this package; install it alone on a jump host, where windows start the core over SSH (partnerit-core stdio). No service is enabled."
-depends = "libc6"
+# Without PAM's library systemd starts no core for the front (PAMName= in the units); common-account is libpam-runtime's.
+depends = "libc6, libpam-runtime"
 # Display sessions for programs with a graphical interface run TigerVNC's Xvnc; without it they are refused with the
 # reason. The core sizes a display to its programs with xrandr (x11-xserver-utils). The front listener starts an
 # account's core through polkit.
@@ -138,6 +139,9 @@ assets = [
     ["../THIRD_PARTY_NOTICES", "usr/share/doc/partnerit-core/THIRD_PARTY_NOTICES", "644"],
     ["packaging/partnerit-core-front.service", "usr/lib/systemd/system/", "644"],
     ["packaging/partnerit-core@.service", "usr/lib/systemd/system/", "644"],
+    ["packaging/partnerit-core-account@.service", "usr/lib/systemd/system/", "644"],
+    # Debian's account stack; the .rpm carries Fedora's and the Arch packages put Arch's in its place.
+    ["packaging/pam/debian", "usr/lib/pam.d/partnerit-core", "644"],
     ["packaging/partnerit-core-front.rules", "usr/share/polkit-1/rules.d/50-partnerit-core-front.rules", "644"],
     ["packaging/partnerit-core-front.sysusers", "usr/lib/sysusers.d/partnerit-core-front.conf", "644"],
 ]
@@ -152,7 +156,8 @@ auto-req = "no"
 # The front listener's user; its units stay disabled. On an upgrade ($1 is 2 or more; 1 is a first install) the running cores
 # are restarted once the package manager has ended, so that they run the new version (owner's decision, 2026-12-15: after
 # an upgrade the window got version_mismatch from the old core that kept running; see packaging/restart-cores.sh).
-post_install_script = "systemd-sysusers partnerit-core-front.conf || :; [ -d /run/systemd/system ] && systemctl daemon-reload || :; if [ \"$1\" -ge 2 ] 2>/dev/null && [ -x /usr/lib/partnerit-core/restart-cores ]; then /usr/lib/partnerit-core/restart-cores || :; fi"
+# A system without Fedora's account stack gets a note: there the front would serve nobody.
+post_install_script = "[ -e /etc/pam.d/password-auth ] || [ -e /etc/pam.d/partnerit-core ] || echo 'partnerit-core: this system has no PAM service password-auth; before you enable the front listener, copy /usr/lib/pam.d/partnerit-core to /etc/pam.d/partnerit-core and name the account stack of this system there' >&2; systemd-sysusers partnerit-core-front.conf || :; [ -d /run/systemd/system ] && systemctl daemon-reload || :; if [ \"$1\" -ge 2 ] 2>/dev/null && [ -x /usr/lib/partnerit-core/restart-cores ]; then /usr/lib/partnerit-core/restart-cores || :; fi"
 assets = [
     { source = "target/release/partnerit-core", dest = "/usr/bin/partnerit-core", mode = "755" },
     { source = "target/release/bd-stage/**/bd", dest = "/usr/lib/partnerit-core/sidecars/", mode = "755" },
@@ -164,12 +169,16 @@ assets = [
     { source = "../THIRD_PARTY_NOTICES", dest = "/usr/share/doc/partnerit-core/THIRD_PARTY_NOTICES", mode = "644", doc = true },
     { source = "packaging/partnerit-core-front.service", dest = "/usr/lib/systemd/system/partnerit-core-front.service", mode = "644" },
     { source = "packaging/partnerit-core@.service", dest = "/usr/lib/systemd/system/partnerit-core@.service", mode = "644" },
+    { source = "packaging/partnerit-core-account@.service", dest = "/usr/lib/systemd/system/partnerit-core-account@.service", mode = "644" },
+    { source = "packaging/pam/fedora", dest = "/usr/lib/pam.d/partnerit-core", mode = "644" },
     { source = "packaging/partnerit-core-front.rules", dest = "/usr/share/polkit-1/rules.d/50-partnerit-core-front.rules", mode = "644" },
     { source = "packaging/partnerit-core-front.sysusers", dest = "/usr/lib/sysusers.d/partnerit-core-front.conf", mode = "644" },
 ]
 
 [package.metadata.generate-rpm.requires]
 glibc = "*"
+# The account phase of PAM for the cores the front starts (PAMName= in the units).
+pam = "*"
 
 # Display sessions for programs with a graphical interface run TigerVNC's Xvnc (the deb recommends the same); without
 # it they are refused with the reason.

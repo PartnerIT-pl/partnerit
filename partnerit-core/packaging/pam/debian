@@ -1,0 +1,11 @@
+#%PAM-1.0
+# Whether an account may have a PartnerIT core started for it: systemd runs PAM's account phase with this file for
+# partnerit-core@<account>.service and for partnerit-core-account@<account>.service, which the front listener asks
+# before it hands an account a connection. An expired account is refused by pam_unix, any account by /etc/nologin.
+# To change it, copy it to /etc/pam.d/partnerit-core and edit the copy, for example to add pam_access.
+# Nobody logs in through this file: there is no password phase and the session phase does nothing.
+auth     required  pam_deny.so
+account  required  pam_nologin.so
+@include common-account
+password required  pam_deny.so
+session  required  pam_permit.so
