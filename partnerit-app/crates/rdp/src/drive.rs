@@ -48,7 +48,7 @@ use ironrdp_rdpdr::backend::RdpdrBackend;
 use ironrdp_rdpdr::pdu::efs::{
     AnyIoCtlCode, ClientDeviceListAnnounce, ClientDriveQueryDirectoryResponse, ClientDriveSetInformationResponse,
     CreateDisposition, CreateOptions, DecodedDeviceControlRequest, DesiredAccess, DeviceControlRequest,
-    DeviceCreateResponse, DeviceIoRequest, DeviceIoResponse, DeviceWriteResponse, FileAttributes,
+    DeviceCreateResponse, DeviceIoRequest, DeviceIoResponse, DeviceReadResponse, DeviceWriteResponse, FileAttributes,
     FileDirectoryInformation, FileEndOfFileInformation, FileInformationClass, FileInformationClassLevel, Information,
     MajorFunction, NtStatus, PrinterIoRequest, ServerDeviceAnnounceResponse, ServerDriveIoRequest,
     ServerDriveQueryInformationRequest,
@@ -325,6 +325,15 @@ fn write_access() -> DesiredAccess {
         | DesiredAccess::GENERIC_ALL
 }
 
+/// The most bytes one read request may ask for. The server chooses the number, and a backend may allocate it before it
+/// looks at the file. 1 MiB is what `ironrdp-rdpdr-native` 0.9.0 takes on every system, so nothing that worked is refused
+/// here; the bound no longer depends on that crate. A file of any size is copied with
+/// many requests.
+///
+/// A larger request is refused with an error and not served in part: a read that returns less than was asked for
+/// can be taken for the end of the file, and the copy would be short without anyone noticing.
+const MAX_READ: u32 = 1024 * 1024;
+
 /// The refusal of a request, as the answer type its major function needs.
 fn refuse(req: &ServerDriveIoRequest, status: NtStatus) -> Option<SvcMessage> {
     let pdu = match req {
@@ -346,6 +355,10 @@ fn refuse(req: &ServerDriveIoRequest, status: NtStatus) -> Option<SvcMessage> {
             device_io_reply: DeviceIoResponse::new(r.device_io_request.clone(), status),
             length: 0,
         }),
+        ServerDriveIoRequest::DeviceReadRequest(r) => RdpdrPdu::DeviceReadResponse(DeviceReadResponse {
+            device_io_reply: DeviceIoResponse::new(r.device_io_request.clone(), status),
+            read_data: Vec::new(),
+        }),
         _ => return None,
     };
     Some(SvcMessage::from(pdu))
@@ -354,6 +367,9 @@ fn refuse(req: &ServerDriveIoRequest, status: NtStatus) -> Option<SvcMessage> {
 impl Drive {
     /// The status to refuse a request with, or `None` to serve it.
     fn check(&self, req: &mut ServerDriveIoRequest) -> Option<NtStatus> {
+        if matches!(req, ServerDriveIoRequest::DeviceReadRequest(r) if r.length > MAX_READ) {
+            return Some(NtStatus::INVALID_PARAMETER);
+        }
         if let Err(status) = match &*req {
             ServerDriveIoRequest::ServerCreateDriveRequest(r) => confine(&self.root, &r.path),
             ServerDriveIoRequest::ServerDriveQueryDirectoryRequest(r) => confine(&self.root, &r.path),
@@ -603,6 +619,67 @@ mod tests {
         assert_eq!(rd_u32(&b, 12), Some(0), "read succeeds");
         let len = rd_u32(&b, 16).unwrap() as usize;
         b[20..20 + len].to_vec()
+    }
+
+    /// A platform backend that only notes the read lengths it is asked for.
+    #[derive(Debug)]
+    struct Lengths(Arc<Mutex<Vec<u32>>>);
+
+    ironrdp_core::impl_as_any!(Lengths);
+
+    impl RdpdrBackend for Lengths {
+        fn handle_server_device_announce_response(&mut self, _: ServerDeviceAnnounceResponse) -> PduResult<()> {
+            Ok(())
+        }
+        fn handle_scard_call(&mut self, _: DeviceControlRequest<ScardIoCtlCode>, _: ScardCall) -> PduResult<Vec<SvcMessage>> {
+            Ok(Vec::new())
+        }
+        fn handle_drive_io_request(&mut self, req: ServerDriveIoRequest) -> PduResult<Vec<SvcMessage>> {
+            if let ServerDriveIoRequest::DeviceReadRequest(r) = req {
+                self.0.lock().unwrap().push(r.length);
+            }
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn a_read_beyond_the_bound_never_reaches_the_platform_backend() {
+        let dir = tempfile::tempdir().unwrap();
+        let lengths = Arc::new(Mutex::new(Vec::new()));
+        let mut d = DriveBackend::with_inner(dir.path().canonicalize().unwrap(), false, Box::new(Lengths(lengths.clone())));
+        let mut read = |length| {
+            let req = ironrdp_rdpdr::pdu::efs::DeviceReadRequest { device_io_request: io(1, 2, MajorFunction::Read), length, offset: 0 };
+            d.handle_drive_io_request(ServerDriveIoRequest::DeviceReadRequest(req)).unwrap()
+        };
+        for length in [0, 4096, 64 * 1024, MAX_READ] {
+            assert!(read(length).is_empty(), "{length}");
+        }
+        for length in [MAX_READ + 1, u32::MAX] {
+            let out = read(length);
+            assert_eq!(out.len(), 1, "an answer, so that the server does not wait");
+            let b = out[0].encode_unframed_pdu().unwrap();
+            assert_eq!((rd_u32(&b, 12).map(NtStatus::from), rd_u32(&b, 16)), (Some(NtStatus::INVALID_PARAMETER), Some(0)));
+        }
+        assert_eq!(*lengths.lock().unwrap(), [0, 4096, 64 * 1024, MAX_READ]);
+    }
+
+    /// A file larger than one read comes whole through many reads.
+    #[test]
+    fn a_large_file_is_read_in_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let content: Vec<u8> = (0..5 * MAX_READ / 2).map(|i| (i % 251) as u8).collect();
+        std::fs::write(dir.path().join("big.bin"), &content).unwrap();
+        let mut d = backend(dir.path(), false);
+        let (status, f) = open(&mut d, r"\big.bin", READ, CreateDisposition::FILE_OPEN);
+        assert_eq!(status, 0);
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            let req = ironrdp_rdpdr::pdu::efs::DeviceReadRequest { device_io_request: io(f, 2, MajorFunction::Read), length: MAX_READ, offset: got.len() as u64 };
+            let b = bytes(d.handle_drive_io_request(ServerDriveIoRequest::DeviceReadRequest(req)));
+            assert_eq!(rd_u32(&b, 12), Some(0));
+            got.extend_from_slice(&b[20..]);
+        }
+        assert!(got == content);
     }
 
     const READ: DesiredAccess = DesiredAccess::FILE_READ_DATA_OR_FILE_LIST_DIRECTORY;
