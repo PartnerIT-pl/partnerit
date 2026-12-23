@@ -929,7 +929,7 @@ mod tests {
             let rt = ws.resolve(&reference).unwrap();
             let object = ws.object_of(&reference, &rt).await.unwrap();
             let state: FieldState = serde_json::from_value(ws.call_object(&reference, &rt, object, dom::FIELD_STATE_JS, vec![json!(false)]).await.unwrap()).unwrap();
-            assert_eq!((state.origin.as_str(), state.site.as_str()), (origin.as_str(), origin.as_str()), "{path}");
+            assert_eq!((state.origin.as_str(), state.site.as_str(), state.top), (origin.as_str(), origin.as_str(), path.is_empty()), "{path}");
             assert_eq!(ws.field_state(&reference).await.unwrap(), FieldState { isolated: true, ..state }, "{path}");
         }
         ws.close().await.unwrap();

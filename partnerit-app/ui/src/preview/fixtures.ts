@@ -769,6 +769,16 @@ export const webQuestions: Record<string, WebQuestion> = {
   'frame-files-isolated': {
     id: 76, kind: 'file_chooser', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://widgets.example.net', page_origin: 'https://admin.example.test', sandboxed: true, multiple: true,
   },
+  // The page itself is sandboxed, by its server: no frame and no page around it.
+  'page-isolated': {
+    id: 77, kind: 'secret', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://admin.example.test', sandboxed: true,
+    secret_kind: 'password', field_role: 'textbox', field_name: 'Password', reference: 'e14',
+  },
+  'page-code-isolated': {
+    id: 78, kind: 'secret', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'data:', sandboxed: true,
+    secret_kind: 'one-time-code', field_role: 'textbox', field_name: 'Verification code', reference: 'e14',
+  },
+  'page-files-isolated': { id: 79, kind: 'file_chooser', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://admin.example.test', sandboxed: true, multiple: true },
   auth: {
     id: 57, kind: 'auth', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'http://legacy.example.test:8080', url: 'http://legacy.example.test:8080/status',
     realm: 'Legacy monitoring', scheme: 'basic', proxy: false,

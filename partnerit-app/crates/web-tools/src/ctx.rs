@@ -23,7 +23,7 @@
 //! | `web_select` | an agent chose an option | role, name, option |
 //! | `web_dialog` | a script dialog opened, or the agent answered it | kind, outcome, by, text_length |
 //! | `web_certificate` | a certificate question was answered | origin, fingerprint, changed, outcome, by |
-//! | `web_secret_provided` / `web_secret_cancelled` | the user's answer to a password, one-time-code or HTTP authentication question | kind, origin (of the document that got the value; none when the field was gone before the question), page_origin and sandboxed when that is a frame, role, name, outcome (never the value) |
+//! | `web_secret_provided` / `web_secret_cancelled` | the user's answer to a password, one-time-code or HTTP authentication question | kind, origin (of the document that got the value; none when the field was gone before the question), page_origin when that is a frame, sandboxed when that is a frame or a sandboxed page, role, name, outcome (never the value) |
 //! | `web_file_chooser`, `web_download` | the answer to a file chooser or a download | outcome, origin; file chooser: of the document that got the files, with page_origin and sandboxed as above |
 //! | `web_tab` | a tab was opened, switched to or closed | action, by |
 //! | `web_paused`, `web_resumed` | the user took control, or gave it back | by, user, edited_fields |

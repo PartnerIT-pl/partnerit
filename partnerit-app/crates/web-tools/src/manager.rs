@@ -466,6 +466,8 @@ fn with_destination(mut detail: Value, (origin, page, sandboxed): &(String, Opti
     detail["origin"] = json!(origin);
     if let Some(page) = page {
         detail["page_origin"] = json!(page);
+    }
+    if page.is_some() || *sandboxed {
         detail["sandboxed"] = json!(sandboxed);
     }
     detail
@@ -1667,12 +1669,13 @@ impl WebManager {
 
     /// Where a value given to a field goes, for the question to the user and the audit: the origin of the field's own
     /// document, which may be a frame of another site than the tab's (consoles sign in that way, so it is said, not
-    /// refused), the page's origin when the two differ, and whether the frame is sandboxed.
+    /// refused), the page's origin when the document is a frame of
+    /// another one or a sandboxed frame, and whether the document is sandboxed (a page can be, by its server's header).
     fn destination(s: &Session, tab: &str, field: &partnerit_web::FieldState) -> (String, Option<String>, bool) {
         let sandboxed = field.origin == "null";
         let origin = if sandboxed { field.site.clone() } else { field.origin.clone() };
         let page = s.origin_of_tab(tab);
-        let in_frame = sandboxed || page != origin;
+        let in_frame = !field.top && (sandboxed || page != origin);
         (origin, in_frame.then_some(page), sandboxed)
     }
 

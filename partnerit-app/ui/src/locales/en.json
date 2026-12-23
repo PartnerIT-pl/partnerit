@@ -2510,7 +2510,9 @@
         "textFrame": "The agent wants to fill the password field “{field}” in a frame of {origin} inside the page {page}. Agents never type passwords: you do.",
         "textCodeFrame": "The agent wants to fill the one-time code field “{field}” in a frame of {origin} inside the page {page}. Agents never type codes: you do.",
         "textIsolated": "The agent wants to fill the password field “{field}” in an isolated frame (sandbox) inside the page {page}. Agents never type passwords: you do.",
+        "textIsolatedPage": "The agent wants to fill the password field “{field}” on an isolated page (sandbox). Agents never type passwords: you do.",
         "textCodeIsolated": "The agent wants to fill the one-time code field “{field}” in an isolated frame (sandbox) inside the page {page}. Agents never type codes: you do.",
+        "textCodeIsolatedPage": "The agent wants to fill the one-time code field “{field}” on an isolated page (sandbox). Agents never type codes: you do.",
         "unnamed": "unnamed field",
         "destination": "What you type goes straight into the page's field. The agent does not see it: it learns only that the field was filled.",
         "destinationFrame": "What you type goes to {origin} in the frame, not to the page {page}. The agent does not see it: it learns only that the field was filled.",
@@ -2538,6 +2540,7 @@
         "site": "Site",
         "frame": "Site in the frame",
         "loadedFrom": "Frame loaded from",
+        "pageLoadedFrom": "Page loaded from",
         "page": "Page around it",
         "address": "Address",
         "error": "Error",
@@ -2550,6 +2553,7 @@
         "text": "{origin} opened its file chooser. Choose a file of this computer: it is sent over the link to the session's browser on the core.",
         "textFrame": "A frame of {origin} inside the page {page} opened its file chooser. Choose a file of this computer: it is sent over the link to the session's browser on the core.",
         "textIsolated": "An isolated frame (sandbox) inside the page {page} opened its file chooser. Choose a file of this computer: it is sent over the link to the session's browser on the core.",
+        "textIsolatedPage": "An isolated page (sandbox) opened its file chooser. Choose a file of this computer: it is sent over the link to the session's browser on the core.",
         "destinationFrame": "The file goes to {origin} in the frame, not to the page {page}.",
         "choose": "Choose a file…",
         "drop": "You can also drop the file from your file manager onto this window."
@@ -2558,6 +2562,7 @@
         "text": "{origin} opened its file chooser. Choose one or more files of this computer: they are sent over the link to the session's browser on the core.",
         "textFrame": "A frame of {origin} inside the page {page} opened its file chooser. Choose one or more files of this computer: they are sent over the link to the session's browser on the core.",
         "textIsolated": "An isolated frame (sandbox) inside the page {page} opened its file chooser. Choose one or more files of this computer: they are sent over the link to the session's browser on the core.",
+        "textIsolatedPage": "An isolated page (sandbox) opened its file chooser. Choose one or more files of this computer: they are sent over the link to the session's browser on the core.",
         "destinationFrame": "The files go to {origin} in the frame, not to the page {page}.",
         "chosen": "Files to upload",
         "sent": "Sent",
@@ -2571,7 +2576,8 @@
         "choose": "Choose files…",
         "chooseMore": "Add more files…",
         "dialogTitle": "Files for {origin}",
-        "dialogTitleIsolated": "Files for a frame on {page}"
+        "dialogTitleIsolated": "Files for a frame on {page}",
+        "dialogTitleIsolatedPage": "Files for an isolated page"
       },
       "download": {
         "text": "{origin} started a download in the session's browser.",
@@ -2590,6 +2596,10 @@
         "inline": "The browser cannot confirm whose frame this is. Its content was written inside the page, not loaded from a site. Continue only if you expect such a frame on {page}.",
         "data": "The browser cannot confirm whose frame this is. Its content came inside its own address (data:), not from a site. Continue only if you expect such a frame on {page}.",
         "other": "The browser cannot confirm whose frame this is. Its content was not loaded from the address of a site. Continue only if you expect such a frame on {page}."
+      },
+      "isolatedPage": {
+        "loaded": "This page was loaded from {origin}, but isolated from that site, as sites do with content that others put there. Continue only if you expect this page to ask you for it.",
+        "other": "The browser cannot confirm whose page this is. Its content was not loaded from the address of a site. Continue only if you expect this page to ask you for it."
       }
     },
     "status": {

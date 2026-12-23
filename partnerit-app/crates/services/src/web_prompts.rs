@@ -99,7 +99,8 @@ pub struct WebQuestionView {
     /// `secret`, `file_chooser`: the field is in a frame of `origin` inside a page of this origin.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_origin: Option<String>,
-    /// `secret`, `file_chooser`: the frame is sandboxed; `origin` only says where its document was loaded from.
+    /// `secret`, `file_chooser`: the frame, or without `page_origin` the page itself, is sandboxed; `origin` only says where
+    /// its document was loaded from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandboxed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

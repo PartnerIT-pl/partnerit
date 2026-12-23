@@ -94,7 +94,8 @@ async fn page_server() -> String {
                     _ if path == "/liar" => LIAR.to_string(),
                     _ => PAGE.to_string(),
                 };
-                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let policy = if path == "/sandboxed" { "Content-Security-Policy: sandbox allow-scripts allow-forms\r\n" } else { "" };
+                let head = format!("HTTP/1.1 200 OK\r\n{policy}Content-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = s.write_all(head.as_bytes()).await;
                 let _ = s.write_all(body.as_bytes()).await;
             });
@@ -358,6 +359,27 @@ async fn a_sandboxed_frame_is_not_asked_about_as_the_page() {
         assert_eq!((q.origin, q.page_origin, q.sandboxed), (origin, Some(own), true), "{path}");
         assert_eq!(done(call, answer).await, "provided", "{path}");
         fx.m.end_all("test finished").await;
+    }
+}
+
+/// job-olyo: a page that its server sandboxes has no origin either, and there is no frame to name. The record of a
+/// password and of a file chooser says that the page was sandboxed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandboxed_page_is_not_asked_about_as_a_frame() {
+    let Some(mut fx) = fx("sandboxed").await else { return };
+    let own = fx.url.trim_end_matches('/').to_string();
+    let (call, q, answer) = fx.ask().await;
+    assert_eq!((q.origin, q.page_origin, q.sandboxed), (own.clone(), None, true));
+    assert_eq!(done(call, answer).await, "provided");
+    assert_eq!(typed(&fx.snapshot().await), "pw");
+    let reference = fx.reference("textbox \"Password\"").await;
+    let tab = fx.s.web.describe(&reference).await.unwrap().tab;
+    fx.m.ask_file(&fx.s, partnerit_web::FileChooserRequest { id: 0, tab, multiple: false, reference: Some(reference) }).await;
+    fx.m.end_all("test finished").await;
+    let log = std::fs::read_to_string(fx._dir.path().join("audit.jsonl")).unwrap();
+    for kind in ["web_secret_provided", "web_file_chooser"] {
+        let rec: Value = log.lines().map(|l| serde_json::from_str(l).unwrap()).find(|r: &Value| r["kind"] == kind).unwrap();
+        assert_eq!((rec["data"]["origin"].as_str(), rec["data"].get("page_origin"), rec["data"]["sandboxed"].as_bool()), (Some(own.as_str()), None, Some(true)), "{rec}");
     }
 }
 

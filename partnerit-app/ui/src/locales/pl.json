@@ -2510,7 +2510,9 @@
         "textFrame": "Agent chce wypełnić pole hasła „{field}” w ramce witryny {origin} na stronie {page}. Agenci nigdy nie wpisują haseł: robisz to Ty.",
         "textCodeFrame": "Agent chce wypełnić pole kodu jednorazowego „{field}” w ramce witryny {origin} na stronie {page}. Agenci nigdy nie wpisują kodów: robisz to Ty.",
         "textIsolated": "Agent chce wypełnić pole hasła „{field}” w odizolowanej ramce (sandbox) na stronie {page}. Agenci nigdy nie wpisują haseł: robisz to Ty.",
+        "textIsolatedPage": "Agent chce wypełnić pole hasła „{field}” na odizolowanej stronie (sandbox). Agenci nigdy nie wpisują haseł: robisz to Ty.",
         "textCodeIsolated": "Agent chce wypełnić pole kodu jednorazowego „{field}” w odizolowanej ramce (sandbox) na stronie {page}. Agenci nigdy nie wpisują kodów: robisz to Ty.",
+        "textCodeIsolatedPage": "Agent chce wypełnić pole kodu jednorazowego „{field}” na odizolowanej stronie (sandbox). Agenci nigdy nie wpisują kodów: robisz to Ty.",
         "unnamed": "pole bez nazwy",
         "destination": "To, co wpiszesz, trafia prosto do pola na stronie. Agent tego nie widzi: dowiaduje się tylko, że pole zostało wypełnione.",
         "destinationFrame": "To, co wpiszesz, trafi do witryny {origin} w ramce, a nie do strony {page}. Agent tego nie widzi: dowiaduje się tylko, że pole zostało wypełnione.",
@@ -2538,6 +2540,7 @@
         "site": "Witryna",
         "frame": "Witryna w ramce",
         "loadedFrom": "Ramkę wczytano z",
+        "pageLoadedFrom": "Stronę wczytano z",
         "page": "Strona z ramką",
         "address": "Adres",
         "error": "Błąd",
@@ -2550,6 +2553,7 @@
         "text": "{origin} otwiera okno wyboru pliku. Wybierz plik z tego komputera: trafi przez połączenie do przeglądarki sesji na rdzeniu.",
         "textFrame": "Ramka witryny {origin} na stronie {page} otwiera okno wyboru pliku. Wybierz plik z tego komputera: trafi przez połączenie do przeglądarki sesji na rdzeniu.",
         "textIsolated": "Odizolowana ramka (sandbox) na stronie {page} otwiera okno wyboru pliku. Wybierz plik z tego komputera: trafi przez połączenie do przeglądarki sesji na rdzeniu.",
+        "textIsolatedPage": "Odizolowana strona (sandbox) otwiera okno wyboru pliku. Wybierz plik z tego komputera: trafi przez połączenie do przeglądarki sesji na rdzeniu.",
         "destinationFrame": "Plik trafi do witryny {origin} w ramce, a nie do strony {page}.",
         "choose": "Wybierz plik…",
         "drop": "Plik możesz też przeciągnąć z menedżera plików na to okno."
@@ -2558,6 +2562,7 @@
         "text": "{origin} otwiera okno wyboru plików. Wybierz jeden lub kilka plików z tego komputera: trafią przez połączenie do przeglądarki sesji na rdzeniu.",
         "textFrame": "Ramka witryny {origin} na stronie {page} otwiera okno wyboru plików. Wybierz jeden lub kilka plików z tego komputera: trafią przez połączenie do przeglądarki sesji na rdzeniu.",
         "textIsolated": "Odizolowana ramka (sandbox) na stronie {page} otwiera okno wyboru plików. Wybierz jeden lub kilka plików z tego komputera: trafią przez połączenie do przeglądarki sesji na rdzeniu.",
+        "textIsolatedPage": "Odizolowana strona (sandbox) otwiera okno wyboru plików. Wybierz jeden lub kilka plików z tego komputera: trafią przez połączenie do przeglądarki sesji na rdzeniu.",
         "destinationFrame": "Pliki trafią do witryny {origin} w ramce, a nie do strony {page}.",
         "chosen": "Pliki do wysłania",
         "sent": "Wysłano",
@@ -2571,7 +2576,8 @@
         "choose": "Wybierz pliki…",
         "chooseMore": "Dodaj kolejne pliki…",
         "dialogTitle": "Pliki dla {origin}",
-        "dialogTitleIsolated": "Pliki dla ramki na stronie {page}"
+        "dialogTitleIsolated": "Pliki dla ramki na stronie {page}",
+        "dialogTitleIsolatedPage": "Pliki dla odizolowanej strony"
       },
       "download": {
         "text": "{origin} rozpoczyna pobieranie w przeglądarce sesji.",
@@ -2590,6 +2596,10 @@
         "inline": "Przeglądarka nie może potwierdzić, czyja jest ta ramka. Jej treść zapisano w samej stronie, nie wczytano jej z żadnej witryny. Kontynuuj tylko wtedy, gdy spodziewasz się takiej ramki na stronie {page}.",
         "data": "Przeglądarka nie może potwierdzić, czyja jest ta ramka. Jej treść jest zapisana w samym adresie (data:), nie pochodzi z żadnej witryny. Kontynuuj tylko wtedy, gdy spodziewasz się takiej ramki na stronie {page}.",
         "other": "Przeglądarka nie może potwierdzić, czyja jest ta ramka. Jej treści nie wczytano z adresu żadnej witryny. Kontynuuj tylko wtedy, gdy spodziewasz się takiej ramki na stronie {page}."
+      },
+      "isolatedPage": {
+        "loaded": "Tę stronę wczytano z {origin}, ale odizolowano ją od tej witryny, jak robi się z treściami od innych osób. Kontynuuj tylko wtedy, gdy spodziewasz się tu takiej prośby.",
+        "other": "Przeglądarka nie może potwierdzić, czyja jest ta strona. Jej treści nie wczytano z adresu żadnej witryny. Kontynuuj tylko wtedy, gdy spodziewasz się tu takiej prośby."
       }
     },
     "status": {

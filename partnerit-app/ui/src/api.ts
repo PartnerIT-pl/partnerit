@@ -1140,7 +1140,7 @@ export interface WebQuestion {
   known_fingerprint?: string
   /** `secret`, `file_chooser`: the field is in a frame of `origin` inside a page of this origin. */
   page_origin?: string
-  /** `secret`, `file_chooser`: that frame is sandboxed; `origin` only says where its document was loaded from (`about:srcdoc`: nowhere). */
+  /** `secret`, `file_chooser`: that frame, or without `page_origin` the page itself, is sandboxed; `origin` only says where its document was loaded from (`about:srcdoc`: nowhere). */
   sandboxed?: boolean
   /** `secret`: what the field takes. */
   secret_kind?: 'password' | 'one-time-code'

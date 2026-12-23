@@ -19,7 +19,8 @@
 //     one-time code is a plain text field (`inputmode=numeric`, `autocomplete=one-time-code`), a password a masked one.
 //     A field in a frame of another site: the sentence names the frame's site and the page around it, and says which of
 //     the two gets the value. A sandboxed frame has no site that could be trusted: it is called an isolated frame, and a
-//     warning says what is known of its document. The same for a file chooser in a frame.
+//     warning says what is known of its document. A page that its server sandboxed is called an isolated page, with a
+//     warning of its own. The same for a file chooser.
 //   - auth: HTTP authentication. The account and the password are both typed here: the server's challenge names no
 //     account. Basic authentication over plain HTTP is warned about.
 //   - ask_user: the agent's request. Its words are quoted as the agent's, not as the window's. "Do it in the page" takes
@@ -119,20 +120,26 @@ const fieldName = (q: WebQuestion) => q.field_name || q.field_role || t('web.pro
 /**
  * Where the field, or the file chooser, is: in the page itself (null), in a frame of another site (`frame`), or in a
  * sandboxed frame (`isolated`), whose `origin` only says where its document came from. Then the page around it is named
- * as well, since the tab shows the page's address and not the frame's.
+ * as well, since the tab shows the page's address and not the frame's. A page can be sandboxed itself, by its server
+ * (`isolatedPage`): then there is no frame and no page around it to speak of.
  */
-const place = computed((): 'frame' | 'isolated' | null => {
+const place = computed((): 'frame' | 'isolated' | 'isolatedPage' | null => {
   const q = current.value
   if (!q || (q.kind !== 'secret' && q.kind !== 'file_chooser')) return null
-  return q.sandboxed ? 'isolated' : q.page_origin ? 'frame' : null
+  return q.sandboxed ? (q.page_origin ? 'isolated' : 'isolatedPage') : q.page_origin ? 'frame' : null
 })
 /** The ending of the texts' keys for that place. */
-const placeKey = computed(() => (place.value === 'isolated' ? 'Isolated' : place.value === 'frame' ? 'Frame' : ''))
+const placeKey = computed(() => (place.value ? place.value[0].toUpperCase() + place.value.slice(1) : ''))
+/** The document is sandboxed, a frame or the page: a warning goes with the question. */
+const isolated = computed(() => place.value === 'isolated' || place.value === 'isolatedPage')
 /** The two addresses for the texts. */
 const sites = (q: WebQuestion) => ({ origin: q.origin, page: q.page_origin ?? q.origin })
-/** What is known of a sandboxed frame's document: the site it was loaded from, or that no site stands behind it. */
+/** What is known of a sandboxed document: the site it was loaded from, or that no site stands behind it. */
 const isolatedFrom = (q: WebQuestion) =>
   /^https?:/i.test(q.origin) ? 'loaded' : /^about:srcdoc/i.test(q.origin) ? 'inline' : /^data:/i.test(q.origin) ? 'data' : 'other'
+/** The warning about a sandboxed document. A page's own is loaded from a site or not; a frame's has more cases. */
+const isolatedText = (q: WebQuestion) =>
+  place.value === 'isolatedPage' ? t(`web.prompt.isolatedPage.${isolatedFrom(q) === 'loaded' ? 'loaded' : 'other'}`, sites(q)) : t(`web.prompt.frame.${isolatedFrom(q)}`, sites(q))
 /** Basic authentication over plain HTTP: the password would travel in clear text. */
 const plainBasic = (q: WebQuestion) => q.scheme?.toLowerCase() === 'basic' && (q.url ?? q.origin).startsWith('http:')
 
@@ -241,7 +248,7 @@ async function choose(key: string): Promise<void> {
   picking.value = true
   try {
     const q = current.value
-    const title = q && place.value === 'isolated' ? t('web.prompt.files.dialogTitleIsolated', sites(q)) : t('web.prompt.files.dialogTitle', { origin: q?.origin ?? '' })
+    const title = q && isolated.value ? t(`web.prompt.files.dialogTitle${placeKey.value}`, sites(q)) : t('web.prompt.files.dialogTitle', { origin: q?.origin ?? '' })
     const paths = await pickFiles(title, q?.multiple !== false)
     if (currentKey.value !== key) return
     addPaths(paths)
@@ -351,7 +358,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
     v-if="current"
     :key="currentKey!"
     labelledby="web-prompt-title"
-    :describedby="changed ? 'web-prompt-changed' : differs ? 'web-prompt-differs' : place === 'isolated' ? 'web-prompt-text web-prompt-isolated' : 'web-prompt-text'"
+    :describedby="changed ? 'web-prompt-changed' : differs ? 'web-prompt-differs' : isolated ? 'web-prompt-text web-prompt-isolated' : 'web-prompt-text'"
     @cancel="dismiss()"
     @dismissed="dismiss()"
   >
@@ -383,10 +390,10 @@ async function doInPage(q: WebQuestion): Promise<void> {
       <p v-else-if="current.kind === 'download'" id="web-prompt-text" class="field-hint">{{ t('web.prompt.download.text', { origin: current.origin }) }}</p>
       <p v-else id="web-prompt-text" class="field-hint">{{ t('web.prompt.ask.text', { session: current.session, origin: current.origin }) }}</p>
 
-      <!-- A sandboxed frame: nothing proves whose it is. Said before the files are chosen, and with the question itself to
+      <!-- A sandboxed frame or page: nothing proves whose content it is. Said before the files are chosen, and with the question itself to
            assistive technology. -->
-      <p v-if="current.kind === 'file_chooser' && place === 'isolated'" id="web-prompt-isolated" class="message" data-tone="warning" data-testid="web-prompt-isolated" :data-from="isolatedFrom(current)">
-        <Icon name="alert" /><span>{{ t(`web.prompt.frame.${isolatedFrom(current)}`, sites(current)) }}</span>
+      <p v-if="current.kind === 'file_chooser' && isolated" id="web-prompt-isolated" class="message" data-tone="warning" data-testid="web-prompt-isolated" :data-from="isolatedFrom(current)">
+        <Icon name="alert" /><span>{{ isolatedText(current) }}</span>
       </p>
       <!-- Files for a frame: which of the two sites gets them. -->
       <p v-if="current.kind === 'file_chooser' && place === 'frame'" class="message" data-tone="info" data-testid="web-prompt-destination">
@@ -451,7 +458,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
       </blockquote>
       <!-- Where a typed value goes: said before the field. -->
       <p v-if="current.kind === 'secret' || current.kind === 'auth'" class="message" data-tone="info" data-testid="web-prompt-destination">
-        <Icon name="lock" /><span>{{ current.kind === 'auth' ? t('web.prompt.auth.destination', { origin: current.origin }) : t(`web.prompt.secret.destination${placeKey}`, sites(current)) }}</span>
+        <Icon name="lock" /><span>{{ current.kind === 'auth' ? t('web.prompt.auth.destination', { origin: current.origin }) : t(`web.prompt.secret.destination${place === 'isolatedPage' ? '' : placeKey}`, sites(current)) }}</span>
       </p>
       <p v-if="current.kind === 'auth' && plainBasic(current)" class="message" data-tone="warning" data-testid="web-prompt-plain">
         <Icon name="alert" /><span>{{ t('web.prompt.auth.plain') }}</span>
@@ -492,10 +499,10 @@ async function doInPage(q: WebQuestion): Promise<void> {
             <dd data-testid="question-core" :data-core="current.core">{{ coreTag(t, current.core) }}</dd>
           </template>
           <template v-if="current.kind !== 'origin'">
-            <dt>{{ t(`web.prompt.label.${current.kind === 'host' ? 'askedBy' : place === 'isolated' ? 'loadedFrom' : place ? 'frame' : 'site'}`) }}</dt>
+            <dt>{{ t(`web.prompt.label.${current.kind === 'host' ? 'askedBy' : place === 'isolatedPage' ? 'pageLoadedFrom' : place === 'isolated' ? 'loadedFrom' : place ? 'frame' : 'site'}`) }}</dt>
             <dd data-testid="web-prompt-site">{{ current.origin }}</dd>
           </template>
-          <template v-if="place">
+          <template v-if="place && place !== 'isolatedPage'">
             <dt>{{ t('web.prompt.label.page') }}</dt>
             <dd data-testid="web-prompt-page">{{ sites(current).page }}</dd>
           </template>
@@ -530,8 +537,8 @@ async function doInPage(q: WebQuestion): Promise<void> {
 
       <!-- The same for a typed value, right above its field: a small window scrolls to the field, which has the keyboard, and
            the warning has to be in view with it. -->
-      <p v-if="current.kind === 'secret' && place === 'isolated'" id="web-prompt-isolated" class="message" data-tone="warning" data-testid="web-prompt-isolated" :data-from="isolatedFrom(current)">
-        <Icon name="alert" /><span>{{ t(`web.prompt.frame.${isolatedFrom(current)}`, sites(current)) }}</span>
+      <p v-if="current.kind === 'secret' && isolated" id="web-prompt-isolated" class="message" data-tone="warning" data-testid="web-prompt-isolated" :data-from="isolatedFrom(current)">
+        <Icon name="alert" /><span>{{ isolatedText(current) }}</span>
       </p>
 
       <!-- A new site and an unknown certificate: two plain buttons, and the refusal has the keyboard. -->

@@ -874,7 +874,8 @@ has it in memory, so you see the fragment and the possible password before you d
 command ran, was waiting for you or was refused. Still refused: a secret in a note, an issue, the clipboard or a file for a session, text at a password prompt of a
 terminal, and, on a remote desktop, typed text that is nothing but a secret. Password fields of web pages are yours to fill; the question names
 the site the value goes to. When the field is in a frame of another site, the question names both that site and the page around it, and
-says that the frame gets the value. When the browser cannot confirm whose frame it is (a sandboxed frame), a warning says so. The
+says that the frame gets the value. When the browser cannot confirm whose frame it is (a sandboxed frame), or the page itself
+is sandboxed by its server, a warning says so. The
 question about files for a page does the same.
 
 The Incidents view says what was found, where and who saw it, for example "GitHub token in a command on

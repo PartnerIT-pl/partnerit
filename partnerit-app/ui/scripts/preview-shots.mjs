@@ -705,6 +705,8 @@ const VIEWS = [
   ['web-frame-srcdoc', 'dialog=web-frame-srcdoc'],
   ['web-frame-file', 'dialog=web-frame-file'],
   ['web-frame-files-isolated', 'dialog=web-frame-files-isolated'],
+  ['web-page-isolated', 'dialog=web-page-isolated'],
+  ['web-page-files-isolated', 'dialog=web-page-files-isolated'],
   ['web-auth', 'dialog=web-auth'],
   ['web-ask', 'dialog=web-ask'],
   ['web-sessions', 'panel=sessions&scroll=web'],
@@ -3149,6 +3151,26 @@ async function keyChecks(mode, extra) {
       const warned = await evaluate(`(() => { const w = document.querySelector('[data-testid=web-prompt-isolated]'); return w && w.dataset.tone === 'warning' && w.closest('dialog').getAttribute('aria-describedby').includes(w.id) ? w.dataset.from + ' ' + w.textContent : '' })()`)
       ok(said.toLowerCase().includes(`an isolated frame (sandbox) inside the page ${PAGE}`) && !/widgets|about:|data:/.test(said), `${name}: the sentence calls no site the frame's`, said)
       ok(warned.startsWith(from) && warned.includes(known) && warned.includes(`such a frame on ${PAGE}`), `${name}: a warning says what is known of the frame, with the question`, warned)
+    }
+    // A page that is sandboxed itself: no word of a frame, in both languages (the dialog of the system included).
+    for (const [name, from, en, pl] of [
+      ['page-isolated', 'loaded', 'loaded from https://admin.example.test, but', 'wczytano z https://admin.example.test, ale'],
+      ['page-code-isolated', 'data', 'not loaded from the address of a site', 'nie wczytano z adresu żadnej witryny'],
+      ['page-files-isolated', 'loaded', 'loaded from https://admin.example.test, but', 'wczytano z https://admin.example.test, ale'],
+    ]) {
+      for (const [lang, sentence, known] of [['en', 'an isolated page (sandbox)', en], ['pl', 'odizolowan(a|ej) stron(a|ie) \\(sandbox\\)', pl]]) {
+        await open(`dialog=web-${name}&lang=${lang}${extra}`)
+        const said = await evaluate(`document.querySelector('#web-prompt-text').textContent`)
+        const warned = await evaluate(`(() => { const w = document.querySelector('[data-testid=web-prompt-isolated]'); return w && w.closest('dialog').getAttribute('aria-describedby').includes(w.id) ? w.dataset.from + ' ' + w.textContent : '' })()`)
+        const all = (await text('web-prompt')) ?? ''
+        ok((lang === 'pl' ? new RegExp(sentence, 'i').test(said) : said.toLowerCase().includes(sentence)) && warned.startsWith(from) && warned.includes(known), `${lang}: ${name}: the question and its warning speak of an isolated page`, `${said} | ${warned}`)
+        ok(!/frame|ramk/i.test(all) && !/web\.prompt\./.test(all) && (await text('web-prompt-page')) === null, `${lang}: ${name}: no frame is named`, all)
+        if (name !== 'page-files-isolated') continue
+        await evaluate(`document.querySelector('[data-testid=web-file-choose]').click()`)
+        await sleep(200)
+        const asked = await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'plugin:dialog|open').map((c) => c.args))`)
+        ok(asked.includes(lang === 'pl' ? 'Pliki dla odizolowanej strony' : 'Files for an isolated page'), `${lang}: the system's dialog names an isolated page`, asked)
+      }
     }
     await open(`screen=login&cores=many&active=wss&sso=failed&ssocode=sso_device_of_another_core${extra}`)
     const sso = (await text('login-sso')) ?? ''
