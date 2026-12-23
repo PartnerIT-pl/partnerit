@@ -35,6 +35,12 @@ recommends the core and does not require it, because a window's cores can all be
 | Windows | x86_64 | installer `PartnerIT_<x.y.z>_x64-setup.exe` on the [releases page](https://github.com/PartnerIT-pl/partnerit/releases/latest) |
 | macOS | | not published: nothing has been tested on a Mac |
 
+**With an AI agent.** Paste this into a coding agent that runs commands on your computer. It shows each command that needs
+administrator's rights before it runs, checks the project's key and signatures, and never needs your password:
+
+> Install and configure PartnerIT on this computer. Follow the instructions in
+> https://raw.githubusercontent.com/PartnerIT-pl/partnerit/main/AI_INSTALL.md
+
 The Linux packages need glibc 2.35 or newer (Ubuntu 22.04 and later); after installing, the system's updater keeps
 them current. An upgrade of `partnerit-core` restarts the running cores of the machine (through systemd, or by
 stopping a core that a window started), which ends their terminals and agents; the next link starts the new version. The
