@@ -4020,7 +4020,10 @@
       "account": "Host odrzucił logowanie: konto jest zablokowane, wyłączone albo wygasło. Musi je odblokować administrator hosta.",
       "passwordExpired": "Host odrzucił logowanie: hasło konta wygasło albo trzeba je najpierw zmienić. Zmień je na hoście i połącz się ponownie.",
       "noRight": "Host odrzucił logowanie: to konto nie ma prawa do logowania zdalnego. Użyj innego konta albo poproś o nadanie tego prawa.",
-      "busy": "Na tym komputerze jest zalogowana inna osoba, a Windows nie zwolnił sesji. Spróbuj ponownie, gdy się wyloguje."
+      "busy": "Na tym komputerze jest zalogowana inna osoba, a Windows nie zwolnił sesji. Spróbuj ponownie, gdy się wyloguje.",
+      "foreignListener": "Na tym porcie nasłuchuje inne konto na komputerze rdzenia ({account}), więc nic do niego nie wysłano i nie zapytano o hasło. Sprawdź port. Jeśli chodzi o serwer VNC tego konta, wpisz to konto i adres komputera w polu „Przez SSH” i połącz się ponownie.",
+      "desktopTooLargeVnc": "Pulpit hosta jest za duży: sesja VNC pokazuje najwyżej 8 294 400 pikseli (3840x2160), a każdy bok może mieć najwyżej 8192. Ustaw na hoście mniejszą rozdzielczość i połącz się ponownie.",
+      "desktopTooLarge": "Pulpit hosta ma {size} pikseli, więcej, niż sesja może pokazać. Ustaw na hoście mniejszą rozdzielczość i połącz się ponownie."
     }
   },
   "person": {
