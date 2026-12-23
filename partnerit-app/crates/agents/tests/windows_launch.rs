@@ -272,7 +272,7 @@ async fn the_windows_launch_is_private_links_without_symbolic_links_and_its_hook
             }
             // Not in this loop: its launch asks the real `grok`, which has not been run on Windows yet (job-zbln).
             CliKind::Grok => unreachable!("not in this test's list"),
-            // Not started by the application on Windows (job-d4c0).
+            // Refused on Windows (job-d4c0; `antigravity::check_system`).
             CliKind::Antigravity => unreachable!("not in this test's list"),
             CliKind::OpenCode => {
                 let cfg = PathBuf::from(&launch.env()["OPENCODE_CONFIG_DIR"]);

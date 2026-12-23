@@ -97,6 +97,8 @@ impl Discovered {
                 let names = v.get("mcpServers").and_then(Value::as_object).into_iter().flat_map(|m| m.keys());
                 self.mcp.extend(names.map(|n| plugin.map_or_else(|| n.clone(), |p| format!("{p}_{n}"))));
             }
+            // agy leaves an empty one in the person's folder at its first start (1.6.3).
+            _ if text(&path).is_some_and(|t| t.trim().is_empty()) => {}
             _ => self.unreadable.push(path.clone()),
         }
         self.named.push(path);
@@ -501,6 +503,9 @@ mod tests {
             put(&t, file, content);
         }
         assert_eq!(discover(&t, &t, Some("fake")).unreadable.len(), 3);
+        std::fs::write(t.join(".agents/mcp_config.json"), "").unwrap();
+        let d = discover(&t, &t, Some("fake"));
+        assert_eq!((d.unreadable.len(), d.named.contains(&t.join(".agents/mcp_config.json"))), (2, true), "agy itself makes an empty one");
         std::os::unix::fs::symlink("missing", t.join("_agent/hooks.json")).unwrap();
         assert!(discover(&t, &t, Some("fake")).unreadable.contains(&t.join("_agent/hooks.json")), "a link to nothing");
     }

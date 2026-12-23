@@ -3,7 +3,7 @@
 //! In the interactive runs of work package 1.3 both models refused to run `ssh` by themselves, so the hook's denial was
 //! never exercised there. This test plays the CLI's part: it prepares an interactive launch of each CLI, takes the
 //! pre-tool hook command exactly as the launch wrote it (`settings.json` for Claude Code, `hooks/partnerit.json` for
-//! Copilot CLI, `codex-home/config.toml` for Codex CLI), runs it with `sh -c` the way the CLI does, feeds it a shell call of `ssh`, and checks the denial the
+//! Copilot CLI, `codex-home/config.toml` for Codex CLI, `agy/.agents/hooks.json` for Antigravity CLI), runs it with `sh -c` the way the CLI does, feeds it a shell call of `ssh`, and checks the denial the
 //! CLI would read and the audit record the application wrote. The bridge is the real `hook-bridge` subcommand of a program that runs it, and the
 //! application side is the real host on its socket. No agent CLI and no model call.
 //!
@@ -129,6 +129,46 @@ fn hook_records(audit: &Path, conversation: &ConversationId) -> Vec<Value> {
         .collect()
 }
 
+/// The hook group of an Antigravity CLI launch.
+fn agy_group(launch: &Path) -> Value {
+    read_json(&launch.join("agy/.agents/hooks.json")).as_object().unwrap().values().next().unwrap().clone()
+}
+
+/// An event of agy's main conversation.
+fn agy_event(work: &Path, step: u32, call: Value) -> Value {
+    json!({"cwd": work, "conversationId": "c-fake", "rootConversationId": "c-fake", "stepIdx": step, "toolCall": call})
+}
+
+/// agy lets a call run when it does not know the answer, so what the bridge prints and what the wrapper takes have to be the same, for each hook of the
+/// launch. (`antigravity_launch.rs` has the answers that the wrapper does not take.)
+async fn the_other_answers_pass_agys_wrappers(launch: &Path, work: &Path) {
+    let group = agy_group(launch);
+    let tool = |event: &str| group[event][0]["hooks"][0]["command"].as_str().unwrap().to_string();
+    let plugin = std::fs::read_dir(launch.join("agy/.agents/plugins")).unwrap().flatten().next().unwrap().path();
+    let hook = read_json(&plugin.join("hooks.json"))["hooks"]["UserPromptSubmit"][0].clone();
+    assert_eq!((hook["command"].as_str(), hook["args"][0].as_str()), (Some("sh"), Some("-c")));
+    let prompt = hook["args"][1].as_str().unwrap().to_string();
+    let command = json!({"id": "call_fake_2", "name": "run_command", "args": {"CommandLine": "echo hi", "WaitMsBeforeAsync": 500}});
+    let mut done = agy_event(work, 3, command.clone());
+    done["result"] = json!("Command exited with code 0.\n\nCommand output:\nhi\n");
+    for (line, event, want) in [
+        // Without a prompt before, a turn is stopped; the hook of this event has no wrapper.
+        (group["PreInvocation"][0]["command"].as_str().unwrap().to_string(), agy_event(work, 0, Value::Null), None),
+        (prompt.clone(), json!({"session_id": "c-fake", "cwd": work, "prompt": "say hi"}), Some("")),
+        (tool("PreToolUse"), agy_event(work, 3, command), Some(r#"{"decision":"ask","overwrite":{"WaitMsBeforeAsync":10000}}"#)),
+        (tool("PreToolUse"), agy_event(work, 4, json!({"id": "call_fake_3", "name": "list_dir", "args": {}})), Some(r#"{"decision":"allow"}"#)),
+        (tool("PostToolUse"), done, Some("{}")),
+    ] {
+        let w = work.to_path_buf();
+        let (out, code) = tokio::task::spawn_blocking(move || run_hook(&line, &event, &w)).await.unwrap();
+        assert_eq!(code, Some(0), "{out}");
+        match want {
+            Some(want) => assert_eq!(out, want),
+            None => assert!(out.contains(r#""terminationBehavior":"terminate""#), "{out}"),
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
     let base = tempfile::Builder::new().prefix("partnerit-d-").tempdir().unwrap();
@@ -151,6 +191,9 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
     fake_codex(&codex);
     let grok = base.path().join("grok");
     fake_grok(&grok, program());
+    let agy = base.path().join("agy");
+    std::fs::write(&agy, include_str!("fixtures/agy.py")).unwrap();
+    std::fs::set_permissions(&agy, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 
     for (cli, conv) in [
         (CliKind::Claude, "conv-fake-deny-claude"),
@@ -158,6 +201,7 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
         (CliKind::Codex, "conv-fake-deny-codex"),
         (CliKind::Pi, "conv-fake-deny-pi"),
         (CliKind::Grok, "conv-fake-deny-grok"),
+        (CliKind::Antigravity, "conv-fake-deny-antigravity"),
     ] {
         let conversation = ConversationId::native(conv).unwrap();
         let secrets = host.register_launch(&conversation, cli).unwrap();
@@ -166,6 +210,7 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
             program: match cli {
                 CliKind::Codex => codex.clone(),
                 CliKind::Grok => grok.clone(),
+                CliKind::Antigravity => agy.clone(),
                 _ => PathBuf::from(cli.as_str()),
             },
             workdir: work.clone(),
@@ -217,7 +262,12 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
                 (command, event)
             }
             // OpenCode is not in this loop: its guard plugin is tested by tests/opencode_plugin.rs.
-            CliKind::OpenCode | CliKind::Antigravity => unreachable!("not in this test's list"),
+            CliKind::OpenCode => unreachable!("not in this test's list"),
+            CliKind::Antigravity => {
+                // The wrapper around the bridge, as agy starts it with `sh -c`.
+                let command = agy_group(launch.dir())["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().to_string();
+                (command, agy_event(&work, 2, json!({"id": "call_fake_1", "name": "run_command", "args": {"CommandLine": ssh, "WaitMsBeforeAsync": 500}})))
+            }
             CliKind::Pi => {
                 let ext = std::fs::read_to_string(launch.dir().join(partnerit_agents::pi::EXTENSION_FILE)).unwrap();
                 let c = partnerit_agents::pi::embedded_config(&ext).expect("the extension's configuration");
@@ -269,8 +319,9 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
                 assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny", "{v}");
                 v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default().to_string()
             }
-            CliKind::OpenCode | CliKind::Antigravity => unreachable!("not in this test's list"),
-            CliKind::Pi => {
+            CliKind::OpenCode => unreachable!("not in this test's list"),
+            // Antigravity CLI knows only this form; the wrapper has let it through as a whole.
+            CliKind::Pi | CliKind::Antigravity => {
                 assert_eq!(v["decision"], "deny", "{v}");
                 v["reason"].as_str().unwrap_or_default().to_string()
             }
@@ -285,6 +336,9 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
         assert_eq!(r["decision"], "deny");
         assert_eq!(r["command"], ssh);
         assert_eq!(r["programs"], json!(["ssh"]));
+        if cli == CliKind::Antigravity {
+            the_other_answers_pass_agys_wrappers(launch.dir(), &work).await;
+        }
         drop(launch);
         host.end_launch(&conversation);
     }

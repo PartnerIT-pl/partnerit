@@ -50,9 +50,11 @@
 //! - **Grok Build** (`grok`, checked with 2.0.25): an application-owned `GROK_HOME` with a generated `config.toml` (the MCP server, hooks that
 //!   fail closed, deny rules), the instructions as a rule file, the user's login named by `GROK_AUTH_PATH`, and a check with
 //!   `grok inspect` that its hooks will run; see [`grok`].
+//! - **Antigravity CLI** (`agy`, checked with 1.6.3): no configuration home of its own; `--add-dir` with hooks in wrappers that fail closed, a plugin for the
+//!   prompt hook, the MCP server and the instructions, `--settings` for the session, and a check with `/hooks` that its hooks will run; see [`antigravity`].
 //!
 //! The user's configuration directories are only read (a CLI renews its login in its own file there); nothing is written under `~/.claude`, `~/.copilot`, `~/.codex`,
-//! `~/.pi`, `~/.grok`, `~/.agents` or `~/.config`. The directory is removed when the [`PreparedLaunch`] is dropped.
+//! `~/.pi`, `~/.grok`, `~/.gemini`, `~/.agents` or `~/.config` (agy keeps its own conversations and logs in its `~/.gemini`, as always). The directory is removed when the [`PreparedLaunch`] is dropped.
 //!
 //! Whether each CLI is installed and logged in under the core's account is read by [`cli_state`]; a launch of a CLI
 //! that is not logged in is refused before anything is prepared.
@@ -64,6 +66,7 @@
 //! ([`check_hook_bridge`]): the program's executable of another build (replaced on disk while the core runs) is
 //! refused with an error naming both versions.
 
+pub mod antigravity;
 pub mod cli_state;
 pub mod codex;
 pub mod grok;
@@ -178,9 +181,10 @@ const COPILOT_DISABLED_BUILTINS: &[&str] = &["computer-use"];
 /// cannot reach that multiplexer's session through them (owner's decision, 2026-12-11, job-d2o). (The variables of
 /// the terminal core the application bundled before were stripped here too; `partnerit-core` exports none.) `GROK_` and
 /// `CURSOR_` are those of an enclosing Grok Build session and grok's settings, some of which turn its hooks or its folder
-/// trust off (`GROK_CONFIG`, `GROK_FOLDER_TRUST`; job-zbln).
+/// trust off (`GROK_CONFIG`, `GROK_FOLDER_TRUST`; job-zbln). `ANTIGRAVITY_` and `AGY_` are those of an enclosing Antigravity CLI session, with the
+/// address and token of its server, and agy's settings (job-d4c0).
 const STRIP_PREFIXES: &[&str] =
-    &["CLAUDE_CODE_", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "AI_AGENT", "TMUX", "ZELLIJ", "GROK_", "CURSOR_"];
+    &["CLAUDE_CODE_", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "AI_AGENT", "TMUX", "ZELLIJ", "GROK_", "CURSOR_", "ANTIGRAVITY_", "AGY_"];
 /// Variables stripped by their whole name (GNU screen's session name; a prefix would also catch unrelated names). And
 /// those of an enclosing Codex CLI session (work package C1, design agent-clis-codex.md): its thread and its sandbox
 /// markers. By name, because a `CODEX_` prefix would also strip the credentials `CODEX_API_KEY` and
@@ -201,7 +205,8 @@ const STRIP_NAMES: &[&str] = &[
     "PI_CODING_AGENT_DIR",
     "PI_CODING_AGENT_SESSION_DIR",
 ];
-/// Credentials that stay even though they match a prefix above; [`cli_state::GROK_LOGIN_SETTINGS`] stay as well.
+/// Credentials that stay even though they match a prefix above; [`cli_state::GROK_LOGIN_SETTINGS`] and
+/// [`cli_state::ANTIGRAVITY_LOGIN_SETTINGS`] stay as well.
 const KEEP: &[&str] = &["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "GROK_CODE_XAI_API_KEY", "CURSOR_API_KEY"];
 
 /// How the CLI runs.
@@ -389,8 +394,33 @@ impl PreparedLaunch {
 impl Drop for PreparedLaunch {
     fn drop(&mut self) {
         if !self.keep {
-            let _ = std::fs::remove_dir_all(&self.dir);
+            let _ = remove_launch_tree(&self.dir);
         }
+    }
+}
+
+/// Removes a launch directory, or the directory of all launches, with everything in it. The directories of an Antigravity CLI launch are
+/// read-only ([`antigravity`]), and `std::fs::remove_dir_all` alone leaves such a tree where it is, the credentials of the launch included.
+/// Symbolic links are removed, not followed. A directory that is not there is no error.
+pub fn remove_launch_tree(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fn open_up(dir: &Path) {
+        let Ok(m) = std::fs::symlink_metadata(dir) else { return };
+        if !m.is_dir() {
+            return;
+        }
+        if m.mode() & 0o700 != 0o700 {
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            open_up(&e.path());
+        }
+    }
+    #[cfg(unix)]
+    open_up(path);
+    match std::fs::remove_dir_all(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 
@@ -782,7 +812,7 @@ fn mcp_config(cli: CliKind, bridges: &Bridges, token_file: &Path) -> Value {
     let server = match cli {
         // Codex reads its servers from the launch's own `config.toml`; this file only records the same server. Pi does not
         // read this file (its extension registers the server); the Claude form is written for it. Grok Build has it in its
-        // `config.toml`, as Codex.
+        // `config.toml`, as Codex, and Antigravity CLI in the directory that the launch adds.
         CliKind::Claude | CliKind::Codex | CliKind::Pi | CliKind::Grok | CliKind::Antigravity => json!({"type": "stdio", "command": bridges.program, "args": args}),
         // Without `timeout` (milliseconds) Copilot ends a tool call after 180 s (its changelog; 1.0.127), sooner than the
         // person has to answer the question of a connect outside the workspace (300 s, after a login that also waits).
@@ -805,7 +835,8 @@ fn stripped_env() -> Vec<String> {
 
 /// Whether the launching process's variable `k` is kept from the agent.
 fn is_stripped(k: &str) -> bool {
-    (STRIP_PREFIXES.iter().any(|p| k.starts_with(p)) || STRIP_NAMES.contains(&k)) && !KEEP.contains(&k) && !cli_state::GROK_LOGIN_SETTINGS.contains(&k)
+    let kept = [KEEP, cli_state::GROK_LOGIN_SETTINGS, cli_state::ANTIGRAVITY_LOGIN_SETTINGS];
+    (STRIP_PREFIXES.iter().any(|p| k.starts_with(p)) || STRIP_NAMES.contains(&k)) && !kept.iter().any(|l| l.contains(&k))
 }
 
 /// The MCP server names of Copilot's workspace files (`.mcp.json` and `.github/mcp.json`) from `workdir` up to the
@@ -1168,10 +1199,10 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
             launch.args = grok::prepare(&mut launch, req, &dir, &token_file, &key_file, print.as_deref())?;
             return Ok(launch);
         }
-        // Antigravity CLI (job-d4c0): the application knows its hook events, but there is no launch with them yet, and without them nothing
-        // would be guarded.
+        // Antigravity CLI (job-d4c0): the same.
         CliKind::Antigravity => {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "Antigravity CLI cannot be started from the application yet; the launch was refused"));
+            launch.args = antigravity::prepare(&mut launch, req, &dir, &token_file, &key_file, print.as_deref())?;
+            return Ok(launch);
         }
         CliKind::Copilot => {
             let home = dir.join(COPILOT_HOME_DIR);
@@ -1439,7 +1470,7 @@ pub(crate) fn remove_stale_dirs(parent: &Path, pid_of: fn(&str) -> Option<u32>) 
         if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && of_this_account(&m)) || process_alive(pid) {
             continue;
         }
-        if std::fs::remove_dir_all(&path).is_ok() {
+        if remove_launch_tree(&path).is_ok() {
             removed.push(path);
         }
     }
@@ -1504,6 +1535,13 @@ mod tests {
         // An enclosing Codex CLI session (work package C1); its credentials stay.
         for k in ["CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"] {
             assert!(is_stripped(k), "{k}");
+        }
+        // An enclosing Antigravity CLI session, and what decides about its hooks; how it logs in stays.
+        for k in ["ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_LS_ADDRESS", "AGY_ADC_AUTH", "AGY_CLI_SOMETHING"] {
+            assert!(is_stripped(k), "{k}");
+        }
+        for k in cli_state::ANTIGRAVITY_LOGIN_SETTINGS {
+            assert!(!is_stripped(k), "{k}");
         }
         for k in ["STYLE", "PATH", "TERM", "CLAUDE_CODE_OAUTH_TOKEN", "HOME", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "CODEX_HOME"] {
             assert!(!is_stripped(k), "{k}");

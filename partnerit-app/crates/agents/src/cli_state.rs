@@ -39,6 +39,8 @@
 //!   Its `config.toml`, which may hold the `api_key` of a model, is copied for these commands into a private scratch directory that is
 //!   removed afterwards; [`remove_stale_scratch_dirs`] removes what a core that ended meanwhile left.
 //!   Without a network the first takes about 6 s.
+//! - **Antigravity CLI** (1.6.3): its own `agy login --status` ([`antigravity_status_answer`]; about 0.15 s, no model call, writes nothing). A key
+//!   variable alone is no login there: agy uses it only with `modelProvider` in its settings.
 
 use partnerit_mcp::jsonc::strip_jsonc;
 use partnerit_mcp::CliKind;
@@ -183,10 +185,10 @@ pub const PROVIDER_SETTINGS: &[&str] = &[
 ];
 
 /// Every provider variable the agent's terminal gets from the core's environment: Pi's, OpenCode's and Grok Build's
-/// credentials, then their settings. Passed to the process only, never written to a file, the audit or a log.
+/// credentials, then their settings and those of Antigravity CLI. Passed to the process only, never written to a file, the audit or a log.
 pub fn provider_env() -> impl Iterator<Item = &'static str> {
     let mut seen = std::collections::BTreeSet::new();
-    PI_KEY_VARS.iter().chain(OPENCODE_KEY_VARS).chain(GROK_KEY_VARS).chain(GROK_LOGIN_SETTINGS).chain(PROVIDER_SETTINGS).copied().filter(move |k| seen.insert(*k))
+    PI_KEY_VARS.iter().chain(OPENCODE_KEY_VARS).chain(GROK_KEY_VARS).chain(GROK_LOGIN_SETTINGS).chain(ANTIGRAVITY_LOGIN_SETTINGS).chain(PROVIDER_SETTINGS).copied().filter(move |k| seen.insert(*k))
 }
 
 /// The first of `vars` that is set and not blank in `env`, as a login: its name is the method.
@@ -335,7 +337,7 @@ pub fn places_outside_path(home: &Path) -> Vec<PathBuf> {
 /// of WinGet's portable packages (`%LOCALAPPDATA%\Microsoft\WinGet\Links`), Codex's installer
 /// (`%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`, `chatgpt.com/codex/install.ps1`), Pi's installer
 /// (`%USERPROFILE%\.pi\agent\bin\pi.cmd`, `pi.dev/install.ps1`), Scoop's shims, pnpm, bun, Volta, OpenCode's own
-/// installer directory and Chocolatey's shims.
+/// installer directory, Antigravity CLI's installer (`%LOCALAPPDATA%\agy\bin`, `antigravity.google/cli/install.ps1`) and Chocolatey's shims.
 pub fn windows_places(home: &Path, appdata: Option<PathBuf>, localappdata: Option<PathBuf>, programdata: Option<PathBuf>) -> Vec<PathBuf> {
     let appdata = appdata.unwrap_or_else(|| home.join("AppData").join("Roaming"));
     let local = localappdata.unwrap_or_else(|| home.join("AppData").join("Local"));
@@ -353,6 +355,7 @@ pub fn windows_places(home: &Path, appdata: Option<PathBuf>, localappdata: Optio
         home.join(".bun").join("bin"),
         local.join("Volta").join("bin"),
         home.join(".opencode").join("bin"),
+        local.join("agy").join("bin"),
         programdata.join("chocolatey").join("bin"),
     ]
 }
@@ -404,8 +407,7 @@ pub fn cli_state(cli: CliKind, env: &BTreeMap<String, String>) -> CliState {
         CliKind::OpenCode => opencode_login(&program, env, home.as_deref()),
         CliKind::Pi => pi_login(&program, env, home.as_deref()),
         CliKind::Grok => grok_login(&program, env, home.as_deref()),
-        // Not asked yet: the application does not start it ([`crate::prepare`]).
-        CliKind::Antigravity => (Login::Unknown, None, None),
+        CliKind::Antigravity => antigravity_login(&program, env, home.as_deref()),
     };
     CliState { cli, program: Some(program), outside_path: None, login: Some(login), method, detail }
 }
@@ -777,6 +779,66 @@ pub fn grok_models_answer(out: &str) -> LoginRead {
     (Login::Unknown, None, Some("`grok models` gave an answer of an unknown shape".into()))
 }
 
+/// What decides where Antigravity CLI sends its credential and how it logs in, the credential of a company's gateway included (names from the
+/// program file of agy 1.6.3); its `GEMINI_API_KEY` is already passed for Pi and OpenCode. `AGY_ADC_AUTH` is not here: such a login is refused
+/// ([`crate::antigravity::check_system`]).
+pub const ANTIGRAVITY_LOGIN_SETTINGS: &[&str] = &[
+    "GOOGLE_GEMINI_BASE_URL",
+    "GOOGLE_CLOUD_LOCATION",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+    "AGY_CA_CERT",
+    "AGY_PROXY_STRICT_SSL",
+    "AGY_LLM_GATEWAY_URL",
+    "AGY_LLM_GATEWAY_API_KEY",
+    "AGY_LLM_GATEWAY_HEADERS",
+    "AGY_LLM_GATEWAY_CA_CERT",
+    "AGY_LLM_GATEWAY_CLIENT_CERT",
+    "AGY_LLM_GATEWAY_CLIENT_KEY",
+    "AGY_LLM_GATEWAY_PROXY_URL",
+    "AGY_LLM_GATEWAY_MODELS",
+    "AGY_LLM_GATEWAY_EXTRA_MODELS",
+    "AGY_LLM_GATEWAY_TIER_PRO",
+    "AGY_LLM_GATEWAY_TIER_FLASH",
+    "AGY_LLM_GATEWAY_TIER_FLASH_LITE",
+    "AGY_LLM_GATEWAY_WIRE_PROTOCOL",
+];
+
+/// Antigravity CLI's own `login --status`, run with exactly the launch's environment.
+fn antigravity_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Path>) -> LoginRead {
+    let mut cmd = crate::launcher::command(program);
+    cmd.args(["login", "--status"]).env_clear().envs(env).env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(h) = home.filter(|h| h.is_dir()) {
+        cmd.current_dir(h);
+    }
+    match run_bounded(cmd, STATUS_WAIT, ANSWER_MAX) {
+        Ok(o) => antigravity_status_answer(o.code, &o.stdout, &o.stderr),
+        Err(e) => (Login::Unknown, None, Some(format!("`agy login --status` could not be run: {e}"))),
+    }
+}
+
+/// Reads the answer of `agy login --status` (agy 1.6.3): exit code 0 and `Signed in via …` on standard output, or 1 and `Error: not signed in; …` on
+/// standard error. The text is never kept: it names the address of a gateway and may name the account.
+pub fn antigravity_status_answer(code: Option<i32>, stdout: &str, stderr: &str) -> LoginRead {
+    let starts = |p: &str| stdout.lines().any(|l| l.trim().starts_with(p));
+    match code {
+        Some(0) => {
+            let method = if starts("Signed in via Gemini API key") {
+                "GEMINI_API_KEY"
+            } else if starts("Signed in via Enterprise LLM Gateway") {
+                "gateway"
+            } else {
+                "account"
+            };
+            (Login::LoggedIn, Some(method.into()), None)
+        }
+        Some(1) if stdout.contains("not signed in") || stderr.contains("not signed in") => (Login::NotLoggedIn, None, None),
+        Some(c) => (Login::Unknown, None, Some(format!("`agy login --status` ended with code {c} and an answer of an unknown shape"))),
+        None => (Login::Unknown, None, Some("`agy login --status` was ended by a signal".into())),
+    }
+}
+
 /// The detail of an OpenCode that has no connection: it still runs on OpenCode's free models (spike job-oltp.1,
 /// finding 6), so "not logged in" does not stop it at a login prompt the way it stops the other CLIs.
 pub const OPENCODE_FREE_ONLY: &str = "free models only";
@@ -946,6 +1008,7 @@ mod tests {
         assert!(p.contains(&home.join(".local").join("bin")), "Claude Code's native installer");
         assert!(p.contains(&home.join("AppData").join("Local").join("Programs").join("OpenAI").join("Codex").join("bin")), "Codex's installer");
         assert!(p.contains(&home.join(".pi").join("agent").join("bin")), "Pi's installer");
+        assert!(p.contains(&home.join("AppData").join("Local").join("agy").join("bin")), "Antigravity CLI's installer");
         assert!(p.contains(&PathBuf::from(r"C:\ProgramData").join("chocolatey").join("bin")));
         // HOME first; on Windows USERPROFILE when HOME is not set.
         let mut env = BTreeMap::new();
@@ -1527,12 +1590,46 @@ esac"#,
         assert_eq!(cli_state(CliKind::OpenCode, &env).login, Some(Login::NotLoggedIn));
     }
 
+    /// job-d4c0: the answers of agy 1.6.3, and what nobody may see of them.
+    #[test]
+    fn the_answers_of_agy_login_status() {
+        let read = |c, out: &str, err: &str| antigravity_status_answer(c, out, err);
+        let ok = |m: &str| (Login::LoggedIn, Some(m.to_string()), None);
+        assert_eq!(read(Some(0), "Signed in via Gemini API key (GEMINI_API_KEY).\n", ""), ok("GEMINI_API_KEY"));
+        assert_eq!(read(Some(0), "Signed in via Enterprise LLM Gateway (https://gateway.example.test).\n", ""), ok("gateway"));
+        assert_eq!(read(Some(0), "Signed in as fake.person@example.test\n", ""), ok("account"));
+        assert_eq!(read(Some(1), "", "Error: not signed in; run 'agy login' to sign in\n"), (Login::NotLoggedIn, None, None));
+        for (c, err) in [(Some(1), "Error: could not verify saved credentials of fake.person@example.test"), (Some(2), "not signed in"), (None, "")] {
+            let (login, method, detail) = read(c, "", err);
+            assert_eq!((login, method), (Login::Unknown, None), "{err}");
+            assert!(!detail.unwrap().contains("fake.person"));
+        }
+    }
+
+    /// It is asked with the launch's environment, a key alone is no login, and one that does not answer is unknown.
+    #[test]
+    #[cfg(unix)]
+    fn agy_is_asked_about_its_login() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        script(&bin, "agy", r#"[ "$*" = "login --status" ] && [ "$AGY_CLI_DISABLE_AUTO_UPDATE" = true ] || exit 9
+if [ -n "$AGY_LLM_GATEWAY_URL" ]; then echo "Signed in via Enterprise LLM Gateway ($AGY_LLM_GATEWAY_URL)."; else echo "Error: not signed in; run 'agy login' to sign in" >&2; exit 1; fi"#);
+        let mut env = env_of(t.path(), &bin);
+        env.insert("GEMINI_API_KEY".into(), "fake-key-not-real".into());
+        let s = cli_state(CliKind::Antigravity, &env);
+        assert_eq!((s.login, s.login_command()), (Some(Login::NotLoggedIn), "agy login"));
+        env.insert("AGY_LLM_GATEWAY_URL".into(), "https://gateway.example.test".into());
+        let s = cli_state(CliKind::Antigravity, &env);
+        assert_eq!((s.login, s.method.as_deref()), (Some(Login::LoggedIn), Some("gateway")));
+        assert!(!format!("{s:?}").contains("example.test"));
+    }
+
     #[test]
     fn the_provider_variables_are_passed_once_each_and_name_no_other_cli() {
         let all: Vec<&str> = provider_env().collect();
         let unique: std::collections::BTreeSet<&str> = all.iter().copied().collect();
         assert_eq!(all.len(), unique.len());
-        for k in PI_KEY_VARS.iter().chain(OPENCODE_KEY_VARS).chain(GROK_KEY_VARS).chain(GROK_LOGIN_SETTINGS).chain(PROVIDER_SETTINGS) {
+        for k in PI_KEY_VARS.iter().chain(OPENCODE_KEY_VARS).chain(GROK_KEY_VARS).chain(GROK_LOGIN_SETTINGS).chain(ANTIGRAVITY_LOGIN_SETTINGS).chain(PROVIDER_SETTINGS) {
             assert!(unique.contains(k), "{k}");
             assert!(k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'), "{k}");
         }

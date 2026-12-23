@@ -1443,7 +1443,10 @@ impl Services {
             }
             let _ = std::fs::remove_dir_all(&r.askpass_dir);
             let _ = std::fs::remove_dir_all(&r.mcp_dir);
-            let _ = std::fs::remove_dir_all(r.agents.launches_dir());
+            // Not `remove_dir_all`: some launch directories are read-only. What stays holds credentials of a launch, so it is said.
+            if let Err(e) = partnerit_agents::remove_launch_tree(&r.agents.launches_dir()) {
+                eprintln!("[PartnerIT] the launch directories in {} could not be removed: {e}", r.agents.launches_dir().display());
+            }
             if withdrawn > 0 {
                 eprintln!("[PartnerIT] {withdrawn} held command(s) withdrawn: {reason}");
             }
@@ -1973,9 +1976,17 @@ mod tests {
         running.discover_contexts();
         drop(running);
         std::thread::sleep(Duration::from_millis(200));
+        // A read-only launch directory, as Antigravity CLI gets one, goes with the stop, and the credentials beside it too (job-d4c0).
+        let launches = dir.path().join("run/launches");
+        let sealed = launches.join("launch-fake/agy");
+        std::fs::create_dir_all(&sealed).unwrap();
+        std::fs::write(launches.join("launch-fake/hook.key"), "FAKE").unwrap();
+        std::fs::write(sealed.join("hooks.json"), "{}").unwrap();
+        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o500)).unwrap();
         let stopping = Instant::now();
         services.stop_blocking("the test ended", "test");
         assert!(stopping.elapsed() < Duration::from_secs(4), "{:?}", stopping.elapsed());
+        assert!(!launches.exists(), "the launch directories are removed");
     }
 
     fn status(session: Option<&str>) -> Status {

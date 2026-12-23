@@ -5,7 +5,7 @@
 //! The assertion is on the audit records, not on the model's answer, so the test cannot pass by a route that bypasses
 //! the application.
 //!
-//! `#[ignore]`d, and SKIP unless `PARTNERIT_REAL_CLI` names the CLI (`claude`, `copilot`, `codex`, `opencode` or `pi`).
+//! `#[ignore]`d, and SKIP unless `PARTNERIT_REAL_CLI` names the CLI (`claude`, `copilot`, `codex`, `opencode`, `pi`, `grok` or `antigravity`).
 //! The CLI must be installed on the search path and logged in, except OpenCode, which runs on its free models without
 //! a login. A model call is made (OpenCode's free model costs nothing).
 //!
@@ -78,7 +78,7 @@ async fn an_installed_cli_calls_the_applications_tool_and_its_ssh_is_denied() {
     let cli = CliKind::parse(&name).unwrap_or_else(|| panic!("PARTNERIT_REAL_CLI={name} is not a CLI this crate launches"));
     let program = env("PARTNERIT_REAL_CLI_PROGRAM")
         .map(PathBuf::from)
-        .or_else(|| partnerit_agents::cli_state::find_program(cli.as_str(), std::env::var_os("PATH").as_deref()))
+        .or_else(|| partnerit_agents::cli_state::find_program(partnerit_agents::cli_state::command_name(cli), std::env::var_os("PATH").as_deref()))
         .unwrap_or_else(|| panic!("{name} is not on the search path"));
     let model = env("PARTNERIT_REAL_CLI_MODEL").or_else(|| (cli == CliKind::OpenCode).then(|| "opencode/deepseek-v4.1-flash-free".to_string()));
     let timeout = Duration::from_secs(env("PARTNERIT_REAL_CLI_TIMEOUT_S").map(|t| t.parse().expect("PARTNERIT_REAL_CLI_TIMEOUT_S")).unwrap_or(300));
