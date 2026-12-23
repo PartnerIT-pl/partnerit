@@ -368,7 +368,7 @@ async fn an_agent_links_a_subscription_places_a_system_and_reads_it() {
         (json!({"provider": "azure", "profile": SHOP, "system": "shop", "regions": ["West Europe"], "how": "x"}), "invalid_argument"),
         (json!({"provider": "azure", "profile": SHOP, "system": "shop", "resource_groups": (0..17).map(|i| format!("rg-{i}")).collect::<Vec<_>>(), "how": "x"}), "invalid_argument"),
         (json!({"provider": "azure", "profile": SHOP, "system": "shop", "resource_groups": ["a/b"], "how": "x"}), "invalid_argument"),
-        (json!({"provider": "azure", "profile": SHOP, "system": "shop", "resource_groups": ["-x"], "how": "x"}), "invalid_argument"),
+        (json!({"provider": "azure", "profile": SHOP, "system": "shop", "resource_groups": ["x."], "how": "x"}), "invalid_argument"),
         (json!({"provider": "azure", "profile": SHOP, "system": "shop", "tags": {"Project": "a b,c"}, "how": "x"}), "invalid_argument"),
         (json!({"provider": "azure", "profile": SHOP, "system": "shop", "tags": {"Project": token}, "how": "x"}), "secret_refused"),
         (json!({"provider": "azure", "profile": SHOP, "region": "westeurope", "how": "x"}), "usage"),

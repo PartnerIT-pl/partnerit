@@ -131,7 +131,7 @@ pub fn covers<'a>(scope: &PlacementScope, key: &str, value_of: &dyn Fn(&str) -> 
             }
             let Some((prefix, _)) = resource(key) else { return true };
             // Resource groups are alternatives, tags are all needed. A resource whose group is not known is not shown.
-            if !scope.resource_groups.is_empty() && !resource_group_of(prefix, value_of).is_some_and(|g| scope.resource_groups.iter().any(|s| s.eq_ignore_ascii_case(&g))) {
+            if !scope.resource_groups.is_empty() && !resource_group_of(prefix, value_of).is_some_and(|g| scope.resource_groups.iter().any(|s| partnerit_systems::same_azure_group(s, &g))) {
                 return false;
             }
             if scope.tags.is_empty() {

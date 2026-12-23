@@ -105,9 +105,17 @@ pub struct PlacementScope {
 /// The most resource groups one scope may name.
 pub const MAX_RESOURCE_GROUPS: usize = 16;
 
-/// An Azure resource group name: 1 to 90 characters, letters, digits, `_`, `-`, `.`, `(` and `)`, not ending in `.`.
-fn resource_group_name(s: &str) -> bool {
+/// The one definition of what the name of an Azure resource group may be, for a placement and for what a collection reads
+/// (`partnerit_kb::azure::group_name` is this function): 1 to 90 letters and digits of any script and `_`, `-`, `.`, `(`, `)`,
+/// not ending in `.`, as Azure allows it. A name may begin with a dash: who writes it into a command makes sure that it is
+/// not read as an option.
+pub fn azure_group_name(s: &str) -> bool {
     !s.is_empty() && s.chars().count() <= 90 && !s.ends_with('.') && s.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '(' | ')'))
+}
+
+/// Whether two names mean one resource group: Azure compares them without regard to case, in every script.
+pub fn same_azure_group(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 impl PlacementScope {
@@ -157,7 +165,7 @@ impl PlacementScope {
                 v
             },
         };
-        if out.resource_groups.iter().any(|g| !resource_group_name(g)) {
+        if out.resource_groups.iter().any(|g| !azure_group_name(g)) {
             return bad("resource_groups", "must be 1 to 90 letters, digits and '_', '-', '.', '(', ')', not ending in '.', as Azure names a resource group");
         }
         if out.resource_groups.len() > MAX_RESOURCE_GROUPS {

@@ -139,7 +139,7 @@ fn a_system_shows_the_resources_of_any_of_its_resource_groups_that_have_all_its_
         ("cloud.account".to_string(), Value::text("00000000-0000-0000-0000-000000000001")),
         (res("storage:storageAccounts/inprod"), id("rg-shop-prod", "inprod")),
         (res("storage:storageAccounts/inprod") + ".tags", list(&["Env=prod"])),
-        (res("storage:storageAccounts/instage"), id("RG-SHOP-STAGE", "instage")),
+        (res("storage:storageAccounts/instage"), id("RG-ŁÓDŹ", "instage")),
         (res("storage:storageAccounts/instage") + ".tags", list(&["Env=prod"])),
         (res("storage:storageAccounts/untagged"), id("rg-shop-prod", "untagged")),
         (res("storage:storageAccounts/untagged") + ".tags", list(&[])),
@@ -148,7 +148,7 @@ fn a_system_shows_the_resources_of_any_of_its_resource_groups_that_have_all_its_
         (res("aks:cluster/shop-aks") + ".group", Value::text("rg-shop-prod")),
     ];
     collected(&kb, HOST_A, &facts.iter().map(|(k, v)| (k.as_str(), v.clone())).collect::<Vec<_>>());
-    let groups: Vec<String> = vec!["rg-shop-prod".into(), "rg-shop-stage".into()];
+    let groups: Vec<String> = vec!["rg-shop-prod".into(), "rg-łódź".into()];
     let cat = shared(
         RecordKind::CloudAccount,
         PlacementScope { resource_groups: groups.clone(), tags: [("Env".to_string(), "prod".to_string())].into(), ..Default::default() },

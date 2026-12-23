@@ -5,7 +5,8 @@
 mod common;
 
 use partnerit_kb::azure::{self, Reach};
-use partnerit_kb::{account_collector, ParseResult, Value};
+use partnerit_kb::{account_collector, ParseResult, PlacementScope, Value};
+use partnerit_systems::{Provider, RecordKind};
 
 const SUB: &str = "11111111-2222-4333-8444-555555555555";
 const TENANT: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
@@ -61,7 +62,7 @@ fn a_filter_is_written_only_when_it_is_safe_and_narrows() {
         assert!(REACH.resources(None, &[(bad.into(), "x".into())]).is_none(), "{bad:?}");
         assert!(REACH.groups(None, &[("Project".into(), bad.into())]).is_none(), "{bad:?}");
     }
-    for bad in ["-debug", "a b", "a/b", "", "x'y"] {
+    for bad in ["a b", "a/b", "", "x'y", "x.", "x`y", "x\"y"] {
         assert!(REACH.resources(Some(bad), &[]).is_none(), "{bad:?}");
         assert!(REACH.groups(Some(bad), &[]).is_none(), "{bad:?}");
     }
@@ -71,7 +72,36 @@ fn a_filter_is_written_only_when_it_is_safe_and_narrows() {
     assert!(q.windows(2).any(|w| w == ["--resource-group", "rg-shop-prod"]));
     assert!(q.iter().any(|w| w == "[?tags.\"Project\"=='shop-example' && tags.\"Env\"=='prod'] | [0:101].{id: id, location: location}"), "{q:?}");
     assert!(REACH.groups(None, &[]).unwrap().iter().any(|w| w == "[0:101].{name: name, location: location}"));
-    assert!(azure::filter_word("Cost.Center:a/b+c@d_e-f") && !azure::group_name("a/b") && !azure::group_name("-x"));
+    assert!(azure::filter_word("Cost.Center:a/b+c@d_e-f") && !azure::group_name("a/b"));
+    // Azure lets a name begin with a dash: it stays one word with its option, so it is no option itself.
+    let q = REACH.resources(Some("-debug"), &[]).unwrap();
+    assert!(q.iter().any(|w| w == "--resource-group=-debug") && !q.iter().any(|w| w == "-debug"), "{q:?}");
+}
+
+#[test]
+fn what_a_scope_may_name_a_collection_reads() {
+    let id = |group: &str| format!("/subscriptions/{SUB}/resourceGroups/{group}/providers/Microsoft.Storage/storageAccounts/shopassets");
+    for group in ["rg-shop", "Zażółć-gęślą", "группа_1", "資源グループ", "-x", "a(1).b", &"ł".repeat(90)] {
+        let scope = PlacementScope { resource_groups: vec![group.into()], ..Default::default() };
+        assert!(scope.checked_in(RecordKind::CloudAccount, Some(Provider::Azure)).is_ok(), "{group}");
+        assert!(REACH.resources(Some(group), &[]).is_some() && REACH.groups(Some(group), &[]).is_some(), "{group}");
+        assert_eq!(azure::group_of(&id(group)).as_deref(), Some(group));
+        let short = azure::without_subscription(&id(group)).unwrap();
+        assert_eq!(short, format!("/resourceGroups/{group}/providers/Microsoft.Storage/storageAccounts/shopassets"));
+        assert_eq!(azure::group_of_fact(&short).as_deref(), Some(group));
+        let (items, _) = azure::parse_items(&format!(r#"[{{"id":"{}","location":"westeurope"}},{{"name":"{group}","location":"westeurope"}}]"#, id(group)), SUB).unwrap();
+        assert_eq!(items.len(), 2, "{group}");
+        let mut reads = std::collections::BTreeMap::new();
+        azure::add_items(&mut reads, &items[..1], &[], true);
+        let r = azure::resource_facts(&reads.into_values().collect::<Vec<_>>(), Vec::new());
+        assert!(r.unparsed.is_empty() && value(&r, "region[westeurope].resource[storage:storageAccounts/shopassets]") == Some(&Value::text(&short)), "{r:?}");
+        let (aks, _) = azure::parse_aks(&format!(r#"[{{"name":"prod","group":"{group}","location":"westeurope"}}]"#)).unwrap();
+        assert_eq!(aks[0].group, group);
+    }
+    for bad in ["", "a b", "x.", "a]b", &"ł".repeat(91)] {
+        let scope = PlacementScope { resource_groups: vec![bad.into()], ..Default::default() };
+        assert!(scope.checked_in(RecordKind::CloudAccount, Some(Provider::Azure)).is_err() && azure::group_of(&id(bad)).is_none(), "{bad:?}");
+    }
 }
 
 const PROFILE: &str = "\u{feff}{\"installationId\":\"FAKE-INSTALL\",\"subscriptions\":[\

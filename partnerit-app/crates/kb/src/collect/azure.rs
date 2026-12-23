@@ -126,16 +126,14 @@ pub fn filter_word(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:/+-@".contains(&b))
 }
 
-/// A resource group that can be written into an argument or a query: it never begins with a dash (that would be an option).
-/// The rule of a system's scope: 1 to 90 letters and digits of any script and `_ - . ( )`, not ending in a period (Azure
-/// allows Unicode letters). A name is one argument of `az` and a quoted JMESPath string, so none of it can be taken for syntax.
-pub fn group_name(s: &str) -> bool {
-    (1..=90).contains(&s.chars().count()) && !s.starts_with('-') && !s.ends_with('.') && s.chars().all(|c| c.is_alphanumeric() || "_.-()".contains(c))
-}
+/// The name of a resource group: the rule of a system's scope, so that whatever can be placed can be collected. A name is one
+/// argument of `az` and a quoted JMESPath string, and none of its characters is syntax there; a leading dash is kept from being
+/// an option by [`Reach::resources`].
+pub use partnerit_systems::azure_group_name as group_name;
 
 /// The name of a resource group as it may stand in a Bastion tunnel's arguments and in a web entry's `azure_bastion`
 /// (job-jh8v): ASCII letters, digits and `. _ - ( )`, at most 90, never beginning with a dash (an option) and never ending
-/// in a period, as Azure allows it except that Azure also allows other Unicode letters, which this refuses.
+/// in a period. Narrower than [`group_name`], which is what a group may be called: here Unicode letters are refused.
 pub fn resource_group_name(s: &str) -> bool {
     (1..=90).contains(&s.len()) && !s.starts_with('-') && !s.ends_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-()".contains(&b))
 }
@@ -244,12 +242,15 @@ impl Reach<'_> {
             return None;
         }
         let conditions = conditions(None, tags)?;
+        let in_group;
         let mut rest: Vec<&str> = Vec::new();
         if let Some(g) = group {
             if !group_name(g) {
                 return None;
             }
-            rest.extend(["--resource-group", g]);
+            // One word: a name that begins with a dash would else be read as an option.
+            in_group = format!("--resource-group={g}");
+            if g.starts_with('-') { rest.push(&in_group) } else { rest.extend(["--resource-group", g]) }
         }
         let query = projected(&conditions, "{id: id, location: location}");
         rest.extend(["--query", &query]);
@@ -431,7 +432,7 @@ pub fn parse_aks(output: &str) -> Option<(Vec<AksCluster>, bool)> {
         .take(MAX_AKS)
         .filter_map(|c| {
             let name = c["name"].as_str().filter(|n| word(n, b"_-", 63))?;
-            let group = c["group"].as_str().filter(|g| word(g, b"_.()-", 90))?;
+            let group = c["group"].as_str().filter(|g| group_name(g))?;
             let location = c["location"].as_str().filter(|l| location_name(l))?;
             Some(AksCluster {
                 name: name.to_string(),
@@ -503,7 +504,7 @@ pub fn parse_items(output: &str, subscription: &str) -> Option<(Vec<Item>, bool)
         .filter_map(|i| {
             let id = match (i["id"].as_str(), i["name"].as_str()) {
                 (Some(id), _) => id.to_string(),
-                (None, Some(name)) if group_label(name) => format!("/subscriptions/{subscription}/resourceGroups/{name}"),
+                (None, Some(name)) if group_name(name) => format!("/subscriptions/{subscription}/resourceGroups/{name}"),
                 _ => return None,
             };
             let location = i["location"].as_str().filter(|l| location_name(l)).unwrap_or("global").to_string();
@@ -511,11 +512,6 @@ pub fn parse_items(output: &str, subscription: &str) -> Option<(Vec<Item>, bool)
         })
         .collect();
     Some((items, list.len() > MAX_ITEMS))
-}
-
-/// The name of a resource group as it stands in an id.
-fn group_label(s: &str) -> bool {
-    word(s, b"_.()-", 90)
 }
 
 /// `(resource group, what follows the provider)` of an id without its subscription; `None` for what is no such id.
@@ -529,7 +525,7 @@ fn split_id(id: &str) -> Option<(String, Option<String>)> {
         Some((g, a)) => (g, Some(a)),
         None => (rest, None),
     };
-    if !group_label(group) {
+    if !group_name(group) {
         return None;
     }
     let provider = after.and_then(|a| a.strip_prefix("providers/").or_else(|| a.strip_prefix("Providers/")));
@@ -538,10 +534,12 @@ fn split_id(id: &str) -> Option<(String, Option<String>)> {
 
 /// The id without the subscription: `/resourceGroups/rg-shop/providers/Microsoft.Sql/servers/db1`.
 pub fn without_subscription(id: &str) -> Option<String> {
-    split_id(id)?;
+    let (group, _) = split_id(id)?;
     let rest = id.strip_prefix("/subscriptions/")?.split_once('/')?.1;
-    let shown = |s: &str| word(s, b"._:/@+=,()-", 300) && !s.contains(['[', ']']);
-    shown(rest).then(|| format!("/{rest}"))
+    // The group has its own rule ([`group_name`], checked by `split_id`): letters of any script.
+    let (kind, after) = rest.split_once('/')?;
+    let after = after.strip_prefix(group.as_str())?;
+    (after.is_empty() || word(after, b"._:/@+=,()-", 300)).then(|| format!("/{kind}/{group}{after}"))
 }
 
 /// The name of a resource in a key: `compute:virtualMachines/web-01` for a machine, `aks:cluster/prod-aks` for an AKS
