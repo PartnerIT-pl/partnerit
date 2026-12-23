@@ -236,6 +236,13 @@ mod tests {
         let way = crate::kb_sources::WebSource(Arc::downgrade(&layer.mgr)).connection("ai-panel").expect("the way in");
         assert_eq!((way.url.as_deref(), way.via.as_deref()), (Some(format!("https://{PANEL}:8443").as_str()), Some(ssh_end.as_str())));
 
+        // The workspace gate sees the SSH host by the key `ssh` accepted, as for an SSH session through it (job-qmik).
+        let open = crate::workspace_gate::OpenSessions { ssh: Arc::downgrade(&ssh.mgr), rdp: std::sync::Weak::new(), vnc: std::sync::Weak::new(), web: Arc::downgrade(&layer.mgr) };
+        let through = crate::workspace_gate::SessionFacts::facts(&open, "web", "ai-panel").and_then(|f| f.through).expect("the tunnel's SSH host");
+        assert_eq!(through.address, ssh_end);
+        let seen = through.evidence.expect("its host key");
+        assert!(seen.address == format!("127.0.0.1:{ssh_port}") && !seen.fingerprints.is_empty(), "{seen:?}");
+
         // 3. Plain HTTP under another name, with `to`: the SSH host connects to its own 127.0.0.1:8080, the page sees the
         //    name the agent gave.
         let (text, is_error) = call("tmux_web_open", json!({"url": "http://admin.internal.example.test:9999/", "purpose": "read the second tunnelled panel", "name": "ai-admin", "via": {"target": "tester@127.0.0.1", "port": ssh_port, "to": "127.0.0.1:8080"}})).await;

@@ -132,7 +132,7 @@ impl Fx {
 }
 
 fn own(who: &ConversationId, address: &str, evidence: Option<Evidence>, passed: bool) -> Facts {
-    Facts { standing: SessionStanding { opener: Some(who.clone()), delegate: None, passed, address: address.into(), account: Some("admin".into()) }, evidence, also: None }
+    Facts { standing: SessionStanding { opener: Some(who.clone()), delegate: None, passed, address: address.into(), account: Some("admin".into()) }, evidence, ..Facts::default() }
 }
 
 /// Nothing for the agent names what is outside.
@@ -370,6 +370,75 @@ async fn which_sessions_an_agent_may_use() {
     assert!(f.gate.usable(&a, "ssh", "in"));
     f.registry.set_host_workspace(&host.id, Some(&f.other)).unwrap();
     assert!(!f.gate.usable(&a, "ssh", "in"));
+}
+
+/// A web session to `page` through an SSH host, before the gate's second step.
+fn tunnelled(who: &ConversationId, page: &str, ssh: &str, key: Option<Evidence>) -> Facts {
+    let mut f = own(who, page, None, false);
+    f.standing.account = None;
+    f.through = Some(Through { address: ssh.into(), evidence: key });
+    f
+}
+
+/// job-qmik: the panel's own name says nothing; the SSH host is another workspace's machine under an unknown address.
+#[tokio::test]
+async fn a_tunnelled_page_is_judged_by_the_key_of_its_ssh_host_too() {
+    let f = fx();
+    let a = f.agent("a");
+    let theirs = || tunnelled(&a, "https://panel.example.test", "admin@10.9.9.9:22", Some(evidence("10.9.9.9", "db01", 1)));
+    f.session("web", "ai-panel", theirs());
+    let identify = || {
+        let (gate, who) = (f.gate.clone(), a.clone());
+        tokio::spawn(async move { gate.identified(&who, "web", "ai-panel").await })
+    };
+    let call = identify();
+    let q = f.question().await;
+    assert_eq!((q.stage, q.protocol.as_str(), q.address.as_str(), q.account.as_deref(), q.hosts[0].name.as_str()), ("identity", "web", "10.9.9.9:22", Some("admin"), "db01"));
+    f.handover.answer(q.id, HandoverChoice::Refuse, None).unwrap();
+    says_nothing(&call.await.unwrap().unwrap_err());
+    let mut passed = theirs();
+    passed.standing.passed = true;
+    f.session("web", "ai-panel", passed.clone());
+    assert!(!f.gate.usable(&a, "web", "ai-panel"), "another workspace's host carries it");
+    // The page itself is outside as well: the question names both.
+    f.session("web", "ai-panel", tunnelled(&a, "https://db01.example.test", "admin@10.9.9.9:22", Some(evidence("10.9.9.9", "db01", 1))));
+    let call = identify();
+    let q = f.question().await;
+    assert_eq!((q.address.as_str(), q.hosts.len()), ("10.9.9.9:22 + https://db01.example.test", 1));
+    f.handover.answer(q.id, HandoverChoice::Allow, None).unwrap();
+    call.await.unwrap().unwrap();
+    f.session("web", "ai-panel", passed);
+    assert!(f.gate.usable(&a, "web", "ai-panel"), "allowed");
+}
+
+/// job-qmik: as an SSH session to such a host, and never more than the page's own address allows.
+#[tokio::test]
+async fn a_tunnelled_page_through_a_host_nobody_knows_or_without_a_key() {
+    let f = fx();
+    let (a, b) = (f.agent("a"), f.agent("b"));
+    // Unknown by its key: recorded in the agent's workspace, for the agent that opened it.
+    let new = evidence("jump.example.test", "jump", 8);
+    let mut facts = tunnelled(&a, "https://panel.example.test", "admin@jump.example.test:22", Some(new.clone()));
+    f.session("web", "ai-panel", facts.clone());
+    f.gate.identified(&a, "web", "ai-panel").await.unwrap();
+    let Observation::Known { host, .. } = f.registry.observe(&new).unwrap() else { panic!("recorded") };
+    assert_eq!(f.registry.host_workspaces()[&host.id], vec![f.mine.clone()]);
+    // A known SSH host does not make a page that nobody knows another agent's.
+    facts.standing.passed = true;
+    f.session("web", "ai-panel", facts.clone());
+    assert!(f.gate.usable(&a, "web", "ai-panel") && !f.gate.usable(&b, "web", "ai-panel"));
+    // Nor a page of another workspace the agent's own.
+    facts.standing.address = "https://db01.example.test".into();
+    f.session("web", "ai-panel", facts);
+    assert!(!f.gate.usable(&a, "web", "ai-panel"));
+    // Without a key the SSH host's address decides.
+    let mut facts = tunnelled(&a, "https://panel.example.test", "admin@db01.example.test:22", None);
+    facts.standing.passed = true;
+    f.session("web", "ai-panel", facts.clone());
+    assert!(!f.gate.usable(&a, "web", "ai-panel"));
+    facts.through = Some(Through { address: "admin@192.0.2.7:22".into(), evidence: None });
+    f.session("web", "ai-panel", facts);
+    assert!(f.gate.usable(&a, "web", "ai-panel") && !f.gate.usable(&b, "web", "ai-panel"), "unknown: only who opened it");
 }
 
 #[tokio::test]

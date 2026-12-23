@@ -11,8 +11,10 @@
 //! 2. `stage: "identity"`: after the login, when the machine is, or may be, a host outside. A machine nobody knows is
 //!    recorded in the agent's workspace there, before any observer of the connect sees it.
 //!
-//! A web session has only the first: the registry has no fingerprint of a web server's certificate. A deliberate difference
-//! from the design, which counts on one for HTTPS. The same for a VNC server that is reached directly.
+//! A web session's page has only the first: the registry has no fingerprint of a web server's certificate. A deliberate
+//! difference from the design, which counts on one for HTTPS. The same for a VNC server that is reached directly. The SSH
+//! host a tunnelled web session goes through (`via`) has both, like the host of an SSH session: it is recognised by its host
+//! key, and by its address when there is no key to go by. Its answer comes on top of the page's: the session needs both.
 //!
 //! "Allow" lasts until the launch ends and covers the host records the question listed, for every protocol and account.
 //!
@@ -27,7 +29,7 @@
 //!
 //! [`ConnectQuestionView`] fields: `id`; `kind` `workspace_connect`; `stage`; `protocol` (`ssh`, `rdp`, `vnc`, `web`, or what
 //! the knowledge tools name, such as `kubernetes`); `address` (`host:port`, an origin; two joined with ` + ` when a VNC screen
-//! and the SSH host before it are both outside); `account` (absent when there is none); `conversation` (the full identifier);
+//! or a web page and the SSH host before it are both outside); `account` (absent when there is none); `conversation` (the full identifier);
 //! `agent` (as `asker` of a hand-over); `agent_workspace` [`WorkspaceRef`] `{id, name, path}`; `hosts` [`OutsideHost`]
 //! `{id, name, systems: [name], workspaces: [WorkspaceRef]}` (empty `workspaces`: in no workspace); `asked_at_ms` and
 //! `expires_at_ms`. The agent gets none of these names.
@@ -120,6 +122,18 @@ pub struct Facts {
     pub evidence: Option<Evidence>,
     /// A second machine the session shows: the VNC server behind the tunnel's SSH host, or the page a web session is on now.
     pub also: Option<String>,
+    /// The SSH host the session goes through, when `standing` and `evidence` are about what lies behind it: a tunnelled
+    /// web session. (A VNC session's tunnel is its `evidence`: a VNC server has none of its own.)
+    pub through: Option<Through>,
+}
+
+/// The SSH host of a web session's tunnel.
+#[derive(Debug, Clone, Default)]
+pub struct Through {
+    /// `account@host:port`.
+    pub address: String,
+    /// Its host key; `None`: `ssh` printed none that could be read.
+    pub evidence: Option<Evidence>,
 }
 
 /// The open sessions as the gate reads them.
@@ -144,11 +158,11 @@ impl SessionFacts for OpenSessions {
         match protocol {
             "ssh" => {
                 let m = self.ssh.upgrade()?;
-                Some(Facts { standing: m.standing(session)?, evidence: m.evidence_for_gate(session), also: None })
+                Some(Facts { standing: m.standing(session)?, evidence: m.evidence_for_gate(session), ..Facts::default() })
             }
             "rdp" => {
                 let m = self.rdp.upgrade()?;
-                Some(Facts { standing: m.standing(session)?, evidence: seen(crate::kb_sources::rdp_end(&m, session)), also: None })
+                Some(Facts { standing: m.standing(session)?, evidence: seen(crate::kb_sources::rdp_end(&m, session)), ..Facts::default() })
             }
             "vnc" => {
                 let m = self.vnc.upgrade()?;
@@ -156,16 +170,30 @@ impl SessionFacts for OpenSessions {
                 let server = m.session(session)?.tunnel_view().and_then(|t| partnerit_systems::host_part(&t.remote)).filter(|h| !partnerit_kb_tools::sources::is_loopback(h));
                 // The SSH host of the tunnel: its key is there whatever machine the server behind it is on.
                 let key = m.session(session)?.tunnel_view().map(|t| partnerit_kb_tools::sources::vnc_far_end(Some((&t.ssh_target, "localhost:0", &t.host_fingerprints))));
-                Some(Facts { standing, evidence: seen(key), also: server })
+                Some(Facts { standing, evidence: seen(key), also: server, through: None })
             }
             "web" => {
                 let m = self.web.upgrade()?;
                 let now = m.list().into_iter().find(|s| s.name == session).map(|s| s.origin).filter(|o| !o.is_empty());
-                Some(Facts { standing: m.standing(session)?, evidence: None, also: now })
+                Some(Facts { standing: m.standing(session)?, evidence: None, also: now, through: m.session(session)?.tunnel_view().and_then(|t| through(&t)) })
             }
             _ => None,
         }
     }
+}
+
+/// The SSH host of a web session's tunnel; `None` for the core's own forwards, whose cluster or account the gate judges by
+/// its record before they open.
+fn through(t: &partnerit_web_tools::TunnelView) -> Option<Through> {
+    if t.kind != "ssh" {
+        return None;
+    }
+    // As for a server on the tunnel's own host: its key is there whatever machine the page behind it is on.
+    let evidence = match partnerit_kb_tools::sources::vnc_far_end(Some((&t.through, "localhost:0", &t.host_fingerprints))) {
+        FarEnd::Evidence { evidence, .. } => Some(evidence),
+        _ => None,
+    };
+    Some(Through { address: t.through.clone(), evidence })
 }
 
 /// Told when the gate recorded a machine that nobody knew.
@@ -333,29 +361,45 @@ impl WindowGate {
 
     // ---- the rules
 
-    /// The hosts outside that a session is, or may be, on.
+    /// The hosts outside that a session is, or may be, on, the SSH host it goes through included.
     fn outside_now(&self, view: &View, f: &Facts) -> Vec<Host> {
+        let mut hosts = Self::outside_behind(view, f);
+        add_hosts(&mut hosts, f.through.iter().flat_map(|t| Self::outside_through(view, t)));
+        hosts
+    }
+
+    /// Those without the SSH host of a tunnelled web session.
+    fn outside_behind(view: &View, f: &Facts) -> Vec<Host> {
         let mut hosts = match f.evidence.as_ref().map(|e| view.recognise(e)) {
             Some(Ok(Recognised::Outside(hosts))) => hosts,
             Some(Ok(Recognised::Visible(_) | Recognised::Unknown)) => Vec::new(),
             Some(Ok(Recognised::Unidentified) | Err(_)) | None => view.outside(&f.standing.address),
         };
-        for h in f.also.iter().flat_map(|a| view.outside(a)) {
-            if !hosts.iter().any(|x| x.id == h.id) {
-                hosts.push(h);
-            }
-        }
+        add_hosts(&mut hosts, f.also.iter().flat_map(|a| view.outside(a)));
         hosts
     }
 
-    /// Records a machine that nobody knows in the agent's workspace. `Err`: somebody recorded it outside meanwhile.
+    /// The hosts outside that a tunnel's SSH host is, or may be, by the rules of an SSH session's host.
+    fn outside_through(view: &View, t: &Through) -> Vec<Host> {
+        match t.evidence.as_ref().map(|e| view.recognise(e)) {
+            Some(Ok(Recognised::Outside(hosts))) => hosts,
+            Some(Ok(Recognised::Visible(_) | Recognised::Unknown)) => Vec::new(),
+            Some(Ok(Recognised::Unidentified) | Err(_)) | None => view.outside(&t.address),
+        }
+    }
+
+    /// Records the machines that nobody knows in the agent's workspace. `Err`: somebody recorded one outside meanwhile.
     fn record_unknown(&self, view: &View, f: &Facts) -> Result<(), ()> {
-        let Some(evidence) = f.evidence.as_ref().filter(|e| matches!(view.recognise(e), Ok(Recognised::Unknown))) else { return Ok(()) };
-        match view.observe(evidence) {
-            Ok(Observation::New { host }) => (self.recorded)(&host),
-            Ok(_) => {}
-            Err(Error::OutsideWorkspace) => return Err(()),
-            Err(e) => eprintln!("[PartnerIT] the host of {} could not be recorded: {e}", evidence.address),
+        for evidence in f.evidence.iter().chain(f.through.iter().filter_map(|t| t.evidence.as_ref())) {
+            if !matches!(view.recognise(evidence), Ok(Recognised::Unknown)) {
+                continue;
+            }
+            match view.observe(evidence) {
+                Ok(Observation::New { host }) => (self.recorded)(&host),
+                Ok(_) => {}
+                Err(Error::OutsideWorkspace) => return Err(()),
+                Err(e) => eprintln!("[PartnerIT] the host of {} could not be recorded: {e}", evidence.address),
+            }
         }
         Ok(())
     }
@@ -374,20 +418,25 @@ impl WindowGate {
         // A machine that is no record is the business of the agent that connected to it.
         let own = f.standing.opener.as_ref() == Some(who);
         let Some(view) = self.view(who) else { return own };
-        let by_address = || {
-            if !view.outside(&f.standing.address).is_empty() {
+        let by_address = |address: &str| {
+            if !view.outside(address).is_empty() {
                 return Some(false);
             }
-            let wanted = partnerit_systems::host_part(&f.standing.address);
+            let wanted = partnerit_systems::host_part(address);
             let known = view.hosts().iter().any(|h| h.is_host() && h.addresses.iter().any(|a| wanted.is_some() && partnerit_systems::host_part(&a.address) == wanted));
             known.then_some(true)
         };
-        let known = match f.evidence.as_ref().map(|e| view.recognise(e)) {
+        // Whether the machine is one of the agent's; `None`: nobody knows it.
+        let known = |evidence: Option<&Evidence>, address: &str| match evidence.map(|e| view.recognise(e)) {
             Some(Ok(Recognised::Visible(_))) => Some(true),
             Some(Ok(Recognised::Outside(_))) => Some(false),
             Some(Ok(Recognised::Unknown)) => None,
-            Some(Ok(Recognised::Unidentified) | Err(_)) | None => by_address(),
+            Some(Ok(Recognised::Unidentified) | Err(_)) | None => by_address(address),
         };
+        if !f.through.as_ref().is_none_or(|t| known(t.evidence.as_ref(), &t.address).unwrap_or(own)) {
+            return false;
+        }
+        let known = known(f.evidence.as_ref(), &f.standing.address);
         // The person allowed the agent's own web session the origin it is on now.
         let second = f.also.as_ref().filter(|_| !(own && protocol == "web"));
         known.unwrap_or(own) && second.is_none_or(|a| view.outside(a).is_empty())
@@ -437,8 +486,19 @@ impl WindowGate {
                 }
                 continue;
             }
-            self.ask(who, Wanted { stage: "identity", protocol: protocol.into(), address: f.standing.address.clone(), account: f.standing.account.clone(), hosts }).await?;
+            let (address, account) = Self::asked_about(&view, &f);
+            self.ask(who, Wanted { stage: "identity", protocol: protocol.into(), address, account, hosts }).await?;
         }
+    }
+
+    /// What the identity question names: the session's address; for a tunnelled web session whichever of the SSH host and the
+    /// page is outside, as the address question does.
+    fn asked_about(view: &View, f: &Facts) -> (String, Option<String>) {
+        let page = (f.standing.address.clone(), f.standing.account.clone());
+        let Some(t) = f.through.as_ref().filter(|t| !Self::outside_through(view, t).is_empty()) else { return page };
+        let (account, host) = t.address.split_once('@').map_or((None, t.address.as_str()), |(a, h)| (Some(a.to_string()), h));
+        let behind = !Self::outside_behind(view, f).is_empty();
+        (if behind { format!("{host} + {}", page.0) } else { host.to_string() }, account)
     }
 
     async fn check_records(&self, who: &ConversationId, protocol: &str, ids: &[String]) -> Result<(), GateRefusal> {
@@ -595,6 +655,14 @@ impl WindowGate {
                 }
                 _ = tokio::time::sleep(WATCH_EVERY) => {}
             }
+        }
+    }
+}
+
+fn add_hosts(hosts: &mut Vec<Host>, more: impl Iterator<Item = Host>) {
+    for h in more {
+        if !hosts.iter().any(|x| x.id == h.id) {
+            hosts.push(h);
         }
     }
 }

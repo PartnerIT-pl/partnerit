@@ -1100,8 +1100,9 @@ impl WebManager {
         // held up every other open; the person's open (`person.rs`) already let go at this point.
         drop(one);
         if let Some(gate) = &gated {
-            // A web page shows no identity the registry knows (it has no fingerprint of a web server's certificate), so this
-            // is the address again, for a host recorded meanwhile. Nothing was sent to the page yet.
+            // A web page shows no identity the registry knows (it has no fingerprint of a web server's certificate), so for
+            // the page this is the address again, for a host recorded meanwhile. The SSH host of a tunnel (`via`) is known by
+            // its host key now (job-qmik). Nothing was sent to the page yet.
             self.identify(gate, &s, who).await?;
         }
         let (web, tab) = (s.web.clone(), s.current_tab());
