@@ -31,6 +31,9 @@
 //                               call with a decision goes on
 //   targeterr=login|unreachable|tool    a contact (link, check, collect) is refused: login expired, no answer, no kubectl
 //   targeterr=group             a scope with resource groups is refused by the core (target_scope_invalid, field resource_groups)
+//   targetsmany=<n>             <n> more profiles that are not linked, most of them Azure subscriptions, some disabled
+//   targetpick=<text>|targetsearch=<text>  with targetdo=link: typed in the search of the dialog, and its first match taken
+//                               (targetpick) or the list left open (targetsearch; empty: the whole list)
 //   targetoff=1                 the collection is switched off for every record (check says collection_disabled)
 import { nextTick } from 'vue'
 import { emit } from './emit'
@@ -152,10 +155,26 @@ const FREE_CONTEXTS: FreeContext[] = [
   { config: '~/.kube/config', context: 'old-lab', namespace: null, server: 'https://lab.example.test:6443', current: false },
 ]
 const FREE_PROFILES: FreeProfile[] = [
-  { provider: 'aws', config: '~/.aws/config', profile: 'sandbox', label: null, region: 'eu-central-1', login: 'sso', account: '210987654321', role: 'ReadOnly' },
-  { provider: 'azure', config: '~/.azure/azureProfile.json', profile: '00000000-0000-4000-8000-0000000000b2', label: 'Sandbox', region: null, login: 'user', account: '00000000-0000-4000-8000-0000000000f1', role: null },
-  { provider: 'gcp', config: '~/.config/gcloud/configurations/config_sandbox', profile: 'demo-sandbox-456', label: 'sandbox', region: null, login: 'user', account: 'demo@example.test', role: null },
+  { provider: 'aws', config: '~/.aws/config', profile: 'sandbox', label: null, region: 'eu-central-1', login: 'sso', account: '210987654321', role: 'ReadOnly', disabled: false },
+  { provider: 'azure', config: '~/.azure/azureProfile.json', profile: '00000000-0000-4000-8000-0000000000b2', label: 'Sandbox', region: null, login: 'user', account: '00000000-0000-4000-8000-0000000000f1', role: null, disabled: false },
+  { provider: 'gcp', config: '~/.config/gcloud/configurations/config_sandbox', profile: 'demo-sandbox-456', label: 'sandbox', region: null, login: 'user', account: 'demo@example.test', role: null, disabled: false },
 ]
+
+/** The free profiles of a login of a large organisation, all names invented: `n` of them, 4 in 5 subscriptions of Azure, one
+ *  in eight of those disabled. In the core's order: the disabled ones after everything that can be used. */
+function manyProfiles(n: number): FreeProfile[] {
+  const teams = ['Billing', 'Checkout', 'Data Platform', 'Forklift Telemetry', 'Identity', 'Kiosk', 'Logistics', 'Loyalty', 'Marketing Site', 'Observability', 'Payroll', 'Reporting', 'Search', 'Warehouse']
+  const stages = ['Development', 'Production', 'Sandbox', 'Staging', 'Test']
+  const all = Array.from({ length: n }, (_, i): FreeProfile => {
+    const name = `${teams[i % teams.length]} ${stages[Math.floor(i / teams.length) % stages.length]} ${String(i + 1).padStart(4, '0')}`
+    const slug = name.toLowerCase().replace(/ /g, '-')
+    if (i % 10 === 8) return { provider: 'gcp', config: '~/.config/gcloud/configurations/config_default', profile: `demo-${slug}`, label: null, region: null, login: 'user', account: 'demo@example.test', role: null, disabled: false }
+    if (i % 10 === 9) return { provider: 'aws', config: '~/.aws/config', profile: slug, label: null, region: 'eu-central-1', login: 'sso', account: String(200000000000 + i), role: 'ReadOnly', disabled: false }
+    return { provider: 'azure', config: '~/.azure/azureProfile.json', profile: `00000000-0000-4000-8000-${(0xabc000 + i).toString(16).padStart(12, '0')}`, label: name, region: null, login: 'user', account: '00000000-0000-4000-8000-0000000000f1', role: null, disabled: i % 8 === 3 }
+  })
+  return [...all.filter((p) => !p.disabled), ...all.filter((p) => p.disabled)]
+}
+
 
 const ARCHIVE_EU = 'c1000000-0000-4000-8000-000000000003'
 const SEL: Record<string, string> = { 'prod-eu': PROD_EU, 'staging-eu': STAGING_EU, 'shop-aws': SHOP_AWS, 'shop-azure': SHOP_AZURE, 'lab-gcp': LAB_GCP, 'archive-eu': ARCHIVE_EU }
@@ -170,7 +189,7 @@ export function targetsPreview(q: URLSearchParams) {
   if (asked) rows = rows.map((r) => (r.record_id === shown ? { ...r, ways: r.ways.map((w) => withState(w, asked)) } : r))
   if (q.get('targetways') === 'elsewhere') rows = rows.map((r) => (r.record_id === shown ? { ...r, ways: [], other_cores: r.ways.map((w) => ({ core: 'demo@jump.example.test (core-00000000000000000000000000000009)', config: w.config, context: w.context, profile: w.profile, region: w.region, state: 'ok', meaning: 'usable', verified_at: ago(2800) })) } : r))
   let freeContexts = mode === 'empty' || mode === 'none' ? [] : structuredClone(FREE_CONTEXTS)
-  let freeProfiles = mode === 'empty' || mode === 'none' ? [] : structuredClone(FREE_PROFILES)
+  let freeProfiles = mode === 'empty' || mode === 'none' ? [] : [...structuredClone(FREE_PROFILES), ...manyProfiles(Number(q.get('targetsmany') ?? 0))]
   let created = 0
   const off = q.get('targetoff') === '1'
   if (off) rows = rows.map((r) => ({ ...r, collection_disabled: true }))
@@ -408,6 +427,22 @@ export function targetsPreview(q: URLSearchParams) {
     i.value = v
     i.dispatchEvent(new Event(i.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
   }
+  /** Types in the search of the link dialog; an empty text opens the whole list. */
+  async function searchTarget(typed: string): Promise<void> {
+    const field = el<HTMLInputElement>('target-link-what')
+    if (!field) return
+    field.focus()
+    if (typed) fill('target-link-what', typed)
+    else field.click()
+    await until(() => el('target-link-what-option') || (typed && el('target-link-what-count')?.textContent))
+    await nextTick()
+  }
+  async function pickTarget(typed: string, value?: string): Promise<void> {
+    await searchTarget(typed)
+    const options = [...document.querySelectorAll<HTMLElement>('[data-testid=target-link-what-option]')]
+    ;(value ? options.find((o) => o.dataset.value === value) : options[0])?.click()
+    await nextTick()
+  }
   function scrollPage(testid: string): void {
     const page = el('kb-detail')
     const at = el(testid)
@@ -473,7 +508,12 @@ export function targetsPreview(q: URLSearchParams) {
       if (act === 'link-again') el('target-way-decide')?.click()
       else (act === 'link-add' ? el('kb-target-add') : (el('kb-free-link') ?? el('kb-target-link')))?.click()
       await until(() => el('target-link'))
-      if (act === 'link-add') fill('target-link-what', `r:${STAGING_EU}`)
+      if (act === 'link-add') await pickTarget('', `r:${STAGING_EU}`)
+      // `targetpick=<text>`: what is typed in the search, its first match taken; `targetsearch=<text>`: only typed.
+      const pick = q.get('targetpick')
+      if (pick) await pickTarget(pick)
+      const search = q.get('targetsearch')
+      if (search !== null) await searchTarget(search)
       if (act === 'link-errors') fill('target-link-system', SHOP.id)
       await nextTick()
       if (['link-question', 'link-answered', 'link-errors', 'link-refused'].includes(act)) {

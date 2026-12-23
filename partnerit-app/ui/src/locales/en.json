@@ -1227,9 +1227,9 @@
         "person_ended": "Ended by the person in the Sessions and agents panel"
       },
       "clusterLinked": "Context {context} from {config}",
-      "clusterPlaced": "System {system}, namespaces: {namespaces}",
-      "clusterPlacedWhole": "System {system}, the whole cluster",
-      "scopeExtended": "System {system}, added namespaces: {namespaces}",
+      "placed": "System {system}, {parts}",
+      "wholeRecord": "the whole cluster or account",
+      "scopeExtended": "System {system}, added {parts}",
       "accountLinked": "Profile {profile}, region {region}",
       "collected": "Collectors run: {run}, failed: {failed}. New facts: {added}",
       "appUpdate": "From {from} to {to} · {method}",
@@ -4477,12 +4477,17 @@
       "titleAgain": "Which cluster does {context} lead to?",
       "leadCluster": "PartnerIT contacts the cluster once to learn which one it is. Nothing is changed in it.",
       "leadAccount": "PartnerIT asks {cloud} once which account this is. Nothing is changed in it.",
+      "leadAzure": "PartnerIT asks {cloud} once which subscription this is. Nothing is changed in it.",
+      "leadGcp": "PartnerIT asks {cloud} once which project this is. Nothing is changed in it.",
       "leadKnown": "PartnerIT knows it already. Nothing is contacted.",
       "leadAgain": "PartnerIT contacts the cluster and compares it with what it knows. When it cannot tell, you decide.",
       "what": "Context or profile",
       "whatAny": "Context, profile, cluster or account",
+      "whatHint": "Type part of a name or an id to search.",
+      "whatNeeded": "Choose one from the list.",
       "contexts": "Contexts of kubectl",
       "known": "Already in PartnerIT",
+      "disabled": "Disabled",
       "namespace": "its namespace: {name}",
       "account": "account {id}",
       "role": "role {name}",
@@ -4494,6 +4499,8 @@
       "nameHint": "What you call it. Empty: {name}.",
       "okCluster": "Link the cluster",
       "okAccount": "Link the account",
+      "okAzure": "Link the subscription",
+      "okGcp": "Link the project",
       "running": "Contacting…",
       "close": "Close",
       "nothing": "Every context of kubectl and every profile, subscription and project of this core is linked.",
@@ -5247,5 +5254,10 @@
     "repeated": "{value} is already in the list",
     "full": "That is the most, {max}. Remove one to add another.",
     "suggestions": "Suggestions"
+  },
+  "pickField": {
+    "all": "To choose from: {total}",
+    "count": "Matches: {n} of {total}",
+    "none": "Nothing matches “{text}”."
   }
 }

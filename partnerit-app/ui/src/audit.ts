@@ -65,6 +65,8 @@ export const audit = reactive({
   verify: { running: false, result: null as AuditVerify | null, problem: null as string | null, at: null as number | null },
   /** The registry's records by id: what a record names by an id only (a cluster, an account) is shown by its name. */
   places: {} as Record<string, Place>,
+  /** The names of the registry's systems by id. */
+  systems: {} as Record<string, string>,
 })
 
 /** A cluster and an account stand in the registry beside the hosts; a host has no `kind` there. */
@@ -80,6 +82,7 @@ export async function loadPlaces(): Promise<void> {
     const places: Record<string, Place> = {}
     for (const h of [...unassigned, ...systems.flatMap((s) => s.hosts)] as (HostRow & { kind?: Place['kind'] })[]) places[h.host_id] = { name: h.given_name ?? h.machine_name ?? h.address ?? h.short_id, kind: h.kind ?? 'host' }
     audit.places = places
+    audit.systems = Object.fromEntries(systems.map((s) => [s.id, s.name]))
   } catch {
     // The names stay as they were.
   }
@@ -264,6 +267,7 @@ export function resetAudit(): void {
   audit.headSeq = 0
   audit.facets = null
   audit.places = {}
+  audit.systems = {}
   audit.problem = null
   audit.verify.result = null
   audit.verify.at = null
@@ -311,6 +315,8 @@ export interface About {
 }
 
 const CLUSTER_KINDS = new Set(['kb_cluster_linked', 'kb_cluster_placed', 'kb_scope_extended'])
+/** A scope may be added to a cluster or to an account: the record names the one it is about. */
+const ACCOUNT_KINDS = new Set(['kb_account_placed', 'kb_scope_extended'])
 const REGISTRY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function aboutOf(r: AuditRecord): About | null {
@@ -321,6 +327,7 @@ export function aboutOf(r: AuditRecord): About | null {
   // The name the registry has now, else the one written in the record.
   const place = r.host ? audit.places[r.host] : undefined
   if (place) return { kind: place.kind, name: place.name }
+  if (ACCOUNT_KINDS.has(r.kind) && str(d.account)) return { kind: 'cloud_account', name: str(d.account) }
   if (CLUSTER_KINDS.has(r.kind) && str(d.name || d.cluster)) return { kind: 'cluster', name: str(d.name || d.cluster) }
   if (r.kind === 'kb_account_linked' && str(d.name)) return { kind: 'cloud_account', name: str(d.name) }
   if (r.kind === 'kb_collected' && d.protocol === 'k8s' && str(d.context)) return { kind: 'cluster', name: str(d.context) }

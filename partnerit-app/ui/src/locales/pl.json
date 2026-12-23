@@ -1227,9 +1227,9 @@
         "person_ended": "Zakończony przez osobę w panelu Sesje i agenci"
       },
       "clusterLinked": "Kontekst {context} z pliku {config}",
-      "clusterPlaced": "System {system}, przestrzenie nazw: {namespaces}",
-      "clusterPlacedWhole": "System {system}, cały klaster",
-      "scopeExtended": "System {system}, dodane przestrzenie nazw: {namespaces}",
+      "placed": "System {system}, {parts}",
+      "wholeRecord": "cały klaster albo całe konto",
+      "scopeExtended": "System {system}, dodano: {parts}",
       "accountLinked": "Profil {profile}, region {region}",
       "collected": "Uruchomione kolektory: {run}, nieudane: {failed}. Nowe fakty: {added}",
       "appUpdate": "Z {from} na {to} · {method}",
@@ -4477,12 +4477,17 @@
       "titleAgain": "Do którego klastra prowadzi {context}?",
       "leadCluster": "PartnerIT połączy się raz z klastrem, żeby go rozpoznać. Nic w nim nie zmieni.",
       "leadAccount": "PartnerIT zapyta raz {cloud}, które to konto. Nic na nim nie zmieni.",
+      "leadAzure": "PartnerIT zapyta raz {cloud}, która to subskrypcja. Nic w niej nie zmieni.",
+      "leadGcp": "PartnerIT zapyta raz {cloud}, który to projekt. Nic w nim nie zmieni.",
       "leadKnown": "PartnerIT już to zna. Z niczym się nie połączy.",
       "leadAgain": "PartnerIT połączy się z klastrem i porówna go z tym, co o nim wie. Jeśli nie rozstrzygnie, zdecydujesz Ty.",
       "what": "Kontekst lub profil",
       "whatAny": "Kontekst, profil, klaster lub konto",
+      "whatHint": "Wpisz część nazwy lub identyfikatora, żeby wyszukać.",
+      "whatNeeded": "Wybierz pozycję z listy.",
       "contexts": "Konteksty kubectl",
       "known": "Już w PartnerIT",
+      "disabled": "Wyłączona",
       "namespace": "jego przestrzeń nazw: {name}",
       "account": "konto {id}",
       "role": "rola {name}",
@@ -4494,6 +4499,8 @@
       "nameHint": "Jak to nazywasz. Puste pole: {name}.",
       "okCluster": "Powiąż klaster",
       "okAccount": "Powiąż konto",
+      "okAzure": "Powiąż subskrypcję",
+      "okGcp": "Powiąż projekt",
       "running": "Łączenie…",
       "close": "Zamknij",
       "nothing": "Wszystkie konteksty kubectl oraz profile, subskrypcje i projekty tego rdzenia są już powiązane.",
@@ -5247,5 +5254,10 @@
     "repeated": "{value} już jest na liście",
     "full": "To już najwięcej, {max}. Usuń jedną, żeby dodać inną.",
     "suggestions": "Podpowiedzi"
+  },
+  "pickField": {
+    "all": "Do wyboru: {total}",
+    "count": "Pasuje: {n} z {total}",
+    "none": "Nic nie pasuje do „{text}”."
   }
 }

@@ -186,8 +186,17 @@ export async function clusterCase(k: ClusterKit): Promise<void> {
     const form = await waitFor('the dialog', () => byId('target-link'), 5000)
     const contact = byId('target-link-contact')?.textContent?.trim() ?? ''
     if (!contact) throw new Error('the dialog does not say that linking contacts the cluster')
-    const what = byId('target-link-what') as HTMLSelectElement
-    if (![...what.options].some((o) => o.textContent?.trim() === CONTEXT)) throw new Error(`the options are ${[...what.options].map((o) => o.textContent?.trim())}`)
+    // The choice is a search field with a list: the context stands in it, and searching for it finds it.
+    const what = byId('target-link-what') as HTMLInputElement
+    if (what.value !== CONTEXT) throw new Error(`the field reads "${what.value}"`)
+    fill('target-link-what', CONTEXT.slice(0, -1))
+    const options = () => [...document.querySelectorAll<HTMLElement>('[data-testid=target-link-what-option]')]
+    await waitFor('the context in the list', () => options().find((o) => o.querySelector('.pick-field-text')?.textContent?.trim() === CONTEXT), 3000).catch(() => {
+      throw new Error(`the options are ${options().map((o) => o.textContent?.trim())}`)
+    })
+    options().find((o) => o.querySelector('.pick-field-text')?.textContent?.trim() === CONTEXT)!.click()
+    await waitFor('the details of the choice', () => byId('target-link-details'), 3000)
+    if (what.value !== CONTEXT) throw new Error(`after the choice the field reads "${what.value}"`)
     if (!byId('target-link-details')?.textContent?.includes(SERVER)) throw new Error(`the details read "${byId('target-link-details')?.textContent?.trim()}"`)
     choose('target-link-system', systemId)
     await waitFor('the choice of the part', () => shown(byId('scope-fields')), 3000)

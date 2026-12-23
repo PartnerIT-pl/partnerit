@@ -196,6 +196,8 @@ export interface FreeProfile {
   login: string
   account: string | null
   role: string | null
+  /** Its file says that it cannot be used now (an Azure subscription). The core sends these last. */
+  disabled: boolean
 }
 
 export interface FileTrouble {

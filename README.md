@@ -695,7 +695,7 @@ refused and told to ask you.
 **Clusters and accounts in the Systems view.** A cluster or an AWS account stands in the list like a host, with its own icon,
 and on the page of every system it belongs to, with the part that belongs there, "Production", and the state of its login.
 "Link a cluster or an account…" at the end of the list offers the contexts and profiles of this core that are not linked
-yet, and names the files that could not be read; "Add a cluster or account…" on a system's page also offers what is linked already. The page of
+yet, with a search by name or id, and names the files that could not be read; "Add a cluster or account…" on a system's page also offers what is linked already. The page of
 a cluster or an account has:
 
 - the contexts or profiles that lead to it, with the state of each login at the last check. An expired login shows the
@@ -774,7 +774,7 @@ yours. The rule is the same for Azure, Google Cloud and AWS. The agent's start i
 and how to look for one. `kb_targets` answers with at most 50 at a time, the linked accounts first, with the total and the call
 for the next page; `filter` finds one by words of its name or a part of its id, also a cluster or a context. Azure subscriptions that `azureProfile.json`
 calls disabled, deleted or expired are left out, with their number, unless the agent asks for them; a linked account is always
-listed. At most 2000 of each are read, and the window's "Link a cluster or an account" offers all of them, the disabled ones last. What PartnerIT does not decide for you: which of them are yours. The files do not say on
+listed. At most 2000 of each are read, and the window's "Link a cluster or an account" offers all of them: type part of a name or an id to search. A disabled subscription is marked "Disabled" and listed last. What PartnerIT does not decide for you: which of them are yours. The files do not say on
 which subscriptions you have a role of your own and which you see only through a group or a role higher up, and PartnerIT does
 not ask the cloud for role assignments. It also does not limit what an agent may link: an agent links the one its work needs,
 you see a notification, and "Unlink" takes it back.

@@ -618,6 +618,7 @@ const VIEWS = [
   ['audit-set-all-open', 'view=audit&auditset=all&filters=open'],
   ['audit-range', 'view=audit&auditset=range'],
   ['audit-cluster', 'view=audit&auditset=cluster'],
+  ['audit-placed', 'view=audit&auditset=placed'],
   ['audit-broken', 'view=audit&auditcheck=broken'],
   ['audit-check', 'view=audit'],
   ['audit-failed', 'view=audit&filters=open&outcome=failed'],
@@ -1050,6 +1051,14 @@ const VIEWS = [
   ['kt-report', 'view=kb&targets=on&targetsel=prod-eu&targetdo=commands'],
   ['kt-production', 'view=kb&targets=on&targetsel=prod-eu&targetdo=production'],
   ['kt-link', 'view=kb&targets=on&kbsel=shop&targetdo=link'],
+  // The search of the link dialog with some 700 profiles: the whole list open, a search, one that finds nothing, a disabled
+  // subscription and a project taken.
+  ['kt-link-many', 'view=kb&targets=on&targetsmany=700&kbsel=shop&targetdo=link&targetsearch='],
+  ['kt-link-search', 'view=kb&targets=on&targetsmany=700&kbsel=shop&targetdo=link&targetsearch=forklift'],
+  ['kt-link-search-none', 'view=kb&targets=on&targetsmany=700&kbsel=shop&targetdo=link&targetsearch=no-such-name'],
+  ['kt-link-disabled', 'view=kb&targets=on&targetsmany=700&kbsel=shop&targetdo=link&targetpick=0004'],
+  ['kt-link-azure', 'view=kb&targets=on&kbsel=shop&targetdo=link&targetpick=Sandbox%20b2'],
+  ['kt-link-gcp', 'view=kb&targets=on&kbsel=shop&targetdo=link&targetpick=demo-sandbox'],
   ['kt-link-errors', 'view=kb&targets=on&kbsel=shop&targetdo=link-errors'],
   ['kt-link-refused', 'view=kb&targets=on&kbsel=shop&targetdo=link-refused&targeterr=login'],
   ['kt-link-add', 'view=kb&targets=on&kbsel=shop&targetdo=link-add'],
@@ -1402,7 +1411,7 @@ const MIDDLE = /^(iss|ws)-/
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
+const CRAMPED = new Set(['audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const BAR = /^(start|bar-|sessions-control)/
@@ -4745,6 +4754,7 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=target-link]')`)
     await sleep(200)
     ok((await active()) === 'target-link-what' && (await shown('target-link-contact')), 'the dialog opens with the keyboard on the choice and says that it contacts the cluster', await active())
+    ok(await evaluate(`document.querySelector('[data-testid=target-link-what]').value === 'dev-kind'`), 'the first choice stands in the field', 'another')
     await evaluate(`{ const s = document.querySelector('[data-testid=target-link-system]'); s.value = [...s.options].find((o) => o.textContent.startsWith('Shop')).value; s.dispatchEvent(new Event('change', { bubbles: true })) }`)
     await sleep(100)
     ok(await evaluate(`document.querySelector('[data-testid=scope-part]').checked && !document.querySelector('[data-testid=scope-whole]').checked`), 'in a system, a part is asked for; the whole is a choice of its own', 'the whole is chosen')
@@ -4771,7 +4781,8 @@ async function keyChecks(mode, extra) {
     await evaluate(`document.querySelector('[data-testid=kb-target-add]').focus()`)
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=target-link]')`)
-    await evaluate(`{ const s = document.querySelector('[data-testid=target-link-what]'); s.value = [...s.options].find((o) => o.textContent === 'staging-eu').value; s.dispatchEvent(new Event('change', { bubbles: true })) }`)
+    await page('Input.insertText', { text: 'staging-eu' })
+    await key('Enter')
     await sleep(100)
     await evaluate(`document.querySelector('[data-testid=scope-whole]').click()`)
     await evaluate(`document.querySelector('[data-testid=target-link-ok]').focus()`)
@@ -4786,6 +4797,96 @@ async function keyChecks(mode, extra) {
     await key('Escape')
     await sleep(300)
     ok((await active()) === 'kb-target-add' && (await shown('kb-view')), 'Escape closes only the dialog', await active())
+  })
+
+  // The choice among hundreds (job-an8e): the search by keyboard, what is typed is not a choice, and the words of each cloud.
+  await group(mode, 'the search among 700 subscriptions, projects and profiles', async (ok) => {
+    const text = (id) => evaluate(`document.querySelector('[data-testid=${id}]')?.textContent.replace(/\\s+/g, ' ').trim() ?? ''`)
+    const value = () => evaluate(`document.querySelector('[data-testid=target-link-what]').value`)
+    const marked = () => evaluate(`(() => { const i = document.querySelector('[data-testid=target-link-what]'), o = document.getElementById(i.getAttribute('aria-activedescendant')); return o ? o.querySelector('.pick-field-text').textContent + ' ' + o.getAttribute('aria-posinset') + '/' + o.getAttribute('aria-setsize') : '' })()`)
+    const drawn = () => evaluate(`document.querySelectorAll('[data-testid=target-link-what-option]').length`)
+    const inSight = () => evaluate(`(() => { const o = document.querySelector('.pick-field-option[data-active=true]').getBoundingClientRect(), l = document.querySelector('.pick-field-list').getBoundingClientRect(), h = document.querySelector('.pick-field-group').offsetHeight; return o.top >= l.top + h - 1 && o.bottom <= l.bottom + 1 })()`)
+    const type = async (s) => {
+      await page('Input.insertText', { text: s })
+      await sleep(150)
+    }
+    const start = async (many) => {
+      await open(`view=kb&kbsel=shop&targets=on&targetsmany=${many}${extra}`)
+      await evaluate(`document.querySelector('[data-testid=kb-free-link]').focus()`)
+      await key('Enter')
+      await waitFor(`document.querySelector('[data-testid=target-link]')`)
+      await sleep(200)
+    }
+    await start(700)
+    await key('Enter')
+    ok((await contacts()) === 0 && (await shown('target-link-what-list')), 'Enter in the field opens the list and links nothing', 'it linked')
+    ok((await marked()) === 'dev-kind 1/705' && (await drawn()) <= 101, 'the list says its whole length and draws only its first part', `${await marked()}, ${await drawn()} drawn`)
+    await key('ArrowUp')
+    ok(/ 705\/705$/.test(await marked()) && (await inSight()), 'Up from the first goes to the last, which is in sight', await marked())
+    ok(await evaluate(`(() => { const m = [...document.querySelectorAll('.pick-field-option')].map((o) => /"azure"/.test(o.dataset.value) ? (o.querySelector('.badge') ? 'd' : 'u') : '').join(''); return /^u+d+$/.test(m) })()`), 'the disabled subscriptions come after the others and carry the word', 'another order')
+    await key('ArrowDown')
+    for (let i = 0; i < 12; i++) await key('PageDown')
+    ok(/ 121\/705$/.test(await marked()) && (await inSight()), 'Page Down goes on past the first part drawn', await marked())
+    await key('Escape')
+    ok((await shown('target-link')) && !(await shown('target-link-what-list')) && (await value()) === 'dev-kind', 'Escape closes the list, not the dialog, and keeps the choice', await value())
+    await type('sandbox forklift')
+    ok(/^Matches: \d+ of 705$/.test(await text('target-link-what-count')) && (await evaluate(`[...document.querySelectorAll('.pick-field-option')].every((o) => /forklift/i.test(o.textContent) && /sandbox/i.test(o.textContent))`)), 'every word typed is searched for', await text('target-link-what-count'))
+    ok(!(await shown('target-link-details')), 'while something is typed the details of the earlier choice are not shown', 'they are')
+    // Typed and not taken: nothing is linked.
+    await evaluate(`document.querySelector('[data-testid=target-link-ok]').focus()`)
+    await key('Enter')
+    ok((await contacts()) === 0 && (await shown('target-link-what-error')) && (await active()) === 'target-link-what', 'what is typed and not taken links nothing, and the field says so', await active())
+    await key('Escape')
+    ok((await value()) === 'dev-kind' && !(await shown('target-link-what-error')) && (await shown('target-link')), 'Escape brings the choice back', await value())
+    // By a part of an id; a mouse on the button while the list is open meets the button, although the list closes.
+    await type('abc003')
+    ok((await marked()).endsWith(' 1/1') && (await text('target-link-what-mark')) === 'Disabled', 'a part of an id finds one, and it says Disabled', await marked())
+    await key('Enter')
+    ok((await contacts()) === 0 && (await text('target-link-disabled')) === 'Disabled' && (await text('target-link-details')).includes('00000000-0000-4000-8000-000000abc003'), 'taken, its details say its id and that it is disabled', await text('target-link-details'))
+    ok((await text('target-link-ok')) === 'Link the subscription' && (await text('target-link-contact')).startsWith('PartnerIT asks Azure once which subscription this is.'), 'a subscription is called a subscription', await text('target-link-ok'))
+    await type('demo-billing')
+    const [x, y] = await evaluate(`(() => { const r = document.querySelector('[data-testid=target-link-ok]').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()`)
+    await page('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+    await sleep(100)
+    await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+    await sleep(200)
+    ok((await contacts()) === 0 && (await shown('target-link-what-error')), 'a press of the button with the list open meets the button', 'nothing was said')
+    await key('ArrowDown')
+    await key('Enter')
+    ok((await text('target-link-ok')) === 'Link the project' && (await text('target-link-contact')).startsWith('PartnerIT asks Google Cloud once which project this is.'), 'a project is called a project', await text('target-link-ok'))
+    await type('checkout')
+    const row = await evaluate(`(() => { const r = document.querySelectorAll('.pick-field-option')[1].getBoundingClientRect(); return [r.x + 20, r.y + r.height / 2, document.querySelectorAll('.pick-field-option')[1].dataset.value] })()`)
+    await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: row[0], y: row[1] })
+    await page('Input.dispatchMouseEvent', { type: 'mousePressed', x: row[0], y: row[1], button: 'left', clickCount: 1 })
+    await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x: row[0], y: row[1], button: 'left', clickCount: 1 })
+    await sleep(150)
+    ok((await evaluate(`document.querySelector('[data-testid=target-link-what]').dataset.value`)) === row[2] && (await active()) === 'target-link-what', 'a click takes a row and the keyboard stays in the field', await active())
+    await evaluate(`document.querySelector('[data-testid=target-link-ok]').focus()`)
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=target-link]')`)
+    const sent = await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'registry_profile_link').map((c) => c.args.profile))`)
+    ok(sent === JSON.stringify([JSON.parse(row[2].slice(2))[2]]), 'exactly the row that was taken is linked', sent)
+    // 2000 of them: each letter is answered well under a tenth of a second.
+    await start(2000)
+    const slowest = await evaluate(`(async () => { const i = document.querySelector('[data-testid=target-link-what]'); let worst = 0; for (const v of ['', 'c', 'ch', 'che', 'chec', '00', '000', '']) { const t0 = performance.now(); i.value = v; i.dispatchEvent(new Event('input', { bubbles: true })); await new Promise((r) => requestAnimationFrame(() => setTimeout(r))); worst = Math.max(worst, performance.now() - t0) } return Math.round(worst) })()`)
+    console.log(`the slowest letter among 2000: ${slowest} ms`)
+    ok(slowest < 100, 'a letter among 2000 is answered within 100 ms', `${slowest} ms`)
+  })
+
+  await group(mode, 'the audit of placements', async (ok) => {
+    await open(`view=audit&auditset=placed${extra}`)
+    await waitFor(`document.querySelector('[data-testid=audit-row][data-seq="115"]')`)
+    const cell = (seq, id) => evaluate(`document.querySelector('[data-testid=audit-row][data-seq="${seq}"] [data-testid=${id}]').textContent.replace(/\\s+/g, ' ').trim()`)
+    for (const [seq, want] of [
+      [115, 'System shop, resource groups: shop-prod-rg, Shop-Shared(EU); regions: westeurope, northeurope; tags: env=prod, team=shop'],
+      [116, 'System shop, added resource groups: shop-stage-rg'],
+      [117, 'System billing, the whole account'],
+      [118, 'System Shop, regions: eu-west-1; tags: env, team'],
+      [119, 'System Shop, the whole cluster'],
+      [137, 'System shop, namespaces: shop-web, shop-db'],
+      [138, 'System shop, added namespaces: shop-jobs'],
+    ]) ok((await cell(seq, 'audit-summary')) === want, `the summary of record ${seq} says what was placed`, await cell(seq, 'audit-summary'))
+    ok((await cell(116, 'audit-server')) === 'account Shop old', 'an account that the registry no longer has is called an account', await cell(116, 'audit-server'))
   })
 
   await group(mode, 'the part of a cluster and deleting a cluster', async (ok) => {

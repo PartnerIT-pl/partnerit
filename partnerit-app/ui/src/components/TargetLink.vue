@@ -15,15 +15,16 @@ import { asApiError } from '../api'
 import { kb } from '../kb'
 import type { SystemHead } from '../kb-api'
 import { kbErrorText, when } from '../kb-text'
-import { afterLink, anyTool, cloudName, emptyScope, kindText, placementIn, placeTarget, readScope, refusedField, targets, type Provider, type ScopeErrors } from '../targets'
+import { afterLink, anyTool, cloudName, emptyScope, kindText, placementIn, placeTarget, readScope, refusedField, scopeWord, targets, type Provider, type ScopeErrors } from '../targets'
 import { loginCommandIn } from '../web-ways'
-import { targetsApi, type Decision, type LinkAnswer, type TargetKind, type TargetRow } from '../targets-api'
+import { targetsApi, type Decision, type FreeContext, type FreeProfile, type LinkAnswer, type TargetKind, type TargetRow } from '../targets-api'
 import ScopeFields from './ScopeFields.vue'
 import CopyCommand from './ui/CopyCommand.vue'
 import FormField from './ui/FormField.vue'
 import { systemOption } from '../system-place'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
+import PickField, { type PickGroup } from './ui/PickField.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
 const props = defineProps<{ system: Pick<SystemHead, 'id' | 'name'> | null; /** A linked context whose cluster is not certain. */ context: { context: string; config: string } | null }>()
@@ -35,11 +36,9 @@ const form = ref<HTMLFormElement | null>(null)
 
 const contexts = computed(() => targets.view?.contexts_free ?? [])
 const profiles = computed(() => targets.view?.profiles_free ?? [])
-/** The profiles of each provider, with their place in `profiles` (the value of the option). */
 const PROVIDERS: Provider[] = ['aws', 'azure', 'gcp']
-const groups = computed(() => PROVIDERS.map((p) => ({ provider: p, items: profiles.value.map((x, i) => ({ x, i })).filter(({ x }) => (x.provider ?? 'aws') === p) })).filter((g) => g.items.length))
-/** A subscription or a project by its name and id; a profile of AWS by its name. */
-const profileLabel = (p: { profile: string; label: string | null }) => (p.label && p.label !== p.profile ? `${p.label} (${p.profile})` : p.profile)
+/** The id of a subscription or a project that is shown by its name. */
+const idBeside = (p: FreeProfile) => (p.label && p.label !== p.profile ? p.profile : null)
 /** The programs the files are of, by their configuration's tool. */
 const TOOL: Record<string, string> = { kubeconfig: 'kubectl', aws: 'aws', az: 'az', gcloud: 'gcloud' }
 const records = computed(() => (props.system ? (targets.view?.records ?? []).filter((r) => !placementIn(r, props.system!.id)) : []))
@@ -48,14 +47,34 @@ const nothing = computed(() => !props.context && !contexts.value.length && !prof
 const twice = (list: { name: string }[], name: string) => list.filter((x) => x.name === name).length > 1
 const contextLabel = (c: { context: string; config: string }) => (twice(contexts.value.map((x) => ({ name: x.context })), c.context) ? `${c.context} (${c.config})` : c.context)
 
+// A choice is known by what it is, not by its place: the lists are read again while the dialog is open (an agent may link
+// one of them), and the choice must not become its neighbour.
+const contextKey = (c: FreeContext) => `c:${JSON.stringify([c.config, c.context])}`
+const profileKey = (p: FreeProfile) => `p:${JSON.stringify([p.provider, p.config, p.profile])}`
+const recordKey = (r: TargetRow) => `r:${r.record_id}`
+
+/** Everything that can be chosen, searched by name and id (an AWS profile also by its account's number). */
+const groups = computed<PickGroup[]>(() =>
+  [
+    { key: 'contexts', label: t('targets.link.contexts'), items: contexts.value.map((c) => ({ value: contextKey(c), text: contextLabel(c), detail: c.server, search: c.config })) },
+    ...PROVIDERS.map((p) => ({
+      key: p,
+      label: t(`targets.link.group.${p}`),
+      items: profiles.value.filter((x) => (x.provider ?? 'aws') === p).map((x) => ({ value: profileKey(x), text: x.label || x.profile, detail: p === 'aws' ? x.account : idBeside(x), mark: x.disabled ? t('targets.link.disabled') : null, search: x.profile })),
+    })),
+    { key: 'known', label: t('targets.link.known'), items: records.value.map((r) => ({ value: recordKey(r), text: r.label, detail: kindText(t, r.kind, r.provider), search: r.addresses.join(' ') })) },
+  ].filter((g) => g.items.length),
+)
+
 // The first thing that can be chosen stands in the field, so what it is shows at once under it.
-const pick = ref(contexts.value.length ? 'c:0' : profiles.value.length ? 'p:0' : records.value.length ? `r:${records.value[0]!.record_id}` : '')
-const chosen = computed(() => {
-  const at = pick.value.slice(2)
-  if (pick.value.startsWith('c:')) return { context: contexts.value[Number(at)] }
-  if (pick.value.startsWith('p:')) return { profile: profiles.value[Number(at)] }
-  return { record: records.value.find((r) => r.record_id === at) }
-})
+const pick = ref(contexts.value[0] ? contextKey(contexts.value[0]) : profiles.value[0] ? profileKey(profiles.value[0]) : records.value[0] ? recordKey(records.value[0]) : '')
+/** Something is typed in the field and nothing is taken for it. */
+const searching = ref(false)
+const chosen = computed((): { context?: FreeContext; profile?: FreeProfile; record?: TargetRow } => ({
+  context: contexts.value.find((c) => contextKey(c) === pick.value),
+  profile: profiles.value.find((p) => profileKey(p) === pick.value),
+  record: records.value.find((r) => recordKey(r) === pick.value),
+}))
 const kind = computed<TargetKind>(() => (props.context || chosen.value.context ? 'cluster' : chosen.value.profile ? 'cloud_account' : (chosen.value.record?.kind ?? 'cluster')))
 
 /** The provider of the account chosen; null for a cluster. */
@@ -64,19 +83,21 @@ const scopeFields = ref<InstanceType<typeof ScopeFields> | null>(null)
 const f = reactive({ name: '', region: '', system: props.system?.id ?? '' })
 const scope = ref(emptyScope())
 const system = computed(() => props.system ?? kb.systems.find((s) => s.id === f.system) ?? null)
-const errors = reactive({ region: null as string | null, scope: {} as ScopeErrors })
+const errors = reactive({ what: null as string | null, region: null as string | null, scope: {} as ScopeErrors })
 const problem = ref<string | null>(null)
 /** The command that signs in, when the login stopped the link. */
 const login = ref<string | null>(null)
 const busy = ref(false)
 
 function changed(): void {
+  errors.what = null
   errors.region = null
   errors.scope = {}
   problem.value = null
   login.value = null
 }
-function picked(): void {
+function picked(value: string): void {
+  pick.value = value
   changed()
   scope.value = emptyScope()
 }
@@ -106,7 +127,12 @@ async function submit(): Promise<void> {
     if (!answer.value) return focusError()
     decision = answer.value === 'another' ? { choice: 'another' } : { choice: 'same', recordId: answer.value }
   }
-  const { profile, record } = props.context ? { profile: undefined, record: undefined } : chosen.value
+  const { context, profile, record } = props.context ? { context: props.context, profile: undefined, record: undefined } : chosen.value
+  // What is typed is not a choice, and the one before it is not what the person sees.
+  if (!props.context && (searching.value || !(context || profile || record))) {
+    errors.what = t('targets.link.whatNeeded')
+    return focusError()
+  }
   // Only a profile of AWS needs a region; a subscription and a project have none of their own.
   if (profile && (profile.provider ?? 'aws') === 'aws' && !profile.region && !f.region.trim()) errors.region = t('targets.link.regionNeeded')
   scopeFields.value?.commit()
@@ -118,11 +144,10 @@ async function submit(): Promise<void> {
   const name = f.name.trim() ? { name: f.name.trim() } : {}
   try {
     if (record) return emit('placed', await placeTarget(record.record_id, system.value!.id, said!.scope!), system.value!)
-    const c = props.context ?? chosen.value.context
     const done = await afterLink(
       profile
         ? await targetsApi.linkProfile({ provider: profile.provider ?? 'aws', profile: profile.profile, ...(profile.region || (profile.provider ?? 'aws') !== 'aws' ? {} : { region: f.region.trim() }), ...name, ...place })
-        : await targetsApi.linkContext({ context: c!.context, config: c!.config, ...name, ...place, ...(decision ? { decision } : {}) }),
+        : await targetsApi.linkContext({ context: context!.context, config: context!.config, ...name, ...place, ...(decision ? { decision } : {}) }),
     )
     if (done.state === 'linked') return emit('linked', done)
     question.value = done
@@ -157,7 +182,7 @@ function loginFor(expired: boolean, message: string, profile: { provider?: Provi
 
 const title = computed(() => (question.value ? t('targets.question.title') : props.context ? t('targets.link.titleAgain', { context: props.context.context }) : props.system ? t('targets.link.titleIn', { system: props.system.name }) : t('targets.link.title')))
 const action = computed(() =>
-  question.value ? t('targets.question.ok') : chosen.value.record && !props.context ? t('targets.place.ok', { system: props.system?.name ?? '' }) : t(props.context ? 'targets.link.okAgain' : kind.value === 'cluster' ? 'targets.link.okCluster' : 'targets.link.okAccount'),
+  question.value ? t('targets.question.ok') : chosen.value.record && !props.context ? t('targets.place.ok', { system: props.system?.name ?? '' }) : t(props.context ? 'targets.link.okAgain' : `targets.link.ok${scopeWord(kind.value, provider.value)}`),
 )
 </script>
 
@@ -199,21 +224,14 @@ const action = computed(() =>
       <ScrollArea v-else :label="title">
         <p v-if="nothing" data-testid="target-link-nothing">{{ t(anyTool() ? 'targets.link.nothing' : 'targets.link.noTool') }}</p>
         <template v-else>
-          <p data-testid="target-link-contact">{{ t(context ? 'targets.link.leadAgain' : chosen.record ? 'targets.link.leadKnown' : kind === 'cluster' ? 'targets.link.leadCluster' : 'targets.link.leadAccount', { cloud: cloudName(t, chosen.profile?.provider) }) }}</p>
+          <p data-testid="target-link-contact">{{ t(context ? 'targets.link.leadAgain' : chosen.record ? 'targets.link.leadKnown' : `targets.link.lead${scopeWord(kind, provider)}`, { cloud: cloudName(t, provider) }) }}</p>
           <template v-if="!context">
-            <FormField id="target-link-what" :label="t(system && props.system && records.length ? 'targets.link.whatAny' : 'targets.link.what')">
-              <template #default="{ describedby }">
-                <span class="select-wrap">
-                  <select id="target-link-what" v-model="pick" class="input" name="target" autofocus :aria-describedby="[describedby, 'target-link-details'].filter(Boolean).join(' ')" data-testid="target-link-what" @change="picked()">
-                    <optgroup v-if="contexts.length" :label="t('targets.link.contexts')"><option v-for="(c, i) in contexts" :key="i" :value="`c:${i}`">{{ contextLabel(c) }}</option></optgroup>
-                    <optgroup v-for="g in groups" :key="g.provider" :label="t(`targets.link.group.${g.provider}`)"><option v-for="{ x, i } in g.items" :key="i" :value="`p:${i}`">{{ profileLabel(x) }}</option></optgroup>
-                    <optgroup v-if="records.length" :label="t('targets.link.known')"><option v-for="r in records" :key="r.record_id" :value="`r:${r.record_id}`">{{ r.label }}</option></optgroup>
-                  </select>
-                  <Icon name="chevronDown" />
-                </span>
+            <FormField id="target-link-what" :label="t(system && props.system && records.length ? 'targets.link.whatAny' : 'targets.link.what')" :hint="t('targets.link.whatHint')" :error="errors.what" error-testid="target-link-what-error">
+              <template #default="{ describedby, invalid }">
+                <PickField id="target-link-what" :model-value="pick" :groups="groups" :label="t('targets.link.what')" name="target" autofocus :describedby="[describedby, !searching && 'target-link-details'].filter(Boolean).join(' ')" :invalid="invalid" testid="target-link-what" @update:model-value="picked" @update:pending="searching = $event; errors.what = null" />
               </template>
             </FormField>
-            <p id="target-link-details" class="access-meta" data-testid="target-link-details">
+            <p v-if="!searching" id="target-link-details" class="access-meta" data-testid="target-link-details">
               <template v-if="chosen.context">
                 <span v-if="chosen.context.server"><code>{{ chosen.context.server }}</code></span>
                 <span v-if="chosen.context.namespace">{{ t('targets.link.namespace', { name: chosen.context.namespace }) }}</span>
@@ -221,7 +239,8 @@ const action = computed(() =>
               </template>
               <template v-else-if="chosen.profile">
                 <span>{{ kindText(t, 'cloud_account', chosen.profile.provider) }}</span>
-                <span v-if="chosen.profile.label && chosen.profile.provider !== 'aws'">{{ chosen.profile.label }}</span>
+                <span v-if="chosen.profile.disabled" class="badge" data-tone="neutral" data-testid="target-link-disabled">{{ t('targets.link.disabled') }}</span>
+                <span v-if="idBeside(chosen.profile)"><code>{{ chosen.profile.profile }}</code></span>
                 <span v-if="chosen.profile.account">{{ t(chosen.profile.provider === 'azure' ? 'targets.link.tenant' : 'targets.link.account', { id: chosen.profile.account }) }}</span>
                 <span v-if="chosen.profile.role">{{ t('targets.link.role', { name: chosen.profile.role }) }}</span>
                 <span v-if="chosen.profile.region">{{ t('targets.way.region', { region: chosen.profile.region }) }}</span>

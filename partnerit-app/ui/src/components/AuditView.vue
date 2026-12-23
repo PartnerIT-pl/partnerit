@@ -46,6 +46,7 @@ import { useViewFlow } from '../view-flow'
 import { focusActiveTerminal } from '../workspace'
 import EmptyState from './ui/EmptyState.vue'
 import FormField from './ui/FormField.vue'
+import { placedText } from '../scope-parts'
 import { scopeAuditText } from '../workspace-text'
 import Icon, { type IconName } from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -225,11 +226,8 @@ function sentence(r: AuditRecord): string | null {
     return d.warnings.length === 1 ? t('audit.summary.launchWarning', { first }) : t('audit.summary.launchWarnings', { n: d.warnings.length, first })
   }
   if (r.kind === 'kb_cluster_linked' && typeof d.context === 'string') return t('audit.summary.clusterLinked', { context: d.context, config: String(d.config ?? '') })
-  if ((r.kind === 'kb_cluster_placed' || r.kind === 'kb_scope_extended') && typeof d.system === 'string') {
-    const namespaces = Array.isArray(d.namespaces) ? d.namespaces.join(', ') : ''
-    if (r.kind === 'kb_scope_extended') return t('audit.summary.scopeExtended', { system: d.system, namespaces })
-    return namespaces ? t('audit.summary.clusterPlaced', { system: d.system, namespaces }) : t('audit.summary.clusterPlacedWhole', { system: d.system })
-  }
+  const placed = placedText(t, r.kind, d, aboutOf(r)?.kind, r.system ? audit.systems[r.system] : undefined)
+  if (placed) return placed
   if (r.kind === 'kb_account_linked' && typeof d.profile === 'string') return t('audit.summary.accountLinked', { profile: d.profile, region: String(d.region ?? '') })
   if (r.kind === 'kb_collected' && typeof d.run === 'number') {
     const n = (v: unknown) => (typeof v === 'number' ? v : 0)

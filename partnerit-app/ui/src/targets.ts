@@ -11,6 +11,7 @@ import { accessApi } from './access'
 import { asApiError, type ApiError } from './api'
 import { kb, reloadKb } from './kb'
 import type { HostRow } from './kb-api'
+import { scopeParts } from './scope-parts'
 import { targetsApi, type CheckAnswer, type CollectionReport, type LinkAnswer, type PlacementView, type Scope, type TargetDeleted, type TargetKind, type TargetRow, type TargetsView, type Way, type WayMeaning } from './targets-api'
 
 export const targets = reactive({
@@ -101,19 +102,8 @@ export const scopeWord = (kind: TargetKind, provider: Provider | null | undefine
   kind === 'cluster' ? 'Cluster' : provider === 'azure' ? 'Azure' : provider === 'gcp' ? 'Gcp' : 'Account'
 
 /** The part of a record that belongs to a system, in words. */
-export function scopeText(t: T, kind: TargetKind, p: PlacementView, provider: Provider | null | undefined = null): string {
-  if (p.whole) return t(`targets.scope.whole${scopeWord(kind, provider)}`)
-  const tags = Object.entries(p.tags).map(([k, v]) => `${k}=${v}`)
-  const groups = p.resource_groups ?? []
-  return [
-    p.namespaces.length ? t('targets.scope.namespaces', { names: p.namespaces.join(', ') }) : '',
-    groups.length ? t('targets.scope.resourceGroups', { names: groups.join(', ') }) : '',
-    p.regions.length ? t('targets.scope.regions', { names: p.regions.join(', ') }) : '',
-    tags.length ? t('targets.scope.tags', { names: tags.join(', ') }) : '',
-  ]
-    .filter(Boolean)
-    .join('; ')
-}
+export const scopeText = (t: T, kind: TargetKind, p: PlacementView, provider: Provider | null | undefined = null): string =>
+  p.whole ? t(`targets.scope.whole${scopeWord(kind, provider)}`) : scopeParts(t, { ...p })
 
 /** A scope as it is written in a form. The whole record is a choice of its own, never an empty field. */
 export interface ScopeDraft {

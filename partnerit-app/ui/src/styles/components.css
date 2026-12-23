@@ -912,7 +912,7 @@
   scroll-padding-block-start: 3.5rem;
 }
 
-.modal .modal-body :is(.core-register-busy, .install-uac, .message, .token-field-list, .token-field-items > .tag, .field-error) {
+.modal .modal-body :is(.core-register-busy, .install-uac, .message, .token-field-list, .pick-field-list, .token-field-items > .tag, .field-error) {
   scroll-margin-block-end: 5rem;
 }
 
@@ -1337,7 +1337,7 @@
   display: block;
 }
 
-.select-wrap > select {
+.select-wrap > :is(select, .input) {
   display: block;
   -webkit-appearance: none;
   appearance: none;
@@ -1375,7 +1375,8 @@
 
 /* The suggestions stand in the flow under the input, not over the form: in a dialog at 800 x 600 or at 200 % text a
    floating list would cover the dialog's buttons or be cut by its edge. The form moves down while the list is open. */
-.token-field-list {
+.token-field-list,
+.pick-field-list {
   max-block-size: min(12rem, 30vh);
   margin: 0;
   padding: var(--space-1) 0;
@@ -1396,10 +1397,69 @@
   cursor: default;
 }
 
-.token-field-option[data-active='true'] {
+.token-field-option[data-active='true'],
+.pick-field-option[data-active='true'] {
   background: var(--accent-soft);
   outline: var(--border-width) solid var(--accent);
   outline-offset: calc(-1 * var(--border-width));
+}
+
+/* ---- one of many (PickField.vue): the same list as above, in groups whose heading stays while their part scrolls. */
+.pick-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.pick-field-count {
+  margin: 0;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.pick-field-list {
+  max-block-size: min(18rem, 45vh);
+  padding-block-start: 0;
+}
+
+.pick-field-list > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pick-field-group {
+  position: sticky;
+  inset-block-start: 0;
+  padding: var(--space-1) var(--space-2);
+  background: var(--surface);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+}
+
+.pick-field-group > .muted {
+  font-weight: normal;
+}
+
+.pick-field-option {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  align-items: center;
+  min-block-size: var(--target-size);
+  padding: var(--space-1) var(--space-2);
+  overflow-wrap: anywhere;
+  cursor: default;
+  /* The heading over it covers the top of the list. */
+  scroll-margin-block: calc(var(--text-sm) * var(--leading) + 2 * var(--space-1)) var(--space-1);
+}
+
+/* The id or the address stands on a line of its own, so the names begin and end the same way. */
+.pick-field-detail {
+  flex-basis: 100%;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
 }
 
 .token {

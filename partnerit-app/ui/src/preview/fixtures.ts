@@ -1,7 +1,7 @@
 // PREVIEW-ONLY: fake data for the development preview (preview.html). Hosts are under example.test, names and hashes
 // are visibly fake, and nothing here is a credential. scripts/check-no-preview.mjs fails the build if the marker
 // `PREVIEW-ONLY` or these values reach dist/.
-import { WEB01 } from './kb-fixtures'
+import { SHOP as SHOP_ID, WEB01 } from './kb-fixtures'
 import type { DisplayView,
   PersonView,
   InstallKind,
@@ -425,6 +425,13 @@ const SESSION_RECORDS: Record<number, { kind: string; data: Record<string, unkno
 export const CLUSTER_ID = '3f0c1b5e-0000-4000-8000-0000000000c9'
 export const CLOUD_ID = '3f0c1b5e-0000-4000-8000-0000000000d9'
 const PLACE_RECORDS: Record<number, Partial<AuditRecord> & { kind: string; data: Record<string, unknown> }> = {
+  // Placements of an account (crates/kb-tools/src/accounts.rs) and of a person (person.rs, which holds the keys of the tags only).
+  // 116 is about an account that the registry no longer has. They are older than an hour, so they leave the checks of the time filter alone.
+  115: { kind: 'kb_account_placed', host: CLOUD_ID, data: { system: 'shop', account: '123456789012', regions: ['westeurope', 'northeurope'], resource_groups: ['shop-prod-rg', 'Shop-Shared(EU)'], tags: { env: 'prod', team: 'shop' }, how: 'the deploy repository', agent: 'claude', call_id: 'call-115' } },
+  116: { kind: 'kb_scope_extended', host: '3f0c1b5e-0000-4000-8000-0000000000da', data: { system: 'shop', account: 'Shop old', regions: [], resource_groups: ['shop-stage-rg'], tags: {}, how: 'the pipeline', agent: 'claude', call_id: 'call-116' } },
+  117: { kind: 'kb_account_placed', host: CLOUD_ID, data: { system: 'billing', account: '123456789012', regions: [], resource_groups: [], tags: {}, how: 'the user said so', agent: 'claude', call_id: 'call-117' } },
+  118: { kind: 'target_placed', host: CLOUD_ID, conversation: null, system: SHOP_ID, data: { namespaces: [], regions: ['eu-west-1'], resource_groups: [], tags: ['env', 'team'], whole: false } },
+  119: { kind: 'target_placed', host: CLUSTER_ID, conversation: null, system: SHOP_ID, data: { namespaces: [], regions: [], resource_groups: [], tags: [], whole: true } },
   136: { kind: 'kb_cluster_linked', host: CLUSTER_ID, conversation: null, data: { record: CLUSTER_ID, name: 'demo-cluster', context: 'demo-admin@demo-cluster', config: '~/.kube/config', server: 'https://k8s.example.test:6443', how: 'created', from: null, by: 'core', call_id: null } },
   137: { kind: 'kb_cluster_placed', host: CLUSTER_ID, data: { system: 'shop', cluster: 'demo-cluster', namespaces: ['shop-web', 'shop-db'], how: 'the ingress names the shop', agent: 'claude', call_id: 'call-137' } },
   138: { kind: 'kb_scope_extended', host: CLUSTER_ID, data: { system: 'shop', cluster: 'demo-cluster', namespaces: ['shop-jobs'], how: 'a job of the shop', agent: 'claude', call_id: 'call-138' } },
