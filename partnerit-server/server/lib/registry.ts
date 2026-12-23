@@ -412,8 +412,8 @@ async function hostIdsOf(db: Db, systemId: string): Promise<string[]> {
 /**
  * The description of a system for a device (GET /api/sync/registry/systems/<id>): the registry entry with its hosts,
  * the current facts (not gone) of those hosts, one page at a time, and the system's notes and the notes of its hosts in
- * this system, also one page at a time (`notes_page`, `notes_limit`). The first page is recorded in registry_download,
- * except that of a `refresh=1` request from a device that has a record of this system already.
+ * this system, also one page at a time (`notes_page`, `notes_limit`). A download is recorded in registry_download, whichever page it asks for,
+ * except a `refresh=1` request, or one for a later page, from a device that has a record of this system already.
  */
 export async function describe(db: Db, who: { userId: string; deviceId: string }, systemIdParam: string, query: Query) {
   const systemId = systemIdParam.toLowerCase()
@@ -468,13 +468,13 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
   ])
   const names = await namesOf(db, [], [...facts, ...agentFacts].map((f) => f.deviceId))
   // A refresh (the periodic repeat of a download the device made before) is not recorded again: the list is of who took
-  // a system's knowledge, and a core refreshes every few minutes. One from a device that never downloaded the system is a download.
-  if (page === 1) {
-    const [before] = refresh
+  // a system's knowledge, and a core refreshes every few minutes. One from a device that never downloaded the system is a download,
+  // whichever page it asks for, so reading from page 2 on does not keep a download out of the list.
+  const [before] =
+    refresh || page > 1
       ? await db.select({ id: registryDownload.id }).from(registryDownload).where(and(eq(registryDownload.deviceId, who.deviceId), eq(registryDownload.userId, who.userId), eq(registryDownload.systemId, systemId))).limit(1)
       : []
-    if (!before) await db.insert(registryDownload).values({ userId: who.userId, deviceId: who.deviceId, systemId })
-  }
+  if (!before) await db.insert(registryDownload).values({ userId: who.userId, deviceId: who.deviceId, systemId })
   return {
     v: 1,
     system: {

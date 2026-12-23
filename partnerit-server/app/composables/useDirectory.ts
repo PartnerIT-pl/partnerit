@@ -48,6 +48,8 @@ export function useDirectory() {
 
   const { t } = useI18n()
   const workspaces = useWorkspaces()
+  /** An own entry of a map keyed by an identifier a device sent: an identifier such as "constructor" is not an entry of the object's prototype. */
+  const lookup = <T>(map: Record<string, T> | undefined, id: string): T | undefined => (map && Object.hasOwn(map, id) ? map[id] : undefined)
   /** How many systems have each name. */
   const shared = computed(() => {
     const n = new Map<string, number>()
@@ -56,9 +58,9 @@ export function useDirectory() {
   })
   /** "Shop", or "Shop · Client Aurora / Test" when another system has the same name. `name`: the one a row carries. */
   const systemWords = (id: string | null | undefined, name?: string | null): string | null => {
-    const own = name || (id && directory.value?.systems[id]) || null
+    const own = name || (id && lookup(directory.value?.systems, id)) || null
     if (!id || !own || !workspaces.any.value || (shared.value.get(own.toLowerCase()) ?? 0) < 2) return own
-    return `${own} · ${workspaces.path(directory.value?.workspaces[id]) ?? t('workspaces.none')}`
+    return `${own} · ${workspaces.path(lookup(directory.value?.workspaces, id)) ?? t('workspaces.none')}`
   }
 
   return {
@@ -67,7 +69,7 @@ export function useDirectory() {
     systemName: (id: string | null | undefined): string | null => systemWords(id),
     systemWords,
     /** `cluster` or `cloud_account` for a record that is one; null for a machine and for a record the registry does not name. */
-    targetKind: (id: string | null | undefined): RecordKind | null => (id && directory.value?.targets[id]) || null,
-    hostName: (id: string | null | undefined): string | null => (id && directory.value?.hosts[id]) || null,
+    targetKind: (id: string | null | undefined): RecordKind | null => (id && lookup(directory.value?.targets, id)) || null,
+    hostName: (id: string | null | undefined): string | null => (id && lookup(directory.value?.hosts, id)) || null,
   }
 }

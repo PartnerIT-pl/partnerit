@@ -9,15 +9,17 @@
 //                      whose value is a string of 8 or more characters that is not a redaction marker
 //   bearer_value       a string containing "Bearer " followed by 20 or more token characters
 //   jwt_value          a string that looks like a JSON Web Token (three base64url parts, the first two starting "eyJ")
+//   nested_too_deep    a value nested deeper than the intake accepts (64 levels): it is refused, not left unchecked
 
 const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/
 const TOKEN_FIELD = /^(access_token|refresh_token|id_token|bearer_token|auth_token|api_token)$/i
 const BEARER_VALUE = /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/
 const JWT_VALUE = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/
 const REDACTION_MARKER = /^[[<(*\s]*redacted|^[*•x]+$/i
-const MAX_DEPTH = 32
+/** The intake refuses a payload nested deeper than 64 levels (server/lib/sync.ts); a value deeper than that is never looked at, so it counts as a hit. */
+const MAX_DEPTH = 64
 
-export type SecretRule = 'private_key_block' | 'token_field' | 'bearer_value' | 'jwt_value'
+export type SecretRule = 'private_key_block' | 'token_field' | 'bearer_value' | 'jwt_value' | 'nested_too_deep'
 
 function inString(value: string): SecretRule | null {
   if (PRIVATE_KEY.test(value)) return 'private_key_block'
@@ -28,7 +30,7 @@ function inString(value: string): SecretRule | null {
 
 /** Returns the name of the first rule the payload breaks, or null. */
 export function findSecret(value: unknown, depth = 0): SecretRule | null {
-  if (depth > MAX_DEPTH) return null
+  if (depth > MAX_DEPTH) return typeof value === 'object' && value !== null ? 'nested_too_deep' : null
   if (typeof value === 'string') return inString(value)
   if (Array.isArray(value)) {
     for (const entry of value) {

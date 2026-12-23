@@ -40,5 +40,9 @@ export default defineNuxtConfig({
     // vue-i18n options (fallbackLocale: 'en' for keys missing in Polish).
     vueI18n: './i18n.config.ts',
   },
+  // No page of the server is shown inside a frame of another site (the administration panel and the sign-in pages are not meant to be).
+  routeRules: {
+    '/**': { headers: { 'content-security-policy': "frame-ancestors 'none'", 'x-frame-options': 'DENY' } },
+  },
   // Configuration comes from the environment at run time (DATABASE_URL, AUTH_SECRET, BASE_URL, ...), see server/lib/env.ts.
 })

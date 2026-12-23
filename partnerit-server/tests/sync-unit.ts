@@ -82,6 +82,10 @@ const rules: Array<[string, unknown, string | null]> = [
   ['an ordinary fact with its command', kbFact("echo '== os-release'; cat /etc/os-release; echo '== end'"), null],
   ['an ordinary audit record', { v: 1, seq: 4, kind: 'tool_call_started', data: { tool: 'tmux_ssh_run', arguments_summary: 'uptime' } }, null],
 ]
+// A value nested deeper than the intake accepts is refused, not left unchecked, and the deepest one the intake accepts is still looked into.
+const nest = (depth: number, leaf: unknown) => { let v: unknown = leaf; for (let i = 0; i < depth; i++) v = { a: v }; return v }
+check(findSecret(nest(60, { text: fakeJwt })) === 'jwt_value', 'secret check: a JWT 61 levels down is found')
+check(findSecret(nest(70, { text: 'harmless' })) === 'nested_too_deep', 'secret check: a value nested beyond 64 levels is refused')
 for (const [name, payload, expected] of rules) check(findSecret(payload) === expected, `secret check: ${name} -> ${expected ?? 'nothing'}`, String(findSecret(payload)))
 
 const hex = 'a'.repeat(64)

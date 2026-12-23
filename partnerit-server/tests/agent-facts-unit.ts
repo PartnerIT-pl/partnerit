@@ -177,8 +177,13 @@ const described = await inRollback(async (tx) => {
   await describe(tx as unknown as Db, refresher, SA, { refresh: '1' })
   await describe(tx as unknown as Db, refresher, SA, { refresh: '1', agent_facts_page: '2' })
   const afterRefreshes = await downloadsOf(refresher.deviceId)
+  // Starting from a later page does not keep the download out of the list, and the next pages of it add nothing.
+  const pager = { userId: 'user-of-manager', deviceId: 'dev-af-page2' }
+  await describe(tx as unknown as Db, pager, SA, { page: '2' })
+  await describe(tx as unknown as Db, pager, SA, { page: '3' })
+  const afterLaterPages = await downloadsOf(pager.deviceId)
   const badRefresh = await describe(tx as unknown as Db, refresher, SA, { refresh: 'yes' }).then(() => false, () => true)
-  return { all, one, two, bad, afterFirstRefresh, afterDownload, afterRefreshes, badRefresh }
+  return { all, one, two, bad, afterFirstRefresh, afterDownload, afterRefreshes, afterLaterPages, badRefresh }
 })
 const dl = described.all.agent_facts as any[]
 const dlRole = dl.find((f) => f.key === 'svc[nginx].role')
@@ -192,6 +197,8 @@ check(described.one.agent_facts.length === 1 && described.one.agent_facts_total 
 check(described.all.hosts[0]?.last_seen_at === '2026-12-12T11:00:00.000Z', 'the last-seen time of a host counts its agents\' facts', String(described.all.hosts[0]?.last_seen_at))
 check(described.afterFirstRefresh === 1 && described.afterDownload === 2 && described.afterRefreshes === 2 && described.badRefresh,
   'a refresh from a device without a record counts as a download, one from a device with a record is not recorded again, and refresh accepts only 1', JSON.stringify([described.afterFirstRefresh, described.afterDownload, described.afterRefreshes, described.badRefresh]))
+
+check(described.afterLaterPages === 1, 'a download that starts at a later page is recorded once', String(described.afterLaterPages))
 
 // Two users state the same key: each keeps their own row, a later statement of the other user replaces nothing, the person's
 // slot belongs to the sender (an author that names another account is an agent's fact), and a reader gets one row per slot:
