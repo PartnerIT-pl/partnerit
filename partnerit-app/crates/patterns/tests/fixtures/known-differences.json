@@ -406,6 +406,13 @@
    "original": "pass",
    "port": "refuse",
    "reason": "Parameter spelling. The policy given by name is the same as the positional one rdp.sh matches. Port addition ps.destructive.port.execution-policy-value (data/port-patterns.tsv)."
+  },
+  {
+   "text": "x | \nRemove-Item y",
+   "set": "rdp_destructive",
+   "original": "pass",
+   "port": "refuse",
+   "reason": "A pipeline goes on after the line end behind its `|`. rdp.sh reads line by line, so the removal that gets the output of the first line has no pipe there (partnerit_patterns::powershell::commands)."
   }
  ]
 }

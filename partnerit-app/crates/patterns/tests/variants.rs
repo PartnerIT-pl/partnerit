@@ -253,6 +253,38 @@ const PS: &[(&str, &[&str])] = &[
             "cmd /c rd /s /q C:\\x",
             "cmd.exe /c \"rmdir /s /q C:\\x\"",
             "cmd /c del /s /q C:\\x\\*",
+            // The pipeline and the command behind other text.
+            "Get-ChildItem C:\\x |\n  Remove-Item",
+            "Get-ChildItem C:\\x |\r\n\r\n  Remove-Item -Force",
+            "Remove-Item C:\\x,\n  C:\\y -Recurse",
+            "Remove-Item ${env:TEMP}\\x -Recurse",
+            // A parameter behind parentheses with commands in them.
+            "Remove-Item C:\\x\\$(gci .\\y | select -First 1) -Recurse",
+            "Remove-Item C:\\x\\$(if ($a) { 1 } else { 2 }) -Recurse",
+            "Remove-Item ${env:ProgramFiles(x86)}\\x -Recurse",
+            "${a'b} = 1; Remove-Item C:\\x -Recurse",
+            "$r = Remove-Item C:\\x -Recurse",
+            "$null=& 'Remove-Item' C:\\x -Recurse",
+            "[void]$x; [object]$y += Remove-Item C:\\x -Recurse",
+            "return & \"Remove-Item\" C:\\x -Recurse",
+            "if exist C:\\x rd /s /q C:\\x",
+            "if not exist C:\\y (rd /s /q C:\\x) else rd /s /q C:\\z",
+            "if /i \"%a%\"==\"b\" rd /s /q C:\\x",
+            "for %i in (a b) do rd /s /q C:\\x\\%i",
+            "@rd /s /q C:\\x",
+            "call rd /s /q C:\\x",
+            // A string that starts a word is the whole word, so a comment may follow it.
+            "Write-Host 'a'# it's\nRemove-Item C:\\x -Recurse",
+            "Write-Host \"a\"<# it's #> ; Remove-Item C:\\x -Recurse",
+            "Write-Host \"$(Get-Item \"a\")\"; Remove-Item C:\\x -Recurse",
+            "$a+@'\nit's\n'@; Remove-Item C:\\x -Recurse",
+            "cmd --% /c \"a ' ; b\"\nRemove-Item C:\\x -Recurse",
+            // Another interpreter.
+            "powershell -ExecutionPolicy Bypass -Command \"Remove-Item C:\\x -Recurse\"",
+            "pwsh -NoProfile -ep Bypass -wd C:\\ -c Remove-Item C:\\x -Recurse",
+            "powershell Remove-Item C:\\x -Recurse",
+            "iex 'Remove-Item C:\\x -Recurse'",
+            "Invoke-Expression -Command \"Remove-Item C:\\x -Recurse\"",
         ],
     ),
     ("Get-ChildItem C:\\x | Remove-Item", &["Get-ChildItem C:\\x | rm", "gci C:\\x | ri -Force", "Get-ChildItem C:\\x |Remove-Item"]),
@@ -315,6 +347,21 @@ const PS_HARMLESS: &[&str] = &[
     "& 'C:\\Program Files\\tool\\tool.exe' --help",
     "Get-Process | Where-Object { $_.Name -eq 'rd' }",
     "Write-Output 'done'",
+    "Get-ChildItem C:\\x |\n  Sort-Object Name",
+    "Write-Host a#b; Get-Date",
+    "Write-Host \"$(Get-Date -Format \"yyyy\")\"",
+    "Get-ChildItem ${env:ProgramFiles(x86)} -Recurse -Force",
+    "$old = Get-ChildItem C:\\x -Recurse",
+    "if exist C:\\x dir /s C:\\x",
+    "powershell -ExecutionPolicy Bypass -File C:\\x\\deploy.ps1 -Recurse",
+    "powershell -NoProfile -Command \"Get-ChildItem C:\\x -Recurse\"",
+    "powershell -enc RwBlAHQALQBEAGEAdABlAA==",
+    "iex 'Get-Date'",
+    "Remove-Item (gci C:\\x | select -First 1) -Recurse -WhatIf",
+    "Stop-Service (Get-Service | ? { $_.Name -eq 'x' }) -WhatIf",
+    "Write-Host (gci C:\\x\\y; Get-Date) -NoNewline",
+    "iex $script",
+    "cmd /c \"echo 'a' & dir /s\"",
 ];
 
 /// Contexts in which a harmless text must stay harmless (the transforms that add no allow-list
@@ -389,10 +436,43 @@ fn harmless_look_alikes_pass_in_every_context() {
     // `shutdown /a` passes only as a statement of its own: the driver's abort expression needs a
     // space or the end after `/a`, so `shutdown /a; Get-Date` is refused by the original already
     // (an original refusal the port keeps, as differences may only tighten the guard).
-    for text in ["shutdown /a", "shutdown.exe /a", "shutdown /a\nGet-Date"] {
+    for text in ["shutdown /a", "shutdown.exe /a", "shutdown /a\nGet-Date", "shutdown /r /t 60 /a", "cmd /c shutdown /a"] {
         assert!(!powershell::is_destructive(text), "{text:?}");
     }
     let mut problems = harmless(Guard::Posix, POSIX_HARMLESS, POSIX_TRANSFORMS, POSIX_HARMLESS_CONTEXTS);
     problems.extend(harmless(Guard::PowerShell, PS_HARMLESS, PS_TRANSFORMS, PS_HARMLESS_CONTEXTS));
     assert!(problems.is_empty(), "{} harmless texts refused:\n{}", problems.len(), problems.join("\n"));
+}
+
+/// A word releases only the command that takes it as its own parameter.
+#[test]
+fn words_that_release_nothing() {
+    for text in [
+        "Stop-Service W3SVC, -WhatIf",
+        "Stop-Service -Name W3SVC, -WhatIf",
+        "Stop-Service W3SVC -- -WhatIf",
+        "shutdown /r /c /a",
+        "shutdown /r /t 0 /d /a",
+        "shutdown /r > /a",
+        "Restart-Computer -Comment shutdown /a",
+        "powershell -enc $text",
+        // `Remove-Item C:\\x -Recurse`
+        "powershell -nop -enc UgBlAG0AbwB2AGUALQBJAHQAZQBtACAAQwA6AFwAeAAgAC0AUgBlAGMAdQByAHMAZQA=",
+        "Write-Host -WhatIf (Get-Item (gci | % { Stop-Service x }))",
+        "Remove-Item C:\\x -Recurse #\u{FEFF}# -WhatIf",
+    ] {
+        assert!(powershell::is_destructive(text), "{text:?}");
+    }
+}
+
+/// The same keys under other names and in another order.
+#[test]
+fn key_combinations_by_what_they_press() {
+    use partnerit_patterns::gui::keys_are_dangerous;
+    for keys in ["alt+F4", "Alt+f04", "ctrl+alt+Delete", "alt+ctrl+delete", "control+alt+del", "alt+control+Del", "win+l", "super+L", "Return win+L"] {
+        assert!(keys_are_dangerous(keys), "{keys}");
+    }
+    for keys in ["alt+Tab", "F4", "ctrl+Delete", "win+r", "shift+l", "l", "ctrl+shift+Esc", "alt+F5"] {
+        assert!(!keys_are_dangerous(keys), "{keys}");
+    }
 }

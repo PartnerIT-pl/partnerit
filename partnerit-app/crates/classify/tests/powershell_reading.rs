@@ -125,3 +125,156 @@ fn ordinary_commands_pass() {
         assert_eq!(assess_powershell(text, false), Assessment::Pass, "{text}");
     }
 }
+
+/// Each text is held with the relative path, which no expression of the driver describes (job-skk0).
+#[test]
+fn the_command_behind_other_text_is_held() {
+    let mut wrong = Vec::new();
+    for text in [
+        // A pipeline and a list go on after a line end.
+        "Get-ChildItem .\\fake |\n  Remove-Item",
+        "Get-ChildItem .\\fake |\r\n\r\n  Remove-Item",
+        "Get-ChildItem .\\fake\n  | Remove-Item",
+        "Remove-Item .\\a,\n  .\\b -Recurse",
+        // Parentheses belong to the command around them, whatever is inside.
+        "Remove-Item (Get-ChildItem .\\fake | Select-Object -First 1) -Recurse",
+        "Remove-Item (& { Get-Item .\\fake }) -Recurse",
+        "Remove-Item $(Get-Date; '.\\fake') -Recurse",
+        "Get-Item (Remove-Item (gci .\\a | select -First 1) -Recurse) -WhatIf",
+        // What stands before the command word.
+        "$r = Remove-Item .\\fake -Recurse",
+        "$r=Remove-Item .\\fake -Recurse",
+        "$null = $r += Remove-Item .\\fake -Recurse",
+        "[string]$r = Remove-Item .\\fake -Recurse",
+        "$a, $b = Remove-Item .\\fake -Recurse",
+        "$x = & 'Remove-Item' .\\fake -Recurse",
+        "return Remove-Item .\\fake -Recurse",
+        "Microsoft.PowerShell.Management\\Remove-Item .\\fake -Recurse",
+        // The forms of `cmd.exe`.
+        "rd /s /q fake",
+        "rd/s/q fake",
+        "if exist fake rd /s /q fake",
+        "if not exist x (rd /s /q fake) else echo y",
+        "if /i \"%A%\"==\"b\" del /s /q fake",
+        "for %i in (a b) do @rd /s /q %i",
+        "call rd /s /q fake",
+        // Strings, variables and comments.
+        "Write-Host 'a'# it's\nRemove-Item .\\fake -Recurse",
+        "Write-Host \"$(Get-Item \"a\")\"; Remove-Item .\\fake -Recurse",
+        "${it's} = 1; Remove-Item .\\fake -Recurse",
+        "Remove-Item ${a} -Recurse",
+        "$t = $a+@'\nit's\n'@; Remove-Item .\\fake -Recurse",
+        "$t = [string]@\"\n\"a\n\"@; Remove-Item .\\fake -Recurse",
+        "git --% log 'a\nRemove-Item .\\fake -Recurse",
+        "Write-Host x\u{FEFF}#; Remove-Item .\\fake -Recurse",
+        "Get-Date a<# it's #>; Remove-Item .\\fake -Recurse",
+        // Text for another interpreter.
+        "powershell -ExecutionPolicy Bypass -Command \"Remove-Item .\\fake -Recurse\"",
+        "powershell -NoProfile Remove-Item .\\fake -Recurse",
+        "pwsh -ConfigurationFile x.pssc -Command \"Remove-Item .\\fake -Recurse\"",
+        "pwsh \u{2013}c \"Remove-Item .\\fake -Recurse\"",
+        "cmd /c rd /s /q fake",
+        "cmd /d/c rd /s /q fake",
+        "cmd /d /c \"if exist fake rd /s /q fake\"",
+        "iex 'Remove-Item .\\fake -Recurse'",
+        "iex \"Remove-Item $dir -Recurse\"",
+        "Start-Process cmd -ArgumentList '/c','rd /s /q fake'",
+        // Only `cmd.exe` ends the text there.
+        "echo ' & rd /s /q fake & echo '",
+        "echo # & rd /s /q fake",
+        // Words that release nothing.
+        "Remove-Item .\\fake, -WhatIf -Recurse",
+        "Remove-Item (Get-Item .\\fake -WhatIf ) -Recurse",
+    ] {
+        // (The driver refuses a removal behind a pipe whatever its path is.)
+        if !held(text) && !(refused(text) && text.contains('|') && kinds(text) == ["ps-remove"]) {
+            wrong.push(format!("{text:?}: {:?}", assess_powershell(text, false)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // What feeds a removal after the line end, for its measurement.
+    let risks = ps_classify("Get-ChildItem .\\fake |\n  Remove-Item");
+    assert_eq!(risks[0].left().map(partnerit_classify::powershell::stage_text).as_deref(), Some("Get-ChildItem .\\fake"));
+}
+
+#[test]
+fn look_alikes_of_those_pass() {
+    let mut wrong = Vec::new();
+    for text in [
+        "Get-ChildItem .\\fake |\n  Sort-Object Name |\n  Select-Object -First 5",
+        "Get-Item .\\a,\n  .\\b",
+        "Remove-Item (Get-ChildItem .\\fake | Select-Object -First 1) -Recurse -WhatIf",
+        "Remove-Item (Join-Path $a \"b (c)\") -Recurse -WhatIf",
+        "$old = Get-ChildItem .\\fake -Recurse",
+        "$text = 'Remove-Item .\\fake -Recurse'",
+        "$text='rd /s /q fake'",
+        "$a = $b -eq 'rm -r x'",
+        "return 'rd /s /q fake'",
+        "Write-Host \"$(Get-Date -Format \"HH:mm\")\"; Get-Date",
+        "Write-Host 'a'# rd /s /q fake",
+        "Write-Host a#b",
+        "if exist fake dir /s fake",
+        "if (Test-Path .\\fake) { Get-ChildItem .\\fake -Recurse }",
+        "for %i in (a b) do echo %i",
+        "powershell -ExecutionPolicy Bypass -File .\\build.ps1 -Force",
+        "powershell -NoProfile -Command \"Get-ChildItem .\\fake -Recurse\"",
+        "cmd /c \"echo 'a' & dir /s\"",
+        "cmd /c echo rd",
+        "iex 'Get-Date'",
+        "iex $script",
+        "Start-Process notepad -ArgumentList 'rd.txt'",
+        "echo 'it & that'",
+        "echo 'a # b' | findstr b",
+        "git log --% --format='x'",
+        "shutdown /r /t 60 /a",
+        "Remove-Item .\\note.txt",
+    ] {
+        if assess_powershell(text, false) != Assessment::Pass {
+            wrong.push(format!("{text:?}: {:?}", assess_powershell(text, false)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Cluster commands in the constructs of PowerShell and `cmd` (job-skk0).
+#[test]
+fn cluster_commands_in_windows_constructs() {
+    let mut wrong = Vec::new();
+    for text in [
+        "wsl bash -lc \"kubectl delete ns shop\"",
+        "wsl -d Ubuntu -- sh -c 'cd x; kubectl delete ns shop'",
+        "cmd /c bash -c \"kubectl delete ns shop\"",
+        "cmd /d/c kubectl delete ns shop",
+        "return kubectl delete ns shop",
+        "if ($ok) { return helm uninstall app }",
+        "$v='delete'; kubectl $v ns shop",
+        "$Verb = 'delete'; kubectl $verb ns shop",
+        "iex \"kubectl delete namespace $ns\"",
+        "& (Get-Command kubectl) delete ns shop",
+        "Start-Process \u{2013}FilePath kubectl \u{2013}ArgumentList 'delete ns shop'",
+        "powershell \u{2013}Command \"kubectl delete ns shop\"",
+        "if exist x kubectl delete ns shop",
+    ] {
+        match assess_powershell_exec(text, false) {
+            Assessment::Hold { risks, .. } if risks.iter().filter(|r| matches!(r, PsRisk::Cloud(_))).count() == 1 => {}
+            other => wrong.push(format!("{text:?}: {other:?}")),
+        }
+    }
+    for text in ["wsl bash -lc \"kubectl get ns\"", "wsl ls -la 'my dir'", "$v='get'; kubectl $v ns shop", "iex \"kubectl get ns $ns\"", "& (Get-Command kubectl) get ns", "return 'kubectl delete ns shop'", "cmd /c echo \"kubectl delete ns shop\""] {
+        if assess_powershell_exec(text, false) != Assessment::Pass {
+            wrong.push(format!("{text:?}: {:?}", assess_powershell_exec(text, false)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An encoded command that cannot be read is refused, and `force` hands it to a person.
+#[test]
+fn an_unread_command_is_no_harmless_one() {
+    for text in ["powershell -EncodedCommand $text", "pwsh -enc not!base64"] {
+        assert!(refused(text), "{text}");
+        assert!(matches!(assess_powershell(text, true), Assessment::Hold { forced: true, .. }), "{text}");
+    }
+    // `Get-Date`
+    assert_eq!(assess_powershell("powershell -enc RwBlAHQALQBEAGEAdABlAA==", false), Assessment::Pass);
+}

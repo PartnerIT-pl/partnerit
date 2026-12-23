@@ -289,7 +289,9 @@ impl Ctx<'_> {
         if !self.risks {
             return None;
         }
-        let value = |w: &Word| simple_variable(&w.w).and_then(|name| scope.get(name));
+        // (The names of PowerShell are kept in lower case, because it does not tell the case apart.)
+        let windows = self.windows;
+        let value = |w: &Word| simple_variable(&w.w).and_then(|name| scope.get(name).or_else(|| scope.get(&name.to_ascii_lowercase()).filter(|_| windows)));
         let size: usize = words[1..].iter().filter_map(value).map(String::len).sum();
         let braced = words[1..].iter().any(|w| !w.q && w.w.contains('{') && w.w.contains(','));
         if (size == 0 && !braced) || !self.work(size) {

@@ -137,7 +137,8 @@ pub fn detect_in(line: &str, dialect: Dialect, matcher: &Matcher<'_>) -> Detecti
 }
 
 /// Like [`detect_in`], for the rules that hold a command: reads also what only may run. `true` when a part of the line was not
-/// read, because it is nested too deep or takes too much work: then it has to be held as it is.
+/// read, because it is nested too deep, takes too much work or is an encoded text that does not decode: then it has to be held
+/// as it is.
 ///
 /// What it reads besides, in [`risks`]: a command word that the line does not tell, commands in the arguments of programs that
 /// run them (`git bisect run`, `parallel`, `awk`), and the text behind a quote or a `${` that has no end. The terminal may already be inside a string
@@ -146,7 +147,7 @@ pub(crate) fn detect_risks(line: &str, dialect: Dialect, matcher: &Matcher<'_>) 
     let mut ctx = Ctx::new(matcher, dialect == Dialect::Windows, line.len());
     ctx.risks = true;
     ctx.scan_text(line, &mut BTreeMap::new(), 0);
-    ctx.unseen.contains(&Unseen::TooDeep)
+    ctx.unseen.iter().any(|u| matches!(u, Unseen::TooDeep | Unseen::EncodedCommand))
 }
 
 /// Offers the simple command `words` (without its redirections and leading assignments) to `matcher` as [`detect_in`]
@@ -389,7 +390,13 @@ impl Ctx<'_> {
             return;
         }
         let read = scan(text);
-        for sub in substitution_spans(&text.chars().collect::<Vec<_>>(), true, &read.code) {
+        let t: Vec<char> = text.chars().collect();
+        for sub in substitution_spans(&t, true, &read.code) {
+            // In a Windows line a backtick without a second one is the escape character of PowerShell.
+            let from = sub.range.start;
+            if self.windows && t.get(from) == Some(&'`') && !sub.heredoc && (sub.range.len() < 2 || t.get(sub.range.end - 1) != Some(&'`')) {
+                continue;
+            }
             self.scan_text(&sub.body, &mut vars.clone(), depth + 1);
         }
         let mut prev: Option<Sep> = None;

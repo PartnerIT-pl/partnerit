@@ -261,6 +261,10 @@ fn rule_ids(set: PatternSet) -> &'static [&'static str] {
 /// Rule reported for `remove_destructive` of `rdp.sh` (recursive or forced removal).
 pub const PS_REMOVE_RULE: RuleId = RuleId("ps.destructive.remove-recursive");
 
+/// A command for another shell that cannot be read (`powershell -EncodedCommand $text`), or that is nested too deep. The port's own:
+/// the drivers read no such text and let it pass.
+pub const PS_UNREAD_RULE: RuleId = RuleId("ps.destructive.port.unread-command");
+
 struct Compiled {
     rules: Vec<(RuleId, Ere)>,
 }
@@ -379,7 +383,7 @@ pub mod posix {
 /// PowerShell text sent to a remote desktop (`rdp.sh exec|type`).
 pub mod powershell {
     use super::*;
-    use crate::ps_lex::{comment_at, continuation_at, groups, is_space, is_typographic_quote, literal_at, plain_dashes, typed_lines};
+    use crate::ps_lex::{braced_variable_at, comment_at, continuation_at, decode_encoded, groups, is_space, is_typographic_quote, literal_at, other_reading, outer_commands, plain_dashes, shell_option, typed_lines, words_before_command, ShellOption};
 
     /// What a destructive expression is about (the `kind` of `RDP_DESTRUCTIVE` in blast-radius).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -440,7 +444,7 @@ pub mod powershell {
     /// The statements of a PowerShell text as raw text, split where `psScan`/`psStatements` of
     /// blast-radius (`partnerit_classify::powershell::ps_statements`) split them: at a newline (`\n`,
     /// `\r`), `;`, `&&`, `||`, `{` and `}` outside quotes. A pipeline is one statement (`|` stays
-    /// inside it). Strings, comments, line ends and escapes are read by [`crate::ps_lex`]; strings are kept
+    /// inside it, and a line end directly behind it or behind a comma does not end it). Strings, comments, line ends and escapes are read by [`crate::ps_lex`]; strings are kept
     /// as written, comments are left out; leading and
     /// trailing whitespace is trimmed; statements without a word are dropped, as there.
     pub fn statements(text: &str) -> Vec<String> {
@@ -462,10 +466,15 @@ pub mod powershell {
         let mut i = 0;
         while i < n {
             let c = t[i];
-            if let Some(string) = literal_at(&t, i) {
+            if let Some(end) = literal_at(&t, i).map(|string| string.end) {
+                has_word = true;
+                cur.extend(&t[i..end]);
+                i = end;
+                continue;
+            } else if let Some(end) = braced_variable_at(&t, i) {
                 (in_word, has_word) = (true, true);
-                cur.extend(&t[i..string.end]);
-                i = string.end;
+                cur.extend(&t[i..end]);
+                i = end;
                 continue;
             } else if let Some(end) = continuation_at(&t, i) {
                 in_word = false;
@@ -481,6 +490,9 @@ pub mod powershell {
                 (in_word, has_word) = (true, true);
                 cur.extend([c, t[i + 1]]);
                 i += 1;
+            } else if matches!(c, '\n' | '\r') && has_word && cur.trim_end_matches(is_space).ends_with(['|', ',']) {
+                in_word = false;
+                cur.push(' ');
             } else if matches!(c, '\n' | '\r' | ';' | '{' | '}') {
                 in_word = false;
                 finish(&mut cur, &mut has_word, &mut out);
@@ -557,7 +569,8 @@ pub mod powershell {
     /// a command separator). A `&` before the command word is the call operator and stays; a `&`
     /// after `>` is part of a redirection (`2>&1`). Also cuts at newlines, `;`, `&&`, `||`, `{`
     /// and `}` outside quotes, like [`statements`]; skips `#` line comments and `<# … #>` block
-    /// comments at the start of a word.
+    /// comments at the start of a word. A line end behind a `|` or a comma goes on with the command. A
+    /// variable `${env:TEMP}` is written `$env:TEMP`, so that the expressions know it.
     ///
     /// Port addition: the drivers and the classifier have no such split (see
     /// [`destructive_hit`]). It cuts at least wherever [`statements`] cuts, never less, so a
@@ -591,7 +604,7 @@ pub mod powershell {
                     self.bare.push(quote);
                     self.bare.push(quote);
                 }
-                (self.in_word, self.has_word) = (true, true);
+                self.has_word = true;
             }
             fn finish(&mut self, next_piped: bool) {
                 if self.has_word {
@@ -611,6 +624,12 @@ pub mod powershell {
             if let Some(string) = literal_at(&t, i) {
                 cut.quoted(&string.plain, if string.double { '"' } else { '\'' });
                 i = string.end;
+                continue;
+            } else if let Some(end) = braced_variable_at(&t, i) {
+                let name = t[i + 2..end - 1].iter().map(|&c| if c.is_alphanumeric() || c == ':' { c } else { '_' }).collect::<String>();
+                (cut.in_word, cut.has_word) = (true, true);
+                cut.own(&format!("${name}"));
+                i = end;
                 continue;
             } else if let Some(end) = continuation_at(&t, i) {
                 cut.own(" ");
@@ -634,6 +653,9 @@ pub mod powershell {
                 (cut.in_word, cut.has_word) = (true, true);
                 cut.own("<");
                 cut.doubt = true;
+            } else if matches!(c, '\n' | '\r') && ((cut.piped && !cut.has_word) || cut.bare.trim_end_matches(is_space).ends_with(',')) {
+                // PowerShell goes on with the pipeline, or with the list, on the next line.
+                cut.own(" ");
             } else if matches!(c, '\n' | '\r' | ';' | '{' | '}') {
                 cut.finish(false);
             } else if (c == '&' && t.get(i + 1) == Some(&'&')) || (c == '|' && t.get(i + 1) == Some(&'|')) {
@@ -678,23 +700,75 @@ pub mod powershell {
         cut.out
     }
 
-    /// The command's text with its command word in a plain form: without a call operator, quotes,
+    /// What stands before the command word taken off: the call operator `&` and dot-sourcing `.` (each a word of its own), an
+    /// assignment (`$null = …`, `[string]$x += …`: its right side is a command), `return`, `throw` and `exit`, and what `cmd.exe`
+    /// lets stand before a command (`@`, `call`, `if [not] exist PATH`, `for … do`, `else`). A string behind an assignment or
+    /// `return` is a value and no command, so there the text stays whole.
+    fn command_start(text: &str) -> &str {
+        let mut rest = text;
+        loop {
+            let behind = rest.trim_start_matches(is_space);
+            let of_powershell = text.starts_with(['$', '[']) || ["return", "throw", "exit"].iter().any(|w| split_word(text).0.eq_ignore_ascii_case(w));
+            if of_powershell && behind.len() < text.len() && behind.starts_with(['\'', '"']) && !rest_is_called(text, behind) {
+                return text;
+            }
+            rest = behind;
+            let (word, tail) = split_word(rest);
+            if tail.trim_matches(is_space).is_empty() && !word.starts_with(['$', '[', '@', '(']) {
+                return rest;
+            }
+            // Of `for … in (…) do` only that much is looked at.
+            let (mut words, mut left) = (Vec::new(), rest);
+            while words.len() < 64 && !left.is_empty() {
+                let (word, more) = split_word(left);
+                words.push(word);
+                left = more.trim_start_matches(is_space);
+            }
+            let skipped = words_before_command(&words);
+            rest = if skipped > 0 && skipped <= words.len() {
+                (0..skipped).fold(rest, |t, _| split_word(t).1.trim_start_matches(is_space))
+            } else if matches!(word, "&" | ".") {
+                tail
+            } else if word.starts_with('(') {
+                &rest[1..]
+            } else if word.starts_with(['$', '[']) {
+                match assignment_end(rest) {
+                    Some(end) => &rest[end..],
+                    None => return rest,
+                }
+            } else if word.strip_prefix('@').is_some_and(|name| name.starts_with(|c: char| c.is_ascii_alphabetic())) {
+                &rest[1..]
+            } else {
+                return rest;
+            };
+        }
+    }
+
+    /// Whether `rest`, the end of `text`, stands behind a call operator.
+    fn rest_is_called(text: &str, rest: &str) -> bool {
+        text[..text.len() - rest.len()].trim_end_matches(is_space).ends_with(['&', '.'])
+    }
+
+    /// The index after the first `=` outside quotes, when it assigns (`==` does not).
+    fn assignment_end(text: &str) -> Option<usize> {
+        let mut quote: Option<char> = None;
+        for (i, c) in text.char_indices() {
+            match quote {
+                Some(q) if c == q => quote = None,
+                Some(_) => {}
+                None if c == '\'' || c == '"' => quote = Some(c),
+                None if c == '=' => return (!text[i + 1..].starts_with('=')).then_some(i + 1),
+                None => {}
+            }
+        }
+        None
+    }
+
+    /// The command's text with its command word in a plain form: without what may stand before it ([`command_start`]), quotes,
     /// a path (`C:\Windows\System32\shutdown.exe`), a module name (`Microsoft.PowerShell.Management\Remove-Item`)
     /// and `.exe`; after a `|`, with `| ` in front (what the driver's pipe expression looks for).
     fn canonical(command: &Command) -> String {
-        let mut rest = command.text.as_str();
-        // The call operator `&` and dot-sourcing `.`, each a word of its own.
-        loop {
-            let trimmed = rest.trim_start_matches(is_space);
-            match trimmed.strip_prefix(['&', '.']) {
-                Some(after) if after.starts_with(is_space) => rest = after,
-                _ => {
-                    rest = trimmed;
-                    break;
-                }
-            }
-        }
-        let (word, tail) = split_word(rest);
+        let (word, tail) = split_word(command_start(&command.text));
         let word = word.trim_matches(['\'', '"']);
         // `rd/s/q C:\x`: for `cmd.exe` the switches may stand directly behind the name.
         if let Some(name) = word.split('/').next().filter(|name| name.len() < word.len() && is_cmd_removal_name(name)) {
@@ -706,6 +780,28 @@ pub mod powershell {
             _ => word,
         };
         format!("{}{word}{tail}", if command.piped { "| " } else { "" })
+    }
+
+    /// Whether the command's own words release it ([`is_allowed_exception`]): `-WhatIf` as a parameter, or `/a` as a switch of
+    /// `shutdown`. Deliberate difference: for the driver any word counts. An element of a list (`Stop-Service x, -WhatIf`), a
+    /// word behind `--`, and the value of another switch or the target of a redirection (`shutdown /r /c /a`) release nothing.
+    fn is_released(bare: &str, canonical: &str) -> bool {
+        if !is_allowed_exception(bare) || is_cmd_removal(canonical) {
+            return false;
+        }
+        let spaced = bare.replace(',', " , ");
+        let words: Vec<String> = spaced.split(is_space).filter(|w| !w.is_empty()).map(str::to_ascii_lowercase).collect();
+        // What `cmd /c` runs is checked on its own.
+        let shutdown = split_word(canonical.trim_start_matches("| ")).0.eq_ignore_ascii_case("shutdown") || matches!(inner_text(canonical), Inner::Text(..));
+        let end = words.iter().position(|w| w == "--").unwrap_or(words.len());
+        (0..end).any(|i| {
+            let before = i.checked_sub(1).map_or("", |k| words[k].as_str());
+            match words[i].as_str() {
+                "-whatif" => before != ",",
+                "/a" => shutdown && !before.ends_with([',', '>']) && !matches!(before, "/c" | "/d" | "/m" | "/t" | "-c" | "-d" | "-m" | "-t"),
+                _ => false,
+            }
+        })
     }
 
     fn is_cmd_removal_name(name: &str) -> bool {
@@ -732,49 +828,81 @@ pub mod powershell {
         (s, "")
     }
 
-    /// A text that a command hands to another interpreter: `cmd /c <text>` (also `/k`, after other
-    /// switches) and `powershell`/`pwsh` `-Command <text>` (also `-c` and other abbreviations).
-    /// One pair of quotes around the whole text is removed. A text of several words comes a second time without its quotes:
-    /// PowerShell takes them off the words before it starts the program, which joins the words again (`';'` separates
-    /// two commands there).
-    fn inner_texts(canonical: &str) -> Vec<String> {
-        inner_text(canonical).map_or(Vec::new(), |(text, whole)| {
-            let bare = text.replace(['\'', '"'], "");
-            if whole || bare == text { vec![text] } else { vec![text, bare] }
-        })
+    /// What a command hands to another interpreter.
+    enum Inner {
+        None,
+        /// A command text, and whether it was one quoted word.
+        Text(String, bool),
+        /// `-EncodedCommand` with something that is no Base64 of a text, for example a variable.
+        Unread,
     }
 
-    /// The text, and whether it was one quoted word.
-    fn inner_text(canonical: &str) -> Option<(String, bool)> {
+    /// A text that a command hands to another interpreter: `cmd /c <text>` (also `/k`, after other
+    /// switches), `powershell`/`pwsh` `-Command <text>` (also `-c` and other abbreviations, after options with
+    /// and without a value, and without the option), `-EncodedCommand`, and `Invoke-Expression <string>`.
+    /// One pair of quotes around the whole text is removed.
+    fn inner_text(canonical: &str) -> Inner {
         let (cmd, mut rest) = split_word(canonical.trim_start_matches("| "));
         let cmd = cmd.to_ascii_lowercase();
+        let text = |rest: &str| {
+            // A quoted first word is the command text; what follows it is appended, as both
+            // interpreters join their remaining arguments.
+            let (first, after) = split_word(rest.trim_start_matches(is_space));
+            let unquoted = [('"', '"'), ('\'', '\'')]
+                .iter()
+                .find_map(|&(a, b)| first.strip_prefix(a).and_then(|s| s.strip_suffix(b)).filter(|_| first.len() >= 2));
+            let inner = match unquoted {
+                Some(inner) => format!("{inner}{after}"),
+                None => rest.trim_matches(is_space).to_string(),
+            };
+            // `cmd.exe` takes no typographic character for a quote, so none may hide a command there.
+            Inner::Text(if cmd == "cmd" { inner.replace(is_typographic_quote, "?") } else { inner }, unquoted.is_some())
+        };
         loop {
-            let (w, tail) = split_word(rest.trim_start_matches(is_space));
+            let from = rest.trim_start_matches(is_space);
+            let (w, tail) = split_word(from);
             if w.is_empty() {
-                return None;
+                return Inner::None;
             }
             let lw = plain_dashes(w).to_ascii_lowercase();
-            let found = match cmd.as_str() {
-                "cmd" if lw == "/c" || lw == "/k" => true,
-                "cmd" if lw.starts_with('/') => false,
-                "powershell" | "pwsh" if lw.len() >= 2 && "-command".starts_with(&lw) => true,
-                "powershell" | "pwsh" if lw.starts_with('-') => false,
-                _ => return None,
-            };
             rest = tail;
-            if found {
-                // A quoted first word is the command text; what follows it is appended, as both
-                // interpreters join their remaining arguments.
-                let (first, after) = split_word(rest.trim_start_matches(is_space));
-                let unquoted = [('"', '"'), ('\'', '\'')]
-                    .iter()
-                    .find_map(|&(a, b)| first.strip_prefix(a).and_then(|s| s.strip_suffix(b)).filter(|_| first.len() >= 2));
-                let inner = match unquoted {
-                    Some(inner) => format!("{inner}{after}"),
-                    None => rest.trim_matches(is_space).to_string(),
-                };
-                // `cmd.exe` takes no typographic character for a quote, so none may hide a command there.
-                return Some((if cmd == "cmd" { inner.replace(is_typographic_quote, "?") } else { inner }, unquoted.is_some()));
+            match cmd.as_str() {
+                "cmd" => {
+                    // `/d /c`, `/d/c`, and the command directly behind the switch: `/crd`.
+                    let Some(at) = lw.match_indices('/').map(|(i, _)| i + 1).find(|&i| lw[i..].starts_with(['c', 'k'])) else {
+                        if lw.starts_with('/') {
+                            continue;
+                        }
+                        return Inner::None;
+                    };
+                    if !lw.starts_with('/') {
+                        return Inner::None;
+                    }
+                    return text(&from[at + 1..]);
+                }
+                "powershell" | "pwsh" => {
+                    let Some(name) = lw.strip_prefix(['-', '/']).filter(|n| !n.is_empty()) else {
+                        // Windows PowerShell reads the rest as `-Command`, PowerShell 7 as `-File`.
+                        return if lw.ends_with(".ps1") { Inner::None } else { text(from) };
+                    };
+                    match shell_option(name) {
+                        ShellOption::Command => return text(rest),
+                        ShellOption::Encoded => {
+                            let word = split_word(rest.trim_start_matches(is_space)).0.trim_matches(['\'', '"']);
+                            return decode_encoded(word).map_or(Inner::Unread, |text| Inner::Text(text, true));
+                        }
+                        ShellOption::File => return Inner::None,
+                        ShellOption::Value => rest = split_word(rest.trim_start_matches(is_space)).1,
+                        ShellOption::Switch => {}
+                    }
+                }
+                "iex" | "invoke-expression" => {
+                    if lw.len() >= 2 && "-command".starts_with(&lw) {
+                        continue;
+                    }
+                    return if w.starts_with(['\'', '"']) { text(from) } else { Inner::None };
+                }
+                _ => return Inner::None,
             }
         }
     }
@@ -799,12 +927,14 @@ pub mod powershell {
     /// - a command word that is quoted, called with `&`, given with its path or module, or with
     ///   `.exe` (`& 'Remove-Item' C:\x -Recurse`, `C:\Windows\System32\shutdown.exe /r`), or
     ///   written with backtick escapes;
-    /// - the commands of `cmd /c …` and `powershell -Command …`;
+    /// - the commands of `cmd /c …`, `powershell -Command …`, `-EncodedCommand …` and `Invoke-Expression '…'`; one that cannot be
+    ///   read is refused ([`PS_UNREAD_RULE`]);
+    /// - a command behind an assignment or behind `if exist …` ([`command_start`]);
     /// - the forms of the port's own expressions (`data/port-patterns.tsv`: `spsv`,
     ///   `-StartupType:Disabled`, `rd /s`, …).
     ///
-    /// `-WhatIf` does not release a command nested in its command either (`Get-Item (Stop-Service x) -WhatIf`): once a command
-    /// is released, what stands in the parentheses of the text ([`groups`]) is checked as commands of its own.
+    /// `-WhatIf` does not release a command nested in its command either (`Get-Item (Stop-Service x) -WhatIf`): what stands in
+    /// parentheses ([`groups`]) is checked as commands of its own, and the command around them with all of its words.
     ///
     /// `-WhatIf` never releases `rd /s`, `rmdir /s`, `del /s` and `erase /s` (job-rfwz): that is the form of `cmd.exe`, which
     /// takes the word for one more name and deletes the folder. The text does not tell which of the two gets it; in PowerShell
@@ -829,32 +959,25 @@ pub mod powershell {
         }
         // A typographic quote is a quote for PowerShell only; what it runs may hand the text to `cmd.exe`, where a command
         // between two of them runs, so it is also checked with them as ordinary characters.
-        commands_hit(text, 0).or_else(|| text.contains(is_typographic_quote).then(|| commands_hit(&text.replace(is_typographic_quote, "?"), 0)).flatten())
+        commands_hit(text, 0)
+            .or_else(|| text.contains(is_typographic_quote).then(|| commands_hit(&text.replace(is_typographic_quote, "?"), 0)).flatten())
+            .or_else(|| commands_hit(&other_reading(text)?, 0))
     }
 
-    /// The commands of a text and, when the allow list released one, those nested in it.
+    /// The commands of a text and those in its parentheses, each with its own words ([`outer_commands`], [`groups`]).
     fn commands_hit(text: &str, nesting: usize) -> Option<RuleId> {
-        let mut released = false;
-        if let Some(rule) = flat_hit(text, nesting, Some(&mut released)) {
-            return Some(rule);
-        }
-        if !released {
-            return None;
-        }
-        match groups(text) {
-            Some(nested) => nested.iter().find_map(|group| flat_hit(group, nesting, Some(&mut released))),
-            // Too much to read: nothing is released.
-            None => flat_hit(text, nesting, None),
-        }
+        let nested = groups(text);
+        // Too much to read: nothing is released.
+        let release = nested.is_some();
+        let own = |text: &str| flat_hit(outer_commands(text).as_deref().unwrap_or(text), nesting, release);
+        own(text).or_else(|| nested.unwrap_or_default().iter().find_map(|group| own(group)))
     }
 
-    /// Every command of a text on its own. `released` is set when the allow list lets one pass; without it, it lets none.
-    fn flat_hit(text: &str, nesting: usize, mut released: Option<&mut bool>) -> Option<RuleId> {
+    /// Every command of a text on its own. Without `release` the allow list lets none pass.
+    fn flat_hit(text: &str, nesting: usize, release: bool) -> Option<RuleId> {
         for command in commands(text) {
             let canon = canonical(&command);
-            if let Some(released) = released.as_deref_mut().filter(|_| is_allowed_exception(&command.bare) && !is_cmd_removal(&canon)) {
-                *released = true;
-            } else {
+            if !(release && is_released(&command.bare, &canon)) {
                 // PowerShell takes other dashes for `-` too. Only here: the allow list above wants the plain one.
                 let dashed = plain_dashes(&canon);
                 if let Some(rule) = driver_destructive_hit(&dashed).or_else(|| addition_hit(&dashed)) {
@@ -863,9 +986,18 @@ pub mod powershell {
             }
             // Text for another interpreter, checked as its own commands (a bounded depth), also when a word of it looked
             // like a parameter of this command and released it.
-            if nesting < 4 {
-                if let Some(rule) = inner_texts(&canon).iter().find_map(|inner| commands_hit(inner, nesting + 1)) {
-                    return Some(rule);
+            match inner_text(&canon) {
+                Inner::None => {}
+                Inner::Text(text, _) if nesting >= 4 => return (!text.is_empty()).then_some(PS_UNREAD_RULE),
+                Inner::Unread => return Some(PS_UNREAD_RULE),
+                Inner::Text(text, whole) => {
+                    // A text of several words comes a second time without its quotes: PowerShell takes them off the words
+                    // before it starts the program, which joins the words again (`';'` separates two commands there).
+                    let bare = text.replace(['\'', '"'], "");
+                    let texts = if whole || bare == text { vec![text] } else { vec![text, bare] };
+                    if let Some(rule) = texts.iter().find_map(|inner| commands_hit(inner, nesting + 1)) {
+                        return Some(rule);
+                    }
                 }
             }
         }
@@ -910,8 +1042,34 @@ pub mod gui {
 
     /// The key check of `cmd_key` (`alt+F4`, `ctrl+alt+Delete`, `super+l`); `keys` is the key
     /// arguments joined with single spaces, as the driver joins them.
+    ///
+    /// Deliberate difference: the driver compares the text. The clients take other names for the same keys (`win`, `control`,
+    /// `f04`) and the modifiers in any order, so each combination is also compared by the keys it presses.
     pub fn keys_are_dangerous(keys: &str) -> bool {
-        compiled(PatternSet::RdpKeys).any(keys)
+        compiled(PatternSet::RdpKeys).any(keys) || keys.split_whitespace().any(is_dangerous_combination)
+    }
+
+    fn is_dangerous_combination(keys: &str) -> bool {
+        let keys = keys.to_ascii_lowercase();
+        let mut parts: Vec<&str> = keys.split('+').collect();
+        let key = parts.pop().unwrap_or_default();
+        let mut modifiers: Vec<&str> = parts
+            .into_iter()
+            .map(|m| match m {
+                "control" => "ctrl",
+                "win" => "super",
+                m => m,
+            })
+            .collect();
+        modifiers.sort_unstable();
+        modifiers.dedup();
+        let function = key.strip_prefix('f').and_then(|n| n.parse::<u8>().ok());
+        match modifiers[..] {
+            ["alt"] => function == Some(4),
+            ["alt", "ctrl"] => key == "delete" || key == "del" || function == Some(4),
+            ["super"] => key == "l",
+            _ => false,
+        }
     }
 }
 
@@ -930,7 +1088,7 @@ mod tests {
     #[test]
     fn identifiers_are_unique() {
         let mut all: Vec<_> = PatternSet::ALL.iter().flat_map(|&s| rules(s).into_iter().chain(addition_rules(s))).collect();
-        all.push(PS_REMOVE_RULE);
+        all.extend([PS_REMOVE_RULE, PS_UNREAD_RULE]);
         let n = all.len();
         all.sort();
         all.dedup();

@@ -22,6 +22,7 @@ use crate::indirect::indirect_risks;
 use crate::posix::{classify_line, PosixRisk, READ_ONLY};
 use crate::powershell::{ps_classify, PsRisk};
 use crate::shell::{segments, shell_scan};
+use crate::windows_local::carried_risks;
 use std::cell::Cell;
 
 /// Where a POSIX command runs: `tmux.sh run` (the interactive login shell of the SSH session) or
@@ -212,6 +213,13 @@ fn assess_powershell_for(text: &str, force: bool, reader: Reader) -> Assessment<
     }
     let classify = |text: &str| {
         let mut risks = ps_classify(text);
+        // Deliberate difference: the commands inside `powershell -Command …`, `cmd /c …`, `Start-Process …` too, which the
+        // original does not read. One that the expressions describe was refused above already.
+        for risk in carried_risks(text, &risks).0 {
+            if risks.iter().all(|known| known.kind() != risk.kind()) {
+                risks.push(risk);
+            }
+        }
         // Deliberate difference: the original knows no cluster or cloud command (`crate::cloud`).
         risks.extend(cloud_risks(text, Dialect::Windows).into_iter().map(PsRisk::Cloud));
         risks

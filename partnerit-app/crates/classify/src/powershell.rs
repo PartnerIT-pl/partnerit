@@ -4,7 +4,7 @@
 //! evaluate anything.
 
 use partnerit_patterns::powershell::{destructive_pattern_any, DestructiveKind};
-use partnerit_patterns::ps_lex::{comment_at, continuation_at, groups, is_dash, is_space, literal_at, plain_dashes};
+use partnerit_patterns::ps_lex::{braced_variable_at, comment_at, continuation_at, groups, is_dash, is_space, literal_at, other_reading, outer_commands, plain_dashes, without_groups, words_before_command};
 use partnerit_patterns::RuleId;
 
 use crate::cloud::CloudRisk;
@@ -84,17 +84,25 @@ pub fn ps_scan(text: &str) -> Vec<PsToken> {
             *q = Quote::None;
         }
     };
+    // The word has characters outside quotes: a string that starts a word is a whole one for PowerShell, so a comment may follow.
+    let mut bare = false;
     let mut i = 0;
     while i < n {
         let c = t[i];
         // After a parenthesis `#` starts a comment, although the original's words go on there.
-        let in_word = cur.is_some() && !matches!(t[i - 1], '(' | ')');
+        let in_word = cur.is_some() && bare && !matches!(t[i - 1], '(' | ')');
         if let Some(string) = literal_at(&t, i) {
+            bare &= cur.is_some();
             cur.get_or_insert_with(String::new).push_str(&string.content);
             if q == Quote::None {
                 q = if string.double { Quote::Double } else { Quote::Single };
             }
             i = string.end;
+            continue;
+        } else if let Some(end) = braced_variable_at(&t, i) {
+            cur.get_or_insert_with(String::new).extend(&t[i..end]);
+            bare = true;
+            i = end;
             continue;
         } else if let Some(end) = continuation_at(&t, i) {
             push(&mut out, &mut cur, &mut q);
@@ -107,6 +115,7 @@ pub fn ps_scan(text: &str) -> Vec<PsToken> {
         } else if c == '`' && i + 1 < n {
             // An escaped character separates and opens nothing. The word keeps the escape: `ps_value` measures no such word.
             cur.get_or_insert_with(String::new).extend([c, t[i + 1]]);
+            bare = true;
             i += 1;
         } else if matches!(c, '\n' | '\r' | ';' | '{' | '}') {
             push(&mut out, &mut cur, &mut q);
@@ -130,6 +139,7 @@ pub fn ps_scan(text: &str) -> Vec<PsToken> {
             push(&mut out, &mut cur, &mut q);
         } else {
             cur.get_or_insert_with(String::new).push(c);
+            bare = true;
         }
         i += 1;
     }
@@ -138,6 +148,9 @@ pub fn ps_scan(text: &str) -> Vec<PsToken> {
 }
 
 /// `psStatements(text)`: statements, each a list of non-empty pipeline stages.
+///
+/// Deliberate difference: a pipeline goes on after a line end behind `|` or a comma, and on a line that starts with `|`, as in
+/// PowerShell. In the original the command on the next line was one of its own, without what feeds it.
 pub fn ps_statements(text: &str) -> Vec<Vec<Stage>> {
     let mut statements = Vec::new();
     let mut stages: Vec<Stage> = Vec::new();
@@ -148,15 +161,22 @@ pub fn ps_statements(text: &str) -> Vec<Vec<Stage>> {
         }
         stages.clear();
     };
+    // The last statement ended at a line end.
+    let mut line_end = false;
     for t in ps_scan(text) {
         match t {
+            PsToken::Sep(PsSep::Newline) if (words.is_empty() && (line_end || !stages.is_empty())) || words.last() == Some(&PsToken::Comma) => continue,
+            PsToken::Sep(PsSep::Pipe) if line_end && words.is_empty() && stages.is_empty() => stages = statements.pop().unwrap_or_default(),
             PsToken::Sep(PsSep::Pipe) => stages.push(std::mem::take(&mut words)),
-            PsToken::Sep(_) => {
+            PsToken::Sep(sep) => {
                 stages.push(std::mem::take(&mut words));
                 finish(&mut stages, &mut statements);
+                line_end = sep == PsSep::Newline;
+                continue;
             }
             other => words.push(other),
         }
+        line_end = false;
     }
     stages.push(words);
     finish(&mut stages, &mut statements);
@@ -344,7 +364,7 @@ impl PsRisk {
     }
 
     /// `rd`, `rmdir`, `del` or `erase` with the `/s` of `cmd`, which removes a tree: its name. The switches may be written
-    /// together, also directly behind the name (`rd /s/q`, `rd/s/q`). Only [`crate::windows_local`] holds a command for it.
+    /// together, also directly behind the name (`rd /s/q`, `rd/s/q`).
     pub(crate) fn cmd_recursive(stage: &[PsToken]) -> Option<String> {
         let cmd = ps_cmd(stage);
         let (name, joined) = cmd.split_once('/').unwrap_or((&cmd, ""));
@@ -392,19 +412,25 @@ pub(crate) const PS_REMOVE: [&str; 7] = ["remove-item", "ri", "rm", "rmdir", "rd
 /// (`partnerit_patterns::powershell::destructive_hit`).
 /// `-WhatIf` does not release the `rd /s` of `cmd`, which does not know it (job-rfwz; as in the port's guard).
 /// Words after a `<#` that the scanner did not take for a comment (in the middle of a word, or without its end) do not
-/// count.
+/// count. Neither does an element of a list (`Stop-Service x, -WhatIf`), a word behind `--`, and for `/a` the value of another
+/// switch or the target of a redirection (`shutdown /r /c /a`).
 pub(crate) fn stage_is_exempt(stage: &[PsToken]) -> bool {
-    let own: Vec<String> = stage
-        .iter()
-        .filter_map(|t| if let PsToken::Word(w) = t { Some(w) } else { None })
-        .take_while(|w| !(w.q == Quote::None && w.w.contains("<#")))
-        .filter(|w| w.q == Quote::None)
-        .map(|w| w.w.to_ascii_lowercase())
-        .collect();
-    let words = || own.iter().map(String::as_str);
-    let whatif = words().any(|w| w == "-whatif" || w == "-whatif:$true");
+    // Each unquoted word, with the token before it (`,` for a comma, nothing for a string).
+    let mut own: Vec<(String, String)> = Vec::new();
+    let mut before = String::new();
+    for t in stage {
+        let text = match t {
+            PsToken::Word(w) if w.q == Quote::None && (w.w.contains("<#") || w.w == "--") => break,
+            PsToken::Word(w) if w.q == Quote::None => w.w.to_ascii_lowercase(),
+            PsToken::Word(_) => String::new(),
+            _ => ",".into(),
+        };
+        own.push((text.clone(), std::mem::replace(&mut before, text)));
+    }
+    let whatif = own.iter().any(|(w, before)| (w == "-whatif" || w == "-whatif:$true") && before != ",");
     let cmd = ps_cmd(stage);
-    let abort = (cmd == "shutdown" || cmd.ends_with("\\shutdown") || cmd.ends_with("/shutdown")) && words().any(|w| w == "/a");
+    let value_of = |before: &str| before == "," || before.ends_with('>') || matches!(before, "/c" | "/d" | "/m" | "/t" | "-c" | "-d" | "-m" | "-t");
+    let abort = (cmd == "shutdown" || cmd.ends_with("\\shutdown") || cmd.ends_with("/shutdown")) && own.iter().any(|(w, before)| w == "/a" && !value_of(before));
     (whatif && PsRisk::cmd_recursive(stage).is_none()) || abort
 }
 
@@ -427,21 +453,109 @@ fn split_background(stage: &[PsToken]) -> Vec<Stage> {
     parts.into_iter().filter(|p| !p.is_empty()).collect()
 }
 
-/// The pipeline stages of a text as commands, cut at a background `&` too: the stage, whether it is behind a pipe, and the
-/// stage before it in the pipeline.
-pub(crate) fn ps_units(text: &str) -> Vec<(Stage, bool, Option<Stage>)> {
-    let mut units = Vec::new();
-    for stages in ps_statements(text) {
-        for (s, stage) in stages.iter().enumerate() {
-            for (k, part) in split_background(stage).into_iter().enumerate() {
-                let piped = s > 0 && k == 0;
-                // What feeds a piped stage is the last command of the stage before it.
-                let left = if piped { split_background(&stages[s - 1]).pop() } else { None };
-                units.push((part, piped, left));
+/// One pipeline stage of a text as a command.
+pub(crate) struct Unit {
+    /// Its words, from the command word on ([`command_stage`]).
+    pub stage: Stage,
+    /// It stands behind a `|`.
+    pub piped: bool,
+    /// The stage before it in the pipeline.
+    pub left: Option<Stage>,
+    /// Its own parameters release it ([`stage_is_exempt`]); those in parentheses do not.
+    pub exempt: bool,
+}
+
+/// The pipeline stages of a text as commands, cut at a background `&` too. A command keeps the parameters behind its
+/// parentheses; the commands inside are not read here ([`groups`]).
+pub(crate) fn ps_units(text: &str) -> Vec<Unit> {
+    let cut = |text: &str| {
+        let mut units = Vec::new();
+        for stages in ps_statements(text) {
+            for (s, stage) in stages.iter().enumerate() {
+                for (k, part) in split_background(stage).into_iter().enumerate() {
+                    let piped = s > 0 && k == 0;
+                    // What feeds a piped stage is the last command of the stage before it.
+                    let left = if piped { split_background(&stages[s - 1]).pop() } else { None };
+                    let stage = command_stage(part);
+                    units.push(Unit { exempt: stage_is_exempt(&stage), stage, piped, left });
+                }
+            }
+        }
+        units
+    };
+    let mut units = cut(outer_commands(text).as_deref().unwrap_or(text));
+    if let Some(own) = without_groups(text).map(|text| cut(&text)).filter(|own| own.len() == units.len()) {
+        units.iter_mut().zip(own).for_each(|(unit, own)| unit.exempt = own.exempt);
+    }
+    units
+}
+
+/// A stage from its command word on: without the assignment in front of it (`$x = …`, `[string]$x += …`: the right side is a
+/// command), `return`, `throw` and `exit`, and what `cmd.exe` lets stand there (`@`, `call`, `if exist PATH`, `for … do`).
+/// A string behind an assignment is a value, so that stage stays as it is.
+///
+/// Deliberate difference: the original takes the first word of the stage, so an assignment hid the command.
+fn command_stage(stage: Stage) -> Stage {
+    let mut at = 0;
+    let mut glued: Option<PsWord> = None;
+    loop {
+        let first = match (&glued, stage.get(at)) {
+            (Some(w), _) => w.clone(),
+            (None, Some(PsToken::Word(w))) => w.clone(),
+            _ => return stage,
+        };
+        if first.q != Quote::None {
+            if at > 0 || glued.is_some() {
+                return stage;
+            }
+            break;
+        }
+        if first.w.starts_with(['$', '[']) {
+            // The first `=` outside the words before it: `$x = …`, `$a, $b = …`, `$x=…`.
+            let Some((k, rest)) = (at..stage.len()).find_map(|k| match (&stage[k], &glued) {
+                (PsToken::Word(_), Some(w)) if k == at => assigned(&w.w).map(|rest| (k, rest)),
+                (PsToken::Word(w), _) if w.q == Quote::None => assigned(&w.w).map(|rest| (k, rest)),
+                // `$x='a'` is one word.
+                (PsToken::Word(w), _) if k == at || w.w.starts_with('$') => assigned(&w.w).map(|_| (stage.len(), String::new())),
+                _ => None,
+            }) else {
+                break;
+            };
+            if k + usize::from(rest.is_empty()) >= stage.len() {
+                return stage;
+            }
+            (at, glued) = if rest.is_empty() { (k + 1, None) } else { (k, Some(PsWord { w: rest, q: Quote::None })) };
+            continue;
+        }
+        if let Some(name) = first.w.strip_prefix('@').filter(|name| name.starts_with(|c: char| c.is_ascii_alphabetic())) {
+            glued = Some(PsWord { w: name.to_string(), q: Quote::None });
+            break;
+        }
+        // Commas count as words here, so that the numbers agree.
+        let words: Vec<&str> = std::iter::once(first.w.as_str()).chain(stage[at + 1..].iter().take(64).map(|t| if let PsToken::Word(w) = t { w.w.as_str() } else { "," })).collect();
+        let skip = words_before_command(&words);
+        if skip == 0 || at + skip >= stage.len() {
+            break;
+        }
+        (at, glued) = (at + skip, None);
+        // `if exist x (rd /s x)`
+        if let Some(PsToken::Word(w)) = stage.get(at) {
+            if let Some(rest) = w.w.strip_prefix('(').filter(|rest| w.q == Quote::None && !rest.is_empty()) {
+                glued = Some(PsWord { w: rest.to_string(), q: Quote::None });
             }
         }
     }
-    units
+    match glued {
+        Some(w) => std::iter::once(PsToken::Word(w)).chain(stage[at + 1..].iter().cloned()).collect(),
+        None => stage[at..].to_vec(),
+    }
+}
+
+/// What stands behind the `=` of a word that assigns (`=`, `+=`, `$x=…`); nothing when the value is a word of its own.
+fn assigned(word: &str) -> Option<String> {
+    let (left, right) = word.split_once('=')?;
+    let left = left.trim_end_matches(['+', '-', '*', '/', '%', '?']);
+    (!right.starts_with('=') && (left.is_empty() || left.starts_with(['$', '[']))).then(|| right.to_string())
 }
 
 /// `psClassify(text)`: risky statement stages.
@@ -454,37 +568,59 @@ pub(crate) fn ps_units(text: &str) -> Vec<(Stage, bool, Option<Stage>)> {
 /// Deliberate difference: a command in the parentheses of another one is also classified on its own
 /// ([`partnerit_patterns::ps_lex::groups`]). A `-WhatIf` of the outer one does not release it, and a removal there
 /// is found although `(` stands at its name.
+///
+/// Deliberate difference: a text that PowerShell may read in another way than the scanner is read both ways
+/// ([`partnerit_patterns::ps_lex::other_reading`]).
 pub fn ps_classify(text: &str) -> Vec<PsRisk> {
+    let mut risks = classify_nested(text);
+    if let Some(other) = other_reading(text) {
+        add_unknown(&mut risks, classify_nested(&other));
+    }
+    risks
+}
+
+fn classify_nested(text: &str) -> Vec<PsRisk> {
     let Some(nested) = groups(text) else {
         // Too much to read: nothing is released.
         return classify_flat(text, false);
     };
     let mut risks = classify_flat(text, true);
-    for risk in nested.iter().flat_map(|group| classify_flat(group, true)) {
-        // The outer command, or an inner one, already shows it.
-        let words = stage_text(risk.stage());
-        if !risks.iter().map(|known| stage_text(known.stage())).any(|known| known.contains(&words) || words.contains(&known)) {
+    for group in &nested {
+        add_unknown(&mut risks, classify_flat(group, true));
+    }
+    risks
+}
+
+/// Adds the risks that no known one shows: neither the outer command nor an inner one.
+fn add_unknown(risks: &mut Vec<PsRisk>, more: Vec<PsRisk>) {
+    let words = |risk: &PsRisk| stage_text(risk.stage()).split_whitespace().collect::<Vec<_>>().join(" ");
+    for risk in more {
+        let text = words(&risk);
+        if !risks.iter().map(words).any(|known| known.contains(&text) || text.contains(&known)) {
             risks.push(risk);
         }
     }
-    risks
 }
 
 /// [`ps_classify`] without the nested commands.
 fn classify_flat(text: &str, release: bool) -> Vec<PsRisk> {
     let mut risks = Vec::new();
-    for (stage, piped, left) in ps_units(text) {
-        if release && stage_is_exempt(&stage) {
+    for Unit { stage, piped, left, exempt } in ps_units(text) {
+        if release && exempt {
             continue;
         }
         let stage = &stage;
         let cmd = ps_cmd(stage);
         let text1 = stage_text(stage);
-        if PS_REMOVE.contains(&cmd.as_str()) {
+        // Deliberate differences: a path or a module in front of the name (`Microsoft.PowerShell.Management\Remove-Item`), and the
+        // `/s` of `cmd.exe`, for a text that `cmd /c` gets or that is typed into its window.
+        let recursive = PsRisk::cmd_recursive(stage);
+        let name = recursive.as_deref().unwrap_or_else(|| cmd.rsplit(['\\', '/']).next().unwrap_or(&cmd)).to_string();
+        if PS_REMOVE.contains(&name.as_str()) {
             let args = ps_args(stage);
-            let flagged = ps_param(&args, &["recurse"]).is_some() || ps_param(&args, &["force"]).is_some();
+            let flagged = recursive.is_some() || ps_param(&args, &["recurse"]).is_some() || ps_param(&args, &["force"]).is_some();
             if piped || flagged {
-                risks.push(PsRisk::Remove { command: cmd, piped, flagged, stage: stage.clone(), left });
+                risks.push(PsRisk::Remove { command: name, piped, flagged, stage: stage.clone(), left });
             }
             continue;
         }

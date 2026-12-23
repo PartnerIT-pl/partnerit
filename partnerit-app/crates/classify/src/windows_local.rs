@@ -17,22 +17,42 @@
 use std::cell::RefCell;
 
 use partnerit_patterns::powershell::{addition_pattern, destructive_pattern_any, DestructiveKind};
-use partnerit_patterns::ps_lex::for_both_readings;
+use partnerit_patterns::ps_lex::{for_both_readings, groups};
 use partnerit_patterns::RuleId;
 
-use crate::detect::{detect_in, windows_program_name, Dialect};
+use crate::detect::{detect_risks, windows_program_name, Dialect};
 use crate::posix::PosixRisk;
-use crate::powershell::{ps_args, ps_cmd, ps_cmd_index, ps_param, ps_units, stage_is_exempt, stage_names, PsRisk, PsToken, PsWord, Quote, Stage, PS_REMOVE};
+use crate::powershell::{ps_args, ps_cmd, ps_cmd_index, ps_param, ps_units, stage_is_exempt, stage_names, stage_text, PsRisk, PsToken, PsWord, Quote, Stage, PS_REMOVE};
 
 /// Adds the risks of `line` to those of its POSIX reading.
 pub(crate) fn add_windows_risks(risks: &mut Vec<PosixRisk>, line: &str) {
-    let units = ps_units(line);
-    let released: Vec<String> = units.iter().filter(|(stage, ..)| stage_is_exempt(stage)).map(|(stage, ..)| command_name(stage)).collect();
-    let direct: Vec<PsRisk> = units.into_iter().filter_map(|(stage, piped, left)| unit_risk(stage, piped, left)).collect();
+    let mut direct = Vec::new();
+    let nested = groups(line).unwrap_or_default();
+    for unit in std::iter::once(line).chain(nested.iter().map(String::as_str)).flat_map(ps_units).filter(|unit| !unit.exempt) {
+        let Some(risk) = unit_risk(unit.stage, unit.piped, unit.left) else { continue };
+        let words = |risk: &PsRisk| stage_text(risk.stage());
+        if !direct.iter().map(words).any(|known| known.contains(&words(&risk))) {
+            direct.push(risk);
+        }
+    }
+    let (carried, unread) = carried_risks(line, &direct);
+    direct.into_iter().chain(carried).for_each(|risk| add(risks, risk));
+    if unread && !risks.contains(&PosixRisk::Unread) {
+        risks.push(PosixRisk::Unread);
+    }
+}
+
+/// The risks of the commands that another construct of `line` carries (`cmd /c`, `powershell -Command`, `Start-Process`), without
+/// those that `direct`, the risks of the plain commands, shows already; and whether a part of the line could not be read.
+pub(crate) fn carried_risks(line: &str, direct: &[PsRisk]) -> (Vec<PsRisk>, bool) {
+    let released: Vec<Vec<String>> = ps_units(line).iter().filter(|unit| unit.exempt).map(|unit| compared(&unit.stage)).collect();
     let carried = RefCell::new(Vec::new());
-    detect_in(&for_both_readings(line), Dialect::Windows, &|words| {
-        let stage = words.iter().map(|w| if *w == "," { PsToken::Comma } else { PsToken::Word(PsWord { w: w.to_string(), q: Quote::None }) });
-        let risk = unit_risk(stage.collect(), false, None)?;
+    let unread = detect_risks(&for_both_readings(line), Dialect::Windows, &|words| {
+        let stage: Stage = words.iter().map(|w| if *w == "," { PsToken::Comma } else { PsToken::Word(PsWord { w: w.to_string(), q: Quote::None }) }).collect();
+        if stage_is_exempt(&stage) {
+            return None;
+        }
+        let risk = unit_risk(stage, false, None)?;
         let label = risk.label();
         carried.borrow_mut().push(risk);
         Some(label)
@@ -40,24 +60,40 @@ pub(crate) fn add_windows_risks(risks: &mut Vec<PosixRisk>, line: &str) {
     let carried = carried.into_inner();
     let mut known: Vec<String> = direct.iter().map(PsRisk::label).collect();
     let all: Vec<String> = direct.iter().chain(&carried).map(PsRisk::label).collect();
-    direct.into_iter().for_each(|risk| add(risks, risk));
     // The detector sees the plain commands too, twice and without their quotes: only a label that is not known is new. In
     // the POSIX reading a path loses its `\` and ends in the name (`C:WindowsSystem32reg`).
-    let lower = line.to_ascii_lowercase();
-    let nested_shell = ["powershell", "pwsh"].iter().any(|shell| lower.contains(shell));
+    let plain: String = line.to_ascii_lowercase().chars().filter(|c| !matches!(c, '`' | '\'' | '"')).collect();
+    let nested_shell = ["powershell", "pwsh"].iter().any(|shell| plain.contains(shell));
+    let mut out = Vec::new();
     for risk in carried {
         // The detector ends a command at a `(`, so it does not see the `-WhatIf` behind one. When the line has the name
-        // once, this is the command that was released above; a text for another PowerShell may hide the name (`-enc`).
+        // once and the released command starts with the same words, it is that one; a text for another PowerShell may hide the
+        // name (`-enc`).
+        let words = compared(risk.stage());
         let name = command_name(risk.stage());
-        if released.contains(&name) && !nested_shell && lower.matches(name.as_str()).count() == 1 {
+        if !nested_shell && released.iter().any(|own| own.starts_with(&words)) && plain.matches(name.as_str()).count() == 1 {
+            continue;
+        }
+        // Cut off at a `(`, a command that is known already looks like another one.
+        let cut = |own: &PsRisk| own.stage().iter().any(|t| matches!(t, PsToken::Word(w) if w.w.contains('('))) && compared(own.stage()) == words;
+        if direct.iter().any(cut) {
             continue;
         }
         let label = risk.label();
         if !known.contains(&label) && !all.iter().any(|l| *l != label && label.ends_with(l.as_str())) {
             known.push(label);
-            add(risks, risk);
+            out.push(risk);
         }
     }
+    (out, unread)
+}
+
+/// The words of a stage in the form in which both readings of a line have them: the plain name of the command, and its
+/// arguments without `\`, quotes and what stands from a parenthesis on.
+fn compared(stage: &[PsToken]) -> Vec<String> {
+    let start = ps_cmd_index(stage).map_or(stage.len(), |i| i + 1);
+    let word = |t: &PsToken| if let PsToken::Word(w) = t { w.w.to_ascii_lowercase().chars().filter(|c| !matches!(c, '\\' | '`' | '\'' | '"')).collect() } else { ",".to_string() };
+    std::iter::once(command_name(stage)).chain(stage[start..].iter().map(word).take_while(|w| !w.starts_with('(') && w != "@")).collect()
 }
 
 /// `rm` is a command of both shells. The POSIX risk is measured, so it stays when both readings name the same paths;
@@ -95,11 +131,8 @@ fn command_name(stage: &[PsToken]) -> String {
     PsRisk::cmd_recursive(stage).unwrap_or_else(|| windows_program_name(&ps_cmd(stage)))
 }
 
-/// The risk of one pipeline stage.
+/// The risk of one pipeline stage that its parameters do not release.
 fn unit_risk(stage: Stage, piped: bool, left: Option<Stage>) -> Option<PsRisk> {
-    if stage_is_exempt(&stage) {
-        return None;
-    }
     let name = command_name(&stage);
     // `(Stop-Service x)`: the detector reads it without the parenthesis. A name with a space is a text, for example a
     // here-string that is written to a file.

@@ -1144,6 +1144,48 @@
    "text": "rm --rec /x",
    "field": "classify",
    "reason": "Abbreviated long option. GNU getopt_long takes any beginning of a long option that is not ambiguous, so `rm --rec` is `rm --recursive` (job-6o14); the original compares whole words."
+  },
+  {
+   "text": "x | \nRemove-Item y",
+   "field": "ps_statements",
+   "reason": "A pipeline goes on after the line end behind its |, as in PowerShell (job-skk0); the original starts a new command there, without what feeds it."
+  },
+  {
+   "text": "x | \nRemove-Item y",
+   "field": "ps_args",
+   "reason": "A pipeline goes on after the line end behind its |, as in PowerShell (job-skk0); the original starts a new command there, without what feeds it."
+  },
+  {
+   "text": "x | \nRemove-Item y",
+   "field": "ps_risks",
+   "reason": "A pipeline goes on after the line end behind its |, as in PowerShell (job-skk0); the original starts a new command there, without what feeds it."
+  },
+  {
+   "text": "x | \nRemove-Item y",
+   "field": "rdp",
+   "reason": "A pipeline goes on after the line end behind its |, as in PowerShell (job-skk0); the original starts a new command there, without what feeds it.",
+   "original": "000",
+   "port": "101"
+  },
+  {
+   "text": "del /s C:\\x",
+   "field": "ps_risks",
+   "reason": "The /s of cmd.exe removes a tree. The text may be typed into its window or go to cmd /c, so it is held like -Recurse (job-skk0); the original knows only the parameters of PowerShell."
+  },
+  {
+   "text": "rd /s /q C:\\x",
+   "field": "ps_risks",
+   "reason": "The /s of cmd.exe removes a tree. The text may be typed into its window or go to cmd /c, so it is held like -Recurse (job-skk0); the original knows only the parameters of PowerShell."
+  },
+  {
+   "text": "${AITMUX} run -t 30 \"rm -rf build\"",
+   "field": "ps_statements",
+   "reason": "${name} is a variable of PowerShell and no script block (job-skk0); the original cuts the command at its braces."
+  },
+  {
+   "text": "${AITMUX} run -t 30 \"rm -rf build\"",
+   "field": "ps_args",
+   "reason": "${name} is a variable of PowerShell and no script block (job-skk0); the original cuts the command at its braces."
   }
  ]
 }

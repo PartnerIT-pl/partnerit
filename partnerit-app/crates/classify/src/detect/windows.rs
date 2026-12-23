@@ -28,7 +28,7 @@
 
 use std::collections::BTreeMap;
 
-use partnerit_patterns::ps_lex::{comment_at, is_single_quote, literal_at};
+use partnerit_patterns::ps_lex::{braced_variable_at, comment_at, decode_encoded, is_dash, is_single_quote, literal_at, shell_option, words_before_command, ShellOption};
 
 use super::{skip_options, Ctx, Unseen};
 use crate::powershell::{ps_statements, PsToken, PsWord, Quote};
@@ -69,15 +69,6 @@ const PS_KEYWORDS: &[&str] = &[
     "configuration",
 ];
 
-/// Options of `powershell`/`pwsh` that take a value (full names; a prefix of two or more letters is accepted, as
-/// PowerShell does).
-const PS_VALUE_OPTIONS: &[&str] = &[
-    "executionpolicy", "windowstyle", "workingdirectory", "inputformat", "outputformat", "configurationname", "version", "custompipename",
-    "settingsfile", "psconsolefile",
-];
-/// Their short aliases.
-const PS_VALUE_ALIASES: &[&str] = &["ep", "ex", "w", "wd", "if", "of", "v", "config"];
-
 /// `Start-Process` switches (no value) and the parameters with a value other than the program and its arguments.
 const START_SWITCHES: &[&str] = &["wait", "nonewwindow", "passthru", "loaduserprofile", "usenewenvironment", "whatif", "confirm", "verbose", "debug"];
 const START_VALUES: &[&str] = &[
@@ -87,7 +78,7 @@ const START_VALUES: &[&str] = &[
 
 /// `-Name` or `-Name:value` of PowerShell: the name in lower case and the value after `:`.
 fn ps_parameter(w: &str) -> Option<(String, Option<String>)> {
-    let rest = w.strip_prefix('-')?;
+    let rest = w.strip_prefix(is_dash)?;
     if !rest.chars().next()?.is_ascii_alphabetic() {
         return None;
     }
@@ -125,10 +116,16 @@ fn assignment_target(w: &PsWord, next: Option<&PsWord>) -> Option<(String, Optio
     ps_variable(left).map(|n| (n, Some(right.to_string())))
 }
 
-/// A Word of the POSIX side for a PowerShell word (a quoted word is not a reserved word or a redirection there).
+/// A Word of the POSIX side for a PowerShell word (a quoted word is not a reserved word or a redirection there): as the program
+/// gets it, without the escape characters of an unquoted word.
 fn posix_word(w: &PsWord) -> Word {
     let q = w.q != Quote::None;
-    Word { w: w.w.clone(), q, quote_start: q.then_some(0) }
+    let mut chars = w.w.chars();
+    let mut text = String::with_capacity(w.w.len());
+    while let Some(c) = chars.next() {
+        text.push(if c == '`' && !q { chars.next().unwrap_or(c) } else { c });
+    }
+    Word { w: text, q, quote_start: q.then_some(0) }
 }
 
 /// The text of a statement that is one literal string (`'ssh -V'`, or `"ssh -V"` without an expansion).
@@ -148,6 +145,9 @@ fn strip_block_comments(text: &str) -> String {
         if let Some(string) = literal_at(&t, i) {
             out.extend(&t[i..string.end]);
             i = string.end;
+        } else if let Some(end) = braced_variable_at(&t, i) {
+            out.extend(&t[i..end]);
+            i = end;
         } else if let Some(end) = comment_at(&t, i, t[i] == '#') {
             out.push(' ');
             i = end;
@@ -161,39 +161,17 @@ fn strip_block_comments(text: &str) -> String {
     out
 }
 
-/// The text of `powershell -EncodedCommand`: Base64 of UTF-16LE.
-fn decode_encoded(text: &str) -> Option<String> {
-    let mut bits: u32 = 0;
-    let mut n = 0;
-    let mut bytes = Vec::new();
-    for c in text.chars().filter(|c| !c.is_whitespace()) {
-        let v = match c {
-            'A'..='Z' => c as u32 - 'A' as u32,
-            'a'..='z' => c as u32 - 'a' as u32 + 26,
-            '0'..='9' => c as u32 - '0' as u32 + 52,
-            '+' => 62,
-            '/' => 63,
-            '=' => break,
-            _ => return None,
-        };
-        bits = (bits << 6) | v;
-        n += 6;
-        if n >= 8 {
-            n -= 8;
-            bytes.push((bits >> n) as u8);
-            bits &= (1 << n) - 1;
-        }
-    }
-    if bytes.is_empty() || bytes.len() % 2 != 0 {
-        return None;
-    }
-    let units: Vec<u16> = bytes.chunks(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
-    String::from_utf16(&units).ok()
-}
-
 /// Words joined into a command line again (for `-Command`, `/c`, `-ArgumentList`): each scanner reads it once more.
 fn joined(words: &[Word]) -> String {
     words.iter().map(|w| w.w.as_str()).collect::<Vec<_>>().join(" ")
+}
+
+/// [`joined`], with each word that has white space in quotes: the program that gets the line splits it into the same words again.
+fn joined_words(words: &[Word]) -> String {
+    match words {
+        [text] => text.w.clone(),
+        _ => words.iter().map(|w| if w.w.contains(char::is_whitespace) { format!("'{}'", w.w.replace('\'', "'\\''")) } else { w.w.clone() }).collect::<Vec<_>>().join(" "),
+    }
 }
 
 impl Ctx<'_> {
@@ -222,6 +200,22 @@ impl Ctx<'_> {
             }
         }
         self.windows = was;
+    }
+
+    /// The words of a `cmd /c` line. A program gets each quoted word as one, so its text is read with those quotes; when the first
+    /// word is a whole text (`cmd /c "rd /s" x`), `cmd` takes its quotes off and reads the line without them.
+    fn scan_cmd_line(&mut self, words: &[Word], depth: usize) {
+        let quoted = |w: &Word| if w.w.contains(char::is_whitespace) && !w.w.contains('"') { format!("\"{}\"", w.w) } else { w.w.clone() };
+        let (plain, quoted) = (joined(words), words.iter().map(quoted).collect::<Vec<_>>().join(" "));
+        let whole = words.first().is_some_and(|w| w.w.contains(char::is_whitespace));
+        if !whole && plain != quoted {
+            self.scan_windows_text(&quoted, depth);
+            return;
+        }
+        self.scan_windows_text(&plain, depth);
+        if words.len() > 1 && plain != quoted {
+            self.scan_windows_text(&quoted, depth);
+        }
     }
 
     /// Text that is Windows command text whatever line it came from (`powershell -Command`, `cmd /c`): read both ways.
@@ -293,6 +287,11 @@ impl Ctx<'_> {
                 } else if cmd.w.starts_with('(') || cmd.w.starts_with("$(") || cmd.w.starts_with('{') {
                     // `& (Get-Command ssh)`: computed; the inside is read on its own by the POSIX reading.
                     self.unseen.push(Unseen::CommandSubstitution);
+                    let program = words.get(i + 1).and_then(|w| w.w.strip_suffix(')'));
+                    if let Some(program) = program.filter(|_| self.risks && matches!(cmd.w.to_ascii_lowercase().as_str(), "(get-command" | "(gcm")) {
+                        let all = std::iter::once(PsWord { w: program.to_string(), q: Quote::Single }).chain(words[i + 2..].iter().cloned());
+                        self.command(all.map(|w| posix_word(&w)).collect(), vars, None, depth);
+                    }
                     return;
                 }
             }
@@ -303,6 +302,17 @@ impl Ctx<'_> {
                 return;
             }
             if cmd.w.starts_with(['$', '(', '@', '[', '{', '<', '>', '-', '+', '!', '=', ',']) {
+                return;
+            }
+            // `return kubectl …`, and `if exist x rd …` in a text for `cmd.exe`.
+            let line: Vec<&str> = words[i..].iter().take(64).map(|w| w.w.as_str()).collect();
+            let skip = words_before_command(&line);
+            if skip > 0 && i + skip < words.len() {
+                let mut rest = words[i + skip..].to_vec();
+                if rest[0].q == Quote::None && rest[0].w.len() > 1 && rest[0].w.starts_with('(') {
+                    rest[0].w.remove(0); // `if exist x (rd …)`
+                }
+                self.ps_words(&rest, prev, vars, depth);
                 return;
             }
             if PS_KEYWORDS.contains(&cmd.w.to_ascii_lowercase().as_str()) {
@@ -326,7 +336,7 @@ impl Ctx<'_> {
         }
         let mut all = vec![posix_word(&cmd)];
         all.extend(args.iter().map(posix_word));
-        self.command(all, &BTreeMap::new(), None, depth);
+        self.command(all, vars, None, depth);
     }
 
     /// `Invoke-Expression` (`iex`) in a PowerShell stage: a literal is read as PowerShell, an expansion cannot be.
@@ -355,7 +365,10 @@ impl Ctx<'_> {
         }
         if values.iter().any(|v| v.q != Quote::Single && (v.w.contains('$') || v.w.starts_with('('))) {
             self.unseen.push(Unseen::Eval);
-            return;
+            // The words around the expansion may tell already.
+            if !self.risks {
+                return;
+            }
         }
         let text = values.iter().map(|v| v.w.as_str()).collect::<Vec<_>>().join(" ");
         self.scan_windows_text(&text, depth + 1);
@@ -379,9 +392,11 @@ impl Ctx<'_> {
             "iex" | "invoke-expression" => {
                 // Reached from the POSIX reading or behind a wrapper; quotes are gone, so any `$` cannot be seen through.
                 let text = joined(&words[1..]);
-                if words.len() < 2 || text.contains('$') {
+                let computed = words.len() < 2 || text.contains('$');
+                if computed {
                     self.unseen.push(Unseen::Eval);
-                } else {
+                }
+                if !computed || (self.risks && words.len() > 1) {
                     self.scan_windows_text(&text, depth + 1);
                 }
                 Wrapped::Done
@@ -434,7 +449,7 @@ impl Ctx<'_> {
                     }
                 }
                 if k < words.len() {
-                    let text = joined(&words[k..]);
+                    let text = joined_words(&words[k..]);
                     self.scan_text(&text, &mut BTreeMap::new(), depth + 1);
                 }
                 Wrapped::Done
@@ -456,32 +471,34 @@ impl Ctx<'_> {
         let mut i = 0;
         while let Some(a) = args.get(i) {
             let lower = a.w.to_ascii_lowercase();
-            if !a.q && lower.len() > 1 && (lower.starts_with('-') || lower.starts_with('/')) {
-                let n = lower.trim_start_matches(['-', '/']);
-                if n == "commandwithargs" || n == "cwa" || "command".starts_with(n) {
-                    let text = joined(&args[i + 1..]);
-                    if text.trim() == "-" {
-                        self.unseen.push(Unseen::ShellReadsStdin);
-                    } else if !text.trim().is_empty() {
-                        self.scan_windows_text(&text, depth + 1);
+            if !a.q && lower.len() > 1 && lower.starts_with(|c| c == '/' || is_dash(c)) {
+                let n = lower.trim_start_matches(|c| c == '/' || is_dash(c));
+                match shell_option(n) {
+                    ShellOption::Command => {
+                        let text = joined(&args[i + 1..]);
+                        if text.trim() == "-" {
+                            self.unseen.push(Unseen::ShellReadsStdin);
+                        } else if !text.trim().is_empty() {
+                            self.scan_windows_text(&text, depth + 1);
+                        }
+                        return;
                     }
-                    return;
-                }
-                if n == "ec" || (n.starts_with('e') && !n.starts_with("ex") && "encodedcommand".starts_with(n)) {
-                    match args.get(i + 1).and_then(|w| decode_encoded(&w.w)) {
-                        Some(text) => self.scan_windows_text(&text, depth + 1),
-                        None => self.unseen.push(Unseen::EncodedCommand),
+                    ShellOption::Encoded => {
+                        match args.get(i + 1).and_then(|w| decode_encoded(&w.w)) {
+                            Some(text) => self.scan_windows_text(&text, depth + 1),
+                            None => self.unseen.push(Unseen::EncodedCommand),
+                        }
+                        return;
                     }
-                    return;
-                }
-                if "file".starts_with(n) {
-                    if let Some(f) = args.get(i + 1) {
-                        self.script_file(&f.w);
+                    ShellOption::File => {
+                        if let Some(f) = args.get(i + 1) {
+                            self.script_file(&f.w);
+                        }
+                        return;
                     }
-                    return;
+                    ShellOption::Value => i += 2,
+                    ShellOption::Switch => i += 1,
                 }
-                let takes_value = PS_VALUE_ALIASES.contains(&n) || (n.len() >= 2 && PS_VALUE_OPTIONS.iter().any(|o| o.starts_with(n)));
-                i += if takes_value { 2 } else { 1 };
                 continue;
             }
             // A bare word: Windows PowerShell reads the rest as `-Command`, PowerShell 7 as `-File`.
@@ -512,12 +529,16 @@ impl Ctx<'_> {
             let Some(switch) = lower.strip_prefix("//").or_else(|| lower.strip_prefix('/')) else {
                 return; // a bare word: nothing for `cmd` to run
             };
-            if switch.starts_with('c') || switch.starts_with('k') {
-                // `/cdir`: the command may follow the switch directly.
-                let glued = &a.w[a.w.len() - switch.len() + 1..];
-                let text = std::iter::once(glued).chain(args[i + 1..].iter().map(|w| w.w.as_str())).collect::<Vec<_>>().join(" ");
-                if !text.trim().is_empty() {
-                    self.scan_windows_text(&text, depth + 1);
+            // `/cdir`: the command may follow the switch directly. `/d/c`: so may another switch.
+            let at = std::iter::once(0).chain(switch.match_indices('/').map(|(k, _)| k + 1)).find(|&k| switch[k..].starts_with(['c', 'k']));
+            if let Some(at) = at {
+                let glued = &a.w[a.w.len() - switch.len() + at + 1..];
+                let mut line = args[i + 1..].to_vec();
+                if !glued.trim().is_empty() {
+                    line.insert(0, Word { w: glued.to_string(), ..a.clone() });
+                }
+                if !line.is_empty() {
+                    self.scan_cmd_line(&line, depth + 1);
                 }
                 return;
             }
