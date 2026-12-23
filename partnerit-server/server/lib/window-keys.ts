@@ -7,7 +7,7 @@ import { createPublicKey, randomUUID, verify } from 'node:crypto'
 import { and, desc, eq, sql } from 'drizzle-orm'
 import type { Db } from './db'
 import { alias } from 'drizzle-orm/pg-core'
-import { device, user, windowKey } from '../db/schema'
+import { device, tokenFloor, user, windowKey } from '../db/schema'
 import { WINDOW_SIGNATURE_MAX_AGE_SECONDS, WINDOW_SIGNATURE_MAX_SKEW_SECONDS } from './constants'
 
 /** An Ed25519 public key is 32 bytes: 43 characters of base64url without padding. */
@@ -53,18 +53,27 @@ export function signedTimeFresh(signedAt: number, nowSeconds = Date.now() / 1000
 export async function registerWindowKey(db: Db, userId: string, publicKey: string, loginDevice: string): Promise<boolean> {
   const [row] = await db
     .insert(windowKey)
-    .values({ id: randomUUID(), userId, publicKey, firstLoginDevice: loginDevice })
-    .onConflictDoUpdate({ target: [windowKey.userId, windowKey.publicKey], set: { lastUsedAt: sql`now()` } })
+    .values({ id: randomUUID(), userId, publicKey, firstLoginDevice: loginDevice, lastLoginAt: new Date() })
+    .onConflictDoUpdate({ target: [windowKey.userId, windowKey.publicKey], set: { lastUsedAt: sql`now()`, lastLoginAt: new Date() } })
     .returning({ revokedAt: windowKey.revokedAt })
   return !!row && row.revokedAt === null
 }
 
 export type WindowKeyState = 'usable' | 'unknown' | 'revoked'
 
-/** The state of a key for a user. */
+/**
+ * The state of a key for a user. A key whose latest login is not later than the moment the user's tokens were voided (sessions
+ * ended, account reset: `token_floor`) is `unknown` until the person logs in again through the window that holds it.
+ */
 export async function windowKeyState(db: Db, userId: string, publicKey: string): Promise<WindowKeyState> {
-  const [row] = await db.select({ revokedAt: windowKey.revokedAt }).from(windowKey).where(and(eq(windowKey.userId, userId), eq(windowKey.publicKey, publicKey)))
-  return !row ? 'unknown' : row.revokedAt ? 'revoked' : 'usable'
+  const [row] = await db
+    .select({ revokedAt: windowKey.revokedAt, loginAt: windowKey.lastLoginAt, floor: tokenFloor.validFrom })
+    .from(windowKey)
+    .leftJoin(tokenFloor, eq(tokenFloor.userId, windowKey.userId))
+    .where(and(eq(windowKey.userId, userId), eq(windowKey.publicKey, publicKey)))
+  if (!row) return 'unknown'
+  if (row.revokedAt) return 'revoked'
+  return row.floor && row.loginAt <= row.floor ? 'unknown' : 'usable'
 }
 
 /** Notes that a key signed an accepted delegation. */

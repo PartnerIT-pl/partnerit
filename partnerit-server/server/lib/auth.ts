@@ -30,8 +30,9 @@ import { addressKey, canRegisterAnotherDevice, revokeDevicesOfUser, REVOKED_BY_U
 import { delegateEndpoint } from './delegation'
 import { withdrawOpenCodes } from './delegation-records'
 import { DEFAULT_REDIRECT_URIS, normalizeLoopbackRedirects } from './loopback'
-import { revokeRefreshTokens } from './revocation'
+import { issuedBeforeFloor, revokeRefreshTokens, voidIssuedTokens } from './revocation'
 import { deleteWindowKeysOfUser, isWindowKey, registerWindowKey } from './window-keys'
+import { eq } from 'drizzle-orm'
 
 /** Collects the password-reset token that better-auth hands to `sendResetPassword`; used to build invitation links. */
 export const invitationSink = new AsyncLocalStorage<{ token?: string }>()
@@ -178,9 +179,33 @@ function deviceRegistrationPlugin(db: Db, env: Env, provider: OAuthOptions<Scope
       await registerWindowKey(db, pending.userId, pending.key, pending.deviceId)
     }),
   }
+  // The library's user-info route also accepts a signed access token (by its signature and expiry alone). A ticket issued before
+  // an administrator ended the user's sessions or reset the account is refused here as it is by the application's API
+  // (server/lib/resource-auth.ts); the claims are read without verifying them, which can only add a refusal: the library
+  // still verifies the signature of a token this lets through.
+  const voidedTickets = {
+    matcher: (ctx: { path?: string }) => ctx.path === '/oauth2/userinfo',
+    handler: createAuthMiddleware(async (ctx) => {
+      const header = /^(?:Bearer|DPoP)\s+(\S+)$/i.exec(ctx.headers?.get('authorization') ?? '')?.[1]
+      const bodyToken = (ctx.body as { access_token?: unknown } | undefined)?.access_token
+      const token = header ?? (typeof bodyToken === 'string' ? bodyToken : undefined)
+      if (!token || token.length > 8192) return
+      let claims: { sub?: unknown; iat?: unknown }
+      try {
+        claims = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8'))
+      } catch {
+        return // not a signed token of ours: the library decides
+      }
+      if (typeof claims.sub !== 'string') return
+      const [row] = await db.select({ validFrom: schema.tokenFloor.validFrom }).from(schema.tokenFloor).where(eq(schema.tokenFloor.userId, claims.sub))
+      if (issuedBeforeFloor(typeof claims.iat === 'number' ? claims.iat : 0, row?.validFrom)) {
+        throw new APIError('UNAUTHORIZED', { error: 'invalid_token', error_description: 'the token was issued before the account was reset or its sessions were ended' }, { 'WWW-Authenticate': 'Bearer error="invalid_token"' })
+      }
+    }),
+  }
   return {
     id: 'partnerit-device',
-    hooks: { before: [requireResource, checkWindowKey, freshLoginOnly, noTrustedDevices, requireSameFlow, readWindowKeyOfCode], after: [bindChallengeToFlow, registerWindowKeyOfLogin] },
+    hooks: { before: [requireResource, checkWindowKey, freshLoginOnly, noTrustedDevices, requireSameFlow, readWindowKeyOfCode, voidedTickets], after: [bindChallengeToFlow, registerWindowKeyOfLogin] },
     rateLimit: [
       { pathMatcher: (path: string) => path === '/device/register', window: 60, max: 10 },
       // Per address; the endpoint adds a counter per delegating core (server/lib/delegation.ts).
@@ -337,6 +362,8 @@ export function createAuth(db: Db, env: Env, options: AuthOptions = {}) {
             if ((updated as { banned?: boolean } | null)?.banned === true && updated) {
               await revokeRefreshTokens(db, { userId: updated.id })
               await withdrawOpenCodes(db, { userId: updated.id })
+              // The tickets issued so far must not come back to life when the ban is lifted.
+              await voidIssuedTokens(db, updated.id)
             }
           },
         },

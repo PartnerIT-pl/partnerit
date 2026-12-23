@@ -170,6 +170,10 @@ docker compose -f partnerit-server-compose-<version>.yml run --rm server node sc
 proxy set `TRUST_PROXY=true` and make the proxy overwrite `X-Forwarded-For` with the client address, or the rate
 limiter and the per-address cap of unfinished device registrations see the proxy's address for every client. Administrators create users under `/admin/users`; each user gets a
 one-time invitation link (valid 72 hours) to choose a password and enrol the authenticator.
+A new invitation for an existing account, "end sessions" and a ban end everything issued to that account before: earlier
+invitation links, browser sessions, refresh tokens, and the access tokens and window keys this server checks (a window key
+works again after the next login through its window). A core that checks its ticket offline keeps working until the ticket
+expires, which is at most the offline ticket's lifetime (24 hours by default).
 
 The pages are in English or Polish (by the browser, or by the user's choice in the account panel), light or dark, and
 usable with the keyboard alone. `admin` manages users, roles, devices and settings and reads everything the devices uploaded;

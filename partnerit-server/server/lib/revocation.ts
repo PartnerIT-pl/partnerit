@@ -1,6 +1,6 @@
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { Db } from './db'
-import { oauthRefreshToken } from '../db/schema'
+import { oauthRefreshToken, tokenFloor } from '../db/schema'
 
 /**
  * Revokes the refresh tokens of a user, of a device (OAuth client), or of both at once. The access tokens already issued
@@ -14,4 +14,24 @@ export async function revokeRefreshTokens(db: Db, scope: { userId?: string; clie
   if (scope.clientId) conditions.push(eq(oauthRefreshToken.clientId, scope.clientId))
   const rows = await db.update(oauthRefreshToken).set({ revoked: sql`now()` }).where(and(...conditions)).returning({ id: oauthRefreshToken.id })
   return rows.length
+}
+
+/**
+ * Voids everything that was issued to the user before this moment and that this server decides about: access tokens (the
+ * API of the application refuses a token whose `iat` is not later than the second of the moment) and window keys (usable
+ * again after the next interactive login). A core that checks a ticket offline stays as it is until the ticket expires (at
+ * most the ticket's lifetime, by default 24 hours). Refresh tokens and sessions are ended by the caller.
+ */
+export async function voidIssuedTokens(db: Db, userId: string): Promise<void> {
+  // The clock of this process, like the `iat` of the tokens and `last_login_at` of the keys: the database's own `now()` follows its session time zone.
+  const validFrom = new Date()
+  await db
+    .insert(tokenFloor)
+    .values({ userId, validFrom })
+    .onConflictDoUpdate({ target: tokenFloor.userId, set: { validFrom: sql`greatest(${tokenFloor.validFrom}, ${validFrom})` } })
+}
+
+/** Whether an access token issued at `issuedAt` (seconds since the epoch, 0 when the token has none) predates the floor `validFrom`. */
+export function issuedBeforeFloor(issuedAt: number, validFrom: Date | null | undefined): boolean {
+  return !!validFrom && issuedAt <= Math.floor(validFrom.getTime() / 1000)
 }

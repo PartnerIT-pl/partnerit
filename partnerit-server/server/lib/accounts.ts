@@ -1,10 +1,10 @@
 // Account operations shared by the administrator script, the administration routes and the test seeder.
 import { randomBytes } from 'node:crypto'
-import { and, eq, isNull, sql } from 'drizzle-orm'
-import { account, oauthAccessToken, session, twoFactor, user } from '../db/schema'
+import { and, eq, isNull, like, sql } from 'drizzle-orm'
+import { account, oauthAccessToken, session, twoFactor, user, verification } from '../db/schema'
 import type { Db } from './db'
 import { withdrawOpenCodes } from './delegation-records'
-import { revokeRefreshTokens } from './revocation'
+import { revokeRefreshTokens, voidIssuedTokens } from './revocation'
 import { invitationSink, type Auth } from './auth'
 import { INVITATION_SECONDS, ROLES, type Role } from './constants'
 
@@ -30,8 +30,10 @@ export async function createUserForInvitation(auth: Auth, headers: Headers, inpu
 /**
  * Closes everything the account's old credentials opened, so that only the invitation can open it again: the stored
  * password is replaced by a random one that nobody sees (the invitation sets the new one), TOTP is switched off, and
- * browser sessions, refresh tokens, access-token rows and open delegation codes are ended. Without the replaced
- * password, switching TOTP off would leave the account open to the old password alone.
+ * browser sessions, refresh tokens, access-token rows, open delegation codes and every invitation link issued before are
+ * ended, and the access tokens and window keys issued before this moment stop being accepted by this server (a core that
+ * checks a ticket offline keeps it until it expires). Without the replaced password, switching TOTP off would leave the
+ * account open to the old password alone.
  */
 export async function closeAccountForInvitation(auth: Auth, db: Db, userId: string): Promise<void> {
   const ctx = await auth.$context
@@ -42,7 +44,10 @@ export async function closeAccountForInvitation(auth: Auth, db: Db, userId: stri
     await tx.delete(twoFactor).where(eq(twoFactor.userId, userId))
     await tx.update(user).set({ twoFactorEnabled: false }).where(eq(user.id, userId))
     await tx.update(oauthAccessToken).set({ revoked: sql`now()` }).where(and(eq(oauthAccessToken.userId, userId), isNull(oauthAccessToken.revoked)))
+    // The library stores a link's token as `reset-password:<token>` with the user's id as its value: every link issued before goes.
+    await tx.delete(verification).where(and(like(verification.identifier, 'reset-password:%'), eq(verification.value, userId)))
   })
+  await voidIssuedTokens(db, userId)
   await revokeRefreshTokens(db, { userId })
   await withdrawOpenCodes(db, { userId })
 }

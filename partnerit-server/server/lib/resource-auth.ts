@@ -4,7 +4,8 @@
 import { createPublicKey, verify, type KeyObject } from 'node:crypto'
 import { and, eq } from 'drizzle-orm'
 import type { Db } from './db'
-import { device, jwks, user } from '../db/schema'
+import { device, jwks, tokenFloor, user } from '../db/schema'
+import { issuedBeforeFloor } from './revocation'
 import { RESOURCE_ID } from './constants'
 
 export type AuthFailureCode = 'missing_token' | 'invalid_token' | 'device_revoked' | 'user_disabled' | 'unknown_device'
@@ -90,8 +91,9 @@ export async function verifyAccessToken(token: string, keys: KeyCache, options: 
 }
 
 /**
- * Verifies a bearer token and then the current state in the database: the user exists and is not banned, and the device
- * exists, belongs to that user and is not revoked. Throws AuthFailure.
+ * Verifies a bearer token and then the current state in the database: the user exists and is not banned, the device
+ * exists, belongs to that user and is not revoked, and the token was not issued before the user's floor (sessions ended,
+ * account reset). Throws AuthFailure.
  */
 export async function authenticateBearer(db: Db, keys: KeyCache, issuer: string, authorization: string | null | undefined): Promise<Principal> {
   const match = /^Bearer ([^\s]+)$/i.exec(authorization ?? '')
@@ -107,14 +109,19 @@ export async function authenticateBearer(db: Db, keys: KeyCache, issuer: string,
       banned: user.banned,
       banExpires: user.banExpires,
       role: user.role,
+      floor: tokenFloor.validFrom,
     })
     .from(user)
     .leftJoin(device, and(eq(device.clientId, deviceId), eq(device.userId, user.id)))
+    .leftJoin(tokenFloor, eq(tokenFloor.userId, user.id))
     .where(eq(user.id, userId))
   if (!row) throw new AuthFailure('user_disabled', 'the user no longer exists')
   if (row.banned === true && (!row.banExpires || row.banExpires.getTime() > Date.now())) throw new AuthFailure('user_disabled', 'the user is disabled')
   if (row.boundUser === null) throw new AuthFailure('unknown_device', 'this device is not registered to this user')
   if (row.revokedAt) throw new AuthFailure('device_revoked', 'this device was revoked')
+  // An administrator ended the user's sessions or reset the account after this ticket was issued: a ticket is a signed token and
+  // would otherwise stay good until it expires. The same answer as for any other ticket the server does not accept.
+  if (issuedBeforeFloor(typeof claims.iat === 'number' ? claims.iat : 0, row.floor)) throw invalid('the ticket was issued before the account was reset or its sessions were ended')
   // Roles come from the user row, not from the token, so a role change applies at once.
   return { userId, deviceId, roles: String(row.role ?? '').split(',').map((r) => r.trim()).filter(Boolean), issuedAt: typeof claims.iat === 'number' ? claims.iat : 0 }
 }

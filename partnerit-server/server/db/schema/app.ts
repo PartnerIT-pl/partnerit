@@ -83,8 +83,21 @@ export const windowKey = pgTable(
     firstLoginDevice: text('first_login_device').notNull(),
     firstLoginAt: timestamp('first_login_at').notNull().defaultNow(),
     lastUsedAt: timestamp('last_used_at'),
+    /** The latest interactive login that carried this key (the key is registered again at each one): a key whose latest login is older than the user's `token_floor` is not usable until the next login. */
+    lastLoginAt: timestamp('last_login_at').notNull().defaultNow(),
     revokedAt: timestamp('revoked_at'),
     revokedBy: text('revoked_by'),
   },
   (table) => [uniqueIndex('window_key_user_key_idx').on(table.userId, table.publicKey)],
 )
+
+/**
+ * The moment before which everything issued to a user is void: access tokens (by their `iat`), window keys (by their latest
+ * login) and the like. Set when an administrator ends a user's sessions, resets the account with a new invitation or bans
+ * the user; the refresh tokens and sessions are ended at the same time, so only what is checked offline needs this row.
+ * A user with no row has no floor. No foreign key: the row is of no use once the user is gone, and it must not block a deletion.
+ */
+export const tokenFloor = pgTable('token_floor', {
+  userId: text('user_id').primaryKey(),
+  validFrom: timestamp('valid_from').notNull(),
+})
