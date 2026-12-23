@@ -4405,6 +4405,51 @@
   background: var(--surface-2);
 }
 
+/* A short window at large text (800 x 600 at 200 %): the time and the answers, docked over the question on two lines, left
+   only its title in view. There only the answers are docked: the time stands under them, below the visible part, and is
+   read at the end of the question, and the parts of the question stand closer. So the session and the agent's reason are
+   what the room goes to (job-ld3r). */
+@media (max-height: 25em) {
+  .handover-card {
+    --time-line: 1.5rem;
+
+    gap: var(--space-1);
+  }
+
+  .handover-card > .actions {
+    inset-block-end: calc(-1 * (2 * var(--space-3) + var(--time-line)));
+    row-gap: var(--space-1);
+    padding-block-start: var(--space-1);
+  }
+
+  .handover-card > .actions > .time-left {
+    order: 1;
+    block-size: var(--time-line);
+  }
+
+  .desktop-panel > .handover-tab > .handover-card > .actions {
+    inset-block-end: calc(-1 * (var(--space-3) + var(--time-line)));
+  }
+
+  .handover-quote {
+    margin-block-start: 0;
+  }
+
+  .handover-panel > .handover-card {
+    margin-block: 0;
+    padding-block-start: var(--space-1);
+  }
+
+  .handover-panel > .handover-card > .actions {
+    inset-block-end: calc(-1 * var(--time-line));
+    padding-block-end: 0;
+  }
+
+  .handover-card[data-more='row'] .actions::before {
+    block-size: var(--space-1);
+  }
+}
+
 /* "Is this the same machine?": for each fact the session's value and the known host's, one under the other. */
 .host-question > .handover-card {
   max-inline-size: 44rem;

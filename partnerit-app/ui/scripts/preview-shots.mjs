@@ -5155,6 +5155,30 @@ async function keyChecks(mode, extra) {
       ok(!hidden.length, `Tab through ${query.split('&').pop()} keeps every focused control clear of the buttons`, hidden.join(', '))
     }
   })
+  // At 800 x 600 with 200 % text (job-ld3r): the answers are docked, and over them stand the session and the start of the
+  // agent's reason, not the title alone; at the end of the question the time is whole.
+  await group(mode, 'a hand-over question in a small window', async (ok) => {
+    await setup({ width: 800, height: 600, scale: 2 })
+    for (const lang of ['', '&lang=pl']) for (const query of ['person=1&panel=sessions', 'person=1&persontab=web', 'person=1&persontab=ssh&handover=answer']) {
+      await open(`${query}${lang}${extra}`)
+      const seen = await evaluate(`(async () => {
+        const card = [...document.querySelectorAll('[data-testid=handover] > .handover-card')].find((c) => c.getClientRects().length)
+        const box = (e) => e.getBoundingClientRect()
+        let pane = card
+        while (!(pane.scrollHeight > pane.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(pane).overflowY))) pane = pane.parentElement
+        const row = card.querySelector('.actions')
+        const line = document.createRange()
+        line.setStart(card.querySelector('.handover-quote p').firstChild, 0)
+        line.setEnd(card.querySelector('.handover-quote p').firstChild, 1)
+        const start = { reason: line.getBoundingClientRect().bottom <= box(row).top, where: box(card.querySelector('.handover-where')).bottom <= box(row).top, answers: [...row.querySelectorAll('.btn')].every((b) => box(b).bottom <= box(pane).bottom) }
+        pane.scrollTop += pane === card ? 9999 : box(card).bottom - box(pane).bottom
+        await new Promise((r) => setTimeout(r, 100))
+        const time = box(row.querySelector('.time-left'))
+        return { ...start, time: time.bottom <= box(pane).bottom && time.top >= Math.max(...[...row.querySelectorAll('.btn')].map((b) => box(b).bottom)) }
+      })()`)
+      ok(Object.values(seen).every(Boolean), `${query}${lang}: the session, the start of the reason and the answers are in view, the time at the end`, JSON.stringify(seen))
+    }
+  })
   await group(mode, 'the notification of a hand-over question', async (ok) => {
     await open(`person=1&handover=1${extra}`)
     ok(await shown('toast-handover'), 'is shown while the question is out of view', 'no notification')
