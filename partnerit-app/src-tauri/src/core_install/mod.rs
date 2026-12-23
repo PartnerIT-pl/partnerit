@@ -307,11 +307,6 @@ impl Installs {
     /// The plan for the probe `probe`: over SSH (`transport` `ssh`) or for the Windows `account` over RDP (`rdp`), on
     /// the window's version (`version` replaces it in tests only), on `route` when the person chose one, installed by
     /// `install` when the person chose who installs (`admin`: the administrator's account of `elevated_login`).
-    pub async fn plan(&self, probe: &str, transport: &str, route: Option<&str>, account: Option<&str>, version: Option<&str>) -> Result<Value, PageError> {
-        self.plan_as(probe, transport, route, account, None, None, version).await
-    }
-
-    /// [`Installs::plan`] with the person's answer to the question who installs.
     #[allow(clippy::too_many_arguments)]
     pub async fn plan_as(&self, probe: &str, transport: &str, route: Option<&str>, account: Option<&str>, install: Option<&str>, admin: Option<&str>, version: Option<&str>) -> Result<Value, PageError> {
         let probed = lock(&self.probes).get(probe).cloned().ok_or_else(|| err("install_probe_not_found"))?;

@@ -642,7 +642,7 @@ async fn install_on_a_container() {
         // Not `matches`: a core of another version with a compatible protocol matches the window (job-q38c), and is updated all the same.
         assert_eq!((probe["core"]["scope"].as_str(), probe["core"]["same_version"].as_bool()), (Some("user"), Some(false)), "{probe}");
         assert_eq!(probe["install"], "user", "{probe}");
-        let p = i.plan(probe_id, "ssh", route.as_deref(), None, Some(&version)).await.unwrap();
+        let p = i.plan_as(probe_id, "ssh", route.as_deref(), None, None, None, Some(&version)).await.unwrap();
         assert_eq!((p["state"].as_str(), p["install"].as_str()), (Some("ready"), Some("user")), "{p}");
         assert!(p["steps"].as_array().unwrap().iter().any(|s| s["kind"] == "stop_old_core"), "{p}");
         println!("PIT-AGAIN update planned: install user, the old core stopped after it");
@@ -650,7 +650,7 @@ async fn install_on_a_container() {
         // An account without administrator rights: the window asks and does not pick.
         assert_ne!(probe["admin"], "yes", "{probe}");
         assert!(probe["install"].is_null(), "nothing is taken without asking: {probe}");
-        let asked = i.plan(probe_id, "ssh", route.as_deref(), None, Some(&version)).await.unwrap();
+        let asked = i.plan_as(probe_id, "ssh", route.as_deref(), None, None, None, Some(&version)).await.unwrap();
         assert_eq!((asked["state"].as_str(), asked["question"]["kind"].as_str()), (Some("question"), Some("elevation")), "{asked}");
         assert!(asked["steps"].as_array().unwrap().is_empty());
         assert_eq!(i.run(asked["id"].as_str().unwrap(), false).await.unwrap_err().code, "install_choice_needed");
