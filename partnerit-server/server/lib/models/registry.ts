@@ -461,7 +461,7 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
         const wins = greater(['at', 'item'], [r.at, r.item])
         await conn.insert(registryScope).values(row).onConflictDoUpdate({
           target: [r.hostId, r.systemId],
-          set: { namespaces: pick(wins, 'namespaces', r.namespaces), regions: pick(wins, 'regions', r.regions), resourceGroups: pick(wins, 'resourceGroups', r.resourceGroups), tags: pick(wins, 'tags', r.tags), at: pick(wins, 'at', r.at), item: pick(wins, 'item', r.item) },
+          set: { namespaces: pick(wins, 'namespaces', r.namespaces), regions: pick(wins, 'regions', r.regions), resourceGroups: pick(wins, 'resource_groups', r.resourceGroups), tags: pick(wins, 'tags', r.tags), at: pick(wins, 'at', r.at), item: pick(wins, 'item', r.item) },
         })
         break
       }

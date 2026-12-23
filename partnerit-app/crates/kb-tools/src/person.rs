@@ -327,8 +327,8 @@ pub struct ScopeInput {
     pub namespaces: Vec<String>,
     #[serde(default)]
     pub regions: Vec<String>,
-    /// Of an Azure subscription.
-    #[serde(default)]
+    /// Of an Azure subscription. Snake case like the scope the window reads (`PlacementView`), which is what it sends.
+    #[serde(default, rename = "resource_groups")]
     pub resource_groups: Vec<String>,
     #[serde(default)]
     pub tags: BTreeMap<String, String>,

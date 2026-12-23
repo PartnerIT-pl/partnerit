@@ -391,3 +391,12 @@ async fn a_retired_binding_unlinks_the_context_and_a_new_link_brings_it_back() {
     assert!(!created && again.record_id == row.record_id);
     assert_eq!(again.ways.len(), 1, "a link that leaves the context unlinked would be no link: {again:?}");
 }
+
+/// The window sends a scope with the keys it reads back (`ui/src/targets.ts` `readScope`): `resource_groups` in snake
+/// case. A camel-case rename would drop the groups silently and widen the system's part to the whole subscription.
+#[test]
+fn the_window_s_scope_keeps_its_resource_groups() {
+    let s: ScopeInput = serde_json::from_value(json!({"resource_groups": ["rg-shop-prod", "rg-lab"], "tags": {"env": "prod"}})).unwrap();
+    assert_eq!(s.resource_groups, vec!["rg-shop-prod".to_string(), "rg-lab".to_string()]);
+    assert_eq!(s.tags.get("env").map(String::as_str), Some("prod"));
+}
