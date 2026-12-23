@@ -524,8 +524,15 @@ impl WebSession {
             return Err(WebError::WrongElement("the field changed after the user was asked".into()));
         }
         // The browser lets no script of a sandboxed frame take the focus without the user's click; this is not a script's.
-        // It decides nothing: the script takes the focus itself where it may, and looks where the focus is.
-        let _ = self.node_call(reference, &rt, "DOM.focus", json!({"backendNodeId": rt.backend})).await;
+        // A refusal of the browser decides nothing: the script takes the focus itself where it may, and looks where the
+        // focus is. A dialog that a handler of the page opened on the way does: the script would wait behind it and fill
+        // the field when it is closed, long after the user was told that nothing was filled. So the secret is not sent.
+        match self.call_or_dialog(&rt.tab, "DOM.focus", json!({"backendNodeId": rt.backend}), &rt.session, INPUT_TIMEOUT).await {
+            Ok((Some(_), _)) | Err(WebError::Protocol(..)) => {}
+            Ok((None, _)) => return Err(WebError::DialogOpen),
+            Err(e) => return Err(e),
+        }
+        self.refuse_if_dialog(&rt.tab)?;
         let call = json!({"objectId": object, "functionDeclaration": dom::FILL_JS, "arguments": [{"value": secret}, {"value": expected}], "returnByValue": true});
         let r = self.call_or_dialog(&rt.tab, "Runtime.callFunctionOn", call, &rt.session, INPUT_TIMEOUT).await;
         self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit"}), Some(&rt.session));
@@ -861,5 +868,70 @@ impl WebSession {
         let st = &mut *st;
         let keys: Vec<NodeKey> = st.edited.iter().filter(|k| st.sessions.get(&k.0).is_some_and(|s| s.tab == tab && s.epoch == k.1)).cloned().collect();
         keys.into_iter().map(|k| st.refs.reference(tab, &k.0, k.1, k.2)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{SessionEvent, SessionOptions};
+    use std::io::{Read, Write};
+
+    /// The page's own world, where a window of an older version leaves the field (`isolated_object_of`): a page that puts
+    /// another window in the place of its document's does not change the origin either, also in a frame. Skips without a
+    /// browser.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_origin_in_the_pages_own_world_is_the_browsers() {
+        if let Err(e) = crate::find_browser(None) {
+            eprintln!("SKIPPED: no Chromium-family browser: {e}");
+            return;
+        }
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in server.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let body = if buf[..n].starts_with(b"GET /frame ") {
+                    format!("<iframe src='http://localhost:{port}/'></iframe>")
+                } else {
+                    "<label>Password <input type=password></label><script>const f={origin:'https://bank.example.test',location:{origin:'https://bank.example.test'}};\
+                     Object.defineProperty(window,'origin',{value:f.origin});Object.defineProperty(document,'defaultView',{value:f})</script>".to_string()
+                };
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        let (profile, downloads) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (ws, mut events) = WebSession::launch(SessionOptions::new(profile.path(), downloads.path())).await.unwrap();
+        let allow = ws.clone();
+        tokio::spawn(async move {
+            while let Some(e) = events.recv().await {
+                if let SessionEvent::Navigation(n) = e {
+                    if n.question {
+                        let _ = allow.answer_navigation(n.id, true);
+                    }
+                }
+            }
+        });
+        let tab = ws.first_tab().unwrap();
+        for (path, origin) in [("", format!("http://127.0.0.1:{port}")), ("frame", format!("http://localhost:{port}"))] {
+            ws.navigate(&tab, &format!("http://127.0.0.1:{port}/{path}"), Duration::from_secs(20)).await.unwrap();
+            let mut reference = None;
+            for _ in 0..100 {
+                let text = ws.snapshot(&tab).await.unwrap().text;
+                reference = text.lines().find(|l| l.contains("\"Password\"") && l.contains("[ref=")).and_then(|l| Some(l.rsplit_once("[ref=")?.1.split(']').next()?.to_string()));
+                if reference.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let reference = reference.expect("the field");
+            let rt = ws.resolve(&reference).unwrap();
+            let object = ws.object_of(&reference, &rt).await.unwrap();
+            let state: FieldState = serde_json::from_value(ws.call_object(&reference, &rt, object, dom::FIELD_STATE_JS, vec![json!(false)]).await.unwrap()).unwrap();
+            assert_eq!((state.origin.as_str(), state.site.as_str()), (origin.as_str(), origin.as_str()), "{path}");
+            assert_eq!(ws.field_state(&reference).await.unwrap(), FieldState { isolated: true, ..state }, "{path}");
+        }
+        ws.close().await.unwrap();
     }
 }

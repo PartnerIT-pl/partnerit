@@ -21,6 +21,8 @@ const PAGE: &str = "<!doctype html><html><head><title>Sign in</title></head><bod
 <button onclick=\"pw.addEventListener('focus',()=>user.focus())\">Steal</button>\
 <button onclick=\"pw.addEventListener('focus',()=>[0,1,2,4].forEach(t=>setTimeout(()=>user.focus(),t)))\">StealLater</button>\
 <button onclick=\"user.type='password'\">Protect</button>\
+<button onclick=\"pw.addEventListener('focus',()=>alert('on focus'),{once:true})\">AlertFocus</button>\
+<button onclick=\"user.addEventListener('blur',()=>alert('on blur'),{once:true});user.focus()\">AlertBlur</button>\
 <p id=log>typed:</p>\
 <script>const $=i=>document.getElementById(i),log=$('log'),user=$('user'),pw=$('pw');\
 document.addEventListener('input',e=>{log.textContent+=' '+e.target.id});\
@@ -357,6 +359,40 @@ async fn a_sandboxed_frame_is_not_asked_about_as_the_page() {
         assert_eq!(done(call, answer).await, "provided", "{path}");
         fx.m.end_all("test finished").await;
     }
+}
+
+/// job-olyo: a dialog that the page opens when the field takes the focus ends the filling at once, and the value is not
+/// sent: it does not reach the field when the dialog is closed either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dialog_on_the_way_to_the_field_keeps_the_value_out() {
+    for button in ["AlertFocus", "AlertBlur"] {
+        let Some(mut fx) = fx("").await else { return };
+        fx.click(button).await;
+        let (call, _, answer) = fx.ask().await;
+        let asked = Instant::now();
+        assert_eq!(done(call, answer).await, "failed", "{button}");
+        assert!(asked.elapsed() < Duration::from_secs(8), "{button}: {:?}", asked.elapsed());
+        fx.m.dialog(&fx.who, None, true, None, None).await.unwrap_or_else(|f| panic!("{button}: {}", f.message));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(typed(&fx.snapshot().await), "", "{button}");
+        // Without the dialog the same field takes the value.
+        fx.fill().await;
+        fx.m.end_all("test finished").await;
+    }
+}
+
+/// job-olyo: the record of a file chooser names the document that asked, as the question does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_chooser_in_a_sandboxed_frame_is_recorded_with_the_frame() {
+    let Some(fx) = fx("frame?sandbox").await else { return };
+    let reference = fx.reference("textbox \"Password\"").await;
+    let tab = fx.s.web.describe(&reference).await.unwrap().tab;
+    fx.m.ask_file(&fx.s, partnerit_web::FileChooserRequest { id: 0, tab, multiple: false, reference: Some(reference) }).await;
+    fx.m.end_all("test finished").await;
+    let log = std::fs::read_to_string(fx._dir.path().join("audit.jsonl")).unwrap();
+    let rec: Value = log.lines().map(|l| serde_json::from_str(l).unwrap()).find(|r: &Value| r["kind"] == "web_file_chooser").unwrap();
+    let own = fx.url.trim_end_matches('/');
+    assert_eq!((rec["data"]["origin"].as_str(), rec["data"]["page_origin"].as_str(), rec["data"]["sandboxed"].as_bool()), (Some(own.replace("127.0.0.1", "localhost").as_str()), Some(own), Some(true)), "{rec}");
 }
 
 /// job-olyo: a frame that shows another site's document when the answer comes gets nothing.

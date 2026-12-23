@@ -461,6 +461,16 @@ fn dialog_json(d: &partnerit_web::DialogInfo) -> Value {
     json!({"kind": d.kind, "message": d.message, "default_prompt": d.default_prompt, "answer_with": "tmux_web_dialog"})
 }
 
+/// `detail` of an audit record with where a value or file went ([`WebManager::destination`]).
+fn with_destination(mut detail: Value, (origin, page, sandboxed): &(String, Option<String>, bool)) -> Value {
+    detail["origin"] = json!(origin);
+    if let Some(page) = page {
+        detail["page_origin"] = json!(page);
+        detail["sandboxed"] = json!(sandboxed);
+    }
+    detail
+}
+
 impl WebManager {
     /// The manager; sweeps the browser profiles left by earlier runs of the application (a killed window leaves its
     /// profile, spike 8.0) before the first session.
@@ -1588,8 +1598,9 @@ impl WebManager {
             Some(r) => s.web.field_state(r).await.ok(),
             None => None,
         };
-        let (origin, page_origin, _) = field.map(|x| Self::destination(s, &f.tab, &x)).unwrap_or_else(|| (s.origin_of_tab(&f.tab), None, false));
-        let q = FileQuestion { session: s.name(), origin, page_origin, multiple: f.multiple };
+        let to = field.map(|x| Self::destination(s, &f.tab, &x)).unwrap_or_else(|| (s.origin_of_tab(&f.tab), None, false));
+        let (origin, page_origin, sandboxed) = to.clone();
+        let q = FileQuestion { session: s.name(), origin, page_origin, sandboxed, multiple: f.multiple };
         let (files, outcome) = match self.ask(self.responder.file_chooser(q)).await {
             Some(FileAnswer::Files(v)) if !v.is_empty() => (v, "allowed"),
             Some(_) => (Vec::new(), "refused"),
@@ -1599,7 +1610,7 @@ impl WebManager {
             s.ctx.note_send();
         }
         let _ = s.web.answer_file_chooser(f.id, &files).await;
-        record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_file_chooser", json!({"outcome": outcome, "files": files.len()}));
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_file_chooser", with_destination(json!({"outcome": outcome, "files": files.len()}), &to));
     }
 
     /// A finished download the user kept: listed for the window, which is told.
@@ -1702,10 +1713,9 @@ impl WebManager {
         };
         let rec = if outcome == "provided" { "web_secret_provided" } else { "web_secret_cancelled" };
         // No origin when the field was gone: nobody was asked about any.
-        let mut detail = json!({"kind": kind.as_str(), "origin": to.as_ref().map(|t| &t.0), "role": el.role, "name": el.name, "outcome": outcome});
-        if let Some((_, Some(page), sandboxed)) = &to {
-            detail["page_origin"] = json!(page);
-            detail["sandboxed"] = json!(sandboxed);
+        let mut detail = json!({"kind": kind.as_str(), "origin": null, "role": el.role, "name": el.name, "outcome": outcome});
+        if let Some(to) = &to {
+            detail = with_destination(detail, to);
         }
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), rec, detail);
         (outcome, asked)

@@ -148,12 +148,13 @@ macro_rules! field_state {
     () => {
         "const d=e.ownerDocument,w=d.defaultView,s={tag:e.tagName.toLowerCase(),input_type:String(e.type||''),\
          autocomplete:e.getAttribute('autocomplete')||'',site:'',origin:'',isolated:isolated};\
-         if(w){const l=w.location;s.site=l.origin!=='null'?l.origin:l.protocol==='about:'?l.protocol+l.pathname:l.protocol;s.origin=isolated?w.origin:s.site}"
+         const l=isolated?w&&w.location:location;if(l){s.site=l.origin!=='null'?l.origin:l.protocol==='about:'?l.protocol+l.pathname:l.protocol;s.origin=isolated?w.origin:s.site}"
     };
 }
 
 /// Run on a field with (whether this is a world of our own): its [`crate::FieldState`]. In the page's own world only
-/// `window.location` is asked for the origin: a page can put any text in the place of `window.origin`, not of that.
+/// the script's own `location` is asked for the origin (the browser runs it in the field's frame): a page can put other
+/// objects in the place of `window.origin` and `document.defaultView`, not of that.
 pub const FIELD_STATE_JS: &str = concat!("function(isolated){const e=this;", field_state!(), "return s}");
 
 /// Run on a field with (text, the expected [`crate::FieldState`]): replaces its content by the text. Returns `null`, or why

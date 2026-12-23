@@ -99,7 +99,7 @@ pub struct WebQuestionView {
     /// `secret`, `file_chooser`: the field is in a frame of `origin` inside a page of this origin.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_origin: Option<String>,
-    /// `secret`: the frame is sandboxed; `origin` only says where its document was loaded from.
+    /// `secret`, `file_chooser`: the frame is sandboxed; `origin` only says where its document was loaded from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandboxed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -585,6 +585,7 @@ impl WebResponder for WindowWebPrompts {
             session: q.session,
             origin: q.origin,
             page_origin: q.page_origin,
+            sandboxed: q.sandboxed.then_some(true),
             multiple: Some(q.multiple),
             ..WebQuestionView::default()
         };
@@ -686,6 +687,9 @@ mod tests {
         let _b = p.secret(SecretQuestion { origin: "https://login.example.test".into(), page_origin: Some("https://panel.example.test".into()), sandboxed: true, ..secret() });
         let v = serde_json::to_value(p.view()).unwrap();
         assert!(v["questions"][0].get("page_origin").is_none() && v["questions"][0].get("sandboxed").is_none(), "{v}");
+        let _c = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://login.example.test".into(), page_origin: Some("https://panel.example.test".into()), sandboxed: true, multiple: false });
+        let v2 = serde_json::to_value(p.view()).unwrap();
+        assert_eq!((v2["questions"][2]["page_origin"].as_str(), v2["questions"][2]["sandboxed"].as_bool()), (Some("https://panel.example.test"), Some(true)));
         let q = &v["questions"][1];
         assert_eq!((q["origin"].as_str(), q["page_origin"].as_str(), q["sandboxed"].as_bool()), (Some("https://login.example.test"), Some("https://panel.example.test"), Some(true)));
     }
@@ -795,7 +799,7 @@ mod tests {
     #[tokio::test]
     async fn a_file_chooser_and_a_download_are_questions_with_their_own_answers() {
         let (p, _) = prompts();
-        let f = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://panel.example.test".into(), page_origin: None, multiple: true });
+        let f = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://panel.example.test".into(), page_origin: None, sandboxed: false, multiple: true });
         let q = p.view().questions[0].clone();
         assert_eq!((q.kind, q.session.as_str(), q.multiple), ("file_chooser", "ai-web-panel", Some(true)));
         assert_eq!(p.file_question(q.id), Some(("ai-web-panel".to_string(), true)));
@@ -805,7 +809,7 @@ mod tests {
         assert_eq!(f.await, FileAnswer::Files(vec![PathBuf::from("/run/uploads/u1/report.txt")]));
         assert_eq!(p.file_question(q.id), None, "answered once");
 
-        let f = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://panel.example.test".into(), page_origin: None, multiple: false });
+        let f = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://panel.example.test".into(), page_origin: None, sandboxed: false, multiple: false });
         let id = p.view().questions[0].id;
         p.answer(id, WebChoice::Refuse, None, None).unwrap();
         assert_eq!(f.await, FileAnswer::Refuse);

@@ -160,6 +160,8 @@ pub struct FileQuestion {
     /// The origin of the document that gets the files, with [`SecretQuestion::page_origin`].
     pub origin: String,
     pub page_origin: Option<String>,
+    /// As [`SecretQuestion::sandboxed`].
+    pub sandboxed: bool,
     pub multiple: bool,
 }
 
