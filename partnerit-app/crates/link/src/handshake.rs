@@ -1175,7 +1175,9 @@ impl Acceptor {
         let Some(codes) = &self.codes else { return Err(HandshakeError::NoPairingCode) };
         let input = ProofInput { key: &hello.key, core_nonce: &nonce, window_nonce: &window_nonce, instance: &self.config.instance, binding: &incoming.binding };
         let mut matched = None;
-        let check = codes.check(|code| {
+        // The automatic code is for a window on the core's computer or behind the account's own login (SSH). A WSS
+        // connection carries neither, so it can neither match that code nor use up its attempts.
+        let check = codes.check(transport != Transport::Wss, |code| {
             let ok = pairing::proof_checks(code, Role::Window, &input, &proof);
             if ok {
                 matched = PairingCode::parse(code.as_str());

@@ -307,15 +307,16 @@ impl CodeFile {
         self.issue()
     }
 
-    /// Checks a window's proof against the valid codes of the directory (the person's and the automatic one). Every
-    /// valid code counts the attempt, which is written before the comparison, so handshakes running at once cannot try
+    /// Checks a window's proof against the valid codes of the directory: the person's, and with `automatic` the
+    /// automatic one, which is not touched otherwise. Every checked
+    /// code counts the attempt, which is written before the comparison, so handshakes running at once cannot try
     /// a code more than [`CODE_ATTEMPTS`] times; a match removes the code it matched (the other stays), and a code
     /// whose last attempt was wrong is removed.
-    pub(crate) fn check(&self, mut matches: impl FnMut(&PairingCode) -> bool) -> io::Result<CodeCheck> {
+    pub(crate) fn check(&self, automatic: bool, mut matches: impl FnMut(&PairingCode) -> bool) -> io::Result<CodeCheck> {
         self.locked(|| {
             let files = [self.sibling(CODE_FILE), self.sibling(AUTOMATIC_CODE_FILE)];
             let mut live = Vec::new();
-            for file in &files {
+            for file in &files[..if automatic { 2 } else { 1 }] {
                 match Self::valid(file.read()?) {
                     Some(mut stored) => {
                         stored.attempts += 1;
@@ -373,21 +374,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = CodeFile::in_dir(dir.path());
         assert!(file.current().unwrap().is_none());
-        assert_eq!(file.check(|_| true).unwrap(), CodeCheck::NoCode);
+        assert_eq!(file.check(true, |_| true).unwrap(), CodeCheck::NoCode);
         let code = file.issue().unwrap();
         assert_eq!(std::fs::metadata(file.path()).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(file.current_or_issue().unwrap().as_str(), code.as_str(), "a valid code is reused");
         for _ in 0..CODE_ATTEMPTS - 1 {
-            assert_eq!(file.check(|_| false).unwrap(), CodeCheck::Wrong);
+            assert_eq!(file.check(true, |_| false).unwrap(), CodeCheck::Wrong);
         }
         assert!(file.current().unwrap().is_some(), "four wrong attempts leave the code");
-        assert_eq!(file.check(|_| false).unwrap(), CodeCheck::Wrong);
+        assert_eq!(file.check(true, |_| false).unwrap(), CodeCheck::Wrong);
         assert!(!file.path().exists(), "the fifth spends it");
-        assert_eq!(file.check(|_| true).unwrap(), CodeCheck::NoCode);
+        assert_eq!(file.check(true, |_| true).unwrap(), CodeCheck::NoCode);
 
         let code = file.issue().unwrap();
-        assert_eq!(file.check(|c| c.as_str() == code.as_str()).unwrap(), CodeCheck::Matched);
-        assert_eq!(file.check(|_| true).unwrap(), CodeCheck::NoCode, "a code pairs once");
+        assert_eq!(file.check(true, |c| c.as_str() == code.as_str()).unwrap(), CodeCheck::Matched);
+        assert_eq!(file.check(true, |_| true).unwrap(), CodeCheck::NoCode, "a code pairs once");
     }
 
     #[test]
@@ -400,9 +401,10 @@ mod tests {
         assert_ne!(shown.as_str(), auto.as_str(), "the automatic pairing does not take the person's code");
         assert_eq!(person.current().unwrap().unwrap().as_str(), shown.as_str());
         assert_eq!(automatic.current_or_issue().unwrap().as_str(), auto.as_str(), "a valid automatic code is reused");
-        assert_eq!(person.check(|c| c.as_str() == auto.as_str()).unwrap(), CodeCheck::Matched);
+        assert_eq!(person.check(false, |c| c.as_str() == auto.as_str()).unwrap(), CodeCheck::Wrong, "it is not looked at");
+        assert_eq!(person.check(true, |c| c.as_str() == auto.as_str()).unwrap(), CodeCheck::Matched);
         assert!(automatic.current().unwrap().is_none(), "the automatic code is spent");
         assert_eq!(person.current().unwrap().unwrap().as_str(), shown.as_str(), "the person's code is untouched");
-        assert_eq!(person.check(|c| c.as_str() == shown.as_str()).unwrap(), CodeCheck::Matched);
+        assert_eq!(person.check(true, |c| c.as_str() == shown.as_str()).unwrap(), CodeCheck::Matched);
     }
 }

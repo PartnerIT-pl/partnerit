@@ -232,3 +232,33 @@ async fn an_automatic_pairing_leaves_the_code_a_person_is_typing() {
     assert!(window.unwrap().paired);
     assert!(keys.accepts(&by_machine.public()) && keys.accepts(&by_person.public()));
 }
+
+/// The automatic code belongs to windows on the core's computer and behind the account's login: a WSS connection neither
+/// pairs with it nor uses up its attempts.
+#[tokio::test]
+async fn a_wss_connection_does_not_touch_the_automatic_code() {
+    let dir = code_dir();
+    let keys = Keys::default();
+    let mut c = config();
+    c.transports.push(Transport::Wss);
+    let acceptor = Acceptor::new(c, Arc::new(keys.clone()), Attempts::default()).with_pairing(CodeFile::in_dir(dir.path()));
+    let automatic = CodeFile::automatic_in_dir(dir.path()).current_or_issue().unwrap();
+    let wrong = PairingCode::generate().unwrap();
+    for i in 0..=CODE_ATTEMPTS as usize {
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let from = Incoming { stated: Stated::ByCore(Transport::Wss), binding: b"exporter".to_vec(), source: format!("source-{i}"), authority: None };
+        let core = tokio::spawn({
+            let acceptor = acceptor.clone();
+            async move { acceptor.accept_stream(a, from).await.map(|_| ()) }
+        });
+        let (mut r, mut w) = tokio::io::split(b);
+        let stranger = WindowKeyPair::generate().unwrap();
+        let code = if i == 0 { &automatic } else { &wrong };
+        let e = window_pairing_handshake(&mut r, &mut w, &hello(&stranger), code, Meant::Over(Transport::Wss), b"exporter", PAIRING_TIME_LIMIT).await.unwrap_err();
+        assert_eq!(e.code(), "no_pairing_code", "{i}: {e}");
+        assert!(core.await.unwrap().is_err(), "{i}");
+    }
+    let (core, window) = attempt(&acceptor, &keys, &WindowKeyPair::generate().unwrap(), &automatic, true).await;
+    assert_eq!(core, Ok(true), "the window on this computer still pairs");
+    assert!(window.unwrap().paired);
+}

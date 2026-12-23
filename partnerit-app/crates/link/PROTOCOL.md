@@ -258,7 +258,8 @@ grouped as `ABCD-EFGH-JKMN-PQRS`; case, dashes and spaces do not matter, and `I`
 An automatic pairing (the local transport, `stdio --pair-for`, `pair --for`) never takes that code: it has its own, kept in
 `pairing_code_automatic` with the same rules, issued on demand and reused while valid. The core checks a proof against
 both codes; a match spends only the code it matched, so a person typing their code into a WSS window and an automatic
-pairing at the same moment both succeed.
+pairing at the same moment both succeed. A proof that arrives over WSS is checked against the person's code alone and does
+not count against the automatic one.
 
 ```
 window -> core   {"type":"hello", …, "pair":{"nonce":"<32 random bytes of the window>"}}
