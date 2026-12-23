@@ -157,6 +157,11 @@ fg_run "${LIM[@]}" npx tsx tests/access-unit.ts
 # Resetting an invitation: the old password, sessions and tokens of the account stop working.
 fg_run "${LIM[@]}" npx tsx tests/invitation-reset-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
+# The request guard and the bound on client-chosen times in the shared models.
+fg_run "${LIM[@]}" npx tsx tests/request-guard-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
+fg_run "${LIM[@]}" npx tsx tests/future-time-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 # Unfinished device registrations: the cap per client address and the global one, in a rolled-back transaction.
 fg_run "${LIM[@]}" npx tsx tests/pending-devices-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))

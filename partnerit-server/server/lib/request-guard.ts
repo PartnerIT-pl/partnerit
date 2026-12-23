@@ -31,11 +31,40 @@ export function forwardedCookies(header: string | null, policy: CookiePolicy): s
   return stripCookies(header, (name) => isTrustCookie(name) || (policy.authorizationLogin && isSessionCookie(name)))
 }
 
+const KEY = 'oauth_query'
+
+/** Decodes `%XX` sequences that are valid and leaves the rest as it is (unlike decodeURIComponent, which throws on one bad sequence). */
+const percentDecoded = (text: string) => text.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+/** Decodes the `\uXXXX` and `\xXX` escapes of a JSON (or JavaScript-like) text, also the invalid ones a lenient parser might accept. */
+const escapesDecoded = (text: string) =>
+  text.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))).replace(/\\x([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+
+/** Whether any key of a parsed JSON value, at any depth, is the key. */
+function hasKey(value: unknown, depth = 0): boolean {
+  if (depth > 32 || typeof value !== 'object' || value === null) return false
+  if (Array.isArray(value)) return value.some((entry) => hasKey(entry, depth + 1))
+  return Object.entries(value).some(([name, entry]) => name === KEY || hasKey(entry, depth + 1))
+}
+
 /**
- * True when a request body names an `oauth_query` in any encoding (the login page sends it as JSON while an
+ * True when a request body names an `oauth_query` in any spelling (the login page sends it as JSON while an
  * authorization is pending; the library reads it from the body only, but a form-encoded body must not be a way round).
- * A false positive only costs that one request its browser session cookie.
+ * The key is looked for after the body's escapes are decoded (`\u005f` in JSON, `%5F` in a form, both layered a few
+ * times), after parsing it as JSON, and after parsing it as a form, so a spelling that a parser reads as the key is
+ * found whichever parser reads it. A false positive only costs that one request its browser session cookie.
  */
 export function carriesOauthQuery(text: string): boolean {
-  return text.includes('oauth_query')
+  let variant = text
+  for (let round = 0; round < 4; round++) {
+    if (variant.includes(KEY)) return true
+    variant = percentDecoded(escapesDecoded(variant.replace(/\+/g, ' ')))
+  }
+  if (variant.includes(KEY)) return true
+  try {
+    if (hasKey(JSON.parse(text))) return true
+  } catch {
+    // not JSON: the checks above cover a form
+  }
+  for (const [name] of new URLSearchParams(text)) if (name.trim() === KEY) return true
+  return false
 }
