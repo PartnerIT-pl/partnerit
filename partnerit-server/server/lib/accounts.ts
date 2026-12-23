@@ -1,5 +1,10 @@
 // Account operations shared by the administrator script, the administration routes and the test seeder.
 import { randomBytes } from 'node:crypto'
+import { and, eq, isNull, sql } from 'drizzle-orm'
+import { account, oauthAccessToken, session, twoFactor, user } from '../db/schema'
+import type { Db } from './db'
+import { withdrawOpenCodes } from './delegation-records'
+import { revokeRefreshTokens } from './revocation'
 import { invitationSink, type Auth } from './auth'
 import { INVITATION_SECONDS, ROLES, type Role } from './constants'
 
@@ -20,6 +25,26 @@ export async function createUserForInvitation(auth: Auth, headers: Headers, inpu
     body: { email: input.email, name: input.name, password: placeholderPassword, role: input.roles as never },
   })
   return created.user
+}
+
+/**
+ * Closes everything the account's old credentials opened, so that only the invitation can open it again: the stored
+ * password is replaced by a random one that nobody sees (the invitation sets the new one), TOTP is switched off, and
+ * browser sessions, refresh tokens, access-token rows and open delegation codes are ended. Without the replaced
+ * password, switching TOTP off would leave the account open to the old password alone.
+ */
+export async function closeAccountForInvitation(auth: Auth, db: Db, userId: string): Promise<void> {
+  const ctx = await auth.$context
+  const placeholder = await ctx.password.hash(randomBytes(32).toString('base64url'))
+  await db.transaction(async (tx) => {
+    await tx.update(account).set({ password: placeholder }).where(and(eq(account.userId, userId), eq(account.providerId, 'credential')))
+    await tx.delete(session).where(eq(session.userId, userId))
+    await tx.delete(twoFactor).where(eq(twoFactor.userId, userId))
+    await tx.update(user).set({ twoFactorEnabled: false }).where(eq(user.id, userId))
+    await tx.update(oauthAccessToken).set({ revoked: sql`now()` }).where(and(eq(oauthAccessToken.userId, userId), isNull(oauthAccessToken.revoked)))
+  })
+  await revokeRefreshTokens(db, { userId })
+  await withdrawOpenCodes(db, { userId })
 }
 
 /** Issues a one-time link that lets the user choose a password and enrol TOTP. */
