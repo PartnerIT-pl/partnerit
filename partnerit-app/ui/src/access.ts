@@ -22,6 +22,7 @@ import { cores } from './cores'
 import { hostRow, isHost, kb } from './kb'
 import type { HostRow } from './kb-api'
 import { hostName } from './registry'
+import type { WayDraft } from './web-ways'
 
 export type Protocol = 'ssh' | 'rdp' | 'vnc' | 'web'
 export const PROTOCOLS: readonly Protocol[] = ['ssh', 'rdp', 'vnc', 'web']
@@ -75,6 +76,13 @@ export interface AccessEntry {
   account: string | null
   domain: string | null
   via: string | null
+  /** A web panel inside a cluster or a cloud account (on its record, job-kps7 to job-jh8v): what the core forwards to,
+   *  `<namespace>/service/<name>:<port>`, `<instance>[/<host>]:<port>`, `<zone>/<instance>:<port>` or
+   *  `<bastion group>/<bastion>/<VM group>/<VM>:<port>` (web-ways.ts `wayOfEntry`). Absent when there is none. */
+  kubernetes?: string | null
+  aws_ssm?: string | null
+  gcp_iap?: string | null
+  azure_bastion?: string | null
   reached_from: string[]
   last_used: string | null
   retired: boolean
@@ -497,6 +505,8 @@ export interface ConnectDraft {
   core: string | null
   /** Only of the dialog for a typed address. */
   protocol?: Protocol
+  /** How the web panel is reached (web-ways.ts); also of the dialog for a recorded host. */
+  web?: WayDraft
   address?: string
   via?: string
   url?: string

@@ -14,7 +14,7 @@ import { kb } from '../kb'
 import { openKbDialog } from '../kb-dialogs'
 import { kbErrorText, when } from '../kb-text'
 import { app } from '../state'
-import { checkTarget, loginCommand, meaningOf, targets, unlinkWay, WAY_ICON, WAY_TONE, wayHint } from '../targets'
+import { checkTarget, cloudName, loginCommand, meaningOf, providerOf, targets, unlinkWay, WAY_ICON, WAY_TONE, wayHint } from '../targets'
 import type { TargetRow, Way } from '../targets-api'
 import CopyCommand from './ui/CopyCommand.vue'
 import Icon from './ui/Icon.vue'
@@ -24,6 +24,11 @@ import StatusBadge from './ui/StatusBadge.vue'
 const props = defineProps<{ target: TargetRow }>()
 const { t, te } = useI18n()
 const of = computed(() => (props.target.kind === 'cluster' ? 'cluster' : 'account'))
+/** A cloud account's provider (AWS, Azure, Google Cloud): whom a check contacts and what its login is called. */
+const provider = computed(() => (props.target.kind === 'cluster' ? null : providerOf(props.target)))
+const cloud = computed(() => ({ cloud: cloudName(t, provider.value) }))
+/** What a way is: a context of kubectl, a profile of AWS, a subscription of Azure, a project of Google Cloud. */
+const wayWord = (w: { context: string | null }) => t(w.context ? 'targets.way.context' : provider.value === 'azure' ? 'targets.way.subscription' : provider.value === 'gcp' ? 'targets.way.project' : 'targets.way.profile')
 const checking = computed(() => targets.contacting?.record === props.target.record_id && targets.contacting.what === 'check')
 const nameOf = (w: { context: string | null; profile: string | null; binding?: string }) => w.context ?? w.profile ?? w.binding ?? ''
 /** The core's name, when this window has more than one: a login is done on the computer of that core. */
@@ -70,15 +75,15 @@ const gone = (w: { binding: string; context: string | null; profile: string | nu
         <Icon name="refresh" />{{ t(checking ? 'targets.ways.checking' : 'targets.ways.check') }}
       </button>
     </div>
-    <p v-if="target.ways.length" id="target-ways-hint" class="field-hint" data-testid="target-ways-hint">{{ t(target.collection_disabled ? `targets.collect.off.${of}` : `targets.ways.hint.${of}`) }}</p>
-    <p v-else-if="target.other_cores.length" class="field-hint" data-testid="target-ways-elsewhere">{{ t(`targets.ways.elsewhere.${of}`) }}</p>
-    <p v-else class="field-hint" data-testid="target-ways-none">{{ t(`targets.ways.none.${of}`) }}</p>
+    <p v-if="target.ways.length" id="target-ways-hint" class="field-hint" data-testid="target-ways-hint">{{ t(target.collection_disabled ? `targets.collect.off.${of}` : `targets.ways.hint.${of}`, cloud) }}</p>
+    <p v-else-if="target.other_cores.length" class="field-hint" data-testid="target-ways-elsewhere">{{ t(`targets.ways.elsewhere.${of}`, cloud) }}</p>
+    <p v-else class="field-hint" data-testid="target-ways-none">{{ t(`targets.ways.none.${of}`, cloud) }}</p>
 
     <ul v-if="target.ways.length || target.gone_ways.length" class="kb-placement-list">
       <li v-for="w in target.ways" :key="w.binding" class="access-entry" data-testid="target-way" :data-binding="w.binding" :data-state="w.state ?? ''" :data-meaning="w.meaning">
         <div class="access-main">
           <p class="access-line">
-            <span class="access-protocol">{{ t(w.context ? 'targets.way.context' : 'targets.way.profile') }}</span>
+            <span class="access-protocol">{{ wayWord(w) }}</span>
             <code class="access-target">{{ nameOf(w) }}</code>
             <StatusBadge :tone="WAY_TONE[w.meaning]" :icon="WAY_ICON[w.meaning]" data-testid="target-way-state">{{ t(`targets.way.state.${w.meaning}`) }}</StatusBadge>
           </p>
@@ -90,10 +95,10 @@ const gone = (w: { binding: string; context: string | null; profile: string | nu
             <span><code>{{ w.config }}</code></span>
             <span data-testid="target-way-checked">{{ w.verified_at ? t('targets.way.checked', { time: when(w.verified_at) }) : t('targets.way.notChecked') }}</span>
           </p>
-          <template v-if="wayHint(t, w)">
-            <p class="target-way-hint" data-testid="target-way-hint">{{ wayHint(t, w) }}</p>
+          <template v-if="wayHint(t, w, provider)">
+            <p class="target-way-hint" data-testid="target-way-hint">{{ wayHint(t, w, provider) }}</p>
             <template v-if="w.meaning === 'needs_login' || w.meaning === 'needs_person'">
-              <CopyCommand :command="loginCommand(w)" testid="target-login-command" />
+              <CopyCommand :command="loginCommand(w, provider)" testid="target-login-command" />
               <p class="access-meta">{{ coreName ? t('targets.way.runThere', { core: coreName }) : t('targets.way.run') }}</p>
             </template>
           </template>
@@ -106,7 +111,7 @@ const gone = (w: { binding: string; context: string | null; profile: string | nu
       <li v-for="w in target.gone_ways" :key="w.binding" class="access-entry" data-testid="target-way-gone" :data-binding="w.binding">
         <div class="access-main">
           <p class="access-line">
-            <span class="access-protocol">{{ t(w.context ? 'targets.way.context' : 'targets.way.profile') }}</span>
+            <span class="access-protocol">{{ wayWord(w) }}</span>
             <code class="access-target">{{ nameOf(w) }}</code>
             <StatusBadge icon="clock">{{ t('targets.way.gone') }}</StatusBadge>
           </p>
@@ -126,7 +131,7 @@ const gone = (w: { binding: string; context: string | null; profile: string | nu
               <StatusBadge :tone="WAY_TONE[w.meaning]" :icon="WAY_ICON[w.meaning]">{{ t(`targets.way.state.${w.meaning}`) }}</StatusBadge>
             </p>
             <p class="access-meta">
-              <span>{{ t(w.context ? 'targets.way.context' : 'targets.way.profile') }} <code>{{ nameOf(w) }}</code></span>
+              <span>{{ wayWord(w) }} <code>{{ nameOf(w) }}</code></span>
               <span v-if="w.verified_at">{{ t('targets.way.checked', { time: when(w.verified_at) }) }}</span>
             </p>
           </div>

@@ -406,6 +406,16 @@ const SESSION_RECORDS: Record<number, { kind: string; data: Record<string, unkno
   151: { kind: 'ssh_forward_failed', data: { session: 'ai-fwd-db-01', target: 'demo-admin@db-01.example.test', port: 2222, remote: 'localhost:5432', reason: 'forward_failed', last_line: 'cannot listen to port: 5432' }, server: 'db-01.example.test:2222', key: 'ssh-0000000000a3', hostId: SERVERS[1].hostId },
   152: { kind: 'session_handover_requested', data: { session: 'user-web-shop', protocol: 'web', purpose: 'check the order page', share_lines_asked: 0 }, server: 'shop.example.test', key: 'web-0000000000b2' },
   154: { kind: 'approval_redeem_refused', data: { approval_id: 'apr-demo-0007', reason: 'session_changed' }, server: 'web-01.example.test', key: 'ssh-0000000000a1', hostId: SERVERS[0].hostId },
+  // The tunnels of a person's web panels the core runs (job-kps7, job-m9st, job-3ie8, job-jh8v), with the data of
+  // crates/kb-tools/src/{kube,ssm,iap,bastion}_forward.rs; fake names and ids. One session key, so auditset=tunnel shows them.
+  126: { kind: 'kube_forward_opened', data: { session: 'user-web-grafana', context: 'prod-eu', command: 'kubectl --context prod-eu -n monitoring port-forward service/grafana 41873:3000', local_port: 41873 }, server: 'prod-eu', key: 'web-0000000000d1' },
+  127: { kind: 'kube_forward_restarted', data: { session: 'user-web-grafana', context: 'prod-eu', reason: 'exited', restarts: 1 }, server: 'prod-eu', key: 'web-0000000000d1' },
+  128: { kind: 'kube_forward_closed', data: { session: 'user-web-grafana', context: 'prod-eu', reason: 'session ended', restarts: 1 }, server: 'prod-eu', key: 'web-0000000000d1' },
+  129: { kind: 'ssm_forward_failed', data: { session: 'user-web-admin', profile: 'shop-sso', command: 'aws --profile shop-sso ssm start-session --target i-0123456789abcdef0', reason: 'login_expired' }, server: 'shop-sso', key: 'web-0000000000d1' },
+  130: { kind: 'iap_forward_opened', data: { session: 'user-web-admin-vm', project: 'demo-lab-123', command: 'gcloud --project demo-lab-123 compute start-iap-tunnel admin-vm 8080 --zone europe-central2-a', local_port: 41874 }, server: 'demo-lab-123', key: 'web-0000000000d1' },
+  131: { kind: 'iap_forward_closed', data: { session: 'user-web-admin-vm', project: 'demo-lab-123', reason: 'restarts_exhausted', restarts: 3 }, server: 'demo-lab-123', key: 'web-0000000000d1' },
+  132: { kind: 'bastion_forward_failed', data: { session: 'user-web-shop-vm', subscription: '00000000-0000-4000-8000-0000000000a1', command: 'az network bastion tunnel --name shop-bastion --resource-group shop-net-rg', reason: 'tool_missing' }, server: '00000000-0000-4000-8000-0000000000a1', key: 'web-0000000000d1' },
+  133: { kind: 'bastion_forward_opened', data: { session: 'user-web-shop-vm', subscription: '00000000-0000-4000-8000-0000000000a1', command: 'az network bastion tunnel --name shop-bastion --resource-group shop-net-rg', local_port: 41875 }, server: '00000000-0000-4000-8000-0000000000a1', key: 'web-0000000000d1' },
   156: { kind: 'clipboard_blocked', data: { session: 'user-win-01', direction: 'to_session', category: 'secret', rule: 'text.secret.aws.secret-access-key', length: 20 }, server: 'win-01.example.test', key: 'rdp-0000000000c2' },
 }
 

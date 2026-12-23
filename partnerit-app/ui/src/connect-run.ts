@@ -13,6 +13,7 @@ import { announce, notify } from './notify'
 import { showView } from './panels'
 import { personApi, type RdpOpen, type SshOpen, type VncOpen, type WebOpen } from './person-sessions'
 import { errorText } from './text'
+import { wayProblem, type RowTunnel } from './web-ways'
 import { openDesktopTab, openPersonTerminal } from './workspace'
 
 export type ConnectRequest = {
@@ -21,6 +22,8 @@ export type ConnectRequest = {
   /** The address as it goes out, shown while the attempt runs. */
   target: string
   core: string | null
+  /** A web panel's tunnel, said while the attempt runs (web-ways.ts). */
+  tunnel?: RowTunnel | null
 } & ({ kind: 'ssh'; open: SshOpen } | { kind: 'rdp'; open: RdpOpen } | { kind: 'vnc'; open: VncOpen } | { kind: 'web'; open: WebOpen })
 
 /** Gives the form's field the keyboard and, in a small window, scrolls so that the error above it can be read whole. */
@@ -38,6 +41,8 @@ export function focusWithProblem(selector: string): void {
 export function useConnectRun(dialog: { close: () => void; back: () => () => void; returned: () => void }) {
   const { t, te } = useI18n()
   const problem = ref<string | null>(null)
+  /** A command the person runs in their own terminal to fix the problem (a login that expired), shown to copy. */
+  const problemCommand = ref<string | null>(null)
   const request = shallowRef<ConnectRequest | null>(null)
   const attempt = ref<ConnectAttempt | null>(null)
   /** Cancel could not be delivered: the attempt goes on. */
@@ -66,6 +71,7 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
 
   async function run(r: ConnectRequest): Promise<void> {
     problem.value = null
+    problemCommand.value = null
     if (r.kind === 'ssh') {
       openPersonTerminal(r.open, r.host, r.core, dialog.back())
       showView(null)
@@ -83,7 +89,12 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
     } catch (e) {
       const err = asApiError(e)
       const kind = (err.data as { kind?: string } | undefined)?.kind
-      if (kind !== 'cancelled' && !a.cancelling && !a.declined) problem.value = errorText(t, te, err)
+      if (kind !== 'cancelled' && !a.cancelling && !a.declined) {
+        // A web panel's tunnel failed: words for the way the person chose (web-ways.ts), else the error's own.
+        const way = r.kind === 'web' ? wayProblem(t, te, err, r.tunnel ?? null, r.open) : null
+        problem.value = way?.text ?? errorText(t, te, err)
+        problemCommand.value = way?.command ?? null
+      }
     } finally {
       endAttempt(a)
     }
@@ -133,5 +144,5 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
     if (again) void nextTick(again)
   }
 
-  return { problem, request, attempt, stuck, run, stop, dismiss, dismissed }
+  return { problem, problemCommand, request, attempt, stuck, run, stop, dismiss, dismissed }
 }

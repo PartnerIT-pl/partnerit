@@ -9,8 +9,9 @@
 //     then the existing desktop view (`rdp_view_open`); the certificate and password questions come as for agents
 //   - `user_vnc_open {hostId?, entry?, address?, port?, display?, via?, account?, label?}` →
 //     `{session, target, route, encrypted, serverName, width, height, security, notes}` (job-w646.5), then `vnc_view_open`
-//   - `user_web_open {hostId?, entry?, url?, label?}` → `{session, url, placement, external}` (job-w646.6, landed),
-//     then the existing web view on `session`
+//   - `user_web_open {hostId?, entry?, url?, label?, via?, viaTo?, kubernetes?, awsSsm?, gcpIap?, azureBastion?}` →
+//     `{session, url, placement, external}` (job-w646.6; the tunnels since job-vygv to job-jh8v, web-ways.ts), then the
+//     existing web view on `session`
 //   - `web_open_external {hostId?, entry?, url?}` → `{url}` (refused by a core that is not this computer's; the core
 //     records it), then the window's own `open_in_system_browser {url}`, which hands the address to the person's browser
 //   - the four open commands also take `attempt`, the page's identifier of the attempt, and `user_open_cancel {attempt}` →
@@ -111,6 +112,14 @@ export interface WebOpen {
   entry?: string
   url?: string
   label?: string
+  /** How the panel is reached when not directly (web-ways.ts; job-vygv, job-kps7, job-m9st, job-3ie8, job-jh8v): one of
+   *  these at most. Without one, a recorded entry's own way applies. */
+  via?: string
+  viaTo?: string
+  kubernetes?: { context?: string; namespace: string; service?: string; pod?: string; port: number }
+  awsSsm?: { profile?: string; target: string; port: number; remoteHost?: string }
+  gcpIap?: { project?: string; zone: string; instance: string; port: number }
+  azureBastion?: { subscription?: string; bastion: string; resourceGroup: string; target: string; port: number }
 }
 export interface WebOpened {
   session: string

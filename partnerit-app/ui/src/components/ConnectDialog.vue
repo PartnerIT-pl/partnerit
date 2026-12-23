@@ -16,6 +16,10 @@
 // of the form, with Cancel (ConnectProgress.vue), and a failed or cancelled one comes back to the form as it was.
 // A host with no way in recorded offers what the ways-in list offers: Add, Check the default ports, Ask an agent; with
 // more than one core linked, also the core the probe runs through (job-w646.18; default: the core that lists the host).
+// A web panel says how it is reached (WebWayFields.vue, job-2ona): the entry's own way is chosen first (directly, through an
+// SSH host, or, on a cluster's or a cloud account's record, through the core's forward); the person may choose another for
+// this connection. An unchanged way sends only the entry, so the core applies the record's binding itself. A cluster's or an
+// account's own ways (its contexts and profiles, protocols k8s and cloud) are not ways to connect and are not listed.
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
@@ -43,6 +47,10 @@ import {
 import { day, entrySource, protocolName } from '../access-text'
 import { asApiError, shownCore, type CoreRow } from '../api'
 import { focusWithProblem, useConnectRun } from '../connect-run'
+import { isTarget, targetRow } from '../targets'
+import { argsTunnel, BINDING, emptyWay, entryTunnel, readWay, sameWay, tunnelLine, wayOfEntry, type WayDraft, type WayField } from '../web-ways'
+import WebWayFields from './WebWayFields.vue'
+import CopyCommand from './ui/CopyCommand.vue'
 import { coreLabel, cores } from '../cores'
 import { hostRow } from '../kb'
 import { kbErrorText } from '../kb-text'
@@ -66,7 +74,8 @@ const shown = shownCore()
 const host = computed(() => hostRow(props.hostId))
 const name = computed(() => (host.value ? hostName(host.value) : props.hostId.slice(0, 8)))
 const ways = computed(() => waysOf(props.hostId, shown))
-const entries = computed(() => (ways.value.data?.entries ?? []).filter((e) => !e.retired))
+/** The ways to connect: not the retired ones, and not a cluster's or an account's own contexts and profiles. */
+const entries = computed(() => (ways.value.data?.entries ?? []).filter((e) => !e.retired && ['ssh', 'rdp', 'vnc', 'web'].includes(e.protocol)))
 const fallback = computed(() => hostPart(host.value?.address))
 const keyOf = (e: AccessEntry) => `${e.protocol}:${e.id}`
 const ICON: Record<string, IconName> = { ssh: 'terminal', rdp: 'monitor', vnc: 'monitor', web: 'globe' }
@@ -76,7 +85,18 @@ const entry = computed(() => entries.value.find((e) => keyOf(e) === chosen.value
 const account = ref('')
 const port = ref('')
 const domain = ref('')
-const { problem, request, attempt, stuck, run, stop, dismiss, dismissed } = useConnectRun({ close, back, returned })
+const { problem, problemCommand, request, attempt, stuck, run, stop, dismiss, dismissed } = useConnectRun({ close, back, returned })
+/** How the web panel is reached, for this connection; `wayErrors` what is wrong with its fields. */
+const way = ref<WayDraft>(emptyWay())
+const wayErrors = ref<Partial<Record<WayField, string>>>({})
+/** The way the chosen entry records, with the binding of the record when this window knows it (targets.ts). */
+function entryDraft(e: AccessEntry | undefined): WayDraft {
+  if (!e || e.protocol !== 'web') return emptyWay()
+  const d = wayOfEntry(e)
+  const b = d.way === 'direct' || d.way === 'ssh' ? null : BINDING[d.way]
+  const linked = b && targetRow(props.hostId)?.ways.find((w) => (b.field === 'context' ? w.context : w.profile))
+  return b && linked ? { ...d, [b.field]: (b.field === 'context' ? linked.context : linked.profile) ?? '' } : d
+}
 const busy = ref(false)
 /** What is wrong with a field, said under it once the person presses Connect; gone as they type. */
 const errors = ref<{ account?: string; port?: string }>({})
@@ -101,9 +121,12 @@ watch(
     // The way back from an attempt: the fields as the person left them, the first time their way in is here.
     if (draft && e && keyOf(e) === props.entry) {
       ;({ account: account.value, port: port.value, domain: domain.value } = draft)
+      way.value = draft.web ?? entryDraft(e)
       draft = undefined
       return
     }
+    way.value = entryDraft(e)
+    wayErrors.value = {}
     account.value = e?.account ?? ''
     port.value = e ? String(e.port ?? (e.display !== null ? e.display : '')) : ''
     domain.value = e?.domain ?? ''
@@ -149,6 +172,8 @@ const core = ref<string | null>(props.draft?.core ?? null)
 watch(defaultCore, (d) => (core.value ??= d), { immediate: true })
 const coreRowOf = (id: string | null) => choices.value.find((c) => c.row.id === id)?.row
 const isLocal = computed(() => coreRowOf(core.value)?.transport === 'local')
+/** The record the core takes an empty binding from: this host, when it is a cluster or an account and the core lists it. */
+const bound = computed(() => (core.value === shown && isTarget(host.value) ? name.value : null))
 
 // ---- what the chosen entry needs
 
@@ -186,7 +211,8 @@ async function connect(external = false): Promise<void> {
     account: (e.protocol === 'ssh' || e.protocol === 'rdp') && !account.value.trim() ? t('connect.dialog.accountNeeded') : undefined,
     port: e.protocol !== 'web' && Number.isNaN(p) ? t('connect.dialog.portInvalid') : undefined,
   }
-  if (errors.value.account || errors.value.port) {
+  wayErrors.value = e.protocol === 'web' && e.url ? readWay(t, way.value, e.url, Boolean(bound.value)).errors : {}
+  if (errors.value.account || errors.value.port || Object.keys(wayErrors.value).length) {
     requestAnimationFrame(() => document.querySelector<HTMLElement>('.connect-dialog [aria-invalid=true]')?.focus())
     return
   }
@@ -218,7 +244,12 @@ async function connect(external = false): Promise<void> {
   const acc = account.value.trim() || null
   const to = { host: name.value, core: via }
   if (e.protocol === 'web') {
-    if (e.url) await run({ ...to, kind: 'web', target: e.url, open: hostId ? named : { url: e.url, label: named.label } })
+    if (!e.url) return
+    // The entry's own way through the core that lists it: the entry alone, and the core applies the record's binding.
+    // Another way, or another core: the address and the way as the fields say.
+    const same = hostId && sameWay(way.value, entryDraft(e))
+    const args = readWay(t, way.value, e.url, Boolean(bound.value)).args ?? {}
+    await run({ ...to, kind: 'web', target: e.url, tunnel: same ? entryTunnel(e) : argsTunnel(args), open: same ? named : { ...(hostId ? { hostId } : {}), url: e.url, label: named.label, ...args } })
     return
   }
   const byDisplay = e.protocol === 'vnc' && e.display !== null && e.port === null
@@ -238,7 +269,7 @@ function returned(): void {
 function back(): () => void {
   const { hostId } = props
   const key = chosen.value
-  const draft = { account: account.value, port: port.value, domain: domain.value, core: core.value }
+  const draft = { account: account.value, port: port.value, domain: domain.value, core: core.value, web: way.value }
   return () => openConnect(hostId, key, draft)
 }
 
@@ -291,7 +322,10 @@ function ask(): void {
         <h2 id="connect-title">{{ t('connect.dialog.title', { host: name }) }}</h2>
       </div>
       <!-- Above what the keyboard returns to, so both are in view in a small window. -->
-      <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="connect-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
+      <div v-if="problem" class="message" data-tone="danger" role="alert" data-testid="connect-problem">
+        <Icon name="alert" />
+        <div class="stack"><p>{{ problem }}</p><template v-if="problemCommand"><CopyCommand :command="problemCommand" testid="connect-problem-command" /><p>{{ t('web.way.problem.runYourself') }}</p></template></div>
+      </div>
       <LoadingState v-if="ways.loading && !ways.data" :label="t('common.loading')" :text="t('common.loading')" />
       <p v-else-if="ways.problem" class="message" data-tone="danger" data-testid="connect-load-problem"><Icon name="alert" /><span>{{ kbErrorText(t, te, ways.problem) }}</span></p>
 
@@ -318,6 +352,7 @@ function ask(): void {
             <span class="muted choice-detail">
               {{ entrySource(t, te, e) }}<template v-if="e.account"> · {{ t('connect.list.account', { account: e.account }) }}</template>
             </span>
+            <span v-if="entryTunnel(e)" class="muted choice-detail" data-testid="connect-way-tunnel">{{ tunnelLine(t, entryTunnel(e)!) }}</span>
             <span v-if="e.needs_confirmation || e.conflict || e.outdated || e.last_check?.status === 'no_answer'" class="access-marks">
               <StatusBadge v-if="e.needs_confirmation" tone="warning" icon="question">{{ t('connect.mark.confirm') }}</StatusBadge>
               <StatusBadge v-if="e.conflict" tone="warning" icon="alert">{{ t('connect.mark.conflict') }}</StatusBadge>
@@ -370,6 +405,7 @@ function ask(): void {
         <template v-if="entry.protocol === 'web'">
           <p class="connect-url"><span class="muted">{{ t('connect.field.url') }}</span> <code data-testid="connect-url">{{ entry.url }}</code></p>
           <p class="field-hint">{{ isLocal ? t('connect.dialog.webLocal') : t('connect.dialog.webCore') }}</p>
+          <WebWayFields v-model="way" :url="entry.url ?? ''" :errors="wayErrors" :bound="bound" :core="core" @edited="(f) => f !== 'way' && delete wayErrors[f]" />
         </template>
         <div v-else class="field-row">
           <FormField v-if="entry.protocol !== 'vnc'" id="connect-account" :label="t('connect.field.account')" :hint="t('connect.dialog.accountHint')" :error="errors.account" error-testid="connect-account-error">

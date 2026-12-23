@@ -5,6 +5,8 @@
 // what they typed. It says that nothing is recorded yet: the core records the host only after the login (or the
 // connection) has succeeded. An address pasted with its port or account (`admin@10.0.0.5:2222`) is taken apart when the
 // person leaves the field. No password is asked here. The attempt runs as in ConnectDialog.vue (connect-run.ts).
+// A web panel also says how it is reached (WebWayFields.vue, job-2ona): directly by default, or through a tunnel the core
+// opens; a dialog opened from a cluster's or a cloud account's page starts with that way and its binding chosen.
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { addressText, checkCores, connectUi, DEFAULT_PORT, hostAt, openConnectAddress, PROTOCOLS, typedAddress, type ConnectDraft, type Protocol, type TypedAddress } from '../access'
@@ -14,7 +16,10 @@ import { focusWithProblem, useConnectRun } from '../connect-run'
 import { coreLabel } from '../cores'
 import { hostName } from '../registry'
 import { questionCovers } from '../ssh-questions'
+import { argsTunnel, emptyWay, readWay, type WayDraft, type WayField } from '../web-ways'
 import ConnectProgress from './ConnectProgress.vue'
+import WebWayFields from './WebWayFields.vue'
+import CopyCommand from './ui/CopyCommand.vue'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -30,16 +35,19 @@ const account = ref(from?.account ?? props.typed.account ?? '')
 const domain = ref(from?.domain ?? '')
 const via = ref(from?.via ?? '')
 const url = ref(from?.url ?? props.typed.url ?? '')
+const way = ref<WayDraft>(from?.web ?? emptyWay())
+const wayErrors = ref<Partial<Record<WayField, string>>>({})
 type Field = 'address' | 'port' | 'account' | 'via' | 'url'
 const errors = ref<Partial<Record<Field, string>>>({})
 
-const { problem, request, attempt, stuck, run, stop, dismiss, dismissed } = useConnectRun({ close, back, returned })
+const { problem, problemCommand, request, attempt, stuck, run, stop, dismiss, dismissed } = useConnectRun({ close, back, returned })
 
 // The web panel's URL starts from the address typed; the person adds the path.
 watch(
   protocol,
   (p) => {
     errors.value = {}
+    wayErrors.value = {}
     problem.value = null
     if (p === 'web' && !url.value && address.value.trim()) url.value = `https://${addressText(address.value.trim(), Number(port.value) || null)}/`
   },
@@ -72,6 +80,7 @@ function check(): number | null {
   const n = port.value.trim() ? Number(port.value) : null
   if (protocol.value === 'web') {
     if (typedAddress(url.value)?.protocol !== 'web') e.url = t('connect.entry.urlInvalid')
+    wayErrors.value = readWay(t, way.value, url.value, false).errors
   } else {
     const a = typedAddress(address.value)
     if (!a || a.url) e.address = t('connect.entry.addressNeeded')
@@ -87,13 +96,16 @@ async function connect(): Promise<void> {
   if (attempt.value) return
   split()
   const typed = check()
-  if (Object.keys(errors.value).length) {
+  if (Object.keys(errors.value).length || (protocol.value === 'web' && Object.keys(wayErrors.value).length)) {
     requestAnimationFrame(() => document.querySelector<HTMLElement>('.connect-dialog [aria-invalid=true]')?.focus())
     return
   }
   const to = { host: machine.value, core: core.value }
   const p = protocol.value
-  if (p === 'web') return run({ ...to, kind: 'web', target: url.value.trim(), open: { url: url.value.trim() } })
+  if (p === 'web') {
+    const args = readWay(t, way.value, url.value, false).args ?? {}
+    return run({ ...to, kind: 'web', target: url.value.trim(), tunnel: argsTunnel(args), open: { url: url.value.trim(), ...args } })
+  }
   const at = { address: address.value.trim(), port: typed ?? DEFAULT_PORT[p] }
   const target = addressText(at.address, at.port)
   const acc = account.value.trim() || null
@@ -104,12 +116,12 @@ async function connect(): Promise<void> {
 
 /** The form is back after an attempt: the keyboard goes to the address, the likeliest thing to correct. */
 function returned(): void {
-  void nextTick(() => focusWithProblem('[data-testid=connect-address], [data-testid=connect-url-field]'))
+  void nextTick(() => focusWithProblem(protocol.value === 'web' && way.value.way !== 'direct' ? '[data-testid=web-way-choice] input:checked' : '[data-testid=connect-address], [data-testid=connect-url-field]'))
 }
 /** Opens this dialog again as it is now. */
 function back(): () => void {
   const typed = props.typed
-  const draft: ConnectDraft = { protocol: protocol.value, address: address.value, port: port.value, account: account.value, domain: domain.value, via: via.value, url: url.value, core: core.value }
+  const draft: ConnectDraft = { protocol: protocol.value, address: address.value, port: port.value, account: account.value, domain: domain.value, via: via.value, url: url.value, core: core.value, web: way.value }
   return () => openConnectAddress(typed, draft)
 }
 function close(): void {
@@ -139,13 +151,17 @@ function close(): void {
           </label>
         </fieldset>
         <!-- Above the field the keyboard returns to, so both are in view in a small window. -->
-        <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="connect-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
+        <div v-if="problem" class="message" data-tone="danger" role="alert" data-testid="connect-problem">
+          <Icon name="alert" />
+          <div class="stack"><p>{{ problem }}</p><template v-if="problemCommand"><CopyCommand :command="problemCommand" testid="connect-problem-command" /><p>{{ t('web.way.problem.runYourself') }}</p></template></div>
+        </div>
         <div class="connect-fields" data-testid="connect-fields" :data-protocol="protocol">
           <FormField v-if="protocol === 'web'" id="connect-url-field" :label="t('connect.field.url')" :hint="t('connect.entry.urlHint')" :error="errors.url">
             <template #default="{ describedby, invalid }">
               <input id="connect-url-field" v-model="url" class="input" type="url" name="url" required autocomplete="off" spellcheck="false" placeholder="https://" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="connect-url-field" @input="delete errors.url" />
             </template>
           </FormField>
+          <WebWayFields v-if="protocol === 'web'" v-model="way" :url="url" :errors="wayErrors" :bound="null" :core="core" @edited="(f) => f !== 'way' && delete wayErrors[f]" />
           <div v-else class="field-row">
             <FormField id="connect-address" :label="t('connect.field.address')" :hint="t('connect.entry.addressHintNone')" :error="errors.address">
               <template #default="{ describedby, invalid }">

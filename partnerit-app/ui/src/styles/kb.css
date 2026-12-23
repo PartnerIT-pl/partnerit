@@ -1597,6 +1597,25 @@ details.kb-collector-groups > .kb-collectors {
   max-inline-size: 9rem;
 }
 
+/* How a web panel is reached (WebWayFields.vue): the six ways in a wrapping row, as the protocols of a typed address are;
+   the chosen way's fields under them, at the same spacing as the other fields of the dialog. */
+.web-way {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.web-way-choices,
+.web-way-object {
+  flex-flow: row wrap;
+  gap: var(--space-1) var(--space-4);
+}
+
+.web-way-note {
+  margin: 0;
+}
+
 .connect-url {
   display: flex;
   flex-wrap: wrap;

@@ -7,7 +7,7 @@ import { useI18n } from 'vue-i18n'
 import { asApiError } from '../api'
 import { kbErrorText } from '../kb-text'
 import { isStandalone } from '../state'
-import { deleteTarget } from '../targets'
+import { cloudName, deleteTarget, providerOf } from '../targets'
 import { targetsApi, type TargetDeleted, type TargetDeleteInfo, type TargetRow } from '../targets-api'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
@@ -82,7 +82,7 @@ async function remove(): Promise<void> {
             <li><Icon name="book" /><span>{{ t('kb.hostDelete.knowledge', { facts: info.facts, notes: info.notes, ways: info.ways }) }}</span></li>
             <li v-if="info.systems.length"><Icon name="layers" /><span>{{ t('kb.hostDelete.systems', { systems: info.systems.map((s) => s.name).join(', ') }) }}</span></li>
             <li><Icon name="list" /><span>{{ info.issues === null ? t('targets.delete.issuesUnknown') : info.issues ? t('targets.delete.issues', { n: info.issues }) : t('targets.delete.noIssues') }}</span></li>
-            <li data-testid="target-delete-stays"><Icon :name="target.kind === 'cluster' ? 'cluster' : 'cloud'" /><span>{{ t(`targets.delete.stays.${of}`) }}</span></li>
+            <li data-testid="target-delete-stays"><Icon :name="target.kind === 'cluster' ? 'cluster' : 'cloud'" /><span>{{ t(`targets.delete.stays.${of}`, { cloud: cloudName(t, providerOf(target)) }) }}</span></li>
           </ul>
         </div>
       </ScrollArea>

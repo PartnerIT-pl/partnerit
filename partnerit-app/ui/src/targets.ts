@@ -70,7 +70,26 @@ export const inProduction = (row: TargetRow | undefined, systemId: string | null
 export const needsPerson = (row: TargetRow | undefined): Way | undefined => (row?.ways.some((w) => w.meaning === 'usable') ? undefined : row?.ways.find((w) => w.meaning !== 'usable' && w.meaning !== 'not_checked'))
 
 /** Something is there to link, or could be: this core has the programs and their files. */
-export const linkable = () => Boolean(targets.view && (targets.view.kube || targets.view.aws || targets.view.contexts_free.length || targets.view.profiles_free.length || targets.view.problems.length))
+export const linkable = () => Boolean(targets.view && (targets.view.kube || targets.view.aws || targets.view.azure || targets.view.gcp || targets.view.contexts_free.length || targets.view.profiles_free.length || targets.view.problems.length))
+/** This core has a program and the files of at least one kind of record. */
+export const anyTool = () => Boolean(targets.view && (targets.view.kube || targets.view.aws || targets.view.azure || targets.view.gcp))
+
+// ---- the providers of cloud accounts (job-n7uc, job-ip5j): AWS accounts, Azure subscriptions, Google Cloud projects
+
+export type Provider = 'aws' | 'azure' | 'gcp'
+/** The provider of a cloud account; an account the registry does not say it of is an AWS account (the first provider). */
+export const providerOf = (row: Pick<TargetRow, 'provider'> | undefined | null): Provider => row?.provider ?? 'aws'
+/** The program of a provider, as its commands start. */
+export const PROVIDER_TOOL: Record<Provider, string> = { aws: 'aws', azure: 'az', gcp: 'gcloud' }
+/** The record's kind in words: "Kubernetes cluster", "AWS account", "Azure subscription", "Google Cloud project". */
+export function kindText(t: T, kind: string | undefined, provider: Provider | null | undefined = null): string {
+  if (kind === 'cluster') return t('targets.kind.cluster')
+  return t(`targets.kind.${provider ?? 'aws'}`)
+}
+/** The provider's name, for the texts that say whom PartnerIT contacts. */
+export const cloudName = (t: T, provider: Provider | null | undefined) => t(`targets.cloud.${provider ?? 'aws'}`)
+/** The text key's suffix of a record: `cluster`, `account` (AWS), `azure` or `gcp`. */
+export const textOf = (row: Pick<TargetRow, 'kind' | 'provider'>) => (row.kind === 'cluster' ? 'cluster' : row.provider === 'azure' || row.provider === 'gcp' ? row.provider : 'account')
 export const freeCount = () => (targets.view?.contexts_free.length ?? 0) + (targets.view?.profiles_free.length ?? 0)
 
 // ---- scope
@@ -195,20 +214,27 @@ export async function deleteTarget(id: string, confirmName: string): Promise<Tar
 
 // ---- what a state means, in words
 
-/** The command that contacts the record once and so starts its login: the person runs it, PartnerIT does not. */
-export const loginCommand = (way: Way): string => way.login_command ?? `${way.command} ${way.context ? 'version' : 'sts get-caller-identity'}`
+/** The command that contacts the record once and so starts its login: the person runs it, PartnerIT does not. The core
+ *  gives it for an expired login; otherwise it is the provider's own command that reads who is signed in. */
+export function loginCommand(way: Way, provider: Provider | null = null): string {
+  if (way.login_command) return way.login_command
+  if (way.context) return `${way.command} version`
+  if (provider === 'azure') return way.meaning === 'needs_login' ? 'az login' : `az account show --subscription ${way.profile ?? ''}`.trim()
+  if (provider === 'gcp') return way.meaning === 'needs_login' ? 'gcloud auth login' : `gcloud projects describe ${way.profile ?? ''}`.trim()
+  return `${way.command} sts get-caller-identity`
+}
 
 /** What the person does about the state of a way; empty while it works, or before the first check. */
-export function wayHint(t: T, way: Way): string {
+export function wayHint(t: T, way: Way, provider: Provider | null = null): string {
   const of = way.context ? 'cluster' : 'account'
   switch (way.meaning) {
     case 'needs_login':
     case 'needs_person':
       return t(`targets.way.hint.${way.meaning}`)
     case 'not_reached':
-      return t(`targets.way.hint.not_reached.${of}`)
+      return t(`targets.way.hint.not_reached.${of}`, { cloud: cloudName(t, provider) })
     case 'tool_missing':
-      return t('targets.way.hint.tool_missing', { tool: way.context ? 'kubectl' : 'aws' })
+      return t('targets.way.hint.tool_missing', { tool: way.context ? 'kubectl' : PROVIDER_TOOL[provider ?? 'aws'] })
     case 'do_not_use':
       return t(`targets.way.hint.${way.state === 'ambiguous' ? 'ambiguous' : 'moved'}.${of}`)
     case 'failed':

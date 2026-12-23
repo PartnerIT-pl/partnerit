@@ -2604,6 +2604,17 @@
   flex: none;
 }
 
+/* The tunnel the panel is reached through: a quiet word after the address, its whole line in the tooltip. */
+.web-through {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
 /* Read-only while the agents drive: no field border, only the quiet surface, so it reads as a label of the page and
    not as a field waiting for input. */
 .web-address:read-only {
@@ -3726,6 +3737,7 @@
 /* A tunnelled VNC session: protected, so a quiet line with the lock in the text colour, not a warning. The same for a
    web session whose browser runs on this computer: a fact about the session, not a warning. */
 .session-placement > .icon,
+.session-through > .icon,
 .session-protection > .icon {
   color: var(--text-muted);
 }

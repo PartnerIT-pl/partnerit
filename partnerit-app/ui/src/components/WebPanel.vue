@@ -17,7 +17,9 @@
 //     above it when there is no room);
 //   - the agent's request to the user (`tmux_web_ask_user`) that the user chose to do in the page: its words above the
 //     page, "Refuse" next to them, and giving control back is the answer "done";
-//   - the downloads the session keeps on the core, each with "Save to this computer" (WebDownloads.vue).
+//   - the downloads the session keeps on the core, each with "Save to this computer" (WebDownloads.vue);
+//   - the tunnel the panel is reached through (job-2ona, web-ways.ts), after the address: its kind in a word, the whole
+//     line (what it goes through and what it reaches) in the tooltip and in the address's description.
 // The page follows the panel's size: the browser's viewport is set to the stage's size, so the picture is drawn 1:1.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -36,6 +38,7 @@ import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
 import WebDownloads from './WebDownloads.vue'
+import { rowTunnel, tunnelLine } from '../web-ways'
 
 const props = defineProps<{ tab: DesktopTab; active: boolean }>()
 const { t, te } = useI18n()
@@ -51,6 +54,9 @@ const list = ref<HTMLElement | null>(null)
 const prompt = ref<HTMLInputElement | null>(null)
 
 const row = computed(() => sessionOfTab(props.tab))
+/** The tunnel the panel is reached through, and its line in words. */
+const through = computed(() => (row.value ? rowTunnel(row.value) : null))
+const throughText = computed(() => (through.value ? tunnelLine(t, through.value) : ''))
 const page = computed(() => row.value?.web ?? null)
 // A view of a core that is not the active one: the picture goes on, but its session's row (control, end) is that core's,
 // so the bar says where the core is and nothing about control is offered (CoreElsewhere.vue).
@@ -520,13 +526,16 @@ async function giveBack(): Promise<void> {
         autocapitalize="none"
         spellcheck="false"
         :readonly="control !== 'user'"
-        :aria-describedby="control !== 'user' ? `web-address-hint-${tab.key}` : undefined"
+        :aria-describedby="[control !== 'user' && `web-address-hint-${tab.key}`, through && `web-through-${tab.key}`].filter(Boolean).join(' ') || undefined"
         data-testid="web-address"
         :data-editable="control === 'user'"
         @input="editing = true"
         @keydown.escape.prevent.stop="resetAddress()"
       />
       <span :id="`web-address-hint-${tab.key}`" class="visually-hidden">{{ t('web.nav.readonly') }}</span>
+      <span v-if="through" v-tip="throughText" class="web-through" data-testid="web-through" :data-kind="through.kind">
+        <Icon name="tunnel" /><span aria-hidden="true">{{ t(`web.way.short.${through.kind}`) }}</span><span :id="`web-through-${tab.key}`" class="visually-hidden">{{ throughText }}</span>
+      </span>
       <button v-if="control === 'user'" type="submit" class="btn btn-sm" data-testid="web-go"><Icon name="arrowRight" />{{ t('web.nav.go') }}</button>
     </form>
 

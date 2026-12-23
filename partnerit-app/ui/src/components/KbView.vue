@@ -39,7 +39,7 @@ import { hostName, openHostDialog, pruneWaiting, registry, seenAdded, showInKb }
 import { focusActiveTerminal } from '../workspace'
 import { openConnect } from '../access'
 import { chosen, hasWorkspaces, rowById, scope, workspacePath } from '../workspace-scope'
-import { followTargets, linkable, setProduction, targetIcon, targetRow, targets } from '../targets'
+import { followTargets, kindText, linkable, setProduction, targetIcon, targetRow, targets } from '../targets'
 import type { LinkAnswer, TargetDeleted, TargetRow } from '../targets-api'
 import { asApiError } from '../api'
 import AccessList from './AccessList.vue'
@@ -470,7 +470,7 @@ watch(() => kb.unassigned, pruneWaiting)
               <span v-if="selHost.given_name && selHost.machine_name && selHost.given_name !== selHost.machine_name" class="muted">{{ t('kb.host.reports', { name: selHost.machine_name }) }}</span>
             </template>
             <template v-else-if="selOther">
-              <span>{{ t(selOther.kind === 'cluster' ? 'targets.kind.cluster' : 'targets.kind.account') }}</span>
+              <span data-testid="kb-target-kind" :data-provider="selTarget?.provider ?? undefined">{{ selTarget ? kindText(t, selTarget.kind, selTarget.provider) : t(selOther.kind === 'cluster' ? 'targets.kind.cluster' : 'targets.kind.account') }}</span>
               <code v-for="a in selTarget?.addresses ?? (selOther.address ? [selOther.address] : [])" :key="a" class="kb-address">{{ a }}</code>
               <span v-if="selTarget?.account">
                 <span class="muted">{{ t('targets.ident.account') }}</span> <button v-if="hostRow(selTarget.account.record)" type="button" class="btn-link" data-testid="target-account" @click="follow({ kind: 'host', id: selTarget.account.record })">{{ selTarget.account.account }}</button><code v-else>{{ selTarget.account.account }}</code>

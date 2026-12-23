@@ -837,7 +837,8 @@
       "desktop": "Address, system, screen size",
       "desktopTunnel": "Address, system, screen size, tunnel",
       "web": "Address, purpose, tabs",
-      "tunnel": "Address and ends of the tunnel"
+      "tunnel": "Address and ends of the tunnel",
+      "webTunnel": "Address, tunnel, purpose, tabs"
     },
     "takeBack": "Take back from the agent",
     "agentNoTab": "Runs in its core without a tab",
@@ -1049,7 +1050,7 @@
       "kb_cluster_placed": "Cluster added to a system",
       "kb_account_placed": "Account added to a system",
       "kb_scope_extended": "Namespaces of a cluster or regions of an account added to a system",
-      "kb_account_linked": "Account linked to an AWS profile",
+      "kb_account_linked": "Cloud account linked",
       "target_placed": "Cluster or account placed in a system by a person",
       "target_scope_set": "Scope of a cluster or an account in a system changed by a person",
       "target_unplaced": "Cluster or account taken out of a system by a person",
@@ -1125,7 +1126,23 @@
       "hosts_moved": "Hosts moved to another system",
       "host_address_split": "Address made a separate host",
       "app_update_started": "PartnerIT update started",
-      "app_update_failed": "PartnerIT update failed"
+      "app_update_failed": "PartnerIT update failed",
+      "kube_forward_opened": "Kubernetes port forward opened",
+      "kube_forward_failed": "Kubernetes port forward failed",
+      "kube_forward_restarted": "Kubernetes port forward restarted",
+      "kube_forward_closed": "Kubernetes port forward closed",
+      "ssm_forward_opened": "Session Manager port forward opened",
+      "ssm_forward_failed": "Session Manager port forward failed",
+      "ssm_forward_restarted": "Session Manager port forward restarted",
+      "ssm_forward_closed": "Session Manager port forward closed",
+      "iap_forward_opened": "IAP tunnel opened",
+      "iap_forward_failed": "IAP tunnel failed",
+      "iap_forward_restarted": "IAP tunnel restarted",
+      "iap_forward_closed": "IAP tunnel closed",
+      "bastion_forward_opened": "Azure Bastion tunnel opened",
+      "bastion_forward_failed": "Azure Bastion tunnel failed",
+      "bastion_forward_restarted": "Azure Bastion tunnel restarted",
+      "bastion_forward_closed": "Azure Bastion tunnel closed"
     },
     "route": {
       "tool_result": "result of a tool",
@@ -2543,6 +2560,177 @@
         "refused_by_user": "you refused this host earlier in the session",
         "other": "the host is not one of the sites allowed in the session"
       }
+    },
+    "way": {
+      "legend": "How the panel is reached",
+      "name": {
+        "direct": "Directly",
+        "ssh": "Through an SSH host",
+        "kubernetes": "Kubernetes",
+        "aws_ssm": "AWS Session Manager",
+        "gcp_iap": "Google Cloud IAP",
+        "azure_bastion": "Azure Bastion"
+      },
+      "short": {
+        "ssh": "SSH tunnel",
+        "kubernetes": "Kubernetes",
+        "aws_ssm": "Session Manager",
+        "gcp_iap": "IAP",
+        "azure_bastion": "Azure Bastion"
+      },
+      "note": {
+        "ssh": "The core opens an SSH tunnel and the page keeps its real address. If the SSH host needs a password, the window asks for it.",
+        "kubernetes": "The core runs kubectl port-forward with a context linked on its computer. The page keeps its real address.",
+        "aws_ssm": "The core runs a Session Manager port forward with an AWS profile linked on its computer. The page keeps its real address.",
+        "gcp_iap": "The core runs an IAP tunnel with gcloud in a project linked on its computer. The page keeps its real address.",
+        "azure_bastion": "The core runs az network bastion tunnel in a subscription linked on its computer. The Bastion needs native client support. The page keeps its real address."
+      },
+      "field": {
+        "via": "SSH host",
+        "viaTo": "Panel as the SSH host sees it",
+        "context": "Context",
+        "profile": "AWS profile",
+        "project": "Project ID",
+        "subscription": "Subscription ID",
+        "object": "Forward to",
+        "namespace": "Namespace",
+        "service": "Service",
+        "pod": "Pod",
+        "instanceId": "Instance ID",
+        "remoteHost": "Host behind the instance",
+        "zone": "Zone",
+        "instance": "Instance name",
+        "bastionGroup": "Bastion resource group",
+        "bastion": "Bastion name",
+        "vmGroup": "VM resource group",
+        "vm": "VM name",
+        "port": "Port"
+      },
+      "object": {
+        "service": "A service",
+        "pod": "A pod"
+      },
+      "hint": {
+        "via": "Written as account{'@'}host or account{'@'}host:port.",
+        "viaTo": "Empty means the address's own host and port. For a panel on the SSH host itself, for example localhost:8443.",
+        "context": "A kubectl context linked to a cluster on this core.",
+        "contextBound": "Empty means the context linked to {name}.",
+        "profile": "An AWS profile linked to an account on this core.",
+        "profileBound": "Empty means the profile linked to {name}.",
+        "project": "A Google Cloud project linked on this core.",
+        "projectBound": "Empty means the project linked to {name}.",
+        "subscription": "An Azure subscription linked on this core.",
+        "subscriptionBound": "Empty means the subscription linked to {name}.",
+        "instanceId": "It starts with i- or mi-.",
+        "remoteHost": "A load balancer or a database the instance reaches. Empty means the instance itself.",
+        "zone": "For example europe-west1-b.",
+        "vm": "Or paste the VM's whole resource ID.",
+        "port": "Empty means {port}, the address's port.",
+        "portNone": "The panel's port behind the tunnel."
+      },
+      "error": {
+        "viaNeeded": "Enter the SSH host the panel is reached through.",
+        "via": "Write it as account{'@'}host or account{'@'}host:port.",
+        "viaTo": "Write it as host or host:port, without http://.",
+        "portNeeded": "Enter the panel's port.",
+        "contextNeeded": "Enter the context: this connection is not for a cluster that has one linked.",
+        "profileNeeded": "Enter the AWS profile: this connection is not for an account that has one linked.",
+        "projectNeeded": "Enter the project ID: this connection is not for a project that is linked.",
+        "subscriptionNeeded": "Enter the subscription ID: this connection is not for a subscription that is linked.",
+        "subscriptionForVm": "Enter the subscription ID, or paste the VM's whole resource ID.",
+        "namespaceNeeded": "Enter the namespace.",
+        "serviceNeeded": "Enter the service's name.",
+        "podNeeded": "Enter the pod's name.",
+        "name": "“{name}” is not a namespace: use lowercase letters, digits and hyphens.",
+        "instanceIdNeeded": "Enter the instance ID.",
+        "instanceId": "An instance ID starts with i- or mi-, followed by letters and digits.",
+        "zoneNeeded": "Enter the zone.",
+        "instanceNeeded": "Enter the instance's name.",
+        "bastionGroupNeeded": "Enter the Bastion's resource group.",
+        "bastionNeeded": "Enter the Bastion's name.",
+        "vmGroupNeeded": "Enter the VM's resource group, or paste its whole resource ID below.",
+        "vmNeeded": "Enter the VM's name."
+      },
+      "remote": {
+        "ssh": "{target} as the SSH host sees it",
+        "service": "service {name} in {namespace}, port {port}",
+        "pod": "pod {name} in {namespace}, port {port}",
+        "ssm": "instance {instance}, port {port}",
+        "ssmHost": "{host}, port {port}, through instance {instance}",
+        "iap": "instance {instance} in {zone}, port {port}",
+        "bastion": "VM {vm} through {bastion}, port {port}"
+      },
+      "through": {
+        "ssh": "Through SSH host {through}",
+        "kubernetes": "Through Kubernetes, context {through}",
+        "aws_ssm": "Through AWS Session Manager, profile {through}",
+        "gcp_iap": "Through Google Cloud IAP, project {through}",
+        "azure_bastion": "Through Azure Bastion, subscription {through}"
+      },
+      "throughBare": {
+        "ssh": "Through an SSH host",
+        "kubernetes": "Through Kubernetes",
+        "aws_ssm": "Through AWS Session Manager",
+        "gcp_iap": "Through Google Cloud IAP",
+        "azure_bastion": "Through Azure Bastion"
+      },
+      "line": "{how}: {what}",
+      "opening": {
+        "ssh": "Opening the SSH tunnel…",
+        "kubernetes": "Starting kubectl port-forward…",
+        "aws_ssm": "Starting the Session Manager port forward…",
+        "gcp_iap": "Starting the IAP tunnel…",
+        "azure_bastion": "Starting the Azure Bastion tunnel…"
+      },
+      "problem": {
+        "login_expired": {
+          "aws_ssm": "The AWS login of this profile has expired. Log in again in a terminal on the core's computer, then connect again.",
+          "gcp_iap": "The Google Cloud login has expired. Log in again in a terminal on the core's computer, then connect again.",
+          "azure_bastion": "The Azure login has expired. Log in again in a terminal on the core's computer, then connect again.",
+          "any": "The login has expired. Log in again in a terminal on the core's computer, then connect again."
+        },
+        "tool_missing": {
+          "kubernetes": "kubectl is not installed on the core's computer, or not in its PATH. Install it there, then connect again.",
+          "aws_ssm": "The aws CLI is not installed on the core's computer, or not in its PATH. Install it there, then connect again.",
+          "ssmPlugin": "The Session Manager plugin of the aws CLI is missing on the core's computer. Install session-manager-plugin there, then connect again.",
+          "gcp_iap": "gcloud is not installed on the core's computer, or not in its PATH. Install the Google Cloud CLI there, then connect again.",
+          "azure_bastion": "The az CLI is not installed on the core's computer, or not in its PATH. Install it there, then connect again.",
+          "bastionExtension": "The bastion extension of the az CLI is missing on the core's computer. Add it there, then connect again."
+        },
+        "runYourself": "PartnerIT does not run it: run it yourself, in a terminal on the core's computer.",
+        "bad_via": "The SSH host is not written as account{'@'}host or account{'@'}host:port.",
+        "bad_kubernetes": "The forward needs a namespace, one service or pod, and its port. A panel is reached one way only.",
+        "bad_aws_ssm": "The Session Manager forward needs an instance ID and a port. A panel is reached one way only.",
+        "bad_gcp_iap": "The IAP tunnel needs a zone, an instance name and a port. A panel is reached one way only.",
+        "bad_azure_bastion": "The Bastion tunnel needs the Bastion's name and resource group, the VM and a port. A panel is reached one way only.",
+        "no_context": "No context of this core is linked to this cluster. Enter one, or link one in Systems.",
+        "no_profile": "No AWS profile of this core is linked to this account. Enter one, or link one in Systems.",
+        "no_project": "No Google Cloud project of this core is linked here. Enter one, or link one in Systems.",
+        "no_subscription": "No Azure subscription of this core is linked here. Enter one, or link one in Systems.",
+        "not_linked": "{through} is not linked on this core. Link it in Systems first: the core uses only what is linked.",
+        "unknown_context": "This core has no context called {through}. Check the name in kubectl config get-contexts on the core's computer.",
+        "unknown_profile": "This core has no AWS profile called {through}. Check the name in the core's AWS configuration.",
+        "unknown_project": "This core knows no Google Cloud project {through}. Check the project ID.",
+        "unknown_subscription": "This core knows no Azure subscription {through}. Check the subscription ID.",
+        "needs_kubeconfig": "Several kubectl files on the core have a context called {through}. Link the one you mean in Systems.",
+        "context_unusable": "The context {through} must not be used now: its cluster changed or is uncertain. Settle it on the cluster's page in Systems.",
+        "profile_unusable": "The profile {through} must not be used now: it leads to another account. Check it on the account's page in Systems.",
+        "project_unusable": "The project {through} must not be used now. Check it on its page in Systems.",
+        "subscription_unusable": "The subscription {through} must not be used now. Check it on its page in Systems.",
+        "outside_workspace": "This cluster or cloud account is outside the workspace in use, so the tunnel was not opened.",
+        "no_operator_window": "The tunnel needs your answer, and no window could ask for it. Connect again from this window.",
+        "timed_out": "The tunnel was not ready in time. Check the target and its port, then connect again.",
+        "no_tunnel": "This core cannot open such a tunnel now. Restart the core, or connect through another one.",
+        "name_taken": "A web session of this name is open already. Close it, or open the panel from its tab.",
+        "not_a_host": "A page of a cluster or a cloud account is opened through its tunnel. Choose how the panel is reached.",
+        "failed": "The tunnel did not open: {detail}"
+      }
+    },
+    "tunnel": {
+      "waiting": "Tunnel open, the page is being opened",
+      "closed": "The tunnel closed with the session.",
+      "endsCore": "{local} on the core's computer",
+      "title": "Tunnel"
     }
   },
   "tools": {
@@ -3922,7 +4110,10 @@
   "targets": {
     "kind": {
       "cluster": "Kubernetes cluster",
-      "account": "AWS account"
+      "account": "Cloud account",
+      "aws": "AWS account",
+      "azure": "Azure subscription",
+      "gcp": "Google Cloud project"
     },
     "ident": {
       "account": "in the account",
@@ -3945,7 +4136,9 @@
       "role": "takes a role",
       "instance": "uses the machine's own role",
       "static": "uses a stored key",
-      "process": "signs in through a program"
+      "process": "signs in through a program",
+      "user": "signs in as a person",
+      "service_principal": "signs in as a service principal or a service account"
     },
     "ways": {
       "title": "How this core reaches it",
@@ -3953,15 +4146,15 @@
       "checking": "Checking…",
       "hint": {
         "cluster": "“Check now” contacts the cluster. This page shows what earlier checks found.",
-        "account": "“Check now” contacts AWS. This page shows what earlier checks found."
+        "account": "“Check now” contacts {cloud}. This page shows what earlier checks found."
       },
       "elsewhere": {
         "cluster": "No context of this core leads to this cluster. Only the cores below reach it.",
-        "account": "No profile of this core leads to this account. Only the cores below reach it."
+        "account": "No login of this core leads to this account. Only the cores below reach it."
       },
       "none": {
         "cluster": "No context of this core leads to this cluster. When kubectl on this core has one, link it from “Not linked yet” in the list.",
-        "account": "No profile of this core leads to this account. When the AWS configuration of this core has one, link it from “Not linked yet” in the list."
+        "account": "No login of this core leads to this account. When the {cloud} configuration of this core has one, link it from “Not linked yet” in the list."
       }
     },
     "other": {
@@ -3997,7 +4190,7 @@
         "needs_person": "The login needs you: a code, a browser or a key. This command starts it:",
         "not_reached": {
           "cluster": "The cluster did not answer at the last check. Is the network or the VPN up?",
-          "account": "AWS did not answer at the last check. Is the network or the VPN up?"
+          "account": "{cloud} did not answer at the last check. Is the network or the VPN up?"
         },
         "tool_missing": "{tool} is missing on this core. Install it there, then check again.",
         "moved": {
@@ -4009,7 +4202,9 @@
           "account": "PartnerIT cannot tell whether this is still the same account."
         },
         "failed": "The last check failed. Check again to read why."
-      }
+      },
+      "subscription": "Subscription",
+      "project": "Project"
     },
     "check": {
       "one": "{name}: {state}.",
@@ -4087,11 +4282,11 @@
       "running": "Collecting…",
       "hint": {
         "cluster": "“Collect now” contacts the cluster and only reads. Every command it runs is listed here afterwards.",
-        "account": "“Collect now” contacts AWS and only reads. Every command it runs is listed here afterwards."
+        "account": "“Collect now” contacts {cloud} and only reads. Every command it runs is listed here afterwards."
       },
       "off": {
         "cluster": "Collection is switched off for this cluster, so PartnerIT does not contact it. Switch it on under “Manage”.",
-        "account": "Collection is switched off for this account, so PartnerIT does not contact AWS for it. Switch it on under “Manage”."
+        "account": "Collection is switched off for this account, so PartnerIT does not contact {cloud} for it. Switch it on under “Manage”."
       },
       "last": "Last collected {time}.",
       "never": "Nothing was collected yet.",
@@ -4136,7 +4331,16 @@
       "aws_config": "Configuration file",
       "aws_identity": "Identity",
       "aws_eks": "EKS clusters",
-      "aws_resources": "Resources"
+      "aws_resources": "Resources",
+      "azure_config": "Configuration file",
+      "azure_identity": "Identity",
+      "azure_groups": "Resource groups",
+      "azure_aks": "AKS clusters",
+      "azure_resources": "Resources",
+      "gcp_config": "Configuration",
+      "gcp_identity": "Identity",
+      "gcp_gke": "GKE clusters",
+      "gcp_instances": "Compute instances"
     },
     "link": {
       "open": "Link a cluster or an account…",
@@ -4144,13 +4348,12 @@
       "titleIn": "Add a cluster or an account to {system}",
       "titleAgain": "Which cluster does {context} lead to?",
       "leadCluster": "PartnerIT contacts the cluster once to learn which one it is. Nothing is changed in it.",
-      "leadAccount": "PartnerIT asks AWS once which account this is. Nothing is changed in it.",
+      "leadAccount": "PartnerIT asks {cloud} once which account this is. Nothing is changed in it.",
       "leadKnown": "PartnerIT knows it already. Nothing is contacted.",
       "leadAgain": "PartnerIT contacts the cluster and compares it with what it knows. When it cannot tell, you decide.",
       "what": "Context or profile",
       "whatAny": "Context, profile, cluster or account",
       "contexts": "Contexts of kubectl",
-      "profiles": "Profiles of AWS",
       "known": "Already in PartnerIT",
       "namespace": "its namespace: {name}",
       "account": "account {id}",
@@ -4165,13 +4368,19 @@
       "okAccount": "Link the account",
       "running": "Contacting…",
       "close": "Close",
-      "nothing": "Every context of kubectl and every AWS profile of this core is linked.",
-      "noTool": "This core has no kubectl or AWS configuration. Log in with kubectl or aws in a terminal first; PartnerIT then finds the context or the profile by itself.",
+      "nothing": "Every context of kubectl and every profile, subscription and project of this core is linked.",
+      "noTool": "This core has no configuration of kubectl, aws, az or gcloud. Log in with one of them in a terminal first; PartnerIT then finds the context, profile, subscription or project by itself.",
       "doneNew": "{name} was linked.",
       "doneKnown": "It is {name}, which was here already. The new way to it was added.",
       "already": "It was in that system already; the part that belongs to it was not changed.",
       "doneAgain": "The context leads to {name}. Its state was updated.",
-      "okAgain": "Compare now"
+      "okAgain": "Compare now",
+      "group": {
+        "aws": "Profiles of AWS",
+        "azure": "Subscriptions of Azure",
+        "gcp": "Projects of Google Cloud"
+      },
+      "tenant": "tenant {id}"
     },
     "file": {
       "tool_missing": "{file} was not read: {tool} is missing on this core.",
@@ -4217,7 +4426,7 @@
       "issuesUnknown": "An issue database cannot be read now. Issues about it stay in any case.",
       "stays": {
         "cluster": "The cluster, what runs in it, your kubectl configuration and the audit log stay as they are.",
-        "account": "The account, its resources, your AWS configuration and the audit log stay as they are."
+        "account": "The account, its resources, your {cloud} configuration and the audit log stay as they are."
       },
       "field": "To confirm, type its name: {name}",
       "notYet": "Type the name {name} first: it is deleted only when the name matches.",
@@ -4225,6 +4434,11 @@
         "cluster": "Delete the cluster's entry",
         "account": "Delete the account's entry"
       }
+    },
+    "cloud": {
+      "aws": "AWS",
+      "azure": "Azure",
+      "gcp": "Google Cloud"
     }
   },
   "issues": {

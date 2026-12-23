@@ -89,7 +89,7 @@
 //   auditset=first|all|range|cluster|session  with view=audit: filters in effect. first: an agent, a server and the last
 //                         hour; all: those and every one behind "More filters"; range: an exact range, its end unreadable
 //                         to the page (it ends before it begins); cluster: the records about a cluster; session: as the
-//                         Audit action of a session opens it
+//                         Audit action of a session opens it; tunnel: the records of the tunnels of web panels
 //   auditplaces=1         the registry has the cluster and the account of the audit's records (with view=audit it has)
 //   auditcheck=broken|unread  with view=audit: the check of the log found a changed record, or could not read the log
 //   empty=1               no session, no agent, no incident, an empty audit log
@@ -1685,6 +1685,7 @@ async function workspaceScenario(): Promise<void> {
     if (set === 'all') Object.assign(audit.sel, { ...first, session: 'ssh-1', kinds: ['ssh_command_sent', 'ssh_command_result'], outcome: 'ok', text: 'exit code' })
     if (set === 'cluster') audit.sel.server = F.CLUSTER_ID
     if (set === 'session') openAudit({ session: 'ssh-2' })
+    if (set === 'tunnel') openAudit({ session: 'web-0000000000d1' })
     if (set === 'range') {
       Object.assign(audit.sel, { period: 'range', from: '2026-12-01T08:00' })
       await until(() => document.querySelector('[data-testid=audit-filter-to]'))

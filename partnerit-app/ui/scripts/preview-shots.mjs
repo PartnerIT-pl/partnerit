@@ -892,6 +892,31 @@ const VIEWS = [
   ['dc-login', 'connectaddr=demo@192.0.2.60&connectwait=slow&connectgo=1'],
   ['dc-login-question', 'connectaddr=demo@192.0.2.60&connectwait=ask&connectgo=1'],
   ['dc-login-failed', 'connectaddr=demo@192.0.2.60&connectfail=1&connectgo=1'],
+  // Web panels through a tunnel (job-2ona): the fields of each way, filled, their errors, a refusal per kind, a recorded
+  // entry reached another way, the attempt, the tunnelled session in its states, its tab, its audit records, and the
+  // cloud accounts of Azure and Google Cloud.
+  ['tun-addr-ssh', 'connectaddr=192.0.2.60&connectproto=web&webway=ssh'],
+  ['tun-addr-k8s', 'connectaddr=192.0.2.60&connectproto=web&webway=kubernetes'],
+  ['tun-addr-ssm', 'connectaddr=192.0.2.60&connectproto=web&webway=aws_ssm'],
+  ['tun-addr-iap', 'connectaddr=192.0.2.60&connectproto=web&webway=gcp_iap'],
+  ['tun-addr-bastion', 'connectaddr=192.0.2.60&connectproto=web&webway=azure_bastion'],
+  ['tun-addr-filled', 'connectaddr=192.0.2.60&connectproto=web&webway=azure_bastion&webwayfill=1'],
+  ['tun-addr-errors', 'connectaddr=192.0.2.60&connectproto=web&webway=kubernetes&connectgo=1'],
+  ['tun-addr-login', 'connectaddr=192.0.2.60&connectproto=web&webway=azure_bastion&webwayfill=1&webfail=login_expired&connectgo=1'],
+  ['tun-addr-tool', 'connectaddr=192.0.2.60&connectproto=web&webway=azure_bastion&webwayfill=1&webfail=tool_missing&connectgo=1'],
+  ['tun-addr-forward', 'connectaddr=192.0.2.60&connectproto=web&webway=kubernetes&webwayfill=1&webfail=forward_failed&connectgo=1'],
+  ['tun-run', 'connectaddr=192.0.2.60&connectproto=web&webway=kubernetes&webwayfill=1&connectwait=slow&connectgo=1'],
+  ['tun-entry', 'connect=web01&connectway=web:proxmox&webway=ssh&webwayfill=1'],
+  ['tun-sess-open', 'person=1&panel=sessions&webtunnel=kubernetes'],
+  ['tun-sess-opening', 'person=1&panel=sessions&webtunnel=azure_bastion&webtunnelstate=opening'],
+  ['tun-sess-ended', 'person=1&panel=sessions&webtunnel=gcp_iap&webtunnelstate=ended'],
+  ['tun-sess-ssh', 'person=1&panel=sessions&webtunnel=ssh'],
+  ['tun-tab', 'person=1&persontab=web&webtunnel=azure_bastion'],
+  ['tun-audit', 'view=audit&auditset=tunnel'],
+  ['tun-kb-list', 'view=kb&targets=on&kbsel=shop'],
+  ['tun-kb-azure', 'view=kb&targets=on&targetsel=shop-azure'],
+  ['tun-kb-gcp', 'view=kb&targets=on&targetsel=lab-gcp'],
+  ['tun-kb-link', 'view=kb&targets=on&kbsel=shop&targetdo=link'],
   ['dc-entry-add', 'view=kb&kbsel=web01&accessdialog=add&accessproto=vnc'],
   ['dc-entry-invalid', 'view=kb&kbsel=web01&accessdialog=add&accesserr=invalid'],
   ['dc-entry-secret', 'view=kb&kbsel=web01&accessdialog=add&accesserr=secret'],
@@ -1337,7 +1362,7 @@ const MIDDLE = /^(iss|ws)-/
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
+const CRAMPED = new Set(['tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const BAR = /^(start|bar-|sessions-control)/
@@ -5187,6 +5212,48 @@ async function keyChecks(mode, extra) {
     await open(`tab=1&ws=tree&wsask=many&panel=sessions${extra}`)
     ok((await shown('session-connect-ask')) && (await evaluate(`document.querySelectorAll('[data-testid=connect-ask][data-place=panel] [data-testid=outside-host]').length`)) === 2, 'the sessions panel has the question with every host', '')
   })
+  await group(mode, 'reaching a web panel through a tunnel', async (ok) => {
+    const set = (id, v) => evaluate(`(() => { const f = document.querySelector('[data-testid=${id}]'); f.value = ${JSON.stringify(v)}; f.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    const call = (cmd) => evaluate(`JSON.stringify(window.__preview.calls.findLast((c) => c.cmd === '${cmd}')?.args ?? null)`).then(JSON.parse)
+    const way = () => evaluate(`document.querySelector('[data-testid=web-way]')?.dataset.way ?? ''`)
+    await open(`connectaddr=192.0.2.60&connectproto=web${extra}`)
+    await waitFor(`document.querySelector('[data-testid=web-way-choice]')`)
+    ok((await way()) === 'direct' && !(await shown('web-way-note')), 'Directly is chosen and no tunnel field is shown', await way())
+    await evaluate(`document.querySelector('[data-testid=web-way-choice] input:checked').focus()`)
+    await key('ArrowDown')
+    await sleep(100)
+    ok((await way()) === 'ssh' && (await shown('web-way-via')), 'ArrowDown chooses the next way, and its fields appear', await way())
+    await key('Tab')
+    ok((await active()) === 'web-way-via', 'Tab goes from the ways to the first field of the chosen one', await active())
+    await evaluate(`document.querySelector('[data-testid=web-way-choice][data-way=kubernetes] input').click()`)
+    await sleep(100)
+    ok(!(await shown('web-way-via')) && (await shown('web-way-context')), 'another way shows only its own fields', await way())
+    await evaluate(`document.querySelector('[data-testid=connect-ok]').click()`)
+    await sleep(200)
+    const invalid = await evaluate(`(() => { const f = document.querySelector('[data-testid=web-way-context]'); const e = document.querySelector('[data-testid=web-way-context-error]'); return f.getAttribute('aria-invalid') === 'true' && Boolean(e) && (f.getAttribute('aria-describedby') ?? '').split(' ').includes(e.id) })()`)
+    ok(invalid, 'an empty field is marked invalid and its error is tied to it', 'not tied')
+    ok((await active()) === 'web-way-context', 'the keyboard is on the first field with an error', await active())
+    ok(!(await call('user_web_open')), 'and nothing was sent', 'it was')
+    await set('web-way-context', 'prod-eu')
+    await set('web-way-namespace', 'monitoring')
+    await set('web-way-name', 'grafana')
+    await set('web-way-port', '3000')
+    await evaluate(`document.querySelector('[data-testid=connect-ok]').click()`)
+    await sleep(300)
+    const sent = await call('user_web_open')
+    ok(sent?.kubernetes?.context === 'prod-eu' && sent.kubernetes.namespace === 'monitoring' && sent.kubernetes.service === 'grafana' && sent.kubernetes.port === 3000 && !sent.via && !sent.awsSsm, 'the command names the forward the person chose and nothing else', JSON.stringify(sent))
+
+    // An expired login: the command to run is shown with Copy, and the form keeps the way.
+    await open(`connectaddr=192.0.2.60&connectproto=web&webway=azure_bastion&webwayfill=1&webfail=login_expired&connectgo=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-problem]')`)
+    await sleep(150)
+    const command = await evaluate(`document.querySelector('[data-testid=connect-problem-command]')?.textContent ?? ''`)
+    ok(/az login --tenant/.test(command), 'an expired login shows the command the person runs', command)
+    const on = await evaluate(`document.activeElement?.closest('[data-testid=web-way-choice]')?.dataset.way ?? ''`)
+    ok((await way()) === 'azure_bastion' && on === 'azure_bastion', 'the form is back with the way chosen, the keyboard on it', `${await way()} ${on} ${await active()}`)
+    ok(!(await evaluate(`/password|token|secret/i.test(document.querySelector('[data-testid=web-way]').innerText)`)), 'no field asks for a credential', 'one does')
+  })
+
   await group(mode, 'update dialog always opens', async (ok) => {
     // job-4sh4: on Windows the first click on "Update to …" right after start sometimes opened nothing. The click is a
     // real one (pointer events at the button's middle), as a person's is.

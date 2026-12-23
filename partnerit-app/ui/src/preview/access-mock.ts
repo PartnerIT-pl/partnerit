@@ -15,6 +15,12 @@
 //   connectwait=ask|slow   an open command with an `attempt` (connect-attempt.ts) asks a question and waits for its
 //                          answer, or waits until it is cancelled
 //   connectaddr=<text>     the connection dialog of that typed address; connectproto=rdp|vnc|web the protocol chosen
+//   webway=ssh|kubernetes|aws_ssm|gcp_iap|azure_bastion   with connectproto=web (or a web entry): that way of reaching the
+//                          panel chosen (WebWayFields.vue); webwayfill=1 fills its fields with fake values
+//   webfail=<kind>         user_web_open is refused with that kind of user_web_open_failed and the core's English detail
+//                          (login_expired, tool_missing, forward_failed, timed_out, not_linked, bad_kubernetes, ...)
+//   webtunnel=ssh|kubernetes|aws_ssm|gcp_iap|azure_bastion   with person=1: the web panel is reached through that tunnel;
+//                          webtunnelstate=open|opening|ended its state (opening: only the core's tunnel row is there yet)
 //   connectgo=1            with connect or connectaddr: Connect pressed
 //   connectfail=1          an open command with an `attempt` fails, as nothing listens on the port (after its question,
 //                          with connectwait=ask); an SSH login ends in its terminal
@@ -50,6 +56,33 @@ import * as K from './kb-fixtures'
 const day = (d: string) => `${d}T09:12:00.000Z`
 const CORE = 'operator@workstation (core-demo-0001)'
 const HOSTS: Record<string, string> = { web01: K.WEB01, db01: K.DB01, bare: K.BARE, mail01: K.MAIL01, web02: K.WEB02, web04: K.WEB04 }
+
+/** Fake values for the fields of each way of reaching a web panel (webwayfill=1). */
+const WAY_FILL: Record<string, Record<string, string>> = {
+  ssh: { via: 'deploy@jump.example.test', viaTo: '10.0.0.15:8006' },
+  kubernetes: { context: 'prod-eu', namespace: 'monitoring', name: 'grafana', port: '3000' },
+  aws_ssm: { profile: 'shop-sso', instanceId: 'i-0123456789abcdef0', port: '8080' },
+  gcp_iap: { project: 'demo-lab-123', zone: 'europe-central2-a', instance: 'admin-vm', port: '8080' },
+  azure_bastion: { subscription: '00000000-0000-4000-8000-0000000000a1', bastionGroup: 'shop-net-rg', bastion: 'shop-bastion', vmGroup: 'shop-vm-rg', vm: 'admin-vm', port: '443' },
+}
+/** The core's English details of user_web_open_failed (crates/services/src/web_person.rs and the forwards), fake values. */
+const WEB_FAIL: Record<string, string> = {
+  login_expired: 'the login for the subscription 00000000-0000-4000-8000-0000000000a1 has expired or was never made; the person has to log in again with: az login --tenant 00000000-0000-4000-8000-0000000000f1. PartnerIT never starts the login',
+  tool_missing: 'az network bastion tunnel needs the bastion extension of the Azure CLI on this core: az extension add --name bastion',
+  forward_failed: 'kubectl port-forward exited: error: services "grafana" not found',
+  timed_out: 'the tunnel did not open its local port within 30 seconds',
+  not_linked: 'the context prod-eu is not linked to a record of this core',
+  bad_kubernetes: 'a Kubernetes way needs a namespace, a service or a pod and a port',
+  no_context: 'no context of kubectl is linked to this record',
+}
+/** The web session of person=1 reached through each tunnel (webtunnel=): the row's own fields and its tunnel row. */
+const TUNNEL = {
+  ssh: { tunnelKind: 'ssh', binding: 'deploy@jump.example.test:22', remote: '10.0.0.15:8006', target: 'https://10.0.0.15:8006/', host: '10.0.0.15', web: { via: 'deploy@jump.example.test', via_remote: '10.0.0.15:8006' } },
+  kubernetes: { tunnelKind: 'kubernetes', binding: 'prod-eu', remote: 'monitoring/service/grafana:3000', target: 'http://grafana.monitoring:3000/', host: 'prod-eu', web: { kubernetes: 'prod-eu', kubernetes_forward: 'monitoring/service/grafana:3000' } },
+  aws_ssm: { tunnelKind: 'aws_ssm', binding: 'shop-sso', remote: 'i-0123456789abcdef0:8080', target: 'http://i-0123456789abcdef0:8080/', host: 'i-0123456789abcdef0', web: { aws_ssm: 'shop-sso', aws_ssm_forward: 'i-0123456789abcdef0:8080' } },
+  gcp_iap: { tunnelKind: 'gcp_iap', binding: 'demo-lab-123', remote: 'europe-central2-a/admin-vm:8080', target: 'http://admin-vm:8080/', host: 'admin-vm', web: { gcp_iap: 'demo-lab-123', gcp_iap_forward: 'europe-central2-a/admin-vm:8080' } },
+  azure_bastion: { tunnelKind: 'azure_bastion', binding: '00000000-0000-4000-8000-0000000000a1', remote: 'shop-net-rg/shop-bastion/shop-vm-rg/admin-vm:443', target: 'https://admin-vm:443/', host: 'admin-vm', web: { azure_bastion: '00000000-0000-4000-8000-0000000000a1', azure_bastion_forward: 'shop-net-rg/shop-bastion/shop-vm-rg/admin-vm:443' } },
+} as const
 
 let fact = 0
 const src = (field: string, kind: AccessEntry['sources'][number]['kind'], value: AccessEntry['sources'][number]['value'], date: string, basis: string, extra: Partial<AccessEntry['sources'][number]> = {}) => ({
@@ -196,6 +229,30 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       person: person('requested', null, { kind: 'agent', id: 'conv-de2', cli: 'copilot', terminal: 'term-agent-2' }, K.WEB01),
     },
   ]
+  /** The web row reached through a tunnel (webtunnel=), in its state, and the tunnel row of the core's forward. */
+  const tunnelled = (rows: SessionRow[]): SessionRow[] => {
+    const kind = q.get('webtunnel') as keyof typeof TUNNEL | null
+    if (!kind || !TUNNEL[kind]) return rows
+    const state = q.get('webtunnelstate') ?? 'open'
+    const t = TUNNEL[kind]
+    const out: SessionRow[] = []
+    for (const r of rows) {
+      if (r.kind !== 'web') {
+        out.push(r)
+        continue
+      }
+      const web = { ...r.web!, url: 'http://127.0.0.1:41873/', origin: 'http://127.0.0.1:41873', ...t.web }
+      const row: SessionRow = { ...r, target: t.target, host: t.host, web, ...(state === 'ended' ? { state: 'ENDED' as const, phase: 'closed' as const } : {}) }
+      const tunnel: SessionRow = {
+        kind: 'tunnel', name: r.name, target: t.binding, host: t.binding, systems: [], system_assigned: false, account: '', phase: 'ready', state: 'OPEN',
+        holder: null, lease_left_secs: null, paused: null, jobs: [], last_command: null, tunnel: { kind: t.tunnelKind, local: '127.0.0.1:41873', remote: t.remote },
+      }
+      if (state === 'opening') out.push(tunnel)
+      else if (state === 'ended') out.push(row)
+      else out.push(row, tunnel)
+    }
+    return out
+  }
   const asked_at_ms = Date.now() - 20_000
   const question: HandoverQuestion = {
     id: 7,
@@ -420,6 +477,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       case 'user_vnc_open':
       case 'user_web_open': {
         if (q.get('connecterr') === '1') fail('person_session_open')
+        if (cmd === 'user_web_open' && q.get('webfail')) fail('user_web_open_failed', { kind: q.get('webfail'), detail: WEB_FAIL[q.get('webfail')!] ?? 'fake detail' })
         const kind = cmd.slice(5, 8) as 'rdp' | 'vnc' | 'web'
         const name = `user-web01-${kind}${opened++ ? `-${opened}` : ''}`
         rows.set([...rows.get(), inCustody({ ...personRows()[kind === 'web' ? 2 : 1], kind, name, person: person('yours', null, null, (args.hostId as string) ?? null), holder: null })])
@@ -504,7 +562,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
 
   async function scenario(): Promise<void> {
     if (q.get('person') === '1') {
-      rows.set([...rows.get(), ...personRows().map(inCustody)])
+      rows.set([...rows.get(), ...tunnelled(personRows().map(inCustody))])
       const tab = q.get('persontab')
       if (tab === 'ssh') openPersonView('user-web01', 'web01.example.test', shownCore())
       if (tab === 'rdp') openDesktopTab('user-win-app01', 'rdp', shownCore())
@@ -630,6 +688,21 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       await until(() => el('[data-testid=connect-fields]'))
       if (q.get('connectproto')) el<HTMLInputElement>(`[data-testid=connect-protocol][data-protocol=${q.get('connectproto')}] input`)?.click()
       await nextTick()
+    }
+    const way = q.get('webway')
+    if (way) {
+      await until(() => el('[data-testid=web-way-choice]'))
+      el<HTMLInputElement>(`[data-testid=web-way-choice][data-way=${way}] input, input[data-testid=web-way-choice][data-way=${way}]`)?.click()
+      await nextTick()
+      if (q.get('webwayfill') === '1') {
+        for (const [field, value] of Object.entries(WAY_FILL[way] ?? {})) {
+          const input = el<HTMLInputElement>(`[data-testid=web-way-${field}]`)
+          if (!input) continue
+          input.value = value
+          input.dispatchEvent(new Event('input', { bubbles: true }))
+        }
+        await nextTick()
+      }
     }
     if (q.get('connectgo')) {
       await new Promise((r) => setTimeout(r, 100))

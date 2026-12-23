@@ -837,7 +837,8 @@
       "desktop": "Adres, system, rozmiar ekranu",
       "desktopTunnel": "Adres, system, rozmiar ekranu, tunel",
       "web": "Adres, cel, karty",
-      "tunnel": "Adres i końce tunelu"
+      "tunnel": "Adres i końce tunelu",
+      "webTunnel": "Adres, tunel, cel, karty"
     },
     "takeBack": "Odbierz agentowi",
     "agentNoTab": "Działa w rdzeniu, bez karty",
@@ -1049,7 +1050,7 @@
       "kb_cluster_placed": "Dodano klaster do systemu",
       "kb_account_placed": "Dodano konto do systemu",
       "kb_scope_extended": "Dodano przestrzenie nazw klastra lub regiony konta do systemu",
-      "kb_account_linked": "Powiązano konto z profilem AWS",
+      "kb_account_linked": "Powiązano konto chmury",
       "target_placed": "Osoba wstawiła klaster lub konto do systemu",
       "target_scope_set": "Osoba zmieniła zakres klastra lub konta w systemie",
       "target_unplaced": "Osoba wyjęła klaster lub konto z systemu",
@@ -1125,7 +1126,23 @@
       "hosts_moved": "Przeniesiono hosty do innego systemu",
       "host_address_split": "Adres wydzielono jako osobnego hosta",
       "app_update_started": "Rozpoczęto aktualizację PartnerIT",
-      "app_update_failed": "Aktualizacja PartnerIT nie powiodła się"
+      "app_update_failed": "Aktualizacja PartnerIT nie powiodła się",
+      "kube_forward_opened": "Otwarto przekierowanie portu Kubernetes",
+      "kube_forward_failed": "Przekierowanie portu Kubernetes nie powiodło się",
+      "kube_forward_restarted": "Ponownie uruchomiono przekierowanie portu Kubernetes",
+      "kube_forward_closed": "Zamknięto przekierowanie portu Kubernetes",
+      "ssm_forward_opened": "Otwarto przekierowanie portu Session Manager",
+      "ssm_forward_failed": "Przekierowanie portu Session Manager nie powiodło się",
+      "ssm_forward_restarted": "Ponownie uruchomiono przekierowanie portu Session Manager",
+      "ssm_forward_closed": "Zamknięto przekierowanie portu Session Manager",
+      "iap_forward_opened": "Otwarto tunel IAP",
+      "iap_forward_failed": "Tunel IAP nie powiódł się",
+      "iap_forward_restarted": "Ponownie uruchomiono tunel IAP",
+      "iap_forward_closed": "Zamknięto tunel IAP",
+      "bastion_forward_opened": "Otwarto tunel Azure Bastion",
+      "bastion_forward_failed": "Tunel Azure Bastion nie powiódł się",
+      "bastion_forward_restarted": "Ponownie uruchomiono tunel Azure Bastion",
+      "bastion_forward_closed": "Zamknięto tunel Azure Bastion"
     },
     "route": {
       "tool_result": "wynik narzędzia",
@@ -2543,6 +2560,177 @@
         "refused_by_user": "wcześniej w tej sesji padła odmowa dla tego hosta",
         "other": "host nie należy do witryn dozwolonych w tej sesji"
       }
+    },
+    "way": {
+      "legend": "Jak dotrzeć do panelu",
+      "name": {
+        "direct": "Bezpośrednio",
+        "ssh": "Przez host SSH",
+        "kubernetes": "Kubernetes",
+        "aws_ssm": "AWS Session Manager",
+        "gcp_iap": "Google Cloud IAP",
+        "azure_bastion": "Azure Bastion"
+      },
+      "short": {
+        "ssh": "Tunel SSH",
+        "kubernetes": "Kubernetes",
+        "aws_ssm": "Session Manager",
+        "gcp_iap": "IAP",
+        "azure_bastion": "Azure Bastion"
+      },
+      "note": {
+        "ssh": "Rdzeń otwiera tunel SSH, a strona zachowuje swój prawdziwy adres. Jeśli host SSH wymaga hasła, okno o nie zapyta.",
+        "kubernetes": "Rdzeń uruchamia kubectl port-forward z kontekstem połączonym na swoim komputerze. Strona zachowuje swój prawdziwy adres.",
+        "aws_ssm": "Rdzeń uruchamia przekierowanie portu Session Manager z profilem AWS połączonym na swoim komputerze. Strona zachowuje swój prawdziwy adres.",
+        "gcp_iap": "Rdzeń uruchamia tunel IAP przez gcloud w projekcie połączonym na swoim komputerze. Strona zachowuje swój prawdziwy adres.",
+        "azure_bastion": "Rdzeń uruchamia az network bastion tunnel w subskrypcji połączonej na swoim komputerze. Bastion musi obsługiwać klienta natywnego. Strona zachowuje swój prawdziwy adres."
+      },
+      "field": {
+        "via": "Host SSH",
+        "viaTo": "Panel widziany z hosta SSH",
+        "context": "Kontekst",
+        "profile": "Profil AWS",
+        "project": "Identyfikator projektu",
+        "subscription": "Identyfikator subskrypcji",
+        "object": "Przekieruj do",
+        "namespace": "Przestrzeń nazw",
+        "service": "Usługa",
+        "pod": "Pod",
+        "instanceId": "Identyfikator instancji",
+        "remoteHost": "Host za instancją",
+        "zone": "Strefa",
+        "instance": "Nazwa instancji",
+        "bastionGroup": "Grupa zasobów Bastionu",
+        "bastion": "Nazwa Bastionu",
+        "vmGroup": "Grupa zasobów maszyny",
+        "vm": "Nazwa maszyny",
+        "port": "Port"
+      },
+      "object": {
+        "service": "Usługa",
+        "pod": "Pod"
+      },
+      "hint": {
+        "via": "W postaci konto{'@'}host albo konto{'@'}host:port.",
+        "viaTo": "Puste oznacza host i port z adresu. Dla panelu na samym hoście SSH na przykład localhost:8443.",
+        "context": "Kontekst kubectl połączony z klastrem na tym rdzeniu.",
+        "contextBound": "Puste oznacza kontekst połączony z {name}.",
+        "profile": "Profil AWS połączony z kontem na tym rdzeniu.",
+        "profileBound": "Puste oznacza profil połączony z {name}.",
+        "project": "Projekt Google Cloud połączony na tym rdzeniu.",
+        "projectBound": "Puste oznacza projekt połączony z {name}.",
+        "subscription": "Subskrypcja Azure połączona na tym rdzeniu.",
+        "subscriptionBound": "Puste oznacza subskrypcję połączoną z {name}.",
+        "instanceId": "Zaczyna się od i- albo mi-.",
+        "remoteHost": "Load balancer albo baza danych, do której sięga instancja. Puste oznacza samą instancję.",
+        "zone": "Na przykład europe-west1-b.",
+        "vm": "Albo wklej cały identyfikator zasobu maszyny.",
+        "port": "Puste oznacza {port}, port z adresu.",
+        "portNone": "Port panelu za tunelem."
+      },
+      "error": {
+        "viaNeeded": "Podaj host SSH, przez który prowadzi droga do panelu.",
+        "via": "Zapisz go jako konto{'@'}host albo konto{'@'}host:port.",
+        "viaTo": "Zapisz go jako host albo host:port, bez http://.",
+        "portNeeded": "Podaj port panelu.",
+        "contextNeeded": "Podaj kontekst: to połączenie nie dotyczy klastra z połączonym kontekstem.",
+        "profileNeeded": "Podaj profil AWS: to połączenie nie dotyczy konta z połączonym profilem.",
+        "projectNeeded": "Podaj identyfikator projektu: to połączenie nie dotyczy połączonego projektu.",
+        "subscriptionNeeded": "Podaj identyfikator subskrypcji: to połączenie nie dotyczy połączonej subskrypcji.",
+        "subscriptionForVm": "Podaj identyfikator subskrypcji albo wklej cały identyfikator zasobu maszyny.",
+        "namespaceNeeded": "Podaj przestrzeń nazw.",
+        "serviceNeeded": "Podaj nazwę usługi.",
+        "podNeeded": "Podaj nazwę poda.",
+        "name": "„{name}” nie jest przestrzenią nazw: użyj małych liter, cyfr i łączników.",
+        "instanceIdNeeded": "Podaj identyfikator instancji.",
+        "instanceId": "Identyfikator instancji zaczyna się od i- albo mi-, a dalej ma litery i cyfry.",
+        "zoneNeeded": "Podaj strefę.",
+        "instanceNeeded": "Podaj nazwę instancji.",
+        "bastionGroupNeeded": "Podaj grupę zasobów Bastionu.",
+        "bastionNeeded": "Podaj nazwę Bastionu.",
+        "vmGroupNeeded": "Podaj grupę zasobów maszyny albo wklej niżej cały identyfikator jej zasobu.",
+        "vmNeeded": "Podaj nazwę maszyny."
+      },
+      "remote": {
+        "ssh": "{target} widziany z hosta SSH",
+        "service": "usługa {name} w {namespace}, port {port}",
+        "pod": "pod {name} w {namespace}, port {port}",
+        "ssm": "instancja {instance}, port {port}",
+        "ssmHost": "{host}, port {port}, przez instancję {instance}",
+        "iap": "instancja {instance} w {zone}, port {port}",
+        "bastion": "maszyna {vm} przez {bastion}, port {port}"
+      },
+      "through": {
+        "ssh": "Przez host SSH {through}",
+        "kubernetes": "Przez Kubernetes, kontekst {through}",
+        "aws_ssm": "Przez AWS Session Manager, profil {through}",
+        "gcp_iap": "Przez Google Cloud IAP, projekt {through}",
+        "azure_bastion": "Przez Azure Bastion, subskrypcja {through}"
+      },
+      "throughBare": {
+        "ssh": "Przez host SSH",
+        "kubernetes": "Przez Kubernetes",
+        "aws_ssm": "Przez AWS Session Manager",
+        "gcp_iap": "Przez Google Cloud IAP",
+        "azure_bastion": "Przez Azure Bastion"
+      },
+      "line": "{how}: {what}",
+      "opening": {
+        "ssh": "Otwieranie tunelu SSH…",
+        "kubernetes": "Uruchamianie kubectl port-forward…",
+        "aws_ssm": "Uruchamianie przekierowania portu Session Manager…",
+        "gcp_iap": "Uruchamianie tunelu IAP…",
+        "azure_bastion": "Uruchamianie tunelu Azure Bastion…"
+      },
+      "problem": {
+        "login_expired": {
+          "aws_ssm": "Logowanie AWS tego profilu wygasło. Zaloguj się ponownie w terminalu na komputerze rdzenia i połącz się jeszcze raz.",
+          "gcp_iap": "Logowanie do Google Cloud wygasło. Zaloguj się ponownie w terminalu na komputerze rdzenia i połącz się jeszcze raz.",
+          "azure_bastion": "Logowanie do Azure wygasło. Zaloguj się ponownie w terminalu na komputerze rdzenia i połącz się jeszcze raz.",
+          "any": "Logowanie wygasło. Zaloguj się ponownie w terminalu na komputerze rdzenia i połącz się jeszcze raz."
+        },
+        "tool_missing": {
+          "kubernetes": "Na komputerze rdzenia nie ma kubectl albo nie ma go w PATH. Zainstaluj go tam i połącz się ponownie.",
+          "aws_ssm": "Na komputerze rdzenia nie ma aws CLI albo nie ma go w PATH. Zainstaluj je tam i połącz się ponownie.",
+          "ssmPlugin": "Na komputerze rdzenia brakuje wtyczki Session Manager do aws CLI. Zainstaluj tam session-manager-plugin i połącz się ponownie.",
+          "gcp_iap": "Na komputerze rdzenia nie ma gcloud albo nie ma go w PATH. Zainstaluj tam Google Cloud CLI i połącz się ponownie.",
+          "azure_bastion": "Na komputerze rdzenia nie ma az CLI albo nie ma go w PATH. Zainstaluj je tam i połącz się ponownie.",
+          "bastionExtension": "Na komputerze rdzenia brakuje rozszerzenia bastion do az CLI. Dodaj je tam i połącz się ponownie."
+        },
+        "runYourself": "PartnerIT go nie uruchamia: uruchom je sam, w terminalu na komputerze rdzenia.",
+        "bad_via": "Host SSH nie jest zapisany jako konto{'@'}host albo konto{'@'}host:port.",
+        "bad_kubernetes": "Przekierowanie wymaga przestrzeni nazw, jednej usługi albo poda i portu. Do panelu prowadzi tylko jedna droga.",
+        "bad_aws_ssm": "Przekierowanie Session Manager wymaga identyfikatora instancji i portu. Do panelu prowadzi tylko jedna droga.",
+        "bad_gcp_iap": "Tunel IAP wymaga strefy, nazwy instancji i portu. Do panelu prowadzi tylko jedna droga.",
+        "bad_azure_bastion": "Tunel Bastion wymaga nazwy i grupy zasobów Bastionu, maszyny i portu. Do panelu prowadzi tylko jedna droga.",
+        "no_context": "Żaden kontekst tego rdzenia nie jest połączony z tym klastrem. Podaj go albo połącz w Systemach.",
+        "no_profile": "Żaden profil AWS tego rdzenia nie jest połączony z tym kontem. Podaj go albo połącz w Systemach.",
+        "no_project": "Żaden projekt Google Cloud tego rdzenia nie jest tu połączony. Podaj go albo połącz w Systemach.",
+        "no_subscription": "Żadna subskrypcja Azure tego rdzenia nie jest tu połączona. Podaj ją albo połącz w Systemach.",
+        "not_linked": "{through} nie jest połączony na tym rdzeniu. Najpierw połącz go w Systemach: rdzeń używa tylko tego, co połączone.",
+        "unknown_context": "Ten rdzeń nie ma kontekstu {through}. Sprawdź nazwę poleceniem kubectl config get-contexts na komputerze rdzenia.",
+        "unknown_profile": "Ten rdzeń nie ma profilu AWS {through}. Sprawdź nazwę w konfiguracji AWS rdzenia.",
+        "unknown_project": "Ten rdzeń nie zna projektu Google Cloud {through}. Sprawdź identyfikator projektu.",
+        "unknown_subscription": "Ten rdzeń nie zna subskrypcji Azure {through}. Sprawdź identyfikator subskrypcji.",
+        "needs_kubeconfig": "Kontekst {through} jest w kilku plikach kubectl na rdzeniu. Połącz w Systemach ten, o który chodzi.",
+        "context_unusable": "Kontekstu {through} nie wolno teraz używać: jego klaster się zmienił albo jest niepewny. Rozstrzygnij to na stronie klastra w Systemach.",
+        "profile_unusable": "Profilu {through} nie wolno teraz używać: prowadzi do innego konta. Sprawdź go na stronie konta w Systemach.",
+        "project_unusable": "Projektu {through} nie wolno teraz używać. Sprawdź go na jego stronie w Systemach.",
+        "subscription_unusable": "Subskrypcji {through} nie wolno teraz używać. Sprawdź ją na jej stronie w Systemach.",
+        "outside_workspace": "Ten klaster albo konto chmury jest poza używaną przestrzenią roboczą, więc tunel nie został otwarty.",
+        "no_operator_window": "Tunel czeka na Twoją odpowiedź, a żadne okno nie mogło o nią zapytać. Połącz się ponownie z tego okna.",
+        "timed_out": "Tunel nie był gotowy na czas. Sprawdź cel i jego port, a potem połącz się ponownie.",
+        "no_tunnel": "Ten rdzeń nie może teraz otworzyć takiego tunelu. Uruchom rdzeń ponownie albo połącz się przez inny.",
+        "name_taken": "Sesja web o tej nazwie jest już otwarta. Zamknij ją albo otwórz panel z jej karty.",
+        "not_a_host": "Stronę klastra albo konta chmury otwiera się przez jego tunel. Wybierz, jak dotrzeć do panelu.",
+        "failed": "Tunel się nie otworzył: {detail}"
+      }
+    },
+    "tunnel": {
+      "waiting": "Tunel otwarty, strona się otwiera",
+      "closed": "Tunel zamknął się razem z sesją.",
+      "endsCore": "{local} na komputerze rdzenia",
+      "title": "Tunel"
     }
   },
   "tools": {
@@ -3922,7 +4110,10 @@
   "targets": {
     "kind": {
       "cluster": "Klaster Kubernetesa",
-      "account": "Konto AWS"
+      "account": "Konto chmury",
+      "aws": "Konto AWS",
+      "azure": "Subskrypcja Azure",
+      "gcp": "Projekt Google Cloud"
     },
     "ident": {
       "account": "na koncie",
@@ -3945,7 +4136,9 @@
       "role": "przyjmuje rolę",
       "instance": "używa roli maszyny",
       "static": "używa zapisanego klucza",
-      "process": "logowanie przez program"
+      "process": "logowanie przez program",
+      "user": "logowanie jako osoba",
+      "service_principal": "logowanie jako jednostka usługi albo konto usługi"
     },
     "ways": {
       "title": "Dostęp z tego rdzenia",
@@ -3953,15 +4146,15 @@
       "checking": "Sprawdzanie…",
       "hint": {
         "cluster": "„Sprawdź teraz” łączy się z klastrem. Ta strona pokazuje wyniki wcześniejszych sprawdzeń.",
-        "account": "„Sprawdź teraz” łączy się z AWS. Ta strona pokazuje wyniki wcześniejszych sprawdzeń."
+        "account": "„Sprawdź teraz” łączy się z {cloud}. Ta strona pokazuje wyniki wcześniejszych sprawdzeń."
       },
       "elsewhere": {
         "cluster": "Żaden kontekst tego rdzenia nie prowadzi do tego klastra. Dostęp mają tylko rdzenie poniżej.",
-        "account": "Żaden profil tego rdzenia nie prowadzi do tego konta. Dostęp mają tylko rdzenie poniżej."
+        "account": "Żadne logowanie tego rdzenia nie prowadzi do tego konta. Dostęp mają tylko rdzenie poniżej."
       },
       "none": {
         "cluster": "Żaden kontekst tego rdzenia nie prowadzi do tego klastra. Gdy kubectl na tym rdzeniu będzie go miał, powiąż go na liście, w grupie „Jeszcze niepowiązane”.",
-        "account": "Żaden profil tego rdzenia nie prowadzi do tego konta. Gdy konfiguracja AWS tego rdzenia będzie go miała, powiąż go na liście, w grupie „Jeszcze niepowiązane”."
+        "account": "Żadne logowanie tego rdzenia nie prowadzi do tego konta. Gdy konfiguracja {cloud} tego rdzenia będzie je miała, powiąż je na liście, w grupie „Jeszcze niepowiązane”."
       }
     },
     "other": {
@@ -3997,7 +4190,7 @@
         "needs_person": "To logowanie wymaga Ciebie: kodu, przeglądarki albo klucza. Uruchamia je to polecenie:",
         "not_reached": {
           "cluster": "Klaster nie odpowiedział przy ostatnim sprawdzeniu. Czy sieć albo VPN działa?",
-          "account": "AWS nie odpowiedział przy ostatnim sprawdzeniu. Czy sieć albo VPN działa?"
+          "account": "Brak odpowiedzi od {cloud} przy ostatnim sprawdzeniu. Czy sieć albo VPN działa?"
         },
         "tool_missing": "Na tym rdzeniu brakuje programu {tool}. Zainstaluj go tam, a potem sprawdź ponownie.",
         "moved": {
@@ -4009,7 +4202,9 @@
           "account": "PartnerIT nie wie, czy to nadal to samo konto."
         },
         "failed": "Ostatnie sprawdzenie się nie udało. Sprawdź ponownie, żeby zobaczyć powód."
-      }
+      },
+      "subscription": "Subskrypcja",
+      "project": "Projekt"
     },
     "check": {
       "one": "{name}: {state}.",
@@ -4087,11 +4282,11 @@
       "running": "Zbieranie…",
       "hint": {
         "cluster": "„Zbierz teraz” łączy się z klastrem i tylko czyta. Wszystkie uruchomione polecenia będą potem tutaj.",
-        "account": "„Zbierz teraz” łączy się z AWS i tylko czyta. Wszystkie uruchomione polecenia będą potem tutaj."
+        "account": "„Zbierz teraz” łączy się z {cloud} i tylko czyta. Wszystkie uruchomione polecenia będą potem tutaj."
       },
       "off": {
         "cluster": "Zbieranie jest dla tego klastra wyłączone, więc PartnerIT się z nim nie łączy. Włączysz je w części „Zarządzaj”.",
-        "account": "Zbieranie jest dla tego konta wyłączone, więc PartnerIT nie łączy się w jego sprawie z AWS. Włączysz je w części „Zarządzaj”."
+        "account": "Zbieranie jest dla tego konta wyłączone, więc PartnerIT nie łączy się w jego sprawie z {cloud}. Włączysz je w części „Zarządzaj”."
       },
       "last": "Ostatnio zebrano {time}.",
       "never": "Nic jeszcze nie zebrano.",
@@ -4136,7 +4331,16 @@
       "aws_config": "Plik konfiguracji",
       "aws_identity": "Tożsamość",
       "aws_eks": "Klastry EKS",
-      "aws_resources": "Zasoby"
+      "aws_resources": "Zasoby",
+      "azure_config": "Plik konfiguracji",
+      "azure_identity": "Tożsamość",
+      "azure_groups": "Grupy zasobów",
+      "azure_aks": "Klastry AKS",
+      "azure_resources": "Zasoby",
+      "gcp_config": "Konfiguracja",
+      "gcp_identity": "Tożsamość",
+      "gcp_gke": "Klastry GKE",
+      "gcp_instances": "Instancje Compute"
     },
     "link": {
       "open": "Powiąż klaster lub konto…",
@@ -4144,13 +4348,12 @@
       "titleIn": "Dodaj klaster lub konto do: {system}",
       "titleAgain": "Do którego klastra prowadzi {context}?",
       "leadCluster": "PartnerIT połączy się raz z klastrem, żeby go rozpoznać. Nic w nim nie zmieni.",
-      "leadAccount": "PartnerIT zapyta raz AWS, które to konto. Nic na nim nie zmieni.",
+      "leadAccount": "PartnerIT zapyta raz {cloud}, które to konto. Nic na nim nie zmieni.",
       "leadKnown": "PartnerIT już to zna. Z niczym się nie połączy.",
       "leadAgain": "PartnerIT połączy się z klastrem i porówna go z tym, co o nim wie. Jeśli nie rozstrzygnie, zdecydujesz Ty.",
       "what": "Kontekst lub profil",
       "whatAny": "Kontekst, profil, klaster lub konto",
       "contexts": "Konteksty kubectl",
-      "profiles": "Profile AWS",
       "known": "Już w PartnerIT",
       "namespace": "jego przestrzeń nazw: {name}",
       "account": "konto {id}",
@@ -4165,13 +4368,19 @@
       "okAccount": "Powiąż konto",
       "running": "Łączenie…",
       "close": "Zamknij",
-      "nothing": "Wszystkie konteksty kubectl i profile AWS tego rdzenia są już powiązane.",
-      "noTool": "Ten rdzeń nie ma konfiguracji kubectl ani AWS. Zaloguj się najpierw przez kubectl albo aws w terminalu; PartnerIT sam znajdzie potem kontekst lub profil.",
+      "nothing": "Wszystkie konteksty kubectl oraz profile, subskrypcje i projekty tego rdzenia są już powiązane.",
+      "noTool": "Ten rdzeń nie ma konfiguracji kubectl, aws, az ani gcloud. Zaloguj się najpierw jednym z nich w terminalu; PartnerIT sam znajdzie potem kontekst, profil, subskrypcję albo projekt.",
       "doneNew": "Powiązano: {name}.",
       "doneKnown": "To {name}, wpis już tu był. Dodano do niego nową drogę.",
       "already": "Był już w tym systemie; zakres się nie zmienił.",
       "doneAgain": "Kontekst prowadzi do: {name}. Jego stan zaktualizowano.",
-      "okAgain": "Porównaj teraz"
+      "okAgain": "Porównaj teraz",
+      "group": {
+        "aws": "Profile AWS",
+        "azure": "Subskrypcje Azure",
+        "gcp": "Projekty Google Cloud"
+      },
+      "tenant": "dzierżawa {id}"
     },
     "file": {
       "tool_missing": "Nie odczytano {file}: na tym rdzeniu brakuje programu {tool}.",
@@ -4217,7 +4426,7 @@
       "issuesUnknown": "Nie można teraz odczytać bazy zadań. Zadania i tak zostają.",
       "stays": {
         "cluster": "Klaster, to, co w nim działa, Twoja konfiguracja kubectl i dziennik audytu zostają bez zmian.",
-        "account": "Konto, jego zasoby, Twoja konfiguracja AWS i dziennik audytu zostają bez zmian."
+        "account": "Konto, jego zasoby, Twoja konfiguracja {cloud} i dziennik audytu zostają bez zmian."
       },
       "field": "Aby potwierdzić, wpisz nazwę: {name}",
       "notYet": "Najpierw wpisz nazwę {name}: wpis zostanie usunięty dopiero wtedy, gdy nazwa się zgadza.",
@@ -4225,6 +4434,11 @@
         "cluster": "Usuń wpis klastra",
         "account": "Usuń wpis konta"
       }
+    },
+    "cloud": {
+      "aws": "AWS",
+      "azure": "Azure",
+      "gcp": "Google Cloud"
     }
   },
   "issues": {

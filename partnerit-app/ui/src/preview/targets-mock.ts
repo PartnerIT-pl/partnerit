@@ -9,13 +9,16 @@
 //   staging-eu  reached by the context staging, which MOVED (do not use); its identity is not confirmed; in Platform
 //   shop-aws    an AWS account; its profile shop-sso has an EXPIRED login (login command shown); confirmed production;
 //               in Shop (one region) and Platform (the whole account)
+//   shop-azure  an Azure subscription (job-n7uc); its login has EXPIRED (the core names `az login --tenant ...`); in Shop
+//   lab-gcp     a Google Cloud project (job-ip5j); its configuration works; in Platform
 //   archive-eu  in no system; only another core reaches it, and the context this core had is gone from its file
-//   free        the contexts dev-kind and old-lab and the profile sandbox are not linked; one kubeconfig is unreadable
+//   free        the contexts dev-kind and old-lab, the AWS profile sandbox, the Azure subscription Sandbox and the Google
+//               Cloud project demo-sandbox are not linked; one kubeconfig is unreadable, gcloud is missing for one file
 //
 // Query parameters (with the others of preview/main.ts):
 //   targets=on|empty|none|fail  the fixtures; nothing is linked and nothing found; this core has no kubectl and no aws (as
 //                               without the parameter); the list cannot be read (registry_unavailable)
-//   targetsel=prod-eu|staging-eu|shop-aws|archive-eu   the page of that record shown (with view=kb)
+//   targetsel=prod-eu|staging-eu|shop-aws|shop-azure|lab-gcp|archive-eu   the page of that record shown (with view=kb)
 //   targetstate=<state>         the state of the context prod-eu at its last check (login_expired, needs_person, ...)
 //   targetdo=check|collect|commands|link|link-question|link-answered|link-add|link-errors|link-refused|link-again|place|scope|scope-account|
 //            unplace|unlink|delete|delete-typed|production|toast   what is pressed then, see `scenario`
@@ -47,6 +50,9 @@ const CORE = 'demo@ws.example.test (core-00000000000000000000000000000007)'
 const PROD_EU = 'c1000000-0000-4000-8000-000000000001'
 const STAGING_EU = 'c1000000-0000-4000-8000-000000000002'
 const SHOP_AWS = 'a1000000-0000-4000-8000-000000000001'
+const SHOP_AZURE = 'a1000000-0000-4000-8000-000000000002'
+const LAB_GCP = 'a1000000-0000-4000-8000-000000000003'
+const FAKE_SUB = '00000000-0000-4000-8000-0000000000a1'
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
 
@@ -102,6 +108,30 @@ function fixtures(): TargetRow[] {
       last_collection: { runs: [{ collector: 'aws.identity', collected_at: ago(1500), complete: true, reported: 2 }], at: ago(1500), report: null, reported_at: null, reported_by: null },
     },
     {
+      record_id: SHOP_AZURE, short_id: 'a1000000', kind: 'cloud_account', provider: 'azure', label: 'Shop production', identity_confirmed: true,
+      addresses: [FAKE_SUB], account: null, production: null, counts_as_production: false,
+      systems: [placement(SHOP)],
+      ways: [withState(way({
+        binding: `cloud-azure-${FAKE_SUB}`, config: '~/.azure/azureProfile.json', profile: FAKE_SUB, login: 'user',
+        login_command: 'az login --tenant 00000000-0000-4000-8000-0000000000f1', command: `az --subscription ${FAKE_SUB}`, verified_at: ago(30),
+      }), 'login_expired')],
+      gone_ways: [], other_cores: [], reachable_from: [{ instance: 'core-00000000000000000000000000000007', host: 'ws.example.test', account: 'demo', last_connected: ago(30), this_core: true }],
+      collection_disabled: false,
+      last_collection: { runs: [{ collector: 'azure.identity', collected_at: ago(2000), complete: true, reported: 2 }, { collector: 'azure.aks', collected_at: ago(2000), complete: true, reported: 1 }], at: ago(2000), report: null, reported_at: null, reported_by: null },
+    },
+    {
+      record_id: LAB_GCP, short_id: 'a1000000', kind: 'cloud_account', provider: 'gcp', label: 'demo-lab-123', identity_confirmed: true,
+      addresses: ['demo-lab-123'], account: null, production: null, counts_as_production: false,
+      systems: [placement(PLATFORM)],
+      ways: [withState(way({
+        binding: 'cloud-gcp-demo-lab-123', config: '~/.config/gcloud/configurations/config_lab', profile: 'demo-lab-123', login: 'user',
+        command: 'gcloud --project demo-lab-123', verified_at: ago(8), identity: 'demo@example.test',
+      }), 'ok')],
+      gone_ways: [], other_cores: [], reachable_from: [{ instance: 'core-00000000000000000000000000000007', host: 'ws.example.test', account: 'demo', last_connected: ago(8), this_core: true }],
+      collection_disabled: false,
+      last_collection: { runs: [{ collector: 'gcp.identity', collected_at: ago(8), complete: true, reported: 2 }, { collector: 'gcp.gke', collected_at: ago(8), complete: true, reported: 0 }, { collector: 'gcp.instances', collected_at: ago(8), complete: true, reported: 3 }], at: ago(8), report: null, reported_at: null, reported_by: null },
+    },
+    {
       record_id: ARCHIVE_EU, short_id: 'c1000000', kind: 'cluster', provider: null, label: 'archive-eu', identity_confirmed: true,
       addresses: ['api.archive-eu.example.test:6443'], account: null, production: null, counts_as_production: false, systems: [], ways: [],
       gone_ways: [{ binding: 'k8s-archive', config: '~/.kube/config', context: 'archive', profile: null }],
@@ -115,10 +145,14 @@ const FREE_CONTEXTS: FreeContext[] = [
   { config: '~/.kube/config', context: 'dev-kind', namespace: 'default', server: 'https://127.0.0.1:6443', current: false },
   { config: '~/.kube/config', context: 'old-lab', namespace: null, server: 'https://lab.example.test:6443', current: false },
 ]
-const FREE_PROFILES: FreeProfile[] = [{ config: '~/.aws/config', profile: 'sandbox', region: 'eu-central-1', login: 'sso', account: '210987654321', role: 'ReadOnly' }]
+const FREE_PROFILES: FreeProfile[] = [
+  { provider: 'aws', config: '~/.aws/config', profile: 'sandbox', label: null, region: 'eu-central-1', login: 'sso', account: '210987654321', role: 'ReadOnly' },
+  { provider: 'azure', config: '~/.azure/azureProfile.json', profile: '00000000-0000-4000-8000-0000000000b2', label: 'Sandbox', region: null, login: 'user', account: '00000000-0000-4000-8000-0000000000f1', role: null },
+  { provider: 'gcp', config: '~/.config/gcloud/configurations/config_sandbox', profile: 'demo-sandbox-456', label: 'sandbox', region: null, login: 'user', account: 'demo@example.test', role: null },
+]
 
 const ARCHIVE_EU = 'c1000000-0000-4000-8000-000000000003'
-const SEL: Record<string, string> = { 'prod-eu': PROD_EU, 'staging-eu': STAGING_EU, 'shop-aws': SHOP_AWS, 'archive-eu': ARCHIVE_EU }
+const SEL: Record<string, string> = { 'prod-eu': PROD_EU, 'staging-eu': STAGING_EU, 'shop-aws': SHOP_AWS, 'shop-azure': SHOP_AZURE, 'lab-gcp': LAB_GCP, 'archive-eu': ARCHIVE_EU }
 
 export function targetsPreview(q: URLSearchParams) {
   const mode = q.get('targets') ?? 'none'
@@ -221,14 +255,14 @@ export function targetsPreview(q: URLSearchParams) {
   function linkProfile(a: Record<string, unknown>): LinkAnswer {
     const name = String(a.profile)
     const free = freeProfiles.find((p) => p.profile === name) ?? fail('target_unknown_profile', { message: 'unknown profile' })
-    if (!free.region && !a.region) fail('target_region_needed', { message: 'give a region' })
+    if (free.provider === 'aws' && !free.region && !a.region) fail('target_region_needed', { message: 'give a region' })
     contact()
     freeProfiles = freeProfiles.filter((p) => p !== free)
     created += 1
     const id = `a2000000-0000-4000-8000-${String(created).padStart(12, '0')}`
     const row: TargetRow = {
-      record_id: id, short_id: id.slice(0, 8), kind: 'cloud_account', provider: 'aws', label: String(a.name ?? name), identity_confirmed: true,
-      addresses: [free.account ?? ''], account: null, production: null, counts_as_production: false, systems: [],
+      record_id: id, short_id: id.slice(0, 8), kind: 'cloud_account', provider: free.provider, label: String(a.name ?? free.label ?? name), identity_confirmed: true,
+      addresses: [free.provider === 'aws' ? (free.account ?? '') : name], account: null, production: null, counts_as_production: false, systems: [],
       ways: [withState(way({ binding: `cloud-${name}`, config: free.config, profile: name, region: String(a.region ?? free.region), login: free.login, command: `aws --profile ${name}`, verified_at: new Date().toISOString() }), 'ok')],
       gone_ways: [], other_cores: [], reachable_from: [], collection_disabled: off, last_collection: { runs: [], at: null, report: null, reported_at: null, reported_by: null },
     }
@@ -252,9 +286,9 @@ export function targetsPreview(q: URLSearchParams) {
       case 'registry_targets_list': {
         if (mode === 'fail') fail('registry_unavailable')
         const view: TargetsView = {
-          core: CORE, kube: mode !== 'none', aws: mode !== 'none', records: structuredClone(rows), records_total: rows.length,
+          core: CORE, kube: mode !== 'none', aws: mode !== 'none', azure: mode !== 'none', gcp: mode !== 'none', records: structuredClone(rows), records_total: rows.length,
           contexts_free: structuredClone(freeContexts), profiles_free: structuredClone(freeProfiles),
-          problems: mode === 'empty' || mode === 'none' ? [] : [{ tool: 'kubeconfig', config: '~/.kube/broken.yaml', state: 'unreadable' }], left_out: 0,
+          problems: mode === 'empty' || mode === 'none' ? [] : [{ tool: 'kubeconfig', config: '~/.kube/broken.yaml', state: 'unreadable' }, { tool: 'gcloud', config: '~/.config/gcloud/configurations/config_old', state: 'tool_missing' }], left_out: 0,
         }
         return { value: view }
       }

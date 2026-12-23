@@ -9,6 +9,7 @@ import { protocolName } from '../access-text'
 import { phaseOf, type ConnectAttempt } from '../connect-attempt'
 import type { ConnectRequest } from '../connect-run'
 import { coreLabel, coreRow, cores } from '../cores'
+import { tunnelLine } from '../web-ways'
 import Icon from './ui/Icon.vue'
 
 const props = defineProps<{ attempt: ConnectAttempt; request: ConnectRequest; stuck: string | null }>()
@@ -19,7 +20,8 @@ const phase = computed(() => phaseOf(props.attempt))
 const status = computed(() => {
   if (phase.value === 'cancelling') return t('connect.run.cancelling')
   if (phase.value === 'asking') return t('connect.run.asking')
-  if (props.attempt.kind === 'web') return t(props.attempt.following ? 'connect.run.page' : 'connect.run.browser')
+  // A tunnel opens before the browser starts: the core waits for it to be ready (job-vygv to job-jh8v).
+  if (props.attempt.kind === 'web') return t(props.attempt.following ? 'connect.run.page' : props.request.tunnel ? `web.way.opening.${props.request.tunnel.kind}` : 'connect.run.browser')
   return t('connect.run.answer')
 })
 const account = computed(() => ('account' in props.request.open ? props.request.open.account : null))
@@ -51,6 +53,7 @@ onMounted(() => cancel.value?.focus())
     <div><dt>{{ t('connect.field.address') }}</dt><dd><code>{{ request.target }}</code></dd></div>
     <div v-if="account"><dt>{{ t('connect.field.account') }}</dt><dd>{{ account }}</dd></div>
     <div v-if="via"><dt>{{ t('connect.field.via') }}</dt><dd><code>{{ via }}</code></dd></div>
+    <div v-if="request.tunnel" data-testid="connect-tunnel" :data-kind="request.tunnel.kind"><dt>{{ t('web.way.legend') }}</dt><dd>{{ tunnelLine(t, request.tunnel) }}</dd></div>
     <div v-if="core"><dt>{{ t('connect.dialog.core') }}</dt><dd>{{ core }}</dd></div>
   </dl>
   <p id="connect-hint" class="connect-running" data-testid="connect-running" :data-phase="phase">

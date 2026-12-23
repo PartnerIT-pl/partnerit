@@ -7,7 +7,7 @@ import { useI18n } from 'vue-i18n'
 import { asApiError } from '../api'
 import { kb } from '../kb'
 import { kbErrorText, when } from '../kb-text'
-import { collectTarget, meaningOf, targets } from '../targets'
+import { cloudName, collectTarget, meaningOf, providerOf, targets } from '../targets'
 import type { CollectorOutcome, TargetRow } from '../targets-api'
 import Icon from './ui/Icon.vue'
 import StatusBadge from './ui/StatusBadge.vue'
@@ -62,7 +62,7 @@ const numbers = (c: CollectorOutcome) =>
       </button>
     </div>
     <p v-if="target.collection_disabled" data-testid="target-collection-off">{{ t('targets.collect.offShort') }}</p>
-    <p v-else-if="target.ways.length" id="target-collect-hint" class="field-hint">{{ t(`targets.collect.hint.${of}`) }}</p>
+    <p v-else-if="target.ways.length" id="target-collect-hint" class="field-hint">{{ t(`targets.collect.hint.${of}`, { cloud: cloudName(t, providerOf(target)) }) }}</p>
     <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="target-collect-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
     <p data-testid="target-collected">{{ last.at ? t('targets.collect.last', { time: when(last.at) }) : t('targets.collect.never') }}</p>
     <template v-if="report">

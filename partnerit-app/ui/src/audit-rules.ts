@@ -50,6 +50,12 @@ export function outcomeOf(r: Derivable): 'ok' | 'failed' | 'refused' | 'held' | 
     case 'tools_start_failed':
     case 'web_crashed':
     case 'app_update_failed':
+    // A tunnel of a web session the core runs that did not open (job-kps7, job-m9st, job-3ie8, job-jh8v). Its restarts and
+    // its close are steps of a session, without an outcome.
+    case 'kube_forward_failed':
+    case 'ssm_forward_failed':
+    case 'iap_forward_failed':
+    case 'bastion_forward_failed':
       return 'failed'
     case 'rdp_worker': {
       const w = str(d.what)

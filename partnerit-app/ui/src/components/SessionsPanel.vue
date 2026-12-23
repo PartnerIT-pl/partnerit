@@ -25,6 +25,10 @@
 // in the private runtime directory on Unix (job-rrg.3), a long path that says nothing at a glance: the row calls it a
 // private socket and keeps the path, selectable for copying, in a closed disclosure and in the tooltip
 // (content-first-noise-reduction); on Windows it is `127.0.0.1:<port>`, short enough to be shown as it is.
+// A web row reached through a tunnel (job-2ona: an SSH host, a Kubernetes forward, AWS Session Manager, Google Cloud IAP or
+// Azure Bastion, web-ways.ts) says so on a visible line: the kind of tunnel, what it goes through and what it reaches, and
+// that it closed once the session has ended. Its tunnel row is shown inside it, as a VNC row's is; a tunnel whose web session
+// is not there yet (the tunnel opens first) is a row of its own that says the page opens once the tunnel is ready.
 // A display session (a desktop the core keeps for programs with a graphical interface: the person's, or an agent's
 // conversation's) has a row after the sessions: the programs started in it by name, whose programs they are, its
 // display and size, how many programs the agents started in it, its state (a disconnected or locked Windows session is said in words), and where it is shown
@@ -56,6 +60,7 @@ import { useI18n } from 'vue-i18n'
 import { timeOfDay } from '../datetime'
 import { api, asApiError, type AgentView, type SessionHolder, type SessionRow, type TunnelEnds } from '../api'
 import { withKeys } from '../keyboard'
+import { rowTunnel, tunnelLine, type RowTunnel } from '../web-ways'
 import { announce } from '../notify'
 import { closeSide, showView } from '../panels'
 import { askedInPage, displayPlaceOf, finishAskedInPage, isDesktopKind, readWebStatus, services, type ControlKind } from '../services'
@@ -149,7 +154,7 @@ async function checkBrowser(): Promise<void> {
 /** A remote desktop (RDP or VNC), whose row shows the desktop's size. */
 const isRemoteDesktop = (s: SessionRow) => s.kind === 'rdp' || s.kind === 'vnc'
 
-/** The tunnel of a VNC session, while it is open. */
+/** The tunnel of a VNC or a web session, while it is open. */
 const tunnelOf = (s: SessionRow) => services.sessions.find((x) => x.kind === 'tunnel' && x.name === s.name)
 
 /** The path of the tunnel's local socket (Unix), or null for a TCP end (`127.0.0.1:<port>`, Windows). */
@@ -157,7 +162,18 @@ const socketOf = (e: TunnelEnds) => (e.local.startsWith('/') ? e.local : null)
 
 /** The two ends of a tunnel in a sentence. */
 const endsText = (e: TunnelEnds) =>
-  socketOf(e) ? t('vnc.tunnel.endsSocket', { remote: e.remote }) : t('vnc.tunnel.ends', { local: e.local, remote: e.remote })
+  e.kind && e.kind !== 'ssh'
+    ? t('web.tunnel.endsCore', { local: e.local })
+    : socketOf(e)
+      ? t('vnc.tunnel.endsSocket', { remote: e.remote })
+      : t('vnc.tunnel.ends', { local: e.local, remote: e.remote })
+/** A tunnel row of its own as a web session's tunnel (the core's forwards, or an SSH forward named after a web session). */
+const webTunnelRow = (s: SessionRow) => s.kind === 'tunnel' && Boolean(s.tunnel && ((s.tunnel.kind && s.tunnel.kind !== 'ssh') || /(^|-)web-/.test(s.name)))
+/** What a tunnel row of its own reaches, in the shape of a web row's tunnel. */
+const ownTunnel = (s: SessionRow): RowTunnel | null =>
+  s.kind === 'tunnel' && s.tunnel?.kind && s.tunnel.kind !== 'ssh' ? { kind: s.tunnel.kind, through: s.target, remote: s.tunnel.remote } : null
+/** The tunnel a web row runs through, from the row or from its tunnel row. */
+const webTunnel = (s: SessionRow): RowTunnel | null => rowTunnel(s) ?? ownTunnel(s)
 
 /**
  * The rows in the order the window sends them, without the tunnels that belong to a VNC row (they are shown inside
@@ -165,7 +181,7 @@ const endsText = (e: TunnelEnds) =>
  */
 const rows = computed(() =>
   services.sessions
-    .filter((s) => s.kind !== 'tunnel' || !services.sessions.some((x) => x.kind === 'vnc' && x.name === s.name))
+    .filter((s) => s.kind !== 'tunnel' || !services.sessions.some((x) => (x.kind === 'vnc' || x.kind === 'web') && x.name === s.name && (x.core ?? null) === (s.core ?? null)))
     .map((s) => ({ s, c: controlOf(s) })),
 )
 
@@ -235,10 +251,10 @@ function onUnfold(s: SessionRow, e: Event): void {
   else unfolded.value.delete(sessionKey(s))
 }
 /** The tunnel a row describes: its own, or the one its VNC session runs through. */
-const tunnelShown = (s: SessionRow) => (s.kind === 'tunnel' ? (s.tunnel ? s : undefined) : s.kind === 'vnc' && tunnelOf(s)?.tunnel ? tunnelOf(s) : undefined)
+const tunnelShown = (s: SessionRow) => (s.kind === 'tunnel' ? (s.tunnel ? s : undefined) : (s.kind === 'vnc' || s.kind === 'web') && tunnelOf(s)?.tunnel ? tunnelOf(s) : undefined)
 /** The closed part's name says what is in it. */
 function detailsText(s: SessionRow): string {
-  if (s.kind === 'web') return t('sessions.details.web')
+  if (s.kind === 'web') return t(tunnelShown(s) ? 'sessions.details.webTunnel' : 'sessions.details.web')
   if (s.kind === 'tunnel') return t('sessions.details.tunnel')
   if (isRemoteDesktop(s)) return t(tunnelShown(s) ? 'sessions.details.desktopTunnel' : 'sessions.details.desktop')
   return t(s.jobs.length ? 'sessions.details.sshJobs' : s.last_command ? 'sessions.details.sshLast' : 'sessions.details.ssh')
@@ -267,7 +283,7 @@ function securityText(s: SessionRow): string {
 
 /** The badge's words: the row's one statement about control. */
 function controlText(s: SessionRow, c: SessionControl): string {
-  if (c.why === 'tunnel') return t('vnc.tunnel.waiting')
+  if (c.why === 'tunnel') return t(webTunnelRow(s) ? 'web.tunnel.waiting' : 'vnc.tunnel.waiting')
   if (c.why === 'ended') return t('sessions.control.ended')
   if (c.who === 'agent') return t('sessions.control.agent', { agent: holderText(s, c.agent) })
   return t(`sessions.control.${c.who}`)
@@ -580,6 +596,9 @@ async function handOver(): Promise<void> {
       <!-- A web session's page: its title, where its browser runs when that is this computer, a dialog that waits. -->
       <template v-if="s.kind === 'web' && s.web">
         <p class="session-page-title" data-testid="session-page-title">{{ s.web.title || t('web.tabs.untitled') }}</p>
+        <p v-if="webTunnel(s)" class="session-note session-through" data-testid="session-through" :data-kind="webTunnel(s)!.kind" :data-state="s.state === 'ENDED' ? 'closed' : 'open'">
+          <Icon name="tunnel" /><span>{{ tunnelLine(t, webTunnel(s)!) }}{{ s.state === 'ENDED' ? `. ${t('web.tunnel.closed')}` : '' }}</span>
+        </p>
         <p v-if="localBrowser(s)" class="session-note session-placement" data-testid="session-placement" data-placement="local">
           <Icon name="monitor" /><span>{{ t('web.local.row') }}</span>
         </p>
@@ -590,6 +609,10 @@ async function handOver(): Promise<void> {
           <Icon name="message" /><span>{{ s.web.dialog.message ? t('web.row.dialog', { message: s.web.dialog.message }) : t('web.row.dialogEmpty') }}</span>
         </p>
       </template>
+      <!-- A web session's tunnel that opened before its session: what it reaches, while the page is being opened. -->
+      <p v-if="ownTunnel(s)" class="session-note session-through" data-testid="session-through" :data-kind="ownTunnel(s)!.kind" data-state="opening">
+        <Icon name="tunnel" /><span>{{ tunnelLine(t, ownTunnel(s)!) }}</span>
+      </p>
       <!-- A VNC session without protection: said in words, with an icon, the stronger warning first. -->
       <template v-if="s.kind === 'vnc' && s.vnc">
         <p v-if="s.vnc.security === 'None'" class="message" data-tone="danger" data-testid="session-warning" data-warning="no_password">
@@ -647,11 +670,12 @@ async function handOver(): Promise<void> {
             <Icon name="lock" /><span>{{ t('vnc.row.tunnelled', { via: s.vnc.via ?? tunnelOf(s)?.target ?? '' }) }}</span>
           </p>
           <!-- The SSH tunnel: inside its VNC row, or the row's own content while the VNC session is still being set up. -->
-          <section v-if="tunnelShown(s)" class="session-tunnel-part" :data-testid="s.kind === 'vnc' ? 'session-tunnel' : undefined" :aria-labelledby="`${rowId(s)}-tunnel`">
-            <p :id="`${rowId(s)}-tunnel`" class="panel-section-title">{{ t('vnc.tunnel.title') }}</p>
+          <section v-if="tunnelShown(s)" class="session-tunnel-part" :data-testid="s.kind === 'vnc' || s.kind === 'web' ? 'session-tunnel' : undefined" :data-kind="tunnelShown(s)!.tunnel!.kind ?? 'ssh'" :aria-labelledby="`${rowId(s)}-tunnel`">
+            <p :id="`${rowId(s)}-tunnel`" class="panel-section-title">{{ tunnelShown(s)!.tunnel!.kind && tunnelShown(s)!.tunnel!.kind !== 'ssh' ? t(`web.way.name.${tunnelShown(s)!.tunnel!.kind}`) : t('vnc.tunnel.title') }}</p>
             <div class="session-tunnel">
               <Icon name="tunnel" /><div class="session-tunnel-text">
-                <span v-if="s.kind === 'vnc'" class="mono" data-testid="session-tunnel-target">{{ tunnelShown(s)!.target }}</span>
+                <span v-if="s.kind === 'vnc' || s.kind === 'web'" class="mono" data-testid="session-tunnel-target">{{ tunnelShown(s)!.target }}</span>
+                <span v-if="tunnelShown(s)!.tunnel!.kind && tunnelShown(s)!.tunnel!.kind !== 'ssh'" class="mono" data-testid="session-tunnel-remote">{{ tunnelShown(s)!.tunnel!.remote }}</span>
                 <span class="muted" data-testid="session-tunnel-ends" :data-local="socketOf(tunnelShown(s)!.tunnel!) ? 'socket' : 'tcp'">{{ endsText(tunnelShown(s)!.tunnel!) }}</span>
                 <template v-if="socketOf(tunnelShown(s)!.tunnel!)">
                   <span class="muted">{{ t('vnc.tunnel.socketPath') }}</span>

@@ -903,9 +903,13 @@ export interface VncProtection {
 
 /** The two ends of the SSH tunnel of a VNC session. */
 export interface TunnelEnds {
-  /** On this machine: the path of a Unix socket in the private runtime directory (Unix), `127.0.0.1:<port>` (Windows). */
+  /** `ssh` (an SSH forward of a VNC or web session), or the core's own forward of a web session: `kubernetes`, `aws_ssm`,
+   *  `gcp_iap`, `azure_bastion` (web-ways.ts). Absent in older cores' rows. */
+  kind?: 'ssh' | 'kubernetes' | 'aws_ssm' | 'gcp_iap' | 'azure_bastion'
+  /** On this machine: the path of a Unix socket in the private runtime directory (Unix), `127.0.0.1:<port>` (Windows, and
+   *  every forward of the core's own). */
   local: string
-  /** `host:port` as the SSH host sees it. */
+  /** `host:port` as the SSH host sees it; for the core's own forwards what they reach (`TunnelEnds.kind`). */
   remote: string
 }
 
@@ -942,6 +946,22 @@ export interface WebPage {
    * `web_window_detached` while this window is not linked). The same field is in the `web_opened` event.
    */
   placement: 'core' | 'local'
+  /** The tunnel the panel is reached through (crates/services/src/sessions.rs `WebPageView`; web-ways.ts `rowTunnel`):
+   *  at most one pair is set. `via`: the SSH end `account@host:port`, `via_remote` the panel as the SSH host sees it;
+   *  `kubernetes`: the context, `kubernetes_forward` `<namespace>/<service|pod>/<name>:<port>`; `aws_ssm`: the profile,
+   *  `aws_ssm_forward` `<instance>[/<host>]:<port>`; `gcp_iap`: the project, `gcp_iap_forward` `<zone>/<instance>:<port>`;
+   *  `azure_bastion`: the subscription, `azure_bastion_forward` `<bastion group>/<bastion>/<VM group>/<VM>:<port>`. Absent
+   *  in older cores' rows. */
+  via?: string | null
+  via_remote?: string | null
+  kubernetes?: string | null
+  kubernetes_forward?: string | null
+  aws_ssm?: string | null
+  aws_ssm_forward?: string | null
+  gcp_iap?: string | null
+  gcp_iap_forward?: string | null
+  azure_bastion?: string | null
+  azure_bastion_forward?: string | null
 }
 
 /**

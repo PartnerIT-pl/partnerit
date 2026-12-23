@@ -10,7 +10,7 @@ import type { HostRow, SystemRow } from '../kb-api'
 import { openKbDialog } from '../kb-dialogs'
 import { kbErrorText, when } from '../kb-text'
 import { hostName } from '../registry'
-import { linkable, placementIn, scopeText, targetIcon, targetRow, targets, WAY_ICON, WAY_TONE } from '../targets'
+import { kindText, linkable, placementIn, scopeText, targetIcon, targetRow, targets, WAY_ICON, WAY_TONE } from '../targets'
 import type { TargetRow, Way } from '../targets-api'
 import Icon from './ui/Icon.vue'
 import StatusBadge from './ui/StatusBadge.vue'
@@ -53,7 +53,7 @@ function show(h: HostRow): void {
             <StatusBadge v-if="l.place?.counts_as_production" data-testid="kb-target-production">{{ t('targets.production.badge') }}</StatusBadge>
           </p>
           <p v-if="l.row" class="access-meta">
-            <span>{{ t(l.row.kind === 'cluster' ? 'targets.kind.cluster' : 'targets.kind.account') }}</span>
+            <span data-testid="kb-target-kind" :data-provider="l.row.provider ?? undefined">{{ kindText(t, l.row.kind, l.row.provider) }}</span>
             <span v-if="l.way?.verified_at">{{ t('targets.way.checked', { time: when(l.way.verified_at) }) }}</span>
             <span v-if="!l.row.ways.length">{{ t(l.row.other_cores.length ? 'targets.list.elsewhere' : 'targets.list.noWay') }}</span>
           </p>

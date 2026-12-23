@@ -180,8 +180,13 @@ export interface FreeContext {
 }
 
 export interface FreeProfile {
+  /** `aws`, `azure` or `gcp` (job-n7uc, job-ip5j). */
+  provider: 'aws' | 'azure' | 'gcp'
   config: string
+  /** AWS: the profile; Azure: the subscription's id; Google Cloud: the project's id. */
   profile: string
+  /** Azure: the subscription's name; Google Cloud: the gcloud configuration that names the project. */
+  label: string | null
   region: string | null
   login: string
   account: string | null
@@ -189,7 +194,7 @@ export interface FreeProfile {
 }
 
 export interface FileTrouble {
-  tool: 'kubeconfig' | 'aws'
+  tool: 'kubeconfig' | 'aws' | 'az' | 'gcloud'
   config: string
   state: 'tool_missing' | 'unreadable'
 }
@@ -198,6 +203,9 @@ export interface TargetsView {
   core: string
   kube: boolean
   aws: boolean
+  /** This core has `az` and its profile file, `gcloud` and its configurations. */
+  azure: boolean
+  gcp: boolean
   records: TargetRow[]
   records_total: number
   contexts_free: FreeContext[]
@@ -217,6 +225,8 @@ export interface ContextLink {
 }
 
 export interface ProfileLink {
+  /** `aws` (the default), `azure` (`profile` is a subscription's id) or `gcp` (a project's id). */
+  provider?: 'aws' | 'azure' | 'gcp'
   profile: string
   region?: string
   name?: string
