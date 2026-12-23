@@ -161,7 +161,7 @@ docker compose -f partnerit-server-compose-<version>.yml run --rm server node sc
 
 `AUTH_SECRET` must be at least 32 random characters and stay stable: it encrypts the signing keys. Behind a reverse
 proxy set `TRUST_PROXY=true` and make the proxy overwrite `X-Forwarded-For` with the client address, or the rate
-limiter sees the proxy's address for every client. Administrators create users under `/admin/users`; each user gets a
+limiter and the per-address cap of unfinished device registrations see the proxy's address for every client. Administrators create users under `/admin/users`; each user gets a
 one-time invitation link (valid 72 hours) to choose a password and enrol the authenticator.
 
 The pages are in English or Polish (by the browser, or by the user's choice in the account panel), light or dark, and
