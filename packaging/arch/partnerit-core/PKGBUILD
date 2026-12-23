@@ -16,7 +16,7 @@ url='https://github.com/PartnerIT-pl/partnerit'
 license=('AGPL-3.0-only')
 depends=('glibc')
 optdepends=('tigervnc: display sessions for programs with a graphical interface (Xvnc)' 'xorg-xrandr: sizes a display session to its programs' 'polkit: lets the front listener start the core of an account')
-backup=('etc/partnerit-core/core.toml')
+backup=('etc/partnerit-core/core.toml' 'etc/needrestart/conf.d/partnerit-core.conf')
 # Restarts the running cores on an upgrade (post_upgrade).
 install=partnerit-core.install
 options=('!strip' '!debug')

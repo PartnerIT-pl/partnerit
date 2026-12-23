@@ -16,6 +16,9 @@
 #   units     (systemd only) the same upgrade from a terminal of a core that is partnerit-core@ada.service, with the
 #             front listener active: both run the new program afterwards, with new pids; the stopped unit of a second
 #             account stays stopped.
+#   needrestart  (Debian, with systemd) the same with needrestart installed and set to restart services by itself, as on
+#             Ubuntu: its apt hook leaves the core to the package. A control without the package's override
+#             (/etc/needrestart/conf.d/partnerit-core.conf) shows that the hook would have cut the upgrade off.
 #   twice     a second upgrade of the package right after the first, in one command line: neither is cut, one core at the
 #             end. Without systemd.
 #   limit     (Arch, without systemd) after the time limit a core under which a package manager still works is left
@@ -26,7 +29,7 @@
 # removed at the end. SYS_PTRACE is given to the containers because root reads /proc/<pid>/exe of the core, which is not
 # dumpable; on a computer root has it. Run it through the memory cap:
 #   scripts/run-limited.sh bash scripts/e2e-upgrade.sh
-# PARTNERIT_E2E_ONLY="arch fedora debian" limits the systems, PARTNERIT_E2E_CASES="control upgrade units twice limit" the
+# PARTNERIT_E2E_ONLY="arch fedora debian" limits the systems, PARTNERIT_E2E_CASES="control upgrade units needrestart twice limit" the
 # cases; PARTNERIT_E2E_KEEP=1 keeps the working directory and the containers.
 set -uo pipefail
 
@@ -34,7 +37,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/partnerit-e2e-upgrade"
 URL="https://github.com/PartnerIT-pl/partnerit/releases/download"
 SYSTEMS="${PARTNERIT_E2E_ONLY:-arch fedora debian}"
-CASES="${PARTNERIT_E2E_CASES:-control upgrade units twice limit}"
+CASES="${PARTNERIT_E2E_CASES:-control upgrade units needrestart twice limit}"
 W="$(mktemp -d "${TMPDIR:-/tmp}/partnerit-e2e-upgrade.XXXXXX")"
 CLIENT="$ROOT/partnerit-app/target/debug/partnerit-test-window"
 CONTAINERS=()
@@ -74,7 +77,7 @@ say "the package of this checkout (the v0.2.11 program, these scriptlets), as 0.
 docker image inspect partnerit-repos-tools:local >/dev/null 2>&1 || docker build -q -t partnerit-repos-tools:local "$ROOT/scripts/repos" >/dev/null || exit 1
 mkdir -p "$W/src" "$W/pkgs" "$W/arch"
 cp "$CACHE/v0.2.11/partnerit-core_0.2.11_amd64.deb" "$W/src/old.deb"
-cp "$ROOT/partnerit-core/packaging/restart-cores.sh" "$ROOT/partnerit-core/packaging/debian/postinst" "$W/src/"
+cp "$ROOT/partnerit-core/packaging/restart-cores.sh" "$ROOT/partnerit-core/packaging/needrestart.conf" "$ROOT/partnerit-core/packaging/debian/postinst" "$W/src/"
 python3 -I - "$ROOT/partnerit-core/Cargo.toml" >"$W/src/post.sh" <<'EOF' || exit 1
 import sys, tomllib
 print(tomllib.load(open(sys.argv[1], "rb"))["package"]["metadata"]["generate-rpm"]["post_install_script"])
@@ -83,6 +86,7 @@ EOF
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$W/src:/src:ro" -v "$W/pkgs:/out" partnerit-repos-tools:local bash -ec '
   cd /tmp; dpkg-deb -R /src/old.deb d
   install -m755 /src/restart-cores.sh d/usr/lib/partnerit-core/restart-cores
+  install -Dm644 /src/needrestart.conf d/etc/needrestart/conf.d/partnerit-core.conf
   install -m755 /src/postinst d/DEBIAN/postinst
   rm -f d/DEBIAN/md5sums
   mkdir -p l/DEBIAN
@@ -93,7 +97,7 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$W/src:/src:ro" -v "
     echo "%global debug_package %{nil}"; echo "%global __os_install_post %{nil}"; echo "%description"; echo "test"
     echo "%install"; echo "cp -r /tmp/d/usr /tmp/d/etc %{buildroot}/"
     echo "%post"; cat /src/post.sh
-    echo "%files"; echo "%config(noreplace) /etc/partnerit-core/core.toml"; (cd d && find usr -type f | sed "s|^|/|"); } >core.spec
+    echo "%files"; echo "%config(noreplace) /etc/partnerit-core/core.toml"; echo "%config(noreplace) /etc/needrestart/conf.d/partnerit-core.conf"; (cd d && find usr -type f | sed "s|^|/|"); } >core.spec
   printf "Name: partnerit-later\nVersion: 1\nRelease: 1\nSummary: test\nLicense: none\nBuildArch: noarch\nRequires: partnerit-core >= 0.2.11\n%%description\ntest\n%%post\nsleep 2; touch /later-ran\n%%files\n" >later.spec
   for v in 0.2.999 0.2.1000; do
     sed -i "s/^Version: .*/Version: $v/" d/DEBIAN/control
@@ -226,7 +230,7 @@ case_units() { # <system>
   local c="partnerit-upgrade-$1-units-$$" core front now
   say "$1, units: the core and the front listener as systemd units"
   start "$1" "$c" systemd || { bad "the bed"; return; }
-  docker exec "$c" bash -c 'printf "\n[front]\ngroup = \"ada\"\n" >>/etc/partnerit-core/core.toml; systemd-sysusers partnerit-core-front.conf; systemctl daemon-reload; systemctl start partnerit-core-front.service partnerit-core@ada.service' >"$W/units.out" 2>&1 || { bad "the units start"; tail -5 "$W/units.out"; return; }
+  docker exec "$c" bash -c 'printf "\n[front]\ngroup = \"ada\"\n" >>/etc/partnerit-core/core.toml; systemd-sysusers partnerit-core-front.conf; mkdir -p /etc/systemd/system/partnerit-core@.service.d; printf "[Service]\nExecStop=/bin/sh -c \"test -f /run/partnerit-core-upgrade/\$\$MAINPID && echo \$\$MAINPID >/home/ada/marked\"\n" >/etc/systemd/system/partnerit-core@.service.d/test.conf; systemctl daemon-reload; systemctl start partnerit-core-front.service partnerit-core@ada.service' >"$W/units.out" 2>&1 || { bad "the units start"; tail -5 "$W/units.out"; return; }
   main() { docker exec "$c" systemctl show -p MainPID --value "$1"; }
   core="$(main partnerit-core@ada.service)" front="$(main partnerit-core-front.service)"
   in_terminal "$c" "$(install_cmd "$1" 0.2.999)"
@@ -236,8 +240,35 @@ case_units() { # <system>
     now="$(main "$u.service")"
     check "$u.service is active on the new program" bash -c "docker exec $c systemctl is-active $u.service && test '$(exe_of "$c" "$now")' = /usr/bin/partnerit-core"
   done
+  # The drop-in above looks, as the account, just before systemd stops the core: a core tells its windows by this mark that
+  # it restarts (partnerit-core/src/upgrade.rs). A stop by hand leaves none.
+  check "the core (pid $core) could read that this is the upgrade's restart" docker exec "$c" grep -qx "$core" /home/ada/marked
+  check "nothing of the marks is left" bash -c "! docker exec $c test -e /run/partnerit-core-upgrade"
+  docker exec "$c" bash -c 'rm -f /home/ada/marked; systemctl stop partnerit-core@ada.service'
+  check "a stop by hand has no mark" bash -c "! docker exec $c test -e /home/ada/marked"
   check "the unit that was not active stays so" bash -c "! docker exec $c systemctl is-active partnerit-core@second.service"
   check "the journal says what was restarted" bash -c "docker exec $c journalctl -o cat | grep 'restarted or stopped the running cores so they run the new version: the front listener, ada'"
+  docker rm -fv "$c" >/dev/null
+}
+case_needrestart() { # <with the override: yes|no>
+  local c="partnerit-upgrade-debian-nr$1-$$" core
+  say "debian, needrestart that restarts services by itself, $([ "$1" = yes ] && echo 'with this package' || echo 'control: without the override of this package')"
+  start debian "$c" systemd || { bad "the bed"; return; }
+  docker exec "$c" bash -c 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends needrestart && echo "\$nrconf{restart} = q(a); open(STDOUT, q(>/tmp/needrestart.log));" >/etc/needrestart/conf.d/test.conf' >"$W/needrestart.out" 2>&1 || { bad "needrestart is installed"; tail -5 "$W/needrestart.out"; return; }
+  [ "$1" = yes ] || docker exec "$c" sh -c 'echo "path-exclude=/etc/needrestart/conf.d/partnerit-core.conf" >/etc/dpkg/dpkg.cfg.d/test'
+  docker exec "$c" systemctl start partnerit-core@ada.service || { bad "the unit starts"; return; }
+  core="$(docker exec "$c" systemctl show -p MainPID --value partnerit-core@ada.service)"
+  # Without debconf's dialog; what needrestart says goes to the file of the set-up above, as it does not reach the
+  # command's redirected output.
+  in_terminal "$c" "$(install_cmd debian 0.2.999 | sed 's/^sudo /&DEBIAN_FRONTEND=noninteractive /')"
+  if [ "$1" = no ]; then
+    wait_for 120 gone "$c" "$core"
+    if has "$c" /tmp/rc; then bad "the defect shows (the upgrade came through)"; log_of "$c"; else pass "the defect shows: needrestart ended the core under the running command"; fi
+  else
+    came_through debian "$c" "$core" 0.2.999
+    check "needrestart ran and named the core among the services it left" docker exec "$c" bash -c "grep -A9 deferred /tmp/needrestart.log | grep partnerit-core@ada"
+    check "the unit runs the new program" test "$(exe_of "$c" "$(docker exec "$c" systemctl show -p MainPID --value partnerit-core@ada.service)")" = /usr/bin/partnerit-core
+  fi
   docker rm -fv "$c" >/dev/null
 }
 case_twice() { # <system>
@@ -276,6 +307,7 @@ for s in $SYSTEMS; do
   ! want control || case_control "$s"
   ! want upgrade || { case_upgrade "$s" none; case_upgrade "$s" systemd; }
   ! want units || case_units "$s"
+  ! want needrestart || [ "$s" != debian ] || { case_needrestart no; case_needrestart yes; }
   ! want twice || case_twice "$s"
   ! want limit || [ "$s" != arch ] || case_limit
 done

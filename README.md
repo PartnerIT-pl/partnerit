@@ -1371,7 +1371,7 @@ The CLI must also be in `PARTNERIT_E2E_CLIS`; a name that matches no case there 
 | `e2e-core-install.sh` | installing the core into fresh Debian, Fedora and Arch containers, offline, per user, through a second login, through `su -` and through a jump host |
 | `e2e-keystore.sh` | the refresh token in gnome-keyring in a private D-Bus session |
 | `scripts/e2e-repos.sh`, `scripts/e2e-arch.sh` | the package repositories with real `dnf`, `apt` and `pacman` |
-| `scripts/e2e-upgrade.sh` | an upgrade of `partnerit-core` typed in a terminal of the core it upgrades, with real `pacman`, `dnf` and `apt`, with and without systemd: the transaction ends, then the cores restart |
+| `scripts/e2e-upgrade.sh` | an upgrade of `partnerit-core` typed in a terminal of the core it upgrades, with real `pacman`, `dnf` and `apt`, with and without systemd, and with `needrestart` on Debian: the transaction ends, then the cores restart |
 
 The test of the Kubernetes collectors starts the control plane of k3s in a container (about 300 MiB, no published port):
 `docker pull rancher/k3s:v1.37.3-k3s1`, then `cargo test -p partnerit-kb-tools --test k3s -- --ignored --nocapture`. It prints

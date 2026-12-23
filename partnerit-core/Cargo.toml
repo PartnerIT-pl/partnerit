@@ -131,6 +131,7 @@ assets = [
     # one any more: the core refuses it (checksum mismatch), so there are no issues.
     ["target/deb-extras/bd-stage/**/bd", "usr/lib/partnerit-core/sidecars/bin/", "755"],
     ["packaging/core.toml", "etc/partnerit-core/core.toml", "644"],
+    ["packaging/needrestart.conf", "etc/needrestart/conf.d/partnerit-core.conf", "644"],
     ["packaging/restart-cores.sh", "usr/lib/partnerit-core/restart-cores", "755"],
     ["packaging/jumphost.md", "usr/share/doc/partnerit-core/jumphost.md", "644"],
     ["../LICENSE", "usr/share/doc/partnerit-core/LICENSE", "644"],
@@ -156,6 +157,7 @@ assets = [
     { source = "target/release/partnerit-core", dest = "/usr/bin/partnerit-core", mode = "755" },
     { source = "target/release/bd-stage/**/bd", dest = "/usr/lib/partnerit-core/sidecars/", mode = "755" },
     { source = "packaging/core.toml", dest = "/etc/partnerit-core/core.toml", mode = "644", config = true },
+    { source = "packaging/needrestart.conf", dest = "/etc/needrestart/conf.d/partnerit-core.conf", mode = "644", config = true },
     { source = "packaging/restart-cores.sh", dest = "/usr/lib/partnerit-core/restart-cores", mode = "755" },
     { source = "packaging/jumphost.md", dest = "/usr/share/doc/partnerit-core/jumphost.md", mode = "644", doc = true },
     { source = "../LICENSE", dest = "/usr/share/doc/partnerit-core/LICENSE", mode = "644", doc = true },

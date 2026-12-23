@@ -11,6 +11,8 @@ enables and starts nothing: no service runs after the installation.
 - `/usr/lib/partnerit-core/restart-cores`: run by the package on an upgrade (see "Upgrading" below).
 - `/usr/lib/partnerit-core/sidecars/bin/<target>/bd`: the pinned `bd` of the knowledge base and the task lists.
 - `/etc/partnerit-core/core.toml`: the system configuration. SSH links are on and WSS links are off.
+- `/etc/needrestart/conf.d/partnerit-core.conf`: keeps `needrestart` (Debian, Ubuntu) from restarting the cores inside
+  the package operation (see "Upgrading").
 - `partnerit-core-front.service`, `partnerit-core@.service`, a polkit rule and a `sysusers.d` file for the front
   listener (see below). They are installed disabled.
 
@@ -38,6 +40,10 @@ other package manager works. After two hours it stops waiting: a core under whic
 with the old program, and the others restart. What was done is in the journal:
 
     journalctl -u 'partnerit-core-restart-*'
+
+`needrestart`, which restarts services from an apt hook on Ubuntu and on many Debian systems, leaves the cores and the
+front listener to this restart. After an update of a library alone (OpenSSL, libc) it therefore only names them among the
+services it did not restart: restart them yourself when it suits, as below.
 
 A core that was left out runs the new version after `partnerit-core stop`, or after `systemctl restart` of its unit.
 
