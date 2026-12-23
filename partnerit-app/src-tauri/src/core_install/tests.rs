@@ -639,7 +639,8 @@ async fn install_on_a_container() {
     // same way, without the question.
     let again = std::env::var("PIT_INSTALL_AGAIN").is_ok_and(|v| v == "1");
     if again {
-        assert_eq!((probe["core"]["scope"].as_str(), probe["core"]["matches"].as_bool()), (Some("user"), Some(false)), "{probe}");
+        // Not `matches`: a core of another version with a compatible protocol matches the window (job-q38c), and is updated all the same.
+        assert_eq!((probe["core"]["scope"].as_str(), probe["core"]["same_version"].as_bool()), (Some("user"), Some(false)), "{probe}");
         assert_eq!(probe["install"], "user", "{probe}");
         let p = i.plan(probe_id, "ssh", route.as_deref(), None, Some(&version)).await.unwrap();
         assert_eq!((p["state"].as_str(), p["install"].as_str()), (Some("ready"), Some("user")), "{p}");
