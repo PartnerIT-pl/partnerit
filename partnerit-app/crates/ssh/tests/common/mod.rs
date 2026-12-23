@@ -7,6 +7,7 @@
 //! known-hosts file: it reads the account's real `~/.ssh` whatever `$HOME` says.
 #![allow(dead_code)]
 
+#[cfg(unix)]
 pub mod executable;
 
 use partnerit_audit::{SystemClock, Writer, WriterConfig};

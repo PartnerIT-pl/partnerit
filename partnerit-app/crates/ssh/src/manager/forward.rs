@@ -541,8 +541,17 @@ mod tests {
         let l = std::os::unix::net::UnixListener::bind(&path).unwrap();
         assert!(listening(&end).await);
         drop(l);
+        // A test thread that forks at this very moment gives its child a copy of the listener's descriptor, and the
+        // socket keeps listening until that child runs `exec` (which closes the copy): wait for it, within a bound.
         #[cfg(target_os = "linux")]
-        assert!(!listening(&end).await, "the file stays, but nothing listens");
+        {
+            let mut tries = 0;
+            while listening(&end).await && tries < 500 {
+                tries += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert!(!listening(&end).await, "the file stays, but nothing listens");
+        }
         remove_socket(&end);
         assert!(!path.exists());
         assert_eq!(end.to_string(), path.display().to_string());

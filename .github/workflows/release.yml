@@ -265,6 +265,10 @@ jobs:
       - name: Build the aarch64 Arch packages
         run: scripts/arch.sh build "$VERSION" --assets "$PWD/assets" --arch aarch64
 
+      # The packages are made here, not by scripts/release.sh, so the check of release.sh does not see them (job-zcgr).
+      - name: Check that the packages carry THIRD_PARTY_NOTICES
+        run: scripts/check-notices.sh assets/*.pkg.tar.zst
+
       # Every asset of a release is named in exactly one checksum file (scripts/checksums.sh). These files exist only now, after
       # the job "build linux-arm64" uploaded SHA256SUMS-linux-arm64, so their lines are added to it here, once the signatures
       # are made (the .sig files are checksummed too). The job "build" has finished, so nothing else touches that file.
@@ -337,6 +341,17 @@ jobs:
           build-args: VERSION=${{ needs.plan.outputs.version }}
           provenance: false
           push: false
+
+      # The image was pushed by digest only; "image publish" gives the digests their tags, and it needs this job to succeed, so
+      # an image without the notices is never tagged (job-zcgr).
+      - name: Check that the pushed image carries THIRD_PARTY_NOTICES
+        if: ${{ needs.plan.outputs.publish == 'true' }}
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -eu
+          docker pull "$IMAGE@$DIGEST"
+          scripts/check-notices.sh --image "$IMAGE@$DIGEST"
 
       - name: Keep the digest
         if: ${{ needs.plan.outputs.publish == 'true' }}

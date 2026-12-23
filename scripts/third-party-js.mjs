@@ -23,7 +23,7 @@
 // every dependency; the lock files change when a version does. The quick check catches a changed version or a new direct
 // dependency, `--rebuild` catches a changed import.
 import { createRequire } from 'node:module'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -148,12 +148,24 @@ function lockEntry(name, packageName, version) {
 }
 
 const LICENCE_FILE = /^(licen[sc]e|licen[sc]es|copying|notice)([-_.].*)?$/i
+// An SPDX file (LICENSE.spdx) describes the package: it is metadata, not the licence text that the licence asks to be kept.
+const NOT_A_TEXT = /\.spdx$/i
+// Licence texts that a package does not carry, written down once for an exact version (the licence file of the package's
+// repository, with the copyright line of its metadata). Another version has no supplement, so it is reported until someone
+// reads its licence again. The file is named <package with "/" as "__">@<version>.txt.
+const SUPPLEMENTS = join(ROOT, 'packaging', 'third-party-js', 'licence-supplements')
 
-function licenceTexts(name, packageName) {
+function supplementText(packageName, version) {
+  const file = join(SUPPLEMENTS, `${packageName.replace(/\//g, '__')}@${version}.txt`)
+  return existsSync(file) ? [readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').trim()] : []
+}
+
+function licenceTexts(name, packageName, version) {
   const dir = join(BUNDLES[name].dir, 'node_modules', packageName)
   if (!existsSync(dir)) return null
-  const files = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && LICENCE_FILE.test(e.name)).map((e) => e.name).sort()
-  return files.map((f) => readFileSync(join(dir, f), 'utf8').replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').trim()).filter(Boolean)
+  const files = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && LICENCE_FILE.test(e.name) && !NOT_A_TEXT.test(e.name)).map((e) => e.name).sort()
+  const texts = files.map((f) => readFileSync(join(dir, f), 'utf8').replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').trim()).filter(Boolean)
+  return texts.length ? texts : supplementText(packageName, version)
 }
 
 /** The packages of one bundle with their version, licence expression and, when node_modules is installed, texts. */
@@ -167,7 +179,7 @@ function describePackages(name, reached) {
     if (!locked) problems.push(`${entry}: not in ${name === 'window' ? 'partnerit-app/ui' : 'partnerit-server'}/package-lock.json (run: node scripts/third-party-js.mjs collect)`)
     const licence = locked?.license
     if (locked && !licence) problems.push(`${entry}: the lock file names no licence`)
-    return { name: packageName, version, licence: licence ?? '?', homepage: locked?.homepage, texts: licenceTexts(name, packageName) }
+    return { name: packageName, version, licence: licence ?? '?', homepage: locked?.homepage, texts: licenceTexts(name, packageName, version) }
   })
   return { rows: rows.sort((a, b) => a.name.localeCompare(b.name)), problems }
 }
@@ -313,7 +325,7 @@ async function checkMain(rebuild) {
   console.log('the notices of the JavaScript libraries are up to date')
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const [command, ...rest] = process.argv.slice(2)
   if (command === 'collect') await collect(RECORD)
   else if (command === 'write') write()

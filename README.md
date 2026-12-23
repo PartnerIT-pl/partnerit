@@ -1493,7 +1493,7 @@ packages that have code left in a build (`node scripts/third-party-js.mjs collec
 `packaging/third-party-js/bundled.json`). `node scripts/third-party-js.mjs check` says when the notices are out of date (add
 `--rebuild` to build the bundles again and compare). `scripts/release.sh` runs that check before it builds anything, and
 looks inside every file it builds (`scripts/check-notices.sh`: the .deb, .rpm and Arch packages, the AppImage, the Windows
-installer, the .dmg, the core archives and the server image): a release fails when one of them lacks the notices.
+installer, the .dmg, the core archives and the server image): a release fails when one of them lacks the notices. The release workflow runs the same script on the files that it makes itself, the aarch64 Arch packages and the pushed server image, before they are tagged or uploaded. A package whose npm files carry no licence text (only SPDX metadata) gets its text from `packaging/third-party-js/licence-supplements/`, written for one exact version; another version is reported until its licence is read again.
 
 The marks of the agent CLIs (`partnerit-app/ui/src/assets/cli-icons/`) are their owners' trademarks, used only to name
 each CLI. Claude Code, Copilot and OpenCode come from
