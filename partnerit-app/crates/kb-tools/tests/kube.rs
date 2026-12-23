@@ -45,7 +45,8 @@ async fn a_core_without_kubectl_says_so() {
     assert_eq!(r.code, "tool_missing");
     assert!(w.audit("kb_local_command").is_empty(), "nothing ran");
     // Installed now: the next discovery finds it without a change of the file.
-    std::fs::copy(w.path("kubectl"), w.path("no-such-kubectl")).unwrap();
+    // Moved, not copied: a copy that another thread's fork holds open for writing cannot be run at once.
+    std::fs::rename(w.path("kubectl"), w.path("no-such-kubectl")).unwrap();
     assert_eq!(w.layer.discover_contexts(Asker::Core).await.contexts.len(), 1);
 }
 
