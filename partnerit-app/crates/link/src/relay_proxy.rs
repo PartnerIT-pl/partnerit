@@ -22,6 +22,7 @@ use crate::stream::ByteStream;
 use crate::window::WindowEnd;
 use serde_json::value::RawValue;
 use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -108,7 +109,15 @@ impl RelayProxy {
     /// as in a URL, an IPv6 address in brackets; compared without regard to case). Must be called inside a tokio
     /// runtime.
     /// `texts` are the contents of the `403` and `502` pages.
+    ///
+    /// Every account of the computer can reach the port, and a relay goes out through the person's own core, so a
+    /// connection whose program belongs to another person's account is closed unread.
     pub async fn start(end: WindowEnd, authority: &str, log: ProxyLog, texts: ProxyTexts) -> io::Result<RelayProxy> {
+        RelayProxy::start_for(end, authority, log, texts, |client, port| partnerit_local_owner::foreign(client, SocketAddr::from(([127, 0, 0, 1], port)))).await
+    }
+
+    /// [`RelayProxy::start`] with the check given: it names the foreign account behind a client's address.
+    async fn start_for(end: WindowEnd, authority: &str, log: ProxyLog, texts: ProxyTexts, foreign: fn(SocketAddr, u16) -> Option<String>) -> io::Result<RelayProxy> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
         let allowed: Arc<str> = authority.to_ascii_lowercase().into();
@@ -120,9 +129,15 @@ impl RelayProxy {
             loop {
                 tokio::select! {
                     accepted = listener.accept() => match accepted {
-                        Ok((client, _)) => {
+                        Ok((client, from)) => {
                             let (end, allowed, log, texts) = (end.clone(), allowed.clone(), log.clone(), texts.clone());
-                            connections.spawn(async move { handle(client, &end, &allowed, &log, &texts).await });
+                            connections.spawn(async move {
+                                // It reads a table of the system: a millisecond or so.
+                                if !matches!(tokio::task::spawn_blocking(move || foreign(from, port)).await, Ok(None)) {
+                                    return;
+                                }
+                                handle(client, &end, &allowed, &log, &texts).await
+                            });
                         }
                         Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
                     },
@@ -365,5 +380,29 @@ mod tests {
         assert_eq!((h.method.as_str(), h.target.as_str()), ("CONNECT", "a.test:443"));
         assert_eq!(h.headers, ["Host: a.test:443", "Proxy-Connection: keep-alive"]);
         assert!(parse_head(b"").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_program_of_another_account_gets_no_answer() {
+        let (a, _core) = tokio::io::duplex(4096);
+        let (r, w) = tokio::io::split(a);
+        let (end, _questions) = WindowEnd::from_parts(r, w, crate::Options::default(), false);
+        let decided = Arc::new(std::sync::Mutex::new(0));
+        let seen = decided.clone();
+        let log: ProxyLog = Arc::new(move |_| *seen.lock().unwrap() += 1);
+        // The answer to an authority that is not the server's needs no core.
+        let ask = |port: u16| async move {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let _ = c.write_all(b"CONNECT other.test:443 HTTP/1.1\r\n\r\n").await;
+            let mut out = Vec::new();
+            let _ = c.read_to_end(&mut out).await;
+            String::from_utf8_lossy(&out).into_owned()
+        };
+        let foreign = RelayProxy::start_for(end.clone(), "server.test:443", log.clone(), ProxyTexts::default(), |_, _| Some("somebody".into())).await.unwrap();
+        assert_eq!(ask(foreign.port()).await, "");
+        assert_eq!(*decided.lock().unwrap(), 0);
+        let own = RelayProxy::start(end, "server.test:443", log, ProxyTexts::default()).await.unwrap();
+        assert!(ask(own.port()).await.starts_with("HTTP/1.1 403"));
+        assert_eq!(*decided.lock().unwrap(), 1);
     }
 }

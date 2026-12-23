@@ -11,6 +11,8 @@ description = "The link between a PartnerIT window and a partnerit-core: framing
 # streams, a TLS stream, an RDP virtual channel).
 [dependencies]
 partnerit-credentials = { path = "../credentials" }
+# The login view's proxy (src/relay_proxy.rs) serves this account's programs only.
+partnerit-local-owner = { path = "../local-owner" }
 # `net`: the window's side of the local transport (src/local.rs) connects to the core's socket. `process`: the SSH
 # transport runs `ssh` (src/process.rs).
 tokio = { version = "1", features = ["rt", "io-util", "sync", "time", "macros", "net", "process", "fs"] }
