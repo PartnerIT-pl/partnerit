@@ -584,22 +584,54 @@ fn release_file_step(b: &mut Builder, s: &System, file: &ReleaseFile, kind: &'st
     b.push(kind, Place::RemoteRoot, condition, c);
 }
 
+/// The commands that install `partnerit-release` on a computer with apt. The .deb has no signature of its own, but the
+/// signed index of the APT repository names its hash. So apt fetches it from that repository with the project's key as the
+/// only one it accepts there, and checks it on the way. It works in the step's temporary folder, on lists of its own:
+/// nothing of the system's apt changes before the package is installed, and none of the system's other sources can give
+/// the package. Not `gpgv`, as for a release's checksum file: apt brings the program it checks with (`sqv` since Debian
+/// 13, which has no `gpgv`).
+///
+/// `update` ends with 0 when the repository could not be reached; `download` then finds no package and fails.
+fn release_deb() -> Vec<String> {
+    let own = "-o Dir::Etc::SourceList=\"$PWD/partnerit.list\" -o Dir::Etc::SourceParts=/dev/null -o Dir::State::Lists=\"$PWD/lists\" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= -o APT::Sandbox::User=root";
+    vec![
+        // The repository is read over HTTPS; the computer may have a downloader and no certificates.
+        format!("[ -e /etc/ssl/certs/ca-certificates.crt ] || {{ {APT} update && {APT} install -y ca-certificates; }}"),
+        signature::write_key(),
+        format!("printf 'deb [signed-by=%s] %s apt/\\n' \"$PWD/{}\" {} >partnerit.list", signature::KEY_FILE, sq(&format!("{RELEASE_BASE}/"))),
+        "mkdir -p lists/partial".into(),
+        format!("{APT} {own} update"),
+        format!("{APT} {own} download partnerit-release"),
+        format!("{APT} install -y ./partnerit-release_*.deb"),
+        format!("{APT} update"),
+    ]
+}
+
+/// The line that lets the downloaded `partnerit-release.rpm` through only with a signature of the project's key: in a key
+/// database of its own, which holds that key alone, so a package signed by another key the system trusts does not pass.
+/// `rpmkeys` ends with 0 for a package without any signature too ("digests OK"), hence the words.
+/// `dnf install ./file.rpm` checks no signature of a local file by default.
+const RELEASE_RPM_CHECK: &str = "mkdir keys && rpmkeys --dbpath \"$PWD/keys\" --import partnerit.gpg.asc && { LC_ALL=C rpmkeys --dbpath \"$PWD/keys\" --checksig partnerit-release.rpm | grep -q ' signatures OK$' || { echo 'partnerit-release.rpm is not signed with the PartnerIT key' >&2; false; }; } || exit 1";
+
 /// The repository route of a computer with apt, dnf or pacman (README, "Installing from the package repositories",
 /// "Installing on Arch Linux"), the window's version pinned; when the repository does not have that version, the
 /// release file of it.
+///
+/// `partnerit-release` brings the repository and the key every later package is checked with, so it is itself checked
+/// with the key compiled into the window before it is installed (job-qo45): [`release_deb`], [`RELEASE_RPM_CHECK`]. On
+/// Arch no package brings the key: `pacman-key --lsign-key` trusts the compiled-in fingerprint alone.
 fn repository(b: &mut Builder, s: &System, file: &ReleaseFile, version: &str, sha: Option<&str>) {
     prerequisites(b, s);
     match manager(s) {
         Some("apt") => {
-            let release = format!("{PAGES}/partnerit-release.deb");
-            b.push("repository", Place::RemoteRoot, None, vec![fetch(s, &release), format!("{APT} install -y ./partnerit-release.deb"), format!("{APT} update")]);
+            b.push("repository", Place::RemoteRoot, None, release_deb());
             b.push("install", Place::RemoteRoot, Some(format!("apt-cache show {} >/dev/null 2>&1", sq(&format!("partnerit-core={version}")))), vec![format!("{APT} install -y {}", sq(&format!("partnerit-core={version}")))]);
         }
         Some("dnf") => {
             // `makecache`: the repository's metadata is signed (`repo_gpgcheck=1`), and its key is imported at the first
             // read of it, which asks; `-y` accepts the key the release package installed, and the step's output shows
             // its fingerprint. Without it the condition below stops at that question (found in a Fedora container).
-            b.push("repository", Place::RemoteRoot, None, vec![format!("dnf install -y {}", sq(&format!("{PAGES}/partnerit-release.rpm"))), "dnf -y makecache".into()]);
+            b.push("repository", Place::RemoteRoot, None, vec![fetch(s, &format!("{PAGES}/partnerit-release.rpm")), signature::write_key(), RELEASE_RPM_CHECK.into(), "dnf install -y ./partnerit-release.rpm".into(), "dnf -y makecache".into()]);
             let nv = sq(&format!("partnerit-core-{version}"));
             b.push("install", Place::RemoteRoot, Some(format!("dnf -y -q repoquery {nv} 2>/dev/null | grep -q partnerit-core")), vec![format!("dnf install -y {nv}")]);
         }
@@ -1095,7 +1127,15 @@ mod tests {
         assert_eq!(p.route, Route::Repository);
         assert_eq!(kinds(&p), ["prerequisites", "repository", "install", "release_file", "verify"], "a fresh Debian has no curl");
         let c = all(&p);
-        assert!(c.contains("curl -fsSLO 'https://partnerit-pl.github.io/partnerit/partnerit-release.deb'"));
+        let r = &p.steps[1].commands;
+        let at = |part: &str| r.iter().position(|c| c.contains(part)).unwrap_or_else(|| panic!("{part}: {r:?}"));
+        assert!(!r.concat().contains("partnerit-release.deb"), "never the bare file: {r:?}");
+        assert!(r[at("printf 'deb ")].contains("[signed-by=%s] %s apt/") && r[at("printf 'deb ")].contains("\"$PWD/partnerit.gpg.asc\" 'https://github.com/PartnerIT-pl/partnerit/releases/download/'"), "{r:?}");
+        for c in r.iter().filter(|c| c.contains("$PWD/lists")) {
+            assert!(c.contains("Dir::Etc::SourceParts=/dev/null") && c.contains("$PWD/partnerit.list"), "{c}");
+        }
+        assert!(at("BEGIN PGP PUBLIC KEY") < at(" download partnerit-release") && at(" download partnerit-release") < at("install -y ./partnerit-release_"), "{r:?}");
+        assert!(!c.contains("curl -fsSL 'https://partnerit-pl"), "the key is not fetched");
         assert!(c.contains("apt-get install -y 'partnerit-core=0.2.2'"));
         assert!(c.contains("apt-cache show 'partnerit-core=0.2.2'"));
         assert!(c.contains("[ \"$(dpkg-query -W -f='${Version}' partnerit-core 2>/dev/null)\" != '0.2.2' ]"), "{c}");
@@ -1136,7 +1176,11 @@ mod tests {
         let p = plan(Target::Ssh(&s), "0.2.2", &Inputs { window_online: true, ..Inputs::default() });
         assert_eq!(kinds(&p), ["repository", "install", "release_file", "verify"]);
         let c = all(&p);
-        assert!(c.contains("dnf install -y 'https://partnerit-pl.github.io/partnerit/partnerit-release.rpm'"));
+        let r = &p.steps[0].commands;
+        assert_eq!(r[0], "curl -fsSLO 'https://partnerit-pl.github.io/partnerit/partnerit-release.rpm'");
+        assert!(r[1].contains("BEGIN PGP PUBLIC KEY") && r[1].ends_with(">partnerit.gpg.asc"), "the compiled-in key: {r:?}");
+        assert!(r[2].contains("--checksig partnerit-release.rpm") && r[2].ends_with(" || exit 1"), "{r:?}");
+        assert_eq!(r[3], "dnf install -y ./partnerit-release.rpm");
         assert!(c.contains("dnf install -y 'partnerit-core-0.2.2'"));
         assert!(c.contains("dnf -y makecache") && c.contains("dnf -y -q repoquery 'partnerit-core-0.2.2'"), "the metadata key is accepted before the query");
         assert!(c.contains("dnf install -y './partnerit-core-0.2.2-1.x86_64.rpm'"));

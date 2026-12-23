@@ -76,7 +76,7 @@ the window's package, the window goes on in its old version and the status bar o
 what a restart does, and the window restarts only when you confirm. After a restart the window opens without its tabs. For a core on another computer the window never runs a
 privileged command: its update command, for the way that core is installed, is typed into a new terminal tab on that core
 for you to check and run (sudo asks there), or, when the core no longer links because its version is not compatible,
-shown for you to copy. For a core installed from a release file that command first checks the signature of the checksum file with `gpgv` against the project key built into the window, then the checksums; it needs `gpgv` on that computer and stops with a message when it is missing. A core installed by the window's core installer is updated by running the installer for that computer again.
+shown for you to copy. For a core installed from a release file that command first checks the signature of the checksum file with `gpgv` against the project key built into the window, then the checksums; it needs `gpgv` on that computer and stops with a message when it is missing. The window's core installer checks the package that adds the PartnerIT repository with the same key before it installs it. A core installed by the window's core installer is updated by running the installer for that computer again.
 
 **Checking a download by hand.** From v0.2.10 on, every checksum file of a release (`SHA256SUMS-linux`,
 `SHA256SUMS-linux-arm64`, `SHA256SUMS-windows`, `SHA256SUMS-server`) has a detached signature `<file>.asc` made with the

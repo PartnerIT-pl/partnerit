@@ -73,6 +73,12 @@ pub fn verify(key: &SignedPublicKey, data: &[u8], sig: &[u8]) -> Result<(), Stri
     Err(format!("the signature does not verify with the key {}: {last}", fingerprint(key)))
 }
 
+/// The shell command that writes the compiled-in public key, armoured, to [`KEY_FILE`] in the current folder: for the
+/// programs that take a key as it is and would trust any key a server gave them (`apt`, `rpmkeys`).
+pub fn write_key() -> String {
+    format!("printf '%s\\n' {} >{KEY_FILE}", sq(PROJECT_KEY.trim_end()))
+}
+
 /// Why a checksum file is not trusted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Untrusted {
