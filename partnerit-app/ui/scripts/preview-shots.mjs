@@ -3163,7 +3163,6 @@ async function keyChecks(mode, extra) {
     ok((await active()) === 'display-to-tab', 'in a separate window Ctrl+F6 goes to Move to a tab', await active())
     await key('Escape')
     ok((await active()) === 'display-canvas', 'Escape goes back to the programs', await active())
-    await key('F6', CTRL)
     // Held, Ctrl+F6 and Escape move once, and no repeat reaches the programs, also with Ctrl let go first (job-2d9w).
     const input = () => n('display_view_input')
     const down = (name, code, autoRepeat, modifiers) => page('Input.dispatchKeyEvent', { type: 'rawKeyDown', modifiers, windowsVirtualKeyCode: code, key: name, code: name, autoRepeat })
@@ -3190,6 +3189,7 @@ async function keyChecks(mode, extra) {
     await down('F6', 117, true, 0)
     await sleep(150)
     ok((await input()) >= typed + 2, 'a held key of the programs still repeats there', `${typed} -> ${await input()} inputs`)
+    await key('F6', CTRL)
     await key('Enter')
     await sleep(200)
     const back = JSON.parse(await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'display_move').map((c) => c.args))`))
@@ -5571,6 +5571,13 @@ async function keyChecks(mode, extra) {
       const text = await evaluate(`document.querySelector('[data-testid=update-tabs]')?.textContent ?? ''`)
       ok(/without its tabs, also those of cores on other computers/.test(text) && /in those cores/.test(text) === Boolean(local), `the confirmation of the route ${method} says what happens to the tabs`, text)
     }
+    // Show is promised only for a core that links with the new version when the same dialog lists cores that will not.
+    for (const [n, local] of [[0, 0], [0, 1], [2, 0], [2, 1]]) {
+      await open(`tab=1&update=outdated&updmethod=${local ? 'package' : 'app_image'}&updlocal=${local}&updmismatch=${n}&upddialog=confirm${extra}`)
+      await waitFor(`document.querySelector('[data-testid=update-dialog][data-step=confirm]')`)
+      const text = await evaluate(`document.querySelector('[data-testid=update-tabs]')?.textContent ?? ''`)
+      ok((await shown('update-mismatch-list')) === n > 0 && /In a core that links with the new version, Show/.test(text) === n > 0 && /in those cores/.test(text) === Boolean(local), `with ${n} cores that stop linking (local core ${local}) the promise of Show ${n ? 'is limited to the others' : 'is for every core'}`, text)
+    }
     await open(`tab=1&update=outdated${extra}`)
     await waitFor(`document.querySelector('button[data-testid=update-window]')`)
     await evaluate(`document.querySelector('[data-testid=update-window]').focus()`)
@@ -5601,13 +5608,6 @@ async function keyChecks(mode, extra) {
     await sleep(200)
     await key('End')
     await key('ArrowUp')
-    // Show is promised only for a core that links with the new version when the same dialog lists cores that will not.
-    for (const [n, local] of [[0, 0], [0, 1], [2, 0], [2, 1]]) {
-      await open(`tab=1&update=outdated&updmethod=${local ? 'package' : 'app_image'}&updlocal=${local}&updmismatch=${n}&upddialog=confirm${extra}`)
-      await waitFor(`document.querySelector('[data-testid=update-dialog][data-step=confirm]')`)
-      const text = await evaluate(`document.querySelector('[data-testid=update-tabs]')?.textContent ?? ''`)
-      ok((await shown('update-mismatch-list')) === n > 0 && /In a core that links with the new version, Show/.test(text) === n > 0 && /in those cores/.test(text) === Boolean(local), `with ${n} cores that stop linking (local core ${local}) the promise of Show ${n ? 'is limited to the others' : 'is for every core'}`, text)
-    }
     ok((await active()) === 'core-menu-update', 'the menu of cores has the core\'s update above Manage cores', await active())
     await key('Enter')
     await waitFor(`document.querySelector('[data-testid=update-command-dialog]')`)
