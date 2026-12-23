@@ -149,7 +149,9 @@ pub(crate) fn detect_risks(line: &str, dialect: Dialect, matcher: &Matcher<'_>) 
     let mut ctx = Ctx::new(matcher, dialect == Dialect::Windows, line.len());
     ctx.risks = true;
     ctx.scan_text(line, &mut BTreeMap::new(), 0);
-    ctx.unseen.iter().any(|u| matches!(u, Unseen::TooDeep | Unseen::Unclosed | Unseen::EncodedCommand))
+    // Behind a wrapper with an option that is not known the command is not known either. (In a Windows line the same names have
+    // parameters of PowerShell: `start -FilePath x`.)
+    ctx.unseen.iter().any(|u| matches!(u, Unseen::TooDeep | Unseen::Unclosed | Unseen::EncodedCommand) || (dialect == Dialect::Posix && matches!(u, Unseen::UnrecognisedOptions(_))))
 }
 
 /// Offers the simple command `words` (without its redirections and leading assignments) to `matcher` as [`detect_in`]
@@ -167,7 +169,9 @@ const MAX_DEPTH: usize = 12;
 /// two others would take work that doubles with each level.
 const WORK_PER_CHARACTER: usize = 24;
 const WORK_AT_LEAST: usize = 20_000;
-const SHELLS: [&str; 8] = ["bash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "fish"];
+const SHELLS: [&str; 11] = ["bash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "fish", "rbash", "csh", "tcsh"];
+/// The files that are the standard input of the command that opens them.
+pub(crate) const STANDARD_INPUT: [&str; 4] = ["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "/proc/$$/fd/0"];
 /// Reserved words that may precede a command (only unquoted).
 pub(crate) const RESERVED: [&str; 12] = ["then", "do", "else", "elif", "if", "while", "until", "!", "{", "}", "coproc", "[["];
 pub(crate) const DECLARATIONS: [&str; 5] = ["export", "local", "declare", "readonly", "typeset"];
@@ -223,11 +227,18 @@ pub(crate) fn assignment(w: &Word) -> Option<(String, String)> {
     Some((name.to_string(), value.to_string()))
 }
 
-/// `$NAME` or `${NAME}`.
+/// `NAME+=value`: the name and what is appended to its value.
+fn appended(w: &Word) -> Option<(String, String)> {
+    let (name, value) = w.w.split_once("+=")?;
+    let plain = Word { w: format!("{name}={value}"), q: w.q, quote_start: w.quote_start.map(|q| q.saturating_sub(1)) };
+    assignment(&plain)
+}
+
+/// `$NAME` or `${NAME}`, also `${NAME[@]}` and `${NAME[*]}`: all elements of an array.
 fn simple_variable(w: &str) -> Option<&str> {
     let inner = w.strip_prefix('$')?;
     let inner = match inner.strip_prefix('{') {
-        Some(rest) => rest.strip_suffix('}')?,
+        Some(rest) => rest.strip_suffix('}').map(|rest| rest.strip_suffix("[@]").or_else(|| rest.strip_suffix("[*]")).unwrap_or(rest))?,
         None => inner,
     };
     let mut chars = inner.chars();
@@ -245,6 +256,15 @@ struct Options {
 
 impl Options {
     fn parse(words: &[Word], value_letters: &str, long_with_value: &[&str]) -> Options {
+        Options::read(words, value_letters, long_with_value, false)
+    }
+
+    /// The options wherever they stand among the other words, as `getopt_long` reads them (`su app -lc 'x'`).
+    fn anywhere(words: &[Word], value_letters: &str, long_with_value: &[&str]) -> Options {
+        Options::read(words, value_letters, long_with_value, true)
+    }
+
+    fn read(words: &[Word], value_letters: &str, long_with_value: &[&str], anywhere: bool) -> Options {
         let mut o = Options { len: 0, shorts: Vec::new(), longs: Vec::new() };
         while let Some(w) = words.get(o.len) {
             let w = w.w.as_str();
@@ -253,6 +273,10 @@ impl Options {
                 break;
             }
             if !w.starts_with('-') || w == "-" {
+                if anywhere {
+                    o.len += 1;
+                    continue;
+                }
                 break;
             }
             o.len += 1;
@@ -319,6 +343,9 @@ fn long_option<'n>(long: &str, names: &[&'n str]) -> Option<&'n str> {
     names.iter().find(|n| **n == long).or_else(|| names.iter().find(|n| !long.is_empty() && n.starts_with(long))).copied()
 }
 
+/// The options of `sudo` that take a value.
+const SUDO_VALUES: (&str, [&str; 11]) = ("ugCDhprRtTU", ["user", "group", "host", "prompt", "chdir", "chroot", "role", "type", "close-from", "other-user", "command-timeout"]);
+
 /// Commands that run the rest of their words as a command: the letters and the long options that take a value, and how many
 /// words stand before the command.
 fn plain_wrapper(name: &str) -> Option<(&'static str, &'static [&'static str], usize)> {
@@ -341,6 +368,8 @@ fn plain_wrapper(name: &str) -> Option<(&'static str, &'static [&'static str], u
         "systemd-inhibit" => ("", &["what", "who", "why", "mode"], 0),
         "strace" | "ltrace" => ("abeEIoOpPsSuUX", &["attach", "columns", "env", "output", "string-limit", "summary-sort-by", "trace-path", "user"], 0),
         "caffeinate" => ("tw", &[], 0),
+        "pkexec" => ("", &["user"], 0),
+        "run0" => ("ugD", &["unit", "property", "description", "slice", "user", "group", "nice", "chdir", "setenv", "background", "machine"], 0),
         "fakeroot" => ("lsifb", &["lib", "faked"], 0),
         "dbus-run-session" => ("", &["config-file", "dbus-daemon"], 0),
         "numactl" => ("iNmCp", &["interleave", "cpunodebind", "physcpubind", "membind", "preferred"], 0),
@@ -402,11 +431,25 @@ impl Ctx<'_> {
             self.scan_text(&sub.body, &mut vars.clone(), depth + 1);
         }
         let mut prev: Option<Sep> = None;
+        let mut array: Option<(String, Vec<String>)> = None;
         for seg in segments(&read.tokens) {
             let piped = if self.risks && seg.sep == Some(Sep::Pipe) { risks::written(&seg.words) } else { None };
             self.scan_simple_command(&seg.words, vars, prev, depth);
             self.piped = piped;
             prev = seg.sep;
+            // `NAME=(a b)`: the scanner cuts it into `NAME=`, `a b` and what follows.
+            if let Some((_, elements)) = array.as_mut() {
+                elements.extend(seg.words.iter().map(|w| w.w.clone()));
+            }
+            if seg.sep == Some(Sep::Close) {
+                if let Some((name, elements)) = array.take() {
+                    let before = name.strip_suffix('+').map(|name| vars.get(name).cloned().unwrap_or_default() + " ").unwrap_or_default();
+                    vars.insert(name.trim_end_matches('+').to_string(), before + &elements.join(" "));
+                }
+            } else if seg.sep == Some(Sep::Open) {
+                let name = seg.words.last().filter(|w| !w.q).and_then(|w| w.w.strip_suffix('='));
+                array = name.filter(|name| simple_variable(&format!("${}", name.trim_end_matches('+'))).is_some()).map(|name| (name.to_string(), Vec::new()));
+            }
         }
         if read.unclosed && self.risks && !self.windows {
             self.unseen.push(Unseen::Unclosed);
@@ -425,6 +468,12 @@ impl Ctx<'_> {
             if let Some((name, value)) = assignment(w) {
                 scope.insert(name.clone(), value.clone());
                 assigned.push((name, value));
+            } else if let Some((name, more)) = appended(w) {
+                let value = scope.get(&name).cloned().unwrap_or_default() + &more;
+                if self.work(value.len()) {
+                    scope.insert(name.clone(), value.clone());
+                    assigned.push((name, value));
+                }
             } else if !w.q && (RESERVED.contains(&w.w.as_str()) || DECLARATIONS.contains(&w.w.as_str())) {
                 // `export X=ssh`, `declare -x X=ssh`: the options of a declaration are skipped too.
                 if DECLARATIONS.contains(&w.w.as_str()) {
@@ -571,16 +620,20 @@ impl Ctx<'_> {
             match base {
                 "sudo" => {
                     words.remove(0);
-                    let o = skip_options(
-                        &mut words,
-                        "ugCDhprRtTU",
-                        &["user", "group", "host", "prompt", "chdir", "chroot", "role", "type", "close-from", "other-user", "command-timeout"],
-                    );
+                    let o = skip_options(&mut words, SUDO_VALUES.0, &SUDO_VALUES.1);
                     // `sudo -k COMMAND` runs the command; `-k` alone leaves no words.
                     if o.has('e', "edit") || o.has('l', "list") || o.has('v', "validate") {
                         return;
                     }
-                    strip_assignments(&mut words);
+                    // `sudo HOME=/x -u app COMMAND`: options go on behind an assignment.
+                    loop {
+                        let before = words.len();
+                        strip_assignments(&mut words);
+                        if words.len() == before || !words.first().is_some_and(|x| x.w.starts_with('-')) {
+                            break;
+                        }
+                        skip_options(&mut words, SUDO_VALUES.0, &SUDO_VALUES.1);
+                    }
                     if words.is_empty() && (o.has('i', "login") || o.has('s', "shell")) {
                         // A login shell reading its standard input (a heredoc the scanner did not keep).
                         self.unseen.push(Unseen::ShellReadsStdin);
@@ -606,6 +659,8 @@ impl Ctx<'_> {
                     if let Some(value) = o.short('S').or_else(|| o.long("split-string")) {
                         let rest: Vec<String> = words.iter().map(|x| x.w.clone()).collect();
                         let text = std::iter::once(value.clone().unwrap_or_default()).chain(rest).collect::<Vec<_>>().join(" ");
+                        // Its first words may be options of `env` again.
+                        let text = if self.risks && text.trim_start().starts_with('-') { format!("env {text}") } else { text };
                         self.scan_text(&text, &mut scope.clone(), depth + 1);
                         return;
                     }
@@ -682,7 +737,7 @@ impl Ctx<'_> {
                 }
                 "xargs" => {
                     words.remove(0);
-                    skip_options(&mut words, "adEILnPs", &["arg-file", "delimiter", "max-lines", "max-args", "max-procs", "max-chars", "process-slot-var"]);
+                    skip_options(&mut words, "adEILnPs", &["arg-file", "delimiter", "max-args", "max-procs", "max-chars", "process-slot-var"]);
                 }
                 "watch" => {
                     words.remove(0);
@@ -696,29 +751,31 @@ impl Ctx<'_> {
                 }
                 "su" | "runuser" => {
                     words.remove(0);
-                    let o = Options::parse(&words, "ugGsc", &["user", "group", "supp-group", "shell", "command"]);
-                    if let Some(text) = o.short('c').or_else(|| o.long("command")) {
-                        self.scan_text(&text.clone().unwrap_or_default(), &mut scope.clone(), depth + 1);
-                        return;
-                    }
+                    let (letters, longs) = ("ugGscw", ["user", "group", "supp-group", "shell", "command", "session-command", "whitelist-environment"]);
+                    let o = Options::parse(&words, letters, &longs);
                     if base == "runuser" && o.has('u', "user") {
                         // `runuser -u USER [--] COMMAND`
                         words.drain(..o.len);
                         continue;
                     }
-                    // `su [-] USER -c COMMAND`: su hands the arguments after the user to the shell.
-                    if let Some(p) = words.iter().position(|x| x.w == "-c" || x.w == "--command" || x.w.starts_with("--command=")) {
-                        let text = match words[p].w.strip_prefix("--command=") {
-                            Some(v) => v.to_string(),
-                            None => words.get(p + 1).map(|x| x.w.clone()).unwrap_or_default(),
-                        };
-                        self.scan_text(&text, &mut scope.clone(), depth + 1);
-                        return;
+                    // `su [-] USER -c COMMAND`: options may stand behind the user, and su hands what follows `--` to the shell.
+                    let split = words.iter().position(|x| x.w == "--");
+                    let parts = [&words[..split.unwrap_or(words.len())], split.map_or(&[][..], |at| &words[at + 1..])];
+                    let text = parts.iter().find_map(|part| {
+                        let o = Options::anywhere(part, letters, &longs);
+                        o.short('c').or_else(|| o.long("command")).or_else(|| o.long("session-command")).cloned()
+                    });
+                    match text {
+                        Some(text) => self.scan_text(&text.unwrap_or_default(), &mut scope.clone(), depth + 1),
+                        // A shell as another user reads its standard input.
+                        None => self.standard_input(scope, prev, !herestrings.is_empty(), depth),
                     }
-                    // A shell as another user reads its standard input (interactive or a heredoc
-                    // the scanner did not keep).
-                    self.unseen.push(Unseen::ShellReadsStdin);
                     return;
+                }
+                // `ip netns exec NAME COMMAND`
+                "ip" => {
+                    let Some(at) = words.iter().position(|x| x.w == "exec").filter(|at| *at > 1 && matches!(words[at - 1].w.as_str(), "netns" | "vrf")) else { return };
+                    words.drain(..(at + 2).min(words.len()));
                 }
                 "find" => {
                     let mut k = 1;
@@ -733,13 +790,17 @@ impl Ctx<'_> {
                     return;
                 }
                 "source" | "." => {
-                    if let Some(file) = words.get(1) {
-                        self.unseen.push(Unseen::ScriptFile(file.w.clone()));
+                    if let Some(file) = words.get(1).cloned() {
+                        if STANDARD_INPUT.contains(&file.w.as_str()) {
+                            self.standard_input(scope, prev, !herestrings.is_empty(), depth);
+                        } else if !self.process_text(&file, scope, depth) {
+                            self.unseen.push(Unseen::ScriptFile(file.w));
+                        }
                     }
                     return;
                 }
                 "eval" => {
-                    let text = words[1..].iter().map(|x| x.w.as_str()).collect::<Vec<_>>().join(" ");
+                    let text = words[1..].iter().skip(usize::from(words.get(1).is_some_and(|x| x.w == "--"))).map(|x| x.w.as_str()).collect::<Vec<_>>().join(" ");
                     let computed = text.contains('$') || text.contains('`');
                     if computed {
                         self.unseen.push(Unseen::Eval);
@@ -763,9 +824,12 @@ impl Ctx<'_> {
                 }
                 // `script -c COMMAND FILE`
                 "script" => {
-                    let o = Options::parse(&words[1..], "cEmoBIOT", &["command", "echo", "logging-format", "output-limit", "log-io", "log-in", "log-out", "log-timing"]);
+                    let o = Options::anywhere(&words[1..], "cEmoBIOT", &["command", "echo", "logging-format", "output-limit", "log-io", "log-in", "log-out", "log-timing"]);
                     if let Some(text) = o.short('c').or_else(|| o.long("command")) {
                         self.scan_text(&text.clone().unwrap_or_default(), &mut scope.clone(), depth + 1);
+                    } else if o.len < words.len() - 1 {
+                        // `script FILE -- COMMAND`
+                        self.command(words[1 + o.len..].to_vec(), scope, None, depth + 1);
                     }
                     return;
                 }
@@ -813,6 +877,23 @@ impl Ctx<'_> {
         }
     }
 
+    /// Commands from the standard input: a here-string, or what the command before the pipe writes when the line tells it.
+    fn standard_input(&mut self, scope: &BTreeMap<String, String>, prev: Option<Sep>, here: bool, depth: usize) {
+        self.unseen.push(Unseen::ShellReadsStdin);
+        if let Some(text) = self.piped.take().filter(|_| here || prev == Some(Sep::Pipe)) {
+            self.scan_text(&text, &mut scope.clone(), depth + 1);
+        }
+    }
+
+    /// A script `<(echo '…')`: the commands that it writes, when the line tells them. `false` for any other word.
+    fn process_text(&mut self, word: &Word, scope: &BTreeMap<String, String>, depth: usize) -> bool {
+        let Some(body) = word.w.strip_prefix("<(").and_then(|w| w.strip_suffix(')')).filter(|_| self.risks && !word.q) else { return false };
+        let read = segments(&scan(body).tokens);
+        let Some(text) = read.first().filter(|_| read.len() == 1).and_then(|seg| risks::written(&seg.words)) else { return false };
+        self.scan_text(&text, &mut scope.clone(), depth + 1);
+        true
+    }
+
     /// A shell: `-c` text is scanned, a script file named in the set is a run, any other script
     /// file or a piped standard input cannot be seen through.
     fn shell(&mut self, words: &[Word], scope: &BTreeMap<String, String>, prev: Option<Sep>, herestrings: &[String], stdin_file: bool, depth: usize) {
@@ -845,7 +926,10 @@ impl Ctx<'_> {
             return;
         }
         // `bash -s x`: the commands come from the input, `x` is `$1`.
-        if let Some(script) = words.get(i).filter(|_| !from_input) {
+        if let Some(script) = words.get(i).filter(|script| !from_input && !STANDARD_INPUT.contains(&script.w.as_str())) {
+            if self.process_text(script, scope, depth) {
+                return;
+            }
             if let Some(label) = (self.matcher)(&[script.w.as_str()]) {
                 self.runs.push(label);
             } else {

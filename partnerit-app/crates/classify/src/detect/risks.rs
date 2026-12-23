@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::indirect::PLACEHOLDER;
 use super::{basename, simple_variable, Ctx, Options, Unseen, MAX_DEPTH, SHELLS};
 use crate::posix::git_subcommand;
 use crate::reading::behind_construct;
@@ -31,10 +32,13 @@ const CARRIED: [&str; 19] = [
     "aws", "bash", "command", "doas", "env", "exec", "find", "gcloud", "git", "helm", "kubectl", "nice", "nohup", "oc", "sh", "sudo", "timeout", "xargs", "az",
 ];
 /// Options of `parallel` that take the next word.
-const PARALLEL_LONG: [&str; 20] = [
-    "arg-file", "arg-sep", "colsep", "delay", "delimiter", "env", "halt", "jobs", "joblog", "load", "max-args", "max-procs", "memfree", "replace", "results", "retries", "sshlogin", "tagstring",
-    "timeout", "workdir",
+const PARALLEL_LONG: [&str; 38] = [
+    "arg-file", "arg-file-sep", "arg-sep", "basefile", "block", "colsep", "compress-program", "delay", "delimiter", "env", "halt", "id", "jobs", "joblog", "limit", "load", "max-args", "max-chars",
+    "max-procs", "max-replace-args", "memfree", "nice", "plus", "profile", "recend", "recstart", "replace", "results", "retries", "return", "semaphore-name", "semaphore-timeout", "shuf", "sshlogin",
+    "sshloginfile", "tagstring", "timeout", "workdir",
 ];
+/// Its common options without a value.
+const PARALLEL_SWITCHES: [&str; 14] = ["bar", "eta", "progress", "keep-order", "dry-run", "verbose", "no-notice", "pipe", "line-buffer", "tag", "will-cite", "fg", "bg", "wait"];
 
 /// What `echo` or `printf` with these words writes, when that is a command of its own.
 pub(super) fn written(words: &[Word]) -> Option<String> {
@@ -42,21 +46,76 @@ pub(super) fn written(words: &[Word]) -> Option<String> {
     let rest = rest.iter().map(|w| w.w.as_str());
     let text = match basename(&first.w) {
         "echo" => rest.skip_while(|w| matches!(*w, "-n" | "-e" | "-E" | "-ne" | "-en")).collect::<Vec<_>>().join(" "),
-        // The format, and each word that it may put in.
-        "printf" => rest.collect::<Vec<_>>().join("\n"),
+        // The format with the words put in, and each word on its own.
+        "printf" => {
+            let rest: Vec<&str> = rest.skip_while(|w| *w == "--").collect();
+            let whole = formatted(&rest);
+            let own: Vec<&str> = rest.into_iter().filter(|w| !whole.contains(w)).collect();
+            format!("{whole}\n{}", own.join("\n"))
+        }
         _ => return None,
     };
     Some(text.replace("\\n", "\n"))
 }
 
+/// What `printf` makes of a format and its arguments: each conversion (`%s`, `%b`, `%q`, `%-5d`) takes the next one, and the
+/// format is used again while there are more.
+fn formatted(words: &[&str]) -> String {
+    let Some((format, mut args)) = words.split_first() else { return String::new() };
+    let mut out = String::new();
+    loop {
+        let before = args.len();
+        let mut parts = format.split('%');
+        out.push_str(parts.next().unwrap_or_default());
+        while let Some(part) = parts.next() {
+            if part.is_empty() {
+                // `%%`
+                out.push('%');
+                out.push_str(parts.next().unwrap_or_default());
+                continue;
+            }
+            let end = part.find(|c: char| c.is_ascii_alphabetic()).map_or(part.len(), |at| at + 1);
+            if let Some((first, rest)) = args.split_first() {
+                out.push_str(first);
+                args = rest;
+            }
+            out.push_str(&part[end..]);
+        }
+        if args.is_empty() || args.len() == before {
+            return out;
+        }
+    }
+}
+
 /// The program that an unknown command word names.
 fn named(word: &str) -> Option<String> {
+    // `$(which git || echo git)`: one of them, when each tells its program.
+    if let Some(body) = word.strip_prefix("$(").and_then(|w| w.strip_suffix(')')).filter(|body| body.contains("||")) {
+        let names: Vec<String> = body.split("||").map(|part| named(&format!("$({})", part.trim()))).collect::<Option<_>>()?;
+        return names.iter().rev().find(|name| NAMED.contains(&name.as_str())).or(names.first()).cloned();
+    }
     let body = word.strip_prefix("$(").and_then(|w| w.strip_suffix(')')).or_else(|| word.strip_prefix('`').and_then(|w| w.strip_suffix('`')));
     if let Some(body) = body {
-        // `$(which git)`, `$(command -v git)`, `$(echo rm)`.
-        let words: Vec<&str> = body.split_whitespace().collect();
-        let tells = matches!(words.first(), Some(&("which" | "command" | "type" | "echo" | "printf")));
-        return words.last().filter(|_| tells && words.len() > 1).map(|w| basename(w.trim_matches(['"', '\''])).to_string());
+        // `$(which git)`, `$(command -v git 2>/dev/null)`, `$(echo rm)`. Of several commands none tells the program.
+        if body.contains([';', '|', '\n']) || body.replace("2>&1", "").replace("&>", ">").contains('&') {
+            return None;
+        }
+        let mut words = body.split_whitespace();
+        let first = words.next()?;
+        let mut target = false;
+        // Neither a redirection nor its target.
+        let mut words = words.filter(|w| {
+            let redirection = w.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&').starts_with(['<', '>']);
+            let bare = redirection && w.ends_with(['<', '>']);
+            !(std::mem::replace(&mut target, bare) || redirection)
+        });
+        let word = match first {
+            "which" | "type" | "echo" => words.find(|w| !w.starts_with('-')),
+            "command" => words.next().filter(|w| matches!(*w, "-v" | "-V" | "-pv" | "-vp")).and_then(|_| words.next()),
+            "printf" => words.last(),
+            _ => None,
+        };
+        return word.map(|w| basename(w.trim_matches(['"', '\''])).to_string()).filter(|w| !w.is_empty());
     }
     if let Some((_, path)) = word.rsplit_once(")/") {
         return Some(basename(path).to_string()); // `$(brew --prefix)/bin/git`
@@ -153,15 +212,22 @@ fn braces(word: &str, work: &mut usize) -> Option<Vec<String>> {
     (expanded || *work == 0).then_some(out)
 }
 
-/// The commands in an `awk` program: the strings behind `system(` and `|`, and before `| getline`.
+/// The commands in an `awk` program: the strings behind `system(` and `|`, and before `| getline`. When one of those is computed
+/// (`system(sprintf("rm %s", $1))`, `cmd = "rm " $1; system(cmd)`), each string of the program may be the command.
 fn awk_commands(program: &str) -> Vec<String> {
     let t: Vec<char> = program.chars().collect();
     let mut out = Vec::new();
+    let mut all = Vec::new();
+    let mut computed = false;
     let mut before = String::new();
     let mut i = 0;
     while i < t.len() {
         if t[i] != '"' {
             if !t[i].is_whitespace() {
+                // `system(cmd)`, `print | cmd`, `cmd | getline`
+                // (`"date" | getline` runs its string.)
+                let runs = before.ends_with("system(") || (before.ends_with('|') && !before.ends_with("||") && !(before.ends_with("\"|") && t[i..].starts_with(&['g', 'e', 't', 'l', 'i', 'n', 'e'])));
+                computed |= runs && (t[i].is_alphabetic() || matches!(t[i], '(' | '$' | '_'));
                 before.push(t[i]);
             }
             i += 1;
@@ -178,31 +244,71 @@ fn awk_commands(program: &str) -> Vec<String> {
         let read = || t[i.min(t.len())..].iter().filter(|c| !c.is_whitespace()).take(8).collect::<String>() == "|getline";
         let piped = (before.ends_with('|') && !before.ends_with("||")) || before.ends_with("|&");
         if before.ends_with("system(") || piped || read() {
-            out.push(text);
+            out.push(text.clone());
         }
+        // What a format puts in is a path that only the run knows.
+        all.push(text.replace("%s", PLACEHOLDER));
         before.clear();
         before.push('"');
+    }
+    if computed {
+        out = all;
     }
     out
 }
 
-/// The commands in a `sed` script: `e COMMAND` and the replacement of `s///e`.
-fn sed_commands(script: &str) -> Vec<String> {
+/// The commands in a `sed` script: `e COMMAND` and the replacement of `s///e`, behind any address and any other command.
+fn sed_commands(argument: &str) -> Vec<String> {
+    let script = ["--expression=", "-e", "-ne", "-Ee", "-re"].iter().find_map(|option| argument.strip_prefix(option)).unwrap_or(argument);
+    let t: Vec<char> = script.chars().collect();
+    // The index behind the part of an expression that `mark` ends.
+    let part = |from: usize, mark: char| {
+        let mut k = from;
+        while k < t.len() && t[k] != mark {
+            k += if t[k] == '\\' { 2 } else { 1 };
+        }
+        k + 1
+    };
+    let line_end = |from: usize| t[from.min(t.len())..].iter().position(|c| *c == '\n').map_or(t.len(), |p| p + from);
+    let text = |from: usize, to: usize| t[from.min(t.len())..to.min(t.len()).max(from.min(t.len()))].iter().collect::<String>();
     let mut out = Vec::new();
-    let command = |part: &str| part.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '$' | ',' | '!' | ' ' | '{')).to_string();
-    for line in script.lines() {
-        out.extend(line.split(';').filter_map(|part| command(part).strip_prefix("e ").map(str::to_string)));
-        let line = command(line);
-        let mut chars = line.chars();
-        if let (Some('s'), Some(mark)) = (chars.next(), chars.next().filter(|c| c.is_ascii_punctuation())) {
-            let parts: Vec<&str> = chars.as_str().splitn(3, mark).collect();
-            if let [_, replacement, flags] = parts[..] {
-                if flags.chars().take_while(|c| c.is_ascii_digit() || "gpiImMe".contains(*c)).any(|c| c == 'e') {
-                    out.push(replacement.to_string());
+    let mut i = 0;
+    while i < t.len() {
+        match t[i] {
+            '/' => i = part(i + 1, '/'),
+            '\\' => i = t.get(i + 1).map_or(t.len(), |mark| part(i + 2, *mark)),
+            's' | 'y' => {
+                let Some(&mark) = t.get(i + 1) else { break };
+                let replacement = part(i + 2, mark);
+                let end = part(replacement, mark);
+                let flags = t[end.min(t.len())..].iter().take_while(|c| c.is_ascii_digit() || "gpiImMe".contains(**c)).count();
+                if t[i] == 's' && t[end.min(t.len())..].iter().take(flags).any(|c| *c == 'e') {
+                    out.push(text(replacement, end - 1));
+                }
+                i = end + flags;
+                if t.get(i) == Some(&'w') {
+                    i = line_end(i);
                 }
             }
+            'e' => {
+                let end = line_end(i);
+                out.push(text(i + 1, end).trim().to_string());
+                i = end;
+            }
+            // The rest of the line is text or a file name.
+            'a' | 'i' | 'c' | 'r' | 'R' | 'w' | 'W' | '#' | ':' => {
+                i = line_end(i);
+                while i > 0 && t.get(i - 1) == Some(&'\\') && i < t.len() {
+                    i = line_end(i + 1);
+                }
+            }
+            // A jump to a label.
+            'b' | 't' | 'T' => i = (i..t.len()).find(|&k| matches!(t[k], ';' | '\n' | '}')).unwrap_or(t.len()),
+            // An address, a separator or a command of one letter.
+            _ => i += 1,
         }
     }
+    out.retain(|command| !command.is_empty());
     out
 }
 
@@ -300,7 +406,8 @@ impl Ctx<'_> {
         let mut out = vec![name.to_string()];
         for w in &words[1..] {
             match value(w) {
-                Some(value) if w.q => out.push(value.clone()),
+                // Each element of `"${NAME[@]}"` is a word of its own.
+                Some(value) if w.q && !w.w.ends_with("[@]}") => out.push(value.clone()),
                 Some(value) => out.extend(value.split_whitespace().map(str::to_string)),
                 None => match self.braced(w) {
                     Some(parts) => out.extend(parts),
@@ -313,6 +420,13 @@ impl Ctx<'_> {
 
     /// Reads the commands in the arguments of a program that runs them; `false` when `base` is none of those.
     pub(super) fn carried(&mut self, base: &str, words: &[Word], scope: &BTreeMap<String, String>, depth: usize) -> bool {
+        const CARRIERS: [&str; 14] = ["alias", "awk", "gawk", "mawk", "nawk", "sed", "gsed", "git", "fd", "fdfind", "parallel", "sem", "at", "batch"];
+        if !CARRIERS.contains(&base) {
+            return false;
+        }
+        // With the values of the variables that the line assigns: `S='1e rm x'; sed "$S" f`.
+        let known: Option<Vec<Word>> = self.resolved(words, base, scope).map(|words| words.into_iter().map(|w| Word { w, q: true, quote_start: Some(0) }).collect());
+        let words = known.as_deref().unwrap_or(words);
         let args: Vec<&str> = words[1..].iter().map(|w| w.w.as_str()).collect();
         let texts: Vec<String> = match base {
             "alias" => args.iter().filter_map(|a| a.split_once('=')).map(|(_, value)| value.to_string()).collect(),
@@ -320,18 +434,30 @@ impl Ctx<'_> {
             "sed" | "gsed" => args.iter().flat_map(|a| sed_commands(a)).collect(),
             "git" => git_commands(&args),
             "fd" | "fdfind" => {
-                if let Some(at) = args.iter().position(|a| matches!(*a, "-x" | "-X" | "--exec" | "--exec-batch")) {
+                // `-x`, also behind other letters and with the program in the same word: `-Hx`, `-xrm`.
+                let glued = |a: &str| {
+                    let letters = a.strip_prefix('-').filter(|l| !l.starts_with('-'))?;
+                    let at = letters.find(['x', 'X']).filter(|at| !letters[..*at].contains(['d', 't', 'e', 'E', 'c', 'j', 'S', 'o']))?;
+                    Some(letters[at + 1..].to_string())
+                };
+                let long = |a: &str| matches!(a, "--exec" | "--exec-batch").then(String::new).or_else(|| a.strip_prefix("--exec=").or_else(|| a.strip_prefix("--exec-batch=")).map(str::to_string));
+                if let Some((at, program)) = args.iter().enumerate().find_map(|(at, a)| glued(a).or_else(|| long(a)).map(|program| (at, program))) {
                     let end = args[at + 1..].iter().position(|a| *a == ";").map_or(args.len(), |end| at + 1 + end);
-                    self.command(words[at + 2..end + 1].to_vec(), scope, None, depth + 1);
+                    let program = (!program.is_empty()).then(|| Word::plain(&program));
+                    self.command(program.into_iter().chain(words[at + 2..end + 1].iter().cloned()).collect(), scope, None, depth + 1);
                 }
                 return true;
             }
-            "parallel" => {
+            "parallel" | "sem" => {
                 let o = Options::parse(&words[1..], "jnNLdaSIPsC", &PARALLEL_LONG);
                 let rest = &args[o.len..];
                 let (template, input) = rest.split_at(rest.iter().position(|a| a.starts_with(":::")).unwrap_or(rest.len()));
                 // Without a template each input is a command.
-                if template.is_empty() { input.iter().map(|a| a.to_string()).chain(self.piped.take()).collect() } else { vec![template.join(" ")] }
+                if template.is_empty() { input.iter().map(|a| a.to_string()).chain(self.piped.take()).collect() } else {
+                    // Behind an option that is not known the first word may be its value.
+                    let value = o.longs.last().is_some_and(|(name, value)| value.is_none() && !PARALLEL_SWITCHES.contains(&name.as_str())) && template.len() > 1;
+                    std::iter::once(template.join(" ")).chain(value.then(|| template[1..].join(" "))).collect()
+                }
             }
             "at" | "batch" => self.piped.take().into_iter().collect(),
             _ => return false,
@@ -359,6 +485,13 @@ mod tests {
             ("$(command -v /usr/bin/rm)", Some("rm")),
             ("`which git`", Some("git")),
             ("$(git rev-parse --show-toplevel)/gradlew", Some("gradlew")),
+            ("$(which git 2>/dev/null)", Some("git")),
+            ("$(command -v rm 2> /dev/null)", Some("rm")),
+            ("$(type -P git 2>&1)", Some("git")),
+            ("$(which -a git)", Some("git")),
+            ("$(which hub || echo git)", Some("git")),
+            ("$(which git; echo hub)", None),
+            ("$(command git config x)", None),
             ("$(git config x.y)", None),
             ("$CMD", None),
             ("$HOME/git/app/gradlew", Some("gradlew")),
@@ -398,7 +531,20 @@ mod tests {
         assert_eq!(awk_commands(r#"{ system("rm -rf " $1); print "x || y" | "sort -n"; "date" | getline d; if (a || "b") print "c" }"#), ["rm -rf ", "sort -n", "date"]);
         assert_eq!(awk_commands(r#"BEGIN { FS="|" } { print $1 "|" $2 }"#), Vec::<String>::new());
         assert_eq!(sed_commands("s/a/b/g; 1e rm x\ns/.*/rm y/ge"), ["rm x", "rm y"]);
+        for program in [r#"{system(sprintf("rm -rf %s", $1))}"#, r#"{cmd = "rm -rf " $1; system(cmd)}"#, r#"{c="rm -rf x"; print | c}"#, r#"{c="rm -rf x"; c | getline}"#] {
+            assert!(awk_commands(program).iter().any(|c| c.starts_with("rm -rf ")), "{program}");
+        }
+        assert_eq!(awk_commands(r#"{ if (a || b) print "rm -rf x", f("y") }"#), Vec::<String>::new());
         assert_eq!(sed_commands("s/one/e f/"), Vec::<String>::new());
+        for script in ["s/a/b/;s/.*/rm y/e", "/x/e rm y", "1erm y", "$!{e rm y\n}", "--expression=1e rm y", "-e1e rm y", "s,a/b,c,;/x\\/y/,+2 s|.*|rm y|e", "y/a/e/;p;e rm y", "\\,x,e rm y"] {
+            assert_eq!(sed_commands(script), ["rm y"], "{script}");
+        }
+        for script in ["s/a/b/w e.txt", "a\\\ne rm y", "i e rm y", "r e.txt", "be;p;:e", "/e rm y/d", "s/x/e rm y/;p", "s/[a-z]*/rm y/g", "# e rm y", "s/", "\\", "s"] {
+            assert_eq!(sed_commands(script), Vec::<String>::new(), "{script}");
+        }
+        assert_eq!(formatted(&["git %s --hard", "reset"]), "git reset --hard");
+        assert_eq!(formatted(&["%-5s %d%%;", "a", "1", "b"]), "a 1%;b %;");
+        assert_eq!(formatted(&["x", "a"]), "x");
         assert_eq!(git_commands(&["-c", "alias.x=!rm y", "-c", "alias.z=reset", "x"]), ["rm y", "git reset"]);
         assert_eq!(git_commands(&["submodule", "foreach", "--recursive", "git clean -fd"]), ["git clean -fd"]);
         assert_eq!(git_commands(&["rebase", "-x", "make", "--exec=a b", "main"]), ["make", "a b"]);

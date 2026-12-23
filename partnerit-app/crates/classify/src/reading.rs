@@ -17,6 +17,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use crate::detect::STANDARD_INPUT;
 use crate::shell::{ansi_c, js_basename, Sep, Token, Word};
 
 /// A command substitution in a line.
@@ -484,7 +485,7 @@ pub(crate) struct Scan {
 }
 
 /// Commands that read commands from their input, besides those of the original.
-const READS_COMMANDS: [&str; 10] = ["ksh", "mksh", "ash", "fish", "su", "runuser", "busybox", "at", "batch", "parallel"];
+const READS_COMMANDS: [&str; 14] = ["ksh", "mksh", "ash", "fish", "rbash", "csh", "tcsh", "su", "runuser", "busybox", "at", "batch", "parallel", "sem"];
 
 /// Whether one of the words is a command that takes its input for commands (as in the original, wherever it stands: `sudo
 /// sh`, `ssh host bash`).
@@ -493,6 +494,8 @@ fn reads_commands(tokens: &[Token]) -> bool {
     // `sudo -i`, `doas -s`.
     let shell = |w: &str| matches!(w, "-i" | "-s" | "--login" | "--shell");
     words().any(|w| crate::shell::SHELLS.contains(&js_basename(w)) || READS_COMMANDS.contains(&js_basename(w)))
+        // `. /dev/stdin <<E`
+        || words().zip(words().skip(1)).any(|(w, file)| matches!(w, "source" | ".") && STANDARD_INPUT.contains(&file))
         || (words().any(|w| matches!(js_basename(w), "sudo" | "doas")) && words().any(shell))
 }
 
