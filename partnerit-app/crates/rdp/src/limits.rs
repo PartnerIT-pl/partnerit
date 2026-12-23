@@ -33,8 +33,8 @@ const MAX_UPDATE: usize = 64 * 1024 * 1024;
 /// most a few MiB.
 const MAX_MESSAGE: usize = 128 * 1024 * 1024;
 /// The pictures of all pointers the server has put in the pointer cache. The largest pointer is 384 x 384 pixels, 590 KB as
-/// RGBA, so more than 200 of those fit; an ordinary one of 32 x 32 has 4 KB, and all the 65,536 indexes of
-/// the cache are 256 MB of those. Windows uses at most as many as the client announces (a few dozen).
+/// RGBA, so more than 200 of those fit, and 32,768 ordinary ones of 32 x 32 (4 KB). A server uses as many indexes as the
+/// client announces for the cache, far fewer than either.
 const MAX_POINTERS: usize = 128 * 1024 * 1024;
 
 /// The picture of a desktop of `width` x `height`, or the reason why there is none: the only place that makes one.
