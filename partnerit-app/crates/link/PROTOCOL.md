@@ -317,9 +317,14 @@ names it):
 - a message longer than 64 KiB is refused from its header, before its payload is read;
 - after 10 failed handshakes of a source within 60 seconds, only a window key the core accepts gets a link from it;
   every other handshake is refused with `too_many_attempts` until the oldest failure is 60 seconds old, and does not
-  extend the wait. A window therefore links from an address it shares with others (a proxy, a network behind one
-  address) whatever they do;
-- at most 8 handshakes of a source are open at a time (`AttemptLimits`); an IPv6 source on WSS is its /64 network.
+  extend the wait. The failures of others at an address the window shares with them (a proxy, a network behind one
+  address) therefore do not keep it out;
+- at most 8 handshakes of a source are open at a time (`AttemptLimits`); an IPv6 source on WSS is its /64 network. One
+  more is refused with `too_many_attempts` before its hello is read, whatever its key.
+
+Two limits come before the key is known and so apply to an accepted key too: the 8 open handshakes, and on WSS the
+front's limits on connections (`partnerit-core/packaging/jumphost.md`, "Limits"). Someone at the same address who keeps
+using them up keeps a paired window at that address out for as long as they go on; windows at other addresses still link.
 
 The window gives up after 30 seconds by default (the accepting side may have to start the core first).
 

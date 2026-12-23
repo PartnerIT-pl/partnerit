@@ -77,6 +77,10 @@ every hand-over (an answer counts for ten seconds), also when the account's core
 `partnerit-core-account@<account>.service`, which runs PAM's account phase; `partnerit-core@<account>.service` runs the same phase before it starts a core. Refused are:
 
 - an expired account (`usermod --expiredate`, `chage -E`);
+- an account whose password is over its maximum age (`chage -M`) or must be changed (`chage -d 0`), also when the
+  password is locked and the operator only ever links with a window key. The operator changes it with `passwd` in a login
+  on the machine; for an account that uses no password, turn the ageing off with `chage -M -1 <account>` (after
+  `chage -d 0`, also set the day of the last change: `chage -d <YYYY-MM-DD> <account>`);
 - an account whose shell is `nologin` or `false`;
 - every account while `/etc/nologin` or `/run/nologin` exists;
 - an account that a rule of the PAM service refuses.
@@ -98,8 +102,12 @@ file to `/etc/pam.d/partnerit-core`, which goes before the package's file, and e
 
 A minute lets in 60 connections of one source address (an IPv6 source is its /64 network), 30 of one source to one
 account and 600 to one account; 16 connections of a source and 1024 in all may be on their way to a core. So a source that uses up its
-share leaves the account's owner a place. A core that does not take a connection within 3 seconds costs that connection
+share leaves the account's owner, who comes from another address, a place. A core that does not take a connection within 3 seconds costs that connection
 alone: the other accounts are served meanwhile, and the core gets its next one.
+
+The listener counts connections before any key is checked, so everyone behind one address (a proxy, a NAT) has one share:
+one of them who keeps using it up keeps the others at that address out, paired windows too. Let the listener see the
+operators' own addresses, and keep strangers off its port with the VPN.
 
 ## Display sessions
 

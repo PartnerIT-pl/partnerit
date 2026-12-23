@@ -548,8 +548,9 @@ partnerit-core windows revoke <key>  # the core closes that window's link within
 The front listener serves WSS. An administrator names the accounts it serves (`[front]` with `group = "partnerit"` in
 `/etc/partnerit-core/core.toml`), each of those accounts sets `wss = true` in `~/.config/partnerit-core/core.toml`,
 and the administrator runs `sudo systemctl enable --now partnerit-core-front.service`. Keep port 7443 behind the VPN.
-The front hands a connection only to an account that may log in: an expired or disabled account gets no core, also when
-its core still runs ([which accounts get a core](partnerit-core/packaging/jumphost.md#which-accounts-get-a-core)). On Linux
+The front hands a connection only to an account that may log in: an expired or disabled account, and on Linux one whose
+password must be changed, gets no core, also when its core still runs
+([which accounts get a core](partnerit-core/packaging/jumphost.md#which-accounts-get-a-core)). On Linux
 it needs polkit, which lets it start the accounts' cores.
 On Windows the front is the service `PartnerITFront`, registered in an elevated prompt with
 `partnerit-core front install --group "<an existing local group>"`, which also adds the firewall rule for TCP 7443;
