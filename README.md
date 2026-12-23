@@ -783,7 +783,7 @@ yours. The rule is the same for Azure, Google Cloud and AWS. The agent's start i
 and how to look for one. `kb_targets` answers with at most 50 at a time, the linked accounts first, with the total and the call
 for the next page; `filter` finds one by words of its name or a part of its id, also a cluster or a context. Azure subscriptions that `azureProfile.json`
 calls disabled, deleted or expired are left out, with their number, unless the agent asks for them; a linked account is always
-listed. At most 2000 of each are read. What PartnerIT does not decide for you: which of them are yours. The files do not say on
+listed. At most 2000 of each are read, and the window's "Link a cluster or an account" offers all of them, the disabled ones last. What PartnerIT does not decide for you: which of them are yours. The files do not say on
 which subscriptions you have a role of your own and which you see only through a group or a role higher up, and PartnerIT does
 not ask the cloud for role assignments. It also does not limit what an agent may link: an agent links the one its work needs,
 you see a notification, and "Unlink" takes it back.

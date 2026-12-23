@@ -20,7 +20,7 @@
 //!
 //! - `registry_targets_list {discover?}` → `{core, kube, aws, records:[TargetRow], records_total, contexts_free:[{config,
 //!   context, namespace, server, current}], profiles_free:[{config, profile, region, login, account, role,
-//!   disabled}] (the first 200, those that can be used before the disabled ones), profiles_free_total,
+//!   disabled}] (all that were read, those that can be used before the disabled ones),
 //!   problems:[{tool:"kubeconfig"|"aws", config, state:"tool_missing"|"unreadable"}], left_out}`. Contacts nothing: with
 //!   `discover` (default true) the files that changed are read first, offline (`kubectl config view` with named fields, the AWS
 //!   configuration file). `kube` and `aws` say whether this core has the program and its files at all.

@@ -29,6 +29,14 @@ case "$1 $2" in
 esac
 "#;
 
+const GCLOUD: &str = r#"#!/bin/sh
+echo "$*" >> "@DIR@/log"
+case "$1 $2" in
+  "projects describe") printf '{"projectId":"%s","projectNumber":"100000000412","name":"Linked","lifecycleState":"ACTIVE"}' "$3" ;;
+  *) exit 2 ;;
+esac
+"#;
+
 fn program(w: &World, script: &str) -> LocalProgram {
     let p = w.path("cloud-cli");
     std::fs::write(&p, script.replace("@DIR@", &w.dir.path().display().to_string())).unwrap();
@@ -167,7 +175,7 @@ async fn projects_and_profiles_follow_the_same_rule() {
     }
     // A second configuration of one project is another name of it.
     write(&w, ".config/gcloud/configurations/config_zz-billing", "[core]\naccount = alice@example.test\nproject = invented-412-example\n");
-    w.layer.set_gcp(GcpSetup { program: program(&w, "#!/bin/sh\necho \"$*\" >> \"@DIR@/log\"\nexit 2\n"), config_dir: Some(w.path("home/.config/gcloud")), active: None, home: Some(w.path("home")) });
+    w.layer.set_gcp(GcpSetup { program: program(&w, GCLOUD), config_dir: Some(w.path("home/.config/gcloud")), active: None, home: Some(w.path("home")) });
     let line = start_line(&w).await;
     assert!(line.contains("700 Google Cloud projects are not linked") && line.contains("`filter`") && !line.contains("disabled"), "{line}");
     assert_eq!(pages(&w, json!({}), MANY).await.len(), MANY);
@@ -186,6 +194,23 @@ async fn projects_and_profiles_follow_the_same_rule() {
         assert_eq!(free(&w.ok("kb_targets", json!({ "filter": filter })).await), ["invented655"], "{filter}");
     }
     assert!(!w.path("log").exists(), "nothing was started");
+
+    // Linked, the project is found by the same names as before: its configurations are how the person calls it.
+    w.layer.set_gcp(GcpSetup { program: program(&w, GCLOUD), config_dir: Some(w.path("home/.config/gcloud")), active: None, home: Some(w.path("home")) });
+    let linked = w.ok("kb_add_cloud_account", json!({"provider": "gcp", "profile": "invented-412-example", "how": "the user said so"})).await;
+    for filter in ["invented-412", "Team412", "zz-billing"] {
+        let v = w.ok("kb_targets", json!({ "filter": filter })).await;
+        assert_eq!((v["accounts_total"].as_u64(), &v["accounts"][0]["account"], v["profiles_not_linked_total"].as_u64()), (Some(1), &linked["account"], Some(0)), "{filter}: {v}");
+    }
+}
+
+/// The window's list has every subscription, so that the person can choose any of them; an agent's answer has pages instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_window_is_offered_every_subscription() {
+    let w = azure().await;
+    let v = w.layer.targets_view(true).await;
+    assert_eq!(v.profiles_free.len(), MANY);
+    assert!(v.profiles_free[..525].iter().all(|p| !p.disabled) && v.profiles_free[525..].iter().all(|p| p.disabled), "the disabled ones are last");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

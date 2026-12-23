@@ -48,7 +48,9 @@ pub const UNPLACED_KIND: &str = "target_unplaced";
 pub const PRODUCTION_SET_KIND: &str = "target_production_set";
 pub const DELETED_KIND: &str = "target_deleted";
 
-/// Most records a view lists; a person has a handful, and an unbounded list would be a hostile file's way into the window.
+/// Most records and contexts a view lists; a person has a handful, and an unbounded list would be a hostile file's way into the
+/// window. The profiles have the bound of what is read (2000 of each cloud): one login can see hundreds of subscriptions, and
+/// the person must be able to choose any of them.
 const LISTED: usize = 200;
 
 // ---- errors
@@ -315,9 +317,8 @@ pub struct TargetsView {
     pub records_total: usize,
     /// Contexts of this core that reach no cluster record.
     pub contexts_free: Vec<FreeContext>,
-    /// The first ones; an account with hundreds of subscriptions has more ([`TargetsView::profiles_free_total`]).
+    /// All that were read, those that can be used before the disabled ones.
     pub profiles_free: Vec<FreeProfile>,
-    pub profiles_free_total: usize,
     pub problems: Vec<FileTrouble>,
     /// Contexts and profiles whose name cannot be used (control characters, or it looks like a secret).
     pub left_out: usize,
@@ -647,8 +648,7 @@ impl KnowledgeLayer {
             records_total: all.len(),
             records: all.iter().take(LISTED).map(|h| self.target_row(h)).collect(),
             contexts_free: contexts.contexts.iter().filter(|c: &&ContextView| c.record.is_none()).take(LISTED).map(|c| FreeContext { config: shown(&c.config), context: shown(&c.context), namespace: c.namespace.as_deref().map(shown), server: c.server.as_deref().map(shown), current: c.current }).collect(),
-            profiles_free_total: free.len(),
-            profiles_free: free.iter().take(LISTED).map(|p| FreeProfile { provider: p.provider, config: shown(&p.config), profile: shown(&p.profile), label: p.label.as_deref().map(shown), region: p.region.clone(), login: p.login, account: p.account.clone(), role: p.role.as_deref().map(shown), disabled: p.disabled }).collect(),
+            profiles_free: free.iter().map(|p| FreeProfile { provider: p.provider, config: shown(&p.config), profile: shown(&p.profile), label: p.label.as_deref().map(shown), region: p.region.clone(), login: p.login, account: p.account.clone(), role: p.role.as_deref().map(shown), disabled: p.disabled }).collect(),
             problems,
             left_out: contexts.left_out + profiles.left_out,
         }

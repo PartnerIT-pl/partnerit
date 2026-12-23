@@ -88,13 +88,17 @@ pub(crate) struct Unlinked {
     pub(crate) disabled: usize,
 }
 
+/// What the files of a CLI call a profile: a filter finds it by any of these, linked or not.
+fn names_in_file(p: &ProfileView) -> impl Iterator<Item = &str> {
+    [p.profile.as_str()].into_iter().chain(p.label.as_deref()).chain(p.other_names.iter().map(String::as_str)).chain(p.account.as_deref()).chain(p.role.as_deref())
+}
+
 fn unlinked_of(found: Profiles, w: &Wanted) -> Unlinked {
     let mut disabled = 0;
-    let fits = |p: &ProfileView| w.fits([p.profile.as_str()].into_iter().chain(p.label.as_deref()).chain(p.other_names.iter().map(String::as_str)).chain(p.account.as_deref()).chain(p.role.as_deref()));
     let offered = found
         .profiles
         .into_iter()
-        .filter(|p| p.record.is_none() && fits(p))
+        .filter(|p| p.record.is_none() && w.fits(names_in_file(p)))
         .filter(|p| {
             let out = p.disabled && !w.disabled;
             disabled += usize::from(out);
@@ -187,7 +191,8 @@ impl KnowledgeLayer {
             let facts = if w.words.is_empty() { Vec::new() } else { self.kb.facts(&a.id) };
             let known: Vec<String> = facts.iter().filter(|f| matches!(f.key.as_str(), "cloud.account" | "cloud.alias")).map(|f| f.value.display()).collect();
             let (label, short) = (label_of(&a), a.short_id());
-            if !w.fits([label.as_str(), a.id.as_str(), short.as_str()].into_iter().chain(known.iter().map(String::as_str)).chain(profiles.iter().map(|p| p.profile.as_str()))) {
+            let in_files = found.profiles.iter().filter(|p| p.record.as_deref() == Some(a.id.as_str())).flat_map(names_in_file);
+            if !w.fits([label.as_str(), a.id.as_str(), short.as_str()].into_iter().chain(known.iter().map(String::as_str)).chain(profiles.iter().map(|p| p.profile.as_str())).chain(in_files)) {
                 continue;
             }
             if profiles.is_empty() { elsewhere.push(a) } else { linked.push((a, profiles)) }

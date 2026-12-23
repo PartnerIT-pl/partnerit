@@ -53,7 +53,7 @@ const unassigned = computed(() => (words.value.length ? shownHosts.value.filter(
 const found = computed(() => new Set([...systems.value.flatMap((s) => s.hosts), ...unassigned.value].map((h) => h.host_id)).size)
 /** How many contexts and profiles are not linked; while something is searched for, how many of them match. */
 const free = computed(() =>
-  words.value.length ? [...(targets.view?.contexts_free.map((c) => `${c.context} ${c.server ?? ''}`) ?? []), ...(targets.view?.profiles_free.map((p) => `${p.profile} ${p.account ?? ''}`) ?? [])].filter(has).length : freeCount(),
+  words.value.length ? [...(targets.view?.contexts_free.map((c) => `${c.context} ${c.server ?? ''}`) ?? []), ...(targets.view?.profiles_free.map((p) => `${p.profile} ${p.label ?? ''} ${p.account ?? ''}`) ?? [])].filter(has).length : freeCount(),
 )
 const unread = computed(() => (words.value.length ? 0 : (targets.view?.problems.length ?? 0)))
 const nothing = computed(() => words.value.length > 0 && !systems.value.length && !unassigned.value.length && !free.value)
