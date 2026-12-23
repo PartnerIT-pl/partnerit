@@ -16,7 +16,6 @@ use ironrdp_cliprdr::pdu::{ClipboardFormat, ClipboardFormatId};
 use ironrdp_cliprdr::CliprdrClient;
 use ironrdp_connector::connection_activation::{ConnectionActivationFactory, ConnectionActivationState};
 use ironrdp_core::WriteBuf;
-use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_input::Operation;
 use ironrdp_pdu::geometry::InclusiveRectangle;
 use ironrdp_pdu::rdp::headers::ShareDataPdu;
@@ -35,6 +34,7 @@ use crate::clipboard::ClipShared;
 use crate::connect::ConnectInfo;
 use crate::drive::{DriveShared, DriveStatus};
 use crate::error::{AccountProblem, AuthEvidence, ConnectError, EndReason, LogonNotice, SessionError};
+use crate::limits::{new_image, Limits};
 use crate::input::{text_keystrokes, Combo, InputEvent, Key, MouseButton, Scancode, TextMode};
 use crate::manager::{Event, SessionObserver};
 
@@ -413,6 +413,7 @@ impl Default for Liveness {
 pub(crate) struct TaskParts {
     pub framed: Framed,
     pub stage: ActiveStage,
+    pub limits: Limits,
     pub factory: ConnectionActivationFactory,
     pub desktop: (u16, u16),
     pub refresh_rect: bool,
@@ -445,6 +446,7 @@ impl Session {
         let runner = Runner {
             framed: parts.framed,
             stage: parts.stage,
+            limits: parts.limits,
             factory: parts.factory,
             input: ironrdp_input::Database::new(),
             shared: Arc::clone(&shared),
@@ -916,6 +918,7 @@ impl Drop for LiveGuard {
 struct Runner {
     framed: Framed,
     stage: ActiveStage,
+    limits: Limits,
     factory: ConnectionActivationFactory,
     input: ironrdp_input::Database,
     shared: Arc<Shared>,
@@ -986,6 +989,13 @@ impl Runner {
                         return r;
                     }
                 }
+                // Before the server's next PDU: answers to its clipboard requests (each a copy of the local text) are sent
+                // before more requests are read, so they do not pile up.
+                Some(msg) = self.clip_rx.recv() => {
+                    if let Err(r) = self.clip_message(msg).await {
+                        return r;
+                    }
+                }
                 pdu = self.framed.read_pdu() => {
                     match pdu {
                         Ok((action, payload)) => {
@@ -994,11 +1004,6 @@ impl Runner {
                             }
                         }
                         Err(e) => return EndReason::ConnectionLost(format!("{} ({:?})", e, e.kind())),
-                    }
-                }
-                Some(msg) = self.clip_rx.recv() => {
-                    if let Err(r) = self.clip_message(msg).await {
-                        return r;
                     }
                 }
                 _ = tick.tick() => {
@@ -1018,6 +1023,7 @@ impl Runner {
     async fn on_pdu(&mut self, action: Action, payload: &[u8]) -> Result<(), EndReason> {
         self.last_rx = Instant::now();
         self.probe_sent = None;
+        self.limits.frame(action, payload).map_err(EndReason::Protocol)?;
         let received_at = self.framed.last_read_at();
         let outputs = {
             let mut img = self.shared.image.lock().unwrap_or_else(|p| p.into_inner());
@@ -1045,6 +1051,7 @@ impl Runner {
                     (p.x, p.y) = (x, y);
                 }
                 ActiveStageOutput::PointerBitmap(ptr) => {
+                    self.limits.pointer(&ptr).map_err(EndReason::Protocol)?;
                     let shape = PointerShape {
                         width: ptr.width,
                         height: ptr.height,
@@ -1133,7 +1140,8 @@ impl Runner {
             } = seq.connection_activation_state()
             {
                 let (w, h) = (desktop_size.width, desktop_size.height);
-                *self.shared.image.lock().unwrap_or_else(|p| p.into_inner()) = DecodedImage::new(PixelFormat::RgbA32, w, h);
+                *self.shared.image.lock().unwrap_or_else(|p| p.into_inner()) = new_image(w, h).map_err(EndReason::Protocol)?;
+                self.limits.set_io_channel(seq.io_channel_id());
                 if !self.stage.reactivate(
                     seq.io_channel_id(),
                     seq.user_channel_id(),

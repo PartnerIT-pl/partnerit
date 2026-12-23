@@ -121,6 +121,15 @@ impl CliprdrBackend for ClipBackend {
             s.remote_pending = false;
             s.version += 1;
             if !response.is_error() {
+                // Every UTF-16 unit is at least one byte of UTF-8, so a text of more units than the limit is too large
+                // whatever it holds: it is dropped before it is converted (three times its characters in memory).
+                let data = response.data();
+                let units = data.chunks_exact(2).position(|u| u == [0, 0]).unwrap_or(data.len() / 2);
+                if units > self.shared.limit {
+                    s.remote = None;
+                    s.remote_too_large = true;
+                    return;
+                }
                 match response.to_unicode_string() {
                     Ok(text) if text.len() <= self.shared.limit => {
                         s.remote = Some(text);
@@ -143,4 +152,31 @@ impl CliprdrBackend for ClipBackend {
     fn on_lock(&mut self, _data_id: LockDataId) {}
 
     fn on_unlock(&mut self, _data_id: LockDataId) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_above_the_limit_is_dropped_and_said_to_be_too_large() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let shared = ClipShared::new(10);
+        let mut b = ClipBackend::new(tx, shared.clone());
+        let mut got = |text: &str| {
+            b.on_format_data_response(OwnedFormatDataResponse::new_unicode_string(text));
+            let s = shared.lock();
+            (s.remote.clone(), s.remote_too_large)
+        };
+        assert_eq!(got("0123456789"), (Some("0123456789".into()), false));
+        assert_eq!(got("0123456789x"), (None, true));
+        // Below the limit in characters, above it in UTF-8 bytes.
+        assert_eq!(got("żółćżółć"), (None, true));
+        assert_eq!(got("short"), (Some("short".into()), false));
+        // What follows the end mark is not text and does not count.
+        let mut data = b"o\0k\0\0\0".to_vec();
+        data.resize(1000, 7);
+        b.on_format_data_response(FormatDataResponse::new_data(data));
+        assert_eq!(shared.lock().remote.as_deref(), Some("ok"));
+    }
 }

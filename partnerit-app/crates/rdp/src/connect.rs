@@ -28,14 +28,12 @@ use ironrdp_connector::{
 use ironrdp_core::WriteBuf;
 use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_dvc::DrdynvcClient;
-use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
 use ironrdp_pdu::nego::{FailureCode, SecurityProtocol};
 use ironrdp_pdu::rdp::capability_sets::{client_codecs_capabilities, BitmapCodecs, MajorPlatformType};
 use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
 use ironrdp_pdu::rdp::multitransport::MultitransportResponsePdu;
 use ironrdp_rdpdr::Rdpdr;
-use ironrdp_session::image::DecodedImage;
 use ironrdp_session::ActiveStageBuilder;
 use ironrdp_tokio::TokioFramed;
 use tokio::net::TcpStream;
@@ -44,6 +42,7 @@ use tokio::sync::mpsc;
 use crate::clipboard::{ClipBackend, ClipShared, DEFAULT_CLIPBOARD_LIMIT};
 use crate::credentials::{CredentialAnswer, CredentialRequest, CredentialSource, Credentials};
 use crate::drive::{DriveBackend, DriveOptions, DriveShared};
+use crate::limits::{new_image, Limits};
 use crate::error::{AccountProblem, AuthEvidence, ConnectError, EndReason, Stage};
 use crate::manager::{Event, NoObserver, SessionObserver};
 use partnerit_credentials::{zero_bytes, zero_string};
@@ -604,6 +603,13 @@ async fn attempt(
     let result = result??;
 
     let desktop = (result.desktop_size.width, result.desktop_size.height);
+    // The server's choice, whatever size was asked for.
+    let image = new_image(desktop.0, desktop.1).map_err(ConnectError::Protocol)?;
+    let limits = Limits::new(
+        result.io_channel_id,
+        result.message_channel_id,
+        result.static_channels.get_channel_id_by_type::<ironrdp_dvc::DrdynvcClient>(),
+    );
     let info = ConnectInfo {
         target: target.clone(),
         nla,
@@ -631,7 +637,7 @@ async fn attempt(
     let shared = Shared::new(
         id,
         info,
-        DecodedImage::new(PixelFormat::RgbA32, desktop.0, desktop.1),
+        image,
         clip,
         options.clipboard,
         drive,
@@ -641,6 +647,7 @@ async fn attempt(
     let parts = TaskParts {
         framed,
         stage,
+        limits,
         factory: result.activation_factory,
         desktop,
         refresh_rect: result.refresh_rect_support,
