@@ -261,8 +261,8 @@ launch names it for Copilot (unless `COPILOT_PROVIDERS_CONFIG` is already set), 
 its models can be used with `--model <provider>/<model id>`.
 Grok Build (`grok`, formerly Cursor's CLI) is the sixth: "Start agent" offers it like the others, with
 its login state, and the core starts it with the same MCP server, hooks and instructions. It works on Linux with `grok`
-2.0.25 or newer. Nothing in the code refuses it on a Windows core (the account's `.grok\bin`, where grok's installer puts
-it, is among the places searched for it) or on macOS. PartnerIT asks grok before
+2.0.25 or newer; on a Windows core the account's `.grok\bin`, where grok's installer puts it, is among the places
+searched for it. PartnerIT asks grok before
 each start whether it will run the guard hooks, and refuses the start when it would not or when `grok` is older than 2.0.25.
 Your login, your model settings and grok's variables for a company gateway or an identity provider (such as
 `GROK_MODELS_BASE_URL`) reach the agent; a key in a variable of your own naming (`env_key` of a model) does not. Logins to MCP
@@ -401,9 +401,9 @@ like the core and its terminals. A launch without working guards is visible in t
 | Secret-leak control | detection (own rules and the provider rules of the Kingfisher catalog), redaction, an incident to decide (and to undo), a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
 | Audit view | what the agents and PartnerIT did on this workstation, with the integrity of the log | works on Linux; the log is a local file and has no export |
 | Sessions panel | who has control of each session (you, an agent by its name, or nobody yet), the last command, background jobs, taking control (the agents wait) and giving it back; what waits for you stands first, with the agent that asks and what it needs, and a button beside the menu in the top bar counts it; the menu counts all sessions when nothing waits. The address stands beside a session's name when it does not plainly belong to it or two sessions have the same name; a display is listed only while a program runs on it; an agent's **Show** goes to its terminal. Closing the tab of an agent whose graphical programs still run asks first whether to leave them running; when the agent ended by itself, the same question waits here, and programs you keep are yours, with **Show** and **Close the programs** | works; lists SSH, RDP, VNC and web sessions |
-| `tmux_rdp_*` | RDP built into PartnerIT: screenshots with a grid, mouse and keyboard, PowerShell with text results | works: sign-in with a local or a domain account through NLA (CredSSP with NTLM); Kerberos is not supported |
-| `tmux_vnc_*` | VNC, directly or through an SSH tunnel | works with servers that offer VNC authentication, Apple Remote Desktop authentication or none; VeNCrypt and TLS servers are not supported |
-| `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core; a panel reachable only through an SSH host is opened through an SSH tunnel the core opens (`via`), a panel reachable only inside a Kubernetes cluster through a `kubectl port-forward` the core runs (`kubernetes`), a panel on a private AWS host through a Session Manager port forward the core runs (`aws_ssm`), a panel on a private Google Cloud instance through an IAP TCP forward the core runs (`gcp_iap`), and a panel on a private Azure VM through an Azure Bastion tunnel the core runs (`azure_bastion`), all keeping its real address | works with Chrome, Chromium or Edge on a Linux core and Chrome or Edge on a Windows core; the local-browser mode starts the browser on your own computer (Linux or Windows, the window finds Chromium, Chrome or Edge there); `via` needs the core's SSH layer, which a Windows core does not run, so a Windows core refuses it; `kubernetes` needs `kubectl`, `aws_ssm` needs `aws` with the Session Manager plugin, `gcp_iap` needs `gcloud` and `azure_bastion` needs `az` with its bastion extension on the core (Linux or Windows); you choose any of these ways for your own panel in the Connect dialogs (“How the panel is reached”), and your session's card, row and tab show the tunnel |
+| `tmux_rdp_*` | RDP built into PartnerIT: screenshots with a grid, mouse and keyboard, PowerShell with text results | works: sign-in with a local or a domain account through NLA (CredSSP with NTLM) when the server offers it; a server without NLA, such as xrdp, gets the password over TLS after you trust its certificate; Kerberos is not supported |
+| `tmux_vnc_*` | VNC, directly or, on a Linux core, through an SSH tunnel (a Windows core has no SSH layer and refuses `via`) | works with servers that offer VNC authentication, Apple Remote Desktop authentication or none; VeNCrypt and TLS servers are not supported |
+| `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core; a panel reachable only through an SSH host is opened through an SSH tunnel the core opens (`via`), a panel reachable only inside a Kubernetes cluster through a `kubectl port-forward` the core runs (`kubernetes`), a panel on a private AWS host through a Session Manager port forward the core runs (`aws_ssm`), a panel on a private Google Cloud instance through an IAP TCP forward the core runs (`gcp_iap`), and a panel on a private Azure VM through an Azure Bastion tunnel the core runs (`azure_bastion`), all keeping its real address | works with Chrome, Chromium or Edge on a Linux core and Chrome or Edge on a Windows core; the local-browser mode starts the browser on your own computer (Linux or Windows; the window finds Chromium, Chrome or Edge on Linux and Chrome or Edge on Windows); `via` needs the core's SSH layer, which a Windows core does not run, so a Windows core refuses it; `kubernetes` needs `kubectl`, `aws_ssm` needs `aws` with the Session Manager plugin, `gcp_iap` needs `gcloud` and `azure_bastion` needs `az` with its bastion extension on the core (`kubernetes` on Linux or Windows; the other three end their CLI with a termination signal only on a Linux core: on a Windows core closing the session ends only the CLI's own process, so the tunnel's helper processes, and for `aws_ssm` the Session Manager session, can remain); you choose any of these ways for your own panel in the Connect dialogs (“How the panel is reached”), and your session's card, row and tab show the tunnel |
 | `tmux_display_*`, display sessions | programs with a graphical interface on a core, in a desktop the core owns (Xvnc on Linux, the account's session on Windows), which agents and you can see and operate | works on Linux (Xvnc) and on Windows (the account's session); the programs open in separate windows |
 | Files and clipboard | files to a web page's file chooser and kept downloads back; clipboard text of RDP, VNC and display sessions both ways, checked for secrets | works for web sessions and for RDP, VNC and display sessions |
 | Several cores | the local core and remote cores reached over SSH, WSS or RDP, linked at once; every tab, question and hold stays with its core | works: the local core and remote cores are linked at once, with their own tabs, questions and holds |
@@ -912,8 +912,9 @@ incident report is `/incidents/report`.
 
 **RDP** (on IronRDP): the certificate is decided by its fingerprint, and credentials are asked only after the
 certificate is trusted. Screenshots with a coordinate grid, mouse, keys, text, clipboard, a private per-session drive,
-and PowerShell through a worker with text results. Sign-in is with a local or a domain account through NLA: CredSSP
-with NTLM; Kerberos is not supported.
+and PowerShell through a worker with text results. Sign-in is with a local or a domain account through NLA (CredSSP
+with NTLM) when the server offers it; a server without NLA, such as xrdp, gets the password over TLS after you trust its
+certificate. Kerberos is not supported.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-rdp-dark.png">
@@ -924,8 +925,8 @@ with NTLM; Kerberos is not supported.
 any address, and says that the desktop and every key cross the network readable; for a server that has SSH it opens an
 SSH tunnel instead (`via`), which the agents are told to prefer. VeNCrypt and TLS servers are not supported.
 On the core's own computer a port on which another person's account listens is refused before a password is asked for
-(on Linux and on a Windows core; on macOS the owner is not known and nothing is refused); `via`, signed in as
-that account, reaches it.
+(on Linux and on a Windows core; on macOS the owner is not known and nothing is refused). On a Linux core `via`, signed
+in as that account, reaches it; a Windows core has no SSH layer and refuses `via` for VNC too.
 
 In the Sessions panel each desktop has **Show** (a tab where nothing you type is sent while the agents have
 control) and **Take control** (Ctrl+Shift+D; the agents pause and your mouse and keyboard go to the session; Ctrl+Alt+End
@@ -984,8 +985,8 @@ now reaches another account is refused, and an account outside the agent's works
 SSO login is refused with the command you run (`aws sso login --profile <name>`); PartnerIT never starts a login. A
 core without `session-manager-plugin` refuses with where to get it. The core picks a free port on 127.0.0.1, waits
 until the plugin is listening, starts the session again on the same port when it ends on its own (at most three times
-in two minutes), and otherwise ends the web session. Closing the session first asks the plugin to end its Session
-Manager session, so it does not stay open on AWS's side. The browser keeps the panel's real name; only that host and
+in two minutes), and otherwise ends the web session. On a Linux core, closing the session first asks the plugin to end its Session
+Manager session, so it does not stay open on AWS's side; on a Windows core only the `aws` process is ended, and the Session Manager session can stay open until AWS ends it. The browser keeps the panel's real name; only that host and
 port go to the forward. The forward shows under its session in the Sessions panel data (a `tunnel` row of kind
 `aws_ssm`) and ends with the session; the audit log has its command, its opening, restarts and closing
 (`ssm_forward_opened`, `ssm_forward_restarted`, `ssm_forward_closed`, `ssm_forward_failed`), never the output of the
@@ -1008,7 +1009,7 @@ refuses the login (it needs the role IAP-secured Tunnel User, `roles/iap.tunnelR
 lets IAP's range 35.235.240.0/20 reach the port, the refusal says which, and the agents are told not to change IAM or
 firewall rules themselves. The core picks a free port on 127.0.0.1, waits until gcloud prints that it is listening,
 starts the tunnel again on the same port when it ends on its own (at most three times in two minutes), and otherwise
-ends the web session; closing the session ends gcloud with a termination signal first. The browser keeps the panel's
+ends the web session; on a Linux core closing the session ends gcloud with a termination signal first; on a Windows core only the gcloud process is ended, and its helper processes can remain. The browser keeps the panel's
 real name; only that host and port go to the forward. The forward shows under its session in the Sessions panel data (a
 `tunnel` row of kind `gcp_iap`) and ends with the session; the audit log has its command, its opening, restarts and
 closing (`iap_forward_opened`, `iap_forward_restarted`, `iap_forward_closed`, `iap_forward_failed`), never gcloud's
@@ -1034,7 +1035,7 @@ a sentence that says so; a core without the extension is refused with the comman
 bastion`): PartnerIT never installs an extension. An expired login is refused with `az login --tenant <tenant>` for you
 to run; PartnerIT never starts a login. The core picks a free port, waits until az says the tunnel is ready, starts the
 tunnel again on the same port when it ends on its own (at most three times in two minutes), and otherwise ends the web
-session; closing the session ends az with a termination signal first. The browser keeps the panel's real name; only
+session; on a Linux core closing the session ends az with a termination signal first; on a Windows core only the az process is ended, and its helper processes can remain. The browser keeps the panel's real name; only
 that host and port go to the tunnel. The tunnel shows under its session in the Sessions panel data (a `tunnel` row of
 kind `azure_bastion`) and ends with the session; the audit log has its command, its opening, restarts and closing
 (`bastion_forward_opened`, `bastion_forward_restarted`, `bastion_forward_closed`, `bastion_forward_failed`), never
