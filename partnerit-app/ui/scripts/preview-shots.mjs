@@ -4716,6 +4716,17 @@ async function keyChecks(mode, extra) {
       await waitFor(`document.querySelector('[data-testid=target-place-dialog]')`)
       ok(!(await shown('scope-groups')), `the ${sel === 'prod-eu' ? 'cluster' : 'AWS account'} has no field of resource groups`, 'it has')
     }
+    // The page itself: the record is called what it is, with systems and after the last one was taken out (job-glff).
+    for (const [sel, word] of [['shop-aws', 'account'], ['shop-azure', 'subscription'], ['lab-gcp', 'project'], ['prod-eu', 'cluster']]) {
+      await open(`view=kb&targets=on&targetsel=${sel}${extra}`)
+      const title = await evaluate(`document.querySelector('#target-systems-title')?.textContent ?? ''`)
+      while (await shown('target-placement')) {
+        await menuItem('[data-testid=target-placement]', 'target-unplace')
+        await sleep(200)
+      }
+      const none = await evaluate(`document.querySelector('[data-testid=target-systems-none]')?.textContent ?? ''`)
+      ok(title.startsWith(`Systems of this ${word} `) && none.startsWith(`This ${word} is in no system yet.`), `the systems of a record speak of the ${word}`, `${title} | ${none}`)
+    }
     // A Google Cloud project is called a project in every text of the question, and in the error (job-glff).
     await open(`view=kb&targets=on&targetsel=lab-gcp${extra}`)
     await menuItem('[data-testid=target-placement]', 'target-scope-change')

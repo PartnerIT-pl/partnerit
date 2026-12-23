@@ -4233,8 +4233,12 @@
     "place": {
       "titleCluster": "Systemy tego klastra",
       "titleAccount": "Systemy tego konta",
+      "titleAzure": "Systemy tej subskrypcji",
+      "titleGcp": "Systemy tego projektu",
       "noneCluster": "Ten klaster nie ma jeszcze systemu. Dodaj go do systemu razem z przestrzeniami nazw, które do niego należą.",
       "noneAccount": "To konto nie ma jeszcze systemu. Dodaj je do systemu razem z regionami i tagami, które do niego należą.",
+      "noneAzure": "Ta subskrypcja nie ma jeszcze systemu. Dodaj ją do systemu razem z grupami zasobów, regionami i tagami, które do niego należą.",
+      "noneGcp": "Ten projekt nie ma jeszcze systemu. Dodaj go do systemu razem z regionami i tagami, które do niego należą.",
       "change": "Zmień zakres…",
       "out": "Wyjęto z systemu {system}: {name}. Notatki z tego systemu zostają i pokażą się znowu po powrocie.",
       "title": "Dodaj do systemu: {name}",

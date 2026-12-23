@@ -3,13 +3,13 @@
 // KbView.vue). The part is changed, and the record taken out of a system, from the row's menu; `targetsApi.unplace` does
 // it, never the command for hosts. A production mark that a name suggested has no effect: it is shown as a question with
 // both answers, and only the person's answer counts.
-import { nextTick, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError } from '../api'
 import { kb, selectTarget } from '../kb'
 import { openKbDialog } from '../kb-dialogs'
 import { kbErrorText } from '../kb-text'
-import { scopeText, setProduction, unplaceTarget } from '../targets'
+import { scopeText, scopeWord, setProduction, unplaceTarget } from '../targets'
 import type { PlacementView, TargetRow } from '../targets-api'
 import Icon from './ui/Icon.vue'
 import RowMenu, { type RowAction } from './ui/RowMenu.vue'
@@ -19,6 +19,8 @@ const props = defineProps<{ target: TargetRow }>()
 const emit = defineEmits<{ /** An item is shown in place of this one. */ shown: [] }>()
 const { t, te } = useI18n()
 const root = ref<HTMLElement | null>(null)
+/** What the record is called: a cluster, an account, a subscription or a project. */
+const word = computed(() => scopeWord(props.target.kind, props.target.provider))
 
 function show(id: string): void {
   selectTarget({ kind: 'system', id })
@@ -55,10 +57,10 @@ const actionsOf = (p: PlacementView): RowAction[] => [
 <template>
   <section ref="root" class="kb-part" aria-labelledby="target-systems-title" data-testid="target-systems" :data-count="target.systems.length">
     <div class="kb-part-head">
-      <h4 id="target-systems-title" class="kb-section-title">{{ t(target.kind === 'cluster' ? 'targets.place.titleCluster' : 'targets.place.titleAccount') }} <span class="muted">{{ target.systems.length }}</span></h4>
+      <h4 id="target-systems-title" class="kb-section-title">{{ t(`targets.place.title${word}`) }} <span class="muted">{{ target.systems.length }}</span></h4>
       <button type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="target-place" @click="openKbDialog({ kind: 'target-place', target, placement: null })"><Icon name="plus" />{{ t('kb.detail.add') }}</button>
     </div>
-    <p v-if="!target.systems.length" class="field-hint" data-testid="target-systems-none">{{ t(target.kind === 'cluster' ? 'targets.place.noneCluster' : 'targets.place.noneAccount') }}</p>
+    <p v-if="!target.systems.length" class="field-hint" data-testid="target-systems-none">{{ t(`targets.place.none${word}`) }}</p>
     <ul v-else class="kb-placement-list">
       <li v-for="p in target.systems" :key="p.system.id" class="access-entry" data-testid="target-placement" :data-system="p.system.id" :data-whole="p.whole" :data-production="p.production ?? undefined">
         <div class="access-main">

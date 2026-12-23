@@ -4233,8 +4233,12 @@
     "place": {
       "titleCluster": "Systems of this cluster",
       "titleAccount": "Systems of this account",
+      "titleAzure": "Systems of this subscription",
+      "titleGcp": "Systems of this project",
       "noneCluster": "This cluster is in no system yet. Add it to one, with the namespaces that belong to it.",
       "noneAccount": "This account is in no system yet. Add it to one, with the regions and tags that belong to it.",
+      "noneAzure": "This subscription is in no system yet. Add it to one, with the resource groups, regions and tags that belong to it.",
+      "noneGcp": "This project is in no system yet. Add it to one, with the regions and tags that belong to it.",
       "change": "Change the part…",
       "out": "{name} was taken out of {system}. Its notes there are kept and show again if it returns.",
       "title": "Add {name} to a system",
