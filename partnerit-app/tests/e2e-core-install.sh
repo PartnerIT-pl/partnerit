@@ -35,13 +35,13 @@
 #
 # Usage: scripts/run-limited.sh bash partnerit-app/tests/e2e-core-install.sh
 #   PARTNERIT_E2E_ONLY="debian offline"   run only these cases
-#   PIT_INSTALL_VERSION=0.2.2             the published version to install (default 0.2.2)
+#   PIT_INSTALL_VERSION=0.2.11             the published version to install (default 0.2.11)
 set -u
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 APP="$(cd "$HERE/.." && pwd)"
 RUN=$$
-VERSION="${PIT_INSTALL_VERSION:-0.2.2}"
+VERSION="${PIT_INSTALL_VERSION:-0.2.11}"
 # Visibly fake: the test accounts' passwords (op's, which sudo asks for in the part 1 cases; pitadmin's for its sudo;
 # root's for su).
 PASSWORD="fake-sudo-pw-0001"
