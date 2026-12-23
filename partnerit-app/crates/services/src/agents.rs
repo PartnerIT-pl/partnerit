@@ -1084,7 +1084,10 @@ impl Agents {
         if l.ended.swap(true, Ordering::SeqCst) {
             return;
         }
-        *lock(&l.final_guard) = self.host.guard_state(&l.conversation);
+        // `None` when the launch ended on the host already (`end_launches`), which kept its last state.
+        if let Some(state) = self.host.guard_state(&l.conversation) {
+            *lock(&l.final_guard) = Some(state);
+        }
         match self.client.kill(&l.terminal).await {
             Ok(_) => {}
             Err(e) if matches!(e.rpc_kind(), Some("not_found" | "not_live" | "finished")) => {}
@@ -1130,21 +1133,36 @@ impl Agents {
     }
 
     /// Ends every launch (the end of the login, the window closing) and stops the watchers.
-    pub async fn end_all(&self) {
+    pub async fn end_all(self: &Arc<Self>) {
         if let Some(w) = lock(&self.host_watcher).take() {
             w.abort();
         }
         self.end_launches().await;
     }
 
-    /// Ends every launch and its watchers; the agents stay usable ("end all" on the core).
-    pub async fn end_launches(&self) {
+    /// Ends every launch and its watchers; the agents stay usable ("end all" on the core). The credentials of all of them
+    /// stop working first. The programs are then ended side by side, each in a task of its own that goes on when the
+    /// caller stops waiting, so a program that is slow to end leaves no other one running.
+    pub async fn end_launches(self: &Arc<Self>) {
         let all: Vec<Arc<Launch>> = std::mem::take(&mut *lock(&self.launches)).into_values().collect();
         for t in lock(&self.tasks).drain(..) {
             t.abort();
         }
-        for l in &all {
-            self.end(l, &LaunchEnd::by(EndedBy::SessionEnded), None).await;
+        let how = || LaunchEnd::by(EndedBy::SessionEnded);
+        for l in all.iter().filter(|l| !l.ended.load(Ordering::SeqCst)) {
+            if let Some(state) = self.host.end_launch_as(&l.conversation, &how()) {
+                *lock(&l.final_guard) = Some(state);
+            }
+        }
+        let ends: Vec<_> = all
+            .into_iter()
+            .map(|l| {
+                let me = self.clone();
+                rt::spawn(async move { me.end(&l, &how(), None).await })
+            })
+            .collect();
+        for e in ends {
+            let _ = e.await;
         }
     }
 }
@@ -1514,6 +1532,62 @@ mod tests {
 
     /// job-8vg.24: an interactive Copilot CLI or Codex CLI launch without a first prompt waits for it before its guard
     /// deadline counts; Claude Code and a launch given a first prompt count from the start.
+    /// "End all" gives the ends a time limit. Programs that ignore the hang-up and the request to end take seconds each:
+    /// past the limit every credential is refused already, and every program still ends.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ending_all_launches_ends_every_program_although_the_caller_stops_waiting() {
+        use partnerit_core_client::{EnvPolicy, InProcessTransport};
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let env = EnvPolicy::private(dir.path()).unwrap().vars().iter().map(|(k, v)| (k.into(), v.into())).collect();
+        let pty = partnerit_pty::server::Core::with_environment(env, "/".into());
+        let transport = InProcessTransport::new(move |d| {
+            tokio::spawn(pty.clone().serve_connection(d.read, d.write));
+        });
+        let client = Client::connect(Arc::new(transport), format!("partnerit-test-owner-{}", std::process::id()), Default::default()).await.unwrap();
+        let config = partnerit_audit::WriterConfig { device_id: "device-test-end-all".into() };
+        let audit = Arc::new(partnerit_audit::Writer::open(&dir.path().join("a.jsonl"), config, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(partnerit_audit::SystemClock)).unwrap());
+        let host = Host::new(partnerit_mcp::HostConfig { app_version: "0".into(), user_id: None }, audit);
+        let agents = Agents::new(Arc::new(ui::NoUi), host.clone(), client.clone(), dir.path().join("mcp.sock"), dir.path().into(), "/bin/false".into(), Arc::default(), GUARD_WAIT, None);
+        let mut launches = Vec::new();
+        for i in 0..5u64 {
+            let conversation = new_conversation().unwrap();
+            host.register_launch(&conversation, CliKind::ALL[0]).unwrap();
+            let t = client.run(RunSpec { argv: ["sh", "-c", "trap '' HUP TERM; echo ready; while :; do sleep 0.2; done"].map(String::from).into(), ..RunSpec::default() }).await.unwrap();
+            let launch = Arc::new(Launch {
+                conversation,
+                cli: CliKind::ALL[0],
+                terminal: t.address.clone(),
+                process: t.pid.and_then(ProcessId::of),
+                directory: dir.path().into(),
+                current: Mutex::new(String::new()),
+                deadline_from: Mutex::new(None),
+                launch_dir: dir.path().into(),
+                prepared: Mutex::new(None),
+                used: Mutex::new(BTreeSet::new()),
+                warnings: Vec::new(),
+                final_guard: Mutex::new(None),
+                ended: AtomicBool::new(false),
+            });
+            lock(&agents.launches).insert(i, launch.clone());
+            launches.push(launch);
+        }
+        // The programs ignore the signals from here on.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(launches.iter().all(|l| l.process.unwrap().alive()));
+        assert!(tokio::time::timeout(Duration::from_millis(200), agents.end_launches()).await.is_err(), "they take longer than that");
+        assert!(launches.iter().all(|l| host.guard_state(&l.conversation).is_none()), "no launch may use the tools any more");
+        assert!(launches.iter().all(|l| lock(&l.final_guard).is_some()));
+        // One after another they would take ten seconds (a second for each signal of each).
+        let deadline = Instant::now() + Duration::from_secs(7);
+        while launches.iter().any(|l| l.process.unwrap().alive()) {
+            assert!(Instant::now() < deadline, "a program still runs");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     #[test]
     fn the_copilot_guard_deadline_counts_from_the_first_prompt() {
         assert!(deadline_waits_for_prompt(CliKind::Copilot, None));
