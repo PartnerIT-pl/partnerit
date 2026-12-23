@@ -20,7 +20,8 @@
 //   webfail=<kind>         user_web_open is refused with that kind of user_web_open_failed and the core's English detail
 //                          (login_expired, tool_missing, forward_failed, timed_out, not_linked, bad_kubernetes, ...)
 //   webtunnel=ssh|kubernetes|aws_ssm|gcp_iap|azure_bastion   with person=1: the web panel is reached through that tunnel;
-//                          webtunnelstate=open|opening|ended its state (opening: only the core's tunnel row is there yet)
+//                          webtunnelstate=open|opening|waiting|ended its state (opening: only the
+//                          tunnel's row is there and its forward is being opened; waiting: it is open, the page is not there)
 //   connectgo=1            with connect or connectaddr: Connect pressed
 //   connectfail=1          an open command with an `attempt` fails, as nothing listens on the port (after its question,
 //                          with connectwait=ask); an SSH login ends in its terminal; connectfail=foreign: another account
@@ -245,10 +246,11 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       const web = { ...r.web!, url: 'http://127.0.0.1:41873/', origin: 'http://127.0.0.1:41873', ...t.web }
       const row: SessionRow = { ...r, target: t.target, host: t.host, web, ...(state === 'ended' ? { state: 'ENDED' as const, phase: 'closed' as const } : {}) }
       const tunnel: SessionRow = {
-        kind: 'tunnel', name: r.name, target: t.binding, host: t.binding, systems: [], system_assigned: false, account: '', phase: 'ready', state: 'OPEN',
-        holder: null, lease_left_secs: null, paused: null, jobs: [], last_command: null, tunnel: { kind: t.tunnelKind, local: '127.0.0.1:41873', remote: t.remote },
+        kind: 'tunnel', name: r.name, target: t.binding, host: t.tunnelKind === 'ssh' ? 'jump.example.test' : t.remote.split('/').pop()!, systems: [], system_assigned: false, account: t.tunnelKind === 'ssh' ? 'deploy' : '',
+        ...(state === 'opening' && t.tunnelKind !== 'ssh' ? { phase: 'connecting' as const, state: 'CONNECTING' as const } : { phase: 'ready' as const, state: 'OPEN' as const }),
+        holder: null, lease_left_secs: null, paused: null, jobs: [], last_command: null, tunnel: { kind: t.tunnelKind, local: state === 'opening' && t.tunnelKind !== 'ssh' ? '' : '127.0.0.1:41873', remote: t.remote },
       }
-      if (state === 'opening') out.push(tunnel)
+      if (state === 'opening' || state === 'waiting') out.push(tunnel)
       else if (state === 'ended') out.push(row)
       else out.push(row, tunnel)
     }

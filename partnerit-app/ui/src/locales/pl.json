@@ -877,7 +877,8 @@
       "desktopTunnel": "Adres, system, rozmiar ekranu, tunel",
       "web": "Adres, cel, karty",
       "tunnel": "Adres i końce tunelu",
-      "webTunnel": "Adres, tunel, cel, karty"
+      "webTunnel": "Adres, tunel, cel, karty",
+      "tunnelOpening": "Adres tunelu"
     },
     "takeBack": "Odbierz agentowi",
     "agentNoTab": "Działa w rdzeniu, bez karty",
@@ -2809,7 +2810,9 @@
       "waiting": "Tunel otwarty, strona się otwiera",
       "closed": "Tunel zamknął się razem z sesją.",
       "endsCore": "{local} na komputerze rdzenia",
-      "title": "Tunel"
+      "title": "Tunel",
+      "opening": "Tunel jest otwierany",
+      "stop": "Przerwij otwieranie"
     }
   },
   "tools": {

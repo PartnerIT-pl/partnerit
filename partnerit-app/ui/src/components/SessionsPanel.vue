@@ -21,14 +21,17 @@
 // (encrypted up to the SSH host), or a warning for a direct connection (VNC encrypts nothing) and a stronger one for a
 // server without a password. Its SSH tunnel is shown inside the row, as part of the session (ui-components/card: one
 // article per item, the parts in reading order); a tunnel whose VNC session does not exist yet (the password question
-// is still open) is a row of its own, without actions: it ends with its session. The tunnel's local end is a Unix socket
+// is still open) is a row of its own with only the audit in its menu: it ends with its session. The tunnel's local end is a Unix socket
 // in the private runtime directory on Unix (job-rrg.3), a long path that says nothing at a glance: the row calls it a
 // private socket and keeps the path, selectable for copying, in a closed disclosure and in the tooltip
 // (content-first-noise-reduction); on Windows it is `127.0.0.1:<port>`, short enough to be shown as it is.
 // A web row reached through a tunnel (job-2ona: an SSH host, a Kubernetes forward, AWS Session Manager, Google Cloud IAP or
 // Azure Bastion, web-ways.ts) says so on a visible line: the kind of tunnel, what it goes through and what it reaches, and
 // that it closed once the session has ended. Its tunnel row is shown inside it, as a VNC row's is; a tunnel whose web session
-// is not there yet (the tunnel opens first) is a row of its own that says the page opens once the tunnel is ready.
+// is not there yet (the tunnel opens first) is a row of its own that says the page opens once the tunnel is ready, or that
+// a tunnel the core runs itself is still being opened (`CONNECTING`; its local end is not known yet). Its menu has the
+// session's audit and, for a tunnel the core runs, the way to stop it; the SSH layer's tunnels end with their session, and
+// the core has no command for one that stands alone.
 // A display session (a desktop the core keeps for programs with a graphical interface: the person's, or an agent's
 // conversation's) has a row after the sessions: the programs started in it by name, whose programs they are, its
 // display and size, how many programs the agents started in it, its state (a disconnected or locked Windows session is said in words), and where it is shown
@@ -169,6 +172,9 @@ const endsText = (e: TunnelEnds) =>
       : t('vnc.tunnel.ends', { local: e.local, remote: e.remote })
 /** A tunnel row of its own as a web session's tunnel (the core's forwards, or an SSH forward named after a web session). */
 const webTunnelRow = (s: SessionRow) => s.kind === 'tunnel' && Boolean(s.tunnel && ((s.tunnel.kind && s.tunnel.kind !== 'ssh') || /(^|-)web-/.test(s.name)))
+/** A forward the core runs itself (kubectl, aws, gcloud, az): its own row can be stopped, also while it is being opened. */
+const coreForward = (s: SessionRow) => s.kind === 'tunnel' && Boolean(s.tunnel?.kind && s.tunnel.kind !== 'ssh')
+const opening = (s: SessionRow) => s.kind === 'tunnel' && s.state === 'CONNECTING'
 /** What a tunnel row of its own reaches, in the shape of a web row's tunnel. */
 const ownTunnel = (s: SessionRow): RowTunnel | null =>
   s.kind === 'tunnel' && s.tunnel?.kind && s.tunnel.kind !== 'ssh' ? { kind: s.tunnel.kind, through: s.target, remote: s.tunnel.remote } : null
@@ -255,7 +261,7 @@ const tunnelShown = (s: SessionRow) => (s.kind === 'tunnel' ? (s.tunnel ? s : un
 /** The closed part's name says what is in it. */
 function detailsText(s: SessionRow): string {
   if (s.kind === 'web') return t(tunnelShown(s) ? 'sessions.details.webTunnel' : 'sessions.details.web')
-  if (s.kind === 'tunnel') return t('sessions.details.tunnel')
+  if (s.kind === 'tunnel') return t(opening(s) ? 'sessions.details.tunnelOpening' : 'sessions.details.tunnel')
   if (isRemoteDesktop(s)) return t(tunnelShown(s) ? 'sessions.details.desktopTunnel' : 'sessions.details.desktop')
   return t(s.jobs.length ? 'sessions.details.sshJobs' : s.last_command ? 'sessions.details.sshLast' : 'sessions.details.ssh')
 }
@@ -265,8 +271,15 @@ const rowActions = (s: SessionRow, c: SessionControl): RowAction[] => [
   ...(delegated(s) ? [{ label: t('sessions.takeBack'), icon: 'arrowLeft', testid: 'session-take-back', run: () => void takeBack(s) } as RowAction] : []),
   { label: t('sessions.audit'), icon: 'list', testid: 'session-audit', run: () => showAudit({ session: s.name }) },
   ...(isDesktopKind(s.kind) && c.who !== 'none' && canHand(s) ? [{ label: t('rdp.takeover.entry'), icon: 'agent', testid: 'session-takeover', dialog: true, run: () => startHanding(s) } as RowAction] : []),
-  { label: t('sessions.disconnect'), icon: 'power', testid: 'session-disconnect', dialog: true, apart: true, run: () => askDisconnect(s) },
+  ...endAction(s),
 ]
+/** How the row's session is ended. Stopping a tunnel that is still being opened ends nothing anyone works in, so it does not
+ *  ask (P17). */
+function endAction(s: SessionRow): RowAction[] {
+  if (s.kind === 'tunnel' && !coreForward(s)) return []
+  if (opening(s)) return [{ label: t('web.tunnel.stop'), icon: 'power', testid: 'session-stop-opening', apart: true, run: () => void letGo(s) }]
+  return [{ label: t('sessions.disconnect'), icon: 'power', testid: 'session-disconnect', dialog: true, apart: true, run: () => askDisconnect(s) }]
+}
 
 /** A web session whose browser runs on this computer. */
 const localBrowser = (s: SessionRow) => s.kind === 'web' && s.web?.placement === 'local'
@@ -283,6 +296,7 @@ function securityText(s: SessionRow): string {
 
 /** The badge's words: the row's one statement about control. */
 function controlText(s: SessionRow, c: SessionControl): string {
+  if (opening(s)) return t('web.tunnel.opening')
   if (c.why === 'tunnel') return t(webTunnelRow(s) ? 'web.tunnel.waiting' : 'vnc.tunnel.waiting')
   if (c.why === 'ended') return t('sessions.control.ended')
   if (c.who === 'agent') return t('sessions.control.agent', { agent: holderText(s, c.agent) })
@@ -470,17 +484,49 @@ function askDisconnect(s: SessionRow): void {
   confirming.value = { name: s.name, host: namedWithAddress(s.host || s.name, s, services.sessions), which: whichText(s), kind: s.kind, tunnelled: Boolean(s.vnc?.tunnelled), core: s.core ?? null }
 }
 
+/**
+ * Stops the opening of a tunnel. The row then goes with its button, so the
+ * keyboard goes to the row that takes its place, or to the panel's first button. When the row went by itself meanwhile,
+ * what was asked for has happened.
+ */
+let goneAt: { key: string; index: number } | null = null
+async function letGo(s: SessionRow): Promise<void> {
+  const key = sessionKey(s)
+  goneAt = { key, index: groups.value.flatMap((g) => g.rows).findIndex((r) => sessionKey(r.s) === key) }
+  const ok = await act(async () => {
+    try {
+      await api.webSessionDisconnect(s.name, s.core)
+    } catch (e) {
+      const err = asApiError(e)
+      if (!(err.code === 'session_failed' && err.data?.kind === 'no_session')) throw e
+    }
+  })
+  if (!ok) goneAt = null
+  else void afterGone()
+}
+async function afterGone(): Promise<void> {
+  if (!goneAt || rows.value.some(({ s }) => sessionKey(s) === goneAt?.key)) return
+  const { index } = goneAt
+  goneAt = null
+  await nextTick()
+  if (document.activeElement && document.activeElement !== document.body) return
+  const cards = [...document.querySelectorAll<HTMLElement>('[data-testid=session-row]')]
+  const next = cards[Math.min(index, cards.length - 1)]
+  ;(next?.querySelector<HTMLElement>('.session-actions button') ?? document.querySelector<HTMLElement>('[data-testid=sessions-close]'))?.focus()
+}
+watch(rows, () => void afterGone())
+
 async function disconnect(): Promise<void> {
   const c = confirming.value
   confirming.value = null
-  if (c) await act(() => (isDesktopKind(c.kind) ? DESKTOP[c.kind].disconnect(c.name, c.core) : api.sessionDisconnect(c.name, c.core)))
+  if (c) await act(() => (isDesktopKind(c.kind) ? DESKTOP[c.kind].disconnect(c.name, c.core) : c.kind === 'tunnel' ? api.webSessionDisconnect(c.name, c.core) : api.sessionDisconnect(c.name, c.core)))
 }
 
 /** What ending the session ends, by kind. */
 function confirmText(c: { kind: SessionRow['kind']; tunnelled: boolean }): string {
   if (c.kind === 'rdp') return t('rdp.confirm.text')
   if (c.kind === 'vnc') return c.tunnelled ? t('vnc.confirm.textTunnel') : t('vnc.confirm.text')
-  if (c.kind === 'web') return t('web.confirm.text')
+  if (c.kind === 'web' || c.kind === 'tunnel') return t('web.confirm.text')
   return t('sessions.confirm.text')
 }
 
@@ -584,7 +630,7 @@ async function handOver(): Promise<void> {
         <Icon :name="KIND_ICON[s.kind]" class="session-kind" />
         <h4 :id="`${rowId(s)}-host`" class="session-host" data-testid="session-host">{{ s.host }}</h4>
         <span v-if="addressBeside(s, services.sessions)" :id="`${rowId(s)}-address`" class="session-address" data-testid="session-address">{{ addressBeside(s, services.sessions) }}</span>
-        <span :id="`${rowId(s)}-kind`" class="visually-hidden">{{ t(`sessions.kind.${s.kind}`) }}</span>
+        <span :id="`${rowId(s)}-kind`" class="visually-hidden">{{ coreForward(s) ? t('web.tunnel.title') : t(`sessions.kind.${s.kind}`) }}</span>
       </div>
       <p class="meta session-id">
         <span class="mono" data-testid="session-name">{{ s.name }}</span>
@@ -609,7 +655,7 @@ async function handOver(): Promise<void> {
           <Icon name="message" /><span>{{ s.web.dialog.message ? t('web.row.dialog', { message: s.web.dialog.message }) : t('web.row.dialogEmpty') }}</span>
         </p>
       </template>
-      <!-- A web session's tunnel that opened before its session: what it reaches, while the page is being opened. -->
+      <!-- A web session's tunnel that is there before its session: what it reaches, while it or the page is being opened. -->
       <p v-if="ownTunnel(s)" class="session-note session-through" data-testid="session-through" :data-kind="ownTunnel(s)!.kind" data-state="opening">
         <Icon name="tunnel" /><span>{{ tunnelLine(t, ownTunnel(s)!) }}</span>
       </p>
@@ -676,7 +722,8 @@ async function handOver(): Promise<void> {
               <Icon name="tunnel" /><div class="session-tunnel-text">
                 <span v-if="s.kind === 'vnc' || s.kind === 'web'" class="mono" data-testid="session-tunnel-target">{{ tunnelShown(s)!.target }}</span>
                 <span v-if="tunnelShown(s)!.tunnel!.kind && tunnelShown(s)!.tunnel!.kind !== 'ssh'" class="mono" data-testid="session-tunnel-remote">{{ tunnelShown(s)!.tunnel!.remote }}</span>
-                <span class="muted" data-testid="session-tunnel-ends" :data-local="socketOf(tunnelShown(s)!.tunnel!) ? 'socket' : 'tcp'">{{ endsText(tunnelShown(s)!.tunnel!) }}</span>
+                <!-- The local end is not known while the tunnel is being opened. -->
+                <span v-if="tunnelShown(s)!.tunnel!.local" class="muted" data-testid="session-tunnel-ends" :data-local="socketOf(tunnelShown(s)!.tunnel!) ? 'socket' : 'tcp'">{{ endsText(tunnelShown(s)!.tunnel!) }}</span>
                 <template v-if="socketOf(tunnelShown(s)!.tunnel!)">
                   <span class="muted">{{ t('vnc.tunnel.socketPath') }}</span>
                   <code class="session-socket-path" data-testid="session-tunnel-socket"><template v-for="(part, i) in pathParts(socketOf(tunnelShown(s)!.tunnel!)!)" :key="i">{{ part }}<wbr /></template></code>
@@ -701,13 +748,13 @@ async function handOver(): Promise<void> {
       </details>
       <!-- Two actions: open it, change who has control. The others are in the row's menu, also the end of a hand-over: the
            control is what stops an agent at once, it can be undone, and its button stands here in every row. -->
-      <div v-if="s.kind !== 'tunnel'" class="session-actions">
+      <div class="session-actions">
         <div class="actions">
-        <button type="button" class="btn btn-sm" :data-testid="isDesktopKind(s.kind) ? 'session-desktop' : isPerson(s) ? 'session-show' : 'session-watch'" @click="watchSession(s)">
+        <button v-if="s.kind !== 'tunnel'" type="button" class="btn btn-sm" :data-testid="isDesktopKind(s.kind) ? 'session-desktop' : isPerson(s) ? 'session-show' : 'session-watch'" @click="watchSession(s)">
           <Icon :name="KIND_ICON[s.kind]" />{{ t('sessions.show') }}
         </button>
         <!-- One button whose words change, so the keyboard stays on it when the control changes hands. -->
-        <button v-if="canControl(s, c)" type="button" class="btn btn-sm" :class="{ 'btn-primary': s.paused }" :data-testid="s.paused ? 'session-resume' : 'session-pause'" @click="s.paused ? resume(s) : pause(s)">
+        <button v-if="s.kind !== 'tunnel' && canControl(s, c)" type="button" class="btn btn-sm" :class="{ 'btn-primary': s.paused }" :data-testid="s.paused ? 'session-resume' : 'session-pause'" @click="s.paused ? resume(s) : pause(s)">
           <Icon :name="s.paused ? 'play' : 'keyboard'" />{{ !s.paused ? t('sessions.control.take') : s.kind === 'web' && askedInPage(s.name, s.core ?? null) ? t('web.ask.done') : t('sessions.control.giveBack') }}
         </button>
         </div>

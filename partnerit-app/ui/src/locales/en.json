@@ -877,7 +877,8 @@
       "desktopTunnel": "Address, system, screen size, tunnel",
       "web": "Address, purpose, tabs",
       "tunnel": "Address and ends of the tunnel",
-      "webTunnel": "Address, tunnel, purpose, tabs"
+      "webTunnel": "Address, tunnel, purpose, tabs",
+      "tunnelOpening": "Address of the tunnel"
     },
     "takeBack": "Take back from the agent",
     "agentNoTab": "Runs in its core without a tab",
@@ -2809,7 +2810,9 @@
       "waiting": "Tunnel open, the page is being opened",
       "closed": "The tunnel closed with the session.",
       "endsCore": "{local} on the core's computer",
-      "title": "Tunnel"
+      "title": "Tunnel",
+      "opening": "The tunnel is being opened",
+      "stop": "Stop opening"
     }
   },
   "tools": {

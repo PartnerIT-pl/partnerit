@@ -1365,8 +1365,8 @@ mockIPC(
       case 'vnc_session_disconnect':
       case 'web_session_disconnect':
         D.endSession(String(args.name), 'the user disconnected the session')
-        // A VNC session's tunnel closes with it.
-        sessions = sessions.filter((s) => !((s.kind === cmd.slice(0, 3) || (cmd === 'vnc_session_disconnect' && s.kind === 'tunnel')) && s.name === args.name))
+        // A session's tunnel closes with it; one of a web session that is still being opened is stopped.
+        sessions = sessions.filter((s) => !((s.kind === cmd.slice(0, 3) || (cmd !== 'rdp_session_disconnect' && s.kind === 'tunnel')) && s.name === args.name))
         void emit('sessions', sessions)
         return null
       case 'rdp_view_open':
