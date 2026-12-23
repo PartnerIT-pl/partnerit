@@ -72,6 +72,11 @@ impl Sshd {
         Self::start_with(test, None, &[])
     }
 
+    /// The container under another host name (the shell's prompt shows it).
+    pub fn start_named(test: &str, hostname: &str) -> Option<Sshd> {
+        Self::start_image(test, IMAGE, "tests/sshd", hostname, None, &[], &[])
+    }
+
     /// A container whose sshd has host keys of its own (the image's keys are shared by every container of it), on
     /// the given host port when one is given (the same address, another machine).
     pub fn start_fresh_keys(test: &str, port: Option<u16>) -> Option<Sshd> {

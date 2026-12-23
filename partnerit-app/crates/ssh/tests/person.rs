@@ -204,3 +204,35 @@ async fn a_person_session_is_held_by_the_person_and_handed_over_only_on_request(
     assert!(!fx.audit_text().contains(MARKER), "the person's typing is not in the audit log");
     fx.finish().await;
 }
+
+/// The host is called like a question, and the account has the default prompt of RHEL and Rocky Linux: the agent's own
+/// connect finishes, and the person's session is ready and can be handed over (job-9xkx).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_name_with_a_question_word_does_not_hide_the_prompt() {
+    let Some(sshd) = Sshd::start_named("a_host_name_with_a_question_word", "otp-login") else { return };
+    sshd.exec(r##"printf '%s\n' 'PS1="[\u@\h \W]\\$ "' >> /home/tester/.bashrc"##);
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |_| {}).await;
+    let m = fx.mgr().clone();
+    let c1 = conv(73);
+    let target = || Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap();
+
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    let c = m.connect(&c1, target(), None, false, None).await.unwrap();
+    assert_eq!(s(&c, "last_line").trim(), "[tester@otp-login ~]$", "{c}");
+    let own = s(&c, "session");
+    assert_eq!(s(&m.run(&c1, Some(&own), "echo own-ok", None, None).await.unwrap(), "output").trim(), "own-ok");
+    m.disconnect(&c1, Some(&own)).await.unwrap();
+
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    let o = m
+        .open_person(PersonOpen { target: target(), by: "partnerit-test-user".into(), host_id: None, label: None, expect: vec![], cols: 100, rows: 30, attempt: Default::default() })
+        .await
+        .unwrap();
+    until("a free prompt", || info(&m, &o.session).state == "READY").await;
+    PersonSessions::request(&*m, &o.session, &c1).unwrap();
+    m.hand_over(&o.session, &c1, 0).await.expect("the session is handed over");
+    assert_eq!(s(&m.run(&c1, Some(&o.session), "echo handed-ok", None, None).await.unwrap(), "output").trim(), "handed-ok");
+    fx.finish().await;
+}

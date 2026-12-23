@@ -10,6 +10,9 @@
 //! 3. positive check: the terminal is free only when the last non-blank line ends like a shell prompt
 //!    ([`DEFAULT_PROMPT_RE`]). A list of "busy" patterns can never be complete.
 //!
+//! A line that as a whole is an ordinary prompt with the account, the host or a path is no question, whatever words
+//! those names contain (`SHELL_PROMPT_RE`).
+//!
 //! One addition of the port, in [`classify_screen`]: a prompt with a right-hand part (zsh `RPROMPT`) is judged by the
 //! text left of the cursor.
 //!
@@ -40,11 +43,31 @@ pub const INTERACTIVE_PATTERNS: &str = r"(password|hasł[oa]|passphrase|username
 /// the line. `AI_TMUX_PROMPT_RE` overrode it in the original; here it is [`PromptPatterns::new`]'s argument.
 pub const DEFAULT_PROMPT_RE: &str = r"[#$%>❯»][[:space:]]*$";
 
+/// A last line that as a whole is an ordinary shell prompt naming the account, the host or a path: `[adm@otp01 ~]$ `,
+/// `adm@login:/etc# `, `user@host ~ % `, `(venv) adm@token-srv:~$ `, `otp01:~ # `.
+///
+/// Deliberate difference from the original (job-9xkx): its question words are searched anywhere in the line, so a host,
+/// an account or a directory called for example `otp01`, `login` or `passwords` made every prompt a question, and the
+/// session was never ready. The whole line must have the shape: the names first, and the prompt character directly after
+/// the path. A question that names an account (`adm@db01's password: `, `Password for adm@db01: `) does not have it.
+/// Without an account the path must start with `~` or `/`.
+const SHELL_PROMPT_RE: &str = concat!(
+    r"^(?:\([^()\s]+\) ?)*(?:",
+    r"\[[\w.+\\-]+@[\w.-]+(?:[ :][^\[\]]*)?\]",
+    r"|\[[\w.-]+[ :][~/][^\[\]]*\]",
+    r"|[\w.+\\-]+@[\w.-]+(?::[^\s:]*| [~/][^\s:]*)?",
+    r"|[\w.-]+:[~/][^\s:]*",
+    r") ?[#$%>❯»]\s*$",
+    // zsh's `user@host directory % ` names the directory alone; with `>` that could be a program's question.
+    r"|^[\w.+\\-]+@[\w.-]+ [^\s:>]+ ?[#$%]\s*$"
+);
+
 /// The compiled expressions.
 #[derive(Debug, Clone)]
 pub struct PromptPatterns {
     interactive: Regex,
     prompt: Regex,
+    shell_prompt: Regex,
 }
 
 impl PromptPatterns {
@@ -55,11 +78,12 @@ impl PromptPatterns {
             interactive: Regex::new(&format!("(?i){INTERACTIVE_PATTERNS}"))?,
             // `grep -Eq`: case-sensitive.
             prompt: Regex::new(prompt_re.unwrap_or(DEFAULT_PROMPT_RE))?,
+            shell_prompt: Regex::new(SHELL_PROMPT_RE)?,
         })
     }
 
     pub fn is_interactive(&self, line: &str) -> bool {
-        self.interactive.is_match(line)
+        self.interactive.is_match(line) && !self.shell_prompt.is_match(line)
     }
 
     pub fn is_prompt(&self, line: &str) -> bool {
@@ -261,6 +285,53 @@ mod tests {
         }
         // A prompt after earlier output.
         assert_eq!(screen(b"$ ls\r\na b c\r\n$ "), PaneState::Free);
+    }
+
+    #[test]
+    fn names_in_a_prompt_that_contain_a_question_word() {
+        for p in [
+            "[adm@login ~]$ ",
+            "[adm@otp01 ~]$ ",
+            "[root@token-srv ~]# ",
+            "[adm@footprint ~]$ ",
+            "[username@web01 ~]$ ",
+            "[adm@web01 passwords]$ ",
+            "[adm@web01 my login data]$ ",
+            "[EXAMPLE\\adm@login etc]$ ",
+            "adm@login:/etc/one-time$ ",
+            "adm@otp01:~/token# ",
+            "(venv) adm@token-srv:~$ ",
+            "(base) [adm@login ~]$ ",
+            "touch@mac01 ~ % ",
+            "adm@mac01 tokens % ",
+            "adm@otp01 ~> ",
+            "otp01:~ # ",
+            "[login ~]$ ",
+        ] {
+            assert_eq!(screen(p.as_bytes()), PaneState::Free, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_question_that_names_an_account_or_a_path_stays_a_question() {
+        for p in [
+            "adm@otp01's password: ",
+            "(adm@otp01) Password: ",
+            "(adm@otp01) Verification code: ",
+            "Password for adm@login: ",
+            "Password for adm@login:# ",
+            "Enter token for [adm@web01 ~]$ ",
+            "[adm@web01 ~]$ Enter token: ",
+            "[adm@web01 ~]$ password# ",
+            "adm@web01: password> ",
+            "adm@web01 password> ",
+            "adm@web01 enter token > ",
+            "[token required]# ",
+            "password:# ",
+            "dquote> ",
+        ] {
+            assert_eq!(screen(p.as_bytes()), PaneState::InteractivePrompt, "{p:?}");
+        }
     }
 
     #[test]
