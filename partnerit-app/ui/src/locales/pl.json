@@ -3406,7 +3406,7 @@
         "size": "Rozmiar",
         "mib": "{n} MiB",
         "verified": "Jego SHA-256 zgadza się z sumą z {sums}.",
-        "unverified": "Żaden plik sum kontrolnych nie potwierdza tego pliku. Aby go sprawdzić, wybierz {sums} z tego samego wydania, z podpisem {sums}.asc w tym samym folderze, albo sam porównaj SHA-256 powyżej.",
+        "unverified": "Żaden plik sum kontrolnych nie potwierdza tego pliku. Aby go sprawdzić, wybierz {sums} z tego samego wydania, z podpisem {sums}.asc w tym samym folderze, albo porównaj samodzielnie SHA-256 powyżej.",
         "accept": "Sprawdziłem ten plik sam; zainstaluj go bez potwierdzonej sumy kontrolnej",
         "acceptNeeded": "Potwierdź plik albo wybierz jego plik sum kontrolnych.",
         "needed": "Najpierw wybierz {name}."
@@ -4973,7 +4973,7 @@
       "ok": "Uruchom okno ponownie",
       "runningTitle": "Ponowne uruchamianie PartnerIT",
       "waiting": "Okno zamknie się i uruchomi ponownie w wersji {to}. Jeśli rdzeń na tym komputerze jest właśnie wymieniany, okno najpierw na niego poczeka, najwyżej 30 sekund.",
-      "closing": "Okno zamyka się teraz i samo uruchomi się ponownie w nowej wersji.",
+      "closing": "Okno za chwilę się zamknie i samo uruchomi ponownie w nowej wersji.",
       "failedTitle": "Nie uruchomiono PartnerIT ponownie",
       "window": "Uruchom okno ponownie w wersji {version}…",
       "ready": "PartnerIT {version} jest zainstalowany. Na pasku stanu możesz ponownie uruchomić okno.",
@@ -5021,7 +5021,7 @@
         "polkit": "Nad tym oknem może się otworzyć systemowe okno hasła.",
         "uac": "Windows może poprosić o uprawnienia administratora (UAC): o potwierdzenie albo o nazwę i hasło administratora."
       },
-      "restartingText": "Okno zamyka się teraz i uruchomi ponownie w wersji {to}.",
+      "restartingText": "Okno za chwilę się zamknie i uruchomi ponownie w wersji {to}.",
       "doneText": "Można znów uruchamiać jego terminale i agentów."
     },
     "failure": {
@@ -5079,7 +5079,7 @@
       "failedCore": "Nie zaktualizowano rdzenia na tym komputerze",
       "doneCore": "Rdzeń na tym komputerze został zaktualizowany",
       "restartingTitle": "PartnerIT uruchamia się ponownie",
-      "restartingText": "Nowa wersja jest zainstalowana. Okno zamyka się teraz i samo uruchomi się ponownie.",
+      "restartingText": "Nowa wersja jest zainstalowana. Okno za chwilę się zamknie i samo uruchomi ponownie.",
       "show": "Pokaż"
     },
     "wizard": {

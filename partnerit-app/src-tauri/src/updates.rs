@@ -138,6 +138,8 @@ const TYPED_LIMIT: Duration = Duration::from_secs(2 * 3600);
 /// How long the window waits for its local core to be replaced before it restarts into its new version (the package's
 /// `restart-cores` acts about four seconds after the package manager's end, and a core has a few seconds to stop).
 const CORE_WAIT: Duration = Duration::from_secs(30);
+/// The shortest time the page's message about the restart stays on the screen.
+const SAY_RESTART: Duration = Duration::from_secs(4);
 /// How long this process may take to exit before it is ended; and how long the shell that starts the new version waits
 /// for it (then it ends it).
 const EXIT_LIMIT: Duration = Duration::from_secs(10);
@@ -1065,8 +1067,10 @@ impl Updates {
                 let works = installed::package_manager_works();
                 let version = if works { None } else { installed::installed_version(self.window().kind, &package) };
                 let now = installed::Look { file, works, version };
-                if let installed::Verdict::Installed { version, file } = installed::verdict(&running, partnerit_link::VERSION, before.as_ref(), &now) {
-                    self.new_version_installed(version, &file);
+                match installed::verdict(&running, partnerit_link::VERSION, before.as_ref(), &now) {
+                    installed::Verdict::Installed { version, file } => self.new_version_installed(version, &file),
+                    installed::Verdict::Same => self.set_restart(None),
+                    installed::Verdict::Unsettled => {}
                 }
                 before = Some(now);
             }
@@ -1085,26 +1089,39 @@ impl Updates {
                 return;
             }
         }
-        let new = Some(Restart { version });
+        self.set_restart(Some(Restart { version }));
+    }
+
+    /// The version a restart brings; `None` when the running one is installed (again). The page is told of a change.
+    fn set_restart(&self, new: Option<Restart>) {
         let changed = {
             let mut r = lock(&self.restart);
             let changed = *r != new;
-            *r = new;
+            *r = new.clone();
             changed
         };
         if changed {
-            eprintln!("[PartnerIT] another version of the window is installed; a restart brings it");
+            match new {
+                Some(_) => eprintln!("[PartnerIT] another version of the window is installed; a restart brings it"),
+                None => eprintln!("[PartnerIT] the running version of the window is installed again"),
+            }
             let linked = self.links.get().and_then(|l| l.get(crate::cores::LOCAL)).is_some_and(|l| l.is_linked());
             (self.emit)(STATUS_EVENT, serde_json::to_value(self.status(linked)).unwrap_or(Value::Null));
         }
+    }
+
+    /// Tells the page that the window restarts, then waits for the local core's replacement, and at least [`SAY_RESTART`],
+    /// so that a person can read why the window closes and why the local core's terminals end before it.
+    async fn say_restarting(&self, links: &Links) {
+        self.progress("window", "restarting", Value::Null);
+        tokio::join!(core_replaced(links), tokio::time::sleep(SAY_RESTART));
     }
 
     /// Restarts the window into the installed version, once its local core has been replaced too. `busy` is held.
     fn restart_into(self: &Arc<Self>, app: tauri::AppHandle, links: Arc<Links>) {
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
-            core_replaced(&links).await;
-            me.progress("window", "restarting", Value::Null);
+            me.say_restarting(&links).await;
             relaunch_and_exit(&app, Relaunch::Program(PathBuf::from(&me.window().path)));
         });
     }
@@ -1365,8 +1382,7 @@ impl Updates {
             drop(hold);
             match result {
                 Ok(relaunch) => {
-                    core_replaced(&links).await;
-                    me.progress("window", "restarting", Value::Null);
+                    me.say_restarting(&links).await;
                     relaunch_and_exit(&app, relaunch);
                 }
                 Err(f) => {

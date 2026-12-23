@@ -4973,7 +4973,7 @@
       "ok": "Restart the window",
       "runningTitle": "Restarting PartnerIT",
       "waiting": "The window closes and starts again in version {to}. If the core on this computer is being replaced, the window waits for it first, up to 30 seconds.",
-      "closing": "The window closes now and starts again by itself in its new version.",
+      "closing": "The window closes in a moment and starts again by itself in its new version.",
       "failedTitle": "PartnerIT was not restarted",
       "window": "Restart the window to use {version}…",
       "ready": "PartnerIT {version} is installed. The status bar offers a restart of the window.",
@@ -5021,7 +5021,7 @@
         "polkit": "The system’s password window may open over this one.",
         "uac": "Windows may ask for administrator rights (UAC): a confirmation, or an administrator’s name and password."
       },
-      "restartingText": "The window closes now and starts again in version {to}.",
+      "restartingText": "The window closes in a moment and starts again in version {to}.",
       "doneText": "Its terminals and agents can be started again."
     },
     "failure": {
@@ -5079,7 +5079,7 @@
       "failedCore": "The core on this computer was not updated",
       "doneCore": "The core on this computer is updated",
       "restartingTitle": "PartnerIT is restarting",
-      "restartingText": "The new version is installed. The window closes now and starts again by itself.",
+      "restartingText": "The new version is installed. The window closes in a moment and starts again by itself.",
       "show": "Show"
     },
     "wizard": {
