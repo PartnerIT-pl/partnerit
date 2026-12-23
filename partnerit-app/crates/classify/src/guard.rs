@@ -17,11 +17,12 @@ use partnerit_patterns::ps_lex::typed_lines;
 use partnerit_patterns::{gui, posix, powershell, RuleId};
 
 use crate::cloud::cloud_risks;
-use crate::detect::Dialect;
+use crate::detect::{detect_risks, Dialect};
 use crate::indirect::indirect_risks;
-use crate::posix::{classify_line, PosixRisk};
+use crate::posix::{classify_line, PosixRisk, READ_ONLY};
 use crate::powershell::{ps_classify, PsRisk};
 use crate::shell::{segments, shell_scan};
+use std::cell::Cell;
 
 /// Where a POSIX command runs: `tmux.sh run` (the interactive login shell of the SSH session) or
 /// `tmux.sh start` (a background job in its own shell).
@@ -70,10 +71,30 @@ pub fn posix_guard(command: &str, context: Context, force: bool) -> Result<(), R
     if force {
         return Ok(());
     }
-    match posix::destructive_rule(command) {
+    match destructive_rule(command) {
         Some(rule) => Err(Refusal::Destructive(rule)),
         None => Ok(()),
     }
+}
+
+/// The rule of `partnerit_patterns::posix::destructive_rule` that the text matches as it is written, or that one of the commands
+/// it runs matches when its words are put together as the shell does it: `X=systemctl; $X stop nginx`, `systemctl "stop" nginx`,
+/// `$'systemctl' stop nginx`. A command is refused only when the rule matches its command word, not for a word among its arguments.
+fn destructive_rule(text: &str) -> Option<RuleId> {
+    posix::destructive_rule(text).or_else(|| {
+        let found = Cell::new(None);
+        detect_risks(text, Dialect::Posix, &|words| {
+            let name = words[0].rsplit('/').next().unwrap_or_default();
+            if found.get().is_none() && !name.is_empty() && !READ_ONLY.contains(&name) {
+                let one_word = |w: &&str| w.replace(|c: char| c.is_whitespace() || ";&|()<>'\"`".contains(c), "_");
+                let args = words[1..].iter().map(one_word).collect::<Vec<_>>().join(" ");
+                let rule = posix::destructive_rule(&format!("{} {args}", one_word(&words[0])));
+                found.set(rule.filter(|_| posix::destructive_rule(&format!("_ {args}")).is_none()));
+            }
+            None
+        });
+        found.get()
+    })
 }
 
 /// `tmuxDriverBlocks(sub, inner, force)`: whether `tmux.sh <sub>` would refuse (`run` is the
@@ -226,7 +247,7 @@ impl TypedText {
 }
 
 pub fn assess_typed_text(text: &str) -> TypedText {
-    TypedText { destructive: posix::destructive_rule(text), risks: classify_line_code(text) }
+    TypedText { destructive: destructive_rule(text), risks: classify_line_code(text) }
 }
 
 fn classify_line_code(text: &str) -> Vec<PosixRisk> {
@@ -284,6 +305,26 @@ mod tests {
         assert!(matches!(assess_posix("TOKEN=tajne1 git reset --hard", Context::Interactive, false), Assessment::Hold { forced: false, .. }));
         assert!(tmux_driver_blocks("run", "PASSWORD=tajne1 ./deploy", true), "the original refuses it");
         assert!(matches!(assess_posix("rm -rf build", Context::Interactive, false), Assessment::Hold { forced: false, .. }));
+    }
+
+    // A refused command stays refused in another spelling of its words (job-v05g, job-6o14).
+    #[test]
+    fn refused_commands_in_other_spellings() {
+        for line in [
+            "X=systemctl; $X stop nginx",
+            "A=stop; systemctl $A nginx",
+            "systemctl \"stop\" nginx",
+            "sudo $'systemctl' stop nginx",
+            "$SYSTEMCTL stop nginx",
+            "$(which systemctl) stop nginx",
+            "D=/var/x; rm -rf $D",
+        ] {
+            assert!(matches!(assess_posix(line, Context::Job, false), Assessment::Refused(Refusal::Destructive(_))), "{line}");
+            assert!(assess_typed_text(line).destructive.is_some(), "{line}");
+        }
+        for line in ["X=status; systemctl $X nginx", "echo \"systemctl\\\" stop\"", "$TOOL stop nginx"] {
+            assert_eq!(assess_posix(line, Context::Job, false), Assessment::Pass, "{line}");
+        }
     }
 
     // Ported from "tmux: send-raw i keys wpisują tekst bez strażnika — ryzykowny tekst czeka".

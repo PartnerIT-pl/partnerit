@@ -24,9 +24,10 @@
 //! - not held: what another command puts back in full (`kubectl cordon`, `aws … detach-*`, `revoke-*`, `cancel-*`,
 //!   `failover-*`), and changes of local configuration (`kubectl config delete-context`, `helm repo remove`).
 //!
-//! Limits: an alias other than `k`, a function or a variable that the line does not define, a script file, text piped
-//! into a shell, a manifest or a policy in a file, an `aws` alias from its configuration, a container image that carries
-//! the tool (`docker run bitnami/kubectl delete …`), and other clients of the same interfaces (Terraform, k9s, an SDK).
+//! Limits: an alias other than `k`, a function or a variable that the line does not define, a script file, text that
+//! another program than `echo` or `printf` pipes into a shell, a manifest or a policy in a file, an `aws` alias from its
+//! configuration, a container image that carries the tool (`docker run bitnami/kubectl delete …`), and other clients of
+//! the same interfaces (Terraform, k9s, an SDK).
 
 mod contexts;
 mod reveal;

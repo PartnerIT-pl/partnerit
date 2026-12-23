@@ -166,7 +166,7 @@ pub async fn measure_all<E: Executors + ?Sized>(items: &[HoldItem], executors: &
                     let title = risk.label();
                     let body = if let PosixRisk::Cloud(c) = risk {
                         cloud_body(c)
-                    } else if let PosixRisk::PowerShell(_) | PosixRisk::Unread = risk {
+                    } else if let PosixRisk::PowerShell(_) | PosixRisk::Unread | PosixRisk::FindDelete { .. } = risk {
                         unmeasured(&title)
                     } else if !budget.take() {
                         too_many(&title)
@@ -195,7 +195,7 @@ pub async fn measure_all<E: Executors + ?Sized>(items: &[HoldItem], executors: &
                     let title = format!("{origin} · {}", risk.label());
                     let (body, server) = if let PosixRisk::Cloud(c) = risk {
                         (cloud_body(c), None)
-                    } else if let PosixRisk::Unread = risk {
+                    } else if let PosixRisk::Unread | PosixRisk::FindDelete { .. } = risk {
                         (unmeasured(&title), None)
                     } else if !budget.take() {
                         (too_many(&title), None)
@@ -305,7 +305,7 @@ async fn measure(risk: &PosixRisk, ctx: &mut Ctx<'_>) -> Body {
         PosixRisk::GitClean { args, .. } => measure_clean(args, ctx).await,
         PosixRisk::GitResetHard { .. } | PosixRisk::GitCheckoutAll { .. } => measure_discard(risk, ctx).await,
         PosixRisk::Cloud(c) => Ok(Some(cloud_body(c))),
-        PosixRisk::PowerShell(_) | PosixRisk::Unread => Ok(Some(unmeasured(&risk.label()))),
+        PosixRisk::PowerShell(_) | PosixRisk::Unread | PosixRisk::FindDelete { .. } => Ok(Some(unmeasured(&risk.label()))),
     };
     match result {
         Ok(Some(body)) => body,

@@ -1122,6 +1122,28 @@
      ]
     ]
    ]
+  },
+  {
+   "text": "SHUTDOWN.EXE /r",
+   "field": "tmux_blocks",
+   "reason": "A Windows program in WSL: the name is read without its case and `.exe`, as the port's program detection reads it, and `shutdown` is refused (job-6o14); the original's expression is case-sensitive.",
+   "original": "0000",
+   "port": "1010"
+  },
+  {
+   "text": "rm --rec /x",
+   "field": "risks",
+   "reason": "Abbreviated long option. GNU getopt_long takes any beginning of a long option that is not ambiguous, so `rm --rec` is `rm --recursive` (job-6o14); the original compares whole words."
+  },
+  {
+   "text": "rm --rec /x",
+   "field": "risks_code",
+   "reason": "Abbreviated long option. GNU getopt_long takes any beginning of a long option that is not ambiguous, so `rm --rec` is `rm --recursive` (job-6o14); the original compares whole words."
+  },
+  {
+   "text": "rm --rec /x",
+   "field": "classify",
+   "reason": "Abbreviated long option. GNU getopt_long takes any beginning of a long option that is not ambiguous, so `rm --rec` is `rm --recursive` (job-6o14); the original compares whole words."
   }
  ]
 }

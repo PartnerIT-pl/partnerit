@@ -10,8 +10,13 @@
 //! be removed": a directory changed somewhere in the line gives the directory `-` (unknown), and paths that `xargs` or
 //! `find` put in give the target [`PLACEHOLDER`].
 //!
-//! Limits: `find -delete`, script files, text piped into a shell, aliases, and commands of other programs (`ssh` from
-//! inside a session, `docker exec`, `make`).
+//! `find … -delete` and an `rm` without `-i` for what `find` found are held as well (job-6o14): they remove without a question as
+//! many files as `rm -rf` does. When the command word is not known, only arguments that hardly any other program takes are held
+//! ([`judged_by_arguments`]), because the `$CMD` of a script is usually harmless.
+//!
+//! Limits: script files, text piped into a shell by another command than `echo` and `printf`, an unknown command whose
+//! arguments do not tell either, and commands of other programs (`ssh` from inside a session, `docker exec`, `make`); see also
+//! `detect/risks.rs`.
 
 use std::cell::RefCell;
 
@@ -28,6 +33,8 @@ struct State {
     moved: bool,
     /// The words of the last `xargs` and its replacement text (`-I %`).
     xargs: Option<(Vec<String>, Option<String>)>,
+    /// The words of the last `find` or `fd`.
+    find: Option<Vec<String>>,
     found: Vec<PosixRisk>,
 }
 
@@ -41,12 +48,20 @@ pub(crate) fn indirect_risks(line: &str, direct: &[PosixRisk]) -> Vec<PosixRisk>
             "cd" | "pushd" | "popd" | "su" => state.moved = true,
             "env" => state.moved |= words.iter().any(|w| w.starts_with("-C") || w.starts_with("--chdir")),
             "sudo" => state.moved |= words.iter().any(|w| matches!(*w, "-i" | "--login" | "-D") || w.starts_with("--chdir")),
-            "find" => state.moved |= words.contains(&"-execdir"),
+            "find" | "fd" | "fdfind" => {
+                state.moved |= words.contains(&"-execdir");
+                state.find = Some(words.iter().map(|w| w.to_string()).collect());
+                if name == "find" && words.contains(&"-delete") {
+                    state.found.push(PosixRisk::FindDelete { args: words[1..].iter().map(|w| w.to_string()).collect(), dir: None });
+                }
+            }
             "xargs" => state.xargs = Some((words.iter().map(|w| w.to_string()).collect(), replacement(words))),
             _ => {}
         }
-        let segment = Segment { words: words.iter().map(|w| Word::plain(w)).collect(), sep: None };
-        let mut risk = classify_segments(&[segment]).into_iter().next()?;
+        let mut risk = match words.first() {
+            Some(&"") => judged_by_arguments(&words[1..])?,
+            _ => classified(words).or_else(|| removal_of_found(words, &state))?,
+        };
         let label = risk.label();
         if let PosixRisk::Remove { targets, .. } = &mut risk {
             if let Some((carrier, replace)) = &state.xargs {
@@ -65,10 +80,18 @@ pub(crate) fn indirect_risks(line: &str, direct: &[PosixRisk]) -> Vec<PosixRisk>
     let mut known: Vec<PosixRisk> = direct.iter().cloned().map(|r| in_dir(r, None)).collect();
     let mut out = Vec::new();
     for risk in found {
-        // The scanner also sees the plain commands; each of those answers for one found here.
-        if let Some(i) = known.iter().position(|k| *k == in_dir(risk.clone(), None)) {
+        // The scanner also sees the plain commands; each of those answers for one found here. The ported scanner cuts a word
+        // at `$(`, so there only the label is the same.
+        let same = known.iter().position(|k| *k == in_dir(risk.clone(), None));
+        if let Some(i) = same.or_else(|| known.iter().position(|k| has_substitution(&risk) && k.label() == risk.label())) {
             known.remove(i);
             continue;
+        }
+        let mut risk = risk;
+        if let PosixRisk::Remove { targets, .. } = &mut risk {
+            if targets.is_empty() {
+                targets.push(PLACEHOLDER.into()); // `awk '{system("rm -rf " $1)}'`
+            }
         }
         let absolute = matches!(&risk, PosixRisk::Remove { targets, .. } if targets.iter().all(|t| t.starts_with('/')));
         out.push(if moved && !absolute { in_dir(risk, Some("-".into())) } else { risk });
@@ -77,6 +100,52 @@ pub(crate) fn indirect_risks(line: &str, direct: &[PosixRisk]) -> Vec<PosixRisk>
         out.push(PosixRisk::Unread);
     }
     out
+}
+
+fn classified(words: &[&str]) -> Option<PosixRisk> {
+    let segment = Segment { words: words.iter().map(|w| Word::plain(w)).collect(), sep: None };
+    classify_segments(&[segment]).into_iter().next()
+}
+
+/// `find … -exec rm {} +`, `find … | xargs rm`, `fd … -x rm`: an `rm` that asks nothing and gets its files from a search.
+fn removal_of_found(words: &[&str], state: &State) -> Option<PosixRisk> {
+    let find = state.find.as_ref()?;
+    let ends = |carrier: &[String]| carrier.len() > words.len() && carrier[carrier.len() - words.len()..].iter().eq(words.iter());
+    let executed = find.iter().any(|w| matches!(w.as_str(), "-exec" | "-execdir")) && words[1..].iter().any(|w| w.contains(PLACEHOLDER));
+    let fed = executed || ends(find) || state.xargs.as_ref().is_some_and(|(carrier, _)| ends(carrier));
+    let asks = words[1..].iter().any(|w| w.starts_with("--i") || (w.starts_with('-') && !w.starts_with("--") && w.contains(['i', 'I'])));
+    if !fed || asks || words.first()?.rsplit('/').next() != Some("rm") {
+        return None;
+    }
+    let (flags, targets) = words[1..].iter().map(|w| w.to_string()).partition(|w: &String| w.starts_with('-') && w.len() > 1);
+    Some(PosixRisk::Remove { flags, targets, dir: None })
+}
+
+/// The risk of a command whose command word is not known: what `git` or `rm -rf` would do with these arguments, when hardly
+/// anything else takes them.
+fn judged_by_arguments(args: &[&str]) -> Option<PosixRisk> {
+    let run_as = |name: &str| classified(&[&[name], args].concat());
+    // `-dWriteXRefStm` or `-root` is an option of another program: only words of the letters that `rm` and `git clean` know.
+    let letters = |a: &str| a.len() > 1 && a.starts_with('-') && a[1..].bytes().all(|b| b"rRfvidIxXq".contains(&b));
+    let forced = || args.iter().any(|a| a.starts_with("--f") || (letters(a) && a.contains('f')));
+    match run_as("git") {
+        Some(PosixRisk::GitClean { .. }) if !forced() => {}
+        Some(risk) => return Some(risk),
+        None => {}
+    }
+    let recursive = |f: &String| f.starts_with("--r") || (letters(f) && f.contains(['r', 'R']));
+    let removal = |risk: &PosixRisk, both: bool| matches!(risk, PosixRisk::Remove { flags, .. } if flags.iter().any(recursive) && (!both || forced()));
+    classified(args).filter(|risk| removal(risk, false)).or_else(|| run_as("rm").filter(|risk| removal(risk, true)))
+}
+
+/// Whether a word of the risk holds an expansion with a command or braces in it.
+fn has_substitution(risk: &PosixRisk) -> bool {
+    let words = match risk {
+        PosixRisk::Remove { targets, .. } => targets,
+        PosixRisk::GitPushForce { args, .. } | PosixRisk::GitClean { args, .. } | PosixRisk::GitResetHard { args, .. } | PosixRisk::GitCheckoutAll { args, .. } => args,
+        _ => return false,
+    };
+    words.iter().any(|w| ["$(", "`", "<(", ">("].iter().any(|s| w.contains(s)))
 }
 
 /// The text `xargs` replaces: `-I %`, `-I%`, `-i` and `--replace` (`{}`), `--replace=%`.
@@ -105,7 +174,8 @@ fn in_dir(mut risk: PosixRisk, to: Option<String>) -> PosixRisk {
         | PosixRisk::GitPushForce { dir, .. }
         | PosixRisk::GitClean { dir, .. }
         | PosixRisk::GitResetHard { dir, .. }
-        | PosixRisk::GitCheckoutAll { dir, .. } => *dir = to,
+        | PosixRisk::GitCheckoutAll { dir, .. }
+        | PosixRisk::FindDelete { dir, .. } => *dir = to,
         PosixRisk::Cloud(_) | PosixRisk::PowerShell(_) | PosixRisk::Unread => {}
     }
     risk
@@ -150,6 +220,48 @@ mod tests {
             ("sh -c 'cd /srv && rm -rf x'", "rm -rf x@-"),
             ("cd /srv && sh -c 'rm -rf /data'", "rm -rf /data@"),
             ("env -C /srv rm -rf x", "rm -rf x@-"),
+            // Wrappers and options in every spelling (job-6o14).
+            ("sudo --user www rm -rf build", "rm -rf build@"),
+            ("sudo --us www rm -rf build", "rm -rf build@"),
+            ("timeout --sig KILL 9 git clean -fd", "git clean @"),
+            ("systemd-run --unit x rm -rf build", "rm -rf build@"),
+            ("chroot /srv rm -rf build", "rm -rf build@"),
+            ("busybox rm -rf build", "rm -rf build@"),
+            ("trap 'rm -rf \"$tmp\"' EXIT", "rm -rf $tmp@"),
+            // Programs that were taken for ones that only read.
+            ("find . -name x -delete", "find -delete @"),
+            ("find . -name x -exec rm {} \\;", "rm {}@"),
+            ("find . -name x | xargs rm", "rm {}@"),
+            ("fd -e log -x rm -rf", "rm -rf {}@"),
+            ("ls | awk '{system(\"rm -rf \" $1)}'", "rm -rf {}@"),
+            ("sed '1e rm -rf build' f", "rm -rf build@"),
+            ("git bisect run git reset --hard", "git reset --hard @"),
+            ("git submodule foreach 'git reset --hard'", "git reset --hard @"),
+            ("git rebase --exec 'git clean -fd' main", "git clean @"),
+            ("git -c alias.x='reset --hard' x", "git reset --hard @"),
+            ("alias x='rm -rf'", "rm -rf {}@"),
+            ("parallel rm -rf {} ::: a b", "rm -rf {}@"),
+            ("echo 'rm -rf build' | sh", "rm -rf build@"),
+            ("printf '%s\\n' 'rm -rf build' | sudo bash -s", "rm -rf build@"),
+            // Names that the line does not tell, or tells elsewhere.
+            ("X=git; $X reset --hard", "git reset --hard @"),
+            ("H=--hard; git reset $H", "git reset --hard @"),
+            ("F='-rf build'; sudo rm $F", "rm -rf build@"),
+            ("$GIT reset --hard", "git reset --hard @"),
+            ("$(which git) clean -fd", "git clean @"),
+            ("$(echo rm) -r build", "rm -r build@"),
+            ("$X reset --hard", "git reset --hard @"),
+            ("$X -rf build", "rm -rf build@"),
+            ("$X rm -rf build", "rm -rf build@"),
+            ("$SUDO rm -f build", "rm -f build@"),
+            ("$RUN git push --force", "git push --force @"),
+            ("eval \"rm -rf $x\"", "rm -rf $x@"),
+            ("{rm,-rf,build}", "rm -rf build@"),
+            ("git reset --{hard,quiet}", "git reset --hard @"),
+            ("/bin/r? -rf build", "rm -rf build@"),
+            ("at now <<< 'rm -rf build'", "rm -rf build@"),
+            ("rm -rf {a,b}", "rm -rf {a,b}@"),
+            ("rm -rf $(cat list)", "rm -rf $@"),
         ] {
             assert_eq!(risks(line), [want], "{line}");
         }
@@ -222,6 +334,37 @@ mod tests {
             "cat <<'EOF'\nsh -c 'rm -rf x'\nEOF",
             "# sh -c 'rm -rf x'",
             "sh -c 'bin/rails db:migrate:status'",
+            "$CMD",
+            "[ -f x ]",
+            "./*.test -f x",
+            "cp x.{conf,bak}",
+            "mkdir -p {src,rm,-rf}",
+            "\"$@\"",
+            "$cmd -f x",
+            "$MAKE clean",
+            "$MAKE clean -f Makefile",
+            "$DOCKER rm -f web",
+            "\"$ENGINE\" rm -f web",
+            "$CP -rf a b",
+            "$TOOL -r report",
+            "exec \"$gs\" -dWriteXRefStm=false -dSAFER -f x",
+            "O=\"$O $1\"; $O x",
+            "$X clean",
+            "$(git rev-parse --show-toplevel)/gradlew clean",
+            "eval \"$(ssh-agent -s)\"",
+            "find . -name x -print0 | xargs -0 rm -i",
+            "find . -name x -ok rm {} \\;",
+            "find . -name x; rm y",
+            "find . | xargs grep rm",
+            "echo 'rm -rf x' | tee notes",
+            "awk '{print \"rm -rf \" $1}' list",
+            "sed -n 's/rm -rf x/y/p' f",
+            "alias ll='ls -l'",
+            "trap - EXIT",
+            "trap cleanup EXIT",
+            "git -c core.pager=cat log",
+            "git submodule foreach git status",
+            "parallel gzip ::: a b",
         ] {
             assert_eq!(risks(line), Vec::<String>::new(), "{line}");
         }

@@ -72,6 +72,9 @@ pub enum PosixRisk {
     /// A line that [`crate::indirect`] could not read to its end: it is held because nobody can say what it does. Not in the
     /// original, which passes what it does not understand (job-v05g). Not measured.
     Unread,
+    /// `find … -delete`. Not in the original, which takes `find` for a command that only reads (job-6o14); [`crate::indirect`]
+    /// adds it. Not measured.
+    FindDelete { args: Vec<String>, dir: Option<String> },
 }
 
 impl PosixRisk {
@@ -87,6 +90,7 @@ impl PosixRisk {
             PosixRisk::Cloud(risk) => risk.effect.kind(),
             PosixRisk::PowerShell(risk) => risk.kind_name(),
             PosixRisk::Unread => "unread",
+            PosixRisk::FindDelete { .. } => "find-delete",
         }
     }
 
@@ -105,6 +109,7 @@ impl PosixRisk {
             PosixRisk::Cloud(risk) => risk.label(),
             PosixRisk::PowerShell(risk) => risk.label(),
             PosixRisk::Unread => "command nested too deep to read".into(),
+            PosixRisk::FindDelete { .. } => "find -delete".into(),
         }
     }
 
@@ -115,14 +120,15 @@ impl PosixRisk {
             | PosixRisk::GitClean { dir, .. }
             | PosixRisk::GitPushForce { dir, .. }
             | PosixRisk::GitCheckoutAll { dir, .. }
-            | PosixRisk::Migrate { dir, .. } => dir.as_deref(),
+            | PosixRisk::Migrate { dir, .. }
+            | PosixRisk::FindDelete { dir, .. } => dir.as_deref(),
             PosixRisk::Cloud(_) | PosixRisk::PowerShell(_) | PosixRisk::Unread => None,
         }
     }
 }
 
 const SUDO_VALUE_OPTIONS: [&str; 10] = ["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"];
-const READ_ONLY: [&str; 19] = ["ls", "cat", "echo", "printf", "grep", "rg", "find", "less", "head", "tail", "cd", "git", "man", "which", "type", "sed", "awk", "jq", "bd"];
+pub(crate) const READ_ONLY: [&str; 19] = ["ls", "cat", "echo", "printf", "grep", "rg", "find", "less", "head", "tail", "cd", "git", "man", "which", "type", "sed", "awk", "jq", "bd"];
 const PREFIXES: [&str; 15] = ["command", "exec", "env", "nohup", "time", "then", "do", "else", "elif", "if", "while", "until", "!", "{", "}"];
 
 /// JavaScript truthiness of the directory: `null` and `""` are false.
@@ -198,9 +204,41 @@ fn is_assignment_like(w: &str) -> bool {
 }
 
 fn strip_prefixes(words: &mut Vec<String>) {
-    while words.first().is_some_and(|w| PREFIXES.contains(&w.as_str()) || is_assignment_like(w)) {
-        words.remove(0);
+    let kept = words.iter().position(|w| !(PREFIXES.contains(&w.as_str()) || is_assignment_like(w)));
+    words.drain(..kept.unwrap_or(words.len()));
+}
+
+// ---- options as `getopt_long` and git read them
+//
+// Deliberate difference (job-6o14): the original compares whole words (`--force`, `-f`). `rm` and git also take a long option
+// by any beginning that is not ambiguous and short options in one word, so these spellings are held like the plain ones.
+
+/// Whether `a` is the long option `name` or a beginning of it, not shorter than `least`.
+fn long(a: &str, name: &str, least: &str) -> bool {
+    a.len() >= least.len() && name.starts_with(a)
+}
+
+/// Whether the word `a` of short options holds `letter`; the letters behind one of `valued` are its value.
+fn short(a: &str, letter: char, valued: &str) -> bool {
+    let cluster = a.strip_prefix('-').filter(|c| !c.starts_with('-')).unwrap_or("");
+    cluster.chars().take_while(|c| !valued.contains(*c)).any(|c| c == letter)
+}
+
+/// Whether a pathspec of git is the whole tree or the whole directory.
+fn whole_tree(pathspec: &str) -> bool {
+    matches!(pathspec, "." | "./" | ":" | ":/" | ":/." | ":/*" | ":(top)" | "*")
+}
+
+/// The options of git itself, before its subcommand, that take the next word for their value (`-C` is read apart).
+const GIT_VALUE_OPTIONS: [&str; 6] = ["-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"];
+
+/// Where the subcommand stands among the arguments of `git`.
+pub(crate) fn git_subcommand(args: &[&str]) -> usize {
+    let mut i = 0;
+    while args.get(i).is_some_and(|a| a.starts_with('-')) {
+        i += if args[i] == "-C" || GIT_VALUE_OPTIONS.contains(&args[i]) { 2 } else { 1 };
     }
+    i.min(args.len())
 }
 
 fn classify_words(input: &[&str], dir: &Option<String>, pushed: &mut Vec<Option<String>>) -> Option<Step> {
@@ -249,42 +287,43 @@ fn classify_words(input: &[&str], dir: &Option<String>, pushed: &mut Vec<Option<
     }
     if cmd == "rm" || cmd.ends_with("/rm") {
         let flags: Vec<String> = args.iter().filter(|a| a.starts_with('-') && *a != "-" && *a != "--").cloned().collect();
-        let short = |f: &str| f.len() > 1 && f.starts_with('-') && !f[1..].starts_with('-');
-        let recursive = flags.iter().any(|f| f == "--recursive" || (short(f) && (f.contains('r') || f.contains('R'))));
-        let force = flags.iter().any(|f| f == "--force" || (short(f) && f.contains('f')));
+        let recursive = flags.iter().any(|f| long(f, "--recursive", "--r") || short(f, 'r', "") || short(f, 'R', ""));
+        let force = flags.iter().any(|f| long(f, "--force", "--f") || short(f, 'f', ""));
         if recursive || force {
             let targets = args.iter().filter(|a| !a.starts_with('-') || *a == "-").cloned().collect();
             return Some(Step::Risk(PosixRisk::Remove { flags, targets, dir: dir.clone() }));
         }
     }
-    if cmd == "git" {
+    if cmd == "git" || cmd.ends_with("/git") {
         let mut git_dir = dir.clone();
-        let mut i = 0;
-        while i < args.len() && args[i].starts_with('-') {
-            if args[i] == "-C" && i + 1 < args.len() {
-                git_dir = Some(join_dir(&git_dir, Some(&args[i + 1])));
-                i += 2;
-            } else if args[i] == "-c" && i + 1 < args.len() {
-                i += 2;
-            } else {
-                i += 1;
+        let i = git_subcommand(&args.iter().map(String::as_str).collect::<Vec<_>>());
+        for (k, a) in args[..i].iter().enumerate() {
+            if a == "-C" && (k == 0 || !GIT_VALUE_OPTIONS.contains(&args[k - 1].as_str())) {
+                git_dir = args.get(k + 1).map(|to| join_dir(&git_dir, Some(to))).or(git_dir);
+            } else if a.starts_with("--git-dir") || a.starts_with("--work-tree") {
+                // Another repository than that of the directory: which one is not measured.
+                git_dir = Some("-".into());
+                break;
             }
         }
         let sub = args.get(i).map(String::as_str);
         let rest: Vec<String> = args.get(i + 1..).unwrap_or(&[]).to_vec();
-        let has = |x: &str| rest.iter().any(|a| a == x);
-        if sub == Some("reset") && has("--hard") {
+        let options = || rest.iter().map(String::as_str).take_while(|a| *a != "--");
+        if sub == Some("reset") && options().any(|a| long(a, "--hard", "--h")) {
             return Some(Step::Risk(PosixRisk::GitResetHard { args: rest, dir: git_dir }));
         }
-        let short_letters = |a: &str| a.len() > 1 && a.starts_with('-') && a[1..].bytes().all(|b| b.is_ascii_alphabetic());
-        if sub == Some("clean") && !rest.iter().any(|a| a == "-n" || a == "--dry-run" || (short_letters(a) && a.contains('n'))) {
+        if sub == Some("clean") && !options().any(|a| long(a, "--dry-run", "--d") || short(a, 'n', "e")) {
             return Some(Step::Risk(PosixRisk::GitClean { args: rest, dir: git_dir }));
         }
-        if sub == Some("push") && rest.iter().any(|a| a == "--force" || a == "-f" || a.starts_with("--force-with-lease") || a.starts_with('+')) {
+        // `--mirror` forces every branch and tag, and deletes the ones that are not here.
+        let force = |a: &str| long(a, "--force", "--fo") || a.starts_with("--force-w") || long(a, "--mirror", "--m") || short(a, 'f', "o");
+        if sub == Some("push") && (options().any(force) || rest.iter().any(|a| a.starts_with('+'))) {
             return Some(Step::Risk(PosixRisk::GitPushForce { args: rest, dir: git_dir }));
         }
-        let staged_only = sub == Some("restore") && has("--staged") && !has("--worktree") && !has("-W");
-        if matches!(sub, Some("checkout" | "restore")) && has(".") && !staged_only {
+        let staged = options().any(|a| long(a, "--staged", "--st") || short(a, 'S', "sU"));
+        let worktree = options().any(|a| long(a, "--worktree", "--w") || short(a, 'W', "sU"));
+        let staged_only = sub == Some("restore") && staged && !worktree;
+        if matches!(sub, Some("checkout" | "restore")) && rest.iter().any(|a| whole_tree(a)) && !staged_only {
             let command = if sub == Some("checkout") { CheckoutCommand::Checkout } else { CheckoutCommand::Restore };
             return Some(Step::Risk(PosixRisk::GitCheckoutAll { command, args: rest, dir: git_dir }));
         }
@@ -409,6 +448,49 @@ mod tests {
         assert!(matches!(&r, PosixRisk::Remove { targets, .. } if targets == &["/var/x", "y"]));
         assert_eq!(classify("rm -i x"), None);
         assert_eq!(classify("nice -n 5 rm -r x").map(|r| r.label()), Some("rm -r".into()));
+    }
+
+    #[test]
+    fn options_in_every_spelling() {
+        for (line, label) in [
+            ("rm --recur build", "rm --recur"),
+            ("rm --forc x", "rm --forc"),
+            ("rm --r x", "rm --r"),
+            ("git push --forc origin main", "git push --force"),
+            ("git push -uf origin main", "git push --force"),
+            ("git push --force-with origin main", "git push --force"),
+            ("git push --mirror origin", "git push --force"),
+            ("git reset --har", "git reset --hard"),
+            ("/usr/bin/git reset --hard", "git reset --hard"),
+            ("git --git-dir /srv/x reset --hard", "git reset --hard"),
+            ("git --namespace x clean -fd", "git clean"),
+            ("git clean -fdenode", "git clean"),
+            ("git checkout -- ./", "git checkout -- ."),
+            ("git checkout HEAD :/", "git checkout -- ."),
+            ("git restore -SW .", "git restore -- ."),
+            ("git restore --stag --work .", "git restore -- ."),
+        ] {
+            assert_eq!(classify(line).map(|r| r.label()).as_deref(), Some(label), "{line}");
+        }
+        for line in [
+            "rm --verbose x",
+            "rm --interactive x",
+            "git push --follow-tags",
+            "git push --force-if-includes",
+            "git push -o f origin main",
+            "git push -u origin feature",
+            "git reset HEAD~1",
+            "git clean --dry -d",
+            "git clean -fdn",
+            "git restore -S .",
+            "git restore --stag .",
+            "git checkout -- src/",
+            "git checkout -b fix",
+            "/usr/bin/git status",
+        ] {
+            assert_eq!(classify(line), None, "{line}");
+        }
+        assert_eq!(kinds_dirs("cd a; git --work-tree /srv/x clean -fd"), [("git-clean".to_string(), Some("-".to_string()))]);
     }
 
     #[test]

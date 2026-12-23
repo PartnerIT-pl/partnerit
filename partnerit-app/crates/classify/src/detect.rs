@@ -33,6 +33,7 @@ use std::collections::BTreeMap;
 use crate::reading::{scan, substitution_spans};
 use crate::shell::{is_redirect_bare, is_redirect_joined, segments, split_assignment, Sep, Word};
 
+mod risks;
 mod windows;
 
 pub use windows::windows_program_name;
@@ -138,7 +139,8 @@ pub fn detect_in(line: &str, dialect: Dialect, matcher: &Matcher<'_>) -> Detecti
 /// Like [`detect_in`], for the rules that hold a command: reads also what only may run. `true` when a part of the line was not
 /// read, because it is nested too deep or takes too much work: then it has to be held as it is.
 ///
-/// What it reads besides: the text behind a quote or a `${` that has no end. The terminal may already be inside a string
+/// What it reads besides, in [`risks`]: a command word that the line does not tell, commands in the arguments of programs that
+/// run them (`git bisect run`, `parallel`, `awk`), and the text behind a quote or a `${` that has no end. The terminal may already be inside a string
 /// that this quote ends.
 pub(crate) fn detect_risks(line: &str, dialect: Dialect, matcher: &Matcher<'_>) -> bool {
     let mut ctx = Ctx::new(matcher, dialect == Dialect::Windows, line.len());
@@ -178,13 +180,15 @@ struct Ctx<'a> {
     nested: Option<&'a dyn Fn(&str, bool)>,
     /// Read for [`detect_risks`].
     risks: bool,
+    /// The literal text that the command before the pipe writes (only for [`detect_risks`]).
+    piped: Option<String>,
     /// What is left of [`WORK_PER_CHARACTER`].
     work: usize,
 }
 
 impl<'a> Ctx<'a> {
     fn new(matcher: &'a Matcher<'a>, windows: bool, length: usize) -> Ctx<'a> {
-        Ctx { matcher, runs: Vec::new(), unseen: Vec::new(), windows, nested: None, risks: false, work: length.saturating_mul(WORK_PER_CHARACTER).saturating_add(WORK_AT_LEAST) }
+        Ctx { matcher, runs: Vec::new(), unseen: Vec::new(), windows, nested: None, risks: false, piped: None, work: length.saturating_mul(WORK_PER_CHARACTER).saturating_add(WORK_AT_LEAST) }
     }
 
     /// Takes `amount` of the work that is left; `false` when there is not enough.
@@ -251,12 +255,14 @@ impl Options {
             o.len += 1;
             if let Some(long) = w.strip_prefix("--") {
                 match long.split_once('=') {
-                    Some((name, value)) => o.longs.push((name.to_string(), Some(value.to_string()))),
-                    None if long_with_value.contains(&long) => {
-                        o.longs.push((long.to_string(), words.get(o.len).map(|x| x.w.clone())));
-                        o.len += 1;
-                    }
-                    None => o.longs.push((long.to_string(), None)),
+                    Some((name, value)) => o.longs.push((long_option(name, long_with_value).unwrap_or(name).to_string(), Some(value.to_string()))),
+                    None => match long_option(long, long_with_value) {
+                        Some(name) => {
+                            o.longs.push((name.to_string(), words.get(o.len).map(|x| x.w.clone())));
+                            o.len += 1;
+                        }
+                        None => o.longs.push((long.to_string(), None)),
+                    },
                 }
                 continue;
             }
@@ -301,9 +307,51 @@ fn skip_options(words: &mut Vec<Word>, value_letters: &str, long_with_value: &[&
 }
 
 fn strip_assignments(words: &mut Vec<Word>) {
-    while words.first().is_some_and(|w| assignment(w).is_some()) {
-        words.remove(0);
-    }
+    let kept = words.iter().position(|w| assignment(w).is_none());
+    words.drain(..kept.unwrap_or(words.len()));
+}
+
+/// The option of `names` that `long` is, as written or by its beginning, as `getopt_long` reads it.
+fn long_option<'n>(long: &str, names: &[&'n str]) -> Option<&'n str> {
+    names.iter().find(|n| **n == long).or_else(|| names.iter().find(|n| !long.is_empty() && n.starts_with(long))).copied()
+}
+
+/// Commands that run the rest of their words as a command: the letters and the long options that take a value, and how many
+/// words stand before the command.
+fn plain_wrapper(name: &str) -> Option<(&'static str, &'static [&'static str], usize)> {
+    Some(match name {
+        "builtin" | "busybox" | "toybox" | "firejail" | "linux32" | "linux64" => ("", &[], 0),
+        "chroot" => ("", &["groups", "userspec"], 1),
+        "gosu" | "su-exec" | "setuidgid" | "s6-setuidgid" => ("", &[], 1),
+        "setarch" => ("", &[], 1),
+        "chpst" => ("uUbedfopcmtrlLn/", &[], 0),
+        "unshare" => ("SGRw", &["setuid", "setgid", "root", "wd", "propagation", "setgroups", "map-users", "map-groups", "monotonic", "boottime"], 0),
+        "nsenter" => ("tSGW", &["target", "setuid", "setgid", "wdns"], 0),
+        "systemd-run" => (
+            "pHMuE",
+            &[
+                "unit", "property", "description", "slice", "uid", "gid", "nice", "working-directory", "setenv", "on-active", "on-boot", "on-startup", "on-unit-active",
+                "on-unit-inactive", "on-calendar", "timer-property", "path-property", "socket-property", "host", "machine", "service-type", "background", "job-mode",
+            ],
+            0,
+        ),
+        "systemd-inhibit" => ("", &["what", "who", "why", "mode"], 0),
+        "strace" | "ltrace" => ("abeEIoOpPsSuUX", &["attach", "columns", "env", "output", "string-limit", "summary-sort-by", "trace-path", "user"], 0),
+        "caffeinate" => ("tw", &[], 0),
+        "fakeroot" => ("lsifb", &["lib", "faked"], 0),
+        "dbus-run-session" => ("", &["config-file", "dbus-daemon"], 0),
+        "numactl" => ("iNmCp", &["interleave", "cpunodebind", "physcpubind", "membind", "preferred"], 0),
+        "prlimit" => ("po", &["pid", "output"], 0),
+        "setpriv" => (
+            "",
+            &[
+                "ruid", "euid", "reuid", "rgid", "egid", "regid", "groups", "inh-caps", "ambient-caps", "bounding-set", "securebits", "pdeathsig", "selinux-label",
+                "apparmor-profile",
+            ],
+            0,
+        ),
+        _ => return None,
+    })
 }
 
 impl Ctx<'_> {
@@ -346,7 +394,9 @@ impl Ctx<'_> {
         let read = scan(text);
         let mut prev: Option<Sep> = None;
         for seg in segments(&read.tokens) {
+            let piped = if self.risks && seg.sep == Some(Sep::Pipe) { risks::written(&seg.words) } else { None };
             self.scan_simple_command(&seg.words, vars, prev, depth);
+            self.piped = piped;
             prev = seg.sep;
         }
         if let Some(rest) = read.open.filter(|_| self.risks) {
@@ -421,6 +471,9 @@ impl Ctx<'_> {
             }
             kept
         };
+        if self.risks && !herestrings.is_empty() {
+            self.piped = Some(herestrings.join("\n"));
+        }
         let mut resolutions = 0;
         let mut peeled = false;
         loop {
@@ -439,7 +492,9 @@ impl Ctx<'_> {
             if let Some(name) = simple_variable(&first.w) {
                 resolutions += 1;
                 if resolutions > MAX_DEPTH {
-                    self.unseen.push(Unseen::TooDeep);
+                    // `X="$X -v"`: a value from elsewhere that the line adds to.
+                    self.unseen.push(Unseen::UnknownVariable(name.to_string()));
+                    self.unknown_command(&words, scope, prev, depth);
                     return;
                 }
                 match scope.get(name) {
@@ -451,13 +506,20 @@ impl Ctx<'_> {
                     }
                     None => {
                         self.unseen.push(Unseen::UnknownVariable(name.to_string()));
+                        self.unknown_command(&words, scope, prev, depth);
                         return;
                     }
                 }
             }
+            // `{rm,-rf,x}`
+            if let Some(parts) = Some(&first).filter(|w| self.risks && !w.q).and_then(|w| risks::braces(&w.w)) {
+                words.splice(0..1, parts.iter().map(|part| Word::plain(part)));
+                continue;
+            }
             let w = first.w.as_str();
             if w == "$" || w.starts_with("$(") || w.contains('`') {
                 self.unseen.push(Unseen::CommandSubstitution);
+                self.unknown_command(&words, scope, prev, depth);
                 return;
             }
             let (name, windows) = self.command_name(w);
@@ -471,9 +533,19 @@ impl Ctx<'_> {
                 self.runs.push(label);
                 return;
             }
+            if let Some(label) = self.resolved(&words, base, scope).and_then(|words| (self.matcher)(&words.iter().map(String::as_str).collect::<Vec<_>>())) {
+                self.runs.push(label);
+                return;
+            }
             if w.contains('$') || (windows && w.contains('%')) {
                 // `%X%` is a variable of `cmd`.
                 self.unseen.push(Unseen::ComputedCommand(w.to_string()));
+                self.unknown_command(&words, scope, prev, depth);
+                return;
+            }
+            // `/bin/r?`: a pattern that names a program.
+            if self.risks && !first.q && w.contains(['*', '?', '[']) && w != "[" {
+                self.unknown_command(&words, scope, prev, depth);
                 return;
             }
             peeled = true;
@@ -489,10 +561,11 @@ impl Ctx<'_> {
                     words.remove(0);
                     let o = skip_options(
                         &mut words,
-                        "ugCDhprtTU",
-                        &["user", "group", "host", "prompt", "chdir", "role", "type", "close-from", "other-user", "command-timeout"],
+                        "ugCDhprRtTU",
+                        &["user", "group", "host", "prompt", "chdir", "chroot", "role", "type", "close-from", "other-user", "command-timeout"],
                     );
-                    if o.has('e', "edit") || o.has('l', "list") || o.has('v', "validate") || o.has('k', "reset-timestamp") {
+                    // `sudo -k COMMAND` runs the command; `-k` alone leaves no words.
+                    if o.has('e', "edit") || o.has('l', "list") || o.has('v', "validate") {
                         return;
                     }
                     strip_assignments(&mut words);
@@ -655,9 +728,11 @@ impl Ctx<'_> {
                 }
                 "eval" => {
                     let text = words[1..].iter().map(|x| x.w.as_str()).collect::<Vec<_>>().join(" ");
-                    if text.contains('$') || text.contains('`') {
+                    let computed = text.contains('$') || text.contains('`');
+                    if computed {
                         self.unseen.push(Unseen::Eval);
-                    } else {
+                    }
+                    if !computed || self.risks {
                         self.scan_text(&text, &mut scope.clone(), depth + 1);
                     }
                     return;
@@ -665,6 +740,49 @@ impl Ctx<'_> {
                 "function" => {
                     words.drain(..2.min(words.len()));
                 }
+                // `trap 'rm -rf "$tmp"' EXIT`
+                "trap" => {
+                    words.remove(0);
+                    let o = skip_options(&mut words, "", &[]);
+                    if let Some(text) = words.first().filter(|x| x.w != "-" && o.shorts.is_empty()) {
+                        self.scan_text(&text.w, &mut scope.clone(), depth + 1);
+                    }
+                    return;
+                }
+                // `script -c COMMAND FILE`
+                "script" => {
+                    let o = Options::parse(&words[1..], "cEmoBIOT", &["command", "echo", "logging-format", "output-limit", "log-io", "log-in", "log-out", "log-timing"]);
+                    if let Some(text) = o.short('c').or_else(|| o.long("command")) {
+                        self.scan_text(&text.clone().unwrap_or_default(), &mut scope.clone(), depth + 1);
+                    }
+                    return;
+                }
+                // `sg GROUP [-c] COMMAND`
+                "sg" => {
+                    let text = words[1..].iter().skip_while(|x| x.w == "-").skip(1).find(|x| x.w != "-c");
+                    if let Some(text) = text {
+                        self.scan_text(&text.w, &mut scope.clone(), depth + 1);
+                    }
+                    return;
+                }
+                _ if plain_wrapper(base).is_some() => {
+                    let (letters, longs, operands) = plain_wrapper(base).unwrap_or_default();
+                    words.remove(0);
+                    let mut before = operands;
+                    // `setarch [x86_64] -R COMMAND`: the machine may be left out.
+                    if base == "setarch" {
+                        let machine = words.first().is_some_and(|x| !x.w.starts_with('-'));
+                        words.drain(..usize::from(machine));
+                        before = 0;
+                    }
+                    let o = skip_options(&mut words, letters, longs);
+                    if matches!(base, "strace" | "ltrace" | "prlimit") && o.short('p').is_some() && words.is_empty() {
+                        return; // acts on a running process
+                    }
+                    words.drain(..before.min(words.len()));
+                    strip_assignments(&mut words); // `systemd-run`, `busybox env`: `NAME=value` before a command
+                }
+                _ if self.risks && self.carried(base, &words, scope, depth) => return,
                 _ if SHELLS.contains(&base) => {
                     self.shell(&words, scope, prev, &herestrings, stdin_file, depth);
                     return;
@@ -687,6 +805,7 @@ impl Ctx<'_> {
     /// file or a piped standard input cannot be seen through.
     fn shell(&mut self, words: &[Word], scope: &BTreeMap<String, String>, prev: Option<Sep>, herestrings: &[String], stdin_file: bool, depth: usize) {
         let mut command_mode = false;
+        let mut from_input = false;
         let mut i = 1;
         while i < words.len() {
             let w = words[i].w.as_str();
@@ -700,9 +819,8 @@ impl Ctx<'_> {
             }
             if (w.starts_with('-') || w.starts_with('+')) && w.len() > 1 {
                 let cluster = &w[1..];
-                if cluster.contains('c') {
-                    command_mode = true;
-                }
+                command_mode |= cluster.contains('c');
+                from_input |= cluster.contains('s');
                 i += if cluster.contains('o') || cluster.contains('O') { 2 } else { 1 };
                 continue;
             }
@@ -714,7 +832,8 @@ impl Ctx<'_> {
             }
             return;
         }
-        if let Some(script) = words.get(i) {
+        // `bash -s x`: the commands come from the input, `x` is `$1`.
+        if let Some(script) = words.get(i).filter(|_| !from_input) {
             if let Some(label) = (self.matcher)(&[script.w.as_str()]) {
                 self.runs.push(label);
             } else {
@@ -734,6 +853,9 @@ impl Ctx<'_> {
             // A heredoc for another shell than bash, sh, zsh and dash is read as well, but whether there is one is not
             // known here.
             self.unseen.push(Unseen::ShellReadsStdin);
+            if let Some(text) = self.piped.take().filter(|_| prev == Some(Sep::Pipe)) {
+                self.scan_text(&text, &mut scope.clone(), depth + 1);
+            }
         }
         // Otherwise: a heredoc (its body is code, the scanner keeps it) or an interactive shell.
     }
@@ -862,6 +984,32 @@ mod tests {
         assert_eq!(runs("sudo -i <<EOF\nssh h\nEOF"), ["ssh"]);
         assert_eq!(runs("su - bob <<EOF\nssh h\nEOF"), ["ssh"]);
         assert_eq!(runs("sudo --frobnicate ssh h"), ["ssh"]);
+        // Wrappers and spellings of their options (job-6o14).
+        for line in [
+            "sudo -k ssh h",
+            "sudo --us bob ssh h",
+            "sudo -R /srv ssh h",
+            "timeout --sig KILL 5 ssh h",
+            "env --chd /tmp ssh h",
+            "chroot /srv ssh h",
+            "unshare -n ssh h",
+            "nsenter -t 1 -n ssh h",
+            "systemd-run --unit x --user ssh h",
+            "strace -f -o /tmp/t ssh h",
+            "setarch x86_64 -R ssh h",
+            "setpriv --reuid 1000 ssh h",
+            "gosu bob ssh h",
+            "busybox ssh h",
+            "builtin command ssh h",
+            "script -qc 'ssh h' /dev/null",
+            "sg docker -c 'ssh h'",
+            "trap 'ssh h' EXIT",
+        ] {
+            assert_eq!(runs(line), ["ssh"], "{line}");
+        }
+        for line in ["trap - EXIT", "trap 'echo ssh' EXIT", "sudo -k", "strace -p 12", "chroot /srv", "script /tmp/ssh", "$TOOL ssh h; true", "parallel ssh ::: a"] {
+            assert!(!matches!(detect_programs(line, &APP), Detection::Runs(_)), "{line}");
+        }
         cannot("nohup -- -x ssh h");
         no("echo it's # $(ssh h)");
     }

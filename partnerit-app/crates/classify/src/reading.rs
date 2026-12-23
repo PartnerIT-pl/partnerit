@@ -16,7 +16,7 @@
 
 use std::ops::Range;
 
-use crate::shell::{ansi_c, is_js_space, js_basename, Sep, Token, Word};
+use crate::shell::{ansi_c, js_basename, Sep, Token, Word};
 
 /// A command substitution in a line.
 pub(crate) struct Span {
@@ -66,7 +66,7 @@ fn heredoc_at(t: &[char], i: usize) -> Option<Heredoc> {
                     k += 1;
                 }
             }
-            None if is_js_space(c) || matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>') => break,
+            None if is_blank(c) || matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>') => break,
             None => delimiter.push(c),
         }
         k += 1;
@@ -143,6 +143,12 @@ enum Inside {
 
 fn commands() -> Inside {
     Inside::Commands { cases: 0, pending: Vec::new(), first: true }
+}
+
+/// White space between words. Unlike the ported scanner's (JavaScript's), without the no-break spaces: for bash they are a
+/// character of the word.
+fn is_blank(c: char) -> bool {
+    c.is_ascii_whitespace() || c == '\u{0B}'
 }
 
 /// Whether one of the constructs of [`construct_end`] that may stand in a string starts at `t[i]`.
@@ -243,7 +249,7 @@ fn construct_end(t: &[char], i: usize) -> Option<usize> {
                     open.pop();
                 }
                 ';' | '&' | '|' => *first = true,
-                '#' if k < 2 || is_js_space(t[k - 2]) || matches!(t[k - 2], ';' | '&' | '|' | '(' | ')') => k = line_end(t, k),
+                '#' if k < 2 || is_blank(t[k - 2]) || matches!(t[k - 2], ';' | '&' | '|' | '(' | ')') => k = line_end(t, k),
                 '<' if next == Some('<') && t.get(k + 1) == Some(&'<') => k += 2,
                 '<' if next == Some('<') => {
                     if let Some(heredoc) = heredoc_at(t, k - 1) {
@@ -253,7 +259,7 @@ fn construct_end(t: &[char], i: usize) -> Option<usize> {
                         k += 1;
                     }
                 }
-                c if is_js_space(c) => {}
+                c if is_blank(c) => {}
                 _ => {
                     let from = k - 1;
                     while t.get(k).is_some_and(|c| c.is_ascii_alphanumeric()) {
@@ -562,7 +568,7 @@ pub(crate) fn scan(text: &str) -> Scan {
                     continue;
                 }
             }
-        } else if is_js_space(c) {
+        } else if is_blank(c) {
             out.end_word();
         } else if c == '&' && (next == Some('>') || out.word.as_ref().is_some_and(|s| s.ends_with(['<', '>']))) {
             // `&>`, `2>&1` are redirections, not separators.

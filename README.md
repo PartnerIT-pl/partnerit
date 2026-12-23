@@ -311,17 +311,23 @@ like the core and its terminals. A launch without working guards is visible in t
   `Clear-EventLog`. These are held without a measured impact; a command with `-WhatIf` is not held.
 - **A cluster or cloud command is recognised by its text.** The rules see through options before the verb, full paths,
   `sudo`, `env`, `xargs`, `sh -c`, loops, `ssh` inside a session and a variable assigned in the same line. They do not
-  know an alias (except `k`), a function or a variable set elsewhere, a script file, text piped into a shell, what
-  a manifest, patch or policy file contains, or another client of the same service (Terraform, k9s, a program with the
-  provider's library, `docker run` of an image with the tool). `aws s3 rm` of one object is not held.
+  know an alias (except `k`), a function, a variable set elsewhere whose name does not say the program (`$KUBECTL` does),
+  a script file, text that another command than `echo` or `printf` pipes into a shell, what a manifest, patch or policy
+  file contains, or another client of the same service (Terraform, k9s, a program with the provider's library,
+  `docker run` of an image with the tool). `aws s3 rm` of one object is not held.
 - **The correction of a `kubectl` command without a context is a help, not a guard.** In doubt the command runs: when
   `KUBECONFIG` is set in the line, when an option comes from a variable or a substitution, for a plugin or an unknown
   subcommand, and for `kubectl` in a script, over SSH or inside a container. The name of a cluster in a hold comes from the
   last check of its context; it never decides whether a command is held.
-- **A destructive command is recognised by its text, too.** The rules see through `sh -c`, `eval` of literal text,
-  `xargs`, `find -exec`, `timeout`, `sudo`, `env` and `$(…)`. They do not know `find -delete`, an alias, a script file,
-  text piped into a shell, or a command that another program starts (`make`, `docker exec`). When the line does not
-  tell the paths or the directory, the command is held without a measured impact.
+- **A destructive command is recognised by its text, too.** The rules read a line much as bash does, with its
+  quotes, `$(…)` and here-documents, and see through `sh -c`, `eval`, `trap`, `xargs`, `find -exec`, `timeout`, `sudo`,
+  `env`, `chroot`, `systemd-run` and similar wrappers, abbreviated options, and variables assigned in the line. They hold
+  `find -delete` too. When the command word is a variable or a substitution that the line does not tell, the command is
+  held only if its arguments give it away (`$X reset --hard`, `$X -rf build`). They do not know a function or an alias
+  defined elsewhere, a script file, text that another command than `echo` or `printf` pipes into a shell, code for
+  another interpreter (`python -c`), or a command that another program starts (`make`, `docker exec`). When the line does
+  not tell the paths or the directory, the command is held without a measured impact, and so is a line nested too deep to
+  read.
 - **A secret with nothing beside it is recognised by the command that printed it.** `kubectl get secret … -o
   jsonpath`, `aws secretsmanager get-secret-value` and similar commands (list under "Secrets" below) can print a bare
   value, so PartnerIT reads the command and hides what it prints, in the agent's own shell and in SSH sessions. It

@@ -172,7 +172,7 @@ fn documented_limits() {
         "$K delete ns shop",
         "alias kc=kubectl; kc delete ns shop",
         "./cleanup.sh",
-        "echo 'kubectl delete ns shop' | sh",
+        "sed s/x/y/ commands | sh",
         "kubectl patch ns shop --patch-file remove-finalizers.json",
         "docker run --rm bitnami/kubectl delete ns shop",
         "terraform destroy -auto-approve",
