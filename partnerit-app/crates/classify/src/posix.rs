@@ -108,7 +108,7 @@ impl PosixRisk {
             PosixRisk::Migrate { tool, .. } => tool.label().into(),
             PosixRisk::Cloud(risk) => risk.label(),
             PosixRisk::PowerShell(risk) => risk.label(),
-            PosixRisk::Unread => "command nested too deep to read".into(),
+            PosixRisk::Unread => "command that cannot be read to its end".into(),
             PosixRisk::FindDelete { .. } => "find -delete".into(),
         }
     }

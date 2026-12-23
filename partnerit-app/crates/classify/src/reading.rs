@@ -36,6 +36,8 @@ struct Heredoc {
     strip: bool,
     /// The body is expanded (no part of the delimiter is quoted).
     expands: bool,
+    /// A `\r` of a CRLF line end stands behind the delimiter: the lines of the body have one too.
+    crlf: bool,
     /// Where the delimiter ends.
     at: usize,
 }
@@ -57,9 +59,19 @@ fn heredoc_at(t: &[char], i: usize) -> Option<Heredoc> {
         match quote {
             Some(_) if c == '\n' => break,
             Some(q) if c == q => quote = None,
+            Some('"') if c == '\\' && matches!(t.get(k + 1), Some('$' | '`' | '"' | '\\' | '\n')) => {
+                delimiter.extend(t.get(k + 1).filter(|c| **c != '\n'));
+                k += 1;
+            }
             Some(_) => delimiter.push(c),
             None if matches!(c, '\'' | '"') => (quote, expands) = (Some(c), false),
-            None if c == '$' && matches!(t.get(k + 1), Some('\'' | '"')) => {}
+            None if c == '$' && t.get(k + 1) == Some(&'\'') => {
+                let (text, end) = ansi_c(t, k + 2)?;
+                delimiter.extend(text);
+                (k, expands) = (end, false);
+                continue;
+            }
+            None if c == '$' && t.get(k + 1) == Some(&'"') => {}
             None if c == '\\' => {
                 expands = false;
                 if let Some(&next) = t.get(k + 1).filter(|n| **n != '\n') {
@@ -67,26 +79,40 @@ fn heredoc_at(t: &[char], i: usize) -> Option<Heredoc> {
                     k += 1;
                 }
             }
-            None if is_blank(c) || matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>') => break,
+            None if blank_at(t, k) || matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>') => break,
             None => delimiter.push(c),
         }
         k += 1;
     }
-    (!delimiter.is_empty() || !expands).then_some(Heredoc { delimiter, strip, expands, at: k })
+    (!delimiter.is_empty() || !expands).then_some(Heredoc { delimiter, strip, expands, crlf: t[k.min(t.len())..].starts_with(&['\r', '\n']), at: k })
 }
 
 /// The body of `heredoc` that starts at `t[from]`, and the position behind its delimiter's line; `None` without that line.
 fn heredoc_body(t: &[char], from: usize, heredoc: &Heredoc) -> Option<(Range<usize>, usize)> {
     let mut k = from;
     while k <= t.len() {
-        let end = line_end(t, k);
+        let start = k;
+        let mut end = line_end(t, k);
+        // In a body that is expanded a backslash at the end of a line joins it with the next one.
+        let mut joined: Vec<char> = Vec::new();
+        while heredoc.expands && end < t.len() && t[k..end].iter().rev().take_while(|c| **c == '\\').count() % 2 == 1 {
+            joined.extend(&t[k..end - 1]);
+            k = end + 1;
+            end = line_end(t, k);
+        }
+        let whole;
         let mut line = &t[k..end];
+        if !joined.is_empty() {
+            joined.extend(line);
+            whole = joined;
+            line = &whole;
+        }
         if heredoc.strip {
             line = &line[line.iter().take_while(|&&c| c == '\t').count()..];
         }
-        // Text with CRLF line ends: `is_blank` has taken the `\r` off the delimiter, so it is no part of this line either.
-        if line == heredoc.delimiter || line.strip_suffix(&['\r']) == Some(&heredoc.delimiter[..]) {
-            return Some((from..k, (end + 1).min(t.len())));
+        // Text with CRLF line ends: the `\r` is no part of the delimiter, so it is no part of this line either.
+        if line == heredoc.delimiter || (heredoc.crlf && line.strip_suffix(&['\r']) == Some(&heredoc.delimiter[..])) {
+            return Some((from..start, (end + 1).min(t.len())));
         }
         k = end + 1;
     }
@@ -133,8 +159,9 @@ fn backtick_end(t: &[char], i: usize) -> Option<usize> {
 
 /// What a construct is inside of, from the outside in ([`construct_end`]).
 enum Inside {
-    /// Commands: `$(…)`, `<(…)`, `(…)`.
-    Commands { cases: usize, pending: Vec<Heredoc>, first: bool },
+    /// Commands: `$(…)`, `<(…)`, `(…)`. `pattern`: where a pattern of `case` stands. `group`: a `(…)`, which is no part of a
+    /// word.
+    Commands { cases: usize, pending: Vec<Heredoc>, first: bool, pattern: bool, group: bool },
     /// `$((…))` and `((…))`: how many parentheses are open.
     Arithmetic(usize),
     /// `"…"`.
@@ -144,13 +171,17 @@ enum Inside {
 }
 
 fn commands() -> Inside {
-    Inside::Commands { cases: 0, pending: Vec::new(), first: true }
+    Inside::Commands { cases: 0, pending: Vec::new(), first: true, pattern: false, group: false }
 }
 
-/// White space between words. Unlike the ported scanner's (JavaScript's), without the no-break spaces: for bash they are a
-/// character of the word.
-fn is_blank(c: char) -> bool {
-    c.is_ascii_whitespace() || c == '\u{0B}'
+/// Whether white space between words stands at `t[i]`: a space, a tab, a line end. Any other (a vertical tab, a no-break space)
+/// is a character of the word for bash, unlike for the ported scanner. A `\r` counts only as a part of a CRLF line end.
+fn blank_at(t: &[char], i: usize) -> bool {
+    match t[i] {
+        ' ' | '\t' | '\n' => true,
+        '\r' => t.get(i + 1).is_none_or(|c| *c == '\n'),
+        _ => false,
+    }
 }
 
 /// Whether one of the constructs of [`construct_end`] that may stand in a string starts at `t[i]`.
@@ -167,6 +198,8 @@ fn construct_end(t: &[char], i: usize) -> Option<usize> {
     }
     let mut open: Vec<Inside> = Vec::new();
     let mut missing = false;
+    // Behind the last escaped character or construct: a `#` there is in the middle of a word, whatever the character before is.
+    let mut joined = 0;
     let mut k = i;
     loop {
         let c = *t.get(k)?;
@@ -174,6 +207,7 @@ fn construct_end(t: &[char], i: usize) -> Option<usize> {
         // What opens something in every state.
         if c == '\\' {
             k += 2;
+            joined = k;
             if let Some(Inside::Commands { first, .. }) = open.last_mut() {
                 *first = false;
             }
@@ -181,6 +215,7 @@ fn construct_end(t: &[char], i: usize) -> Option<usize> {
         }
         if c == '`' {
             k = backtick_end(t, k)?;
+            joined = k;
             continue;
         }
         // `$$` is the number of the process: what follows is not `$'…'` or `$(…)`.
@@ -219,21 +254,27 @@ fn construct_end(t: &[char], i: usize) -> Option<usize> {
                     *depth -= 1;
                     if *depth == 0 {
                         open.pop();
+                        joined = k;
+                    } else if *depth == 1 && next != Some(')') {
+                        // `$((a); b)`: no arithmetic, but a command in parentheses.
+                        *top = Inside::Commands { cases: 0, pending: Vec::new(), first: false, pattern: false, group: false };
                     }
                 }
                 '"' => open.push(Inside::Double),
+                '\'' => k = single_end(t, k)? + 1,
                 _ => {}
             },
             Inside::Braces { quoted } => match c {
                 '}' => {
                     open.pop();
+                    joined = k;
                 }
                 '"' => open.push(Inside::Double),
                 '$' if next == Some('\'') && !*quoted => k = ansi_c(t, k + 1)?.1,
                 '\'' if !*quoted => k = single_end(t, k)? + 1,
                 _ => {}
             },
-            Inside::Commands { cases, pending, first } => match c {
+            Inside::Commands { cases, pending, first, pattern, group } => match c {
                 '\n' => {
                     k = behind_bodies(t, k, pending, &mut missing);
                     *first = true;
@@ -244,14 +285,22 @@ fn construct_end(t: &[char], i: usize) -> Option<usize> {
                     *first = false;
                     open.push(Inside::Double);
                 }
-                '(' => open.push(commands()),
+                // `case x in (a) …`
+                '(' if *pattern => {}
+                '(' => open.push(Inside::Commands { cases: 0, pending: Vec::new(), first: true, pattern: false, group: true }),
                 // The end of a pattern of `case`.
-                ')' if *cases > 0 => *first = true,
+                ')' if *cases > 0 => (*first, *pattern) = (true, false),
                 ')' => {
+                    if !*group {
+                        joined = k;
+                    }
                     open.pop();
                 }
-                ';' | '&' | '|' => *first = true,
-                '#' if k < 2 || is_blank(t[k - 2]) || matches!(t[k - 2], ';' | '&' | '|' | '(' | ')') => k = line_end(t, k),
+                ';' | '&' | '|' => {
+                    *first = true;
+                    *pattern |= *cases > 0 && c == ';' && matches!(next, Some(';' | '&'));
+                }
+                '#' if joined != k - 1 && (k < 2 || blank_at(t, k - 2) || matches!(t[k - 2], ';' | '&' | '|' | '(' | ')')) => k = line_end(t, k),
                 '<' if next == Some('<') && t.get(k + 1) == Some(&'<') => k += 2,
                 '<' if next == Some('<') => {
                     if let Some(heredoc) = heredoc_at(t, k - 1) {
@@ -261,7 +310,7 @@ fn construct_end(t: &[char], i: usize) -> Option<usize> {
                         k += 1;
                     }
                 }
-                c if is_blank(c) => {}
+                _ if blank_at(t, k - 1) => {}
                 _ => {
                     let from = k - 1;
                     while t.get(k).is_some_and(|c| c.is_ascii_alphanumeric()) {
@@ -270,11 +319,14 @@ fn construct_end(t: &[char], i: usize) -> Option<usize> {
                     if *first {
                         let word: String = t[from..k].iter().collect();
                         match word.as_str() {
-                            "case" => *cases += 1,
-                            "esac" => *cases = cases.saturating_sub(1),
+                            "case" if !*pattern => *cases += 1,
+                            "esac" => (*cases, *pattern) = (cases.saturating_sub(1), false),
                             _ => {}
                         }
                         *first = matches!(word.as_str(), "then" | "do" | "else" | "elif" | "if" | "while" | "until" | "time" | "{" | "!");
+                    } else if *cases > 0 && !*pattern && t[from..k] == ['i', 'n'] {
+                        // The first pattern, or `esac`.
+                        (*first, *pattern) = (true, true);
                     }
                 }
             },
@@ -324,18 +376,24 @@ fn spans(t: &[char], range: Range<usize>, process: bool, code: &BTreeSet<usize>,
     let mut missing = false;
     // The end of a `((…))`, where `<<` is a shift.
     let mut arithmetic = 0;
+    // Behind the last escaped character or construct, as in [`construct_end`].
+    let mut joined = usize::MAX;
     let mut i = range.start;
     while i < n {
         let c = t[i];
         let next = t.get(i + 1).filter(|_| i + 1 < n).copied();
         match c {
-            '\\' => i += 1,
+            '\\' => {
+                i += 1;
+                joined = i + 1;
+            }
             '$' if next == Some('$') => i += 1,
             '`' => {
                 let end = backtick_end(&t[..n], i);
                 let to = end.map_or(n, |e| e - 1);
                 out.push(Span { range: i..end.unwrap_or(n), body: backtick_body(t, i + 1, to, in_double), heredoc: false });
                 i = end.unwrap_or(n);
+                joined = i;
                 continue;
             }
             '$' if next == Some('{') => {
@@ -347,12 +405,14 @@ fn spans(t: &[char], range: Range<usize>, process: bool, code: &BTreeSet<usize>,
                     out.push(Span { range: i..end.unwrap_or(n), body: t[inside].iter().collect(), heredoc: false });
                 }
                 i = end.unwrap_or(n);
+                joined = i;
                 continue;
             }
             '$' | '<' | '>' if next == Some('(') && (c == '$' || (process && !in_double && !text)) => {
                 let end = construct_end(&t[..n], i);
                 out.push(Span { range: i..end.unwrap_or(n), body: t[i + 2..end.map_or(n, |e| e - 1)].iter().collect(), heredoc: false });
                 i = end.unwrap_or(n);
+                joined = i;
                 continue;
             }
             _ if text => {}
@@ -363,7 +423,7 @@ fn spans(t: &[char], range: Range<usize>, process: bool, code: &BTreeSet<usize>,
                 continue;
             }
             '\'' => i = single_end(&t[..n], i + 1).unwrap_or(n),
-            '#' if depth == 0 && (i == range.start || matches!(t[i - 1], ' ' | '\t' | '\n' | ';' | '&' | '|' | '(' | ')')) => {
+            '#' if depth == 0 && i != joined && (i == range.start || matches!(t[i - 1], ' ' | '\t' | '\n' | ';' | '&' | '|' | '(' | ')')) => {
                 i = line_end(&t[..n], i);
                 continue;
             }
@@ -417,6 +477,8 @@ pub(crate) struct Scan {
     pub tokens: Vec<Token>,
     /// What stands behind a quote, a substitution or a `${` that has no end.
     pub open: Option<String>,
+    /// A `$(…)` or `<(…)` has no end: what of the text is a command is not known.
+    pub unclosed: bool,
     /// Where the delimiters of the heredocs end whose bodies a shell reads: the bodies are in `tokens`.
     pub code: BTreeSet<usize>,
 }
@@ -470,6 +532,7 @@ pub(crate) fn scan(text: &str) -> Scan {
     let n = t.len();
     let mut out = Words::default();
     let mut open = None;
+    let mut unclosed = false;
     let mut code_bodies = BTreeSet::new();
     let mut pending: Vec<Heredoc> = Vec::new();
     // Where the commands of this line start: for a heredoc that a later one of them reads.
@@ -503,6 +566,7 @@ pub(crate) fn scan(text: &str) -> Scan {
                 if next == Some('{') {
                     open = rest(i + 2);
                 }
+                unclosed |= next == Some('(');
                 out.extend(&t[i..]);
                 break;
             };
@@ -534,9 +598,10 @@ pub(crate) fn scan(text: &str) -> Scan {
                     out.extend(&['$', '$']);
                     i += 2;
                 } else if starts_construct(&t, i) {
-                    let end = construct_end(&t, i).unwrap_or(n);
-                    out.extend(&t[i..end]);
-                    i = end;
+                    let end = construct_end(&t, i);
+                    unclosed |= end.is_none() && t.get(i + 1) == Some(&'(');
+                    out.extend(&t[i..end.unwrap_or(n)]);
+                    i = end.unwrap_or(n);
                 } else {
                     out.push(t[i]);
                     i += 1;
@@ -593,7 +658,7 @@ pub(crate) fn scan(text: &str) -> Scan {
                     continue;
                 }
             }
-        } else if is_blank(c) {
+        } else if blank_at(&t, i) {
             out.end_word();
         } else if c == '&' && (next == Some('>') || out.word.as_ref().is_some_and(|s| s.ends_with(['<', '>']))) {
             // `&>`, `2>&1` are redirections, not separators. `&>` ends the word before it.
@@ -622,7 +687,7 @@ pub(crate) fn scan(text: &str) -> Scan {
         i += 1;
     }
     out.end_word();
-    Scan { tokens: out.tokens, open, code: code_bodies }
+    Scan { tokens: out.tokens, open, unclosed, code: code_bodies }
 }
 
 #[cfg(test)]
@@ -656,6 +721,13 @@ mod tests {
         assert_eq!(words("echo $(a # it's )\nb) c"), ["echo", "$(a # it's )\nb)", "c"]);
         assert_eq!(words("echo $((1 << 2)); y"), ["echo", "$((1 << 2))", "<;>", "y"]);
         assert_eq!(words("echo ${#x}; echo $#; y"), ["echo", "${#x}", "<;>", "echo", "$#", "<;>", "y"]);
+        assert_eq!(words("echo $(case x in esac) c"), ["echo", "$(case x in esac)", "c"]);
+        assert_eq!(words("echo $(case x in (x) a;; case) b;; esac) c"), ["echo", "$(case x in (x) a;; case) b;; esac)", "c"]);
+        assert_eq!(words("echo $(for x in case; do a; done) c"), ["echo", "$(for x in case; do a; done)", "c"]);
+        assert_eq!(words("echo $((a '\"') ; b) c"), ["echo", "$((a '\"') ; b)", "c"]);
+        assert_eq!(words("echo $(a $(b)#c) d"), ["echo", "$(a $(b)#c)", "d"]);
+        assert_eq!(words("echo $(a \\ #c) d"), ["echo", "$(a \\ #c)", "d"]);
+        assert_eq!(words("echo $((a) # it's )\n) d"), ["echo", "$((a) # it's )\n)", "d"]);
     }
 
     #[test]
@@ -673,6 +745,32 @@ mod tests {
     }
 
     #[test]
+    fn only_a_space_a_tab_and_a_line_end_separate_words() {
+        assert_eq!(words("a \u{0B}# ; b"), ["a", "\u{0B}#", "<;>", "b"]);
+        assert_eq!(words("a \u{0C}# ; b"), ["a", "\u{0C}#", "<;>", "b"]);
+        assert_eq!(words("a \r# ; b"), ["a", "\r#", "<;>", "b"]);
+        assert_eq!(words("a b\r\nc\r"), ["a", "b", "<\n>", "c"]);
+    }
+
+    #[test]
+    fn escapes_of_a_dollar_string() {
+        let decoded = |text: &str| ansi_c(&text.chars().collect::<Vec<_>>(), 0).map(|(s, end)| (s.into_iter().collect::<String>(), end));
+        for (text, want, end) in [
+            ("\\c'; b", "\\c", 3),
+            ("\\ca'", "\u{1}", 4),
+            ("a\\'b'", "a'b", 5),
+            ("git\\0x'", "git", 7),
+            ("\\162\\x6d'", "rm", 9),
+            ("\\x{72}m'", "rm", 8),
+            ("\\562'", "r", 5),
+            ("\\u0072\\xzz'", "r\\xzz", 11),
+        ] {
+            assert_eq!(decoded(text), Some((want.to_string(), end)), "{text}");
+        }
+        assert_eq!(decoded("a\\'"), None);
+    }
+
+    #[test]
     fn heredocs() {
         for (head, behind) in [("cat << \"E F\"", "\nE\nE F\ny"), ("cat 0<<E", "\nit's\nE\ny"), ("cat <<$'E'", "\nit's\nE\ny"), ("cat <<\\E", "\nit's\nE\ny"), ("cat <<-E", "\n\tit's\n\tE\ny")] {
             assert_eq!(words(&format!("{head}{behind}")), ["cat", "<\n>", "y"], "{head}");
@@ -682,6 +780,14 @@ mod tests {
         for reader in ["cat <<E | sh", "ksh <<E", "su - x <<E", "sudo -i <<E"] {
             assert!(words(&format!("{reader}\nrm x\nE")).ends_with(&["rm", "x", "<\n>", "E"].map(String::from)), "{reader}");
         }
+        // The delimiter as bash reads it, and a line that goes on.
+        for (delimiter, end) in [(r#""a\$b""#, "a$b"), (r#""a\b""#, "a\\b"), (r"$'\x45'", "E"), (r"$'a\'b'", "a'b")] {
+            assert_eq!(words(&format!("cat <<{delimiter}\nit's\n{end}\ny")), ["cat", "<\n>", "y"], "{delimiter}");
+        }
+        assert_eq!(words("cat <<E\nit's\\\nE\nE\ny"), ["cat", "<\n>", "y"]);
+        assert_eq!(words("cat <<E\nx\\\\\nE\ny"), ["cat", "<\n>", "y"]);
+        assert_eq!(words("cat <<'E'\nx\\\nE\ny"), ["cat", "<\n>", "y"]);
+        assert_eq!(words("cat <<E\nE\r\nit's\nE\ny"), ["cat", "<\n>", "y"]);
         assert_eq!(words("cat <<E\ny"), ["cat", "<\n>", "y"], "without its end");
         assert_eq!(words("cat <<'E'\r\nit's\r\nE\r\ny\r\n"), ["cat", "<\n>", "y", "<\n>"]);
     }
@@ -704,6 +810,12 @@ mod tests {
         assert_eq!(bodies("cat <<'E'\r\n$(n)\r\nE\r\n$(y)\r\n"), ["y"]);
         assert_eq!(bodies("a <(b) $(c"), ["b", "c"]);
         assert_eq!(bodies("a # $(n)\n$(y)"), ["y"]);
+        // A `#` in the middle of a word.
+        assert_eq!(bodies("a $(b)#$(y)"), ["b", "y"]);
+        assert_eq!(bodies("a `b`#$(y)"), ["b", "y"]);
+        assert_eq!(bodies(r"a \ #$(y)"), ["y"]);
+        assert_eq!(bodies("(a)#$(n)"), Vec::<String>::new());
+        assert_eq!(bodies(r#"a "$(case x in esac)"; $(y)"#), ["case x in esac", "y"]);
     }
 
     /// Long and deeply nested texts: the work grows with the length, not faster.

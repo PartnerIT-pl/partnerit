@@ -87,51 +87,72 @@ pub fn js_basename(w: &str) -> &str {
 
 /// The text of a `$'…'` string that starts at `t[from]` (behind the opening quote), with its escapes decoded, and the index
 /// behind its closing quote; `None` when it has none.
+///
+/// As in bash, the end is looked for first: a backslash protects the character behind it and nothing more (`$'\c'` ends there),
+/// and only then are the escapes read. A NUL character ends the text.
 pub(crate) fn ansi_c(t: &[char], from: usize) -> Option<(Vec<char>, usize)> {
+    let mut close = from;
+    while *t.get(close)? != '\'' {
+        close += if t[close] == '\\' { 2 } else { 1 };
+    }
+    let t = &t[..close];
     let mut out = Vec::new();
     let mut i = from;
-    loop {
-        match *t.get(i)? {
-            '\'' => return Some((out, i + 1)),
-            '\\' => {
-                let c = *t.get(i + 1)?;
-                i += 2;
-                // Up to `most` digits of a character's number.
-                let number = |from: usize, radix: u32, most: usize| {
-                    let digits = t[from.min(t.len())..].iter().take(most).map_while(|c| c.to_digit(radix));
-                    digits.fold((0u32, from), |(value, end), d| (value.wrapping_mul(radix).wrapping_add(d), end + 1))
-                };
-                let (value, end) = match c {
-                    '0'..='7' => number(i - 1, 8, 3),
-                    'x' => number(i, 16, 2),
-                    'u' => number(i, 16, 4),
-                    'U' => number(i, 16, 8),
-                    'c' => (t.get(i).map_or(0, |c| *c as u32 & 0x1f), i + 1),
-                    _ => {
-                        match c {
-                            'a' => out.push('\u{07}'),
-                            'b' => out.push('\u{08}'),
-                            'e' | 'E' => out.push('\u{1B}'),
-                            'f' => out.push('\u{0C}'),
-                            'n' => out.push('\n'),
-                            'r' => out.push('\r'),
-                            't' => out.push('\t'),
-                            'v' => out.push('\u{0B}'),
-                            '\\' | '\'' | '"' | '?' => out.push(c),
-                            _ => out.extend(['\\', c]),
-                        }
-                        continue;
-                    }
-                };
-                out.extend(char::from_u32(value).filter(|c| *c != '\0'));
-                i = end;
-            }
-            c => {
-                out.push(c);
-                i += 1;
-            }
+    while i < close {
+        if t[i] != '\\' || i + 1 >= close {
+            out.push(t[i]);
+            i += 1;
+            continue;
         }
+        let c = t[i + 1];
+        i += 2;
+        // Up to `most` digits of a character's number.
+        let number = |from: usize, radix: u32, most: usize| {
+            let digits = t[from.min(t.len())..].iter().take(most).map_while(|c| c.to_digit(radix));
+            digits.fold((0u32, from), |(value, end), d| (value.wrapping_mul(radix).wrapping_add(d), end + 1))
+        };
+        let (value, end) = match c {
+            '0'..='7' => {
+                let (value, end) = number(i - 1, 8, 3);
+                (value & 0xFF, end)
+            }
+            // `\x{72}`
+            'x' if t.get(i) == Some(&'{') => {
+                let (value, end) = number(i + 1, 16, usize::MAX);
+                (value & 0xFF, end + usize::from(t.get(end) == Some(&'}')))
+            }
+            'x' | 'u' | 'U' => {
+                let (value, end) = number(i, 16, if c == 'x' { 2 } else if c == 'u' { 4 } else { 8 });
+                if end == i {
+                    out.extend(['\\', c]); // no number
+                    continue;
+                }
+                (value, end)
+            }
+            'c' if i < close => (t[i] as u32 & 0x1f, i + 1),
+            _ => {
+                match c {
+                    'a' => out.push('\u{07}'),
+                    'b' => out.push('\u{08}'),
+                    'e' | 'E' => out.push('\u{1B}'),
+                    'f' => out.push('\u{0C}'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'v' => out.push('\u{0B}'),
+                    '\\' | '\'' | '"' | '?' => out.push(c),
+                    _ => out.extend(['\\', c]),
+                }
+                continue;
+            }
+        };
+        if value == 0 {
+            break;
+        }
+        out.extend(char::from_u32(value));
+        i = end;
     }
+    Some((out, close + 1))
 }
 
 struct Pending {

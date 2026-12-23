@@ -314,7 +314,7 @@ mod tests {
     #[test]
     fn a_line_that_is_not_read_is_held() {
         let nested = (0..40).fold("ls".to_string(), |inner, _| format!("echo $({inner})"));
-        assert_eq!(risks(&nested), ["command nested too deep to read @"]);
+        assert_eq!(risks(&nested), ["command that cannot be read to its end @"]);
         let quoted = |n: usize| (0..n).fold("ls".to_string(), |inner, _| format!("sh -c '{}'", inner.replace('\'', "'\\''")));
         assert_eq!(risks(&quoted(3)), Vec::<String>::new());
         let started = std::time::Instant::now();

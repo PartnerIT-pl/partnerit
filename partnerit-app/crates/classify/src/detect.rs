@@ -57,6 +57,8 @@ pub enum Unseen {
     UnrecognisedOptions(String),
     /// Nesting deeper than the scanner follows, or more work than [`WORK_PER_CHARACTER`] allows.
     TooDeep,
+    /// A `$(…)` or `<(…)` without its end: which of the text it contains is not known.
+    Unclosed,
     /// `powershell -EncodedCommand` with text that does not decode (Base64 of UTF-16LE).
     EncodedCommand,
 }
@@ -147,7 +149,7 @@ pub(crate) fn detect_risks(line: &str, dialect: Dialect, matcher: &Matcher<'_>) 
     let mut ctx = Ctx::new(matcher, dialect == Dialect::Windows, line.len());
     ctx.risks = true;
     ctx.scan_text(line, &mut BTreeMap::new(), 0);
-    ctx.unseen.iter().any(|u| matches!(u, Unseen::TooDeep | Unseen::EncodedCommand))
+    ctx.unseen.iter().any(|u| matches!(u, Unseen::TooDeep | Unseen::Unclosed | Unseen::EncodedCommand))
 }
 
 /// Offers the simple command `words` (without its redirections and leading assignments) to `matcher` as [`detect_in`]
@@ -405,6 +407,9 @@ impl Ctx<'_> {
             self.scan_simple_command(&seg.words, vars, prev, depth);
             self.piped = piped;
             prev = seg.sep;
+        }
+        if read.unclosed && self.risks && !self.windows {
+            self.unseen.push(Unseen::Unclosed);
         }
         if let Some(rest) = read.open.filter(|_| self.risks) {
             self.scan_text(&rest, &mut vars.clone(), depth + 1);
