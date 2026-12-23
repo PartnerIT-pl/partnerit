@@ -1,9 +1,13 @@
-import { CLIENT_IP_HEADER } from '../../lib/constants'
+import { AUTH_MAX_BODY_BYTES, CLIENT_IP_HEADER } from '../../lib/constants'
+import { answerTooLarge, BodyTooLarge, readLimitedBody } from '../../lib/body-limit'
 import { finishDelegatedRedemption } from '../../lib/delegation-records'
 import { markDeviceSeen } from '../../lib/devices'
-import { carriesOauthQuery, forwardedCookies } from '../../lib/request-guard'
+import { carriesOauthQuery, forwardedCookies, tokenRequestFields } from '../../lib/request-guard'
 
 // Hands every /api/auth/* request to the authorization server.
+//
+// The body is read once, with a limit (AUTH_MAX_BODY_BYTES, refused with 413 before the first byte when the request declares more
+// and while reading when it does not), and the request that goes on to the library is built from what was read.
 //
 // The rate limiter keys on the client address, so this route always sets it: the socket address, or X-Forwarded-For
 // when TRUST_PROXY is on (the proxy must overwrite that header with the real client address; see README). A value
@@ -11,20 +15,8 @@ import { carriesOauthQuery, forwardedCookies } from '../../lib/request-guard'
 //
 // After a successful token request it also records the device: a new login binds the device to the user and sets
 // "first seen" (a device keeps the first user who signs in on it), a refresh moves "last seen". This runs here, around the library, so that it does not depend on
-// how the provider's endpoint hands back its response.
-async function tokenRequestFields(request: Request): Promise<{ clientId?: string; grant?: string }> {
-  const text = await request.clone().text()
-  try {
-    if (text.trimStart().startsWith('{')) {
-      const body = JSON.parse(text) as Record<string, unknown>
-      return { clientId: String(body.client_id ?? '') || undefined, grant: String(body.grant_type ?? '') || undefined }
-    }
-    const form = new URLSearchParams(text)
-    return { clientId: form.get('client_id') ?? undefined, grant: form.get('grant_type') ?? undefined }
-  } catch {
-    return {}
-  }
-}
+// how the provider's endpoint hands back its response. The fields are read as the library reads them (by the Content-Type), and a token
+// request of any other type is refused, so the record cannot be skipped by a body that is read one way here and another way there.
 
 /** The `sub` of the access token a token response carries (our own response, just issued; nothing is verified here). */
 async function subjectOfTokenResponse(response: Response): Promise<string | undefined> {
@@ -40,21 +32,40 @@ async function subjectOfTokenResponse(response: Response): Promise<string | unde
 
 export default defineEventHandler(async (event) => {
   const { auth, env, db } = await getApp()
-  const request = toWebRequest(event)
-  const url = new URL(request.url)
-  const headers = new Headers(request.headers)
+  const node = event.node
+  const method = event.method.toUpperCase()
+  const hasBody = method !== 'GET' && method !== 'HEAD'
+  let body: Buffer | undefined
+  if (hasBody) {
+    try {
+      body = await readLimitedBody(node.req, AUTH_MAX_BODY_BYTES)
+    } catch (error) {
+      if (!(error instanceof BodyTooLarge)) throw error
+      await answerTooLarge(node, { error: 'request_too_large', error_description: `a request is at most ${AUTH_MAX_BODY_BYTES} bytes` })
+      return
+    }
+  }
+  const headers = new Headers()
+  for (const [name, value] of Object.entries(node.req.headers)) {
+    if (value === undefined || name === 'content-length' || name === 'transfer-encoding') continue
+    for (const one of Array.isArray(value) ? value : [value]) headers.append(name, one)
+  }
   headers.delete(CLIENT_IP_HEADER)
   headers.set(CLIENT_IP_HEADER, getRequestIP(event, { xForwardedFor: env.trustProxy }) ?? 'unknown')
-  const isTokenRequest = request.method === 'POST' && url.pathname === '/api/auth/oauth2/token'
-  // Read what is needed from the body before the request is rebuilt: building the new request takes over the body.
-  const fields = isTokenRequest ? await tokenRequestFields(request) : {}
-  const authorizationLogin = request.method !== 'GET' && request.method !== 'HEAD' && carriesOauthQuery(await request.clone().text())
-  const cookie = forwardedCookies(request.headers.get('cookie'), { authorizationLogin })
+  const text = body ? body.toString('utf8') : ''
+  const isTokenRequest = method === 'POST' && getRequestURL(event).pathname === '/api/auth/oauth2/token'
+  const fields = isTokenRequest ? tokenRequestFields(headers.get('content-type'), text) : {}
+  if (!fields) {
+    setResponseStatus(event, 400)
+    return { error: 'invalid_request', error_description: 'a token request is application/x-www-form-urlencoded or JSON' }
+  }
+  const authorizationLogin = hasBody && carriesOauthQuery(text)
+  const cookie = forwardedCookies(headers.get('cookie'), { authorizationLogin })
   if (cookie) headers.set('cookie', cookie)
   else headers.delete('cookie')
 
   // The authorization endpoint's own rule (a fresh login for every request) is enforced by a hook in lib/auth.ts.
-  const forwarded = new Request(request, { headers })
+  const forwarded = new Request(getRequestURL(event), { method, headers, body: hasBody ? new Uint8Array(body ?? []) : undefined })
   const response = await auth.handler(forwarded)
   if (isTokenRequest && response.status === 200 && fields.clientId && (fields.grant === 'authorization_code' || fields.grant === 'refresh_token')) {
     const newLogin = fields.grant === 'authorization_code'

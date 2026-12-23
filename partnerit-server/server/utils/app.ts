@@ -4,7 +4,8 @@ import { createAuth, type Auth } from '../lib/auth'
 import { createDb, type Db } from '../lib/db'
 import { DEFAULT_DELEGATION_TICKET_MAX_AGE_SECONDS, DEFAULT_REFRESH_REUSE_SECONDS } from '../lib/constants'
 import { loadEnv, type Env } from '../lib/env'
-import { checkSchema, type SchemaState } from '../lib/schema-check'
+import { checkSchema } from '../lib/schema-check'
+import { databaseHealth, type DatabaseHealth } from '../lib/health'
 
 export interface App {
   env: Env
@@ -36,22 +37,13 @@ export function getApp(): Promise<App> {
   return starting
 }
 
-/** A read-only look at the database for the health route; builds nothing. */
-export async function inspectDatabase(): Promise<{ database: 'ok' | 'unreachable'; schema: 'current' | 'missing' | 'older' | 'newer' | 'unknown' }> {
+/** A read-only look at the database for the health route; builds nothing (server/lib/health.ts: one small pool, a short memory). */
+export async function inspectDatabase(): Promise<DatabaseHealth> {
   let env: Env
   try {
     env = loadEnv(!import.meta.dev)
   } catch {
     return { database: 'unreachable', schema: 'unknown' }
   }
-  const { db, pool } = createDb(env.databaseUrl)
-  try {
-    const state: SchemaState = await checkSchema(db, journal.entries)
-    if (state.ok) return { database: 'ok', schema: 'current' }
-    if (state.reason.includes('cannot be queried')) return { database: 'unreachable', schema: 'unknown' }
-    const schema = state.reason.includes('no schema') ? 'missing' : state.reason.includes('older') ? 'older' : 'newer'
-    return { database: 'ok', schema }
-  } finally {
-    await pool.end().catch(() => {})
-  }
+  return databaseHealth(env.databaseUrl, journal.entries)
 }

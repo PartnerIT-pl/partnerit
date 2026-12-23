@@ -1,4 +1,5 @@
 import { BadRequest, lookup, parseLookup } from '../../../lib/registry'
+import { answerTooLarge, BodyTooLarge, readLimitedBody } from '../../../lib/body-limit'
 
 const MAX_BODY = 64 * 1024
 
@@ -16,12 +17,18 @@ const MAX_BODY = 64 * 1024
 export default defineEventHandler(async (event) => {
   const who = await requireDevice(event)
   if ('answer' in who) return who.answer
-  if (Number(getRequestHeader(event, 'content-length') ?? 0) > MAX_BODY) return reply(event, 413, { error: 'request_too_large', message: `a lookup is at most ${MAX_BODY} bytes` })
+  // The limit holds while the body is read, so a request with no Content-Length (chunked) is cut off too.
+  let raw: Buffer
+  try {
+    raw = await readLimitedBody(event.node.req, MAX_BODY)
+  } catch (error) {
+    if (!(error instanceof BodyTooLarge)) throw error
+    await answerTooLarge(event.node, { error: 'request_too_large', message: `a lookup is at most ${MAX_BODY} bytes` })
+    return
+  }
   let body: unknown
   try {
-    const raw = await readRawBody(event, 'utf8')
-    if ((raw ?? '').length > MAX_BODY) return reply(event, 413, { error: 'request_too_large', message: `a lookup is at most ${MAX_BODY} bytes` })
-    body = JSON.parse(raw ?? '')
+    body = JSON.parse(raw.toString('utf8'))
   } catch {
     return reply(event, 400, { error: 'invalid_json', message: 'the body is not valid JSON' })
   }

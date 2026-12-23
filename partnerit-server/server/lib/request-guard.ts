@@ -68,3 +68,29 @@ export function carriesOauthQuery(text: string): boolean {
   for (const [name] of new URLSearchParams(text)) if (name.trim() === KEY) return true
   return false
 }
+
+/**
+ * The `client_id` and `grant_type` of a token request, read as the authorization server reads the body: by the Content-Type,
+ * JSON or an urlencoded form, and the last of a repeated field winning. Undefined for any other Content-Type (a token
+ * request is one of the two; the route refuses the rest), so that what the route records is never read differently from
+ * what the library acts on.
+ */
+export function tokenRequestFields(contentType: string | null | undefined, text: string): { clientId?: string; grant?: string } | undefined {
+  const type = (contentType ?? '').toLowerCase()
+  const field = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
+  if (/^application\/([a-z0-9.+-]*\+)?json/.test(type)) {
+    try {
+      const body = JSON.parse(text) as unknown
+      const object = typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : {}
+      return { clientId: field(object.client_id), grant: field(object.grant_type) }
+    } catch {
+      return {}
+    }
+  }
+  if (type.includes('application/x-www-form-urlencoded')) {
+    const last: Record<string, string> = {}
+    for (const [name, value] of new URLSearchParams(text)) last[name] = value
+    return { clientId: field(last.client_id), grant: field(last.grant_type) }
+  }
+  return undefined
+}

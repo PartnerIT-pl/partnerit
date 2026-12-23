@@ -50,6 +50,9 @@ export const MAX_WORKSPACE_CHAIN = 64
 export const SYNC_STREAMS = ['audit', 'beads', 'incidents', 'kb', 'registry'] as const
 export type SyncStream = (typeof SYNC_STREAMS)[number]
 
+/** The most a request to /api/auth/* may carry: logins, token requests and the like are a few kilobytes. Checked before the body is read. */
+export const AUTH_MAX_BODY_BYTES = 64 * 1024
+
 /** Limits of POST /api/sync/batch. The request size is enforced while the body is read. */
 export const SYNC_MAX_ITEMS_PER_BATCH = 500
 export const SYNC_MAX_ITEM_BYTES = 256 * 1024
