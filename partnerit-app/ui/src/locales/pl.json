@@ -614,7 +614,8 @@
       "codex": "Codex CLI",
       "opencode": "OpenCode",
       "pi": "Pi",
-      "grok": "Grok Build"
+      "grok": "Grok Build",
+      "antigravity": "Antigravity CLI"
     },
     "start": {
       "entry": "Uruchom agenta",
@@ -647,6 +648,7 @@
       "notGuardedShort": "niechroniony",
       "noHooks": "Hooki agenta nie zgłosiły się do aplikacji.",
       "noTools": "Agent nie połączył się z narzędziami aplikacji.",
+      "noPrompts": "Twoje prompty nie są sprawdzane, więc aplikacja przerywa odpowiedzi agenta. Uruchom go ponownie.",
       "waiting": "Czeka na Twoją pierwszą wiadomość. {cli} zgłasza się do aplikacji dopiero po jej wysłaniu i wtedy sprawdzimy ochronę.",
       "waitingBadge": "Czeka na Twoją pierwszą wiadomość",
       "guardedBadge": "Chroniony",
@@ -711,7 +713,8 @@
       "variable": "zmienna {name}",
       "provider": "dostawca {name}",
       "custom_model": "model z własnym kluczem",
-      "account": "konto"
+      "account": "konto",
+      "gateway": "brama firmowa"
     },
     "refusal": {
       "codexKeyring": "Codex przechowuje logowanie w systemowym pęku kluczy, do którego uruchomiony agent nie ma dostępu, więc agenta nie uruchomiono.",
@@ -739,6 +742,34 @@
       "grokWhy": {
         "notRun": "nie udało się uruchomić {command}: {detail}",
         "noHooks": "{command} nie podał listy hooków",
+        "noVersion": "{command} nie podał wersji"
+      },
+      "antigravityWindows": "PartnerIT nie uruchamia Antigravity CLI w systemie Windows. Hooki ochronne aplikacji tam nie działają, więc nic nie sprawdzałoby, co robi agent.",
+      "antigravityWindowsFix": "Uruchom go na rdzeniu działającym w systemie Linux lub macOS albo uruchom innego agenta.",
+      "antigravityAdc": "Antigravity CLI zalogowałby się domyślnymi poświadczeniami Google Cloud. Przy takim logowaniu hooki ochronne aplikacji mogą nie działać, więc agenta nie uruchomiono.",
+      "antigravityAdcFix": "Usuń zmienną {variable} ze środowiska rdzenia PartnerIT, zaloguj się na komputerze rdzenia poleceniem {command} i uruchom PartnerIT ponownie.",
+      "antigravityMcpTaken": "Inny serwer MCP o nazwie {name} zająłby w Antigravity CLI miejsce serwera aplikacji, więc agenta nie uruchomiono.",
+      "antigravityMcpTakenFix": "Zmień nazwę tego serwera albo usuń go w swojej konfiguracji Antigravity CLI ({directory}), a potem uruchom agenta ponownie.",
+      "antigravityMcpTakenFixProject": "Zmień nazwę tego serwera albo usuń go w konfiguracji projektu, a potem uruchom agenta ponownie.",
+      "antigravityPlugin": "Projekt zawiera wtyczkę, którą Antigravity CLI wczytałby bez pytania. PartnerIT nie może jej wyłączyć, gdy agent działa bez ekranu interaktywnego, więc agenta nie uruchomiono.",
+      "antigravityPluginFix": "Usuń wtyczkę {path} albo uruchom agenta z ekranem interaktywnym.",
+      "antigravityUnread": "Nie udało się odczytać pliku projektu, więc PartnerIT nie wie, co Antigravity CLI wczytałby z niego bez pytania. Agenta nie uruchomiono.",
+      "antigravityUnreadFix": "Popraw lub usuń {path} albo uruchom agenta z ekranem interaktywnym.",
+      "antigravityHooksOff": "Hooki ochronne aplikacji są w Antigravity CLI wyłączone, więc agent nie byłby chroniony i nie został uruchomiony.",
+      "antigravityHooksOffFix": "Wyłącza je plik {path}. Uruchom agenta ponownie, a jeśli znów się nie uruchomi, sprawdź ten plik.",
+      "antigravityHooks": "Antigravity CLI nie wymienia hooków ochronnych aplikacji w postaci zapisanej przez PartnerIT, więc agent nie byłby chroniony i nie został uruchomiony.",
+      "antigravityHooksFix": "Hooki mogła wyłączyć Twoja organizacja albo ta wersja Antigravity CLI odczytuje je inaczej niż wersja znana PartnerIT ({version}). Porównaj ją poleceniem {command} na komputerze rdzenia.",
+      "antigravityPrompts": "Antigravity CLI nie wymienia wtyczki aplikacji, która sprawdza Twoje prompty. Hasło wpisane w prompcie trafiłoby do modelu, więc agenta nie uruchomiono.",
+      "antigravityPromptsFix": "Wtyczki mogła wyłączyć Twoja organizacja ({setting}). Zapytaj administratora albo uruchom innego agenta.",
+      "antigravityLaterGroup": "Inna grupa hooków działałaby po hookach ochronnych aplikacji i mogłaby zmienić polecenie już po sprawdzeniu, więc agenta nie uruchomiono.",
+      "antigravityLaterGroupFix": "Zmień nazwę tej grupy albo usuń ją w {path}, a potem uruchom agenta ponownie.",
+      "antigravityVersion": "Antigravity CLI {version} jest za stary: PartnerIT wymaga wersji {needed} lub nowszej, więc agenta nie uruchomiono.",
+      "antigravityVersionFix": "Zaktualizuj go na komputerze rdzenia poleceniem {command} i uruchom agenta ponownie.",
+      "antigravityCheck": "PartnerIT nie mógł sprawdzić, czy Antigravity CLI uruchomi hooki ochronne ({why}), więc agenta nie uruchomiono.",
+      "antigravityCheckFix": "Sprawdź na komputerze rdzenia, czy Antigravity CLI działa ({command}; wersja {needed} lub nowsza) i czy jest zalogowany ({login}), a potem uruchom agenta ponownie.",
+      "antigravityWhy": {
+        "notRun": "nie udało się uruchomić {command}: {detail}",
+        "noList": "{command} nie podał listy",
         "noVersion": "{command} nie podał wersji"
       }
     },
@@ -769,6 +800,15 @@
       "grokTrust": "Grok Build może zapytać, czy ufasz temu folderowi, bo projekt wnosi: {brings}. Odpowiedź „Yes” włączy także te rzeczy.",
       "grokUntrusted": "W swoim własnym Grok Build nie zaufałeś temu folderowi, więc zapyta ponownie. Bez odpowiedzi „Yes” agent się nie uruchomi.",
       "grokOtherBuild": "To inna kompilacja Grok Build niż ta, z którą testowano PartnerIT ({command} nie podaje {mark}), więc jej narzędzie monitor jest wyłączone.",
+      "antigravityVersion": "To Antigravity CLI {version}, a PartnerIT testowano z wersją {known}. Inna wersja może inaczej potraktować hook ochronny, który zawiedzie, więc obserwuj, co robi agent.",
+      "antigravitySettingsUnread": "Nie udało się odczytać Twojego pliku ustawień Antigravity CLI {path}, więc Twoje reguły zezwalające i tryb uprawnień nie działają w tym uruchomieniu.",
+      "antigravityAllowRules": "Twoje reguły zezwalające na polecenia powłoki nie działają w tym uruchomieniu, więc Antigravity CLI pyta o polecenia, o które wcześniej nie pytał.",
+      "antigravityTrust": "Antigravity CLI zapyta, czy ufasz temu folderowi, bo projekt zawiera pliki dla niego: {files}. Odpowiedź „Yes” włączy także to, co wnosi projekt.",
+      "antigravityUnread": "PartnerIT nie mógł odczytać {files}, więc nie wie, jakie hooki, wtyczki, agentów lub serwery MCP wczytuje stamtąd Antigravity CLI.",
+      "antigravityUnhooked": "Agent wybrany w Antigravity CLI z jednego z tych plików działa bez hooków ochronnych aplikacji: {files}.",
+      "antigravityGroupClash": "Projekt definiuje grupę hooków o tej samej nazwie co Twoja grupa {name}; w tym uruchomieniu obie są wyłączone.",
+      "antigravityForeignHook": "O wywołaniach narzędzi decyduje też hook spoza PartnerIT: {files}. Gdy zatwierdzi polecenie, Antigravity CLI o nie nie zapyta, a jeśli hook ochronny zawiedzie, nic innego tego polecenia nie zatrzyma.",
+      "antigravityRules": "Reguły spoza Twojego pliku ustawień zezwalają w Antigravity CLI na polecenia powłoki (wymienia je {command}), więc jeśli hook ochronny zawiedzie, własne pytanie tego narzędzia nie zatrzyma polecenia.",
       "noDisplay": "Nie można pokazywać programów z interfejsem graficznym: {detail}",
       "opencodeDenyPolicy": "Plik konfiguracji OpenCode projektu {path} ma regułę, która zabrania {action} dla {resource}, a to wyłączyłoby strażnika aplikacji. To uruchomienie nie wczytuje konfiguracji OpenCode projektu, więc pomija też jego AGENTS.md, umiejętności, agentów i polecenia."
     },
@@ -1196,6 +1236,7 @@
       "opencode_tool": "narzędzie OpenCode",
       "pi_tool": "narzędzie Pi",
       "grok_tool": "narzędzie Grok Build",
+      "antigravity_tool": "narzędzie Antigravity CLI",
       "user_prompt": "prompt użytkownika",
       "audit_field": "tekst do dziennika"
     },

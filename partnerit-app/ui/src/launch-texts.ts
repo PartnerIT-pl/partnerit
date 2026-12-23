@@ -12,6 +12,9 @@ type T = (key: string, named?: Record<string, unknown>) => string
 /** The captured parts shown as code; every other capture is put in as words. */
 const LITERALS = new Set(['path', 'name', 'action', 'resource', 'view', 'command', 'mark'])
 
+/** Files one after another in a text, "/a/b.json, /c/d.json": each is shown as code of its own. */
+const FILES_BETWEEN = /, (?=\/)/
+
 /**
  * What a project brings that Grok Build turns on only in a trusted folder: each reason of the warning `grokTrust` and its
  * entry (`agent.grokBrings.*`). All but the first are followed by the file, "hooks (/path)".
@@ -59,11 +62,21 @@ const WARNINGS: [RegExp, string][] = [
   [/^the project brings (?<brings>.*), so Grok Build may ask whether you trust the folder; its answer "Yes" also turns on what the project brings$/s, 'grokTrust'],
   [/^you did not trust this folder in your own Grok Build, so it asks you again; without "Yes" the agent does not start$/s, 'grokUntrusted'],
   [/^this Grok Build is another build than the one PartnerIT was tested with \(`(?<command>grok --version)` does not say "(?<mark>\[unified\])"\); its monitor tool is turned off$/s, 'grokOtherBuild'],
+  // Antigravity CLI (crates/agents/src/antigravity.rs). A clash of the project's MCP server with the user's own has Copilot's words above.
+  [/^this is Antigravity CLI (?<version>\S+), and PartnerIT was tested with (?<known>[\d., ]+); a version may treat a guard hook that fails in another way, so watch what the agent does$/s, 'antigravityVersion'],
+  [/^your Antigravity CLI settings file (?<path>.+) could not be read, so your allow rules and your permission mode do not apply in this launch$/s, 'antigravitySettingsUnread'],
+  [/^your allow rules for shell commands do not apply in this launch, so Antigravity CLI asks about commands that it did not ask about before$/s, 'antigravityAllowRules'],
+  [/^the project brings files for Antigravity CLI \((?<files>.*)\), so it asks whether you trust the folder; its answer "Yes" also turns on what the project brings$/s, 'antigravityTrust'],
+  [/^PartnerIT could not read (?<files>.+), so it does not know which hooks, plugins, agents or MCP servers Antigravity CLI loads from there$/s, 'antigravityUnread'],
+  [/^an agent that you choose in Antigravity CLI from one of these files runs without the application's guard hooks \((?<files>.*)\)$/s, 'antigravityUnhooked'],
+  [/^the project defines a hook group named like your own group (?<name>.+); both are turned off in this launch$/s, 'antigravityGroupClash'],
+  [/^a hook that is not PartnerIT's also decides about tool calls \((?<files>.*)\); when it approves commands, Antigravity CLI does not ask you about them, and nothing else stops a command if a guard hook fails$/s, 'antigravityForeignHook'],
+  [/^Antigravity CLI has rules outside your settings file that allow shell commands \(`(?<command>\/permissions)` lists them\), so its own question does not stop a command if a guard hook fails$/s, 'antigravityRules'],
   // Every CLI: no display for programs with a window (crates/services/src/display.rs `GraphicalEnv::warning`)
   [/^programs with a graphical interface cannot be shown: (?<detail>.*)$/s, 'noDisplay'],
 ]
 
-/** The refusals of a launch (`agent_start_failed`'s `detail`), crates/agents/src/codex.rs and grok.rs. */
+/** The refusals of a launch (`agent_start_failed`'s `detail`), crates/agents/src/codex.rs, grok.rs and antigravity.rs. */
 const REFUSALS: [RegExp, string][] = [
   [/^your Codex login is kept in the system keyring \(cli_auth_credentials_store\), which a launch cannot reach/s, 'codexKeyring'],
   [/^Codex would not run the application's guard hooks \((?<problems>.*?)\), and it skips such hooks without a word.*?\(Codex CLI (?<version>[^)]+)\);.*?turns it off\.(?: Codex said: (?<notes>.*))?$/s, 'codexHooks'],
@@ -73,6 +86,17 @@ const REFUSALS: [RegExp, string][] = [
   [/^Grok Build does not list the application's MCP server/s, 'grokNoTools'],
   [/^Grok Build would not run the application's guard hooks \((?<problems>.*?)\), so the agent would not be guarded.*\(grok (?<version>[^)]+)\)$/s, 'grokHooks'],
   [/^the launch was refused because PartnerIT could not check that Grok Build will run its guard hooks: (?<why>.*)\. Check that Grok Build is installed and works \(`grok --version`; (?<needed>\S+) or newer\)/s, 'grokCheck'],
+  [/^Antigravity CLI cannot be started by PartnerIT on Windows/s, 'antigravityWindows'],
+  [/^the variable (?<variable>AGY_ADC_AUTH) makes Antigravity CLI log in with Google Cloud default credentials.*log in with `(?<command>agy login)`/s, 'antigravityAdc'],
+  [/^your own Antigravity CLI configuration \((?<place>[^)]+)\) defines an MCP server named (?<name>\S+), which would take the place/s, 'antigravityMcpTaken'],
+  [/^the project defines an MCP server named (?<name>\S+), which would take the place/s, 'antigravityMcpTaken'],
+  [/^the project brings a plugin \((?<path>.+)\), which Antigravity CLI would load without asking/s, 'antigravityPlugin'],
+  [/^the project's file (?<path>.+) could not be read, so PartnerIT does not know what Antigravity CLI would load/s, 'antigravityUnread'],
+  [/^the application's guard hooks are switched off in (?<path>.+), so the agent would not be guarded; the launch was refused/s, 'antigravityHooksOff'],
+  [/^Antigravity CLI does not list the application's guard hooks as PartnerIT wrote them/s, 'antigravityHooks'],
+  [/^Antigravity CLI does not list the application's plugin that checks your prompts.*\(`(?<setting>pluginsDisabled)`\)$/s, 'antigravityPrompts'],
+  [/^a hook group in (?<path>.+) runs after the application's guard hooks and could change a command after the check/s, 'antigravityLaterGroup'],
+  [/^the launch was refused because PartnerIT could not check that Antigravity CLI will run its guard hooks: (?<why>.*)\. Check that Antigravity CLI is installed, works and is logged in \(`agy --version`, (?<needed>\S+) or newer; `agy login --status`\)/s, 'antigravityCheck'],
 ]
 
 /** Why Grok Build could not be asked about itself (the `why` of `grokCheck`). The first two have a refusal of their own. */
@@ -82,6 +106,15 @@ const GROK_WHYS: [RegExp, string][] = [
   [/^`(?<command>grok [^`]+)` could not be run \((?<detail>.*)\)$/s, 'notRun'],
   [/^`(?<command>grok [^`]+)` gave no list of hooks$/s, 'noHooks'],
   [/^`(?<command>grok [^`]+)` gave no version$/s, 'noVersion'],
+]
+
+/** Why Antigravity CLI could not be asked about itself (the `why` of `antigravityCheck`). The first two have a refusal of their own. */
+const ANTIGRAVITY_WHYS: [RegExp, string][] = [
+  [/^this is Antigravity CLI (?<version>\S+), and PartnerIT needs (?<needed>\S+) or newer$/s, 'version'],
+  [/^the working directory (?<directory>.+) does not exist$/s, 'directory'],
+  [/^`(?<command>agy [^`]+)` could not be run \((?<detail>.*)\)$/s, 'notRun'],
+  [/^`(?<command>agy [^`]+)` gave no list$/s, 'noList'],
+  [/^`(?<command>agy [^`]+)` gave no version$/s, 'noVersion'],
 ]
 
 /** The detail of a missing Grok Build when only the older Cursor CLI is there (`CURSOR_AGENT_ONLY`, crates/agents/src/cli_state.rs). */
@@ -103,6 +136,9 @@ export const refusalKey = (detail: string): string | null => match(REFUSALS, det
 
 /** Which of the known reasons a `grokCheck` refusal gives, or null. */
 export const grokWhyKey = (detail: string): string | null => match(GROK_WHYS, match(REFUSALS, detail)?.groups.why ?? '')?.key ?? null
+
+/** Which of the known reasons an `antigravityCheck` refusal gives, or null. */
+export const antigravityWhyKey = (detail: string): string | null => match(ANTIGRAVITY_WHYS, match(REFUSALS, detail)?.groups.why ?? '')?.key ?? null
 
 /** The older Cursor CLI and the command that replaces it with Grok Build, from the detail of a missing CLI; null for any other. */
 export const cursorOnly = (detail: string | null | undefined): { old: string; command: string } | null => {
@@ -144,11 +180,16 @@ export function warningParts(t: T, text: string): CodePart[] {
   const { literals, named } = split(m.groups)
   // The reasons are sentences' parts of their own, with paths in them: they take the place of one literal.
   if (m.key === 'grokTrust') return codeParts(t, 'agent.warning.grokTrust', { brings: '' }).flatMap((p) => (p.code ? brings(t, named.brings) : [p]))
-  return codeParts(t, `agent.warning.${m.key}`, literals, named)
+  const parts = codeParts(t, `agent.warning.${m.key}`, named.files === undefined ? literals : { ...literals, files: named.files }, named)
+  if (named.files === undefined) return parts
+  return parts.flatMap((p) => (p.code && p.text === named.files ? named.files.split(FILES_BETWEEN).flatMap((f, i) => (i ? [{ text: ', ' }, { text: f, code: true }] : [{ text: f, code: true }])) : [p]))
 }
 
 /** The grok the checks of the application were made with, where the refusal does not name it (`MIN_VERSION`, grok.rs). */
 export const GROK_KNOWN = '2.0.25'
+
+/** The version of Antigravity CLI that the application was tested with, where the refusal does not name it (`TESTED_VERSIONS`, antigravity.rs). */
+export const ANTIGRAVITY_KNOWN = '1.6.3'
 
 /** A place the backend names is a file's path, or words of its own ("its managed settings", "another configuration"). */
 const isPath = (place: string): boolean => /^(?:[/~\\]|[A-Za-z]:)/.test(place)
@@ -191,6 +232,34 @@ export function refusalTexts(t: T, detail: string): { text: string; fix: CodePar
       return {
         text: t('agent.refusal.grokCheck', { why: why ? t(`agent.refusal.grokWhy.${why.key}`, why.groups) : g.why }),
         fix: codeParts(t, 'agent.refusal.grokCheckFix', { command: 'grok --version' }, { needed: g.needed }),
+      }
+    }
+    case 'antigravityWindows':
+      return { text: t('agent.refusal.antigravityWindows'), fix: codeParts(t, 'agent.refusal.antigravityWindowsFix', {}) }
+    case 'antigravityAdc':
+      return { text: t('agent.refusal.antigravityAdc'), fix: codeParts(t, 'agent.refusal.antigravityAdcFix', { variable: g.variable, command: g.command }) }
+    case 'antigravityMcpTaken':
+      return {
+        text: t('agent.refusal.antigravityMcpTaken', { name: g.name }),
+        fix: g.place ? codeParts(t, 'agent.refusal.antigravityMcpTakenFix', { directory: g.place }) : codeParts(t, 'agent.refusal.antigravityMcpTakenFixProject', {}),
+      }
+    case 'antigravityPlugin':
+    case 'antigravityUnread':
+    case 'antigravityHooksOff':
+    case 'antigravityLaterGroup':
+      return { text: t(`agent.refusal.${m.key}`), fix: codeParts(t, `agent.refusal.${m.key}Fix`, { path: g.path }) }
+    case 'antigravityHooks':
+      return { text: t('agent.refusal.antigravityHooks'), fix: codeParts(t, 'agent.refusal.antigravityHooksFix', { command: 'agy --version' }, { version: ANTIGRAVITY_KNOWN }) }
+    case 'antigravityPrompts':
+      return { text: t('agent.refusal.antigravityPrompts'), fix: codeParts(t, 'agent.refusal.antigravityPromptsFix', { setting: g.setting }) }
+    case 'antigravityCheck': {
+      const why = match(ANTIGRAVITY_WHYS, g.why)
+      if (why?.key === 'version') return { text: t('agent.refusal.antigravityVersion', why.groups), fix: codeParts(t, 'agent.refusal.antigravityVersionFix', { command: 'agy update' }) }
+      // The sentence names no CLI, so it is the one of Grok Build.
+      if (why?.key === 'directory') return { text: t('agent.refusal.grokDirectory', why.groups), fix: codeParts(t, 'agent.refusal.grokDirectoryFix', {}) }
+      return {
+        text: t('agent.refusal.antigravityCheck', { why: why ? t(`agent.refusal.antigravityWhy.${why.key}`, why.groups) : g.why }),
+        fix: codeParts(t, 'agent.refusal.antigravityCheckFix', { command: 'agy --version', login: 'agy login --status' }, { needed: g.needed }),
       }
     }
     default:

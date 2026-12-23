@@ -614,7 +614,8 @@
       "codex": "Codex CLI",
       "opencode": "OpenCode",
       "pi": "Pi",
-      "grok": "Grok Build"
+      "grok": "Grok Build",
+      "antigravity": "Antigravity CLI"
     },
     "start": {
       "entry": "Start agent",
@@ -647,6 +648,7 @@
       "notGuardedShort": "not guarded",
       "noHooks": "The agent's hooks did not report to the application.",
       "noTools": "The agent did not connect to the application's tools.",
+      "noPrompts": "Your prompts are not checked, so the application stops the agent's replies. Start the agent again.",
       "waiting": "Waiting for your first message. {cli} reports to the application only once you send it, so the guard is checked then.",
       "waitingBadge": "Waiting for your first message",
       "guardedBadge": "Guarded",
@@ -711,7 +713,8 @@
       "variable": "variable {name}",
       "provider": "provider {name}",
       "custom_model": "a model with its own key",
-      "account": "account"
+      "account": "account",
+      "gateway": "company gateway"
     },
     "refusal": {
       "codexKeyring": "Codex keeps its login in the system keyring, which a launch cannot reach, so the agent was not started.",
@@ -739,6 +742,34 @@
       "grokWhy": {
         "notRun": "{command} could not be run: {detail}",
         "noHooks": "{command} gave no list of hooks",
+        "noVersion": "{command} gave no version"
+      },
+      "antigravityWindows": "PartnerIT does not start Antigravity CLI on Windows. The application's guard hooks do not work there, so nothing would check what the agent does.",
+      "antigravityWindowsFix": "Start it on a core that runs on Linux or macOS, or start another agent.",
+      "antigravityAdc": "Antigravity CLI would log in with Google Cloud default credentials. The application's guard hooks may not run with that login, so the agent was not started.",
+      "antigravityAdcFix": "Remove the variable {variable} from the environment of the PartnerIT core, log in with {command} on the core's computer, and start PartnerIT again.",
+      "antigravityMcpTaken": "Another MCP server named {name} would take the place of the application's own server in Antigravity CLI, so the agent was not started.",
+      "antigravityMcpTakenFix": "Rename or remove that server in your own Antigravity CLI configuration ({directory}), then start the agent again.",
+      "antigravityMcpTakenFixProject": "Rename or remove that server in the project's configuration, then start the agent again.",
+      "antigravityPlugin": "The project brings a plugin that Antigravity CLI would load without asking you. PartnerIT cannot turn it off for an agent that runs without its interactive screen, so the agent was not started.",
+      "antigravityPluginFix": "Remove the plugin {path}, or start the agent with its interactive screen.",
+      "antigravityUnread": "A file of the project could not be read, so PartnerIT does not know what Antigravity CLI would load from it without asking you. The agent was not started.",
+      "antigravityUnreadFix": "Correct or remove {path}, or start the agent with its interactive screen.",
+      "antigravityHooksOff": "The application's guard hooks are turned off in Antigravity CLI, so the agent would not be guarded and was not started.",
+      "antigravityHooksOffFix": "They are turned off in {path}. Start the agent again; if it is refused again, check that file.",
+      "antigravityHooks": "Antigravity CLI does not list the application's guard hooks as PartnerIT wrote them, so the agent would not be guarded and was not started.",
+      "antigravityHooksFix": "Your organisation may have turned hooks off, or this Antigravity CLI may read them differently from the version PartnerIT knows ({version}). Compare it with {command} on the core's computer.",
+      "antigravityPrompts": "Antigravity CLI does not list the application's plugin that checks your prompts. A password in a prompt would reach the model, so the agent was not started.",
+      "antigravityPromptsFix": "Your organisation may have turned plugins off ({setting}). Ask your administrator, or start another agent.",
+      "antigravityLaterGroup": "Another hook group would run after the application's guard hooks and could change a command after the check, so the agent was not started.",
+      "antigravityLaterGroupFix": "Rename or remove that group in {path}, then start the agent again.",
+      "antigravityVersion": "Antigravity CLI {version} is too old: PartnerIT needs {needed} or newer, so the agent was not started.",
+      "antigravityVersionFix": "Update it on the core's computer with {command}, then start the agent again.",
+      "antigravityCheck": "PartnerIT could not check that Antigravity CLI will run its guard hooks ({why}), so the agent was not started.",
+      "antigravityCheckFix": "Check on the core's computer that Antigravity CLI works ({command}; {needed} or newer) and is logged in ({login}), then start the agent again.",
+      "antigravityWhy": {
+        "notRun": "{command} could not be run: {detail}",
+        "noList": "{command} gave no list",
         "noVersion": "{command} gave no version"
       }
     },
@@ -769,6 +800,15 @@
       "grokTrust": "Grok Build may ask whether you trust the folder, because the project brings: {brings}. Your answer “Yes” turns these on too.",
       "grokUntrusted": "You did not trust this folder in your own Grok Build, so it asks you again. Without “Yes” the agent does not start.",
       "grokOtherBuild": "This Grok Build is not the build PartnerIT was tested with ({command} does not say {mark}), so its monitor tool is turned off.",
+      "antigravityVersion": "This is Antigravity CLI {version}, and PartnerIT was tested with {known}. Another version may treat a failing guard hook differently, so watch what the agent does.",
+      "antigravitySettingsUnread": "Your Antigravity CLI settings file {path} could not be read, so your allow rules and your permission mode do not apply in this launch.",
+      "antigravityAllowRules": "Your allow rules for shell commands do not apply in this launch, so Antigravity CLI asks about commands it did not ask about before.",
+      "antigravityTrust": "Antigravity CLI asks whether you trust the folder, because the project brings files for it: {files}. Your answer “Yes” also turns on what the project brings.",
+      "antigravityUnread": "PartnerIT could not read {files}, so it does not know which hooks, plugins, agents or MCP servers Antigravity CLI loads from there.",
+      "antigravityUnhooked": "An agent that you choose in Antigravity CLI from one of these files runs without the application's guard hooks: {files}.",
+      "antigravityGroupClash": "The project defines a hook group with the name of your own group {name}; both are turned off in this launch.",
+      "antigravityForeignHook": "A hook that is not PartnerIT's also decides about tool calls: {files}. When it approves a command, Antigravity CLI does not ask you about it, and nothing else stops the command if a guard hook fails.",
+      "antigravityRules": "Rules outside your settings file allow shell commands in Antigravity CLI ({command} lists them), so its own question does not stop a command if a guard hook fails.",
       "noDisplay": "Programs with a graphical interface cannot be shown: {detail}",
       "opencodeDenyPolicy": "The project's OpenCode configuration file {path} has a policy that denies {action} for {resource}, which would switch off the application's guard. This launch does not load the project's OpenCode configuration, so its AGENTS.md, skills, agents and commands are left out too."
     },
@@ -1196,6 +1236,7 @@
       "opencode_tool": "tool of OpenCode",
       "pi_tool": "tool of Pi",
       "grok_tool": "tool of Grok Build",
+      "antigravity_tool": "tool of Antigravity CLI",
       "user_prompt": "prompt of the user",
       "audit_field": "text for the log"
     },

@@ -41,6 +41,8 @@ const missing = computed(() => {
   const why = []
   if (!a.hooks) why.push(t('agent.guard.noHooks'))
   if (!a.tools) why.push(t('agent.guard.noTools'))
+  // Without any hook the first reason says it; this one is for hooks that report while the one for prompts does not.
+  if (a.hooks && a.prompts === false) why.push(t('agent.guard.noPrompts'))
   return why.join(' ')
 })
 // An interactive Copilot CLI launch before the user's first prompt (job-ir5): the guard cannot be known yet, so the bar
@@ -70,7 +72,7 @@ const problem = computed(() => (session.state.problem ? errorText(t, te, session
 // The question of ssh that this tab's session caused, when it is the one shown (ssh-questions.ts): over the terminal.
 const asked = computed(() => (currentTab.value === props.tab ? currentQuestion.value : null))
 // An agent launch the core refused for its CLI: what to do on the core's computer, under the refusal. A refusal of the
-// launch's preparation that the page knows (launch-texts.ts: Codex's keyring login, the guard hooks of Codex and Grok Build) says itself
+// launch's preparation that the page knows (launch-texts.ts: Codex's keyring login, the guard hooks of Codex, Grok Build and Antigravity CLI) says itself
 // in the place of the generic error, with what to do under it.
 const refusal = computed(() => {
   const e = session.state.status === 'error' ? session.state.error : null

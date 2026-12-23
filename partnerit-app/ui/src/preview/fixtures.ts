@@ -68,12 +68,18 @@ export function appState(screen: AppState['screen'], extra: Partial<AppState> = 
 }
 
 export const agents: AgentView[] = [
-  { terminal: 'term-agent-1', conversation: 'conv-demo-0001', cli: 'claude', directory: '~/projects/demo-site', current_directory: '~/projects/demo-site', guard: 'guarded', waiting_for_prompt: false, hooks: true, tools: true, ended: false, used: ['tmux_ssh_connect', 'tmux_ssh_run'], launch_warnings: [] },
-  { terminal: 'term-agent-2', conversation: 'conv-demo-0002', cli: 'copilot', directory: '~/projects/demo-infra', current_directory: '~/projects/demo-infra', guard: 'not_guarded', waiting_for_prompt: false, hooks: false, tools: true, ended: false, used: [], launch_warnings: [] },
+  { terminal: 'term-agent-1', conversation: 'conv-demo-0001', cli: 'claude', directory: '~/projects/demo-site', current_directory: '~/projects/demo-site', guard: 'guarded', waiting_for_prompt: false, hooks: true, tools: true, prompts: true, ended: false, used: ['tmux_ssh_connect', 'tmux_ssh_run'], launch_warnings: [] },
+  { terminal: 'term-agent-2', conversation: 'conv-demo-0002', cli: 'copilot', directory: '~/projects/demo-infra', current_directory: '~/projects/demo-infra', guard: 'not_guarded', waiting_for_prompt: false, hooks: false, tools: true, prompts: true, ended: false, used: [], launch_warnings: [] },
 ]
 
 /** An interactive Copilot CLI launch before the user's first prompt (job-ir5): the guard check has not started. */
 export const waitingCopilot: Partial<AgentView> = { guard: 'checking', waiting_for_prompt: true, hooks: false, tools: true }
+
+/** The same for Antigravity CLI: none of its signals comes before the first prompt, and its prompts have a hook of their own. */
+export const waitingAntigravity: Partial<AgentView> = { guard: 'checking', waiting_for_prompt: true, hooks: false, tools: false, prompts: false }
+
+/** Antigravity CLI without the plugin that checks its prompts: the other hooks and the tools report, and it is not guarded. */
+export const uncheckedPrompts: Partial<AgentView> = { guard: 'not_guarded', waiting_for_prompt: false, hooks: true, tools: true, prompts: false }
 
 /** What a launch's preparation reported and went on despite (job-3o6): English texts with paths, as the backend sends. */
 export const LAUNCH_WARNINGS = [
@@ -1020,10 +1026,11 @@ export const CURSOR_AGENT_ONLY = 'only the older Cursor CLI (cursor-agent) is in
 
 /**
  * The agent CLIs of the core in use (`agent_clis`, crates/services/src/agents.rs), in the core's order. `clis=ok`
- * (default): all six logged in, each by another method; `mixed`: Claude Code logged in, Copilot CLI, Pi and Grok Build not logged
+ * (default): all seven logged in, each by another method; `mixed`: Claude Code logged in, Copilot CLI, Pi and Grok Build not logged
  * in, Codex CLI logged in by a variable, OpenCode without a provider (free models only); `missing`: Claude Code found
  * only outside the core's search path, Copilot CLI, Codex CLI and Pi not installed, of
- * Grok Build only the older `cursor-agent`; `grok`: Grok Build not logged in; `unknown`: Claude Code's state
+ * Grok Build only the older `cursor-agent`; `grok`: Grok Build not logged in; `antigravity`: Antigravity CLI not logged in (`missing`:
+ * not installed; `mixed`: through a company gateway); `unknown`: Claude Code's state
  * could not be read; `pi`: Pi not logged in, chosen in the start dialog; `opencode`: OpenCode without a provider,
  * chosen in the start dialog.
  */
@@ -1052,6 +1059,10 @@ export function agentClis(kind: string | null): AgentCliState[] {
     cli: 'grok', name: 'Grok Build', command: 'grok', installed: true, program: '/home/operator/.local/bin/grok', outside_path: null,
     login: 'logged_in', method: 'grok.com', detail: null, login_command: 'grok login --device-auth',
   }
+  const antigravity: AgentCliState = {
+    cli: 'antigravity', name: 'Antigravity CLI', command: 'agy', installed: true, program: '/home/operator/.local/bin/agy', outside_path: null,
+    login: 'logged_in', method: 'account', detail: null, login_command: 'agy login',
+  }
   const freeOnly: Partial<AgentCliState> = { login: 'not_logged_in', method: null, detail: 'free models only' }
   const gone: Partial<AgentCliState> = { installed: false, program: null, login: null, method: null }
   if (kind === 'mixed')
@@ -1062,6 +1073,7 @@ export function agentClis(kind: string | null): AgentCliState[] {
       { ...opencode, ...freeOnly },
       { ...pi, login: 'not_logged_in', method: null },
       { ...grok, login: 'not_logged_in', method: null },
+      { ...antigravity, method: 'gateway' },
     ]
   if (kind === 'missing')
     return [
@@ -1071,12 +1083,14 @@ export function agentClis(kind: string | null): AgentCliState[] {
       { ...opencode, method: 'OPENROUTER_API_KEY' },
       { ...pi, ...gone },
       { ...grok, ...gone, detail: CURSOR_AGENT_ONLY },
+      { ...antigravity, ...gone },
     ]
-  if (kind === 'grok') return [claude, copilot, codex, opencode, pi, { ...grok, login: 'not_logged_in', method: null }]
-  if (kind === 'unknown') return [{ ...claude, login: 'unknown', method: null, detail: 'the configuration could not be read' }, copilot, codex, opencode, pi, grok]
-  if (kind === 'pi') return [claude, copilot, codex, opencode, { ...pi, login: 'not_logged_in', method: null }, grok]
-  if (kind === 'opencode') return [claude, copilot, codex, { ...opencode, ...freeOnly }, pi, grok]
-  return [claude, copilot, { ...codex, method: 'api_key' }, opencode, { ...pi, method: 'oauth' }, { ...grok, method: 'custom_model' }]
+  if (kind === 'grok') return [claude, copilot, codex, opencode, pi, { ...grok, login: 'not_logged_in', method: null }, antigravity]
+  if (kind === 'antigravity') return [claude, copilot, codex, opencode, pi, grok, { ...antigravity, login: 'not_logged_in', method: null }]
+  if (kind === 'unknown') return [{ ...claude, login: 'unknown', method: null, detail: 'the configuration could not be read' }, copilot, codex, opencode, pi, grok, antigravity]
+  if (kind === 'pi') return [claude, copilot, codex, opencode, { ...pi, login: 'not_logged_in', method: null }, grok, antigravity]
+  if (kind === 'opencode') return [claude, copilot, codex, { ...opencode, ...freeOnly }, pi, grok, antigravity]
+  return [claude, copilot, { ...codex, method: 'api_key' }, opencode, { ...pi, method: 'oauth' }, { ...grok, method: 'custom_model' }, { ...antigravity, method: 'GEMINI_API_KEY' }]
 }
 
 /** The refusals of a Codex CLI launch (`agenterror=keyring|codexhooks|codexcheck`), as crates/agents/src/codex.rs words them. */
@@ -1107,7 +1121,33 @@ export const GROK_REFUSALS: Record<string, string> = {
   grokcheck: GROK_UNCHECKED('`grok inspect` could not be run (no answer in 10 s)'),
 }
 
-/** Launch warnings of the CLIs added in job-oltp and job-zbln (`agent=newwarnings`, on the third tab), as the backend words them. */
+const ANTIGRAVITY_UNCHECKED = (why: string) =>
+  `the launch was refused because PartnerIT could not check that Antigravity CLI will run its guard hooks: ${why}. Check that Antigravity CLI is installed, works and is logged in (\`agy --version\`, 1.6.3 or newer; \`agy login --status\`), then start the agent again.`
+
+/** The refusals of an Antigravity CLI launch (`agenterror=agy…` with agentcli=antigravity), as crates/agents/src/antigravity.rs words them. */
+export const ANTIGRAVITY_REFUSALS: Record<string, string> = {
+  agywindows:
+    'Antigravity CLI cannot be started by PartnerIT on Windows: its guard hooks need `sh`, and without them nothing would check what the agent does; the launch was refused. Start it on a core that runs on Linux or macOS, or start another agent',
+  agyadc:
+    'the variable AGY_ADC_AUTH makes Antigravity CLI log in with Google Cloud default credentials, and its guard hooks may not run then, so the agent might not be guarded; the launch was refused. Remove the variable, log in with `agy login` and start PartnerIT again',
+  agymcp:
+    "your own Antigravity CLI configuration (~/.gemini) defines an MCP server named partnerit, which would take the place of the application's own server of that name; the launch was refused. Rename or remove that server",
+  agymcpproject:
+    "the project defines an MCP server named partnerit, which would take the place of the application's own server of that name; the launch was refused. Rename or remove that server",
+  agyoff:
+    "the application's guard hooks are switched off in /home/fake-user/.gemini/config/hooks.json, so the agent would not be guarded; the launch was refused. Start the agent again, and look at that file when it is refused again",
+  agyhooks:
+    "Antigravity CLI does not list the application's guard hooks as PartnerIT wrote them, so the agent would not be guarded; the launch was refused. Its hooks may be switched off by your organisation, or this agy may read them differently from the versions that PartnerIT knows",
+  agyprompts:
+    "Antigravity CLI does not list the application's plugin that checks your prompts, so a password in a prompt would reach the model; the launch was refused. Plugins may be switched off by your organisation (`pluginsDisabled`)",
+  agylater:
+    "a hook group in /home/fake-user/projects/demo-infra/.agents/hooks.json runs after the application's guard hooks and could change a command after the check; the launch was refused. Rename or remove that group",
+  agyversion: ANTIGRAVITY_UNCHECKED('this is Antigravity CLI 1.5.30, and PartnerIT needs 1.6.3 or newer'),
+  agydirectory: ANTIGRAVITY_UNCHECKED('the working directory /srv/gone does not exist'),
+  agycheck: ANTIGRAVITY_UNCHECKED('`agy /hooks` could not be run (no answer in 10 s)'),
+}
+
+/** Launch warnings of the CLIs added in job-oltp, job-zbln and job-d4c0 (`agent=newwarnings`, on the third tab), as the backend words them. */
 export const NEW_CLI_WARNINGS: Record<string, string[]> = {
   codex: [
     'your Codex MCP server named partnerit is replaced in this launch by the application\'s own server of that name',
@@ -1125,6 +1165,14 @@ export const NEW_CLI_WARNINGS: Record<string, string[]> = {
     "the project brings hooks or language servers of its own, variables for the agent's shell commands (/home/fake-user/projects/demo-infra/.envrc), rules that let tools run without a question (/home/fake-user/projects/demo-infra/.claude/settings.json), so Grok Build may ask whether you trust the folder; its answer \"Yes\" also turns on what the project brings",
     'an MCP server of yours that needs a login in the browser asks for it again in this launch, also when you are logged in to it in your own Grok Build, and the login lasts for this launch only (issues-demo, wiki-demo)',
     'this Grok Build is another build than the one PartnerIT was tested with (`grok --version` does not say "[unified]"); its monitor tool is turned off',
+  ],
+  antigravity: [
+    'this is Antigravity CLI 1.6.4, and PartnerIT was tested with 1.6.3; a version may treat a guard hook that fails in another way, so watch what the agent does',
+    'your allow rules for shell commands do not apply in this launch, so Antigravity CLI asks about commands that it did not ask about before',
+    'the project brings files for Antigravity CLI (/home/fake-user/projects/demo-infra/.agents/agents/deploy.md, /home/fake-user/projects/demo-infra/.agents/hooks.json), so it asks whether you trust the folder; its answer "Yes" also turns on what the project brings',
+    "an agent that you choose in Antigravity CLI from one of these files runs without the application's guard hooks (/home/fake-user/projects/demo-infra/.agents/agents/deploy.md)",
+    "a hook that is not PartnerIT's also decides about tool calls (/home/fake-user/.gemini/config/hooks.json); when it approves commands, Antigravity CLI does not ask you about them, and nothing else stops a command if a guard hook fails",
+    'Antigravity CLI has rules outside your settings file that allow shell commands (`/permissions` lists them), so its own question does not stop a command if a guard hook fails',
   ],
 }
 

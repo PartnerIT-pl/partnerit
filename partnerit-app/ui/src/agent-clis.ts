@@ -27,7 +27,7 @@ export async function readAgentClis(): Promise<void> {
 }
 
 /** The CLIs the window can start, in the core's order (`CliKind::ALL`, crates/mcp/src/launch.rs). */
-export const AGENT_CLIS: readonly AgentCli[] = ['claude', 'copilot', 'codex', 'opencode', 'pi', 'grok']
+export const AGENT_CLIS: readonly AgentCli[] = ['claude', 'copilot', 'codex', 'opencode', 'pi', 'grok', 'antigravity']
 
 /**
  * The CLI and directory last chosen in the Start agent dialog. A start that the core accepted is kept by the window for its
@@ -132,7 +132,7 @@ export function cliTone(c: AgentCliState): 'success' | 'warning' | 'neutral' {
 }
 
 /** The login methods the core names in words (`method`, crates/agents/src/cli_state.rs); others are shown as sent. */
-const METHODS = new Set(['chatgpt', 'api_key', 'access_token', 'oauth', 'stored_login', 'credential', 'environment', 'custom_model', 'account'])
+const METHODS = new Set(['chatgpt', 'api_key', 'access_token', 'oauth', 'stored_login', 'credential', 'environment', 'custom_model', 'account', 'gateway'])
 
 /**
  * How a logged-in CLI is logged in, as parts: a known method in words, the name of a login variable as code (Codex's

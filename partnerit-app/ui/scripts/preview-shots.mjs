@@ -1140,6 +1140,14 @@ const VIEWS = [
   ['grok-refused-version', 'tab=3&agentcli=grok&agenterror=grokversion'],
   ['grok-refused-policy', 'tab=3&agentcli=grok&agenterror=grokpolicy'],
   ['grok-refused-mcp', 'tab=3&agentcli=grok&agenterror=grokmcp'],
+  // Antigravity CLI (job-d4c0): chosen in the start dialog and not logged in, waiting for the first prompt, not guarded because its
+  // prompts are not checked, its launch warnings, and refusals of its launch.
+  ['agy-start-login', 'dialog=agent&clis=antigravity'],
+  ['agy-waiting', 'tab=3&agentcli=antigravity&agent=waiting'],
+  ['agy-noprompts', 'tab=3&agentcli=antigravity&agent=noprompts'],
+  ['agy-warnings', 'tab=3&agentcli=antigravity&agent=newwarnings,waiting'],
+  ['agy-refused-windows', 'tab=3&agentcli=antigravity&agenterror=agywindows'],
+  ['agy-refused-check', 'tab=3&agentcli=antigravity&agenterror=agycheck'],
   // A core over SSH (9.7): ssh's questions on the starting screen, over the registration and over the workspace; its
   // notice in the three places a link is made; the link's failures; the settings' row of a core that forwards.
   ['sshlink-hostkey', 'screen=starting&cores=ssh&dialog=link-hostkey'],
@@ -1417,7 +1425,7 @@ const MIDDLE = /^(iss|ws)-/
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
+const CRAMPED = new Set(['agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const BAR = /^(start|bar-|sessions-control)/
@@ -1558,7 +1566,11 @@ if (!args.includes('--no-shots')) {
         await evaluate(`document.querySelector('[data-testid=agent-cli-grok]')?.click()`)
         await sleep(200)
       }
-      if (view === 'agent-warnings-open' || view === 'clis5-warnings-codex' || view === 'grok-warnings') {
+      if (view === 'agy-start-login') {
+        await evaluate(`document.querySelector('[data-testid=agent-cli-antigravity]')?.click()`)
+        await sleep(200)
+      }
+      if (view === 'agent-warnings-open' || view === 'agy-warnings' || view === 'clis5-warnings-codex' || view === 'grok-warnings') {
         await evaluate(`document.querySelector('[role=tabpanel]:not([style*="display: none"]) [data-testid=agent-warnings-toggle]')?.click()`)
         await sleep(200)
       }
@@ -2276,7 +2288,8 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=agent-directory-hint]')?.dataset.default === 'exists'`)
     const hint = await evaluate(`document.querySelector('[data-testid=agent-directory-hint]').textContent`)
     ok(hint.includes('/home/admin/PartnerIT') && (await evaluate(`document.activeElement.getAttribute('aria-describedby')`)) === 'agent-directory-hint', 'the hint under it names the folder on the core, and describes the field', hint)
-    ok((await evaluate(`document.querySelectorAll('[data-testid=agent-start] .agent-cli .cli-mark[aria-hidden=true]').length`)) === 5, 'each CLI has its mark, hidden from assistive technology', 'marks missing')
+    const [clis, marks] = await evaluate(`['.agent-cli', '.agent-cli .cli-mark[aria-hidden=true]'].map((s) => document.querySelectorAll('[data-testid=agent-start] ' + s).length)`)
+    ok(clis > 0 && marks === clis, 'each CLI has its mark, hidden from assistive technology', `${marks} marks of ${clis} CLIs`)
     await key('Escape')
     await sleep(200)
     ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=agent-start]'))`)), 'Escape closes the dialog', 'still open')
@@ -3135,6 +3148,53 @@ async function keyChecks(mode, extra) {
         ['grokcheck', 'grok inspect could not be run: no answer', 'nie udało się uruchomić grok inspect: no answer'],
       ]) {
         await open(`tab=3&agentcli=grok&agenterror=${error}&lang=${lang}${extra}`)
+        await sleep(150)
+        const said = await evaluate(`document.querySelector('[role=tabpanel]:not([style*="display: none"])')?.textContent ?? ''`)
+        ok(said.includes(say(en, pl)) && !/the launch was refused/.test(said), `${lang}: the refusal ${error} is in the window's words`, said.slice(0, 400))
+      }
+    }
+  })
+
+  // Antigravity CLI among the agents (job-d4c0): offered with its state, not guarded for a reason that is said, and its warnings and
+  // refusals in the window's words.
+  await group(mode, 'Antigravity CLI among the agents', async (ok) => {
+    const text = (id) => evaluate(`document.querySelector('[role=tabpanel]:not([style*="display: none"]) [data-testid=${id}], dialog [data-testid=${id}]')?.textContent.trim() ?? ''`)
+    for (const lang of ['en', 'pl']) {
+      const say = (en, pl) => (lang === 'pl' ? pl : en)
+      await open(`dialog=agent&clis=antigravity&lang=${lang}${extra}`)
+      await evaluate(`document.querySelector('[data-testid=agent-cli-antigravity]')?.click()`)
+      await sleep(150)
+      const refused = await text('agent-cli-refusal')
+      ok(refused.includes('Antigravity CLI') && refused.includes('agy login'), `${lang}: Antigravity CLI can be chosen, and its login command is named`, refused)
+      await open(`tab=3&agentcli=antigravity&agent=waiting&lang=${lang}${extra}`)
+      const waits = await text('agent-guard')
+      ok(waits.includes(say('Waiting for your first message. Antigravity CLI', 'Czeka na Twoją pierwszą wiadomość. Antigravity CLI')), `${lang}: before the first prompt the bar says that the agent waits for it`, waits)
+      await open(`tab=3&agentcli=antigravity&agent=noprompts&lang=${lang}${extra}`)
+      const open_ = await text('agent-guard')
+      ok(open_.includes(say('Your prompts are not checked', 'Twoje prompty nie są sprawdzane')) && !open_.includes(say('hooks did not report', 'Hooki agenta')), `${lang}: "not guarded" says that the prompts are not checked, and only that`, open_)
+      await open(`tab=3&agentcli=antigravity&lang=${lang}${extra}`)
+      const hookless = await text('agent-guard')
+      ok(hookless.includes(say('hooks did not report', 'Hooki agenta')) && !hookless.includes(say('Your prompts are not checked', 'Twoje prompty nie są sprawdzane')), `${lang}: without any hook the bar gives that reason alone`, hookless)
+      await open(`tab=3&agentcli=antigravity&agent=newwarnings&lang=${lang}${extra}`)
+      await evaluate(`document.querySelector('[role=tabpanel]:not([style*="display: none"]) [data-testid=agent-warnings-toggle]')?.click()`)
+      await sleep(200)
+      const warned = await text('agent-warnings')
+      const files = await evaluate(`[...document.querySelectorAll('[role=tabpanel]:not([style*="display: none"]) [data-testid=agent-warning] code')].filter((c) => c.textContent.startsWith('/home/')).map((c) => c.textContent)`)
+      ok(files.length === 4 && files.every((f) => !f.includes(', ')) && !/its answer|treat a guard hook that fails/.test(warned), `${lang}: the warnings are in the window's words, each file as code of its own`, `${files.join(' | ')} ${warned}`)
+      for (const [error, en, pl] of [
+        ['agywindows', 'does not start Antigravity CLI on Windows', 'nie uruchamia Antigravity CLI w systemie Windows'],
+        ['agyadc', 'Remove the variable AGY_ADC_AUTH', 'Usuń zmienną AGY_ADC_AUTH'],
+        ['agymcp', 'your own Antigravity CLI configuration (~/.gemini)', 'swojej konfiguracji Antigravity CLI (~/.gemini)'],
+        ['agymcpproject', "in the project's configuration", 'w konfiguracji projektu'],
+        ['agyoff', 'turned off in /home/fake-user/.gemini/config/hooks.json', 'plik /home/fake-user/.gemini/config/hooks.json'],
+        ['agyhooks', 'the version PartnerIT knows (1.6.3)', 'wersja znana PartnerIT (1.6.3)'],
+        ['agyprompts', '(pluginsDisabled)', '(pluginsDisabled)'],
+        ['agylater', 'that group in /home/fake-user/projects/demo-infra/.agents/hooks.json', 'usuń ją w /home/fake-user/projects/demo-infra/.agents/hooks.json'],
+        ['agyversion', 'Antigravity CLI 1.5.30 is too old', 'Antigravity CLI 1.5.30 jest za stary'],
+        ['agydirectory', 'directory /srv/gone does not exist on', 'nie ma katalogu roboczego /srv/gone'],
+        ['agycheck', 'agy /hooks could not be run: no answer', 'nie udało się uruchomić agy /hooks: no answer'],
+      ]) {
+        await open(`tab=3&agentcli=antigravity&agenterror=${error}&lang=${lang}${extra}`)
         await sleep(150)
         const said = await evaluate(`document.querySelector('[role=tabpanel]:not([style*="display: none"])')?.textContent ?? ''`)
         ok(said.includes(say(en, pl)) && !/the launch was refused/.test(said), `${lang}: the refusal ${error} is in the window's words`, said.slice(0, 400))

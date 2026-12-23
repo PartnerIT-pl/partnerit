@@ -12,7 +12,7 @@
 //   problem=<code>        with screen=login: Log in is refused with this error (`errors.<code>`, e.g. login_view_failed)
 //   login=through         the cores' own logins (cores.rs `login`): the core in use signed in through another core,
 //                         one other core signed in, the rest in need of a new login (with cores=many or remote)
-//   clis=ok|mixed|missing|unknown|pi|opencode|grok|fail  the agent CLIs of the core in use (fixtures.ts `agentClis`); fail: no answer
+//   clis=ok|mixed|missing|unknown|pi|opencode|grok|antigravity|fail  the agent CLIs of the core in use (fixtures.ts `agentClis`); fail: no answer
 //   mode=server|standalone the work mode in force (default server); standalone has no account and no synchronisation
 //   pinned=1              the environment variable PARTNERIT_WORK_MODE sets the mode: the settings show it read-only
 //   pinned=core           the local PartnerIT core's configuration locks the mode (source `core`): read-only too
@@ -67,7 +67,7 @@
 //   tabset=shell,claude,claude-long,copilot,view,web  exactly these tabs, in this order, in place of the four the workspace opens
 //                         with (claude-long, web: with a long name); a kind may come more than once
 //   tab=last              the tab opened last is shown (with tabs=mixed: the view of ai-127-0-0-1-vnc-5902)
-//   agentcli=codex|opencode|pi|grok  the third tab (tab=3, Copilot CLI by default) is an agent of that CLI; the agenterror=
+//   agentcli=codex|opencode|pi|grok|antigravity  the third tab (tab=3, Copilot CLI by default) is an agent of that CLI; the agenterror=
 //                         and agent= cases below that name the Copilot tab apply to it, and its incident (the
 //                         unchecked output) names that CLI's route
 //   agenterror=keyring|codexhooks|codexcheck  the third tab is refused by Codex's preparation: the login is in the
@@ -75,8 +75,11 @@
 //   agenterror=grokpolicy|grokpolicyserver|grokmcp|grokhooks|grokversion|grokdirectory|grokcheck  the third tab is refused by
 //                         Grok Build's preparation (agentcli=grok; fixtures.ts GROK_REFUSALS); cursor: Grok Build is missing and
 //                         only the older cursor-agent is there
-//   agent=newwarnings     the agent of the third tab was launched with two warnings of its CLI's preparation (with
-//                         agentcli=codex|opencode|pi|grok)
+//   agenterror=agywindows|agyadc|agymcp|agymcpproject|agyoff|agyhooks|agyprompts|agylater|agyversion|agydirectory|agycheck  the
+//                         third tab is refused by Antigravity CLI's preparation (agentcli=antigravity; fixtures.ts ANTIGRAVITY_REFUSALS)
+//   agent=noprompts       the agent of the third tab is not guarded because its prompts are not checked (agentcli=antigravity)
+//   agent=newwarnings     the agent of the third tab was launched with the warnings of its CLI's preparation (with
+//                         agentcli=codex|opencode|pi|grok|antigravity)
 //   agenterror=1          the Copilot tab (tab=3) fails to start with a long error
 //   agenterror=notloggedin|missing|outside  the Copilot tab (tab=3) is refused: its CLI is not logged in on the core,
 //                         not installed, or found only outside the core's search path
@@ -433,7 +436,7 @@ let rdpPrompts: RdpQuestion[] = dialog?.startsWith('rdp-') && F.rdpQuestions[dia
 let linkPrompts: SshLinkQuestion[] = dialog?.startsWith('link-') && F.linkQuestions[dialog.slice(5)] ? [F.linkQuestions[dialog.slice(5)]] : []
 let vncPrompts: VncQuestion[] =dialog?.startsWith('vnc-') && F.vncQuestions[dialog.slice(4)] ? [F.vncQuestions[dialog.slice(4)]] : []
 /** The CLI of the third tab (`agentcli=`). */
-const thirdCli: AgentCli = (['codex', 'opencode', 'pi', 'grok'] as const).find((c) => c === q.get('agentcli')) ?? 'copilot'
+const thirdCli: AgentCli = (['codex', 'opencode', 'pi', 'grok', 'antigravity'] as const).find((c) => c === q.get('agentcli')) ?? 'copilot'
 /** Decided once: the core holds the original text no more, also after the decision is taken back. */
 const decidedOnce = new Set<string>()
 let incidents: Incident[] = empty
@@ -447,11 +450,12 @@ const agentParam = new Set((q.get('agent') ?? '').split(','))
 let agents: AgentView[] = empty
   ? []
   : F.agents.map((a) => {
-      if (a.cli === 'copilot' && thirdCli !== 'copilot') a = { ...a, cli: thirdCli }
+      if (a.cli === 'copilot' && thirdCli !== 'copilot') a = { ...a, cli: thirdCli, prompts: thirdCli !== 'antigravity' }
       if (a.terminal === 'term-agent-2' && agentParam.has('newwarnings')) a = { ...a, launch_warnings: [...(F.NEW_CLI_WARNINGS[thirdCli] ?? [])] }
       if (a.cli === 'claude' && q.get('cd') === '1') a = { ...a, current_directory: F.MOVED_DIRECTORY }
       if (a.cli === 'claude' && agentParam.has('warnings')) a = { ...a, launch_warnings: [...F.LAUNCH_WARNINGS] }
-      if (a.terminal === 'term-agent-2' && agentParam.has('waiting')) a = { ...a, ...F.waitingCopilot }
+      if (a.terminal === 'term-agent-2' && agentParam.has('waiting')) a = { ...a, ...(thirdCli === 'antigravity' ? F.waitingAntigravity : F.waitingCopilot) }
+      if (a.terminal === 'term-agent-2' && agentParam.has('noprompts')) a = { ...a, ...F.uncheckedPrompts }
       return a
     })
 // tabset=…,claude-long: an agent whose directory has a long name, which is its tab's title.
@@ -1092,6 +1096,7 @@ mockIPC(
         if (third && err === '1') throw { code: 'agent_start_failed', data: { detail: F.AGENT_START_ERROR } }
         if (third && F.CODEX_REFUSALS[err]) throw { code: 'agent_start_failed', data: { detail: F.CODEX_REFUSALS[err] } }
         if (third && F.GROK_REFUSALS[err]) throw { code: 'agent_start_failed', data: { detail: F.GROK_REFUSALS[err] } }
+        if (third && F.ANTIGRAVITY_REFUSALS[err]) throw { code: 'agent_start_failed', data: { detail: F.ANTIGRAVITY_REFUSALS[err] } }
         if (third && err === 'notloggedin')
           throw { code: 'agent_cli_not_logged_in', data: { name: state.name, command: state.command, login_command: state.login_command } }
         if (third && (err === 'missing' || err === 'outside' || err === 'cursor'))

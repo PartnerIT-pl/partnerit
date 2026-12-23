@@ -530,6 +530,7 @@
     "opencode_tool": "Tool of OpenCode",
     "pi_tool": "Tool of Pi",
     "grok_tool": "Tool of Grok Build",
+    "antigravity_tool": "Tool of Antigravity CLI",
     "agent_tool": "Tool of the agent",
     "user_prompt": "Prompt of the user"
   },

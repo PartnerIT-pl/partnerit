@@ -1,10 +1,11 @@
 // The mark of each agent CLI, shown next to the CLI's name wherever the window offers or names one (the Start agent
 // dialog, an agent's tab, the dialogs that pick an agent). Decorative: the name is always there as text.
-// The files are their sources' own, except the neutral letter for Grok Build (src/assets/cli-icons/NOTICE), inserted as markup rather than as images: the
+// The files are their sources' own, except the neutral letters for Grok Build and Antigravity CLI (src/assets/cli-icons/NOTICE), inserted as markup rather than as images: the
 // window's policy allows images from the page itself only, Vite would inline small files as data: addresses, and the
-// Codex mark and ours for Grok Build are drawn in currentColor, which only markup in the page can follow. scripts/check-cli-marks.mjs holds the
+// Codex mark and our two letters are drawn in currentColor, which only markup in the page can follow. scripts/check-cli-marks.mjs holds the
 // files to shapes and fill colours in every build.
 import { ref } from 'vue'
+import antigravity from './assets/cli-icons/antigravity.svg?raw'
 import claude from './assets/cli-icons/claude.svg?raw'
 import codex from './assets/cli-icons/codex.svg?raw'
 import copilot from './assets/cli-icons/copilot.svg?raw'
@@ -27,6 +28,7 @@ const MARKS: Record<AgentCli, { light: string; dark: string }> = {
   opencode: { light: markup(opencodeLight), dark: markup(opencode) },
   pi: { light: markup(pi), dark: markup(pi) },
   grok: { light: markup(grok), dark: markup(grok) },
+  antigravity: { light: markup(antigravity), dark: markup(antigravity) },
 }
 
 /**

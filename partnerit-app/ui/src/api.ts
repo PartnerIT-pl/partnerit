@@ -761,7 +761,7 @@ export interface EndedHoldView {
 /** `data` of the error `approval_ended`: a decision came too late, and this is how the hold had ended. */
 export type ApprovalEndedData = Pick<EndedHoldView, 'state' | 'reason' | 'ended_ms'>
 
-export type AgentCli = 'claude' | 'copilot' | 'codex' | 'opencode' | 'pi' | 'grok'
+export type AgentCli = 'claude' | 'copilot' | 'codex' | 'opencode' | 'pi' | 'grok' | 'antigravity'
 
 export interface AgentDefaultDirectory {
   /** The shared `PartnerIT` folder in the home of the core's account, in the core's own notation (`/` or `\\`). */
@@ -829,6 +829,11 @@ export interface AgentView {
   hooks: boolean
   /** The application's MCP server was initialised with this launch's token. */
   tools: boolean
+  /**
+   * The user's prompts are checked. False only for Antigravity CLI, whose prompt hook is a plugin of its own, until that hook
+   * has reported: without it the launch is not guarded and the application stops the agent's turns. Absent from an older core.
+   */
+  prompts?: boolean
   /** An ended launch leaves the list; true only in a view taken while it ends. */
   ended: boolean
   /** The application's tools this launch called. */

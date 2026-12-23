@@ -1,10 +1,10 @@
 // Reads the English texts an agent launch's preparation sends (the launch warnings, the refusals of Codex's keyring
-// login and guard hooks, and those of Grok Build with their reasons) from the Rust sources, fills in their variable parts, and checks that the page knows each one
+// login and guard hooks, and those of Grok Build and Antigravity CLI with their reasons) from the Rust sources, fills in their variable parts, and checks that the page knows each one
 // (src/launch-texts.ts) and has its catalogue entry. The same for the doubts about the cluster of a held command
 // (src/cluster-doubts.ts). A backend text changed without the page would otherwise fall back
 // to English unnoticed. Needs a Node that runs TypeScript files (Node 22.18 or later).
 import { readFileSync } from 'node:fs'
-import { cursorOnly, GROK_KNOWN, grokBringsKey, grokWhyKey, refusalKey, refusalTexts, warningKey, warningParts } from '../src/launch-texts.ts'
+import { ANTIGRAVITY_KNOWN, antigravityWhyKey, cursorOnly, GROK_KNOWN, grokBringsKey, grokWhyKey, refusalKey, refusalTexts, warningKey, warningParts } from '../src/launch-texts.ts'
 import { doubtKey } from '../src/cluster-doubts.ts'
 
 const crates = new URL('../../crates/', import.meta.url)
@@ -39,7 +39,7 @@ function filled(format, rest = '') {
     .replace(/\u0001/g, '{')
     .replace(/\u0002/g, '}')
 }
-const SAMPLE = { name: 'partnerit', MCP_SERVER_NAME: 'partnerit', why: 'Permission denied (os error 13)', action: 'plugin.use', resource: 'mcp:demo', e: 'no display: the display server is not running' }
+const SAMPLE = { name: 'partnerit', MCP_SERVER_NAME: 'partnerit', why: 'Permission denied (os error 13)', action: 'plugin.use', resource: 'mcp:demo', e: 'no display: the display server is not running', version: '1.7.0-rc1', known: '1.6.3, 1.6.4' }
 
 let failed = 0
 const fail = (message) => {
@@ -50,7 +50,7 @@ const known = (group, key) => key !== null && typeof catalogue.agent?.[group]?.[
 
 // The warnings: every `warnings.push(` of the CLIs' preparation, and the display's warning.
 let warnings = 0
-for (const file of ['agents/src/lib.rs', 'agents/src/codex.rs', 'agents/src/opencode.rs', 'agents/src/pi.rs', 'agents/src/grok.rs']) {
+for (const file of ['agents/src/lib.rs', 'agents/src/codex.rs', 'agents/src/opencode.rs', 'agents/src/pi.rs', 'agents/src/grok.rs', 'agents/src/antigravity.rs']) {
   const source = read(file)
   for (const m of source.matchAll(/warnings\.push\(\s*(?:format!\(\s*)?"/g)) {
     const text = filled(literal(source, m.index + m[0].length - 1))
@@ -69,7 +69,7 @@ for (const file of ['agents/src/lib.rs', 'agents/src/codex.rs', 'agents/src/open
     if (!known('warning', warningKey(text))) fail(`display.rs: the page does not know the warning "${text}"`)
   }
 }
-if (warnings < 28) fail(`only ${warnings} warnings were read from the Rust sources`)
+if (warnings < 39) fail(`only ${warnings} warnings were read from the Rust sources`)
 
 // The refusals of Codex's preparation (crates/agents/src/codex.rs).
 const codex = read('agents/src/codex.rs')
@@ -97,18 +97,20 @@ for (const [want, text] of refusals) {
 // about itself, what a project brings that makes it ask about the folder, and the detail of a CLI that is missing while
 // the older Cursor CLI is there. The texts are also put together with the English catalogue, so a missing entry or a
 // value left out shows.
+const named = (key, values = {}) => {
+  const text = key.split('.').reduce((o, k) => o?.[k], catalogue)
+  if (typeof text !== 'string') {
+    fail(`the catalogue has no ${key}`)
+    return key
+  }
+  return text.replace(/\{(\w+)\}/g, (_, name) => (name in values ? values[name] : fail(`${key}: no value for {${name}}`)))
+}
+const words = (parts) => parts.map((p) => p.text).join('')
+const literals = (text, re) => [...text.matchAll(re)].map((m) => literal(text, m.index + m[0].length - 1))
+const REFUSAL = /\bErr\((?:format!\(\s*)?"/g
 let groks = 0
 {
   const source = read('agents/src/grok.rs').split('#[cfg(test)]')[0]
-  const named = (key, values = {}) => {
-    const text = key.split('.').reduce((o, k) => o?.[k], catalogue)
-    if (typeof text !== 'string') {
-      fail(`the catalogue has no ${key}`)
-      return key
-    }
-    return text.replace(/\{(\w+)\}/g, (_, name) => (name in values ? values[name] : fail(`${key}: no value for {${name}}`)))
-  }
-  const words = (parts) => parts.map((p) => p.text).join('')
   const FILE = '/home/fake-user/projects/demo, two (old)/config.toml'
   const version = /pub const MIN_VERSION: \(u32, u32, u32\) = \((\d+), (\d+), (\d+)\)/.exec(source)?.slice(1).join('.')
   if (version !== GROK_KNOWN) fail(`grok.rs checks against grok ${version}, the page names ${GROK_KNOWN}`)
@@ -116,8 +118,6 @@ let groks = 0
   const inspection = source.slice(source.indexOf('pub fn check_inspection'), source.indexOf('/// What the project under `root` brings'))
   const wrapper = source.indexOf('"the launch was refused because PartnerIT could not check')
   if (!inspection || wrapper < 0) fail('grok.rs: the refusals were not found')
-  const literals = (text, re) => [...text.matchAll(re)].map((m) => literal(text, m.index + m[0].length - 1))
-  const REFUSAL = /\bErr\((?:format!\(\s*)?"/g
   const refused = literals(inspection, REFUSAL).map((t) => filled(t, t.includes('hooks ({})') ? 'PreToolUse, Stop' : FILE))
   if (refused.length !== 4 || (inspection.match(/\bErr\(/g) ?? []).length !== 4) fail(`${refused.length} refusals of check_inspection were read from grok.rs, not 4`)
   for (const text of refused) {
@@ -168,6 +168,64 @@ let groks = 0
   if (found?.command !== 'cursor-agent update --channel grok' || found.old !== 'cursor-agent') fail('cli_state.rs: the page does not know the detail CURSOR_AGENT_ONLY')
 }
 
+// Antigravity CLI (crates/agents/src/antigravity.rs): every refusal, each with an entry of its own, every reason why it could
+// not be asked about itself, and the warnings that name files, each file shown as code.
+let antigravity = 0
+{
+  const source = read('agents/src/antigravity.rs').split('#[cfg(test)]')[0]
+  const FILES = ['/home/fake-user/projects/demo, two (old)/hooks.json', '/home/fake-user/.gemini/config/hooks.json']
+  const tested = /pub const TESTED_VERSIONS: &\[\(u32, u32, u32\)\] = &\[(.*)\];/.exec(source)?.[1]
+  const versions = [...(tested ?? '').matchAll(/\((\d+), (\d+), (\d+)\)/g)].map((m) => m.slice(1).join('.'))
+  if (versions.join(', ') !== ANTIGRAVITY_KNOWN) fail(`antigravity.rs was tested with ${versions.join(', ')}, the page names ${ANTIGRAVITY_KNOWN}`)
+
+  // The two answers about the version are reasons of the check, the others refusals. `{whose}` stands for one of two places.
+  const said = literals(source, REFUSAL)
+  const isWhy = (t) => t.startsWith('this is Antigravity CLI') || t.startsWith('`agy')
+  const places = literals(source, /\((?:person|project), "/g)
+  const refused = said.filter((t) => !isWhy(t)).flatMap((t) => (t.startsWith('{whose}') ? places.map((w) => t.replace('{whose}', w)) : [t]))
+  if (said.length !== 11 || places.length !== 2) fail(`${said.length} refusals and ${places.length} places of an MCP server were read from antigravity.rs, not 11 and 2`)
+  const keys = new Set()
+  for (const format of refused) {
+    antigravity++
+    const text = filled(format, FILES[0])
+    const key = refusalKey(text)
+    if (!key?.startsWith('antigravity')) {
+      fail(`antigravity.rs: the page does not know the refusal "${text}" (key ${key})`)
+      continue
+    }
+    const shown = refusalTexts(named, text)
+    const all = `${shown.text} ${words(shown.fix)}`
+    if (text.includes(FILES[0]) && !shown.fix.some((p) => p.code && p.text === FILES[0])) fail(`antigravity.rs: the refusal ${key} does not name the file: ${all}`)
+    keys.add(all)
+  }
+  if (keys.size !== refused.length) fail(`antigravity.rs: ${refused.length} refusals have ${keys.size} different texts in the page`)
+
+  const wrapper = source.indexOf('"the launch was refused because PartnerIT could not check')
+  if (wrapper < 0) fail('antigravity.rs: the refusal of a check that failed was not found')
+  const whys = [...said.filter(isWhy), ...literals(source, /\bunchecked\((?:format!\(\s*)?"/g)]
+  if (whys.length !== 5) fail(`${whys.length} reasons of a failed check were read from antigravity.rs, not 5`)
+  for (const why of whys) {
+    antigravity++
+    const reason = why.replace('{x}.{y}.{z}', '1.5.30').replace('{a}.{b}.{c}', versions[0]).replace('{}', '/srv/gone').replace(/\{(?:what|command)\}/, '/hooks').replace('{e}', 'no answer in 10 s')
+    const text = literal(source, wrapper).replace('{why}', reason).replace('{a}.{b}.{c}', versions[0])
+    const key = antigravityWhyKey(text)
+    if (refusalKey(text) !== 'antigravityCheck' || key === null) fail(`antigravity.rs: the page does not know the reason "${reason}" (${refusalKey(text)}, ${key})`)
+    else {
+      const shown = refusalTexts(named, text)
+      const values = { version: ['1.5.30', versions[0]], directory: ['/srv/gone'], notRun: ['agy /hooks', 'no answer in 10 s'], noList: ['agy /hooks'], noVersion: ['agy --version'] }[key]
+      for (const v of values) if (!shown.text.includes(v)) fail(`the refusal for the reason ${key} does not say ${v}: ${shown.text}`)
+    }
+  }
+
+  const listed = literals(source, /warnings\.push\(format!\(\s*"/g).filter((t) => /\(\{\}\)|\(\{files\}\)|could not read \{\}/.test(t))
+  if (listed.length !== 4) fail(`${listed.length} warnings with a list of files were read from antigravity.rs, not 4`)
+  for (const format of listed) {
+    antigravity++
+    const parts = warningParts(named, format.replace(/\{(?:files)?\}/, FILES.join(', ')))
+    if (parts.filter((p) => p.code && FILES.includes(p.text)).length !== 2) fail(`antigravity.rs: a warning does not show each file: ${words(parts)}`)
+  }
+}
+
 // Why the name of the cluster or the account of a held command may be wrong: the `doubt: match` of the clusters and the
 // `let doubt = match` of the accounts.
 let doubts = 0
@@ -190,4 +248,4 @@ for (const [file, start] of [['kb-tools/src/targets.rs', 'doubt: match k.state']
 if (doubts !== 7) fail(`${doubts} doubts about a cluster's name were read from the Rust sources, not 7`)
 
 if (failed) process.exit(1)
-console.log(`launch texts: ${warnings} warnings and ${refusals.length} refusals of the Rust sources, ${groks} refusals and reasons of Grok Build, and ${doubts} doubts about a cluster, are known to the page`)
+console.log(`launch texts: ${warnings} warnings and ${refusals.length} refusals of the Rust sources, ${groks} refusals and reasons of Grok Build, ${antigravity} of Antigravity CLI, and ${doubts} doubts about a cluster, are known to the page`)

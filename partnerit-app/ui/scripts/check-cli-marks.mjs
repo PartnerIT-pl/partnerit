@@ -24,7 +24,7 @@ for (const file of files) {
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
 const launch = read('../../crates/mcp/src/launch.rs')
 const names = Object.fromEntries([...launch.matchAll(/CliKind::(\w+) => "(\w+)"/g)].map((m) => [m[1], m[2]]))
-const core = [...(/const ALL: [^=]*= \[([^\]]*)\]/.exec(launch)?.[1] ?? '').matchAll(/CliKind::(\w+)/g)].map((m) => names[m[1]])
+const core = [...(/const ALL: [^=]*=\s*\[([^\]]*)\]/.exec(launch)?.[1] ?? '').matchAll(/CliKind::(\w+)/g)].map((m) => names[m[1]])
 const offered = [...(/AGENT_CLIS[^=]*= \[([^\]]*)\]/.exec(read('../src/agent-clis.ts'))?.[1] ?? '').matchAll(/'(\w+)'/g)].map((m) => m[1])
 if (!core.length || core.join() !== offered.join()) failures.push(`the core starts ${core.join(', ')}; the window offers ${offered.join(', ')}`)
 const marks = read('../src/cli-marks.ts')
