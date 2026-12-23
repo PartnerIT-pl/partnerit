@@ -28,7 +28,7 @@ export async function voidIssuedTokens(db: Db, userId: string): Promise<void> {
   await db
     .insert(tokenFloor)
     .values({ userId, validFrom })
-    .onConflictDoUpdate({ target: tokenFloor.userId, set: { validFrom: sql`greatest(${tokenFloor.validFrom}, ${validFrom})` } })
+    .onConflictDoUpdate({ target: tokenFloor.userId, set: { validFrom: sql`greatest(${tokenFloor.validFrom}, excluded.valid_from)` } })
 }
 
 /** Whether an access token issued at `issuedAt` (seconds since the epoch, 0 when the token has none) predates the floor `validFrom`. */

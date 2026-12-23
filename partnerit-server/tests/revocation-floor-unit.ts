@@ -91,6 +91,26 @@ try {
   const [other] = await db.select().from(tokenFloor).where(eq(tokenFloor.userId, 'rfu-nobody'))
   check(!other, 'a user nobody reset has no floor')
 
+  // ---- the second reset in a process whose time zone is not UTC ----
+  // The conflict branch used to hand a Date to the driver, which writes it with a local offset that a `timestamp` column ignores.
+  const zone = process.env.TZ
+  try {
+    for (const tz of ['Europe/Warsaw', 'America/New_York']) {
+      process.env.TZ = tz
+      await db.delete(tokenFloor).where(eq(tokenFloor.userId, created.id))
+      await voidIssuedTokens(db, created.id)
+      await sleep(50)
+      const t0 = Date.now()
+      await voidIssuedTokens(db, created.id)
+      const [row] = await db.select().from(tokenFloor).where(eq(tokenFloor.userId, created.id))
+      const drift = row ? row.validFrom.getTime() - t0 : NaN
+      check(Number.isFinite(drift) && drift >= 0 && drift <= 2000, `a second reset in the time zone ${tz} puts the floor at the moment of the reset, not hours away`, `drift ${drift} ms`)
+    }
+  } finally {
+    if (zone === undefined) delete process.env.TZ
+    else process.env.TZ = zone
+  }
+
   // ---- the library's user-info route ----
   let userinfo: any = null
   try {
