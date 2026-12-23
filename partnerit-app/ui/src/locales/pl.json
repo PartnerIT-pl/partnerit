@@ -64,7 +64,6 @@
   "errors": {
     "login_required": "Wymagane logowanie.",
     "sidecar_missing": "Nie znaleziono programu rdzenia PartnerIT. Zainstaluj pakiet partnerit-core.",
-    "sidecar_unsupported": "Rdzeń PartnerIT nie jest dostępny na tej platformie ({platform}).",
     "core_start_failed": "Nie udało się uruchomić rdzenia PartnerIT: {detail}",
     "core_starting": "Rdzeń PartnerIT jeszcze się uruchamia.",
     "core_stopped": "Rdzeń PartnerIT został zatrzymany.",

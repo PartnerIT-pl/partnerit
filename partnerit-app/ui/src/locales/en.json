@@ -63,7 +63,6 @@
   },
   "errors": {
     "sidecar_missing": "The PartnerIT core program was not found. Install the partnerit-core package.",
-    "sidecar_unsupported": "The PartnerIT core is not available for this platform ({platform}).",
     "core_start_failed": "The PartnerIT core could not be started: {detail}",
     "core_starting": "The PartnerIT core is still starting.",
     "core_stopped": "The PartnerIT core has been stopped.",
