@@ -138,8 +138,11 @@ fg_run "${LIM[@]}" npx tsx tests/models-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 # The registry fold against the database, in transactions that are rolled back (nothing stays).
 fg_run "${LIM[@]}" npx tsx tests/registry-fold.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 fg_run "${LIM[@]}" npx tsx tests/workspace-limits-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 fg_run "${LIM[@]}" npx tsx tests/request-limits-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 fg_run "${LIM[@]}" npx tsx tests/deletion-authority-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 # Clusters and cloud accounts: the items the application writes (recorded by its feed crate), folded, filtered by scope, related by evidence.
@@ -153,6 +156,7 @@ fg_run "${LIM[@]}" npx tsx tests/target-facts-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 # Agents' facts: the fold and the fact list over them, also in rolled-back transactions.
 fg_run "${LIM[@]}" npx tsx tests/agent-facts-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 fg_run "${LIM[@]}" npx tsx tests/isolation-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 # Access entries: the check of a fact of the family access.*, the person's and an agent's fact of one key, and the entries on the read side.
@@ -160,6 +164,7 @@ fg_run "${LIM[@]}" npx tsx tests/access-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 # Resetting an invitation: the old password, sessions and tokens of the account stop working.
 fg_run "${LIM[@]}" npx tsx tests/invitation-reset-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 fg_run "${LIM[@]}" npx tsx tests/revocation-floor-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 # The request guard and the bound on client-chosen times in the shared models.
