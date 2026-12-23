@@ -107,9 +107,6 @@ const CHECK_LIMIT: Duration = Duration::from_secs(10);
 const RELEASE_MAX: usize = 2 << 20;
 /// The largest checksum file.
 const SUMS_MAX: usize = 64 * 1024;
-/// Where the command for a core's computer fetches the project's public key; only the fingerprint compiled into the
-/// window is trusted, so the place does not matter (the package repositories' GitHub Pages publish it).
-const KEY_URL: &str = "https://partnerit-pl.github.io/partnerit/partnerit.gpg.asc";
 /// How long a download may take in all.
 const DOWNLOAD_LIMIT: Duration = Duration::from_secs(20 * 60);
 /// The file in the window's settings directory with the last installation each core reported.
@@ -440,12 +437,15 @@ async fn fetch_small(source: &Source, asset: &Asset, max: usize) -> Result<Optio
 async fn listed_hash(source: &Source, release: &Release, sums: &str, name: &str) -> Result<String, Failure> {
     let asset = release.asset(sums).ok_or_else(|| Failure::new("update_no_asset", format!("the release has no {sums}")))?;
     let sig_name = format!("{sums}.asc");
-    let missing = || Failure::new("update_signature_missing", format!("the release has no {sig_name}"));
-    let sig_asset = release.asset(&sig_name).ok_or_else(missing)?;
+    let untrusted = |u: signature::Untrusted| match u {
+        signature::Untrusted::Missing => Failure::new("update_signature_missing", format!("the release has no {sig_name}")),
+        signature::Untrusted::Invalid(e) => Failure::new("update_signature_invalid", format!("{sig_name}: {e}")),
+    };
+    let sig_asset = release.asset(&sig_name).ok_or_else(|| untrusted(signature::Untrusted::Missing))?;
     let body = fetch_small(source, asset, SUMS_MAX).await?.ok_or_else(|| Failure::new("update_download_failed", format!("{sums}: HTTP 404")))?;
-    let sig = fetch_small(source, sig_asset, signature::SIG_MAX).await?.ok_or_else(missing)?;
-    signature::verify(&source.key, &body, &sig).map_err(|e| Failure::new("update_signature_invalid", format!("{sig_name}: {e}")))?;
-    listed(&String::from_utf8_lossy(&body), name).ok_or_else(|| Failure::new("update_no_asset", format!("{sums} does not list {name}")))
+    let sig = fetch_small(source, sig_asset, signature::SIG_MAX).await?;
+    let text = signature::signed_text(&source.key, &body, sig.as_deref()).map_err(untrusted)?;
+    listed(&text, name).ok_or_else(|| Failure::new("update_no_asset", format!("{sums} does not list {name}")))
 }
 
 /// Downloads `asset` into `dest` and checks it against `sha256`, reporting the bytes so far.
@@ -773,7 +773,7 @@ fn packages(kind: Kind, version: &str, with_core: bool) -> Vec<String> {
 
 /// The command a person types on a core's computer to bring that core to `target`: the package manager of its
 /// installation, through the repository when it is set up, else the release file checked against its checksum file,
-/// whose signature `gpgv` checks first ([`signed_sums_check`]). `None` when no command fits (the method says what does).
+/// whose signature `gpgv` checks first ([`signature::shell_check`]). `None` when no command fits (the method says what does).
 pub fn core_command(install: &Install, target: &str) -> (Method, Option<String>) {
     let pin = |p: &str| match install.kind {
         Kind::Rpm => sq(&format!("{p}-{target}")),
@@ -794,7 +794,7 @@ pub fn core_command(install: &Install, target: &str) -> (Method, Option<String>)
             Some(f) => {
                 let manager = if install.kind == Kind::Rpm { "dnf" } else { "apt-get" };
                 let check = format!("awk -v f={} '$2 == f || $2 == \"*\" f' {} | sha256sum -c -", sq(&f.name), sq(&f.sums_name));
-                let signed = signed_sums_check(&f.sums_name);
+                let signed = signature::shell_check(&f.sums_name, &format!("curl -fsSL -o {} {}", signature::KEY_FILE, sq(signature::KEY_URL)));
                 (Method::Terminal, Some(format!("cd \"$(mktemp -d)\" && curl -fsSLO {} && curl -fsSLO {} && curl -fsSLO {} && {signed} && {check} && sudo {manager} install -y ./{}", sq(&f.url), sq(&f.sums_url), sq(&format!("{}.asc", f.sums_url)), sq(&f.name))))
             }
             None => (Method::Manual, None),
@@ -804,26 +804,6 @@ pub fn core_command(install: &Install, target: &str) -> (Method, Option<String>)
     }
 }
 
-/// The part of a core's command that checks the signature of the checksum file `sums` (downloaded with its `.asc`
-/// into the current folder) before `sha256sum -c` trusts it.
-///
-/// Decision (job-s3lf): `gpgv` checks it against the fingerprint compiled into the window, with the key as a keyring
-/// file in the temporary folder (the person's keyrings are not touched, no agent starts); where the key is fetched from
-/// does not matter. `gpgv` rather than `gpg`: apt depends on it, so every Debian and Ubuntu has it, and Fedora's
-/// gnupg2 carries it. It reads only binary keyrings, so the armour is stripped with `grep` and `base64 -d`. Without
-/// `gpgv` the command stops and says so. Relying on the package's own signature was rejected: the .deb files are not
-/// signed, and `dnf install ./file.rpm` does not check the signature of a local file by default.
-fn signed_sums_check(sums: &str) -> String {
-    let fpr = signature::PROJECT_FINGERPRINT;
-    let sig = format!("{sums}.asc");
-    format!(
-        "{{ command -v gpgv >/dev/null || {{ echo 'gpgv (gnupg) is needed to check the signature of the download' >&2; false; }}; }} && curl -fsSL -o partnerit.gpg.asc {} && grep -v -e '^-----' -e '^=' -e ': ' -e '^$' partnerit.gpg.asc | base64 -d >partnerit.gpg && {{ gpgv --status-fd 1 --keyring ./partnerit.gpg {} {} 2>/dev/null | grep -Eq '^\\[GNUPG:\\] VALIDSIG .* {fpr}$' || {{ echo {} >&2; false; }}; }}",
-        sq(KEY_URL),
-        sq(&sig),
-        sq(sums),
-        sq(&format!("{sig} does not verify with the PartnerIT key {fpr}")),
-    )
-}
 
 /// The version a core is brought to: the window's, or the newest release's when the window is older (the person
 /// updates the window as well).
@@ -1647,4 +1627,4 @@ pub async fn release_notes(updates: tauri::State<'_, Arc<Updates>>, version: Opt
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

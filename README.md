@@ -67,7 +67,8 @@ shown for you to copy. For a core installed from a release file that command fir
 **Checking a download by hand.** From v0.2.10 on, every checksum file of a release (`SHA256SUMS-linux`,
 `SHA256SUMS-linux-arm64`, `SHA256SUMS-windows`, `SHA256SUMS-server`) has a detached signature `<file>.asc` made with the
 project key, the same key that signs the package repositories (fingerprint under dnf below). When the window updates
-itself, it checks that signature with the key built into it before it trusts a downloaded file. By hand:
+itself or installs a core on another computer from a release file, it checks that signature with the key built into it
+before it trusts a downloaded file. By hand:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/PartnerIT-pl/partnerit/main/packaging/partnerit.gpg.asc | gpg --import
@@ -431,9 +432,12 @@ When your account has no administrator's rights, the window asks how to install,
 
 The installation then shows a plan: numbered steps, each with where it runs and its exact commands, run only after you
 choose Install. The plan takes the first route that fits, and you may choose another with "Change…": the project's package
-repository; the release file downloaded by the computer and checked against `SHA256SUMS-<system>`; for a computer
-without internet, the file downloaded by the window and sent over the same SSH login; or a file you pick yourself (a
-file without a checksum shows its SHA-256 and needs your confirmation). A system with no published build gets
+repository; the release file downloaded by the computer and checked against the signed `SHA256SUMS-<system>`; for a computer
+without internet, the file downloaded by the window and sent over the same SSH login; or a file you pick yourself (with
+the release's `SHA256SUMS-<system>` and its signature `SHA256SUMS-<system>.asc` next to it; without a checksum file the
+wizard shows the file's SHA-256 and needs your confirmation). A checksum file that is not signed with the project's key
+stops the installation before anything is copied, so releases before v0.2.10, which have no signature, are not installed
+from a release file. A system with no published build gets
 instructions only.
 
 The steps run with their output shown as it comes, and a Cancel button. When `sudo` or `su` asks for a password, the

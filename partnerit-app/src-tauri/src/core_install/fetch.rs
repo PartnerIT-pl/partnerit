@@ -1,6 +1,9 @@
-//! The window's side of the files (`core_install`): the checksum file and the release file downloaded by the window,
-//! and the SHA-256 of a file the person picked.
+//! The window's side of the files (`core_install`): the checksum file, read only when the project's signature over it
+//! verifies (`updates/signature.rs`, as for an update), the release file downloaded by the window, and the SHA-256 of a
+//! file the person picked.
 
+use crate::updates::signature::{self, Untrusted};
+use pgp::composed::SignedPublicKey;
 use sha2::{Digest, Sha256};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -34,17 +37,39 @@ pub fn listed(sums: &str, name: &str) -> Option<String> {
     })
 }
 
-/// The checksum file at `url`; an error when the window does not reach it.
-pub async fn sums(url: &str) -> Result<String, String> {
-    let r = client(SUMS_LIMIT)?.get(url).send().await.map_err(|e| e.to_string())?;
+/// Why the window has no checksum file of a release.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoSums {
+    /// The window does not reach the release, or the release is not published.
+    Unreachable(String),
+    /// The checksum file is there, and nothing in it may be used.
+    Untrusted(Untrusted),
+}
+
+/// A small file at `url`, at most `max` bytes; `None` when the server has none (HTTP 404).
+async fn small(url: &str, max: usize) -> Result<Option<Vec<u8>>, String> {
+    let mut r = client(SUMS_LIMIT)?.get(url).send().await.map_err(|e| e.to_string())?;
+    if r.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
     if !r.status().is_success() {
         return Err(format!("HTTP {}", r.status().as_u16()));
     }
-    let b = r.bytes().await.map_err(|e| e.to_string())?;
-    if b.len() > SUMS_MAX {
-        return Err("the checksum file is too large".into());
+    let mut body = Vec::new();
+    while let Some(chunk) = r.chunk().await.map_err(|e| e.to_string())? {
+        if body.len() + chunk.len() > max {
+            return Err(format!("{url} is too large"));
+        }
+        body.extend_from_slice(&chunk);
     }
-    Ok(String::from_utf8_lossy(&b).into_owned())
+    Ok(Some(body))
+}
+
+/// The checksum file at `url`, whose detached signature `<url>.asc` verifies with `key`.
+pub async fn sums(url: &str, key: &SignedPublicKey) -> Result<String, NoSums> {
+    let body = small(url, SUMS_MAX).await.map_err(NoSums::Unreachable)?.ok_or_else(|| NoSums::Unreachable("HTTP 404".into()))?;
+    let sig = small(&format!("{url}.asc"), signature::SIG_MAX).await.map_err(NoSums::Unreachable)?;
+    signature::signed_text(key, &body, sig.as_deref()).map_err(NoSums::Untrusted)
 }
 
 fn hex(d: &[u8]) -> String {
@@ -172,6 +197,5 @@ mod tests {
         assert_eq!(n, 3);
         let e = download(&url, &d.0.join("g"), &"0".repeat(64), &|_| {}).await.unwrap_err();
         assert!(e.contains("SHA-256"), "{e}");
-        assert_eq!(sums(&url).await.unwrap(), "abc");
     }
 }

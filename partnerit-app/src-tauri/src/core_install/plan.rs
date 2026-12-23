@@ -2,6 +2,7 @@
 //! each with the exact commands that run (`core_install`). Pure: no process, no network.
 
 use super::probe::System;
+use crate::updates::signature;
 use partnerit_link::process::CORE_SEARCH;
 use serde::Serialize;
 
@@ -34,9 +35,10 @@ pub fn sq(s: &str) -> String {
 pub enum Route {
     /// The project's package repository, set up the way the README describes, then the core of the window's version.
     Repository,
-    /// The computer downloads the release file of the window's version and installs it.
+    /// The computer downloads the release file of the window's version, checks it against the SHA-256 the window read
+    /// from the signed checksum file (or checks that signature itself when the window has no internet) and installs it.
     ReleaseDownload,
-    /// The window downloads the release file and its checksums, checks them and sends the file to the computer.
+    /// The window downloads the release file and its signed checksums, checks them and sends the file to the computer.
     WindowDownload,
     /// The person picks the release file on this workstation (the window has no internet either); the window sends it.
     WindowFile,
@@ -297,10 +299,10 @@ pub struct Inputs {
     pub route: Option<Route>,
     /// Who installs, as the person chose; `None`: the account's own rights when it has them, else the question.
     pub install: Option<Install>,
-    /// Whether the window reached the release (it fetched the checksum file).
+    /// Whether the window reached the release (it fetched the checksum file, and its signature verified).
     pub window_online: bool,
-    /// The SHA-256 the window will check the file against (from the checksum file, or computed from the person's
-    /// file), lower-case hex. Shown in the receiving step.
+    /// The SHA-256 the window or the computer will check the file against (from the signed checksum file, or computed
+    /// from the person's file), lower-case hex. Shown in the step that checks.
     pub sha256: Option<String>,
 }
 
@@ -489,6 +491,27 @@ fn fetch(s: &System, url: &str) -> String {
     }
 }
 
+/// The commands that fetch the release file into the current directory and check it. `sha`: the SHA-256 the window read
+/// from the checksum file whose signature it verified; without it (the window has no internet) the computer fetches the
+/// checksum file, its signature and the project's key, and checks the signature with `gpgv` first
+/// ([`signature::shell_check`]). A plain `SHA256SUMS` from the same place as the file proves nothing by itself.
+fn fetch_checked(s: &System, file: &ReleaseFile, sha: Option<&str>) -> Vec<String> {
+    let mut c = vec![fetch(s, &file.url)];
+    match sha {
+        Some(sha) => c.push(check_sha(sha, &file.name)),
+        None => {
+            let get_key = if s.has("curl") || !s.has("wget") { "curl -fsSL -o" } else { "wget -q -O" };
+            let get_key = format!("{get_key} {} {}", signature::KEY_FILE, sq(signature::KEY_URL));
+            c.push(fetch(s, &file.sums_url));
+            c.push(fetch(s, &format!("{}.asc", file.sums_url)));
+            // `set -e` of the step does not see a failure inside an `&&` list.
+            c.push(format!("{} || exit 1", signature::shell_check(&file.sums_name, &get_key)));
+            c.push(check_sums(&file.name, &file.sums_name));
+        }
+    }
+    c
+}
+
 /// The line that checks `name` against the checksum file `sums` in the current directory.
 fn check_sums(name: &str, sums: &str) -> String {
     format!("awk -v f={} '$2 == f || $2 == \"*\" f' {} | sha256sum -c -", sq(name), sq(sums))
@@ -554,15 +577,17 @@ fn prerequisites(b: &mut Builder, s: &System) {
     }
 }
 
-/// The release file downloaded on the computer, checked against its checksum file and installed.
-fn release_file_step(b: &mut Builder, s: &System, file: &ReleaseFile, kind: &'static str, condition: Option<String>) {
-    b.push(kind, Place::RemoteRoot, condition, vec![fetch(s, &file.url), fetch(s, &file.sums_url), check_sums(&file.name, &file.sums_name), install_file(s, file.format, &file.name, true)]);
+/// The release file downloaded on the computer, checked ([`fetch_checked`]) and installed.
+fn release_file_step(b: &mut Builder, s: &System, file: &ReleaseFile, kind: &'static str, condition: Option<String>, sha: Option<&str>) {
+    let mut c = fetch_checked(s, file, sha);
+    c.push(install_file(s, file.format, &file.name, true));
+    b.push(kind, Place::RemoteRoot, condition, c);
 }
 
 /// The repository route of a computer with apt, dnf or pacman (README, "Installing from the package repositories",
 /// "Installing on Arch Linux"), the window's version pinned; when the repository does not have that version, the
 /// release file of it.
-fn repository(b: &mut Builder, s: &System, file: &ReleaseFile, version: &str) {
+fn repository(b: &mut Builder, s: &System, file: &ReleaseFile, version: &str, sha: Option<&str>) {
     prerequisites(b, s);
     match manager(s) {
         Some("apt") => {
@@ -600,7 +625,7 @@ fn repository(b: &mut Builder, s: &System, file: &ReleaseFile, version: &str) {
         }
         _ => {}
     }
-    release_file_step(b, s, file, "release_file", Some(not_installed(file.format, version)));
+    release_file_step(b, s, file, "release_file", Some(not_installed(file.format, version)), sha);
 }
 
 /// The steps after the installation, as the account that logged in: the old core of another version stops (so the
@@ -639,7 +664,7 @@ fn finish(b: &mut Builder, s: &System, format: Format, version: &str, install: I
 /// The window's steps that bring the file: the download (with the checksum file) or the person's file.
 fn window_steps(b: &mut Builder, route: Route, file: &ReleaseFile) {
     match route {
-        Route::WindowDownload => b.push("download", Place::Window, None, vec![format!("download {}", file.url), format!("download {}", file.sums_url), format!("check the SHA-256 of {} against {}", file.name, file.sums_name)]),
+        Route::WindowDownload => b.push("download", Place::Window, None, vec![format!("download {}", file.url), format!("download {}", file.sums_url), format!("check the signature {}.asc with the PartnerIT key", file.sums_name), format!("check the SHA-256 of {} against {}", file.name, file.sums_name)]),
         _ => b.push("pick_file", Place::Window, None, vec![format!("the file {} chosen on this computer", file.name)]),
     }
 }
@@ -673,7 +698,7 @@ pub fn plan(target: Target<'_>, version: &str, inputs: &Inputs) -> Steps {
     let sha = inputs.sha256.clone().unwrap_or_else(|| "<sha256>".into());
     match (install, route) {
         (Install::User, Route::ReleaseDownload) => {
-            b.push("release_file", Place::Remote, None, vec![fetch(s, &file.url), fetch(s, &file.sums_url), check_sums(&file.name, &file.sums_name)]);
+            b.push("release_file", Place::Remote, None, fetch_checked(s, &file, inputs.sha256.as_deref()));
             install_user(&mut b, s, format, &file.name, version);
         }
         (Install::User, Route::WindowDownload | Route::WindowFile) => {
@@ -681,10 +706,10 @@ pub fn plan(target: Target<'_>, version: &str, inputs: &Inputs) -> Steps {
             b.push("receive", Place::Remote, None, vec![format!("cat <&3 > {}", sq(&file.name)), check_sha(&sha, &file.name)]);
             install_user(&mut b, s, format, &file.name, version);
         }
-        (_, Route::Repository) => repository(&mut b, s, &file, version),
+        (_, Route::Repository) => repository(&mut b, s, &file, version, inputs.sha256.as_deref()),
         (_, Route::ReleaseDownload) => {
             prerequisites(&mut b, s);
-            release_file_step(&mut b, s, &file, "release_file", None);
+            release_file_step(&mut b, s, &file, "release_file", None, inputs.sha256.as_deref());
         }
         (Install::ElevatedSu, Route::WindowDownload | Route::WindowFile) => {
             window_steps(&mut b, route, &file);
@@ -1060,6 +1085,31 @@ mod tests {
         assert!(c.contains("awk -v f='partnerit-core_0.2.2_amd64.deb'"));
         assert_eq!(p.steps[3].condition.as_deref(), Some(not_installed(Format::Deb, "0.2.2").as_str()), "the release file only when the repository did not install the version");
         assert_eq!(p.routes, [Route::Repository, Route::ReleaseDownload, Route::WindowFile]);
+    }
+
+    /// The computer's own download is checked against the hash the window verified, or, when the window has none, against
+    /// a checksum file whose signature the computer checks first; never against a bare checksum file.
+    #[test]
+    fn a_release_file_the_computer_downloads_is_checked_against_signed_checksums() {
+        let sha = "ab".repeat(32);
+        let step = |s: &System, inputs: Inputs| {
+            let p = plan(Target::Ssh(s), "0.2.2", &inputs);
+            p.steps.iter().find(|s| s.kind == "release_file").unwrap_or_else(|| panic!("{:?}", kinds(&p))).commands.clone()
+        };
+        let root = system(Some("apt"), &["dpkg", "dpkg-deb", "curl", "sha256sum", "sudo"]);
+        for (route, install) in [(Route::Repository, Install::System), (Route::ReleaseDownload, Install::System), (Route::ReleaseDownload, Install::User)] {
+            let inputs = |sha: Option<String>| Inputs { route: Some(route), install: Some(install), window_online: sha.is_some(), sha256: sha };
+            let c = step(&root, inputs(Some(sha.clone())));
+            assert_eq!(c[1], format!("printf '%s  %s\\n' '{sha}' 'partnerit-core_0.2.2_amd64.deb' | sha256sum -c -"), "{route:?} {install:?}");
+            assert!(!c.concat().contains("SHA256SUMS"), "nothing of the computer's checksum file is used: {c:?}");
+            let c = step(&root, inputs(None));
+            assert!(c[2].contains("/v0.2.2/SHA256SUMS-linux.asc'"), "{c:?}");
+            assert!(c[3].contains("gpgv ") && c[3].contains(KEY_FINGERPRINT) && c[3].ends_with(" || exit 1"), "{c:?}");
+            assert!(c[4].contains("sha256sum -c -"), "the checksums only after the signature: {c:?}");
+        }
+        let wget = system(Some("apt"), &["dpkg", "wget", "sha256sum", "sudo"]);
+        let c = step(&wget, Inputs { route: Some(Route::ReleaseDownload), ..Inputs::default() });
+        assert!(c[3].contains("wget -q -O partnerit.gpg.asc 'https://") && !c.concat().contains("curl"), "{c:?}");
     }
 
     #[test]

@@ -13,6 +13,7 @@
 //! is trusted because it is compiled in, and a new key reaches the window with a new build anyway. An old signed
 //! checksum file cannot stand in for a new one either: every file name in it carries its version.
 
+use crate::core_install::plan::sq;
 use pgp::composed::{Deserializable, DetachedSignature, SignedPublicKey};
 use pgp::crypto::hash::HashAlgorithm;
 use pgp::packet::SignatureType;
@@ -23,6 +24,11 @@ use std::sync::{Arc, OnceLock};
 const PROJECT_KEY: &str = include_str!("../../../../packaging/partnerit.gpg.asc");
 /// Its fingerprint: a test checks that the compiled-in key is this one (the README and the repositories name it).
 pub const PROJECT_FINGERPRINT: &str = "BE95BD2FE561FCF3B98580D35E0487A3C99A2DA3";
+/// Where a shell command fetches the project's public key; only the fingerprint compiled into the window is trusted, so
+/// the place does not matter (the package repositories' GitHub Pages publish it).
+pub const KEY_URL: &str = "https://partnerit-pl.github.io/partnerit/partnerit.gpg.asc";
+/// The file [`shell_check`] reads the key from, in the current folder.
+pub const KEY_FILE: &str = "partnerit.gpg.asc";
 /// The largest signature file the window reads (an RSA-4096 signature is under 1 KiB armoured).
 pub const SIG_MAX: usize = 16 * 1024;
 
@@ -65,4 +71,42 @@ pub fn verify(key: &SignedPublicKey, data: &[u8], sig: &[u8]) -> Result<(), Stri
         }
     }
     Err(format!("the signature does not verify with the key {}: {last}", fingerprint(key)))
+}
+
+/// Why a checksum file is not trusted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Untrusted {
+    /// It has no signature.
+    Missing,
+    /// Its signature does not verify with the key: why.
+    Invalid(String),
+}
+
+/// The text of the checksum file `data`, given only when the signature `sig` over its exact bytes verifies with `key`.
+/// The updater and the core installer read a checksum file through this alone.
+pub fn signed_text(key: &SignedPublicKey, data: &[u8], sig: Option<&[u8]>) -> Result<String, Untrusted> {
+    verify(key, data, sig.ok_or(Untrusted::Missing)?).map_err(Untrusted::Invalid)?;
+    Ok(String::from_utf8_lossy(data).into_owned())
+}
+
+/// The shell line that checks the signature of the checksum file `sums` (downloaded with its `.asc` into the current
+/// folder) before `sha256sum -c` trusts it: a part of a core's update command, and of an installation whose computer
+/// downloads the release while the window cannot. `get_key`: the command that writes the project's public key to
+/// [`KEY_FILE`].
+///
+/// Decision (job-s3lf): `gpgv` checks it against the fingerprint compiled into the window, with the key as a keyring
+/// file in the temporary folder (the person's keyrings are not touched, no agent starts); where the key is fetched from
+/// does not matter. `gpgv` rather than `gpg`: apt depends on it, so every Debian and Ubuntu has it, and Fedora's
+/// gnupg2 carries it. It reads only binary keyrings, so the armour is stripped with `grep` and `base64 -d`. Without
+/// `gpgv` the command stops and says so. Relying on the package's own signature was rejected: the .deb files are not
+/// signed, and `dnf install ./file.rpm` does not check the signature of a local file by default.
+pub fn shell_check(sums: &str, get_key: &str) -> String {
+    let fpr = PROJECT_FINGERPRINT;
+    let sig = format!("{sums}.asc");
+    format!(
+        "{{ command -v gpgv >/dev/null || {{ echo 'gpgv (gnupg) is needed to check the signature of the download' >&2; false; }}; }} && {get_key} && grep -v -e '^-----' -e '^=' -e ': ' -e '^$' partnerit.gpg.asc | base64 -d >partnerit.gpg && {{ gpgv --status-fd 1 --keyring ./partnerit.gpg {} {} 2>/dev/null | grep -Eq '^\\[GNUPG:\\] VALIDSIG .* {fpr}$' || {{ echo {} >&2; false; }}; }}",
+        sq(&sig),
+        sq(sums),
+        sq(&format!("{sig} does not verify with the PartnerIT key {fpr}")),
+    )
 }

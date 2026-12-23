@@ -31,6 +31,14 @@
 //! 4. **Outcome**: the installed version, then the wizard pairs as today (`core_register_ssh` / `core_register_rdp`
 //!    with the probe's `register` values).
 //!
+//! **Signed checksums** (job-a46t): the SHA-256 of a release file comes only from a checksum file whose OpenPGP
+//! signature verifies with the project's key compiled into the window, the code and the key of the updater
+//! (`updates/signature.rs`). A release whose checksum file has no signature (`install_signature_missing`) or one that
+//! does not verify (`install_signature_invalid`) gets no plan that installs anything, so nothing is copied. A window
+//! without internet cannot check it: then the computer that downloads the release checks the same signature itself
+//! (`plan.rs`, `fetch_checked`). The checksum file a person picks for their own file needs its `.asc` beside it
+//! (`install_sums_signature_missing`); without a checksum file their file is unverified and needs their acceptance.
+//!
 //! **One RDP sign-in per wizard** (job-ds8r): the RDP probe's connection is kept for the run
 //! ([`windows::KEPT_AFTER_PROBE`]), and after a run that installed the core for the account that signed in, for the
 //! new core's first link ([`windows::KEPT_AFTER_RUN`]; `rdp_link::RdpLinks::link` takes it), so the person types the
@@ -54,6 +62,7 @@ pub mod windows;
 use crate::core_link::PageError;
 use crate::rdp_link::{RdpLinks, RdpTarget};
 use crate::ssh_link::{Emit, SshLinks};
+use crate::updates::signature::{self, Untrusted};
 use partnerit_link::Secret;
 use plan::{Inputs, Install, ReleaseFile, Route, Steps, Target, WindowsFacts};
 use probe::{SshProbe, SshTarget, System};
@@ -87,6 +96,16 @@ fn err(code: &str) -> PageError {
 
 fn err_with(code: &str, data: Value) -> PageError {
     PageError { code: code.into(), data }
+}
+
+/// The refusal of the checksum file `sums`: `missing` when it has no signature, `install_signature_invalid` when the
+/// signature is not the project's over these bytes. The data names the signature file.
+fn signature_error(u: Untrusted, missing: &str, sums: &str) -> PageError {
+    let file = format!("{sums}.asc");
+    match u {
+        Untrusted::Missing => err_with(missing, json!({ "file": file })),
+        Untrusted::Invalid(detail) => err_with("install_signature_invalid", json!({ "file": file, "detail": detail })),
+    }
 }
 
 /// Where the window's own log lines go (standard error; a test's list). They carry ids, routes, hosts and codes,
@@ -126,6 +145,19 @@ struct Planned {
     running: Option<watch::Sender<bool>>,
 }
 
+/// Where the window reads a release's signed checksum file, and the key it must be signed with.
+pub struct Release {
+    base: String,
+    key: Arc<pgp::composed::SignedPublicKey>,
+}
+
+impl Release {
+    /// The project's releases and key: what every window uses.
+    fn github() -> Release {
+        Release { base: plan::RELEASE_BASE.into(), key: signature::project_key() }
+    }
+}
+
 /// The installations of the window: its probes, plans, runs and the open sudo questions.
 pub struct Installs {
     emit: Emit,
@@ -135,6 +167,7 @@ pub struct Installs {
     /// The window's version: the one the wizard installs. A core already there of another version is taken when its
     /// protocol is compatible with the window's (`probe::core_state`, job-q38c).
     version: String,
+    release: Release,
     probes: Mutex<BTreeMap<String, Probed>>,
     plans: Mutex<BTreeMap<String, Planned>>,
     sudo: Mutex<BTreeMap<u64, oneshot::Sender<Option<Secret>>>>,
@@ -161,7 +194,11 @@ impl Installs {
 
     /// The same with another log and version (the tests install 0.2.2, the published release).
     pub fn with(emit: Emit, log: Log, ssh: Arc<SshLinks>, rdp: Arc<RdpLinks>, version: String) -> Arc<Installs> {
-        Arc::new(Installs { emit, log, ssh, rdp, version, probes: Mutex::default(), plans: Mutex::default(), sudo: Mutex::default(), next: AtomicU64::new(1), shown: Mutex::default(), views: Views::default() })
+        Installs::with_release(emit, log, ssh, rdp, version, Release::github())
+    }
+
+    fn with_release(emit: Emit, log: Log, ssh: Arc<SshLinks>, rdp: Arc<RdpLinks>, version: String, release: Release) -> Arc<Installs> {
+        Arc::new(Installs { emit, log, ssh, rdp, version, release, probes: Mutex::default(), plans: Mutex::default(), sudo: Mutex::default(), next: AtomicU64::new(1), shown: Mutex::default(), views: Views::default() })
     }
 
     fn id(&self, prefix: &str) -> String {
@@ -311,8 +348,16 @@ impl Installs {
             (_, Some(s)) => plan::format_of(s).and_then(|f| ReleaseFile::linux(f, &version, &s.arch)),
             _ => None,
         };
+        let mut untrusted = None;
         let listed = match &file {
-            Some(f) => fetch::sums(&f.sums_url).await.ok().and_then(|sums| fetch::listed(&sums, &f.name)),
+            Some(f) => match fetch::sums(&format!("{}/v{version}/{}", self.release.base, f.sums_name), &self.release.key).await {
+                Ok(sums) => fetch::listed(&sums, &f.name),
+                Err(fetch::NoSums::Unreachable(_)) => None,
+                Err(fetch::NoSums::Untrusted(u)) => {
+                    untrusted = Some(signature_error(u, "install_signature_missing", &f.sums_name));
+                    None
+                }
+            },
             None => None,
         };
         let inputs = Inputs { route, install, window_online: listed.is_some(), sha256: listed.clone() };
@@ -321,6 +366,11 @@ impl Installs {
             (_, Some(s)) => plan::plan(Target::Ssh(s), &version, &inputs),
             (_, None) => Steps { route: Route::Instructions, routes: vec![], steps: vec![], file: None, instructions: Some(plan::Instructions { reason: "login_needed", file: None }), install: None, installs: vec![], question: None },
         };
+        // A release whose checksum file is not the project's installs nothing, by any route.
+        if let Some(e) = untrusted.filter(|_| steps.route != Route::Instructions || steps.question.is_some()) {
+            (self.log)(&format!("plan from {probe} refused: {} {}", e.code, e.data));
+            return Err(e);
+        }
         // Who installs is the person's choice only among what is offered: never another one in its place.
         if let Some(i) = install {
             if steps.install != Some(i) && !steps.installs.is_empty() {
@@ -394,7 +444,7 @@ impl Installs {
 
     /// The person's file for the plan `plan` (route `window_file`): its name must be the release's exact name (the
     /// name carries the version), its SHA-256 is checked against the checksum file the person picked
-    /// (`sums_path`) or the one the window fetched; without either it is unverified, and the run needs the person's
+    /// (`sums_path`, with its signature `<sums_path>.asc` beside it) or the one the window fetched; without either it is unverified, and the run needs the person's
     /// explicit acceptance.
     pub async fn choose_file(&self, plan_id: &str, path: &str, sums_path: Option<&str>) -> Result<Value, PageError> {
         let (expected, listed, probe) = {
@@ -416,7 +466,15 @@ impl Installs {
                 if std::fs::metadata(&sp).map(|m| m.len() > SUMS_FILE_MAX).unwrap_or(true) {
                     return Err(err("install_sums_unreadable"));
                 }
-                let text = std::fs::read_to_string(&sp).map_err(|_| err("install_sums_unreadable"))?;
+                let body = std::fs::read(&sp).map_err(|_| err("install_sums_unreadable"))?;
+                let mut sig_path = sp.clone().into_os_string();
+                sig_path.push(".asc");
+                let sig = match std::fs::metadata(&sig_path) {
+                    Ok(m) if m.len() <= signature::SIG_MAX as u64 => Some(std::fs::read(&sig_path).map_err(|_| err("install_sums_unreadable"))?),
+                    Ok(_) => return Err(signature_error(Untrusted::Invalid("the file is too large".into()), "", &expected.sums_name)),
+                    Err(_) => None,
+                };
+                let text = signature::signed_text(&self.release.key, &body, sig.as_deref()).map_err(|u| signature_error(u, "install_sums_signature_missing", &expected.sums_name))?;
                 Some(fetch::listed(&text, &expected.name).ok_or_else(|| err_with("install_file_not_in_sums", json!({ "name": expected.name })))?)
             }
             None => listed,

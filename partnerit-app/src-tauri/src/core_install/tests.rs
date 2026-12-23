@@ -3,6 +3,7 @@
 //! does, a `partnerit-core` that answers `--version`. The password must reach the stand-in `sudo` and nothing else.
 
 use super::*;
+use crate::updates::tests::{fake_server, other_key, sign_with, test_key};
 use plan::{Place, Step};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
@@ -66,7 +67,9 @@ fn installs(dir: &Path, steps: Vec<Step>, privilege: &str, route: Route, file: O
     let l = logs.clone();
     let ssh = SshLinks::new(emit.clone(), dir.join("a"), dir.join("no-helper")).with_program(ssh_program.to_str().unwrap());
     let rdp = RdpLinks::new(emit.clone(), dir.join("known.json"));
-    let i = Installs::with(emit, Arc::new(move |line: &str| lock(&l).push(line.to_string())), ssh, rdp, "0.2.2".into());
+    // No release is reached (nothing listens there), and the files' signatures are the test key's.
+    let release = Release { base: "http://127.0.0.1:1".into(), key: test_key().public.clone() };
+    let i = Installs::with_release(emit, Arc::new(move |line: &str| lock(&l).push(line.to_string())), ssh, rdp, "0.2.2".into(), release);
     let target = SshTarget { host: "db1.test".into(), user: Some("op".into()), port: Some(2222), options: vec![] };
     let system = System { kernel: "Linux".into(), arch: "x86_64".into(), privilege: privilege.into(), ..System::default() };
     lock(&i.probes).insert("p1".into(), Probed { view: json!({ "register": target.register(), "rdp": { "port": 3389 } }), target, system: Some(system), windows: None });
@@ -466,7 +469,65 @@ async fn win11_the_probe_reads_the_logon_and_an_unelevated_install_stops_before_
     inventory("after").await;
 }
 
-/// The person's file: its name must be the release's, its hash is checked against the checksum file they picked;
+/// The release's checksum file counts only with the project's signature (here the test key's): without it, or with
+/// another, there is no plan, so nothing can be copied; with it the plan carries the hash.
+#[tokio::test]
+async fn a_release_without_the_project_s_signature_gets_no_plan() {
+    let name = "partnerit-core_0.2.2_amd64.deb";
+    let sums = format!("{}  {name}\n", "ab".repeat(32));
+    let other = format!("{}  {name}\n", "cd".repeat(32));
+    let good = sign_with(test_key(), sums.as_bytes());
+    let cases = [
+        ("signed", Some(good.clone()), &sums, None),
+        ("not signed", None, &sums, Some("install_signature_missing")),
+        ("other bytes", Some(good), &other, Some("install_signature_invalid")),
+        ("another key", Some(sign_with(other_key(), sums.as_bytes())), &sums, Some("install_signature_invalid")),
+        ("not a signature", Some(b"<html></html>".to_vec()), &sums, Some("install_signature_invalid")),
+    ];
+    for (what, sig, sums, refused) in cases {
+        let sums = sums.clone();
+        let (base, heads) = fake_server(move |path| match (path, &sig) {
+            ("/v0.2.2/SHA256SUMS-linux", _) => ("200 OK".into(), sums.clone().into_bytes()),
+            ("/v0.2.2/SHA256SUMS-linux.asc", Some(s)) => ("200 OK".into(), s.clone()),
+            _ => ("404 Not Found".into(), Vec::new()),
+        })
+        .await;
+        let dir = tempfile::Builder::new().prefix("pit-ci-").tempdir_in("/tmp").unwrap();
+        let ssh = SshLinks::new(Arc::new(|_, _| {}), dir.path().join("a"), dir.path().join("no-helper"));
+        let rdp = RdpLinks::new(Arc::new(|_, _| {}), dir.path().join("known.json"));
+        let i = Installs::with_release(Arc::new(|_, _| {}), Arc::new(|_| {}), ssh, rdp, "0.2.2".into(), Release { base, key: test_key().public.clone() });
+        let system = System { kernel: "Linux".into(), arch: "x86_64".into(), package_manager: Some("apt".into()), tools: vec!["dpkg".into(), "curl".into(), "sha256sum".into()], glibc: Some("2.36".into()), privilege: "root".into(), internet: Some(true), ..System::default() };
+        let target = SshTarget { host: "db1.test".into(), user: None, port: None, options: vec![] };
+        lock(&i.probes).insert("p1".into(), Probed { view: json!({ "register": target.register() }), target, system: Some(system), windows: None });
+        for route in ["repository", "release_download", "window_file"] {
+            let r = i.plan_as("p1", "ssh", Some(route), None, None, None, None).await;
+            match (refused, r) {
+                (None, Ok(plan)) => {
+                    assert_eq!((plan["state"].as_str(), plan["file"]["sha256"].as_str()), (Some("ready"), Some("ab".repeat(32).as_str())), "{what}: {plan}");
+                    if route != "window_file" {
+                        assert!(plan["steps"].to_string().contains(&"ab".repeat(32)), "{what} {route}: {plan}");
+                    }
+                }
+                (Some(code), Err(e)) => {
+                    assert_eq!((e.code.as_str(), e.data["file"].as_str()), (code, Some("SHA256SUMS-linux.asc")), "{what} {route}");
+                    assert!(lock(&i.plans).is_empty(), "{what}: no plan to run");
+                }
+                (_, r) => panic!("{what} {route}: {r:?}"),
+            }
+        }
+        assert!(lock(&heads).iter().all(|h| h.contains("SHA256SUMS-linux")), "nothing but the checksum file and its signature was fetched");
+    }
+}
+
+/// A window uses the project's releases and key, whatever the tests use.
+#[test]
+fn a_window_reads_the_project_s_releases_with_the_project_s_key() {
+    let r = Release::github();
+    assert_eq!(r.base, "https://github.com/PartnerIT-pl/partnerit/releases/download");
+    assert_eq!(signature::fingerprint(&r.key), signature::PROJECT_FINGERPRINT);
+}
+
+/// The person's file: its name must be the release's, its hash is checked against the signed checksum file they picked;
 /// without one the run needs their acceptance.
 #[tokio::test]
 async fn the_person_s_file_is_checked_by_name_and_checksum() {
@@ -485,7 +546,12 @@ async fn the_person_s_file_is_checked_by_name_and_checksum() {
     let good = base.path().join("partnerit-core_0.2.2_amd64.deb");
     std::fs::write(&good, b"abc").unwrap();
     let sums = base.path().join("SHA256SUMS-linux");
-    std::fs::write(&sums, "0000000000000000000000000000000000000000000000000000000000000000  partnerit-core_0.2.2_amd64.deb\n").unwrap();
+    let asc = base.path().join("SHA256SUMS-linux.asc");
+    let write_sums = |text: &str| {
+        std::fs::write(&sums, text).unwrap();
+        std::fs::write(&asc, sign_with(test_key(), text.as_bytes())).unwrap();
+    };
+    write_sums("0000000000000000000000000000000000000000000000000000000000000000  partnerit-core_0.2.2_amd64.deb\n");
     assert_eq!(i.choose_file("i1", good.to_str().unwrap(), Some(sums.to_str().unwrap())).await.unwrap_err().code, "install_file_checksum_mismatch");
     let unverified = i.choose_file("i1", good.to_str().unwrap(), None).await.unwrap();
     assert_eq!(unverified["file"]["verified"], false);
@@ -493,7 +559,17 @@ async fn the_person_s_file_is_checked_by_name_and_checksum() {
     assert!(unverified["plan"]["steps"].to_string().contains("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"), "the receiving step checks that hash");
     assert_eq!(unverified["plan"]["file"]["dialog"]["default_path"], "partnerit-core_0.2.2_amd64.deb");
     assert_eq!(i.run("i1", false).await.unwrap_err().code, "install_file_unverified", "an unverified file needs the person's acceptance");
-    std::fs::write(&sums, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  partnerit-core_0.2.2_amd64.deb\n").unwrap();
+    // The right hash in a checksum file that is not signed, or signed by another key, proves nothing.
+    let right = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  partnerit-core_0.2.2_amd64.deb\n";
+    std::fs::write(&sums, right).unwrap();
+    let pick = || i.choose_file("i1", good.to_str().unwrap(), Some(sums.to_str().unwrap()));
+    assert_eq!(pick().await.unwrap_err().code, "install_signature_invalid", "the signature of other bytes");
+    std::fs::write(&asc, sign_with(other_key(), right.as_bytes())).unwrap();
+    assert_eq!(pick().await.unwrap_err().code, "install_signature_invalid", "another key");
+    std::fs::remove_file(&asc).unwrap();
+    assert_eq!(pick().await.unwrap_err().code, "install_sums_signature_missing");
+    assert_eq!(i.run("i1", false).await.unwrap_err().code, "install_file_unverified", "a refused checksum file verifies nothing");
+    write_sums(right);
     assert_eq!(i.choose_file("i1", good.to_str().unwrap(), Some(sums.to_str().unwrap())).await.unwrap()["file"]["verified"], true);
 }
 
@@ -610,9 +686,11 @@ async fn install_on_a_container() {
     println!("PIT-RESULT route={} internet={} steps=[{}] outcome={}", plan["route"], probe["ssh"]["system"]["internet"], states.join(" "), outcome);
 }
 
-/// The core a win11 check installs: by default the published v0.2.2, which the window downloads (`window_download`).
+/// The core a win11 check installs: by default the published v0.2.11, which the window downloads (`window_download`;
+/// releases before v0.2.10 have no signed checksum file, so the wizard does not install them).
 /// With `PIT_CORE_FILE` (a release `.zip` on this computer) and `PIT_CORE_SUMS` (its `SHA256SUMS`), that file as the
-/// person's file (`window_file`, checked against the checksum file), on the version its name carries, so a build that is
+/// person's file (`window_file`; a CI build's checksum file is not signed, so the test itself compares the hash and
+/// accepts the unverified file as the person would), on the version its name carries, so a build that is
 /// not published yet (a CI build) can be checked. A link to that core then needs a test build with the same
 /// `PARTNERIT_VERSION`. Returns the version and the file with its checksum file.
 fn win11_core() -> (String, Option<(String, String)>) {
@@ -622,7 +700,7 @@ fn win11_core() -> (String, Option<(String, String)>) {
             let version = name.strip_prefix("partnerit-core-v").and_then(|n| n.strip_suffix("-x86_64-pc-windows-msvc.zip")).unwrap_or_else(|| panic!("not a Windows core release file: {name}"));
             (version.to_string(), Some((file.clone(), std::env::var("PIT_CORE_SUMS").expect("PIT_CORE_SUMS with PIT_CORE_FILE"))))
         }
-        Err(_) => ("0.2.2".into(), None),
+        Err(_) => ("0.2.11".into(), None),
     }
 }
 
@@ -633,9 +711,11 @@ async fn win11_plan(i: &Installs, account: &str, install: &str, local: &Option<(
     let plan = i.plan_as("p1", "rdp", route, Some(account), Some(install), None, None).await.unwrap_or_else(|e| panic!("plan: {} {}", e.code, e.data));
     match local {
         Some((file, sums)) => {
-            let chosen = i.choose_file(plan["id"].as_str().unwrap(), file, Some(sums)).await.unwrap_or_else(|e| panic!("file: {} {}", e.code, e.data));
+            let chosen = i.choose_file(plan["id"].as_str().unwrap(), file, None).await.unwrap_or_else(|e| panic!("file: {} {}", e.code, e.data));
             println!("PIT-WIN11 file {}", chosen["file"]);
-            assert_eq!(chosen["file"]["verified"], true, "the file is checked against its SHA256SUMS");
+            let name = Path::new(file).file_name().unwrap().to_string_lossy().into_owned();
+            let listed = fetch::listed(&std::fs::read_to_string(sums).unwrap(), &name);
+            assert_eq!(chosen["file"]["sha256"].as_str(), listed.as_deref(), "the file is checked against its SHA256SUMS");
             chosen["plan"].clone()
         }
         None => plan,
@@ -650,7 +730,7 @@ async fn win11_plan(i: &Installs, account: &str, install: &str, local: &Option<(
 /// `PIT_UAC_ACCOUNT`: `User` (an administrator: the consent prompt) or `pitstd` (a standard account: the credentials
 /// prompt, answered with `User`'s name and the VM's test password). `PIT_UAC_ANSWER`: `yes` or `no`.
 /// `PIT_UAC_INPUT`: the answer as the view's input events (JSON), to replace the default. `PIT_UAC_SHOTS`: where the
-/// view's pictures go (PPM). A Yes installs the core of [`win11_core`] (the published v0.2.2 by default, or the
+/// view's pictures go (PPM). A Yes installs the core of [`win11_core`] (the published v0.2.11 by default, or the
 /// `PIT_CORE_FILE`) into Program Files; the test removes it again through
 /// a second UAC prompt answered the same way, so C: keeps no leftovers.
 ///
@@ -685,7 +765,7 @@ async fn win11_uac_the_person_answers_the_prompt_in_the_shown_session() {
     let id = plan["id"].as_str().unwrap().to_string();
     let run = tokio::spawn({
         let (i, id) = (i.clone(), id.clone());
-        async move { i.run(&id, false).await }
+        async move { i.run(&id, true).await }
     });
 
     // The prompt is up: the page shows the session.
@@ -834,7 +914,7 @@ const WIN11_REMOVE_USER_CORE: &str = "Get-Process partnerit-core -ErrorAction Si
     foreach ($p in (Join-Path $env:LOCALAPPDATA 'Programs\\PartnerIT'), (Join-Path $env:LOCALAPPDATA 'PartnerIT')) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue; 'removed ' + $p + ' ' + (-not (Test-Path -LiteralPath $p)) } }";
 
 /// The win11 VM, job-ds8r: one wizard, one sign-in. The RDP probe logs on (the password is asked), the run installs the
-/// core of [`win11_core`] (the published v0.2.2 by default) for the account only over the probe's kept connection, and the new core's first link
+/// core of [`win11_core`] (the published v0.2.11 by default) for the account only over the probe's kept connection, and the new core's first link
 /// (`RdpLinks::link`, what `core_register_rdp` makes) pairs over the run's kept connection: the password is asked once
 /// for the three. The check then removes the core with a logon of its own.
 ///
@@ -866,7 +946,7 @@ async fn win11_one_sign_in_for_the_probe_the_run_and_the_first_link() {
     let plan = win11_plan(&i, "User", "user", &local).await;
     let kinds: Vec<&str> = plan["steps"].as_array().unwrap().iter().map(|s| s["kind"].as_str().unwrap()).collect();
     println!("PIT-ONCE plan {} route {} steps {kinds:?}", plan["id"], plan["route"]);
-    let outcome = i.run(plan["id"].as_str().unwrap(), false).await.unwrap_or_else(|e| panic!("run: {} {}", e.code, e.data));
+    let outcome = i.run(plan["id"].as_str().unwrap(), true).await.unwrap_or_else(|e| panic!("run: {} {}", e.code, e.data));
     println!("PIT-ONCE outcome {outcome}");
     assert_eq!(outcome["state"], "installed", "{outcome}");
     assert_eq!(asked.load(Ordering::SeqCst), 1, "the run used the probe's connection");

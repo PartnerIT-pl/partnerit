@@ -91,7 +91,7 @@ fn pre_releases_drafts_and_odd_tags_are_refused() {
 }
 
 /// A server that answers every request with `answer(path)` (status line and body) and keeps the request heads.
-async fn fake_server(answer: impl Fn(&str) -> (String, Vec<u8>) + Send + Sync + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
+pub(crate) async fn fake_server(answer: impl Fn(&str) -> (String, Vec<u8>) + Send + Sync + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
     let heads = Arc::new(Mutex::new(Vec::new()));
@@ -168,9 +168,9 @@ fn sha(b: &[u8]) -> String {
 
 /// A throwaway OpenPGP key made by this run of the tests (never a committed private key): its secret half signs the
 /// fake release's checksum files, its public half stands in for the project's key.
-struct TestKey {
+pub(crate) struct TestKey {
     secret: pgp::composed::SignedSecretKey,
-    public: Arc<pgp::composed::SignedPublicKey>,
+    pub(crate) public: Arc<pgp::composed::SignedPublicKey>,
 }
 
 fn new_test_key(name: &str) -> TestKey {
@@ -183,18 +183,18 @@ fn new_test_key(name: &str) -> TestKey {
 }
 
 /// The test key of the run (made once) and a second one, which the window does not trust.
-fn test_key() -> &'static TestKey {
+pub(crate) fn test_key() -> &'static TestKey {
     static K: OnceLock<TestKey> = OnceLock::new();
     K.get_or_init(|| new_test_key("Update Test Key"))
 }
 
-fn other_key() -> &'static TestKey {
+pub(crate) fn other_key() -> &'static TestKey {
     static K: OnceLock<TestKey> = OnceLock::new();
     K.get_or_init(|| new_test_key("Not The Project"))
 }
 
 /// A detached armoured signature over `data` with `key`, as `gpg --armor --detach-sign` makes it.
-fn sign_with(key: &TestKey, data: &[u8]) -> Vec<u8> {
+pub(crate) fn sign_with(key: &TestKey, data: &[u8]) -> Vec<u8> {
     use pgp::composed::DetachedSignature;
     let sig = DetachedSignature::sign_binary_data(rand::thread_rng(), &*key.secret, &"".into(), pgp::crypto::hash::HashAlgorithm::Sha256, data).unwrap();
     sig.to_armored_bytes(Default::default()).unwrap()
@@ -375,8 +375,7 @@ fn gpg_made_signatures_verify_here_and_in_a_core_s_command() {
     let _ = Command::new("gpgconf").arg("--homedir").arg(&home).args(["--kill", "all"]).status();
 
     // The core's command, with the key taken from the folder and this key's fingerprint instead of the project's.
-    let check = signed_sums_check("SHA256SUMS-linux")
-        .replace(&format!("curl -fsSL -o partnerit.gpg.asc {}", crate::core_install::plan::sq(KEY_URL)), "cp key.asc partnerit.gpg.asc")
+    let check = signature::shell_check("SHA256SUMS-linux", "cp key.asc partnerit.gpg.asc")
         .replace(signature::PROJECT_FINGERPRINT, &fpr);
     assert!(check.contains("cp key.asc"), "{check}");
     let run = |cmd: &str| Command::new("sh").arg("-c").arg(cmd).current_dir(dir.path()).env("HOME", dir.path()).output().unwrap();
@@ -386,6 +385,13 @@ fn gpg_made_signatures_verify_here_and_in_a_core_s_command() {
     let o = run(&format!("rm -f partnerit.gpg; {check}"));
     assert!(!o.status.success(), "the check accepted a changed file");
     assert!(String::from_utf8_lossy(&o.stderr).contains("does not verify with the PartnerIT key"), "{}", String::from_utf8_lossy(&o.stderr));
+
+    // As a step of the core installer runs it (`plan.rs`, `fetch_checked`): a refused file ends the step there.
+    let step = format!("( set -e\nrm -f partnerit.gpg\n{check} || exit 1\necho installed\n)");
+    let o = run(&step);
+    assert!(!o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("installed"), "the step went on after a refused signature");
+    std::fs::write(dir.path().join("SHA256SUMS-linux"), &sums).unwrap();
+    assert!(String::from_utf8_lossy(&run(&step).stdout).contains("installed"));
 }
 
 #[tokio::test]
