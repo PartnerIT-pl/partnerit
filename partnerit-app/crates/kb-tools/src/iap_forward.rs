@@ -21,7 +21,8 @@
 //! `gcloud compute start-iap-tunnel <instance> <port> --local-host-port=127.0.0.1:<local port> --zone <zone> --project
 //! <project>`: no shell, no standard input, the core's environment without its own `PARTNERIT_*` settings plus the fixed
 //! variables of PartnerIT's `gcloud` ([`partnerit_kb::gcp::GCLOUD_ENV`]: no prompt, no update check), the program's own
-//! process group (Unix) or no console window (Windows), as [`crate::ssm_forward`] starts `aws`. The command runs with
+//! process group (Unix) or job object without a console window (Windows; `gcloud.cmd` starts `cmd` and python), as
+//! [`crate::ssm_forward`] starts `aws`. The command runs with
 //! the person's active configuration and its login, as PartnerIT's other `gcloud` commands do; the project and the zone
 //! are always named, so neither the configuration's default project nor its zone decides.
 //!
@@ -51,7 +52,8 @@
 //! When gcloud ends on its own (the network dropped, the instance was stopped), the core starts it again on the same
 //! local port, at most [`RESTARTS`] times in [`RESTART_WINDOW`]; after that, or when the restart fails, the forward ends
 //! and the web session ends with it. [`IapForward::close`] ends it with the session: a termination signal first, so
-//! gcloud closes its WebSocket connections to IAP cleanly, and a kill after [`crate::ssm_forward::TERM_GRACE`], as for Session Manager.
+//! gcloud closes its WebSocket connections to IAP cleanly, and a kill after [`crate::ssm_forward::TERM_GRACE`], as for Session Manager
+//! (on Windows everything is ended at once, [`crate::tree::end`]).
 //!
 //! # Audit records
 //!
@@ -83,7 +85,7 @@ use crate::kube_forward::{port_taken, ForwardBy, PORT_TAKEN_ADVICE};
 use crate::layer::KnowledgeLayer;
 use crate::local::{shown_command, LocalOutput, LocalProgram};
 use crate::reader::{CLOUD, OUTSIDE};
-use crate::ssm_forward::{end, Group};
+use crate::tree::{self, end, Group};
 
 pub const IAP_OPENED: &str = "iap_forward_opened";
 pub const IAP_FAILED: &str = "iap_forward_failed";
@@ -384,16 +386,11 @@ async fn start(program: &LocalProgram, args: &[String], local_port: u16, req: &I
     if let Some(d) = program.directory.as_ref().filter(|d| d.is_dir()) {
         cmd.current_dir(d);
     }
-    #[cfg(unix)]
-    cmd.process_group(0);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
     let command = login_command(login);
-    let mut child = cmd.spawn().map_err(|e| match e.kind() {
+    let (mut child, mut group) = tree::spawn(&mut cmd).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => StartFailure { code: "tool_missing", reason: "tool_missing".into(), message: gcp_message(&Trouble::ToolMissing, &req.project, command.as_deref()) },
         k => StartFailure { code: "forward_failed", reason: "start_failed".into(), message: format!("gcloud could not be started: {k}") },
     })?;
-    let mut group = Group(child.id());
     let stderr = Arc::new(Mutex::new(String::new()));
     let (ready_tx, ready_rx) = oneshot::channel::<()>();
     let ready = Arc::new(Mutex::new(Some(ready_tx)));
@@ -546,5 +543,23 @@ mod tests {
         assert_eq!(f.reason, "not_found");
         let f = classify(&LocalOutput { timed_out: true, ..LocalOutput::default() }, true, &r, None);
         assert_eq!(f.reason, "needs_person");
+    }
+}
+
+/// On Windows the CLI's whole process tree ends with the forward (job-vesg); see [`crate::tree::stand_in`].
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_the_cli_started_ends_with_the_forward() {
+        let req = IapRequest { project: "shop-prod-123".into(), zone: "europe-west1-b".into(), instance: "grafana-1".into(), port: 3000, session: "ai-panel".into() };
+        let req = &req;
+        crate::tree::stand_in::check(
+            READY_LINE,
+            |program, port| async move { start(&program, &[], port, req, None, true).await.ok() },
+            |mut r| async move { end(&mut r.child, &mut r.group).await },
+        )
+        .await;
     }
 }

@@ -28,6 +28,10 @@ tokio = { version = "1", features = ["rt", "sync", "time", "process", "io-util",
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The job object that ends a local program with everything it started (`src/tree.rs`, job-vesg).
+[target.'cfg(windows)'.dependencies]
+partnerit-pty = { path = "../pty" }
+
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "net", "io-util"] }

@@ -990,7 +990,7 @@ SSO login is refused with the command you run (`aws sso login --profile <name>`)
 core without `session-manager-plugin` refuses with where to get it. The core picks a free port on 127.0.0.1, waits
 until the plugin is listening, starts the session again on the same port when it ends on its own (at most three times
 in two minutes), and otherwise ends the web session. On a Linux core, closing the session first asks the plugin to end its Session
-Manager session, so it does not stay open on AWS's side; on a Windows core only the `aws` process is ended, and the Session Manager session can stay open until AWS ends it. The browser keeps the panel's real name; only that host and
+Manager session, so it does not stay open on AWS's side; on a Windows core `aws` and the plugin are ended at once, so nothing listens on the port any more, but the Session Manager session stays open on AWS's side until AWS ends it at its idle timeout. The browser keeps the panel's real name; only that host and
 port go to the forward. The forward shows under its session in the Sessions panel data (a `tunnel` row of kind
 `aws_ssm`) and ends with the session; the audit log has its command, its opening, restarts and closing
 (`ssm_forward_opened`, `ssm_forward_restarted`, `ssm_forward_closed`, `ssm_forward_failed`), never the output of the
@@ -1013,7 +1013,7 @@ refuses the login (it needs the role IAP-secured Tunnel User, `roles/iap.tunnelR
 lets IAP's range 35.235.240.0/20 reach the port, the refusal says which, and the agents are told not to change IAM or
 firewall rules themselves. The core picks a free port on 127.0.0.1, waits until gcloud prints that it is listening,
 starts the tunnel again on the same port when it ends on its own (at most three times in two minutes), and otherwise
-ends the web session; on a Linux core closing the session ends gcloud with a termination signal first; on a Windows core only the gcloud process is ended, and its helper processes can remain. The browser keeps the panel's
+ends the web session; on a Linux core closing the session ends gcloud with a termination signal first; on a Windows core gcloud and everything it started are ended at once. The browser keeps the panel's
 real name; only that host and port go to the forward. The forward shows under its session in the Sessions panel data (a
 `tunnel` row of kind `gcp_iap`) and ends with the session; the audit log has its command, its opening, restarts and
 closing (`iap_forward_opened`, `iap_forward_restarted`, `iap_forward_closed`, `iap_forward_failed`), never gcloud's
@@ -1039,7 +1039,7 @@ a sentence that says so; a core without the extension is refused with the comman
 bastion`): PartnerIT never installs an extension. An expired login is refused with `az login --tenant <tenant>` for you
 to run; PartnerIT never starts a login. The core picks a free port, waits until az says the tunnel is ready, starts the
 tunnel again on the same port when it ends on its own (at most three times in two minutes), and otherwise ends the web
-session; on a Linux core closing the session ends az with a termination signal first; on a Windows core only the az process is ended, and its helper processes can remain. The browser keeps the panel's real name; only
+session; on a Linux core closing the session ends az with a termination signal first; on a Windows core az and everything it started are ended at once. The browser keeps the panel's real name; only
 that host and port go to the tunnel. The tunnel shows under its session in the Sessions panel data (a `tunnel` row of
 kind `azure_bastion`) and ends with the session; the audit log has its command, its opening, restarts and closing
 (`bastion_forward_opened`, `bastion_forward_restarted`, `bastion_forward_closed`, `bastion_forward_failed`), never

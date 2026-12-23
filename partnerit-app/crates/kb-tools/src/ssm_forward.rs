@@ -20,8 +20,8 @@
 //! `aws ssm start-session --target <instance> --document-name AWS-StartPortForwardingSession[ToRemoteHost] --parameters
 //! <json> --profile <profile> [--region <region>]`: no shell, no standard input, the core's environment without its own
 //! `PARTNERIT_*` settings plus the fixed variables of PartnerIT's `aws` ([`partnerit_kb::aws::AWS_ENV`]), the program's
-//! own process group (Unix; the CLI starts `session-manager-plugin` as its child, so both are in it) or no console window
-//! (Windows), as [`crate::kube_forward`] starts `kubectl`.
+//! own process group (Unix) or job object without a console window (Windows), as [`crate::kube_forward`] starts `kubectl`:
+//! the CLI starts `session-manager-plugin` as its child, so both are in it ([`crate::tree`]).
 //!
 //! The local port is chosen by the core (a free port on 127.0.0.1 at the start) and passed as `localPortNumber`, rather
 //! than `0` and reading the plugin's choice: every plugin version honours a given port, and a restart uses the same one so
@@ -44,7 +44,8 @@
 //! the forward ends and the web session ends with it. [`SsmForward::close`] ends it with the session: a termination
 //! signal first, so the plugin ends the Session Manager session on AWS's side, and a kill after [`TERM_GRACE`]. A
 //! deliberate difference from [`crate::kube_forward`], which kills at once: a killed plugin leaves its session open on
-//! AWS's side until the idle timeout of the account.
+//! AWS's side until the idle timeout of the account. On Windows there is no such signal: the CLI and the plugin are ended
+//! at once, and the session stays open on AWS's side until that timeout ([`crate::tree::end`]).
 //!
 //! # Audit records
 //!
@@ -75,6 +76,7 @@ use crate::kube_forward::{port_taken, ForwardBy, PORT_TAKEN_ADVICE};
 use crate::layer::KnowledgeLayer;
 use crate::local::{shown_command, LocalOutput, LocalProgram};
 use crate::reader::{CLOUD, OUTSIDE};
+use crate::tree::{self, end, Group};
 
 pub const SSM_OPENED: &str = "ssm_forward_opened";
 pub const SSM_FAILED: &str = "ssm_forward_failed";
@@ -392,15 +394,10 @@ async fn start(program: &LocalProgram, args: &[String], local_port: u16, req: &S
     if let Some(d) = program.directory.as_ref().filter(|d| d.is_dir()) {
         cmd.current_dir(d);
     }
-    #[cfg(unix)]
-    cmd.process_group(0);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
-    let mut child = cmd.spawn().map_err(|e| match e.kind() {
+    let (mut child, mut group) = tree::spawn(&mut cmd).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => StartFailure { code: "tool_missing", reason: "tool_missing".into(), message: aws_message(&Trouble::ToolMissing, &req.profile, login) },
         k => StartFailure { code: "forward_failed", reason: "start_failed".into(), message: format!("aws could not be started: {k}") },
     })?;
-    let mut group = Group(child.id());
     let stderr = Arc::new(Mutex::new(String::new()));
     if let Some(mut err) = child.stderr.take() {
         let keep = stderr.clone();
@@ -502,52 +499,6 @@ async fn supervise(shared: Arc<Shared>, mut running: Running, program: LocalProg
     let _ = shared.ended.send(Some(reason));
 }
 
-/// The process group of one CLI and its plugin (Unix); on Windows the CLI is ended by its handle. Shared with
-/// [`crate::iap_forward`] (job-3ie8).
-pub(crate) struct Group(pub(crate) Option<u32>);
-
-impl Group {
-    fn pid(&self) -> Option<i32> {
-        self.0.and_then(|p| i32::try_from(p).ok()).filter(|p| *p > 1)
-    }
-
-    /// A termination signal to the group; it stays known for the kill.
-    pub(crate) fn terminate(&self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.pid() {
-            // SAFETY: a signal to the process group the child leads (`process_group(0)`); an error (gone) is ignored.
-            unsafe { libc::kill(-pid, libc::SIGTERM) };
-        }
-    }
-
-    pub(crate) fn kill(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.pid() {
-            // SAFETY: as in `terminate`.
-            unsafe { libc::kill(-pid, libc::SIGKILL) };
-        }
-        self.0 = None;
-    }
-}
-
-/// Ends a CLI: a termination signal, then a kill after [`TERM_GRACE`]. Shared with [`crate::iap_forward`] and
-/// [`crate::bastion_forward`].
-pub(crate) async fn end(child: &mut tokio::process::Child, group: &mut Group) {
-    group.terminate();
-    if tokio::time::timeout(TERM_GRACE, child.wait()).await.is_err() {
-        group.kill();
-        let _ = child.start_kill();
-        let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
-    }
-    group.kill();
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        self.kill();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -602,5 +553,23 @@ mod tests {
         assert!(!f.message.contains("alice"), "{f:?}");
         let f = classify(&LocalOutput { timed_out: true, ..LocalOutput::default() }, true, &r, None);
         assert_eq!(f.reason, "needs_person");
+    }
+}
+
+/// On Windows the CLI's whole process tree ends with the forward (job-vesg); see [`crate::tree::stand_in`].
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_the_cli_started_ends_with_the_forward() {
+        let req = SsmRequest { profile: "shop-sso".into(), target: "i-0123456789abcdef0".into(), port: 8080, remote_host: None, session: "ai-panel".into() };
+        let req = &req;
+        crate::tree::stand_in::check(
+            READY_LINE,
+            |program, port| async move { start(&program, &[], port, req, None, true).await.ok() },
+            |mut r| async move { end(&mut r.child, &mut r.group).await },
+        )
+        .await;
     }
 }

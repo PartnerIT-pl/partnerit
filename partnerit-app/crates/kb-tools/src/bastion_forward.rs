@@ -25,8 +25,8 @@
 //!
 //! `az network bastion tunnel --name <bastion> --resource-group <group> --target-resource-id <VM id> --resource-port
 //! <port> --port <local port> --subscription <id>`: no shell, no standard input, the core's environment without its own
-//! `PARTNERIT_*` settings plus the fixed variables of PartnerIT's `az`, the program's own process group (Unix) or no
-//! console window (Windows), as [`crate::iap_forward`] starts `gcloud`. One variable differs: `AZURE_CORE_ONLY_SHOW_ERRORS`
+//! `PARTNERIT_*` settings plus the fixed variables of PartnerIT's `az`, the program's own process group (Unix) or job
+//! object without a console window (Windows; `az.cmd` starts `cmd` and python), as [`crate::iap_forward`] starts `gcloud`. One variable differs: `AZURE_CORE_ONLY_SHOW_ERRORS`
 //! is `false` for this command, because its readiness lines are warnings that the setting would suppress (knack's
 //! `CLILogging`, read in the azure-cli 2.94.1 container on 2026-12-22: with `only_show_errors` the level is ERROR, and
 //! the console handler is a `logging.StreamHandler`, which writes to standard error).
@@ -69,7 +69,7 @@
 //! When az ends on its own (the network dropped), the core starts it again on the same local port, at most [`RESTARTS`]
 //! times in [`RESTART_WINDOW`]; after that, or when the restart fails, the forward ends and the web session ends with it.
 //! [`BastionForward::close`] ends it with the session: a termination signal first, and a kill after [`crate::ssm_forward::TERM_GRACE`], as
-//! for IAP.
+//! for IAP (on Windows everything `az.cmd` started is ended at once, [`crate::tree::end`]).
 //!
 //! # Audit records
 //!
@@ -103,7 +103,7 @@ use crate::kube_forward::{port_taken, ForwardBy, PORT_TAKEN_ADVICE};
 use crate::layer::KnowledgeLayer;
 use crate::local::{shown_command, LocalOutput, LocalProgram};
 use crate::reader::{CLOUD, OUTSIDE};
-use crate::ssm_forward::{end, Group};
+use crate::tree::{self, end, Group};
 
 pub const BASTION_OPENED: &str = "bastion_forward_opened";
 pub const BASTION_FAILED: &str = "bastion_forward_failed";
@@ -442,15 +442,10 @@ async fn start(program: &LocalProgram, args: &[String], local_port: u16, req: &B
     if let Some(d) = program.directory.as_ref().filter(|d| d.is_dir()) {
         cmd.current_dir(d);
     }
-    #[cfg(unix)]
-    cmd.process_group(0);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
-    let mut child = cmd.spawn().map_err(|e| match e.kind() {
+    let (mut child, mut group) = tree::spawn(&mut cmd).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => StartFailure { code: "tool_missing", reason: "tool_missing".into(), message: azure_message(&Trouble::ToolMissing, &req.subscription, login) },
         k => StartFailure { code: "forward_failed", reason: "start_failed".into(), message: format!("az could not be started: {k}") },
     })?;
-    let mut group = Group(child.id());
     let stderr = Arc::new(Mutex::new(String::new()));
     let (ready_tx, ready_rx) = oneshot::channel::<()>();
     let ready = Arc::new(Mutex::new(Some(ready_tx)));
@@ -626,5 +621,23 @@ mod tests {
         assert_eq!(f.reason, "port_taken");
         let f = classify(&LocalOutput { timed_out: true, ..LocalOutput::default() }, true, &r, None);
         assert_eq!(f.reason, "needs_person");
+    }
+}
+
+/// On Windows the CLI's whole process tree ends with the forward (job-vesg); see [`crate::tree::stand_in`].
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_the_cli_started_ends_with_the_forward() {
+        let req = BastionRequest { subscription: "11111111-2222-4333-8444-555555555555".into(), bastion: "bastion-1".into(), resource_group: "rg-net".into(), target: "vm-1".into(), port: 3000, session: "ai-panel".into() };
+        let req = &req;
+        crate::tree::stand_in::check(
+            READY_LINE,
+            |program, port| async move { start(&program, &[], port, req, None, true).await.ok() },
+            |mut r| async move { end(&mut r.child, &mut r.group).await },
+        )
+        .await;
     }
 }

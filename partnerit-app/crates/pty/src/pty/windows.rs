@@ -27,13 +27,14 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use windows_sys::Win32::Foundation::{FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Console::{ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
     SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -41,10 +42,10 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, InitializeProcThreadAttributeList, OpenProcess,
-    QueryFullProcessImageNameW, ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED,
+    OpenThread, QueryFullProcessImageNameW, ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
     CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW,
+    STARTUPINFOEXW, THREAD_SUSPEND_RESUME,
 };
 
 /// Chunks of output the reading thread may have waiting before it stops reading (and the console host, then the
@@ -112,10 +113,26 @@ impl Drop for Console {
     }
 }
 
-/// A job object whose processes end when its last handle closes.
-struct Job(OwnedHandle);
+/// The creation flags of a program for [`Job::start`]: suspended, and without a console window of its own.
+pub const CONTAINED: u32 = CREATE_SUSPENDED | CREATE_NO_WINDOW;
+
+/// A job object whose processes end when its last handle closes. Its handle is not inherited, so it closes when this
+/// process drops it or ends in any way.
+pub struct Job(OwnedHandle);
 
 impl Job {
+    /// Puts `process` (id `pid`), started with [`CONTAINED`] by the standard library or tokio, into a job of its own and
+    /// lets it run. It was suspended until now, so everything it starts is in the job; nothing in a job of ours may leave
+    /// it (no breakaway limit is set). The job is nested in the one this process may be in
+    /// ([`end_programs_with_this_process`], or a job of whatever started the core), which Windows 8 and later allow for a
+    /// job without user interface limits. After an error the process is still suspended: the caller ends it.
+    pub fn start(process: BorrowedHandle<'_>, pid: u32) -> io::Result<Job> {
+        let job = Job::new()?;
+        check(unsafe { AssignProcessToJobObject(raw(&job.0), process.as_raw_handle() as HANDLE) })?;
+        resume(pid)?;
+        Ok(job)
+    }
+
     fn new() -> io::Result<Job> {
         let job = owned(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) })?;
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
@@ -132,7 +149,7 @@ impl Job {
     }
 
     /// The processes now in the job.
-    fn pids(&self) -> Vec<u32> {
+    pub fn pids(&self) -> Vec<u32> {
         // The list structure: two u32 counts, then the ids as pointer-sized numbers.
         const MAX: usize = 1024;
         let mut buf = vec![0usize; 1 + MAX];
@@ -146,8 +163,40 @@ impl Job {
         buf[1..1 + listed.min(MAX)].iter().map(|p| *p as u32).collect()
     }
 
-    fn terminate(&self) -> bool {
+    /// Ends every process in the job.
+    pub fn terminate(&self) -> bool {
         unsafe { TerminateJobObject(raw(&self.0), KILLED_EXIT_CODE) != 0 }
+    }
+}
+
+/// Lets a process that was created suspended run. The standard library closes the handle of its first thread, so the
+/// thread is found in the system's list. The caller holds a handle of the process, so its id is not another's.
+fn resume(pid: u32) -> io::Result<()> {
+    let threads = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) })?;
+    let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+    let mut failed = io::Error::other("the suspended program has no thread to resume");
+    let mut resumed = false;
+    let mut more = unsafe { Thread32First(raw(&threads), &mut entry) } != 0;
+    while more {
+        // Another program (a virus scanner) may have put a thread of its own into the process: that one is not suspended,
+        // so only a thread that was counts.
+        if entry.th32OwnerProcessID == pid {
+            match owned(unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) }) {
+                Ok(thread) => match unsafe { ResumeThread(raw(&thread)) } {
+                    u32::MAX => failed = last_error(),
+                    count => resumed |= count > 0,
+                },
+                Err(e) => failed = e,
+            }
+        }
+        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        more = unsafe { Thread32Next(raw(&threads), &mut entry) } != 0;
+    }
+    if resumed {
+        Ok(())
+    } else {
+        Err(failed)
     }
 }
 

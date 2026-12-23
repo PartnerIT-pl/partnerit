@@ -3,9 +3,8 @@
 //!
 //! - No shell: the program gets a list of arguments, so no quoting rules apply and nothing in a name is interpreted.
 //! - No standard input: a program or a credential plugin that wants to ask gets an end of file. On Windows no console window.
-//! - Limits of time and of output. At the time limit, and when the caller drops the future, the program ends with what
-//!   it started: on Unix its process group; on Windows its process tree at the time limit, and the program alone when the
-//!   future is dropped.
+//! - Limits of time and of output. At the time limit, when the caller drops the future, and after its own end, the program
+//!   ends with what it started ([`crate::tree`]).
 //! - One audit record per start ([`LOCAL_COMMAND_KIND`]) with the exact command, never its output. Standard error can
 //!   hold what a credential plugin printed (a login code), so it goes to the caller for classification only.
 
@@ -15,6 +14,8 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt};
+
+use crate::tree;
 
 /// The kind of the audit record of one command.
 pub const LOCAL_COMMAND_KIND: &str = "kb_local_command";
@@ -81,22 +82,16 @@ impl LocalProgram {
         if let Some(d) = self.directory.as_ref().filter(|d| d.is_dir()) {
             cmd.current_dir(d);
         }
-        #[cfg(unix)]
-        cmd.process_group(0);
-        // Windows: never a console window of its own (CREATE_NO_WINDOW), whatever console the core has.
-        #[cfg(windows)]
-        cmd.creation_flags(0x0800_0000);
         let started = Instant::now();
-        let mut child = cmd.spawn().map_err(|e| match e.kind() {
+        let (mut child, mut group) = tree::spawn(&mut cmd).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => StartError::NotFound,
             k => StartError::Failed(k.to_string()),
         })?;
-        let mut group = Group(child.id());
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
         let wait = async {
             let status = tokio::time::timeout(limits.time, child.wait()).await;
             // Ends the group also after a normal end: what the program left behind holds the pipes open.
-            group.end(status.is_err()).await;
+            group.kill();
             match status {
                 Ok(s) => (s.ok(), false),
                 Err(_) => {
@@ -107,43 +102,6 @@ impl LocalProgram {
         };
         let ((status, timed_out), (out, bytes), (err, _)) = tokio::join!(wait, read_capped(stdout, limits.output), read_capped(stderr, MAX_STDERR));
         Ok(LocalOutput { exit_code: status.filter(|_| !timed_out).and_then(|s| s.code()), stdout: out, stderr: err, bytes, timed_out, duration: started.elapsed() })
-    }
-}
-
-/// The processes of one start; dropped before [`Group::end`] (the caller gave up), it ends them.
-struct Group(Option<u32>);
-
-impl Group {
-    async fn end(&mut self, running: bool) {
-        #[cfg(windows)]
-        if let Some(pid) = self.0.take().filter(|_| running) {
-            // The program still runs (its handle is open, so the number is not reused): the tree is ended by the
-            // system's own tool. After a normal end nothing is done, because the number could be another process's.
-            let mut kill = tokio::process::Command::new("taskkill");
-            kill.args(["/T", "/F", "/PID", &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000);
-            let _ = tokio::time::timeout(Duration::from_secs(5), kill.status()).await;
-        }
-        #[cfg(unix)]
-        {
-            let _ = running;
-            self.kill();
-        }
-    }
-
-    #[cfg(unix)]
-    fn kill(&mut self) {
-        if let Some(pid) = self.0.take().and_then(|p| i32::try_from(p).ok()).filter(|p| *p > 1) {
-            // SAFETY: a signal to the process group the child was made the leader of (`process_group(0)`); no memory is
-            // touched, and an error (the group is gone) is ignored.
-            unsafe { libc::kill(-pid, libc::SIGKILL) };
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Group {
-    fn drop(&mut self) {
-        self.kill();
     }
 }
 
@@ -238,5 +196,35 @@ mod tests {
     #[test]
     fn the_shown_command_can_be_copied() {
         assert_eq!(shown_command("kubectl", &["get".into(), "-o".into(), "jsonpath={.a}".into(), "it's".into()]), r#"kubectl get -o 'jsonpath={.a}' 'it'\''s'"#);
+    }
+}
+
+/// The counterpart of `a_program_ends_with_what_it_started` on Windows (job-vesg).
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::tree::stand_in::StandIn;
+
+    const LIMITS: Limits = Limits { time: Duration::from_secs(30), output: 1000 };
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_program_ends_with_what_it_started() {
+        let hang = StandIn::new(None, "{inner}");
+        let o = hang.program().run(&[], Limits { time: Duration::from_secs(5), output: 1000 }).await.unwrap();
+        assert!(o.timed_out && o.exit_code.is_none(), "{o:?}");
+        hang.assert_gone(Duration::from_secs(5), "after the time limit").await;
+        // The caller gives up.
+        let dropped = StandIn::new(None, "{inner}");
+        tokio::select! {
+            o = async { dropped.program().run(&[], LIMITS).await } => panic!("the run ended: {o:?}"),
+            _ = dropped.listening() => {}
+        }
+        dropped.assert_gone(Duration::from_secs(5), "after a dropped run").await;
+        // What stays behind after the program's own end does not hold the result back, and ends too.
+        let behind = StandIn::new(None, "start \"\" /b {inner}\r\n:wait\r\nif not exist listening goto wait\r\necho done\r\nexit 3");
+        let t = Instant::now();
+        let o = behind.program().run(&[], LIMITS).await.unwrap();
+        assert!(o.stdout.contains("done") && o.exit_code == Some(3) && t.elapsed() < Duration::from_secs(20), "{o:?}");
+        behind.assert_gone(Duration::from_secs(5), "after the program's own end").await;
     }
 }

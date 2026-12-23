@@ -17,8 +17,8 @@
 //!
 //! `kubectl --kubeconfig <file> --context <context> -n <namespace> port-forward --address 127.0.0.1 service/<name> :<port>`:
 //! no shell, no standard input (a credential plugin that wants to ask gets an end of file), the core's environment without its
-//! own `PARTNERIT_*` settings plus kubectl's fixed variables, the program's own process group (Unix) or no console window
-//! (Windows), as [`crate::local`] starts its short commands. `kubectl` chooses a free port itself (`:<port>`); the forward is
+//! own `PARTNERIT_*` settings plus kubectl's fixed variables, the program's own process group (Unix) or job object
+//! without a console window (Windows, [`crate::tree`]), as [`crate::local`] starts its short commands. `kubectl` chooses a free port itself (`:<port>`); the forward is
 //! ready when it prints `Forwarding from 127.0.0.1:<local> -> <port>`. Standard output is read to its end all the time (it
 //! prints one line per connection); standard error is kept only to classify a failure ([`crate::kube::Trouble`]: only
 //! `kubectl`'s own line is ever shown, never what a credential plugin printed) and is never recorded.
@@ -63,6 +63,7 @@ use crate::kube::{trouble_of, LinkedContext, Trouble};
 use crate::layer::KnowledgeLayer;
 use crate::local::{shown_command, LocalOutput, LocalProgram};
 use crate::reader::{KUBERNETES, OUTSIDE};
+use crate::tree::{self, Group};
 
 pub const FORWARD_OPENED: &str = "kube_forward_opened";
 pub const FORWARD_FAILED: &str = "kube_forward_failed";
@@ -371,15 +372,10 @@ async fn start(program: &LocalProgram, args: &[String]) -> Result<(Running, u16)
     if let Some(d) = program.directory.as_ref().filter(|d: &&PathBuf| d.is_dir()) {
         cmd.current_dir(d);
     }
-    #[cfg(unix)]
-    cmd.process_group(0);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
-    let mut child = cmd.spawn().map_err(|e| match e.kind() {
+    let (mut child, mut group) = tree::spawn(&mut cmd).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => failure(&Trouble::ToolMissing),
         k => StartFailure { message: format!("kubectl could not be started: {k}"), reason: "start_failed".into() },
     })?;
-    let mut group = Group(child.id());
     let stderr = Arc::new(Mutex::new(String::new()));
     if let Some(mut err) = child.stderr.take() {
         let keep = stderr.clone();
@@ -452,6 +448,13 @@ pub fn forwarding_port(line: &str) -> Option<u16> {
     port.parse().ok().filter(|p| *p != 0)
 }
 
+/// Ends `kubectl` with what it started (a credential plugin) and waits for its end.
+async fn kill(running: &mut Running) {
+    running.group.kill();
+    let _ = running.child.start_kill();
+    let _ = tokio::time::timeout(Duration::from_secs(5), running.child.wait()).await;
+}
+
 /// Waits for the end of `kubectl` or for the close; starts it again after an end of its own (see the module).
 async fn supervise(shared: Arc<Shared>, mut running: Running, program: LocalProgram, restart_args: Vec<String>, mut close: watch::Receiver<Option<String>>, rec: Recorder) {
     let mut restarts: Vec<Instant> = Vec::new();
@@ -461,10 +464,7 @@ async fn supervise(shared: Arc<Shared>, mut running: Running, program: LocalProg
             c = close.wait_for(Option::is_some) => Some(c.ok().and_then(|r| r.clone()).unwrap_or_else(|| "closed".into())),
         };
         if let Some(why) = closed {
-            running.group.kill();
-            // Windows has no process group here: kubectl is ended by its handle (on Unix it is gone already).
-            let _ = running.child.start_kill();
-            let _ = tokio::time::timeout(Duration::from_secs(5), running.child.wait()).await;
+            kill(&mut running).await;
             break why;
         }
         running.group.kill();
@@ -489,29 +489,6 @@ async fn supervise(shared: Arc<Shared>, mut running: Running, program: LocalProg
     };
     rec.record(FORWARD_CLOSED, json!({"local_port": shared.local_port, "reason": reason, "restarts": restarts.len()}));
     let _ = shared.ended.send(Some(reason));
-}
-
-/// The process group of one `kubectl` (Unix); on Windows `kubectl` is one process, ended by its handle.
-struct Group(Option<u32>);
-
-impl Group {
-    fn kill(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.0.take().and_then(|p| i32::try_from(p).ok()).filter(|p| *p > 1) {
-            // SAFETY: a signal to the process group the child leads (`process_group(0)`); an error (gone) is ignored.
-            unsafe { libc::kill(-pid, libc::SIGKILL) };
-        }
-        #[cfg(not(unix))]
-        {
-            self.0 = None;
-        }
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        self.kill();
-    }
 }
 
 #[cfg(test)]
@@ -543,5 +520,21 @@ mod tests {
         ] {
             assert!(bad.check().is_err(), "{bad:?}");
         }
+    }
+}
+
+/// On Windows the CLI's whole process tree ends with the forward (job-vesg); see [`crate::tree::stand_in`].
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_the_cli_started_ends_with_the_forward() {
+        crate::tree::stand_in::check(
+            "Forwarding from 127.0.0.1:{port} -> 80",
+            |program, _| async move { start(&program, &[]).await.ok().map(|(r, _)| r) },
+            |mut r| async move { kill(&mut r).await },
+        )
+        .await;
     }
 }

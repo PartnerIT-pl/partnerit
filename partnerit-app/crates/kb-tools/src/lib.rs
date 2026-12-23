@@ -67,6 +67,7 @@ pub mod settings;
 pub mod sources;
 pub mod targets;
 pub mod tools;
+mod tree;
 
 use std::sync::Arc;
 
