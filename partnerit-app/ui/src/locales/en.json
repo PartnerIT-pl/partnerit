@@ -878,14 +878,16 @@
       "web": "Address, purpose, tabs",
       "tunnel": "Address and ends of the tunnel",
       "webTunnel": "Address, tunnel, purpose, tabs",
-      "tunnelOpening": "Address of the tunnel"
+      "tunnelOpening": "Address of the tunnel",
+      "webGone": "Address and purpose"
     },
     "takeBack": "Take back from the agent",
     "agentNoTab": "Runs in its core without a tab",
     "agentEnd": "End",
     "agentEndTitle": "End the agent {agent}?",
     "agentEndText": "Its program stops in the core, and the conversation cannot be continued. The audit keeps what it did.",
-    "agentEndOk": "End the agent"
+    "agentEndOk": "End the agent",
+    "dismiss": "Dismiss"
   },
   "audit": {
     "entry": "Audit",
@@ -2812,7 +2814,96 @@
       "endsCore": "{local} on the core's computer",
       "title": "Tunnel",
       "opening": "The tunnel is being opened",
-      "stop": "Stop opening"
+      "stop": "Stop opening",
+      "notOpened": "Not opened",
+      "restarted": "{program} ended and the core started it again at {time} (restart {n} of at most {limit} in {minutes} min). The page may not answer for a moment.",
+      "end": {
+        "failed": "The tunnel did not open.",
+        "ended": "The tunnel ended, and the session with it.",
+        "exhausted": "The tunnel kept ending after restarts ({n} in {minutes} min), so the core ended the session.",
+        "exhaustedBare": "The tunnel kept ending after restarts, so the core ended the session.",
+        "restartFailed": "The tunnel ended and {program} could not be started again, so the core ended the session."
+      },
+      "why": {
+        "tool_missing": {
+          "any": "{program} is not installed on the core's computer, or not in its PATH. Install it there, then open the panel again."
+        },
+        "login_expired": {
+          "kubernetes": "The login of the kubectl context {through} has expired. Log in again in a terminal on the core's computer, then open the panel again.",
+          "any": "The login that {program} uses has expired. Log in again in a terminal on the core's computer, usually with “{command}”, then open the panel again."
+        },
+        "needs_person": {
+          "kubernetes": "kubectl waits for a login or a code from you. Run a kubectl command with the context {through} once in a terminal on the core's computer, then open the panel again.",
+          "any": "{program} waits for a login or a code from you. Log in in a terminal on the core's computer, usually with “{command}”, then open the panel again."
+        },
+        "unreachable": {
+          "kubernetes": "The cluster of the kubectl context {through} does not answer. Check the network or the VPN of the core's computer, then open the panel again.",
+          "aws_ssm": "AWS does not answer. Check the network of the core's computer, then open the panel again.",
+          "gcp_iap": "Google Cloud does not answer. Check the network of the core's computer, then open the panel again.",
+          "azure_bastion": "Azure does not answer. Check the network of the core's computer, then open the panel again.",
+          "any": "The other end does not answer. Check the network of the core's computer, then open the panel again."
+        },
+        "failed": {
+          "kubernetes": "kubectl reported an error. Check the namespace, the service or pod and the port; the session's audit has the command to try in a terminal.",
+          "any": "{program} reported an error. The session's audit has the command: run it in a terminal on the core's computer to see what it says."
+        },
+        "forward_failed": {
+          "any": "{program} did not forward the port. The session's audit has the command: run it in a terminal on the core's computer to see what it says."
+        },
+        "no_tunnel": {
+          "any": "This core cannot open such a tunnel now. Restart the core, or open the panel through another one."
+        },
+        "port_taken": {
+          "any": "Another program on the core's computer took the local port meant for {program}. Open the panel again: the core chooses another port."
+        },
+        "ended": {
+          "ssh": "Check that the SSH host {through} answers, then open the panel again.",
+          "any": "{program} ended without a known reason. Open the panel again; if it ends again, the session's audit has the command to try in a terminal."
+        },
+        "start_failed": {
+          "any": "{program} could not be started on the core's computer. Check that it runs there in a terminal, then open the panel again."
+        },
+        "not_found": {
+          "gcp_iap": "Google Cloud does not know this instance in the project {through}. Check the instance name and the zone, then open the panel again.",
+          "azure_bastion": "Azure does not know this Bastion in the subscription {through}. Check its name and its resource group, then open the panel again.",
+          "any": "{program} did not find what the tunnel leads to. Check the names, then open the panel again."
+        },
+        "not_allowed": {
+          "aws_ssm": "The AWS profile {through} may not start a Session Manager session to this instance (ssm:StartSession). Ask an administrator of the AWS account for that permission.",
+          "any": "The login that {program} uses may not open this tunnel. Ask an administrator for the permission."
+        },
+        "plugin_missing": {
+          "any": "The Session Manager plugin of the aws CLI is missing on the core's computer. Install session-manager-plugin there, then open the panel again."
+        },
+        "target_not_connected": {
+          "any": "The instance is not connected to Session Manager. Check that it runs, that the SSM Agent runs on it, and that its instance profile allows Session Manager."
+        },
+        "invalid_target": {
+          "any": "AWS does not know this instance in the account and region of the profile {through}, or Session Manager does not manage it. Check the instance ID and the region."
+        },
+        "invalid_document": {
+          "any": "The Session Manager document for port forwarding is not available in this account and region. Check the region of the profile {through}."
+        },
+        "iap_backend_unreachable": {
+          "any": "IAP did not reach the port on the instance. Check that something listens on it and that a firewall rule allows the port from 35.235.240.0/20."
+        },
+        "iap_not_allowed": {
+          "any": "The login that gcloud uses may not open an IAP tunnel to this instance. Ask an administrator of the project {through} for the role IAP-secured Tunnel User and the right to read the instance."
+        },
+        "extension_missing": {
+          "any": "The bastion extension of the az CLI is missing on the core's computer. Add it there with “az extension add --name bastion”, then open the panel again."
+        },
+        "bastion_no_native_client": {
+          "any": "This Bastion allows no tunnels. It needs the Standard or Premium SKU with native client support turned on; ask the person who manages it."
+        },
+        "bastion_not_allowed": {
+          "any": "The login that az uses may not read this Bastion or connect through it. Ask an administrator of the subscription {through} for access."
+        },
+        "bad_target": {
+          "any": "az does not accept the resource ID of the virtual machine. Check the VM's name and its resource group, then open the panel again."
+        },
+        "unknown": "{program} gave a reason this window does not know ({code}). The session's audit has the command to try in a terminal on the core's computer."
+      }
     }
   },
   "tools": {

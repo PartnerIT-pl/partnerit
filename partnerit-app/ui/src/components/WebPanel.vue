@@ -31,6 +31,7 @@ import { useRoving } from '../roving'
 import { closeTab, elsewhere, giveBackControl, sessionOfTab, takeControl, type DesktopTab } from '../workspace'
 import CoreElsewhere from './CoreElsewhere.vue'
 import HandoverQuestion from './HandoverQuestion.vue'
+import { isKept } from '../session-control'
 import { delegated, heldByPerson, personApi, questionFor } from '../person-sessions'
 import { holderWords } from '../person-text'
 import DesktopEnd from './ui/DesktopEnd.vue'
@@ -61,7 +62,7 @@ const page = computed(() => row.value?.web ?? null)
 // A view of a core that is not the active one: the picture goes on, but its session's row (control, end) is that core's,
 // so the bar says where the core is and nothing about control is offered (CoreElsewhere.vue).
 const away = computed(() => elsewhere(desktop.core))
-const ended = computed(() => state.status === 'ended' || (state.status === 'running' && !row.value && !away.value))
+const ended = computed(() => state.status === 'ended' || isKept(row.value) || (state.status === 'running' && !row.value && !away.value))
 const control = computed<'user' | 'agent' | 'none'>(() => (ended.value || away.value || state.status !== 'running' ? 'none' : userHasControl(row.value) ? 'user' : 'agent'))
 const byAgent = computed(() => row.value?.paused?.by === 'agent')
 // The person's own web panel (design direct-connect.md 4.2, 6.4): theirs from the start, with nobody to give control

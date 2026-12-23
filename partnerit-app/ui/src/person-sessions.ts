@@ -36,7 +36,7 @@ import { asApiError, listenCore, shownCore, type ApiError, type SessionHolder, t
 import { cores } from './cores'
 import { notify, withdraw } from './notify'
 import { everyCoreSessions, sessionOf } from './services'
-import { isPerson } from './session-control'
+import { givenBack, isPerson } from './session-control'
 import { connectAsks, setConnectAsks, type ConnectQuestion, type Outside } from './workspace-questions'
 
 export { delegated, heldByPerson, isPerson, personState, personTypes, type PersonState } from './session-control'
@@ -335,13 +335,10 @@ export async function initPersonSessions(words: NonNullable<typeof texts> & { ag
   // A session the person handed over comes back (the agent released it, or its conversation ended): said once.
   const held = new Map<string, SessionHolder | null>()
   watch(
-    () => everyCoreSessions().filter(isPerson).map((s) => [`${s.core ?? ''}\u0000${s.kind}:${s.name}`, s.person?.delegate ?? null, s.name] as const),
+    () => everyCoreSessions().filter(isPerson).map((s) => ({ key: `${s.core ?? ''}\u0000${s.kind}:${s.name}`, name: s.name, delegate: s.person?.delegate ?? null })),
     (rows) => {
-      for (const [key, delegate, name] of rows) {
-        const before = held.get(key)
-        if (before && !delegate && texts) notify({ key: `returned-${key}`, tone: 'info', icon: 'check', title: texts.returned(agentWords(before), name), timeout: 10000, testid: 'toast-returned' })
-        held.set(key, delegate)
-      }
+      for (const { key, name, agent } of givenBack(held, rows))
+        if (texts) notify({ key: `returned-${key}`, tone: 'info', icon: 'check', title: texts.returned(agentWords(agent), name), timeout: 10000, testid: 'toast-returned' })
     },
   )
 }

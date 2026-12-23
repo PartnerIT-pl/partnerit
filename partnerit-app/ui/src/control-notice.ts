@@ -7,6 +7,7 @@
 import { watch } from 'vue'
 import { announce } from './notify'
 import { everyCoreSessions, isDesktopKind, sessionOf } from './services'
+import { isKept } from './session-control'
 import type { SessionRow } from './api'
 
 type T = (key: string, named?: Record<string, unknown>) => string
@@ -25,7 +26,8 @@ export function watchControl(t: T): void {
       if (now.includes(key)) continue
       const [core, kind, name] = key.split(SEP) as [string, SessionRow['kind'], string]
       // A session that ended is told by its own row and tab; only a session that still runs has changed hands.
-      if (sessionOf(name, kind, core || null)) announce(t('rdp.control.lost', { name }))
+      const row = sessionOf(name, kind, core || null)
+      if (row && !isKept(row)) announce(t('rdp.control.lost', { name }))
     }
   })
 }

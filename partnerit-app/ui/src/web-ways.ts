@@ -7,7 +7,7 @@
 // Credentials never pass here: a tunnel names a host, a context, a profile, a project or a subscription, and the core
 // uses what is already on its computer. A login that has expired is the person's to renew, in their own terminal.
 import type { AccessEntry } from './access'
-import type { ApiError, SessionRow } from './api'
+import type { ApiError, SessionRow, WebTunnelState } from './api'
 import type { WebOpen } from './person-sessions'
 
 export type WebWay = 'direct' | 'ssh' | 'kubernetes' | 'aws_ssm' | 'gcp_iap' | 'azure_bastion'
@@ -321,4 +321,56 @@ export function wayProblem(t: T, te: Te, err: ApiError, tunnel: RowTunnel | null
   // program's output), after the window's words.
   if (way && (kind === 'forward_failed' || kind === 'no_tunnel')) return { text: t('web.way.problem.failed', { detail }), command: null }
   return null
+}
+
+// ---- the end and the restarts of a session's tunnel (`WebTunnelState`, job-kti1)
+
+/** The program that runs each tunnel on the core's computer, as the person calls it. */
+export const TUNNEL_PROGRAM: Record<TunnelKind, string> = { ssh: 'ssh', kubernetes: 'kubectl', aws_ssm: 'aws', gcp_iap: 'gcloud', azure_bastion: 'az' }
+
+const minutes = (secs: number | null): number => Math.max(1, Math.round((secs ?? 120) / 60))
+
+/**
+ * Why the tunnel of a session that is gone failed or ended, and what the person can do about it, in two sentences or
+ * three. A code this window does not know is named, and the way to its explanation with it.
+ */
+export function tunnelEndText(t: T, te: Te, r: RowTunnel, s: WebTunnelState): string {
+  const program = TUNNEL_PROGRAM[r.kind]
+  const named = { program, through: r.through, command: loginCommandFor(r.kind, r.through || null) ?? '', n: s.restart_limit ?? s.restarts, minutes: minutes(s.restart_window_secs) }
+  const failed = s.state === 'failed'
+  const what = failed ? 'failed' : s.reason === 'restart_failed' ? 'restartFailed' : s.reason === 'restarts_exhausted' ? (named.n ? 'exhausted' : 'exhaustedBare') : 'ended'
+  // An end has its cause apart from what the core did about it; a failure's reason is the cause.
+  const code = (failed ? s.reason : s.cause) ?? (failed ? 'failed' : 'ended')
+  const why = [`${code}.${r.kind}`, `${code}.any`].map((k) => `web.tunnel.why.${k}`).find((k) => te(k))
+  return `${t(`web.tunnel.end.${what}`, named)} ${why ? t(why, named) : t('web.tunnel.why.unknown', { ...named, code })}`
+}
+
+/** That the core started the tunnel's program again. Whether it is through is not known, so the text does not say it. */
+export const tunnelRestartText = (t: T, kind: TunnelKind, s: WebTunnelState, time: string): string =>
+  t('web.tunnel.restarted', { program: TUNNEL_PROGRAM[kind], time, n: s.restarts, limit: s.restart_limit ?? s.restarts, minutes: minutes(s.restart_window_secs) })
+
+/** How long a restart is told about: long enough to be read, and over once the page answers again. */
+export const RESTART_SHOWN_MS = 30_000
+
+/** Per session: the last restart seen (`restarted_at_ms`, the core's clock), and when, on this page's clock. */
+export type RestartsSeen = Map<string, { at: number | null; since: number }>
+
+/**
+ * Takes in the rows as they are now. The core's clock may differ from this computer's, so a restart that comes while the
+ * row is known counts from its arrival; only one found with the row (the page was reloaded) relies on both clocks.
+ */
+export function noteRestarts(seen: RestartsSeen, rows: readonly { key: string; state: WebTunnelState }[], now: number, wall: number): void {
+  const keys = new Set(rows.map((r) => r.key))
+  for (const key of [...seen.keys()]) if (!keys.has(key)) seen.delete(key)
+  for (const { key, state } of rows) {
+    const at = state.restarts > 0 ? state.restarted_at_ms : null
+    const known = seen.get(key)
+    if (known && known.at === at) continue
+    seen.set(key, { at, since: known || at === null ? now : now - Math.max(0, wall - at) })
+  }
+}
+
+export const restartShown = (seen: RestartsSeen, key: string, now: number): boolean => {
+  const r = seen.get(key)
+  return Boolean(r && r.at !== null && now - r.since < RESTART_SHOWN_MS)
 }

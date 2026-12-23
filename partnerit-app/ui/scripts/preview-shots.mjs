@@ -922,6 +922,11 @@ const VIEWS = [
   ['tun-sess-opening', 'person=1&panel=sessions&webtunnel=azure_bastion&webtunnelstate=opening'],
   ['tun-sess-ended', 'person=1&panel=sessions&webtunnel=gcp_iap&webtunnelstate=ended'],
   ['tun-sess-opening-menu', 'person=1&panel=sessions&webtunnel=kubernetes&webtunnelstate=opening'],
+  ['tun-sess-restarted', 'person=1&panel=sessions&webtunnel=kubernetes&webtunnelstate=restarted'],
+  ['tun-sess-gone', 'person=1&panel=sessions&webtunnel=kubernetes&webtunnelstate=gone&webtunnelcause=unreachable'],
+  ['tun-sess-gone-ssh', 'person=1&panel=sessions&webtunnel=ssh&webtunnelstate=gone&webtunnelreason=ended'],
+  ['tun-sess-failed', 'person=1&panel=sessions&webtunnel=aws_ssm&webtunnelstate=failed'],
+  ['tun-sess-failed-long', 'person=1&panel=sessions&webtunnel=gcp_iap&webtunnelstate=failed&webtunnelreason=iap_not_allowed'],
   ['tun-sess-ssh', 'person=1&panel=sessions&webtunnel=ssh'],
   ['tun-tab', 'person=1&persontab=web&webtunnel=azure_bastion'],
   ['tun-audit', 'view=audit&auditset=tunnel'],
@@ -1412,7 +1417,7 @@ const MIDDLE = /^(iss|ws)-/
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
+const CRAMPED = new Set(['audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const BAR = /^(start|bar-|sessions-control)/
@@ -1479,9 +1484,9 @@ if (!args.includes('--no-shots')) {
         await evaluate(`for (const e of document.querySelectorAll('.side-panel, .main-view, .table-region')) e.scrollTop = e.scrollHeight`)
         await sleep(200)
       }
-      // The row of the tunnel in the middle of the panel; one with its menu open.
-      if (/^tun-sess-opening/.test(view)) {
-        await evaluate(`document.querySelector('[data-testid=session-row][data-kind=tunnel][data-name="user-web01-proxmox"]').scrollIntoView({ block: 'center' })`)
+      // The row of the tunnel, or what a session's row says of its tunnel, in the middle of the panel; one with its menu open.
+      if (/^tun-sess-(opening|restarted|gone|failed)/.test(view)) {
+        await evaluate(`(document.querySelector('[data-testid=session-tunnel-gone], [data-testid=session-tunnel-restarted]') ?? document.querySelector('[data-testid=session-row][data-kind=tunnel][data-name="user-web01-proxmox"]')).scrollIntoView({ block: 'center' })`)
         if (view === 'tun-sess-opening-menu') await evaluate(`document.querySelector('[data-testid=session-row][data-kind=tunnel][data-name="user-web01-proxmox"] [data-testid=session-menu]')?.click()`)
         await sleep(300)
       }
@@ -5744,12 +5749,15 @@ async function keyChecks(mode, extra) {
     await open(`tab=1&ws=tree&wsask=many&panel=sessions${extra}`)
     ok((await shown('session-connect-ask')) && (await evaluate(`document.querySelectorAll('[data-testid=connect-ask][data-place=panel] [data-testid=outside-host]').length`)) === 2, 'the sessions panel has the question with every host', '')
   })
-  // The tunnel of a web session in the Sessions panel: being opened, and its menu (job-r56o).
+  // The tunnel of a web session in the Sessions panel: being opened, started again, ended or failed (job-r56o, job-kti1).
   {
     const at = (kind, name) => `document.querySelector('[data-testid=session-row][data-kind=${kind}][data-name="${name}"]')`
     const tunnel = at('tunnel', 'user-web01-proxmox')
+    const own = at('web', 'user-web01-proxmox')
+    const kept = at('web', 'ai-web-panel')
     const text = (row, id) => evaluate(`${row}?.querySelector('[data-testid=${id}]')?.textContent.trim() ?? null`)
     const items = (row) => evaluate(`[...${row}.querySelectorAll('[data-menu-item]')].map((b) => b.dataset.testid).join()`)
+    const counted = () => evaluate(`document.querySelector('[data-testid=sessions-count]')?.textContent.trim()`)
     const show = async (query, row) => {
       await open(`person=1&panel=sessions&${query}${extra}`)
       await waitFor(row)
@@ -5778,6 +5786,86 @@ async function keyChecks(mode, extra) {
       await show('webtunnel=ssh&webtunnelstate=waiting', tunnel)
       await evaluate(`${tunnel}.querySelector('[data-testid=session-menu]')?.click()`)
       ok((await items(tunnel)) === 'session-audit', 'the SSH tunnel of a web session, which the core cannot end alone, has the audit only', await items(tunnel))
+    })
+    // 3. A restart, told about for a short time; and why a tunnel ended or did not open.
+    await group(mode, 'the tunnels in the Sessions panel: a restart and an end', async (ok) => {
+      await show('webtunnel=kubernetes&webtunnelstate=restarted', own)
+      ok(/^kubectl ended .* \(restart 2 of at most 3 in 2 min\)/.test((await text(own, 'session-tunnel-restarted')) ?? ''), 'a restart is told about with its program and its number', await text(own, 'session-tunnel-restarted'))
+      await show('webtunnel=kubernetes&webtunnelstate=restarted-before', own)
+      ok((await text(own, 'session-tunnel-restarted')) === null, 'one of a minute ago is not', await text(own, 'session-tunnel-restarted'))
+      for (const [query, wanted] of [
+        ['webtunnel=kubernetes&webtunnelstate=gone&webtunnelcause=unreachable', /kept ending after restarts \(3 in 2 min\).*context prod-eu does not answer\. Check/],
+        ['webtunnel=ssh&webtunnelstate=gone&webtunnelreason=ended', /^The tunnel ended, .*SSH host deploy@jump\.example\.test answers/],
+        ['webtunnel=azure_bastion&webtunnelstate=gone&webtunnelreason=restart_failed&webtunnelcause=login_expired', /az could not be started again.*“az login”/],
+        ['webtunnel=aws_ssm&webtunnelstate=failed', /^The tunnel did not open\..*“aws sso login --profile shop-sso”/],
+        ['webtunnel=gcp_iap&webtunnelstate=failed&webtunnelreason=new_code', /^The tunnel did not open\. gcloud gave a reason this window does not know \(new_code\)/],
+      ]) {
+        await show(query, kept)
+        ok(wanted.test((await text(kept, 'session-tunnel-gone')) ?? ''), `why, and what to do: ${query}`, await text(kept, 'session-tunnel-gone'))
+      }
+      ok((await text(kept, 'session-state')) === 'Not opened' && (await text(kept, 'session-page-title')) === null, 'a session that never opened says so and has no page', `${await text(kept, 'session-state')} / ${await text(kept, 'session-page-title')}`)
+    })
+    // 4. A kept row: nothing to show or to control, not counted, and Dismiss takes it away.
+    await group(mode, 'the tunnels in the Sessions panel: a kept row', async (ok) => {
+      await show('webtunnel=kubernetes&webtunnelstate=gone', kept)
+      const buttons = await evaluate(`[...${kept}.querySelectorAll('.actions button')].map((b) => b.dataset.testid).join()`)
+      ok(buttons === 'session-dismiss', 'a kept row has Dismiss and neither Show nor Take control', buttons)
+      await evaluate(`${kept}.querySelector('[data-testid=session-menu]').click()`)
+      ok((await items(kept)) === 'session-audit', 'and no Disconnect in its menu', await items(kept))
+      await key('Escape')
+      await evaluate(`${kept}.querySelector('[data-testid=session-dismiss]').focus()`)
+      await key('Enter')
+      await waitFor(`!${kept}`, 3000)
+      ok((await count('web_session_disconnect')) === 1 && !(await shown('confirm-disconnect')), 'Dismiss takes the row away without a question', 'other')
+      ok(await evaluate(`Boolean(document.activeElement?.closest('[data-testid=sessions-panel]'))`), 'and the keyboard stays in the panel', await active())
+    })
+    // The menu's number is of what waits when something does, so the kept row stands alone, and then with one session.
+    await group(mode, 'the tunnels in the Sessions panel: the numbers', async (ok) => {
+      await open(`person=1&webtunnel=kubernetes&webtunnelstate=gone${extra}`)
+      await evaluate(`document.querySelector('[data-testid=bar-menu]').click()`)
+      await waitFor(`document.querySelector('[data-testid=sessions-entry]')`)
+      await evaluate(`{ const p = window.__preview; p.setSessions((rows) => { window.__one = rows.find((s) => s.name === 'user-web01'); return rows.filter((s) => s.name === 'ai-web-panel') }) }`)
+      await sleep(300)
+      ok((await counted()) === undefined && !(await shown('bar-sessions-count')), 'a kept row alone is no session in the numbers of the menu and the bar', await counted())
+      await evaluate(`window.__preview.setSessions((rows) => [...rows, window.__one])`)
+      await sleep(300)
+      ok((await counted()) === '1', 'and beside an open session only that one counts', await counted())
+    })
+    // The person's page is paused as long as they have it. When its tunnel ends, nobody else has got it.
+    await group(mode, 'the tunnels in the Sessions panel: control after the end', async (ok) => {
+      const listen = () => evaluate(`{ window.__said = []; const e = document.querySelector('[data-testid=live-polite]'); new MutationObserver(() => window.__said.push(e.textContent)).observe(e, { childList: true, characterData: true, subtree: true }) }`)
+      const spoken = () => evaluate(`(window.__said ?? []).filter((x) => x.includes('the agents have control again')).length`)
+      await open(`person=1&webtunnel=kubernetes&webtunnelstate=open${extra}`)
+      await listen()
+      const end = (web) => evaluate(`window.__preview.setSessions((rows) => rows.filter((s) => s.kind !== 'tunnel').map((s) => (s.kind === 'web' && s.name === 'user-web01-proxmox' ? { ...s, paused: null, ${web} } : s)))`)
+      await end(`state: 'ENDED', phase: 'closed', web: { ...s.web, tunnel_state: { state: 'ended', restarts: 0, reason: 'ended', cause: null } }`)
+      await sleep(600)
+      ok((await spoken()) === 0, 'a page whose tunnel ended is not said to be under the agents\' control', await spoken())
+      await open(`person=1&webtunnel=kubernetes&webtunnelstate=open${extra}`)
+      await listen()
+      await end(`state: 'READY'`)
+      await sleep(600)
+      ok((await spoken()) > 0, 'one the agents got back is', await spoken())
+    })
+    // 5. A session that is gone is forgotten: a new one of its name was given back by nobody.
+    await group(mode, 'the tunnels in the Sessions panel: a session given back', async (ok) => {
+      const returned = () => shown('toast-returned')
+      await open(`person=1${extra}`)
+      await waitFor(`window.__preview.setSessions`)
+      await evaluate(`{ const p = window.__preview; let row; p.setSessions((rows) => rows.filter((s) => s.name !== 'user-win-app01' || !(row = s))); window.__row = row }`)
+      await sleep(300)
+      await evaluate(`window.__preview.setSessions((rows) => [...rows, { ...window.__row, holder: null, person: { ...window.__row.person, custody: 'yours', delegate: null } }])`)
+      await sleep(500)
+      ok(!(await returned()), 'a new session with the name of one that is gone was not given back by an agent', 'the notification is shown')
+      await open(`person=1${extra}`)
+      await evaluate(`window.__preview.setSessions((rows) => rows.map((s) => (s.name === 'user-win-app01' ? { ...s, holder: null, person: { ...s.person, custody: 'yours', delegate: null } } : s)))`)
+      await sleep(500)
+      ok(await returned(), 'one that an agent gave back is told about', 'no notification')
+    })
+    // 6. An older core sends no tunnel_state: its row stays as it was.
+    await group(mode, 'the tunnels in the Sessions panel: an older core', async (ok) => {
+      await show('webtunnel=gcp_iap&webtunnelstate=ended', own)
+      ok(/The tunnel closed with the session\.$/.test(await text(own, 'session-through')) && (await text(own, 'session-tunnel-gone')) === null && (await evaluate(`Boolean(${own}.querySelector('[data-testid=session-desktop]')) && !${own}.querySelector('[data-testid=session-dismiss]')`)), 'an ended row of an older core is as it was', await text(own, 'session-through'))
     })
   }
 

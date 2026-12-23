@@ -878,14 +878,16 @@
       "web": "Adres, cel, karty",
       "tunnel": "Adres i końce tunelu",
       "webTunnel": "Adres, tunel, cel, karty",
-      "tunnelOpening": "Adres tunelu"
+      "tunnelOpening": "Adres tunelu",
+      "webGone": "Adres i cel"
     },
     "takeBack": "Odbierz agentowi",
     "agentNoTab": "Działa w rdzeniu, bez karty",
     "agentEnd": "Zakończ",
     "agentEndTitle": "Zakończyć agenta {agent}?",
     "agentEndText": "Jego program zatrzyma się w rdzeniu i rozmowy nie da się kontynuować. Audyt zachowa to, co zrobił.",
-    "agentEndOk": "Zakończ agenta"
+    "agentEndOk": "Zakończ agenta",
+    "dismiss": "Ukryj"
   },
   "audit": {
     "entry": "Audyt",
@@ -2812,7 +2814,96 @@
       "endsCore": "{local} na komputerze rdzenia",
       "title": "Tunel",
       "opening": "Tunel jest otwierany",
-      "stop": "Przerwij otwieranie"
+      "stop": "Przerwij otwieranie",
+      "notOpened": "Nieotwarta",
+      "restarted": "Program {program} zakończył się, a rdzeń uruchomił go ponownie o {time} (ponowne uruchomienie {n} z najwyżej {limit} w ciągu {minutes} min). Strona może przez chwilę nie odpowiadać.",
+      "end": {
+        "failed": "Tunel się nie otworzył.",
+        "ended": "Tunel się zakończył, a sesja razem z nim.",
+        "exhausted": "Tunel kończył się mimo ponownych uruchomień ({n} w ciągu {minutes} min), więc rdzeń zakończył sesję.",
+        "exhaustedBare": "Tunel kończył się mimo ponownych uruchomień, więc rdzeń zakończył sesję.",
+        "restartFailed": "Tunel się zakończył, a programu {program} nie udało się uruchomić ponownie, więc rdzeń zakończył sesję."
+      },
+      "why": {
+        "tool_missing": {
+          "any": "Na komputerze rdzenia nie ma programu {program} albo nie ma go w PATH. Zainstaluj go tam i otwórz panel ponownie."
+        },
+        "login_expired": {
+          "kubernetes": "Logowanie kontekstu kubectl {through} wygasło. Zaloguj się ponownie w terminalu na komputerze rdzenia i otwórz panel jeszcze raz.",
+          "any": "Logowanie, którego używa {program}, wygasło. Zaloguj się ponownie w terminalu na komputerze rdzenia, zwykle poleceniem „{command}”, i otwórz panel jeszcze raz."
+        },
+        "needs_person": {
+          "kubernetes": "kubectl czeka na Twoje logowanie albo kod. Wykonaj raz dowolne polecenie kubectl z kontekstem {through} w terminalu na komputerze rdzenia i otwórz panel ponownie.",
+          "any": "{program} czeka na Twoje logowanie albo kod. Zaloguj się w terminalu na komputerze rdzenia, zwykle poleceniem „{command}”, i otwórz panel ponownie."
+        },
+        "unreachable": {
+          "kubernetes": "Klaster kontekstu kubectl {through} nie odpowiada. Sprawdź sieć albo VPN komputera rdzenia i otwórz panel ponownie.",
+          "aws_ssm": "AWS nie odpowiada. Sprawdź sieć komputera rdzenia i otwórz panel ponownie.",
+          "gcp_iap": "Google Cloud nie odpowiada. Sprawdź sieć komputera rdzenia i otwórz panel ponownie.",
+          "azure_bastion": "Azure nie odpowiada. Sprawdź sieć komputera rdzenia i otwórz panel ponownie.",
+          "any": "Druga strona nie odpowiada. Sprawdź sieć komputera rdzenia i otwórz panel ponownie."
+        },
+        "failed": {
+          "kubernetes": "kubectl zgłosił błąd. Sprawdź przestrzeń nazw, usługę albo poda i port; w audycie sesji jest polecenie, które możesz wypróbować w terminalu.",
+          "any": "{program} zgłosił błąd. W audycie sesji jest polecenie: wykonaj je w terminalu na komputerze rdzenia, aby zobaczyć, co odpowiada."
+        },
+        "forward_failed": {
+          "any": "{program} nie przekierował portu. W audycie sesji jest polecenie: wykonaj je w terminalu na komputerze rdzenia, aby zobaczyć, co odpowiada."
+        },
+        "no_tunnel": {
+          "any": "Ten rdzeń nie może teraz otworzyć takiego tunelu. Uruchom rdzeń ponownie albo otwórz panel przez inny."
+        },
+        "port_taken": {
+          "any": "Inny program na komputerze rdzenia zajął lokalny port, którego miał użyć {program}. Otwórz panel ponownie: rdzeń wybierze inny port."
+        },
+        "ended": {
+          "ssh": "Sprawdź, czy host SSH {through} odpowiada, i otwórz panel ponownie.",
+          "any": "{program} zakończył się bez znanej przyczyny. Otwórz panel ponownie; jeśli to się powtórzy, w audycie sesji jest polecenie, które możesz wypróbować w terminalu."
+        },
+        "start_failed": {
+          "any": "Programu {program} nie udało się uruchomić na komputerze rdzenia. Sprawdź w terminalu, czy tam działa, i otwórz panel ponownie."
+        },
+        "not_found": {
+          "gcp_iap": "Google Cloud nie zna tej instancji w projekcie {through}. Sprawdź nazwę instancji i strefę i otwórz panel ponownie.",
+          "azure_bastion": "Azure nie zna tego Bastionu w subskrypcji {through}. Sprawdź jego nazwę i grupę zasobów i otwórz panel ponownie.",
+          "any": "{program} nie znalazł celu tunelu. Sprawdź nazwy i otwórz panel ponownie."
+        },
+        "not_allowed": {
+          "aws_ssm": "Profil AWS {through} nie może rozpocząć sesji Session Manager na tej instancji (ssm:StartSession). Poproś o to uprawnienie administratora konta AWS.",
+          "any": "Logowanie, którego używa {program}, nie pozwala otworzyć tego tunelu. Poproś administratora o uprawnienie."
+        },
+        "plugin_missing": {
+          "any": "Na komputerze rdzenia brakuje wtyczki Session Manager do aws CLI. Zainstaluj tam session-manager-plugin i otwórz panel ponownie."
+        },
+        "target_not_connected": {
+          "any": "Instancja nie jest połączona z Session Manager. Sprawdź, czy działa, czy działa na niej SSM Agent i czy jej profil instancji pozwala na Session Manager."
+        },
+        "invalid_target": {
+          "any": "AWS nie zna tej instancji na koncie i w regionie profilu {through} albo Session Manager nią nie zarządza. Sprawdź identyfikator instancji i region."
+        },
+        "invalid_document": {
+          "any": "Dokument Session Manager do przekierowania portu nie jest dostępny na tym koncie i w tym regionie. Sprawdź region profilu {through}."
+        },
+        "iap_backend_unreachable": {
+          "any": "IAP nie dotarł do portu na instancji. Sprawdź, czy coś na nim nasłuchuje i czy reguła zapory przepuszcza ten port z 35.235.240.0/20."
+        },
+        "iap_not_allowed": {
+          "any": "Logowanie, którego używa gcloud, nie pozwala otworzyć tunelu IAP do tej instancji. Poproś administratora projektu {through} o rolę IAP-secured Tunnel User i prawo odczytu instancji."
+        },
+        "extension_missing": {
+          "any": "Na komputerze rdzenia brakuje rozszerzenia bastion do az CLI. Dodaj je tam poleceniem „az extension add --name bastion” i otwórz panel ponownie."
+        },
+        "bastion_no_native_client": {
+          "any": "Ten Bastion nie pozwala na tunele. Potrzebuje SKU Standard albo Premium z włączoną obsługą klienta natywnego; poproś o to osobę, która nim zarządza."
+        },
+        "bastion_not_allowed": {
+          "any": "Logowanie, którego używa az, nie pozwala odczytać tego Bastionu ani połączyć się przez niego. Poproś o dostęp administratora subskrypcji {through}."
+        },
+        "bad_target": {
+          "any": "az nie przyjmuje identyfikatora zasobu tej maszyny. Sprawdź nazwę maszyny i jej grupę zasobów i otwórz panel ponownie."
+        },
+        "unknown": "{program} podał przyczynę, której to okno nie zna ({code}). W audycie sesji jest polecenie, które możesz wypróbować w terminalu na komputerze rdzenia."
+      }
     }
   },
   "tools": {

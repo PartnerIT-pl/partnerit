@@ -20,7 +20,7 @@ import { cores, itemKey } from './cores'
 import { readTools } from './tools'
 import { app, isStandalone } from './state'
 import { needsAttention } from './incident-alert'
-import { isDesktopKind } from './session-control'
+import { isDesktopKind, isKept } from './session-control'
 import { resendCloses } from './undelivered-closes'
 import { api, listenCore, listenShown, shownCore, type DisplayShown, type DisplayView, type AgentEnded, type AgentView, type EndedHoldView, type HoldView, type IncidentCounts, type PromptsView, type RdpPromptsView, type RdpQuestion, type SessionRow, type SyncView, type VncPromptsView, type VncQuestion, type WebPromptsView, type WebQuestion, type WebStatus } from './api'
 
@@ -96,7 +96,7 @@ export function agentsOf(core?: string | null): AgentView[] {
 /** The remote sessions of `core` (none: the active core), each with its `core`, without the SSH tunnels of VNC sessions. */
 export function sessionsOf(core?: string | null): SessionRow[] {
   const id = core === undefined ? shownCore() : core
-  return (id ? (coreLists.sessions.get(id) ?? []) : []).filter((s) => !HIDDEN_KINDS.includes(s.kind))
+  return (id ? (coreLists.sessions.get(id) ?? []) : []).filter((s) => !HIDDEN_KINDS.includes(s.kind) && !isKept(s))
 }
 
 /** The display sessions of `core` (none: the active core), each with its `core`; empty while the page has not read them. */
@@ -172,9 +172,10 @@ export function everyCoreSessions(): SessionRow[] {
   return [...services.sessions, ...others]
 }
 
-/** The remote sessions, without the SSH tunnels of VNC sessions (a tunnel is part of its session, not one of its own). */
+/** The remote sessions, without the tunnels (a tunnel is part of its session, not one of its own) and without the kept rows of
+ *  web sessions that are gone (session-control.ts `isKept`): what the counters count. */
 const HIDDEN_KINDS: readonly string[] = ['tunnel']
-export const remoteSessions = (): SessionRow[] => services.sessions.filter((s) => !HIDDEN_KINDS.includes(s.kind))
+export const remoteSessions = (): SessionRow[] => services.sessions.filter((s) => !HIDDEN_KINDS.includes(s.kind) && !isKept(s))
 
 /**
  * The kinds of session whose picture the window shows. Of RDP, VNC and web sessions the user takes control, and the

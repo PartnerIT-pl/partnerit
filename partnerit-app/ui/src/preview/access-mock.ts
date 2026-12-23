@@ -20,8 +20,11 @@
 //   webfail=<kind>         user_web_open is refused with that kind of user_web_open_failed and the core's English detail
 //                          (login_expired, tool_missing, forward_failed, timed_out, not_linked, bad_kubernetes, ...)
 //   webtunnel=ssh|kubernetes|aws_ssm|gcp_iap|azure_bastion   with person=1: the web panel is reached through that tunnel;
-//                          webtunnelstate=open|opening|waiting|ended its state (opening: only the
-//                          tunnel's row is there and its forward is being opened; waiting: it is open, the page is not there)
+//                          webtunnelstate=open|opening|waiting|ended|restarted|restarted-before|gone|failed its state (opening: only the
+//                          tunnel's row is there and its forward is being opened; waiting: it is open, the page is not there;
+//                          ended: as an older core sends it; restarted: the core started the forward again just now, or a
+//                          minute ago; gone, failed: the kept row of a session whose tunnel ended or did not open)
+//   webtunnelreason=<code>, webtunnelcause=<code>  with gone and failed: the core's codes
 //   connectgo=1            with connect or connectaddr: Connect pressed
 //   connectfail=1          an open command with an `attempt` fails, as nothing listens on the port (after its question,
 //                          with connectwait=ask); an SSH login ends in its terminal; connectfail=foreign: another account
@@ -243,8 +246,21 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         out.push(r)
         continue
       }
-      const web = { ...r.web!, url: 'http://127.0.0.1:41873/', origin: 'http://127.0.0.1:41873', ...t.web }
+      const web: NonNullable<SessionRow['web']> = { ...r.web!, url: 'http://127.0.0.1:41873/', origin: 'http://127.0.0.1:41873', ...t.web }
       const row: SessionRow = { ...r, target: t.target, host: t.host, web, ...(state === 'ended' ? { state: 'ENDED' as const, phase: 'closed' as const } : {}) }
+      const steady = { state: 'open' as const, restarts: 0, restart_limit: null, restart_window_secs: null, restart_reason: null, restarted_at_ms: null, reason: null, cause: null, ended_at_ms: null }
+      if (state.startsWith('restarted')) web.tunnel_state = { ...steady, restarts: 2, restart_limit: 3, restart_window_secs: 120, restart_reason: 'ended', restarted_at_ms: Date.now() - (state === 'restarted' ? 0 : 60_000) }
+      // An agent's session that is gone: nobody has it, and one that never opened has no page.
+      if (state === 'gone' || state === 'failed') {
+        const reason = q.get('webtunnelreason') ?? (state === 'gone' ? 'restarts_exhausted' : 'login_expired')
+        const restarted = reason === 'restarts_exhausted' ? { restarts: 3, restart_limit: 3, restart_window_secs: 120, restart_reason: 'ended', restarted_at_ms: Date.now() - 20_000 } : {}
+        web.tunnel_state = { ...steady, ...restarted, state: state === 'gone' ? 'ended' : 'failed', reason, cause: q.get('webtunnelcause'), ended_at_ms: Date.now() - 5000 }
+        web.purpose = 'Read the disk usage panel'
+        web.tabs = []
+        if (state === 'failed') web.title = ''
+        out.push({ ...row, name: 'ai-web-panel', state: 'ENDED', phase: 'closed', person: null, holder: null, paused: null, web })
+        continue
+      }
       const tunnel: SessionRow = {
         kind: 'tunnel', name: r.name, target: t.binding, host: t.tunnelKind === 'ssh' ? 'jump.example.test' : t.remote.split('/').pop()!, systems: [], system_assigned: false, account: t.tunnelKind === 'ssh' ? 'deploy' : '',
         ...(state === 'opening' && t.tunnelKind !== 'ssh' ? { phase: 'connecting' as const, state: 'CONNECTING' as const } : { phase: 'ready' as const, state: 'OPEN' as const }),

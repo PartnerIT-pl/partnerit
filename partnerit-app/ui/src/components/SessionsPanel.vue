@@ -32,6 +32,9 @@
 // a tunnel the core runs itself is still being opened (`CONNECTING`; its local end is not known yet). Its menu has the
 // session's audit and, for a tunnel the core runs, the way to stop it; the SSH layer's tunnels end with their session, and
 // the core has no command for one that stands alone.
+// While the core restarts a web session's tunnel the row says so for a short time (web-ways.ts `noteRestarts`). A web session
+// that is gone because its tunnel failed or ended keeps its row for a few minutes (session-control.ts `isKept`): it says
+// why and what the person can do; there is nothing to show or to control in it, so its one button is Dismiss.
 // A display session (a desktop the core keeps for programs with a graphical interface: the person's, or an agent's
 // conversation's) has a row after the sessions: the programs started in it by name, whose programs they are, its
 // display and size, how many programs the agents started in it, its state (a disconnected or locked Windows session is said in words), and where it is shown
@@ -63,7 +66,7 @@ import { useI18n } from 'vue-i18n'
 import { timeOfDay } from '../datetime'
 import { api, asApiError, type AgentView, type SessionHolder, type SessionRow, type TunnelEnds } from '../api'
 import { withKeys } from '../keyboard'
-import { rowTunnel, tunnelLine, type RowTunnel } from '../web-ways'
+import { noteRestarts, restartShown, rowTunnel, tunnelEndText, tunnelLine, tunnelRestartText, type RestartsSeen, type RowTunnel } from '../web-ways'
 import { announce } from '../notify'
 import { closeSide, showView } from '../panels'
 import { askedInPage, displayPlaceOf, finishAskedInPage, isDesktopKind, readWebStatus, services, type ControlKind } from '../services'
@@ -78,7 +81,7 @@ import { app } from '../state'
 import { warningParts } from '../launch-texts.ts'
 import { delegated, isPerson, personApi, personState, questionFor, questionKey, type PersonKind } from '../person-sessions'
 import { holderWords } from '../person-text'
-import { controlOf, shellOf, type SessionControl } from '../session-control'
+import { controlOf, isKept, shellOf, type SessionControl } from '../session-control'
 import { looseQuestions, sessionKey, waitingKeys, waitingSessions } from '../session-wait'
 import { addressBeside, agentTitle, namedWithAddress } from '../session-title'
 import { agentTabName, agentTabWords } from '../agent-name'
@@ -181,6 +184,24 @@ const ownTunnel = (s: SessionRow): RowTunnel | null =>
 /** The tunnel a web row runs through, from the row or from its tunnel row. */
 const webTunnel = (s: SessionRow): RowTunnel | null => rowTunnel(s) ?? ownTunnel(s)
 
+/** The restarts of the web sessions' tunnels, and since when the page knows of each. */
+const restarts = ref<RestartsSeen>(new Map())
+watch(
+  () => services.sessions,
+  (all) => noteRestarts(restarts.value, all.flatMap((s) => (s.kind === 'web' && s.web?.tunnel_state?.state === 'open' ? [{ key: sessionKey(s), state: s.web.tunnel_state }] : [])), performance.now(), Date.now()),
+  { immediate: true },
+)
+/** What the row says of its tunnel's last restart, for a short time after it. */
+function restartText(s: SessionRow): string | null {
+  const [state, r] = [s.web?.tunnel_state, webTunnel(s)]
+  return state?.state === 'open' && r && restartShown(restarts.value, sessionKey(s), now.value) ? tunnelRestartText(t, r.kind, state, clock(state.restarted_at_ms!)) : null
+}
+/** Why the tunnel of a session that is gone failed or ended, and what to do. */
+function goneText(s: SessionRow): string | null {
+  const [state, r] = [s.web?.tunnel_state, webTunnel(s)]
+  return isKept(s) && state && r ? tunnelEndText(t, te, r, state) : null
+}
+
 /**
  * The rows in the order the window sends them, without the tunnels that belong to a VNC row (they are shown inside
  * it). A tunnel whose VNC session is not there yet keeps a row of its own.
@@ -244,6 +265,7 @@ watch(
 
 /** What the person is asked for, and by whom; an agent's question for the session says it itself (HandoverQuestion.vue). */
 function needText(s: SessionRow, c: SessionControl): string | null {
+  if (isKept(s)) return null
   const asked = s.kind === 'web' ? askedInPage(s.name, s.core ?? null) : undefined
   if (asked) return c.agent ? t('sessions.wait.asked', { agent: holderText(s, c.agent), message: asked.message ?? '' }) : t('web.row.asked', { message: asked.message ?? '' })
   if (c.why === 'pausedByAgent') return c.agent ? t('sessions.wait.left', { agent: holderText(s, c.agent) }) : t('sessions.wait.leftUnknown')
@@ -260,6 +282,7 @@ function onUnfold(s: SessionRow, e: Event): void {
 const tunnelShown = (s: SessionRow) => (s.kind === 'tunnel' ? (s.tunnel ? s : undefined) : (s.kind === 'vnc' || s.kind === 'web') && tunnelOf(s)?.tunnel ? tunnelOf(s) : undefined)
 /** The closed part's name says what is in it. */
 function detailsText(s: SessionRow): string {
+  if (isKept(s)) return t('sessions.details.webGone')
   if (s.kind === 'web') return t(tunnelShown(s) ? 'sessions.details.webTunnel' : 'sessions.details.web')
   if (s.kind === 'tunnel') return t(opening(s) ? 'sessions.details.tunnelOpening' : 'sessions.details.tunnel')
   if (isRemoteDesktop(s)) return t(tunnelShown(s) ? 'sessions.details.desktopTunnel' : 'sessions.details.desktop')
@@ -274,9 +297,9 @@ const rowActions = (s: SessionRow, c: SessionControl): RowAction[] => [
   ...endAction(s),
 ]
 /** How the row's session is ended. Stopping a tunnel that is still being opened ends nothing anyone works in, so it does not
- *  ask (P17). */
+ *  ask (P17); a kept row has its Dismiss as a button. */
 function endAction(s: SessionRow): RowAction[] {
-  if (s.kind === 'tunnel' && !coreForward(s)) return []
+  if (isKept(s) || (s.kind === 'tunnel' && !coreForward(s))) return []
   if (opening(s)) return [{ label: t('web.tunnel.stop'), icon: 'power', testid: 'session-stop-opening', apart: true, run: () => void letGo(s) }]
   return [{ label: t('sessions.disconnect'), icon: 'power', testid: 'session-disconnect', dialog: true, apart: true, run: () => askDisconnect(s) }]
 }
@@ -298,7 +321,7 @@ function securityText(s: SessionRow): string {
 function controlText(s: SessionRow, c: SessionControl): string {
   if (opening(s)) return t('web.tunnel.opening')
   if (c.why === 'tunnel') return t(webTunnelRow(s) ? 'web.tunnel.waiting' : 'vnc.tunnel.waiting')
-  if (c.why === 'ended') return t('sessions.control.ended')
+  if (c.why === 'ended') return t(isKept(s) && s.web?.tunnel_state?.state === 'failed' ? 'web.tunnel.notOpened' : 'sessions.control.ended')
   if (c.who === 'agent') return t('sessions.control.agent', { agent: holderText(s, c.agent) })
   return t(`sessions.control.${c.who}`)
 }
@@ -485,7 +508,7 @@ function askDisconnect(s: SessionRow): void {
 }
 
 /**
- * Stops the opening of a tunnel. The row then goes with its button, so the
+ * Stops the opening of a tunnel, or takes the row of a session that is gone away. The row then goes with its button, so the
  * keyboard goes to the row that takes its place, or to the panel's first button. When the row went by itself meanwhile,
  * what was asked for has happened.
  */
@@ -641,17 +664,21 @@ async function handOver(): Promise<void> {
       <p v-if="needText(s, c)" class="message" data-tone="info" :data-testid="s.kind === 'web' && askedInPage(s.name, s.core ?? null) ? 'session-asked' : 'session-need'"><Icon name="message" /><span>{{ needText(s, c) }}</span></p>
       <!-- A web session's page: its title, where its browser runs when that is this computer, a dialog that waits. -->
       <template v-if="s.kind === 'web' && s.web">
-        <p class="session-page-title" data-testid="session-page-title">{{ s.web.title || t('web.tabs.untitled') }}</p>
+        <p v-if="s.web.tunnel_state?.state !== 'failed'" class="session-page-title" data-testid="session-page-title">{{ s.web.title || t('web.tabs.untitled') }}</p>
         <p v-if="webTunnel(s)" class="session-note session-through" data-testid="session-through" :data-kind="webTunnel(s)!.kind" :data-state="s.state === 'ENDED' ? 'closed' : 'open'">
-          <Icon name="tunnel" /><span>{{ tunnelLine(t, webTunnel(s)!) }}{{ s.state === 'ENDED' ? `. ${t('web.tunnel.closed')}` : '' }}</span>
+          <Icon name="tunnel" /><span>{{ tunnelLine(t, webTunnel(s)!) }}{{ s.state === 'ENDED' && !isKept(s) ? `. ${t('web.tunnel.closed')}` : '' }}</span>
         </p>
-        <p v-if="localBrowser(s)" class="session-note session-placement" data-testid="session-placement" data-placement="local">
+        <p v-if="restartText(s)" class="session-note" data-testid="session-tunnel-restarted"><Icon name="refresh" /><span>{{ restartText(s) }}</span></p>
+        <p v-if="goneText(s)" class="message" data-tone="warning" data-testid="session-tunnel-gone" :data-reason="s.web.tunnel_state?.reason" :data-cause="s.web.tunnel_state?.cause">
+          <Icon name="alert" /><span>{{ goneText(s) }}</span>
+        </p>
+        <p v-if="localBrowser(s) && !isKept(s)" class="session-note session-placement" data-testid="session-placement" data-placement="local">
           <Icon name="monitor" /><span>{{ t('web.local.row') }}</span>
         </p>
         <p v-if="localBrowser(s) && s.state !== 'ENDED' && rowLinkDown(s)" class="message" data-tone="warning" data-testid="session-detached">
           <Icon name="alert" /><span>{{ t('web.local.detached') }}</span>
         </p>
-        <p v-if="s.web.dialog" class="message" data-tone="warning" data-testid="session-dialog" :data-kind="s.web.dialog.kind">
+        <p v-if="s.web.dialog && !isKept(s)" class="message" data-tone="warning" data-testid="session-dialog" :data-kind="s.web.dialog.kind">
           <Icon name="message" /><span>{{ s.web.dialog.message ? t('web.row.dialog', { message: s.web.dialog.message }) : t('web.row.dialogEmpty') }}</span>
         </p>
       </template>
@@ -709,7 +736,7 @@ async function handOver(): Promise<void> {
             <p class="mono session-page-url" data-testid="session-page-url">{{ s.web.url }}</p>
             <p class="meta">
               <span v-if="s.web.purpose" data-testid="session-purpose">{{ t('web.row.purpose', { purpose: s.web.purpose }) }}</span>
-              <span data-testid="session-tabs" :data-count="s.web.tabs.length">{{ t('web.row.tabs', { n: s.web.tabs.length }) }}</span>
+              <span v-if="!isKept(s)" data-testid="session-tabs" :data-count="s.web.tabs.length">{{ t('web.row.tabs', { n: s.web.tabs.length }) }}</span>
             </p>
           </template>
           <p v-if="s.kind === 'vnc' && s.vnc?.tunnelled" class="session-note session-protection" data-testid="session-protection">
@@ -750,7 +777,8 @@ async function handOver(): Promise<void> {
            control is what stops an agent at once, it can be undone, and its button stands here in every row. -->
       <div class="session-actions">
         <div class="actions">
-        <button v-if="s.kind !== 'tunnel'" type="button" class="btn btn-sm" :data-testid="isDesktopKind(s.kind) ? 'session-desktop' : isPerson(s) ? 'session-show' : 'session-watch'" @click="watchSession(s)">
+        <button v-if="isKept(s)" type="button" class="btn btn-sm" data-testid="session-dismiss" @click="letGo(s)"><Icon name="x" />{{ t('sessions.dismiss') }}</button>
+        <button v-else-if="s.kind !== 'tunnel'" type="button" class="btn btn-sm" :data-testid="isDesktopKind(s.kind) ? 'session-desktop' : isPerson(s) ? 'session-show' : 'session-watch'" @click="watchSession(s)">
           <Icon :name="KIND_ICON[s.kind]" />{{ t('sessions.show') }}
         </button>
         <!-- One button whose words change, so the keyboard stays on it when the control changes hands. -->

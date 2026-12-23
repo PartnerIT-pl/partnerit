@@ -24,11 +24,18 @@ export function personState(s: SessionRow): PersonState {
 }
 
 /**
+ * The row of a web session that is gone, kept for a few minutes because its tunnel failed or ended on its own (job-kti1):
+ * it says why, and there is nothing in it to show, to control or to count. An older core keeps no such row.
+ */
+export const isKept = (s: Pick<SessionRow, 'kind' | 'state' | 'web'> | undefined): boolean =>
+  s?.kind === 'web' && s.state === 'ENDED' && (s.web?.tunnel_state?.state === 'ended' || s.web?.tunnel_state?.state === 'failed')
+
+/**
  * The user has control of the RDP, VNC or web session: the agents are paused and the desktop view takes the user's input.
  * A person's own session (a row with `person`, design direct-connect.md 6.4) is under the person's control while it is in the
  * person's custody, without any pause; once handed over, like an agent's session, only while the person paused it.
  */
-export const userHasControl = (row: SessionRow | undefined): boolean => Boolean(row && isDesktopKind(row.kind) && (row.paused || heldByPerson(row)))
+export const userHasControl = (row: SessionRow | undefined): boolean => Boolean(row && isDesktopKind(row.kind) && !isKept(row) && (row.paused || heldByPerson(row)))
 
 export interface SessionControl {
   /**
@@ -68,4 +75,18 @@ export const waitsForPerson = (s: SessionRow, askedInPage = false): boolean => {
 /** What an SSH session's shell is doing, beside who has control; null for the other kinds and for an ended session. */
 export function shellOf(s: SessionRow): 'READY' | 'BUSY' | 'BLOCKED' | 'CONNECTING' | null {
   return s.kind === 'ssh' && (s.state === 'READY' || s.state === 'BUSY' || s.state === 'BLOCKED' || s.state === 'CONNECTING') ? s.state : null
+}
+
+/**
+ * The person's sessions that an agent had and gave back since the last look, with the agent; `held` keeps who has each
+ * session between the looks. A row that is gone is forgotten: a later session of the same name is another one.
+ */
+export function givenBack(held: Map<string, SessionHolder | null>, rows: readonly { key: string; name: string; delegate: SessionHolder | null }[]): { key: string; name: string; agent: SessionHolder }[] {
+  const back = rows.flatMap(({ key, name, delegate }) => {
+    const agent = held.get(key)
+    return agent && !delegate ? [{ key, name, agent }] : []
+  })
+  held.clear()
+  for (const r of rows) held.set(r.key, r.delegate)
+  return back
 }

@@ -964,8 +964,10 @@ with the advice to link it or ask you), a context whose file now names another s
 the agent's workspace is asked of you first. `kubectl` listens on 127.0.0.1 on a port it chooses; the core waits until
 it is forwarding, starts it again on the same port when it ends on its own (at most three times in two minutes), and
 otherwise ends the session. A forward that is still being opened has a card of its own in the Sessions panel, and "Stop
-opening" in its menu "…" stops it; the data of the Sessions panel counts the restarts and, for this and the cloud tunnels below, keeps a session whose tunnel failed or
-ended on its own for five minutes with the reason. The browser keeps the address the agent gave: an ingress host that `kb_system` lists for
+opening" in its menu "…" stops it. The session's card says for half a minute that the core started the forward again, and
+which restart it was. A session whose tunnel ended on its own, and one an agent asked for whose forward did not open,
+keeps its card for five minutes with the reason and what you can do about it, or until you press Dismiss; the same holds
+for the cloud tunnels below. The browser keeps the address the agent gave: an ingress host that `kb_system` lists for
 the service, or the service's DNS name; only that host and port go to the forward. The forward shows under its session
 in the Sessions panel data (a `tunnel` row of kind `kubernetes`) and ends with the session; the audit log has its
 command, its opening, restarts and closing (`kube_forward_opened`, `kube_forward_restarted`, `kube_forward_closed`,
@@ -1173,7 +1175,7 @@ only that way's fields appear (the port behind the tunnel defaults to the addres
 account's profile, subscription or project defaults to the one linked to the host's record). No credential is asked
 there: the core uses the logins already on its computer, and when one has expired the dialog shows the command to run
 in your own terminal (`aws sso login`, `az login`, `gcloud auth login`); PartnerIT never runs it. The session's card says
-which tunnel it goes through and whether it is open, still opening or closed. The core records the host only after a successful login (for VNC and web panels, once the
+which tunnel it goes through and whether it is open, still opening, started again or closed, and why it ended. The core records the host only after a successful login (for VNC and web panels, once the
 connection succeeds); a failed or cancelled attempt records nothing. While an RDP, VNC or web session
 connects, the Connect dialog says what it waits for and steps aside for a question; Cancel (or Escape) stops the
 attempt itself and brings back what you typed, as an error does. An SSH login runs on its own tab, with Cancel in the

@@ -2228,6 +2228,11 @@ async function scenario(): Promise<void> {
       holds = [{ ...F.hold, id }, ...(n > 1 ? [{ ...F.hold2, id: `${id}-b` }] : [])]
       void emit('approvals', holds, askCore ?? undefined)
     },
+    /** The core sends its sessions as `change` makes them of the ones there are. */
+    setSessions: (change: (rows: SessionRow[]) => SessionRow[]) => {
+      sessions = change(sessions)
+      void emit('sessions', sessions)
+    },
     /** An agent links a context of kubectl while the window shows it as free. */
     linkElsewhere: (context: string) => {
       targetsMock.linkedElsewhere(context)

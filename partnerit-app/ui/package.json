@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build && node scripts/check-no-preview.mjs && node scripts/check-csp-bundle.mjs && node scripts/check-audit-rules.mjs && node scripts/check-launch-texts.mjs && node scripts/check-connect-errors.mjs && node scripts/check-cli-marks.mjs && node scripts/check-session-control.mjs && node scripts/check-incident-alert.mjs && node scripts/check-window-words.mjs && node scripts/check-terminal-clipboard.mjs && node scripts/check-kitty-keyboard.mjs && node scripts/check-undelivered-closes.mjs && node scripts/check-agent-reopen.mjs && node scripts/check-updates.mjs && node scripts/check-release-notes.mjs",
+    "build": "vue-tsc --noEmit && vite build && node scripts/check-no-preview.mjs && node scripts/check-csp-bundle.mjs && node scripts/check-audit-rules.mjs && node scripts/check-launch-texts.mjs && node scripts/check-connect-errors.mjs && node scripts/check-cli-marks.mjs && node scripts/check-session-control.mjs && node scripts/check-tunnel-notices.mjs && node scripts/check-incident-alert.mjs && node scripts/check-window-words.mjs && node scripts/check-terminal-clipboard.mjs && node scripts/check-kitty-keyboard.mjs && node scripts/check-undelivered-closes.mjs && node scripts/check-agent-reopen.mjs && node scripts/check-updates.mjs && node scripts/check-release-notes.mjs",
     "preview": "vite preview",
     "preview:ui": "vite --host 127.0.0.1 --port 5174 --strictPort",
     "check:i18n": "node scripts/check-i18n.mjs",
@@ -14,6 +14,7 @@
     "check:launch-texts": "node scripts/check-launch-texts.mjs",
     "check:cli-marks": "node scripts/check-cli-marks.mjs",
     "check:session-control": "node scripts/check-session-control.mjs",
+    "check:tunnel-notices": "node scripts/check-tunnel-notices.mjs",
     "check:incident-alert": "node scripts/check-incident-alert.mjs",
     "check:window-words": "node scripts/check-window-words.mjs",
     "check:terminal-clipboard": "node scripts/check-terminal-clipboard.mjs",
