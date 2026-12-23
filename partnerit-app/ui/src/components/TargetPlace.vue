@@ -8,7 +8,7 @@ import { asApiError } from '../api'
 import { kb } from '../kb'
 import type { SystemHead } from '../kb-api'
 import { kbErrorText } from '../kb-text'
-import { emptyScope, placementIn, placeTarget, readScope, refusedField, scopeDraft, setTargetScope, type ScopeErrors } from '../targets'
+import { emptyScope, placementIn, placeTarget, readScope, refusedField, scopeDraft, scopeWord, setTargetScope, type ScopeErrors } from '../targets'
 import type { PlacementView, TargetRow } from '../targets-api'
 import ScopeFields from './ScopeFields.vue'
 import FormField from './ui/FormField.vue'
@@ -71,7 +71,7 @@ async function save(): Promise<void> {
       </div>
       <p v-if="!placement && !free.length" data-testid="target-place-nowhere">{{ t(kb.systems.length ? 'targets.place.everywhere' : 'targets.place.noSystems') }}</p>
       <template v-else>
-        <p v-if="placement">{{ t('targets.place.changeLead', { system: placement.system.name }) }}</p>
+        <p v-if="placement">{{ t(`targets.place.changeLead${scopeWord(target.kind, target.provider)}`, { system: placement.system.name }) }}</p>
         <FormField v-if="!placement" id="target-place-system" :label="t('registry.dialog.field.system')" :error="systemError" error-testid="target-place-system-error">
           <template #default="{ describedby, invalid }">
             <span class="select-wrap">
