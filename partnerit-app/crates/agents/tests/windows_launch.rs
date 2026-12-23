@@ -270,6 +270,8 @@ async fn the_windows_launch_is_private_links_without_symbolic_links_and_its_hook
                     "tool_name": "bash", "tool_input": {"command": ssh}, "tool_use_id": "call_fake_1"});
                 Some((c["program"].as_str().unwrap().to_string(), args, event))
             }
+            // Not in this loop: its launch asks the real `grok`, which has not been run on Windows yet (job-zbln).
+            CliKind::Grok => unreachable!("not in this test's list"),
             CliKind::OpenCode => {
                 let cfg = PathBuf::from(&launch.env()["OPENCODE_CONFIG_DIR"]);
                 assert!(cfg.join("agents").join("fake.md").is_file(), "the user's agents come through a junction");

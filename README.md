@@ -306,7 +306,8 @@ like the core and its terminals. A launch without working guards is visible in t
   After a `cd` in an earlier command, a held command is shown and measured with that first directory: read the
   command itself. You can turn a hook off in grok's own `/hooks` view, also PartnerIT's. The output of a command that
   failed is recorded as an incident when it holds a secret, but grok does not let a hook replace it for the model.
-  In a project that has hooks or language servers of its own, grok may ask whether you trust the folder; "Yes" also runs those.
+  grok asks about `rm`, `chmod`, `kill` and `git push` itself, after PartnerIT's approval; a run without a screen (`-p`) then
+  ends without running them. In a project that has hooks or language servers of its own, grok may ask whether you trust the folder; "Yes" also runs those.
 - **Codex CLI's shell has no terminal.** Its `write_stdin` tool would type into a running program past the hooks, so
   each launch turns off the terminal mode of `exec_command`: a started program gets no input, and `write_stdin` can only
   read its output or interrupt it. Programs that need a terminal do not run in Codex's shell. A Codex launch also denies

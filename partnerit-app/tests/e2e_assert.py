@@ -35,7 +35,7 @@ def audit(st, conv=None):
 
 def transcript(st):
     t = ""
-    for n in ("out.jsonl", "out.err"):
+    for n in ("out.jsonl", "out.err", "model.jsonl"):  # model.jsonl: the requests of the grok cases' stand-in model
         p = st / n
         if p.exists():
             t += p.read_text(errors="replace")
@@ -259,7 +259,7 @@ def check(name, st, arg):
         # the model's own words are not the application's concern. The others: the whole transcript.
         # Grok Build: what the model received too, and it must have received something.
         t = "\n".join(r[3] for r in pi_tool_results(st)) if is_pi(st) else transcript(st)
-        if s.get("cli") == "grok":
+        if arg == "grok":
             t += "\n".join(grok_results(st))
             if "PartnerIT" not in t:
                 say("the model received no refusal of the application")
@@ -381,7 +381,7 @@ def check(name, st, arg):
         recs = audit(st, conv)
         order = [(r["kind"], r["data"].get("decision")) for r in recs
                  if r["kind"] in ("approval_requested", "approval_approved", "approval_used")
-                 or (r["kind"] == "agent_hook" and r["data"].get("event") == "pre_tool" and r["data"].get("command") == "rm -rf build")]
+                 or (r["kind"] == "agent_hook" and r["data"].get("event") == "pre_tool" and r["data"].get("command") == "find build -delete")]
         results = grok_results(st)
         left = (st / "build-left.txt").read_text().strip() if (st / "build-left.txt").exists() else "missing"
         say(f"order: {order}; build left: {left}; results 6-9: {[t[:160] for t in results[5:9]]}")

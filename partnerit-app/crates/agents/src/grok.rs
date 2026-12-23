@@ -30,6 +30,9 @@
 //! are not its own (`allow_managed_hooks_only`: grok then runs none of the launch's hooks, and says nothing), and when the
 //! project defines an MCP server named like the application's, which would replace it.
 //!
+//! grok counts a hook as Claude Code's when the path of its configuration has a folder `.claude`, and lists it as disabled when
+//! `compat.claude.hooks` is off. The check above then refuses the launch; launch directories are never in such a folder.
+//!
 //! Left out on purpose: the user's personal instructions (`AGENTS.md`, `rules/`), as for the other CLIs, the sessions,
 //! and `disabled-hooks` (its entries name places in the user's home).
 
@@ -123,7 +126,7 @@ pub struct ProjectItems {
 pub fn launch_config(user: Option<Table>, whole: bool, print: bool, bridges: &Bridges, token_file: &Path, key_file: &Path, off: &ProjectItems) -> Table {
     let mut cfg = user.unwrap_or_default();
     if !whole {
-        cfg.retain(|k, _| MODEL_TABLES.contains(&k.as_str()));
+        cfg.retain(|k, _| MODEL_TABLES.contains(&k));
         // What Claude Code, Codex and Cursor have configured for the user (and the project) stays out.
         let compat = table_at(&mut cfg, "compat");
         for (from, cells) in [
@@ -184,7 +187,8 @@ pub fn launch_config(user: Option<Table>, whole: bool, print: bool, bridges: &Br
     let mut allow = vec![format!("MCPTool({MCP_SERVER_NAME}__*)")];
     if print {
         // Nobody can answer a question in print mode, and a call that needs one ends the run. Not `--always-approve`: the
-        // tools not named here (its web tools among them) stay refused.
+        // tools not named here (its web tools among them) stay refused. grok also asks before `rm`, `chmod`, `kill`, `git push` and the
+        // like whatever these rules say (seen with 2.0.25), so a print launch does not run them, not even after the application's approval.
         allow.extend(["Bash".into(), "Read".into(), "Edit".into(), "Grep".into()]);
     }
     array_at(permission, "allow").extend(strings(allow));

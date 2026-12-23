@@ -1135,8 +1135,8 @@ else exit 9; fi"#,
             r#"echo "$GROK_HOME" > "$HOME/seen"; [ "$GROK_HOME" != "$HOME/.grok" ] && [ "$GROK_DISABLE_AUTOUPDATER" = 1 ] || exit 9
 case "$1" in
 models) if [ -e "$GROK_AUTH_PATH" ]; then echo "You are logged in with grok.com."
-  elif grep -q api_key "$GROK_HOME/config.toml" 2>/dev/null; then echo "Model 'standin' is using its own API key."
-  else echo "You are not authenticated."; fi;;
+  elif [ -e "$GROK_HOME/config.toml" ] && read -r _ && read -r l && [ "${l#api_key}" != "$l" ]; then echo "Model 'standin' is using its own API key."
+  else echo "You are not authenticated."; fi < "$( [ -e "$GROK_HOME/config.toml" ] && echo "$GROK_HOME/config.toml" || echo /dev/null)";;
 whoami) [ -e "$HOME/cursor-account" ] && echo '{"status":"ok","isAuthenticated":true,"email":"fake@example.org"}' || echo '{"isAuthenticated":false}';;
 esac"#,
         );

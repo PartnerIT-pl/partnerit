@@ -1664,6 +1664,8 @@ else echo 'You are not authenticated.'; fi
             std::fs::write(home.join("logged-in"), "").unwrap();
             std::fs::create_dir_all(home.join(".pi/agent")).unwrap();
             std::fs::write(home.join(".pi/agent/auth.json"), "{}").unwrap();
+            std::fs::create_dir_all(home.join(".grok")).unwrap();
+            std::fs::write(home.join(".grok/auth.json"), "{}").unwrap();
             std::fs::create_dir_all(home.join(".copilot")).unwrap();
             std::fs::write(home.join(".copilot/config.json"), r#"{"loggedInUsers": [{"host": "https://github.com", "login": "fake-user"}]}"#)
                 .unwrap();
