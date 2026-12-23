@@ -304,6 +304,42 @@ pub(crate) mod tests {
         links.end(&c_id);
     }
 
+    /// job-0uie: a remote core that its package's upgrade restarts is linked again by the window; one that a person
+    /// stopped stays stopped, also when the window asked for the stop and the upgrade's word comes with it.
+    #[test]
+    fn a_remote_core_that_an_upgrade_restarts_is_linked_again_and_a_stopped_one_is_not() {
+        let mut old = ["a", "b", "c"].map(|_| TestCore::start_with(None, None));
+        let new = TestCore::start_with(None, None);
+        // After the upgrade the address answers with the new core.
+        let upgraded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (first, second, flag) = (old[0].dialer(), new.dialer(), upgraded.clone());
+        let a_dialer: Dialer = Arc::new(move |t: Target| if flag.load(std::sync::atomic::Ordering::SeqCst) { second(t) } else { first(t) });
+        let dialer = dialer_of(vec![("a.test", a_dialer), ("b.test", old[1].dialer()), ("c.test", old[2].dialer())]);
+        let links = Links::new(Shared::for_test(Arc::new(|_, _| {}), WindowKeyPair::generate().unwrap(), dialer));
+        let standalone = Wanted { server: None, key_store: false };
+        let [a, b, c] = rt::block_on(async {
+            let mut all = Vec::new();
+            for (host, core) in ["a.test", "b.test", "c.test"].into_iter().zip(&old) {
+                all.push(links.get(&pair_and_link(&links, host, core, &standalone).await).unwrap());
+            }
+            all[2].call_json(crate::core_link::END_ALL_AND_STOP, Value::Null).await.expect("the window stops C");
+            <[_; 3]>::try_from(all).ok().unwrap()
+        });
+        upgraded.store(true, std::sync::atomic::Ordering::SeqCst);
+        old[0].stop(true);
+        old[1].stop(false);
+        old[2].stop(true);
+        rt::block_on(async {
+            until("the links' ends", || [&a, &b, &c].iter().all(|l| !l.is_linked())).await;
+            for l in [&b, &c] {
+                assert!(matches!(l.state(), LinkState::Failed { ref code, reconnect: None, .. } if code == "core_link_stopped"), "{:?}", l.state());
+            }
+            // Only a try of the window's own comes to this state. The new core here is another one, so its certificate is refused.
+            until("the window trying the core again", || matches!(a.state(), LinkState::Failed { reconnect: None, ref code, .. } if code == "untrusted_certificate")).await;
+            assert!(!b.state().reconnecting() && !c.state().reconnecting());
+        });
+    }
+
     /// The RDP questions of one core from its two askers (job-4lj.117): the core's own RDP tool (an agent's
     /// `tmux_rdp_*` connection) asks a password, and the window's RDP logon under the same core's id asks one too. The
     /// page's list of that core shows both, whichever asked last; each answer reaches its own asker.

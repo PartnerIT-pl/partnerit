@@ -39,7 +39,7 @@ pub const TAKEN_OVER_REASON: &str = "taken_over";
 /// The reason of the `closing` notification a window gets when its key was revoked.
 pub const REVOKED_REASON: &str = "window_key_revoked";
 /// The reason of the `closing` notification every window gets when the core stops. The window shows "the core
-/// stopped" and does not link it again by itself.
+/// stopped" and does not link it again by itself, unless `data` says `restart: "upgrade"` ([`crate::upgrade`]).
 pub const CORE_STOPPING_REASON: &str = "core_stopping";
 
 struct Session {
@@ -238,8 +238,8 @@ impl WindowSessions {
     }
 
     /// Closes every link that is still open because the core is stopping, telling each window why
-    /// ([`CORE_STOPPING_REASON`]).
-    pub fn close_for_stop(&self) {
+    /// ([`CORE_STOPPING_REASON`]); `data` goes with it.
+    pub fn close_for_stop(&self, data: &Value) {
         let mut st = self.lock();
         let ends: Vec<CoreEnd> = st
             .live
@@ -252,7 +252,7 @@ impl WindowSessions {
             .collect();
         drop(st);
         for end in ends {
-            end.close_because(CORE_STOPPING_REASON, &json!({}));
+            end.close_because(CORE_STOPPING_REASON, data);
         }
     }
 

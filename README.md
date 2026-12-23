@@ -46,7 +46,8 @@ them current. An upgrade of `partnerit-core` restarts the running cores of the m
 stopping a core that a window started), which ends their terminals and agents; the next link starts the new version. The
 restart comes a few seconds after the package manager has ended, so you can run the upgrade in a PartnerIT terminal; it
 waits for at most two hours, and a line in the package manager's output names the cores. A window that is open
-meanwhile links its local core again by itself.
+meanwhile links the core again by itself, on this computer and, from the version after v0.2.11 of the core on, on another
+one; a core that somebody stopped stays stopped until "Try again".
 
 **Updates from the window.** A released window asks GitHub once per start for the newest release of this repository
 (`api.github.com/repos/PartnerIT-pl/partnerit/releases/latest`). The request carries a generic program name and nothing

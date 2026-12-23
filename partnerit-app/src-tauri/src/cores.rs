@@ -1140,6 +1140,16 @@ pub(crate) mod tests {
                 TestCore { program: Some(program), dir }
             }
 
+            /// Stops the core as a person's stop does, or as its package's upgrade.
+            pub(crate) fn stop(&mut self, upgrade: bool) {
+                let program = self.program.take().unwrap();
+                if upgrade {
+                    program.stop_for_upgrade_blocking();
+                } else {
+                    program.stop_blocking();
+                }
+            }
+
             /// The core's services: a test emits an event the way the core's own services do.
             pub(crate) fn services(&self) -> &Arc<partnerit_services::services::Services> {
                 self.program.as_ref().unwrap().services()

@@ -63,6 +63,9 @@
 //!   link. The window shows `core_link_stopped` (the core stopped, by a person's "end all and stop", a stop signal or a
 //!   change of its work mode), forgets its token and does not link again by itself; "Try again" links the core when
 //!   it runs again.
+//! - **A core that its package's upgrade restarts** (job-0uie) says so in that message (`restart: "upgrade"`): for the
+//!   window the link broke, on another computer as on this one, and it links the core again. Without that field (a person's
+//!   stop, a core of an older version) the core stays stopped, and so does one this window asked to stop.
 //! - **A local core that an upgrade replaced** (job-0ryh). An upgrade of `partnerit-core` stops the running core once the
 //!   package manager has ended (the package's `restart-cores`). The core says `core_stopping` as always, and the window
 //!   used to take it for a person's stop: the workspace gave way to the screen "The PartnerIT core stopped" in the middle
@@ -512,7 +515,7 @@ impl Inner {
 }
 
 /// The core's command that ends everything it runs and stops it (`partnerit-core/src/requests.rs`).
-const END_ALL_AND_STOP: &str = "core_end_all_and_stop";
+pub(crate) const END_ALL_AND_STOP: &str = "core_end_all_and_stop";
 
 /// The link question the window answers itself from its copy of the core's refresh token.
 const REFRESH_TOKEN_QUESTION: &str = "refresh_token";
@@ -1300,6 +1303,7 @@ impl CoreLink {
     fn on_link_end(self: &Arc<Self>, generation: u64, end: &WindowEnd) {
         let closing = end.closing();
         let replaced = self.program_replaced() || (self.endpoint() == Endpoint::Local && self.shared.is_held());
+        let upgraded = closing.as_ref().is_some_and(|c| c.reason == "core_stopping" && c.data["restart"] == "upgrade");
         let (current, stop_asked, withdrawn) = {
             let mut inner = lock(&self.inner);
             let current = inner.generation == generation;
@@ -1322,9 +1326,10 @@ impl CoreLink {
             Some(c) if c.reason == "taken_over" => {
                 self.set_state(LinkState::taken_over(&c.data));
             }
-            Some(c) if c.reason == "core_stopping" && replaced && !stop_asked => {
+            Some(c) if c.reason == "core_stopping" && (replaced || upgraded) && !stop_asked => {
                 let me = self.clone();
-                tauri::async_runtime::spawn(async move { me.reconnect(generation, true).await });
+                let local = self.endpoint() == Endpoint::Local;
+                tauri::async_runtime::spawn(async move { me.reconnect(generation, local).await });
             }
             Some(c) if c.reason == "core_stopping" => {
                 self.set_state(LinkState::failed("core_link_stopped", "the core stopped"));

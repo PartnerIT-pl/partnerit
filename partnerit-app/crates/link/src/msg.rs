@@ -36,6 +36,7 @@ pub struct Lost;
 
 /// Why the core ended a link, as it told the window before it closed it (`closing {reason, data}`, `PROTOCOL.md`,
 /// section 4). `reason` `taken_over`: another window took the core over; `data` then names it (`{window, transport}`).
+/// `core_stopping`: the core stops; `data` `{restart: "upgrade"}` when its package's upgrade restarts it.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct Closing {
     pub reason: String,

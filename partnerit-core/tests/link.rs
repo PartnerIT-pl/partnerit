@@ -383,7 +383,7 @@ fn a_stopping_core_tells_its_window_and_ends_the_link_at_once() {
     rt::block_on(async {
         timeout(Duration::from_secs(5), window.closed()).await.expect("the link ends with the core, not 30 seconds later");
         let closing = window.closing().expect("the window is told why");
-        assert_eq!(closing.reason, "core_stopping");
+        assert_eq!((closing.reason.as_str(), closing.data), ("core_stopping", json!({})), "nothing but a stop");
     });
     assert!(stopped.elapsed() < Duration::from_secs(20), "{:?}", stopped.elapsed());
 }

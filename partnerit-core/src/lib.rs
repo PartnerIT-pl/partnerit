@@ -48,6 +48,7 @@ pub mod search_path;
 pub mod system_file;
 #[cfg(feature = "test-driver")]
 pub mod test_driver;
+pub mod upgrade;
 pub mod window_session;
 pub mod work_mode;
 pub mod wss;
@@ -339,11 +340,21 @@ impl Program {
     /// Stops listening, tells the linked windows the core is stopping (`closing`, reason `core_stopping`), ends the services (their sessions, agents, the last upload) and the terminals' programs, and
     /// removes the socket. Call it from a thread that is not a runtime worker.
     pub fn stop_blocking(self) {
+        self.stop_with(&serde_json::json!({}));
+    }
+
+    /// As [`Program::stop_blocking`], when the package's upgrade stops the core to run the new program ([`upgrade`]):
+    /// the windows are told so and link the core again by themselves.
+    pub fn stop_for_upgrade_blocking(self) {
+        self.stop_with(&serde_json::json!({ "restart": upgrade::RESTART }));
+    }
+
+    fn stop_with(self, closing: &serde_json::Value) {
         self.accepting.abort();
         self.sweeping.abort();
         // Every window is told first that the core is stopping, so it shows "the core stopped" instead of a lost link
         // it would link again.
-        self.sessions.close_for_stop();
+        self.sessions.close_for_stop(closing);
         if let Some(login) = &self.login {
             login.stop();
         }

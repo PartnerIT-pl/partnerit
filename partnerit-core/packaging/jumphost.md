@@ -27,7 +27,8 @@ protocol (a window links a core of another version as long as their protocols ar
 restarts the running cores itself, a few seconds after the package manager has ended: the front listener and every active
 `partnerit-core@<account>.service` are restarted through systemd, and a core started outside systemd (by a window or by
 `partnerit-core start`) is stopped like `partnerit-core stop` does. This ends the terminals and agents of those cores;
-the next link starts the new version. A first installation and a removal restart nothing, and a failed restart never
+the next link starts the new version. A linked window is told that this is the upgrade's restart and links the core again
+by itself; after `partnerit-core stop` or `systemctl stop` it does not. A first installation and a removal restart nothing, and a failed restart never
 fails the upgrade.
 
 The restart waits, so an upgrade may run in a terminal of the very core it upgrades. The package's script prints one

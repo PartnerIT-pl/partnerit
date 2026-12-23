@@ -364,8 +364,10 @@ The window's requests: `ui.call`, `ui.subscribe`, `terminal.attach`, `relay.open
 revoked (`partnerit-core windows revoke`, or the window's own `core_window_unpair`); `core_stopping`: the core stops
 (`partnerit-core stop`, a signal, the Windows stop event, a change of the work mode, `core_end_all_and_stop`), and
 every linked window gets it before its link ends. A window that gets it shows that the core stopped and does not link
-it again by itself. A link that ends without it broke,
-or the window closed it.
+it again by itself. The exception is `data` `{"restart":"upgrade"}`: the upgrade of the core's package stops it to run the
+new program, and the window links it again by itself, as after a broken link. The field is optional: a core without it
+(also one of a version before the field) stopped, a window that does not know it shows the core as stopped, and a window
+ignores other values. A link that ends without a `closing` broke, or the window closed it.
 
 Errors:
 

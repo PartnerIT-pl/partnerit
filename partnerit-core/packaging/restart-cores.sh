@@ -32,6 +32,7 @@
 #      `partnerit-core stop` sends: the core ends the programs it started and exits. It is not started again; the next
 #      link starts the new version. Only processes whose program was the packaged /usr/bin/partnerit-core are touched, so
 #      a core of another installation (a test core, a user's own build) is left alone.
+#    Each core is marked before it is stopped (MARKS), so that it can tell its windows that this is the upgrade's restart.
 #    A core that runs the new program already is left alone, so a second upgrade during the wait only adds a second wait:
 #    each waits for every package manager, one restarts at a time, and the later one finds nothing left to do.
 #    - Package managers that stay after their transaction (packagekitd, dnf5daemon-server, aptitude, synaptic) are waited
@@ -42,6 +43,9 @@
 PROGRAM=/usr/bin/partnerit-core
 SELF=/usr/lib/partnerit-core/restart-cores
 RUN=/run/partnerit-core-restart
+# A file per core this script stops, named after its pid: the core then tells its windows that it restarts, and they
+# link it again by themselves (src/upgrade.rs). A stop a person asks for has none.
+MARKS=/run/partnerit-core-upgrade
 STOP_WAIT=60
 LIMIT=7200
 POLL=2
@@ -218,6 +222,7 @@ needed() {
         done
     done
 }
+mark() { (umask 022 && mkdir -p "$MARKS" && : >"$MARKS/$1") 2>/dev/null || :; } # <pid>
 is_needed() { printf '%s\n' "$keep" | grep -qx "$1"; }
 
 restart() { # restarts every core with the replaced program but those in $keep, and prints one line
@@ -228,7 +233,7 @@ restart() { # restarts every core with the replaced program but those in $keep, 
         [ -n "$unit" ] || continue
         if is_needed "$main"; then
             kept="${kept:+$kept, }$(unit_name "$unit")"
-        elif systemctl try-restart "$unit" >/dev/null 2>&1; then
+        elif mark "$main" && systemctl try-restart "$unit" >/dev/null 2>&1; then
             note "$(unit_name "$unit")"
         fi
     done <<EOF
@@ -241,7 +246,7 @@ EOF
         owner=$(stat -c %U "/proc/$pid" 2>/dev/null || echo "pid $pid")
         if is_needed "$pid"; then
             kept="${kept:+$kept, }$owner"
-        elif kill -TERM "$pid" 2>/dev/null; then
+        elif mark "$pid" && kill -TERM "$pid" 2>/dev/null; then
             pids="$pids $pid"
             note "$owner (outside systemd)"
         fi
@@ -255,6 +260,7 @@ EOF
         [ -z "$pids" ] || sleep 1
         i=$((i + 1))
     done
+    rm -rf "$MARKS"
     [ -z "$done_list" ] || say "restarted or stopped the running cores so they run the new version: $done_list"
     [ -z "$kept" ] || say "still running the old version, because a package manager works in their terminals: $kept"
 }

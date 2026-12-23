@@ -814,13 +814,18 @@ fn serve_main() -> i32 {
             }
         };
         tokio::select! {
-            why = signals => why,
-            why = stopped => why,
-            _ = program.stop_requested() => "the window changed the work mode",
+            why = signals => (why, partnerit_core::upgrade::restarts_this_core()),
+            why = stopped => (why, false),
+            _ = program.stop_requested() => ("the window changed the work mode", false),
         }
     });
-    debug(&format!("stopping: {why}"));
-    program.stop_blocking();
+    let (why, upgrade) = why;
+    debug(&format!("stopping: {why}{}", if upgrade { ", for the upgrade of the package" } else { "" }));
+    if upgrade {
+        program.stop_for_upgrade_blocking();
+    } else {
+        program.stop_blocking();
+    }
     runtime.shutdown_timeout(Duration::from_millis(200));
     drop(lock);
     0
