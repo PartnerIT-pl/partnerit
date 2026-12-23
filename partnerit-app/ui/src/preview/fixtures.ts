@@ -741,6 +741,34 @@ export const webQuestions: Record<string, WebQuestion> = {
     id: 56, kind: 'secret', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://sso.example.test', secret_kind: 'one-time-code',
     field_role: 'textbox', field_name: 'Verification code from your authenticator app', reference: 'e19',
   },
+  // The field, or the chooser, in a frame (job-olyo): of another site than the page's, and in sandboxed ones, whose
+  // document was loaded from a site, written in the page, or given in the address.
+  'frame-password': {
+    id: 70, kind: 'secret', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://login.identity-provider.example.net', page_origin: 'https://admin.example.test',
+    secret_kind: 'password', field_role: 'textbox', field_name: 'Password', reference: 'e14',
+  },
+  'frame-code': {
+    id: 71, kind: 'secret', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://login.identity-provider.example.net', page_origin: 'https://admin.example.test',
+    secret_kind: 'one-time-code', field_role: 'textbox', field_name: 'Verification code', reference: 'e14',
+  },
+  'frame-isolated': {
+    id: 72, kind: 'secret', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://widgets.example.net', page_origin: 'https://admin.example.test', sandboxed: true,
+    secret_kind: 'password', field_role: 'textbox', field_name: 'Password', reference: 'e14',
+  },
+  'frame-srcdoc': {
+    id: 73, kind: 'secret', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'about:srcdoc', page_origin: 'https://admin.example.test', sandboxed: true,
+    secret_kind: 'password', field_role: 'textbox', field_name: 'Password', reference: 'e14',
+  },
+  'frame-data': {
+    id: 74, kind: 'secret', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'data:', page_origin: 'https://admin.example.test', sandboxed: true,
+    secret_kind: 'password', field_role: 'textbox', field_name: 'Password', reference: 'e14',
+  },
+  'frame-file': {
+    id: 75, kind: 'file_chooser', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://uploads.example.net', page_origin: 'https://admin.example.test', multiple: false,
+  },
+  'frame-files-isolated': {
+    id: 76, kind: 'file_chooser', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://widgets.example.net', page_origin: 'https://admin.example.test', sandboxed: true, multiple: true,
+  },
   auth: {
     id: 57, kind: 'auth', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'http://legacy.example.test:8080', url: 'http://legacy.example.test:8080/status',
     realm: 'Legacy monitoring', scheme: 'basic', proxy: false,

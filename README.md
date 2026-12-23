@@ -873,7 +873,9 @@ value's place. When such a command waits for your approval, the question shows t
 has it in memory, so you see the fragment and the possible password before you decide; the incident then says whether the
 command ran, was waiting for you or was refused. Still refused: a secret in a note, an issue, the clipboard or a file for a session, text at a password prompt of a
 terminal, and, on a remote desktop, typed text that is nothing but a secret. Password fields of web pages are yours to fill; the question names
-the site the value goes to, which can be a frame of another site than the page.
+the site the value goes to. When the field is in a frame of another site, the question names both that site and the page around it, and
+says that the frame gets the value. When the browser cannot confirm whose frame it is (a sandboxed frame), a warning says so. The
+question about files for a page does the same.
 
 The Incidents view says what was found, where and who saw it, for example "GitHub token in a command on
 web-01.example.test. Fix the login form · Claude Code saw it." (an agent is named as its tab is titled, and by its CLI

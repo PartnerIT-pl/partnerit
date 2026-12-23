@@ -17,6 +17,9 @@
 //   - secret: a password or one-time code for a field of the page. That the value goes into the page and not to the
 //     agent is the first thing under the title, before the field (forms/sms-otp-form: the hint above the field). A
 //     one-time code is a plain text field (`inputmode=numeric`, `autocomplete=one-time-code`), a password a masked one.
+//     A field in a frame of another site: the sentence names the frame's site and the page around it, and says which of
+//     the two gets the value. A sandboxed frame has no site that could be trusted: it is called an isolated frame, and a
+//     warning says what is known of its document. The same for a file chooser in a frame.
 //   - auth: HTTP authentication. The account and the password are both typed here: the server's challenge names no
 //     account. Basic authentication over plain HTTP is warned about.
 //   - ask_user: the agent's request. Its words are quoted as the agent's, not as the window's. "Do it in the page" takes
@@ -113,6 +116,23 @@ const hostPort = (q: WebQuestion) => {
 
 /** The field's name as the page gives it, else its role, else a word for it. */
 const fieldName = (q: WebQuestion) => q.field_name || q.field_role || t('web.prompt.secret.unnamed')
+/**
+ * Where the field, or the file chooser, is: in the page itself (null), in a frame of another site (`frame`), or in a
+ * sandboxed frame (`isolated`), whose `origin` only says where its document came from. Then the page around it is named
+ * as well, since the tab shows the page's address and not the frame's.
+ */
+const place = computed((): 'frame' | 'isolated' | null => {
+  const q = current.value
+  if (!q || (q.kind !== 'secret' && q.kind !== 'file_chooser')) return null
+  return q.sandboxed ? 'isolated' : q.page_origin ? 'frame' : null
+})
+/** The ending of the texts' keys for that place. */
+const placeKey = computed(() => (place.value === 'isolated' ? 'Isolated' : place.value === 'frame' ? 'Frame' : ''))
+/** The two addresses for the texts. */
+const sites = (q: WebQuestion) => ({ origin: q.origin, page: q.page_origin ?? q.origin })
+/** What is known of a sandboxed frame's document: the site it was loaded from, or that no site stands behind it. */
+const isolatedFrom = (q: WebQuestion) =>
+  /^https?:/i.test(q.origin) ? 'loaded' : /^about:srcdoc/i.test(q.origin) ? 'inline' : /^data:/i.test(q.origin) ? 'data' : 'other'
 /** Basic authentication over plain HTTP: the password would travel in clear text. */
 const plainBasic = (q: WebQuestion) => q.scheme?.toLowerCase() === 'basic' && (q.url ?? q.origin).startsWith('http:')
 
@@ -221,7 +241,8 @@ async function choose(key: string): Promise<void> {
   picking.value = true
   try {
     const q = current.value
-    const paths = await pickFiles(t('web.prompt.files.dialogTitle', { origin: q?.origin ?? '' }), q?.multiple !== false)
+    const title = q && place.value === 'isolated' ? t('web.prompt.files.dialogTitleIsolated', sites(q)) : t('web.prompt.files.dialogTitle', { origin: q?.origin ?? '' })
+    const paths = await pickFiles(title, q?.multiple !== false)
     if (currentKey.value !== key) return
     addPaths(paths)
     await nextTick()
@@ -330,7 +351,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
     v-if="current"
     :key="currentKey!"
     labelledby="web-prompt-title"
-    :describedby="changed ? 'web-prompt-changed' : differs ? 'web-prompt-differs' : 'web-prompt-text'"
+    :describedby="changed ? 'web-prompt-changed' : differs ? 'web-prompt-differs' : place === 'isolated' ? 'web-prompt-text web-prompt-isolated' : 'web-prompt-text'"
     @cancel="dismiss()"
     @dismissed="dismiss()"
   >
@@ -351,16 +372,26 @@ async function doInPage(q: WebQuestion): Promise<void> {
       <p v-else-if="current.kind === 'host'" id="web-prompt-text" class="field-hint" data-testid="web-prompt-asked-by" :data-origin="current.origin">{{ t('web.prompt.host.text', { origin: current.origin }) }}</p>
       <p v-else-if="current.kind === 'certificate'" id="web-prompt-text" class="field-hint">{{ t('web.prompt.certificate.text', { origin: current.origin }) }}</p>
       <p v-else-if="current.kind === 'secret'" id="web-prompt-text" class="field-hint">
-        {{ t(otp ? 'web.prompt.secret.textCode' : 'web.prompt.secret.text', { field: fieldName(current), origin: current.origin }) }}
+        {{ t(`web.prompt.secret.${otp ? 'textCode' : 'text'}${placeKey}`, { field: fieldName(current), ...sites(current) }) }}
       </p>
       <p v-else-if="current.kind === 'auth'" id="web-prompt-text" class="field-hint">
         {{ current.proxy ? t('web.prompt.auth.proxyText', { origin: current.origin }) : t('web.prompt.auth.text', { origin: current.origin }) }}
       </p>
       <p v-else-if="current.kind === 'file_chooser'" id="web-prompt-text" class="field-hint">
-        {{ t(current.multiple ? 'web.prompt.files.text' : 'web.prompt.file.text', { origin: current.origin }) }}
+        {{ t(`web.prompt.${current.multiple ? 'files' : 'file'}.text${placeKey}`, sites(current)) }}
       </p>
       <p v-else-if="current.kind === 'download'" id="web-prompt-text" class="field-hint">{{ t('web.prompt.download.text', { origin: current.origin }) }}</p>
       <p v-else id="web-prompt-text" class="field-hint">{{ t('web.prompt.ask.text', { session: current.session, origin: current.origin }) }}</p>
+
+      <!-- A sandboxed frame: nothing proves whose it is. Said before the field and the files, and with the question itself
+           to assistive technology. -->
+      <p v-if="place === 'isolated'" id="web-prompt-isolated" class="message" data-tone="warning" data-testid="web-prompt-isolated" :data-from="isolatedFrom(current)">
+        <Icon name="alert" /><span>{{ t(`web.prompt.frame.${isolatedFrom(current)}`, sites(current)) }}</span>
+      </p>
+      <!-- Files for a frame: which of the two sites gets them. -->
+      <p v-if="current.kind === 'file_chooser' && place === 'frame'" class="message" data-tone="info" data-testid="web-prompt-destination">
+        <Icon name="info" /><span>{{ t(`web.prompt.${current.multiple ? 'files' : 'file'}.destinationFrame`, sites(current)) }}</span>
+      </p>
 
       <!-- The site of a new-origin question: the largest text of the dialog, since the decision is about it. -->
       <p v-if="current.kind === 'origin'" class="web-prompt-origin" data-testid="web-prompt-origin">{{ current.origin }}</p>
@@ -420,7 +451,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
       </blockquote>
       <!-- Where a typed value goes: said before the field. -->
       <p v-if="current.kind === 'secret' || current.kind === 'auth'" class="message" data-tone="info" data-testid="web-prompt-destination">
-        <Icon name="lock" /><span>{{ current.kind === 'auth' ? t('web.prompt.auth.destination', { origin: current.origin }) : t('web.prompt.secret.destination') }}</span>
+        <Icon name="lock" /><span>{{ current.kind === 'auth' ? t('web.prompt.auth.destination', { origin: current.origin }) : t(`web.prompt.secret.destination${placeKey}`, sites(current)) }}</span>
       </p>
       <p v-if="current.kind === 'auth' && plainBasic(current)" class="message" data-tone="warning" data-testid="web-prompt-plain">
         <Icon name="alert" /><span>{{ t('web.prompt.auth.plain') }}</span>
@@ -461,8 +492,12 @@ async function doInPage(q: WebQuestion): Promise<void> {
             <dd data-testid="question-core" :data-core="current.core">{{ coreTag(t, current.core) }}</dd>
           </template>
           <template v-if="current.kind !== 'origin'">
-            <dt>{{ current.kind === 'host' ? t('web.prompt.label.askedBy') : t('web.prompt.label.site') }}</dt>
+            <dt>{{ t(`web.prompt.label.${current.kind === 'host' ? 'askedBy' : place === 'isolated' ? 'loadedFrom' : place ? 'frame' : 'site'}`) }}</dt>
             <dd data-testid="web-prompt-site">{{ current.origin }}</dd>
+          </template>
+          <template v-if="place">
+            <dt>{{ t('web.prompt.label.page') }}</dt>
+            <dd data-testid="web-prompt-page">{{ sites(current).page }}</dd>
           </template>
           <template v-if="current.url && current.kind !== 'certificate'">
             <dt>{{ t('web.prompt.label.address') }}</dt>

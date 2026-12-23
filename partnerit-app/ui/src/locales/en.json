@@ -2468,8 +2468,14 @@
       "secret": {
         "text": "The agent wants to fill the password field “{field}” on {origin}. Agents never type passwords: you do.",
         "textCode": "The agent wants to fill the one-time code field “{field}” on {origin}. Agents never type codes: you do.",
+        "textFrame": "The agent wants to fill the password field “{field}” in a frame of {origin} inside the page {page}. Agents never type passwords: you do.",
+        "textCodeFrame": "The agent wants to fill the one-time code field “{field}” in a frame of {origin} inside the page {page}. Agents never type codes: you do.",
+        "textIsolated": "The agent wants to fill the password field “{field}” in an isolated frame (sandbox) inside the page {page}. Agents never type passwords: you do.",
+        "textCodeIsolated": "The agent wants to fill the one-time code field “{field}” in an isolated frame (sandbox) inside the page {page}. Agents never type codes: you do.",
         "unnamed": "unnamed field",
         "destination": "What you type goes straight into the page's field. The agent does not see it: it learns only that the field was filled.",
+        "destinationFrame": "What you type goes to {origin} in the frame, not to the page {page}. The agent does not see it: it learns only that the field was filled.",
+        "destinationIsolated": "What you type goes into the field in that frame. The agent does not see it: it learns only that the field was filled.",
         "field": "Password for “{field}”",
         "fieldCode": "One-time code for “{field}”",
         "neverStored": "Typed characters are hidden. The password is not stored anywhere.",
@@ -2491,6 +2497,9 @@
       },
       "label": {
         "site": "Site",
+        "frame": "Site in the frame",
+        "loadedFrom": "Frame loaded from",
+        "page": "Page around it",
         "address": "Address",
         "error": "Error",
         "field": "Field",
@@ -2500,11 +2509,17 @@
       },
       "file": {
         "text": "{origin} opened its file chooser. Choose a file of this computer: it is sent over the link to the session's browser on the core.",
+        "textFrame": "A frame of {origin} inside the page {page} opened its file chooser. Choose a file of this computer: it is sent over the link to the session's browser on the core.",
+        "textIsolated": "An isolated frame (sandbox) inside the page {page} opened its file chooser. Choose a file of this computer: it is sent over the link to the session's browser on the core.",
+        "destinationFrame": "The file goes to {origin} in the frame, not to the page {page}.",
         "choose": "Choose a file…",
         "drop": "You can also drop the file from your file manager onto this window."
       },
       "files": {
         "text": "{origin} opened its file chooser. Choose one or more files of this computer: they are sent over the link to the session's browser on the core.",
+        "textFrame": "A frame of {origin} inside the page {page} opened its file chooser. Choose one or more files of this computer: they are sent over the link to the session's browser on the core.",
+        "textIsolated": "An isolated frame (sandbox) inside the page {page} opened its file chooser. Choose one or more files of this computer: they are sent over the link to the session's browser on the core.",
+        "destinationFrame": "The files go to {origin} in the frame, not to the page {page}.",
         "chosen": "Files to upload",
         "sent": "Sent",
         "sending": "Sending {name}",
@@ -2516,7 +2531,8 @@
         "uploadMany": "Upload {n} files",
         "choose": "Choose files…",
         "chooseMore": "Add more files…",
-        "dialogTitle": "Files for {origin}"
+        "dialogTitle": "Files for {origin}",
+        "dialogTitleIsolated": "Files for a frame on {page}"
       },
       "download": {
         "text": "{origin} started a download in the session's browser.",
@@ -2529,6 +2545,12 @@
         "text": "The page of {origin} wants to connect to this host through the core:",
         "help": "The page runs in a browser on this computer, and the core opens its connections. An allowed host stays allowed until the session ends; a refused one stays blocked for this session.",
         "allow": "Allow the host"
+      },
+      "frame": {
+        "loaded": "The browser cannot confirm whose frame this is. Its document was loaded from {origin}, but that does not prove who receives what you send. Continue only if you expect such a frame on {page}.",
+        "inline": "The browser cannot confirm whose frame this is. Its content was written inside the page, not loaded from a site. Continue only if you expect such a frame on {page}.",
+        "data": "The browser cannot confirm whose frame this is. Its content came inside its own address (data:), not from a site. Continue only if you expect such a frame on {page}.",
+        "other": "The browser cannot confirm whose frame this is. Its content was not loaded from the address of a site. Continue only if you expect such a frame on {page}."
       }
     },
     "status": {
@@ -3123,6 +3145,7 @@
         "stale_ticket": "The other core's login could not be passed on in time. Log in to continue.",
         "rate_limited": "The server refused for now: too many sign-ins in a short time. Wait a moment, or log in to continue.",
         "sso_other_owner": "The other core is signed in as another person, so it cannot sign this core in. Log in to continue.",
+        "sso_device_of_another_core": "This window stopped the sign-in: this core identifies itself as another core that is signed in, so it would have received that core's login. Log in to continue.",
         "sso_cancelled": "Single sign-on stopped: the link to the core changed, or the login window opened.",
         "delegation_refused": "The server refused to pass the login on to this core. Log in to continue.",
         "other": "The server refused it ({code}). Log in to continue."

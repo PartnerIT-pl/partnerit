@@ -2468,8 +2468,14 @@
       "secret": {
         "text": "Agent chce wypełnić pole hasła „{field}” na {origin}. Agenci nigdy nie wpisują haseł: robisz to Ty.",
         "textCode": "Agent chce wypełnić pole kodu jednorazowego „{field}” na {origin}. Agenci nigdy nie wpisują kodów: robisz to Ty.",
+        "textFrame": "Agent chce wypełnić pole hasła „{field}” w ramce witryny {origin} na stronie {page}. Agenci nigdy nie wpisują haseł: robisz to Ty.",
+        "textCodeFrame": "Agent chce wypełnić pole kodu jednorazowego „{field}” w ramce witryny {origin} na stronie {page}. Agenci nigdy nie wpisują kodów: robisz to Ty.",
+        "textIsolated": "Agent chce wypełnić pole hasła „{field}” w odizolowanej ramce (sandbox) na stronie {page}. Agenci nigdy nie wpisują haseł: robisz to Ty.",
+        "textCodeIsolated": "Agent chce wypełnić pole kodu jednorazowego „{field}” w odizolowanej ramce (sandbox) na stronie {page}. Agenci nigdy nie wpisują kodów: robisz to Ty.",
         "unnamed": "pole bez nazwy",
         "destination": "To, co wpiszesz, trafia prosto do pola na stronie. Agent tego nie widzi: dowiaduje się tylko, że pole zostało wypełnione.",
+        "destinationFrame": "To, co wpiszesz, trafi do witryny {origin} w ramce, a nie do strony {page}. Agent tego nie widzi: dowiaduje się tylko, że pole zostało wypełnione.",
+        "destinationIsolated": "To, co wpiszesz, trafi do pola w tej ramce. Agent tego nie widzi: dowiaduje się tylko, że pole zostało wypełnione.",
         "field": "Hasło do pola „{field}”",
         "fieldCode": "Kod jednorazowy do pola „{field}”",
         "neverStored": "Wpisywane znaki są ukryte. Hasło nie jest nigdzie zapisywane.",
@@ -2491,6 +2497,9 @@
       },
       "label": {
         "site": "Witryna",
+        "frame": "Witryna w ramce",
+        "loadedFrom": "Ramkę wczytano z",
+        "page": "Strona z ramką",
         "address": "Adres",
         "error": "Błąd",
         "field": "Pole",
@@ -2500,11 +2509,17 @@
       },
       "file": {
         "text": "{origin} otwiera okno wyboru pliku. Wybierz plik z tego komputera: trafi przez połączenie do przeglądarki sesji na rdzeniu.",
+        "textFrame": "Ramka witryny {origin} na stronie {page} otwiera okno wyboru pliku. Wybierz plik z tego komputera: trafi przez połączenie do przeglądarki sesji na rdzeniu.",
+        "textIsolated": "Odizolowana ramka (sandbox) na stronie {page} otwiera okno wyboru pliku. Wybierz plik z tego komputera: trafi przez połączenie do przeglądarki sesji na rdzeniu.",
+        "destinationFrame": "Plik trafi do witryny {origin} w ramce, a nie do strony {page}.",
         "choose": "Wybierz plik…",
         "drop": "Plik możesz też przeciągnąć z menedżera plików na to okno."
       },
       "files": {
         "text": "{origin} otwiera okno wyboru plików. Wybierz jeden lub kilka plików z tego komputera: trafią przez połączenie do przeglądarki sesji na rdzeniu.",
+        "textFrame": "Ramka witryny {origin} na stronie {page} otwiera okno wyboru plików. Wybierz jeden lub kilka plików z tego komputera: trafią przez połączenie do przeglądarki sesji na rdzeniu.",
+        "textIsolated": "Odizolowana ramka (sandbox) na stronie {page} otwiera okno wyboru plików. Wybierz jeden lub kilka plików z tego komputera: trafią przez połączenie do przeglądarki sesji na rdzeniu.",
+        "destinationFrame": "Pliki trafią do witryny {origin} w ramce, a nie do strony {page}.",
         "chosen": "Pliki do wysłania",
         "sent": "Wysłano",
         "sending": "Wysyłanie pliku {name}",
@@ -2516,7 +2531,8 @@
         "uploadMany": "Wyślij pliki ({n})",
         "choose": "Wybierz pliki…",
         "chooseMore": "Dodaj kolejne pliki…",
-        "dialogTitle": "Pliki dla {origin}"
+        "dialogTitle": "Pliki dla {origin}",
+        "dialogTitleIsolated": "Pliki dla ramki na stronie {page}"
       },
       "download": {
         "text": "{origin} rozpoczyna pobieranie w przeglądarce sesji.",
@@ -2529,6 +2545,12 @@
         "text": "Strona {origin} chce połączyć się przez rdzeń z tym hostem:",
         "help": "Strona działa w przeglądarce na tym komputerze, a jej połączenia otwiera rdzeń. Dozwolony host pozostaje dozwolony do końca sesji; po odmowie pozostaje zablokowany w tej sesji.",
         "allow": "Zezwól na host"
+      },
+      "frame": {
+        "loaded": "Przeglądarka nie może potwierdzić, czyja jest ta ramka. Jej dokument wczytano z {origin}, ale to nie dowodzi, kto otrzyma to, co wyślesz. Kontynuuj tylko wtedy, gdy spodziewasz się takiej ramki na stronie {page}.",
+        "inline": "Przeglądarka nie może potwierdzić, czyja jest ta ramka. Jej treść zapisano w samej stronie, nie wczytano jej z żadnej witryny. Kontynuuj tylko wtedy, gdy spodziewasz się takiej ramki na stronie {page}.",
+        "data": "Przeglądarka nie może potwierdzić, czyja jest ta ramka. Jej treść jest zapisana w samym adresie (data:), nie pochodzi z żadnej witryny. Kontynuuj tylko wtedy, gdy spodziewasz się takiej ramki na stronie {page}.",
+        "other": "Przeglądarka nie może potwierdzić, czyja jest ta ramka. Jej treści nie wczytano z adresu żadnej witryny. Kontynuuj tylko wtedy, gdy spodziewasz się takiej ramki na stronie {page}."
       }
     },
     "status": {
@@ -3123,6 +3145,7 @@
         "stale_ticket": "Nie udało się na czas przekazać logowania z drugiego rdzenia. Zaloguj się, aby kontynuować.",
         "rate_limited": "Serwer na razie odmawia: zbyt wiele logowań w krótkim czasie. Odczekaj chwilę albo zaloguj się, aby kontynuować.",
         "sso_other_owner": "Drugi rdzeń jest zalogowany jako inna osoba, więc nie może zalogować tego rdzenia. Zaloguj się, aby kontynuować.",
+        "sso_device_of_another_core": "To okno zatrzymało logowanie: ten rdzeń przedstawia się jako inny, zalogowany już rdzeń, więc dostałby jego logowanie. Zaloguj się, aby kontynuować.",
         "sso_cancelled": "Logowanie jednokrotne przerwano: zmieniło się połączenie z rdzeniem albo otwarto okno logowania.",
         "delegation_refused": "Serwer odmówił przekazania logowania temu rdzeniowi. Zaloguj się, aby kontynuować.",
         "other": "Serwer odmówił ({code}). Zaloguj się, aby kontynuować."
