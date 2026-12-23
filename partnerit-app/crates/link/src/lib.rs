@@ -74,7 +74,7 @@ mod window;
 #[cfg(feature = "wss")]
 pub mod wss;
 
-pub use crate::conn::{EventSeq, Log, Options, EVENTS_BACKLOG, LINK_QUALITY_EVENT, MAX_VIEW_MESSAGE, TERMINAL_BACKLOG};
+pub use crate::conn::{CLOSE_TIME_LIMIT, EventSeq, Log, Options, EVENTS_BACKLOG, LINK_QUALITY_EVENT, MAX_VIEW_MESSAGE, TERMINAL_BACKLOG};
 pub use crate::core::{Asked, Call, CoreEnd, OpenStream, OpenView, Reply, Request, Requests};
 pub use crate::flow::WINDOW as CREDIT_WINDOW;
 pub use crate::handshake::{
@@ -91,6 +91,6 @@ pub use crate::msg::{Answer, CallError, CloseReason, Closing, EventItem, Lost, Q
 pub use crate::pace::{LinkQuality, MIN_FRAME_WINDOW, PING_EVERY, QUEUE_TIME, TARGET};
 pub use crate::sched::{is_whole_picture, COMPRESS_MIN, PIECE, VIEW_WINDOW};
 pub use crate::tcp::{tune_tcp, NOTSENT_LOWAT};
-pub use crate::stream::{ByteReceiver, ByteSender, ByteStream, CoreView, EventReceiver, FrameSender, PushError, WindowView};
+pub use crate::stream::{ByteReceiver, ByteSender, ByteStream, CoreView, EventReceiver, FrameSender, PushError, ViewEvents, WindowView};
 pub use crate::window::{Questions, WindowEnd};
 pub use partnerit_credentials::Secret;

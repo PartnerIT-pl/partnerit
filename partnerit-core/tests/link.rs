@@ -6,7 +6,7 @@
 
 mod program;
 
-use partnerit_link::{EventItem, Resume, Secret, StreamItem, Transport, WindowEnd, WindowKeyPair};
+use partnerit_link::{frame, EventItem, Meant, Resume, Secret, StreamItem, Transport, WindowEnd, WindowKeyPair};
 use partnerit_services::display::LinkPlace;
 use partnerit_services::rt;
 use program::*;
@@ -153,6 +153,69 @@ fn a_second_window_takes_the_core_over_and_the_first_is_told() {
         assert_eq!(second_window.closing().map(|c| c.reason).as_deref(), Some("taken_over"));
     });
     core.stop();
+}
+
+/// A window that reads nothing and goes on sending gets nothing carried out once `end` ended its link: a terminal it asks for
+/// afterwards is not started, and the core drops the connection.
+#[cfg(unix)]
+fn nothing_is_carried_out_after(reason: &str, end: impl AsyncFnOnce(&Core, &WindowKeyPair)) {
+    use tokio::io::AsyncWriteExt;
+    let core = Core::start(Default::default());
+    let (key, other) = (WindowKeyPair::generate().unwrap(), WindowKeyPair::generate().unwrap());
+    std::fs::write(core.data.join(partnerit_core::authorized::FILE), format!("{} first\n{} second\n", key.public().to_text(), other.public().to_text())).unwrap();
+    let request = |id: u32, command: &str, args: serde_json::Value| {
+        frame::encode(0, frame::DATA, json!({"jsonrpc": "2.0", "id": id, "method": "ui.call", "params": {"command": command, "args": args}}).to_string().as_bytes())
+    };
+    let touch = |id: u32, file: &std::path::Path| request(id, "terminal_open", json!({"request": {"argv": ["touch", file], "cols": 80, "rows": 24}}));
+    rt::block_on(async {
+        let (mut r, mut w) = open_raw(&core.socket()).await;
+        partnerit_link::state_transport(&mut w, Transport::Local).await.unwrap();
+        let hello = partnerit_link::WindowHello { id: "window-raw", key: &key, resume: None, desktop: None };
+        partnerit_link::window_handshake(&mut r, &mut w, &hello, Meant::Over(Transport::Local), &[], Duration::from_secs(10)).await.unwrap();
+        let (before, after) = (core.data.join("before"), core.data.join("after"));
+        w.write_all(&touch(1, &before)).await.unwrap();
+        until("a request of an open link is carried out", || before.exists()).await;
+        // Far more than the connection holds waits for a window that does not read.
+        for i in 0..200 {
+            emit(&core, i);
+            partnerit_services::ui::emit(core.program().services().ui().as_ref(), "test_probe", json!({ "text": "x".repeat(16 * 1024) }));
+            w.write_all(&request(100 + i as u32, "audit_page", json!({"limit": 200}))).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        end(&core, &other).await;
+        until("the end of the link is recorded", || records(&core.data, "core_link_closed").iter().any(|r| r["data"]["reason"] == reason)).await;
+        let ended = std::time::Instant::now();
+        let mut gone = false;
+        while !gone && ended.elapsed() < partnerit_link::CLOSE_TIME_LIMIT * 3 {
+            gone = w.write_all(&touch(2, &after)).await.is_err();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(gone, "the core drops the connection");
+        assert!(!after.exists(), "nothing is carried out any more");
+        drop(r);
+    });
+    core.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_revoked_window_that_reads_nothing_gets_nothing_carried_out() {
+    nothing_is_carried_out_after("window_key_revoked", async |core, other| {
+        let left = format!("{} second\n", other.public().to_text());
+        let key = partnerit_core::admin::list(&core.data).into_iter().find(|e| !left.contains(&e.key.to_text())).unwrap().key;
+        partnerit_core::admin::revoke(&core.data, &key.to_text()).unwrap().expect("listed");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replaced_window_that_reads_nothing_gets_nothing_carried_out() {
+    nothing_is_carried_out_after("taken_over", async |core, other| {
+        let (_, window, _q) = link(&core.socket(), other).await.unwrap();
+        // The new window stays attached while the old one goes on trying.
+        std::mem::forget((window, _q));
+    });
 }
 
 /// Attaches terminal `id` with `history` rows of history; the first DATA frame (the paint) as text, and the stream.

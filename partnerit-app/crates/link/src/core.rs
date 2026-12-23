@@ -2,7 +2,7 @@
 
 use crate::conn::{event_line, lock, missed_line, ByteShared, Conn, EventSeq, EventsOut, Options, Route, Side, EVENTS_BACKLOG};
 use crate::msg::{Answer, AnswerIn, Lost, QuestionEnded};
-use crate::stream::{ByteStream, CoreView, FrameSender};
+use crate::stream::{ByteStream, CoreView, FrameSender, ViewEvents};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
@@ -43,8 +43,20 @@ impl fmt::Debug for Request {
     }
 }
 
-/// The receiver of the window's requests; it ends when the link ends.
-pub type Requests = mpsc::UnboundedReceiver<Request>;
+/// The receiver of the window's requests; it ends when the link ends. What came before the window's end of the link is
+/// still received; when the core ended the link itself, nothing more is.
+pub struct Requests {
+    conn: Arc<Conn>,
+    rx: mpsc::UnboundedReceiver<Request>,
+}
+
+impl Requests {
+    /// The next request; `None` once the link has ended.
+    pub async fn recv(&mut self) -> Option<Request> {
+        let next = if self.conn.is_cut() { None } else { self.rx.recv().await };
+        next.filter(|_| !self.conn.is_cut())
+    }
+}
 
 /// One command. `args` is the JSON the window sent, passed through.
 pub struct Call {
@@ -139,7 +151,7 @@ impl OpenStream {
         let (tx, rx) = mpsc::unbounded_channel();
         let flow = if self.terminal { Flow::compressed() } else { Flow::default() };
         let shared = Arc::new(ByteShared { flow: Mutex::new(flow), room: Default::default(), tx });
-        lock(&conn.routes).insert(channel, Route::Bytes(shared.clone()));
+        conn.add_route(channel, Route::Bytes(shared.clone()));
         let opened = opened(channel, result);
         self.reply.send(Some(&opened), None);
         ByteStream::new(conn, channel, shared, rx)
@@ -162,10 +174,10 @@ impl OpenView {
         let channel = conn.next_channel.fetch_add(1, Ordering::Relaxed);
         let (tx, events) = mpsc::unbounded_channel();
         conn.out.view_open(channel, tx.clone());
-        lock(&conn.routes).insert(channel, Route::ViewOut(tx));
+        conn.add_route(channel, Route::ViewOut(tx));
         let opened = opened(channel, result);
         self.reply.send(Some(&opened), None);
-        CoreView { sender: FrameSender { conn, channel }, events }
+        CoreView { sender: FrameSender { conn: conn.clone(), channel }, events: ViewEvents::new(conn, events) }
     }
 
     pub fn refuse(self, code: &str, data: Value) {
@@ -218,7 +230,8 @@ impl CoreEnd {
         if conn.is_closed() {
             lock(&conn.requests).take();
         }
-        (CoreEnd { inner: Arc::new(EndInner { conn }) }, rx)
+        let requests = Requests { conn: conn.clone(), rx };
+        (CoreEnd { inner: Arc::new(EndInner { conn }) }, requests)
     }
 
     fn conn(&self) -> &Arc<Conn> {
@@ -292,7 +305,9 @@ impl CoreEnd {
         self.conn().closed().await
     }
 
-    /// Writes what is queued and ends the link.
+    /// Ends the link: from this call on it counts as ended ([`CoreEnd::is_closed`]), and nothing the window sends or
+    /// sent is carried out any more. What is queued is written within [`crate::CLOSE_TIME_LIMIT`]; then the stream is
+    /// closed, whether the window reads it or not.
     pub fn close(&self) {
         self.conn().close();
     }

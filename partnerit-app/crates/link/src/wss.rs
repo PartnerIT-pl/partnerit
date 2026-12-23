@@ -34,9 +34,12 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
+use tokio::sync::oneshot;
 use tokio_rustls::rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use tokio_rustls::rustls::client::WebPkiServerVerifier;
 use tokio_rustls::rustls::crypto::CryptoProvider;
@@ -76,6 +79,11 @@ const MAX_MESSAGE: usize = 2 * CHUNK;
 /// keystroke's echo queued after it waits behind it (spike 9.0c); the socket under the TLS holds little more
 /// (`tune_tcp`).
 const PIPE: usize = 16 * 1024;
+/// The most bytes a WebSocket holds for a peer that does not read: one message of the link and the answers to its
+/// pings. A peer over it loses the connection.
+const MAX_WRITE_BUFFER: usize = 4 * CHUNK;
+/// How long the bridge may still write once the link's side of it is gone, and then wait for the other side's close.
+const BRIDGE_END_LIMIT: Duration = Duration::from_secs(2);
 
 /// The crypto provider of every WSS connection: aws-lc-rs, built explicitly (never installed as the process default).
 fn provider() -> Arc<CryptoProvider> {
@@ -87,7 +95,11 @@ fn tls_error(what: &str, e: impl fmt::Display) -> io::Error {
 }
 
 fn ws_config() -> WebSocketConfig {
-    WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE))
+    WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE))
+        .write_buffer_size(CHUNK)
+        .max_write_buffer_size(MAX_WRITE_BUFFER)
 }
 
 /// The exporter value of a TLS connection.
@@ -268,7 +280,7 @@ impl ResolvesServerCert for ByName {
 /// ClientHello unread) and returns the link's byte stream with the [`Incoming`] the core's acceptor takes: the
 /// transport known by the core (`wss`), the exporter value as the binding (empty behind a proxy), `source` for the
 /// attempt limits and the authority a pairing window pins. The caller bounds its time.
-pub async fn accept<S>(stream: S, source: String, tls: &ServerTls) -> io::Result<(DuplexStream, Incoming)>
+pub async fn accept<S>(stream: S, source: String, tls: &ServerTls) -> io::Result<(WssStream, Incoming)>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -288,13 +300,44 @@ where
     Ok((bridge(ws), incoming))
 }
 
+/// The link's byte stream over a WebSocket ([`accept`], [`open`]). Dropping it ends the connection, whether the other
+/// side reads or not.
+#[derive(Debug)]
+pub struct WssStream {
+    io: DuplexStream,
+    /// Dropped with the stream: the bridge learns that nobody holds the link's side any more.
+    _held: oneshot::Sender<()>,
+}
+
+impl AsyncRead for WssStream {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for WssStream {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
 /// The link's byte stream over a WebSocket: what the link writes goes out as binary messages, and the binary messages
-/// that come in are what it reads. Either direction ending ends both.
-fn bridge<S>(ws: WebSocketStream<S>) -> DuplexStream
+/// that come in are what it reads. Either direction ending ends both. Once the link's side is dropped (the link ended,
+/// or its handshake was refused or ran out of time), what it wrote last has [`BRIDGE_END_LIMIT`] to go out.
+fn bridge<S>(ws: WebSocketStream<S>) -> WssStream
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (ours, theirs) = tokio::io::duplex(PIPE);
+    let (held, link_side) = oneshot::channel::<()>();
     tokio::spawn(async move {
         let (mut sink, mut messages) = ws.split();
         let (mut from_link, mut to_link) = tokio::io::split(theirs);
@@ -329,12 +372,22 @@ where
             }
             let _ = to_link.shutdown().await;
         };
-        tokio::select! {
-            _ = out => {}
-            _ = inbound => {}
+        let abandoned = async {
+            let _ = link_side.await;
+            tokio::time::sleep(BRIDGE_END_LIMIT).await;
+        };
+        let written = tokio::select! {
+            _ = out => true,
+            _ = inbound => false,
+            _ = abandoned => false,
+        };
+        if written {
+            // The other side's close, so that a socket closed with unread bytes does not reset the connection before
+            // the last message (why the core ended the link) was read.
+            let _ = tokio::time::timeout(BRIDGE_END_LIMIT, async { while let Some(Ok(_)) = messages.next().await {} }).await;
         }
     });
-    ours
+    WssStream { io: ours, _held: held }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -375,7 +428,7 @@ pub enum Trust<'a> {
 /// A WSS connection the window opened, before the link's handshake.
 pub struct Opened {
     /// The link's byte stream.
-    pub stream: DuplexStream,
+    pub stream: WssStream,
     /// The binding value the window signs: the exporter value, empty behind a proxy.
     pub binding: Vec<u8>,
     /// What the core presented, recorded on a pairing.
@@ -570,4 +623,68 @@ pub async fn connect(target: &Target, authority: &[u8], hello: &WindowHello<'_>,
 pub async fn pair(target: &Target, code: &PairingCode, hello: &WindowHello<'_>, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
     let stream = within(WINDOW_TIME_LIMIT, tcp(target)).await?;
     pair_over(stream, target, code, hello, PAIRING_TIME_LIMIT, opts).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    /// A bridge over an in-memory connection, and the raw connection of the other side.
+    async fn bridged() -> (WssStream, WebSocketStream<DuplexStream>) {
+        let (near, far) = tokio::io::duplex(16 * 1024);
+        let core = WebSocketStream::from_raw_socket(near, Role::Server, Some(ws_config())).await;
+        // The other side of the tests holds whatever it likes: only the core's side has the limits under test.
+        (bridge(core), WebSocketStream::from_raw_socket(far, Role::Client, None).await)
+    }
+
+    /// A stream the link let go ends its connection within the limit although the other side reads nothing and says
+    /// nothing: neither the task nor the socket stays.
+    #[tokio::test]
+    async fn a_bridge_ends_with_its_link_although_the_other_side_does_not_read() {
+        let (mut link, peer) = bridged().await;
+        // More than the connection holds: the bridge waits for a peer that reads nothing.
+        let _ = tokio::time::timeout(Duration::from_millis(300), link.write_all(&vec![7u8; 1024 * 1024])).await;
+        drop(link);
+        let ended = tokio::time::timeout(BRIDGE_END_LIMIT * 3, async {
+            let mut raw = peer.into_inner();
+            // A write fails only once the other end of the connection is gone.
+            while raw.write_all(&[0u8]).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        ended.await.expect("the connection ended with the link");
+    }
+
+    /// Answers to pings that nobody reads do not pile up: past the limit nothing more is held for the peer.
+    #[tokio::test]
+    async fn answers_to_pings_that_nobody_reads_have_a_limit() {
+        let (near, far) = tokio::io::duplex(16 * 1024);
+        let mut core = WebSocketStream::from_raw_socket(near, Role::Server, Some(ws_config())).await;
+        let (mut unread, mut pings) = tokio::io::split(far);
+        // A masked ping of 125 bytes with a zero mask.
+        let mut ping = vec![0x89, 0x80 | 125, 0, 0, 0, 0];
+        ping.extend_from_slice(&[1u8; 125]);
+        let count = 6 * MAX_WRITE_BUFFER / ping.len();
+        let flood = async {
+            for _ in 0..count {
+                pings.write_all(&ping).await.expect("the core reads on");
+            }
+        };
+        let read = async {
+            for _ in 0..count {
+                assert!(matches!(core.next().await, Some(Ok(Message::Ping(_)))));
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(flood, read) }).await.expect("every ping was read");
+        let held = tokio::spawn(async move {
+            let mut all = Vec::new();
+            let _ = unread.read_to_end(&mut all).await;
+            all.len()
+        });
+        core.flush().await.unwrap();
+        drop((core, pings));
+        let held = held.await.unwrap();
+        assert!(held <= 2 * MAX_WRITE_BUFFER, "{held} bytes of answers were held");
+    }
 }

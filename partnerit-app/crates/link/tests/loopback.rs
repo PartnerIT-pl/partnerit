@@ -754,3 +754,95 @@ async fn a_closing_that_arrived_before_the_write_failed_is_still_delivered() {
     let closing = window.closing().expect("the reason was read before the link was failed");
     assert_eq!(closing.reason, "taken_over");
 }
+
+fn call_frame(id: u32, command: &str) -> Vec<u8> {
+    frame::encode(0, frame::DATA, json!({"jsonrpc": "2.0", "id": id, "method": "ui.call", "params": {"command": command, "args": {}}}).to_string().as_bytes())
+}
+
+/// The core ends a link whose window reads nothing: from that call on the link counts as ended, neither what came
+/// before and was not taken nor what comes later is handed to the program, and the stream is closed within the limit.
+#[tokio::test]
+async fn a_link_the_core_ends_carries_nothing_out_any_more_although_the_window_reads_nothing() {
+    let (core, mut requests, r, mut w) = common::raw_window(Options::default()).await;
+    w.write_all(&call_frame(1, "first")).await.unwrap();
+    let Request::Call(first) = next_request(&mut requests).await else { panic!("a call") };
+    assert_eq!(first.command, "first");
+    // More than the stream holds waits for a window that does not read.
+    let _question = core.ask("approval", None, None, &raw(&format!("\"{}\"", "x".repeat(1024 * 1024)))).unwrap();
+    w.write_all(&call_frame(2, "before the end")).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    core.close_because("window_key_revoked", &json!({}));
+    assert!(core.is_closed(), "the link has ended for the core's program");
+    timeout(Duration::from_millis(100), core.closed()).await.expect("and everything that waits for its end goes on");
+    let ended = Instant::now();
+    let _ = w.write_all(&call_frame(3, "after the end")).await;
+    assert!(timeout(Duration::from_secs(1), requests.recv()).await.expect("the requests end at once").is_none(), "nothing more is carried out");
+    // The answer of a call that was already running goes nowhere.
+    first.reply.ok(&raw("null"));
+
+    // The window still does not read, and goes on writing: the core drops the stream all the same.
+    let mut gone = false;
+    while !gone && ended.elapsed() < CLOSE_TIME_LIMIT * 3 {
+        gone = w.write_all(&call_frame(4, "again")).await.is_err();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(gone, "the stream was closed");
+    assert!(ended.elapsed() < CLOSE_TIME_LIMIT * 2, "within the limit: {:?}", ended.elapsed());
+    drop(r);
+}
+
+/// The channels of a link the core ended: input that waited in a terminal's channel and in a view's is not handed out,
+/// and a request taken before the end opens a channel that has ended already.
+#[tokio::test]
+async fn the_channels_of_a_link_the_core_ended_hand_nothing_out() {
+    let (core, mut requests, window, _q) = pair().await;
+    let w = window.clone();
+    let attach = tokio::spawn(async move { w.attach(&raw(r#"{"terminal":"t1"}"#)).await });
+    let Request::Attach(open) = next_request(&mut requests).await else { panic!("an attach") };
+    let mut terminal = open.accept(&raw("{}"));
+    let (_, on_window) = attach.await.unwrap().unwrap();
+    let w = window.clone();
+    let view = tokio::spawn(async move { w.view(&raw(r#"{"session":"s"}"#)).await });
+    let Request::View(open) = next_request(&mut requests).await else { panic!("a view") };
+    let mut view_on_core = open.accept(&raw("{}"));
+    let (_, view_on_window) = view.await.unwrap().unwrap();
+    let w = window.clone();
+    tokio::spawn(async move { w.attach(&raw(r#"{"terminal":"t2"}"#)).await });
+    let Request::Attach(late) = next_request(&mut requests).await else { panic!("an attach") };
+
+    on_window.sender.push(b"rm -r x\r").unwrap();
+    view_on_window.input(r#"{"type":"key","code":28}"#).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    core.close();
+    assert_eq!(timeout(Duration::from_secs(1), terminal.receiver.recv()).await.unwrap(), Some(StreamItem::Closed(CloseReason::Lost)));
+    assert_eq!(terminal.receiver.recv().await, None);
+    assert_eq!(terminal.sender.push(b"output"), Err(PushError::Closed));
+    assert_eq!(timeout(Duration::from_secs(1), view_on_core.events.recv()).await.unwrap(), Some(ViewEvent::Closed(CloseReason::Lost)));
+    assert_eq!(view_on_core.events.recv().await, None);
+    let mut late = late.accept(&raw("{}"));
+    assert_eq!(timeout(Duration::from_secs(1), late.receiver.recv()).await.expect("not left open"), Some(StreamItem::Closed(CloseReason::Lost)));
+}
+
+/// A window that reads slowly still hears why its link ended: the last bytes have their time.
+#[tokio::test]
+async fn a_slow_window_still_hears_why_its_link_ended() {
+    let (core, _requests, window, _q) = throttled_pair(256 * 1024).await;
+    let _question = core.ask("approval", None, None, &raw(&format!("\"{}\"", "x".repeat(300 * 1024)))).unwrap();
+    core.close_because("taken_over", &json!({"window": "w-other"}));
+    timeout(CLOSE_TIME_LIMIT * 2, window.closed()).await.expect("the link ends");
+    assert_eq!(window.closing().expect("the reason came").reason, "taken_over");
+}
+
+/// The window's own end of a link goes on as before: what it sent before it closed is carried out.
+#[tokio::test]
+async fn what_a_window_sent_before_it_closed_its_link_is_carried_out() {
+    let (_core, mut requests, r, mut w) = common::raw_window(Options::default()).await;
+    w.write_all(&call_frame(1, "last words")).await.unwrap();
+    w.shutdown().await.unwrap();
+    drop((r, w));
+    let Request::Call(c) = next_request(&mut requests).await else { panic!("a call") };
+    assert_eq!(c.command, "last words");
+    drop(c);
+    assert!(timeout(Duration::from_secs(1), requests.recv()).await.unwrap().is_none());
+}

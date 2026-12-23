@@ -394,14 +394,14 @@ impl Keys {
         }
     }
 
-    /// Writes the audit records the journal still lacks, and closes the attached link when its key is no longer
+    /// Writes the audit records the journal still lacks, and closes every open link whose key is no longer
     /// accepted (revoked by `partnerit-core windows revoke`).
     fn sweep(&self) {
         if let Err(e) = self.changes.sweep(|c| self.audit(c)) {
             eprintln!("[PartnerIT] the window key changes could not be read: {e}");
         }
-        if let Some((key, end)) = self.sessions.current_link() {
-            if !end.is_closed() && !self.authorized.accepts(&key) {
+        for key in self.sessions.open_keys() {
+            if !self.authorized.accepts(&key) {
                 eprintln!("[PartnerIT] the window key {key} was revoked; its link is closed");
                 self.sessions.close_revoked(&key);
             }

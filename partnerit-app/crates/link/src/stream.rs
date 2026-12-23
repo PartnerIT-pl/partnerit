@@ -228,7 +228,12 @@ impl ByteReceiver {
         if self.done {
             return None;
         }
-        let item = self.rx.recv().await.unwrap_or(StreamItem::Closed(CloseReason::Lost));
+        let mut item = if self.conn.is_cut() { None } else { self.rx.recv().await };
+        if self.conn.is_cut() {
+            // The core ended the link: what the window sent before and nobody took is not given out any more.
+            item = None;
+        }
+        let item = item.unwrap_or(StreamItem::Closed(CloseReason::Lost));
         match &item {
             StreamItem::Data(b) | StreamItem::AutomaticInput(b) => self.conn.send_credit(self.channel, b.len() as u32),
             StreamItem::Closed(_) => self.done = true,
@@ -290,7 +295,35 @@ impl Drop for EventReceiver {
 /// acknowledgements come back through `events`.
 pub struct CoreView {
     pub sender: FrameSender,
-    pub events: mpsc::UnboundedReceiver<ViewEvent>,
+    pub events: ViewEvents,
+}
+
+/// What the window does with a desktop view, in order.
+pub struct ViewEvents {
+    conn: Arc<Conn>,
+    rx: mpsc::UnboundedReceiver<ViewEvent>,
+    done: bool,
+}
+
+impl ViewEvents {
+    pub(crate) fn new(conn: Arc<Conn>, rx: mpsc::UnboundedReceiver<ViewEvent>) -> ViewEvents {
+        ViewEvents { conn, rx, done: false }
+    }
+
+    /// The next event; `None` after [`ViewEvent::Closed`]. Once the core ended the link, the events the window sent
+    /// before and nobody took are not given out any more.
+    pub async fn recv(&mut self) -> Option<ViewEvent> {
+        if self.done {
+            return None;
+        }
+        let mut item = if self.conn.is_cut() { None } else { self.rx.recv().await };
+        if self.conn.is_cut() {
+            item = None;
+        }
+        let item = item.unwrap_or(ViewEvent::Closed(CloseReason::Lost));
+        self.done = matches!(item, ViewEvent::Closed(_));
+        Some(item)
+    }
 }
 
 /// Sends the messages of one desktop view on the frames tier.

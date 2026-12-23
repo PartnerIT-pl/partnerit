@@ -375,6 +375,12 @@ another order than the requests. Notifications carry no `id` and get no reply.
 The window's requests: `ui.call`, `ui.subscribe`, `terminal.attach`, `relay.open`, `view.open`, `files.put`, `files.get`. Its notification:
 `answer`. The core's notifications: `question`, `withdrawn` (section 5.5) and `closing`.
 
+When the core ends a link (it closes it on purpose, with or without `closing`), the link has ended for the core at that
+moment, whatever the window does: nothing the window sends after it, and nothing it sent before that the core had not
+taken yet, is carried out; its channels end with the reason "lost"; a command that was already running goes on, and its
+answer is dropped. The core then writes what was queued, for at most 5 seconds (`CLOSE_TIME_LIMIT`), and closes the
+stream, whether the window has read it or not.
+
 `closing {reason, data}` comes right before the core ends the link on purpose, so the window learns why:
 
 ```json

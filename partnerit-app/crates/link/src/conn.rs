@@ -9,12 +9,12 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::sync::{Arc, Mutex, MutexGuard};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Where the link writes its log lines. A line names channels, kinds, lengths, methods and question ids; it never holds
 /// a payload, terminal content, an answer's value or the text of a parse error (which can quote the input).
@@ -143,6 +143,9 @@ pub(crate) struct Conn {
     verbose: bool,
     pub(crate) routes: Mutex<HashMap<u32, Route>>,
     closed: watch::Sender<bool>,
+    /// The core ended the link itself ([`Conn::close`] on its end): nothing that came on it and was not taken yet is
+    /// given to the program any more.
+    cut: AtomicBool,
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
     // The window's end.
     pub(crate) pending: Mutex<HashMap<u64, Pending>>,
@@ -157,6 +160,15 @@ pub(crate) struct Conn {
     pub(crate) next_question: AtomicU64,
     pub(crate) events: Mutex<EventsHub>,
 }
+
+/// How long a link the core ended may take to write what was queued, the reason of its end included. Then the stream is
+/// dropped, whether the window has read it or not. Long enough for a window on a slow network to hear why.
+pub const CLOSE_TIME_LIMIT: Duration = Duration::from_secs(5);
+
+/// How long the stream of a link the core ended stays open after the last byte was written, while what the window still
+/// sends is read and thrown away: a socket closed with unread bytes resets the connection, and the window could lose
+/// the reason it was sent.
+const DISCARD_TIME_LIMIT: Duration = Duration::from_millis(500);
 
 /// How long the reader may go on after a write failed, so a frame already received is still handled.
 const WRITE_FAILED_GRACE: Duration = Duration::from_secs(1);
@@ -183,6 +195,7 @@ impl Conn {
             verbose: opts.verbose,
             routes: Mutex::new(HashMap::new()),
             closed,
+            cut: AtomicBool::new(false),
             tasks: Mutex::new(Vec::new()),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -195,9 +208,21 @@ impl Conn {
             events: Mutex::new(EventsHub { seq: events, subscribers: Vec::new() }),
         });
         let wconn = conn.clone();
+        let (reading, mut read_ended) = oneshot::channel::<()>();
+        let mut wended = conn.closed.subscribe();
         let writer = tokio::spawn(async move {
-            let failed = sched::run_writer(&wconn.out, write).await;
-            if failed {
+            // The limit runs from the moment the core ended the link; dropping the writer drops its half of the stream.
+            let late = async {
+                let _ = wended.wait_for(|c| *c).await;
+                tokio::time::sleep(CLOSE_TIME_LIMIT).await;
+            };
+            let failed = tokio::select! {
+                failed = sched::run_writer(&wconn.out, write) => failed,
+                _ = late => false,
+            };
+            if wconn.is_cut() {
+                let _ = tokio::time::timeout(DISCARD_TIME_LIMIT, &mut read_ended).await;
+            } else if failed {
                 // The peer is gone, but what it sent before may still be unread (the `closing` notification of a
                 // takeover): the reader gets a moment to end the link itself before it is aborted.
                 let _ = tokio::time::timeout(WRITE_FAILED_GRACE, wconn.closed()).await;
@@ -205,10 +230,23 @@ impl Conn {
             wconn.fail_all();
         });
         let rconn = conn.clone();
+        let mut rended = conn.closed.subscribe();
         let reader = tokio::spawn(async move {
+            let _reading = reading;
             let mut read = read;
             loop {
-                match frame::read_frame(&mut read).await {
+                let next = tokio::select! {
+                    biased;
+                    _ = rended.wait_for(|c| *c) => None,
+                    f = frame::read_frame(&mut read) => Some(f),
+                };
+                let Some(next) = next else {
+                    // The core ended the link: what still comes is not looked at. The writer ends the link.
+                    let mut unread = Zeroizing::new(vec![0u8; 8 * 1024]);
+                    while matches!(read.read(&mut unread).await, Ok(n) if n > 0) {}
+                    return;
+                };
+                match next {
                     Ok(Some(f)) if f.kind == frame::ZSTD => {
                         if !rconn.compression {
                             // Not offered by this end: ignored, as a frame of an unknown kind.
@@ -280,9 +318,23 @@ impl Conn {
         let _ = rx.wait_for(|c| *c).await;
     }
 
-    /// Writes what is queued, then ends the link.
+    /// Whether the core ended the link itself.
+    pub(crate) fn is_cut(&self) -> bool {
+        self.cut.load(Ordering::SeqCst)
+    }
+
+    /// Ends the link after what is queued has been written.
+    ///
+    /// On the core's end the link counts as ended at once, whatever the window does with what it is sent: from this call
+    /// on nothing that comes on it is carried out, nothing new is sent, and what came before and waits in a channel or
+    /// among the requests is dropped. Only the bytes already queued go out, within [`CLOSE_TIME_LIMIT`]; then the stream
+    /// is closed.
     pub(crate) fn close(&self) {
         self.out.close();
+        if self.side == Side::Core {
+            self.cut.store(true, Ordering::SeqCst);
+            self.settle();
+        }
     }
 
     /// A JSON-RPC message on channel 0 (control tier).
@@ -306,10 +358,18 @@ impl Conn {
     /// The link ended: every waiting call, channel and question learns it, the receivers of requests and questions
     /// end, and nothing more is written.
     pub(crate) fn fail_all(&self) {
+        self.settle();
+        self.out.kill();
+        for t in lock(&self.tasks).drain(..) {
+            t.abort();
+        }
+    }
+
+    /// Marks the link ended and tells everything that waits on it.
+    fn settle(&self) {
         if self.closed.send_replace(true) {
             return;
         }
-        self.out.kill();
         for (_, p) in lock(&self.pending).drain() {
             let _ = p.tx.send(Err(CallError::Lost));
         }
@@ -321,8 +381,16 @@ impl Conn {
         lock(&self.events).subscribers.clear();
         lock(&self.requests).take();
         lock(&self.questions).take();
-        for t in lock(&self.tasks).drain(..) {
-            t.abort();
+    }
+
+    /// Registers the route of a channel the core opens. A link that ended meanwhile ends the channel at once: a request
+    /// taken before the end may still open one after it.
+    pub(crate) fn add_route(&self, channel: u32, route: Route) {
+        lock(&self.routes).insert(channel, route);
+        if self.is_closed() {
+            if let Some(r) = self.remove_route(channel) {
+                close_route(&r, CloseReason::Lost);
+            }
         }
     }
 

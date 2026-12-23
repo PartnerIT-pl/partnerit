@@ -226,15 +226,28 @@ impl WindowSessions {
         st.current.and_then(|g| st.live.get(&g)).map(|l| (l.key.clone(), l.end.clone()))
     }
 
-    /// Closes the attached link because its key was revoked, telling its window why.
+    /// The keys of every link that is still open, not only of the attached one.
+    pub fn open_keys(&self) -> Vec<WindowKey> {
+        self.lock().live.values().filter(|l| !l.end.is_closed()).map(|l| l.key.clone()).collect()
+    }
+
+    /// Closes every open link of `key` because the key was revoked, telling its window why. Nothing that arrives on such a
+    /// link is carried out from here on, whatever its window does with what it is sent ([`CoreEnd::close`]).
     pub fn close_revoked(&self, key: &WindowKey) {
         let mut st = self.lock();
-        let Some(g) = st.current else { return };
-        let Some(l) = st.live.get_mut(&g).filter(|l| l.key == *key && !l.end.is_closed()) else { return };
-        l.reason = Some(REVOKED_REASON);
-        let end = l.end.clone();
+        let ends: Vec<CoreEnd> = st
+            .live
+            .values_mut()
+            .filter(|l| l.key == *key && !l.end.is_closed())
+            .map(|l| {
+                l.reason = Some(REVOKED_REASON);
+                l.end.clone()
+            })
+            .collect();
         drop(st);
-        end.close_because(REVOKED_REASON, &json!({}));
+        for end in ends {
+            end.close_because(REVOKED_REASON, &json!({}));
+        }
     }
 
     /// Closes every link that is still open because the core is stopping, telling each window why
