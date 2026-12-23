@@ -287,6 +287,7 @@ async fn run(c: Cluster) {
     assert_eq!(tunnels.len(), 1, "{tunnels:?}");
     let t = tunnels[0].tunnel.clone().unwrap();
     assert_eq!((tunnels[0].name.as_str(), tunnels[0].target.as_str(), t.kind, t.remote.as_str()), ("ai-grafana", "k3s-demo", "kubernetes", "monitoring/service/grafana:3000"));
+    assert_eq!((tunnels[0].host.as_str(), tunnels[0].phase, tunnels[0].state), ("grafana:3000", "ready", "OPEN"), "titled with what it reaches (job-r56o)");
     let local: u16 = t.local.strip_prefix("127.0.0.1:").and_then(|p| p.parse().ok()).expect("a TCP local end");
 
     // 4. The knowledge base: the session's host is the cluster, its way in a web entry of the cluster's record that names
@@ -321,6 +322,40 @@ async fn run(c: Cluster) {
     assert_eq!(kube_tunnel_rows(&web.mgr).len(), 1);
     assert!(web.mgr.disconnect_by_user(&opened.session, "user-test").await);
     assert!(kube_tunnel_rows(&web.mgr).is_empty(), "Disconnect closed the person's forward");
+
+    // 6b. Stand-in only (job-r56o): a forward that is still being opened has its row, titled with what it reaches, and the
+    //     person's Disconnect stops it.
+    if let Some(state) = &c.stand_in {
+        std::fs::write(state.join("pf-mode"), "silent").unwrap();
+        std::fs::remove_file(state.join("pf-pid")).unwrap();
+        let person = async {
+            let until = Instant::now() + Duration::from_secs(20);
+            while !state.join("pf-pid").exists() || std::fs::read_to_string(state.join("pf-pid")).unwrap().is_empty() {
+                assert!(Instant::now() < until, "kubectl was not started");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let rows = kube_tunnel_rows(&web.mgr);
+            assert!(web.mgr.list().is_empty() && rows.len() == 1, "{rows:?}");
+            let t = rows[0].tunnel.clone().unwrap();
+            assert_eq!((rows[0].name.as_str(), rows[0].host.as_str(), rows[0].target.as_str(), rows[0].phase, rows[0].state), ("ai-slow", "grafana:3000", "k3s-demo", "connecting", "CONNECTING"));
+            assert_eq!((t.kind, t.remote.as_str(), t.local.as_str()), ("kubernetes", "monitoring/service/grafana:3000", ""));
+            assert!(!web.mgr.disconnect_by_user("ai-other", "user-test").await);
+            assert!(web.mgr.disconnect_by_user("ai-slow", "user-test").await);
+        };
+        let start = Instant::now();
+        let ((text, is_error), ()) = tokio::join!(call("tmux_web_open", json!({"url": URL, "purpose": "read the cluster's dashboard", "name": "ai-slow", "kubernetes": kube})), person);
+        assert!(is_error && text.contains("The user stopped this session"), "{text}");
+        assert!(start.elapsed() < Duration::from_secs(25), "not after the forward's own limit");
+        assert!(kube_tunnel_rows(&web.mgr).is_empty() && web.mgr.list().is_empty());
+        let pid: i32 = std::fs::read_to_string(state.join("pf-pid")).unwrap().trim().parse().unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while Path::new(&format!("/proc/{pid}/cmdline")).exists() && !std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default().is_empty() {
+            assert!(Instant::now() < until, "kubectl still runs");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(fx.audit_records("web_disconnect").iter().any(|l| l["data"]["session"] == "ai-slow" && l["data"]["opening"] == true));
+        std::fs::remove_file(state.join("pf-mode")).unwrap();
+    }
 
     // 7. Stand-in only: a forward that dies and cannot be started again ends its session.
     if let Some(state) = &c.stand_in {

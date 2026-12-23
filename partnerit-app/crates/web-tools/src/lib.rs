@@ -27,7 +27,7 @@ pub mod responder;
 pub mod tools;
 pub mod tunnel;
 
-pub use manager::{default_name, find_element, DownloadListener, KeptDownload, PersonInfo, PersonOpen, PersonOpened, RelayRefusal, RelayTarget, Session, SessionInfo, TunnelInfo, TunnelView, WaitFor, WebManager, WebSettings};
+pub use manager::{default_name, find_element, DownloadListener, KeptDownload, OpeningTunnel, PersonInfo, PersonOpen, PersonOpened, RelayRefusal, RelayTarget, Session, SessionInfo, TunnelInfo, TunnelView, WaitFor, WebManager, WebSettings};
 pub use tunnel::{WebBastion, WebIap, WebKube, WebSsm, WebThrough, WebVia};
 pub use local::{LocalBrowsers, Placement, Plugged, WindowLink};
 pub use partnerit_desktop_tools::{code, Fail};

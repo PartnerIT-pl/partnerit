@@ -405,6 +405,8 @@ pub struct WebManager {
     iap_tunnels: OnceLock<Arc<dyn crate::tunnel::IapTunnels>>,
     /// Opens the Azure Bastion tunnels of `azure_bastion` (`tunnelled.rs`, job-jh8v); unset: `azure_bastion` is refused.
     bastion_tunnels: OnceLock<Arc<dyn crate::tunnel::BastionTunnels>>,
+    /// The core's own forwards that are being opened for sessions that are not listed yet (job-r56o).
+    openings: Mutex<Vec<Arc<tunnelled::Opening>>>,
 }
 
 fn make_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
@@ -515,6 +517,7 @@ impl WebManager {
             ssm_tunnels: OnceLock::new(),
             iap_tunnels: OnceLock::new(),
             bastion_tunnels: OnceLock::new(),
+            openings: Mutex::new(Vec::new()),
         })
     }
 
@@ -1070,12 +1073,14 @@ impl WebManager {
         }
         // The tunnel first, before the open lock: its SSH questions may take the person a while, and a lock held through
         // them would hold up every other open (job-0nd). A name already in use is refused before any question.
+        let mut opening = None;
         let tunnel = match &through {
             Some(t) => {
                 if let Some(f) = self.by_name(&name).filter(|s| !s.ended()).map(|_| self.name_in_use(who, &name)) {
                     return Err(f);
                 }
-                Some(self.open_tunnel(&Opener::Agent(who), url, &name, t).await?)
+                opening = self.opening(&name, t);
+                Some(self.open_tunnel(&Opener::Agent(who), url, &name, t, opening.as_ref()).await?)
             }
             None => None,
         };
@@ -1095,6 +1100,7 @@ impl WebManager {
                 return Err(f);
             }
         };
+        self.unless_stopped(opening, &s, &Opener::Agent(who)).await?;
         // The lock keeps two opens of one name apart; from here the listed session does (`already_open`). Held through the
         // first load before job-0nd, so a question about one session's certificate or origin (up to the question limit)
         // held up every other open; the person's open (`person.rs`) already let go at this point.
@@ -2952,7 +2958,7 @@ impl WebManager {
 
     /// The user ends the session from the window, whoever holds it. False when there is no such session.
     pub async fn disconnect_by_user(&self, name: &str, by: &str) -> bool {
-        let Some(s) = self.by_name(name) else { return false };
+        let Some(s) = self.by_name(name) else { return self.stop_opening(name, by) };
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_disconnect", json!({"by": "user", "user": by}));
         self.end_session(&s, "closed by the user").await;
         true
@@ -3089,7 +3095,7 @@ pub fn find_element(snapshot: &str, role: Option<&str>, name: Option<&str>) -> O
 
 mod person;
 mod tunnelled;
-pub use tunnelled::{RelayTarget, TunnelInfo, TunnelView};
+pub use tunnelled::{OpeningTunnel, RelayTarget, TunnelInfo, TunnelView};
 pub use person::{PersonInfo, PersonOpen, PersonOpened};
 
 #[cfg(test)]

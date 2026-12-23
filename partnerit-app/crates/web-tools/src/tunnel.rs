@@ -278,6 +278,18 @@ pub enum WebThrough {
 }
 
 impl WebThrough {
+    /// The kind, the binding and the remote end of a forward the core runs, as [`Tunnel::kind`], [`Tunnel::through`] and
+    /// [`Tunnel::remote`] will name them once it is open; `None` for an SSH tunnel.
+    pub(crate) fn core_forward(&self) -> Option<(&'static str, &str, String)> {
+        match self {
+            WebThrough::Ssh(_) => None,
+            WebThrough::Kubernetes(k) => Some(("kubernetes", &k.context, k.remote())),
+            WebThrough::AwsSsm(s) => Some(("aws_ssm", &s.profile, s.remote())),
+            WebThrough::GcpIap(i) => Some(("gcp_iap", &i.project, i.remote())),
+            WebThrough::AzureBastion(b) => Some(("azure_bastion", &b.subscription, b.remote())),
+        }
+    }
+
     /// As the agent's results and the messages name it.
     pub fn label(&self) -> String {
         match self {

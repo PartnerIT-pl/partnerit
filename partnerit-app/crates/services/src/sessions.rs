@@ -72,18 +72,21 @@
 //!   has control: the view takes their input, address bar and tabs), and after a hand-over it is `READY` with the
 //!   agent as `holder`.
 //! - `tunnel` (the SSH tunnel of a tunnelled VNC or web session, from `SshManager::forwards()`, and the core's
-//!   `kubectl port-forward` of a web session's `kubernetes`, job-kps7, with `tunnel.kind` `kubernetes`, `target` and `host`
-//!   the context, `account` empty, `tunnel.remote` `<namespace>/<service|pod>/<name>:<port>`; and the core's Session Manager
-//!   port forward of a web session's `aws_ssm`, job-m9st, with `tunnel.kind` `aws_ssm`, `target` and `host` the AWS profile,
+//!   `kubectl port-forward` of a web session's `kubernetes`, job-kps7, with `tunnel.kind` `kubernetes`, `target` the
+//!   context, `account` empty, `tunnel.remote` `<namespace>/<service|pod>/<name>:<port>`; and the core's Session Manager
+//!   port forward of a web session's `aws_ssm`, job-m9st, with `tunnel.kind` `aws_ssm`, `target` the AWS profile,
 //!   `account` empty, `tunnel.remote` `<instance>[/<host>]:<port>`; and the core's IAP TCP forward of a web session's
-//!   `gcp_iap`, job-3ie8, with `tunnel.kind` `gcp_iap`, `target` and `host` the project id, `account` empty, `tunnel.remote`
+//!   `gcp_iap`, job-3ie8, with `tunnel.kind` `gcp_iap`, `target` the project id, `account` empty, `tunnel.remote`
 //!   `<zone>/<instance>:<port>`; and the core's Azure Bastion tunnel of a web session's `azure_bastion`, job-jh8v, with
-//!   `tunnel.kind` `azure_bastion`, `target` and `host` the subscription id, `account` empty, `tunnel.remote`
+//!   `tunnel.kind` `azure_bastion`, `target` the subscription id, `account` empty, `tunnel.remote`
 //!   `<bastion group>/<bastion>/<VM group>/<VM>:<port>`): `name` is the
 //!   session's name (the page shows the two together); `target` is `account@host:port` of the SSH end, `host` its host, `account`
-//!   its account; `phase` `ready` and `state` `OPEN` (a closed tunnel leaves the list); no holder, no commands: it ends
-//!   with its session, and a session ends when its tunnel does. `tunnel` has `local` (on this machine: the path of
-//!   the Unix socket in the private runtime directory on Unix since job-rrg.3, `127.0.0.1:<port>` on Windows) and
+//!   its account; for the core's own forwards `host` is what they reach, by its own name and port (`grafana:3000`,
+//!   job-r56o), which titles the row. `phase` is `ready` and `state` `OPEN` (a closed tunnel leaves the list); a core's own
+//!   forward that is still being opened, for a session that has no row yet, has `phase` `connecting`, `state` `CONNECTING`
+//!   and an empty `tunnel.local`. No holder. It ends with its session, and a session ends when its tunnel does; the one
+//!   command is `web_session_disconnect` with its `name`, which stops an open that has not finished.
+//!   `tunnel` has `local` (on this machine: the path of the Unix socket in the private runtime directory on Unix since job-rrg.3, `127.0.0.1:<port>` on Windows) and
 //!   `remote` (`host:port` as the SSH host sees it). A tunnel row may appear before its VNC row (the tunnel is up while
 //!   the password question is open) and stays until the tunnel is closed.
 //!
@@ -103,7 +106,7 @@ use partnerit_ssh::{Fail, ForwardInfo, SessionInfo, SshManager};
 use partnerit_systems::{Evidence, Registry};
 use crate::workspaces::{Places, WorkspaceRef};
 use partnerit_vnc_tools::{SessionInfo as VncSessionInfo, VncManager};
-use partnerit_web_tools::{SessionInfo as WebSessionInfo, WebManager};
+use partnerit_web_tools::{SessionInfo as WebSessionInfo, TunnelInfo, WebManager};
 use crate::web::WebLayer;
 use serde::Serialize;
 use serde_json::json;
@@ -246,7 +249,7 @@ pub struct TunnelView {
     /// core's Session Manager port forward of a web session, job-m9st) or `gcp_iap` (the core's IAP TCP forward of a web
     /// session, job-3ie8) or `azure_bastion` (the core's Azure Bastion tunnel of a web session, job-jh8v).
     pub kind: &'static str,
-    /// `127.0.0.1:<port>` on this machine (or the path of the SSH forward's Unix socket).
+    /// `127.0.0.1:<port>` on this machine (or the path of the SSH forward's Unix socket); empty while it is being opened.
     pub local: String,
     /// `host:port` as the SSH host sees it; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`;
     /// `<instance>[/<host>]:<port>` for `aws_ssm`; `<zone>/<instance>:<port>` for `gcp_iap`;
@@ -334,7 +337,7 @@ pub struct SessionRow {
     /// `connecting`, `ready` or `closed`.
     pub phase: &'static str,
     /// The library's state. SSH: `READY`, `BUSY`, `BLOCKED`, `CONNECTING`, `CLOSED`; RDP, VNC and web: `READY`, `PAUSED`,
-    /// `ENDED`; a tunnel: `OPEN`.
+    /// `ENDED`; a tunnel: `OPEN` or `CONNECTING`.
     pub state: &'static str,
     pub holder: Option<HolderView>,
     /// Seconds until the holder's lease runs out when it stays idle; the page counts down from the moment of the event.
@@ -665,23 +668,38 @@ fn tunnel_row(f: ForwardInfo) -> SessionRow {
     }
 }
 
+/// What a forward of the core's own reaches, as a person calls it: the last part of its remote end with the port
+/// (`grafana:3000` of `shop/service/grafana:3000`, `grafana-1:3000` of `<zone>/grafana-1:3000`, the internal host of
+/// `<instance>/<host>:443`). The binding it goes through (a subscription's id, a profile) names no machine.
+fn forward_target(remote: &str) -> String {
+    remote.rsplit('/').next().unwrap_or(remote).to_string()
+}
+
 /// The rows of the core's `kubectl port-forward`s (job-kps7), Session Manager port forwards (job-m9st) and IAP TCP
 /// forwards (job-3ie8) and Azure Bastion tunnels (job-jh8v) of web sessions:
-/// one per tunnelled session, named after it, as an SSH forward's row is. `target` and `host` are the context, the AWS
-/// profile, the Google Cloud project or the Azure subscription, `account` is empty. (The SSH forwards of web sessions come from the SSH layer, `tunnel_rows`.)
+/// one per tunnelled session, named after it, as an SSH forward's row is; also of a session whose forward is still being
+/// opened (job-r56o). `host` is what the forward reaches ([`forward_target`]), `target` the context, the AWS profile, the
+/// Google Cloud project or the Azure subscription, `account` is empty. (The SSH forwards of web sessions come from the SSH
+/// layer, `tunnel_rows`.)
 pub fn kube_tunnel_rows(web: &WebManager) -> Vec<SessionRow> {
-    web.list()
+    // Before the list: a session that is listed meanwhile leaves the openings after that, so it is never in neither.
+    let opening = web.opening_tunnels();
+    let open: Vec<(String, TunnelInfo)> = web
+        .list()
         .into_iter()
         .filter(|i| i.state != "ENDED")
         .filter_map(|i| i.tunnel.filter(|t| matches!(t.kind, "kubernetes" | "aws_ssm" | "gcp_iap" | "azure_bastion")).map(|t| (i.name, t)))
-        .map(|(name, t)| SessionRow {
+        .collect();
+    let opening: Vec<(String, TunnelInfo)> = opening.into_iter().filter(|o| !open.iter().any(|(n, _)| *n == o.name)).map(|o| (o.name, o.tunnel)).collect();
+    let row = |phase, state| {
+        move |(name, t): (String, TunnelInfo)| SessionRow {
             kind: "tunnel",
-            host: t.via.clone(),
+            host: forward_target(&t.remote),
             systems: Vec::new(),
             system_assigned: false,
             account: String::new(),
-            phase: "ready",
-            state: "OPEN",
+            phase,
+            state,
             holder: None,
             lease_left_secs: None,
             paused: None,
@@ -695,8 +713,9 @@ pub fn kube_tunnel_rows(web: &WebManager) -> Vec<SessionRow> {
             workspaces: Vec::new(),
             name,
             target: t.via,
-        })
-        .collect()
+        }
+    };
+    open.into_iter().map(row("ready", "OPEN")).chain(opening.into_iter().map(row("connecting", "CONNECTING"))).collect()
 }
 
 /// Every row of every kind: SSH, RDP, VNC, web, then the tunnels.
@@ -911,6 +930,19 @@ pub fn session_view(services: &Arc<Services>, manager: &Manager, name: String) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_forward_is_called_after_what_it_reaches() {
+        for (remote, name) in [
+            ("shop/service/grafana:3000", "grafana:3000"),
+            ("i-0123456789abcdef0:8080", "i-0123456789abcdef0:8080"),
+            ("i-0123456789abcdef0/internal-lb.example.test:443", "internal-lb.example.test:443"),
+            ("europe-west1-b/grafana-1:3000", "grafana-1:3000"),
+            ("rg-net/bastion-1/rg-apps/grafana-2:3000", "grafana-2:3000"),
+        ] {
+            assert_eq!(forward_target(remote), name);
+        }
+    }
 
     #[tokio::test]
     async fn a_burst_of_web_changes_is_one_emission() {

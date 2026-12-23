@@ -105,8 +105,52 @@ pub struct TunnelInfo {
     pub via: String,
     /// The panel's `host:port` as the SSH host sees it; `<namespace>/<service|pod>/<name>:<port>` for `kubernetes`; `<instance>[/<host>]:<port>` for `aws_ssm`; `<zone>/<instance>:<port>` for `gcp_iap`; `<bastion group>/<bastion>/<VM group>/<VM>:<port>` for `azure_bastion`.
     pub remote: String,
-    /// The local end: `127.0.0.1:<port>`, or the path of a Unix socket.
+    /// The local end: `127.0.0.1:<port>`, or the path of a Unix socket; empty while a core's own forward is being opened.
     pub local: String,
+}
+
+/// A forward of the core's own (`kubectl port-forward`, Session Manager, IAP, Azure Bastion) that is being opened for a
+/// session that is not listed yet (job-r56o). An SSH tunnel is not among these: the SSH layer lists it, and its questions
+/// are the person's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpeningTunnel {
+    /// The name the session will have.
+    pub name: String,
+    pub tunnel: TunnelInfo,
+}
+
+/// One [`OpeningTunnel`], and the person's wish to stop it.
+pub(crate) struct Opening {
+    view: OpeningTunnel,
+    stop: watch::Sender<bool>,
+}
+
+/// Keeps an [`Opening`] listed until the session is, or the open fails or is dropped.
+pub(crate) struct OpeningGuard {
+    me: Weak<WebManager>,
+    opening: Arc<Opening>,
+}
+
+impl Drop for OpeningGuard {
+    fn drop(&mut self) {
+        if let Some(m) = self.me.upgrade() {
+            m.openings.lock().unwrap_or_else(|p| p.into_inner()).retain(|o| !Arc::ptr_eq(o, &self.opening));
+            m.bump();
+        }
+    }
+}
+
+/// A name of a tunnel's way as a row shows it. It is the caller's own text and nothing has checked it yet.
+fn way_text(s: &str) -> String {
+    partnerit_secrets::redact(&s.chars().filter(|c| !c.is_control()).take(300).collect::<String>()).text
+}
+
+/// The person stopped the open.
+fn stopped(opener: &Opener<'_>) -> Fail {
+    match opener {
+        Opener::Agent(_) => Fail::new(code::BLOCKED, "cancelled", "The user stopped this session while its tunnel was being opened. Nothing is open. Do not open it again on your own; ask the user what to do."),
+        Opener::Person(_) => Fail::new(code::BUSY, "cancelled", "The person cancelled the connection. Nothing was opened."),
+    }
 }
 
 /// Where a connection of a local session's browser goes (`relay.open {target: "web"}`).
@@ -203,14 +247,59 @@ impl WebManager {
         self.bastion_tunnels.set(tunnels).is_ok()
     }
 
-    /// Opens the tunnel of `through` for the page `url` of the session `name`.
-    pub(crate) async fn open_tunnel(&self, opener: &Opener<'_>, url: &str, name: &str, through: &WebThrough) -> Result<Arc<SessionTunnel>, Fail> {
-        match through {
-            WebThrough::Ssh(v) => self.open_ssh_tunnel(opener, url, name, v).await,
-            WebThrough::Kubernetes(k) => self.open_kube_tunnel(opener, url, name, k).await,
-            WebThrough::AwsSsm(s) => self.open_ssm_tunnel(opener, url, name, s).await,
-            WebThrough::GcpIap(i) => self.open_iap_tunnel(opener, url, name, i).await,
-            WebThrough::AzureBastion(b) => self.open_bastion_tunnel(opener, url, name, b).await,
+    /// The core's own forwards that are being opened, for the sessions panel (job-r56o).
+    pub fn opening_tunnels(&self) -> Vec<OpeningTunnel> {
+        self.openings.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|o| o.view.clone()).collect()
+    }
+
+    /// Lists the forward of `through` as being opened for the session `name`; `None` for an SSH tunnel.
+    pub(crate) fn opening(&self, name: &str, through: &WebThrough) -> Option<OpeningGuard> {
+        let (kind, via, remote) = through.core_forward()?;
+        let tunnel = TunnelInfo { kind, via: way_text(via), remote: way_text(&remote), local: String::new() };
+        let opening = Arc::new(Opening { view: OpeningTunnel { name: name.to_string(), tunnel }, stop: watch::channel(false).0 });
+        self.openings.lock().unwrap_or_else(|p| p.into_inner()).push(opening.clone());
+        self.bump();
+        Some(OpeningGuard { me: self.me.clone(), opening })
+    }
+
+    /// The person's Disconnect of a session whose forward is still being opened. False when there is none of that name.
+    pub(crate) fn stop_opening(&self, name: &str, by: &str) -> bool {
+        let found: Vec<Arc<Opening>> = self.openings.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|o| o.view.name == name).cloned().collect();
+        for o in &found {
+            if !o.stop.send_replace(true) {
+                let ctx = partnerit_audit::Context { user_id: self.settings.user_id.clone(), ..Default::default() };
+                record_with(&self.audit, &ctx, name, "web_disconnect", json!({"by": "user", "user": by, "opening": true}));
+            }
+        }
+        !found.is_empty()
+    }
+
+    /// The session of an open is listed now. When the person stopped it meanwhile (its browser was starting), it ends.
+    pub(crate) async fn unless_stopped(&self, opening: Option<OpeningGuard>, s: &Arc<Session>, opener: &Opener<'_>) -> Result<(), Fail> {
+        if opening.is_some_and(|g| *g.opening.stop.borrow()) {
+            self.end_session(s, "closed by the user").await;
+            return Err(stopped(opener));
+        }
+        Ok(())
+    }
+
+    /// Opens the tunnel of `through` for the page `url` of the session `name`. The person's Disconnect of `opening` ends the
+    /// wait; the forward's program ends with the dropped call.
+    pub(crate) async fn open_tunnel(&self, opener: &Opener<'_>, url: &str, name: &str, through: &WebThrough, opening: Option<&OpeningGuard>) -> Result<Arc<SessionTunnel>, Fail> {
+        let open = async {
+            match through {
+                WebThrough::Ssh(v) => self.open_ssh_tunnel(opener, url, name, v).await,
+                WebThrough::Kubernetes(k) => self.open_kube_tunnel(opener, url, name, k).await,
+                WebThrough::AwsSsm(s) => self.open_ssm_tunnel(opener, url, name, s).await,
+                WebThrough::GcpIap(i) => self.open_iap_tunnel(opener, url, name, i).await,
+                WebThrough::AzureBastion(b) => self.open_bastion_tunnel(opener, url, name, b).await,
+            }
+        };
+        let Some(g) = opening else { return open.await };
+        let mut stop = g.opening.stop.subscribe();
+        tokio::select! {
+            r = open => r,
+            _ = stop.wait_for(|s| *s) => Err(stopped(opener)),
         }
     }
 

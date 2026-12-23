@@ -165,6 +165,7 @@ impl WebManager {
             (None, None, None, None, None) => None,
             _ => return Err(Fail::usage("A panel is reached through one way only: an SSH host, a Kubernetes cluster, AWS Session Manager, Google Cloud IAP or Azure Bastion. Nothing was opened.")),
         };
+        let mut opening = None;
         let tunnel = match &through {
             Some(v) => {
                 let name = {
@@ -172,7 +173,8 @@ impl WebManager {
                     free_name()
                 };
                 o.attempt.named(&name);
-                Some((name.clone(), self.open_tunnel(&Opener::Person(&o), &o.url, &name, v).await?))
+                opening = self.opening(&name, v);
+                Some((name.clone(), self.open_tunnel(&Opener::Person(&o), &o.url, &name, v, opening.as_ref()).await?))
             }
             None => None,
         };
@@ -202,6 +204,7 @@ impl WebManager {
                 return Err(f);
             }
         };
+        self.unless_stopped(opening, &s, &Opener::Person(&o)).await?;
         drop(_one);
         let (me, s2, url, attempt) = (self.me.clone(), s.clone(), o.url.clone(), FailOnDrop(o.attempt.clone()));
         let wait = self.settings.question_timeout + self.settings.load_wait;
