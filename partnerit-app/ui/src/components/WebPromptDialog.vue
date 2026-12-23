@@ -383,9 +383,9 @@ async function doInPage(q: WebQuestion): Promise<void> {
       <p v-else-if="current.kind === 'download'" id="web-prompt-text" class="field-hint">{{ t('web.prompt.download.text', { origin: current.origin }) }}</p>
       <p v-else id="web-prompt-text" class="field-hint">{{ t('web.prompt.ask.text', { session: current.session, origin: current.origin }) }}</p>
 
-      <!-- A sandboxed frame: nothing proves whose it is. Said before the field and the files, and with the question itself
-           to assistive technology. -->
-      <p v-if="place === 'isolated'" id="web-prompt-isolated" class="message" data-tone="warning" data-testid="web-prompt-isolated" :data-from="isolatedFrom(current)">
+      <!-- A sandboxed frame: nothing proves whose it is. Said before the files are chosen, and with the question itself to
+           assistive technology. -->
+      <p v-if="current.kind === 'file_chooser' && place === 'isolated'" id="web-prompt-isolated" class="message" data-tone="warning" data-testid="web-prompt-isolated" :data-from="isolatedFrom(current)">
         <Icon name="alert" /><span>{{ t(`web.prompt.frame.${isolatedFrom(current)}`, sites(current)) }}</span>
       </p>
       <!-- Files for a frame: which of the two sites gets them. -->
@@ -527,6 +527,12 @@ async function doInPage(q: WebQuestion): Promise<void> {
           </template>
         </dl>
       </ScrollArea>
+
+      <!-- The same for a typed value, right above its field: a small window scrolls to the field, which has the keyboard, and
+           the warning has to be in view with it. -->
+      <p v-if="current.kind === 'secret' && place === 'isolated'" id="web-prompt-isolated" class="message" data-tone="warning" data-testid="web-prompt-isolated" :data-from="isolatedFrom(current)">
+        <Icon name="alert" /><span>{{ t(`web.prompt.frame.${isolatedFrom(current)}`, sites(current)) }}</span>
+      </p>
 
       <!-- A new site and an unknown certificate: two plain buttons, and the refusal has the keyboard. -->
       <div v-if="current.kind === 'origin'" class="actions">
