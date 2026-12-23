@@ -1368,8 +1368,11 @@ impl Updates {
         let sums = sums_name("windows", &self.window().arch).ok_or_else(|| Failure::new("update_no_asset", "no release files for this system"))?;
         // Not a RunDir: the file must outlive this process; the hand-over removes it after the installer ran.
         let dir = std::env::temp_dir().join(format!("partnerit-update-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| Failure::new("update_download_failed", e.to_string()))?;
         let setup = dir.join(&name);
+        let handover = HandoverTo { report: self.file.with_file_name(HANDOVER_FILE), from: partnerit_link::VERSION.into(), to: release.version.clone() };
+        // Made first: a path the script cannot carry (`ps_quote`) stops the update while the window still runs.
+        let script = installer_script(&setup, &dir, Path::new(&self.window().path), !self.window().writable, !with_core, &handover).map_err(|e| Failure::new("update_install_failed", e))?;
+        std::fs::create_dir_all(&dir).map_err(|e| Failure::new("update_download_failed", e.to_string()))?;
         if let Err(f) = self.checked_download("window", release, &name, sums, &setup).await {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(f);
@@ -1382,8 +1385,7 @@ impl Updates {
                 eprintln!("[PartnerIT] the local core did not stop before the update: {e}");
             }
         }
-        let handover = HandoverTo { report: self.file.with_file_name(HANDOVER_FILE), from: partnerit_link::VERSION.into(), to: release.version.clone() };
-        Ok(Relaunch::Installer { setup, dir, window: PathBuf::from(&self.window().path), elevate: !self.window().writable, no_core: !with_core, handover })
+        Ok(Relaunch::Installer { script })
     }
 }
 
@@ -1453,13 +1455,13 @@ fn replace_file(new: &Path, old: &Path) -> std::io::Result<()> {
 
 /// What starts once the window has exited.
 #[derive(Debug)]
-// The installer's fields are read only by the Windows hand-over.
+// The installer's script is read only by the Windows hand-over.
 #[cfg_attr(not(windows), allow(dead_code))]
 enum Relaunch {
     /// The new version of the window (Linux).
     Program(PathBuf),
     /// The Windows installer, then the window.
-    Installer { setup: PathBuf, dir: PathBuf, window: PathBuf, elevate: bool, no_core: bool, handover: HandoverTo },
+    Installer { script: String },
 }
 
 /// Where the Windows hand-over reports an installer that did not install, and the update it was.
@@ -1499,8 +1501,8 @@ fn spawn_relaunch(r: &Relaunch) -> std::io::Result<()> {
 fn spawn_relaunch(r: &Relaunch) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     let script = match r {
-        Relaunch::Installer { setup, dir, window, elevate, no_core, handover } => installer_script(setup, dir, window, *elevate, *no_core, handover),
-        Relaunch::Program(p) => format!("Start-Process -FilePath {}", crate::core_install::plan::ps_quote(&p.display().to_string())),
+        Relaunch::Installer { script } => script.clone(),
+        Relaunch::Program(p) => format!("Start-Process -FilePath {}", crate::core_install::plan::ps_quote(&p.display().to_string()).map_err(std::io::Error::other)?),
     };
     // Not DETACHED_PROCESS (the original flags were CREATE_NO_WINDOW | DETACHED_PROCESS): Windows PowerShell 5.1 started
     // without a console ran nothing at all, so the window exited and no installer ever started (seen on the win11 VM,
@@ -1541,8 +1543,10 @@ fn spawn_relaunch(_: &Relaunch) -> std::io::Result<()> {
 /// An installer that did not install (the prompt declined: Win32 error 1223; any other failure to start it; an exit
 /// code other than 0) leaves `{code, detail, from, to}` in `handover.report`, which the started window reports
 /// ([`Updates::report_handover`]). The original design restarted the old window without a word.
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
-pub fn installer_script(setup: &Path, dir: &Path, window: &Path, elevate: bool, no_core: bool, handover: &HandoverTo) -> String {
+///
+/// The paths hold the account's name and the chosen folder; one that [`crate::core_install::plan::ps_quote`] refuses is
+/// an error.
+pub fn installer_script(setup: &Path, dir: &Path, window: &Path, elevate: bool, no_core: bool, handover: &HandoverTo) -> Result<String, String> {
     use crate::core_install::plan::ps_quote;
     let window_text = window.display().to_string();
     let folder = window_text.rfind(['\\', '/']).map_or("", |i| &window_text[..i]);
@@ -1554,7 +1558,7 @@ pub fn installer_script(setup: &Path, dir: &Path, window: &Path, elevate: bool, 
         args.push(format!("/D={folder}"));
     }
     let verb = if elevate { "$si.Verb = 'runas'; " } else { "" };
-    format!(
+    Ok(format!(
         "$ErrorActionPreference = 'Stop'; Wait-Process -Id {pid} -ErrorAction SilentlyContinue; $code = $null; $detail = ''; \
          try {{ $si = New-Object System.Diagnostics.ProcessStartInfo; $si.FileName = {setup}; $si.Arguments = {args}; \
          $si.UseShellExecute = $true; {verb}$p = [System.Diagnostics.Process]::Start($si); $p.WaitForExit(); \
@@ -1565,14 +1569,14 @@ pub fn installer_script(setup: &Path, dir: &Path, window: &Path, elevate: bool, 
          if ($code) {{ try {{ [IO.File]::WriteAllText({report}, (@{{ code = $code; detail = $detail; from = {from}; to = {to} }} | ConvertTo-Json -Compress)) }} catch {{ }} }}; \
          Start-Process -FilePath {window}",
         pid = std::process::id(),
-        setup = ps_quote(&setup.display().to_string()),
-        args = ps_quote(&args.join(" ")),
-        dir = ps_quote(&dir.display().to_string()),
-        report = ps_quote(&handover.report.display().to_string()),
-        from = ps_quote(&handover.from),
-        to = ps_quote(&handover.to),
-        window = ps_quote(&window_text),
-    )
+        setup = ps_quote(&setup.display().to_string())?,
+        args = ps_quote(&args.join(" "))?,
+        dir = ps_quote(&dir.display().to_string())?,
+        report = ps_quote(&handover.report.display().to_string())?,
+        from = ps_quote(&handover.from)?,
+        to = ps_quote(&handover.to)?,
+        window = ps_quote(&window_text)?,
+    ))
 }
 
 // ---------------------------------------------------------------- the commands of the page

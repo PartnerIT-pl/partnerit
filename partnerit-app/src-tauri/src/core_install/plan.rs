@@ -826,8 +826,8 @@ pub const UAC_DEADLINE_SECS: u64 = 270;
 /// the prompt closed: Windows error 1223), `uac_unavailable` (Windows did not start it for another reason),
 /// `uac_expired`.
 fn windows_uac_install(file: &ReleaseFile, sha_upper: &str, version: &str) -> Vec<String> {
-    let accepted = ps_quote(&format!("\\\\tsclient\\ai\\{UAC_ACCEPTED}"));
-    let result = ps_quote(&format!("\\\\tsclient\\ai\\{UAC_RESULT}"));
+    let accepted = ps_word(&format!("\\\\tsclient\\ai\\{UAC_ACCEPTED}"));
+    let result = ps_word(&format!("\\\\tsclient\\ai\\{UAC_RESULT}"));
     let mut v = vec![
         format!("$__pitAccepted = {accepted}"),
         format!("$__pitResult = {result}"),
@@ -972,9 +972,21 @@ pub fn parse_windows_probe(out: &str) -> Option<WindowsFacts> {
     end.then_some(f)
 }
 
-/// A word quoted for PowerShell (single quotes, doubled inside).
-pub fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+/// A word quoted for PowerShell (single quotes, doubled inside). PowerShell also ends a single-quoted word at the
+/// typographic quotation marks U+2018 to U+201B, so a value with one of them, or with a line end or another control
+/// character, is refused: no value the window writes needs them, except a path of an account whose name has one.
+pub fn ps_quote(s: &str) -> Result<String, String> {
+    match s.chars().find(|c| matches!(c, '\u{2018}'..='\u{201b}' | '\u{2028}' | '\u{2029}') || c.is_control()) {
+        Some(c) => Err(format!("the value {s:?} cannot be put into a PowerShell command: it has the character U+{:04X}", u32::from(c))),
+        None => Ok(format!("'{}'", s.replace('\'', "''"))),
+    }
+}
+
+/// [`ps_quote`] for the words of the installation's own jobs. None comes from outside: file and folder names are made
+/// from a version of three numbers ([`valid_version`]) and the SHA-256 has 64 hexadecimal digits; the account and the host
+/// are in no script. A word that is refused all the same stops the job where it stands.
+fn ps_word(s: &str) -> String {
+    ps_quote(s).unwrap_or_else(|_| "$(throw 'a word of this job cannot be quoted')".into())
 }
 
 /// The PowerShell lines that install the `.zip` from the connection's drive: copied to a temporary folder, checked,
@@ -982,8 +994,8 @@ pub fn ps_quote(s: &str) -> String {
 /// the version recorded there (`version`: every binary up to v0.2.2 reports `0.1.0`, and nothing else on Windows says
 /// which release a `.zip` was), the temporary folder removed. The last line says how it went, marked.
 fn windows_install(file: &ReleaseFile, sha_upper: &str, dir: &str, version: &str) -> Vec<String> {
-    let name = ps_quote(&file.name);
-    let folder = ps_quote(&format!("{}\\*", file.zip_folder()));
+    let name = ps_word(&file.name);
+    let folder = ps_word(&format!("{}\\*", file.zip_folder()));
     vec![
         format!("$__pitDir = {dir}"),
         "$__pitTmp = Join-Path $env:TEMP ('partnerit-install-' + [guid]::NewGuid())".into(),
@@ -991,13 +1003,13 @@ fn windows_install(file: &ReleaseFile, sha_upper: &str, dir: &str, version: &str
         "  New-Item -ItemType Directory -Path $__pitTmp -ErrorAction Stop | Out-Null".into(),
         format!("  Copy-Item -LiteralPath (Join-Path '\\\\tsclient\\ai' {name}) -Destination $__pitTmp -ErrorAction Stop"),
         format!("  $__pitZip = Join-Path $__pitTmp {name}"),
-        format!("  if ((Get-FileHash -Algorithm SHA256 -LiteralPath $__pitZip).Hash -ne {}) {{ throw 'the SHA-256 of the file does not match' }}", ps_quote(sha_upper)),
+        format!("  if ((Get-FileHash -Algorithm SHA256 -LiteralPath $__pitZip).Hash -ne {}) {{ throw 'the SHA-256 of the file does not match' }}", ps_word(sha_upper)),
         "  $__pitExe = Join-Path $__pitDir 'partnerit-core.exe'".into(),
         "  if (Test-Path -LiteralPath $__pitExe) { & $__pitExe stop 2>&1 | Out-Null }".into(),
         "  Expand-Archive -LiteralPath $__pitZip -DestinationPath $__pitTmp -Force -ErrorAction Stop".into(),
         "  New-Item -ItemType Directory -Force -Path $__pitDir -ErrorAction Stop | Out-Null".into(),
         format!("  Copy-Item -Path (Join-Path $__pitTmp {folder}) -Destination $__pitDir -Recurse -Force -ErrorAction Stop"),
-        format!("  Set-Content -LiteralPath (Join-Path $__pitDir 'version') -Value {} -Encoding ascii -ErrorAction Stop", ps_quote(version)),
+        format!("  Set-Content -LiteralPath (Join-Path $__pitDir 'version') -Value {} -Encoding ascii -ErrorAction Stop", ps_word(version)),
         "  'partnerit-install: ok'".into(),
         "} catch { 'partnerit-install: failed ' + $_.Exception.Message } finally { Remove-Item -LiteralPath $__pitTmp -Recurse -Force -ErrorAction SilentlyContinue }".into(),
     ]
@@ -1050,7 +1062,12 @@ mod tests {
         assert_eq!(sq("plain"), "'plain'");
         assert_eq!(sq("it's"), "'it'\\''s'");
         assert_eq!(sq("$(x) `y` \"z\""), "'$(x) `y` \"z\"'");
-        assert_eq!(ps_quote("O'Brien"), "'O''Brien'");
+        assert_eq!(ps_quote("O'Brien").unwrap(), "'O''Brien'");
+        assert_eq!(ps_quote("C:\\Users\\Żółć \u{201c}x\u{201d}").unwrap(), "'C:\\Users\\Żółć \u{201c}x\u{201d}'");
+        for c in ['\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}', '\n', '\r', '\0', '\u{85}', '\u{2028}'] {
+            assert!(ps_quote(&format!("a{c}; b")).unwrap_err().contains("U+"), "{c:?}");
+            assert!(ps_word(&format!("a{c}; b")).starts_with("$(throw "), "{c:?}");
+        }
         // Run the quoted word through a real shell: it comes back unchanged.
         for w in ["a b", "it's", "$HOME", "`id`", "x\"y", "back\\slash", "new\nline"] {
             let out = std::process::Command::new("sh").arg("-c").arg(format!("printf %s {}", sq(w))).output().unwrap();

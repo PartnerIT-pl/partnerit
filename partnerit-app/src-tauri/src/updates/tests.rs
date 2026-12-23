@@ -643,7 +643,7 @@ fn the_privileged_command_lines_name_only_partnerit_s_packages() {
 #[test]
 fn the_windows_hand_over_runs_the_installer_then_the_window() {
     let h = HandoverTo { report: PathBuf::from("C:\\U\\cfg\\update-handover.json"), from: "0.2.9".into(), to: "0.3.0".into() };
-    let s = installer_script(Path::new("C:\\T\\p u\\PartnerIT_0.3.0_x64-setup.exe"), Path::new("C:\\T\\p u"), Path::new("C:\\Program Files\\it's\\partnerit-app.exe"), true, true, &h);
+    let s = installer_script(Path::new("C:\\T\\p u\\PartnerIT_0.3.0_x64-setup.exe"), Path::new("C:\\T\\p u"), Path::new("C:\\Program Files\\it's\\partnerit-app.exe"), true, true, &h).unwrap();
     // `/D=` last and unquoted inside (Start-Process joins the arguments with spaces), the window's own folder.
     assert!(s.contains("$si.FileName = 'C:\\T\\p u\\PartnerIT_0.3.0_x64-setup.exe'; $si.Arguments = '/P /UPDATE /NOCORE /D=C:\\Program Files\\it''s';"), "{s}");
     assert!(s.contains("$si.UseShellExecute = $true; $si.Verb = 'runas'; $p = [System.Diagnostics.Process]::Start($si); $p.WaitForExit();"), "{s}");
@@ -654,8 +654,11 @@ fn the_windows_hand_over_runs_the_installer_then_the_window() {
     assert!(s.contains("NativeErrorCode -eq 1223) { $code = 'update_cancelled'"), "{s}");
     assert!(s.contains("$p.ExitCode -ne 0) { $code = 'update_install_failed'"), "{s}");
     assert!(s.contains("[IO.File]::WriteAllText('C:\\U\\cfg\\update-handover.json', (@{ code = $code; detail = $detail; from = '0.2.9'; to = '0.3.0' }"), "{s}");
-    let s = installer_script(Path::new("C:\\s.exe"), Path::new("C:\\d"), Path::new("C:\\w\\w.exe"), false, false, &h);
+    let s = installer_script(Path::new("C:\\s.exe"), Path::new("C:\\d"), Path::new("C:\\w\\w.exe"), false, false, &h).unwrap();
     assert!(!s.contains("runas") && !s.contains("/NOCORE") && s.contains("$si.Arguments = '/P /UPDATE /D=C:\\w';"), "{s}");
+    // A folder with a quotation mark PowerShell would read as its own makes no script.
+    let e = installer_script(Path::new("C:\\s.exe"), Path::new("C:\\d"), Path::new("C:\\D\u{2019}Arcy\\w.exe"), false, false, &h).unwrap_err();
+    assert!(e.contains("U+2019"), "{e}");
 }
 
 #[test]
