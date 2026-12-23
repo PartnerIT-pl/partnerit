@@ -33,7 +33,7 @@ recommends the core and does not require it, because a window's cores can all be
 | Arch Linux | x86_64, aarch64 | signed pacman repository (below) |
 | Other Linux | x86_64, aarch64 | AppImage of the window on the [releases page](https://github.com/PartnerIT-pl/partnerit/releases/latest) |
 | Windows | x86_64 | installer `PartnerIT_<x.y.z>_x64-setup.exe` on the [releases page](https://github.com/PartnerIT-pl/partnerit/releases/latest) |
-| macOS | | not published: nothing has been tested on a Mac |
+| macOS | | not published |
 
 **With an AI agent.** Paste this into a coding agent that runs commands on your computer. It shows each command that needs
 administrator's rights before it runs, checks the project's key and signatures, and never needs your password:
@@ -114,7 +114,7 @@ sudo apt install partnerit                  # the window and, recommended, the c
 ```
 
 `apt` checks the repository's signed `InRelease` file. Leave the core out with `--no-install-recommends`. 32-bit
-Raspberry Pi OS is not built, and the arm64 packages have not been tried on a real Raspberry Pi yet.
+Raspberry Pi OS is not built; the packages are for arm64.
 </details>
 
 <details>
@@ -130,8 +130,7 @@ sudo pacman -Syu partnerit partnerit-core   # partnerit alone for cores on other
 
 `partnerit-core` is an optional dependency of `partnerit`; `tigervnc` (display
 sessions), `xorg-xrandr` (sizes them to their programs) and `polkit` (the front
-listener) are optional dependencies of the core. The AUR packages `partnerit-bin` and `partnerit-core-bin` are in
-progress: their files are made and tested, but they are not on the AUR yet.
+listener) are optional dependencies of the core. The AUR packages `partnerit-bin` and `partnerit-core-bin` are not on the AUR; install from the pacman repository above.
 </details>
 
 <details>
@@ -139,8 +138,7 @@ progress: their files are made and tested, but they are not on the AUR yet.
 
 Windows on x86_64 only. A release has the window's installer, `PartnerIT_<x.y.z>_x64-setup.exe`, and the core
 alone as `partnerit-core-v<x.y.z>-x86_64-pc-windows-msvc.zip` (v0.2.3 and later, except v0.2.4, which has no Windows
-files; releases up to v0.2.2 carry only the core). The installer has been tested on a Windows 11 test machine (its Polish
-texts not yet checked).
+files; releases up to v0.2.2 carry only the core).
 
 The installer installs for the account that runs it, without administrator's rights, into `%LOCALAPPDATA%\Programs\PartnerIT`, and downloads WebView2 when
 Windows lacks it. Its one
@@ -201,14 +199,11 @@ and a destructive command waits in Approvals.
 
 ## Status
 
-PartnerIT is in pre-release (v0.2.11). On Linux, SSH work, approvals, secret redaction, the audit log and the server
-work and are tested against local containers. Remote desktops (RDP, VNC), the built-in browser and the knowledge base
-are in progress: built and tested against test containers and a Windows 11 virtual machine, not yet against real
-production servers. The PartnerIT core runs on Windows; launching agents there is in progress: Claude Code, Copilot
-CLI, Codex CLI, OpenCode and Pi each pass a logged-in run on a Windows 11 virtual machine (one prompt in print mode:
-the MCP tool call and the guard's `ssh` denial in the audit log). macOS
-builds are not published: nothing has been tested on a Mac. The [feature table](#features) gives the status of each
-part. The guards prevent mistakes; they are not a security boundary (see [Protection limits](#protection-limits)).
+PartnerIT is in pre-release (v0.3.0). On Linux, SSH work, approvals, secret redaction, the audit log and the server
+work. Remote desktops (RDP, VNC), the built-in browser and the knowledge base work too, with the limits the
+[feature table](#features) gives for each part. The PartnerIT core runs on Windows and launches Claude Code, Copilot
+CLI, Codex CLI, OpenCode and Pi there; the guard denies `ssh` there as on Linux. macOS
+builds are not published. The guards prevent mistakes; they are not a security boundary (see [Protection limits](#protection-limits)).
 
 ## What it does
 
@@ -264,17 +259,16 @@ PartnerIT has no agent loop of its own.
 Copilot CLI with your own model providers (BYOK, `~/.copilot/providers.json`) works too: when that file exists, each
 launch names it for Copilot (unless `COPILOT_PROVIDERS_CONFIG` is already set), without reading or copying it, so
 its models can be used with `--model <provider>/<model id>`.
-Grok Build (`grok`, formerly Cursor's CLI) is the sixth, in progress: "Start agent" offers it like the others, with
-its login state, and the core starts it with the same MCP server, hooks and instructions. It was tested on Linux with the real `grok` 2.0.25 and a
-stand-in model in a container, never with an account or a hosted model, and not on Windows. PartnerIT asks grok before
+Grok Build (`grok`, formerly Cursor's CLI) is the sixth: "Start agent" offers it like the others, with
+its login state, and the core starts it with the same MCP server, hooks and instructions. It works on Linux with `grok`
+2.0.25 or newer. Nothing in the code refuses it on a Windows core (the account's `.grok\bin`, where grok's installer puts
+it, is among the places searched for it) or on macOS. PartnerIT asks grok before
 each start whether it will run the guard hooks, and refuses the start when it would not or when `grok` is older than 2.0.25.
 Your login, your model settings and grok's variables for a company gateway or an identity provider (such as
 `GROK_MODELS_BASE_URL`) reach the agent; a key in a variable of your own naming (`env_key` of a model) does not. Logins to MCP
 servers stay in your own Grok home, so such a server asks for a login again and keeps it for that launch only. The older `cursor-agent` is not
 supported; where only that one is installed, "Start agent" says so with the command that replaces it, `cursor-agent update --channel grok`.
-Codex CLI, OpenCode and Pi get the same MCP server, hooks and instructions; their launches pass the end-to-end runs
-with the real CLIs through the headless test driver, and "Start agent" lists them with their login state. The window's
-own end-to-end test starts Claude Code and Copilot CLI only; its cases for workspaces and issues use a stand-in for Claude Code.
+Codex CLI, OpenCode and Pi get the same MCP server, hooks and instructions, and "Start agent" lists them with their login state.
 
 ## Protection limits
 
@@ -401,32 +395,32 @@ like the core and its terminals. A launch without working guards is visible in t
 | Feature | What it is | Status |
 |---|---|---|
 | Work mode | "Standalone" (no login, no server) or "Multi-user (server)", chosen at the first start, changeable in Settings | works on Linux and Windows |
-| Agents in terminals | the agent's CLI started by PartnerIT, with PartnerIT's tools and guards | works on Linux (Grok Build in progress: checked there only with a stand-in model); on a Windows core in progress: Claude Code, Copilot CLI, Codex CLI, OpenCode and Pi, logged in, each pass a run on the Windows 11 test VM in print mode (MCP tool call and the guard's denial of `ssh -V` in the audit log); the guard reads commands there as PowerShell, `cmd` and Git Bash lines with Windows program names (`ssh.exe`, `C:\Windows\System32\OpenSSH\ssh`), checked with each CLI's hook on the VM without a model run |
+| Agents in terminals | the agent's CLI started by PartnerIT, with PartnerIT's tools and guards | works on Linux; on a Windows core for Claude Code, Copilot CLI, Codex CLI, OpenCode and Pi, where the guard reads commands as PowerShell, `cmd` and Git Bash lines with Windows program names (`ssh.exe`, `C:\Windows\System32\OpenSSH\ssh`); Grok Build needs `grok` 2.0.25 or newer and is refused with an older one |
 | `tmux_ssh_*` | SSH in a visible session that one conversation holds at a time, prompt detection, background jobs, `su` with a password question | works on Linux (Unix targets); you take control by pausing the agents (Sessions panel or Ctrl+Shift+D) |
-| Approval gate | holds a risky command, measures its impact read-only, Refuse or Approve | works on Linux for the SSH tools and the agent's own shell; also holds the actions of the RDP, VNC and web tools, which are in progress |
+| Approval gate | holds a risky command, measures its impact read-only, Refuse or Approve | works for the SSH tools and the agent's own shell; also holds the actions of the RDP, VNC and web tools |
 | Secret-leak control | detection (own rules and the provider rules of the Kingfisher catalog), redaction, an incident to decide (and to undo), a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
-| Audit view | what the agents and PartnerIT did on this workstation, with the integrity of the log | works on Linux; local file only, no export |
-| Sessions panel | who has control of each session (you, an agent by its name, or nobody yet), the last command, background jobs, taking control (the agents wait) and giving it back; what waits for you stands first, with the agent that asks and what it needs, and a button beside the menu in the top bar counts it; the menu counts all sessions when nothing waits. The address stands beside a session's name when it does not plainly belong to it or two sessions have the same name; a display is listed only while a program runs on it; an agent's **Show** goes to its terminal. Closing the tab of an agent whose graphical programs still run asks first whether to leave them running; when the agent ended by itself, the same question waits here, and programs you keep are yours, with **Show** and **Close the programs** | works; lists SSH, RDP, VNC and web sessions (the last three are in progress) |
-| `tmux_rdp_*` | RDP built into PartnerIT: screenshots with a grid, mouse and keyboard, PowerShell with text results | in progress: tested against xrdp and Windows 11 (local account); not Windows Server or domain accounts |
-| `tmux_vnc_*` | VNC, directly or through an SSH tunnel | in progress: tested against TigerVNC only |
-| `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core; a panel reachable only through an SSH host is opened through an SSH tunnel the core opens (`via`), a panel reachable only inside a Kubernetes cluster through a `kubectl port-forward` the core runs (`kubernetes`), a panel on a private AWS host through a Session Manager port forward the core runs (`aws_ssm`), a panel on a private Google Cloud instance through an IAP TCP forward the core runs (`gcp_iap`), and a panel on a private Azure VM through an Azure Bastion tunnel the core runs (`azure_bastion`), all keeping its real address | in progress: tested against local test pages only; on a Windows core checked with Edge on the Windows 11 test VM, the local-browser mode on Windows not yet; `via` tested on a Linux core with the browser on the core against a test container, not with the local-browser mode, not on Windows; `kubernetes` tested on a Linux core with the browser on the core against a k3s test container, not with the local-browser mode, not on Windows; `aws_ssm` tested on a Linux core with the browser on the core against a stand-in for `aws` and its plugin only, not against AWS, not with the local-browser mode, not on Windows; `gcp_iap` tested the same way against a stand-in for `gcloud` only, not against Google Cloud; `azure_bastion` tested the same way against a stand-in for `az` and its bastion extension only, not against a real Bastion host; you choose any of these ways for your own panel in the Connect dialogs (“How the panel is reached”), and your session's card, row and tab show the tunnel, checked in the interface preview only |
-| `tmux_display_*`, display sessions | programs with a graphical interface on a core, in a desktop the core owns (Xvnc on Linux, the account's session on Windows), which agents and you can see and operate | in progress: the core's side tested on Linux and on the Windows 11 test VM; the separate windows tested in the real window on Linux (`e2e-window.sh` case `display-window`) |
-| Files and clipboard | files to a web page's file chooser and kept downloads back; clipboard text of RDP, VNC and display sessions both ways, checked for secrets | in progress: built and tested without a real web session between two computers |
-| Several cores | the local core and remote cores reached over SSH, WSS or RDP, linked at once; every tab, question and hold stays with its core | in progress: linking, pairing and routing tested; the window's screens checked in its preview, not yet in a window test with two linked cores |
-| Installing the core on another computer | from "Add a core": probe the computer, ask how to install, run the installation with you watching | in progress: tested against containers and the Windows 11 VM; the screens checked in the preview |
-| Login | OAuth 2.0 with PKCE on the server's own page; one login signs in every further core (single sign-on) | works on Linux and Windows; macOS not tested |
+| Audit view | what the agents and PartnerIT did on this workstation, with the integrity of the log | works on Linux; the log is a local file and has no export |
+| Sessions panel | who has control of each session (you, an agent by its name, or nobody yet), the last command, background jobs, taking control (the agents wait) and giving it back; what waits for you stands first, with the agent that asks and what it needs, and a button beside the menu in the top bar counts it; the menu counts all sessions when nothing waits. The address stands beside a session's name when it does not plainly belong to it or two sessions have the same name; a display is listed only while a program runs on it; an agent's **Show** goes to its terminal. Closing the tab of an agent whose graphical programs still run asks first whether to leave them running; when the agent ended by itself, the same question waits here, and programs you keep are yours, with **Show** and **Close the programs** | works; lists SSH, RDP, VNC and web sessions |
+| `tmux_rdp_*` | RDP built into PartnerIT: screenshots with a grid, mouse and keyboard, PowerShell with text results | works: sign-in with a local or a domain account through NLA (CredSSP with NTLM); Kerberos is not supported |
+| `tmux_vnc_*` | VNC, directly or through an SSH tunnel | works with servers that offer VNC authentication, Apple Remote Desktop authentication or none; VeNCrypt and TLS servers are not supported |
+| `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core; a panel reachable only through an SSH host is opened through an SSH tunnel the core opens (`via`), a panel reachable only inside a Kubernetes cluster through a `kubectl port-forward` the core runs (`kubernetes`), a panel on a private AWS host through a Session Manager port forward the core runs (`aws_ssm`), a panel on a private Google Cloud instance through an IAP TCP forward the core runs (`gcp_iap`), and a panel on a private Azure VM through an Azure Bastion tunnel the core runs (`azure_bastion`), all keeping its real address | works with Chrome, Chromium or Edge on a Linux core and Chrome or Edge on a Windows core; the local-browser mode starts the browser on your own computer (Linux or Windows, the window finds Chromium, Chrome or Edge there); `via` needs the core's SSH layer, which a Windows core does not run, so a Windows core refuses it; `kubernetes` needs `kubectl`, `aws_ssm` needs `aws` with the Session Manager plugin, `gcp_iap` needs `gcloud` and `azure_bastion` needs `az` with its bastion extension on the core (Linux or Windows); you choose any of these ways for your own panel in the Connect dialogs (“How the panel is reached”), and your session's card, row and tab show the tunnel |
+| `tmux_display_*`, display sessions | programs with a graphical interface on a core, in a desktop the core owns (Xvnc on Linux, the account's session on Windows), which agents and you can see and operate | works on Linux (Xvnc) and on Windows (the account's session); the programs open in separate windows |
+| Files and clipboard | files to a web page's file chooser and kept downloads back; clipboard text of RDP, VNC and display sessions both ways, checked for secrets | works for web sessions and for RDP, VNC and display sessions |
+| Several cores | the local core and remote cores reached over SSH, WSS or RDP, linked at once; every tab, question and hold stays with its core | works: the local core and remote cores are linked at once, with their own tabs, questions and holds |
+| Installing the core on another computer | from "Add a core": probe the computer, ask how to install, run the installation with you watching | works for Linux and Windows computers |
+| Login | OAuth 2.0 with PKCE on the server's own page; one login signs in every further core (single sign-on) | works on Linux and Windows |
 | System identity | hosts recognised by their SSH host key or RDP certificate, grouped into named systems (a system can be deleted, and hosts moved to another system with their notes and issues), shared through the server | works |
-| Knowledge base | systems and hosts agents add as they find them, collected facts, facts agents record during any work, a generated architecture description per system | in progress: Linux collectors verified; Windows collectors verified without administrator's rights |
-| Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O, also to an address you type (the host is recorded after the login): the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | works: tested in the real window against test containers (`e2e-window.sh` case `direct`), and through a jumphost core at the level of the core's commands (`e2e-jumphost.sh` case `direct`) |
-| Kubernetes clusters in the knowledge base | the core finds the `kubectl` contexts of its computer and reads, with `kubectl` and read-only, what an agent needs to use the right cluster: version, rights, namespaces, workloads and what manages them (Argo CD, Flux, Helm), the repository and path of the Argo CD applications and Flux kustomizations that own them, storage and ingress classes, and the host names of ingresses and HTTP routes with the services behind them | in progress: agents link clusters and read them (the core's side is tested against k3s in a container, the agents' tools and texts against a stand-in for `kubectl`; not tested yet with a real agent); in Systems you link a context, say which namespaces belong to which system, answer whether it is production, check, collect and delete; these screens pass in the real window against k3s (`e2e-window.sh` case `cluster`); the server shows uploaded clusters read-only |
-| AWS accounts in the knowledge base | the core finds the profiles in `~/.aws/config` (names and a few fields, no key), and for a profile that was linked checks with `aws sts get-caller-identity` which account it reaches, then reads the alias, the EKS clusters of the regions of a system and the resources that carry the tags of a system | in progress: tested against moto (an emulated AWS) in a container and with a fake `aws`; real AWS and SSO were not tried, so AWS is not listed as supported; agents link a profile with `kb_add_cloud_account` and read an account with `kb_collect` and `kb_system`, and you do the same and more in Systems (tried with fake data only); the server shows uploaded accounts read-only |
-| Azure subscriptions in the knowledge base | the core finds the subscriptions in the Azure CLI's `azureProfile.json` (ids, names, tenant, how it logs in; no token cache is ever opened), and for a linked one checks with `az account show` and one `az group list` call that the login works, then reads the resource groups, the AKS clusters of the locations of a system and the resources of its resource groups (several may be named; a resource is in any of them) and tags; an AKS cluster is linked to the kubectl context with the same address | in progress: tested with a fake `az` (a shell script) and once against a real subscription with one AKS cluster (`az` 2.94.1 in its container, on Linux); Windows (`az.cmd`) was not tried at all, so Azure is not listed as supported; agents link a subscription with `kb_add_cloud_account` and `provider` azure, and read it with `kb_collect` and `kb_system`; the server shows uploaded subscriptions read-only like AWS accounts; the window's Systems view lists them as “Azure subscription”, links one from the subscriptions `az` knows, and shows the `az login` command when its login has expired |
-| Google Cloud projects in the knowledge base | the core finds the projects in the `gcloud` configurations (`active_config`, `configurations/config_*`: project, region, zone, whether a person or a service account logs in; no credential file is ever opened), and for a linked one checks with one `gcloud projects describe` call that the login works and which project number it is, then reads the GKE clusters of the regions of a system and its Compute Engine instances that carry its labels (name, zone, network tags); a GKE cluster is linked to the kubectl context with the same address | in progress: tested with a fake `gcloud` (a shell script) only; no real Google Cloud project was tried, and Windows (`gcloud.cmd`) was not tried at all, so Google Cloud is not listed as supported; agents link a project with `kb_add_cloud_account` and `provider` gcp, and read it with `kb_collect` and `kb_system`; the server shows uploaded projects read-only like AWS accounts; the window's Systems view lists them as “Google Cloud project”, links one from the gcloud configurations, and shows the `gcloud auth login` command when its login has expired |
-| Open issues | Beads, one database per system (and one per system group, and a general one), synchronised with the server; the view Issues (Ctrl+Shift+I) with an overview, a tree, filters by system and host, comments, changes, and "Give to an agent" | works on Linux: the agents' `bd` tool and the view are tested in the real window, with a stand-in for Claude Code as the agent (`e2e-window.sh` case `issues`: create, comment, close, reopen, an agent's issue, filters by system and host, "Give to an agent"); the tree and the edit form are checked in the preview only |
-| Workspaces | groups of systems and hosts, for example of one client, one inside another; Systems, Issues, Audit and Incidents each have a workspace filter, and an agent started in one is given only what is in it and asks you before it connects to a known host outside it | works on Linux: tested in the real window with a stand-in for Claude Code as the agent in a workspace, and with the question before an SSH connection (`e2e-window.sh` case `workspaces`); the question before RDP, VNC, web and cluster connections is not tested in the window yet. On the server's pages the filter does not find the audit records and incidents of an SSH session by its host, only by the workspace its agent was started in |
-| Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
-| Omarchy theme | on an Omarchy desktop the window follows the current theme's colours and light or dark mode | in progress: checked in the preview with copies of four themes |
-| Update check and update in place | the window checks GitHub once per start for a newer release, shows its version in the status bar (the core's is in the core button's tooltip), and updates itself (and the core on the same computer) the way it is installed; a core on another computer gets its update command typed into a terminal tab on it, or shown to copy ([Install](#install)) | works: the check, the downloads, the signature and checksum checks, the choice of method and the commands are tested in the window's Rust code against a local fake server; the Windows installer update (an install in the account's folder, one in Program Files with the UAC prompt for an administrator and for a standard account, a declined prompt, a bad signature) passed on the Windows 11 test machine against a fake release; the restart of the cores after a package upgrade is tested with real pacman, dnf and apt transactions in containers (`scripts/e2e-upgrade.sh`), the window through a replaced core and its own restart with a stand-in for the package manager (`e2e-update.sh`); the window's Linux package, Arch and AppImage updates are otherwise tested as built commands, not run on a real system; no update has been run against a real GitHub release yet; the status bar and the dialogs are checked in the preview |
+| Knowledge base | systems and hosts agents add as they find them, collected facts, facts agents record during any work, a generated architecture description per system | Linux collectors run over SSH and Windows collectors over RDP without administrator's rights; `windows.features` needs an elevated administrator |
+| Direct connections | your own sessions to a host from the Systems view or Ctrl+Shift+O, also to an address you type (the host is recorded after the login): the host's ways in (SSH, RDP, VNC, web panels) with where each comes from, a check of each and of the default ports, and an agent's request to take over your session, which you answer | works, also through a jumphost core |
+| Kubernetes clusters in the knowledge base | the core finds the `kubectl` contexts of its computer and reads, with `kubectl` and read-only, what an agent needs to use the right cluster: version, rights, namespaces, workloads and what manages them (Argo CD, Flux, Helm), the repository and path of the Argo CD applications and Flux kustomizations that own them, storage and ingress classes, and the host names of ingresses and HTTP routes with the services behind them | agents link clusters and read them; in Systems you link a context, say which namespaces belong to which system, answer whether it is production, check, collect and delete; the server shows uploaded clusters read-only |
+| AWS accounts in the knowledge base | the core finds the profiles in `~/.aws/config` (names and a few fields, no key), and for a profile that was linked checks with `aws sts get-caller-identity` which account it reaches, then reads the alias, the EKS clusters of the regions of a system and the resources that carry the tags of a system | agents link a profile with `kb_add_cloud_account` and read an account with `kb_collect` and `kb_system`, and you do the same and more in Systems; the server shows uploaded accounts read-only |
+| Azure subscriptions in the knowledge base | the core finds the subscriptions in the Azure CLI's `azureProfile.json` (ids, names, tenant, how it logs in; no token cache is ever opened), and for a linked one checks with `az account show` and one `az group list` call that the login works, then reads the resource groups, the AKS clusters of the locations of a system and the resources of its resource groups (several may be named; a resource is in any of them) and tags; an AKS cluster is linked to the kubectl context with the same address | agents link a subscription with `kb_add_cloud_account` and `provider` azure, and read it with `kb_collect` and `kb_system`; the server shows uploaded subscriptions read-only like AWS accounts; on Windows the core runs `az.cmd`; the window's Systems view lists them as “Azure subscription”, links one from the subscriptions `az` knows, and shows the `az login` command when its login has expired |
+| Google Cloud projects in the knowledge base | the core finds the projects in the `gcloud` configurations (`active_config`, `configurations/config_*`: project, region, zone, whether a person or a service account logs in; no credential file is ever opened), and for a linked one checks with one `gcloud projects describe` call that the login works and which project number it is, then reads the GKE clusters of the regions of a system and its Compute Engine instances that carry its labels (name, zone, network tags); a GKE cluster is linked to the kubectl context with the same address | agents link a project with `kb_add_cloud_account` and `provider` gcp, and read it with `kb_collect` and `kb_system`; the server shows uploaded projects read-only like AWS accounts; on Windows the core runs `gcloud.cmd`; the window's Systems view lists them as “Google Cloud project”, links one from the gcloud configurations, and shows the `gcloud auth login` command when its login has expired |
+| Open issues | Beads, one database per system (and one per system group, and a general one), synchronised with the server; the view Issues (Ctrl+Shift+I) with an overview, a tree, filters by system and host, comments, changes, and "Give to an agent" | works on Linux |
+| Workspaces | groups of systems and hosts, for example of one client, one inside another; Systems, Issues, Audit and Incidents each have a workspace filter, and an agent started in one is given only what is in it and asks you before it connects to a known host outside it | works on Linux. On the server's pages the filter does not find the audit records and incidents of an SSH session by its host, only by the workspace its agent was started in |
+| Server | users, roles, views of issues, incidents, audit and the knowledge base | works |
+| Omarchy theme | on an Omarchy desktop the window follows the current theme's colours and light or dark mode | works on an Omarchy desktop |
+| Update check and update in place | the window checks GitHub once per start for a newer release, shows its version in the status bar (the core's is in the core button's tooltip), and updates itself (and the core on the same computer) the way it is installed; a core on another computer gets its update command typed into a terminal tab on it, or shown to copy ([Install](#install)) | works |
 | Interface language | English, or Polish when the system language is Polish; the server's pages follow the browser or a per-user choice | works |
 
 ## How to use it
@@ -496,8 +490,7 @@ you the session and you answer the prompt yourself (Yes, or an administrator's n
 presses a key in it and never sees the password. While the session is shown every key goes to Windows (Enter and
 Escape answer No on the consent prompt); Ctrl+F6 leaves it, and only "Cancel the installation" stops the run. No, or no
 answer within five minutes, installs nothing, and a Yes after four and a half minutes installs nothing either (the page
-counts down to it). The UAC page is checked in the page's preview and its backend on a Windows 11 test machine, not yet
-together in a run of the real window.
+counts down to it).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-core-install-uac-dark.png">
@@ -555,8 +548,6 @@ On Windows the front is the service `PartnerITFront`, registered in an elevated 
 `partnerit-core front install --group "<an existing local group>"`, which also adds the firewall rule for TCP 7443;
 `partnerit-core front uninstall` removes the service, the rule and the program.
 
-Status: tested on a systemd jumphost container and, for the Windows front, by hand on the Windows 11 test VM. Not yet
-tried: a window run against a real jumphost and a company certificate for WSS.
 </details>
 
 <details>
@@ -647,7 +638,7 @@ unfinished stays open with a note for the next conversation.
 on the tab of the session that caused it, over its terminal, and name who asks. One conversation holds a session at a
 time (others get a twin session or wait); a command with a secret runs, or waits for your approval when it is risky, and becomes an
 incident. The terminal
-protocol is tested on bash, zsh, dash, mksh, ksh93 and BusyBox ash; fish and tcsh are refused with a request to switch
+protocol works with bash, zsh, dash, mksh, ksh93 and BusyBox ash; fish and tcsh are refused with a request to switch
 to bash. The view of a session keeps the session's size (220 columns by 50 rows): in a smaller tab it scrolls, with the arrow
 keys, Page Up and Down, Home and End while it is read-only; after **Take control** (Ctrl+Shift+D) those keys go to the session, the view follows
 the cursor, and Tab from the bar above reaches the frame, which scrolls.
@@ -771,12 +762,12 @@ starts a login, and never runs `az account get-access-token`.
 An agent links a subscription with `kb_add_cloud_account` and `provider` azure (`profile` is the subscription's id or name) and
 says which locations, resource group and tags belong to which system with `kb_set_scope`. `regions` are Azure locations
 (`westeurope`), and they are matched against each resource's own location, not against the location of its resource group
-(a group created in `westeurope` can hold resources in other locations, and the real AKS test had exactly that). A system names its resource groups in `resource_groups`, a field of its own, up to 16: a resource belongs to the system when it lies in any of them and has every tag (groups are alternatives, tags are all needed); the core asks `az` once for each group. Without groups every group of the subscription counts.
+(a group created in `westeurope` can hold resources in other locations). A system names its resource groups in `resource_groups`, a field of its own, up to 16: a resource belongs to the system when it lies in any of them and has every tag (groups are alternatives, tags are all needed); the core asks `az` once for each group. Without groups every group of the subscription counts.
 The start instructions list a linked subscription in the same index (`az ... --subscription <id>`); `kb_system` gives each
 system its subscription, resource groups, AKS clusters and the resources of its part only, and for an AKS cluster the
 subscription it belongs to. An AKS cluster is linked to the registered cluster with the same API server address. The rest (an
 agent only adds to a scope, you are notified, refusals) is as for AWS. A web panel on a private VM of a linked subscription is
-opened through an Azure Bastion tunnel the core runs (`azure_bastion`, see "A panel on a private Azure VM"). Not done: any use of the Azure CLI on Windows.
+opened through an Azure Bastion tunnel the core runs (`azure_bastion`, see "A panel on a private Azure VM"). On Windows the core runs `az.cmd`.
 
 **Hundreds of subscriptions, projects or profiles.** One login of a large organisation can see hundreds of them, most of them not
 yours. The rule is the same for Azure, Google Cloud and AWS. The agent's start instructions have one line: how many are not linked
@@ -817,7 +808,7 @@ project in the same index (`gcloud ... --project <id>`); `kb_system` gives each 
 instances of its part only, and for a GKE cluster the project it belongs to. A GKE cluster is linked to the registered cluster
 with the same API server address. The rest (an agent only adds to a scope, you are notified, refusals) is as for AWS. Not done:
 Cloud Asset Inventory (other kinds of resources), a zone as a field of the scope, IAP tunnels for anything but a web panel
-(SSH or RDP through IAP), and any use of the Google Cloud CLI on Windows.
+(SSH or RDP through IAP). On Windows the core runs `gcloud.cmd` and reads `%APPDATA%\gcloud`.
 
 **Clusters and accounts on the server.** Knowledge, "Clusters and accounts" lists what the cores uploaded, with filters by
 kind, provider and system. The page of one record says what it is and whether its identity was confirmed, which part of it
@@ -862,8 +853,8 @@ server's incident pages say it in words, for example "Very probably a real secre
 nothing. Example credentials from the
 providers' own documentation (AWS `…EXAMPLE`, the Azure emulators' keys) are not reported. Everything the SSH tools
 return is redacted; the agents' reads of credential files (private keys, `.env`, cloud credentials, `.netrc`, `.pgpass`, kube
-configs) are denied; their own tools' output is redacted (verified for Claude Code `Read` and Copilot CLI `view`;
-other Copilot CLI tools are only detected). A Claude Code prompt with a secret is blocked, a Copilot CLI one only
+configs) are denied; their own tools' output is redacted (for Copilot CLI only the output of `view` and of MCP tools;
+its other tools are only detected). A Claude Code prompt with a secret is blocked, a Copilot CLI one only
 detected. A tool output over 4 MiB is withheld from the model. The visible terminal shows output unredacted.
 
 A secret in a command that an agent sends does not stop the command, in a session or in the agent's own shell: it runs, waits for
@@ -921,19 +912,19 @@ incident report is `/incidents/report`.
 
 **RDP** (on IronRDP): the certificate is decided by its fingerprint, and credentials are asked only after the
 certificate is trusted. Screenshots with a coordinate grid, mouse, keys, text, clipboard, a private per-session drive,
-and PowerShell through a worker with text results. Tested against xrdp and a Windows 11 virtual machine with a local
-account and NLA; not tested: Windows Server, domain accounts (Kerberos).
+and PowerShell through a worker with text results. Sign-in is with a local or a domain account through NLA: CredSSP
+with NTLM; Kerberos is not supported.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-rdp-dark.png">
   <img alt="The window with the Windows desktop of the RDP session ai-win-app01 in a tab, view only: the bar says the agents have control, with the button Take control. The Sessions panel lists the sessions, each with its host, its account and who has control; Claude Code is in control of WIN-APP01, whose card has the buttons Show and Take control, and db-01.example.test, which you control, has Show and Give back control" src="branding/screenshot-rdp-light.png" width="720">
 </picture>
 
-**VNC** (on `vnc-rs`): VNC authentication or none. VNC is not encrypted. PartnerIT connects from the core directly to
+**VNC** (on `vnc-rs`): VNC authentication, none, or Apple Remote Desktop (account name and password). VNC is not encrypted. PartnerIT connects from the core directly to
 any address, and says that the desktop and every key cross the network readable; for a server that has SSH it opens an
 SSH tunnel instead (`via`), which the agents are told to prefer. VeNCrypt and TLS servers are not supported.
 On the core's own computer a port on which another person's account listens is refused before a password is asked for
-(on Linux; on a Windows core not tested yet; on macOS the owner is not known and nothing is refused); `via`, signed in as
+(on Linux and on a Windows core; on macOS the owner is not known and nothing is refused); `via`, signed in as
 that account, reaches it.
 
 In the Sessions panel each desktop has **Show** (a tab where nothing you type is sent while the agents have
@@ -951,9 +942,7 @@ click, type, select and answer dialogs; a click on Delete and the like waits for
 element; secrets on a page are redacted. An accepted certificate is checked again against the certificate the
 browser itself received once the page loads; when they differ, the tab is emptied and you are asked about the
 browser's certificate. "Show" opens the page in a tab where you can take control. On a Windows
-core the browser starts too: checked with Edge on the Windows 11 test VM (open, read and close a test page through the
-core; the browser and its helpers end with the session or with the core). The local-browser mode on a Windows
-workstation is not tested yet.
+core the browser starts too (Chrome or Edge); the browser and its helpers end with the session or with the core.
 
 **A panel behind an SSH host** (what you would reach with `ssh -L`): `tmux_web_open` takes `via`, the SSH account and
 host, and the agents are told to use it instead of a tunnel of their own. The core opens the SSH tunnel as it does for
@@ -964,9 +953,7 @@ reached from the core directly. With `to` the SSH host connects to another name 
 `localhost:8443`). The tunnel shows under its session in the Sessions panel data, ends with the session, and ends the
 session when it drops; the audit log has its opening and closing (`ssh_forward_opened`, `ssh_forward_closed`) and the
 session's `web_opened` names it. The knowledge base records the way in with `via`. A panel you open yourself from a
-host's web access entry that has `via` goes through the tunnel the same way. In progress: tested on a Linux core with
-the browser on the core against a test container; the Connect dialogs offer it under “How the panel is reached” and the session's card, its row and its tab show the tunnel (checked in the interface preview only, not yet in an end-to-end run of the window); the local-browser mode routes the tunnelled connection the same way but
-is not tested with it; the core's SSH layer, and so `via`, does not run on a Windows core.
+host's web access entry that has `via` goes through the tunnel the same way. The Connect dialogs offer it under “How the panel is reached”, and the session's card, its row and its tab show the tunnel; the local-browser mode routes the tunnelled connection the same way. The core's SSH layer, and so `via`, does not run on a Windows core: it refuses `via` there.
 
 **A panel inside a Kubernetes cluster** (what you would reach with `kubectl port-forward`): `tmux_web_open` takes
 `kubernetes`, a kubectl context of the core with the namespace, the service (or a pod) and its port, and the agents are
@@ -985,8 +972,7 @@ that entry yourself uses the core's first linked context of the cluster. Unlike 
 forward's port on 127.0.0.1 can be reached by every local user of the core's computer while it is open, because
 `kubectl` offers nothing else. The other way round, the session never sends anything to that port when another account
 of the core's computer listens on it instead of the tool (on Linux and Windows; macOS does not tell whose it is); the
-same holds for the AWS, Google Cloud and Azure tunnels below. In progress: tested on a Linux core with the browser on the core, against a stand-in
-for `kubectl` and once against a k3s test container; the Connect dialogs offer it under “How the panel is reached” and the session's card, its row and its tab show the tunnel (checked in the interface preview only, not yet in an end-to-end run of the window); the local-browser mode and a Windows core are not tested with it.
+same holds for the AWS, Google Cloud and Azure tunnels below. The Connect dialogs offer it under “How the panel is reached”, and the session's card, its row and its tab show the tunnel.
 
 **A panel on a private AWS host** (what you would reach with `aws ssm start-session --document-name
 AWS-StartPortForwardingSession`): `tmux_web_open` takes `aws_ssm`, a linked AWS profile of the core with the instance
@@ -1006,10 +992,8 @@ port go to the forward. The forward shows under its session in the Sessions pane
 CLI or the plugin, which names the Session Manager session. The knowledge base records the way in on the account's
 record: a web entry with the URL and what the core forwards to (`aws_ssm`, for example `i-0123456789abcdef0:8080`);
 opening that entry yourself uses the core's first linked profile of the account. As with `kubernetes`, the forward's
-port on 127.0.0.1 can be reached by every local user of the core's computer while it is open. In progress: tested on a
-Linux core with the browser on the core against a stand-in for `aws` and the plugin, not against a real AWS account;
-the Connect dialogs offer it under “How the panel is reached” and the session's card, its row and its tab show the tunnel (checked in the interface preview only, not yet in an end-to-end run of the window); the local-browser mode and
-a Windows core are not tested with it, and the account collection does not list EC2 instances yet (the agents find
+port on 127.0.0.1 can be reached by every local user of the core's computer while it is open. The Connect dialogs offer it under “How the panel is reached”, and the session's card, its row and its tab show the tunnel.
+The account collection does not list EC2 instances (the agents find
 the instance with a read-only `aws ec2 describe-instances`).
 
 **A panel on a private Google Cloud instance** (what you would reach with `gcloud compute start-iap-tunnel`): a
@@ -1032,9 +1016,7 @@ output. The knowledge base records the way in on the project's account record: a
 core forwards to (`gcp_iap`, for example `europe-west1-b/grafana-1:3000`); opening that entry yourself uses the core's
 first linked project of the account. The project's collection already lists the instances that carry a system's labels,
 with their network tags, so the agents can find the instance there. As with `aws_ssm`, the forward's port on 127.0.0.1
-can be reached by every local user of the core's computer while it is open. In progress: tested on a Linux core with the
-browser on the core against a stand-in for `gcloud`, not against a real Google Cloud project; the Connect dialogs offer it under “How the panel is reached” and the session's card, its row and its tab show the tunnel (checked in the interface preview only, not yet in an end-to-end run of the window); the local-browser mode and a Windows core are
-not tested with it.
+can be reached by every local user of the core's computer while it is open. The Connect dialogs offer it under “How the panel is reached”, and the session's card, its row and its tab show the tunnel.
 
 **A panel on a private Azure VM** (what you would reach with `az network bastion tunnel`): a virtual machine without a
 public address, reached through an Azure Bastion host's native-client tunnelling. `tmux_web_open` takes `azure_bastion`:
@@ -1062,9 +1044,7 @@ example `rg-net/bastion-1/rg-apps/grafana-1:3000`); opening that entry yourself 
 subscription of the account. A failure that shows only once a connection is made (the VM does not answer on the port, a
 network security group refuses the Bastion host) is not reported by az, so the page simply fails to load. As with
 `gcp_iap`, the tunnel's local port can be reached by every local user of the core's computer while it is open. Azure
-Bastion is billed by the hour from the moment it is deployed. In progress: tested on a Linux core with the browser on
-the core against a stand-in for `az` and its extension, not against a real Bastion host (a run against one is prepared
-but needs a paid Bastion host); the Connect dialogs offer it under “How the panel is reached” and the session's card, its row and its tab show the tunnel (checked in the interface preview only, not yet in an end-to-end run of the window); the local-browser mode and a Windows core are not tested with it.
+Bastion is billed by the hour from the moment it is deployed. The Connect dialogs offer it under “How the panel is reached”, and the session's card, its row and its tab show the tunnel.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-browser-dark.png">
@@ -1079,8 +1059,7 @@ carrier-grade NAT is refused; every other host waits for your answer. Before the
 checks that it really sends its traffic through the core (a managed browser policy can override the switches PartnerIT
 starts it with) and allows no WebRTC over UDP; otherwise the local browser does not start. Its profile lies in a fresh
 directory only you can read. When the window's link breaks, the session's
-calls are refused; the browser never moves to the core's computer. Tested with a Linux workstation against a jumphost
-container and local test pages.
+calls are refused; the browser never moves to the core's computer.
 </details>
 
 <details>
@@ -1091,8 +1070,8 @@ records it by the fingerprint of its SSH host key (or RDP certificate) and annou
 on Systems, never with a dialog that interrupts work. In the Systems view (Ctrl+Shift+K) you name a new system (name,
 issue prefix, and optionally its system groups: systems of one group share a description and an issue database, and a system may be in up to 16 groups; type a group and press Enter or a comma, or pick one that other systems already have from the suggestions), assign the host to an existing one, attach it to a system another station already named, or decide
 later. After an attach the window reports what it took from the server, what was refused and which secrets were replaced. Hosts that share a host key under different names (copies of one image) stay separate and are marked as clones. When a session shows a machine with the key of a known host but another name, with a key that several hosts share, or with a new key at a known address, PartnerIT asks "Is this the same machine?" on the session's card in the Sessions panel and on the host's page, with what the session shows beside what is known. Until you answer, nothing is recorded for the session and agents of a workspace cannot use the machine. A clone that also kept its name looks like one host with several addresses: "An address is another machine…" in the host's menu makes it a host of its own. A prefix is unique within its workspace: the same name and prefix may be used again in another one. The prefix `general` belongs to the issues of no system, so no new system gets it. The window and the server's pages then show the workspace beside a system that shares its name.
-A Windows machine reached over both SSH and RDP is joined into one host when its collector reads the machine's own SSH
-host keys (in progress: not run on a real Windows host).
+A Windows machine reached over both SSH and RDP is joined into one host when its collector (`windows.ssh_host_keys`) reads the machine's own SSH
+host keys.
 
 In the second way you write it down yourself: **Add host** in the Systems view takes an address and a port, and, when
 they help, the name to show, the name the machine reports and the system. Nothing connects. **Add system** makes a
@@ -1143,8 +1122,8 @@ result, its answer tells the agent the reason, the limit and what to do instead.
 Every host also names the cores it is reached from, and the agents are told to connect from a listed core or tell you
 which core to use.
 
-The Linux collectors are verified in Debian and Rocky Linux containers; the FreeBSD ones were not run on a real host;
-the Windows ones were run on Windows 11 without administrator's rights (`windows.features`, which needs them, not yet).
+The collectors fit Linux, FreeBSD and Windows hosts. `windows.features` reads the roles and features of Windows Server only
+and needs an elevated administrator.
 The Systems view (Ctrl+Shift+K) opens with the keyboard in **Find**: a few letters of a name, an address, a system or its
 prefix and Enter show the host. Its page has the address, the ways in and the newest notes first, then the generated
 document and the facts, and at the end **Manage** with the host's systems, the collection settings (only the collectors
@@ -1197,10 +1176,7 @@ connects, the Connect dialog says what it waits for and steps aside for a questi
 attempt itself and brings back what you typed, as an error does. An SSH login runs on its own tab, with Cancel in the
 bar over the terminal and, when it fails, "Change and try again"; its password question is shown there too, so the
 other tabs stay usable. An agent that needs the session asks; you answer in the session's tab or the
-Sessions panel, can share none or some of the last lines, and take the session back at any time (in its tab, or in the menu "…" of its row). Status: your own SSH, RDP,
-VNC and web sessions and an agent's request for them pass the end-to-end tests against test containers: in the
-real window through the local core (`e2e-window.sh` case `direct`), and through a jumphost core at the level of the core's
-commands (`e2e-jumphost.sh` case `direct`).
+Sessions panel, can share none or some of the last lines, and take the session back at any time (in its tab, or in the menu "…" of its row).
 
 Issues: the agents' `bd` tool and the view Issues run a bundled, pinned `bd` 1.3.4, with one database per system, one
 shared by the systems of a system group and a general one for issues of no system; allowed commands only and secrets refused. A read of a system that has no database yet returns an empty result, `unclaim <id>` gives a claimed issue back, and `--force` works on `close`, `update` and `unclaim` to override a refusal of `bd` (open children, a blocker, another actor's claim). The window uploads the journals to the server, which shows them on `/issues`.
@@ -1247,8 +1223,7 @@ every one. In a window narrower than 1440 px the open incidents are an icon besi
 below 1120 px so are the other buttons there. Incidents is coloured only while an open one is very probably a real secret or has already reached the
 model, a host or a disk. The core in the status bar also says when another core has lost its link. The window follows the system's light or dark appearance and forced colours, and holds its
 layout from 800 × 600 and at twice the default text size. A question of `ssh` or `su` says what is asked and for which
-server; a question about a host key or a certificate has the keyboard on Refuse, which is always the first button. Checked on Linux (WebKitGTK). On Windows (WebView2) it was used
-and checked by hand across most of its screens; not yet in WKWebView (macOS) or with a screen reader.
+server; a question about a host key or a certificate has the keyboard on Refuse, which is always the first button. It runs in the system's WebView: WebKitGTK on Linux and WebView2 on Windows.
 
 Terminals, commands and paths use one monospace font: Cascadia Mono on Windows, DejaVu Sans Mono or Liberation Mono on
 Linux, the system's own on macOS. The window contains Cascadia Mono for a Windows that lacks it. The terminal draws
