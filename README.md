@@ -349,7 +349,7 @@ like the core and its terminals. A launch without working guards is visible in t
   value, so PartnerIT reads the command and hides what it prints, in the agent's own shell and in SSH sessions. It
   does not know a script file, an alias or a function defined elsewhere, another client (Terraform, k9s, `curl` to the
   provider's API, `docker run` of an image with the tool), a file written or a variable set by an earlier command, or
-  `kubectl exec … env`. A ConfigMap, `helm get values` and the environment of a pod are checked only for values that a
+  `kubectl exec … env`. A ConfigMap, `helm get values`, `helm get manifest` and the environment of a pod are checked only for values that a
   name or a format gives away. Commands sent through the RDP tools are not read this way. In Copilot CLI's own shell
   such a value is recorded, but not hidden, like every other secret there; the output of a program that Codex CLI left
   running and reads later with `write_stdin` is not checked by its command. After a restart of the core, the log of an
@@ -840,9 +840,11 @@ Four more rules know a secret by the command that prints it, because the output 
 - AWS: `secretsmanager get-secret-value`, `ssm get-parameter --with-decryption`, `configure get` of a key,
   `configure export-credentials`, `sts assume-role`, `eks get-token`, `ecr get-login-password`, `kms decrypt` and others;
 - Azure and Google Cloud: `az keyvault secret show`, `az account get-access-token`, `gcloud auth print-access-token`,
-  `gcloud secrets versions access` and others.
+  `gcloud secrets versions access` and others; for any other `aws`, `az` or `gcloud` command an expression that takes only a
+  field named like a credential and prints it without the name (`--query UserPoolClient.ClientSecret --output text`).
 
-The command is followed through pipes, variables, `$(…)`, `sh -c`, files written and read in the same line, and `ssh` or
+An expression (`jsonpath`, `--query`, `jq`) lets an answer through only when it is known to leave no value: names of keys,
+lengths, metadata. What PartnerIT does not understand is hidden. The command is followed through pipes, variables, `$(…)`, `sh -c`, files written and read in the same line, and `ssh` or
 `kubectl exec` inside a session. In an answer with names only the values are hidden; names, ARNs, versions, dates and
 error messages stay. Nothing is hidden or recorded when the value does not reach the agent (`| wc -c`, `> file`,
 `P=$(…)`, `| docker login --password-stdin`). A value hidden this way keeps its number and is hidden again when a later

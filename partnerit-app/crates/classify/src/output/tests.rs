@@ -343,3 +343,196 @@ fn odd_lines_end() {
     let _ = secret_output(&"(".repeat(20_000), Dialect::Posix);
     let _ = secret_output(&"$(kubectl create token a ".repeat(300), Dialect::Posix);
 }
+
+/// An expression over a secret is harmless only when it is known to print no value.
+#[test]
+fn expressions() {
+    let jq = |filters: &[&str]| filters.iter().map(|f| format!("kubectl get secret db -o json | jq -r '{f}'")).collect::<Vec<_>>();
+    let check = |want: &str, lines: Vec<String>| posix(want, &lines.iter().map(String::as_str).collect::<Vec<_>>());
+    check(
+        "bare",
+        jq(&[
+            ".data | to_entries[] | select(.key | has(\"password\")) | .value",
+            ".data | to_entries | map(select(.key | length > 3)) | .[0].value",
+            ".data | select(has(\"password\")) | .password",
+            "(.data | keys), .data.password",
+            "{a: (.data | keys), b: .data.password}",
+            ".data.password as $p | .data | keys | $p",
+            ".data | debug | keys",
+            ".[]",
+            ".[] | strings",
+            "map_values(.)|.[]",
+            "to_entries",
+            "tostring",
+            "\"\\(.metadata.name) \\(.data.password)\"",
+            "\"\\(.)\"",
+            ".metadata.name + .data.password",
+            ".foo // .",
+            "unknown_function",
+            "with_entries(.value |= @base64d)",
+            "path(..) , .[\"data\"]",
+            ".data | with_entries(.key |= length)",
+        ]),
+    );
+    check("fragment", jq(&["del(.kind)", "del(.metadata.managedFields, .kind)", "del(.kind) | .", ".items[0]", ".items[] | select(.type == \"Opaque\")", "[.items[]]"]));
+    check(
+        "-",
+        jq(&[
+            ".data | keys | join(\", \")",
+            ".data | keys, length",
+            "[.data | keys[]]",
+            "(.data | keys)",
+            ".items[] | .data | keys",
+            ".data | has(\"password\")",
+            ".data | to_entries | map(.key)",
+            ".data | to_entries[] | select(.value != \"\") | .key",
+            "[.data | to_entries[] | .key]",
+            ".metadata.name + \" \" + .type",
+            "{name: .metadata.name, type}",
+            "\"\\(.metadata.namespace)/\\(.metadata.name)\"",
+            ".items | map(.metadata.name)",
+            ".items | length",
+            ".items[] | select(.metadata.name | startswith(\"db\")) | .metadata.name",
+            ".metadata.labels[\"app.kubernetes.io/name\"]",
+            ".metadata.name // .type",
+        ]),
+    );
+    posix(
+        "bare",
+        &[
+            "kubectl get secret db -o json | jq --tab -r .data.password",
+            "kubectl get secret db -o json | jq --tab '.[]'",
+            "kubectl get secret db -o jsonpath='{..password}'",
+            "kubectl get secret db -o jsonpath='{.items[*].*}'",
+            "kubectl get secret db -o jsonpath='{\"a\\\"b\"}{.data.password}{\"c\\\"d\"}'",
+            "kubectl get secret db -o go-template='{{range $k, $v := .data}}{{$k}} {{.|base64decode}}{{end}}'",
+            "kubectl get secret db -o go-template='{{range $k, $v := .data}}{{$k}}{{index $.data $k}}{{end}}'",
+            "aws ssm get-parameters-by-path --path /db --with-decryption --query \"Parameters[?Name=='pw']\" --output text",
+            "aws ssm get-parameters-by-path --path /db --with-decryption --query \"Parameters[?Name=='pw'] | [0]\" --output text",
+            "aws ssm get-parameters-by-path --path /db --with-decryption --query \"Parameters[?ends_with(Name, 'pw')]\" --output text",
+            "aws ssm get-parameter --name x --with-decryption --query 'join(`,`, values(Parameter))' --output text",
+            "aws secretsmanager get-secret-value --secret-id db --query 'merge(@, `{}`)' --output text",
+            // Verbs that print the object, and an object that only a file names.
+            "kubectl annotate secret db a=b -o jsonpath='{.data.password}'",
+            "kubectl patch secret db -p '{}' -o jsonpath='{.data.password}'",
+            "kubectl get -f secret.yaml -o jsonpath='{.data.password}'",
+            "kubectl apply -f secret.yaml -o json | jq -r .data.password",
+            "helm get manifest app | yq '.data.password'",
+            "helm get manifest app | yq 'select(.kind == \"Secret\") | .data'",
+            "helm get hooks app | yq '.stringData'",
+            "helm get manifest app | awk '/password/ {print $2}'",
+            // Other commands that answer with a credential.
+            "aws cognito-idp describe-user-pool-client --user-pool-id p --client-id c --query UserPoolClient.ClientSecret --output text",
+            "aws newservice get-thing --query Thing.MasterPassword --output text",
+            "az containerapp secret show -n a -g g --secret-name s --query value -o tsv",
+            "az newservice show --query properties.adminPassword -o tsv",
+            "gcloud redis instances get-auth-string r --region x --format='value(authString)'",
+        ],
+    );
+    posix(
+        "fragment",
+        &[
+            "kubectl get secret db -o yaml | less",
+            "kubectl get secret db -o yaml | more",
+            "kubectl get secret db -o yaml | bat -l yaml",
+            "kubectl get secret db -o yaml | yq 'del(.metadata.managedFields)'",
+            "helm get manifest app | grep -A9 'kind: Secret'",
+            "helm get manifest app | tail -20",
+            "helm get manifest app | yq 'select(.kind == \"Deployment\") | .spec'",
+        ],
+    );
+    posix(
+        "-",
+        &[
+            "aws ssm get-parameters-by-path --path /db --with-decryption --query \"Parameters[?Type=='String'].Name\" --output text",
+            "aws ssm get-parameters-by-path --path /db --with-decryption --query 'length(Parameters)' --output text",
+            "kubectl get secret db -o go-template='{{range $name, $v := .data}}{{printf \"%s\\n\" $name}}{{end}}'",
+            "kubectl get secret db -o go-template='{{- range $k, $v := .data -}}{{- $k -}}{{\" \"}}{{- end -}}'",
+            "kubectl annotate secret db a=b",
+            "kubectl annotate secret db a=b -o jsonpath='{.metadata.name}'",
+            "kubectl get -f app.yaml -o jsonpath='{.status.phase}'",
+            "kubectl apply -f app.yaml -o yaml",
+            "kubectl patch deploy web -p '{}' -o jsonpath='{.spec.replicas}'",
+            "helm get manifest app | yq '.metadata.name'",
+            "helm get hooks app",
+            "helm get notes app",
+            "aws iam list-users --query 'Users[].UserName' --output text",
+            "aws iam get-account-password-policy --query PasswordPolicy.MinimumPasswordLength --output text",
+            "aws newservice get-thing --query Thing.MasterPassword",
+            "az vm list --query '[].name' -o tsv",
+            "gcloud projects list --format='value(projectId)'",
+        ],
+    );
+}
+
+/// Where a value goes that a program writes, and which programs print what they get.
+#[test]
+fn other_ways_to_the_output() {
+    const GET: &str = "kubectl get secret db -o jsonpath={.data.p}";
+    let check = |dialect, want: &str, templates: &[&str]| {
+        let lines: Vec<String> = templates.iter().map(|t| t.replace("GET", GET)).collect();
+        super::tests::check(dialect, want, &lines.iter().map(String::as_str).collect::<Vec<_>>());
+    };
+    check(
+        Dialect::Posix,
+        "bare",
+        &[
+            "GET | base64 -d | tee /dev/stderr | wc -c",
+            "GET | tee /dev/tty | wc -c",
+            "GET | tee /proc/self/fd/2 > /dev/null",
+            "GET | tee >(base64 -d) | wc -c",
+            "GET | dd of=/dev/stderr | wc -c",
+            "GET | dd of=/dev/stdout",
+            "GET | dd bs=1",
+            "GET | dd of=/tmp/p; cat /tmp/p",
+            "GET > /dev/stderr | wc -c",
+            "P=$(GET | tee /dev/stderr)",
+            "GET | base64 -d | openssl pkey -noout -text",
+            "GET | base64 -d | openssl rsa -text -noout",
+            "P=$(GET); jq -n --arg p \"$P\" '$p'",
+            "P=$(GET); awk -v p=\"$P\" 'BEGIN {print p}'",
+            "P=$(GET); python3 -c \"print('$P')\"",
+            "GET | docker run -i --rm alpine base64 -d",
+            "GET | podman run --rm --interactive alpine cat",
+            "bash -xc 'P=$(GET); ./deploy'",
+            "sh -x -c 'P=$(GET); ./deploy'",
+            "bash -o xtrace -c 'P=$(GET); ./deploy'",
+            "GET | grep -iesecret",
+            "GET | grep -A1 -flist",
+            "GET | rg -L password",
+        ],
+    );
+    assert!(secret_output(&format!("{GET} | tee /dev/stderr | wc -c"), Dialect::Posix).unwrap().errors);
+    check(
+        Dialect::Posix,
+        "-",
+        &[
+            "GET | tee /dev/null | wc -c",
+            "GET | tee >(sha256sum) | wc -c",
+            "GET | tee >(sha256sum) > /dev/null",
+            "GET | dd of=/tmp/p",
+            "GET | base64 -d | openssl pkey -noout",
+            "GET | base64 -d | openssl x509 -noout -text",
+            "P=$(GET); jq -n --arg p \"$P\" '{password: $p}' | kubectl apply -f -",
+            "P=$(GET); python3 deploy.py --password \"$P\"",
+            "GET | docker login -u u --password-stdin",
+            "GET | docker secret create db -",
+            "bash -c 'P=$(GET); ./deploy'",
+            "bash -ec 'P=$(GET); ./deploy'",
+            "GET | grep -qe secret",
+            "GET | grep -c x",
+            "GET | rg -l x",
+        ],
+    );
+    check(
+        Dialect::Windows,
+        "bare",
+        &[
+            "GET > p.txt; Get-Content p.txt",
+            "GET | Out-File p.txt; gc p.txt",
+            "GET | Out-File -FilePath p.txt; type p.txt",
+            "$p = GET; Set-Content p.txt $p; Get-Content p.txt",
+        ],
+    );
+    check(Dialect::Windows, "-", &["GET > p.txt; Get-Content q.txt", "GET | Out-File p.txt", "GET | Set-Content p.txt; Remove-Item p.txt"]);
+}

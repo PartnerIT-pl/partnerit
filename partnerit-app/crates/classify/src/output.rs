@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::mem::take;
 
 use crate::cloud::{field_matches, reveals, Form, Found, Reveal};
-use crate::detect::{assignment, detect_command, detect_in, Dialect, DECLARATIONS, RESERVED};
+use crate::detect::{assignment, detect_command, detect_in, Dialect, DECLARATIONS, RESERVED, SHELLS};
 use crate::reading::substitution_spans;
 use crate::shell::{is_redirect_bare, is_redirect_joined, shell_scan, Sep, Token, Word};
 
@@ -86,7 +86,8 @@ pub fn secret_output(line: &str, dialect: Dialect) -> Option<SecretOutput> {
     } else if w.trace {
         found = take(&mut w.seen).into_iter().map(|f| f.text("")).collect();
     }
-    let found: Vec<Found> = found.into_iter().filter(|f| !matches!(f.form, Form::Object | Form::Values { .. })).collect();
+    add(&mut found, take(&mut w.aside));
+    let found: Vec<Found> = found.into_iter().filter(|f| !matches!(f.form, Form::Object | Form::Manifests | Form::Values { .. })).collect();
     let first = found.iter().find(|f| f.form == Form::Bare).or(found.first())?;
     let form = if found.iter().all(|f| f.form == Form::Fragment) {
         OutputForm::KubernetesFragment
@@ -121,6 +122,8 @@ struct Walk {
     seen: Vec<Found>,
     trace: bool,
     errors: bool,
+    /// What a command in the middle of a pipeline or of a substitution shows besides its output (`tee /dev/stderr`).
+    aside: Vec<Found>,
 }
 
 /// What ends a list of commands.
@@ -134,6 +137,8 @@ enum Until {
 
 enum Target {
     Shown,
+    /// The error output or the terminal: shown also when the output goes on through a pipe.
+    Aside,
     Nowhere,
     File(String),
 }
@@ -348,6 +353,10 @@ impl Walk {
     fn sent(&mut self, target: Target, out: Vec<Found>) -> Vec<Found> {
         match target {
             Target::Shown => out,
+            Target::Aside => {
+                add(&mut self.aside, out);
+                Vec::new()
+            }
             Target::Nowhere => Vec::new(),
             Target::File(name) => {
                 if !out.is_empty() {
@@ -381,22 +390,25 @@ impl Walk {
                 input.extend(self.word(&file));
                 input.extend(self.files.get(&file).cloned().unwrap_or_default());
             } else if matches!(from, "" | "1" | "&") {
-                target = match file.to_ascii_lowercase().as_str() {
-                    "/dev/null" | "$null" | "nul" | "-" => Target::Nowhere,
-                    "/dev/stdout" | "/dev/tty" | "/dev/fd/1" => Target::Shown,
-                    "/dev/stderr" | "/dev/fd/2" => {
-                        self.errors = true;
-                        Target::Shown
-                    }
-                    "2" if duplicates => {
-                        self.errors = true;
-                        Target::Shown
-                    }
-                    _ => Target::File(file),
-                };
+                target = if duplicates && file == "2" { self.place("/dev/stderr") } else { self.place(&file) };
             }
         }
         (kept, target, input)
+    }
+
+    /// Where an output into the file `name` goes: a redirection, `tee`, `dd of=`.
+    fn place(&mut self, name: &str) -> Target {
+        match name.to_ascii_lowercase().as_str() {
+            "/dev/null" | "$null" | "nul" | "-" => Target::Nowhere,
+            "/dev/stdout" | "/dev/fd/1" | "/proc/self/fd/1" => Target::Shown,
+            "/dev/stderr" | "/dev/fd/2" | "/proc/self/fd/2" => {
+                self.errors = true;
+                Target::Aside
+            }
+            "/dev/tty" | "/dev/console" => Target::Aside,
+            n if n.starts_with("/dev/pts/") => Target::Aside,
+            _ => Target::File(name.to_string()),
+        }
     }
 
     /// What substitution number `n` prints.
@@ -480,6 +492,11 @@ impl Walk {
         let offers = offers.into_inner();
         let mut out = Vec::new();
         let mut known = false;
+        // `bash -xc '…'` shows every command with its values, like `set -x`.
+        if offers.iter().any(|offer| traces(offer)) {
+            self.trace = true;
+            self.errors = true;
+        }
         for offer in &offers {
             let offer: Vec<&str> = offer.iter().map(String::as_str).collect();
             match reveals(&offer) {
@@ -556,20 +573,42 @@ impl Walk {
         let mut input = stdin.to_vec();
         add(&mut input, held.clone().into_iter().filter(|_| args.iter().any(|a| a.starts_with(OPEN))).collect());
         for a in &args {
-            add(&mut input, self.files.get(*a).cloned().unwrap_or_default());
+            add(&mut input, self.files.get(a.strip_prefix("if=").unwrap_or(a)).cloned().unwrap_or_default());
+        }
+        let reads_files = input.len() > stdin.len();
+        // A value among the arguments: `jq -n --arg p "$P" '$p'`, `python3 -c "print('$P')"`, `sed "s/x/$P/" f`.
+        let writes = matches!(name.as_str(), "tee" | "tee-object" | "out-file" | "set-content" | "add-content");
+        if writes || prints_arguments(&name, &args) {
+            add(&mut input, held);
         }
         if input.is_empty() {
             return Vec::new();
         }
-        if name == "tee" || name == "tee-object" {
-            for a in args.iter().filter(|a| !a.starts_with('-')) {
-                self.files.insert(a.to_string(), input.clone());
+        if writes || name == "dd" {
+            for a in &args {
+                // `Out-File -FilePath x`, `dd of=x`
+                let file = if name == "dd" { a.strip_prefix("of=") } else { Some(*a).filter(|a| !a.starts_with('-')) };
+                let Some(file) = file else { continue };
+                if let Some(n) = file.strip_prefix(OPEN).and_then(|f| f.split(CLOSE).next()?.parse::<usize>().ok()) {
+                    // `tee >(base64 -d >&2)`: the command there reads the same.
+                    let body = self.substitutions.get(n).map(|(body, _)| body.clone()).unwrap_or_default();
+                    let shown = self.text(&body, &input);
+                    add(&mut self.aside, shown);
+                    continue;
+                }
+                match self.place(file) {
+                    // `tee` writes there anyway, `dd` instead.
+                    Target::Shown if name == "dd" => return input,
+                    Target::Shown | Target::Nowhere => {}
+                    target => {
+                        self.sent(target, input.clone());
+                    }
+                }
             }
         }
         if through_xargs && !matches!(behind(&name, &args), Behind::Nothing) {
             return text(input);
         }
-        let reads_files = input.len() > stdin.len();
         match behind(&name, &args) {
             Behind::Nothing => Vec::new(),
             Behind::Same => input,
@@ -595,6 +634,22 @@ impl Walk {
     }
 }
 
+/// Whether a command is a shell that is told to show the commands it runs (`bash -x`, `sh -exc '…'`, `bash -o xtrace`).
+fn traces(offer: &[String]) -> bool {
+    let shell = offer.first().is_some_and(|w| SHELLS.contains(&w.rsplit('/').next().unwrap_or(w)));
+    let mut options = offer.iter().skip(1).take_while(|w| w.starts_with(['-', '+']) || *w == "xtrace");
+    shell && options.any(|w| w == "xtrace" || (w.starts_with('-') && !w.starts_with("--") && w.contains('x')))
+}
+
+/// Whether a program prints what stands in its arguments. Clients (`curl -H`, `psql`) only use it, and a script file may.
+fn prints_arguments(name: &str, args: &[&str]) -> bool {
+    match name {
+        "jq" | "gojq" | "jaq" | "yq" | "sed" | "gsed" | "awk" | "gawk" | "mawk" => true,
+        "python" | "python3" | "perl" | "ruby" | "node" | "php" => args.iter().any(|a| matches!(*a, "-c" | "-e" | "-E" | "-r" | "-p" | "-ne" | "-pe" | "-le" | "-lne")),
+        _ => false,
+    }
+}
+
 /// What a program prints of what it reads.
 enum Behind {
     /// Nothing of it: a count, a digest, the answer of a login.
@@ -612,10 +667,23 @@ enum Behind {
 fn behind(name: &str, args: &[&str]) -> Behind {
     let has = |list: &[&str]| args.iter().any(|a| list.contains(a));
     let short = |c: char| args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(c));
+    // The letters of a program whose options `valued` take the rest of the word: the pattern of `grep -iesecret` is none.
+    let letter = |wanted: &[char], valued: &[char]| {
+        let own = |a: &&str| a.strip_prefix('-').filter(|l| !l.starts_with('-')).map(|l| l.split(valued).next().unwrap_or_default().to_string());
+        args.iter().filter_map(own).any(|letters| letters.contains(wanted))
+    };
     match name {
-        "cat" | "less" | "more" | "most" | "bat" | "batcat" | "tee" | "tee-object" | "pv" | "ts" | "unbuffer" => Behind::Same,
+        // A page of a pager need not show the kind of the object.
+        "less" | "more" | "most" | "bat" | "batcat" | "view" | "vim" | "vi" | "nano" | "select-string" | "sls" | "out-host" => Behind::Lines,
+        "cat" | "get-content" | "gc" | "type" | "tee" | "tee-object" | "pv" | "ts" | "unbuffer" => Behind::Same,
         "grep" | "egrep" | "fgrep" | "rg" | "ag" | "zgrep" => {
-            if short('q') || short('c') || short('l') || short('L') || has(&["--quiet", "--silent", "--count", "--files-with-matches"]) {
+            let silent = match name {
+                // `-L` follows links here.
+                "rg" => letter(&['q', 'c', 'l'], &['e', 'f', 'm', 'A', 'B', 'C', 'g', 't', 'T', 'j', 'M', 'r', 'E', 'd']),
+                "ag" => letter(&['c', 'l', 'L'], &['A', 'B', 'C', 'g', 'G', 'm', 'p', 'W']),
+                _ => letter(&['q', 'c', 'l', 'L'], &['e', 'f', 'm', 'A', 'B', 'C', 'd', 'D']),
+            };
+            if silent || has(&["--quiet", "--silent", "--count", "--files-with-matches"]) {
                 Behind::Nothing
             } else {
                 Behind::Lines
@@ -625,11 +693,15 @@ fn behind(name: &str, args: &[&str]) -> Behind {
         "jq" | "gojq" | "jaq" | "yq" => query(args),
         "base64" | "base32" | "basenc" | "tr" | "sed" | "gsed" | "awk" | "gawk" | "mawk" | "cut" | "rev" | "fold" | "fmt" | "paste" | "xxd" | "hexdump" | "od" | "strings"
         | "perl" | "python" | "python3" | "ruby" | "node" | "php" | "gunzip" | "zcat" | "gzip" | "iconv" | "dos2unix" | "comm" | "diff" | "join" => Behind::Text,
+        // The program in the container reads the input.
+        "docker" | "podman" | "nerdctl" if args.contains(&"run") && (short('i') || has(&["--interactive"])) => Behind::Text,
         "wc" | "cmp" | "true" | "false" | "test" | "[" | "md5sum" | "sha1sum" | "sha224sum" | "sha256sum" | "sha384sum" | "sha512sum" | "b2sum" | "b3sum" | "shasum" | "cksum"
         | "sum" | "sponge" | "split" | "pbcopy" | "xclip" | "xsel" | "wl-copy" | "clip" | "curl" | "wget" | "http" | "psql" | "mysql" | "mariadb" | "redis-cli" | "mongosh"
         | "sqlcmd" | "docker" | "podman" | "nerdctl" | "buildah" | "skopeo" | "crane" | "oras" | "cosign" | "kubectl" | "oc" | "k" | "helm" | "az" | "gcloud" | "aws" | "gh"
         | "glab" | "vault" | "kubeseal" | "age" | "npm" | "git" | "ssh-add" | "chpasswd" | "passwd" | "sleep" | "kill" | "rm" | "exit" | "install" | "out-null" | "out-file"
         | "set-content" | "add-content" | "set-clipboard" | "measure-object" | "get-filehash" => Behind::Nothing,
+        // `-text` prints the numbers of a private key, whatever `-noout` says.
+        "openssl" if has(&["-text"]) && matches!(args.first(), Some(&("rsa" | "pkey" | "ec" | "dsa" | "pkcs8" | "pkcs12"))) => Behind::Text,
         "openssl" => match args.first() {
             Some(&("base64" | "enc" | "rsa" | "pkey" | "ec" | "pkcs12" | "pkcs8" | "asn1parse")) if !has(&["-noout", "-pubout"]) => Behind::Text,
             _ => Behind::Nothing,
@@ -637,6 +709,7 @@ fn behind(name: &str, args: &[&str]) -> Behind {
         "ssh-keygen" if short('l') || short('y') => Behind::Nothing,
         "gpg" | "gpg2" if !(short('d') || has(&["--decrypt"])) => Behind::Nothing,
         "dd" if args.iter().any(|a| a.starts_with("of=")) => Behind::Nothing,
+        "dd" => Behind::Same,
         _ => Behind::Unknown,
     }
 }
@@ -647,7 +720,7 @@ fn query(args: &[&str]) -> Behind {
     while let Some(a) = args.get(i) {
         i += match *a {
             "--arg" | "--argjson" | "--slurpfile" | "--rawfile" => 3,
-            "--indent" | "--tab" | "-o" | "-p" | "--output-format" | "--input-format" | "-L" => 2,
+            "--indent" | "-o" | "-p" | "--output-format" | "--input-format" | "-L" => 2,
             // The expression is in a file, or it uses the arguments.
             "-f" | "--from-file" | "--args" | "--jsonargs" => return Behind::Text,
             "e" | "eval" | "ea" | "eval-all" | "r" => 1,

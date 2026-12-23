@@ -186,7 +186,7 @@ const MAX_DEPTH: usize = 12;
 /// two others would take work that doubles with each level.
 const WORK_PER_CHARACTER: usize = 24;
 const WORK_AT_LEAST: usize = 20_000;
-const SHELLS: [&str; 11] = ["bash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "fish", "rbash", "csh", "tcsh"];
+pub(crate) const SHELLS: [&str; 11] = ["bash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "fish", "rbash", "csh", "tcsh"];
 /// The files that are the standard input of the command that opens them.
 pub(crate) const STANDARD_INPUT: [&str; 4] = ["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "/proc/$$/fd/0"];
 /// Reserved words that may precede a command (only unquoted).
