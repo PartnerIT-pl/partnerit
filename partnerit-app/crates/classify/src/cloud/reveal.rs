@@ -441,6 +441,9 @@ fn reads_elsewhere(e: &str) -> bool {
 /// What comes behind such a stage works on names only. A stage counts when all of it gives names: `keys` in the condition of a
 /// `select` says nothing about what the expression prints.
 fn names_only(e: &str) -> bool {
+    fn compact(s: &str) -> String {
+        s.chars().filter(|c| !c.is_whitespace()).collect()
+    }
     fn stage(s: &str) -> bool {
         let s = s.trim();
         let branches = parts(s, ",");
@@ -448,24 +451,20 @@ fn names_only(e: &str) -> bool {
             return branches.into_iter().all(stage);
         }
         matches!(s, "keys" | "keys[]" | "keys_unsorted" | "keys_unsorted[]" | "length" | "type" | "utf8bytelength")
+            || s.starts_with("to_entries") && compact(s) == "to_entries[].key"
             || ["keys", "length", "type", "has"].iter().any(|f| call(s, f).is_some())
             || enclosed(s, '(', ')').or_else(|| enclosed(s, '[', ']')).or_else(|| call(s, "map")).or_else(|| call(s, "map_values")).is_some_and(names_only)
     }
-    // `to_entries` makes pairs of names and values; what follows takes the names.
+    // `to_entries` makes pairs of names and values; what follows takes the names. It has to be a stage of its own: another branch
+    // beside it (`.password, to_entries[]`) gives something else.
     fn entries(stages: &[&str]) -> bool {
         let is_key = |s: &str| matches!(s, ".key" | ".[].key" | "[.[].key]" | "map(.key)");
-        let Some(at) = stages.iter().position(|s| s.trim().contains("to_entries")) else { return false };
-        let first: String = stages[at].chars().filter(|c| !c.is_whitespace()).collect();
-        let rest = first.rsplit_once("to_entries").map_or("", |(_, rest)| rest);
-        if matches!(rest, "[].key" | "|.[].key") {
-            return true;
-        }
-        matches!(rest, "" | "[]")
-            && stages[at + 1..]
-                .iter()
-                .map(|s| s.trim())
-                .find(|s| !(*s == ".[]" || call(s, "select").is_some() || call(s, "map").is_some_and(|inner| call(inner.trim(), "select").is_some())))
-                .is_some_and(|s| is_key(&s.replace(' ', "")))
+        let Some(at) = stages.iter().position(|s| matches!(compact(s).as_str(), "to_entries" | "to_entries[]")) else { return false };
+        stages[at + 1..]
+            .iter()
+            .map(|s| s.trim())
+            .find(|s| !(*s == ".[]" || call(s, "select").is_some() || call(s, "map").is_some_and(|inner| call(inner.trim(), "select").is_some())))
+            .is_some_and(|s| is_key(&compact(s)))
     }
     if too_complex(e) {
         return false;

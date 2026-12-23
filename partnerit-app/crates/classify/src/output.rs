@@ -570,6 +570,16 @@ impl Walk {
             let found = self.word(&plain[0]);
             return text(found);
         }
+        if edits_in_place(&name, &args) {
+            // Nothing is printed, but the files hold the value from now on.
+            let held = text(held);
+            for file in args.iter().filter(|a| !held.is_empty() && !a.starts_with('-')) {
+                if let Target::File(file) = self.place(file) {
+                    add(self.files.entry(file).or_default(), held.clone());
+                }
+            }
+            return Vec::new();
+        }
         let mut input = stdin.to_vec();
         add(&mut input, held.clone().into_iter().filter(|_| args.iter().any(|a| a.starts_with(OPEN))).collect());
         for a in &args {
@@ -646,6 +656,34 @@ fn prints_arguments(name: &str, args: &[&str]) -> bool {
     match name {
         "jq" | "gojq" | "jaq" | "yq" | "sed" | "gsed" | "awk" | "gawk" | "mawk" => true,
         "python" | "python3" | "perl" | "ruby" | "node" | "php" => args.iter().any(|a| matches!(*a, "-c" | "-e" | "-E" | "-r" | "-p" | "-ne" | "-pe" | "-le" | "-lne")),
+        _ => false,
+    }
+}
+
+/// Whether a program writes its result into the files that it reads (`sed -i`, `yq -i`, `perl -pi -e`, `gawk -i inplace`). `false`
+/// also when its text could still print something: `w /dev/stdout`, `print STDERR`, a block outside the files.
+fn edits_in_place(name: &str, args: &[&str]) -> bool {
+    let options = || args.iter().take_while(|a| **a != "--");
+    // The letters of a word up to one that takes the rest of it.
+    let letter = |wanted: &[char], valued: &[char]| {
+        options().filter_map(|a| a.strip_prefix('-').filter(|l| !l.starts_with('-'))).any(|l| l.split(valued).next().unwrap_or_default().contains(wanted))
+    };
+    let long = || options().any(|a| a.starts_with("--in-place") || a.starts_with("--inplace"));
+    let says = |words: &[&str]| args.iter().any(|a| words.iter().any(|w| a.contains(w)));
+    const DEVICES: [&str; 3] = ["/dev/std", "/dev/fd", "/dev/tty"];
+    match name {
+        "sed" | "gsed" => (long() || letter(&['i'], &['e', 'f', 'l'])) && !says(&["/dev/std", "--debug"]),
+        "yq" | "jaq" => long() || letter(&['i'], &['o', 'p', 'I', 'f', 's', 'L']),
+        // `-i` takes the rest of the word (`-i.bak`), and counts only for the loop of `-n` or `-p`.
+        "perl" => {
+            let valued = ['e', 'E', 'I', 'M', 'm', 'F', 'x', 'C', 'D'];
+            let looped = letter(&['n', 'p'], &[&valued[..], &['i']].concat());
+            looped && letter(&['i'], &valued) && !says(&DEVICES) && !says(&["STDERR", "STDOUT", "BEGIN", "END", "warn", "die", "system"])
+        }
+        "awk" | "gawk" => {
+            let included = args.windows(2).any(|w| matches!(w[0], "-i" | "--include") && w[1] == "inplace") || args.iter().any(|a| matches!(*a, "-iinplace" | "--include=inplace"));
+            included && !says(&DEVICES) && !says(&["BEGIN", "END", "|", "system"])
+        }
         _ => false,
     }
 }

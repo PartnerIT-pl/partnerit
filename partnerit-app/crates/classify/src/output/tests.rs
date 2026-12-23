@@ -378,6 +378,10 @@ fn expressions() {
             ".foo // .",
             "unknown_function",
             "with_entries(.value |= @base64d)",
+            ".data | .password, to_entries[].key",
+            ".data | to_entries[].key, .password",
+            ".data | (.password, to_entries[]) | .key",
+            "[.data | .password, to_entries[].key]",
             "path(..) , .[\"data\"]",
             ".data | with_entries(.key |= length)",
         ]),
@@ -393,6 +397,8 @@ fn expressions() {
             ".items[] | .data | keys",
             ".data | has(\"password\")",
             ".data | to_entries | map(.key)",
+            ".data | to_entries[].key, length",
+            ".data | to_entries [] . key",
             ".data | to_entries[] | select(.value != \"\") | .key",
             "[.data | to_entries[] | .key]",
             ".metadata.name + \" \" + .type",
@@ -543,4 +549,44 @@ fn other_ways_to_the_output() {
         ],
     );
     check(Dialect::Windows, "-", &["GET > p.txt; Get-Content q.txt", "GET | Out-File p.txt", "GET | Set-Content p.txt; Remove-Item p.txt"]);
+}
+
+/// A program that edits a file in place prints nothing, so the rest of the line is not hidden. The file holds the value.
+#[test]
+fn edits_in_place() {
+    let line = |edit: &str| format!("P=$(kubectl get secret db -o jsonpath={{.data.p}} | base64 -d); {edit}");
+    let check = |want: &str, edits: &[&str]| {
+        let lines: Vec<String> = edits.iter().map(|e| line(e)).collect();
+        posix(want, &lines.iter().map(String::as_str).collect::<Vec<_>>());
+    };
+    check(
+        "-",
+        &[
+            "sed -i \"s|__PW__|$P|\" app.conf && kubectl rollout status deploy/web",
+            "sed -i.bak -e \"s|__PW__|$P|\" app.conf && ls",
+            "sed -Ei \"s|__PW__|$P|\" app.conf",
+            "sudo sed --in-place=.bak \"s|__PW__|$P|\" app.conf",
+            "yq -i \".auth.password = \\\"$P\\\"\" values.yaml && helm lint .",
+            "yq eval --inplace \".auth.password = \\\"$P\\\"\" values.yaml",
+            "perl -pi -e \"s/__PW__/$P/\" app.conf",
+            "perl -i.bak -pe \"s/__PW__/$P/\" app.conf",
+            "gawk -i inplace -v p=\"$P\" '{sub(/__PW__/, p); print}' app.conf",
+            "sed -i \"s|__PW__|$P|\" app.conf; cat other.conf",
+        ],
+    );
+    check(
+        "bare",
+        &[
+            "sed \"s|__PW__|$P|\" app.conf",
+            "sed -e\"s|i|$P|\" app.conf",
+            "sed -i \"s|__PW__|$P|w /dev/stdout\" app.conf",
+            "sed -i \"s|__PW__|$P|\" app.conf; cat app.conf",
+            "yq -i \".auth.password = \\\"$P\\\"\" values.yaml && cat values.yaml",
+            "yq -oi \".auth.password = \\\"$P\\\"\" values.yaml",
+            "perl -pe \"s/i/$P/\" app.conf",
+            "perl -i -e \"print '$P'\"",
+            "perl -pi -e \"print STDERR '$P'\" app.conf",
+            "gawk -i inplace -v p=\"$P\" 'BEGIN {print p}' app.conf",
+        ],
+    );
 }
