@@ -129,13 +129,29 @@ export function moveRegion(step: 1 | -1): void {
 
 // ---- the handler
 
+/** The key of the shortcut that ran last, until another key is pressed. While it is held, its repeats are the window's too:
+ *  the shortcut runs once, and nothing of it reaches the program in the terminal, or the field that has the keyboard by
+ *  then, also when Ctrl and Shift are let go first (job-2d9w). */
+let held: string | null = null
+
+function take(e: KeyboardEvent): void {
+  e.preventDefault()
+  // Before xterm.js sees it: the shortcut is the window's, not the program's.
+  e.stopPropagation()
+}
+
 function onKey(e: KeyboardEvent): void {
-  if (e.isComposing || e.repeat || modalOpen()) return
+  if (e.isComposing) return
+  if (e.repeat) {
+    if (held !== null && e.code === held) take(e)
+    return
+  }
+  held = null
+  if (modalOpen()) return
   for (const s of SHORTCUTS) {
     if (!s.match(e) || s.available?.() === false) continue
-    e.preventDefault()
-    // Before xterm.js sees it: the shortcut is the window's, not the program's.
-    e.stopPropagation()
+    take(e)
+    held = e.code
     s.run()
     return
   }
