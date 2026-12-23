@@ -1,8 +1,7 @@
 //! Windows lines for [`super::detect_in`] (job-68zk). The port's own: the original guard (blast-radius) reads only bash
 //! lines, and its PowerShell scanner (`psScan`, `psStatements`, `psCmdIndex`, `psCmd`, ported in
-//! [`crate::powershell`]) only classifies the text sent to the RDP driver. This module reuses that scanner unchanged
-//! (the differential test compares it with the original) to find the command word of each PowerShell statement, and
-//! hands the words to the same wrapper logic as a POSIX line.
+//! [`crate::powershell`]) only classifies the text sent to the RDP driver. This module reuses that scanner to find the
+//! command word of each PowerShell statement, and hands the words to the same wrapper logic as a POSIX line.
 //!
 //! What a Windows line is checked for, as far as the POSIX side sees through bash:
 //! - program names: the last path component after `/` or `\`, PowerShell's escape character removed, lower case,
@@ -28,6 +27,8 @@
 //! program internally.
 
 use std::collections::BTreeMap;
+
+use partnerit_patterns::ps_lex::{comment_at, is_single_quote, literal_at};
 
 use super::{skip_options, Ctx, Unseen};
 use crate::powershell::{ps_statements, PsToken, PsWord, Quote};
@@ -138,29 +139,24 @@ fn literal_stage(stage: &[PsToken]) -> Option<String> {
     }
 }
 
-/// `<# … #>` block comments removed (outside quotes): a block comment is not code, and the scanner of the original
-/// knows only `#` line comments.
+/// `<# … #>` block comments removed (outside strings), also in the middle of a word, where the scanner sees none.
 fn strip_block_comments(text: &str) -> String {
     let t: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
-    let mut quote: Option<char> = None;
     let mut i = 0;
     while i < t.len() {
-        let c = t[i];
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None if c == '\'' || c == '"' => quote = Some(c),
-            None if c == '<' && t.get(i + 1) == Some(&'#') => {
-                let end = (i + 2..t.len().saturating_sub(1)).find(|&k| t[k] == '#' && t[k + 1] == '>');
-                i = end.map(|k| k + 2).unwrap_or(t.len());
-                out.push(' ');
-                continue;
-            }
-            None => {}
+        if let Some(string) = literal_at(&t, i) {
+            out.extend(&t[i..string.end]);
+            i = string.end;
+        } else if let Some(end) = comment_at(&t, i, t[i] == '#') {
+            out.push(' ');
+            i = end;
+        } else {
+            // An escaped character opens nothing.
+            let n = if t[i] == '`' && i + 1 < t.len() { 2 } else { 1 };
+            out.extend(&t[i..i + n]);
+            i += n;
         }
-        out.push(c);
-        i += 1;
     }
     out
 }
@@ -590,7 +586,9 @@ impl Ctx<'_> {
             self.runs.push(label);
             return;
         }
-        let text = format!("& '{}' {}", file.replace('\'', "''"), arguments.join(" "));
+        // Read again by the scanner, not run.
+        let quoted: String = file.chars().flat_map(|c| std::iter::repeat_n(c, if is_single_quote(c) { 2 } else { 1 })).collect();
+        let text = format!("& '{quoted}' {}", arguments.join(" "));
         self.scan_windows_text(&text, depth + 1);
     }
 }

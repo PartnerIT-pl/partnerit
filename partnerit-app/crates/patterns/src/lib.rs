@@ -21,6 +21,7 @@
 //! A secret hit returns only a stable rule identifier, never the matched text.
 
 pub mod ere;
+pub mod ps_lex;
 
 use std::fmt;
 use std::sync::OnceLock;
@@ -378,6 +379,7 @@ pub mod posix {
 /// PowerShell text sent to a remote desktop (`rdp.sh exec|type`).
 pub mod powershell {
     use super::*;
+    use crate::ps_lex::{comment_at, continuation_at, is_space, is_typographic_quote, literal_at, plain_dashes};
 
     /// What a destructive expression is about (the `kind` of `RDP_DESTRUCTIVE` in blast-radius).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -435,19 +437,11 @@ pub mod powershell {
         compiled(PatternSet::RdpAllow).any(text)
     }
 
-    /// PowerShell's whitespace as the classifier's scanner sees it (JavaScript `\s`).
-    fn is_ps_space(c: char) -> bool {
-        matches!(
-            c,
-            '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
-        )
-    }
-
     /// The statements of a PowerShell text as raw text, split where `psScan`/`psStatements` of
     /// blast-radius (`partnerit_classify::powershell::ps_statements`) split them: at a newline (`\n`,
     /// `\r`), `;`, `&&`, `||`, `{` and `}` outside quotes. A pipeline is one statement (`|` stays
-    /// inside it). Quotes (`'…'` with `''`, `"…"` with backtick escapes) are kept as written;
-    /// comments (`#` at the start of a word, to the end of the line) are left out; leading and
+    /// inside it). Strings, comments, line ends and escapes are read by [`crate::ps_lex`]; strings are kept
+    /// as written, comments are left out; leading and
     /// trailing whitespace is trimmed; statements without a word are dropped, as there.
     pub fn statements(text: &str) -> Vec<String> {
         let t: Vec<char> = text.chars().collect();
@@ -460,7 +454,7 @@ pub mod powershell {
         let mut in_word = false;
         let finish = |cur: &mut String, has_word: &mut bool, out: &mut Vec<String>| {
             if *has_word {
-                out.push(cur.trim_matches(is_ps_space).to_string());
+                out.push(cur.trim_matches(is_space).to_string());
             }
             cur.clear();
             *has_word = false;
@@ -468,43 +462,25 @@ pub mod powershell {
         let mut i = 0;
         while i < n {
             let c = t[i];
-            if c == '\'' {
+            if let Some(string) = literal_at(&t, i) {
                 (in_word, has_word) = (true, true);
-                cur.push(c);
-                i += 1;
-                while i < n {
-                    if t[i] == '\'' && t.get(i + 1) == Some(&'\'') {
-                        cur.push_str("''");
-                        i += 2;
-                    } else if t[i] == '\'' {
-                        cur.push('\'');
-                        break;
-                    } else {
-                        cur.push(t[i]);
-                        i += 1;
-                    }
-                }
-            } else if c == '"' {
+                cur.extend(&t[i..string.end]);
+                i = string.end;
+                continue;
+            } else if let Some(end) = continuation_at(&t, i) {
+                in_word = false;
+                cur.push(' ');
+                i = end;
+                continue;
+            } else if let Some(end) = comment_at(&t, i, in_word) {
+                cur.push(' ');
+                i = end;
+                continue;
+            } else if c == '`' && i + 1 < n {
+                // An escaped character separates and opens nothing.
                 (in_word, has_word) = (true, true);
-                cur.push(c);
+                cur.extend([c, t[i + 1]]);
                 i += 1;
-                while i < n && t[i] != '"' {
-                    if t[i] == '`' && i + 1 < n {
-                        cur.push(t[i]);
-                        cur.push(t[i + 1]);
-                        i += 2;
-                    } else {
-                        cur.push(t[i]);
-                        i += 1;
-                    }
-                }
-                if i < n {
-                    cur.push('"');
-                }
-            } else if c == '#' && !in_word {
-                while i + 1 < n && t[i + 1] != '\n' {
-                    i += 1;
-                }
             } else if matches!(c, '\n' | '\r' | ';' | '{' | '}') {
                 in_word = false;
                 finish(&mut cur, &mut has_word, &mut out);
@@ -512,7 +488,7 @@ pub mod powershell {
                 in_word = false;
                 finish(&mut cur, &mut has_word, &mut out);
                 i += 1;
-            } else if c == '|' || is_ps_space(c) {
+            } else if c == '|' || is_space(c) {
                 in_word = false;
                 cur.push(c);
             } else if c == ',' {
@@ -520,7 +496,8 @@ pub mod powershell {
                 has_word = true;
                 cur.push(c);
             } else {
-                (in_word, has_word) = (true, true);
+                // After a parenthesis `#` starts a comment.
+                (in_word, has_word) = (!matches!(c, '(' | ')'), true);
                 cur.push(c);
             }
             i += 1;
@@ -556,7 +533,8 @@ pub mod powershell {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Command {
         /// The command as written, without comments, with line continuations (backtick and
-        /// newline) joined and backtick escapes outside quotes resolved; trimmed.
+        /// newline) joined, backtick escapes outside quotes resolved and every string in `'` or
+        /// `"`; trimmed.
         pub text: String,
         /// The same with the contents of quoted strings and of parentheses left out: only the
         /// command's own words, the ones that can be its parameters.
@@ -586,16 +564,18 @@ pub mod powershell {
             in_word: bool,
             /// Parentheses open in this command: their contents are not the command's own words.
             depth: usize,
+            /// After a `<#` that may or may not start a comment.
+            doubt: bool,
             out: Vec<Command>,
         }
         impl Cut {
             fn own(&mut self, s: &str) {
                 self.text.push_str(s);
-                if self.depth == 0 {
+                if self.depth == 0 && !self.doubt {
                     self.bare.push_str(s);
                 }
             }
-            /// A quoted string: kept in `text`, an empty pair of quotes in `bare`.
+            /// A string: in `text` with plain quotes, an empty pair of quotes in `bare`.
             fn quoted(&mut self, s: &str, quote: char) {
                 self.text.push_str(s);
                 if self.depth == 0 {
@@ -606,11 +586,11 @@ pub mod powershell {
             }
             fn finish(&mut self, next_piped: bool) {
                 if self.has_word {
-                    self.out.push(Command { text: self.text.trim_matches(is_ps_space).to_string(), bare: self.bare.trim_matches(is_ps_space).to_string(), piped: self.piped });
+                    self.out.push(Command { text: self.text.trim_matches(is_space).to_string(), bare: self.bare.trim_matches(is_space).to_string(), piped: self.piped });
                 }
                 self.text.clear();
                 self.bare.clear();
-                (self.has_word, self.in_word, self.depth, self.piped) = (false, false, 0, next_piped);
+                (self.has_word, self.in_word, self.depth, self.doubt, self.piped) = (false, false, 0, false, next_piped);
             }
         }
         let t: Vec<char> = text.chars().collect();
@@ -619,59 +599,32 @@ pub mod powershell {
         let mut i = 0;
         while i < n {
             let c = t[i];
-            if c == '\'' {
-                let start = i;
-                i += 1;
-                while i < n {
-                    if t[i] == '\'' && t.get(i + 1) == Some(&'\'') {
-                        i += 2;
-                    } else if t[i] == '\'' {
-                        break;
-                    } else {
-                        i += 1;
-                    }
-                }
-                cut.quoted(&t[start..(i + 1).min(n)].iter().collect::<String>(), '\'');
-            } else if c == '"' {
-                let start = i;
-                i += 1;
-                while i < n && t[i] != '"' {
-                    i += if t[i] == '`' && i + 1 < n { 2 } else { 1 };
-                }
-                cut.quoted(&t[start..(i + 1).min(n)].iter().collect::<String>(), '"');
-            } else if c == '`' {
-                // Outside quotes a backtick escapes the next character; before a line end it
-                // continues the command on the next line.
-                match (t.get(i + 1), t.get(i + 2)) {
-                    (Some('\r'), Some('\n')) => {
-                        cut.own(" ");
-                        cut.in_word = false;
-                        i += 2;
-                    }
-                    (Some('\n' | '\r'), _) => {
-                        cut.own(" ");
-                        cut.in_word = false;
-                        i += 1;
-                    }
-                    (Some(&next), _) => {
-                        (cut.in_word, cut.has_word) = (true, true);
-                        cut.own(&next.to_string());
-                        i += 1;
-                    }
-                    (None, _) => {}
-                }
-            } else if c == '<' && t.get(i + 1) == Some(&'#') && !cut.in_word {
-                // `<# … #>`: a block comment, possibly over several lines.
-                i += 2;
-                while i < n && !(t[i] == '#' && t.get(i + 1) == Some(&'>')) {
-                    i += 1;
-                }
-                i += 1;
+            if let Some(string) = literal_at(&t, i) {
+                cut.quoted(&string.plain, if string.double { '"' } else { '\'' });
+                i = string.end;
+                continue;
+            } else if let Some(end) = continuation_at(&t, i) {
                 cut.own(" ");
-            } else if c == '#' && !cut.in_word {
-                while i + 1 < n && t[i + 1] != '\n' {
+                cut.in_word = false;
+                i = end;
+                continue;
+            } else if let Some(end) = comment_at(&t, i, cut.in_word) {
+                cut.own(" ");
+                i = end;
+                continue;
+            } else if c == '`' {
+                // Outside quotes a backtick escapes the next character.
+                if let Some(&next) = t.get(i + 1) {
+                    (cut.in_word, cut.has_word) = (true, true);
+                    cut.own(&next.to_string());
                     i += 1;
                 }
+            } else if c == '<' && t.get(i + 1) == Some(&'#') {
+                // In the middle of a word, or without its end: perhaps a comment. What follows stays a part of the
+                // command, but does not release it.
+                (cut.in_word, cut.has_word) = (true, true);
+                cut.own("<");
+                cut.doubt = true;
             } else if matches!(c, '\n' | '\r' | ';' | '{' | '}') {
                 cut.finish(false);
             } else if (c == '&' && t.get(i + 1) == Some(&'&')) || (c == '|' && t.get(i + 1) == Some(&'|')) {
@@ -696,10 +649,16 @@ pub mod powershell {
                 cut.in_word = false;
                 cut.depth = cut.depth.saturating_sub(1);
                 cut.own(")");
-            } else if is_ps_space(c) || c == ',' {
+            } else if is_space(c) || c == ',' {
                 cut.in_word = false;
                 cut.has_word |= c == ',';
                 cut.own(&c.to_string());
+                if !c.is_ascii() {
+                    // The expressions are grep's, which does not know every space of PowerShell. Only in `text`: a
+                    // `-WhatIf` after such a space releases nothing, as in the drivers.
+                    cut.text.pop();
+                    cut.text.push(' ');
+                }
             } else {
                 (cut.in_word, cut.has_word) = (true, true);
                 cut.own(&c.to_string());
@@ -717,9 +676,9 @@ pub mod powershell {
         let mut rest = command.text.as_str();
         // The call operator `&` and dot-sourcing `.`, each a word of its own.
         loop {
-            let trimmed = rest.trim_start_matches(is_ps_space);
+            let trimmed = rest.trim_start_matches(is_space);
             match trimmed.strip_prefix(['&', '.']) {
-                Some(after) if after.starts_with(is_ps_space) => rest = after,
+                Some(after) if after.starts_with(is_space) => rest = after,
                 _ => {
                     rest = trimmed;
                     break;
@@ -744,7 +703,7 @@ pub mod powershell {
                 Some(q) if c == q => quote = None,
                 Some(_) => {}
                 None if c == '\'' || c == '"' => quote = Some(c),
-                None if is_ps_space(c) => return (&s[..i], &s[i..]),
+                None if is_space(c) => return (&s[..i], &s[i..]),
                 None => {}
             }
         }
@@ -758,11 +717,11 @@ pub mod powershell {
         let (cmd, mut rest) = split_word(canonical.trim_start_matches("| "));
         let cmd = cmd.to_ascii_lowercase();
         loop {
-            let (w, tail) = split_word(rest.trim_start_matches(is_ps_space));
+            let (w, tail) = split_word(rest.trim_start_matches(is_space));
             if w.is_empty() {
                 return None;
             }
-            let lw = w.to_ascii_lowercase();
+            let lw = plain_dashes(w).to_ascii_lowercase();
             let found = match cmd.as_str() {
                 "cmd" if lw == "/c" || lw == "/k" => true,
                 "cmd" if lw.starts_with('/') => false,
@@ -774,14 +733,16 @@ pub mod powershell {
             if found {
                 // A quoted first word is the command text; what follows it is appended, as both
                 // interpreters join their remaining arguments.
-                let (first, after) = split_word(rest.trim_start_matches(is_ps_space));
+                let (first, after) = split_word(rest.trim_start_matches(is_space));
                 let unquoted = [('"', '"'), ('\'', '\'')]
                     .iter()
                     .find_map(|&(a, b)| first.strip_prefix(a).and_then(|s| s.strip_suffix(b)).filter(|_| first.len() >= 2));
-                return Some(match unquoted {
+                let inner = match unquoted {
                     Some(inner) => format!("{inner}{after}"),
-                    None => rest.trim_matches(is_ps_space).to_string(),
-                });
+                    None => rest.trim_matches(is_space).to_string(),
+                };
+                // `cmd.exe` takes no typographic character for a quote, so none may hide a command there.
+                return Some(if cmd == "cmd" { inner.replace(is_typographic_quote, "?") } else { inner });
             }
         }
     }
@@ -819,7 +780,9 @@ pub mod powershell {
                 return Some(rule);
             }
         }
-        commands_hit(text, 0)
+        // A typographic quote is a quote for PowerShell only. The text may reach `cmd.exe` (typed into its window), where
+        // a command between two of them runs, so it is also checked with them as ordinary characters.
+        commands_hit(text, 0).or_else(|| text.contains(is_typographic_quote).then(|| commands_hit(&text.replace(is_typographic_quote, "?"), 0)).flatten())
     }
 
     fn commands_hit(text: &str, nesting: usize) -> Option<RuleId> {
@@ -828,7 +791,9 @@ pub mod powershell {
                 continue;
             }
             let canon = canonical(&command);
-            if let Some(rule) = driver_destructive_hit(&canon).or_else(|| addition_hit(&canon)) {
+            // PowerShell takes other dashes for `-` too. Only here: the allow list above wants the plain one.
+            let dashed = plain_dashes(&canon);
+            if let Some(rule) = driver_destructive_hit(&dashed).or_else(|| addition_hit(&dashed)) {
                 return Some(rule);
             }
             // Text for another interpreter, checked as its own commands (a bounded depth).

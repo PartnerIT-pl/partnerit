@@ -4,10 +4,11 @@
 //! evaluate anything.
 
 use partnerit_patterns::powershell::{destructive_pattern_any, DestructiveKind};
+use partnerit_patterns::ps_lex::{comment_at, continuation_at, is_dash, is_space, literal_at, plain_dashes};
 use partnerit_patterns::RuleId;
 
 use crate::cloud::CloudRisk;
-use crate::shell::{is_js_line_terminator, is_js_space};
+use crate::shell::is_js_line_terminator;
 
 /// How a word was quoted (the first quote of the word counts).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +68,10 @@ pub enum PsToken {
 pub type Stage = Vec<PsToken>;
 
 /// `psScan(text)`.
+///
+/// Deliberate difference: strings (with typographic quotes and here-strings), comments (`<# … #>` too), line ends and the
+/// escape character are read as PowerShell reads them ([`partnerit_patterns::ps_lex`]). In the original a command could
+/// stand behind an apostrophe in a comment or a here-string, or behind a typographic quote, and not be found.
 pub fn ps_scan(text: &str) -> Vec<PsToken> {
     let t: Vec<char> = text.chars().collect();
     let n = t.len();
@@ -82,43 +87,27 @@ pub fn ps_scan(text: &str) -> Vec<PsToken> {
     let mut i = 0;
     while i < n {
         let c = t[i];
-        if c == '\'' {
-            let s = cur.get_or_insert_with(String::new);
+        // After a parenthesis `#` starts a comment, although the original's words go on there.
+        let in_word = cur.is_some() && !matches!(t[i - 1], '(' | ')');
+        if let Some(string) = literal_at(&t, i) {
+            cur.get_or_insert_with(String::new).push_str(&string.content);
             if q == Quote::None {
-                q = Quote::Single;
+                q = if string.double { Quote::Double } else { Quote::Single };
             }
+            i = string.end;
+            continue;
+        } else if let Some(end) = continuation_at(&t, i) {
+            push(&mut out, &mut cur, &mut q);
+            i = end;
+            continue;
+        } else if let Some(end) = comment_at(&t, i, in_word) {
+            push(&mut out, &mut cur, &mut q);
+            i = end;
+            continue;
+        } else if c == '`' && i + 1 < n {
+            // An escaped character separates and opens nothing. The word keeps the escape: `ps_value` measures no such word.
+            cur.get_or_insert_with(String::new).extend([c, t[i + 1]]);
             i += 1;
-            while i < n {
-                if t[i] == '\'' && t.get(i + 1) == Some(&'\'') {
-                    s.push('\'');
-                    i += 2;
-                } else if t[i] == '\'' {
-                    break;
-                } else {
-                    s.push(t[i]);
-                    i += 1;
-                }
-            }
-        } else if c == '"' {
-            let s = cur.get_or_insert_with(String::new);
-            if q == Quote::None {
-                q = Quote::Double;
-            }
-            i += 1;
-            while i < n && t[i] != '"' {
-                if t[i] == '`' && i + 1 < n {
-                    s.push(t[i]);
-                    s.push(t[i + 1]);
-                    i += 2;
-                } else {
-                    s.push(t[i]);
-                    i += 1;
-                }
-            }
-        } else if c == '#' && cur.is_none() {
-            while i + 1 < n && t[i + 1] != '\n' {
-                i += 1;
-            }
         } else if matches!(c, '\n' | '\r' | ';' | '{' | '}') {
             push(&mut out, &mut cur, &mut q);
             out.push(PsToken::Sep(match c {
@@ -137,7 +126,7 @@ pub fn ps_scan(text: &str) -> Vec<PsToken> {
         } else if c == ',' {
             push(&mut out, &mut cur, &mut q);
             out.push(PsToken::Comma);
-        } else if is_js_space(c) {
+        } else if is_space(c) {
             push(&mut out, &mut cur, &mut q);
         } else {
             cur.get_or_insert_with(String::new).push(c);
@@ -187,6 +176,15 @@ pub fn stage_text(stage: &[PsToken]) -> String {
         .join(" ")
 }
 
+/// [`stage_text`] with the words as PowerShell compares them ([`plain`]), after a space.
+fn stage_names(stage: &[PsToken]) -> String {
+    let words = stage.iter().map(|t| match t {
+        PsToken::Word(w) => plain(w),
+        other => stage_text(std::slice::from_ref(other)),
+    });
+    words.fold(String::new(), |line, w| line + " " + &w)
+}
+
 /// `psCmdIndex(stage)`: the command word, skipping the call operators `&` and `.`.
 pub fn ps_cmd_index(stage: &[PsToken]) -> Option<usize> {
     stage.iter().position(|t| match t {
@@ -195,13 +193,19 @@ pub fn ps_cmd_index(stage: &[PsToken]) -> Option<usize> {
     })
 }
 
-/// `psCmd(stage)`: the command name in lower case, without `.exe`.
+/// A word as PowerShell compares names: without the escape character of an unquoted word, with `-` for every dash.
+fn plain(w: &PsWord) -> String {
+    let text = plain_dashes(&w.w);
+    if w.q == Quote::None { text.replace('`', "") } else { text }
+}
+
+/// `psCmd(stage)`: the command name in lower case, without `.exe` (deliberate difference: read by [`plain`]).
 pub fn ps_cmd(stage: &[PsToken]) -> String {
     let word = ps_cmd_index(stage).and_then(|i| match &stage[i] {
-        PsToken::Word(w) => Some(w.w.as_str()),
+        PsToken::Word(w) => Some(plain(w)),
         _ => None,
     });
-    let lower = word.unwrap_or("").to_lowercase();
+    let lower = word.unwrap_or_default().to_lowercase();
     lower.strip_suffix(".exe").map(str::to_string).unwrap_or(lower)
 }
 
@@ -216,9 +220,12 @@ pub struct PsArgs {
 const PS_SWITCHES: [&str; 10] = ["recurse", "force", "confirm", "whatif", "verbose", "debug", "passthru", "asjob", "nowait", "includeinput"];
 const RECURSE_FORCE_PREFIXES: [&str; 9] = ["r", "re", "rec", "recu", "recur", "recurs", "fo", "for", "forc"];
 
-/// `/^-([A-Za-z][\w]*)(?::(.*))?$/`: name and the value after `:`.
+/// `/^-([A-Za-z][\w]*)(?::(.*))?$/`: name and the value after `:` (deliberate difference: any dash of PowerShell, and an
+/// escape character in the name).
 fn parameter(w: &str) -> Option<(String, Option<String>)> {
-    let rest = w.strip_prefix('-')?;
+    let rest = w.strip_prefix(is_dash)?;
+    let (name, value) = rest.split_at(rest.find(':').unwrap_or(rest.len()));
+    let rest = &format!("{}{value}", name.replace('`', ""));
     let mut chars = rest.char_indices();
     match chars.next() {
         Some((_, c)) if c.is_ascii_alphabetic() => {}
@@ -361,24 +368,16 @@ const PS_REMOVE: [&str; 7] = ["remove-item", "ri", "rm", "rmdir", "rd", "del", "
 /// needed a word between `shutdown` and `/a` (`shutdown /a` alone was held while the driver's guard
 /// let it pass). Here only the stage's own parameters count, as in the port's guard
 /// (`partnerit_patterns::powershell::destructive_hit`).
-/// Words inside a `<# … #>` block comment do not count (the scanner, like the original's, reads
-/// them as words).
+/// Words after a `<#` that the scanner did not take for a comment (in the middle of a word, or without its end) do not
+/// count.
 fn stage_is_exempt(stage: &[PsToken]) -> bool {
-    let mut own = Vec::new();
-    let mut in_comment = false;
-    for t in stage {
-        if let PsToken::Word(w) = t {
-            if w.q == Quote::None && w.w.starts_with("<#") {
-                in_comment = true;
-            }
-            if !in_comment && w.q == Quote::None {
-                own.push(w.w.to_ascii_lowercase());
-            }
-            if in_comment && w.w.ends_with("#>") {
-                in_comment = false;
-            }
-        }
-    }
+    let own: Vec<String> = stage
+        .iter()
+        .filter_map(|t| if let PsToken::Word(w) = t { Some(w) } else { None })
+        .take_while(|w| !(w.q == Quote::None && w.w.contains("<#")))
+        .filter(|w| w.q == Quote::None)
+        .map(|w| w.w.to_ascii_lowercase())
+        .collect();
     let words = || own.iter().map(String::as_str);
     let whatif = words().any(|w| w == "-whatif" || w == "-whatif:$true");
     let cmd = ps_cmd(stage);
@@ -443,7 +442,9 @@ pub fn ps_classify(text: &str) -> Vec<PsRisk> {
             // this uses partnerit-patterns, i.e. the driver's grep semantics (line by line, glibc spaces
             // and case folding). They differ only on unusual characters inside a stage.
             let spaced = format!(" {text1}");
-            if let Some((rule, kind)) = destructive_pattern_any(&[&spaced, &text1]) {
+            // The third text is deliberately added: the words as PowerShell compares them ([`plain`]).
+            let names = stage_names(stage);
+            if let Some((rule, kind)) = destructive_pattern_any(&[&spaced, &text1, &names]) {
                 let first = text1.split(' ').next().unwrap_or("");
                 let label = format!("{first}{}", if cmd == "reg" { " delete" } else { "" });
                 risks.push(PsRisk::Destructive { kind, rule, label, stage: stage.clone(), left });

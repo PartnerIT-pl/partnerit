@@ -906,6 +906,26 @@
       {
        "w": "W3SVC",
        "q": ""
+      }
+     ],
+     "left": null
+    }
+   ]
+  },
+  {
+   "text": "Stop-Service W3SVC <# -WhatIf #>",
+   "field": "ps_statements",
+   "reason": "Comments as PowerShell reads them. The original's scanner knows only `#` line comments and reads a block comment as words; the port leaves `<# … #>` out (partnerit_patterns::ps_lex), so a quote in it opens no string and its words are no parameters.",
+   "original": [
+    [
+     [
+      {
+       "w": "Stop-Service",
+       "q": ""
+      },
+      {
+       "w": "W3SVC",
+       "q": ""
       },
       {
        "w": "<#",
@@ -915,10 +935,28 @@
        "w": "-WhatIf",
        "q": ""
       }
-     ],
-     "left": null
-    }
+     ]
+    ]
+   ],
+   "port": [
+    [
+     [
+      {
+       "w": "Stop-Service",
+       "q": ""
+      },
+      {
+       "w": "W3SVC",
+       "q": ""
+      }
+     ]
+    ]
    ]
+  },
+  {
+   "text": "Stop-Service W3SVC <# -WhatIf #>",
+   "field": "ps_args",
+   "reason": "Comments as PowerShell reads them. The original's scanner knows only `#` line comments and reads a block comment as words; the port leaves `<# … #>` out (partnerit_patterns::ps_lex), so a quote in it opens no string and its words are no parameters."
   },
   {
    "text": "Stop-Service W3SVC <# -WhatIf #>",
@@ -1058,6 +1096,31 @@
      ],
      "left": null
     }
+   ]
+  },
+  {
+   "text": "exit",
+   "field": "ps_statements",
+   "reason": "White space as PowerShell reads it: U+0085 separates words there, JavaScript's \\s does not include it (partnerit_patterns::ps_lex::is_space).",
+   "original": [
+    [
+     [
+      {
+       "w": "exit",
+       "q": ""
+      }
+     ]
+    ]
+   ],
+   "port": [
+    [
+     [
+      {
+       "w": "exit",
+       "q": ""
+      }
+     ]
+    ]
    ]
   }
  ]

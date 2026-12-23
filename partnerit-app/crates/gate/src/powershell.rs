@@ -12,6 +12,7 @@
 use partnerit_classify::powershell::{ps_args, ps_cmd, ps_cmd_index, ps_param, stage_text, PsArgs, PsRisk, PsToken, PsWord, Quote};
 use partnerit_classify::shell::is_js_space;
 use partnerit_patterns::powershell::DestructiveKind;
+use partnerit_patterns::ps_lex::{is_dash, is_plain_value, quoted};
 
 use crate::limits::Limits;
 use crate::report::{Note, Outcome, PsService, PsSkip};
@@ -38,11 +39,20 @@ fn is_ident(s: &str) -> bool {
 /// `psValue(tok)`: the value of an argument as a PowerShell expression, or `None` when the
 /// argument would run something. Allowed: a literal, `$name`, `${name}` inside a string,
 /// `$env:NAME`; not `$( )`, `@( )`, brackets, blocks or a backtick.
+///
+/// The script runs before the person decides, so every value of the command gets into it through this function or
+/// [`partnerit_patterns::ps_lex::quoted`], and only as data.
+///
+/// Deliberate difference: the original doubles the ASCII quote and looks at no other character. Here a value with a
+/// typographic quote (PowerShell takes it for a quote), a line end or another control character is not measured.
 pub fn ps_value(tok: &PsWord) -> Option<String> {
     if tok.q == Quote::Single {
-        return Some(format!("'{}'", tok.w.replace('\'', "''")));
+        return quoted(&tok.w);
     }
     let w = &tok.w;
+    if !is_plain_value(w) {
+        return None;
+    }
     if w.chars().any(|c| "`(){}@;|".contains(c)) {
         return None;
     }
@@ -277,6 +287,8 @@ fn measure_remove(i: usize, risk: &PsRisk, args: &PsArgs, limits: &Limits) -> Ps
             match t {
                 PsToken::Comma => parts.push(",".to_string()),
                 PsToken::Word(w) if w.q == Quote::None && is_switch(&w.w) => parts.push(w.w.clone()),
+                // A parameter written with another dash would become a value here.
+                PsToken::Word(w) if w.q == Quote::None && !w.w.starts_with('-') && w.w.starts_with(is_dash) => return skip(risk, PsSkip::LeftSideExpression),
                 PsToken::Word(w) => match ps_value(w) {
                     Some(v) => parts.push(v),
                     None => return skip(risk, PsSkip::LeftSideExpression),
@@ -326,7 +338,9 @@ fn measure_registry(i: usize, risk: &PsRisk, args: &PsArgs, cmd: &str) -> PsPart
         let Some((root, rest)) = m.filter(|_| !key_tok.unwrap().w.chars().any(|c| "`$(){}@;|\"".contains(c))) else {
             return skip(risk, PsSkip::RegistryKeyUnknown);
         };
-        let key = format!("Registry::{}{rest}", reg_root(&root).unwrap_or_default()).replace('\'', "''");
+        let Some(key) = quoted(&format!("Registry::{}{rest}", reg_root(&root).unwrap_or_default())) else {
+            return skip(risk, PsSkip::RegistryKeyUnknown);
+        };
         let text: Vec<char> = stage_text(risk.stage()).chars().collect();
         // `/\s\/v\s/i`
         let has_v = text.windows(4).any(|w| is_js_space(w[0]) && w[1] == '/' && (w[2] == 'v' || w[2] == 'V') && is_js_space(w[3]));
@@ -336,9 +350,9 @@ fn measure_registry(i: usize, risk: &PsRisk, args: &PsArgs, cmd: &str) -> PsPart
             let Some(nv) = name.and_then(|n| ps_value(n)) else {
                 return skip(risk, PsSkip::RegistryValueNameUnknown);
             };
-            return part(risk, format!("$k = Get-Item -LiteralPath '{key}' -ErrorAction Ignore\n'__BR{i}V__ ' + [int]($null -ne $k -and $k.GetValueNames() -contains {nv})\n'__BR{i}__ 1'"));
+            return part(risk, format!("$k = Get-Item -LiteralPath {key} -ErrorAction Ignore\n'__BR{i}V__ ' + [int]($null -ne $k -and $k.GetValueNames() -contains {nv})\n'__BR{i}__ 1'"));
         }
-        return part(risk, format!("__brItems {i} @(Get-Item -LiteralPath '{key}' -ErrorAction Ignore) $true"));
+        return part(risk, format!("__brItems {i} @(Get-Item -LiteralPath {key} -ErrorAction Ignore) $true"));
     }
     if cmd == "remove-itemproperty" || cmd == "rp" {
         let path = ps_list(ps_param(args, &["path", "literalpath"]).or(positional(args, 0)));
