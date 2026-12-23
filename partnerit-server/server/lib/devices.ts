@@ -1,7 +1,8 @@
 import { and, count, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm'
 import type { Db } from './db'
 import { device, oauthClient } from '../db/schema'
-import { MAX_PENDING_DEVICES, PENDING_DEVICE_TTL_SECONDS } from './constants'
+import { createHmac } from 'node:crypto'
+import { MAX_PENDING_DEVICES, MAX_PENDING_DEVICES_PER_ADDRESS, PENDING_DEVICE_TTL_SECONDS } from './constants'
 import { withdrawOpenCodes } from './delegation-records'
 import { revokeRefreshTokens } from './revocation'
 
@@ -23,8 +24,27 @@ export async function pendingDeviceCount(db: Db): Promise<number> {
   return row?.n ?? 0
 }
 
-export async function canRegisterAnotherDevice(db: Db): Promise<boolean> {
+/**
+ * The value stored for a client address: a keyed hash (the address itself is personal data and is not kept), with an IPv6
+ * address cut to its /64 so that one subscriber's whole prefix counts as one address. `address` is the value of
+ * CLIENT_IP_HEADER, which server/api/auth/[...all].ts sets from the socket or, with TRUST_PROXY, from X-Forwarded-For.
+ */
+export function addressKey(secret: string, address: string | null | undefined): string {
+  const value = (address ?? '').trim().toLowerCase() || 'unknown'
+  const prefix = value.includes(':') && !value.startsWith('::ffff:') ? value.split(':').slice(0, 4).join(':') : value
+  return createHmac('sha256', secret).update(`registration-address:${prefix}`).digest('hex').slice(0, 32)
+}
+
+/**
+ * Whether another unfinished registration may be taken. Two caps: one per client address, so that a single address
+ * cannot fill the global cap and so lock every other client out, and the global one as the last bound.
+ */
+export async function canRegisterAnotherDevice(db: Db, from?: string): Promise<boolean> {
   await cleanupAbandonedDevices(db)
+  if (from) {
+    const [row] = await db.select({ n: count() }).from(device).where(and(isNull(device.userId), eq(device.registeredFrom, from)))
+    if ((row?.n ?? 0) >= MAX_PENDING_DEVICES_PER_ADDRESS) return false
+  }
   return (await pendingDeviceCount(db)) < MAX_PENDING_DEVICES
 }
 

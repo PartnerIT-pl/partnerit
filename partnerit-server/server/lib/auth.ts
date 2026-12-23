@@ -26,7 +26,7 @@ import {
   SCOPES,
 } from './constants'
 import { ACCOUNT_MAX, checkLabel, HOST_MAX, LabelError } from './device-labels'
-import { canRegisterAnotherDevice,revokeDevicesOfUser, REVOKED_BY_USER_DELETION } from './devices'
+import { addressKey, canRegisterAnotherDevice, revokeDevicesOfUser, REVOKED_BY_USER_DELETION } from './devices'
 import { delegateEndpoint } from './delegation'
 import { withdrawOpenCodes } from './delegation-records'
 import { DEFAULT_REDIRECT_URIS, normalizeLoopbackRedirects } from './loopback'
@@ -220,7 +220,8 @@ function deviceRegistrationPlugin(db: Db, env: Env, provider: OAuthOptions<Scope
             // The answer names the field and the rule, never the value.
             throw new APIError('BAD_REQUEST', { error: 'invalid_device_label', error_description: `${error.field} refused: ${error.rule}`, message: `${error.field} refused: ${error.rule}` })
           }
-          if (!(await canRegisterAnotherDevice(db))) {
+          const from = addressKey(env.authSecret, ctx.request?.headers.get(CLIENT_IP_HEADER) ?? ctx.headers?.get(CLIENT_IP_HEADER))
+          if (!(await canRegisterAnotherDevice(db, from))) {
             throw new APIError('TOO_MANY_REQUESTS', { message: 'too many unfinished device registrations; try again later' })
           }
           const clientId = `partnerit_dev_${randomBytes(18).toString('base64url')}`
@@ -243,7 +244,7 @@ function deviceRegistrationPlugin(db: Db, env: Env, provider: OAuthOptions<Scope
               createdAt: now,
               updatedAt: now,
             })
-            await tx.insert(schema.device).values({ clientId, name: ctx.body.name ?? 'partnerit-app', host, account, createdAt: now })
+            await tx.insert(schema.device).values({ clientId, name: ctx.body.name ?? 'partnerit-app', host, account, registeredFrom: from, createdAt: now })
           })
           return ctx.json({ device_id: clientId, redirect_uris: redirectUris })
         },

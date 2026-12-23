@@ -157,6 +157,9 @@ fg_run "${LIM[@]}" npx tsx tests/access-unit.ts
 # Resetting an invitation: the old password, sessions and tokens of the account stop working.
 fg_run "${LIM[@]}" npx tsx tests/invitation-reset-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
+# Unfinished device registrations: the cap per client address and the global one, in a rolled-back transaction.
+fg_run "${LIM[@]}" npx tsx tests/pending-devices-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 E2E_BASE_URL="$B" E2E_PG_CONTAINER="$PG" E2E_ADMIN_TOTP_FILE="$TMP/admin-totp" fg_run "${LIM[@]}" node tests/e2e-manager.mjs
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 

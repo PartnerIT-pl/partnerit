@@ -162,6 +162,13 @@
       "when": 1798012835819,
       "tag": "0022_scope_resource_groups",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798025151755,
+      "tag": "0023_device_registered_from",
+      "breakpoints": true
     }
   ]
 }

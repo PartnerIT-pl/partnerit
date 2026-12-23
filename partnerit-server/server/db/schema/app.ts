@@ -28,6 +28,8 @@ export const device = pgTable(
     /** Host name and account the device reported at registration: untrusted labels (server/lib/device-labels.ts). */
     host: text('host'),
     account: text('account'),
+    /** Keyed hash of the client address that registered the device (see server/lib/devices.ts); only for the per-address cap of unfinished registrations. */
+    registeredFrom: text('registered_from'),
     userId: text('user_id'),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     firstSeenAt: timestamp('first_seen_at'),

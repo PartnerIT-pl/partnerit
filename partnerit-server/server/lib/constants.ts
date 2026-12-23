@@ -26,6 +26,8 @@ export const REFRESH_TOKEN_SECONDS = 90 * 24 * 3600
 /** A registration that never completes a login is removed after this long; at most this many may wait at once. */
 export const PENDING_DEVICE_TTL_SECONDS = 3600
 export const MAX_PENDING_DEVICES = 500
+/** Unfinished registrations one client address may hold; the global cap above is then not reachable from a single address. */
+export const MAX_PENDING_DEVICES_PER_ADDRESS = 20
 
 /** The invitation link of a new or reset account stays valid this long (seconds). */
 export const INVITATION_SECONDS = 72 * 3600
