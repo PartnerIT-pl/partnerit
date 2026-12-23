@@ -1686,19 +1686,23 @@ impl RdpManager {
             Err(f) if !notes.is_empty() => return Err(f.with("notes", json!(notes))),
             Err(f) => return Err(f),
         };
-        let out = match run.output {
-            Some(o) => o,
+        let (out, cut_from) = match run.output {
+            Some(o) => (o.text, o.cut_from),
             None => {
                 notes.push("WARNING: the worker wrote no output file for this job, so the output above is empty for lack of data and not necessarily because the command printed nothing; the result is uncertain. Check the effect another way (a screenshot, or a read-only command) before you repeat the command.".into());
-                String::new()
+                (String::new(), None)
             }
         };
         let red = sh.text("output", &out);
-        let entry = worker::ps_log_entry(&now_text(), who.id8(), &id, &run.exit_code.to_string(), &guard::written(command), &red);
+        let logged = match cut_from {
+            Some(size) => format!("{red}[the output is cut here: it had {size} bytes, of which the first {} were read]\n", worker::OUTPUT_READ_MAX),
+            None => red.clone(),
+        };
+        let entry = worker::ps_log_entry(&now_text(), who.id8(), &id, &run.exit_code.to_string(), &guard::written(command), &logged);
         self.append_ps_log(s, &entry);
-        let total = red.len();
+        let total = cut_from.map_or(red.len(), |size| size as usize);
         let (output, cut) = cut_redacted(red, MAX_OUTPUT_BYTES);
-        if cut {
+        if cut || cut_from.is_some() {
             notes.push(partnerit_tool_common::limits::cut(
                 "output",
                 output.len(),
@@ -1759,9 +1763,14 @@ impl RdpManager {
         s.ctx.note_send();
         let id = worker::new_job_id();
         let run = self.run_job(&s, who, &id, command, timeout, false, Some((tool, label))).await?;
-        let red = partnerit_secrets::redact(run.output.as_deref().unwrap_or("")).text;
+        // What is left would look like the whole answer to the caller, so there is none.
+        if let Some(size) = run.output.as_ref().and_then(|o| o.cut_from) {
+            return Err(Fail::new(code::NOT_AVAILABLE, "output_too_large", format!("The {label} command of {tool} printed {size} bytes; at most {} are read, so its output was not used.", worker::OUTPUT_READ_MAX)).with("session", json!(s.name())));
+        }
+        let output = run.output.map(|o| o.text);
+        let red = partnerit_secrets::redact(output.as_deref().unwrap_or("")).text;
         self.append_ps_log(&s, &worker::ps_log_entry(&now_text(), who.id8(), &id, &run.exit_code.to_string(), &guard::written(command), &red));
-        Ok(LabelledExec { exit_code: run.exit_code, output: run.output })
+        Ok(LabelledExec { exit_code: run.exit_code, output })
     }
 
     fn append_ps_log(&self, s: &RdpSession, entry: &str) {
@@ -1791,10 +1800,18 @@ impl RdpManager {
             if s.share.done_exists(id) {
                 // On Windows the file exists before its content (spike pitfall 14).
                 let seen = Instant::now();
-                let mut text = s.share.done(id).unwrap_or_default();
+                let done = || {
+                    s.share.done(id).map(Option::unwrap_or_default).map_err(|e| {
+                        s.share.finish(id);
+                        Fail::new(code::NOT_AVAILABLE, "drive_failed", format!("The end file of job {id} is not one the worker writes ({e}), so the result of the command is unknown: it may have run. Check its effect another way (a screenshot, or a read-only command) before you repeat it."))
+                            .with("session", json!(s.name()))
+                            .with("job", json!(id))
+                    })
+                };
+                let mut text = done()?;
                 while worker::strip_bom(&text).trim().is_empty() && seen.elapsed() < worker::DONE_CONTENT_WAIT {
                     tokio::time::sleep(Duration::from_millis(100)).await;
-                    text = s.share.done(id).unwrap_or_default();
+                    text = done()?;
                 }
                 s.share.finish(id);
                 let exit_code = worker::parse_done(&text);
@@ -1804,7 +1821,7 @@ impl RdpManager {
                     &s.ctx.context_for(who),
                     &s.name(),
                     "rdp_exec_result",
-                    labelled(json!({"job": id, "exit_code": exit_code, "output_bytes": output.as_ref().map(String::len), "internal": internal})),
+                    labelled(json!({"job": id, "exit_code": exit_code, "output_bytes": output.as_ref().map(|o| o.cut_from.unwrap_or(o.text.len() as u64)), "internal": internal})),
                 );
                 return Ok(JobResult { exit_code, output });
             }
@@ -1831,11 +1848,17 @@ impl RdpManager {
         let mut sh = self.shield(&s, who, "tmux_rdp_log");
         let r = async {
             let _t = self.lease(&s, who, Duration::from_secs(30))?;
-            let raw = std::fs::read(s.share.path(&s.ps_log)).unwrap_or_default();
-            let raw = String::from_utf8_lossy(&raw[raw.len().saturating_sub(4 * MAX_FILE_BYTES)..]).into_owned();
+            // The session can write the log too, so only its end is read.
+            let (raw, more) = worker::read_end(&s.share.path(&s.ps_log), 4 * MAX_FILE_BYTES).unwrap_or_default();
+            let raw = String::from_utf8_lossy(&raw).into_owned();
             let mine = worker::ps_log_of(&raw, who.id8());
             if mine.is_empty() {
-                return Ok(json!({"session": s.name(), "log": s.ps_log, "entries": "", "note": "No entries of this conversation in the PowerShell log."}));
+                let note = if more {
+                    format!("No entries of this conversation in the last {} bytes of the PowerShell log; what is before them was not read.", 4 * MAX_FILE_BYTES)
+                } else {
+                    "No entries of this conversation in the PowerShell log.".to_string()
+                };
+                return Ok(json!({"session": s.name(), "log": s.ps_log, "entries": "", "note": note}));
             }
             let red = sh.text("log", &mine);
             let window = worker::last_lines(&red, lines);
@@ -1852,6 +1875,8 @@ impl RdpManager {
                     "one tool result is limited to 200000 bytes; the end of the requested lines was dropped",
                     "Ask for fewer `lines`, or read the log file in parts with tmux_rdp_read.",
                 ));
+            } else if more && red.lines().count() < lines {
+                v["note"] = json!(format!("Only the last {} bytes of the PowerShell log were read: there may be older entries of this conversation.", 4 * MAX_FILE_BYTES));
             }
             Ok(v)
         }
@@ -1965,7 +1990,7 @@ impl RdpManager {
 
 struct JobResult {
     exit_code: i32,
-    output: Option<String>,
+    output: Option<worker::Output>,
 }
 
 /// The result of [`RdpManager::exec_labelled`].
@@ -1999,7 +2024,8 @@ impl PowerShellExecutor for WorkerExecutor<'_> {
         Box::pin(async move {
             let id = worker::new_job_id();
             match self.mgr.run_job(&self.s, &self.who, &id, script, timeout, true, None).await {
-                Ok(r) => Ok(ExecOutput { exit_code: r.exit_code, stdout: r.output.unwrap_or_default(), server: Some(self.s.server()), ..ExecOutput::default() }),
+                Ok(JobResult { output: Some(worker::Output { cut_from: Some(size), .. }), .. }) => Err(ExecError::Failed(format!("the measurement printed {size} bytes, more than are read"))),
+                Ok(r) => Ok(ExecOutput { exit_code: r.exit_code, stdout: r.output.map(|o| o.text).unwrap_or_default(), server: Some(self.s.server()), ..ExecOutput::default() }),
                 Err(f) if f.code == code::TIMEOUT => Ok(ExecOutput { exit_code: 124, server: Some(self.s.server()), timed_out_after_secs: Some(timeout.as_secs()), ..ExecOutput::default() }),
                 Err(f) => Err(ExecError::Failed(f.message)),
             }

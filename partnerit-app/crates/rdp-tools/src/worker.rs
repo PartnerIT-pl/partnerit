@@ -32,7 +32,7 @@
 //!   test's own steps and script for the stand-in worker of the xrdp container.
 
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -73,6 +73,50 @@ pub const JOB_EPILOGUE: &str = "$global:__airc = if ($?) { 0 } elseif ($LASTEXIT
 /// UTF-8 byte order mark: Windows PowerShell 5.1 reads a `.ps1` without it in the ANSI code page (the original's
 /// incident of 2026-10-15: a non-ASCII letter broke the script).
 pub const BOM: &str = "\u{feff}";
+
+/// The largest generation, heartbeat, end or owner file that is read. Every file of the share can be written by the
+/// session, that is by the server, so none is read whole on trust. The real ones are one line of under 200 bytes.
+const SMALL_FILE_MAX: usize = 4096;
+/// The most of one command's output that is read: 80 times what a tool result shows
+/// ([`crate::manager::MAX_OUTPUT_BYTES`]). The rest matters only for the PowerShell log, which gets the output read here.
+pub const OUTPUT_READ_MAX: usize = 16 * 1024 * 1024;
+
+/// At most `max` bytes from the start of a file, and the file's size when there is more.
+fn read_start(path: &Path, max: usize) -> io::Result<(Vec<u8>, Option<u64>)> {
+    let mut f = fs::File::open(path)?;
+    let mut b = Vec::new();
+    io::Read::by_ref(&mut f).take(max as u64 + 1).read_to_end(&mut b)?;
+    let more = b.len() > max;
+    b.truncate(max);
+    let size = if more { Some(f.metadata()?.len().max(max as u64 + 1)) } else { None };
+    Ok((b, size))
+}
+
+/// At most the last `max` bytes of a file, and whether there is more before them.
+pub fn read_end(path: &Path, max: usize) -> io::Result<(Vec<u8>, bool)> {
+    let mut f = fs::File::open(path)?;
+    let from = f.metadata()?.len().saturating_sub(max as u64);
+    f.seek(io::SeekFrom::Start(from))?;
+    let mut b = Vec::new();
+    f.take(max as u64).read_to_end(&mut b)?;
+    Ok((b, from > 0))
+}
+
+/// One of the worker's one-line files. A larger one is not a file of the worker: an error, never a part of it.
+fn read_small(path: &Path) -> io::Result<String> {
+    match read_start(path, SMALL_FILE_MAX)? {
+        (_, Some(_)) => Err(io::Error::new(io::ErrorKind::FileTooLarge, format!("larger than {SMALL_FILE_MAX} bytes"))),
+        (b, None) => String::from_utf8(b).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+    }
+}
+
+/// What a command printed ([`Share::output`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    pub text: String,
+    /// The size of the whole output file when `text` is only its first [`OUTPUT_READ_MAX`] bytes.
+    pub cut_from: Option<u64>,
+}
 
 /// The worker files of one session's share directory.
 #[derive(Debug, Clone)]
@@ -221,13 +265,13 @@ impl Share {
     /// `worker_alive`: up to four reads 150 ms apart (the worker rewrites the file every second), the generation must
     /// be the current one, and the file must be at most [`WORKER_STALE`] old.
     pub async fn alive(&self) -> WorkerState {
-        let gen = match fs::read_to_string(self.path(GEN_FILE)) {
+        let gen = match read_small(&self.path(GEN_FILE)) {
             Ok(g) => g.trim().to_string(),
             Err(_) => return WorkerState::NotStarted,
         };
         let mut beat = None;
         for i in 0..4 {
-            match fs::read_to_string(self.path(ALIVE_FILE)) {
+            match read_small(&self.path(ALIVE_FILE)) {
                 Err(_) => return WorkerState::NotRunning,
                 Ok(t) => {
                     if let Some(h) = Heartbeat::parse(t.lines().next().unwrap_or_default()) {
@@ -314,8 +358,14 @@ impl Share {
     }
 
     /// `<id>.done` with content, if it is there (see [`DONE_CONTENT_WAIT`] for an empty one).
-    pub fn done(&self, id: &str) -> Option<String> {
-        fs::read_to_string(self.result_file(id, DONE_EXT)).ok()
+    /// An error only when the file is not one the worker writes ([`SMALL_FILE_MAX`]): the exit code is then unknown,
+    /// and must not be read as 0 like an empty file's.
+    pub fn done(&self, id: &str) -> io::Result<Option<String>> {
+        match read_small(&self.result_file(id, DONE_EXT)) {
+            Ok(s) => Ok(Some(s)),
+            Err(e) if e.kind() == io::ErrorKind::FileTooLarge => Err(e),
+            Err(_) => Ok(None),
+        }
     }
 
     pub fn done_exists(&self, id: &str) -> bool {
@@ -324,9 +374,14 @@ impl Share {
 
     /// The output (`<id>.out` without the BOM, CRLF line ends as LF); `None` when there is no output file. Bytes that
     /// are not UTF-8 are replaced. Deliberate difference: the original printed the CRs of `Out-File`; a tool result is
-    /// JSON, where they would show as `\r`.
-    pub fn output(&self, id: &str) -> Option<String> {
-        fs::read(self.result_file(id, OUT_EXT)).ok().map(|b| strip_bom(&String::from_utf8_lossy(&b)).replace("\r\n", "\n"))
+    /// JSON, where they would show as `\r`. At most the first [`OUTPUT_READ_MAX`] bytes, up to a line end where there is
+    /// one, so that a secret is not cut in two; [`Output::cut_from`] says so.
+    pub fn output(&self, id: &str) -> Option<Output> {
+        let (mut b, cut_from) = read_start(&self.result_file(id, OUT_EXT), OUTPUT_READ_MAX).ok()?;
+        if let Some(end) = cut_from.and_then(|_| b.iter().rposition(|&c| c == b'\n')) {
+            b.truncate(end + 1);
+        }
+        Some(Output { text: strip_bom(&String::from_utf8_lossy(&b)).replace("\r\n", "\n"), cut_from })
     }
 
     /// After the result: the claimed script is removed (the worker leaves it).
@@ -336,7 +391,7 @@ impl Share {
 
     /// The owner of a job's files (`x<id>.wl`).
     pub fn owner_of(&self, job: &str) -> Option<String> {
-        fs::read_to_string(self.result_file(job, OWNER_EXT)).ok()
+        read_small(&self.result_file(job, OWNER_EXT)).ok()
     }
 }
 
@@ -573,6 +628,48 @@ mod tests {
                 crate::keys::parse(&k).unwrap();
             }
         }
+    }
+
+    /// A file of `size` bytes that takes no space on the disk (a hole after `start`), as the session can make one.
+    fn huge(path: &Path, start: &str, size: u64) {
+        fs::write(path, start).unwrap();
+        fs::OpenOptions::new().write(true).open(path).unwrap().set_len(size).unwrap();
+    }
+
+    /// The session can write every file of the share. Files of 1 TiB: reading one whole would end the test.
+    #[tokio::test]
+    async fn files_of_any_size_are_read_in_bounds() {
+        const SIZE: u64 = 1 << 40;
+        let dir = tempfile::tempdir().unwrap();
+        let share = Share::new(dir.path());
+        let gen = share.prepare_start(AGENT_FILE, AGENT_PS1.as_bytes()).unwrap();
+        let beat = format!("{} {gen} 77 idle\n", epoch_secs());
+        fs::write(share.path(ALIVE_FILE), &beat).unwrap();
+        assert!(share.alive().await.running());
+        huge(&share.path(ALIVE_FILE), &beat, SIZE);
+        assert_eq!(share.alive().await, WorkerState::NotRunning);
+        fs::write(share.path(ALIVE_FILE), &beat).unwrap();
+        huge(&share.path(GEN_FILE), &format!("{gen}\n"), SIZE);
+        assert!(!share.alive().await.running());
+
+        let id = new_job_id();
+        share.submit(&id, "conv-a", "Get-Date").unwrap();
+        assert_eq!(share.done(&id).unwrap(), None);
+        fs::write(share.result_file(&id, DONE_EXT), "0\r\n").unwrap();
+        assert_eq!(share.done(&id).unwrap().as_deref(), Some("0\r\n"));
+        huge(&share.result_file(&id, DONE_EXT), "0\r\n", SIZE);
+        assert!(share.done(&id).is_err(), "an unknown exit code is not 0");
+        huge(&share.result_file(&id, OWNER_EXT), "conv-a", SIZE);
+        assert_eq!(share.owner_of(&id), None);
+
+        fs::write(share.result_file(&id, OUT_EXT), "\u{feff}one\r\ntwo\r\n").unwrap();
+        assert_eq!(share.output(&id), Some(Output { text: "one\ntwo\n".into(), cut_from: None }));
+        huge(&share.result_file(&id, OUT_EXT), "one\r\ntwo\r\nthree", SIZE);
+        assert_eq!(share.output(&id), Some(Output { text: "one\ntwo\n".into(), cut_from: Some(SIZE) }));
+        huge(&share.path("x.log"), "start", SIZE);
+        let (end, more) = read_end(&share.path("x.log"), 100).unwrap();
+        assert_eq!((end.len(), more), (100, true));
+        assert_eq!(read_end(&share.path(QUEUE_DIR).join("none"), 100).unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     #[tokio::test]
