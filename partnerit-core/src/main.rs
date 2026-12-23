@@ -709,7 +709,7 @@ fn serve_main() -> i32 {
     if let Some(home) = &args.home {
         std::env::set_var("HOME", home);
         // Nor the files the tester's own variables name: only what is under the test's HOME is found (`kube_setup`).
-        for key in ["KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"] {
+        for key in ["KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AZURE_CONFIG_DIR", "CLOUDSDK_CONFIG"] {
             std::env::remove_var(key);
         }
     }

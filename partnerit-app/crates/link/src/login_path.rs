@@ -7,9 +7,10 @@
 //!
 //! **How.** The shell from the account database runs as a non-interactive login shell (`-l -c`) with a minimal clean
 //! environment, so the account's profile files run as they do for an SSH login; it prints `PATH` between two marker
-//! lines, so anything a profile prints (a banner, a message of the day) is ignored. Besides `PATH` only the three names
-//! in [`CLI_FILES`] are read (job-iwj4.4): they say where `kubectl` and `aws` keep their configuration, they are paths and no
-//! secrets, and without them the core would look for clusters in another file than the person's shell. No other
+//! lines, so anything a profile prints (a banner, a message of the day) is ignored. Besides `PATH` only the names
+//! in [`CLI_FILES`] are read (job-iwj4.4, job-vikv): they say where `kubectl`, `aws`, `az` and `gcloud` keep their
+//! configuration, they are paths and no secrets, and without them the core would look for clusters and accounts in another
+//! place than the person's shell. No other
 //! variable of the shell reaches the core, so the shell's own secrets (a token an rc file exports) stay out of it.
 //! The run has a time limit; a shell that fails, prints no path or hangs is killed with its process group and the
 //! caller gets the reason, to log it and use [`fallback_path`].
@@ -33,8 +34,9 @@ const BEGIN: &str = "PARTNERIT-PATH-BEGIN";
 const END: &str = "PARTNERIT-PATH-END";
 const FILES_END: &str = "PARTNERIT-FILES-END";
 
-/// The variables that name the configuration files of `kubectl` and `aws`.
-pub const CLI_FILES: [&str; 3] = ["KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"];
+/// The variables that name the configuration files of `kubectl` and `aws` and the configuration directories of `az` and
+/// `gcloud`.
+pub const CLI_FILES: [&str; 5] = ["KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AZURE_CONFIG_DIR", "CLOUDSDK_CONFIG"];
 
 /// Longest value of one of [`CLI_FILES`].
 const MAX_FILE_VALUE: usize = 4096;
@@ -70,7 +72,8 @@ pub fn from_login_shell(account: &Account) -> Result<LoginEnvironment, String> {
 pub fn read_from(shell: &Path, account: &Account, limit: Duration) -> Result<LoginEnvironment, String> {
     // The path and its end mark come first, so nothing in the other values can cost the core its path.
     let files: String = CLI_FILES.iter().map(|n| format!(" \"${n}\"")).collect();
-    let script = format!("printf '\\n{BEGIN}\\n%s\\n{END}\\n%s\\n%s\\n%s\\n{FILES_END}\\n' \"$PATH\"{files}");
+    let lines = "%s\\n".repeat(CLI_FILES.len());
+    let script = format!("printf '\\n{BEGIN}\\n%s\\n{END}\\n{lines}{FILES_END}\\n' \"$PATH\"{files}");
     let mut cmd = Command::new(shell);
     cmd.arg("-l").arg("-c").arg(&script);
     // A minimal clean environment: what a login sets by itself, nothing of the core's starter. `PATH` is only what a
@@ -224,11 +227,11 @@ mod tests {
     }
 
     #[test]
-    fn the_files_of_kubectl_and_aws_are_read_and_nothing_else() {
+    fn the_files_of_the_cloud_tools_are_read_and_nothing_else() {
         let d = tempfile::tempdir().unwrap();
-        let sh = fake_shell(d.path(), "PATH=/usr/bin\nKUBECONFIG=/home/x/.kube/a:/home/x/.kube/b\nAWS_CONFIG_FILE='/srv/aws config'\nAWS_PROFILE=other\nAWS_SECRET_ACCESS_KEY=fake-not-real\neval \"$3\"");
+        let sh = fake_shell(d.path(), "PATH=/usr/bin\nKUBECONFIG=/home/x/.kube/a:/home/x/.kube/b\nAWS_CONFIG_FILE='/srv/aws config'\nAZURE_CONFIG_DIR=/srv/az\nCLOUDSDK_CONFIG='/srv/google cloud'\nAZURE_CLIENT_SECRET=fake-not-real\nCLOUDSDK_AUTH_ACCESS_TOKEN=fake-not-real\nAWS_PROFILE=other\nAWS_SECRET_ACCESS_KEY=fake-not-real\neval \"$3\"");
         let env = read_from(&sh, &account(d.path()), Duration::from_secs(5)).unwrap();
-        assert_eq!(env.cli_files, [("KUBECONFIG", "/home/x/.kube/a:/home/x/.kube/b".into()), ("AWS_CONFIG_FILE", "/srv/aws config".into())]);
+        assert_eq!(env.cli_files, [("KUBECONFIG", "/home/x/.kube/a:/home/x/.kube/b".into()), ("AWS_CONFIG_FILE", "/srv/aws config".into()), ("AZURE_CONFIG_DIR", "/srv/az".into()), ("CLOUDSDK_CONFIG", "/srv/google cloud".into())]);
         // A value that is no path costs the files, never the search path.
         let sh = fake_shell(d.path(), "PATH=/usr/bin\nKUBECONFIG='/a\n/b'\neval \"$3\"");
         assert_eq!(read_from(&sh, &account(d.path()), Duration::from_secs(5)).unwrap(), LoginEnvironment { path: "/usr/bin".into(), cli_files: vec![] });

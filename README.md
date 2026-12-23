@@ -690,9 +690,9 @@ the files of `KUBECONFIG` and in `~/.kube/config`: the names of contexts, cluste
 servers. It runs `kubectl config view` for it and prints no other field, so no token, key or plugin argument reaches it, and
 it contacts no cluster. A file that did not change is not read again, and without `kubectl` on the core nothing is read.
 Each command is a record in the audit log ("Command run by the core to read a cluster or an account"). Agents get `KUBECONFIG`,
-`AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` as your login shell sets them, so their `kubectl` and `aws` use the same
-files as yours; on Windows these are the account's own variables. `AZURE_CONFIG_DIR` and `CLOUDSDK_CONFIG` are passed on from the core's own environment
-(the login shell is not asked for them).
+`AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`, `AZURE_CONFIG_DIR` and `CLOUDSDK_CONFIG` as your login shell sets them, so
+their `kubectl`, `aws`, `az` and `gcloud` use the same files as yours, and so do the commands and tunnels the core runs itself;
+on Windows these are the account's own variables.
 
 **Clusters in the knowledge base.** An agent that needs a cluster links its context with `kb_add_cluster`. The core then asks
 the cluster who it is (version, the identifier of the namespace `kube-system`, the public certificate, the account's name),
@@ -1437,9 +1437,9 @@ tag pushed by hand, but is left out of releases (`--os linux,linux-arm64,windows
 - An agent CLI installed with nvm or a per-user npm prefix is found only when your login profile (`~/.profile`,
   `~/.bash_profile`, `~/.zprofile`) puts it on `PATH`: the core reads `PATH` from a non-interactive login shell, so a
   line in `~/.bashrc` behind its interactive guard does not count. Override it with `path = "..."` in `core.toml`.
-- `KUBECONFIG`, `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` are read from the same login shell at the start of the core:
-  set them in your login profile, not in `~/.bashrc`, and restart the core after a change. With `path` set in `core.toml` the
-  shell is not run, so they are not read either. `AZURE_CONFIG_DIR` and `CLOUDSDK_CONFIG` are not read from the shell: set them where you start the core.
+- `KUBECONFIG`, `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`, `AZURE_CONFIG_DIR` and `CLOUDSDK_CONFIG` are read from the same
+  login shell at the start of the core: set them in your login profile, not in `~/.bashrc`, and restart the core after a change.
+  With `path` set in `core.toml` the shell is not run, so they are not read either.
 - On a Windows core, install an agent CLI with its official installer or with npm. PartnerIT reads npm's `.cmd`
   launcher (and Pi installer's `pi.cmd`) and starts the program behind it, never through `cmd.exe`, so it refuses a
   batch file of any other shape. Claude Code's installer puts `claude.exe` in `%USERPROFILE%\.local\bin`; add that

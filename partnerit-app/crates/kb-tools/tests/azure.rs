@@ -166,6 +166,11 @@ async fn discovery_reads_the_profile_file_and_never_a_token_cache() {
     assert_eq!(AzureSetup::from_env(env("/srv/az")).profile_file, Some("/srv/az/azureProfile.json".into()));
     assert_eq!(AzureSetup::from_env(env("relative/az")).profile_file, Some("/home/fake/.azure/azureProfile.json".into()));
     assert_eq!(AzureSetup::from_env(|_| None).profile_file, None, "no home, no file");
+    // Every program that is started gets the directory that was read, also in place of a relative one.
+    let given = |s: AzureSetup| s.program.env.into_iter().find(|(k, _)| k == "AZURE_CONFIG_DIR").map(|(_, v)| v);
+    assert_eq!(given(AzureSetup::from_env(env("/srv/az"))), Some("/srv/az".into()));
+    assert_eq!(given(AzureSetup::from_env(env("relative/az"))), Some("/home/fake/.azure".into()));
+    assert_eq!(given(AzureSetup::from_env(|k| (k == "HOME").then(|| "/home/fake".into()))), None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

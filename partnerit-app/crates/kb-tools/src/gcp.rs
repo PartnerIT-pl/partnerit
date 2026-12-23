@@ -65,15 +65,18 @@ pub struct GcpSetup {
 
 impl GcpSetup {
     /// From the environment of the core (`get`). A relative path of `CLOUDSDK_CONFIG` is left out: it means another directory
-    /// in every working directory.
+    /// in every working directory. When the variable is set, every `gcloud` gets the directory that was chosen here, so that
+    /// the commands use the login of the configurations that were read.
     pub fn from_env(get: impl Fn(&str) -> Option<OsString>) -> GcpSetup {
         let var = |k: &str| get(k).filter(|v| !v.is_empty());
         let home = var("HOME").or_else(|| if cfg!(windows) { var("USERPROFILE") } else { None }).map(PathBuf::from);
         let default = if cfg!(windows) { var("APPDATA").map(|a| PathBuf::from(a).join("gcloud")) } else { home.as_ref().map(|h| h.join(".config").join("gcloud")) };
         let dir = var("CLOUDSDK_CONFIG").map(PathBuf::from).filter(|p| p.is_absolute()).or(default);
+        let mut env: Vec<(OsString, OsString)> = gcp_kb::GCLOUD_ENV.iter().map(|(k, v)| (k.into(), v.into())).collect();
+        env.extend(dir.as_ref().filter(|_| var("CLOUDSDK_CONFIG").is_some()).map(|d| ("CLOUDSDK_CONFIG".into(), d.into())));
         GcpSetup {
             // On Windows the CLI is a batch file.
-            program: LocalProgram { program: if cfg!(windows) { "gcloud.cmd".into() } else { "gcloud".into() }, env: gcp_kb::GCLOUD_ENV.iter().map(|(k, v)| (k.into(), v.into())).collect(), directory: home.clone() },
+            program: LocalProgram { program: if cfg!(windows) { "gcloud.cmd".into() } else { "gcloud".into() }, env, directory: home.clone() },
             config_dir: dir,
             active: var("CLOUDSDK_ACTIVE_CONFIG_NAME").and_then(|n| n.into_string().ok()).filter(|n| gcp_kb::configuration_name(n)),
             home,

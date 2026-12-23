@@ -59,14 +59,17 @@ pub struct AzureSetup {
 
 impl AzureSetup {
     /// From the environment of the core (`get`). A relative path of `AZURE_CONFIG_DIR` is left out: it means another directory
-    /// in every working directory.
+    /// in every working directory. When the variable is set, every `az` gets the directory that was chosen here, so that the
+    /// commands use the login of the subscriptions that were read.
     pub fn from_env(get: impl Fn(&str) -> Option<OsString>) -> AzureSetup {
         let var = |k: &str| get(k).filter(|v| !v.is_empty());
         let home = var("HOME").or_else(|| if cfg!(windows) { var("USERPROFILE") } else { None }).map(PathBuf::from);
         let dir = var("AZURE_CONFIG_DIR").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| home.as_ref().map(|h| h.join(".azure")));
+        let mut env: Vec<(OsString, OsString)> = azure_kb::AZURE_ENV.iter().map(|(k, v)| (k.into(), v.into())).collect();
+        env.extend(dir.as_ref().filter(|_| var("AZURE_CONFIG_DIR").is_some()).map(|d| ("AZURE_CONFIG_DIR".into(), d.into())));
         AzureSetup {
             // On Windows the CLI is a batch file.
-            program: LocalProgram { program: if cfg!(windows) { "az.cmd".into() } else { "az".into() }, env: azure_kb::AZURE_ENV.iter().map(|(k, v)| (k.into(), v.into())).collect(), directory: home.clone() },
+            program: LocalProgram { program: if cfg!(windows) { "az.cmd".into() } else { "az".into() }, env, directory: home.clone() },
             profile_file: dir.map(|d| d.join("azureProfile.json")),
             home,
         }

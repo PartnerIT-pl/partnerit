@@ -7,7 +7,7 @@
 //! its terminals, its agent launches and the CLI detection all read, so one place decides for every way a core starts
 //! (the window, `stdio`, the front's `partnerit-core@.service`).
 //!
-//! The same run of the shell gives the configuration files of `kubectl` and `aws` ([`login_path::CLI_FILES`]). With the `path`
+//! The same run of the shell gives the configuration files of `kubectl`, `aws`, `az` and `gcloud` ([`login_path::CLI_FILES`]). With the `path`
 //! setting the shell is not run (it may be the reason for the setting), so the files are then those of the core's own
 //! environment, or the tools' defaults.
 

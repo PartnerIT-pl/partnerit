@@ -158,6 +158,11 @@ async fn discovery_reads_four_keys_of_the_configurations_and_never_a_credential_
     assert_eq!(GcpSetup::from_env(env("/srv/gcloud")).config_dir, Some("/srv/gcloud".into()));
     assert_eq!(GcpSetup::from_env(env("relative/gcloud")).config_dir, Some("/home/fake/.config/gcloud".into()));
     assert_eq!(GcpSetup::from_env(|_| None).config_dir, None, "no home, no directory");
+    // Every program that is started gets the directory that was read, also in place of a relative one.
+    let given = |s: GcpSetup| s.program.env.into_iter().find(|(k, _)| k == "CLOUDSDK_CONFIG").map(|(_, v)| v);
+    assert_eq!(given(GcpSetup::from_env(env("/srv/gcloud"))), Some("/srv/gcloud".into()));
+    assert_eq!(given(GcpSetup::from_env(env("relative/gcloud"))), Some("/home/fake/.config/gcloud".into()));
+    assert_eq!(given(GcpSetup::from_env(|k| (k == "HOME").then(|| "/home/fake".into()))), None);
     let named = GcpSetup::from_env(|k| (k == "CLOUDSDK_ACTIVE_CONFIG_NAME").then(|| "work".into()).or_else(|| (k == "HOME").then(|| "/home/fake".into())));
     assert_eq!(named.active.as_deref(), Some("work"));
 }
