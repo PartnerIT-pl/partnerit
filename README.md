@@ -1449,7 +1449,8 @@ tag pushed by hand, but is left out of releases (`--os linux,linux-arm64,windows
   line in `~/.bashrc` behind its interactive guard does not count. Override it with `path = "..."` in `core.toml`.
 - `KUBECONFIG`, `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`, `AZURE_CONFIG_DIR` and `CLOUDSDK_CONFIG` are read from the same
   login shell at the start of the core: set them in your login profile, not in `~/.bashrc`, and restart the core after a change.
-  With `path` set in `core.toml` the shell is not run, so they are not read either.
+  With `path` set in `core.toml` the shell is not run, so they are not read either. A core you start yourself with one of them
+  in its own environment (a unit file's `Environment=`) keeps that value, and its log says when the login shell has another.
 - On a Windows core, install an agent CLI with its official installer or with npm. PartnerIT reads npm's `.cmd`
   launcher (and Pi installer's `pi.cmd`) and starts the program behind it, never through `cmd.exe`, so it refuses a
   batch file of any other shape. Claude Code's installer puts `claude.exe` in `%USERPROFILE%\.local\bin`; add that
