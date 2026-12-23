@@ -432,12 +432,8 @@ impl Controller {
     /// of the core that did; else the last core tried and the reason.
     async fn sign_in_by_delegation(&self, target: &Arc<CoreLink>, mark: LinkMark) -> Result<String, (Option<String>, PageError)> {
         let target_end = target.link_end().map_err(|e| (None, e))?;
-        let taken: Vec<String> = lock(&self.inner)
-            .auth
-            .iter()
-            .filter(|(core, status)| core.as_str() != target.core_id() && sso::signed_in(status))
-            .filter_map(|(_, status)| status["device_id"].as_str().map(str::to_string))
-            .collect();
+        let auth = lock(&self.inner).auth.clone();
+        let taken = devices_in_use(&auth, target.core_id(), |core| self.links.get(core).is_some_and(|l| l.is_linked()));
         let mut last = (None, PageError::new("sso_no_signed_in_core"));
         for source in self.delegation_sources(target.core_id()) {
             let id = source.core_id().to_string();
@@ -1168,9 +1164,26 @@ pub async fn server_url_set(controller: State<'_, Arc<Controller>>, url: String)
     controller.inner().clone().set_server_url(&url).await
 }
 
+/// The devices of the signed-in cores other than `target`, by their last login status. Only of cores
+/// that are linked: nothing renews the status of another one, and it can be an earlier list entry of `target` itself.
+fn devices_in_use(auth: &BTreeMap<String, Value>, target: &str, linked: impl Fn(&str) -> bool) -> Vec<String> {
+    auth.iter()
+        .filter(|(core, status)| core.as_str() != target && sso::signed_in(status) && linked(core))
+        .filter_map(|(_, status)| status["device_id"].as_str().map(str::to_string))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_core_that_is_no_longer_linked_keeps_no_device_from_another() {
+        let status = |device: &str| json!({ "mode": "server", "state": "valid", "owner": "u-1", "device_id": device });
+        let auth: BTreeMap<String, Value> = [("a", "dev-a"), ("b", "dev-b"), ("old", "dev-old")].map(|(c, d)| (c.to_string(), status(d))).into();
+        assert!(auth.values().all(sso::signed_in), "the statuses of this test");
+        assert_eq!(devices_in_use(&auth, "a", |core| core != "old"), ["dev-b"]);
+    }
 
     #[test]
     fn the_change_sent_to_the_core_names_the_mode_and_the_token_place() {
