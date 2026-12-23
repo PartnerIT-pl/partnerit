@@ -28,6 +28,7 @@
 //! (`C:\Windows\System32\OpenSSH\ssh.exe`, `ssh.EXE`, `& 'C:\Program Files\…\ssh.exe'` all run `ssh`). What it
 //! covers and what it deliberately does not is described in [`windows`].
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use crate::reading::{scan, substitution_spans};
@@ -146,12 +147,28 @@ pub fn detect_in(line: &str, dialect: Dialect, matcher: &Matcher<'_>) -> Detecti
 /// run them (`git bisect run`, `parallel`, `awk`), and the text behind a quote or a `${` that has no end. The terminal may already be inside a string
 /// that this quote ends.
 pub(crate) fn detect_risks(line: &str, dialect: Dialect, matcher: &Matcher<'_>) -> bool {
+    read_risks(line, dialect, &RefCell::default(), matcher).unread
+}
+
+/// What [`read_risks`] could not judge.
+pub(crate) struct Unjudged {
+    /// See [`detect_risks`].
+    pub unread: bool,
+    /// A shell in the line takes its commands from the standard input.
+    pub reads_input: bool,
+}
+
+/// [`detect_risks`] for the programs that hand their standard input to a command elsewhere (`kubectl exec -i`, `ssh`): `input`
+/// holds, while `matcher` judges a command, the text that the line writes to its standard input, when it tells it.
+pub(crate) fn read_risks<'a>(line: &str, dialect: Dialect, input: &'a RefCell<Option<String>>, matcher: &'a Matcher<'a>) -> Unjudged {
     let mut ctx = Ctx::new(matcher, dialect == Dialect::Windows, line.len());
     ctx.risks = true;
+    ctx.input = Some(input);
     ctx.scan_text(line, &mut BTreeMap::new(), 0);
     // Behind a wrapper with an option that is not known the command is not known either. (In a Windows line the same names have
     // parameters of PowerShell: `start -FilePath x`.)
-    ctx.unseen.iter().any(|u| matches!(u, Unseen::TooDeep | Unseen::Unclosed | Unseen::EncodedCommand) || (dialect == Dialect::Posix && matches!(u, Unseen::UnrecognisedOptions(_))))
+    let unread = ctx.unseen.iter().any(|u| matches!(u, Unseen::TooDeep | Unseen::Unclosed | Unseen::EncodedCommand) || (dialect == Dialect::Posix && matches!(u, Unseen::UnrecognisedOptions(_))));
+    Unjudged { unread, reads_input: ctx.reads_input || ctx.unseen.contains(&Unseen::ShellReadsStdin) }
 }
 
 /// Offers the simple command `words` (without its redirections and leading assignments) to `matcher` as [`detect_in`]
@@ -189,13 +206,17 @@ struct Ctx<'a> {
     risks: bool,
     /// The literal text that the command before the pipe writes (only for [`detect_risks`]).
     piped: Option<String>,
+    /// A shell runs without a script and without a pipe before it: it reads what the line gets.
+    reads_input: bool,
+    /// Where [`Ctx::offer`] shows it to the matcher.
+    input: Option<&'a RefCell<Option<String>>>,
     /// What is left of [`WORK_PER_CHARACTER`].
     work: usize,
 }
 
 impl<'a> Ctx<'a> {
     fn new(matcher: &'a Matcher<'a>, windows: bool, length: usize) -> Ctx<'a> {
-        Ctx { matcher, runs: Vec::new(), unseen: Vec::new(), windows, nested: None, risks: false, piped: None, work: length.saturating_mul(WORK_PER_CHARACTER).saturating_add(WORK_AT_LEAST) }
+        Ctx { matcher, runs: Vec::new(), unseen: Vec::new(), windows, nested: None, risks: false, piped: None, reads_input: false, input: None, work: length.saturating_mul(WORK_PER_CHARACTER).saturating_add(WORK_AT_LEAST) }
     }
 
     /// Takes `amount` of the work that is left; `false` when there is not enough.
@@ -412,6 +433,14 @@ impl Ctx<'_> {
         }
     }
 
+    /// The matcher's answer for the simple command `words`.
+    fn offer(&self, words: &[&str]) -> Option<String> {
+        if let Some(input) = self.input {
+            input.borrow_mut().clone_from(&self.piped);
+        }
+        (self.matcher)(words)
+    }
+
     fn scan_posix(&mut self, text: &str, vars: &mut BTreeMap<String, String>, depth: usize) {
         if depth > MAX_DEPTH {
             self.unseen.push(Unseen::TooDeep);
@@ -590,11 +619,11 @@ impl Ctx<'_> {
                 // The matcher gets the Windows name (`ssh`, not `C:\…\SSH.EXE`), so its labels stay the plain names.
                 plain[0] = base;
             }
-            if let Some(label) = (self.matcher)(&plain) {
+            if let Some(label) = self.offer(&plain) {
                 self.runs.push(label);
                 return;
             }
-            if let Some(label) = self.resolved(&words, base, scope).and_then(|words| (self.matcher)(&words.iter().map(String::as_str).collect::<Vec<_>>())) {
+            if let Some(label) = self.resolved(&words, base, scope).and_then(|words| self.offer(&words.iter().map(String::as_str).collect::<Vec<_>>())) {
                 self.runs.push(label);
                 return;
             }
@@ -953,6 +982,7 @@ impl Ctx<'_> {
                 self.scan_text(&text, &mut scope.clone(), depth + 1);
             }
         }
+        self.reads_input = true;
         // Otherwise: a heredoc (its body is code, the scanner keeps it) or an interactive shell.
     }
 }

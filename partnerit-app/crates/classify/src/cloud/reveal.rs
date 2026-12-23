@@ -107,7 +107,7 @@ fn kubectl(words: &[&str]) -> Option<Reveal> {
     let mut shorts = KUBECTL_SHORTS.to_vec();
     shorts.push(('L', "label-columns", true));
     let p = Parsed::new(words, &values, &shorts);
-    if p.on("help") {
+    if p.help() {
         return None;
     }
     let at = usize::from(p.word(0) == Some("adm"));
@@ -169,7 +169,7 @@ fn kubectl(words: &[&str]) -> Option<Reveal> {
 
 fn helm(words: &[&str]) -> Option<Found> {
     let p = Parsed::new(words, &HELM_VALUES, &[('n', "namespace", true), ('o', "output", true), ('h', "help", false), ('a', "all", false)]);
-    (p.word(0) == Some("get") && matches!(p.word(1), Some("values" | "all")) && !p.on("help"))
+    (p.word(0) == Some("get") && matches!(p.word(1), Some("values" | "all")) && !p.help())
         .then_some(Found { kind: SecretKind::Stored, form: Form::Values { named: false } })
 }
 
@@ -215,7 +215,7 @@ const AWS_BARE: [(&str, &[&str]); 5] = [
 fn aws(words: &[&str]) -> Option<Found> {
     let p = Parsed::new(words, &AWS_VALUES, &[]);
     let (service, operation) = (p.word(0)?, p.word(1)?);
-    if p.on("help") || p.positional.iter().any(|(_, w)| *w == "help") || p.option("generate-cli-skeleton").is_some() || p.value("output") == Some("off") {
+    if p.help() || service == "help" || operation == "help" || (p.positional.len() == 3 && p.word(2) == Some("help")) || p.option("generate-cli-skeleton").is_some() || p.value("output") == Some("off") {
         return None;
     }
     if AWS_BARE.iter().any(|(s, ops)| *s == service && ops.contains(&operation)) {
@@ -259,7 +259,7 @@ fn az(words: &[&str]) -> Option<Found> {
     let values = ["name", "resource-group", "subscription", "ids", "output", "query", "file", "resource", "account-name", "vault-name", "tenant"];
     let shorts = [('n', "name", true), ('g', "resource-group", true), ('o', "output", true), ('h', "help", false), ('f', "file", true), ('s', "subscription", true), ('t', "tenant", true)];
     let p = Parsed::new(words, &values, &shorts);
-    if p.on("help") || p.value("output") == Some("none") {
+    if p.help() || p.value("output") == Some("none") {
         return None;
     }
     // The command stands before its options, and not every option is known here.
@@ -287,7 +287,7 @@ fn az(words: &[&str]) -> Option<Found> {
 fn gcloud(words: &[&str]) -> Option<Found> {
     let values = ["project", "account", "configuration", "format", "verbosity", "impersonate-service-account", "filter", "secret", "out-file", "location", "audiences", "instance"];
     let p = Parsed::new(words, &values, &[('h', "help", false), ('q', "quiet", false)]);
-    if p.on("help") {
+    if p.help() {
         return None;
     }
     let mut path: Vec<&str> = p.positional.iter().map(|(_, w)| *w).collect();

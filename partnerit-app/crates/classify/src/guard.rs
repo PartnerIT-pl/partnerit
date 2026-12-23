@@ -16,7 +16,7 @@
 use partnerit_patterns::ps_lex::typed_lines;
 use partnerit_patterns::{gui, posix, powershell, RuleId};
 
-use crate::cloud::cloud_risks;
+use crate::cloud::{cloud_risks, cloud_risks_read};
 use crate::detect::{detect_risks, Dialect};
 use crate::indirect::indirect_risks;
 use crate::posix::{classify_line, PosixRisk, READ_ONLY};
@@ -270,7 +270,11 @@ fn with_ports_own(mut risks: Vec<PosixRisk>, text: &str, dialect: Dialect) -> Ve
     if dialect == Dialect::Windows {
         crate::windows_local::add_windows_risks(&mut risks, text);
     }
-    risks.extend(cloud_risks(text, dialect).into_iter().map(PosixRisk::Cloud));
+    let (cloud, unread) = cloud_risks_read(text, dialect);
+    risks.extend(cloud.into_iter().map(PosixRisk::Cloud));
+    if unread && !risks.contains(&PosixRisk::Unread) {
+        risks.push(PosixRisk::Unread);
+    }
     risks
 }
 

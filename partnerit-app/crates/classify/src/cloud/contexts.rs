@@ -144,7 +144,7 @@ fn read(words: &[&str], line: &str, chosen: &mut Chosen, doubt: bool) -> Option<
     };
     if matches!(base, "kubectx" | "kubens") {
         let switches = words.get(1).is_some_and(|w| !w.starts_with('-') || *w == "-");
-        command(words, line, chosen, 0);
+        command(words, line, None, chosen, 0);
         return switches.then(|| plain(if doubt { Choice::Unclear } else { Choice::Switches }, CloudTool::Kubectl));
     }
     let (tool, args) = tool_and_args(words).filter(|(t, _)| matches!(t, CloudTool::Kubectl | CloudTool::Helm))?;
@@ -152,12 +152,14 @@ fn read(words: &[&str], line: &str, chosen: &mut Chosen, doubt: bool) -> Option<
     if args.len() + 1 != words.len() || base.contains('.') && !base.to_ascii_lowercase().ends_with(".exe") {
         return None;
     }
-    let before = chosen.context.clone();
-    let risk = command(words, line, chosen, 0).map(trim_objects);
     let helm = tool == CloudTool::Helm;
     let helm_shorts = [('n', "namespace", true), ('f', "values", true), ('l', "labels", true), ('o', "output", true), ('i', "install", false), ('h', "help", false)];
     let p = if helm { Parsed::new(args, &HELM_VALUES, &helm_shorts) } else { Parsed::new(args, &KUBECTL_VALUES, &KUBECTL_SHORTS) };
     let option = p.value(if helm { "kube-context" } else { "context" });
+    // (The namespace that the command itself chooses counts, the context does not: it is what the command names.)
+    let before = chosen.of(p.value("kubeconfig")).context.clone();
+    let risk = command(words, line, None, chosen, 0).map(trim_objects);
+    let chosen = chosen.of(p.value("kubeconfig"));
     let context = option.map(String::from).or_else(|| helm.then(|| env_value(line, "HELM_KUBECONTEXT")).flatten()).or(before);
     let kubeconfig = p.value("kubeconfig").map(String::from).or_else(|| env_value(line, "KUBECONFIG"));
     let other_server = ["cluster", "server", "kube-apiserver"].iter().any(|o| p.option(o).is_some());

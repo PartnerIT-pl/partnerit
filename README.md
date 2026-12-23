@@ -670,7 +670,7 @@ kubectl`, `minikube kubectl`), `helm`, `aws` and `eksctl`. Reading, dry runs and
 | `kubectl` | `delete`, `drain`, `scale --replicas=0`, `replace --force`, `apply --prune` and `--force`, `rollout undo`, a `patch` that removes finalizers or sets 0 replicas, a `NoExecute` taint, `debug --replace`; `exec`, `debug` and `run` when the command inside would be held in a shell |
 | `helm` | `uninstall`, `rollback`, `upgrade` with `--force` (`--force-replace`), or with `--reset-values` and no values file |
 | `aws` | operations that start with `delete`, `terminate`, `deregister`, `remove`, `purge`, `stop`, `reboot` or `disable` (not tags, a processed queue message, a change set, or your own query or session); `s3 rb`, `s3 rm --recursive`, `s3 sync --delete`; single ones such as `kms schedule-key-deletion`; switching off deletion protection, backups, versioning or logs; opening a bucket, a snapshot, a database or a security group to everyone; scaling to 0 |
-| `eksctl`, `az`, `gcloud`, `gsutil` | only the plainly destructive ones: `delete`, `purge`, stopping a machine, recursive removal from storage |
+| `eksctl`, `az`, `gcloud`, `gsutil` | only the plainly destructive ones: `delete`, `purge`, stopping a machine, removal of more than single objects from storage (recursive, with a wildcard, `rsync` that deletes); `gcloud compute ssh`, `az vm run-command` and `aws ssm send-command` when the command inside would be held in a shell |
 
 These commands are not measured: PartnerIT runs nothing against your cluster or account for a hold. The hold shows the
 objects the command names and its context, namespace, profile or region, or says that it names none and so uses the
