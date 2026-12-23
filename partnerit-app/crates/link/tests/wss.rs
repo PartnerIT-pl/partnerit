@@ -201,10 +201,10 @@ async fn a_signature_made_for_another_tls_connection_is_refused() {
     let second = wss::open(tcp(&core).await, &target(), Trust::Pinned(&pinned)).await.unwrap();
     assert_ne!(first.binding, second.binding);
     // The window's handshake on the first connection, signed over the second connection's exporter value.
-    let e = connect_stream(first.stream, &hello(&key), &second.binding, LIMIT, Options::default()).await.unwrap_err();
+    let e = connect_stream(first.stream, &hello(&key), Meant::Over(Transport::Wss), &second.binding, LIMIT, Options::default()).await.unwrap_err();
     assert_eq!(e.code(), "bad_signature", "{e}");
     // The same key over the second connection, with its own value, links.
-    connect_stream(second.stream, &hello(&key), &second.binding, LIMIT, Options::default()).await.expect("linked");
+    connect_stream(second.stream, &hello(&key), Meant::Over(Transport::Wss), &second.binding, LIMIT, Options::default()).await.expect("linked");
 }
 
 #[tokio::test]

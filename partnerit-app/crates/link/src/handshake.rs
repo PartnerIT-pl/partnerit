@@ -14,6 +14,7 @@ use crate::window::{Questions, WindowEnd};
 use partnerit_credentials::Secret;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::io;
@@ -117,6 +118,13 @@ pub const WINDOW_TIME_LIMIT: Duration = Duration::from_secs(30);
 /// transport's binding value, each preceded by its length (u32 little-endian). The public key is included so a
 /// signature names the key it was made for; the context keeps the signature from meaning anything outside this step.
 const PROOF_CONTEXT: &[u8] = b"PartnerIT link: window key proof\0";
+/// The context of a signature that names what it is meant for ([`Meant`]).
+const MEANT_CONTEXT: &[u8] = b"PartnerIT link: window key proof for one use\0";
+/// The last bytes of the nonce of a core that knows [`Meant`]; the other 24 are random. An addition within protocol 1
+/// that nobody between the ends can take away: a window that finds the mark signs only the new message, and the mark is
+/// part of the nonce, so a challenge without it (or with it, from a core that has none) is another nonce, whose
+/// signature the core refuses. A window that does not know the mark signs the old message, which a core still accepts.
+const MEANT_MARK: [u8; 8] = *b"meantfor";
 /// How long a refusal may take to write before the connection is dropped without it.
 const REFUSAL_WRITE_LIMIT: Duration = Duration::from_secs(1);
 const MAX_LABEL: usize = 128;
@@ -590,13 +598,66 @@ fn refusal_of(payload: &[u8]) -> Option<HandshakeError> {
 }
 
 fn proof_message(key: &WindowKey, nonce: &[u8; 32], instance: &str, binding: &[u8]) -> Vec<u8> {
-    let mut m = Vec::with_capacity(PROOF_CONTEXT.len() + 16 + 64 + instance.len() + binding.len());
-    m.extend_from_slice(PROOF_CONTEXT);
-    for part in [key.as_bytes().as_slice(), nonce.as_slice(), instance.as_bytes(), binding] {
+    parts(PROOF_CONTEXT, &[key.as_bytes().as_slice(), nonce.as_slice(), instance.as_bytes(), binding])
+}
+
+/// [`proof_message`] for one use ([`Meant::text`]).
+fn meant_message(key: &WindowKey, nonce: &[u8; 32], instance: &str, binding: &[u8], meant: &str) -> Vec<u8> {
+    parts(MEANT_CONTEXT, &[key.as_bytes().as_slice(), nonce.as_slice(), instance.as_bytes(), binding, meant.as_bytes()])
+}
+
+fn parts(context: &[u8], parts: &[&[u8]]) -> Vec<u8> {
+    let mut m = Vec::with_capacity(context.len() + parts.iter().map(|p| p.len() + 4).sum::<usize>());
+    m.extend_from_slice(context);
+    for part in parts {
         m.extend_from_slice(&(part.len() as u32).to_le_bytes());
         m.extend_from_slice(part);
     }
     m
+}
+
+/// What the window's signature is meant for, as the window itself knows it: the transport it opened, and on WSS behind
+/// a TLS-terminating proxy, where no binding value ties the signature to the connection, the core's authority. The core
+/// knows the same from its own side, so a signature the window made for one core opens no link to another one over WSS,
+/// also when the first core passed on the other one's challenge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Meant<'a> {
+    /// A stream the caller opened itself and does not name ([`connect`], [`pair`]: the RDP link channel). A core never
+    /// accepts it over WSS.
+    Unstated,
+    /// Over this transport. On WSS: a connection with a binding value.
+    Over(Transport),
+    /// WSS behind a proxy, to the core whose authority (DER) the window pinned.
+    Proxied(&'a [u8]),
+    /// WSS behind a proxy, to pair: no authority is pinned yet. A core accepts it only from a window that asks to pair,
+    /// and links that window only after the proof of the code.
+    ProxiedPairing,
+}
+
+impl Meant<'_> {
+    /// The text the signature covers.
+    fn text(&self) -> String {
+        match self {
+            Meant::Unstated => String::new(),
+            Meant::Over(t) => t.as_str().to_string(),
+            Meant::Proxied(authority) => format!("wss authority={}", key::encode(&<[u8; 32]>::from(Sha256::digest(authority)))),
+            Meant::ProxiedPairing => "wss pairing".to_string(),
+        }
+    }
+}
+
+/// Whether `signature` is the window key's over this challenge for a link of this kind: the message that names its use,
+/// or the message of a window that does not know the mark of the nonce (before v0.3.0).
+fn signature_checks(key: &WindowKey, nonce: &[u8; 32], instance: &str, incoming: &Incoming, transport: Transport, pairing: bool, signature: &[u8; 64]) -> bool {
+    let uses: Vec<Meant<'_>> = match transport {
+        Transport::Wss if !incoming.binding.is_empty() => vec![Meant::Over(Transport::Wss)],
+        Transport::Wss if pairing => vec![Meant::ProxiedPairing],
+        Transport::Wss => vec![Meant::Proxied(incoming.authority.as_deref().unwrap_or_default())],
+        // Whoever holds one of these streams runs as the core's account already.
+        t => vec![Meant::Over(t), Meant::Unstated],
+    };
+    uses.iter().any(|m| key.verify(&meant_message(key, nonce, instance, &incoming.binding, &m.text()), signature))
+        || key.verify(&proof_message(key, nonce, instance, &incoming.binding), signature)
 }
 
 fn label_ok(s: &str) -> bool {
@@ -1065,7 +1126,8 @@ impl Acceptor {
             None => None,
         };
 
-        let nonce = key::random32().map_err(|_| io_error(io::Error::other("the system random generator failed")))?;
+        let mut nonce = key::random32().map_err(|_| io_error(io::Error::other("the system random generator failed")))?;
+        nonce[32 - MEANT_MARK.len()..].copy_from_slice(&MEANT_MARK);
         let challenge = ChallengeMsg { kind: "challenge".into(), nonce: key::encode(&nonce), instance: self.config.instance.clone() };
         write_message(write, &challenge).await?;
 
@@ -1075,7 +1137,7 @@ impl Acceptor {
             return Err(HandshakeError::Malformed("expected the proof"));
         }
         let signature: [u8; 64] = key::decode(&p.signature).ok_or(HandshakeError::BadSignature)?;
-        if !key.verify(&proof_message(&key, &nonce, &self.config.instance, &incoming.binding), &signature) {
+        if !signature_checks(&key, &nonce, &self.config.instance, incoming, transport, window_nonce.is_some(), &signature) {
             return Err(HandshakeError::BadSignature);
         }
         let zstd = h.compression.iter().any(|c| c == "zstd");
@@ -1282,12 +1344,12 @@ pub struct Welcomed {
 /// Runs the window's side of the handshake on a stream and leaves the stream at the link's first frame. `binding` is
 /// the transport's binding value (the TLS exporter on WSS, empty elsewhere). A window that is the accepting side (a
 /// local link) writes its [`state_transport`] first.
-pub async fn window_handshake<R, W>(read: &mut R, write: &mut W, hello: &WindowHello<'_>, binding: &[u8], time_limit: Duration) -> Result<Welcomed, HandshakeError>
+pub async fn window_handshake<R, W>(read: &mut R, write: &mut W, hello: &WindowHello<'_>, meant: Meant<'_>, binding: &[u8], time_limit: Duration) -> Result<Welcomed, HandshakeError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    match timeout(time_limit, window_steps(read, write, hello, None, binding, false)).await {
+    match timeout(time_limit, window_steps(read, write, hello, None, meant, binding, false)).await {
         Ok(r) => r,
         Err(_) => Err(HandshakeError::Timeout),
     }
@@ -1297,19 +1359,19 @@ where
 /// window's key yet, the window proves `code` and the core proves it back before its welcome. A core that already
 /// accepts the key welcomes the window without spending the code ([`Welcomed::paired`] is false). `time_limit` must
 /// allow for a confirmation in an attached window ([`crate::pairing::PAIRING_TIME_LIMIT`]).
-pub async fn window_pairing_handshake<R, W>(read: &mut R, write: &mut W, hello: &WindowHello<'_>, code: &PairingCode, binding: &[u8], time_limit: Duration) -> Result<Welcomed, HandshakeError>
+pub async fn window_pairing_handshake<R, W>(read: &mut R, write: &mut W, hello: &WindowHello<'_>, code: &PairingCode, meant: Meant<'_>, binding: &[u8], time_limit: Duration) -> Result<Welcomed, HandshakeError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    match timeout(time_limit, window_steps(read, write, hello, Some(code), binding, false)).await {
+    match timeout(time_limit, window_steps(read, write, hello, Some(code), meant, binding, false)).await {
         Ok(r) => r,
         Err(_) => Err(HandshakeError::Timeout),
     }
 }
 
 /// `zstd`: offer compression (only a handshake that opens the link's end offers it).
-async fn window_steps<R, W>(read: &mut R, write: &mut W, hello: &WindowHello<'_>, code: Option<&PairingCode>, binding: &[u8], zstd: bool) -> Result<Welcomed, HandshakeError>
+async fn window_steps<R, W>(read: &mut R, write: &mut W, hello: &WindowHello<'_>, code: Option<&PairingCode>, meant: Meant<'_>, binding: &[u8], zstd: bool) -> Result<Welcomed, HandshakeError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -1341,7 +1403,9 @@ where
         return Err(HandshakeError::Malformed("expected the challenge"));
     }
     let nonce: [u8; 32] = key::decode(&c.nonce).ok_or(HandshakeError::Malformed("the nonce is not 32 bytes"))?;
-    let signature = hello.key.sign(&proof_message(&key, &nonce, &c.instance, binding));
+    // A core without the mark (before v0.3.0) checks the message without the use.
+    let signed = if nonce.ends_with(&MEANT_MARK) { meant_message(&key, &nonce, &c.instance, binding, &meant.text()) } else { proof_message(&key, &nonce, &c.instance, binding) };
+    let signature = hello.key.sign(&signed);
     let pairing = match (code, &window_nonce) {
         (Some(code), Some(window_nonce)) => Some((code, ProofInput { key: &key, core_nonce: &nonce, window_nonce, instance: &c.instance, binding })),
         _ => None,
@@ -1409,13 +1473,23 @@ where
     })
 }
 
-/// Runs the window's side of the handshake and opens the link.
-pub async fn connect<R, W>(mut read: R, mut write: W, hello: &WindowHello<'_>, binding: &[u8], time_limit: Duration, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError>
+/// Runs the window's side of the handshake and opens the link, on a stream the caller opened itself and does not name
+/// ([`Meant::Unstated`]).
+pub async fn connect<R, W>(read: R, write: W, hello: &WindowHello<'_>, binding: &[u8], time_limit: Duration, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError>
 where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let welcomed = match timeout(time_limit, window_steps(&mut read, &mut write, hello, None, binding, opts.compression)).await {
+    connect_meant(read, write, hello, Meant::Unstated, binding, time_limit, opts).await
+}
+
+/// [`connect`] with what the window's signature is meant for.
+pub async fn connect_meant<R, W>(mut read: R, mut write: W, hello: &WindowHello<'_>, meant: Meant<'_>, binding: &[u8], time_limit: Duration, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let welcomed = match timeout(time_limit, window_steps(&mut read, &mut write, hello, None, meant, binding, opts.compression)).await {
         Ok(r) => r?,
         Err(_) => return Err(HandshakeError::Timeout),
     };
@@ -1423,22 +1497,33 @@ where
     Ok((welcomed, end, questions))
 }
 
-/// [`connect`] over one byte stream.
-pub async fn connect_stream<S>(stream: S, hello: &WindowHello<'_>, binding: &[u8], time_limit: Duration, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError>
+/// [`connect_meant`] over one byte stream.
+pub async fn connect_stream<S>(stream: S, hello: &WindowHello<'_>, meant: Meant<'_>, binding: &[u8], time_limit: Duration, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError>
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
     let (r, w) = tokio::io::split(stream);
-    connect(r, w, hello, binding, time_limit, opts).await
+    connect_meant(r, w, hello, meant, binding, time_limit, opts).await
 }
 
-/// Runs the window's side of a pairing handshake ([`window_pairing_handshake`]) and opens the link.
-pub async fn pair<R, W>(mut read: R, mut write: W, hello: &WindowHello<'_>, code: &PairingCode, binding: &[u8], time_limit: Duration, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError>
+/// Runs the window's side of a pairing handshake ([`window_pairing_handshake`]) and opens the link, on a stream the
+/// caller opened itself and does not name ([`Meant::Unstated`]).
+pub async fn pair<R, W>(read: R, write: W, hello: &WindowHello<'_>, code: &PairingCode, binding: &[u8], time_limit: Duration, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError>
 where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let welcomed = match timeout(time_limit, window_steps(&mut read, &mut write, hello, Some(code), binding, opts.compression)).await {
+    pair_meant(read, write, hello, code, Meant::Unstated, binding, time_limit, opts).await
+}
+
+/// [`pair`] with what the window's signature is meant for.
+#[allow(clippy::too_many_arguments)]
+pub async fn pair_meant<R, W>(mut read: R, mut write: W, hello: &WindowHello<'_>, code: &PairingCode, meant: Meant<'_>, binding: &[u8], time_limit: Duration, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let welcomed = match timeout(time_limit, window_steps(&mut read, &mut write, hello, Some(code), meant, binding, opts.compression)).await {
         Ok(r) => r?,
         Err(_) => return Err(HandshakeError::Timeout),
     };
@@ -1446,13 +1531,13 @@ where
     Ok((welcomed, end, questions))
 }
 
-/// [`pair`] over one byte stream.
-pub async fn pair_stream<S>(stream: S, hello: &WindowHello<'_>, code: &PairingCode, binding: &[u8], time_limit: Duration, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError>
+/// [`pair_meant`] over one byte stream.
+pub async fn pair_stream<S>(stream: S, hello: &WindowHello<'_>, code: &PairingCode, meant: Meant<'_>, binding: &[u8], time_limit: Duration, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError>
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
     let (r, w) = tokio::io::split(stream);
-    pair(r, w, hello, code, binding, time_limit, opts).await
+    pair_meant(r, w, hello, code, meant, binding, time_limit, opts).await
 }
 
 #[cfg(test)]

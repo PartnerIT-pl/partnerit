@@ -11,8 +11,9 @@
 //! ([`EXPORTER_LABEL`]), so a window key's signature or a pairing proof made for one TLS connection opens no other,
 //! and a man in the middle, who holds two TLS connections with two exporter values, cannot pass either on.
 //! Behind a TLS-terminating proxy the exporter values of the two ends differ by design; [`ServerTls::behind_proxy`]
-//! drops the binding (the binding value is empty), which is weaker: a signature is then bound to the core's nonce
-//! alone, and the proxy sees the link in plaintext.
+//! drops the binding (the binding value is empty), which is weaker: a signature is then bound to the core's nonce and
+//! to the authority the window pinned for that core ([`Meant::Proxied`]), not to the connection, and the proxy sees the
+//! link in plaintext.
 //!
 //! **The window's side** ([`Target`], [`connect`], [`pair`]). The window sets the server name `<account>.<jumphost>`
 //! itself and trusts exactly one authority per core: the one it pinned when it paired, as the only trust anchor of the
@@ -24,7 +25,7 @@
 //! that authority for the server name ([`pair`]).
 
 use crate::conn::Options;
-use crate::handshake::{self, HandshakeError, Incoming, Stated, Transport, WindowHello, Welcomed, WINDOW_TIME_LIMIT};
+use crate::handshake::{self, HandshakeError, Incoming, Meant, Stated, Transport, WindowHello, Welcomed, WINDOW_TIME_LIMIT};
 use crate::pairing::{PairingCode, PAIRING_TIME_LIMIT};
 use crate::window::{Questions, WindowEnd};
 use futures_util::{SinkExt, StreamExt};
@@ -521,7 +522,8 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let opened = within(time_limit, async { open(stream, target, Trust::Pinned(authority)).await.map_err(open_error) }).await?;
-    handshake::connect_stream(opened.stream, hello, &opened.binding, time_limit, opts).await
+    let meant = if target.behind_proxy { Meant::Proxied(authority) } else { Meant::Over(Transport::Wss) };
+    handshake::connect_stream(opened.stream, hello, meant, &opened.binding, time_limit, opts).await
 }
 
 /// Pairs with a core on `stream` with the code the person typed, and links it. Returns the authority to pin in
@@ -533,7 +535,8 @@ where
 {
     let opened = within(time_limit, async { open(stream, target, Trust::Pairing).await.map_err(open_error) }).await?;
     let presented = opened.presented.clone().ok_or(HandshakeError::UntrustedCertificate)?;
-    let (welcomed, end, questions) = handshake::pair_stream(opened.stream, hello, code, &opened.binding, time_limit, opts).await?;
+    let meant = if target.behind_proxy { Meant::ProxiedPairing } else { Meant::Over(Transport::Wss) };
+    let (welcomed, end, questions) = handshake::pair_stream(opened.stream, hello, code, meant, &opened.binding, time_limit, opts).await?;
     let checked = match (&welcomed.paired, &welcomed.authority) {
         (true, Some(authority)) => chain_checks(authority, &presented, target),
         _ => false,

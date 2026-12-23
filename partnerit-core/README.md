@@ -189,8 +189,8 @@ its directory is writable by its owner alone. The limits: 60 connections per sou
 open per source, 1024 open in all. A core whose `wss` switch is set serves what it is handed (`src/wss.rs`,
 `partnerit_link::wss`): TLS 1.3 with its own certificate authority (made at its first start with the switch set, in
 `<data>/wss/authority.pem` and `authority.key`, 0600) or the `tls_cert`/`tls_key` chain, a WebSocket on
-`/partnerit-link`, and the link's handshake with the window key bound to the TLS exporter value (dropped with
-`behind_proxy`). A window pairs over it with a code from `partnerit-core pair`, and the core sends its authority with
+`/partnerit-link`, and the link's handshake with the window key bound to the TLS exporter value (with
+`behind_proxy`, to the authority the window pinned). A window pairs over it with a code from `partnerit-core pair`, and the core sends its authority with
 its proof of the code. With the switch off the core closes a handed connection before TLS and logs why.
 
 Status: `serve`, `start`, `stop`, `pair`, `windows` and `config show` work on Linux in the standalone mode and in the

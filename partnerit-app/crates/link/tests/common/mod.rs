@@ -64,7 +64,7 @@ pub async fn raw_window(core: Options) -> (CoreEnd, Requests, ReadHalf<DuplexStr
     });
     let (mut r, mut w) = tokio::io::split(b);
     state_transport(&mut w, Transport::Local).await.unwrap();
-    window_handshake(&mut r, &mut w, &hello(&key), &[], WINDOW_TIME_LIMIT).await.unwrap();
+    window_handshake(&mut r, &mut w, &hello(&key), Meant::Over(Transport::Local), &[], WINDOW_TIME_LIMIT).await.unwrap();
     let (_, c, requests) = core_side.await.unwrap();
     (c, requests, r, w)
 }

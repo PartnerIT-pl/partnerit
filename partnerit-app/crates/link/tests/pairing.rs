@@ -49,7 +49,7 @@ async fn attempt(acceptor: &Acceptor, keys: &Keys, key: &WindowKeyPair, code: &P
     });
     let (mut r, mut w) = tokio::io::split(b);
     state_transport(&mut w, Transport::Local).await.unwrap();
-    let window = window_pairing_handshake(&mut r, &mut w, &hello(key), code, &[], PAIRING_TIME_LIMIT).await;
+    let window = window_pairing_handshake(&mut r, &mut w, &hello(key), code, Meant::Over(Transport::Local), &[], PAIRING_TIME_LIMIT).await;
     (core.await.unwrap(), window)
 }
 
@@ -141,7 +141,7 @@ async fn a_core_that_does_not_know_the_code_cannot_fake_its_proof() {
     });
     let key = WindowKeyPair::generate().unwrap();
     let (mut r, mut w) = tokio::io::split(b);
-    let e = window_pairing_handshake(&mut r, &mut w, &hello(&key), &PairingCode::generate().unwrap(), &[], PAIRING_TIME_LIMIT).await.unwrap_err();
+    let e = window_pairing_handshake(&mut r, &mut w, &hello(&key), &PairingCode::generate().unwrap(), Meant::Over(Transport::Local), &[], PAIRING_TIME_LIMIT).await.unwrap_err();
     assert_eq!(e.code(), "bad_pairing_proof", "{e}");
     drop((r, w));
     fake.await.unwrap();

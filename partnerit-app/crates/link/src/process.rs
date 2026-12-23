@@ -28,7 +28,7 @@
 //! `remote_core_missing`. The error output of `ssh` carries no answer to a question.
 
 use crate::conn::Options;
-use crate::handshake::{connect, pair, read_pairing_offer, HandshakeError, Welcomed, WindowHello, WINDOW_TIME_LIMIT};
+use crate::handshake::{connect_meant, pair_meant, read_pairing_offer, HandshakeError, Meant, Transport, Welcomed, WindowHello, WINDOW_TIME_LIMIT};
 use crate::key::WindowKey;
 use crate::pairing::{PairingCode, PAIRING_TIME_LIMIT};
 use crate::window::{Questions, WindowEnd};
@@ -277,6 +277,7 @@ fn stream_ended(e: &HandshakeError) -> bool {
 /// pairs when it carries a code. The login (the person's answers included) comes before the first message, and its
 /// time counts here.
 async fn handshake(mut stdout: BufReader<ChildStdout>, stdin: ChildStdin, hello: &WindowHello<'_>, pairing: bool, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
+    const SSH: Meant<'static> = Meant::Over(Transport::Ssh);
     let code: Option<PairingCode> = if pairing {
         match tokio::time::timeout(LOGIN_TIME_LIMIT, read_pairing_offer(&mut stdout)).await {
             Ok(offer) => offer?,
@@ -287,9 +288,9 @@ async fn handshake(mut stdout: BufReader<ChildStdout>, stdin: ChildStdin, hello:
     };
     match &code {
         // The login is over once the offer came: only the pairing's own limit is left.
-        Some(code) => pair(stdout, stdin, hello, code, &[], PAIRING_TIME_LIMIT, opts).await,
-        None if pairing => connect(stdout, stdin, hello, &[], WINDOW_TIME_LIMIT, opts).await,
-        None => connect(stdout, stdin, hello, &[], LOGIN_TIME_LIMIT + WINDOW_TIME_LIMIT, opts).await,
+        Some(code) => pair_meant(stdout, stdin, hello, code, SSH, &[], PAIRING_TIME_LIMIT, opts).await,
+        None if pairing => connect_meant(stdout, stdin, hello, SSH, &[], WINDOW_TIME_LIMIT, opts).await,
+        None => connect_meant(stdout, stdin, hello, SSH, &[], LOGIN_TIME_LIMIT + WINDOW_TIME_LIMIT, opts).await,
     }
 }
 

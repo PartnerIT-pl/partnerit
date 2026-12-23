@@ -10,7 +10,7 @@
 //! confirm the pairing first.
 
 use crate::conn::Options;
-use crate::handshake::{connect, pair, state_transport, HandshakeError, Transport, Welcomed, WindowHello, WINDOW_TIME_LIMIT};
+use crate::handshake::{connect_meant, pair_meant, state_transport, HandshakeError, Meant, Transport, Welcomed, WindowHello, WINDOW_TIME_LIMIT};
 use crate::pairing::{CodeFile, PAIRING_TIME_LIMIT};
 use crate::window::{Questions, WindowEnd};
 use std::path::Path;
@@ -66,13 +66,13 @@ async fn opened(socket: &Path) -> Result<(impl AsyncRead + Unpin + Send + 'stati
 /// did.
 pub async fn link_local(socket: &Path, pairing_dir: &Path, hello: &WindowHello<'_>, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
     let (r, w) = opened(socket).await?;
-    match connect(r, w, hello, &[], WINDOW_TIME_LIMIT, opts.clone()).await {
+    match connect_meant(r, w, hello, Meant::Over(Transport::Local), &[], WINDOW_TIME_LIMIT, opts.clone()).await {
         Err(e) if e.code() == "window_key_not_accepted" => {}
         other => return other,
     }
     let code = CodeFile::automatic_in_dir(pairing_dir).current_or_issue().map_err(|_| HandshakeError::PairingUnavailable)?;
     let (r, w) = opened(socket).await?;
-    pair(r, w, hello, &code, &[], PAIRING_TIME_LIMIT, opts).await
+    pair_meant(r, w, hello, &code, Meant::Over(Transport::Local), &[], PAIRING_TIME_LIMIT, opts).await
 }
 
 /// The link to the account's core on `socket` for a window whose key the core accepted before: it never pairs, so a key
@@ -80,5 +80,5 @@ pub async fn link_local(socket: &Path, pairing_dir: &Path, hello: &WindowHello<'
 /// after a link broke.
 pub async fn link_local_paired_only(socket: &Path, hello: &WindowHello<'_>, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError> {
     let (r, w) = opened(socket).await?;
-    connect(r, w, hello, &[], WINDOW_TIME_LIMIT, opts).await
+    connect_meant(r, w, hello, Meant::Over(Transport::Local), &[], WINDOW_TIME_LIMIT, opts).await
 }

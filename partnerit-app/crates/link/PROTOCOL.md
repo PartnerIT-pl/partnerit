@@ -30,7 +30,8 @@ after the core's code proof checked and the presented certificate verifies again
 (`untrusted_certificate` otherwise). A man in the middle holds two TLS connections with two exporter values, so neither
 the window's signature nor a code proof passes through it. Behind a TLS-terminating proxy (`behind_proxy` on the core,
 `Target::behind_proxy` on the window) the binding value is empty: weaker, because a signature is then bound to the
-core's nonce alone and the proxy sees the link in plaintext. The core takes at most 32 connections through TLS and the
+core's nonce and to the authority the window pinned (section 2), not to the connection, and the proxy sees the link in
+plaintext. The core takes at most 32 connections through TLS and the
 WebSocket at once, each within 10 seconds, before the handshake's own limits apply.
 
 ## 2. Handshake
@@ -144,21 +145,41 @@ The protocol changes only on an incompatible change of this document or of a com
 optional field or a new event does not change it: an end ignores fields it does not know, and the window learns what a
 core can do from the welcome's `core.capabilities`.
 
-**The challenge and the proof.** The core answers a well-formed hello with 32 fresh random bytes from the system's
-generator and its instance id. The window signs, with the secret half of its window key:
+**The challenge and the proof.** The core answers a well-formed hello with a fresh nonce and its instance id. The nonce
+is 24 random bytes from the system's generator and the mark `meantfor` (8 bytes, ASCII). The window signs, with the secret
+half of its window key:
 
 ```
-"PartnerIT link: window key proof\0"
+"PartnerIT link: window key proof for one use\0"
 || u32 LE length || the window's public key (32 bytes)
 || u32 LE length || the nonce (32 bytes)
 || u32 LE length || the core's instance id (UTF-8)
 || u32 LE length || the transport's binding value
+|| u32 LE length || the use (ASCII)
 ```
+
+The use is what the window itself knows it is linking, never what the other end says: `local`, `ssh`, `rdp`, `wss`
+(a connection with a binding value), `wss authority=<SHA-256 of the pinned authority's DER, base64url>` (behind a
+proxy), `wss pairing` (behind a proxy, to pair), or empty when the window's code does not name the stream. The core
+builds the same text from its own side: the transport it knows and the authority it gives a pairing window to pin. It
+accepts the empty use on `local`, `ssh` and `rdp`, never on `wss`; `wss pairing` only from a hello that pairs, whose
+code it then checks even for a key it accepts.
+
+**Ends before v0.3.0** speak the same protocol 1 and do not know the use. Their nonce is 32 random bytes, and the
+message they sign and check has the context `PartnerIT link: window key proof\0` and ends with the binding value. A
+window that finds the mark in the nonce signs only the message with the use; without the mark it signs the earlier one.
+A core accepts both. Nobody between the ends can turn the use off: the mark is part of the nonce, so a challenge with
+the mark taken away is another nonce, and its signature does not check at the core that sent the challenge. What stays
+possible with an end before v0.3.0: over WSS behind a proxy (`behind_proxy`), where the binding value is empty, such a
+window's signature opens a link to another core when a core that window links passes that other core's challenge on;
+and a core before v0.3.0 behind a proxy accepts such a signature from any window. Both ends at v0.3.0 close it. Two cores
+behind proxies that give windows the same authority to pin (one company authority for both) are not told apart by the
+use.
 
 The binding value is the TLS exporter value of the connection on WSS, computed by each end from its own TLS session,
 and empty on the other transports, whose own authentication (the socket's owner, `sshd`, the RDP logon) carries the
 link. A signature therefore opens no other handshake: not one with another nonce, not one of another core instance,
-not one over another TLS connection. The core checks it strictly (Ed25519 without malleable or non-canonical
+not one over another TLS connection, not one for another use. The core checks it strictly (Ed25519 without malleable or non-canonical
 signatures, no weak keys), and only then asks its program whether it accepts the key (`WindowKeys`: the keys in
 `authorized_windows`). A key that is not accepted is refused with `window_key_not_accepted`; the key store is never
 asked about a key whose holder has not proved it.

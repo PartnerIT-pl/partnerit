@@ -4,6 +4,7 @@
 mod common;
 
 use common::*;
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use partnerit_link::*;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -136,7 +137,7 @@ async fn no_call_or_stream_is_answered_before_the_signature_checks() {
     state_transport(&mut w, Transport::Local).await.unwrap();
     send(&mut w, raw_hello(&key)).await;
     let challenge = recv(&mut r).await.unwrap();
-    let signature = signature_from_window(&key, &challenge, &[]).await;
+    let signature = signature_from_window(&key, &challenge, Meant::Over(Transport::Local), &[]).await;
     send(&mut w, json!({"type": "proof", "signature": signature})).await;
     send(&mut w, call.clone()).await;
     let verified = core_side.await.unwrap().unwrap();
@@ -171,7 +172,7 @@ async fn a_key_the_core_does_not_accept_is_refused() {
     let challenge = recv(&mut r).await.unwrap();
     assert_eq!(challenge["type"], "challenge");
     // The other key's real signature over this very challenge, obtained from a window that holds it.
-    let signature = signature_from_window(&other, &challenge, &[]).await;
+    let signature = signature_from_window(&other, &challenge, Meant::Over(Transport::Local), &[]).await;
     send(&mut w, json!({"type": "proof", "signature": signature})).await;
     assert_eq!(recv(&mut r).await.unwrap()["code"], "bad_signature");
     assert!(matches!(core_side.await.unwrap().unwrap_err(), HandshakeError::BadSignature));
@@ -179,12 +180,12 @@ async fn a_key_the_core_does_not_accept_is_refused() {
 }
 
 /// Plays a core towards a real window: sends `challenge` and returns the window's signature from its proof.
-async fn signature_from_window(key: &WindowKeyPair, challenge: &Value, binding: &[u8]) -> String {
+async fn signature_from_window(key: &WindowKeyPair, challenge: &Value, meant: Meant<'_>, binding: &[u8]) -> String {
     let (a, b) = tokio::io::duplex(64 * 1024);
     let (mut cr, mut cw) = tokio::io::split(a);
     let (mut wr, mut ww) = tokio::io::split(b);
     let h = hello(key);
-    let window = window_handshake(&mut wr, &mut ww, &h, binding, Duration::from_secs(5));
+    let window = window_handshake(&mut wr, &mut ww, &h, meant, binding, Duration::from_secs(5));
     let impostor = async move {
         assert_eq!(recv(&mut cr).await.unwrap()["type"], "hello");
         send(&mut cw, challenge.clone()).await;
@@ -219,7 +220,7 @@ async fn a_signature_of_another_nonce_instance_or_binding_is_refused() {
             "instance" => seen["instance"] = json!("another-core"),
             _ => binding = b"exporter-of-another-connection",
         }
-        let signature = signature_from_window(&key, &seen, binding).await;
+        let signature = signature_from_window(&key, &seen, Meant::Over(Transport::Wss), binding).await;
         send(&mut w, json!({"type": "proof", "signature": signature})).await;
         assert_eq!(recv(&mut r).await.unwrap()["code"], "bad_signature", "{case}");
         assert!(matches!(core_side.await.unwrap().unwrap_err(), HandshakeError::BadSignature), "{case}");
@@ -229,7 +230,7 @@ async fn a_signature_of_another_nonce_instance_or_binding_is_refused() {
     let (core_side, b) = accepting(&acceptor, wss(b"exporter-of-this-connection"));
     let (r, w) = tokio::io::split(b);
     let h = hello(&key);
-    let window = connect(r, w, &h, b"exporter-of-this-connection", WINDOW_TIME_LIMIT, Options::default());
+    let window = connect_meant(r, w, &h, Meant::Over(Transport::Wss), b"exporter-of-this-connection", WINDOW_TIME_LIMIT, Options::default());
     let core = async { core_side.await.unwrap().unwrap().welcome(welcome(), Options::default()).await.unwrap() };
     let (window, _core) = tokio::join!(window, core);
     assert_eq!(window.unwrap().0.transport, Transport::Wss);
@@ -366,7 +367,7 @@ async fn the_window_sends_its_protocols_and_learns_which_side_to_update_from_a_r
     // A core before v0.2.10 refuses every other version, naming the versions only: it is the side to update.
     let old = json!({"type": "refused", "code": "version_mismatch", "message": "", "versions": {"core": "0.2.9", "window": VERSION}});
     let (core, mut r, mut w) = fake_core(Some(old), Value::Null);
-    let e = window_handshake(&mut r, &mut w, &hello(&key), &[], WINDOW_TIME_LIMIT).await.unwrap_err();
+    let e = window_handshake(&mut r, &mut w, &hello(&key), Meant::Over(Transport::Local), &[], WINDOW_TIME_LIMIT).await.unwrap_err();
     let sent = core.await.unwrap();
     assert_eq!((sent["version"].as_str(), sent["protocol"].as_u64(), sent["min_protocol"].as_u64()), (Some(VERSION), Some(u64::from(PROTOCOL)), Some(u64::from(MIN_PROTOCOL))));
     match &e {
@@ -379,7 +380,7 @@ async fn the_window_sends_its_protocols_and_learns_which_side_to_update_from_a_r
     // A newer core's refusal names the side.
     let newer = json!({"type": "refused", "code": "version_mismatch", "message": "", "versions": {"core": "0.2.11", "window": VERSION, "core_protocol": 1, "window_protocol": 0, "update": "window"}});
     let (core, mut r, mut w) = fake_core(Some(newer), Value::Null);
-    let e = window_handshake(&mut r, &mut w, &hello(&key), &[], WINDOW_TIME_LIMIT).await.unwrap_err();
+    let e = window_handshake(&mut r, &mut w, &hello(&key), Meant::Over(Transport::Local), &[], WINDOW_TIME_LIMIT).await.unwrap_err();
     core.await.unwrap();
     assert!(matches!(e, HandshakeError::VersionMismatch { update: Side::Window, window_protocol: 0, .. }), "{e}");
 }
@@ -393,7 +394,7 @@ async fn the_window_links_a_core_of_another_version_with_a_compatible_protocol_a
         "capabilities": ["issues_list", "terminal.attach", "", "bad\nname"],
     });
     let (core, mut r, mut w) = fake_core(None, core_info);
-    let welcomed = window_handshake(&mut r, &mut w, &hello(&key), &[], WINDOW_TIME_LIMIT).await.unwrap();
+    let welcomed = window_handshake(&mut r, &mut w, &hello(&key), Meant::Over(Transport::Local), &[], WINDOW_TIME_LIMIT).await.unwrap();
     drop((r, w));
     core.await.unwrap();
     assert_eq!(welcomed.core.version, "0.2.99");
@@ -408,7 +409,7 @@ async fn the_window_refuses_a_welcome_of_an_incompatible_protocol() {
     for (protocol, min, update) in [(0, 0, Side::Core), (PROTOCOL + 4, PROTOCOL + 2, Side::Window)] {
         let core_info = json!({"instance": INSTANCE, "host": "h", "account": "a", "version": "0.0.7", "protocol": protocol, "min_protocol": min});
         let (core, mut r, mut w) = fake_core(None, core_info);
-        let e = window_handshake(&mut r, &mut w, &hello(&key), &[], WINDOW_TIME_LIMIT).await.unwrap_err();
+        let e = window_handshake(&mut r, &mut w, &hello(&key), Meant::Over(Transport::Local), &[], WINDOW_TIME_LIMIT).await.unwrap_err();
         drop((r, w));
         core.await.unwrap();
         match e {
@@ -502,7 +503,7 @@ async fn a_slow_handshake_is_closed() {
 
     // A window gives up on a core that does not answer.
     let (_silent, b) = tokio::io::duplex(64 * 1024);
-    let e = connect_stream(b, &hello(&key), &[], Duration::from_millis(200), Options::default()).await.unwrap_err();
+    let e = connect_stream(b, &hello(&key), Meant::Unstated, &[], Duration::from_millis(200), Options::default()).await.unwrap_err();
     assert!(matches!(e, HandshakeError::Timeout), "{e}");
 }
 
@@ -643,4 +644,105 @@ async fn the_x11_display_of_an_ssh_link_comes_from_the_statement_and_the_welcome
     // Only an SSH statement carries a display: the window states `local` itself, and its values are not taken.
     let (values, told) = x11_of(json!({"type": "transport", "transport": "local", "x11": {"DISPLAY": "localhost:10.0"}})).await;
     assert_eq!((values.is_empty(), told), (true, false), "a local statement's display is ignored");
+}
+
+/// The message a window before v0.3.0 signs, and the one a core before v0.3.0 checks (PROTOCOL.md, section 2).
+fn earlier_message(key: &WindowKey, challenge: &Value, binding: &[u8]) -> Vec<u8> {
+    let nonce = decoded(challenge["nonce"].as_str().unwrap());
+    let mut m = b"PartnerIT link: window key proof\0".to_vec();
+    for part in [key.as_bytes().as_slice(), &nonce, challenge["instance"].as_str().unwrap().as_bytes(), binding] {
+        m.extend_from_slice(&(part.len() as u32).to_le_bytes());
+        m.extend_from_slice(part);
+    }
+    m
+}
+
+fn decoded(text: &str) -> Vec<u8> {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(text).unwrap()
+}
+
+fn encoded(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// A core over WSS behind a proxy: no binding value.
+fn proxied(authority: &[u8]) -> Incoming {
+    Incoming { stated: Stated::ByCore(Transport::Wss), binding: Vec::new(), source: "203.0.113.9".into(), authority: Some(authority.to_vec()) }
+}
+
+/// Starts a handshake of `key` with the core `acceptor` over `incoming`, has the real window sign the challenge as
+/// `meant` says, and gives the code of the core's answer (`welcome` when it lets the window in).
+async fn passed_on(acceptor: &Acceptor, incoming: Incoming, key: &WindowKeyPair, hello: Value, meant: Meant<'_>) -> String {
+    let (core_side, b) = accepting(acceptor, incoming);
+    let (mut r, mut w) = tokio::io::split(b);
+    send(&mut w, hello).await;
+    let challenge = recv(&mut r).await.unwrap();
+    let signature = signature_from_window(key, &challenge, meant, &[]).await;
+    send(&mut w, json!({"type": "proof", "signature": signature})).await;
+    match core_side.await.unwrap() {
+        Ok(_) => "welcome".into(),
+        Err(e) => {
+            assert_eq!(recv(&mut r).await.unwrap()["code"], e.code());
+            e.code().into()
+        }
+    }
+}
+
+/// A signature opens only the link it was made for. A core behind a proxy has no binding value, so the challenge it
+/// sent can reach the window through another core the window links; what the window signs there names that other use.
+#[tokio::test]
+async fn a_signature_made_for_one_core_opens_no_link_to_another() {
+    let key = WindowKeyPair::generate().unwrap();
+    let mut config = config();
+    config.transports = vec![Transport::Wss, Transport::Ssh];
+    let acceptor = acceptor_for(&key.public(), config, Attempts::new(AttemptLimits { max_failures: 100, ..AttemptLimits::default() }));
+    let ours = b"the authority of this core";
+    // The window's links to another core: over SSH, on this computer, over RDP, over WSS with or without a proxy.
+    for meant in [Meant::Over(Transport::Ssh), Meant::Over(Transport::Local), Meant::Unstated, Meant::Over(Transport::Rdp), Meant::Over(Transport::Wss), Meant::Proxied(b"the authority of another core"), Meant::ProxiedPairing] {
+        assert_eq!(passed_on(&acceptor, proxied(ours), &key, raw_hello(&key), meant).await, "bad_signature", "{meant:?}");
+    }
+    // The window that links this core gets in.
+    assert_eq!(passed_on(&acceptor, proxied(ours), &key, raw_hello(&key), Meant::Proxied(ours)).await, "welcome");
+    // A signature for a pairing is accepted from a hello that pairs, and gives nothing without the code's proof, although
+    // the key is known already.
+    let mut pairing = raw_hello(&key);
+    pairing["pair"] = json!({"nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"});
+    assert_eq!(passed_on(&acceptor, proxied(ours), &key, pairing, Meant::ProxiedPairing).await, "malformed_handshake");
+}
+
+/// A window before v0.3.0 does not know the mark in the nonce: it signs the earlier message, and the core lets it in on
+/// every transport.
+#[tokio::test]
+async fn a_window_that_signs_the_earlier_message_still_links() {
+    let key = WindowKeyPair::generate().unwrap();
+    let acceptor = acceptor_for(&key.public(), config(), Attempts::default());
+    let bound = Incoming { binding: b"exporter".to_vec(), ..proxied(b"authority") };
+    for incoming in [incoming("local"), proxied(b"authority"), bound] {
+        let binding = incoming.binding.clone();
+        let on_stream = incoming.stated == Stated::OnStream;
+        let (core_side, b) = accepting(&acceptor, incoming);
+        let (mut r, mut w) = tokio::io::split(b);
+        if on_stream {
+            state_transport(&mut w, Transport::Ssh).await.unwrap();
+        }
+        send(&mut w, raw_hello(&key)).await;
+        let challenge = recv(&mut r).await.unwrap();
+        let signature = encoded(&SigningKey::from_bytes(&key.secret_bytes()).sign(&earlier_message(&key.public(), &challenge, &binding)).to_bytes());
+        send(&mut w, json!({"type": "proof", "signature": signature})).await;
+        core_side.await.unwrap().expect("the earlier window is let in");
+    }
+}
+
+/// A core before v0.3.0 sends 32 random bytes: the window signs the message that core checks.
+#[tokio::test]
+async fn a_window_signs_the_earlier_message_for_an_earlier_core() {
+    let key = WindowKeyPair::generate().unwrap();
+    let challenge = json!({"type": "challenge", "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "instance": INSTANCE});
+    for meant in [Meant::Over(Transport::Ssh), Meant::Proxied(b"authority")] {
+        let signature = decoded(&signature_from_window(&key, &challenge, meant, &[]).await);
+        let public = VerifyingKey::from_bytes(key.public().as_bytes()).unwrap();
+        public.verify(&earlier_message(&key.public(), &challenge, &[]), &Signature::from_slice(&signature).unwrap()).expect("the earlier message");
+    }
 }
