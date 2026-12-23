@@ -22,6 +22,9 @@ check(A !== B && A.length === 32, 'two addresses have two different keys')
 check(A === addressKey(SECRET, ' 203.0.113.7 '), 'the key of an address does not depend on white space')
 check(addressKey(SECRET, '2001:db8:1:2:aaaa::1') === addressKey(SECRET, '2001:db8:1:2:bbbb::2'), 'two IPv6 addresses of one /64 share a key')
 check(addressKey(SECRET, '2001:db8:1:2::1') !== addressKey(SECRET, '2001:db8:1:3::1'), 'IPv6 addresses of two /64 prefixes have two keys')
+check(addressKey(SECRET, '2001:db8::1') === addressKey(SECRET, '2001:db8:0:0:ffff::2'), 'a /64 written with :: is the same prefix as written out')
+check(addressKey(SECRET, '2001:db8::1') !== addressKey(SECRET, '2001:db8:0:1::1'), 'and differs from its neighbour')
+check(addressKey(SECRET, '::ffff:203.0.113.7') !== addressKey(SECRET, '::ffff:203.0.113.8'), 'IPv4 addresses in IPv6 form keep one key each')
 check(!A.includes('203'), 'the key does not contain the address')
 
 class Rollback extends Error {}

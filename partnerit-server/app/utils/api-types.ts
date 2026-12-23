@@ -480,7 +480,7 @@ export interface RecordRow {
     account: string | null
     partition: string | null
     alias: string | null
-    eks: { account: string | null; cluster: string | null; region: string | null; record: { host_id: string; label: string | null } | null } | null
+    eks: { account: string | null; cluster: string | null; region: string | null; service: string | null; record: { host_id: string; label: string | null } | null } | null
   }
   addresses: string[]
   fingerprints: Fingerprint[]

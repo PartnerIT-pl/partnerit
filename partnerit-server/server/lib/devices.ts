@@ -2,6 +2,7 @@ import { and, count, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm'
 import type { Db } from './db'
 import { device, oauthClient } from '../db/schema'
 import { createHmac } from 'node:crypto'
+import { isIPv6 } from 'node:net'
 import { MAX_PENDING_DEVICES, MAX_PENDING_DEVICES_PER_ADDRESS, PENDING_DEVICE_TTL_SECONDS } from './constants'
 import { withdrawOpenCodes } from './delegation-records'
 import { revokeRefreshTokens } from './revocation'
@@ -24,6 +25,17 @@ export async function pendingDeviceCount(db: Db): Promise<number> {
   return row?.n ?? 0
 }
 
+/** The /64 of an IPv6 address, the same for every way of writing it (`::` stands for as many zero groups as are missing). */
+function networkOf(address: string): string {
+  const [head = '', tail] = address.split('%')[0]!.split('::')
+  const groups = (part: string) => (part ? part.split(':') : [])
+  const left = groups(head)
+  const right = groups(tail ?? '')
+  // A dotted IPv4 end counts as two groups; it is never within the first four of an address that is not all zeros there.
+  const missing = Math.max(0, 8 - left.length - right.length - (address.includes('.') ? 1 : 0))
+  return [...left, ...Array<string>(missing).fill('0'), ...right].slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':')
+}
+
 /**
  * The value stored for a client address: a keyed hash (the address itself is personal data and is not kept), with an IPv6
  * address cut to its /64 so that one subscriber's whole prefix counts as one address. `address` is the value of
@@ -31,7 +43,7 @@ export async function pendingDeviceCount(db: Db): Promise<number> {
  */
 export function addressKey(secret: string, address: string | null | undefined): string {
   const value = (address ?? '').trim().toLowerCase() || 'unknown'
-  const prefix = value.includes(':') && !value.startsWith('::ffff:') ? value.split(':').slice(0, 4).join(':') : value
+  const prefix = isIPv6(value) && !value.startsWith('::ffff:') ? networkOf(value) : value
   return createHmac('sha256', secret).update(`registration-address:${prefix}`).digest('hex').slice(0, 32)
 }
 
