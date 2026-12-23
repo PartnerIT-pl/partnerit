@@ -1197,7 +1197,7 @@ shared by the systems of a system group and a general one for issues of no syste
 <summary><b>Workspaces</b></summary>
 
 A workspace groups systems and hosts, for example of one client, a project or an environment, and can hold further
-workspaces (up to 8 levels). Until you make the first one (**Add workspace** in the Systems view, offered once it holds a
+workspaces (up to 8 levels in the application; the server holds at most 5000 workspaces and chains of up to 64 and ignores more). Until you make the first one (**Add workspace** in the Systems view, offered once it holds a
 system or a host) the window shows nothing else of them.
 
 - **The Workspace filter** in Systems, Issues, Audit and Incidents, among each view's other filters, narrows that view to

@@ -9,6 +9,7 @@ import { asc, isNotNull, or, sql, type SQL } from 'drizzle-orm'
 import type { Db } from './db'
 import { registryHost, registryLaunchWorkspace, registryPlacement, registrySystem, registryWorkspace, registryWorkspaceDeleted } from '../db/schema'
 import { iso, text, type Query } from './manager/params'
+import { MAX_WORKSPACE_CHAIN } from './constants'
 
 /** A live workspace, as `resolve` takes it: the parent it was last given and when (milliseconds since the epoch). */
 export interface TreeWorkspace {
@@ -29,6 +30,8 @@ export interface Tree {
   effective(id: string | null | undefined): string | null
   /** Whether the walk from the stored identifier `id`, tombstones included, meets `scope`. False for a scope that is not known. */
   within(id: string | null | undefined, scope: string): boolean
+  /** The live workspace above `id` by the edges that are used (deleted ones passed over), or null at the top. */
+  above(id: string): string | null
   /** Whether the workspace is live (created, not deleted). */
   live(id: string): boolean
   /** Whether the identifier is a live workspace or has a tombstone. */
@@ -41,8 +44,10 @@ const before = (a: [number, string], b: [number, string]) => a[0] < b[0] || (a[0
 
 /**
  * The tree of workspaces. Edges are `id -> parent` for a live workspace and `id -> moved_to` for a tombstone, each with its time.
- * They are added in the order of (time, id), earliest first, and an edge is skipped when its target already leads back to `id`
- * (itself included), so two moves that make a cycle leave the later one out, whatever order the items arrived in.
+ * They are added in the order of (time, id), earliest first. An edge is skipped when its target already leads back to `id`
+ * (itself included), so two moves that make a cycle leave the later one out, whatever order the items arrived in, and when
+ * it would make a chain of more than `MAX_WORKSPACE_CHAIN` workspaces (deleted ones included), which no person makes (the application
+ * stops at 8 levels). Every walk is therefore at most that long and the whole is linear in the number of rows.
  */
 export function resolve(workspaces: TreeWorkspace[], tombstones: TreeTombstone[]): Tree {
   const dead = new Map(tombstones.map((t) => [t.id, t]))
@@ -52,36 +57,47 @@ export function resolve(workspaces: TreeWorkspace[], tombstones: TreeTombstone[]
   for (const t of dead.values()) if (t.movedTo !== null) candidates.push({ id: t.id, to: t.movedTo, at: t.deletedAt })
   candidates.sort((a, b) => (before([a.at, a.id], [b.at, b.id]) ? -1 : before([b.at, b.id], [a.at, a.id]) ? 1 : 0))
   const edge = new Map<string, string>()
+  // The workspaces from a node down to its deepest descendant, itself included; a node nobody was put under has 1.
+  const height = new Map<string, number>()
+  const heightOf = (id: string) => height.get(id) ?? 1
   const leadsTo = (from: string, target: string): boolean => {
-    const seen = new Set<string>()
-    for (let at: string | undefined = from; at !== undefined && !seen.has(at); at = edge.get(at)) {
-      if (at === target) return true
-      seen.add(at)
-    }
+    let at: string | undefined = from
+    for (let steps = 0; at !== undefined && steps <= MAX_WORKSPACE_CHAIN; steps++, at = edge.get(at)) if (at === target) return true
     return false
   }
-  for (const c of candidates) if (!leadsTo(c.to, c.id)) edge.set(c.id, c.to)
+  const chainAbove = (from: string): number => {
+    let n = 0
+    for (let at: string | undefined = from; at !== undefined && n <= MAX_WORKSPACE_CHAIN; at = edge.get(at)) n++
+    return n
+  }
+  for (const c of candidates) {
+    if (leadsTo(c.to, c.id) || chainAbove(c.to) + heightOf(c.id) > MAX_WORKSPACE_CHAIN) continue
+    edge.set(c.id, c.to)
+    // The ancestors are at least one taller than what is below them, so the climb stops at the first that already is.
+    let taller = heightOf(c.id) + 1
+    for (let at: string | undefined = c.to; at !== undefined && heightOf(at) < taller; at = edge.get(at), taller++) height.set(at, taller)
+  }
   const known = (id: string) => alive.has(id) || dead.has(id)
   const within = (id: string | null | undefined, scope: string): boolean => {
     if (!id || !known(scope)) return false
-    const seen = new Set<string>()
-    for (let at: string | undefined = id; at !== undefined && !seen.has(at); at = edge.get(at)) {
-      if (at === scope) return true
-      seen.add(at)
-    }
+    let steps = 0
+    for (let at: string | undefined = id; at !== undefined && steps <= MAX_WORKSPACE_CHAIN; at = edge.get(at), steps++) if (at === scope) return true
     return false
   }
   return {
     effective(id) {
-      const seen = new Set<string>()
-      for (let at: string | undefined = id ?? undefined; at !== undefined && !seen.has(at); at = edge.get(at)) {
+      let steps = 0
+      for (let at: string | undefined = id ?? undefined; at !== undefined && steps <= MAX_WORKSPACE_CHAIN; at = edge.get(at), steps++) {
         if (alive.has(at)) return at
         if (!dead.has(at)) return null
-        seen.add(at)
       }
       return null
     },
     within,
+    above(id) {
+      const up = edge.get(id)
+      return up === undefined ? null : this.effective(up)
+    },
     live: (id) => alive.has(id),
     known,
     idsWithin: (scope) => [...new Set([...alive.keys(), ...dead.keys()])].filter((id) => within(id, scope)).sort(),
@@ -227,20 +243,22 @@ export async function listWorkspaces(db: Db) {
   )
   const live = rows.filter((r) => tree.live(r.workspaceId))
   const byId = new Map(live.map((r) => [r.workspaceId, r]))
-  const parentOf = (id: string): string | null => {
-    const r = byId.get(id)
-    return r?.parentId ? tree.effective(r.parentId) : null
-  }
+  // The parent by the edges the tree uses, so that no path is longer than the chain bound and none runs in a circle.
+  const parentOf = (id: string): string | null => tree.above(id)
+  // A path is the parent's path and the name, kept per workspace, so each is built once.
+  const paths = new Map<string, string[]>()
   const pathOf = (id: string): string[] => {
-    const names: string[] = []
-    const seen = new Set<string>()
-    for (let at: string | null = id; at !== null && !seen.has(at); at = parentOf(at)) {
-      seen.add(at)
-      names.unshift(byId.get(at)?.name ?? '')
-    }
-    return names
+    const known = paths.get(id)
+    if (known) return known
+    const parent = parentOf(id)
+    const path = [...(parent === null ? [] : pathOf(parent)), byId.get(id)?.name ?? '']
+    paths.set(id, path)
+    return path
   }
-  const items = live.map((r) => ({ workspace_id: r.workspaceId, name: r.name ?? '', parent_id: parentOf(r.workspaceId), path: pathOf(r.workspaceId), created_by: r.createdBy, created_at: iso(r.createdAt) }))
-  items.sort((a, b) => (a.path.join('\u0000') < b.path.join('\u0000') ? -1 : a.path.join('\u0000') > b.path.join('\u0000') ? 1 : a.workspace_id < b.workspace_id ? -1 : 1))
-  return { v: 1, items }
+  const items = live.map((r) => {
+    const path = pathOf(r.workspaceId)
+    return { key: path.join('\u0000'), item: { workspace_id: r.workspaceId, name: r.name ?? '', parent_id: parentOf(r.workspaceId), path, created_by: r.createdBy, created_at: iso(r.createdAt) } }
+  })
+  items.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.item.workspace_id < b.item.workspace_id ? -1 : 1))
+  return { v: 1, items: items.map((x) => x.item) }
 }

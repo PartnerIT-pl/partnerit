@@ -42,6 +42,7 @@ import {
 } from '../../db/schema'
 import type { Conn } from './apply'
 import { areasOf, clip, isRecord, payloadOf, when, whenBy, type ModelItem } from './util'
+import { MAX_WORKSPACE_CHAIN, MAX_WORKSPACE_ROWS } from '../constants'
 import { checkLabel, LabelError } from '../device-labels'
 import { findSecret } from '../secret-check'
 
@@ -245,7 +246,36 @@ async function upsertHost(conn: Conn, row: typeof registryHost.$inferInsert): Pr
 /** What a workspace item sets. A field that is not set has the time `EPOCH` and the item 0, so that every real value beats it. */
 type WorkspaceWrite = Partial<Pick<typeof registryWorkspace.$inferInsert, 'name' | 'nameAt' | 'nameItem' | 'parentId' | 'parentAt' | 'parentItem' | 'createdBy' | 'createdUserId' | 'createdDeviceId' | 'createdAt' | 'createdItem'>>
 
+/**
+ * Whether a table of workspaces still has room for the identifier: a known one always has, a new one while the table holds
+ * fewer than `MAX_WORKSPACE_ROWS` (the later arrivals of an organisation that made more are not stored; the items stay).
+ */
+async function roomFor(conn: Conn, table: typeof registryWorkspace | typeof registryWorkspaceDeleted, workspaceId: string): Promise<boolean> {
+  const column = table === registryWorkspace ? registryWorkspace.workspaceId : registryWorkspaceDeleted.workspaceId
+  const [known] = await conn.select({ id: column }).from(table).where(eq(column, workspaceId)).limit(1)
+  if (known) return true
+  const [count] = await conn.select({ n: sql<number>`count(*)::int` }).from(table)
+  return (count?.n ?? 0) < MAX_WORKSPACE_ROWS
+}
+
+/** Whether a workspace may be put under `parentId`: the stored chain of parents from it is shorter than `MAX_WORKSPACE_CHAIN`, cycles included. */
+async function parentFits(conn: Conn, parentId: string | null | undefined): Promise<boolean> {
+  if (!parentId) return true
+  const result = await conn.execute(sql`
+    with recursive up(id, depth) as (
+      select ${parentId}::text, 1
+      union all
+      select w.parent_id, up.depth + 1 from up join registry_workspace w on w.workspace_id = up.id
+      where w.parent_id is not null and up.depth < ${MAX_WORKSPACE_CHAIN}
+    ) select max(depth)::int as depth from up`)
+  const depth = Number((result as unknown as { rows: Array<{ depth: number }> }).rows[0]?.depth ?? 1)
+  return depth < MAX_WORKSPACE_CHAIN
+}
+
 async function upsertWorkspace(conn: Conn, workspaceId: string, write: WorkspaceWrite): Promise<void> {
+  if (!(await roomFor(conn, registryWorkspace, workspaceId))) return
+  // A parent that would make the chain too long is not stored: the workspace is then at the top, as a move to the top says.
+  if (write.parentId && !(await parentFits(conn, write.parentId))) write = { ...write, parentId: null }
   const w = registryWorkspace
   const nameWins = greater(['name_at', 'name_item'], [w.nameAt, w.nameItem])
   const parentWins = greater(['parent_at', 'parent_item'], [w.parentAt, w.parentItem])
@@ -415,6 +445,7 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
       case 'workspace_deleted': {
         const workspaceId = clip(p.workspace_id)
         if (!workspaceId) break
+        if (!(await roomFor(conn, registryWorkspaceDeleted, workspaceId))) break
         const d = registryWorkspaceDeleted
         const earlier = smaller(['deleted_at', 'deleted_item'], [d.deletedAt, d.deletedItem])
         await conn

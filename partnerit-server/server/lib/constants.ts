@@ -37,6 +37,15 @@ export const MIN_PASSWORD_LENGTH = 12
 /** Name of the request header that carries the client address to the rate limiter (set by server/api/auth/[...all].ts). */
 export const CLIENT_IP_HEADER = 'x-partnerit-client-ip'
 
+/**
+ * The tree of workspaces as the server holds it. The application lets a person make 500 workspaces in 8 levels; the server
+ * stores what several people made, so the bounds are wider and exist to keep the work of reading proportional to the data:
+ * at most this many workspaces and as many tombstones (more are not stored), and a chain of parents of at most this many
+ * workspaces, deleted ones included, at the entrance and at reading (an edge that would make it longer is not used).
+ */
+export const MAX_WORKSPACE_ROWS = 5000
+export const MAX_WORKSPACE_CHAIN = 64
+
 /** Streams the synchronisation intake accepts (an allow list); each is numbered per device by the client. */
 export const SYNC_STREAMS = ['audit', 'beads', 'incidents', 'kb', 'registry'] as const
 export type SyncStream = (typeof SYNC_STREAMS)[number]
