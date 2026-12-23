@@ -115,6 +115,14 @@ mod tests {
         }
         // The allow list: -WhatIf.
         assert_eq!(decide_powershell("Stop-Service partnerit-demo -WhatIf"), None);
+        // Not for the forms of cmd, which does not know it (job-rfwz).
+        for form in ["rd /s /q", "rmdir /s", "del /s", "erase /s/q"] {
+            let text = format!("{form} C:\\fake -WhatIf");
+            for decide in [decide_exec, decide_typed] {
+                assert!(matches!(decide(&text), Some(Block::NeedsApproval { rule: Some(_), .. })), "{text}");
+            }
+        }
+        assert_eq!(decide_typed("rd C:\\fake -Recurse -WhatIf"), None);
     }
 
     #[test]

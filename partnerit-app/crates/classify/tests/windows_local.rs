@@ -51,6 +51,12 @@ fn risky_commands_are_held_once() {
         ("vssadmin delete shadows /all", "ps-other|vssadmin delete"),
         ("cmd /c \"reg delete HKCU\\Software\\Fake /f\"", "ps-reg|reg delete"),
         ("cmd /c rd /s /q build", "ps-remove|rd /s"),
+        // `cmd` knows no -WhatIf (job-rfwz).
+        ("rd /s /q build -WhatIf", "ps-remove|rd /s"),
+        ("rd /s/q build", "ps-remove|rd /s"),
+        ("rd/s/q build -WhatIf", "ps-remove|rd /s"),
+        ("cmd /c rd /s /q build -WhatIf", "ps-remove|rd /s"),
+        ("cmd /c \"del /s /q build\" -WhatIf", "ps-remove|del /s"),
         ("cmd //c \"rmdir /s /q build\"", "ps-remove|rmdir /s"),
         // Git Bash's `rm`, and PowerShell's alias of the same name: one risk. The POSIX one is measured, so it stays when
         // both shells read the same paths.

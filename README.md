@@ -308,7 +308,8 @@ like the core and its terminals. A launch without working guards is visible in t
   and WMI calls that start a program, and a program name built from variables other than one literal assignment.
   The approval gate reads the command the same two ways: next to the POSIX rules it holds PowerShell and `cmd` commands
   such as `Remove-Item -Recurse`, `rd /s`, `Stop-Service`, `Stop-Computer`, `Format-Volume`, `reg delete` and
-  `Clear-EventLog`. These are held without a measured impact; a command with `-WhatIf` is not held.
+  `Clear-EventLog`. These are held without a measured impact; a command with `-WhatIf` is not held, unless it is
+  the `rd /s` or `del /s` form of `cmd`, which does not know `-WhatIf` and would delete.
 - **A cluster or cloud command is recognised by its text.** The rules see through options before the verb, full paths,
   `sudo`, `env`, `xargs`, `sh -c`, loops, `ssh` inside a session and a variable assigned in the same line. They do not
   know an alias (except `k`), a function, a variable set elsewhere whose name does not say the program (`$KUBECTL` does),

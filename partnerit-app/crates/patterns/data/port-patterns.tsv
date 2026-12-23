@@ -74,5 +74,6 @@ rdp.destructive	set-netfirewallprofile[^|]*-enabled(:|[[:space:]]+)['"]?\$?false
 #     parameters, or quoted.
 rdp.destructive	set-executionpolicy[^|]*[[:space:]:]['"]?unrestricted
 # 18. The cmd.exe form of recursive removal: `rd /s`, `rmdir /s`, `del /s`, `erase /s` (with a removal
-#     command and an absolute target, like the driver's -Recurse/-Force).
-rdp.remove_flag	[[:space:]]/s([[:space:]]|$)
+#     command and an absolute target, like the driver's -Recurse/-Force). cmd also takes its switches
+#     without a space between them (`rd /s/q`, `del /f/s`, `del /a:h/s`).
+rdp.remove_flag	[[:space:]](/[a-z](:[a-z-]+)?)*/s(/[a-z](:[a-z-]+)?)*([[:space:]]|$)

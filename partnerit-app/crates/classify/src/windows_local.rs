@@ -8,7 +8,7 @@
 //!   `rg diskpart` and `Get-Help Stop-Computer` are not held (over RDP they are);
 //! - commands that another construct carries are found as [`crate::cloud`] finds them ([`crate::detect`]): `$x = …`, `(…)`,
 //!   `cmd /c`, `powershell -Command`, `Invoke-Expression` of a literal, `Start-Process`;
-//! - `rd /s`, `rmdir /s`, `del /s` and `erase /s` of `cmd` remove as `-Recurse` does.
+//! - `rd /s`, `rmdir /s`, `del /s` and `erase /s` of `cmd` remove as `-Recurse` does, and `-WhatIf` does not release them.
 //!
 //! Limits: those of [`crate::detect`] for Windows lines (aliases and functions of the line, .NET, WMI, script files); a
 //! command with the same effect that no rule names (`Stop-Process`, `sc delete`, `[IO.Directory]::Delete`); SQL in the
@@ -92,7 +92,7 @@ fn add(risks: &mut Vec<PosixRisk>, risk: PsRisk) {
 
 /// Without the path or the module in front (`C:\Windows\System32\shutdown.exe`).
 fn command_name(stage: &[PsToken]) -> String {
-    windows_program_name(&ps_cmd(stage))
+    PsRisk::cmd_recursive(stage).unwrap_or_else(|| windows_program_name(&ps_cmd(stage)))
 }
 
 /// The risk of one pipeline stage.
@@ -109,7 +109,7 @@ fn unit_risk(stage: Stage, piped: bool, left: Option<Stage>) -> Option<PsRisk> {
     let args = &stage[ps_cmd_index(&stage)? + 1..];
     if PS_REMOVE.contains(&name.as_str()) {
         let parsed = ps_args(&stage);
-        let flagged = ps_param(&parsed, &["recurse"]).is_some() || ps_param(&parsed, &["force"]).is_some() || PsRisk::is_cmd_recursive(&stage);
+        let flagged = ps_param(&parsed, &["recurse"]).is_some() || ps_param(&parsed, &["force"]).is_some() || PsRisk::cmd_recursive(&stage).is_some();
         // Without a path it can only remove what a pipe gives it (`rm` and `rmdir` are left out: `xargs rm`).
         let fed = !matches!(name.as_str(), "rm" | "rmdir") && parsed.positional.is_empty() && ps_param(&parsed, &["path", "literalpath", "lp", "pspath"]).is_none();
         let piped = piped || fed;

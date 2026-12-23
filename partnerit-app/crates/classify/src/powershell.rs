@@ -343,16 +343,20 @@ impl PsRisk {
         }
     }
 
-    /// `/s`, with which `rd`, `rmdir`, `del` and `erase` of `cmd` remove a tree. Only [`crate::windows_local`] holds a
-    /// command for it.
-    pub(crate) fn is_cmd_recursive(stage: &[PsToken]) -> bool {
-        matches!(ps_cmd(stage).as_str(), "rd" | "rmdir" | "del" | "erase") && stage.iter().any(|t| matches!(t, PsToken::Word(w) if w.q == Quote::None && w.w.eq_ignore_ascii_case("/s")))
+    /// `rd`, `rmdir`, `del` or `erase` with the `/s` of `cmd`, which removes a tree: its name. The switches may be written
+    /// together, also directly behind the name (`rd /s/q`, `rd/s/q`). Only [`crate::windows_local`] holds a command for it.
+    pub(crate) fn cmd_recursive(stage: &[PsToken]) -> Option<String> {
+        let cmd = ps_cmd(stage);
+        let (name, joined) = cmd.split_once('/').unwrap_or((&cmd, ""));
+        let recursive = |switches: &str| switches.split('/').any(|s| s.eq_ignore_ascii_case("s"));
+        let own = |t: &PsToken| matches!(t, PsToken::Word(w) if w.q == Quote::None && w.w.strip_prefix('/').is_some_and(recursive));
+        (matches!(name, "rd" | "rmdir" | "del" | "erase") && (recursive(joined) || stage.iter().any(own))).then(|| name.to_string())
     }
 
     pub fn label(&self) -> String {
         match self {
             PsRisk::Remove { command, piped: true, .. } => format!("… | {command}"),
-            PsRisk::Remove { command, stage, .. } if PsRisk::is_cmd_recursive(stage) => format!("{command} /s"),
+            PsRisk::Remove { command, stage, .. } if PsRisk::cmd_recursive(stage).is_some() => format!("{command} /s"),
             PsRisk::Remove { command, flagged, .. } => format!("{command}{}", if *flagged { " -Recurse/-Force" } else { "" }),
             PsRisk::Destructive { label, .. } => label.clone(),
             PsRisk::Cloud(risk) => risk.label(),
@@ -386,6 +390,7 @@ pub(crate) const PS_REMOVE: [&str; 7] = ["remove-item", "ri", "rm", "rmdir", "rd
 /// needed a word between `shutdown` and `/a` (`shutdown /a` alone was held while the driver's guard
 /// let it pass). Here only the stage's own parameters count, as in the port's guard
 /// (`partnerit_patterns::powershell::destructive_hit`).
+/// `-WhatIf` does not release the `rd /s` of `cmd`, which does not know it (job-rfwz; as in the port's guard).
 /// Words after a `<#` that the scanner did not take for a comment (in the middle of a word, or without its end) do not
 /// count.
 pub(crate) fn stage_is_exempt(stage: &[PsToken]) -> bool {
@@ -400,7 +405,7 @@ pub(crate) fn stage_is_exempt(stage: &[PsToken]) -> bool {
     let whatif = words().any(|w| w == "-whatif" || w == "-whatif:$true");
     let cmd = ps_cmd(stage);
     let abort = (cmd == "shutdown" || cmd.ends_with("\\shutdown") || cmd.ends_with("/shutdown")) && words().any(|w| w == "/a");
-    whatif || abort
+    (whatif && PsRisk::cmd_recursive(stage).is_none()) || abort
 }
 
 /// A stage cut at each unquoted `&` word that follows a command word (PowerShell 7's background

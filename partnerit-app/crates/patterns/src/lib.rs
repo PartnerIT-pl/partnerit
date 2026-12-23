@@ -696,12 +696,25 @@ pub mod powershell {
         }
         let (word, tail) = split_word(rest);
         let word = word.trim_matches(['\'', '"']);
+        // `rd/s/q C:\x`: for `cmd.exe` the switches may stand directly behind the name.
+        if let Some(name) = word.split('/').next().filter(|name| name.len() < word.len() && is_cmd_removal_name(name)) {
+            return format!("{}{name} {}{tail}", if command.piped { "| " } else { "" }, &word[name.len()..]);
+        }
         let word = word.rsplit(['\\', '/']).next().unwrap_or(word);
         let word = match word.len().checked_sub(4).and_then(|cut| word.get(cut..).map(|ext| (cut, ext))) {
             Some((cut, ext)) if cut > 0 && ext.eq_ignore_ascii_case(".exe") => &word[..cut],
             _ => word,
         };
         format!("{}{word}{tail}", if command.piped { "| " } else { "" })
+    }
+
+    fn is_cmd_removal_name(name: &str) -> bool {
+        ["rd", "rmdir", "del", "erase"].iter().any(|n| name.eq_ignore_ascii_case(n))
+    }
+
+    /// `rd /s`, `rmdir /s`, `del /s`, `erase /s`, of a [`canonical`] command: the form of `cmd.exe`, which knows no `-WhatIf`.
+    fn is_cmd_removal(canonical: &str) -> bool {
+        is_cmd_removal_name(split_word(canonical.trim_start_matches("| ")).0) && compiled_additions(PatternSet::RdpRemoveFlag).any(canonical)
     }
 
     /// The first word (up to whitespace outside quotes) and the rest.
@@ -793,6 +806,10 @@ pub mod powershell {
     /// `-WhatIf` does not release a command nested in its command either (`Get-Item (Stop-Service x) -WhatIf`): once a command
     /// is released, what stands in the parentheses of the text ([`groups`]) is checked as commands of its own.
     ///
+    /// `-WhatIf` never releases `rd /s`, `rmdir /s`, `del /s` and `erase /s` (job-rfwz): that is the form of `cmd.exe`, which
+    /// takes the word for one more name and deletes the folder. The text does not tell which of the two gets it; in PowerShell
+    /// these switches do not exist, so nothing that works there is held for it.
+    ///
     /// The text may be typed into a window that is not PowerShell's, so its lines are also checked one by one
     /// ([`typed_lines`]). For a text that only PowerShell reads there is [`exec_destructive_hit`].
     ///
@@ -835,7 +852,7 @@ pub mod powershell {
     fn flat_hit(text: &str, nesting: usize, mut released: Option<&mut bool>) -> Option<RuleId> {
         for command in commands(text) {
             let canon = canonical(&command);
-            if let Some(released) = released.as_deref_mut().filter(|_| is_allowed_exception(&command.bare)) {
+            if let Some(released) = released.as_deref_mut().filter(|_| is_allowed_exception(&command.bare) && !is_cmd_removal(&canon)) {
                 *released = true;
             } else {
                 // PowerShell takes other dashes for `-` too. Only here: the allow list above wants the plain one.
@@ -1181,6 +1198,24 @@ mod tests {
         // `-WhatIf:$false` is not on the allow list (as in the driver).
         assert_eq!(held("Remove-Item C:\\x -Recurse -WhatIf:$false"), Some(PS_REMOVE_RULE.as_str()));
         assert_eq!(held("Stop-Service x -WhatIf:$false"), Some("ps.destructive.service-stop"));
+        // The form of `cmd.exe`, which knows no `-WhatIf` (job-rfwz).
+        for text in [
+            "rd /s /q C:\\x -WhatIf",
+            "RMDIR C:\\x /S -WhatIf",
+            "del -WhatIf /s C:\\x\\*",
+            "erase /f /s /q C:\\x -WhatIf:$true",
+            "rd /s/q C:\\x -WhatIf",
+            "rd/s/q C:\\x",
+            "del /a:h/s C:\\x\\*",
+            "cmd /c rd /s /q C:\\x -WhatIf",
+            "cmd /c \"rd /s /q C:\\x\" -WhatIf",
+            "Get-Item y -WhatIf & rd /s /q C:\\x -WhatIf",
+        ] {
+            assert!(held(text).is_some(), "{text}");
+        }
+        for text in ["rd C:\\x -Recurse -WhatIf", "del C:\\x\\* -Force -WhatIf", "Remove-Item C:\\x\\s -Recurse -WhatIf", "rd /s build", "del C:/x/s"] {
+            assert_eq!(held(text), None, "{text}");
+        }
         // Without an allow-list match, the driver's whole-text check answers first, unchanged.
         assert_eq!(held("Remove-Item C:\\x -Recurse -Force; Get-Item y"), Some(PS_REMOVE_RULE.as_str()));
         // Also across statements, as the driver reads the whole text (here the target is in
