@@ -423,6 +423,9 @@ pub(crate) fn scope_text(catalog: Sight<'_>, host: &str, system: &str) -> String
     if !scope.regions.is_empty() {
         parts.push(format!("regions {}", scope.regions.join(", ")));
     }
+    if !scope.resource_groups.is_empty() {
+        parts.push(format!("resource groups {}", scope.resource_groups.join(", ")));
+    }
     if !scope.tags.is_empty() {
         parts.push(format!("tags {}", scope.tags.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ")));
     }

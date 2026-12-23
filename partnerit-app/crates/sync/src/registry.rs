@@ -174,7 +174,7 @@ pub struct RemoteHost {
     /// For a cluster or an account: `confirmed` or `not_confirmed`.
     #[serde(default)]
     pub identity: Option<String>,
-    /// For a cluster or an account: this system's part of it, `{namespaces, regions, tags}`; an empty one is the whole record.
+    /// For a cluster or an account: this system's part of it, `{namespaces, regions, tags, resource_groups (only when named)}`; an empty one is the whole record.
     #[serde(default)]
     pub scope: Option<Value>,
     /// For a cluster or an account: `{record, placement, confirmed}`, the marks "production".

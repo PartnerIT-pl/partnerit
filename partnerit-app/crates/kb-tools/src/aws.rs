@@ -168,6 +168,8 @@ pub struct LinkedAccountSystem {
     pub prefix: String,
     /// Empty: every region.
     pub regions: Vec<String>,
+    /// Of an Azure subscription: a resource belongs to the system when it is in any of them. Empty: every group.
+    pub resource_groups: Vec<String>,
     /// A resource belongs to the system when it has all of them. Empty: no filter.
     pub tags: BTreeMap<String, String>,
 }
@@ -602,8 +604,8 @@ impl KnowledgeLayer {
                     systems: systems
                         .iter()
                         .map(|s| {
-                            let PlacementScope { regions, tags, .. } = account.scope(&s.id);
-                            LinkedAccountSystem { id: s.id.clone(), name: clean(&s.name), prefix: s.prefix.clone(), regions, tags }
+                            let PlacementScope { regions, tags, resource_groups, .. } = account.scope(&s.id);
+                            LinkedAccountSystem { id: s.id.clone(), name: clean(&s.name), prefix: s.prefix.clone(), regions, resource_groups, tags }
                         })
                         .collect(),
                     production: account.is_production(None),

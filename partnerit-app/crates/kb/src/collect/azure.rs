@@ -50,11 +50,6 @@ pub const MAX_SUBSCRIPTIONS: usize = 2000;
 pub const MAX_AKS: usize = 50;
 /// Most resource groups or resources kept of one request (the command asks for one more: that one is "incomplete").
 pub const MAX_ITEMS: usize = 100;
-/// The tag key under which a resource group stands in the scope of a system. Azure forbids `/` in the name of a tag, so no
-/// real tag can have it. Resources are grouped by it and by nothing else of the group: a scope names tags, and a tag is the
-/// one way a system divides an account (the filters of the scope and of the server work on it unchanged).
-pub const RESOURCE_GROUP_TAG: &str = "azure/resource-group";
-
 pub const AZURE_CONFIG: &str = "azure.config";
 pub const AZURE_IDENTITY: &str = "azure.identity";
 pub const AZURE_GROUPS: &str = "azure.groups";
@@ -92,7 +87,7 @@ const COLLECTORS: [AccountCollector; 5] = [
     },
     AccountCollector {
         id: AZURE_RESOURCES,
-        purpose: "Names of the resources that carry the tags of a system (or lie in its resource group)",
+        purpose: "Names of the resources that carry the tags of a system (or lie in its resource groups)",
         command: "az resource list --query <resources with the tags of the system> --subscription <subscription>",
         timeout_secs: 40,
         max_output_bytes: 64 * 1024,
@@ -126,14 +121,16 @@ pub fn location_name(s: &str) -> bool {
 }
 
 /// A tag key or value that can be written into a JMESPath string of `--query` without a quote, a space or a comma changing
-/// its meaning. The tag keys of Azure cannot hold `/`, `?`, `%`, `&`, `\`, `<` or `>`, so [`RESOURCE_GROUP_TAG`] is no real tag.
+/// its meaning.
 pub fn filter_word(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:/+-@".contains(&b))
 }
 
 /// A resource group that can be written into an argument or a query: it never begins with a dash (that would be an option).
+/// The rule of a system's scope: 1 to 90 letters and digits of any script and `_ - . ( )`, not ending in a period (Azure
+/// allows Unicode letters). A name is one argument of `az` and a quoted JMESPath string, so none of it can be taken for syntax.
 pub fn group_name(s: &str) -> bool {
-    filter_word(s) && !s.starts_with('-') && !s.contains('/')
+    (1..=90).contains(&s.chars().count()) && !s.starts_with('-') && !s.ends_with('.') && s.chars().all(|c| c.is_alphanumeric() || "_.-()".contains(c))
 }
 
 /// The name of a resource group as it may stand in a Bastion tunnel's arguments and in a web entry's `azure_bastion`
@@ -238,7 +235,8 @@ impl Reach<'_> {
         self.run(&["aks", "list"], &["--query", "[0:51].{name: name, group: resourceGroup, location: location, version: kubernetesVersion, fqdn: fqdn, private: privateFqdn, created: systemData.createdAt}"])
     }
 
-    /// The resources of the tags of one system (a resource has all of them) and, when given, of one resource group. `None`
+    /// The resources of the tags of one system (a resource has all of them) and, when given, of one resource group (a system that
+    /// names several groups asks once for each). `None`
     /// when nothing narrows the request (without a filter the call lists every resource of the subscription) or a name
     /// cannot be written safely.
     pub fn resources(&self, group: Option<&str>, tags: &[(String, String)]) -> Option<Vec<String>> {
@@ -269,7 +267,7 @@ fn conditions(group: Option<(&str, &str)>, tags: &[(String, String)]) -> Option<
         out.push(format!("{field}=='{g}'"));
     }
     for (k, v) in tags {
-        if !filter_word(k) || !filter_word(v) || k == RESOURCE_GROUP_TAG {
+        if !filter_word(k) || !filter_word(v) {
             return None;
         }
         out.push(format!("tags.\"{k}\"=='{v}'"));
@@ -564,9 +562,14 @@ pub fn resource_name(id: &str) -> Option<String> {
     Some(format!("{short}:{rest}"))
 }
 
-/// The resource group of an id, for the tag that stands for it.
+/// The resource group of an id.
 pub fn group_of(id: &str) -> Option<String> {
     split_id(id).map(|(g, _)| g)
+}
+
+/// The resource group of a stored resource fact (`/resourceGroups/rg-shop/providers/...`, the id without its subscription).
+pub fn group_of_fact(short: &str) -> Option<String> {
+    group_of(&format!("/subscriptions/x{short}"))
 }
 
 /// `region[<location>].resource[<name>]` (the id without the subscription) and its `.tags`, for each location that was read.

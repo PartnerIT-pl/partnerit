@@ -155,6 +155,13 @@
       "when": 1797940318626,
       "tag": "0021_system_areas",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798012835819,
+      "tag": "0022_scope_resource_groups",
+      "breakpoints": true
     }
   ]
 }

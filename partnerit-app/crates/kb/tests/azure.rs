@@ -65,8 +65,8 @@ fn a_filter_is_written_only_when_it_is_safe_and_narrows() {
         assert!(REACH.resources(Some(bad), &[]).is_none(), "{bad:?}");
         assert!(REACH.groups(Some(bad), &[]).is_none(), "{bad:?}");
     }
-    // The reserved key belongs to a group, never to a tag that is searched for.
-    assert!(REACH.resources(None, &[(azure::RESOURCE_GROUP_TAG.into(), "rg".into())]).is_none());
+    // A group with parentheses is a legal name and can be asked for; one with a slash is not.
+    assert!(REACH.resources(Some("rg-shop(1)"), &[]).is_some() && REACH.groups(Some("rg.shop_1"), &[]).is_some());
     let q = REACH.resources(Some("rg-shop-prod"), &tags()).unwrap();
     assert!(q.windows(2).any(|w| w == ["--resource-group", "rg-shop-prod"]));
     assert!(q.iter().any(|w| w == "[?tags.\"Project\"=='shop-example' && tags.\"Env\"=='prod'] | [0:101].{id: id, location: location}"), "{q:?}");
@@ -187,13 +187,13 @@ fn what_a_system_sees_of_a_location_needs_its_tags() {
     let mut reads = std::collections::BTreeMap::new();
     let items = vec![azure::Item { id: id("Microsoft.Storage/storageAccounts/shopassets"), location: "westeurope".into() }, azure::Item { id: id("Microsoft.ContainerService/managedClusters/prod-aks"), location: "westeurope".into() }];
     azure::add_items(&mut reads, &items, &tags(), true);
-    let team = vec![("Team".to_string(), "web".to_string()), (azure::RESOURCE_GROUP_TAG.to_string(), "rg-shop-prod".to_string())];
+    let team = vec![("Team".to_string(), "web".to_string()), ("Owner".to_string(), "ops".to_string())];
     azure::add_items(&mut reads, &items[..1], &team, true);
     let reads: Vec<_> = reads.into_values().collect();
     let r = azure::resource_facts(&reads, vec![]);
     assert!(r.complete);
     assert_eq!(value(&r, "region[westeurope].resource[storage:storageAccounts/shopassets]"), Some(&Value::text("/resourceGroups/rg-shop-prod/providers/Microsoft.Storage/storageAccounts/shopassets")));
-    assert_eq!(value(&r, "region[westeurope].resource[storage:storageAccounts/shopassets].tags"), Some(&Value::List(vec!["Env=prod".into(), "Project=shop-example".into(), "Team=web".into(), "azure/resource-group=rg-shop-prod".into()])), "the tags of every filter that found it, the group as a tag");
+    assert_eq!(value(&r, "region[westeurope].resource[storage:storageAccounts/shopassets].tags"), Some(&Value::List(vec!["Env=prod".into(), "Owner=ops".into(), "Project=shop-example".into(), "Team=web".into()])), "the tags of every filter that found it");
     assert!(value(&r, "region[westeurope].resource[aks:cluster/prod-aks].tags").is_some(), "an AKS cluster has the key that the filter of the scope looks at");
     // The filter of the scope shows a resource only when every tag of the scope is in that list.
     let mut incomplete = reads.clone();
@@ -211,7 +211,7 @@ fn what_a_system_sees_of_a_location_needs_its_tags() {
 fn resource_groups_are_facts_of_the_same_shape() {
     let mut reads = std::collections::BTreeMap::new();
     let (items, _) = azure::parse_items(r#"[{"name":"rg-shop-prod","location":"westeurope"},{"name":"rg-lab","location":"uksouth"}]"#, SUB).unwrap();
-    azure::add_items(&mut reads, &items[..1], &[(azure::RESOURCE_GROUP_TAG.into(), "rg-shop-prod".into())], true);
+    azure::add_items(&mut reads, &items[..1], &[("Project".into(), "shop-example".into())], true);
     azure::add_items(&mut reads, &items[1..], &[], true);
     let r = azure::group_facts(&reads.into_values().collect::<Vec<_>>());
     assert!(r.complete);

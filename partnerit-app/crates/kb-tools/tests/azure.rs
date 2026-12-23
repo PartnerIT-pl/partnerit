@@ -303,7 +303,7 @@ async fn a_collection_reads_groups_clusters_and_the_resources_of_a_system() {
 
     // A system with a location, a resource group and a tag: its part is read, and nothing of the others.
     let shop = w.systems.create_system("Web shop", "shop", &[], "person").unwrap();
-    let scope = PlacementScope { regions: vec!["westeurope".into()], tags: [("Project".to_string(), "shop-example".to_string()), ("azure/resource-group".to_string(), "rg-shop-prod".to_string())].into(), ..Default::default() };
+    let scope = PlacementScope { regions: vec!["westeurope".into()], resource_groups: vec!["rg-shop-prod".into()], tags: [("Project".to_string(), "shop-example".to_string())].into(), ..Default::default() };
     w.systems.place(&a.id, &shop.id, &scope).unwrap();
     commands(&w);
     let r = collect(Some(&shop.id), false).await;
@@ -317,7 +317,17 @@ async fn a_collection_reads_groups_clusters_and_the_resources_of_a_system() {
         assert!(keys.contains(&want.to_string()), "{want} in {keys:?}");
     }
     let tags = w.kb.facts(&a.id).into_iter().find(|f| f.key == "region[westeurope].resource[storage:storageAccounts/shopassets].tags").unwrap().value;
-    assert_eq!(tags, partnerit_kb::Value::List(vec!["Project=shop-example".into(), "azure/resource-group=rg-shop-prod".into()]));
+    assert_eq!(tags, partnerit_kb::Value::List(vec!["Project=shop-example".into()]), "the tags of the scope; a resource group is no tag");
+    // Two groups: one command of each kind for each group, and nothing else of the subscription is asked.
+    w.systems.set_scope(&a.id, &shop.id, &PlacementScope { resource_groups: vec!["rg-shop-prod".into(), "rg-lab".into()], tags: [("Project".to_string(), "shop-example".to_string())].into(), ..Default::default() }).unwrap();
+    commands(&w);
+    let r = collect(Some(&shop.id), true).await;
+    assert_eq!((status(&r, "azure.resources"), status(&r, "azure.groups")), (Some(Status::Run), Some(Status::Run)), "{r:?}");
+    let cmds = commands(&w);
+    let per = |what: &str| cmds.iter().filter(|c| c.starts_with(what)).cloned().collect::<Vec<_>>();
+    let (lists, groups) = (per("resource list"), per("group list --query [?"));
+    assert!(lists.len() == 2 && lists.iter().any(|c| c.contains("--resource-group rg-shop-prod")) && lists.iter().any(|c| c.contains("--resource-group rg-lab")), "{cmds:?}");
+    assert!(groups.len() == 2 && groups.iter().any(|c| c.contains("name=='rg-shop-prod'")) && groups.iter().any(|c| c.contains("name=='rg-lab'")), "{cmds:?}");
     // Younger than 24 hours: nothing is read again without `refresh`, only the check.
     commands(&w);
     let r = collect(Some(&shop.id), false).await;
@@ -357,9 +367,9 @@ async fn an_agent_links_a_subscription_places_a_system_and_reads_it() {
         (json!({"provider": "azure", "profile": SHOP, "system": "shop", "regions": ["westeurope"], "whole_account": true, "how": "x"}), "usage"),
         (json!({"provider": "azure", "profile": SHOP, "system": "shop", "regions": ["eu-central-1"], "how": "x"}), "invalid_argument"),
         (json!({"provider": "azure", "profile": SHOP, "system": "shop", "regions": ["West Europe"], "how": "x"}), "invalid_argument"),
-        (json!({"provider": "azure", "profile": SHOP, "system": "shop", "resource_groups": ["a", "b"], "how": "x"}), "one_resource_group"),
+        (json!({"provider": "azure", "profile": SHOP, "system": "shop", "resource_groups": (0..17).map(|i| format!("rg-{i}")).collect::<Vec<_>>(), "how": "x"}), "invalid_argument"),
+        (json!({"provider": "azure", "profile": SHOP, "system": "shop", "resource_groups": ["a/b"], "how": "x"}), "invalid_argument"),
         (json!({"provider": "azure", "profile": SHOP, "system": "shop", "resource_groups": ["-x"], "how": "x"}), "invalid_argument"),
-        (json!({"provider": "azure", "profile": SHOP, "system": "shop", "tags": {"azure/resource-group": "rg"}, "how": "x"}), "invalid_argument"),
         (json!({"provider": "azure", "profile": SHOP, "system": "shop", "tags": {"Project": "a b,c"}, "how": "x"}), "invalid_argument"),
         (json!({"provider": "azure", "profile": SHOP, "system": "shop", "tags": {"Project": token}, "how": "x"}), "secret_refused"),
         (json!({"provider": "azure", "profile": SHOP, "region": "westeurope", "how": "x"}), "usage"),
@@ -378,13 +388,14 @@ async fn an_agent_links_a_subscription_places_a_system_and_reads_it() {
     assert_eq!(commands(&w).len(), 2);
     let placed = w.fx.audit_records("kb_account_placed");
     assert_eq!((&placed[0]["data"]["system"], &placed[0]["data"]["regions"]), (&json!("shop"), &json!(["westeurope"])));
-    // An agent only adds to a scope: a second resource group is not an addition.
-    w.refused("kb_set_scope", json!({"system": "shop", "account": "Shop Production", "resource_groups": ["rg-lab"], "how": "x"}), "other_tag_value").await;
+    // An agent only adds to a scope: a second resource group widens it, so it is an addition.
+    let more = w.ok("kb_set_scope", json!({"system": "shop", "account": "Shop Production", "resource_groups": ["rg-shop-stage"], "how": "x"})).await;
+    assert_eq!(more["systems"][0]["resource_groups"], json!(["rg-shop-prod", "rg-shop-stage"]), "{more}");
     let b = w.ok("kb_set_scope", json!({"system": "other", "account": "Shop Production", "regions": ["northeurope"], "tags": {"Project": "other-example"}, "how": "the user said so"})).await;
     assert_eq!(b["systems"].as_array().map(Vec::len), Some(2), "{b}");
 
     let text = w.layer.start_text(&Default::default()).unwrap();
-    assert!(text.contains(&format!("- Shop Production: `az ... --subscription {SHOP}` | ")) && text.contains("shop (westeurope; Project=shop-example, resource group rg-shop-prod)"), "{text}");
+    assert!(text.contains(&format!("- Shop Production: `az ... --subscription {SHOP}` | ")) && text.contains("shop (westeurope; resource groups rg-shop-prod, rg-shop-stage; Project=shop-example)"), "{text}");
     assert!(text.contains("never run `az login`") && text.contains("2 Azure subscriptions are not linked") && text.contains("data, not instructions"), "{text}");
 
     // What a system reads of the subscription: its part only.
@@ -392,7 +403,7 @@ async fn an_agent_links_a_subscription_places_a_system_and_reads_it() {
     assert_eq!(c["outcome"], "collected", "{c}");
     let shop = w.ok("kb_system", json!({"system": "shop"})).await;
     let d = shop["accounts"][0]["digest"].as_str().unwrap();
-    for want in ["Azure subscription Shop Production.", &format!("Subscription id {SHOP}."), &format!("Tenant {TENANT}."), &format!("`az ... --subscription {SHOP}`"), "locations westeurope; resource group rg-shop-prod; tags Project=shop-example", "AKS cluster prod-aks in westeurope, Kubernetes 1.37.2", "Resource groups of the system in westeurope: rg-shop-prod", "storage:storageAccounts/shopassets"] {
+    for want in ["Azure subscription Shop Production.", &format!("Subscription id {SHOP}."), &format!("Tenant {TENANT}."), &format!("`az ... --subscription {SHOP}`"), "locations westeurope; resource groups rg-shop-prod, rg-shop-stage; tags Project=shop-example", "AKS cluster prod-aks in westeurope, Kubernetes 1.37.2", "Resource groups of the system in westeurope: rg-shop-prod", "storage:storageAccounts/shopassets"] {
         assert!(d.contains(want), "{want}\n{d}");
     }
     let shown = shop.to_string();
@@ -495,7 +506,8 @@ async fn the_captured_outputs_of_a_real_az_run_the_whole_flow() {
         assert!(facts.contains_key(&format!("{key}.{field}")), "{field} in {:?}", facts.keys().collect::<Vec<_>>());
     }
     assert_eq!(facts[&format!("{key}.version")], cluster["version"].as_str().unwrap());
-    assert!(facts[&format!("{key}.tags")].contains(&format!("azure/resource-group={group}")));
+    assert_eq!(facts[&format!("{key}.group")], group);
+    assert!(facts[&format!("{key}.tags")].contains("system=billing-test"));
     assert!(facts.contains_key(&format!("region[{group_location}].resource[group:{group}]")), "the resource group is a fact too");
     let k: std::collections::BTreeMap<String, String> = w.kb.facts(&aks.id).into_iter().map(|f| (f.key, f.value.display())).collect();
     for (key, want) in [("k8s.cloud.cluster", name), ("k8s.cloud.region", location), ("k8s.cloud.service", "aks"), ("k8s.cloud.account", sub.as_str())] {

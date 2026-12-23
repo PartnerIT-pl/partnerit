@@ -254,6 +254,42 @@ fn a_scope_has_no_limit_on_how_many_namespaces_regions_and_tags_it_names() {
 }
 
 #[test]
+fn an_azure_subscription_is_divided_by_resource_groups() {
+    let (_d, r) = registry();
+    let shop = r.create_system("Example shop", "shop", &[], "user-fake").unwrap().id;
+    let azure = match r.add_account(&AccountEvidence::new(Provider::Azure, "public", "00000000-0000-0000-0000-000000000001").unwrap(), "sub", None) {
+        Ok(AccountAddition::Created(h)) => h,
+        o => panic!("{o:?}"),
+    };
+    let aws = account(&r, "000000000001", "a");
+    let c = cluster(&r, &ev(SERVER, Some(UID_A), None), "c");
+    let groups = |l: &[&str]| PlacementScope { resource_groups: l.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+    // Sorted, repeats dropped without regard to case, the first spelling kept.
+    r.place(&azure.id, &shop, &groups(&["rg-b", "RG-A", "rg-a", " rg-b "])).unwrap();
+    assert_eq!(r.host(&azure.id).unwrap().scope(&shop).resource_groups, ["RG-A", "rg-b"]);
+    assert!(!r.host(&azure.id).unwrap().scope(&shop).is_empty());
+    // Added to by a union.
+    assert!(matches!(r.extend_scope(&azure.id, &shop, &groups(&["rg-c"])).unwrap(), ScopeChange::Extended(s) if s.resource_groups.len() == 3));
+    // Only an Azure subscription has them; the error never repeats the value.
+    for host in [&aws.id, &c.id] {
+        let e = r.place(host, &shop, &groups(&["rg-secret-like"])).unwrap_err().to_string();
+        assert!(!e.contains("rg-secret-like"), "{e}");
+    }
+    for bad in ["a b", "a/b", "ends.", "x".repeat(91).as_str()] {
+        assert!(r.set_scope(&azure.id, &shop, &groups(&[bad])).is_err(), "{bad:?}");
+    }
+    let many: Vec<String> = (0..17).map(|i| format!("rg-{i}")).collect();
+    assert!(r.set_scope(&azure.id, &shop, &PlacementScope { resource_groups: many, ..Default::default() }).is_err());
+    assert!(r.set_scope(&azure.id, &shop, &groups(&["rg-(1).x", "_a-b", "gr\u{f3}d\u{17a}"])).is_ok());
+    // Any script, and the case of a non-ASCII letter does not matter either.
+    r.set_scope(&azure.id, &shop, &groups(&["\u{141}\u{d3}D\u{179}", "\u{142}\u{f3}d\u{17a}"])).unwrap();
+    assert_eq!(r.host(&azure.id).unwrap().scope(&shop).resource_groups.len(), 1);
+    // The refusal names the field, never the value.
+    let e = r.set_scope(&azure.id, &shop, &groups(&["a b"])).unwrap_err();
+    assert!(matches!(e, partnerit_systems::Error::Invalid { what: "resource_groups", .. }));
+}
+
+#[test]
 fn only_the_persons_mark_counts_as_production() {
     let (_d, r) = registry();
     let c = cluster(&r, &ev(SERVER, Some(UID_A), None), "shop-prod2");

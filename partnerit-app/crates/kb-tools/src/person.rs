@@ -66,8 +66,36 @@ pub enum PersonError {
 
 impl From<partnerit_systems::Error> for PersonError {
     fn from(e: partnerit_systems::Error) -> Self {
-        PersonError::Registry(e)
+        match scope_refusal(&e) {
+            Some(refusal) => refusal,
+            None => PersonError::Registry(e),
+        }
     }
+}
+
+/// The JSON key of the scope field that a registry refusal is about (`namespaces`, `regions`, `tags`, `resource_groups`), when it is one.
+fn scope_field(what: &str) -> Option<&'static str> {
+    match what {
+        "namespace" => Some("namespaces"),
+        "region" => Some("regions"),
+        "tag" => Some("tags"),
+        "resource_groups" => Some("resource_groups"),
+        _ => None,
+    }
+}
+
+/// A refusal of a scope as the window's code `target_scope_invalid`; `data.field` names the field when one is to blame, and the
+/// message never repeats a value.
+fn scope_refusal(e: &partnerit_systems::Error) -> Option<PersonError> {
+    let partnerit_systems::Error::Invalid { what, .. } = e else { return None };
+    let field = scope_field(what);
+    if field.is_none() && *what != "scope" {
+        return None;
+    }
+    Some(PersonError::Code("target_scope_invalid", match field {
+        Some(f) => json!({"detail": e.to_string(), "field": f}),
+        None => json!({"detail": e.to_string()}),
+    }))
 }
 
 impl From<Refusal> for PersonError {
@@ -99,6 +127,8 @@ pub struct PlacementView {
     pub namespaces: Vec<String>,
     /// Of an account.
     pub regions: Vec<String>,
+    /// Of an Azure subscription.
+    pub resource_groups: Vec<String>,
     pub tags: BTreeMap<String, String>,
     /// The system has the whole record.
     pub whole: bool,
@@ -297,6 +327,9 @@ pub struct ScopeInput {
     pub namespaces: Vec<String>,
     #[serde(default)]
     pub regions: Vec<String>,
+    /// Of an Azure subscription.
+    #[serde(default)]
+    pub resource_groups: Vec<String>,
     #[serde(default)]
     pub tags: BTreeMap<String, String>,
     /// The system gets the whole record. Without it an empty scope is refused.
@@ -307,14 +340,11 @@ pub struct ScopeInput {
 impl ScopeInput {
     /// The scope the person means, or why not. `kind` says which parts a record may have.
     pub fn scope(&self, kind: RecordKind) -> Done<PlacementScope> {
-        let scope = PlacementScope { namespaces: self.namespaces.clone(), regions: self.regions.clone(), tags: self.tags.clone() };
+        let scope = PlacementScope { namespaces: self.namespaces.clone(), regions: self.regions.clone(), tags: self.tags.clone(), resource_groups: self.resource_groups.clone() };
         match (scope.is_empty(), self.whole) {
             (true, false) => Err(code("target_scope_required")),
             (false, true) => Err(PersonError::Code("target_scope_invalid", json!({"detail": "a scope and the whole record together"}))),
-            _ => scope.checked(kind).map(|_| scope).map_err(|e| match e {
-                partnerit_systems::Error::Invalid { .. } => PersonError::Code("target_scope_invalid", json!({"detail": e.to_string()})),
-                e => e.into(),
-            }),
+            _ => scope.checked(kind).map(|_| scope).map_err(PersonError::from),
         }
     }
 }
@@ -512,6 +542,7 @@ impl KnowledgeLayer {
                 PlacementView {
                     namespaces: scope.namespaces.iter().map(|n| shown(n)).collect(),
                     regions: scope.regions.clone(),
+                    resource_groups: scope.resource_groups.clone(),
                     tags: scope.tags.iter().map(|(k, v)| (shown(k), shown(v))).collect(),
                     whole: scope.is_empty(),
                     production: h.production_in.get(&s.id).copied(),
@@ -660,7 +691,7 @@ impl KnowledgeLayer {
     fn place_checked(&self, by: &str, record: &str, system: &str, scope: &PlacementScope) -> Done<&'static str> {
         if self.registry().place(record, system, scope)? {
             self.after_placement(record);
-            self.audit_person(by, PLACED_KIND, Some(system), record, json!({"namespaces": scope.namespaces, "regions": scope.regions, "tags": scope.tags.keys().collect::<Vec<_>>(), "whole": scope.is_empty()}));
+            self.audit_person(by, PLACED_KIND, Some(system), record, json!({"namespaces": scope.namespaces, "regions": scope.regions, "resource_groups": scope.resource_groups, "tags": scope.tags.keys().collect::<Vec<_>>(), "whole": scope.is_empty()}));
             Ok("placed")
         } else {
             Ok("already")
@@ -773,15 +804,17 @@ impl KnowledgeLayer {
         self.registry().set_scope(&h.id, system, &scope)?;
         if before != scope {
             self.after_placement(&h.id);
-            let narrowed = before.is_empty() || before.namespaces.iter().any(|n| !scope.namespaces.contains(n)) || before.regions.iter().any(|n| !scope.regions.contains(n));
+            let narrowed = before.is_empty() || before.namespaces.iter().any(|n| !scope.namespaces.contains(n)) || before.regions.iter().any(|n| !scope.regions.contains(n))
+                || before.resource_groups.iter().any(|n| !scope.resource_groups.contains(n))
+                || (before.resource_groups.is_empty() && !scope.resource_groups.is_empty());
             self.audit_person(
                 by,
                 SCOPE_SET_KIND,
                 Some(system),
                 &h.id,
                 json!({
-                    "namespaces": scope.namespaces, "regions": scope.regions, "tags": scope.tags.keys().collect::<Vec<_>>(), "whole": scope.is_empty(), "narrowed": narrowed,
-                    "before": {"namespaces": before.namespaces, "regions": before.regions, "tags": before.tags.keys().collect::<Vec<_>>(), "whole": before.is_empty()},
+                    "namespaces": scope.namespaces, "regions": scope.regions, "resource_groups": scope.resource_groups, "tags": scope.tags.keys().collect::<Vec<_>>(), "whole": scope.is_empty(), "narrowed": narrowed,
+                    "before": {"namespaces": before.namespaces, "regions": before.regions, "resource_groups": before.resource_groups, "tags": before.tags.keys().collect::<Vec<_>>(), "whole": before.is_empty()},
                 }),
             );
         }

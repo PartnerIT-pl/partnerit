@@ -494,6 +494,8 @@ export const registryScope = pgTable(
     systemId: text('system_id').notNull(),
     namespaces: jsonb('namespaces').notNull().default([]),
     regions: jsonb('regions').notNull().default([]),
+    /** Of an Azure subscription: the resource groups a resource may be in (any of them). */
+    resourceGroups: jsonb('resource_groups').notNull().default([]),
     /** `{key: value}`. */
     tags: jsonb('tags').notNull().default({}),
     at: timestamp('at').notNull(),

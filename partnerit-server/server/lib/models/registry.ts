@@ -84,19 +84,23 @@ export interface ScopeValue {
   namespaces: string[]
   regions: string[]
   tags: Record<string, string>
+  /** Of an Azure subscription; a resource belongs to the part when it is in any of them and has every tag. */
+  resource_groups: string[]
 }
 
 const WORD = (max: number) => new RegExp(`^[a-z0-9]([a-z0-9-]{0,${max - 2}}[a-z0-9])?$`)
 const NAMESPACE = WORD(63)
 const REGION = WORD(40)
+/** An Azure resource group: 1 to 90 letters and digits of any script and `_ - . ( )`, not ending in a period. */
+const RESOURCE_GROUP = /^[\p{L}\p{N}_().-]{1,90}$/u
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 
 /**
  * The named fields of a scope, each value checked and cut: a value that is not of the shape (or looks like a secret) is left out, the
- * lists are not cut: the size of the item that carries them is the only bound. Never throws, and takes nothing but `namespaces`, `regions` and `tags`.
+ * lists are not cut: the size of the item that carries them is the only bound. Never throws, and takes nothing but `namespaces`, `regions`, `tags` and `resource_groups`.
  */
 export function scopeOf(value: unknown): ScopeValue {
-  const out: ScopeValue = { namespaces: [], regions: [], tags: {} }
+  const out: ScopeValue = { namespaces: [], regions: [], tags: {}, resource_groups: [] }
   if (!isRecord(value)) return out
   const words = (list: unknown, shape: RegExp) => {
     if (!Array.isArray(list)) return []
@@ -106,6 +110,19 @@ export function scopeOf(value: unknown): ScopeValue {
   }
   out.namespaces = words(value.namespaces, NAMESPACE)
   out.regions = words(value.regions, REGION)
+  if (Array.isArray(value.resource_groups)) {
+    // Azure compares the names without regard to case: the first spelling stays.
+    const seen = new Set<string>()
+    const kept: string[] = []
+    for (const g of value.resource_groups) {
+      if (typeof g !== 'string') continue
+      const name = g.trim()
+      if (!RESOURCE_GROUP.test(name) || name.endsWith('.') || findSecret(name) !== null || seen.has(name.toLowerCase())) continue
+      seen.add(name.toLowerCase())
+      kept.push(name)
+    }
+    out.resource_groups = kept.sort()
+  }
   if (isRecord(value.tags)) {
     for (const [k, v] of Object.entries(value.tags).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
       const key = k.trim()
@@ -118,7 +135,7 @@ export function scopeOf(value: unknown): ScopeValue {
 }
 
 /** The scope is the whole record when it names nothing. */
-export const isWholeRecord = (s: ScopeValue): boolean => s.namespaces.length === 0 && s.regions.length === 0 && Object.keys(s.tags).length === 0
+export const isWholeRecord = (s: ScopeValue): boolean => s.namespaces.length === 0 && s.regions.length === 0 && s.resource_groups.length === 0 && Object.keys(s.tags).length === 0
 
 /** A certificate authority fingerprint as the application writes it (`SHA256:<printed digest>`), or null. */
 export function authorityOf(value: unknown): string | null {
@@ -439,12 +456,12 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
         if (!hostId || !systemId) break
         await upsertHost(conn, hostRow({}))
         const scope = scopeOf(p.scope)
-        const row = { hostId, systemId, namespaces: scope.namespaces, regions: scope.regions, tags: scope.tags, at, item: item.id }
+        const row = { hostId, systemId, namespaces: scope.namespaces, regions: scope.regions, resourceGroups: scope.resource_groups, tags: scope.tags, at, item: item.id }
         const r = registryScope
         const wins = greater(['at', 'item'], [r.at, r.item])
         await conn.insert(registryScope).values(row).onConflictDoUpdate({
           target: [r.hostId, r.systemId],
-          set: { namespaces: pick(wins, 'namespaces', r.namespaces), regions: pick(wins, 'regions', r.regions), tags: pick(wins, 'tags', r.tags), at: pick(wins, 'at', r.at), item: pick(wins, 'item', r.item) },
+          set: { namespaces: pick(wins, 'namespaces', r.namespaces), regions: pick(wins, 'regions', r.regions), resourceGroups: pick(wins, 'resourceGroups', r.resourceGroups), tags: pick(wins, 'tags', r.tags), at: pick(wins, 'at', r.at), item: pick(wins, 'item', r.item) },
         })
         break
       }

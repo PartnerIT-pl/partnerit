@@ -43,28 +43,30 @@ struct Probe {
     identity: azure_kb::Identity,
 }
 
-/// What one system looks at in the subscription: its locations, its resource group, its tags.
+/// What one system looks at in the subscription: its locations, its resource groups, its tags.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Plan {
     /// Empty: every location.
     locations: Vec<String>,
-    group: Option<String>,
-    /// The real tags of the scope, without the resource group.
+    /// A resource is in any of them (one `az` call is made for each). Empty: every group.
+    groups: Vec<String>,
+    /// All of them are needed; they are what a resource found for this plan is marked with.
     tags: Vec<(String, String)>,
-    /// All the tags of the scope, the resource group included: what a resource found for this plan is marked with.
-    scope_tags: Vec<(String, String)>,
 }
 
 impl Plan {
     fn of(scope: PlacementScope) -> Plan {
-        let group = scope.tags.get(azure_kb::RESOURCE_GROUP_TAG).cloned();
-        let tags = scope.tags.iter().filter(|(k, _)| k.as_str() != azure_kb::RESOURCE_GROUP_TAG).map(|(k, v)| (k.clone(), v.clone())).collect();
-        Plan { locations: scope.regions, group, tags, scope_tags: scope.tags.into_iter().collect() }
+        Plan { locations: scope.regions, groups: scope.resource_groups, tags: scope.tags.into_iter().collect() }
     }
 
     /// Whether the plan narrows the resources of the subscription.
     fn filtered(&self) -> bool {
-        self.group.is_some() || !self.tags.is_empty()
+        !self.groups.is_empty() || !self.tags.is_empty()
+    }
+
+    /// The groups to ask for one by one: `None` for the whole subscription.
+    fn group_calls(&self) -> Vec<Option<&str>> {
+        if self.groups.is_empty() { vec![None] } else { self.groups.iter().map(|g| Some(g.as_str())).collect() }
     }
 }
 
@@ -300,8 +302,15 @@ impl KnowledgeLayer {
         let runs = self.kb.runs(&account.id);
         let facts = self.kb.facts(&account.id);
         let mut notes: Vec<String> = Vec::new();
-        let seen = |wanted: &[String], group_family: bool| {
-            facts.iter().any(|f| f.key.starts_with("region[") && f.key.ends_with(".tags") && f.key.contains(".resource[group:") == group_family && matches!(&f.value, Value::List(have) if wanted.iter().all(|w| have.contains(w))))
+        let values: std::collections::HashMap<&str, &Value> = facts.iter().map(|f| (f.key.as_str(), &f.value)).collect();
+        // Whether a read already found something for what the plan names: a resource (its list of tags), or a resource group.
+        let seen = |p: &Plan, group_family: bool| {
+            let scope = PlacementScope { resource_groups: p.groups.clone(), tags: p.tags.iter().cloned().collect(), ..PlacementScope::default() };
+            facts.iter().any(|f| {
+                f.key.starts_with("region[")
+                    && if group_family { f.key.contains(".resource[group:") && f.key.ends_with(']') } else { f.key.ends_with(".tags") && !f.key.contains(".resource[group:") }
+                    && partnerit_kb::scope::covers(&scope, &f.key, &|k| values.get(k).copied())
+            })
         };
 
         for def in azure_kb::account_collectors().iter().filter(|d| runnable(d.id)) {
@@ -312,14 +321,11 @@ impl KnowledgeLayer {
                 report.collectors.push(CollectorReport::new(def.id, Status::Skipped, Some("switched off by the person".into())));
                 continue;
             }
-            // A run stands for the whole record, so a tag or a group that was added since has no facts yet. Only a filter that
+            // A run stands for the whole record, so a tag or a resource group that was added since has no facts yet. Only a filter that
             // found something can be seen from the facts; a filter that finds nothing is asked again, which costs nothing.
             let known = match def.id {
                 azure_kb::AZURE_AKS => true,
-                id => plans.iter().filter(|p| p.filtered()).all(|p| {
-                    let wanted: Vec<String> = p.scope_tags.iter().map(|(k, v)| format!("{k}={v}")).collect();
-                    seen(&wanted, id == azure_kb::AZURE_GROUPS)
-                }),
+                id => plans.iter().filter(|p| p.filtered()).all(|p| seen(p, id == azure_kb::AZURE_GROUPS)),
             };
             if !req.refresh && known && runs.iter().any(|r| r.collector == def.id && r.complete && younger(&r.collected_at, self.options.freshness)) {
                 report.collectors.push(CollectorReport::new(def.id, Status::Fresh, None));
@@ -333,9 +339,9 @@ impl KnowledgeLayer {
                 report.clusters_linked += self.read_aks(run, &reach, account, &plans, whole, &mut entry).await;
             } else if plans.iter().all(|p| !p.filtered()) {
                 if !permitted {
-                    notes.push("Resources are read only with the tags or the resource group of a system: name them first.".into());
+                    notes.push("Resources are read only with the tags or the resource groups of a system: name them first.".into());
                 }
-                let why = if permitted { "the tags of this account belong to systems outside your workspace" } else { "no system of this account names its tags or its resource group" };
+                let why = if permitted { "the tags of this account belong to systems outside your workspace" } else { "no system of this account names its tags or its resource groups" };
                 entry = CollectorReport::new(def.id, Status::Skipped, Some(why.into()));
             } else {
                 self.read_azure_resources(run, &reach, account, &plans, whole, &mut entry).await;
@@ -371,27 +377,28 @@ impl KnowledgeLayer {
         let mut troubles = Vec::<Trouble>::new();
         let mut complete = true;
         let plans: Vec<Plan> = if plans.is_empty() { vec![Plan::default()] } else { plans.to_vec() };
-        run.allow(plans.len());
-        for plan in &plans {
-            let Some(args) = reach.groups(plan.group.as_deref(), &plan.tags) else {
-                complete = false;
-                continue;
-            };
-            let Some(a) = run.ask(self, azure_kb::AZURE_GROUPS, args).await else {
-                complete = false;
-                break;
-            };
-            // The tags of a filtered plan are what a group is found with; a group listed without a filter has none.
-            let marks: &[(String, String)] = if plan.filtered() { &plan.scope_tags } else { &[] };
-            match a.text().map(|t| azure_kb::parse_items(&t, reach.subscription)) {
-                Ok(Some((items, more))) => {
-                    complete &= !more;
-                    azure_kb::add_items(&mut reads, &items, marks, !more);
-                }
-                Ok(None) => complete = false,
-                Err(t) => {
+        run.allow(plans.iter().map(|p| p.group_calls().len()).sum());
+        'plans: for plan in &plans {
+            // One call for each named group; the tags of a plan are what a group is found with.
+            for group in plan.group_calls() {
+                let Some(args) = reach.groups(group, &plan.tags) else {
                     complete = false;
-                    troubles.push(t);
+                    continue;
+                };
+                let Some(a) = run.ask(self, azure_kb::AZURE_GROUPS, args).await else {
+                    complete = false;
+                    break 'plans;
+                };
+                match a.text().map(|t| azure_kb::parse_items(&t, reach.subscription)) {
+                    Ok(Some((items, more))) => {
+                        complete &= !more;
+                        azure_kb::add_items(&mut reads, &items, &plan.tags, !more);
+                    }
+                    Ok(None) => complete = false,
+                    Err(t) => {
+                        complete = false;
+                        troubles.push(t);
+                    }
                 }
             }
         }
@@ -459,25 +466,27 @@ impl KnowledgeLayer {
         let mut reads: BTreeMap<String, RegionRead> = BTreeMap::new();
         let mut troubles = Vec::<Trouble>::new();
         let mut complete = true;
-        run.allow(plans.len());
-        for plan in plans.iter().filter(|p| p.filtered()) {
-            let Some(args) = reach.resources(plan.group.as_deref(), &plan.tags) else {
-                complete = false;
-                continue;
-            };
-            let Some(a) = run.ask(self, azure_kb::AZURE_RESOURCES, args).await else {
-                complete = false;
-                break;
-            };
-            match a.text().map(|t| azure_kb::parse_items(&t, reach.subscription)) {
-                Ok(Some((items, more))) => {
-                    complete &= !more;
-                    azure_kb::add_items(&mut reads, &items, &plan.scope_tags, !more);
-                }
-                Ok(None) => complete = false,
-                Err(t) => {
+        run.allow(plans.iter().filter(|p| p.filtered()).map(|p| p.group_calls().len()).sum());
+        'plans: for plan in plans.iter().filter(|p| p.filtered()) {
+            for group in plan.group_calls() {
+                let Some(args) = reach.resources(group, &plan.tags) else {
                     complete = false;
-                    troubles.push(t);
+                    continue;
+                };
+                let Some(a) = run.ask(self, azure_kb::AZURE_RESOURCES, args).await else {
+                    complete = false;
+                    break 'plans;
+                };
+                match a.text().map(|t| azure_kb::parse_items(&t, reach.subscription)) {
+                    Ok(Some((items, more))) => {
+                        complete &= !more;
+                        azure_kb::add_items(&mut reads, &items, &plan.tags, !more);
+                    }
+                    Ok(None) => complete = false,
+                    Err(t) => {
+                        complete = false;
+                        troubles.push(t);
+                    }
                 }
             }
         }

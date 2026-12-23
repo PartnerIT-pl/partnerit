@@ -96,7 +96,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use time::{OffsetDateTime, UtcOffset};
 
 pub use cluster::{
-    cluster_address, AccountAddition, AccountEvidence, Adder, AmbiguityReason, ClusterAddition, ClusterEvidence, ClusterObservation, PlacementScope, ProductionMark, Provider, ScopeChange,
+    cluster_address, AccountAddition, AccountEvidence, Adder, AmbiguityReason, ClusterAddition, ClusterEvidence, ClusterObservation, PlacementScope, MAX_RESOURCE_GROUPS, ProductionMark, Provider, ScopeChange,
 };
 pub use error::{Error, Result};
 pub use model::{

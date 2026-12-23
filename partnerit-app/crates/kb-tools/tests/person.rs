@@ -231,6 +231,11 @@ async fn a_scope_is_placed_replaced_narrowed_and_taken_away_only_by_the_person()
     w.layer.set_scope_by_person(BY, &id, &shop, &scope(&["shop"])).unwrap();
     assert_eq!(w.audit("target_scope_set").len(), before, "no change, no record");
     assert_eq!(error_code(w.layer.set_scope_by_person(BY, &id, &shop, &ScopeInput { regions: vec!["eu-west-1".into()], ..Default::default() })), "target_scope_invalid");
+    // A refusal names the field to blame (`data.field`), never the value.
+    match w.layer.set_scope_by_person(BY, &id, &shop, &ScopeInput { namespaces: vec!["Bad Name".into()], ..Default::default() }).unwrap_err() {
+        PersonError::Code("target_scope_invalid", d) => assert!(d["field"] == "namespaces" && !d["detail"].to_string().contains("Bad Name"), "{d}"),
+        e => panic!("{e:?}"),
+    }
     assert_eq!(error_code(w.layer.set_scope_by_person(BY, &id, "no-such", &whole())), "registry: unknown system no-such");
     let nowhere = w.systems.create_system("Nowhere", "nowhere", &[], "person").unwrap().id;
     assert_eq!(error_code(w.layer.set_scope_by_person(BY, &id, &nowhere, &whole())), "target_not_placed");

@@ -494,7 +494,7 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
         host_id: id, machine_name: h.machine_name, given_name: h.given_name, addresses: h.addresses, fingerprints: h.fingerprints, last_seen_at: iso(seen.get(id)?.at), reachable_from: h.reachable_from,
         // A machine has none of these (a null scope, no mark); a cluster or an account has what this placement says.
         kind: h.kind, provider: h.provider, identity: h.identity, authorities: h.authorities,
-        scope: h.kind === 'host' ? null : (mine?.scope ?? { namespaces: [], regions: [], tags: {} }),
+        scope: h.kind === 'host' ? null : (mine?.scope ?? { namespaces: [], regions: [], tags: {}, resource_groups: [] }),
         production: h.kind === 'host' ? null : { record: marks.get(id) ?? null, placement: mine?.mark ?? null, confirmed: isProduction(marks.get(id) ?? null, mine?.mark) },
       }
     }),
@@ -608,7 +608,7 @@ export async function listRegistry(scope: Scope, query: Query) {
             host_id: h.hostId, machine_name: x.machine_name, given_name: x.given_name, addresses: x.addresses, fingerprints: x.fingerprints, reachable_from: x.reachable_from, last_seen_at: iso(h.lastSeenAt), system_ids: systemsOf(h.hostId), duplicate_of: clones(h.hostId),
             // A cluster or an account (`host` for a machine): its part of this system and the mark "production".
             kind: x.kind, provider: x.provider, identity: x.identity, authorities: x.authorities,
-            scope: x.kind === 'host' ? null : (here?.scope ?? { namespaces: [], regions: [], tags: {} }),
+            scope: x.kind === 'host' ? null : (here?.scope ?? { namespaces: [], regions: [], tags: {}, resource_groups: [] }),
             production: x.kind === 'host' ? null : { record: marks.get(h.hostId) ?? null, placement: here?.mark ?? null, confirmed: isProduction(marks.get(h.hostId) ?? null, here?.mark) },
           }
         }),

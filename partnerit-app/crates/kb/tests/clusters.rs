@@ -129,6 +129,41 @@ fn a_system_shows_only_the_regions_and_tagged_resources_of_its_scope() {
 }
 
 #[test]
+fn a_system_shows_the_resources_of_any_of_its_resource_groups_that_have_all_its_tags() {
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-23T10:00:00Z"));
+    let res = |n: &str| format!("region[westeurope].resource[{n}]");
+    let list = |l: &[&str]| Value::List(l.iter().map(|s| s.to_string()).collect());
+    let id = |group: &str, n: &str| Value::text(format!("/resourceGroups/{group}/providers/Microsoft.Storage/storageAccounts/{n}"));
+    let facts = [
+        ("cloud.account".to_string(), Value::text("00000000-0000-0000-0000-000000000001")),
+        (res("storage:storageAccounts/inprod"), id("rg-shop-prod", "inprod")),
+        (res("storage:storageAccounts/inprod") + ".tags", list(&["Env=prod"])),
+        (res("storage:storageAccounts/instage"), id("RG-SHOP-STAGE", "instage")),
+        (res("storage:storageAccounts/instage") + ".tags", list(&["Env=prod"])),
+        (res("storage:storageAccounts/untagged"), id("rg-shop-prod", "untagged")),
+        (res("storage:storageAccounts/untagged") + ".tags", list(&[])),
+        (res("storage:storageAccounts/elsewhere"), id("rg-mail", "elsewhere")),
+        (res("storage:storageAccounts/elsewhere") + ".tags", list(&["Env=prod"])),
+        (res("aks:cluster/shop-aks") + ".group", Value::text("rg-shop-prod")),
+    ];
+    collected(&kb, HOST_A, &facts.iter().map(|(k, v)| (k.as_str(), v.clone())).collect::<Vec<_>>());
+    let groups: Vec<String> = vec!["rg-shop-prod".into(), "rg-shop-stage".into()];
+    let cat = shared(
+        RecordKind::CloudAccount,
+        PlacementScope { resource_groups: groups.clone(), tags: [("Env".to_string(), "prod".to_string())].into(), ..Default::default() },
+        PlacementScope { resource_groups: groups, ..Default::default() },
+    );
+    let doc = kb.render(&Target::system(SYSTEM).unwrap(), &cat).unwrap();
+    assert!(doc.contains("inprod") && doc.contains("instage"), "groups are alternatives, the case of a group does not matter:\n{doc}");
+    for hidden in ["untagged", "elsewhere", "shop-aks"] {
+        assert!(!doc.contains(hidden), "{hidden} in:\n{doc}");
+    }
+    let doc = kb.render(&Target::system(SYSTEM_2).unwrap(), &cat).unwrap();
+    assert!(doc.contains("untagged") && doc.contains("shop-aks") && !doc.contains("elsewhere"), "without tags every resource of the groups, an AKS cluster by its group fact:\n{doc}");
+}
+
+#[test]
 fn a_binding_is_one_context_on_one_core() {
     let dir = tempfile::tempdir().unwrap();
     let kb = open(dir.path(), &TestClock::at("2026-12-16T10:00:00Z"));

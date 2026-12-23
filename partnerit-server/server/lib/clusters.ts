@@ -9,7 +9,9 @@
 //  - `ns[<namespace>]...`: only a namespace of the scope;
 //  - `region[<region>]...`: only a region of the scope, when the scope names regions. When it names tags,
 //    `region[<region>].resource[<name>]...` also needs all of them (the list fact `...resource[<name>].tags`, `key=value`); a
-//    resource without that fact is not shown, so a missing list hides too much, never too little;
+//    resource without that fact is not shown, so a missing list hides too much, never too little. When it names resource groups
+//    (Azure), the resource must also be in one of them (groups are alternatives, tags are all needed): the id its own fact holds
+//    (`/resourceGroups/<group>/...`) or, for an AKS cluster, its `.group` fact tells the group, compared without regard to case;
 //  - `access.k8s[<id>].rights`: only the parts about namespaces of the scope and the whole cluster;
 //  - every other fact is about the whole record and belongs to every system of it.
 // An empty scope is the whole record. A fact an agent recorded for a placement (its system is not the nil one) is not filtered.
@@ -64,7 +66,7 @@ export async function placementsOf(db: Db, hostIds: string[], systemIds?: string
     .orderBy(asc(p.at), asc(p.item), asc(p.systemId))
   for (const r of rows) {
     const ended = r.p.endedAt && r.p.endedItem !== null ? { at: r.p.endedAt, item: r.p.endedItem } : null
-    const scope = r.s && later(r.s, ended) ? scopeOf({ namespaces: r.s.namespaces, regions: r.s.regions, tags: r.s.tags }) : scopeOf(null)
+    const scope = r.s && later(r.s, ended) ? scopeOf({ namespaces: r.s.namespaces, regions: r.s.regions, tags: r.s.tags, resource_groups: r.s.resourceGroups }) : scopeOf(null)
     const mark = r.m && later(r.m, ended) ? markOf(r.m.mark) : null
     const list = out.get(r.p.hostId) ?? out.set(r.p.hostId, []).get(r.p.hostId)!
     list.push({ systemId: r.p.systemId, scope, mark })
@@ -124,18 +126,26 @@ export function resourcePrefix(key: string): string | null {
 const hasTags = (list: unknown, scope: ScopeValue): boolean =>
   Array.isArray(list) && Object.entries(scope.tags).every(([k, v]) => list.some((h) => h === `${k}=${v}`))
 
+/** The resource group of a stored resource fact (`/resourceGroups/rg-shop/providers/...`), or null. */
+const groupOfId = (id: unknown): string | null => (typeof id === 'string' ? (/^\/resourceGroups\/([^/]+)/i.exec(id)?.[1] ?? null) : null)
+
+/** Whether the resource group is one of the scope's (without regard to case). */
+const inGroups = (group: string | null, scope: ScopeValue): boolean => group !== null && scope.resource_groups.some((g) => g.toLowerCase() === group.toLowerCase())
+
 /**
  * Whether a fact of the record belongs to the scope (the port of `covers`). `tagsOf` gives the list fact `<resource>.tags` of the
  * record, or undefined when there is none.
  */
-export function coversKey(scope: ScopeValue, key: string, tagsOf: (key: string) => unknown): boolean {
+export function coversKey(scope: ScopeValue, key: string, tagsOf: (key: string) => unknown, valueOf: (key: string) => unknown = () => undefined): boolean {
   if (isWholeRecord(scope)) return true
   const d = divided(key)
   if (!d) return !key.startsWith('ns[') && !key.startsWith('region[')
   if (d.base === 'ns') return scope.namespaces.includes(d.index)
   if (scope.regions.length > 0 && !scope.regions.includes(d.index)) return false
   const resource = resourcePrefix(key)
-  if (resource !== null && Object.keys(scope.tags).length > 0) return hasTags(tagsOf(`${resource}.tags`), scope)
+  if (resource === null) return true
+  if (scope.resource_groups.length > 0 && !inGroups(groupOfId(valueOf(resource)) ?? (typeof valueOf(`${resource}.group`) === 'string' ? (valueOf(`${resource}.group`) as string) : null), scope)) return false
+  if (Object.keys(scope.tags).length > 0) return hasTags(tagsOf(`${resource}.tags`), scope)
   return true
 }
 
@@ -163,21 +173,35 @@ const REGION_OF = (k: PgColumn) => sql`coalesce(substring(${k} from '^region\\[(
 const RESOURCE_OF = (k: PgColumn) => sql`substring(${k} from '^(region\\[[^\\]]*\\]\\.resource\\[[^\\]]*\\])')`
 const notIn = (value: SQL, list: string[]): SQL => (list.length === 0 ? sql`true` : sql`${value} not in (${sql.join(list.map((v) => sql`${v}`), sql`, `)})`)
 
-/** For each record with tags in its scope: the resources (`region[<r>].resource[<name>]`) whose tag list holds all the tags. */
-async function taggedResources(db: Db, scopes: Map<string, ScopeValue>): Promise<Map<string, string[]>> {
-  const wanted = [...scopes].filter(([, s]) => Object.keys(s.tags).length > 0)
+/**
+ * For each record with tags or resource groups in its scope: the resources (`region[<r>].resource[<name>]`) that belong to it: in
+ * one of the groups, when it names some, and with all the tags, when it names some.
+ */
+async function coveredResources(db: Db, scopes: Map<string, ScopeValue>): Promise<Map<string, string[]>> {
+  const wanted = [...scopes].filter(([, s]) => Object.keys(s.tags).length > 0 || s.resource_groups.length > 0)
   const out = new Map<string, string[]>()
   if (wanted.length === 0) return out
   const rows = await db
     .selectDistinctOn([kbFact.hostId, kbFact.key], { hostId: kbFact.hostId, key: kbFact.key, value: kbFact.value, goneAt: kbFact.goneAt })
     .from(kbFact)
-    .where(and(inArray(kbFact.hostId, wanted.map(([id]) => id)), like(kbFact.key, 'region[%.tags')))
+    .where(and(inArray(kbFact.hostId, wanted.map(([id]) => id)), like(kbFact.key, 'region[%.resource[%')))
     .orderBy(kbFact.hostId, kbFact.key, desc(kbFact.collectedAt), desc(kbFact.itemId))
   const scopeOfHost = new Map(wanted)
+  const byHost = new Map<string, Map<string, unknown>>()
   for (const r of rows) {
-    const resource = resourcePrefix(r.key)
-    if (resource === null || `${resource}.tags` !== r.key || r.goneAt !== null) continue
-    if (hasTags(isRecord(r.value) ? r.value.v : null, scopeOfHost.get(r.hostId)!)) (out.get(r.hostId) ?? out.set(r.hostId, []).get(r.hostId)!).push(resource)
+    if (r.goneAt !== null) continue
+    ;(byHost.get(r.hostId) ?? byHost.set(r.hostId, new Map()).get(r.hostId)!).set(r.key, isRecord(r.value) ? r.value.v : null)
+  }
+  for (const [hostId, facts] of byHost) {
+    const scope = scopeOfHost.get(hostId)!
+    const resources = new Set<string>()
+    for (const key of facts.keys()) {
+      const resource = resourcePrefix(key)
+      if (resource !== null) resources.add(resource)
+    }
+    for (const resource of resources) {
+      if (coversKey(scope, resource, (k) => facts.get(k), (k) => facts.get(k))) (out.get(hostId) ?? out.set(hostId, []).get(hostId)!).push(resource)
+    }
   }
   return out
 }
@@ -189,12 +213,12 @@ async function taggedResources(db: Db, scopes: Map<string, ScopeValue>): Promise
  */
 export async function outsideScope(db: Db, scopes: Map<string, ScopeValue>, hostColumn: PgColumn, keyColumn: PgColumn): Promise<SQL | undefined> {
   if (scopes.size === 0) return undefined
-  const covered = await taggedResources(db, scopes)
+  const covered = await coveredResources(db, scopes)
   const per: SQL[] = []
   for (const [hostId, scope] of scopes) {
     const parts: SQL[] = [sql`(${keyColumn} like 'ns[%' and ${notIn(NS_OF(keyColumn), scope.namespaces)})`]
     if (scope.regions.length > 0) parts.push(sql`(${keyColumn} like 'region[%' and ${notIn(REGION_OF(keyColumn), scope.regions)})`)
-    if (Object.keys(scope.tags).length > 0) {
+    if (Object.keys(scope.tags).length > 0 || scope.resource_groups.length > 0) {
       const resource = RESOURCE_OF(keyColumn)
       const ok = covered.get(hostId) ?? []
       parts.push(sql`(${resource} is not null and ${notIn(resource, ok)})`)
@@ -389,7 +413,7 @@ async function waysOf(scope: Scope, hostId: string, readable: ScopeValue[], hidd
   // No namespace has an empty name: that scope leaves the rights in the cluster as a whole.
   const part: ScopeValue | undefined = scope.all || readable.some(isWholeRecord) || (readable.length === 0 && hiddenPlacements === 0)
     ? undefined
-    : { namespaces: ['', ...readable.flatMap((s) => s.namespaces)], regions: [], tags: {} }
+    : { namespaces: ['', ...readable.flatMap((s) => s.namespaces)], regions: [], tags: {}, resource_groups: [] }
   const mine = (userId: string) => scope.all || userId === scope.userId
   const input = (all: boolean): AccessFactInput[] => {
     // Of one key the latest collected fact counts, whoever uploaded it, as in `listAccess`.

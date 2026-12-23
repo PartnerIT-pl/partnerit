@@ -1,0 +1,1 @@
+ALTER TABLE "registry_scope" ADD COLUMN "resource_groups" jsonb DEFAULT '[]'::jsonb NOT NULL;

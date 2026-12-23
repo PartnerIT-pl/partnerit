@@ -96,6 +96,18 @@ pub struct PlacementScope {
     /// Of an account: a resource belongs to the system when it has every one of them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tags: BTreeMap<String, String>,
+    /// Of an Azure subscription: a resource belongs to the system when it is in any of these groups and has every tag.
+    /// Empty means every group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resource_groups: Vec<String>,
+}
+
+/// The most resource groups one scope may name.
+pub const MAX_RESOURCE_GROUPS: usize = 16;
+
+/// An Azure resource group name: 1 to 90 characters, letters, digits, `_`, `-`, `.`, `(` and `)`, not ending in `.`.
+fn resource_group_name(s: &str) -> bool {
+    !s.is_empty() && s.chars().count() <= 90 && !s.ends_with('.') && s.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '(' | ')'))
 }
 
 impl PlacementScope {
@@ -105,19 +117,27 @@ impl PlacementScope {
 
     /// The whole record.
     pub fn is_empty(&self) -> bool {
-        self.namespaces.is_empty() && self.regions.is_empty() && self.tags.is_empty()
+        self.namespaces.is_empty() && self.regions.is_empty() && self.tags.is_empty() && self.resource_groups.is_empty()
     }
 
     /// The scope in its stored form (sorted, without repetitions), or why a record of `kind` cannot have it. An error
     /// never repeats a value, which may be what looks like a secret.
     pub fn checked(&self, kind: RecordKind) -> Result<PlacementScope> {
+        self.checked_in(kind, None)
+    }
+
+    /// [`checked`](Self::checked) for a record whose provider is known: resource groups exist only on Azure.
+    pub fn checked_in(&self, kind: RecordKind, provider: Option<Provider>) -> Result<PlacementScope> {
         let bad = |what: &'static str, reason: &'static str| Err(invalid(what, "", reason));
         let word = |s: &str, max: usize| !s.is_empty() && s.len() <= max && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !s.starts_with('-') && !s.ends_with('-');
         match kind {
             RecordKind::Host if !self.is_empty() => return bad("scope", "a host belongs to a system as a whole and has no scope"),
-            RecordKind::Cluster if !self.regions.is_empty() || !self.tags.is_empty() => return bad("scope", "a cluster is divided by namespaces, not by regions or tags"),
+            RecordKind::Cluster if !self.regions.is_empty() || !self.tags.is_empty() || !self.resource_groups.is_empty() => return bad("scope", "a cluster is divided by namespaces, not by regions, tags or resource groups"),
             RecordKind::CloudAccount if !self.namespaces.is_empty() => return bad("scope", "a cloud account is divided by regions and tags, not by namespaces"),
             _ => {}
+        }
+        if !self.resource_groups.is_empty() && provider.is_some_and(|p| p != Provider::Azure) {
+            return bad("resource_groups", "only an Azure subscription is divided by resource groups");
         }
         let list = |l: &[String]| {
             let mut v: Vec<String> = l.iter().map(|s| s.trim().to_string()).collect();
@@ -129,7 +149,20 @@ impl PlacementScope {
             namespaces: list(&self.namespaces),
             regions: list(&self.regions),
             tags: self.tags.iter().map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect(),
+            resource_groups: {
+                // Azure compares the names without regard to case: the first spelling stays.
+                let mut seen = std::collections::BTreeSet::new();
+                let mut v: Vec<String> = self.resource_groups.iter().map(|s| s.trim().to_string()).filter(|s| seen.insert(s.to_lowercase())).collect();
+                v.sort();
+                v
+            },
         };
+        if out.resource_groups.iter().any(|g| !resource_group_name(g)) {
+            return bad("resource_groups", "must be 1 to 90 letters, digits and '_', '-', '.', '(', ')', not ending in '.', as Azure names a resource group");
+        }
+        if out.resource_groups.len() > MAX_RESOURCE_GROUPS {
+            return bad("resource_groups", "a system may name at most 16 resource groups of a subscription");
+        }
         if out.namespaces.iter().any(|n| !word(n, 63)) {
             return bad("namespace", "must be 1 to 63 lower-case letters, digits and '-', as Kubernetes names it");
         }
@@ -140,7 +173,7 @@ impl PlacementScope {
         if out.tags.iter().any(|(k, v)| k.is_empty() || !text(k, 128) || !text(v, 256)) {
             return bad("tag", "must be a key of 1 to 128 and a value of at most 256 characters, without control characters");
         }
-        let texts = out.namespaces.iter().chain(&out.regions).cloned().chain(out.tags.iter().flat_map(|(k, v)| [v.clone(), format!("{k}={v}")]));
+        let texts = out.namespaces.iter().chain(&out.regions).chain(&out.resource_groups).cloned().chain(out.tags.iter().flat_map(|(k, v)| [v.clone(), format!("{k}={v}")]));
         if texts.into_iter().any(|t| looks_like_secret(&t)) {
             return bad("scope", "must not contain what looks like a secret");
         }
@@ -152,6 +185,7 @@ impl PlacementScope {
         let mut out = self.clone();
         out.namespaces.extend(other.namespaces.iter().cloned());
         out.regions.extend(other.regions.iter().cloned());
+        out.resource_groups.extend(other.resource_groups.iter().cloned());
         for (k, v) in &other.tags {
             out.tags.entry(k.clone()).or_insert_with(|| v.clone());
         }
@@ -657,7 +691,7 @@ pub(crate) fn merge_into(st: &mut State, k: usize, gone: &Host, placed_before: &
         } else if mine.is_empty() || theirs.is_empty() {
             PlacementScope::default()
         } else {
-            mine.union(&theirs).checked(gone.kind).unwrap_or(mine)
+            mine.union(&theirs).checked_in(gone.kind, gone.provider).unwrap_or(mine)
         };
         write_scope(st, k, s, scope, now);
         let mark = stronger(st.hosts[k].production_in.get(s).copied(), gone.production_in.get(s).copied());
@@ -686,7 +720,7 @@ fn divisible(st: &State, host: &str) -> Result<usize> {
 pub(crate) fn place_in(st: &mut State, now: &str, host: &str, system: &str, scope: &PlacementScope) -> Result<bool> {
     let i = divisible(st, host)?;
     system_index(st, system)?;
-    let scope = scope.checked(st.hosts[i].kind)?;
+    let scope = scope.checked_in(st.hosts[i].kind, st.hosts[i].provider)?;
     if st.hosts[i].systems.iter().any(|s| s == system) {
         return Ok(false);
     }
@@ -701,7 +735,7 @@ pub(crate) fn place_in(st: &mut State, now: &str, host: &str, system: &str, scop
 pub(crate) fn extend_scope_in(st: &mut State, now: &str, host: &str, system: &str, add: &PlacementScope) -> Result<ScopeChange> {
     let i = divisible(st, host)?;
     placed(st, i, system)?;
-    let add = add.checked(st.hosts[i].kind)?;
+    let add = add.checked_in(st.hosts[i].kind, st.hosts[i].provider)?;
     let current = st.hosts[i].scope(system);
     if current.is_empty() {
         return Ok(ScopeChange::WholeRecord);
@@ -709,12 +743,12 @@ pub(crate) fn extend_scope_in(st: &mut State, now: &str, host: &str, system: &st
     if let Some(k) = add.tags.iter().find(|(k, v)| current.tags.get(*k).is_some_and(|c| c != *v)).map(|(k, _)| k.clone()) {
         return Ok(ScopeChange::OtherTagValue(k));
     }
-    // Another region or tag next to an account's empty half would narrow the scope as well: no region means
+    // Another region, resource group or tag next to an account's empty half would narrow the scope as well: no region means
     // every region, and each further tag excludes resources.
-    if (current.regions.is_empty() && !add.regions.is_empty()) || add.tags.keys().any(|k| !current.tags.contains_key(k)) {
+    if (current.regions.is_empty() && !add.regions.is_empty()) || (current.resource_groups.is_empty() && !add.resource_groups.is_empty()) || add.tags.keys().any(|k| !current.tags.contains_key(k)) {
         return Ok(ScopeChange::WholeRecord);
     }
-    let scope = current.union(&add).checked(st.hosts[i].kind)?;
+    let scope = current.union(&add).checked_in(st.hosts[i].kind, st.hosts[i].provider)?;
     if scope == current {
         return Ok(ScopeChange::Unchanged);
     }
@@ -802,7 +836,7 @@ impl Registry {
         self.mutate(|st, now| {
             let i = divisible(st, host)?;
             placed(st, i, system)?;
-            let scope = scope.checked(st.hosts[i].kind)?;
+            let scope = scope.checked_in(st.hosts[i].kind, st.hosts[i].provider)?;
             if st.hosts[i].scope(system) != scope {
                 let says_so = scope.suggests_production();
                 write_scope(st, i, system, scope, now);

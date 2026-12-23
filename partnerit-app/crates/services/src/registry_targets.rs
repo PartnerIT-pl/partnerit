@@ -10,7 +10,7 @@
 //!
 //! # Scope
 //!
-//! `scope` is `{namespaces?, regions?, tags?, whole?}`. A cluster has namespaces, an account regions and tags. An empty scope
+//! `scope` is `{namespaces?, regions?, resourceGroups?, tags?, whole?}`. A cluster has namespaces, an account regions and tags. An empty scope
 //! is the whole record, so it must be said: `whole: true` and no parts. A scope without `whole` and without parts is
 //! `target_scope_required`; both together are `target_scope_invalid`.
 //! `registry_host_assign` refuses a cluster or an account (`registry_scope_required`), so a record is never placed with an empty
@@ -29,7 +29,7 @@
 //!   gone_ways:[{binding, config, context|null, profile|null}], other_cores:[OtherWay], reachable_from:[{instance, host,
 //!   account, last_connected, this_core}], collection_disabled, last_collection:{runs:[{collector, collected_at, complete,
 //!   reported}], at|null, report|null, reported_at|null, reported_by:"person"|"agent"|null}}`.
-//!   `PlacementView = {system:{id, name, prefix}, namespaces, regions, tags, whole, production:"suggested"|"confirmed"|null,
+//!   `PlacementView = {system:{id, name, prefix}, namespaces, regions, resource_groups, tags, whole, production:"suggested"|"confirmed"|null,
 //!   counts_as_production}`. `Way` (a context or a profile of this core that reaches the record) `= {binding, config,
 //!   context|null, server|null, profile|null, region|null, login|null, login_command|null, command, state|null, meaning,
 //!   verified_at|null, identity|null, rights|null, client_version|null}`: `login_command` only for an expired SSO login (PartnerIT

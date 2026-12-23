@@ -1152,6 +1152,7 @@
       "partHere": "Część tego systemu",
       "namespaces": "Przestrzenie nazw",
       "regions": "Regiony",
+      "resourceGroups": "Grupy zasobów",
       "tags": "Tagi",
       "wholeCluster": "Cały klaster",
       "wholeAccount": "Całe konto",

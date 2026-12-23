@@ -6,7 +6,7 @@ import { BadRequest, describe, NotFound } from '../../../../lib/registry'
 // has a record of this system already (the periodic refresh of an attached system; any other value of `refresh` is a 400).
 // Answer: {"v":1, system:{system_id, name, prefix, areas (the system groups, a list), collision, first_seen_at, last_seen_at},
 //   hosts:[{host_id, kind (host|cluster|cloud_account), provider (aws|azure|gcp|null), identity (null for a host; confirmed|not_confirmed for a cluster or an account), authorities:[SHA256:…]
-//   (certificate authorities of a cluster), scope (null for a host; for a cluster or an account this system's part of it: {namespaces, regions, tags}, all empty = the whole record),
+//   (certificate authorities of a cluster), scope (null for a host; for a cluster or an account this system's part of it: {namespaces, regions, tags, resource_groups}, all empty = the whole record),
 //   production (null for a host; {record, placement, confirmed}: the marks suggested|confirmed|null of the record and of its placement in this system),
 //   machine_name, addresses, fingerprints:[{kind, algorithm, value}] (only of the kinds that fit the record), last_seen_at,
 //   reachable_from:[{instance, host, account, last_connected_at}] (the cores that connected to the host record, newest first)}] (the host records placed

@@ -1152,6 +1152,7 @@
       "partHere": "Part of this system",
       "namespaces": "Namespaces",
       "regions": "Regions",
+      "resourceGroups": "Resource groups",
       "tags": "Tags",
       "wholeCluster": "The whole cluster",
       "wholeAccount": "The whole account",

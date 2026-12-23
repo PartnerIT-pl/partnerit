@@ -114,7 +114,7 @@ async fn the_real_aks_cluster_is_collected_scoped_and_linked_to_its_context() {
         assert!(facts.contains_key(&format!("{key}.{field}")), "{field} of the cluster is missing; the keys are {:?}", facts.keys().map(|k| k.split('.').last().unwrap_or("")).collect::<Vec<_>>());
     }
     let tags = facts.get(&format!("{key}.tags")).expect("the cluster has no tags, though it carries the tag of the system");
-    assert!(tags.contains("system=billing-test") && tags.contains("azure/resource-group="), "{tags}");
+    assert!(tags.contains("system=billing-test"), "{tags}");
     eprintln!("aks facts: {}", facts.keys().filter(|k| k.starts_with(&key)).map(|k| k.rsplit('.').next().unwrap().to_string()).collect::<Vec<_>>().join(","));
 
     // The scope narrows what a system sees: another tag value has none of it.

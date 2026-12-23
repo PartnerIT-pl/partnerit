@@ -443,7 +443,7 @@ export async function systemDetail(scope: Scope, systemId: string, query: Query)
       provider: hostInfo(h.hostId).provider,
       identity: hostInfo(h.hostId).identity,
       authorities: hostInfo(h.hostId).authorities,
-      scope: hostInfo(h.hostId).kind === 'host' ? null : (placed.get(h.hostId)?.[0]?.scope ?? { namespaces: [], regions: [], tags: {} }),
+      scope: hostInfo(h.hostId).kind === 'host' ? null : (placed.get(h.hostId)?.[0]?.scope ?? { namespaces: [], regions: [], tags: {}, resource_groups: [] }),
       production: hostInfo(h.hostId).kind === 'host' ? null : { record: marks.get(h.hostId) ?? null, placement: placed.get(h.hostId)?.[0]?.mark ?? null, confirmed: isProduction(marks.get(h.hostId) ?? null, placed.get(h.hostId)?.[0]?.mark) },
       system_ids: placements.filter((p) => p.hostId === h.hostId).map((p) => p.systemId),
       shared: shared.filter((x) => x.host_id === h.hostId),

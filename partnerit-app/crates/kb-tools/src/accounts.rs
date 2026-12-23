@@ -72,15 +72,6 @@ pub(crate) fn profile_advice(l: &LinkedProfile) -> Option<String> {
     Some(format!("{}. What is recorded is from earlier checks.", capitalised(&text)))
 }
 
-/// A tag of a scope as it is written for people: the resource group of an Azure scope is no tag.
-fn scope_tag_text(k: &str, v: &str) -> String {
-    if k == azure_kb::RESOURCE_GROUP_TAG {
-        format!("resource group {v}")
-    } else {
-        format!("{k}={v}")
-    }
-}
-
 /// `shop (eu-central-1; Project=shop-example)`; `shop (whole account)`.
 fn account_places(systems: &[LinkedAccountSystem]) -> String {
     if systems.is_empty() {
@@ -94,8 +85,11 @@ fn account_places(systems: &[LinkedAccountSystem]) -> String {
             if !s.regions.is_empty() {
                 parts.push(few(&s.regions, 3));
             }
+            if !s.resource_groups.is_empty() {
+                parts.push(format!("resource groups {}", few(&s.resource_groups, 2)));
+            }
             if !s.tags.is_empty() {
-                parts.push(few(&s.tags.iter().map(|(k, v)| scope_tag_text(k, v)).collect::<Vec<_>>(), 2));
+                parts.push(few(&s.tags.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>(), 2));
             }
             if parts.is_empty() { format!("{} (whole account)", s.prefix) } else { format!("{} ({})", s.prefix, parts.join("; ")) }
         })
@@ -108,20 +102,18 @@ fn account_places(systems: &[LinkedAccountSystem]) -> String {
 
 fn system_scope_json(account: &Host, s: &System) -> Json {
     let mut v = KnowledgeLayer::system_json(s);
-    let PlacementScope { regions, tags, .. } = account.scope(&s.id);
-    if regions.is_empty() && tags.is_empty() {
+    let PlacementScope { regions, tags, resource_groups, .. } = account.scope(&s.id);
+    if regions.is_empty() && tags.is_empty() && resource_groups.is_empty() {
         v["scope"] = json!("the whole account");
     } else {
         if !regions.is_empty() {
             v["regions"] = json!(regions);
         }
-        // The resource group of an Azure scope stands as a tag of its own key; an agent reads it as what it is.
-        let (group, tags): (Vec<_>, Vec<_>) = tags.into_iter().partition(|(k, _)| k == azure_kb::RESOURCE_GROUP_TAG);
-        if let Some((_, g)) = group.into_iter().next() {
-            v["resource_groups"] = json!([g]);
+        if !resource_groups.is_empty() {
+            v["resource_groups"] = json!(resource_groups);
         }
         if !tags.is_empty() {
-            v["tags"] = json!(tags.into_iter().collect::<BTreeMap<_, _>>());
+            v["tags"] = json!(tags);
         }
     }
     v
@@ -174,31 +166,25 @@ impl KnowledgeLayer {
         let azure = provider == Provider::Azure;
         let gcp = provider == Provider::Gcp;
         let regions = Self::list_arg(a, "regions")?;
-        let mut tags = Self::tags_arg(a)?;
+        let tags = Self::tags_arg(a)?;
         let groups = Self::list_arg(a, "resource_groups")?;
         let whole = a.get("whole_account").and_then(Json::as_bool).unwrap_or(false);
         if azure {
-            if tags.contains_key(azure_kb::RESOURCE_GROUP_TAG) {
-                return Err(fail("invalid_argument", format!("{:?} is the key under which PartnerIT keeps a resource group; name the group in `resource_groups`. Nothing was changed.", azure_kb::RESOURCE_GROUP_TAG)));
-            }
-            if groups.len() > 1 {
-                return Err(fail("one_resource_group", "A system names one resource group of a subscription: more would need a part of the subscription that is a union of groups, which a scope cannot say yet. Give the one that holds the system, and tags for the rest; or ask the user to place the system in PartnerIT. Nothing was changed."));
+            if groups.len() > partnerit_systems::MAX_RESOURCE_GROUPS {
+                return Err(fail("invalid_argument", "A system names at most 16 resource groups of a subscription. Give fewer, or tags for the rest. Nothing was changed."));
             }
             if let Some(g) = groups.iter().find(|g| !azure_kb::group_name(g)) {
-                return Err(fail("invalid_argument", format!("{:?} is not a resource group name that the core can search with: use letters, digits and . _ - : + @ only. Nothing was changed.", name(g))));
-            }
-            if let Some(g) = groups.first() {
-                tags.insert(azure_kb::RESOURCE_GROUP_TAG.to_string(), g.clone());
+                return Err(fail("invalid_argument", format!("{:?} is not a resource group name that the core can search with: use letters, digits and . _ - ( ) only, at most 90, not ending in a period. Nothing was changed.", name(g))));
             }
         } else if !groups.is_empty() {
             return Err(fail("usage", "`resource_groups` is for an Azure subscription; an AWS account or a Google Cloud project is divided by `regions` and `tags` (for Google Cloud the labels). Nothing was changed."));
         }
-        let named = !regions.is_empty() || !tags.is_empty();
+        let named = !regions.is_empty() || !tags.is_empty() || !groups.is_empty();
         if azure {
             if let Some(r) = regions.iter().find(|r| !azure_kb::location_name(r)) {
                 return Err(fail("invalid_argument", format!("{:?} is not a location as Azure names it, for example westeurope. Nothing was changed.", name(r))));
             }
-            if tags.iter().any(|(k, v)| (k != azure_kb::RESOURCE_GROUP_TAG && !azure_kb::filter_word(k)) || !azure_kb::filter_word(v)) {
+            if tags.iter().any(|(k, v)| !azure_kb::filter_word(k) || !azure_kb::filter_word(v)) {
                 return Err(fail("invalid_argument", "A tag key and a tag value are written with letters, digits and . _ - : / + @ only, so that the core can search with them. Nothing was changed."));
             }
         } else if gcp {
@@ -222,7 +208,7 @@ impl KnowledgeLayer {
         match (named, whole) {
             (false, false) => Err(fail("scope_required", format!("Say which part of the account belongs to the system {}: give {}, or `whole_account` true when the account serves only this system. Nothing was changed. When you cannot tell, ask the user.", system_list(std::slice::from_ref(&system)), if azure { "`regions` (the locations, for example westeurope), `resource_groups` and `tags`" } else if gcp { "`regions` (for example europe-west1) and `tags` (the labels of its resources)" } else { "`regions` and `tags`" }))),
             (true, true) => Err(fail("usage", "`regions`, `resource_groups` or `tags` and `whole_account` were all given: naming parts and taking the whole account contradict each other. Nothing was changed. Give the parts, or `whole_account` true, not both")),
-            _ => Ok(Wanted { system, scope: PlacementScope { regions, tags, ..PlacementScope::default() } }),
+            _ => Ok(Wanted { system, scope: PlacementScope { regions, tags, resource_groups: groups, ..PlacementScope::default() } }),
         }
     }
 
@@ -248,7 +234,7 @@ impl KnowledgeLayer {
             e => fail("registry_error", registry_failure(&e)),
         };
         let person = "Only the user changes this, in PartnerIT: ask them.";
-        let data = || json!({"system": w.system.prefix, "account": name(&label_of(account)), "regions": w.scope.regions, "tags": w.scope.tags, "how": how, "agent": author_of(ctx), "call_id": ctx.call_id});
+        let data = || json!({"system": w.system.prefix, "account": name(&label_of(account)), "regions": w.scope.regions, "resource_groups": w.scope.resource_groups, "tags": w.scope.tags, "how": how, "agent": author_of(ctx), "call_id": ctx.call_id});
         // Asked of the registry again: the account may have been placed since it was read.
         let now = view.host(&account.id).unwrap_or_else(|| account.clone());
         if granted(view, &now.id) {
@@ -631,10 +617,10 @@ impl KnowledgeLayer {
                 if !scope.regions.is_empty() {
                     part.push(format!("{places} {}", few(&scope.regions, 8)));
                 }
-                if let Some(g) = scope.tags.get(azure_kb::RESOURCE_GROUP_TAG).filter(|_| azure) {
-                    part.push(format!("resource group {}", name(g)));
+                if azure && !scope.resource_groups.is_empty() {
+                    part.push(format!("resource groups {}", few(&scope.resource_groups, 8)));
                 }
-                let real: Vec<String> = scope.tags.iter().filter(|(k, _)| k.as_str() != azure_kb::RESOURCE_GROUP_TAG).map(|(k, v)| format!("{k}={v}")).collect();
+                let real: Vec<String> = scope.tags.iter().map(|(k, v)| format!("{k}={v}")).collect();
                 if !real.is_empty() {
                     part.push(format!("{} {}", if gcp { "labels" } else { "tags" }, few(&real, 8)));
                 }
@@ -643,8 +629,8 @@ impl KnowledgeLayer {
             rest.extend(self.eks_lines(&facts, view));
             rest.extend(group_lines(&facts));
             rest.extend(resource_lines(&facts));
-            if scope.tags.is_empty() && !scope.is_empty() {
-                rest.push(if azure { "No tags or resource group are named for this system, so only its resource groups and AKS clusters are collected, not its other resources.".into() } else if gcp { "No labels are named for this system, so only its GKE clusters are collected, not its instances.".into() } else { "No tags are named for this system, so only its EKS clusters are collected, not its other resources.".into() });
+            if scope.tags.is_empty() && scope.resource_groups.is_empty() && !scope.is_empty() {
+                rest.push(if azure { "No tags or resource groups are named for this system, so only its resource groups and AKS clusters are collected, not its other resources.".into() } else if gcp { "No labels are named for this system, so only its GKE clusters are collected, not its instances.".into() } else { "No tags are named for this system, so only its EKS clusters are collected, not its other resources.".into() });
             }
             if rest.is_empty() && !scope.is_empty() {
                 rest.push(format!("Nothing was collected yet: kb_collect with `account` and `system` reads the {places}."));

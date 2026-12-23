@@ -10,7 +10,8 @@
 //!   `region[<region>].resource[<name>]...` also needs all of them: they are in the list fact
 //!   `region[<region>].resource[<name>].tags` (`key=value`, only the tags that some scope names), which the collector
 //!   writes beside the resource. A resource without that fact is not shown, so a missing list hides too much, never too
-//!   little;
+//!   little. When it names resource groups (Azure), the resource must also be in one of them: its own fact holds the id,
+//!   and an AKS cluster's `.group` fact names the group;
 //! - `access.k8s[<id>].rights`: only the parts about namespaces of the scope and the whole cluster;
 //! - every other fact is about the whole record and belongs to every system of it.
 //!
@@ -102,8 +103,22 @@ fn resource(key: &str) -> Option<(&str, bool)> {
     Some((&key[..key.len() - field.len()], field == ".tags"))
 }
 
+/// The Azure resource group of the resource `prefix` (`region[<location>].resource[<name>]`): from the id the resource's own
+/// fact holds, or, for an AKS cluster, from its `.group` fact.
+fn resource_group_of<'a>(prefix: &str, value_of: &dyn Fn(&str) -> Option<&'a Value>) -> Option<String> {
+    if let Some(Value::Text(id)) = value_of(prefix) {
+        if let Some(g) = crate::collect::azure::group_of_fact(id) {
+            return Some(g);
+        }
+    }
+    match value_of(&format!("{prefix}.group")) {
+        Some(Value::Text(g)) => Some(g.clone()),
+        _ => None,
+    }
+}
+
 /// Whether a fact of the record belongs to the scope; `tags_of` gives the value of another key of the record.
-pub(crate) fn covers<'a>(scope: &PlacementScope, key: &str, value_of: &dyn Fn(&str) -> Option<&'a Value>) -> bool {
+pub fn covers<'a>(scope: &PlacementScope, key: &str, value_of: &dyn Fn(&str) -> Option<&'a Value>) -> bool {
     if scope.is_empty() {
         return true;
     }
@@ -114,12 +129,17 @@ pub(crate) fn covers<'a>(scope: &PlacementScope, key: &str, value_of: &dyn Fn(&s
             if !scope.regions.is_empty() && !scope.regions.iter().any(|s| s == r) {
                 return false;
             }
-            match resource(key) {
-                Some((prefix, _)) if !scope.tags.is_empty() => match value_of(&format!("{prefix}.tags")) {
-                    Some(Value::List(has)) => scope.tags.iter().all(|(k, v)| has.iter().any(|h| *h == format!("{k}={v}"))),
-                    _ => false,
-                },
-                _ => true,
+            let Some((prefix, _)) = resource(key) else { return true };
+            // Resource groups are alternatives, tags are all needed. A resource whose group is not known is not shown.
+            if !scope.resource_groups.is_empty() && !resource_group_of(prefix, value_of).is_some_and(|g| scope.resource_groups.iter().any(|s| s.eq_ignore_ascii_case(&g))) {
+                return false;
+            }
+            if scope.tags.is_empty() {
+                return true;
+            }
+            match value_of(&format!("{prefix}.tags")) {
+                Some(Value::List(has)) => scope.tags.iter().all(|(k, v)| has.iter().any(|h| *h == format!("{k}={v}"))),
+                _ => false,
             }
         }
     }

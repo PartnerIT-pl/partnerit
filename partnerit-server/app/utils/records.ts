@@ -17,7 +17,7 @@ export const isTarget = (record: { kind?: RecordKind | null }): boolean => recor
 /** The label of a cluster or an account: the name a person gave it, else the one it was recorded with. */
 export const recordLabel = (record: Pick<HostRow, 'host_id' | 'machine_name' | 'given_name'>): string => record.given_name ?? record.machine_name ?? record.host_id
 
-export const isWhole = (scope: RecordScope | null | undefined): boolean => !scope || (!scope.namespaces.length && !scope.regions.length && !Object.keys(scope.tags).length)
+export const isWhole = (scope: RecordScope | null | undefined): boolean => !scope || (!scope.namespaces.length && !scope.regions.length && !scope.resource_groups?.length && !Object.keys(scope.tags).length)
 
 /** A core as an access entry names it, `ops@jump-01 (core-0000)`, without the identifier of its installation. */
 export const coreName = (core: string): string => core.replace(/ \(core-[A-Za-z0-9-]+\)$/, '')

@@ -12,7 +12,7 @@ import { listRecords } from '../../../../lib/clusters'
 //   label}|null}|null} (what the facts say the record is, null where not read; an operator's own uploads; `eks.record` only when readable),
 //   addresses, fingerprints:[{kind: "k8s-cluster"|"cloud-account", algorithm, value}], authorities (certificate authorities a cluster was
 //   seen with; a hint),
-//   production:{record: "suggested"|"confirmed"|null, confirmed}, placements:[{system_id, name, prefix, scope:{namespaces, regions, tags},
+//   production:{record: "suggested"|"confirmed"|null, confirmed}, placements:[{system_id, name, prefix, scope:{namespaces, regions, tags, resource_groups},
 //   mark, production}] (only the systems the caller may read, in the order the placements were made; an empty scope is the whole record),
 //   hidden_placements (how many more systems hold the record that the caller may not read), first_seen_at, last_seen_at, last_seen_by}],
 //   page, limit, total, sort, order}. Only a confirmed mark counts as production; a suggestion has no effect.

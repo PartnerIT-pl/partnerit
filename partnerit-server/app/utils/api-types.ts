@@ -254,11 +254,13 @@ export interface Fingerprint {
 
 export type RecordKind = 'host' | 'cluster' | 'cloud_account'
 
-/** A system's part of a cluster (namespaces) or an account (regions, tags); nothing listed is the whole record. */
+/** A system's part of a cluster (namespaces) or an account (regions, resource groups of an Azure subscription, tags); nothing listed is the whole record. */
 export interface RecordScope {
   namespaces: string[]
   regions: string[]
   tags: Record<string, string>
+  /** Of an Azure subscription: a resource is in any of them. */
+  resource_groups?: string[]
 }
 
 export type Mark = 'suggested' | 'confirmed' | null

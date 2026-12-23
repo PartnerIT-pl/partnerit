@@ -161,7 +161,7 @@ const s = scopeOf({
 check(s.namespaces.length === 41 && !s.namespaces.includes('Bad Name') && !s.namespaces.includes('a'.repeat(64)), 'a scope keeps every namespace that is a Kubernetes name, however many there are')
 check(JSON.stringify(s.regions) === '["eu-central-1"]' && JSON.stringify(s.tags) === '{"Project":"shop"}', 'a scope drops a region that is too long and a tag with a long key, a control character or a secret')
 check(!('token' in s) && !('extra' in s), 'a scope takes the named fields only')
-check(JSON.stringify(scopeOf('x')) === '{"namespaces":[],"regions":[],"tags":{}}' && JSON.stringify(scopeOf({ namespaces: 'shop' })) === '{"namespaces":[],"regions":[],"tags":{}}', 'a scope of the wrong shape is the whole record')
+check(JSON.stringify(scopeOf('x')) === '{"namespaces":[],"regions":[],"tags":{},"resource_groups":[]}' && JSON.stringify(scopeOf({ namespaces: 'shop' })) === '{"namespaces":[],"regions":[],"tags":{},"resource_groups":[]}', 'a scope of the wrong shape is the whole record')
 check(authorityOf('SHA256:abc') === 'SHA256:abc' && authorityOf('abc') === null && authorityOf('SHA256:') === null && authorityOf(`SHA256:${'a'.repeat(200)}`) === null && authorityOf(5) === null, 'a certificate authority is SHA256:<digest> of bounded length')
 await inRollback(async (tx) => {
   const odd = [
@@ -219,7 +219,7 @@ await inRollback(async (tx) => {
   const hs = shop.hosts.find((h) => h.host_id === C)
   check(hs?.kind === 'cluster' && hs.provider === 'aws' && hs.identity === 'confirmed' && JSON.stringify(hs.scope.namespaces) === '["shop","shop-jobs"]' && hs.production.record === 'confirmed' && hs.production.confirmed === true && shop.hosts.find((h) => h.host_id === M)?.scope === null, 'the download names the kind, the provider, the identity, the scope and the mark of a record; a machine has none', JSON.stringify(hs))
   const ua = shop.hosts.find((h) => h.host_id === U)
-  check(ua?.identity === 'not_confirmed' && JSON.stringify(ua.scope) === '{"namespaces":[],"regions":[],"tags":{}}', 'a cluster whose UID was never read is "identity not confirmed", and a placement without a scope is the whole record', JSON.stringify(ua))
+  check(ua?.identity === 'not_confirmed' && JSON.stringify(ua.scope) === '{"namespaces":[],"regions":[],"tags":{},"resource_groups":[]}', 'a cluster whose UID was never read is "identity not confirmed", and a placement without a scope is the whole record', JSON.stringify(ua))
   const acc = await keysIn(SHOP, A)
   check(acc.facts.includes('cloud.account') && acc.facts.includes('region[eu-central-1].resource[rds:db/shop-main].arn') && !acc.facts.includes('region[us-east-1].resource[rds:db/shop-main].arn'), 'an account shows the facts of its regions and its record-wide facts', JSON.stringify(acc.facts))
   check(!acc.facts.includes('region[eu-central-1].resource[rds:db/other].arn') && !acc.facts.includes('region[eu-central-1].resource[rds:db/untagged].arn'), 'a resource shows only when its tag list holds all the tags of the scope; one without a list is hidden', JSON.stringify(acc.facts))
@@ -303,8 +303,8 @@ await inRollback(async (tx) => {
   check(relation(ev('cloud_account', ['a1'], [], []), ev('cloud_account', ['a1'], [], []))?.relation === 'same' && relation(ev('cloud_account', ['a1'], [], []), ev('cloud_account', ['a2'], [], [])) === null, 'an account is the same when its fingerprint is the same')
   check(relation({ ...ev('cluster', ['u1'], ['api.a:6443'], []), kind: 'cluster' }, { ...ev('cluster', ['u1'], ['api.a:6443'], []), kind: 'host' }) === null, 'a cluster is never related to a machine')
   check(identityOf('cluster', [{ kind: 'ssh-host-key' }]) === 'not_confirmed' && identityOf('cluster', [{ kind: 'k8s-cluster' }]) === 'confirmed' && FINGERPRINT_RECORD_KIND['k8s-cluster'] === 'cluster', 'a fingerprint of another kind does not confirm the identity of a cluster')
-  check(coversKey({ namespaces: ['a'], regions: [], tags: {} }, 'ns[b].x', () => undefined) === false && coversKey({ namespaces: ['a'], regions: [], tags: {} }, 'k8s.version', () => undefined) === true && coversKey({ namespaces: [], regions: ['r1'], tags: {} }, 'ns[a].x', () => undefined) === false && coversKey({ namespaces: [], regions: [], tags: {} }, 'ns[a].x', () => undefined) === true, 'the filter follows the application\'s: a scope names its namespaces, an empty one is everything')
-  check(rightsInScope('shop: edit; mail: view; cluster: none', { namespaces: ['shop'], regions: [], tags: {} }) === 'shop: edit; cluster: none' && rightsInScope('cluster-admin', { namespaces: ['shop'], regions: [], tags: {} }) === 'cluster-admin', 'the reduction of rights is the application\'s')
+  check(coversKey({ namespaces: ['a'], regions: [], tags: {}, resource_groups: [] }, 'ns[b].x', () => undefined) === false && coversKey({ namespaces: ['a'], regions: [], tags: {}, resource_groups: [] }, 'k8s.version', () => undefined) === true && coversKey({ namespaces: [], regions: ['r1'], tags: {} }, 'ns[a].x', () => undefined) === false && coversKey({ namespaces: [], regions: [], tags: {} }, 'ns[a].x', () => undefined) === true, 'the filter follows the application\'s: a scope names its namespaces, an empty one is everything')
+  check(rightsInScope('shop: edit; mail: view; cluster: none', { namespaces: ['shop'], regions: [], tags: {}, resource_groups: [] }) === 'shop: edit; cluster: none' && rightsInScope('cluster-admin', { namespaces: ['shop'], regions: [], tags: {}, resource_groups: [] }) === 'cluster-admin', 'the reduction of rights is the application\'s')
 
   // The same through the database: records of two cores.
   const U1 = 'f01d0000-0000-4000-8000-0000000000a1'
