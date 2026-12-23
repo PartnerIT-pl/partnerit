@@ -268,9 +268,10 @@ impl SessionCtx {
         self.last.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    fn note_last(&self, kind: &str, text: &str) {
+    /// `written`: the text as the records have it.
+    fn note_last(&self, kind: &str, written: &str) {
         let actor = self.actor.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        let text = summary(&crate::guard::written(text));
+        let text = summary(written);
         *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(LastCommand { kind: kind.to_string(), text, conversation: actor, at_ms: now_ms(), exit_code: None });
     }
 
@@ -380,7 +381,7 @@ impl SessionCtx {
         *self.permit.lock().unwrap_or_else(|p| p.into_inner()) = permit;
     }
 
-    /// Takes the permit when it is for exactly this kind and text.
+    /// Takes the permit when it is for exactly this kind and text (for `keys` and `send_raw`: `TypedInput::exact_after`).
     pub(crate) fn take_permit(&self, kind: SendKind, text: &str) -> bool {
         let mut p = self.permit.lock().unwrap_or_else(|p| p.into_inner());
         if p.as_ref().is_some_and(|(k, t)| *k == kind && t == text) {
@@ -447,7 +448,7 @@ impl Observer for AuditObserver {
     fn event(&self, ev: &SessionEvent<'_>) {
         let internal = self.ctx.internal.load(Ordering::SeqCst);
         match ev {
-            SessionEvent::Sent { kind, text } => {
+            SessionEvent::Sent { kind, text, line } => {
                 // The application's own lines (and the uncounted reads of `run_labelled`) are always `run`s, typed
                 // under the session's operation lock that also covers the marks (job-4lj.137). `keys` and `send_raw`
                 // may be typed without that lock (the rescue tools), so a mark set by another call's helper must not
@@ -458,11 +459,11 @@ impl Observer for AuditObserver {
                     if !(is_run && self.ctx.uncounted.load(Ordering::SeqCst)) {
                         self.ctx.note_send();
                     }
-                    self.ctx.note_last(crate::guard::kind_name(*kind), text);
-                    self.ctx.note_prints(*kind, text);
+                    self.ctx.note_last(crate::guard::kind_name(*kind), &crate::guard::written_input(text, *line));
+                    self.ctx.note_prints(*kind, line.unwrap_or(text));
                 }
                 self.ctx.note_awaited(*kind, text);
-                let mut data = json!({"send": crate::guard::kind_name(*kind), "text": crate::guard::written(text), "internal": internal});
+                let mut data = json!({"send": crate::guard::kind_name(*kind), "text": crate::guard::written_input(text, *line), "internal": internal});
                 if let Some(l) = self.ctx.take_label_for(text) {
                     data["tool"] = json!(l.tool);
                     data["label"] = json!(l.label);

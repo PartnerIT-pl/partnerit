@@ -550,6 +550,33 @@ impl ScreenModel {
         Some(decode_tabs(&left).into_owned())
     }
 
+    /// The cursor's logical line, split at the cursor. One blank cell left of the cursor is kept as a blank, so that text
+    /// typed next does not grow together with the word before it.
+    pub fn cursor_line(&self) -> (String, String) {
+        let screen = self.parser.screen();
+        let (crow, ccol) = screen.cursor_position();
+        let ccol = ccol.min(self.cols);
+        let rows: Vec<String> = screen.rows(0, self.cols).map(|r| decode_tabs(&r).into_owned()).collect();
+        let row = usize::from(crow);
+        let mut top = row;
+        while top > 0 && screen.row_wrapped(top as u16 - 1) {
+            top -= 1;
+        }
+        let mut before = if top == 0 { self.parser.callbacks().pending.clone() } else { String::new() };
+        before.push_str(&rows[top..row].concat());
+        before.push_str(&decode_tabs(&screen.rows(0, ccol).nth(row).unwrap_or_default()));
+        if ccol > 0 && !before.ends_with(char::is_whitespace) && screen.cell(crow, ccol - 1).is_some_and(|c| !c.is_wide_continuation() && c.contents().trim().is_empty()) {
+            before.push(' ');
+        }
+        let mut after = if ccol < self.cols { decode_tabs(&screen.rows(ccol, self.cols - ccol).nth(row).unwrap_or_default()).into_owned() } else { String::new() };
+        let mut r = row;
+        while screen.row_wrapped(r as u16) && r + 1 < rows.len() {
+            r += 1;
+            after.push_str(&rows[r]);
+        }
+        (before, after)
+    }
+
     /// The line a caller should judge when it asks "is this a shell prompt": the part left of a right-hand prompt
     /// when the cursor's row has one ([`ScreenModel::left_of_right_prompt`]), the last non-blank line otherwise.
     pub fn prompt_line(&self) -> String {
@@ -602,6 +629,17 @@ mod tests {
         let mut m = ScreenModel::new(cols, rows, ScreenOptions::default());
         m.repaint(bytes);
         m
+    }
+
+    #[test]
+    fn the_cursor_line_is_split_at_the_cursor() {
+        let split = |cols, bytes: &[u8]| model(cols, 5, bytes).cursor_line();
+        assert_eq!(split(20, b"old\r\n$ ls -la"), ("$ ls -la".into(), "".into()));
+        assert_eq!(split(20, b"$ git push "), ("$ git push ".into(), "".into()));
+        assert_eq!(split(20, b"$ rm -rf x\x1b[3D"), ("$ rm -r".into(), "f x".into()));
+        // Wrapped over two rows, the cursor in either.
+        assert_eq!(split(10, b"$ echo 123456"), ("$ echo 123456".into(), "".into()));
+        assert_eq!(split(10, b"$ echo 123456\x1b[1A"), ("$ e".into(), "cho 123456".into()));
     }
 
     #[test]

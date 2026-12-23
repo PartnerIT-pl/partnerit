@@ -7,7 +7,8 @@
 //!   blast-radius classification: `rm -r`, `git reset --hard`, migrations, …), unless the user approved exactly this
 //!   text through the approval gate;
 //! - `keys`, `send_raw`: typed text with a destructive pattern or a risk (blast-radius holds those for a decision,
-//!   `assessTmux`), with the same exception.
+//!   `assessTmux`), with the same exception. Judged is what the terminal receives, together with the unfinished line it
+//!   continues ([`decide_typed`]).
 //!
 //! The approval itself happens before the guard, in the manager ([`crate::manager`]): a command that needs it is held,
 //! measured and decided by the user (`partnerit-approvals`); after the agent repeats the call with the approval id and the
@@ -22,6 +23,8 @@
 //!   command's text gets it through [`written`], which takes the value out. Still refused for a secret: text typed while the
 //!   terminal asks for a password (that comes from the person's window only, [`partnerit_tool_common::command::asks_for_password`]), the purpose of `su`, and
 //!   a command of the application's own collectors;
+//! - `keys` and `send_raw` are judged as the terminal receives them ([`partnerit_term_proto::typed`], job-dgyu); the original
+//!   joined the key names with spaces and looked at one call at a time;
 //! - there is no `force`: in the original a destructive command passed with `--force` and blast-radius held every
 //!   forced command for the human's approval. Here the approval id is the only way through;
 //! - a refusal message names the rule, never the command text: it reaches the agent, the observer and the audit log.
@@ -29,7 +32,7 @@
 use partnerit_audit::{Context, Event, Writer};
 use partnerit_classify::guard::{assess_posix, assess_typed_text, Assessment, Context as GuardContext, Refusal};
 use partnerit_secrets::{command_secret, redact_command, CommandSecret, CommandShell};
-use partnerit_term_proto::{PreSendCheck, SendKind, SendRequest};
+use partnerit_term_proto::{keys::keys_bytes, Before, PreSendCheck, SendKind, SendRequest, TypedInput};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -88,7 +91,7 @@ impl Block {
                 }
                 format!(
                     "{GUARD_PREFIX}the guard assesses this command as destructive or risky ({}). It needs the approval \
-                     of the user in the application, and the application's approval gate is not available, so the \
+                     of the user in the application, and there is none for exactly this input, so the \
                      command was refused and nothing was sent. Do not retry it in another form; tell the user what you \
                      wanted to run and why.",
                     why.join("; ")
@@ -123,6 +126,29 @@ pub fn decide(kind: SendKind, text: &str) -> Option<Block> {
             }
             None
         }
+    }
+}
+
+/// [`decide`] for `keys` and `send_raw`: the first way of reading the input that needs approval, and what stands before the
+/// input then. The input alone comes first, so an approval names an earlier part of the line only when that part matters.
+pub fn decide_typed(kind: SendKind, typed: &TypedInput) -> (Option<Block>, Before) {
+    typed.readings().iter().find_map(|r| decide(kind, &r.text).map(|b| (Some(b), r.before.clone()))).unwrap_or((None, Before::Nothing))
+}
+
+/// The text in which a secret of `keys` or `send_raw` is found: the input, or the line it completes.
+pub(crate) fn secret_text(typed: &TypedInput) -> String {
+    match typed.continued() {
+        Some(line) if secret_in(typed.shown()).is_none() && secret_in(&line).is_some() => line,
+        _ => typed.shown().to_string(),
+    }
+}
+
+/// The form of typed text for the records. `line`: the unfinished line it completes; a value whose first part an earlier
+/// call typed is not recognised in the rest alone, so the rest is withheld.
+pub(crate) fn written_input(text: &str, line: Option<&str>) -> String {
+    match line.filter(|_| secret_in(text).is_none()).and_then(secret_in) {
+        Some(s) => format!("[withheld: completes a line with a secret, rule {}]", s.rule),
+        None => written(text),
     }
 }
 
@@ -176,12 +202,20 @@ impl SshGuard {
 
 impl PreSendCheck for SshGuard {
     fn check(&self, req: &SendRequest<'_>) -> Result<(), String> {
-        match decide(req.kind, req.text) {
+        // `exact`: what the manager's gate bound the approval to. `text`: for the record.
+        let (block, exact, text) = match req.typed {
+            None => (decide(req.kind, req.text), req.text.to_string(), req.text.to_string()),
+            Some(t) => {
+                let (block, before) = decide_typed(req.kind, t);
+                (block, t.exact_after(&before), t.shown_after(&before))
+            }
+        };
+        match block {
             None => Ok(()),
             // Approved by the user for exactly this text: the permit is used up here.
-            Some(Block::NeedsApproval { .. }) if self.ctx.take_permit(req.kind, req.text) => Ok(()),
+            Some(Block::NeedsApproval { .. }) if self.ctx.take_permit(req.kind, &exact) => Ok(()),
             Some(b) => {
-                Self::record(&self.audit, &self.ctx.audit_context(), &self.ctx.name(), req.kind, req.text, &b);
+                Self::record(&self.audit, &self.ctx.audit_context(), &self.ctx.name(), req.kind, &text, &b);
                 Err(b.message())
             }
         }
@@ -199,8 +233,10 @@ pub fn summarise_args(args: &serde_json::Map<String, serde_json::Value>) -> Stri
         }
     }
     if let Some(keys) = a.get("keys").and_then(|v| v.as_array()) {
-        let joined = keys.iter().filter_map(|k| k.as_str()).collect::<Vec<_>>().join(" ");
-        if let Some(w) = withheld(&joined) {
+        // As the terminal receives them: a value may be split over several keys.
+        let names: Vec<&str> = keys.iter().filter_map(|k| k.as_str()).collect();
+        let typed = String::from_utf8_lossy(&keys_bytes(&names, false)).replace('\r', "\n");
+        if let Some(w) = withheld(&typed) {
             a.insert("keys".into(), w);
         }
     }
@@ -339,6 +375,8 @@ mod tests {
         assert!(!s.contains("fake-not-secret-3") && s.contains("withheld") && s.contains("ai-a"), "{s}");
         let s = summarise_args(&m(json!({"text": "TOKEN=fake-not-secret-4"})));
         assert!(!s.contains("fake-not-secret-4"), "{s}");
+        let s = summarise_args(&m(json!({"keys": ["TOK", "EN=", "fake-not", "-secret-4", "Enter"]})));
+        assert!(!s.contains("fake-not") && s.contains("withheld"), "{s}");
         let s = summarise_args(&m(json!({"command": "uptime"})));
         assert_eq!(s, r#"{"command":"uptime"}"#);
         let long = "x".repeat(2000);

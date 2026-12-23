@@ -543,3 +543,109 @@ async fn concurrent_calls_on_one_session_keep_internal_marks_and_the_send_count(
     partnerit_audit::verify(&fx.audit_path).unwrap();
     fx.finish().await;
 }
+
+/// job-dgyu: `keys` and `send_raw` are judged as the terminal receives them. Text split over keys or calls is held like
+/// the whole command, the person sees the whole line, the approval sends exactly that; a line from the history or a
+/// completion is judged from the screen before Enter runs it; answers and menus go through untouched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn typed_input_is_judged_as_the_terminal_receives_it() {
+    let Some(sshd) = Sshd::start("typed_input_is_judged") else { return };
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |_| {}).await;
+    let m = fx.mgr().clone();
+    let (svc, panel) = Approvals::new(fx.audit.clone(), Config::new(Arc::new(partnerit_mcp::PassThroughRedactor), Some("partnerit-test-user".into())));
+    m.set_approvals(svc.clone());
+    let c1 = conv(61);
+    sshd.exec(
+        "for d in a b c h; do mkdir -p /tmp/partnerit-typed/$d; echo x > /tmp/partnerit-typed/$d/f; done; chown -R tester:tester /tmp/partnerit-typed; \
+         echo 'rm -rf /tmp/partnerit-typed/h' > /home/tester/.bash_history; chown tester:tester /home/tester/.bash_history",
+    );
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    m.connect(&c1, Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap(), None, false, None).await.unwrap();
+    let keys = |k: &[&str]| k.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+    let shown = |id: &ApprovalId| panel.pending().into_iter().find(|s| &s.id == id).unwrap().report.sections[0].command.clone();
+    let gone = |d: &str| {
+        let (sshd, d) = (&sshd, format!("/tmp/partnerit-typed/{d}"));
+        async move {
+            for _ in 0..50 {
+                if !exists(sshd, &d) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            false
+        }
+    };
+
+    // ---- a line from the history.
+    let f = err_of(m.keys(&c1, None, &keys(&["Up", "Enter"]), None).await, "line_not_seen");
+    assert!(f.pending.as_ref().unwrap().headline.starts_with("NOT SENT") && f.message.contains("Enter in a call of its own"), "{}", f.message);
+    m.keys(&c1, None, &keys(&["C-r", "partnerit-typed/h"]), None).await.unwrap();
+    let id = id_of(&err_of(m.keys(&c1, None, &keys(&["Enter"]), None).await, "held_for_approval"));
+    assert!(shown(&id).contains("rm -rf /tmp/partnerit-typed/h") && shown(&id).ends_with("<Enter>"), "{}", shown(&id));
+    panel.decide(&id, PanelDecision::Approve).unwrap();
+    m.keys(&c1, None, &keys(&["Enter"]), Some(id.as_str())).await.unwrap();
+    assert!(gone("h").await);
+
+    // ---- split over the keys of one call.
+    let k = keys(&["r", "m", " -rf ", "/tmp/partnerit-typed/a", "Enter"]);
+    let id = id_of(&err_of(m.keys(&c1, None, &k, None).await, "held_for_approval"));
+    assert_eq!(shown(&id), "rm -rf /tmp/partnerit-typed/a <Enter>");
+    assert!(exists(&sshd, "/tmp/partnerit-typed/a/f"));
+    // Without Enter it is another input: the approval does not cover it.
+    panel.decide(&id, PanelDecision::Approve).unwrap();
+    err_of(m.keys(&c1, None, &k[..4], Some(id.as_str())).await, "approval_not_valid");
+    m.keys(&c1, None, &k, Some(id.as_str())).await.unwrap();
+    assert!(gone("a").await);
+
+    // ---- split over calls: the second completes the first, and the approval is for the line as it then stands.
+    m.keys(&c1, None, &keys(&["r"]), None).await.unwrap();
+    let rest = "m -rf /tmp/partnerit-typed/b";
+    let id = id_of(&err_of(m.send_raw(&c1, None, rest, None).await, "held_for_approval"));
+    assert_eq!(shown(&id), "rm -rf /tmp/partnerit-typed/b");
+    panel.decide(&id, PanelDecision::Approve).unwrap();
+    m.send_raw(&c1, None, rest, Some(id.as_str())).await.unwrap();
+    assert!(gone("b").await);
+    // The line that was approved is not the one that stands there any more: refused.
+    m.keys(&c1, None, &keys(&["r"]), None).await.unwrap();
+    let id = id_of(&err_of(m.send_raw(&c1, None, "m -rf /tmp/partnerit-typed/c", None).await, "held_for_approval"));
+    panel.decide(&id, PanelDecision::Approve).unwrap();
+    m.keys(&c1, None, &keys(&["C-u"]), None).await.unwrap();
+    err_of(m.send_raw(&c1, None, "m -rf /tmp/partnerit-typed/c", Some(id.as_str())).await, "approval_not_valid");
+    assert!(exists(&sshd, "/tmp/partnerit-typed/c/f"));
+
+    // ---- ordinary use: nothing of it is held or refused.
+    let mut held = 0;
+    m.send_raw(&c1, None, "printf 'Go? [y/n] '; read -r a; echo got-$a", None).await.unwrap();
+    let v = m.keys(&c1, None, &keys(&["y", "Enter"]), None).await.unwrap();
+    held += usize::from(!v["screen"].as_str().unwrap().contains("got-y"));
+    m.keys(&c1, None, &keys(&["cat /tmp/partnerit-ty", "Tab"]), None).await.unwrap();
+    let v = m.keys(&c1, None, &keys(&["c/f", "Enter"]), None).await.unwrap();
+    held += usize::from(!v["screen"].as_str().unwrap().contains("/tmp/partnerit-typed/c/f\nx\n"));
+    m.send_raw(&c1, None, "echo again-$((40+2))", None).await.unwrap();
+    m.keys(&c1, None, &keys(&["Up"]), None).await.unwrap();
+    let v = m.keys(&c1, None, &keys(&["Enter"]), None).await.unwrap();
+    assert_eq!(v["screen"].as_str().unwrap().matches("again-42").count(), 2, "{v}");
+    assert_eq!(held, 0);
+    // A mistyped line is cleaned up without questions, and a command follows it.
+    m.keys(&c1, None, &keys(&["ecohX", "BSpace", "Left", "C-c"]), None).await.unwrap();
+    assert_eq!(m.run(&c1, None, "echo back", None, None).await.unwrap()["output"], "back\n");
+
+    // ---- a secret split over keys or calls: found, one incident each, and never in a record.
+    let before = fx.audit_records("secret_detected").len();
+    let v = m.keys(&c1, None, &keys(&["TOK", "EN=fake-n", "ot-secret-0011", "Enter"]), None).await.unwrap();
+    assert!(v["notes"].to_string().contains("recorded as an incident"), "{v}");
+    m.keys(&c1, None, &keys(&["TOK"]), None).await.unwrap();
+    let v = m.send_raw(&c1, None, "EN=fake-not-secret-0012", None).await.unwrap();
+    assert!(v["notes"].to_string().contains("recorded as an incident"), "{v}");
+    assert_eq!(fx.audit_records("secret_detected").len(), before + 2);
+    let records = fx.audit_records("ssh_command_sent");
+    assert!(records.iter().all(|r| !r.to_string().contains("ot-secret-0011") && !r.to_string().contains("secret-0012")), "{records:?}");
+    assert!(records.iter().any(|r| r.to_string().contains("withheld: completes a line with a secret")), "{records:?}");
+
+    m.disconnect(&c1, None).await.unwrap();
+    drop(m);
+    drop(svc);
+    fx.finish().await;
+}

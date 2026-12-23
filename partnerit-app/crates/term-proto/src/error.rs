@@ -5,6 +5,7 @@
 //! `require_ready` belong to the layer above; the codes are defined here so every layer uses the same numbers.
 
 use crate::detect::{PaneReport, PaneState};
+use crate::typed::{LineUnknown, TypedInput};
 
 /// Exit codes of `tmux.sh`, with the same meanings.
 pub mod exit_code {
@@ -74,6 +75,10 @@ pub enum TermError {
     #[error("REFUSED: this terminal is held while the user answers a password question in the application, so nothing else may be typed into it. NOTHING was sent. The user can answer or cancel the question; when the call that asked for the password has returned, call again. Reading the screen (capture, status) still works.")]
     InputHeld,
 
+    /// `keys` or `send-raw` would end a line the application cannot tell ([`crate::typed`]).
+    #[error("{}", line_unknown_message(*.why))]
+    LineUnknown { why: LineUnknown },
+
     #[error("Job {job} does not belong to this conversation (or does not exist); refusing. Jobs of other conversations are invisible to this one: their results must not reach its context. Nothing was done; list your own jobs with tmux_ssh_jobs.")]
     NotOwner { job: String },
 
@@ -86,7 +91,7 @@ impl TermError {
         use exit_code::*;
         match self {
             TermError::TerminalGone { .. } => NO_TERMINAL,
-            TermError::NotReady { .. } | TermError::Dirty { .. } | TermError::ScreenUnknown | TermError::UnsupportedShell => NOT_READY,
+            TermError::NotReady { .. } | TermError::Dirty { .. } | TermError::ScreenUnknown | TermError::UnsupportedShell | TermError::LineUnknown { .. } => NOT_READY,
             TermError::Timeout { .. } => TIMEOUT,
             TermError::Blocked { .. } => BLOCKED,
             TermError::Usage(_) => USAGE,
@@ -127,6 +132,20 @@ fn timeout_message(what: &str, blocked: bool) -> String {
     )
 }
 
+fn line_unknown_message(why: LineUnknown) -> String {
+    let (what, next) = match why {
+        LineUnknown::SameCall => (
+            "this call has Enter after an editing key (an arrow, Tab, Escape, C-r, C-w, ...). Such a key can put text on the line that nobody typed (an earlier command, a completion), so the line has to be seen before Enter runs it",
+            "Send the keys without Enter, look at the returned screen, then send Enter in a call of its own.",
+        ),
+        LineUnknown::NotShown => (
+            "earlier editing keys changed the line, and the terminal does not show the result, so it is not known what Enter would run",
+            "Look at the screen with capture; send Enter again when the line is there. Or clear the line with keys C-c and type the text itself.",
+        ),
+    };
+    format!("REFUSED: {what}. NOTHING was sent.\n{next}")
+}
+
 fn protocol_message(reason: &str) -> String {
     format!(
         "PROTOCOL ERROR: {reason} The output is not trustworthy; do not trust the result.\nUsually there were stray characters in the terminal's input buffer. Check the terminal (capture), clear it (keys C-c) and repeat."
@@ -150,7 +169,10 @@ pub enum SendKind {
 #[derive(Debug, Clone, Copy)]
 pub struct SendRequest<'a> {
     pub kind: SendKind,
+    /// The command; for `keys` and `send-raw` [`TypedInput::shown`].
     pub text: &'a str,
+    /// `keys` and `send-raw`: what the terminal will receive, with the line it continues.
+    pub typed: Option<&'a TypedInput>,
     /// The agent asked to override the destructive-operation block (`--force`).
     pub force: bool,
 }
@@ -175,7 +197,8 @@ impl PreSendCheck for AllowAll {
 #[derive(Debug, Clone)]
 pub enum SessionEvent<'a> {
     /// About to type: a command, keys or raw text (`RUN`, `KEYS`, `RAW`, `JOB-START`, ...).
-    Sent { kind: SendKind, text: &'a str },
+    /// `line`: the whole unfinished line, when `keys` or raw text continue one ([`TypedInput::continued`]).
+    Sent { kind: SendKind, text: &'a str, line: Option<&'a str> },
     /// A command finished (`RESULT rc=<n> lines=<n>`).
     Result { exit_code: i32, lines: usize },
     /// Refused before sending (`REFUSED`).

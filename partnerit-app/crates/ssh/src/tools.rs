@@ -213,7 +213,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
     reg(
         "tmux_ssh_keys",
         Reach::Session,
-        "Send keys to the session's terminal, e.g. [\"C-c\"], [\"q\"], [\"Escape\"], [\"Enter\"]: to stop a command or leave a pager. Returns the screen. A shell prompt coming back clears the BLOCKED state.",
+        "Send keys to the session's terminal, e.g. [\"C-c\"], [\"q\"], [\"Escape\"], [\"Enter\"]: to stop a command or leave a pager. Returns the screen. A shell prompt coming back clears the BLOCKED state. The keys are typed one after another with nothing between them; destructive or risky text, also when it completes what an earlier call typed, is held for the user's approval (see tmux_ssh_run). At a shell prompt send Enter in a call of its own after an editing key (an arrow, Tab, Escape, C-r): the result \"NOT SENT\" says so. Nothing is typed while the user answers the password question of tmux_ssh_su.",
         schema(
             json!({"keys": {"type": "array", "items": {"type": "string"}, "description": "Key names (tmux send-keys syntax)"}, "session": session_prop(), "approval": approval_prop()}),
             &["keys"],

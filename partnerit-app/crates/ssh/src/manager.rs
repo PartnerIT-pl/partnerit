@@ -44,7 +44,7 @@ use partnerit_lease::{Consent, LeaseError, ReleaseOutcome};
 use partnerit_tool_common::command::{SecretCommand, Sent};
 use partnerit_tool_common::lease::LeaseBook;
 use partnerit_tool_common::workspace::{GateSlot, Passage};
-use partnerit_term_proto::{Baseline, ModelStatus, PaneState, PromptPatterns, RunOptions, SessionConfig, TermError, TermSession};
+use partnerit_term_proto::{Baseline, ModelStatus, PaneState, PromptPatterns, RunOptions, SessionConfig, TermError, TermSession, TypedInput};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -184,6 +184,7 @@ impl Fail {
             TermError::Protocol { .. } => "protocol_error",
             TermError::Locked { .. } => "locked",
             TermError::InputHeld => "password_question_open",
+            TermError::LineUnknown { .. } => "line_not_seen",
             TermError::NotOwner { .. } => "not_owner",
             TermError::JobStartFailed { .. } => "job_start_failed",
         };
@@ -191,6 +192,8 @@ impl Fail {
         match e {
             // Waiting for the user, not a failure (job-mltw): a normal result whose first line says nothing was sent.
             TermError::InputHeld => f.pending("NOT SENT — the user is answering a password question in this terminal.", None),
+            // The agent's next step is known and nothing went wrong.
+            TermError::LineUnknown { .. } => f.pending("NOT SENT — Enter would run a line the application has not seen yet.", None),
             _ => f,
         }
     }
@@ -762,6 +765,16 @@ impl SshManager {
     /// Follows a call that sends a secret, for its one incident; `None` for a text without one. Made before the call's
     /// first check: the model has the value whatever becomes of the call.
     fn watch(&self, s: &SshSession, who: &ConversationId, kind: SendKind, text: &str, approval: Option<&str>) -> Option<Watch> {
+        self.watch_as(s, who, kind, text, text, approval)
+    }
+
+    /// [`SshManager::watch`] for `keys` and `send_raw`: also a secret that this call completes on the line.
+    fn watch_typed(&self, s: &SshSession, who: &ConversationId, kind: SendKind, typed: &TypedInput, approval: Option<&str>) -> Option<Watch> {
+        self.watch_as(s, who, kind, &crate::guard::secret_text(typed), typed.shown(), approval)
+    }
+
+    /// `sent`: the text the session's observer will see leave.
+    fn watch_as(&self, s: &SshSession, who: &ConversationId, kind: SendKind, text: &str, sent: &str, approval: Option<&str>) -> Option<Watch> {
         let field = match kind {
             SendKind::Run | SendKind::Start => "command",
             SendKind::Keys => "keys",
@@ -769,7 +782,7 @@ impl SshManager {
         };
         let call = Sent { tool: &format!("tmux_ssh_{}", kind_name(kind)), field, text, who: Some(who), approved: approval.is_some() };
         let w = SecretCommand::watch(&s.ctx, &self.incidents, call, crate::guard::secret_in(text))?;
-        s.ctx.await_send(kind, text, w.sent_flag());
+        s.ctx.await_send(kind, sent, w.sent_flag());
         if kind == SendKind::Start {
             w.also_as(&partnerit_term_proto::jobs::payload(text));
         }
@@ -884,8 +897,8 @@ impl SshManager {
     /// [`SshManager::operation`] for `keys` and `send_raw`, only when the approval gate acts on the call (an approval
     /// id is given, or the guard would hold the text: then the gate reads the session and measures or checks it);
     /// `None` for a plain rescue send, which must not wait (see there).
-    async fn gate_operation<'a>(&self, s: &'a SshSession, kind: SendKind, text: &str, approval: Option<&str>) -> Result<Option<tokio::sync::MutexGuard<'a, ()>>, Fail> {
-        let gated = approval.is_some() || matches!(crate::guard::decide(kind, text), Some(Block::NeedsApproval { .. }));
+    async fn gate_operation<'a>(&self, s: &'a SshSession, kind: SendKind, typed: &TypedInput, approval: Option<&str>) -> Result<Option<tokio::sync::MutexGuard<'a, ()>>, Fail> {
+        let gated = approval.is_some() || matches!(crate::guard::decide_typed(kind, typed).0, Some(Block::NeedsApproval { .. }));
         if gated {
             self.operation(s).await.map(Some)
         } else {
@@ -1002,6 +1015,8 @@ impl SshManager {
         }
         s.ctx.note_send();
         s.term.forget_shell();
+        // The user may have left text on the line: the agent's next Enter would run it.
+        s.term.line_changed_by_person();
         s.resumed_notice.store(true, Ordering::SeqCst);
         record_by_user(&self.audit, &s.ctx, "ssh_session_resumed", json!({"by": by}));
         Ok(true)
@@ -1747,7 +1762,7 @@ impl SshManager {
         let t = self.lease(&s, who, timeout)?;
         self.ensure_ready(&s).await?;
         let op = self.operation(&s).await?;
-        self.approval_gate(&s, who, SendKind::Run, command, approval, sh, watch).await?;
+        self.approval_gate(&s, who, SendKind::Run, Proposed::Command(command), approval, sh, watch).await?;
         let r = s.term.run(command, RunOptions { timeout: Some(timeout), force: false }).await;
         s.ctx.set_permit(None);
         drop(op);
@@ -1916,13 +1931,22 @@ impl SshManager {
         s: &Arc<SshSession>,
         who: &ConversationId,
         kind: SendKind,
-        text: &str,
+        proposed: Proposed<'_>,
         approval: Option<&str>,
         sh: &mut Shield,
         watch: &Option<Watch>,
     ) -> Result<(), Fail> {
+        let (block, text, permit) = match proposed {
+            Proposed::Command(c) => (crate::guard::decide(kind, c), c.to_string(), c.to_string()),
+            Proposed::Typed(t) => {
+                let (block, before) = crate::guard::decide_typed(kind, t);
+                // What the person reads is the whole line; what the approval holds for is every byte of it.
+                (block, t.shown_after(&before), t.exact_after(&before))
+            }
+        };
+        let text = text.as_str();
         let key = s.ctx.session_key();
-        let exact = format!("ssh {}\n{text}", kind_name(kind));
+        let exact = format!("ssh {}\n{permit}", kind_name(kind));
         if let Some(id) = approval {
             let Some(a) = self.approvals.get() else {
                 return Err(Fail::new(code::BLOCKED, "approval_not_valid", "The application's approval gate is not available, so no approval is valid. Nothing was sent."));
@@ -1943,10 +1967,10 @@ impl SshManager {
                 return Err(Fail::new(code::BLOCKED, kind, msg).with("session", json!(s.name())));
             }
             self.markers.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
-            s.ctx.set_permit(Some((kind, text.to_string())));
+            s.ctx.set_permit(Some((kind, permit)));
             return Ok(());
         }
-        let Some(Block::NeedsApproval { rule, risks }) = crate::guard::decide(kind, text) else { return Ok(()) };
+        let Some(Block::NeedsApproval { rule, risks }) = block else { return Ok(()) };
         let Some(a) = self.approvals.get() else { return Ok(()) };
         if let Some(st) = a.existing(&exact, who.as_str(), Some(&key)) {
             if let Some(w) = watch {
@@ -2173,17 +2197,19 @@ impl SshManager {
     pub async fn keys(&self, who: &ConversationId, name: Option<&str>, keys: &[String], approval: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
         let mut sh = self.shield(&s, who, "tmux_ssh_keys");
-        // The guard sees the keys joined with single spaces (`partnerit_term_proto::TermSession::keys`).
-        let text = keys.join(" ");
-        let watch = self.watch(&s, who, SendKind::Keys, &text, approval);
+        let typed = s.term.typed_keys(keys);
+        let watch = self.watch_typed(&s, who, SendKind::Keys, &typed, approval);
         let r = async {
             self.refuse_if_paused(&s, who, "tmux_ssh_keys")?;
             // At once, before the approval gate could wait for the operation that asks for the password.
             s.term.refuse_if_held().map_err(|e| self.term_error(&s, e).with("session", json!(s.name())))?;
             let _t = self.lease(&s, who, Duration::from_secs(30))?;
-            let op = self.gate_operation(&s, SendKind::Keys, &text, approval).await?;
+            s.term.refuse_unknown(&typed).map_err(|e| self.term_error(&s, e).with("session", json!(s.name())))?;
+            let op = self.gate_operation(&s, SendKind::Keys, &typed, approval).await?;
             self.refuse_at_password_prompt(&s, SendKind::Keys, &watch)?;
-            self.approval_gate(&s, who, SendKind::Keys, &text, approval, &mut sh, &watch).await?;
+            // Read again: another call may have typed while this one waited. The guard reads it a last time as it is typed.
+            self.approval_gate(&s, who, SendKind::Keys, Proposed::Typed(&s.term.typed_keys(keys)), approval, &mut sh, &watch).await?;
+            self.refuse_if_paused(&s, who, "tmux_ssh_keys")?;
             let r = s.term.keys(keys, s.baseline_for(who)).await;
             s.ctx.set_permit(None);
             drop(op);
@@ -2205,16 +2231,19 @@ impl SshManager {
     pub async fn send_raw(&self, who: &ConversationId, name: Option<&str>, text: &str, approval: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
         let mut sh = self.shield(&s, who, "tmux_ssh_send_raw");
-        let watch = self.watch(&s, who, SendKind::Raw, text, approval);
+        let typed = s.term.typed_raw(text);
+        let watch = self.watch_typed(&s, who, SendKind::Raw, &typed, approval);
         let r = async {
             self.refuse_if_paused(&s, who, "tmux_ssh_send_raw")?;
             // At once, before the approval gate could wait for the operation that asks for the password.
             s.term.refuse_if_held().map_err(|e| self.term_error(&s, e).with("session", json!(s.name())))?;
             let _t = self.lease(&s, who, Duration::from_secs(30))?;
             self.ensure_ready(&s).await?;
-            let op = self.gate_operation(&s, SendKind::Raw, text, approval).await?;
+            s.term.refuse_unknown(&typed).map_err(|e| self.term_error(&s, e).with("session", json!(s.name())))?;
+            let op = self.gate_operation(&s, SendKind::Raw, &typed, approval).await?;
             self.refuse_at_password_prompt(&s, SendKind::Raw, &watch)?;
-            self.approval_gate(&s, who, SendKind::Raw, text, approval, &mut sh, &watch).await?;
+            self.approval_gate(&s, who, SendKind::Raw, Proposed::Typed(&s.term.typed_raw(text)), approval, &mut sh, &watch).await?;
+            self.refuse_if_paused(&s, who, "tmux_ssh_send_raw")?;
             let r = s.term.send_raw(text, s.baseline_for(who)).await;
             s.ctx.set_permit(None);
             drop(op);
@@ -2248,7 +2277,7 @@ impl SshManager {
         let _t = self.lease(&s, who, self.settings.term.job_timeout)?;
         self.ensure_ready(&s).await?;
         let op = self.operation(&s).await?;
-        self.approval_gate(&s, who, SendKind::Start, command, approval, sh, watch).await?;
+        self.approval_gate(&s, who, SendKind::Start, Proposed::Command(command), approval, sh, watch).await?;
         let r = s.term.job_start(who, command, false).await;
         s.ctx.set_permit(None);
         drop(op);
@@ -2594,7 +2623,7 @@ impl SshManager {
             record(&self.audit, &s.ctx, "ssh_su", json!({"account": account, "host": host, "purpose": purpose, "outcome": outcome}));
         };
         su_record("started");
-        let send = |b: &[u8]| s.term.attached().send_input(b).map_err(|e| Fail::new(code::NO_TERMINAL, "session_ended", format!("The terminal ended while the password was being typed ({e}); the password was not delivered. Connect again.")));
+        let send = |b: &[u8]| ex.send(b).map_err(|e| Fail::new(code::NO_TERMINAL, "session_ended", format!("The terminal ended while the password was being typed ({e}); the password was not delivered. Connect again.")));
         let base = s.term.with_model(|m| m.line_now());
         let since = |m: &partnerit_term_proto::ScreenModel| m.lines_from(base).0;
         // `su` types without a `Sent` event: counted here (it changes the session's account and directory).
@@ -2803,6 +2832,14 @@ fn held(s: &SshSession, st: &ApprovalStatus) -> Fail {
         .with("state", json!(st.state))
         .with("impact", json!(st.summary))
         .pending(note.headline, note.next)
+}
+
+/// What a call wants to send, for [`SshManager::approval_gate`].
+enum Proposed<'a> {
+    /// `run`, `start`.
+    Command(&'a str),
+    /// `keys`, `send_raw`.
+    Typed(&'a TypedInput),
 }
 
 /// The call that sends a secret ([`SshManager::watch`]).

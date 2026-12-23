@@ -228,7 +228,7 @@ impl TermSession {
         if cmd.trim().is_empty() {
             return Err(TermError::Usage("`command` is empty: start needs a command to run in the background. Nothing was started. Give the command line.".into()));
         }
-        self.cfg.pre_send.check(&crate::error::SendRequest { kind: SendKind::Start, text: cmd, force }).map_err(|reason| {
+        self.cfg.pre_send.check(&crate::error::SendRequest { kind: SendKind::Start, text: cmd, typed: None, force }).map_err(|reason| {
             self.cfg.observer.event(&SessionEvent::Refused { reason: &reason });
             TermError::Blocked { reason }
         })?;
@@ -241,7 +241,7 @@ impl TermSession {
         }
         let lock = self.lock().await?;
         let id = format!("job-{}", new_id());
-        self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Start, text: cmd });
+        self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Start, text: cmd, line: None });
         let tpl = fill(START_TPL, &self.cfg.jobs_dir, &[("@B64@", &b64), ("@WL@", owner.as_str()), ("@ID@", &id)]);
         let p = self.exec_internal(&lock, &tpl).await?;
         if p.exit_code != 0 {
@@ -390,7 +390,7 @@ impl TermSession {
     pub async fn job_stop(&self, owner: &ConversationId, id: &str) -> Result<String, TermError> {
         let lock = self.lock().await?;
         self.require_job_owned(&lock, owner, id).await?;
-        self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Start, text: &format!("stop {id}") });
+        self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Start, text: &format!("stop {id}"), line: None });
         let p = self.exec_internal(&lock, &fill(STOP_TPL, &self.cfg.jobs_dir, &[("@ID@", id)])).await?;
         Ok(p.output)
     }

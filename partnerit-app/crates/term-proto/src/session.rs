@@ -27,14 +27,16 @@
 //! * `keys` and `send-raw` wait for the screen to change from what it showed before the input, not for any byte
 //!   of the stream, and a `send-raw` whose input the terminal has not shown yet holds back the next command (see
 //!   [`TermSession::send_raw`]; job-8vg.33);
+//! * the pre-send check of `keys` and `send-raw` sees what the terminal receives and the unfinished line it continues, and
+//!   a line that editing keys changed is not ended before it was seen (see [`crate::typed`]; job-dgyu);
 //! * `keys` and `send-raw` are refused while a credential is being typed (see [`TermSession::hold_input`]; job-hhrb).
 
 use crate::detect::{classify_screen, ForegroundInfo, PaneReport, PaneState, PromptPatterns};
 use crate::error::{NoObserver, Observer, PreSendCheck, SendKind, SendRequest, SessionEvent, TermError, AllowAll};
-use crate::keys::keys_bytes;
 use crate::protocol::{extract, new_id, wrap_command, Markers, Parsed, ProtoError};
 use crate::screen::{ModelStatus, ScreenModel, ScreenOptions};
 use crate::shell::{parse_version, shell_key, ShellInfo, ShellKind, PROBE, SILENCE_HISTORY};
+use crate::typed::{read, Input, OnScreen, TypedInput, TypedLine};
 use partnerit_core_client::{AttachedTerminal, Client, Output, Repainter, Subscription};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -235,11 +237,32 @@ impl Drop for TermSession {
 /// Holds the terminal's lock for one operation.
 pub(crate) struct Locked<'a>(#[allow(dead_code)] tokio::sync::MutexGuard<'a, ()>);
 
-/// What decides, at the moment of typing, whether `keys` and `send-raw` may type.
+/// What decides, at the moment of typing, whether `keys` and `send-raw` may type, and what their input means.
 #[derive(Default)]
 struct InputGate {
     /// How many [`InputHold`]s exist.
     held: u32,
+    /// What `keys` and `send-raw` typed since the last line end ([`crate::typed`]).
+    line: TypedLine,
+    /// Set while `line` is unknown.
+    edit: Option<LineEdit>,
+}
+
+/// Longest part of the screen judged as one edited line, in lines.
+const MAX_EDITED_LINES: usize = 200;
+
+/// The editing keys that made the typed line unknown.
+#[derive(Clone)]
+struct LineEdit {
+    /// The screen before the last call with such a key.
+    before: Snapshot,
+    /// The screen has changed since then.
+    shown: bool,
+    /// Where the line began to change.
+    generation: u64,
+    line: u64,
+    /// How a terminal without a line editor shows the keys.
+    echoes: Vec<String>,
 }
 
 /// While it exists, `keys` and `send-raw` are refused with [`TermError::InputHeld`]; see [`TermSession::hold_input`].
@@ -254,10 +277,21 @@ impl Drop for InputHold<'_> {
 /// The terminal's lock held by the layer above, and with it every other input; see [`TermSession::exclusive`]. Released
 /// when dropped.
 pub struct Exclusive<'a> {
-    #[allow(dead_code)]
     hold: InputHold<'a>,
     #[allow(dead_code)]
     lock: Locked<'a>,
+}
+
+impl Exclusive<'_> {
+    /// Types the holder's own bytes: whole lines, from an empty one (the first starts with `C-u`). What `keys` and
+    /// `send_raw` left on the line before is gone with it.
+    pub fn send(&self, bytes: &[u8]) -> Result<(), TermError> {
+        let s = self.hold.0;
+        let mut gate = s.input();
+        gate.line = TypedLine::default();
+        gate.edit = None;
+        s.attached.send_input(bytes).map_err(|e| TermError::TerminalGone { reason: e.to_string() })
+    }
 }
 
 fn utc_now() -> String {
@@ -533,7 +567,11 @@ impl TermSession {
     }
 
     fn check_send(&self, kind: SendKind, text: &str, force: bool) -> Result<(), TermError> {
-        self.cfg.pre_send.check(&SendRequest { kind, text, force }).map_err(|reason| {
+        self.check_request(&SendRequest { kind, text, typed: None, force })
+    }
+
+    fn check_request(&self, req: &SendRequest<'_>) -> Result<(), TermError> {
+        self.cfg.pre_send.check(req).map_err(|reason| {
             self.cfg.observer.event(&SessionEvent::Refused { reason: &reason });
             TermError::Blocked { reason }
         })
@@ -549,10 +587,16 @@ impl TermSession {
         let send = |b: &[u8]| self.attached.send_input(b).map_err(|e| ExecFail::Gone(e.to_string()));
         // Clear the line buffer: a stray character (a `keys q` sent after the pager had already closed) would
         // stick to our text and quietly break the protocol.
-        send(b"\x15")?;
         let mut text = wrap_command(cmd, &markers.id).into_bytes();
         text.push(b'\r');
-        send(&text)?;
+        {
+            // No `keys` or `send-raw` between the two; and nothing of what they typed is left after them.
+            let mut gate = self.input();
+            send(b"\x15")?;
+            send(&text)?;
+            gate.line = TypedLine::default();
+            gate.edit = None;
+        }
 
         // Lines on the screen are always scanned again: a command may clear the screen or move the cursor up, so
         // the cursor's line number can go back below `base`. Only lines that left the screen are final.
@@ -731,7 +775,7 @@ impl TermSession {
     /// shell has read all of it and no earlier input is still on its way to the prompt that asks for the credential.
     ///
     /// Not held back: the person, whose input does not go through this session (the window writes to the terminal
-    /// itself), and the holder's own bytes ([`TermSession::attached`]). An ordinary command that hangs does not hold the
+    /// itself), and the holder's own bytes ([`Exclusive::send`]). An ordinary command that hangs does not hold the
     /// input either, so `keys` and `send_raw` stay the rescue tools there.
     pub fn hold_input(&self) -> InputHold<'_> {
         self.input().held += 1;
@@ -791,7 +835,7 @@ impl TermSession {
         self.require_clean()?;
         self.require_free_prompt().await?;
         let mut notes = self.require_shell(&lock).await?;
-        self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Run, text: cmd });
+        self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Run, text: cmd, line: None });
         let p = self.exec_checked(&lock, cmd, opts.timeout.unwrap_or(self.cfg.default_timeout)).await?;
         notes.extend(self.note_shell_change(&p.shell));
         self.cfg.observer.event(&SessionEvent::Result { exit_code: p.exit_code, lines: p.lines });
@@ -825,11 +869,103 @@ impl TermSession {
         // (the original slept that long). Not "until any byte arrives": late bytes of the previous prompt (a redraw, a
         // mode switch) would end the wait on the old screen, before the input's echo (job-8vg.33).
         self.wait_model(wait, |m| (before.differs(m) && self.is_free(m)).then_some(())).await;
+        if let Some(e) = &mut self.input().edit {
+            e.shown |= self.with_model(|m| e.before.differs(m));
+        }
         let (alternate_screen, screen) = self.with_model(|m| {
             self.settle_pending_raw(m);
             (m.alternate_screen(), screen_tail(m, n, baseline, self.is_person_origin()))
         });
         InputOutput { alternate_screen, screen, dirty: self.clear_dirty_if_clean() }
+    }
+
+    /// What [`TermSession::keys`] would type now, as the terminal receives it: for checks before the call.
+    pub fn typed_keys<S: AsRef<str>>(&self, names: &[S]) -> TypedInput {
+        self.reading(&self.input(), |m| Input::keys(names, m.application_cursor())).0
+    }
+
+    /// What [`TermSession::send_raw`] would type now; see [`TermSession::typed_keys`].
+    pub fn typed_raw(&self, text: &str) -> TypedInput {
+        self.reading(&self.input(), |_| Input::raw(text)).0
+    }
+
+    /// The person typed into the terminal, which this session does not see: the line there may hold their text, so the
+    /// next line end of `keys` or `send_raw` is judged on the screen.
+    pub fn line_changed_by_person(&self) {
+        let mut gate = self.input();
+        gate.line.unknown = true;
+        gate.edit = Some(self.with_model(|m| LineEdit { before: Snapshot::of(m), shown: true, generation: m.generation(), line: m.line_now(), echoes: Vec::new() }));
+    }
+
+    fn reading(&self, gate: &InputGate, input: impl FnOnce(&ScreenModel) -> Input) -> (TypedInput, TypedLine, Vec<String>, Snapshot) {
+        self.with_model(|m| {
+            let input = input(m);
+            let (typed, left) = read(&gate.line, &input, &self.line_on_screen(m, gate));
+            (typed, left, input.echoes(), Snapshot::of(m))
+        })
+    }
+
+    /// The line the cursor is on, as far as the screen can tell it.
+    fn line_on_screen(&self, m: &ScreenModel, gate: &InputGate) -> OnScreen {
+        static PROMPT_END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"[#$%>\x{276f}\x{bb}]\s+$").expect("prompt end"));
+        let (before, after) = m.cursor_line();
+        if m.alternate_screen() && !PROMPT_END.is_match(&before) {
+            return OnScreen::Program(before + &after);
+        }
+        let Some(e) = &gate.edit else { return OnScreen::NotShown };
+        // A program that reads no line editor's keys echoes them in caret form: a shell will read them later, and what they
+        // do then is not on the screen yet.
+        let unread = e.echoes.iter().any(|c| before.contains(c.as_str()) || after.contains(c.as_str()));
+        if !m.is_live() || m.generation() != e.generation || !(e.shown || e.before.differs(m)) || unread {
+            return OnScreen::NotShown;
+        }
+        if self.is_free(m) {
+            return OnScreen::Empty;
+        }
+        let from = e.line.min(m.line_now());
+        let above = m.lines_from(from).0;
+        if from < m.oldest_line() || above.len() > MAX_EDITED_LINES + usize::from(m.size().1) {
+            return OnScreen::NotShown;
+        }
+        let above = above.into_iter().take((m.line_now() - from) as usize).collect();
+        OnScreen::Line { above, before, after }
+    }
+
+    /// Checks and types one input of `keys` or `send-raw`, in one step: what the pre-send check judges is what the
+    /// terminal receives, after whatever another call typed before it. Returns the screen before the input.
+    fn type_input(&self, kind: SendKind, input: impl FnOnce(&ScreenModel) -> Input) -> Result<Snapshot, TermError> {
+        let mut gate = self.input();
+        self.refuse_held(&gate)?;
+        let (typed, left, echoes, before) = self.reading(&gate, input);
+        self.refuse_unknown(&typed)?;
+        self.check_request(&SendRequest { kind, text: typed.shown(), typed: Some(&typed), force: false })?;
+        self.cfg.observer.event(&SessionEvent::Sent { kind, text: typed.shown(), line: typed.continued().as_deref() });
+        if kind == SendKind::Raw {
+            self.state.lock().unwrap().pending_raw = Some(before.clone());
+        }
+        self.attached.send_input(&typed.bytes).map_err(|e| TermError::TerminalGone { reason: e.to_string() })?;
+        gate.line = left;
+        if !gate.line.unknown {
+            gate.edit = None;
+        } else if !echoes.is_empty() || gate.edit.is_none() {
+            let (generation, line) = self.with_model(|m| (m.generation(), m.line_now()));
+            let (old_line, mut all) = match gate.edit.take() {
+                Some(e) => (e.line, e.echoes),
+                None => (line, Vec::new()),
+            };
+            all.extend(echoes);
+            all.sort();
+            all.dedup();
+            gate.edit = Some(LineEdit { before: before.clone(), shown: false, generation, line: line.min(old_line), echoes: all });
+        }
+        Ok(before)
+    }
+
+    /// The refusal of a line end whose line is not known ([`crate::typed`]).
+    pub fn refuse_unknown(&self, typed: &TypedInput) -> Result<(), TermError> {
+        let Some(why) = typed.unknown() else { return Ok(()) };
+        self.cfg.observer.event(&SessionEvent::Refused { reason: "Enter on a line that editing keys changed and the application has not seen" });
+        Err(TermError::LineUnknown { why })
     }
 
     /// Port of `cmd_keys`: named keys (`C-c`, `q`, `Enter`, ...), then the screen. The rescue tool: it does not
@@ -839,17 +975,8 @@ impl TermSession {
         if names.is_empty() {
             return Err(TermError::Usage("`keys` is empty: at least one key is needed (for example C-c, q, Enter). Nothing was sent. Give the keys to press.".into()));
         }
-        let text = names.iter().map(|s| s.as_ref()).collect::<Vec<_>>().join(" ");
         self.require_live().await?;
-        let before = {
-            let gate = self.input();
-            self.refuse_held(&gate)?;
-            self.check_send(SendKind::Keys, &text, false)?;
-            self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Keys, text: &text });
-            let (bytes, before) = self.with_model(|m| (keys_bytes(names, m.application_cursor()), Snapshot::of(m)));
-            self.attached.send_input(&bytes).map_err(|e| TermError::TerminalGone { reason: e.to_string() })?;
-            before
-        };
+        let before = self.type_input(SendKind::Keys, |m| Input::keys(names, m.application_cursor()))?;
         Ok(self.after_input(&before, self.cfg.keys_wait, 15, baseline).await)
     }
 
@@ -865,18 +992,7 @@ impl TermSession {
     /// the documented way to lift the dirty mark before the next command.
     pub async fn send_raw(&self, text: &str, baseline: Option<Baseline>) -> Result<InputOutput, TermError> {
         self.require_live().await?;
-        let before = {
-            let gate = self.input();
-            self.refuse_held(&gate)?;
-            self.check_send(SendKind::Raw, text, false)?;
-            self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Raw, text });
-            let mut bytes = text.as_bytes().to_vec();
-            bytes.push(b'\r');
-            let before = self.with_model(Snapshot::of);
-            self.state.lock().unwrap().pending_raw = Some(before.clone());
-            self.attached.send_input(&bytes).map_err(|e| TermError::TerminalGone { reason: e.to_string() })?;
-            before
-        };
+        let before = self.type_input(SendKind::Raw, |_| Input::raw(text))?;
         Ok(self.after_input(&before, self.cfg.raw_wait, 20, baseline).await)
     }
 }
