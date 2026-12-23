@@ -20,7 +20,7 @@
 
 use std::cell::RefCell;
 
-use crate::detect::{detect_risks, Dialect};
+use crate::detect::{detect_risks, wrapper_options, Dialect};
 use crate::posix::{classify_segments, PosixRisk};
 use crate::shell::{Segment, Word};
 
@@ -120,35 +120,23 @@ pub(crate) fn indirect_risks(line: &str, direct: &mut [PosixRisk]) -> Vec<PosixR
 
 /// Whether the options of a program before its command change the directory, and the root directory.
 fn changes_directory(program: &str, args: &[&str]) -> (bool, bool) {
-    // The letters of the options with a value, those that change the directory, and those that change the root.
-    let (valued, chdir, root) = match program {
-        "sudo" => ("ugCDhprRtTU", "iD", "R"),
-        "env" => ("uCS", "C", ""),
-        "run0" => ("ugD", "D", ""),
-        "unshare" => ("SGRw", "w", "R"),
-        "nsenter" => ("tSGW", "wW", "mr"),
+    // The letters of the options that change the directory, and those that change the root.
+    let (chdir, root) = match program {
+        "sudo" => ("iD", "R"),
+        "env" => ("C", ""),
+        "run0" => ("D", ""),
+        "unshare" => ("w", "R"),
+        "nsenter" => ("wW", "mr"),
         "chroot" => return (true, true),
         // A unit of its own starts in the root directory.
         "systemd-run" => return (true, false),
-        _ => ("", "", ""),
+        _ => ("", ""),
     };
-    let (mut elsewhere, mut rooted) = (false, false);
-    let mut i = 0;
-    while let Some(a) = args.get(i).filter(|a| a.starts_with('-') && **a != "--") {
-        i += 1;
-        if let Some(long) = a.strip_prefix("--") {
-            let name = long.split('=').next().unwrap_or_default();
-            elsewhere |= ["login", "chdir", "wd", "wdns"].contains(&name);
-            rooted |= ["chroot", "root", "mount", "overlay"].contains(&name);
-            continue;
-        }
-        let cluster = &a[1..];
-        let own = cluster.find(|c| valued.contains(c)).map_or(cluster, |at| &cluster[..=at]);
-        elsewhere |= own.contains(|c| chdir.contains(c));
-        rooted |= own.contains(|c| root.contains(c));
-        // Its value is the next word.
-        i += usize::from(own.len() == cluster.len() && cluster.ends_with(|c| valued.contains(c)));
-    }
+    let (letters, names) = wrapper_options(program, args);
+    // `getopt_long` also takes the beginning of a name.
+    let any = |of: &[&str]| names.iter().any(|name| !name.is_empty() && of.iter().any(|long| long.starts_with(name.as_str())));
+    let elsewhere = letters.iter().any(|c| chdir.contains(*c)) || any(&["login", "chdir", "wd", "wdns"]);
+    let rooted = letters.iter().any(|c| root.contains(*c)) || any(&["chroot", "root", "mount", "overlay"]);
     (elsewhere, rooted)
 }
 
@@ -273,6 +261,10 @@ mod tests {
             ("sh -c 'cd /srv && rm -rf x'", "rm -rf x@-"),
             ("cd /srv && sh -c 'rm -rf /data'", "rm -rf /data@"),
             ("env -C /srv rm -rf x", "rm -rf x@-"),
+            ("D='-D /srv'; sudo $D rm -rf x", "rm -rf x@-"),
+            // Options of a wrapper that the line keeps in a variable.
+            ("O=-n; sudo $O rm -rf build", "rm -rf build@"),
+            ("O='-k 5'; timeout $O 60 rm -rf build", "rm -rf build@"),
             // Wrappers and options in every spelling (job-6o14).
             ("sudo --user www rm -rf build", "rm -rf build@"),
             ("sudo --us www rm -rf build", "rm -rf build@"),
@@ -366,6 +358,9 @@ mod tests {
     fn a_line_that_is_not_read_is_held() {
         let nested = (0..40).fold("ls".to_string(), |inner, _| format!("echo $({inner})"));
         assert_eq!(risks(&nested), ["command that cannot be read to its end @"]);
+        let long = format!("printf '{}%s' {} | sh", "x".repeat(50_000), "a ".repeat(25_000));
+        assert_eq!(risks(&long), ["command that cannot be read to its end @"]);
+        assert_eq!(risks(&format!("printf '%s\\n' {} | cat", "a ".repeat(25_000))), Vec::<String>::new());
         let quoted = |n: usize| (0..n).fold("ls".to_string(), |inner, _| format!("sh -c '{}'", inner.replace('\'', "'\\''")));
         assert_eq!(risks(&quoted(3)), Vec::<String>::new());
         let started = std::time::Instant::now();
@@ -387,6 +382,12 @@ mod tests {
     fn harmless_lines_stay_harmless() {
         for line in [
             "sh -c 'ls -la'",
+            "OPTS=\"-n\"; sudo $OPTS systemctl status nginx",
+            "U='-u app'; O=\"$U -n\"; sudo $O systemctl status nginx",
+            "O=; sudo $O -n systemctl status nginx",
+            "O=(-n -u app); sudo \"${O[@]}\" systemctl status nginx",
+            "O=-n; sudo A=b $O systemctl status nginx",
+            "kubectl get pods | awk '/Evicted|Error/ {print \"rm -rf \" $1}'",
             "$HOME/git/app/gradlew clean build",
             "~/git/*/gradlew clean",
             "$DOTNET restore .",

@@ -229,6 +229,13 @@ fn a_program_that_changes_the_directory() {
         "sudo -i git reset --hard",
         "sudo --login rm -rf build",
         "env -C /srv rm -rf build",
+        "sudo --user app -D /srv rm -rf build",
+        "sudo --user app --login rm -rf build",
+        "sudo A=b -D /srv rm -rf build",
+        "sudo --chd /srv rm -rf build",
+        "env --unset X -C /srv rm -rf build",
+        "env -a x -C /srv rm -rf build",
+        "nsenter --target 1 --mount rm -rf /build",
         "chroot /srv rm -rf build",
         "chroot /srv rm -rf /build",
         "sudo -R /srv rm -rf /build",
@@ -237,7 +244,7 @@ fn a_program_that_changes_the_directory() {
     ] {
         assert_eq!(dir(line).as_deref(), Some("-"), "{line}");
     }
-    for line in ["sudo rm -rf build", "sudo -u ivan rm -rf build", "sudo -uD rm -rf build", "sudo -D /srv rm -rf /build", "env A=b rm -rf build"] {
+    for line in ["sudo rm -rf build", "sudo -u ivan rm -rf build", "sudo -uD rm -rf build", "sudo --user login rm -rf build", "sudo -u app A=b rm -rf build", "sudo -D /srv rm -rf /build", "env A=b rm -rf build"] {
         assert_eq!(dir(line), None, "{line}");
     }
 }

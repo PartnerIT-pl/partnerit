@@ -40,17 +40,18 @@ const PARALLEL_LONG: [&str; 38] = [
 /// Its common options without a value.
 const PARALLEL_SWITCHES: [&str; 14] = ["bar", "eta", "progress", "keep-order", "dry-run", "verbose", "no-notice", "pipe", "line-buffer", "tag", "will-cite", "fg", "bg", "wait"];
 
-/// What `echo` or `printf` with these words writes, when that is a command of its own.
-pub(super) fn written(words: &[Word]) -> Option<String> {
+/// What `echo` or `printf` with these words writes, when that is a command of its own. Takes what a format makes from `work`, as
+/// [`braces`] does.
+fn written(words: &[Word], work: &mut usize) -> Option<String> {
     let (first, rest) = words.split_first()?;
     let rest = rest.iter().map(|w| w.w.as_str());
     let text = match basename(&first.w) {
         "echo" => rest.skip_while(|w| matches!(*w, "-n" | "-e" | "-E" | "-ne" | "-en")).collect::<Vec<_>>().join(" "),
-        // The format with the words put in, and each word on its own.
+        // The format with the words put in, the format on its own, and the words that it does not use.
         "printf" => {
             let rest: Vec<&str> = rest.skip_while(|w| *w == "--").collect();
-            let whole = formatted(&rest);
-            let own: Vec<&str> = rest.into_iter().filter(|w| !whole.contains(w)).collect();
+            let whole = formatted(&rest, work);
+            let own = if rest.first().is_some_and(|format| format.contains('%')) { &rest[..1] } else { rest.get(1..).unwrap_or_default() };
             format!("{whole}\n{}", own.join("\n"))
         }
         _ => return None,
@@ -59,11 +60,19 @@ pub(super) fn written(words: &[Word]) -> Option<String> {
 }
 
 /// What `printf` makes of a format and its arguments: each conversion (`%s`, `%b`, `%q`, `%-5d`) takes the next one, and the
-/// format is used again while there are more.
-fn formatted(words: &[&str]) -> String {
+/// format is used again while there are more. When `work` is not enough, the rest is left out and `work` is 0: a long format with
+/// many words makes a text of the product of both.
+fn formatted(words: &[&str], work: &mut usize) -> String {
     let Some((format, mut args)) = words.split_first() else { return String::new() };
     let mut out = String::new();
     loop {
+        // What one use of the format can add at most.
+        let used = args.iter().take(format.matches('%').count()).map(|a| a.len()).sum::<usize>();
+        let Some(left) = work.checked_sub(format.len() + used) else {
+            *work = 0;
+            return out;
+        };
+        *work = left;
         let before = args.len();
         let mut parts = format.split('%');
         out.push_str(parts.next().unwrap_or_default());
@@ -212,6 +221,24 @@ fn braces(word: &str, work: &mut usize) -> Option<Vec<String>> {
     (expanded || *work == 0).then_some(out)
 }
 
+/// The index behind the regular expression of `awk` that starts at `from`; `None` when its line does not end it.
+fn behind_expression(t: &[char], from: usize) -> Option<usize> {
+    let mut i = from + 1;
+    // Where a bracket opened: a `/` in it does not end the expression, a `]` right behind it (`[]/]`, `[^]/]`) does not close it.
+    let mut bracket = None;
+    while let Some(c) = t.get(i).filter(|c| **c != '\n') {
+        match (c, bracket) {
+            ('\\', _) => i += 1,
+            ('[', None) => bracket = Some(i + usize::from(t.get(i + 1) == Some(&'^'))),
+            (']', Some(open)) if i > open + 1 => bracket = None,
+            ('/', None) => return Some(i + 1),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 /// The commands in an `awk` program: the strings behind `system(` and `|`, and before `| getline`. When one of those is computed
 /// (`system(sprintf("rm %s", $1))`, `cmd = "rm " $1; system(cmd)`), each string of the program may be the command.
 fn awk_commands(program: &str) -> Vec<String> {
@@ -221,7 +248,21 @@ fn awk_commands(program: &str) -> Vec<String> {
     let mut computed = false;
     let mut before = String::new();
     let mut i = 0;
+    // The last character that is no space, or the end of a line.
+    let mut last = '\n';
     while i < t.len() {
+        // `/a|b/`: a pipe or a quote in a regular expression is none. Behind a value a `/` divides.
+        if t[i] == '/' && matches!(last, '\n' | '(' | '{' | '}' | ',' | ';' | '!' | '~' | '&' | '|' | '?' | ':' | '=') {
+            if let Some(end) = behind_expression(&t, i) {
+                i = end;
+                last = '/';
+                before.push('/');
+                continue;
+            }
+        }
+        if !t[i].is_whitespace() || t[i] == '\n' {
+            last = t[i];
+        }
         if t[i] != '"' {
             if !t[i].is_whitespace() {
                 // `system(cmd)`, `print | cmd`, `cmd | getline`
@@ -351,6 +392,15 @@ fn quoted(words: &[&str]) -> String {
 }
 
 impl Ctx<'_> {
+    /// [`written`]. A text that takes too much work counts as not read.
+    pub(super) fn written(&mut self, words: &[Word]) -> Option<String> {
+        let text = written(words, &mut self.work);
+        if text.is_some() && self.work == 0 {
+            self.unseen.push(Unseen::TooDeep);
+        }
+        text
+    }
+
     /// Reads a command whose command word the line does not tell.
     pub(super) fn unknown_command(&mut self, words: &[Word], scope: &BTreeMap<String, String>, prev: Option<Sep>, depth: usize) {
         if !self.risks {
@@ -535,6 +585,13 @@ mod tests {
             assert!(awk_commands(program).iter().any(|c| c.starts_with("rm -rf ")), "{program}");
         }
         assert_eq!(awk_commands(r#"{ if (a || b) print "rm -rf x", f("y") }"#), Vec::<String>::new());
+        // `|` and `"` in a regular expression; a `/` behind a value divides.
+        for program in [r#"/Evicted|Error/ {print "rm -rf x " $1}"#, r#"$1 ~ /a|b/ && !/c|d/ {print "rm -rf x"}"#, "NR > 1\n/a|b/ {print \"rm -rf x\"}", r#"/[/]|x\/|y/ {print "rm -rf x"}"#] {
+            assert_eq!(awk_commands(program), Vec::<String>::new(), "{program}");
+        }
+        for program in [r#"/"/ {system("rm -rf x")}"#, r#"{a = $1 / 2; system("rm -rf x"); b = $2 / 2}"#, r#"/a|b/ {c = "rm -rf x"; print | c}"#, r#"/a {system("rm -rf x")}"#] {
+            assert!(awk_commands(program).iter().any(|c| c == "rm -rf x"), "{program}");
+        }
         assert_eq!(sed_commands("s/one/e f/"), Vec::<String>::new());
         for script in ["s/a/b/;s/.*/rm y/e", "/x/e rm y", "1erm y", "$!{e rm y\n}", "--expression=1e rm y", "-e1e rm y", "s,a/b,c,;/x\\/y/,+2 s|.*|rm y|e", "y/a/e/;p;e rm y", "\\,x,e rm y"] {
             assert_eq!(sed_commands(script), ["rm y"], "{script}");
@@ -542,9 +599,13 @@ mod tests {
         for script in ["s/a/b/w e.txt", "a\\\ne rm y", "i e rm y", "r e.txt", "be;p;:e", "/e rm y/d", "s/x/e rm y/;p", "s/[a-z]*/rm y/g", "# e rm y", "s/", "\\", "s"] {
             assert_eq!(sed_commands(script), Vec::<String>::new(), "{script}");
         }
-        assert_eq!(formatted(&["git %s --hard", "reset"]), "git reset --hard");
-        assert_eq!(formatted(&["%-5s %d%%;", "a", "1", "b"]), "a 1%;b %;");
-        assert_eq!(formatted(&["x", "a"]), "x");
+        assert_eq!(formatted(&["git %s --hard", "reset"], &mut 1_000), "git reset --hard");
+        assert_eq!(formatted(&["%-5s %d%%;", "a", "1", "b"], &mut 1_000), "a 1%;b %;");
+        assert_eq!(formatted(&["x", "a"], &mut 1_000), "x");
+        // A long format with many words: bounded work, and the caller learns it.
+        let (format, mut work) = (format!("{}%s", "x".repeat(50_000)), 1_000_000);
+        assert!(formatted(&[&[format.as_str()], &vec!["a"; 25_000][..]].concat(), &mut work).len() <= 1_000_000);
+        assert_eq!(work, 0);
         assert_eq!(git_commands(&["-c", "alias.x=!rm y", "-c", "alias.z=reset", "x"]), ["rm y", "git reset"]);
         assert_eq!(git_commands(&["submodule", "foreach", "--recursive", "git clean -fd"]), ["git clean -fd"]);
         assert_eq!(git_commands(&["rebase", "-x", "make", "--exec=a b", "main"]), ["make", "a b"]);

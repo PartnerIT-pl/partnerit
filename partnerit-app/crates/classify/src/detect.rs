@@ -271,6 +271,8 @@ fn simple_variable(w: &str) -> Option<&str> {
 /// word), long options that take the next word. Ends at `--` (counted) or the first non-option.
 struct Options {
     len: usize,
+    /// They ended with `--`: what follows is no option.
+    ended: bool,
     shorts: Vec<(char, Option<String>)>,
     longs: Vec<(String, Option<String>)>,
 }
@@ -286,11 +288,12 @@ impl Options {
     }
 
     fn read(words: &[Word], value_letters: &str, long_with_value: &[&str], anywhere: bool) -> Options {
-        let mut o = Options { len: 0, shorts: Vec::new(), longs: Vec::new() };
+        let mut o = Options { len: 0, ended: false, shorts: Vec::new(), longs: Vec::new() };
         while let Some(w) = words.get(o.len) {
             let w = w.w.as_str();
             if w == "--" {
                 o.len += 1;
+                o.ended = true;
                 break;
             }
             if !w.starts_with('-') || w == "-" {
@@ -367,6 +370,38 @@ fn long_option<'n>(long: &str, names: &[&'n str]) -> Option<&'n str> {
 /// The options of `sudo` that take a value.
 const SUDO_VALUES: (&str, [&str; 11]) = ("ugCDhprRtTU", ["user", "group", "host", "prompt", "chdir", "chroot", "role", "type", "close-from", "other-user", "command-timeout"]);
 
+/// The options of `doas` and `env` that take a value.
+const DOAS_VALUES: &str = "uC";
+const ENV_VALUES: (&str, [&str; 4]) = ("uCSa", ["unset", "chdir", "split-string", "argv0"]);
+
+/// The options of `program`, one that runs its other words as a command, that stand before that command: the letters and the long
+/// names, the ones with a value written in full.
+pub(crate) fn wrapper_options(program: &str, args: &[&str]) -> (Vec<char>, Vec<String>) {
+    let (letters, longs): (&str, &[&str]) = match program {
+        "sudo" => (SUDO_VALUES.0, &SUDO_VALUES.1),
+        "doas" => (DOAS_VALUES, &[]),
+        "env" => (ENV_VALUES.0, &ENV_VALUES.1),
+        _ => plain_wrapper(program).map(|(letters, longs, _)| (letters, longs)).unwrap_or_default(),
+    };
+    let mut words: Vec<Word> = args.iter().map(|a| Word::plain(a)).collect();
+    let (mut shorts, mut names) = (Vec::new(), Vec::new());
+    loop {
+        // `env -` is `env -i`.
+        words.drain(..words.iter().position(|w| w.w != "-").unwrap_or(words.len()));
+        let o = skip_options(&mut words, letters, longs);
+        shorts.extend(o.shorts.into_iter().map(|(c, _)| c));
+        names.extend(o.longs.into_iter().map(|(name, _)| name));
+        // `sudo A=b -D /srv COMMAND`: options go on behind an assignment.
+        let before = words.len();
+        if program == "sudo" && !o.ended {
+            strip_assignments(&mut words);
+        }
+        if words.len() == before {
+            return (shorts, names);
+        }
+    }
+}
+
 /// Commands that run the rest of their words as a command: the letters and the long options that take a value, and how many
 /// words stand before the command.
 fn plain_wrapper(name: &str) -> Option<(&'static str, &'static [&'static str], usize)> {
@@ -433,6 +468,36 @@ impl Ctx<'_> {
         }
     }
 
+    /// [`skip_options`], also of the options that a variable of the line holds (`OPTS=-n; sudo $OPTS systemctl status x`).
+    fn skip_options(&mut self, words: &mut Vec<Word>, scope: &BTreeMap<String, String>, value_letters: &str, long_with_value: &[&str]) -> Options {
+        let mut all = skip_options(words, value_letters, long_with_value);
+        while !all.ended && self.expand_options(words, scope) {
+            let more = skip_options(words, value_letters, long_with_value);
+            all.ended = more.ended;
+            all.shorts.extend(more.shorts);
+            all.longs.extend(more.longs);
+        }
+        all
+    }
+
+    /// Puts the value of the variable that `words` begin with in its place when it is empty or begins with an option.
+    fn expand_options(&mut self, words: &mut Vec<Word>, scope: &BTreeMap<String, String>) -> bool {
+        let Some(mut value) = words.first().filter(|w| simple_variable(&w.w).is_some()).map(|w| vec![w.clone()]) else { return false };
+        for _ in 0..MAX_DEPTH {
+            let Some(name) = value.first().and_then(|w| simple_variable(&w.w)) else { break };
+            let Some(text) = scope.get(name) else { return false };
+            if !self.work(text.len()) {
+                return false;
+            }
+            value.splice(0..1, text.split([' ', '\t', '\n']).filter(|p| !p.is_empty()).map(Word::plain).collect::<Vec<_>>());
+        }
+        let options = value.first().is_none_or(|w| w.w.starts_with('-') && w.w != "-");
+        if options {
+            words.splice(0..1, value);
+        }
+        options
+    }
+
     /// The matcher's answer for the simple command `words`.
     fn offer(&self, words: &[&str]) -> Option<String> {
         if let Some(input) = self.input {
@@ -462,7 +527,7 @@ impl Ctx<'_> {
         let mut prev: Option<Sep> = None;
         let mut array: Option<(String, Vec<String>)> = None;
         for seg in segments(&read.tokens) {
-            let piped = if self.risks && seg.sep == Some(Sep::Pipe) { risks::written(&seg.words) } else { None };
+            let piped = if self.risks && seg.sep == Some(Sep::Pipe) { self.written(&seg.words) } else { None };
             self.scan_simple_command(&seg.words, vars, prev, depth);
             self.piped = piped;
             prev = seg.sep;
@@ -649,7 +714,7 @@ impl Ctx<'_> {
             match base {
                 "sudo" => {
                     words.remove(0);
-                    let o = skip_options(&mut words, SUDO_VALUES.0, &SUDO_VALUES.1);
+                    let o = self.skip_options(&mut words, scope, SUDO_VALUES.0, &SUDO_VALUES.1);
                     // `sudo -k COMMAND` runs the command; `-k` alone leaves no words.
                     if o.has('e', "edit") || o.has('l', "list") || o.has('v', "validate") {
                         return;
@@ -658,10 +723,10 @@ impl Ctx<'_> {
                     loop {
                         let before = words.len();
                         strip_assignments(&mut words);
-                        if words.len() == before || !words.first().is_some_and(|x| x.w.starts_with('-')) {
+                        if words.len() == before {
                             break;
                         }
-                        skip_options(&mut words, SUDO_VALUES.0, &SUDO_VALUES.1);
+                        self.skip_options(&mut words, scope, SUDO_VALUES.0, &SUDO_VALUES.1);
                     }
                     if words.is_empty() && (o.has('i', "login") || o.has('s', "shell")) {
                         // A login shell reading its standard input (a heredoc the scanner did not keep).
@@ -671,7 +736,7 @@ impl Ctx<'_> {
                 }
                 "doas" => {
                     words.remove(0);
-                    let o = skip_options(&mut words, "uC", &[]);
+                    let o = self.skip_options(&mut words, scope, DOAS_VALUES, &[]);
                     if words.is_empty() && o.short('s').is_some() {
                         self.unseen.push(Unseen::ShellReadsStdin);
                         return;
@@ -683,7 +748,7 @@ impl Ctx<'_> {
                     while words.first().is_some_and(|x| x.w == "-") {
                         words.remove(0);
                     }
-                    let o = skip_options(&mut words, "uCS", &["unset", "chdir", "split-string"]);
+                    let o = self.skip_options(&mut words, scope, ENV_VALUES.0, &ENV_VALUES.1);
                     // `env -S 'ssh -V'` / `--split-string=…`: the string is split into words.
                     if let Some(value) = o.short('S').or_else(|| o.long("split-string")) {
                         let rest: Vec<String> = words.iter().map(|x| x.w.clone()).collect();
@@ -700,45 +765,45 @@ impl Ctx<'_> {
                 }
                 "command" => {
                     words.remove(0);
-                    let o = skip_options(&mut words, "", &[]);
+                    let o = self.skip_options(&mut words, scope, "", &[]);
                     if o.short('v').is_some() || o.short('V').is_some() {
                         return; // `command -v ssh` only looks the name up
                     }
                 }
                 "exec" => {
                     words.remove(0);
-                    skip_options(&mut words, "a", &[]);
+                    self.skip_options(&mut words, scope, "a", &[]);
                 }
                 "nohup" | "setsid" | "unbuffer" => {
                     words.remove(0);
-                    skip_options(&mut words, "", &[]);
+                    self.skip_options(&mut words, scope, "", &[]);
                 }
                 "time" => {
                     words.remove(0);
-                    skip_options(&mut words, "of", &["output", "format"]);
+                    self.skip_options(&mut words, scope, "of", &["output", "format"]);
                 }
                 "stdbuf" => {
                     words.remove(0);
-                    skip_options(&mut words, "ioe", &["input", "output", "error"]);
+                    self.skip_options(&mut words, scope, "ioe", &["input", "output", "error"]);
                 }
                 "nice" => {
                     words.remove(0);
-                    skip_options(&mut words, "n", &["adjustment"]);
+                    self.skip_options(&mut words, scope, "n", &["adjustment"]);
                 }
                 "ionice" => {
                     words.remove(0);
-                    skip_options(&mut words, "cnpPu", &["class", "classdata", "pid", "pgid", "uid"]);
+                    self.skip_options(&mut words, scope, "cnpPu", &["class", "classdata", "pid", "pgid", "uid"]);
                 }
                 "timeout" => {
                     words.remove(0);
-                    skip_options(&mut words, "sk", &["signal", "kill-after"]);
+                    self.skip_options(&mut words, scope, "sk", &["signal", "kill-after"]);
                     if !words.is_empty() {
                         words.remove(0); // the duration
                     }
                 }
                 "chrt" | "taskset" => {
                     words.remove(0);
-                    let o = skip_options(&mut words, if base == "chrt" { "TPD" } else { "" }, &["sched-runtime", "sched-period", "sched-deadline"]);
+                    let o = self.skip_options(&mut words, scope, if base == "chrt" { "TPD" } else { "" }, &["sched-runtime", "sched-period", "sched-deadline"]);
                     if o.has('p', "pid") {
                         return; // acts on a running process
                     }
@@ -748,7 +813,7 @@ impl Ctx<'_> {
                 }
                 "flock" => {
                     words.remove(0);
-                    skip_options(&mut words, "wE", &["timeout", "wait", "conflict-exit-code"]);
+                    self.skip_options(&mut words, scope, "wE", &["timeout", "wait", "conflict-exit-code"]);
                     if !words.is_empty() {
                         words.remove(0); // the lock file
                     }
@@ -766,11 +831,11 @@ impl Ctx<'_> {
                 }
                 "xargs" => {
                     words.remove(0);
-                    skip_options(&mut words, "adEILnPs", &["arg-file", "delimiter", "max-args", "max-procs", "max-chars", "process-slot-var"]);
+                    self.skip_options(&mut words, scope, "adEILnPs", &["arg-file", "delimiter", "max-args", "max-procs", "max-chars", "process-slot-var"]);
                 }
                 "watch" => {
                     words.remove(0);
-                    let o = skip_options(&mut words, "nq", &["interval", "equexit"]);
+                    let o = self.skip_options(&mut words, scope, "nq", &["interval", "equexit"]);
                     if !o.has('x', "exec") {
                         // watch passes the rest to `sh -c`
                         let text = words.iter().map(|x| x.w.as_str()).collect::<Vec<_>>().join(" ");
@@ -845,7 +910,7 @@ impl Ctx<'_> {
                 // `trap 'rm -rf "$tmp"' EXIT`
                 "trap" => {
                     words.remove(0);
-                    let o = skip_options(&mut words, "", &[]);
+                    let o = self.skip_options(&mut words, scope, "", &[]);
                     if let Some(text) = words.first().filter(|x| x.w != "-" && o.shorts.is_empty()) {
                         self.scan_text(&text.w, &mut scope.clone(), depth + 1);
                     }
@@ -880,7 +945,7 @@ impl Ctx<'_> {
                         words.drain(..usize::from(machine));
                         before = 0;
                     }
-                    let o = skip_options(&mut words, letters, longs);
+                    let o = self.skip_options(&mut words, scope, letters, longs);
                     if matches!(base, "strace" | "ltrace" | "prlimit") && o.short('p').is_some() && words.is_empty() {
                         return; // acts on a running process
                     }
@@ -918,7 +983,7 @@ impl Ctx<'_> {
     fn process_text(&mut self, word: &Word, scope: &BTreeMap<String, String>, depth: usize) -> bool {
         let Some(body) = word.w.strip_prefix("<(").and_then(|w| w.strip_suffix(')')).filter(|_| self.risks && !word.q) else { return false };
         let read = segments(&scan(body).tokens);
-        let Some(text) = read.first().filter(|_| read.len() == 1).and_then(|seg| risks::written(&seg.words)) else { return false };
+        let Some(text) = read.first().filter(|_| read.len() == 1).and_then(|seg| self.written(&seg.words)) else { return false };
         self.scan_text(&text, &mut scope.clone(), depth + 1);
         true
     }
