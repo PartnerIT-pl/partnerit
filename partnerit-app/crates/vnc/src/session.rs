@@ -222,6 +222,25 @@ impl DamageStream {
     }
 }
 
+/// The most pixels a desktop may have. The server chooses the size, when the session starts and at any later resize, and
+/// the client keeps a picture of it: 8192 x 8192 = 67,108,864 pixels, 4 bytes each, is 256 MiB. Four 5K monitors side by
+/// side (20480 x 2880 = 58,982,400) and eight 4K ones (66,355,200) are below it. The RDP client has the same bound
+/// (`partnerit-rdp`, `session::MAX_DESKTOP_PIXELS`).
+///
+/// `vnc-rs` 0.6.1 stops earlier, at 8,294,400 pixels (3840 x 2160): this bound is what holds when that one is raised or
+/// goes away with a new version.
+const MAX_DESKTOP_PIXELS: u64 = 8192 * 8192;
+
+/// Whether a desktop of this size gets a picture: not empty and at most [`MAX_DESKTOP_PIXELS`]. Asked before anything is
+/// allocated for it.
+pub(crate) fn check_size(width: u16, height: u16) -> Result<(), String> {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels == 0 || pixels > MAX_DESKTOP_PIXELS {
+        return Err(format!("the server announced a desktop of {width}x{height} pixels; this client opens one of 1 to {MAX_DESKTOP_PIXELS} pixels"));
+    }
+    Ok(())
+}
+
 /// The framebuffer: RGBA, row after row, alpha always 255.
 struct Fb {
     width: u16,
@@ -232,6 +251,7 @@ struct Fb {
 }
 
 impl Fb {
+    /// The caller has checked the size ([`check_size`]).
     fn new(width: u16, height: u16) -> Fb {
         let mut rgba = vec![0u8; usize::from(width) * usize::from(height) * 4];
         for px in rgba.as_chunks_mut::<4>().0 {
@@ -960,12 +980,14 @@ impl Runner {
         }
     }
 
-    /// Takes the framebuffer to `width` x `height` when that is a change; tells the observer.
-    fn resize(&mut self, width: u16, height: u16) {
+    /// Takes the framebuffer to `width` x `height` when that is a change; tells the observer. A size the client does not
+    /// open ends the session.
+    fn resize(&mut self, width: u16, height: u16) -> Result<(), EndReason> {
+        check_size(width, height).map_err(EndReason::Protocol)?;
         {
             let mut fb = self.shared.fb.lock().unwrap_or_else(|p| p.into_inner());
             if (fb.width, fb.height) == (width, height) {
-                return;
+                return Ok(());
             }
             *fb = Fb::new(width, height);
         }
@@ -974,14 +996,15 @@ impl Runner {
         self.full_refresh = true;
         self.shared.bump();
         self.shared.observer.event(self.shared.id, &Event::Resized { width, height });
+        Ok(())
     }
 
     fn event(&mut self, e: VncEvent) -> Result<(), EndReason> {
         match e {
-            VncEvent::SetResolution(s) => self.resize(s.width, s.height),
+            VncEvent::SetResolution(s) => self.resize(s.width, s.height)?,
             VncEvent::DesktopUpdate(u) => {
                 if let Some(l) = u.layout {
-                    self.resize(l.width, l.height);
+                    self.resize(l.width, l.height)?;
                 }
             }
             VncEvent::RawImage(r, data) => {
@@ -1077,6 +1100,16 @@ mod tests {
         assert_eq!(&fb.rgba[0..4], &[1, 2, 3, 255]);
         let reg = fb.region(Rect { left: 0, top: 0, right: 9, bottom: 9 }).unwrap();
         assert_eq!((reg.width, reg.height), (4, 3));
+    }
+
+    #[test]
+    fn a_desktop_size_is_checked_before_anything_is_allocated_for_it() {
+        for (w, h) in [(1, 1), (3840, 2160), (5120, 2880), (4 * 5120, 2880), (4 * 3840, 2 * 2160), (8192, 8192)] {
+            assert_eq!(check_size(w, h), Ok(()), "{w}x{h}");
+        }
+        for (w, h) in [(0, 0), (0, 1080), (1920, 0), (8193, 8192), (u16::MAX, u16::MAX)] {
+            assert!(check_size(w, h).unwrap_err().contains(&format!("{w}x{h}")));
+        }
     }
 
     #[test]

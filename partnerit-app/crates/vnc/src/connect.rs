@@ -17,7 +17,7 @@ use crate::credentials::{CredentialAnswer, CredentialKind, CredentialRequest, Cr
 use crate::error::{ConnectError, Stage};
 use crate::manager::{NoObserver, SessionObserver};
 use partnerit_credentials::Secret;
-use crate::session::{Session, StartParams, DEFAULT_CLIPBOARD_LIMIT};
+use crate::session::{check_size, Session, StartParams, DEFAULT_CLIPBOARD_LIMIT};
 use crate::target::Target;
 use crate::wire::{parse_version, SecurityTranscript, Stream, Tap};
 
@@ -266,7 +266,10 @@ pub(crate) async fn connect_with(
     let (width, height) = loop {
         let left = options.handshake_timeout.saturating_sub(started.elapsed());
         match tokio::time::timeout(left, client.recv_event()).await {
-            Ok(Ok(VncEvent::SetResolution(s))) => break (s.width, s.height),
+            Ok(Ok(VncEvent::SetResolution(s))) => {
+                check_size(s.width, s.height).map_err(ConnectError::Protocol)?;
+                break (s.width, s.height);
+            }
             Ok(Ok(_)) => {}
             Ok(Err(e)) => return Err(ConnectError::Protocol(e.to_string())),
             Err(_) => return Err(ConnectError::TimedOut { stage: Stage::Handshake, after: options.handshake_timeout }),
@@ -386,6 +389,11 @@ fn classify(e: &VncError, t: &SecurityTranscript, auth_sent: bool) -> ConnectErr
                 ConnectError::Protocol("the server closed the connection during the handshake".into())
             }
         }
+        // During the handshake the library checks one image size, the desktop's (its `limits.rs`: 8,294,400 pixels, a side
+        // of at most 8192), and says only "Image data cannot be decoded correctly".
+        VncError::InvalidImageData => ConnectError::Protocol(
+            "the server announced a desktop size this VNC client does not open: it opens up to 8,294,400 pixels (3840x2160), each side up to 8192".into(),
+        ),
         e => ConnectError::Protocol(e.to_string()),
     }
 }

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use partnerit_vnc::{
     connect, ConnectError, ConnectOptions, CredentialAnswer, CredentialFuture, CredentialKind, CredentialRequest,
-    CredentialSource, Credentials, Secret, Target,
+    CredentialSource, Credentials, EndReason, Secret, Target,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -245,4 +245,59 @@ async fn a_unix_socket_carries_the_handshake_and_the_target_only_names_the_serve
     let err = partnerit_vnc::connect_unix(&dir.join("missing.sock"), &named, &opts(), &creds).await.expect_err("no socket");
     assert_eq!(err, ConnectError::Refused);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The handshake of a server without a password up to its ServerInit, with a desktop of `width` x `height`.
+async fn announce(s: &mut TcpStream, width: u16, height: u16) {
+    version_exchange(s, b"RFB 003.008\n").await;
+    s.write_all(&[1, 1]).await.unwrap(); // one security type: None
+    let mut b = [0u8; 1];
+    s.read_exact(&mut b).await.unwrap();
+    s.write_all(&0u32.to_be_bytes()).await.unwrap(); // SecurityResult: OK
+    s.read_exact(&mut b).await.unwrap(); // ClientInit
+    let mut init = Vec::new();
+    init.extend_from_slice(&width.to_be_bytes());
+    init.extend_from_slice(&height.to_be_bytes());
+    init.extend_from_slice(&[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]);
+    init.extend_from_slice(&4u32.to_be_bytes());
+    init.extend_from_slice(b"fake");
+    s.write_all(&init).await.unwrap();
+}
+
+/// Reads (and ignores) what the client sends until it closes.
+async fn drain(mut s: TcpStream) {
+    let mut b = [0u8; 4096];
+    while matches!(s.read(&mut b).await, Ok(n) if n > 0) {}
+}
+
+#[tokio::test]
+async fn a_desktop_beyond_the_bound_ends_the_connect_with_its_reason() {
+    for (w, h) in [(u16::MAX, u16::MAX), (0, 600)] {
+        let target = server(move |mut s| async move {
+            announce(&mut s, w, h).await;
+            drain(s).await;
+        })
+        .await;
+        let e = connect(&target, &opts(), &Script::new(None)).await.unwrap_err();
+        assert!(matches!(&e, ConnectError::Protocol(m) if m.contains("desktop size") && m.contains("3840x2160")), "{e}");
+    }
+}
+
+/// A resize beyond the bound ends a running session, the picture stays what it was, and nothing is allocated for the new
+/// size.
+#[tokio::test]
+async fn a_resize_beyond_the_bound_ends_the_session() {
+    let target = server(|mut s| async move {
+        announce(&mut s, 64, 48).await;
+        // FramebufferUpdate, one rectangle: DesktopSize (-223) to 65535 x 65535.
+        let mut m = vec![0u8, 0, 0, 1, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff];
+        m.extend_from_slice(&(-223i32).to_be_bytes());
+        s.write_all(&m).await.unwrap();
+        drain(s).await;
+    })
+    .await;
+    let session = connect(&target, &opts(), &Script::new(None)).await.unwrap();
+    let end = tokio::time::timeout(Duration::from_secs(5), session.wait_ended()).await.expect("the session went on");
+    assert!(matches!(end, EndReason::Failed(_) | EndReason::Protocol(_)), "{end}");
+    assert_eq!(session.size(), (64, 48));
 }
