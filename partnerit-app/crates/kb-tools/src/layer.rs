@@ -348,6 +348,29 @@ impl KnowledgeLayer {
         ))
     }
 
+    /// Whether `name`, which [`Self::find_session`] did not find, may be recorded as a session that ended: no open session of any
+    /// protocol has it, also none that this agent may not use. `Err`: why not, without saying that a session of another
+    /// workspace exists (job-n6dy).
+    pub(crate) fn name_is_of_no_open_session(&self, who: &partnerit_identity::ConversationId, view: &View, name: &str) -> Result<(), (&'static str, String)> {
+        let mut open: Vec<SessionRef> = Vec::new();
+        if self.ssh().is_some_and(|m| m.list().iter().any(|s| s.name == name)) {
+            open.push(SessionRef { protocol: "ssh", name: name.to_string(), source: None });
+        }
+        open.extend(self.sources().into_iter().filter(|s| s.sessions().iter().any(|n| n == name)).map(|s| SessionRef { protocol: s.protocol(), name: name.to_string(), source: Some(s) }));
+        if open.is_empty() {
+            return Ok(());
+        }
+        for s in &open {
+            self.refuse_person_session(who, s)?;
+        }
+        let n = clean(&name.chars().take(80).collect::<String>());
+        let usable: Vec<&str> = open.iter().map(|s| s.protocol).filter(|p| self.may_use_session(who, view, p, name)).collect();
+        Err((
+            "unknown_session",
+            if usable.is_empty() { format!("The session {n:?} cannot be named as the source.") } else { format!("The session {n:?} is open, and it is a session of protocol {}, not of the one you gave.", usable.join(", ")) },
+        ))
+    }
+
     fn find_session_any(&self, who: &partnerit_identity::ConversationId, view: &View, name: Option<&str>, protocol: Option<&str>) -> Result<SessionRef, (&'static str, String)> {
         let protocol = protocol.map(str::trim).filter(|p| !p.is_empty()).map(str::to_ascii_lowercase);
         let known: Vec<&str> = std::iter::once("ssh").chain(self.sources().iter().map(|s| s.protocol())).collect::<Vec<_>>();

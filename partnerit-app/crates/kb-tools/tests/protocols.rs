@@ -14,6 +14,7 @@ use partnerit_kb_tools::sources::{rdp_far_end, vnc_direct_far_end, vnc_far_end, 
 use partnerit_kb_tools::{register_tools_with, CollectRequest, Connection, FarEnd, Options, PsOutput, SessionSource, Settings, SourceFail, Status};
 use partnerit_mcp::{CliKind, Host, HostConfig};
 use partnerit_secrets::{Incident, IncidentSink};
+use partnerit_tool_common::workspace::{Address, GateFuture, WorkspaceGate};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -289,6 +290,15 @@ async fn a_person_session_is_read_only_after_the_hand_over() {
         assert!(err && text.starts_with("person_session_open: ") && text.contains("session_request") && text.contains("not stored") && text.contains("without `session`"), "{text}");
     }
     assert!(kb.agent_facts(&known.id, &[]).is_empty() && fx.audit_records("kb_fact_added").is_empty(), "nothing was stored");
+    // Also when the protocol is not that session's, or one without sessions here: the session is open, so it did not end.
+    for (session, protocol) in [("user-vnc-tunnel", "ssh"), ("user-win-example", "web"), ("user-win-example", "telnet"), ("user-win-example", "vnc")] {
+        let (text, err) = fact(session, protocol).await;
+        assert!(err && text.starts_with("person_session_open: ") && text.contains("not stored"), "{session} {protocol}: {text}");
+    }
+    vnc.sessions.lock().unwrap().push(("ai-screen".into(), vnc_far_end(None)));
+    let (text, err) = fact("ai-screen", "rdp").await;
+    assert!(err && text.starts_with("unknown_session: ") && text.contains("protocol vnc") && text.contains("not stored"), "an open session under another protocol: {text}");
+    assert!(kb.agent_facts(&known.id, &[]).is_empty(), "nothing was stored");
     let (text, err) = fact("ai-ended", "rdp").await;
     assert!(!err && text.contains("ai-ended"), "a session that ended still names the source: {text}");
     systems.delete_host(&known.id, "alice.example").unwrap();
@@ -303,6 +313,57 @@ async fn a_person_session_is_read_only_after_the_hand_over() {
     // The VNC session was not handed over: still refused for the RDP delegate.
     let (text, err) = call(76, "user-vnc-tunnel", "vnc").await;
     assert!(err && text.starts_with("person_session_open: "), "{text}");
+    fx.finish().await;
+}
+
+/// A gate for which no session may be used.
+struct NoSession;
+
+impl WorkspaceGate for NoSession {
+    fn before_connect(&self, _: &ConversationId, _: &[Address], _: &str) -> GateFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+    fn identified(&self, _: &ConversationId, _: &str, _: &str) -> GateFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+    fn usable(&self, _: &ConversationId, _: &str, _: &str) -> bool {
+        false
+    }
+    fn records(&self, _: &ConversationId, _: &str, _: &[String]) -> GateFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// An agent of a workspace names an open session that it may not use, with the right protocol: it did not end either (job-n6dy).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_outside_the_workspace_is_not_recorded_as_ended() {
+    let fx = Fx::new(Script::new(), |_| {}).await;
+    let data = tempfile::tempdir().unwrap();
+    let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
+    std::fs::create_dir_all(data.path().join("registry")).unwrap();
+    let systems = Arc::new(partnerit_systems::Registry::open(&data.path().join("registry")).unwrap());
+    let host = Host::new(HostConfig { app_version: "test".into(), user_id: None }, fx.audit.clone());
+    let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
+    let ws = systems.create_workspace("Alpha", None, "alice.example").unwrap();
+    let shop = systems.create_system("Example shop", "shop", &[], "alice.example").unwrap();
+    systems.set_system_workspace(&shop.id, Some(&ws.id)).unwrap();
+    let known = systems.create_host(&partnerit_systems::Evidence::new("db.example.test", 22, Some("db"), vec![])).unwrap();
+    systems.assign(&known.id, &shop.id).unwrap();
+    assert!(layer.set_workspace_gate(Arc::new(NoSession)));
+    let launches = host.clone();
+    assert!(layer.set_launch_scopes(Arc::new(move |who| launches.launches().scope(who))));
+    host.register_launch_in(&conv(78), CliKind::Claude, Some(ws.id.clone())).unwrap();
+    let vnc = Fake::new("vnc", vec![("user-screen", vnc_far_end(None)), ("ai-other", vnc_far_end(None))]);
+    vnc.person.lock().unwrap().push(("user-screen".into(), None));
+    layer.add_session_source(vnc);
+    for (session, code) in [("user-screen", "person_session_open: "), ("ai-other", "unknown_session: ")] {
+        let args = json!({"host": known.id, "subject": "role", "value": "the database", "basis": "the desktop", "session": session, "protocol": "vnc"});
+        let (text, err) = host.call_tool_direct(&conv(78), CliKind::Claude, "kb_fact", args.as_object().cloned()).await;
+        assert!(err && text.starts_with(code) && text.contains("not stored"), "{session}: {text}");
+        assert!(session != "ai-other" || !text.contains("is open"), "the refusal does not tell of a session outside: {text}");
+    }
+    assert!(kb.agent_facts(&known.id, &[]).is_empty(), "nothing was stored");
     fx.finish().await;
 }
 

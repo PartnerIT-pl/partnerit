@@ -143,6 +143,9 @@ struct Resolved {
     session: Option<SessionRef>,
 }
 
+/// What an agent does when `kb_fact` refuses the session it named.
+const NOT_FROM_THERE: &str = " The fact was not stored. When you did not learn it in that session, repeat the call without `session`: name the `protocol` you did learn it over.";
+
 impl KnowledgeLayer {
     /// The list of what exists for the one who asks, for an unknown-target error. A name outside the workspace gets the same
     /// words as a name that does not exist.
@@ -550,11 +553,15 @@ impl KnowledgeLayer {
                     Some(n) => match self.find_session(&ctx.conversation, &view, Some(n), protocol_arg.as_deref().filter(|p| !matches!(*p, "local" | "other"))) {
                         Ok(s) => Some(s),
                         // The person's own session: the agent is told so and how to ask for it, whatever else it gives (job-n6dy).
-                        Err(("person_session_open", why)) => return Err(fail("person_session_open", format!("{why} The fact was not stored. When you did not learn it in that session, repeat the call without `session`: name the `protocol` you did learn it over."))),
+                        Err(("person_session_open", why)) => return Err(fail("person_session_open", format!("{why}{NOT_FROM_THERE}"))),
                         // A name of two open sessions says nothing about where the fact came from.
                         Err(("session_ambiguous", why)) => return Err(fail("session_ambiguous", why)),
                         // A session that ended still names where the fact came from, with the protocol the agent gives.
-                        Err(_) if protocol_arg.is_some() => Some(SessionRef { protocol: "", name: n.to_string(), source: None }),
+                        // The name may be open under another protocol than the one given, so every open session is looked at.
+                        Err(_) if protocol_arg.is_some() => {
+                            self.name_is_of_no_open_session(&ctx.conversation, &view, n).map_err(|(code, why)| fail(code, format!("{why}{NOT_FROM_THERE}")))?;
+                            Some(SessionRef { protocol: "", name: n.to_string(), source: None })
+                        }
                         Err((code, why)) => return Err(fail(code, format!("{why} Give `protocol` as well to record a session that is no longer open."))),
                     },
                 };
