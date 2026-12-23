@@ -13,6 +13,7 @@
 //! * The main screen while the alternate screen is active. Its grid is private, so the moment a program switches to
 //!   the alternate screen the model keeps a copy of the screen (`main`), taken just before the switch. While the
 //!   alternate screen is active nothing is drawn on the main screen; a resize is applied to the copy as well.
+//! * DEC mode 1047, the third way to the alternate screen, which the emulator does not know ([`Model::switch_1047`]).
 //! * The scroll margins (`CSI t;b r`). They are tracked here per screen, with the emulator's own rules, and put into
 //!   the paint.
 //! * Focus reporting (`CSI ? 1004 h`): tracked, so FOCUS frames reach only a program that asked for focus reports.
@@ -365,6 +366,33 @@ impl Model {
         }
     }
 
+    /// Bytes for the emulator alone: the clients got the program's own.
+    fn emulate(&mut self, bytes: &[u8]) {
+        self.parser.process(&self.osc.bound(Cow::Borrowed(bytes)));
+    }
+
+    /// `CSI ? 1047 h` and `l`, which the emulator ignores: without this a program's full-screen picture was drawn over
+    /// the main screen here, while the window's terminal showed the alternate one. As in xterm and in the window's
+    /// xterm.js: the cursor stays where it is in both directions (nothing is saved or restored, which is 1049's part),
+    /// the alternate screen starts empty with whole-screen margins (xterm empties it on the way back, xterm.js on both;
+    /// nobody sees the difference), and a switch to the screen that is already active changes nothing.
+    fn switch_1047(&mut self, alternate: bool) {
+        let screen = self.parser.screen();
+        if screen.alternate_screen() == alternate {
+            return;
+        }
+        let (row, col) = screen.cursor_position();
+        if alternate {
+            self.main = Some(screen.clone());
+            self.region[1] = None;
+            self.key_flags[1].clear();
+        } else {
+            self.main = None;
+        }
+        let switch = if alternate { "\x1b[?47h\x1b[?6l\x1b[r\x1b[2J" } else { "\x1b[?47l" };
+        self.emulate(format!("{switch}\x1b[{};{}H", row + 1, col + 1).as_bytes());
+    }
+
     /// Takes one read of the program's output.
     pub fn process(&mut self, input: &[u8]) -> Processed {
         let mut buf = std::mem::take(&mut self.pending);
@@ -433,7 +461,12 @@ impl Model {
                         if c.params.contains(&1004) {
                             self.focus_reporting = c.fin == b'h';
                         }
-                        if c.fin == b'h' && c.params.iter().any(|v| matches!(v, 47 | 1047 | 1049)) {
+                        if c.params.contains(&1047) && !c.params.iter().any(|v| matches!(v, 47 | 1049)) {
+                            // The whole sequence first: its other modes are the emulator's, 1047 it passes over.
+                            self.feed(&buf[fed..c.end], &mut p.out);
+                            fed = c.end;
+                            self.switch_1047(c.fin == b'h');
+                        } else if c.fin == b'h' && c.params.iter().any(|v| matches!(v, 47 | 1049)) {
                             // Entering the alternate screen starts its keyboard stack afresh (see `KeyFlags`); the
                             // bytes before the sequence first, so the emulator knows which screen is active.
                             self.feed(&buf[fed..esc], &mut p.out);
@@ -672,6 +705,34 @@ mod tests {
         assert_follows(&mut m, b"\x1b[?1049lafter");
         assert!(!m.alternate_screen());
         assert!(m.read(0).text.starts_with("main line 1\nmain line 2\n$ after"), "{}", m.read(0).text);
+    }
+
+    /// job-2d9w: mode 1047, both ways, as the window's xterm.js does it.
+    #[test]
+    fn mode_1047_switches_to_an_empty_alternate_screen_and_back_with_the_cursor_kept() {
+        let mut m = Model::new(30, 6);
+        m.process(b"main line 1\r\n$ ");
+        // A picture an earlier program left on the alternate screen, with margins: 1047 shows none of it.
+        m.process(b"\x1b[?47hold\x1b[2;4r\x1b[?47l");
+        let p = m.process(b"\x1b[?1047;2004h");
+        assert_eq!(p.out, b"\x1b[?1047;2004h", "the clients get the program's own bytes");
+        assert!(m.alternate_screen() && m.parser.screen().bracketed_paste());
+        assert_eq!((m.parser.screen().contents().as_str(), m.parser.screen().cursor_position()), ("", (1, 2)), "empty, the cursor where it was");
+        assert_follows(&mut m, b"\x1b[1;1HALT\n\n\n\n\n\nend");
+        assert_eq!(m.read(10).why, Some("alternate_screen"));
+        // Again while it is active: nothing changes.
+        assert_follows(&mut m, b"\x1b[?1047h");
+        assert!(m.parser.screen().contents().contains("end"));
+        m.process(b"\x1b[3;5H");
+        m.process(b"\x1b[?10");
+        m.process(b"47l");
+        assert!(!m.alternate_screen() && m.main.is_none());
+        assert_eq!((m.read(0).text.as_str(), m.parser.screen().cursor_position()), ("main line 1\n$", (2, 4)), "the main screen is as it was, the cursor stays");
+        // The other ways in and out meet it.
+        m.process(b"\x1b[?1049hfull\x1b[?1047l");
+        assert!(!m.alternate_screen() && m.read(0).text.starts_with("main line 1\n$"), "{}", m.read(0).text);
+        m.process(b"\x1b[?1047hfull\x1b[?1049l");
+        assert!(!m.alternate_screen() && m.read(0).text.starts_with("main line 1\n$"), "{}", m.read(0).text);
     }
 
     #[test]
