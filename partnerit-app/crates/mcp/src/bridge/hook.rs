@@ -4,7 +4,7 @@
 //! `credential-handoff.md`, section 5). [`run`] is what `main()` calls for it, before any other start-up of the
 //! program: its watchdog is the first thing that runs after the arguments are read, so the hook deadline holds.
 //!
-//! Usage: `partnerit-core hook-bridge --cli claude|copilot|codex|opencode|pi|grok --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]`
+//! Usage: `partnerit-core hook-bridge --cli claude|copilot|codex|opencode|pi|grok|antigravity --event <EventName> --socket <path> --key-file <path> [--answer ask|auto_approve] [--deadline-ms N]`
 //! and `partnerit-core hook-bridge --version`, which prints `partnerit-hook-bridge <version> protocol <n>`: the hook protocol
 //! the bridge speaks ([`HOOK_PROTOCOL`], the one constant of this crate), which the application checks before it
 //! launches an agent (a program replaced on disk while the core runs can speak another).
@@ -65,6 +65,11 @@
 //! another shape than its own it ignores silently. A hook that fails lets the call run, unless the hook has
 //! `failClosed = true`, which the launch sets for the pre-tool and prompt events (`partnerit-agents`).
 //!
+//! Antigravity CLI (job-d4c0, hook protocol 6) lets a call run when a hook answers something it does not know, or nothing at all. The launch therefore
+//! puts a shell wrapper around this bridge that accepts only exact lines, and the bridge writes them as [`crate::antigravity`] fixes them: an
+//! allowed tool call is answered with the word of `--answer`, with the raised wait of a shell command; a refusal is `deny` for prompts too; a checked result is `{}`; and
+//! before a request to the model (`PreInvocation`) the turn can be stopped. That event fails closed as well.
+//!
 //! Only JSON built here is printed; no byte of the application's answer is passed through, and the event content
 //! is never written to stderr or to a log.
 
@@ -98,6 +103,7 @@ const HARD_CAP: usize = 32 * 1024 * 1024;
 /// is still larger after [`withhold`] is a large structure of its own (a map with thousands of keys, say), whose keys
 /// would be output too, so it becomes the best-effort form instead.
 const MAX_REPLACEMENT: u64 = 16 * 1024;
+use crate::antigravity::{self, Allowing};
 use crate::HOOK_PROTOCOL;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -114,6 +120,8 @@ enum Cli {
     Pi,
     /// Grok Build (hook protocol 5): Claude Code's forms, a replaced output as text.
     Grok,
+    /// Antigravity CLI (hook protocol 6): answers of its own ([`crate::antigravity`]).
+    Antigravity,
 }
 
 /// The first line of a Codex post-tool replacement (English, for the model). Codex shows a blocked post-tool answer to
@@ -130,6 +138,8 @@ enum Kind {
     PostTool,
     /// A failed tool call (`PostToolUseFailure`, `postToolUseFailure`): announced when oversized, never replaced.
     PostToolFailure,
+    /// Before a request to the model (`PreInvocation`, Antigravity CLI): the turn can be stopped.
+    PreInvocation,
     Other,
 }
 
@@ -139,6 +149,7 @@ fn kind_of(event: &str) -> Kind {
         "UserPromptSubmit" | "userPromptSubmitted" => Kind::Prompt,
         "PostToolUse" | "postToolUse" => Kind::PostTool,
         "PostToolUseFailure" | "postToolUseFailure" => Kind::PostToolFailure,
+        "PreInvocation" => Kind::PreInvocation,
         _ => Kind::Other,
     }
 }
@@ -152,13 +163,15 @@ struct Args {
     socket: PathBuf,
     key_file: PathBuf,
     deadline: Duration,
+    /// How Antigravity CLI is told that a call is allowed (`None` for the other CLIs).
+    answer: Option<Allowing>,
 }
 
 const USAGE: &str =
-    "usage: partnerit-core hook-bridge --cli claude|copilot|codex|opencode|pi|grok --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]";
+    "usage: partnerit-core hook-bridge --cli claude|copilot|codex|opencode|pi|grok|antigravity --event <EventName> --socket <path> --key-file <path> [--answer ask|auto_approve] [--deadline-ms N] (--answer with antigravity only, and always)";
 
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
-    let (mut cli, mut event, mut socket, mut key_file, mut deadline) = (None, None, None, None, DEFAULT_DEADLINE_MS);
+    let (mut cli, mut event, mut socket, mut key_file, mut deadline, mut answer) = (None, None, None, None, DEFAULT_DEADLINE_MS, None);
     let args = args.into_iter().map(OsString::into_string).collect::<Result<Vec<String>, _>>().map_err(|_| USAGE.to_string())?;
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -171,6 +184,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
                     Some("opencode") => Some(Cli::OpenCode),
                     Some("pi") => Some(Cli::Pi),
                     Some("grok") => Some(Cli::Grok),
+                    Some("antigravity") => Some(Cli::Antigravity),
                     _ => return Err(USAGE.into()),
                 }
             }
@@ -178,6 +192,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
             "--socket" => socket = it.next().map(PathBuf::from),
             "--key-file" => key_file = it.next().map(PathBuf::from),
             "--deadline-ms" => deadline = it.next().and_then(|v| v.parse().ok()).ok_or(USAGE)?,
+            "--answer" => answer = Some(it.next().and_then(|v| Allowing::parse(&v)).ok_or(USAGE)?),
             "--version" => {
                 // The first two words are what this printed before job-5d5.6; the protocol is appended.
                 println!("partnerit-hook-bridge {} protocol {HOOK_PROTOCOL}", VERSION);
@@ -186,7 +201,11 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
             _ => return Err(USAGE.into()),
         }
     }
+    if (cli == Some(Cli::Antigravity)) != answer.is_some() {
+        return Err(USAGE.into());
+    }
     Ok(Args {
+        answer,
         cli: cli.ok_or(USAGE)?,
         event: event.ok_or(USAGE)?,
         socket: socket.ok_or(USAGE)?,
@@ -204,17 +223,23 @@ fn refusal(cli: Cli, kind: Kind, reason: &str) -> Option<String> {
         (Kind::PreTool, Cli::Copilot) => json!({"permissionDecision": "deny", "permissionDecisionReason": reason}),
         (Kind::PreTool, Cli::OpenCode) => json!({"decision": "deny", "reason": reason}),
         (Kind::PreTool, Cli::Pi) => json!({"decision": "deny", "reason": reason}),
+        // A `block` it would not know, and send the prompt.
+        (Kind::PreTool | Kind::Prompt, Cli::Antigravity) => return Some(antigravity::refused(reason)),
+        (Kind::PreInvocation, Cli::Antigravity) => return Some(antigravity::stopped(reason)),
         (Kind::Prompt, _) => json!({"decision": "block", "reason": reason}),
-        (Kind::PostTool | Kind::PostToolFailure | Kind::Other, _) => return None,
+        (Kind::PostTool | Kind::PostToolFailure | Kind::PreInvocation | Kind::Other, _) => return None,
     };
     Some(v.to_string())
 }
 
 /// What an allowed event prints: nothing for Claude Code, Copilot CLI, Codex CLI, Pi and Grok Build (silence is consent to them), an explicit
 /// `{"decision":"allow"}` for OpenCode's pre-tool and prompt events, because its plugin refuses on silence (fail
-/// closed inside the plugin, design `agent-clis-opencode.md`, "The guard plugin").
+/// closed inside the plugin, design `agent-clis-opencode.md`, "The guard plugin"). Antigravity CLI's wrapper refuses on silence too; its answer
+/// to a tool call depends on the call ([`antigravity::allowed`]) and is made in [`run`].
 fn allowance(cli: Cli, kind: Kind) -> Option<String> {
     match (cli, kind) {
+        (Cli::Antigravity, Kind::Prompt) => Some(r#"{"decision":"allow"}"#.to_string()),
+        (Cli::Antigravity, Kind::PostTool) => Some("{}".to_string()),
         (Cli::OpenCode, Kind::PreTool | Kind::Prompt) => Some(json!({"decision": "allow"}).to_string()),
         _ => None,
     }
@@ -222,7 +247,7 @@ fn allowance(cli: Cli, kind: Kind) -> Option<String> {
 
 /// An allowed tool call with a note for the model. Claude Code, Codex CLI and Grok Build read `additionalContext` beside no decision of
 /// the hook, so their own permission rules still apply (a `permissionDecision` of `allow` would skip them). The other CLIs have
-/// no such field.
+/// no such field; Antigravity CLI's answer is made in [`run`].
 fn noted(cli: Cli, kind: Kind, note: &str) -> Option<String> {
     match (cli, kind) {
         (Cli::Claude | Cli::Codex | Cli::Grok, Kind::PreTool) => Some(json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": note}}).to_string()),
@@ -266,7 +291,8 @@ fn fail_closed(cli: Cli, kind: Kind, why: &str) -> ! {
         "Denied by the PartnerIT hook bridge: {why}, so the application's guards cannot check this \
          (fail-closed). Ask the user to start or restore the PartnerIT application; do not try to work around it."
     );
-    finish(withheld().or_else(|| refusal(cli, kind, &reason)), Some(why))
+    // An event that cannot be refused passes, which has to be said to Antigravity CLI's wrapper.
+    finish(withheld().or_else(|| refusal(cli, kind, &reason)).or_else(|| allowance(cli, kind)), Some(why))
 }
 
 /// The application's answer. Anything else is treated as garbage.
@@ -285,6 +311,7 @@ struct Answer {
 /// The replacement of a tool output in the format of the CLI.
 fn replacement(cli: Cli, output: serde_json::Value) -> String {
     match cli {
+        Cli::Antigravity => return antigravity::replaced(&output.as_str().map_or_else(|| output.to_string(), str::to_string)),
         Cli::Claude => json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": output}}),
         Cli::Copilot => json!({"modifiedResult": output}),
         Cli::Codex => json!({"decision": "block", "reason": format!("{CODEX_REPLACED}\n{}", codex_text(&output))}),
@@ -329,6 +356,7 @@ fn cli_name(cli: Cli) -> &'static str {
         Cli::OpenCode => "opencode",
         Cli::Pi => "pi",
         Cli::Grok => "grok",
+        Cli::Antigravity => "antigravity",
     }
 }
 
@@ -362,6 +390,11 @@ fn exchange(args: &Args, started: Instant, payload: &[u8], oversized: bool) -> R
     let remaining = args.deadline.saturating_sub(started.elapsed()).max(Duration::from_millis(1));
     let mut stream = connect(&args.socket, remaining).map_err(|_| "the application is not reachable")?;
     let mut preamble = json!({"v": 1, "role": "hook", "key": key, "cli": cli_name(args.cli), "event": args.event, "len": payload.len()});
+    if args.cli == Cli::Antigravity {
+        // The key file is in it. Without a readable path the application refuses the event.
+        let dir = std::path::absolute(&args.key_file).ok().and_then(|k| k.parent()?.to_str().map(str::to_string));
+        preamble["launch_dir"] = json!(dir);
+    }
     if oversized {
         preamble["oversized"] = json!(true);
     }
@@ -429,8 +462,8 @@ const KEEP_KEYS: &[&str] = &["type", "resultType", "filePath", "file_path", "mim
 /// array its `tool_result` handler takes for every tool (no structure of the output is kept, so no key is printed).
 fn withhold(cli: Cli, output: &Value, text: &str) -> Value {
     match cli {
-        // A Codex or Grok Build replacement is text: no structure to keep, nothing of the output printed.
-        Cli::Codex | Cli::Grok => Value::String(text.to_string()),
+        // A Codex, Grok Build or Antigravity CLI replacement is text: no structure to keep, nothing of the output printed.
+        Cli::Codex | Cli::Grok | Cli::Antigravity => Value::String(text.to_string()),
         Cli::Pi => json!([{"type": "text", "text": text}]),
         Cli::Copilot => {
             let kind = output.get("resultType").filter(|v| v.is_string()).cloned().unwrap_or(json!("success"));
@@ -525,7 +558,7 @@ fn replace_strings(v: &Value, text: &str, keep: bool) -> Value {
 /// reach as unknown.
 fn best_effort(cli: Cli, tool: &str, text: &str) -> Value {
     match cli {
-        Cli::Codex | Cli::Grok => Value::String(text.to_string()),
+        Cli::Codex | Cli::Grok | Cli::Antigravity => Value::String(text.to_string()),
         Cli::Copilot => json!({"resultType": "success", "textResultForLlm": text}),
         Cli::Pi => json!([{"type": "text", "text": text}]),
         Cli::Claude if tool.starts_with("mcp__") => json!([{"type": "text", "text": text}]),
@@ -595,10 +628,14 @@ fn oversized(args: &Args, started: Instant, mut payload: Vec<u8>, kind: Kind) ->
     let parsed: Option<Value> = if payload.len() <= HARD_CAP { serde_json::from_slice(&payload).ok().filter(Value::is_object) } else { None };
     let field = |v: &Value, keys: &[&str]| keys.iter().find_map(|k| v.get(*k).and_then(Value::as_str)).map(|s| s.chars().take(200).collect::<String>());
     let (tool, call_id) = match &parsed {
+        Some(Value::Object(m)) if cli == Cli::Antigravity => {
+            let call = m.get("toolCall").unwrap_or(&Value::Null);
+            (field(call, &["name"]).unwrap_or_default(), field(call, &["id"]))
+        }
         Some(p) => (field(p, &["tool_name", "toolName"]).unwrap_or_default(), field(p, &["tool_use_id", "toolCallId"])),
         None => (head_tool, scan_string(&payload[..payload.len().min(64 * 1024)], &["tool_use_id", "toolCallId"])),
     };
-    let output = parsed.as_ref().and_then(|p| p.get("tool_response").or_else(|| p.get("toolResult")).or_else(|| p.get("error")));
+    let output = parsed.as_ref().and_then(|p| p.get("tool_response").or_else(|| p.get("toolResult")).or_else(|| p.get("result")).or_else(|| p.get("error")));
     let output_bytes = output.map(json_len);
     let text = notice(event_bytes, exact);
     let mut structure = false;
@@ -612,8 +649,8 @@ fn oversized(args: &Args, started: Instant, mut payload: Vec<u8>, kind: Kind) ->
             .filter(|w| json_len(w) <= MAX_REPLACEMENT);
         // Codex's replacement is the same text block whatever could be read of the event: the form E14 verified, so it
         // is reported as kept ("structure") and the application's reach follows the tool alone.
-        // Grok Build's is a text for every tool as well.
-        structure = kept.is_some() || matches!(cli, Cli::Codex | Cli::Grok);
+        // Grok Build's and Antigravity CLI's are a text for every tool as well.
+        structure = kept.is_some() || matches!(cli, Cli::Codex | Cli::Grok | Cli::Antigravity);
         let out = kept.unwrap_or_else(|| best_effort(cli, &tool, &text));
         *WITHHELD.lock().unwrap_or_else(|p| p.into_inner()) = Some(replacement(cli, out));
     }
@@ -676,6 +713,12 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ! {
     };
     let reason = answer.reason.unwrap_or_default();
     match (answer.decision.as_str(), kind) {
+        ("allow", Kind::PreTool) if args.answer.is_some() => {
+            // It has no field for a note, so the answer is the same with one.
+            let event = serde_json::from_slice(&payload).unwrap_or(Value::Null);
+            finish(args.answer.map(|a| antigravity::allowed(&event, a)), None)
+        }
+        ("stop", Kind::PreInvocation) => finish(refusal(cli, kind, &reason), None),
         ("allow", _) if !reason.is_empty() => finish(noted(cli, kind, &reason), None),
         ("allow", _) => finish(allowance(cli, kind), None),
         ("deny", Kind::PreTool) | ("block", Kind::Prompt) => {
@@ -686,8 +729,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ! {
             Some(o) => finish(Some(replacement(cli, o)), None),
             None => fail_closed(cli, kind, "the application's answer has no replacement output"),
         },
-        // A refusal for an event that cannot be refused: nothing to print.
-        ("deny" | "block", Kind::PostTool | Kind::PostToolFailure | Kind::Other) => finish(None, None),
+        // A refusal for an event that cannot be refused: as if it was allowed.
+        ("deny" | "block", Kind::PostTool | Kind::PostToolFailure | Kind::Other) => finish(allowance(cli, kind), None),
         _ => fail_closed(cli, kind, "the application's answer does not fit the event"),
     }
 }

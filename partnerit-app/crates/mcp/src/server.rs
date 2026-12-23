@@ -6,9 +6,10 @@
 //!   connection is the MCP stream (newline-delimited JSON-RPC, as on stdio), bound to the launch of the token; or it
 //!   answers `{"ok":false,"error":"..."}` and closes.
 //! - `partnerit-core hook-bridge`: `{"v":1,"role":"hook","key":"<hex>","cli":"claude","event":"PreToolUse","len":N}` followed by
-//!   exactly `N` bytes of the event JSON. The server answers one line `{"v":1,"decision":"allow|deny|block|replace",
+//!   exactly `N` bytes of the event JSON. The server answers one line `{"v":1,"decision":"allow|deny|block|replace|stop",
 //!   "reason":"...","output":...}` and closes; `output` only with `replace` (a post-tool event whose output is
-//!   replaced, work package 6.2). With `"oversized":true` in the preamble (hook protocol 3, job-5d5.6) the `N` bytes
+//!   replaced, work package 6.2). `stop` (hook protocol 6) ends the turn before a request to the model. An event of Antigravity CLI also has
+//!   `"launch_dir":"<path>"`, the directory with the files of its launch. With `"oversized":true` in the preamble (hook protocol 3, job-5d5.6) the `N` bytes
 //!   are the bridge's notice about a post-tool event over [`MAX_HOOK_EVENT`] that it withheld itself, never the event;
 //!   the server answers `allow` after recording it ([`Host::handle_oversized`]).
 //!
@@ -58,8 +59,8 @@ pub const MAX_HOOK_EVENT: usize = 4 * 1024 * 1024;
 /// work package C1), `opencode` (its output format: an explicit `allow` line, `deny`, `block`, `replace` with
 /// `decision` keys) and `pi` (`deny`, `block`, `replace` with `decision` keys, nothing for an allow); an older bridge
 /// rejects the new `--cli` values, which a launch would only show as every call refused. 5: the CLI kind `grok` (job-zbln: Claude Code's forms, with a replaced output as text), for the same
-/// reason. The bridge is a module of this crate ([`crate::bridge::hook`]) and prints this very constant.
-pub const HOOK_PROTOCOL: u32 = 5;
+/// reason. 6: the CLI kind `antigravity` (job-d4c0: answers of its own, the preamble's `launch_dir`) and the answer `stop`. The bridge is a module of this crate ([`crate::bridge::hook`]) and prints this very constant.
+pub const HOOK_PROTOCOL: u32 = 6;
 /// Time a peer has to send its preamble and hook event.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Name of the socket file in the socket directory.
@@ -207,6 +208,9 @@ struct Preamble {
     /// forward, not the event.
     #[serde(default)]
     oversized: bool,
+    /// Hook role, Antigravity CLI only (hook protocol 6): the directory with the files of the launch.
+    #[serde(default)]
+    launch_dir: Option<String>,
 }
 
 async fn reply(w: &mut (impl AsyncWriteExt + Unpin), v: Value) {
@@ -347,6 +351,7 @@ where
                 crate::hooks::Decision::AllowNoted { note } => json!({"v": 1, "decision": "allow", "reason": note}),
                 crate::hooks::Decision::Deny { reason } => json!({"v": 1, "decision": "deny", "reason": reason}),
                 crate::hooks::Decision::Block { reason } => json!({"v": 1, "decision": "block", "reason": reason}),
+                crate::hooks::Decision::Stop { reason } => json!({"v": 1, "decision": "stop", "reason": reason}),
                 // The replacement output in the CLI's shape; the bridge wraps it (work package 6.2).
                 crate::hooks::Decision::Replace { output } => json!({"v": 1, "decision": "replace", "reason": null, "output": output}),
             };
@@ -384,6 +389,12 @@ async fn hook<R: AsyncRead + Unpin>(
         host.record_refused("hook", "incomplete hook preamble");
         return refuse("the hook event was incomplete");
     };
+    // Its tools must not touch the files of the launch, so without their directory a call cannot be judged.
+    let launch_dir = pre.launch_dir.map(PathBuf::from).filter(|d| d.is_absolute());
+    if cli == CliKind::Antigravity && launch_dir.is_none() {
+        host.record_refused("hook", "no launch directory in the hook preamble");
+        return refuse("the hook event was incomplete");
+    }
     if len > MAX_HOOK_EVENT {
         host.record_refused("hook", "hook event too large");
         return refuse("the hook event was too large");
@@ -400,7 +411,7 @@ async fn hook<R: AsyncRead + Unpin>(
         return host.handle_oversized(&key, cli, &event, &payload);
     }
     host.refresh_clusters(&event).await;
-    host.handle_hook(&key, cli, &event, &payload)
+    host.handle_hook_in(&key, cli, &event, &payload, launch_dir.as_deref())
 }
 
 /// One MCP connection, bound to a launch.

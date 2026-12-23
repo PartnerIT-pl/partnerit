@@ -93,6 +93,7 @@ pub fn cli_names(cli: CliKind) -> (&'static str, &'static str) {
         CliKind::OpenCode => ("opencode", "OpenCode"),
         CliKind::Pi => ("pi", "Pi"),
         CliKind::Grok => ("grok", "Grok Build"),
+        CliKind::Antigravity => ("agy", "Antigravity CLI"),
     }
 }
 
@@ -450,7 +451,7 @@ pub fn end_of_record(terminal: Option<partnerit_core_client::Terminal>) -> Optio
 pub fn first_prompt_args(cli: CliKind, prompt: String) -> Vec<String> {
     match cli {
         CliKind::Claude | CliKind::Codex => vec![prompt],
-        CliKind::Copilot => vec!["-i".to_string(), prompt],
+        CliKind::Copilot | CliKind::Antigravity => vec!["-i".to_string(), prompt],
         CliKind::OpenCode => vec!["--prompt".to_string(), prompt],
         CliKind::Pi | CliKind::Grok => vec!["--".to_string(), prompt],
     }
@@ -1601,8 +1602,8 @@ mod tests {
 
         let wait = Duration::from_secs(30);
         let none = GuardState::default();
-        let hooks_only = GuardState { session_start: true, mcp_initialized: false };
-        let both = GuardState { session_start: true, mcp_initialized: true };
+        let hooks_only = GuardState { session_start: true, mcp_initialized: false, prompt_hook: true };
+        let both = GuardState { session_start: true, mcp_initialized: true, prompt_hook: true };
         // Waiting for the first prompt: checking however long the program has run, unless it ended.
         assert_eq!(guard_shown(none, false, None, wait), Guard::Checking);
         assert_eq!(guard_shown(none, true, None, wait), Guard::NotGuarded);
@@ -1613,7 +1614,7 @@ mod tests {
         assert_eq!(guard_shown(both, true, Some(Duration::from_secs(99)), wait), Guard::Guarded);
         // job-k55: the user's own `disableAllHooks: true` also turns off the launch's hooks (probe, Claude Code
         // 2.1.341): the MCP server starts but no session-start hook arrives, so the launch shows as not guarded.
-        let mcp_only = GuardState { session_start: false, mcp_initialized: true };
+        let mcp_only = GuardState { session_start: false, mcp_initialized: true, prompt_hook: true };
         assert_eq!(guard_shown(mcp_only, false, Some(Duration::from_secs(29)), wait), Guard::Checking);
         assert_eq!(guard_shown(mcp_only, false, Some(wait), wait), Guard::NotGuarded);
     }
@@ -1726,10 +1727,10 @@ else echo 'You are not authenticated.'; fi
         let t = tempfile::tempdir().unwrap();
         let (home, env) = fake_account(t.path());
         crate::rt::block_on(async {
-            // Every CLI kind is probed; the fake account has every CLI but OpenCode, which is left out here.
+            // Every CLI kind is probed; the fake account has every CLI but OpenCode and Antigravity CLI, which are left out here.
             let all = cli_states(env.clone()).await;
             assert_eq!(all.iter().map(|s| s.cli).collect::<Vec<_>>(), CliKind::ALL);
-            let installed = |v: Vec<CliState>| v.into_iter().filter(|s| s.cli != CliKind::OpenCode).collect::<Vec<_>>();
+            let installed = |v: Vec<CliState>| v.into_iter().filter(|s| !matches!(s.cli, CliKind::OpenCode | CliKind::Antigravity)).collect::<Vec<_>>();
             let states = installed(all);
             let page: Vec<serde_json::Value> = states.iter().map(|s| serde_json::to_value(AgentCli::of(s)).unwrap()).collect();
             assert_eq!(page[0]["cli"], "claude");
@@ -1822,6 +1823,7 @@ else echo 'You are not authenticated.'; fi
     fn the_first_prompt_of_each_cli_goes_in_its_own_form() {
         assert_eq!(first_prompt_args(CliKind::Claude, "say hi".into()), ["say hi"]);
         assert_eq!(first_prompt_args(CliKind::Copilot, "say hi".into()), ["-i", "say hi"]);
+        assert_eq!(first_prompt_args(CliKind::Antigravity, "-x hello".into()), ["-i", "-x hello"]);
         assert_eq!(first_prompt_args(CliKind::Pi, "--help".into()), ["--", "--help"]);
         assert_eq!(first_prompt_args(CliKind::Grok, "login".into()), ["--", "login"]);
         assert!(!deadline_waits_for_prompt(CliKind::Grok, None));
@@ -1875,7 +1877,7 @@ else echo 'You are not authenticated.'; fi
         assert_eq!(cli_names(CliKind::Codex), ("codex", "Codex CLI"));
         for c in CliKind::ALL {
             let (command, name) = cli_names(c);
-            assert_eq!(command, c.as_str());
+            assert_eq!(command, partnerit_agents::cli_state::command_name(c));
             assert!(!name.is_empty());
         }
     }

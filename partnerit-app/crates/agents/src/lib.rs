@@ -77,6 +77,7 @@ pub use codex::CODEX_EVENTS;
 
 use partnerit_identity::ConversationId;
 use partnerit_mcp::bridge::{HOOK_SUBCOMMAND, MCP_SUBCOMMAND};
+use partnerit_mcp::jsonc::strip_jsonc;
 use partnerit_mcp::{CliKind, LaunchSecrets};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -782,7 +783,7 @@ fn mcp_config(cli: CliKind, bridges: &Bridges, token_file: &Path) -> Value {
         // Codex reads its servers from the launch's own `config.toml`; this file only records the same server. Pi does not
         // read this file (its extension registers the server); the Claude form is written for it. Grok Build has it in its
         // `config.toml`, as Codex.
-        CliKind::Claude | CliKind::Codex | CliKind::Pi | CliKind::Grok => json!({"type": "stdio", "command": bridges.program, "args": args}),
+        CliKind::Claude | CliKind::Codex | CliKind::Pi | CliKind::Grok | CliKind::Antigravity => json!({"type": "stdio", "command": bridges.program, "args": args}),
         // Without `timeout` (milliseconds) Copilot ends a tool call after 180 s (its changelog; 1.0.127), sooner than the
         // person has to answer the question of a connect outside the workspace (300 s, after a login that also waits).
         CliKind::Copilot => json!({"type": "local", "command": bridges.program, "args": args, "tools": ["*"], "timeout": codex::MCP_TOOL_TIMEOUT_S * 1000}),
@@ -864,55 +865,6 @@ pub fn workspace_hooks_off(workdir: &Path) -> Vec<PathBuf> {
         }
     }
     found
-}
-
-/// JSON with comments (`//`, `/* */`) and trailing commas, as Copilot reads its MCP files, made plain JSON.
-fn strip_jsonc(text: &str) -> String {
-    let c: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < c.len() {
-        match c[i] {
-            '"' => {
-                out.push('"');
-                i += 1;
-                while i < c.len() && c[i] != '"' {
-                    if c[i] == '\\' && i + 1 < c.len() {
-                        out.push(c[i]);
-                        i += 1;
-                    }
-                    out.push(c[i]);
-                    i += 1;
-                }
-                out.push('"');
-                i += 1;
-            }
-            '/' if c.get(i + 1) == Some(&'/') => {
-                while i < c.len() && c[i] != '\n' {
-                    i += 1;
-                }
-            }
-            '/' if c.get(i + 1) == Some(&'*') => {
-                i += 2;
-                while i < c.len() && !(c[i] == '*' && c.get(i + 1) == Some(&'/')) {
-                    i += 1;
-                }
-                i += 2;
-            }
-            ',' => {
-                let next = c[i + 1..].iter().position(|x| !x.is_whitespace()).map(|p| c[i + 1 + p]);
-                if !matches!(next, Some('}') | Some(']')) {
-                    out.push(',');
-                }
-                i += 1;
-            }
-            x => {
-                out.push(x);
-                i += 1;
-            }
-        }
-    }
-    out
 }
 
 /// The user's Copilot `config.json` with `folder` added to its `trustedFolders` (job-8vg.24), pretty-printed JSON.
@@ -1215,6 +1167,11 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
         CliKind::Grok => {
             launch.args = grok::prepare(&mut launch, req, &dir, &token_file, &key_file, print.as_deref())?;
             return Ok(launch);
+        }
+        // Antigravity CLI (job-d4c0): the application knows its hook events, but there is no launch with them yet, and without them nothing
+        // would be guarded.
+        CliKind::Antigravity => {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "Antigravity CLI cannot be started from the application yet; the launch was refused"));
         }
         CliKind::Copilot => {
             let home = dir.join(COPILOT_HOME_DIR);

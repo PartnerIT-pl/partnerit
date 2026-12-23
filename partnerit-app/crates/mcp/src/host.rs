@@ -1,6 +1,7 @@
 //! The application side of agent launches: the tool registry, the launch register, the hook policy and the audit
 //! records. [`crate::server`] puts it on a Unix socket.
 
+use crate::antigravity::{self, Memory};
 use crate::approvals::written;
 use crate::clusters::ClusterKnowledge;
 use crate::hooks::{
@@ -15,7 +16,9 @@ use partnerit_secrets::{Detected, IncidentSink};
 use partnerit_identity::ConversationId;
 use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::sync::broadcast;
 
@@ -96,7 +99,7 @@ pub enum HostEvent {
         conversation: ConversationId,
         /// The event.
         kind: HookEventKind,
-        /// `allow`, `deny` or `block`.
+        /// [`Decision::as_str`].
         decision: &'static str,
     },
     /// A launch became guarded.
@@ -152,6 +155,8 @@ pub struct Host {
     workspace_names: Arc<std::sync::OnceLock<WorkspaceNames>>,
     /// The secret checks of the hook events (work package 6.2).
     secrets: SecretHooks,
+    /// What each launch of Antigravity CLI needs from its earlier events ([`crate::antigravity`]).
+    antigravity: Mutex<HashMap<ConversationId, Arc<Mutex<Memory>>>>,
     /// Where the incidents of the hook routes go (default: the audit log).
     incidents: RwLock<Arc<dyn IncidentSink>>,
 }
@@ -200,6 +205,7 @@ impl Host {
             clusters: std::sync::OnceLock::new(),
             workspace_names: Default::default(),
             secrets: SecretHooks::default(),
+            antigravity: Mutex::default(),
             incidents: RwLock::new(sink),
         });
         let version = host.config.app_version.clone();
@@ -404,6 +410,10 @@ impl Host {
 
     fn end_launch_with(&self, conversation: &ConversationId, end: Option<&LaunchEnd>) -> Option<GuardState> {
         self.record_not_guarded(conversation);
+        let memory = self.antigravity.lock().unwrap_or_else(|p| p.into_inner()).remove(conversation);
+        if let Some(m) = memory {
+            self.report_early(conversation, &mut m.lock().unwrap_or_else(|p| p.into_inner()), "session_end", None);
+        }
         self.secrets.forget(conversation);
         let (cli, state, _) = self.launches.remove(conversation)?;
         let ctx = self.ctx(Some(conversation));
@@ -576,9 +586,30 @@ impl Host {
         self.call_tool(conversation, cli, name, args).await
     }
 
-    /// Decides one hook event. `key` is the hook key the bridge presented; `payload` is the event as the CLI sent it.
+    /// Records the commands of Antigravity CLI in the background that print a secret and are still there: at the end of a turn those of its
+    /// conversation, at the end of the launch all.
+    fn report_early(&self, conversation: &ConversationId, memory: &mut Memory, event_name: &str, event: Option<&Value>) -> usize {
+        let who = self.who(conversation);
+        let mut found = Vec::new();
+        for r in memory.in_background(event) {
+            let d = self.secrets.early(&who, CliKind::Antigravity, event_name, &r.tool, &r.of);
+            r.reported = Some(d.incident.rule.clone());
+            found.push(d);
+        }
+        let n = found.len();
+        self.record_incidents(found);
+        n
+    }
+
+    /// [`Host::handle_hook_in`] for a CLI whose launch directory the application does not need to know.
     pub fn handle_hook(&self, key: &str, cli: CliKind, event_name: &str, payload: &[u8]) -> Decision {
-        let kind = HookEventKind::from_name(event_name);
+        self.handle_hook_in(key, cli, event_name, payload, None)
+    }
+
+    /// Decides one hook event. `key` is the hook key the bridge presented; `payload` is the event as the CLI sent it; `launch_dir` the directory with the
+    /// launch's files (Antigravity CLI: its tools must not name it).
+    pub fn handle_hook_in(&self, key: &str, cli: CliKind, event_name: &str, payload: &[u8], launch_dir: Option<&Path>) -> Decision {
+        let mut kind = HookEventKind::from_name(event_name);
         let mut data = Map::new();
         data.insert("cli".into(), json!(cli.as_str()));
         data.insert("event".into(), json!(kind.as_str()));
@@ -600,13 +631,29 @@ impl Host {
             data.insert("launch_cli".into(), json!(launch_cli.as_str()));
         }
 
-        let parsed: Option<Value> = serde_json::from_slice(payload).ok().filter(Value::is_object);
-        // First, so that what this event decides already sees where the CLI is now.
-        if let Some(p) = &parsed {
+        let mut parsed: Option<Value> = serde_json::from_slice(payload).ok().filter(Value::is_object);
+        // Antigravity CLI: one event of a launch after the other, because each needs what the earlier ones left.
+        let memory = (cli == CliKind::Antigravity).then(|| self.antigravity.lock().unwrap_or_else(|p| p.into_inner()).entry(conversation.clone()).or_default().clone());
+        let mut memory = memory.as_ref().map(|m| m.lock().unwrap_or_else(|p| p.into_inner()));
+        if let Some(m) = &mut memory {
+            parsed = parsed.map(antigravity::normalise);
+            if let Some(d) = parsed.as_ref().and_then(|p| m.answered(event_name, p)) {
+                return d;
+            }
+            // It has no event of its own for a failed call.
+            if kind == HookEventKind::PostTool && parsed.as_ref().is_some_and(|p| p.get("error").is_some()) {
+                kind = HookEventKind::PostToolFailure;
+                data.insert("event".into(), json!(kind.as_str()));
+            }
+        }
+        // First, so that what this event decides already sees where the CLI is now. A sub-agent of Antigravity CLI may work elsewhere.
+        if let Some(p) = parsed.as_ref().filter(|p| memory.is_none() || antigravity::is_root(p)) {
             self.note_directory(&conversation, cli, p);
         }
         let mut command_secret: Option<partnerit_secrets::Detected> = None;
         let mut reported = false;
+        // The classifier read the whole command and found nothing to refuse.
+        let mut plain = false;
         let decision = match (&parsed, kind) {
             (None, k) => {
                 data.insert("basis".into(), json!("unreadable"));
@@ -646,6 +693,11 @@ impl Host {
                 audit_fields(&secret, &mut data);
                 let denied = secret.decision.clone();
                 self.record_incidents(secret.incidents);
+                // What only this CLI's tools can do, whatever the command says.
+                let rule = match (&memory, &denied, &pd.decision) {
+                    (Some(m), None, Decision::Allow) => antigravity::tool_rule(p, launch_dir, m),
+                    _ => None,
+                };
                 // A secret on the line decides nothing; what becomes of the command is known below.
                 command_secret = self.secrets.command(&conversation, &who, cli, &tool);
                 if let Some(d) = &command_secret {
@@ -657,13 +709,19 @@ impl Host {
                 let cwd = tool.cwd.clone().or_else(|| self.launches.directory(&conversation));
                 // Before the approval gate: the person is not asked about a command that does not say its cluster.
                 let correction = match (&denied, &pd.decision, &tool.command, self.clusters.get()) {
-                    (None, Decision::Allow, Some(cmd), Some(c)) => c.correct(cmd, dialect, cwd.as_deref(), &self.launches.scope(&conversation)),
+                    (None, Decision::Allow, Some(cmd), Some(c)) if rule.is_none() => c.correct(cmd, dialect, cwd.as_deref(), &self.launches.scope(&conversation)),
                     _ => None,
                 };
+                plain = pd.basis == Basis::No;
                 match (denied, &pd.decision, &tool.command, self.approvals.get()) {
                     (Some(d), _, _, _) => {
                         data.insert("secret_check".into(), json!("credential_file"));
                         d
+                    }
+                    _ if rule.is_some() => {
+                        let rule = rule.expect("just checked");
+                        data.insert("tool_check".into(), json!(rule.check));
+                        Decision::Deny { reason: rule.reason }
                     }
                     _ if correction.is_some() => {
                         let c = correction.expect("just checked");
@@ -688,7 +746,16 @@ impl Host {
                 }
                 // The secret check (work package 6.2) first; the extension point's replacement only when it found
                 // nothing.
-                let secret = self.secrets.post_tool(&conversation, &self.who(&conversation), cli, &tool, p, kind == HookEventKind::PostToolFailure);
+                let mut secret = self.secrets.post_tool(&conversation, &self.who(&conversation), cli, &tool, p, kind == HookEventKind::PostToolFailure);
+                if let Some(m) = &mut memory {
+                    // Its early output is an incident already.
+                    if let Some(rule) = m.ended(p).and_then(|r| r.reported) {
+                        secret.incidents.retain(|d| d.incident.rule != rule);
+                    }
+                    if tool.tool == "define_subagent" && kind == HookEventKind::PostTool {
+                        m.defined(p);
+                    }
+                }
                 audit_fields(&secret, &mut data);
                 let replaced = secret.decision.clone();
                 self.record_incidents(secret.incidents);
@@ -718,8 +785,33 @@ impl Host {
                 }
                 Decision::Allow
             }
+            (Some(p), HookEventKind::PreInvocation) => {
+                let prompts = self.launches.guard_state(&conversation).is_some_and(|g| g.prompt_hook);
+                if prompts || !antigravity::is_root(p) {
+                    Decision::Allow
+                } else {
+                    // The prompt event comes before every other one, so its hook is not there.
+                    data.insert("basis".into(), json!("prompt_not_checked"));
+                    Decision::Stop { reason: antigravity::PROMPT_NOT_CHECKED.into() }
+                }
+            }
+            (Some(p), HookEventKind::Stop) => {
+                if let Some(m) = &mut memory {
+                    let n = self.report_early(&conversation, m, kind.as_str(), Some(p));
+                    if n > 0 {
+                        data.insert("secrets".into(), json!(n));
+                    }
+                }
+                Decision::Allow
+            }
             (Some(_), _) => Decision::Allow,
         };
+        // Before every request to the model: only the first one and the stops say something.
+        if let Some(m) = memory.as_mut().filter(|_| kind == HookEventKind::PreInvocation && decision == Decision::Allow) {
+            if std::mem::replace(&mut m.invoked, true) {
+                return decision;
+            }
+        }
         data.insert("decision".into(), json!(decision.as_str()));
         let held = data.get("gate").is_some_and(|g| g == "held");
         let recorded = self.audit.append(&ctx, Event::AgentHook { fields: data });
@@ -733,9 +825,24 @@ impl Host {
             Some(found) => self.command_with_secret(found, reported, held, decision),
             None => decision,
         };
+        if let (Some(m), Some(p)) = (&mut memory, &parsed) {
+            if kind == HookEventKind::PreTool && matches!(decision, Decision::Allow | Decision::AllowNoted { .. }) {
+                let tool = tool_use(p);
+                if tool.tool == "run_command" {
+                    let prints = self.secrets.started(&conversation, &tool, antigravity::outputs(p));
+                    m.started(p, &tool, plain, prints);
+                }
+            }
+            m.answer(event_name, p, &decision);
+        }
         self.emit(HostEvent::Hook { conversation: conversation.clone(), kind, decision: decision.as_str() });
-        if kind == HookEventKind::SessionStart && parsed.is_some() {
+        // Antigravity CLI has no session-start event in a resumed conversation; the event before its first request says the same.
+        if matches!(kind, HookEventKind::SessionStart | HookEventKind::PreInvocation) && parsed.is_some() {
             let t = self.launches.mark_session_start(&conversation);
+            self.after_transition(&conversation, t);
+        }
+        if kind == HookEventKind::Prompt && parsed.is_some() {
+            let t = self.launches.mark_prompt(&conversation);
             self.after_transition(&conversation, t);
         }
         decision
@@ -975,7 +1082,7 @@ mod tests {
             }
         }
         const VALUE: &str = "fake-not-secret-hook-3";
-        for cli in [CliKind::Claude, CliKind::Copilot, CliKind::Codex, CliKind::OpenCode, CliKind::Pi, CliKind::Grok] {
+        for cli in [CliKind::Claude, CliKind::Copilot, CliKind::Codex, CliKind::OpenCode, CliKind::Pi, CliKind::Grok, CliKind::Antigravity] {
             let dir = tempfile::tempdir().unwrap();
             let host = host(dir.path());
             let sink = Arc::new(Sink::default());
@@ -989,6 +1096,7 @@ mod tests {
                     CliKind::OpenCode => json!({"tool_name": "shell", "tool_input": {"command": command}}),
                     CliKind::Pi => json!({"tool_name": "bash", "tool_input": {"command": command}}),
                     CliKind::Grok => json!({"tool_name": "run_terminal_command", "tool_input": {"command": command}}),
+                    CliKind::Antigravity => json!({"toolCall": {"name": "run_command", "args": {"CommandLine": command}}}),
                     _ => json!({"tool_name": "Bash", "tool_input": {"command": command}}),
                 };
                 let d = host.handle_hook(launch.hook_key(), cli, "PreToolUse", p.to_string().as_bytes());
@@ -1054,6 +1162,7 @@ mod tests {
             (CliKind::OpenCode, "PreToolUse", json!({"tool_name": "shell", "tool_input": {"command": "X"}, "cwd": "/srv/fake"})),
             (CliKind::Pi, "PreToolUse", json!({"tool_name": "bash", "tool_input": {"command": "X"}, "cwd": "/srv/fake"})),
             (CliKind::Grok, "PreToolUse", json!({"tool_name": "run_terminal_command", "tool_input": {"command": "X"}, "cwd": "/srv/fake"})),
+            (CliKind::Antigravity, "PreToolUse", json!({"toolCall": {"name": "run_command", "args": {"CommandLine": "X"}}, "cwd": "/srv/fake"})),
         ] {
             let conv = ConversationId::native(&format!("conv-clusters-{}", cli.as_str())).unwrap();
             let secrets = host.register_launch(&conv, cli).unwrap();
@@ -1074,11 +1183,199 @@ mod tests {
             panel.decide(&held.id, partnerit_approvals::PanelDecision::Cancel).unwrap();
         }
         let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
-        assert_eq!(log.matches("\"cluster_check\":\"no_context\"").count(), 6);
+        assert_eq!(log.matches("\"cluster_check\":\"no_context\"").count(), 7);
     }
 
     /// Job-mltw: a pending result (held, still running, waiting for the user) is not an error for the model, and the
     /// audit record says pending with its code, not ok.
+    /// One launch of Antigravity CLI, with the events as it sends them.
+    struct Agy {
+        host: Arc<Host>,
+        conversation: ConversationId,
+        key: String,
+        dir: tempfile::TempDir,
+        incidents: Arc<Incidents>,
+    }
+
+    #[derive(Default)]
+    struct Incidents(std::sync::Mutex<Vec<partnerit_secrets::Incident>>);
+    impl IncidentSink for Incidents {
+        fn record(&self, i: partnerit_secrets::Incident) {
+            self.0.lock().unwrap().push(i);
+        }
+    }
+
+    impl Agy {
+        fn start() -> Agy {
+            let dir = tempfile::tempdir().unwrap();
+            let host = host(dir.path());
+            let incidents = Arc::new(Incidents::default());
+            host.set_incident_sink(incidents.clone());
+            let conversation = ConversationId::native("conv-fake-agy").unwrap();
+            let key = host.register_launch(&conversation, CliKind::Antigravity).unwrap().hook_key().to_string();
+            Agy { host, conversation, key, dir, incidents }
+        }
+
+        fn brain(&self) -> std::path::PathBuf {
+            self.dir.path().join(".gemini/antigravity-cli/brain")
+        }
+
+        /// `of`: the conversation, `main` for the one of the person.
+        fn send(&self, event: &str, of: &str, step: u64, more: Value) -> Decision {
+            let mut p = json!({"conversationId": of, "rootConversationId": "main", "stepIdx": step, "cwd": "/w", "workspacePaths": ["/w"], "artifactDirectoryPath": self.brain().join(of)});
+            p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            self.host.handle_hook_in(&self.key, CliKind::Antigravity, event, p.to_string().as_bytes(), Some(Path::new("/run/fake/launch-1")))
+        }
+
+        fn pre(&self, step: u64, tool: &str, args: Value) -> Decision {
+            self.send("PreToolUse", "main", step, json!({"toolCall": {"id": "f", "name": tool, "args": args}}))
+        }
+
+        fn post(&self, step: u64, tool: &str, args: Value, result: &str, error: &str) -> Decision {
+            self.send("PostToolUse", "main", step, json!({"toolCall": {"id": "f", "name": tool, "args": args}, "result": result, "error": error}))
+        }
+
+        fn log(&self) -> Vec<Value> {
+            let text = std::fs::read_to_string(self.dir.path().join("audit.jsonl")).unwrap();
+            text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        }
+
+        fn hooks(&self, event: &str) -> Vec<Value> {
+            self.log().into_iter().map(|r| r["data"].clone()).filter(|d| d["event"] == event).collect()
+        }
+
+        fn reached(&self) -> Vec<partnerit_audit::Reach> {
+            self.incidents.0.lock().unwrap().iter().map(|i| i.reached.model).collect()
+        }
+    }
+
+    #[test]
+    fn an_antigravity_turn_without_a_checked_prompt_is_stopped() {
+        let a = Agy::start();
+        let stop = Decision::Stop { reason: antigravity::PROMPT_NOT_CHECKED.into() };
+        assert_eq!(a.send("PreInvocation", "main", 0, json!({})), stop);
+        assert_eq!(a.send("PreInvocation", "main", 0, json!({})), stop, "each time");
+        assert_eq!(a.send("PreInvocation", "sub", 0, json!({})), Decision::Allow, "a sub-agent has no prompt event");
+        assert_eq!(a.hooks("pre_invocation").len(), 3);
+        a.host.on_initialized(&a.conversation);
+        assert!(!a.host.guard_state(&a.conversation).unwrap().guarded());
+        let prompt = json!({"hook_event_name": "UserPromptSubmit", "session_id": "main", "cwd": "/w", "prompt": "hello"});
+        assert_eq!(a.host.handle_hook(&a.key, CliKind::Antigravity, "UserPromptSubmit", prompt.to_string().as_bytes()), Decision::Allow);
+        assert!(a.host.guard_state(&a.conversation).unwrap().guarded(), "PreInvocation counts as the start of the session");
+        for step in [0, 2, 4] {
+            assert_eq!(a.send("PreInvocation", "main", step, json!({})), Decision::Allow);
+        }
+        assert_eq!(a.hooks("pre_invocation").len(), 3, "only the first allowed one is recorded");
+        assert!(matches!(a.host.handle_hook(&a.key, CliKind::Antigravity, "PreInvocation", b"no JSON"), Decision::Stop { .. }));
+    }
+
+    #[test]
+    fn antigravity_tools_are_refused_with_a_word_for_the_log() {
+        let a = Agy::start();
+        for (step, tool, args, check) in [
+            (2, "run_workflow", json!({"Script": "x"}), "workflow"),
+            (4, "invoke_subagent", json!({"TypeName": "reviewer"}), "agent_type"),
+            (6, "write_file", json!({"Path": "/w/.agents/hooks.json", "Content": "{}"}), "guard_file"),
+            (8, "read_file", json!({"Path": "/run/fake/launch-1/hook.sh"}), "launch_directory"),
+            (10, "manage_task", json!({"Action": "send_input", "TaskId": "task-1", "Input": "y\n"}), "task_input"),
+        ] {
+            assert!(matches!(a.pre(step, tool, args), Decision::Deny { .. }), "{tool}");
+            assert_eq!(a.hooks("pre_tool").last().unwrap()["tool_check"], check);
+        }
+        // What the earlier events of the launch allow.
+        a.pre(12, "define_subagent", json!({"Name": "reviewer"}));
+        assert!(matches!(a.pre(14, "invoke_subagent", json!({"TypeName": "reviewer"})), Decision::Deny { .. }), "not defined yet");
+        a.post(12, "define_subagent", json!({"Name": "reviewer"}), "", "failed");
+        assert_eq!(a.hooks("post_tool_failure").len(), 1);
+        assert!(matches!(a.pre(16, "invoke_subagent", json!({"TypeName": "reviewer"})), Decision::Deny { .. }), "the definition failed");
+        a.post(18, "define_subagent", json!({"Name": "reviewer"}), "defined", "");
+        assert_eq!(a.pre(20, "invoke_subagent", json!({"TypeName": "reviewer"})), Decision::Allow);
+        assert_eq!(a.pre(22, "run_command", json!({"CommandLine": "read x"})), Decision::Allow);
+        assert_eq!(a.pre(24, "run_command", json!({"CommandLine": "$CMD"})), Decision::Allow);
+        assert_eq!(a.pre(26, "manage_task", json!({"Action": "send_input", "TaskId": "task-22", "Input": "y\n"})), Decision::Allow);
+        assert!(matches!(a.pre(28, "manage_task", json!({"Action": "send_input", "TaskId": "task-24", "Input": "y\n"})), Decision::Deny { .. }), "not read as a whole");
+        assert!(matches!(a.pre(30, "manage_task", json!({"Action": "send_input", "TaskId": "task-22", "Input": "ssh h.example.test\n"})), Decision::Deny { .. }));
+    }
+
+    #[test]
+    fn a_sub_agent_does_not_move_the_antigravity_launch() {
+        let a = Agy::start();
+        let list = |of, cwd: &str| a.send("PreToolUse", of, 2, json!({"cwd": cwd, "toolCall": {"id": "f", "name": "run_command", "args": {"CommandLine": "ls"}}}));
+        list("main", "/w/one");
+        list("sub", "/w/copy");
+        assert_eq!(a.host.launches.directory(&a.conversation).as_deref(), Some("/w/one"));
+    }
+
+    /// `Workspace: "branch"`: both runs of a hook get the answer of the first, and an approval is used once.
+    #[tokio::test]
+    async fn an_antigravity_event_that_comes_twice_is_decided_once() {
+        let a = Agy::start();
+        let (approvals, panel) = partnerit_approvals::Approvals::new(a.host.audit.clone(), partnerit_approvals::Config::new(Arc::new(crate::PassThroughRedactor), None));
+        a.host.enable_approvals(approvals.into()).unwrap();
+        let ask = |step| a.pre(step, "run_command", json!({"CommandLine": "sudo rm -rf build"}));
+        assert!(matches!(ask(2), Decision::Deny { .. }));
+        panel.decide(&panel.pending().remove(0).id, partnerit_approvals::PanelDecision::Approve).unwrap();
+        assert_eq!((ask(4), ask(4)), (Decision::Allow, Decision::Allow));
+        assert_eq!(a.hooks("pre_tool").len(), 2, "recorded once");
+        assert!(matches!(ask(6), Decision::Deny { .. }), "another call is asked about");
+    }
+
+    /// A command that prints a secret and goes to the background: its output is hidden wherever it is read, and what the model got before is one incident.
+    #[test]
+    fn antigravity_background_output_of_a_secret_command() {
+        const PASSWORD: &str = "fake-correct-horse-battery";
+        let command = json!({"CommandLine": "kubectl get secret db -o jsonpath='{.data.password}' | base64 -d"});
+        let hidden = |d: Decision| matches!(&d, Decision::Replace { output } if !output.to_string().contains(PASSWORD));
+        let a = Agy::start();
+        let log = a.brain().join("main/.system_generated/tasks/task-2.log");
+        assert_eq!(a.pre(2, "run_command", command.clone()), Decision::Allow);
+        a.send("Stop", "main", 3, json!({}));
+        assert!(a.reached().is_empty(), "no log: it does not run in the background");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, "").unwrap();
+        // Read before the command ends.
+        assert!(hidden(a.post(4, "read_file", json!({"Path": log}), &format!("Showing lines 1-1 of 1\n{PASSWORD}"), "")));
+        assert!(hidden(a.post(6, "manage_task", json!({"Action": "status", "TaskId": "task-2"}), &format!("Task: main/task-2\nStatus: RUNNING\nLog: file://{}\nLog output:\n{PASSWORD}\n", log.display()), "")));
+        a.pre(8, "run_command", json!({"CommandLine": format!("cat {}", log.display())}));
+        assert!(hidden(a.post(8, "run_command", json!({"CommandLine": format!("cat {}", log.display())}), &format!("Command exited with code 0.\n\nCommand output:\n{PASSWORD}\n"), "")));
+        // Input and the end of the task do not make it forgotten, nor does a harmless command of a sub-agent with the same number.
+        let status = |step| a.post(step, "manage_task", json!({"Action": "status", "TaskId": "task-02"}), &format!("Task: main/task-2\nStatus: DONE\nLog: file:///x\nLog output:\n{PASSWORD}\n"), "");
+        a.pre(10, "manage_task", json!({"Action": "send_input", "TaskId": "task-2", "Input": "ls\n"}));
+        a.post(10, "manage_task", json!({"Action": "send_input", "TaskId": "task-2", "Input": "ls\n"}), "Input sent to task \"main/task-2\".", "");
+        assert!(hidden(status(12)));
+        a.post(14, "manage_task", json!({"Action": "kill", "TaskId": "task-2"}), "Task \"main/task-2\" cancelled.", "");
+        assert!(hidden(status(16)));
+        let harmless = json!({"toolCall": {"id": "f", "name": "run_command", "args": {"CommandLine": "ls"}}});
+        a.send("PreToolUse", "sub", 2, harmless.clone());
+        a.send("PostToolUse", "sub", 2, json!({"toolCall": harmless["toolCall"], "result": "Command exited with code 0.\n\nCommand output:\nx\n", "error": ""}));
+        assert!(hidden(status(18)));
+        let before = a.reached().len();
+        a.send("Stop", "sub", 9, json!({}));
+        assert_eq!(a.reached().len(), before, "the end of another conversation's turn");
+        a.send("Stop", "main", 9, json!({}));
+        a.send("Stop", "main", 11, json!({}));
+        assert_eq!(a.reached()[before..], [partnerit_audit::Reach::Unknown], "once");
+        let i = a.incidents.0.lock().unwrap().last().cloned().unwrap();
+        assert_eq!((i.route, i.excerpt_missing), (partnerit_secrets::Route::AntigravityTool, Some(partnerit_secrets::Missing::NotChecked)));
+        let d = a.post(2, "run_command", command.clone(), &format!("Duration: 12s\nCommand exited with code 0.\n\nCommand output:\n{PASSWORD}\n"), "");
+        assert!(matches!(&d, Decision::Replace { output } if output.as_str().unwrap().starts_with("Duration: 12s\nCommand exited with code 0.\n\nCommand output:\n")) && hidden(d));
+        assert_eq!(a.reached().len(), before + 1, "that was the same secret");
+
+        // Without an end: at the end of the launch. One that ended in time is no incident then.
+        let a = Agy::start();
+        a.pre(2, "run_command", command.clone());
+        a.pre(4, "run_command", command.clone());
+        a.post(4, "run_command", command, &format!("Command exited with code 0.\n\nCommand output:\n{PASSWORD}\n"), "");
+        assert_eq!(a.reached(), [partnerit_audit::Reach::No]);
+        std::fs::create_dir_all(a.brain().join("main/.system_generated/tasks")).unwrap();
+        for n in [2, 4] {
+            std::fs::write(a.brain().join(format!("main/.system_generated/tasks/task-{n}.log")), "").unwrap();
+        }
+        a.host.end_launch(&a.conversation);
+        assert_eq!(a.reached(), [partnerit_audit::Reach::No, partnerit_audit::Reach::Unknown]);
+        assert!(!std::fs::read_to_string(a.dir.path().join("audit.jsonl")).unwrap().contains(PASSWORD));
+    }
+
     #[tokio::test]
     async fn a_pending_result_is_normal_and_recorded_as_pending() {
         let dir = tempfile::tempdir().unwrap();

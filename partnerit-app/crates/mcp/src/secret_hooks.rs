@@ -14,6 +14,11 @@
 //! Grok Build (job-zbln) is handled like Claude Code, except that its results are first made plain text ([`crate::grok`]) and
 //! are replaced by a text, which reaches the model for every tool. The error text of a failed call cannot be replaced.
 //!
+//! Antigravity CLI (job-d4c0): the host first gives its events the fields used here ([`crate::antigravity::normalise`]); results are
+//! replaced by a text for every tool, except the error text of a failed call. A command that takes longer than its wait goes to the background, and
+//! the model gets what it printed so far without any hook. So a hit in the output of such a command is recorded with `unknown`, and a
+//! command that prints a secret and is still there when the turn or the launch ends is an incident of its own ([`SecretHooks::early`]).
+//!
 //! `reached.model` says what the record can stand behind: `no` only where the replacement is a shape the spike
 //! verified (Claude Code `Read` and MCP tools, Copilot CLI `view` and MCP tools, Codex CLI `Bash` and MCP tools, Pi
 //! every tool: its `tool_result` handler replaces the content of any tool, and the Pi spike saw it for `bash` and an
@@ -75,12 +80,14 @@ pub fn route(cli: CliKind) -> Route {
         CliKind::OpenCode => Route::OpenCodeTool,
         CliKind::Pi => Route::PiTool,
         CliKind::Grok => Route::GrokTool,
+        CliKind::Antigravity => Route::AntigravityTool,
     }
 }
 
 /// The file tools whose path is read (by name, all CLIs), and the input fields that carry the path. OpenCode's and
 /// Pi's `read` (and OpenCode's `grep`) take the path in `path` (OpenCode 2.5.1, `packages/core/src/tool/plugin/read.ts`,
-/// `grep.ts`); Grok Build's `read_file` takes it in `target_file`, its `grep` in `path`.
+/// `grep.ts`); Grok Build's `read_file` takes it in `target_file`, its `grep` in `path`. Antigravity
+/// CLI's `Path` arrives as `file_path` (as written) and `path` (where it leads).
 const READ_TOOLS: &[&str] = &["Read", "Grep", "NotebookRead", "view", "grep", "rg", "read", "read_file"];
 const PATH_FIELDS: &[&str] = &["file_path", "path", "notebook_path", "target_file"];
 
@@ -123,16 +130,16 @@ pub fn prompt_block(rules: &[String]) -> String {
 /// The fields that name a shell that runs on, or the file with its output, in a result or in the input of a later call: Claude
 /// Code's `Bash` (`backgroundTaskId`, `persistedOutputPath`) and `TaskOutput` (`task_id`), Copilot CLI's `bash` and `read_bash`
 /// (`shellId`), Grok Build's `BackgroundTaskStarted` (`task_id`, and the paths of [`crate::grok`]) and its waiting tool
-/// (`outputFilePath`). Only the names in `bridge::hook` and Copilot's `shellId` are confirmed by this project's payloads; the others are
+/// (`outputFilePath`), Antigravity CLI's `manage_task` (`TaskId`, also given to the results of its shell). Only the names in `bridge::hook` and Copilot's `shellId` are confirmed by this project's payloads; the others are
 /// spellings that cost nothing when they do not occur.
 const TASK_FIELDS: &[&str] = &[
-    "backgroundTaskId", "background_task_id", "taskId", "task_id", "bash_id", "shellId", "shell_id", "persistedOutputPath", "outputPath", "output_path", "outputFile", "output_file", "outputFilePath",
+    "backgroundTaskId", "background_task_id", "taskId", "task_id", "bash_id", "shellId", "shell_id", "persistedOutputPath", "outputPath", "output_path", "outputFile", "output_file", "outputFilePath", "TaskId",
 ];
 /// The fields of a result that say something about the call. They are no output, so a command's word does not hide them; the
 /// rules for text apply to them as to everything.
 const ABOUT_FIELDS: &[&str] = &[
     "type", "resultType", "filePath", "file_path", "path", "cwd", "workdir", "command", "description", "title", "name", "status", "task_type", "retrieval_status", "mimeType",
-    "returnCodeInterpretation", "sessionID", "sessionId", "session_id", "callID",
+    "returnCodeInterpretation", "sessionID", "sessionId", "session_id", "callID", "agy_before", "agy_after",
 ];
 
 /// What one conversation's checks remember.
@@ -146,11 +153,19 @@ struct Conversation {
 }
 
 impl Conversation {
+    /// The names stand for a command that prints `of` from now on.
+    fn remember(&mut self, names: Vec<String>, of: &SecretOutput) {
+        for n in names {
+            self.tasks.retain(|(t, _)| *t != n);
+            self.tasks.push((n, of.clone()));
+        }
+    }
+
     /// What the output of this call holds, when that is a secret: told by its command, or by the background shell it reads.
     fn prints(&mut self, tool: &ToolUse, input: &Value, output: &Value) -> Option<SecretOutput> {
         let mut names = Vec::new();
         task_names(input, &mut names);
-        let Some(command) = tool.command.as_deref().filter(|_| !tool.tool.starts_with("write_")) else {
+        let Some(command) = tool.command.as_deref().filter(|_| !tool.tool.starts_with("write_") && tool.tool != "manage_task") else {
             // Ending a shell prints a message, not its output.
             let ends = ["kill", "stop"].iter().any(|w| tool.tool.to_ascii_lowercase().contains(w));
             let of = self.tasks.iter().find(|(n, _)| !ends && (names.contains(n) || mentions(input, n))).map(|(_, of)| of.clone())?;
@@ -168,10 +183,7 @@ impl Conversation {
         task_names(output, &mut names);
         match &of {
             Some(of) => {
-                for n in names {
-                    self.tasks.retain(|(t, _)| *t != n);
-                    self.tasks.push((n, of.clone()));
-                }
+                self.remember(names, of);
                 Some(of.clone())
             }
             None => {
@@ -201,11 +213,15 @@ fn task_names(v: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// Whether a string of `input` contains `name` (`tail …/tasks/<id>.output`). A short name (`1`) says nothing there.
+/// Whether a string of `input` contains `name` (`tail …/tasks/<id>.output`). A short name (`1`) says nothing there, and `…/task-2` is not in
+/// `…/task-21`.
 fn mentions(input: &Value, name: &str) -> bool {
     name.len() >= 8
         && match input {
-            Value::String(s) => s.contains(name),
+            Value::String(s) => {
+                let number = name.ends_with(|c: char| c.is_ascii_digit());
+                s.match_indices(name).any(|(i, _)| !(number && s[i + name.len()..].starts_with(|c: char| c.is_ascii_digit())))
+            }
             Value::Array(a) => a.iter().any(|x| mentions(x, name)),
             Value::Object(m) => m.values().any(|x| mentions(x, name)),
             _ => false,
@@ -293,6 +309,27 @@ impl SecretHooks {
         Some(d)
     }
 
+    /// Pre-tool, after the command was let through: what it prints when that is a secret. From now on `names` (its task and the files with its output)
+    /// stand for it, because the agent can read them before the command ends.
+    pub fn started(&self, conversation: &ConversationId, tool: &ToolUse, names: Vec<String>) -> Option<SecretOutput> {
+        let of = secret_output(tool.command.as_deref()?, line_dialect(tool))?;
+        let mut map = self.contexts.lock().unwrap_or_else(|p| p.into_inner());
+        map.entry(conversation.as_str().to_string()).or_default().remember(names, &of);
+        Some(of)
+    }
+
+    /// The incident of a command in the background that prints a secret and has not ended: the model got what it printed first, and no hook saw it.
+    pub fn early(&self, who: &Who, cli: CliKind, event: &str, tool: &ToolUse, of: &SecretOutput) -> Detected {
+        let (rule, kind) = partnerit_secrets::output_rule(of);
+        let secret = CommandSecret { rule: rule.to_string(), kind: kind.to_string(), range: None, format: SecretFormat::Unknown };
+        let reached = Reached { model: Reach::Unknown, host: Reach::No, disk: Reach::Unknown };
+        let mut found = [Detected::from(Incident::from_command(&secret, None, occurrence(who, cli, event, Some("tool_output"), reached)))];
+        found[0].incident.excerpt_missing = Some(Missing::NotChecked);
+        with_tool(&mut found, &tool.tool, tool.command.as_deref().and_then(|c| Subject::new(SubjectKind::Command, c)));
+        let [d] = found;
+        d
+    }
+
     /// Post-tool (and post-tool failure): the output is scanned; on a hit it is replaced where the CLI allows it.
     pub fn post_tool(&self, conversation: &ConversationId, who: &Who, cli: CliKind, tool: &ToolUse, payload: &Value, failed: bool) -> Outcome {
         // A failed call's payload carries the error text (`error`) instead of an output.
@@ -340,6 +377,12 @@ impl SecretHooks {
             (CliKind::OpenCode, false) => (Some(red.clone()), if replacement_verified(cli, &tool.tool) { Reach::No } else { Reach::Unknown }),
             // Grok Build: a text, which it gives the model in place of any tool's result.
             (CliKind::Grok, false) => (Some(Value::String(crate::grok::rendered(&red))), Reach::No),
+            // Antigravity CLI: a text for every tool. Not known: what a command in the background gave the model before, and whether an
+            // error text beside a result is replaced with it.
+            (CliKind::Antigravity, false) => {
+                let sure = replacement_verified(cli, &tool.tool) && out.get("background").is_none() && out.get("error").is_none();
+                (Some(Value::String(crate::antigravity::rendered(&red))), if sure { Reach::No } else { Reach::Unknown })
+            }
         };
         // The CLI may keep the original in its own session files: unknown for the disk.
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
@@ -378,7 +421,7 @@ impl SecretHooks {
         i
     }
 
-    /// Prompt: Claude Code's, Codex CLI's, OpenCode's, Pi's and Grok Build's are blocked, Copilot CLI's is let through and recorded.
+    /// Prompt: Claude Code's, Codex CLI's, OpenCode's, Pi's, Grok Build's and Antigravity CLI's are blocked, Copilot CLI's is let through and recorded.
     pub fn prompt(&self, conversation: &ConversationId, who: &Who, cli: CliKind, prompt: &str) -> Outcome {
         let r = self.redact(conversation, prompt);
         if r.hits.is_empty() {
@@ -400,6 +443,8 @@ impl SecretHooks {
             CliKind::Pi => (Reach::No, true),
             // Grok Build stops a blocked prompt before any model call (its stand-in model received nothing).
             CliKind::Grok => (Reach::No, true),
+            // The same for Antigravity CLI's plugin hook, in both modes.
+            CliKind::Antigravity => (Reach::No, true),
         };
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
         let mut o = Outcome::default();
@@ -485,6 +530,8 @@ fn mcp_tool(cli: CliKind, tool: &str) -> bool {
         CliKind::OpenCode => tool.contains('_') && !opencode_builtin(tool),
         CliKind::Pi => tool.starts_with("mcp__"),
         CliKind::Grok => tool.contains("__"),
+        // `mcp_<server>_<tool>` for a tool in the model's list, else through `call_mcp_tool`.
+        CliKind::Antigravity => tool == "call_mcp_tool" || tool.starts_with("mcp_"),
     }
 }
 
@@ -513,6 +560,8 @@ fn replacement_verified(cli: CliKind, tool: &str) -> bool {
             CliKind::Pi => true,
             // Seen for its shell, its file reader, `Execute` and an MCP tool (grok 2.0.25); the text goes to the model as it is.
             CliKind::Grok => true,
+            // Seen with agy 1.6.3, also for a command that failed.
+            CliKind::Antigravity => matches!(tool, "run_command" | "read_file" | "manage_task" | "run_workflow"),
         }
 }
 
@@ -886,6 +935,63 @@ mod tests {
             let last = steps.into_iter().map(|p| h.post_tool(&conv(), &Who::default(), CliKind::Grok, &tool_use(p), p, false)).last().unwrap();
             assert!(matches!(&last.decision, Some(Decision::Replace { output }) if !output.to_string().contains(PASSWORD)), "{:?}", last.decision);
         }
+    }
+
+    fn agy(tool: &str, args: Value, result: &str, error: &str) -> Value {
+        crate::antigravity::normalise(json!({"conversationId": "c", "stepIdx": 2, "toolCall": {"id": "f", "name": tool, "args": args}, "result": result, "error": error}))
+    }
+
+    #[test]
+    fn antigravity_results_are_replaced_as_text() {
+        let t = token();
+        for (tool, args, result, error, model) in [
+            ("run_command", json!({}), format!("Command exited with code 1.\n\nCommand output:\nx {t}\r\n"), "", Reach::No),
+            ("run_command", json!({}), format!("Duration: 12s\nCommand exited with code 0.\n\nCommand output:\nx {t}\n"), "", Reach::Unknown),
+            ("run_command", json!({"IsDaemon": true}), format!("Command exited with code 0.\n\nCommand output:\nx {t}\n"), "", Reach::Unknown),
+            ("read_file", json!({"Path": "/w/x"}), format!("Showing lines 1-1 of 1\nx {t}"), "", Reach::No),
+            ("mcp_a_b", json!({}), format!("x {t}"), "", Reach::No),
+            ("call_mcp_tool", json!({}), format!("x {t}"), "", Reach::No),
+            ("mcp_a_b", json!({}), "x".into(), &t, Reach::Unknown),
+            ("grep_search", json!({}), format!("x {t}"), "", Reach::Unknown),
+        ] {
+            let p = agy(tool, args, &result, error);
+            let o = SecretHooks::default().post_tool(&conv(), &Who::default(), CliKind::Antigravity, &tool_use(&p), &p, false);
+            let Some(Decision::Replace { output }) = &o.decision else { panic!("{tool}: {:?}", o.decision) };
+            let whole = if error.is_empty() { result.clone() } else { format!("{result}\n{error}") };
+            assert_eq!(output.as_str().unwrap(), whole.replace("\r\n", "\n").replace(&t, "ghp_[REDACTED:github-token:1]"), "{tool}");
+            assert_eq!((o.incidents[0].incident.route, o.incidents[0].incident.reached.model), (Route::AntigravityTool, model), "{result}");
+        }
+        // The error text of a failed call cannot be replaced.
+        let p = agy("mcp_a_b", json!({}), "", &format!("x {t}"));
+        let o = SecretHooks::default().post_tool(&conv(), &Who::default(), CliKind::Antigravity, &tool_use(&p), &p, true);
+        assert_eq!((o.decision, o.incidents[0].incident.reached.model), (None, Reach::Yes));
+        let o = SecretHooks::default().prompt(&conv(), &Who::default(), CliKind::Antigravity, &format!("use {t}"));
+        assert!(matches!(&o.decision, Some(Decision::Block { .. })));
+        assert_eq!(o.incidents[0].incident.reached.model, Reach::No);
+    }
+
+    #[test]
+    fn antigravity_credential_reads_are_denied() {
+        let h = SecretHooks::default();
+        for (tool, args) in [
+            ("read_file", json!({"Path": "/home/u/.ssh/id_ed25519"})),
+            ("read_file", json!({"Path": "file:///home/u/.gemini/antigravity%2dcli/antigravity-oauth-token"})),
+            ("run_command", json!({"CommandLine": "cat ~/.gemini/oauth_creds.json"})),
+        ] {
+            let p = agy(tool, args, "", "");
+            let o = h.pre_tool(&Who::default(), CliKind::Antigravity, &tool_use(&p), &p);
+            assert!(matches!(o.decision, Some(Decision::Deny { .. })), "{p}");
+            assert_eq!(o.incidents[0].incident.route, Route::AntigravityTool);
+        }
+        let p = agy("read_file", json!({"Path": "/home/u/.gemini/antigravity-cli/settings.json"}), "", "");
+        assert!(h.pre_tool(&Who::default(), CliKind::Antigravity, &tool_use(&p), &p).decision.is_none());
+    }
+
+    #[test]
+    fn a_name_that_ends_in_a_number_is_not_the_start_of_another_number() {
+        assert!(mentions(&json!({"a": ["cat x/tasks/task-2.log"]}), "tasks/task-2"));
+        assert!(mentions(&json!("tasks/task-21 tasks/task-2"), "tasks/task-2"));
+        assert!(!mentions(&json!("cat x/tasks/task-21.log"), "tasks/task-2"));
     }
 
     #[test]

@@ -111,7 +111,7 @@ pub(crate) async fn cmd_secrets_cases(o: Opts) -> R<()> {
         let key = if cli == CliKind::Claude { ck.hook_key() } else { pk.hook_key() };
         let d = app.host.handle_hook(key, cli, event, payload.to_string().as_bytes());
         let (reason, output) = match &d {
-            partnerit_mcp::Decision::Deny { reason } | partnerit_mcp::Decision::Block { reason } => (json!(reason), Value::Null),
+            partnerit_mcp::Decision::Deny { reason } | partnerit_mcp::Decision::Block { reason } | partnerit_mcp::Decision::Stop { reason } => (json!(reason), Value::Null),
             partnerit_mcp::Decision::Replace { output } => (Value::Null, output.clone()),
             partnerit_mcp::Decision::AllowNoted { note } => (json!(note), Value::Null),
             partnerit_mcp::Decision::Allow => (Value::Null, Value::Null),

@@ -21,7 +21,7 @@ use crate::evidence::{Excerpt, Missing, Subject};
 /// The five paths of the plan's table "Secret leak control".
 ///
 /// Converts to the audit type with [`From`]; since work package 6.2 the audit type names the CLI too
-/// (`claude_code_tool`, `copilot_tool`, `codex_tool`, `opencode_tool`, `pi_tool`, `grok_tool`; `agent_tool` stays readable for older
+/// (`claude_code_tool`, `copilot_tool`, `codex_tool`, `opencode_tool`, `pi_tool`, `grok_tool`, `antigravity_tool`; `agent_tool` stays readable for older
 /// records).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,6 +49,9 @@ pub enum Route {
     /// A tool of Grok Build itself (`read_file`, `run_terminal_command`, ...; read refused, or result replaced through the
     /// post-tool hook).
     GrokTool,
+    /// A tool of Antigravity CLI itself (`read_file`, `run_command`, ...; read refused, or result replaced through the post-tool
+    /// hook).
+    AntigravityTool,
     /// The user's prompt.
     UserPrompt,
 }
@@ -64,6 +67,7 @@ impl From<Route> for SecretRoute {
             Route::OpenCodeTool => SecretRoute::OpenCodeTool,
             Route::PiTool => SecretRoute::PiTool,
             Route::GrokTool => SecretRoute::GrokTool,
+            Route::AntigravityTool => SecretRoute::AntigravityTool,
             Route::UserPrompt => SecretRoute::UserPrompt,
         }
     }
@@ -347,6 +351,7 @@ mod route_names {
             (Route::OpenCodeTool, "opencode_tool"),
             (Route::PiTool, "pi_tool"),
             (Route::GrokTool, "grok_tool"),
+            (Route::AntigravityTool, "antigravity_tool"),
         ] {
             assert_eq!(serde_json::to_value(route).unwrap(), name);
             assert_eq!(serde_json::to_value(SecretRoute::from(route)).unwrap(), name);

@@ -11,6 +11,7 @@
 //! after the askpass mode and before the arguments, logging, any runtime and any data directory: a bridge touches none
 //! of them, and the hook bridge's deadline starts counting there.
 
+pub mod empty;
 pub mod hook;
 pub mod mcp;
 
@@ -18,6 +19,8 @@ pub mod mcp;
 pub const MCP_SUBCOMMAND: &str = "mcp-bridge";
 /// The subcommand that runs the hook bridge.
 pub const HOOK_SUBCOMMAND: &str = "hook-bridge";
+/// The subcommand that runs an MCP server without tools ([`empty`]).
+pub const EMPTY_SUBCOMMAND: &str = "mcp-empty";
 
 /// When the first argument of this process is a bridge subcommand, runs that bridge with the rest of the arguments and
 /// exits with its code; otherwise returns at once.
@@ -26,6 +29,7 @@ pub fn run_if_bridge() {
     match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
         Some(MCP_SUBCOMMAND) => std::process::exit(mcp::run(args)),
         Some(HOOK_SUBCOMMAND) => hook::run(args),
+        Some(EMPTY_SUBCOMMAND) => std::process::exit(empty::run()),
         _ => {}
     }
 }

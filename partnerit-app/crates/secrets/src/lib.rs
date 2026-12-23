@@ -162,6 +162,7 @@ pub use evidence::{Detected, Evidence, Excerpt, Gone, Missing, Shown, Span, Subj
 pub use format::SecretFormat;
 pub use files::{credential_file, credential_file_in_command, CredentialFile};
 pub use incident::{CommandOutcome, Incident, Location, Occurrence, Origin, Route, State, StateError, Where, Who, REACH_UNKNOWN};
+pub use output::output_rule;
 pub use placeholder::documented_example;
 pub use rules::Rule;
 pub use sink::{incident_id, AuditSink, HitGroups, IncidentSink};

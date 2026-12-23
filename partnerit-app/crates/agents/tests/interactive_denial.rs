@@ -217,7 +217,7 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
                 (command, event)
             }
             // OpenCode is not in this loop: its guard plugin is tested by tests/opencode_plugin.rs.
-            CliKind::OpenCode => unreachable!("not in this test's list"),
+            CliKind::OpenCode | CliKind::Antigravity => unreachable!("not in this test's list"),
             CliKind::Pi => {
                 let ext = std::fs::read_to_string(launch.dir().join(partnerit_agents::pi::EXTENSION_FILE)).unwrap();
                 let c = partnerit_agents::pi::embedded_config(&ext).expect("the extension's configuration");
@@ -269,7 +269,7 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
                 assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny", "{v}");
                 v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default().to_string()
             }
-            CliKind::OpenCode => unreachable!("not in this test's list"),
+            CliKind::OpenCode | CliKind::Antigravity => unreachable!("not in this test's list"),
             CliKind::Pi => {
                 assert_eq!(v["decision"], "deny", "{v}");
                 v["reason"].as_str().unwrap_or_default().to_string()

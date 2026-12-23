@@ -40,6 +40,7 @@
 //!   removed afterwards; [`remove_stale_scratch_dirs`] removes what a core that ended meanwhile left.
 //!   Without a network the first takes about 6 s.
 
+use partnerit_mcp::jsonc::strip_jsonc;
 use partnerit_mcp::CliKind;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -254,12 +255,16 @@ pub fn login_command(cli: CliKind) -> &'static str {
         CliKind::Pi => "pi auth login",
         // As for Codex CLI: needs no browser on the core's computer.
         CliKind::Grok => "grok login --device-auth",
+        CliKind::Antigravity => "agy login",
     }
 }
 
 /// The executable name of a CLI.
 pub fn command_name(cli: CliKind) -> &'static str {
-    cli.as_str()
+    match cli {
+        CliKind::Antigravity => "agy",
+        _ => cli.as_str(),
+    }
 }
 
 /// The first executable file called `name` in the directories of `path`. The application does not bundle the agent
@@ -367,7 +372,7 @@ pub fn find_outside_path(cli: CliKind, home: &Path) -> Option<PathBuf> {
     let joined = std::env::join_paths(places_outside_path(home)).ok()?;
     find_program(name, Some(&joined)).or_else(|| match cli {
         CliKind::Claude => claude_native_version(home),
-        CliKind::Copilot | CliKind::Codex | CliKind::Pi | CliKind::Grok => None,
+        CliKind::Copilot | CliKind::Codex | CliKind::Pi | CliKind::Grok | CliKind::Antigravity => None,
         // OpenCode's curl installer puts it in `~/.opencode/bin`; mise's shims are another usual place.
         CliKind::OpenCode => {
             let joined = std::env::join_paths([home.join(".opencode/bin"), home.join(".local/share/mise/shims")]).ok()?;
@@ -399,6 +404,8 @@ pub fn cli_state(cli: CliKind, env: &BTreeMap<String, String>) -> CliState {
         CliKind::OpenCode => opencode_login(&program, env, home.as_deref()),
         CliKind::Pi => pi_login(&program, env, home.as_deref()),
         CliKind::Grok => grok_login(&program, env, home.as_deref()),
+        // Not asked yet: the application does not start it ([`crate::prepare`]).
+        CliKind::Antigravity => (Login::Unknown, None, None),
     };
     CliState { cli, program: Some(program), outside_path: None, login: Some(login), method, detail }
 }
@@ -542,7 +549,7 @@ fn pi_default_provider(settings: &Path) -> Result<Option<String>, String> {
     };
     let v: Value = std::str::from_utf8(&bytes)
         .ok()
-        .and_then(|t| serde_json::from_str(&crate::strip_jsonc(t)).ok())
+        .and_then(|t| serde_json::from_str(&strip_jsonc(t)).ok())
         .ok_or_else(|| format!("{} is not JSON", settings.display()))?;
     match v.get("defaultProvider").and_then(Value::as_str).filter(|p| !p.is_empty()) {
         None => Ok(None),
@@ -657,7 +664,7 @@ fn copilot_login(env: &BTreeMap<String, String>, home: Option<&Path>) -> LoginRe
 /// read.
 pub fn copilot_config_has_login(config: &[u8]) -> Option<bool> {
     let text = std::str::from_utf8(config).ok()?;
-    let v: Value = serde_json::from_str(&crate::strip_jsonc(text)).ok()?;
+    let v: Value = serde_json::from_str(&strip_jsonc(text)).ok()?;
     let o = v.as_object()?;
     let users = o.get("loggedInUsers").and_then(Value::as_array).is_some_and(|u| !u.is_empty());
     let last = o.get("lastLoggedInUser").and_then(Value::as_object).is_some_and(|u| !u.is_empty());

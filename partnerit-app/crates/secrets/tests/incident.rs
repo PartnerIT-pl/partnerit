@@ -93,6 +93,7 @@ fn routes_convert_to_the_audit_type() {
     assert_eq!(SecretRoute::from(Route::CopilotTool), SecretRoute::CopilotTool);
     assert_eq!(SecretRoute::from(Route::PiTool), SecretRoute::PiTool);
     assert_eq!(SecretRoute::from(Route::GrokTool), SecretRoute::GrokTool);
+    assert_eq!(serde_json::to_value(SecretRoute::from(Route::AntigravityTool)).unwrap(), "antigravity_tool");
     assert_eq!(SecretRoute::from(Route::OpenCodeTool), SecretRoute::OpenCodeTool);
     assert_eq!(SecretRoute::from(Route::UserPrompt), SecretRoute::UserPrompt);
 }

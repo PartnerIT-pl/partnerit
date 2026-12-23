@@ -16,8 +16,9 @@
 //! resource paths made absolute, and `mcp.json` is copied without a server named like the application's. The user's
 //! own instructions (`AGENTS.md`, `CLAUDE.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`), `trust.json` and sessions stay out.
 
-use crate::{private_dir, strip_jsonc, symlink, write_private, LaunchRequest, PreparedLaunch, HOOK_DEADLINE_MS, MCP_SERVER_NAME};
+use crate::{private_dir, symlink, write_private, LaunchRequest, PreparedLaunch, HOOK_DEADLINE_MS, MCP_SERVER_NAME};
 use partnerit_mcp::bridge::{HOOK_SUBCOMMAND, MCP_SUBCOMMAND};
+use partnerit_mcp::jsonc::strip_jsonc;
 use serde_json::{json, Value};
 use std::io;
 use std::path::{Path, PathBuf};

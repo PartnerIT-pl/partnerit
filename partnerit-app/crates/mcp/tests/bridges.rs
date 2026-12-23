@@ -161,11 +161,16 @@ const LOAD_MARGIN: Duration = Duration::from_secs(10);
 
 /// Runs the hook bridge with a payload; returns stdout, the exit code and the time it took.
 async fn hook(cli: &str, event: &str, socket: &Path, key: &Path, payload: &Value, deadline_ms: u64) -> (String, Option<i32>, Duration) {
+    hook_with(cli, &[], event, socket, key, payload, deadline_ms).await
+}
+
+async fn hook_with(cli: &str, more: &[&str], event: &str, socket: &Path, key: &Path, payload: &Value, deadline_ms: u64) -> (String, Option<i32>, Duration) {
     // The helper program is built on first use; the time is the bridge's only, so it starts after the build.
     let program = program();
     let t = Instant::now();
     let mut child = Command::new(program)
         .args(["hook-bridge", "--cli", cli, "--event", event, "--deadline-ms", &deadline_ms.to_string()])
+        .args(more)
         .arg("--socket")
         .arg(socket)
         .arg("--key-file")
@@ -1903,4 +1908,122 @@ async fn grok_decisions_through_the_bridge() {
     assert!(line(&out)["hookSpecificOutput"]["permissionDecision"] == json!("deny") && out.contains("fail-closed") && code == Some(0), "{out}");
     let (out, _, _) = hook("grok", "UserPromptSubmit", &down, &key, &json!({"prompt":"FAKE-CONTENT"}), 800).await;
     assert!(line(&out)["decision"] == json!("block") && out.contains("fail-closed"), "{out}");
+}
+
+const AGY_ALLOW: &str = r#"{"decision":"allow"}"#;
+
+/// job-d4c0: `--cli antigravity` prints exactly the lines that the launch's wrappers let through. The whole texts are compared, because a
+/// wrapper refuses everything else.
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_decisions_through_the_bridge() {
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let app = App::start(PeerCheck::default());
+    let (conv, _, key) = app.launch("conv-fake-agy", CliKind::Antigravity);
+    let s = app.socket();
+    let event = |step: u64, tool: &str, args: Value| json!({"conversationId":"c","rootConversationId":"c","stepIdx":step,"cwd":"/tmp","workspacePaths":["/tmp"],
+        "lastUserInput":"FAKE-CONTENT","toolCall":{"id":"f0","name":tool,"args":args}});
+    let shell = |step, cmd: &str| event(step, "run_command", json!({"CommandLine":cmd,"WaitMsBeforeAsync":500}));
+    let ask = async |answer: &str, name: &str, sock: &Path, p: &Value| {
+        let (out, code, _) = hook_with("antigravity", &["--answer", answer], name, sock, &key, p, 5000).await;
+        assert_eq!(code, Some(0));
+        out
+    };
+
+    // Before the prompt hook reported.
+    let stop = r#"{"injectSteps":[{"errorMessage":{"userMessage":"PartnerIT: prompts are not checked in this session"}}],"terminationBehavior":"terminate"}"#;
+    let turn = json!({"conversationId":"c","rootConversationId":"c","stepIdx":0});
+    assert_eq!(ask("ask", "PreInvocation", &s, &turn).await, stop);
+    let prompt = |text: &str| json!({"hook_event_name":"UserPromptSubmit","session_id":"c","cwd":"/tmp","prompt":text});
+    assert_eq!(ask("ask", "UserPromptSubmit", &s, &prompt("FAKE-CONTENT")).await, AGY_ALLOW);
+    assert_eq!(ask("ask", "PreInvocation", &s, &turn).await, "");
+    let out = ask("ask", "UserPromptSubmit", &s, &prompt(&format!("use {token}"))).await;
+    assert!(out.starts_with(r#"{"decision":"deny","reason":""#) && out.ends_with(r#""}"#) && !out.contains(&token[4..]), "{out}");
+    assert_eq!((ask("ask", "SessionStart", &s, &turn).await, ask("ask", "Stop", &s, &turn).await), (String::new(), String::new()));
+
+    assert_eq!(ask("ask", "PreToolUse", &s, &shell(2, "ls")).await, r#"{"decision":"ask","overwrite":{"WaitMsBeforeAsync":10000}}"#);
+    assert_eq!(ask("auto_approve", "PreToolUse", &s, &shell(4, "ls")).await, r#"{"decision":"auto_approve","overwrite":{"WaitMsBeforeAsync":10000}}"#);
+    assert_eq!(ask("auto_approve", "PreToolUse", &s, &event(6, "read_file", json!({"Path":"/tmp/x"}))).await, r#"{"decision":"auto_approve"}"#);
+    assert_eq!(ask("auto_approve", "PreToolUse", &s, &event(8, "manage_task", json!({"Action":"list"}))).await, AGY_ALLOW);
+    let out = ask("auto_approve", "PreToolUse", &s, &shell(10, "env ssh -V")).await;
+    assert!(out.starts_with(r#"{"decision":"deny","reason":""#) && out.contains("MCP tools"), "{out}");
+    // The directory with the launch's files is the one of the key file.
+    let out = ask("auto_approve", "PreToolUse", &s, &event(12, "read_file", json!({"Path":key.with_file_name("hook.sh")}))).await;
+    assert!(out.starts_with(r#"{"decision":"deny","reason":""#) && out.contains("files of this launch"), "{out}");
+
+    let result = |step, tool: &str, text: &str| {
+        let mut e = event(step, tool, json!({}));
+        (e["result"], e["error"]) = (json!(text), json!(""));
+        e
+    };
+    let out = ask("ask", "PostToolUse", &s, &result(14, "run_command", &format!("Command exited with code 0.\n\nCommand output:\n\"{token}\"\r\n"))).await;
+    assert_eq!(out, r#"{"overwriteResult":"Command exited with code 0.\u000a\u000aCommand output:\u000a\u0022ghp_[REDACTED:github-token:1]\u0022\u000a"}"#);
+    assert_eq!(ask("ask", "PostToolUse", &s, &result(16, "run_command", "FAKE-CONTENT")).await, "{}");
+    let out = ask("ask", "PostToolUse", &s, &result(18, "mcp_x_y", &oversized_text(&token, 700_000))).await;
+    assert!(out.starts_with(r#"{"overwriteResult":""#) && out.ends_with(r#""}"#) && out.contains("Output withheld by the PartnerIT application") && !out.contains(&token[4..]), "{}", &out[..200]);
+
+    let raw = std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap();
+    assert!(raw.contains("antigravity_tool") && !raw.contains("FAKE-CONTENT") && !raw.contains(&token[4..]));
+    assert_eq!(app.records().iter().filter(|r| r.conversation.as_ref() == Some(&conv) && r.event.data()["event"] == json!("pre_invocation")).count(), 2);
+
+    // Without the application, and with one that does not answer (the watchdog).
+    let stalled = fake_app(&tempfile::tempdir_in(app.dir.path()).unwrap().keep(), None).await;
+    for sock in [app.dir.path().join("absent.sock"), stalled] {
+        let run = async |name: &str, p: &Value| hook_with("antigravity", &["--answer", "auto_approve"], name, &sock, &key, p, 800).await.0;
+        for (name, p) in [("PreToolUse", shell(2, "ls")), ("UserPromptSubmit", prompt("FAKE-CONTENT"))] {
+            let out = run(name, &p).await;
+            assert!(out.starts_with(r#"{"decision":"deny","reason":""#) && out.contains("fail-closed") && out.ends_with(r#""}"#), "{name}: {out}");
+        }
+        let out = run("PreInvocation", &turn).await;
+        assert!(out.starts_with(r#"{"injectSteps":[{"errorMessage":{"userMessage":""#) && out.ends_with(r#""}}],"terminationBehavior":"terminate"}"#), "{out}");
+        assert_eq!((run("PostToolUse", &result(2, "run_command", "x")).await.as_str(), run("Stop", &turn).await.as_str()), ("{}", ""));
+    }
+
+    // `--answer` is needed here and unknown to the other CLIs: a usage error, for which the wrapper refuses.
+    for (cli, more) in [("antigravity", &[][..]), ("antigravity", &["--answer", "allow"]), ("claude", &["--answer", "ask"])] {
+        let (out, code, _) = hook_with(cli, more, "PreToolUse", &s, &key, &shell(2, "ls"), 800).await;
+        assert!(!out.contains(r#""ask""#) && !out.contains("auto_approve") && !out.contains(r#""allow""#), "{out}");
+        assert!(code != Some(0) || out.contains("deny"), "{cli} {more:?}: {code:?} {out}");
+    }
+}
+
+/// An event of Antigravity CLI without the launch's directory cannot be judged.
+#[tokio::test]
+async fn an_antigravity_event_without_its_launch_directory_is_refused() {
+    let app = App::start(PeerCheck::default());
+    let (_, _, key) = app.launch("conv-fake-agy-2", CliKind::Antigravity);
+    let key = std::fs::read_to_string(key).unwrap();
+    let payload = r#"{"toolCall":{"name":"read_file","args":{}}}"#;
+    for (dir, decision) in [(None, "deny"), (Some("relative"), "deny"), (Some("/run/fake"), "allow")] {
+        let mut stream = tokio::net::UnixStream::connect(app.socket()).await.unwrap();
+        let mut pre = json!({"v":1,"role":"hook","key":key,"cli":"antigravity","event":"PreToolUse","len":payload.len()});
+        if let Some(d) = dir {
+            pre["launch_dir"] = json!(d);
+        }
+        stream.write_all(format!("{pre}\n{payload}").as_bytes()).await.unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["decision"], decision, "{dir:?}: {line}");
+    }
+}
+
+#[tokio::test]
+async fn the_empty_mcp_server_has_no_tools() {
+    let mut child = Command::new(program()).arg("mcp-empty").stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+    let requests = [
+        json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":"a","method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"ping"}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"x"}}),
+    ];
+    let text = requests.iter().map(|r| format!("{r}\n")).collect::<String>() + "no JSON\n";
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(text.as_bytes()).await.unwrap();
+    drop(stdin);
+    let out = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output()).await.unwrap().unwrap();
+    let answers: Vec<Value> = String::from_utf8(out.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!((out.status.code(), answers.len()), (Some(0), 4));
+    assert_eq!((&answers[0]["result"]["protocolVersion"], &answers[0]["result"]["serverInfo"]["name"]), (&json!("2024-11-05"), &json!("partnerit-empty")));
+    assert_eq!((&answers[1]["id"], &answers[1]["result"]), (&json!("a"), &json!({"tools": []})));
+    assert_eq!((&answers[2]["result"], &answers[3]["error"]["code"]), (&json!({}), &json!(-32601)));
 }

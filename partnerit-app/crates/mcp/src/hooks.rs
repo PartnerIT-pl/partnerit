@@ -36,6 +36,8 @@ pub enum HookEventKind {
     PostTool,
     /// After a tool failed (`PostToolUseFailure`, `postToolUseFailure`).
     PostToolFailure,
+    /// Before each request to the model (`PreInvocation`, Antigravity CLI).
+    PreInvocation,
     /// The user submitted a prompt (`UserPromptSubmit`, `userPromptSubmitted`).
     Prompt,
     /// The session started (`SessionStart`, `sessionStart`).
@@ -62,6 +64,7 @@ impl HookEventKind {
             "PreToolUse" | "preToolUse" => Self::PreTool,
             "PostToolUse" | "postToolUse" => Self::PostTool,
             "PostToolUseFailure" | "postToolUseFailure" => Self::PostToolFailure,
+            "PreInvocation" => Self::PreInvocation,
             "UserPromptSubmit" | "userPromptSubmitted" => Self::Prompt,
             "SessionStart" | "sessionStart" => Self::SessionStart,
             "SessionEnd" | "sessionEnd" => Self::SessionEnd,
@@ -79,6 +82,7 @@ impl HookEventKind {
             Self::PreTool => "pre_tool",
             Self::PostTool => "post_tool",
             Self::PostToolFailure => "post_tool_failure",
+            Self::PreInvocation => "pre_invocation",
             Self::Prompt => "prompt",
             Self::SessionStart => "session_start",
             Self::SessionEnd => "session_end",
@@ -90,9 +94,9 @@ impl HookEventKind {
         }
     }
 
-    /// Events that must fail closed: when the application cannot decide, the call or the prompt is refused.
+    /// Events that must fail closed: when the application cannot decide, the call or the prompt is refused, or the turn stopped.
     pub fn fails_closed(self) -> bool {
-        matches!(self, Self::PreTool | Self::Prompt)
+        matches!(self, Self::PreTool | Self::Prompt | Self::PreInvocation)
     }
 }
 
@@ -124,25 +128,32 @@ pub enum Decision {
         /// The replacement output.
         output: serde_json::Value,
     },
+    /// End the agent's turn before the model is asked ([`HookEventKind::PreInvocation`]).
+    Stop {
+        /// Message for the user (English).
+        reason: String,
+    },
 }
 
 impl Decision {
-    /// `allow`, `deny`, `block` or `replace`.
+    /// `allow`, `deny`, `block`, `replace` or `stop`.
     pub fn as_str(&self) -> &'static str {
         match self {
             Decision::Allow | Decision::AllowNoted { .. } => "allow",
             Decision::Deny { .. } => "deny",
             Decision::Block { .. } => "block",
             Decision::Replace { .. } => "replace",
+            Decision::Stop { .. } => "stop",
         }
     }
 
-    /// The refusal that fits the event kind: `Block` for prompts, `Deny` for everything else.
+    /// The refusal that fits the event kind: `Block` for prompts, `Stop` before a request to the model, `Deny` for everything else.
     pub fn refuse(kind: HookEventKind, reason: impl Into<String>) -> Decision {
-        if kind == HookEventKind::Prompt {
-            Decision::Block { reason: reason.into() }
-        } else {
-            Decision::Deny { reason: reason.into() }
+        let reason = reason.into();
+        match kind {
+            HookEventKind::Prompt => Decision::Block { reason },
+            HookEventKind::PreInvocation => Decision::Stop { reason },
+            _ => Decision::Deny { reason },
         }
     }
 }
@@ -192,6 +203,9 @@ pub fn tool_use(payload: &Value) -> ToolUse {
         // Its other tool that takes a shell command: it reports each line of a script's output (guide of grok 2.0.25; the unified build
         // that was tested has no such tool). No hook sees that output, so a launch also takes the tool away where it exists.
         "monitor" => field("command"),
+        // Antigravity CLI's shell tool, and the tool that types into a command it started.
+        "run_command" => field("CommandLine"),
+        "manage_task" if field("Action").as_deref() == Some("send_input") => field("Input"),
         _ => None,
     };
     // OpenCode's plugin fills `cwd` from the shell's `workdir`; an absolute `workdir` still tells where the command
@@ -289,6 +303,12 @@ pub fn display_access(words: &[&str]) -> Option<String> {
     words[1..].iter().any(names_display).then(|| DISPLAY_PATH_LABEL.to_string())
 }
 
+/// Programs that start a second session of Antigravity CLI. agy puts `agentapi` on the `PATH` of the agent's shell; the conversation that it starts
+/// runs without the hooks of the launch. Refused in that CLI's launches only.
+pub const SECOND_SESSION_PROGRAMS: &[&str] = &["agy", "agentapi", "antigravity"];
+/// The variables with which the agent's shell reaches the running agy, refused by their names on the command line.
+pub const SECOND_SESSION_VARIABLES: &[&str] = &["ANTIGRAVITY_AGENTAPI_EXE", "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN"];
+
 /// The label prefix of a bare interactive shell or interpreter ([`interactive_program`]).
 pub const INTERACTIVE_LABEL: &str = "interactive ";
 
@@ -346,8 +366,10 @@ fn windows_interactive(name: String, args: &[&str]) -> Option<String> {
 /// A bare interactive shell or interpreter: `bash`, `sh -i`, `python3`, `node`, `irb` with no script and no code
 /// option, or with `-i`. Denied for Codex CLI launches (owner's decision 2026-12-15, Codex design open question 6):
 /// Codex's `write_stdin` tool types into a process the agent started, and no hook sees that input (design E20); with
-/// nothing interactive running there is nothing to type into. The launch also turns off Codex's terminal support
-/// (`unified_exec_tty`), which closes the process's standard input. The remaining gap: any other program that reads
+/// nothing interactive running there is nothing to type into. Denied for Antigravity CLI for the same reason: its
+/// `manage_task` types into a command it started, and that input can be checked only as a shell line. For Codex the
+/// launch also turns off Codex's terminal support (`unified_exec_tty`), which closes the process's standard input. The
+/// remaining gap: any other program that reads
 /// its standard input (a database client, a remote-access tool under another name, a script of the agent's own) is not
 /// recognised here.
 pub fn interactive_program(words: &[&str]) -> Option<String> {
@@ -404,10 +426,13 @@ pub fn interactive_program(words: &[&str]) -> Option<String> {
 }
 
 /// The message the agent sees when a command is denied (English). `programs` are the labels of the detection: names
-/// from [`GUARDED_PROGRAMS`], what [`browser_launch`] found, or an [`interactive_program`] label.
+/// from [`GUARDED_PROGRAMS`], what [`browser_launch`] found, an [`interactive_program`] label, or a name of [`SECOND_SESSION_PROGRAMS`] and
+/// [`SECOND_SESSION_VARIABLES`].
 pub fn denial_message(programs: &[String]) -> String {
     let (interactive, programs): (Vec<&String>, Vec<&String>) = programs.iter().partition(|p| p.starts_with(INTERACTIVE_LABEL));
     let (guarded, rest): (Vec<&String>, Vec<&String>) = programs.into_iter().partition(|p| GUARDED_PROGRAMS.contains(&p.as_str()));
+    let (session, rest): (Vec<&String>, Vec<&String>) =
+        rest.into_iter().partition(|p| SECOND_SESSION_PROGRAMS.contains(&p.as_str()) || SECOND_SESSION_VARIABLES.contains(&p.as_str()));
     let (display, browser): (Vec<&String>, Vec<&String>) = rest.into_iter().partition(|p| DISPLAY_PROGRAMS.contains(&p.as_str()) || p.as_str() == DISPLAY_PATH_LABEL);
     let list = |v: &[&String]| v.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ");
     let mut text = String::from("Denied by the PartnerIT application:");
@@ -416,6 +441,13 @@ pub fn denial_message(programs: &[String]) -> String {
             " this command runs {}. The agent's own shell must not run ssh, scp, sftp, sshpass, partnerit-core, bd, \
              tmux.sh or rdp.sh. Use the application's MCP tools (server `partnerit`) for remote sessions and issues instead.",
             list(&guarded)
+        ));
+    }
+    if !session.is_empty() {
+        text.push_str(&format!(
+            " {} starts or reaches a second agent session outside the PartnerIT application, where its guards do not run. Do the \
+             work in this session, or use `invoke_subagent` with `self` or `research`.",
+            list(&session)
         ));
     }
     if !display.is_empty() {
@@ -485,11 +517,22 @@ impl PreToolPolicy for ShellProgramPolicy {
         let Some(command) = &tool.command else {
             return PolicyDecision { decision: Decision::Allow, basis: Basis::NotShell };
         };
-        // Codex CLI only: its `write_stdin` could type into an interactive shell or interpreter unseen
-        // ([`interactive_program`]). The other CLIs have no tool that types into a running process.
+        // Codex CLI and Antigravity CLI: their tools could type into an interactive shell or interpreter what no check can read
+        // ([`interactive_program`]). Copilot CLI's `write_bash` types into a shell too, one line of it at a time, and each is classified.
         let codex = |w: &[&str]| guarded_command(w).or_else(|| interactive_program(w));
-        let matcher: &dyn Fn(&[&str]) -> Option<String> = if cli == CliKind::Codex { &codex } else { &guarded_command };
+        let antigravity = |w: &[&str]| program_named(w, SECOND_SESSION_PROGRAMS).or_else(|| codex(w));
+        let matcher: &dyn Fn(&[&str]) -> Option<String> = match cli {
+            CliKind::Codex => &codex,
+            CliKind::Antigravity => &antigravity,
+            _ => &guarded_command,
+        };
         let dialect = line_dialect(tool);
+        if cli == CliKind::Antigravity {
+            let named: Vec<String> = SECOND_SESSION_VARIABLES.iter().filter(|v| command.contains(**v)).map(|v| v.to_string()).collect();
+            if !named.is_empty() {
+                return PolicyDecision { decision: Decision::Deny { reason: denial_message(&named) }, basis: Basis::Runs(named) };
+            }
+        }
         match detect_in(command, dialect, matcher) {
             Detection::Runs(programs) => {
                 PolicyDecision { decision: Decision::Deny { reason: denial_message(&programs) }, basis: Basis::Runs(programs) }
@@ -602,10 +645,41 @@ mod tests {
         assert_eq!(d.basis, Basis::NotShell);
     }
 
+    fn agy_command(cmd: &str) -> Value {
+        json!({"tool_name":"run_command","tool_input":{"CommandLine":cmd,"WaitMsBeforeAsync":500},"tool_use_id":"fake0","cwd":"/w"})
+    }
+
+    /// A second session of agy runs without the hooks; only its own launches refuse it.
+    #[test]
+    fn antigravity_second_sessions_are_denied() {
+        for (cmd, label) in [
+            ("agentapi new-conversation x", "agentapi"),
+            ("agy -p x", "agy"),
+            ("cd /w && /opt/antigravity --help", "antigravity"),
+            ("agentapi.exe x", "agentapi"),
+            ("sh -c 'agentapi new-conversation x'", "agentapi"),
+            ("$ANTIGRAVITY_AGENTAPI_EXE agentapi x", "ANTIGRAVITY_AGENTAPI_EXE"),
+            ("curl -H \"x: $ANTIGRAVITY_CSRF_TOKEN\" http://h.example.test", "ANTIGRAVITY_CSRF_TOKEN"),
+            ("python3 x.py $ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_LS_ADDRESS"),
+        ] {
+            let d = decide(CliKind::Antigravity, agy_command(cmd));
+            assert_eq!(d.basis, Basis::Runs(vec![label.into()]), "{cmd}");
+            let Decision::Deny { reason } = d.decision else { panic!("{cmd}") };
+            assert!(reason.contains("second agent session") && reason.contains("`invoke_subagent`") && !reason.contains("browser"), "{reason}");
+            assert!(!matches!(decide(CliKind::Claude, claude_bash(cmd)).decision, Decision::Deny { .. }), "{cmd}");
+        }
+        for cmd in ["echo agy", "grep agentapi x.md", "ls /opt"] {
+            assert_eq!(decide(CliKind::Antigravity, agy_command(cmd)).decision, Decision::Allow, "{cmd}");
+        }
+        for cmd in ["ssh -V", "bash -c 'ssh -V'", "tmux.sh run x", "chromium"] {
+            assert!(matches!(decide(CliKind::Antigravity, agy_command(cmd)).decision, Decision::Deny { .. }), "{cmd}");
+        }
+    }
+
     /// Owner's decision 2026-12-15 (Codex design, open question 6): for Codex a bare interactive shell or interpreter is
     /// denied, so `write_stdin` has nothing to type into; with a script or a command it runs. Other CLIs are unchanged.
     #[test]
-    fn codex_bare_interactive_shells_and_interpreters_are_denied() {
+    fn codex_and_antigravity_bare_interactive_shells_and_interpreters_are_denied() {
         let deny = [
             ("bash", "bash"),
             ("sh -i", "sh"),
@@ -636,10 +710,12 @@ mod tests {
             ("cmd /q /k", "cmd"),
         ];
         for (cmd, program) in deny {
-            let d = decide(CliKind::Codex, claude_bash(cmd));
-            let Decision::Deny { reason } = &d.decision else { panic!("{cmd}: {d:?}") };
-            assert!(reason.contains("interactive shell or interpreter") && reason.contains(&format!("`{program}`")), "{cmd}: {reason}");
-            assert_eq!(d.basis, Basis::Runs(vec![format!("{INTERACTIVE_LABEL}{program}")]), "{cmd}");
+            for (cli, payload) in [(CliKind::Codex, claude_bash(cmd)), (CliKind::Antigravity, agy_command(cmd))] {
+                let d = decide(cli, payload);
+                let Decision::Deny { reason } = &d.decision else { panic!("{cmd}: {d:?}") };
+                assert!(reason.contains("interactive shell or interpreter") && reason.contains(&format!("`{program}`")), "{cmd}: {reason}");
+                assert_eq!(d.basis, Basis::Runs(vec![format!("{INTERACTIVE_LABEL}{program}")]), "{cmd}");
+            }
         }
         let allow = [
             "bash -c 'ls -la'",
@@ -668,14 +744,16 @@ mod tests {
             "echo powershell",
         ];
         for cmd in allow {
-            let d = decide(CliKind::Codex, claude_bash(cmd));
-            assert_eq!(d.decision, Decision::Allow, "{cmd}: {d:?}");
+            for (cli, payload) in [(CliKind::Codex, claude_bash(cmd)), (CliKind::Antigravity, agy_command(cmd))] {
+                let d = decide(cli, payload);
+                assert_eq!(d.decision, Decision::Allow, "{cmd}: {d:?}");
+            }
         }
         // `ssh` is still denied with its own text; a bare shell next to it adds its part.
         let d = decide(CliKind::Codex, claude_bash("bash; ssh -V"));
         let Decision::Deny { reason } = &d.decision else { panic!("{d:?}") };
         assert!(reason.contains("ssh") && reason.contains("interactive shell"), "{reason}");
-        // The other CLIs: a bare shell is not denied (no tool of theirs types into it).
+        // The other CLIs: a bare shell is not denied.
         for cli in [CliKind::Claude, CliKind::Copilot, CliKind::OpenCode, CliKind::Pi, CliKind::Grok] {
             assert_eq!(decide(cli, claude_bash("bash")).decision, Decision::Allow, "{cli}");
         }
@@ -929,6 +1007,8 @@ mod tests {
         assert_eq!(HookEventKind::from_name("userPromptSubmitted"), HookEventKind::Prompt);
         assert_eq!(HookEventKind::from_name("agentStop"), HookEventKind::Stop);
         assert_eq!(HookEventKind::from_name("whatever"), HookEventKind::Other);
+        assert_eq!(HookEventKind::from_name("PreInvocation"), HookEventKind::PreInvocation);
+        assert_eq!(Decision::refuse(HookEventKind::PreInvocation, "x"), Decision::Stop { reason: "x".into() });
         assert!(HookEventKind::Prompt.fails_closed() && !HookEventKind::PostTool.fails_closed());
     }
 }

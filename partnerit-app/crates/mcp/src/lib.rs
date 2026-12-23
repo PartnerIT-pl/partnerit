@@ -14,12 +14,13 @@
 //! - `partnerit-core hook-bridge` presents the launch's hook key with every event and prints the application's decision in the
 //!   format of the calling CLI; it fails closed by itself when the application is unreachable.
 //! - A launch is guarded when its session-start hook reported in and the MCP `initialize` arrived on a connection
-//!   that presented its token ([`GuardState`]).
+//!   that presented its token ([`GuardState`]); of Antigravity CLI also its prompt hook.
 //!
 //! MCP implementation: the official Rust SDK `rmcp` (pinned to 3.12.1) over the socket stream after the preamble.
 //! The server implements `ServerHandler` by hand (no macros), so tools come from a run-time [`Registry`] and an
 //! unknown tool or parameter name yields a tool error naming the expected one instead of a protocol error.
 
+pub mod antigravity;
 pub mod approvals;
 pub mod bridge;
 pub mod clusters;
@@ -27,6 +28,7 @@ mod grok;
 pub mod hooks;
 pub mod host;
 pub mod images;
+pub mod jsonc;
 pub mod launch;
 pub mod pending;
 pub mod placeholder;

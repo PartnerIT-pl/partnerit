@@ -32,13 +32,16 @@ pub enum CliKind {
     Pi,
     /// Grok Build (`grok`), formerly Cursor's CLI (design `agent-clis-grok.md`).
     Grok,
+    /// Antigravity CLI (`agy`, Google; design `agent-clis-antigravity.md`).
+    Antigravity,
 }
 
 impl CliKind {
     /// Every kind, in the order the page lists them (the CLIs whose state the core reads).
-    pub const ALL: [CliKind; 6] = [CliKind::Claude, CliKind::Copilot, CliKind::Codex, CliKind::OpenCode, CliKind::Pi, CliKind::Grok];
+    pub const ALL: [CliKind; 7] =
+        [CliKind::Claude, CliKind::Copilot, CliKind::Codex, CliKind::OpenCode, CliKind::Pi, CliKind::Grok, CliKind::Antigravity];
 
-    /// `claude`, `copilot`, `codex`, `opencode`, `pi` or `grok`.
+    /// `claude`, `copilot`, `codex`, `opencode`, `pi`, `grok` or `antigravity`.
     pub fn as_str(self) -> &'static str {
         match self {
             CliKind::Claude => "claude",
@@ -47,10 +50,11 @@ impl CliKind {
             CliKind::OpenCode => "opencode",
             CliKind::Pi => "pi",
             CliKind::Grok => "grok",
+            CliKind::Antigravity => "antigravity",
         }
     }
 
-    /// Parses `claude`, `copilot`, `codex`, `opencode`, `pi` or `grok`.
+    /// Parses the names of [`CliKind::as_str`].
     pub fn parse(s: &str) -> Option<CliKind> {
         match s {
             "claude" => Some(CliKind::Claude),
@@ -59,6 +63,7 @@ impl CliKind {
             "opencode" => Some(CliKind::OpenCode),
             "pi" => Some(CliKind::Pi),
             "grok" => Some(CliKind::Grok),
+            "antigravity" => Some(CliKind::Antigravity),
             _ => None,
         }
     }
@@ -95,19 +100,27 @@ impl fmt::Debug for LaunchSecrets {
 }
 
 /// Whether a launch is guarded: the session-start hook reported in with this launch's hook key, and the MCP
-/// `initialize` arrived on a connection that presented this launch's token.
+/// `initialize` arrived on a connection that presented this launch's token. Antigravity CLI has its prompt hook in a plugin, which can be
+/// missing while the other hooks run, so there that one must have reported too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GuardState {
     /// The session-start hook of this launch reached the application.
     pub session_start: bool,
     /// An MCP `initialize` arrived on the connection bound to this launch.
     pub mcp_initialized: bool,
+    /// The prompt hook reported, or the CLI has it in the same place as its other hooks ([`GuardState::of`]).
+    pub prompt_hook: bool,
 }
 
 impl GuardState {
-    /// Both checks passed.
+    /// The state of a launch of `cli` that has not reported anything.
+    pub fn of(cli: CliKind) -> GuardState {
+        GuardState { prompt_hook: cli != CliKind::Antigravity, ..GuardState::default() }
+    }
+
+    /// All checks passed.
     pub fn guarded(&self) -> bool {
-        self.session_start && self.mcp_initialized
+        self.session_start && self.mcp_initialized && self.prompt_hook
     }
 
     /// Why the launch is not guarded (empty when it is), in English.
@@ -118,6 +131,9 @@ impl GuardState {
         }
         if !self.mcp_initialized {
             v.push("the MCP server of the application was not initialised with this launch's token");
+        }
+        if !self.prompt_hook {
+            v.push("the prompt hook did not report before the agent's first model call");
         }
         v
     }
@@ -250,7 +266,7 @@ impl LaunchTable {
                 token: digest(&secrets.mcp_token),
                 key: digest(&secrets.hook_key),
                 token_used: false,
-                guard: GuardState::default(),
+                guard: GuardState::of(cli),
                 launched_recorded: false,
                 directory: None,
                 workspace,
@@ -350,6 +366,10 @@ impl LaunchTable {
         self.update(conversation, |g| g.session_start = true)
     }
 
+    pub(crate) fn mark_prompt(&self, conversation: &ConversationId) -> Option<Transition> {
+        self.update(conversation, |g| g.prompt_hook = true)
+    }
+
     pub(crate) fn mark_initialized(&self, conversation: &ConversationId) -> Option<Transition> {
         self.update(conversation, |g| g.mcp_initialized = true)
     }
@@ -415,6 +435,22 @@ mod tests {
         assert!(b.state.guarded() && b.became_guarded);
         assert!(!t.mark_initialized(&c).unwrap().became_guarded);
         assert!(t.record_unguarded(&c).is_none());
+    }
+
+    /// Its prompt hook can be missing alone, so the other two signals are not enough.
+    #[test]
+    fn antigravity_is_guarded_only_with_its_prompt_hook() {
+        let t = LaunchTable::default();
+        let c = ConversationId::native("conv-test-agy").unwrap();
+        t.register(&c, CliKind::Antigravity).unwrap();
+        t.mark_session_start(&c);
+        let a = t.mark_initialized(&c).unwrap();
+        assert!(!a.state.guarded() && !a.became_guarded);
+        assert_eq!(a.state.missing(), ["the prompt hook did not report before the agent's first model call"]);
+        assert!(t.mark_prompt(&c).unwrap().became_guarded);
+        for cli in CliKind::ALL {
+            assert_eq!((CliKind::parse(cli.as_str()), GuardState::of(cli).prompt_hook), (Some(cli), cli != CliKind::Antigravity));
+        }
     }
 
     #[test]

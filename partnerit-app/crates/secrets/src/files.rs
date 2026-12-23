@@ -118,6 +118,10 @@ pub fn credential_file(path: &str) -> Option<CredentialFile> {
     if matches!(name, "auth.json" | "mcp_credentials.json" | "auth-xai-subscription-token.json") && (parent == ".grok" || parent == "grok-home") {
         return Some(TOKEN_FILE);
     }
+    // Antigravity CLI's login where the system has no key store (job-d4c0), and the login file of `~/.gemini` that it can take over.
+    if (ends(&[".gemini", "antigravity-cli", name]) && name.starts_with("antigravity-oauth-token")) || ends(&[".gemini", "oauth_creds.json"]) {
+        return Some(TOKEN_FILE);
+    }
     // OpenCode's credential files (job-oltp) in its data directory (`~/.local/share/opencode`): `auth.json` of the
     // versions before 2.5 and `mcp-auth.json`. OpenCode 2.5 keeps its logins in `opencode.db`, next to the sessions,
     // which is not listed (a read of it is a read of the sessions as well).
@@ -214,6 +218,9 @@ mod tests {
             ("/home/u/.codex/auth.json", "file.credential.token-file"),
             ("/run/user/1000/partnerit/launch-x/codex-home/auth.json", "file.credential.token-file"),
             ("~/.grok/auth.json", "file.credential.token-file"),
+            ("/home/u/.gemini/antigravity-cli/antigravity-oauth-token", "file.credential.token-file"),
+            ("~/.gemini/antigravity-cli/antigravity-oauth-token.json", "file.credential.token-file"),
+            ("~/.gemini/oauth_creds.json", "file.credential.token-file"),
             ("/home/u/.grok/mcp_credentials.json", "file.credential.token-file"),
             ("/run/user/1000/partnerit/launch-x/grok-home/auth-xai-subscription-token.json", "file.credential.token-file"),
             ("~/.local/share/opencode/auth.json", "file.credential.token-file"),
@@ -236,6 +243,9 @@ mod tests {
             "/srv/app/auth.json",
             "/home/u/.codex/config.toml",
             "/home/u/.grok/config.toml",
+            "/home/u/.gemini/antigravity-cli/settings.json",
+            "/w/antigravity-oauth-token.md",
+            "/w/oauth_creds.json",
             "/home/u/.local/share/opencode/opencode.db",
             "",
         ] {

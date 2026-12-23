@@ -431,7 +431,7 @@ fn stream_args(cli: CliKind) -> Vec<String> {
         // integration); a second one here could make the CLI reject a repeated option. `require_stream` checks it.
         CliKind::OpenCode => Vec::new(),
         CliKind::Pi => ["--mode", "json"].map(String::from).to_vec(),
-        CliKind::Grok => ["--output-format", "stream-json"].map(String::from).to_vec(),
+        CliKind::Grok | CliKind::Antigravity => ["--output-format", "stream-json"].map(String::from).to_vec(),
     }
 }
 

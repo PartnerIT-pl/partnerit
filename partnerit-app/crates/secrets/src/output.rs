@@ -55,6 +55,12 @@ fn number(kind: SecretKind) -> u16 {
         }
 }
 
+/// The rule and the type of an incident about a value that a command prints, for an output that nobody could check.
+pub fn output_rule(of: &SecretOutput) -> (&'static str, &'static str) {
+    let r = &RULES[usize::from(u16::MAX - number(of.kind))];
+    (r.id, r.kind)
+}
+
 /// How many lines of an output are a value each.
 const LINES: usize = 8;
 

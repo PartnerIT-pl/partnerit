@@ -496,7 +496,7 @@ fn newest_seq(file: &mut File, len: u64) -> io::Result<Option<u64>> {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ConversationFacet {
     pub id: String,
-    /// `claude`, `copilot`, `codex`, `opencode`, `pi` or `grok` when a record of the conversation names the CLI.
+    /// `claude`, `copilot`, `codex`, `opencode`, `pi`, `grok` or `antigravity` when a record of the conversation names the CLI.
     pub cli: Option<String>,
     pub first: String,
     pub last: String,
@@ -628,7 +628,7 @@ impl FacetState {
     fn add(&mut self, l: FacetLine) {
         self.head_seq = self.head_seq.max(l.seq);
         *self.kinds.entry(l.kind.clone()).or_default() += 1;
-        let cli = l.data.cli.as_ref().and_then(Value::as_str).filter(|c| matches!(*c, "claude" | "copilot" | "codex" | "opencode" | "pi" | "grok"));
+        let cli = l.data.cli.as_ref().and_then(Value::as_str).filter(|c| matches!(*c, "claude" | "copilot" | "codex" | "opencode" | "pi" | "grok" | "antigravity"));
         if let Some(c) = &l.conversation {
             let refs = self.conversation_refs.entry(c.clone()).or_default();
             refs.add(l.system.as_deref(), l.host.as_deref(), None);

@@ -24,6 +24,7 @@
 //! not see the launch's environment.
 
 use crate::{private_dir, symlink, write_private, LaunchRequest, DENIED_BROWSER_PROGRAMS, DENIED_PROGRAMS, HOOK_DEADLINE_MS, MCP_SERVER_NAME};
+use partnerit_mcp::jsonc::strip_jsonc;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -118,7 +119,7 @@ pub fn project_configuration(workdir: &Path) -> ProjectConfiguration {
                     continue;
                 }
             };
-            let Ok(v) = serde_json::from_str::<Value>(&crate::strip_jsonc(&text)) else {
+            let Ok(v) = serde_json::from_str::<Value>(&strip_jsonc(&text)) else {
                 found.unread.push(file);
                 continue;
             };
@@ -394,7 +395,7 @@ pub fn bring_user_configuration(user_dir: &Path, config_dir: &Path, warnings: &m
             match std::fs::read(e.path()) {
                 Ok(bytes) => {
                     if n.starts_with("opencode.") {
-                        let parsed = std::str::from_utf8(&bytes).ok().and_then(|t| serde_json::from_str::<Value>(&crate::strip_jsonc(t)).ok());
+                        let parsed = std::str::from_utf8(&bytes).ok().and_then(|t| serde_json::from_str::<Value>(&strip_jsonc(t)).ok());
                         if let Some(m) = parsed.as_ref().and_then(|v| v.pointer("/mcp/servers")).and_then(Value::as_object) {
                             found.mcp_servers.extend(m.keys().cloned());
                         }
