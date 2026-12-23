@@ -1214,7 +1214,7 @@ esac"#,
     fn both_grok_commands_share_one_deadline() {
         let t = tempfile::tempdir().unwrap();
         let bin = t.path().join("bin");
-        script(&bin, "grok", r#"if [ "$1" = models ]; then /usr/bin/env sleep 3; echo "You are not authenticated."; else exec /usr/bin/env sleep 30; fi"#);
+        script(&bin, "grok", r#"if [ "$1" = models ]; then /bin/sleep 3; echo "You are not authenticated."; else exec /bin/sleep 30; fi"#);
         let started = Instant::now();
         let s = cli_state(CliKind::Grok, &env_of(t.path(), &bin));
         assert_eq!(s.login, Some(Login::Unknown), "{s:?}");

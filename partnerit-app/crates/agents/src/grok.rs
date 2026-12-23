@@ -566,8 +566,7 @@ pub(crate) fn prepare(launch: &mut PreparedLaunch, req: &LaunchRequest, dir: &Pa
         launch.env.insert(k.into(), v.into());
     }
 
-    let unified = check_version(&ask(&req.program, &["--version"], &launch.env, &launch.env_remove, &req.workdir)?)
-        .map_err(|why| io::Error::other(format!("the launch was refused: {why}")))?;
+    let unified = check_version(&ask(&req.program, &["--version"], &launch.env, &launch.env_remove, &req.workdir)?).map_err(unchecked)?;
 
     let config = home.join("config.toml");
     let trust = home.join("trusted_folders.toml");
