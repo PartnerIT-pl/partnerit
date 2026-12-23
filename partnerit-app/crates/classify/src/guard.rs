@@ -13,6 +13,7 @@
 //! there, and the caller records it as an incident (`partnerit_secrets::command_secret`). In the
 //! drivers the secret check also stood in front of the destructive one and hid its answer.
 
+use partnerit_patterns::ps_lex::typed_lines;
 use partnerit_patterns::{gui, posix, powershell, RuleId};
 
 use crate::cloud::cloud_risks;
@@ -89,10 +90,27 @@ pub fn tmux_driver_blocks(sub: &str, inner: &str, force: bool) -> bool {
 /// text, another pipeline stage, or a command after a single `&`
 /// (`partnerit_patterns::powershell::destructive_hit`).
 pub fn powershell_guard(text: &str, force: bool) -> Result<(), Refusal> {
+    powershell_guard_for(text, force, Reader::Any)
+}
+
+/// Who reads a PowerShell text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    /// PowerShell itself (`exec`).
+    PowerShell,
+    /// Whatever has the keyboard of the desktop: perhaps `cmd.exe`, which knows no string of several lines.
+    Any,
+}
+
+fn powershell_guard_for(text: &str, force: bool, reader: Reader) -> Result<(), Refusal> {
     if force {
         return Ok(());
     }
-    match powershell::destructive_hit(text) {
+    let hit = match reader {
+        Reader::PowerShell => powershell::exec_destructive_hit(text),
+        Reader::Any => powershell::destructive_hit(text),
+    };
+    match hit {
         Some(rule) => Err(Refusal::Destructive(rule)),
         None => Ok(()),
     }
@@ -151,16 +169,41 @@ pub fn assess_posix(command: &str, context: Context, force: bool) -> Assessment<
 }
 
 /// `assessRdp` for `exec`/`type` with the PowerShell text as an argument.
+///
+/// Deliberate difference: the text may be typed into any window, so it is also read line by line, where a here-string or
+/// another string of several lines is no string (`partnerit_patterns::ps_lex::typed_lines`). A caller that hands the text
+/// to PowerShell itself uses [`assess_powershell_exec`].
 pub fn assess_powershell(text: &str, force: bool) -> Assessment<PsRisk> {
+    assess_powershell_for(text, force, Reader::Any)
+}
+
+/// [`assess_powershell`] for a text that only PowerShell reads.
+pub fn assess_powershell_exec(text: &str, force: bool) -> Assessment<PsRisk> {
+    assess_powershell_for(text, force, Reader::PowerShell)
+}
+
+fn assess_powershell_for(text: &str, force: bool, reader: Reader) -> Assessment<PsRisk> {
     if text.is_empty() {
         return Assessment::Pass;
     }
-    if let Err(refusal) = powershell_guard(text, force) {
+    if let Err(refusal) = powershell_guard_for(text, force, reader) {
         return Assessment::Refused(refusal);
     }
-    let mut risks = ps_classify(text);
-    // Deliberate difference: the original knows no cluster or cloud command (`crate::cloud`).
-    risks.extend(cloud_risks(text, Dialect::Windows).into_iter().map(PsRisk::Cloud));
+    let classify = |text: &str| {
+        let mut risks = ps_classify(text);
+        // Deliberate difference: the original knows no cluster or cloud command (`crate::cloud`).
+        risks.extend(cloud_risks(text, Dialect::Windows).into_iter().map(PsRisk::Cloud));
+        risks
+    };
+    let mut risks = classify(text);
+    if reader == Reader::Any {
+        for risk in typed_lines(text).iter().filter(|line| *line != text).flat_map(|line| classify(line)) {
+            // Most were found above already.
+            if risks.iter().all(|known| known.kind() != risk.kind()) {
+                risks.push(risk);
+            }
+        }
+    }
     if force || !risks.is_empty() {
         Assessment::Hold { forced: force, risks }
     } else {

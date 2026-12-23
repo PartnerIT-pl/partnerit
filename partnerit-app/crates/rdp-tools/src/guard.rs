@@ -21,7 +21,7 @@
 //! The decisions themselves moved to `partnerit-desktop-tools` (`partnerit_desktop_tools::guard`) in work package 3.2, so the VNC
 //! tools use the same code; this module keeps the RDP choices (PowerShell rules only) and the RDP-only checks.
 
-use partnerit_classify::guard::{assess_powershell, Assessment, Refusal};
+use partnerit_classify::guard::{assess_powershell_exec, Assessment, Refusal};
 use partnerit_desktop_tools::guard as shared;
 use partnerit_secrets::CommandSecret;
 use serde_json::{Map, Value};
@@ -29,15 +29,25 @@ use serde_json::{Map, Value};
 pub use partnerit_desktop_tools::guard::{decide_keys, decide_label, decide_powershell, Block};
 
 /// The risks of a destructive PowerShell text as the gate measures them (the original held it only with `--force`;
-/// its risks come from the forced assessment).
+/// its risks come from the forced assessment). For `exec`: typed text is not measured.
 pub fn powershell_risks(text: &str) -> (bool, Vec<partnerit_classify::PsRisk>) {
-    match assess_powershell(text, false) {
-        Assessment::Refused(Refusal::Destructive(_)) => match assess_powershell(text, true) {
+    match assess_powershell_exec(text, false) {
+        Assessment::Refused(Refusal::Destructive(_)) => match assess_powershell_exec(text, true) {
             Assessment::Hold { forced, risks } => (forced, risks),
             _ => (true, Vec::new()),
         },
         Assessment::Hold { forced, risks } => (forced, risks),
         _ => (false, Vec::new()),
+    }
+}
+
+/// The decision about a command of `exec`, which only PowerShell reads: the lines of a here-string, for example one that is
+/// written to a file, are not commands. [`decide_powershell`] also reads them as a window would get them.
+pub fn decide_exec(text: &str) -> Option<Block> {
+    match assess_powershell_exec(text, false) {
+        Assessment::Pass => None,
+        Assessment::Refused(r) => Some(Block::NeedsApproval { rule: Some(r.rule().as_str().to_string()), risks: Vec::new() }),
+        Assessment::Hold { risks, .. } => Some(Block::NeedsApproval { rule: None, risks: risks.iter().map(|r| r.kind()).collect() }),
     }
 }
 
@@ -93,6 +103,16 @@ mod tests {
             assert_eq!(secret_in(&written(&risky)), None, "{}", written(&risky));
         }
         assert!(matches!(decide_typed(&fake_token()), Some(Block::Secret(_))), "nothing but a secret can be meant for a password field");
+        // A command nested in one with -WhatIf runs (job-bkt4), through `exec` and typed.
+        for decide in [decide_exec, decide_typed] {
+            assert!(matches!(decide("Get-Item (Stop-Service partnerit-demo) -WhatIf"), Some(Block::NeedsApproval { rule: Some(_), .. })));
+            assert_eq!(decide("Stop-Service (Get-Item partnerit-demo) -WhatIf"), None);
+        }
+        // A text of several lines: PowerShell writes it to a file, another window would run its lines.
+        for text in ["@'\nit's\nrd build -Recurse\n'@ | Set-Content fake.ps1", "Set-Content fake.ps1 @'\nkubectl delete ns fake\n'@"] {
+            assert_eq!(decide_exec(text), None, "{text}");
+            assert!(decide_typed(text).is_some(), "{text}");
+        }
         // The allow list: -WhatIf.
         assert_eq!(decide_powershell("Stop-Service partnerit-demo -WhatIf"), None);
     }

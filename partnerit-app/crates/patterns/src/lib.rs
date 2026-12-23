@@ -379,7 +379,7 @@ pub mod posix {
 /// PowerShell text sent to a remote desktop (`rdp.sh exec|type`).
 pub mod powershell {
     use super::*;
-    use crate::ps_lex::{comment_at, continuation_at, is_space, is_typographic_quote, literal_at, plain_dashes};
+    use crate::ps_lex::{comment_at, continuation_at, groups, is_space, is_typographic_quote, literal_at, plain_dashes, typed_lines};
 
     /// What a destructive expression is about (the `kind` of `RDP_DESTRUCTIVE` in blast-radius).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -721,8 +721,18 @@ pub mod powershell {
 
     /// A text that a command hands to another interpreter: `cmd /c <text>` (also `/k`, after other
     /// switches) and `powershell`/`pwsh` `-Command <text>` (also `-c` and other abbreviations).
-    /// One pair of quotes around the whole text is removed.
-    fn inner_text(canonical: &str) -> Option<String> {
+    /// One pair of quotes around the whole text is removed. A text of several words comes a second time without its quotes:
+    /// PowerShell takes them off the words before it starts the program, which joins the words again (`';'` separates
+    /// two commands there).
+    fn inner_texts(canonical: &str) -> Vec<String> {
+        inner_text(canonical).map_or(Vec::new(), |(text, whole)| {
+            let bare = text.replace(['\'', '"'], "");
+            if whole || bare == text { vec![text] } else { vec![text, bare] }
+        })
+    }
+
+    /// The text, and whether it was one quoted word.
+    fn inner_text(canonical: &str) -> Option<(String, bool)> {
         let (cmd, mut rest) = split_word(canonical.trim_start_matches("| "));
         let cmd = cmd.to_ascii_lowercase();
         loop {
@@ -751,7 +761,7 @@ pub mod powershell {
                     None => rest.trim_matches(is_space).to_string(),
                 };
                 // `cmd.exe` takes no typographic character for a quote, so none may hide a command there.
-                return Some(if cmd == "cmd" { inner.replace(is_typographic_quote, "?") } else { inner });
+                return Some((if cmd == "cmd" { inner.replace(is_typographic_quote, "?") } else { inner }, unquoted.is_some()));
             }
         }
     }
@@ -780,34 +790,64 @@ pub mod powershell {
     /// - the forms of the port's own expressions (`data/port-patterns.tsv`: `spsv`,
     ///   `-StartupType:Disabled`, `rd /s`, …).
     ///
+    /// `-WhatIf` does not release a command nested in its command either (`Get-Item (Stop-Service x) -WhatIf`): once a command
+    /// is released, what stands in the parentheses of the text ([`groups`]) is checked as commands of its own.
+    ///
+    /// The text may be typed into a window that is not PowerShell's, so its lines are also checked one by one
+    /// ([`typed_lines`]). For a text that only PowerShell reads there is [`exec_destructive_hit`].
+    ///
     /// A command after a `|` is checked with the `|` in front, so a removal fed by a pipe is still
     /// one. Each command is checked with the driver's removal check and expressions, then the
     /// port's.
     pub fn destructive_hit(text: &str) -> Option<RuleId> {
+        exec_destructive_hit(text).or_else(|| typed_lines(text).iter().filter(|line| *line != text).find_map(|line| commands_hit(line, 0)))
+    }
+
+    /// [`destructive_hit`] for a text that is handed to PowerShell itself: the lines of a string are text there.
+    pub fn exec_destructive_hit(text: &str) -> Option<RuleId> {
         if !is_allowed_exception(text) {
             if let Some(rule) = driver_destructive_hit(text) {
                 return Some(rule);
             }
         }
-        // A typographic quote is a quote for PowerShell only. The text may reach `cmd.exe` (typed into its window), where
-        // a command between two of them runs, so it is also checked with them as ordinary characters.
+        // A typographic quote is a quote for PowerShell only; what it runs may hand the text to `cmd.exe`, where a command
+        // between two of them runs, so it is also checked with them as ordinary characters.
         commands_hit(text, 0).or_else(|| text.contains(is_typographic_quote).then(|| commands_hit(&text.replace(is_typographic_quote, "?"), 0)).flatten())
     }
 
+    /// The commands of a text and, when the allow list released one, those nested in it.
     fn commands_hit(text: &str, nesting: usize) -> Option<RuleId> {
+        let mut released = false;
+        if let Some(rule) = flat_hit(text, nesting, Some(&mut released)) {
+            return Some(rule);
+        }
+        if !released {
+            return None;
+        }
+        match groups(text) {
+            Some(nested) => nested.iter().find_map(|group| flat_hit(group, nesting, Some(&mut released))),
+            // Too much to read: nothing is released.
+            None => flat_hit(text, nesting, None),
+        }
+    }
+
+    /// Every command of a text on its own. `released` is set when the allow list lets one pass; without it, it lets none.
+    fn flat_hit(text: &str, nesting: usize, mut released: Option<&mut bool>) -> Option<RuleId> {
         for command in commands(text) {
-            if is_allowed_exception(&command.bare) {
-                continue;
-            }
             let canon = canonical(&command);
-            // PowerShell takes other dashes for `-` too. Only here: the allow list above wants the plain one.
-            let dashed = plain_dashes(&canon);
-            if let Some(rule) = driver_destructive_hit(&dashed).or_else(|| addition_hit(&dashed)) {
-                return Some(rule);
+            if let Some(released) = released.as_deref_mut().filter(|_| is_allowed_exception(&command.bare)) {
+                *released = true;
+            } else {
+                // PowerShell takes other dashes for `-` too. Only here: the allow list above wants the plain one.
+                let dashed = plain_dashes(&canon);
+                if let Some(rule) = driver_destructive_hit(&dashed).or_else(|| addition_hit(&dashed)) {
+                    return Some(rule);
+                }
             }
-            // Text for another interpreter, checked as its own commands (a bounded depth).
+            // Text for another interpreter, checked as its own commands (a bounded depth), also when a word of it looked
+            // like a parameter of this command and released it.
             if nesting < 4 {
-                if let Some(rule) = inner_text(&canon).and_then(|inner| commands_hit(&inner, nesting + 1)) {
+                if let Some(rule) = inner_texts(&canon).iter().find_map(|inner| commands_hit(inner, nesting + 1)) {
                     return Some(rule);
                 }
             }

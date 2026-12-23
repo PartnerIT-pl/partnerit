@@ -141,6 +141,7 @@ fn what_if_releases_only_its_own_command() {
     }
     for line in [
         "Get-Item (Stop-Service x) -WhatIf",
+        "powershell -Command Get-Date -WhatIf `; Stop-Service x",
         "Get-Item \"$(Stop-Service x)\" -WhatIf",
         "Stop-Service (Get-Item y) -WhatIf; $r = Stop-Service z",
         "Stop-Service (Stop-Service y -PassThru) -WhatIf",

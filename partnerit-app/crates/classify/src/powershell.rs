@@ -4,7 +4,7 @@
 //! evaluate anything.
 
 use partnerit_patterns::powershell::{destructive_pattern_any, DestructiveKind};
-use partnerit_patterns::ps_lex::{comment_at, continuation_at, is_dash, is_space, literal_at, plain_dashes};
+use partnerit_patterns::ps_lex::{comment_at, continuation_at, groups, is_dash, is_space, literal_at, plain_dashes};
 use partnerit_patterns::RuleId;
 
 use crate::cloud::CloudRisk;
@@ -445,10 +445,31 @@ pub(crate) fn ps_units(text: &str) -> Vec<(Stage, bool, Option<Stage>)> {
 /// `shutdown … /a`; here only the stage that carries it as its own parameter is skipped
 /// ([`stage_is_exempt`]), and a stage is cut at a background `&` ([`split_background`]), so the
 /// classifier finds the risks the port's guard refuses (`… -Recurse -Force | Out-Null -WhatIf`).
+///
+/// Deliberate difference: a command in the parentheses of another one is also classified on its own
+/// ([`partnerit_patterns::ps_lex::groups`]). A `-WhatIf` of the outer one does not release it, and a removal there
+/// is found although `(` stands at its name.
 pub fn ps_classify(text: &str) -> Vec<PsRisk> {
+    let Some(nested) = groups(text) else {
+        // Too much to read: nothing is released.
+        return classify_flat(text, false);
+    };
+    let mut risks = classify_flat(text, true);
+    for risk in nested.iter().flat_map(|group| classify_flat(group, true)) {
+        // The outer command, or an inner one, already shows it.
+        let words = stage_text(risk.stage());
+        if !risks.iter().map(|known| stage_text(known.stage())).any(|known| known.contains(&words) || words.contains(&known)) {
+            risks.push(risk);
+        }
+    }
+    risks
+}
+
+/// [`ps_classify`] without the nested commands.
+fn classify_flat(text: &str, release: bool) -> Vec<PsRisk> {
     let mut risks = Vec::new();
     for (stage, piped, left) in ps_units(text) {
-        if stage_is_exempt(&stage) {
+        if release && stage_is_exempt(&stage) {
             continue;
         }
         let stage = &stage;

@@ -173,6 +173,116 @@ pub fn for_both_readings(text: &str) -> String {
     out
 }
 
+/// The most characters [`groups`] returns together.
+const MAX_GROUPS: usize = 1 << 20;
+
+/// The contents of every `( )`, `$( )` and `@( )` of a text at any depth, also of a `$( )` inside a double-quoted string:
+/// commands that PowerShell runs before the command they stand in, whatever parameters that one has. The inner ones come
+/// first. One without its end reaches to the end of the text. `None` when they are too long together to be read.
+pub fn groups(text: &str) -> Option<Vec<String>> {
+    let t: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut size = 0;
+    // Where a scan starts: the text, and each `$(` of a string, whose end is found with the quotes inside it read (the
+    // string itself ends for `literal_at` at the first of them).
+    let mut starts = vec![0];
+    let mut seen = std::collections::HashSet::new();
+    let mut next = 0;
+    while let Some(&start) = starts.get(next) {
+        let mut open: Vec<usize> = if next == 0 { Vec::new() } else { vec![start] };
+        next += 1;
+        // Each scan reads up to the whole text.
+        size += t.len() / 16;
+        let mut in_word = false;
+        let mut i = start;
+        while i < t.len() {
+            if let Some(string) = literal_at(&t, i) {
+                let mut k = i;
+                while string.double && k + 1 < string.end {
+                    match (t[k], t[k + 1]) {
+                        ('`', _) => k += 1,
+                        ('$', '(') if seen.insert(k + 2) => starts.push(k + 2),
+                        _ => {}
+                    }
+                    k += 1;
+                }
+                (i, in_word) = (string.end, true);
+                continue;
+            }
+            if let Some(end) = continuation_at(&t, i).or_else(|| comment_at(&t, i, in_word)) {
+                (i, in_word) = (end, false);
+                continue;
+            }
+            match t[i] {
+                '`' => (i, in_word) = (i + 1, true),
+                '(' => {
+                    open.push(i + 1);
+                    in_word = false;
+                }
+                ')' => {
+                    in_word = false;
+                    if let Some(from) = open.pop() {
+                        size += i - from;
+                        if size > MAX_GROUPS {
+                            return None;
+                        }
+                        out.push(t[from..i].iter().collect());
+                        if open.is_empty() && next > 1 {
+                            break;
+                        }
+                    }
+                }
+                c => in_word = !(is_space(c) || matches!(c, ';' | ',' | '{' | '}' | '|' | '&')),
+            }
+            i += 1;
+        }
+        if i >= t.len() {
+            for from in open.into_iter().rev() {
+                size += t.len() - from.min(t.len());
+                if size > MAX_GROUPS {
+                    return None;
+                }
+                out.push(t[from.min(t.len())..].iter().collect());
+            }
+        }
+        if size > MAX_GROUPS {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// The lines of `text` as a program gets them that knows neither PowerShell's here-strings nor its other strings of several
+/// lines (`cmd.exe`, when the text is typed into its window): each is a command line of its own. Typographic quotes, and a `'`
+/// without a second one on its line, are ordinary characters (`?`). A line that PowerShell continues stays one, so that a
+/// `-WhatIf` on the next line counts.
+pub fn typed_lines(text: &str) -> Vec<String> {
+    let t: Vec<char> = text.chars().collect();
+    let mut lines = vec![String::new()];
+    let mut i = 0;
+    while i < t.len() {
+        let line = lines.last_mut().expect("never empty");
+        if let Some(end) = continuation_at(&t, i) {
+            line.push(' ');
+            i = end;
+            continue;
+        }
+        match t[i] {
+            c if is_newline(c) => lines.push(String::new()),
+            c if is_typographic_quote(c) => line.push('?'),
+            c => line.push(c),
+        }
+        i += 1;
+    }
+    lines.retain(|l| !l.trim_matches(is_space).is_empty());
+    for line in &mut lines {
+        if line.matches('\'').count() % 2 == 1 {
+            *line = line.replace('\'', "?");
+        }
+    }
+    lines
+}
+
 /// `text` as one single-quoted PowerShell string that holds exactly this text, or `None` when that is not certain.
 ///
 /// The only way a value of the agent's command gets into a script that the application runs. A quote is doubled; a value with a
@@ -235,6 +345,28 @@ mod tests {
         assert_eq!(end("<# a", false), None);
         assert_eq!(end("# a", true), None);
         assert_eq!(for_both_readings("a `\n b <# it's #> `' @'\nx'y\n'@ 'c`' # d"), "a   b   `' 'x''y' 'c`' # d");
+    }
+
+    #[test]
+    fn nested_commands() {
+        let of = |t: &str| groups(t).unwrap();
+        assert_eq!(of("a (b (c) d) e"), ["c", "b (c) d"]);
+        assert_eq!(of("a $(b) @(c)"), ["b", "c"]);
+        assert_eq!(of("a \"x $(b \"y)\" (c)) z\""), ["c", "b \"y)\" (c)"]);
+        assert_eq!(of("a @\"\n$(b)\n\"@"), ["b"]);
+        assert_eq!(of("a '(b)' \"(c)\" \"`$(d)\" `(e <# (f) #> # (g)"), Vec::<String>::new());
+        assert_eq!(of("a (b"), ["b"]);
+        assert_eq!(of("a ) ("), [""]);
+        // The strings of a string that never ends: a bounded amount of work.
+        assert_eq!(groups(&"\"$(".repeat(100_000)), None);
+        assert_eq!(groups(&"(".repeat(100_000)), None);
+        assert_eq!(of(&"(a) ".repeat(10_000)).len(), 10_000);
+    }
+
+    #[test]
+    fn lines_as_a_window_gets_them() {
+        assert_eq!(typed_lines("@'\nit's x\r\n'y' `\n z\u{201D}\n'@"), ["@?", "it?s x", "'y'   z?", "?@"]);
+        assert_eq!(typed_lines("a 'b'"), ["a 'b'"]);
     }
 
     #[test]

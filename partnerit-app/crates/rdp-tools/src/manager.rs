@@ -1652,7 +1652,7 @@ impl RdpManager {
         let t = self.lease(s, who, tmo + Duration::from_secs(30))?;
         self.connected(s)?;
         self.not_paused(s)?;
-        let block = guard::decide_powershell(command);
+        let block = guard::decide_exec(command);
         // The lock before the gate (job-jxay, see `action_for_gate`); the worker's state is then read under it, which
         // is a read of its heartbeat file.
         let g = self.action_for_gate(s, &block, approval).await?;
@@ -1736,7 +1736,7 @@ impl RdpManager {
         self.connected(&s)?;
         self.not_paused(&s)?;
         // These commands are the application's own: one with a secret is a defect, not an agent's choice.
-        if let Some(block) = guard::secret_in(command).map(|c| Block::Secret(c.rule)).or_else(|| guard::decide_powershell(command)) {
+        if let Some(block) = guard::secret_in(command).map(|c| Block::Secret(c.rule)).or_else(|| guard::decide_exec(command)) {
             let why = match &block {
                 Block::Secret(rule) => format!("it looks like it holds a secret (rule {rule})"),
                 Block::NeedsApproval { rule: Some(rule), .. } => format!("the guard would hold it for approval (rule {rule})"),

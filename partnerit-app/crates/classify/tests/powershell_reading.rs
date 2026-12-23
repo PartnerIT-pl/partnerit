@@ -1,7 +1,7 @@
 //! The guard (`partnerit_patterns::powershell`) and the classifier read quotes, comments and line ends as PowerShell
 //! does (job-etec, job-a3kx), on what they hold and on ordinary commands.
 
-use partnerit_classify::guard::{assess_powershell, Assessment, Refusal};
+use partnerit_classify::guard::{assess_powershell, assess_powershell_exec, Assessment, Refusal};
 use partnerit_classify::powershell::{ps_classify, ps_scan, ps_statements, PsRisk, PsToken};
 
 fn kinds(text: &str) -> Vec<String> {
@@ -75,7 +75,7 @@ fn here_strings_escapes_and_continued_lines() {
     assert!(held(text));
     // Its lines are text.
     for text in ["git commit -m @'\nGuards: don't pass\nRemove-Item .\\x -Recurse; Get-Date\n'@", "$m = @\"\nit's\r\nRemove-Item .\\x -Recurse\r\n\"@\r\ngit commit -m $m"] {
-        assert_eq!(assess_powershell(&format!("{text}; Get-Date"), true), Assessment::Hold { forced: true, risks: vec![] }, "{text}");
+        assert_eq!(assess_powershell_exec(&format!("{text}; Get-Date"), true), Assessment::Hold { forced: true, risks: vec![] }, "{text}");
     }
     let w = words("git commit -m @'\na 'b'\nc\n'@ -q");
     assert_eq!(w[3], ("a 'b'\nc".into(), "'"));
