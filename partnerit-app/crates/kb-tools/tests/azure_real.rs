@@ -46,7 +46,7 @@ async fn the_real_az_flow_reads_one_subscription_and_only_that_one() {
     assert!(azure.iter().any(|p| p.profile == sub), "the subscription is not among the listed ones");
 
     // Link it with a system's part of it, as an agent does.
-    w.systems.create_system("Billing", "billing", None, "person").unwrap();
+    w.systems.create_system("Billing", "billing", &[], "person").unwrap();
     let a = w.ok("kb_add_cloud_account", json!({"provider": "azure", "profile": sub, "system": "billing", "regions": ["polandcentral"], "resource_groups": ["partnerit-test-rg"], "tags": {"system": "billing-test"}, "how": "the real-az test"})).await;
     assert_eq!(a["profiles"][0]["state"], "ok", "{a}");
     let account = a["account"].as_str().unwrap().to_string();
@@ -96,7 +96,7 @@ async fn the_real_aks_cluster_is_collected_scoped_and_linked_to_its_context() {
     let ClusterAddition::Created(aks) = w.systems.add_cluster(&ClusterEvidence::new(&server, Some("00000000-0000-4000-8000-0000000fa4e3"), None).unwrap(), "aks", None, None).unwrap() else { panic!("not created") };
 
     w.layer.discover_profiles(partnerit_kb_tools::Asker::Core).await;
-    w.systems.create_system("Billing", "billing", None, "person").unwrap();
+    w.systems.create_system("Billing", "billing", &[], "person").unwrap();
     let a = w.ok("kb_add_cloud_account", json!({"provider": "azure", "profile": sub, "system": "billing", "regions": [loc], "resource_groups": [group], "tags": {"system": "billing-test"}, "how": "the real-az test"})).await;
     assert_eq!(a["profiles"][0]["state"], "ok", "{a}");
     let account = a["account"].as_str().unwrap().to_string();
@@ -118,7 +118,7 @@ async fn the_real_aks_cluster_is_collected_scoped_and_linked_to_its_context() {
     eprintln!("aks facts: {}", facts.keys().filter(|k| k.starts_with(&key)).map(|k| k.rsplit('.').next().unwrap().to_string()).collect::<Vec<_>>().join(","));
 
     // The scope narrows what a system sees: another tag value has none of it.
-    let other = w.systems.create_system("Other", "other", None, "person").unwrap();
+    let other = w.systems.create_system("Other", "other", &[], "person").unwrap();
     w.systems.place(&account, &other.id, &PlacementScope { regions: vec![loc.clone()], tags: [("system".to_string(), "no-such-system".to_string())].into(), ..Default::default() }).unwrap();
     let shown = w.ok("kb_system", json!({"system": "other"})).await.to_string();
     assert!(!shown.contains(&name), "a system with another tag sees the cluster");

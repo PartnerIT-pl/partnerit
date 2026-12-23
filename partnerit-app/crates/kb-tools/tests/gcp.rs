@@ -293,7 +293,7 @@ async fn a_collection_reads_clusters_and_the_instances_of_a_system() {
     assert_eq!((of.record, of.service, of.cluster), (a.id.clone(), "gke", "prod-gke".to_string()));
 
     // A system with a region and a label: its part is read, and nothing of the others.
-    let shop = w.systems.create_system("Web shop", "shop", None, "person").unwrap();
+    let shop = w.systems.create_system("Web shop", "shop", &[], "person").unwrap();
     let scope = PlacementScope { regions: vec!["europe-west1".into()], tags: [("project".to_string(), "shop-example".to_string())].into(), ..Default::default() };
     w.systems.place(&a.id, &shop.id, &scope).unwrap();
     commands(&w);
@@ -340,8 +340,8 @@ async fn an_agent_links_a_project_places_a_system_and_reads_it() {
     let text = w.layer.start_text(&Default::default()).unwrap();
     assert!(text.contains("3 Google Cloud projects are not linked") && text.contains("`provider` gcp") && text.contains("--project"), "{text}");
 
-    w.systems.create_system("Web shop", "shop", None, "person").unwrap();
-    w.systems.create_system("Other", "other", None, "person").unwrap();
+    w.systems.create_system("Web shop", "shop", &[], "person").unwrap();
+    w.systems.create_system("Other", "other", &[], "person").unwrap();
     let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
     for (args, code) in [
         (json!({"provider": "gcp", "profile": SHOP, "system": "shop", "how": "x"}), "scope_required"),
@@ -398,7 +398,7 @@ async fn an_agent_links_a_project_places_a_system_and_reads_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_expired_login_is_a_sentence_for_the_person_and_a_held_gcloud_command_names_its_project() {
     let w = gcp_world().await;
-    w.systems.create_system("Web shop", "shop", None, "person").unwrap();
+    w.systems.create_system("Web shop", "shop", &[], "person").unwrap();
     w.ok("kb_add_cloud_account", json!({"provider": "gcp", "profile": SHOP, "system": "shop", "regions": ["europe-west1"], "how": "x"})).await;
     commands(&w);
     fails(&w, SHOP, "expired");

@@ -302,7 +302,7 @@ async fn a_collection_reads_groups_clusters_and_the_resources_of_a_system() {
     assert_eq!((of.record, of.service, of.cluster), (a.id.clone(), "aks", "prod-aks".to_string()));
 
     // A system with a location, a resource group and a tag: its part is read, and nothing of the others.
-    let shop = w.systems.create_system("Web shop", "shop", None, "person").unwrap();
+    let shop = w.systems.create_system("Web shop", "shop", &[], "person").unwrap();
     let scope = PlacementScope { regions: vec!["westeurope".into()], tags: [("Project".to_string(), "shop-example".to_string()), ("azure/resource-group".to_string(), "rg-shop-prod".to_string())].into(), ..Default::default() };
     w.systems.place(&a.id, &shop.id, &scope).unwrap();
     commands(&w);
@@ -348,8 +348,8 @@ async fn an_agent_links_a_subscription_places_a_system_and_reads_it() {
     let text = w.layer.start_text(&Default::default()).unwrap();
     assert!(text.contains("3 Azure subscriptions are not linked") && text.contains("`provider` azure") && text.contains("--subscription"), "{text}");
 
-    w.systems.create_system("Web shop", "shop", None, "person").unwrap();
-    w.systems.create_system("Other", "other", None, "person").unwrap();
+    w.systems.create_system("Web shop", "shop", &[], "person").unwrap();
+    w.systems.create_system("Other", "other", &[], "person").unwrap();
     let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
     for (args, code) in [
         (json!({"provider": "azure", "profile": SHOP, "system": "shop", "how": "x"}), "scope_required"),
@@ -408,7 +408,7 @@ async fn an_agent_links_a_subscription_places_a_system_and_reads_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_expired_login_is_a_sentence_for_the_person_and_a_held_az_command_names_its_account() {
     let w = azure_world().await;
-    w.systems.create_system("Web shop", "shop", None, "person").unwrap();
+    w.systems.create_system("Web shop", "shop", &[], "person").unwrap();
     w.ok("kb_add_cloud_account", json!({"provider": "azure", "profile": SHOP, "system": "shop", "regions": ["westeurope"], "how": "x"})).await;
     commands(&w);
     fails(&w, SHOP, "expired");
@@ -482,7 +482,7 @@ async fn the_captured_outputs_of_a_real_az_run_the_whole_flow() {
     commands(&w);
 
     // Link with a part of the subscription, read it, and the cluster is linked to the registered one with the same address.
-    w.systems.create_system("Billing", "billing", None, "person").unwrap();
+    w.systems.create_system("Billing", "billing", &[], "person").unwrap();
     let ClusterAddition::Created(aks) = w.systems.add_cluster(&ClusterEvidence::new(&format!("https://{fqdn}:443"), Some("00000000-0000-4000-8000-0000000fa4e4"), None).unwrap(), "aks", None, None).unwrap() else { panic!("not created") };
     let a = w.ok("kb_add_cloud_account", json!({"provider": "azure", "profile": sub, "system": "billing", "regions": [location, group_location], "resource_groups": [group], "tags": {"system": "billing-test"}, "how": "the fixtures"})).await;
     assert_eq!(a["profiles"][0]["state"], "ok", "{a}");
