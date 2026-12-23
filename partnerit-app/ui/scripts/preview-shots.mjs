@@ -3163,6 +3163,32 @@ async function keyChecks(mode, extra) {
     await key('Escape')
     ok((await active()) === 'display-canvas', 'Escape goes back to the programs', await active())
     await key('F6', CTRL)
+    // Held, Ctrl+F6 and Escape move once, and no repeat reaches the programs, also with Ctrl let go first (job-2d9w).
+    const input = () => n('display_view_input')
+    const down = (name, code, autoRepeat, modifiers) => page('Input.dispatchKeyEvent', { type: 'rawKeyDown', modifiers, windowsVirtualKeyCode: code, key: name, code: name, autoRepeat })
+    const holds = async (name, code, mods, to, what) => {
+      await down(name, code, false, mods)
+      await sleep(150)
+      const before = await input()
+      const seen = [await active()]
+      for (const m of [mods, mods, 0]) {
+        await down(name, code, true, m)
+        await sleep(100)
+        seen.push(await active())
+      }
+      ok(seen.every((x) => x === to) && (await input()) === before, what, `${seen.join()}, ${before} -> ${await input()} inputs`)
+      await page('Input.dispatchKeyEvent', { type: 'keyUp', modifiers: 0, windowsVirtualKeyCode: code, key: name, code: name })
+      await sleep(100)
+    }
+    await holds('F6', 117, CTRL, 'display-to-tab', 'Ctrl+F6 held in the separate window goes to the bar once')
+    await holds('F6', 117, CTRL, 'display-canvas', 'held again, it goes back to the programs once and sends them nothing')
+    await key('F6', CTRL)
+    await holds('Escape', 27, 0, 'display-canvas', 'Escape held on the bar goes back once and is not sent to the programs')
+    const typed = await input()
+    await down('F6', 117, false, 0)
+    await down('F6', 117, true, 0)
+    await sleep(150)
+    ok((await input()) >= typed + 2, 'a held key of the programs still repeats there', `${typed} -> ${await input()} inputs`)
     await key('Enter')
     await sleep(200)
     const back = JSON.parse(await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'display_move').map((c) => c.args))`))

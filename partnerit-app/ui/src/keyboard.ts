@@ -11,6 +11,7 @@ import { activateNeighbour, desktopControllable, focusActiveTerminal, openTab, t
 import { side, toggleSide, toggleView, ui, view } from './panels'
 import { syncShown } from './services'
 import { connectFromHere } from './access'
+import { heldShortcut } from './held-shortcut'
 
 export interface Shortcut {
   id: string
@@ -129,29 +130,15 @@ export function moveRegion(step: 1 | -1): void {
 
 // ---- the handler
 
-/** The key of the shortcut that ran last, until another key is pressed. While it is held, its repeats are the window's too:
- *  the shortcut runs once, and nothing of it reaches the program in the terminal, or the field that has the keyboard by
- *  then, also when Ctrl and Shift are let go first (job-2d9w). */
-let held: string | null = null
-
-function take(e: KeyboardEvent): void {
-  e.preventDefault()
-  // Before xterm.js sees it: the shortcut is the window's, not the program's.
-  e.stopPropagation()
-}
+const shortcut = heldShortcut()
 
 function onKey(e: KeyboardEvent): void {
   if (e.isComposing) return
-  if (e.repeat) {
-    if (held !== null && e.code === held) take(e)
-    return
-  }
-  held = null
+  if (shortcut.repeated(e)) return
   if (modalOpen()) return
   for (const s of SHORTCUTS) {
     if (!s.match(e) || s.available?.() === false) continue
-    take(e)
-    held = e.code
+    shortcut.ran(e)
     s.run()
     return
   }

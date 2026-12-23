@@ -16,6 +16,7 @@ import { useI18n } from 'vue-i18n'
 import { api, asApiError, coresApi, listenCore, type ApiError, type DisplayShown, type DisplayView, type RdpPromptsView, type RdpQuestion } from '../api'
 import { coreRow, coreShortName, cores } from '../cores'
 import { DesktopSession } from '../desktop-session'
+import { heldShortcut } from '../held-shortcut'
 import { errorText } from '../text'
 import { services } from '../services'
 import { windowsSession, windowsSessionOffered } from '../windows-session'
@@ -105,14 +106,16 @@ onBeforeUnmount(() => {
   void desktop.value?.dispose()
 })
 
+// Held, a key runs once: its repeats move nothing and do not reach the programs (job-2d9w).
+const shortcut = heldShortcut()
 function onKey(e: KeyboardEvent): void {
+  if (shortcut.repeated(e)) return
   if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key === 'F6') {
-    e.preventDefault()
-    e.stopPropagation()
+    shortcut.ran(e)
     if (document.activeElement?.closest('[data-testid=display-bar]')) desktop.value?.focus()
     else stage.value?.focusBar()
   } else if (e.key === 'Escape' && document.activeElement?.closest('[data-testid=display-bar]')) {
-    e.preventDefault()
+    shortcut.ran(e)
     desktop.value?.focus()
   }
 }
