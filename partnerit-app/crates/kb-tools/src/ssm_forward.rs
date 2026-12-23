@@ -564,7 +564,9 @@ mod tests {
         let remote = SsmRequest { remote_host: Some("internal-lb.eu-central-1.elb.amazonaws.com".into()), port: 443, ..ok() };
         assert!(remote.check().is_ok());
         assert_eq!((remote.remote(), remote.document()), ("i-0123456789abcdef0/internal-lb.eu-central-1.elb.amazonaws.com:443".to_string(), DOCUMENT_REMOTE));
-        assert_eq!(remote.parameters(41000), r#"{"host":["internal-lb.eu-central-1.elb.amazonaws.com"],"localPortNumber":["41000"],"portNumber":["443"]}"#);
+        // Compared as values: the order of the keys depends on which crates are built together with this one.
+        let parameters: serde_json::Value = serde_json::from_str(&remote.parameters(41000)).unwrap();
+        assert_eq!(parameters, serde_json::json!({"host": ["internal-lb.eu-central-1.elb.amazonaws.com"], "localPortNumber": ["41000"], "portNumber": ["443"]}));
         assert!(SsmRequest { target: "i-01234567".into(), ..ok() }.check().is_ok());
         assert!(SsmRequest { target: "mi-0123456789abcdef0".into(), ..ok() }.check().is_ok());
         for bad in [
