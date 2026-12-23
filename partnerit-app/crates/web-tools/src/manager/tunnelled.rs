@@ -314,7 +314,10 @@ impl WebManager {
     }
 
     pub(crate) fn keep_lost(&self, info: SessionInfo) {
-        let person = info.person.map(|p| person::PersonInfo { delegate: None, requests: Vec::new(), ..p });
+        // A person's session that an agent had is kept without the person's part. The window says "yours again, the agent gave
+        // it back" for a person's row that has lost its delegate, which is untrue here; with the delegate left in, the row
+        // would offer to take the session back. Without the part it tells what it told when the row just went.
+        let person = info.person.filter(|p| p.delegate.is_none()).map(|p| person::PersonInfo { requests: Vec::new(), ..p });
         let info = SessionInfo { state: "ENDED", holder: None, idle_secs: 0, paused_by: None, paused_since_ms: None, person, ..info };
         let mut lost = self.lost.lock().unwrap_or_else(|p| p.into_inner());
         lost.retain(|(_, i)| i.name != info.name);

@@ -1,4 +1,4 @@
-//! What is kept of a session whose tunnel ended ([`WebManager::lost`]): what happens to it when its name is
+//! What is kept of a session whose tunnel ended ([`WebManager::lost`]): who had it, and what happens to it when its name is
 //! used again. The SSH layer is a stand-in whose tunnel leads straight to a page server of the test and ends when the test
 //! says so. The tests with a session skip without a Chromium-family browser.
 
@@ -6,6 +6,7 @@ use super::super::gate_tests::{page_server, Allow};
 use super::*;
 use partnerit_audit::{SystemClock, WriterConfig};
 use partnerit_tool_common::attempt::Attempt;
+use partnerit_tool_common::person::PersonSessions;
 
 const URL: &str = "http://panel.example.test/";
 
@@ -106,6 +107,30 @@ fn via() -> WebVia {
 
 fn kube() -> WebThrough {
     WebThrough::Kubernetes(WebKube { context: "demo".into(), namespace: "shop".into(), service: Some("grafana".into()), port: 3000, ..Default::default() })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_session_that_an_agent_had_is_kept_without_the_persons_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some((m, ssh)) = tunnelled(dir.path()).await else { return };
+    let who = ConversationId::external("conversation-lost-web").unwrap();
+    for handed in [false, true] {
+        let o = m.open_person(PersonOpen { url: URL.into(), by: "user-test".into(), via: Some(via()), ..Default::default() }).await.unwrap_or_else(|f| panic!("open_person: {} {}", f.kind, f.message));
+        until("the panel did not load", || m.list().iter().any(|i| i.person.as_ref().is_some_and(|p| p.loaded))).await;
+        PersonSessions::request(&*m, &o.session, &who).unwrap();
+        if handed {
+            m.hand_over(&o.session, &who, 0).await.unwrap_or_else(|e| panic!("hand_over: {e:?}"));
+        }
+        ssh.end.send_replace(true);
+        until("the session did not end with its tunnel", || m.list().is_empty()).await;
+        let lost = m.lost();
+        assert_eq!(lost.iter().map(|i| (i.name.as_str(), i.state)).collect::<Vec<_>>(), [(o.session.as_str(), "ENDED")]);
+        match &lost[0].person {
+            // A row with the person's part and no delegate, after one with a delegate, reads as "the agent gave it back".
+            p if handed => assert_eq!(*p, None),
+            p => assert_eq!(p.as_ref().map(|p| (p.by.as_str(), p.requests.len())), Some(("user-test", 0))),
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
