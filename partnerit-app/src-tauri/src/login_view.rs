@@ -15,8 +15,10 @@
 //! On Windows the view also gets a data directory of its own (WebView2 keeps one browser environment per directory, and
 //! the proxy is an argument of that environment), removed after the view is gone.
 //!
-//! The view's label is in no capability file (`capabilities/`), and no `remote.urls` names the server: the bridge
-//! object exists in the view, every command is refused. A test build (`ui-selftest`) adds the script that fills in the
+//! The view needs no command and gets none. Two controls refuse them, each on its own: the view's label is in no
+//! capability file (`capabilities/`; the commands of the window and of the core are declared there as the permission
+//! `page-commands`, `build.rs`), and no `remote.urls` names the server; and the window's command handler refuses every
+//! webview that is not one of the application's own pages (`caller.rs`). The bridge object exists in the view. A test build (`ui-selftest`) adds the script that fills in the
 //! server's page (`selftest_tools.rs`); no other build injects anything.
 
 use crate::core_link::{CoreLink, PageError};

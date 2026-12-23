@@ -2,7 +2,8 @@
 //! a core as `ui.call {command, args}`, and the core's result or error goes back to the page as the command's own
 //! ([`invoke`]). The page names the core in the argument `coreId` (its id on the list of cores), which the window takes
 //! out of the arguments; a command without it goes to the active core (`links.rs`). The other arguments go unchanged. The core knows its commands; one it does not know is refused there
-//! (`unknown_method`), so the window keeps no list of them.
+//! (`unknown_command`). Which commands the page may call at all is the permission `page-commands`, made at build time
+//! from the window's list and the core's (`build.rs`): Tauri refuses a command that is in neither before it gets here.
 //!
 //! What does not travel as `ui.call`:
 //! - The streams are the window's own commands: a terminal is a byte stream of the link (`terminal_subscribe`,
