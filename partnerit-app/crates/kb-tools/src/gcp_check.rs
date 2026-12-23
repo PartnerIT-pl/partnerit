@@ -210,11 +210,7 @@ impl KnowledgeLayer {
             if let Some(p) = found.problems.first().filter(|p| p.config.ends_with("configurations")) {
                 return Err(Refusal::new(p.state, format!("{}: {}. Nothing was contacted.", p.config, p.message)));
             }
-            let all: Vec<_> = found.profiles.iter().filter(|p| p.provider == "gcp").collect();
-            let mut names: Vec<String> = all.iter().map(|p| format!("{} [configuration {}]", p.profile, p.label.as_deref().unwrap_or("none"))).collect();
-            let more = names.len().saturating_sub(20);
-            names.truncate(20);
-            let names = if names.is_empty() { "none".to_string() } else { format!("{}{}", names.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() }) };
+            let names = crate::many::names_of(&found, "gcp");
             return Err(Refusal::new("unknown_profile", format!("This core has no such Google Cloud project in its gcloud configurations. Its projects: {names}. Nothing was contacted. Do not log in, add a configuration or set a project; ask the person when one is missing.")));
         };
         let id = named.profile.name.clone();

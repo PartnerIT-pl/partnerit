@@ -32,7 +32,7 @@ use crate::reader::{granted, granted_refusal, granted_text, CLOUD, OUTSIDE};
 use crate::targets::{command, few, label_of, name};
 use crate::tools::{author_of, caller, fail, output, registry_failure, str_arg, system_list};
 
-/// Most accounts and profiles that `kb_targets` lists.
+/// Most known accounts that a refusal names.
 const LISTED: usize = 50;
 
 /// What a placement would give a system.
@@ -100,7 +100,7 @@ fn account_places(systems: &[LinkedAccountSystem]) -> String {
     out.join("; ")
 }
 
-fn system_scope_json(account: &Host, s: &System) -> Json {
+pub(crate) fn system_scope_json(account: &Host, s: &System) -> Json {
     let mut v = KnowledgeLayer::system_json(s);
     let PlacementScope { regions, tags, resource_groups, .. } = account.scope(&s.id);
     if regions.is_empty() && tags.is_empty() && resource_groups.is_empty() {
@@ -387,60 +387,7 @@ impl KnowledgeLayer {
         })
     }
 
-    // ---- kb_targets
-
-    /// What `kb_targets` adds for AWS: the linked accounts, the profiles that are not linked, and the accounts that only other
-    /// cores reach.
-    pub(crate) fn targets_json(&self, view: &View) -> Json {
-        let found = self.profiles_in(view);
-        let accounts = self.accounts_in(view);
-        let mut linked: Vec<Json> = Vec::new();
-        let mut elsewhere: Vec<Json> = Vec::new();
-        for a in &accounts {
-            let profiles = self.linked_profiles_for(a, view);
-            if profiles.is_empty() {
-                if elsewhere.len() < LISTED {
-                    let (reach, advice) = self.reachable_from(a);
-                    elsewhere.push(json!({"account": a.id, "name": name(&label_of(a)), "advice": advice, "reachable_from": reach}));
-                }
-                continue;
-            }
-            if linked.len() < LISTED {
-                let mut v = json!({"account": a.id, "short_id": a.short_id(), "name": name(&label_of(a)), "profiles": profiles.iter().map(profile_json).collect::<Vec<_>>(), "systems": self.systems_of(a, view).iter().map(|s| system_scope_json(a, s)).collect::<Vec<_>>()});
-                if granted(view, &a.id) {
-                    v["not_in_your_workspace"] = json!(granted_text(a.kind));
-                }
-                if a.is_production(None) {
-                    v["production"] = json!(true);
-                }
-                linked.push(v);
-            }
-        }
-        let free: Vec<_> = found.profiles.iter().filter(|p| p.record.is_none()).collect();
-        let mut not_linked: Vec<Json> = free.iter().take(LISTED).map(|p| json!({"provider": p.provider, "profile": name(&p.profile), "subscription_name": p.label.as_deref().filter(|_| p.provider == "azure").map(name), "config": p.config, "region": p.region, "login": p.login, "account_in_file": p.account.as_deref().map(name), "role_in_file": p.role.as_deref().map(name)})).collect();
-        // A project of Google Cloud is known by its id; the configuration that names it is how a person calls it.
-        for (j, p) in not_linked.iter_mut().zip(free.iter()) {
-            if p.provider == "gcp" {
-                j["configuration"] = json!(p.label.as_deref().map(name));
-            }
-        }
-        let mut v = json!({
-            "accounts": linked,
-            "accounts_total": accounts.iter().filter(|a| !self.linked_profiles_for(a, view).is_empty()).count(),
-            "profiles_not_linked": not_linked,
-            "profiles_not_linked_total": free.len(),
-        });
-        if found.left_out > 0 {
-            v["profiles_left_out"] = json!(format!("{} profile(s) have a name that cannot be shown", found.left_out));
-        }
-        if !found.problems.is_empty() {
-            v["profile_problems"] = serde_json::to_value(&found.problems).unwrap_or_default();
-        }
-        if !elsewhere.is_empty() {
-            v["accounts_not_reached_from_this_core"] = json!(elsewhere);
-        }
-        v
-    }
+    // ---- kb_targets (the list itself is in [`crate::many`])
 
     /// `kb_targets` with `verify`, when it names a profile or an account: their live check. A profile of an account outside the
     /// workspace is checked after the person allowed it; the name of such an account is an unknown one.
@@ -694,19 +641,6 @@ impl KnowledgeLayer {
         best
     }
 
-    /// `N AWS profiles are not linked to an account ...`, or nothing.
-    pub(crate) fn unlinked_profiles_text(&self, view: &View) -> Option<String> {
-        let all = self.profiles_in(view);
-        let count = |provider: &str| all.profiles.iter().filter(|p| p.record.is_none() && p.provider == provider).count();
-        let text = |n: usize, one: &str, many: &str| match n {
-            0 => None,
-            1 => Some(format!("1 {one} is not linked to an account: kb_targets lists it.")),
-            n => Some(format!("{n} {many} are not linked to an account: kb_targets lists them.")),
-        };
-        let parts: Vec<String> = [text(count("aws"), "AWS profile", "AWS profiles"), text(count("azure"), "Azure subscription", "Azure subscriptions"), text(count("gcp"), "Google Cloud project", "Google Cloud projects")].into_iter().flatten().collect();
-        (!parts.is_empty()).then(|| parts.join(" "))
-    }
-
     /// The line of an account in the index of the start instructions.
     pub(crate) fn account_line(l: &LinkedProfile) -> String {
         let state = match l.state.as_deref() {
@@ -756,7 +690,7 @@ impl KnowledgeLayer {
 }
 
 /// A linked profile for an agent.
-fn profile_json(l: &LinkedProfile) -> Json {
+pub(crate) fn profile_json(l: &LinkedProfile) -> Json {
     let age = l.verified_at.as_deref().and_then(parse_ts).map(|t| age_text((time::OffsetDateTime::now_utc() - t).unsigned_abs()));
     let mut v = json!({
         "profile": name(&l.profile),

@@ -29,7 +29,7 @@ use crate::model::{Value, MAX_KEY_BYTES};
 /// Set for every `aws`: no pager, no prompt, and few retries, so a failing call ends within the time limit.
 pub const AWS_ENV: [(&str, &str); 3] = [("AWS_MAX_ATTEMPTS", "2"), ("AWS_PAGER", ""), ("AWS_CLI_AUTO_PROMPT", "off")];
 /// Most profiles taken from the files.
-pub const MAX_PROFILES: usize = 100;
+pub const MAX_PROFILES: usize = 2000;
 /// Most EKS clusters described in one region.
 pub const MAX_EKS: usize = 10;
 /// Most resources kept of one region (the command asks for as many; more is "incomplete").

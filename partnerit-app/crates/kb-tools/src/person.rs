@@ -286,6 +286,8 @@ pub struct FreeProfile {
     /// The account the file says it reaches, when it says it.
     pub account: Option<String>,
     pub role: Option<String>,
+    /// Its file says that it cannot be used now (an Azure subscription).
+    pub disabled: bool,
 }
 
 /// A file that could not be searched.
@@ -313,7 +315,9 @@ pub struct TargetsView {
     pub records_total: usize,
     /// Contexts of this core that reach no cluster record.
     pub contexts_free: Vec<FreeContext>,
+    /// The first ones; an account with hundreds of subscriptions has more ([`TargetsView::profiles_free_total`]).
     pub profiles_free: Vec<FreeProfile>,
+    pub profiles_free_total: usize,
     pub problems: Vec<FileTrouble>,
     /// Contexts and profiles whose name cannot be used (control characters, or it looks like a secret).
     pub left_out: usize,
@@ -629,6 +633,9 @@ impl KnowledgeLayer {
         let contexts = if discover && kube { self.discover_contexts(Asker::Person).await } else { self.contexts() };
         let profiles = if discover && (aws || azure || gcp) { self.discover_profiles(Asker::Person).await } else { self.profiles() };
         let all = self.targets_of_kind();
+        // The person sees the disabled ones too, after those that can be used.
+        let mut free: Vec<&ProfileView> = profiles.profiles.iter().filter(|p| p.record.is_none()).collect();
+        free.sort_by_key(|p| p.disabled);
         let mut problems: Vec<FileTrouble> = contexts.problems.iter().map(|p: &FileProblem| FileTrouble { tool: "kubeconfig", config: shown(&p.config), state: p.state }).collect();
         problems.extend(profiles.problems.iter().map(|p| FileTrouble { tool: if p.config.ends_with("azureProfile.json") { "az" } else if p.config.ends_with("configurations") { "gcloud" } else { "aws" }, config: shown(&p.config), state: p.state }));
         TargetsView {
@@ -640,7 +647,8 @@ impl KnowledgeLayer {
             records_total: all.len(),
             records: all.iter().take(LISTED).map(|h| self.target_row(h)).collect(),
             contexts_free: contexts.contexts.iter().filter(|c: &&ContextView| c.record.is_none()).take(LISTED).map(|c| FreeContext { config: shown(&c.config), context: shown(&c.context), namespace: c.namespace.as_deref().map(shown), server: c.server.as_deref().map(shown), current: c.current }).collect(),
-            profiles_free: profiles.profiles.iter().filter(|p: &&ProfileView| p.record.is_none()).take(LISTED).map(|p| FreeProfile { provider: p.provider, config: shown(&p.config), profile: shown(&p.profile), label: p.label.as_deref().map(shown), region: p.region.clone(), login: p.login, account: p.account.clone(), role: p.role.as_deref().map(shown) }).collect(),
+            profiles_free_total: free.len(),
+            profiles_free: free.iter().take(LISTED).map(|p| FreeProfile { provider: p.provider, config: shown(&p.config), profile: shown(&p.profile), label: p.label.as_deref().map(shown), region: p.region.clone(), login: p.login, account: p.account.clone(), role: p.role.as_deref().map(shown), disabled: p.disabled }).collect(),
             problems,
             left_out: contexts.left_out + profiles.left_out,
         }

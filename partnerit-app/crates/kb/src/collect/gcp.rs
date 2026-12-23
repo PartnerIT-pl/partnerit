@@ -48,7 +48,7 @@ pub const GCLOUD_ENV: [(&str, &str); 5] = [
     ("CLOUDSDK_CORE_VERBOSITY", "error"),
 ];
 /// Most configurations taken from the directory.
-pub const MAX_CONFIGURATIONS: usize = 100;
+pub const MAX_CONFIGURATIONS: usize = 2000;
 /// Most GKE clusters kept of one project.
 pub const MAX_GKE: usize = 50;
 /// Most instances kept of one request (the command asks for one more: that one is "incomplete").

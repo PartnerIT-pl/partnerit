@@ -416,10 +416,7 @@ impl KnowledgeLayer {
                 if let Some(p) = found.problems.first() {
                     return Err(Refusal::new(p.state, format!("{}: {}. Nothing was contacted.", p.config, p.message)));
                 }
-                let mut names: Vec<String> = found.profiles.iter().map(|p| p.profile.clone()).collect();
-                let more = names.len().saturating_sub(20);
-                names.truncate(20);
-                let names = if names.is_empty() { "none".to_string() } else { format!("{}{}", names.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() }) };
+                let names = crate::many::names_of(&found, "aws");
                 return Err(Refusal::new("unknown_profile", format!("This core has no such profile. Its profiles: {names}. Nothing was contacted. Do not create one; ask the person when one is missing.")));
             }
         };

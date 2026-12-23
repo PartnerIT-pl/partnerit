@@ -151,8 +151,8 @@ impl KnowledgeLayer {
         let (contexts, profiles) = (self.unlinked_text(&view), self.unlinked_profiles_text(&view));
         let unlinked: Vec<String> = contexts.iter().chain(&profiles).cloned().collect();
         let aws = !accounts.is_empty() || profiles.is_some();
-        let known = self.profiles_in(&view);
-        let free = |provider: &str| known.profiles.iter().any(|v| v.record.is_none() && v.provider == provider);
+        let known = self.unlinked(&view);
+        let free = |provider: &str| known.offered.iter().any(|v| v.provider == provider);
         let (aws_in, azure_in, gcp_in) = (accounts.iter().any(|l| l.provider == "aws") || free("aws"), accounts.iter().any(|l| l.provider == "azure") || free("azure"), accounts.iter().any(|l| l.provider == "gcp") || free("gcp"));
         let heading = if aws { "## Clusters and cloud accounts this core reaches" } else { "## Clusters this core reaches" };
         if linked.is_empty() && accounts.is_empty() {

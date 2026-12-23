@@ -137,6 +137,10 @@ pub struct ProfileView {
     pub profile: String,
     /// For Azure the name people gave the subscription, for Google Cloud the configuration that names the project, when it can be shown.
     pub label: Option<String>,
+    /// For Google Cloud the other configurations that name the project: a person may know it by any of them.
+    pub other_names: Vec<String>,
+    /// Its file says that it cannot be used now. Only Azure's does (the subscription is disabled, deleted or expired).
+    pub disabled: bool,
     /// The profile a command without `--profile` uses (AWS: `default`), or the subscription of a command without `--subscription`.
     pub default: bool,
     pub region: Option<String>,
@@ -512,7 +516,7 @@ impl KnowledgeLayer {
                 .iter()
                 .map(|p| {
                     let l = linked.iter().find(|l| l.profile == p.name);
-                    ProfileView { provider: "aws", config: config.clone(), profile: p.name.clone(), label: None, default: p.name == "default", region: p.region.clone(), login: p.login, account: p.account.clone(), role: p.role.clone(), record: l.map(|l| l.record.clone()), binding: l.map(|l| l.binding.clone()), state: l.and_then(|l| l.state.clone()) }
+                    ProfileView { provider: "aws", config: config.clone(), profile: p.name.clone(), label: None, other_names: Vec::new(), disabled: false, default: p.name == "default", region: p.region.clone(), login: p.login, account: p.account.clone(), role: p.role.clone(), record: l.map(|l| l.record.clone()), binding: l.map(|l| l.binding.clone()), state: l.and_then(|l| l.state.clone()) }
                 })
                 .collect(),
             problems: r.problem.clone().into_iter().collect(),

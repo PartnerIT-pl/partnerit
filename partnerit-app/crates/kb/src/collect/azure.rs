@@ -307,6 +307,14 @@ pub struct AzureSubscription {
     pub login: &'static str,
 }
 
+impl AzureSubscription {
+    /// Whether the file says that nothing can be done with it now. `Warned` and `PastDue` still work, and a file that does not
+    /// say its state says nothing against it.
+    pub fn disabled(&self) -> bool {
+        self.state.as_deref().is_some_and(|s| ["Disabled", "Deleted", "Expired"].iter().any(|d| s.eq_ignore_ascii_case(d)))
+    }
+}
+
 /// The keys of the profile file that are looked at.
 pub const FIELDS: [&str; 7] = ["id", "name", "state", "tenantId", "isDefault", "environmentName", "user"];
 

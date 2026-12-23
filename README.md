@@ -727,7 +727,7 @@ What an agent gets from it:
 | Its start instructions | one line per linked cluster (at most ten): the context to write, the systems and their namespaces, and short rules for small output. Nothing when the core has no context |
 | `kb_system` | for each cluster of the system: the command to start with, the account's rights in the system's namespaces, the version, the workloads and what manages them (Argo CD, Flux, Helm: "change the source, not the cluster") |
 | `kb_collect` with `cluster` | reads those facts now, without a terminal |
-| `kb_targets` | every context and every AWS profile of the core, linked or not, the state of its login, and with `verify` a check of one linked context, cluster, profile or account |
+| `kb_targets` | the contexts of the core and its AWS profiles, Azure subscriptions and Google Cloud projects, linked or not, with the state of the login of the linked ones, in pages of 50 with a `filter` by name or id; with `verify` a check of one linked context, cluster, profile or account |
 
 A linked cluster is contacted when an agent asks for its system and the last check is older than a day, and when an agent
 asks for a check or a collection; a context that is not linked is never contacted. PartnerIT never logs in: when a login has
@@ -777,6 +777,16 @@ system its subscription, resource groups, AKS clusters and the resources of its 
 subscription it belongs to. An AKS cluster is linked to the registered cluster with the same API server address. The rest (an
 agent only adds to a scope, you are notified, refusals) is as for AWS. A web panel on a private VM of a linked subscription is
 opened through an Azure Bastion tunnel the core runs (`azure_bastion`, see "A panel on a private Azure VM"). Not done: any use of the Azure CLI on Windows.
+
+**Hundreds of subscriptions, projects or profiles.** One login of a large organisation can see hundreds of them, most of them not
+yours. The rule is the same for Azure, Google Cloud and AWS. The agent's start instructions have one line: how many are not linked
+and how to look for one. `kb_targets` answers with at most 50 at a time, the linked accounts first, with the total and the call
+for the next page; `filter` finds one by words of its name or a part of its id, also a cluster or a context. Azure subscriptions that `azureProfile.json`
+calls disabled, deleted or expired are left out, with their number, unless the agent asks for them; a linked account is always
+listed. At most 2000 of each are read. What PartnerIT does not decide for you: which of them are yours. The files do not say on
+which subscriptions you have a role of your own and which you see only through a group or a role higher up, and PartnerIT does
+not ask the cloud for role assignments. It also does not limit what an agent may link: an agent links the one its work needs,
+you see a notification, and "Unlink" takes it back.
 
 **The configurations of `gcloud`.** Google Cloud works like AWS and Azure, with the Google Cloud CLI. The core reads the
 directory of the CLI (`CLOUDSDK_CONFIG`, else `~/.config/gcloud`, on Windows `%APPDATA%\gcloud`) in its own process, without

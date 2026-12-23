@@ -330,6 +330,8 @@ impl KnowledgeLayer {
                         profile: p.id.clone(),
                         // The configuration that names the project, the active one first.
                         label: p.configurations.first().map(|c| clean(c)),
+                        other_names: p.configurations.iter().skip(1).map(|c| clean(c)).collect(),
+                        disabled: false,
                         default: p.default,
                         region: p.region.clone(),
                         login: p.login,

@@ -293,6 +293,8 @@ impl KnowledgeLayer {
                         config: config.clone(),
                         profile: s.id.clone(),
                         label: s.label.as_deref().map(clean),
+                        other_names: Vec::new(),
+                        disabled: s.disabled(),
                         default: s.default,
                         region: None,
                         login: s.login,

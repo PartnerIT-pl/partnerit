@@ -163,6 +163,7 @@ impl KnowledgeLayer {
 
     pub(crate) async fn tool_targets(&self, ctx: CallContext, a: Map<String, Value>) -> Result<ToolOutput, ToolError> {
         self.refuse_secrets(&ctx, "kb_targets", &a)?;
+        let wanted = crate::many::Wanted::of(&a)?;
         if !self.has_kube() && !self.has_cloud() {
             return Err(fail("unavailable", "This core has no access to kubeconfig files, to the AWS, Azure or Google Cloud files, so there is nothing to list or link here. Nothing was changed. Tell the user to check the core in PartnerIT, or to use another core."));
         }
@@ -191,9 +192,11 @@ impl KnowledgeLayer {
         let view = self.view_of(&who.scope);
         let found = self.contexts_in(&view);
         let linked = self.linked_contexts_in(&view);
-        let all = self.clusters_in(&view);
+        // The clusters and contexts are on the first page; `filter` finds the ones that do not fit there.
+        let first = wanted.offset == 0;
+        let all: Vec<Host> = self.clusters_in(&view).into_iter().filter(|c| wanted.fits([label_of(c).as_str(), c.id.as_str()].into_iter().chain(linked.iter().filter(|l| l.record == c.id).map(|l| l.context.as_str())))).collect();
         let mut clusters: Vec<Value> = Vec::new();
-        for c in all.iter().filter(|c| linked.iter().any(|l| l.record == c.id)).take(LISTED) {
+        for c in all.iter().filter(|c| first && linked.iter().any(|l| l.record == c.id)).take(LISTED) {
             let contexts: Vec<Value> = self.linked_contexts_for(c, &view).iter().map(context_json).collect();
             let mut v = json!({"cluster": c.id, "short_id": c.short_id(), "name": name(&label_of(c)), "contexts": contexts, "systems": self.places_json(&view, c, None).0});
             if granted(&view, &c.id) {
@@ -210,12 +213,12 @@ impl KnowledgeLayer {
             }
             clusters.push(v);
         }
-        let free: Vec<_> = found.contexts.iter().filter(|c| c.record.is_none()).collect();
+        let free: Vec<_> = found.contexts.iter().filter(|c| c.record.is_none() && wanted.fits([c.context.as_str()].into_iter().chain(c.server.as_deref()))).collect();
         let mut v = json!({
             "core": self.core_label().0,
             "clusters": clusters,
             "clusters_total": all.iter().filter(|c| linked.iter().any(|l| l.record == c.id)).count(),
-            "not_linked": free.iter().take(LISTED).map(|c| json!({"context": name(&c.context), "kubeconfig": c.config, "server": c.server.as_deref().map(name), "namespace": c.namespace.as_deref().map(name), "current": c.current})).collect::<Vec<_>>(),
+            "not_linked": free.iter().filter(|_| first).take(LISTED).map(|c| json!({"context": name(&c.context), "kubeconfig": c.config, "server": c.server.as_deref().map(name), "namespace": c.namespace.as_deref().map(name), "current": c.current})).collect::<Vec<_>>(),
             "not_linked_total": free.len(),
         });
         if found.left_out > 0 {
@@ -225,12 +228,12 @@ impl KnowledgeLayer {
             v["problems"] = serde_json::to_value(&found.problems).unwrap_or_default();
         }
         // Clusters that only other cores reach are the reason why a task cannot go on here.
-        let elsewhere: Vec<Value> = all.iter().filter(|c| !linked.iter().any(|l| l.record == c.id)).take(LISTED).map(|c| json!({"cluster": c.id, "name": name(&label_of(c)), "advice": self.reachable_from(c).1, "reachable_from": self.reachable_from(c).0})).collect();
+        let elsewhere: Vec<Value> = all.iter().filter(|c| first && !linked.iter().any(|l| l.record == c.id)).take(LISTED).map(|c| json!({"cluster": c.id, "name": name(&label_of(c)), "advice": self.reachable_from(c).1, "reachable_from": self.reachable_from(c).0})).collect();
         if !elsewhere.is_empty() {
             v["not_reached_from_this_core"] = json!(elsewhere);
         }
         if self.has_cloud() {
-            if let (Some(o), Some(extra)) = (v.as_object_mut(), self.targets_json(&view).as_object().cloned()) {
+            if let (Some(o), Some(extra)) = (v.as_object_mut(), self.targets_json(&view, &wanted).as_object().cloned()) {
                 o.extend(extra);
             }
         }
