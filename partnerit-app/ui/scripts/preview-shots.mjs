@@ -1056,6 +1056,7 @@ const VIEWS = [
   // and refused by the core.
   ['kt-azure-place', 'view=kb&targets=on&targetsel=shop-azure&targetdo=place'],
   ['kt-azure-scope', 'view=kb&targets=on&targetsel=shop-azure&targetdo=scope'],
+  ['kt-gcp-scope', 'view=kb&targets=on&targetsel=lab-gcp&targetdo=scope'],
   ['kt-azure-scope-bad', 'view=kb&targets=on&targetsel=shop-azure&targetdo=scope-bad'],
   ['kt-delete', 'view=kb&targets=on&targetsel=prod-eu&targetdo=delete'],
   ['kt-list-fail', 'view=kb&targets=fail&kbsel=shop'],
@@ -4670,6 +4671,17 @@ async function keyChecks(mode, extra) {
       await waitFor(`document.querySelector('[data-testid=target-place-dialog]')`)
       ok(!(await shown('scope-groups')), `the ${sel === 'prod-eu' ? 'cluster' : 'AWS account'} has no field of resource groups`, 'it has')
     }
+    // A Google Cloud project is called a project in every text of the question, and in the error (job-glff).
+    await open(`view=kb&targets=on&targetsel=lab-gcp${extra}`)
+    await menuItem('[data-testid=target-placement]', 'target-scope-change')
+    await waitFor(`document.querySelector('[data-testid=scope-part]')`)
+    await evaluate(`document.querySelector('[data-testid=scope-part]').click()`)
+    await sleep(100)
+    await evaluate(`(() => { for (const id of ['scope-regions', 'scope-tags']) { const f = document.querySelector('[data-testid=' + id + ']'); f.value = ''; f.dispatchEvent(new Event('input', { bubbles: true })) } document.querySelector('[data-testid=scope-regions]').focus() })()`)
+    await key('Enter')
+    await sleep(150)
+    const project = await evaluate(`document.querySelector('[data-testid=scope-fields]').textContent`)
+    ok(/of the project belongs/.test(project) && /The whole project/.test(project) && /or choose the whole project/.test(project) && !/account|eu-west-1\b/.test(project), 'the scope of a Google Cloud project speaks of the project, not of an account', project)
     await open(`view=kb&targets=on&targetsel=shop-azure${extra}`)
     ok(await evaluate(`document.querySelector('[data-testid=target-scope]').textContent.includes('shop-prod-rg, Shop-Shared(EU)')`), 'the page of the subscription names its resource groups', await evaluate(`document.querySelector('[data-testid=target-scope]')?.textContent`))
     await menuItem('[data-testid=target-placement]', 'target-scope-change')

@@ -65,7 +65,7 @@ defineExpose({ commit: () => groupField.value?.commit() })
             />
           </template>
         </FormField>
-        <FormField id="scope-regions" :label="t('targets.scope.field.regions')" :hint="t(azure ? 'targets.scope.field.regionsHintAzure' : 'targets.scope.field.regionsHint')" :error="errors.regions" error-testid="scope-regions-error">
+        <FormField id="scope-regions" :label="t('targets.scope.field.regions')" :hint="t(`targets.scope.field.regionsHint${word === 'Account' ? '' : word}`)" :error="errors.regions" error-testid="scope-regions-error">
           <template #default="{ describedby, invalid }">
             <input id="scope-regions" v-model="draft.regions" class="input" type="text" name="regions" autocomplete="off" autocapitalize="none" spellcheck="false" :aria-describedby="describedby" :aria-invalid="invalid" data-testid="scope-regions" @input="emit('change')" />
           </template>

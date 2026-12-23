@@ -96,9 +96,9 @@ export const freeCount = () => (targets.view?.contexts_free.length ?? 0) + (targ
 
 type T = (key: string, named?: Record<string, unknown>) => string
 
-/** The text key's part of a record's scope: `Cluster`, `Account` (AWS and Google Cloud) or `Azure` (a subscription). */
-export const scopeWord = (kind: TargetKind, provider: Provider | null | undefined): 'Cluster' | 'Account' | 'Azure' =>
-  kind === 'cluster' ? 'Cluster' : provider === 'azure' ? 'Azure' : 'Account'
+/** The text key's part of a record's scope: `Cluster`, `Account` (AWS), `Azure` (a subscription) or `Gcp` (a Google Cloud project). */
+export const scopeWord = (kind: TargetKind, provider: Provider | null | undefined): 'Cluster' | 'Account' | 'Azure' | 'Gcp' =>
+  kind === 'cluster' ? 'Cluster' : provider === 'azure' ? 'Azure' : provider === 'gcp' ? 'Gcp' : 'Account'
 
 /** The part of a record that belongs to a system, in words. */
 export function scopeText(t: T, kind: TargetKind, p: PlacementView, provider: Provider | null | undefined = null): string {
@@ -169,7 +169,7 @@ export function readScope(t: T, kind: TargetKind, d: ScopeDraft, provider: Provi
   else if (groups.length > MAX_RESOURCE_GROUPS) errors.groups = t('targets.scope.error.many', { n: MAX_RESOURCE_GROUPS })
   const nothing = !groups.length && !regions.length && !pairs.length
   if (nothing && azure) errors.groups = t('targets.scope.error.azureNeeded')
-  else if (nothing) errors.regions = t('targets.scope.error.accountNeeded')
+  else if (nothing) errors.regions = t(`targets.scope.error.${provider === 'gcp' ? 'gcp' : 'account'}Needed`)
   else if (badRegion) errors.regions = t('targets.scope.error.name', { name: badRegion })
   else if (regions.length > 8) errors.regions = t('targets.scope.error.many', { n: 8 })
   if (badTag) errors.tags = t('targets.scope.error.tag', { tag: badTag })
