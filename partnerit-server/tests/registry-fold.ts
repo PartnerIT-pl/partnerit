@@ -20,7 +20,7 @@ import { NotFound } from '../server/lib/manager/common'
 import type { ModelItem } from '../server/lib/models/util'
 import {
   beadsDatabase, beadsIssue, incident, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, registryAddress, registryFingerprint, registryHost, registryHostDeleted, registryPlacement, registryReach, registrySystem,
-  registrySystemDeleted, registryLaunchWorkspace, registryWorkspace, registryWorkspaceDeleted, syncItem,
+  registrySystemDeleted, registryLaunchWorkspace, registryWorkspace, registryWorkspaceDeleted, syncItem, user,
 } from '../server/db/schema'
 
 let fails = 0
@@ -526,6 +526,8 @@ await inRollback(async (tx) => {
   }
   const run2 = async (how: 'whole' | 'single' | 'deleteFirst' | 'rebuilt') =>
     inRollback(async (tx) => {
+      // The deleting device's user is a manager, so the deletion is for everybody (who else may: tests/deletion-authority-unit.ts).
+      await tx.insert(user).values({ id: `user-of-${gone}`, name: 'Deleting manager', email: 'deleting-manager@example.invalid', role: 'manager' })
       const a = await content(tx, 'dev-del-a')
       const d = await deletion(tx)
       const st = await stale(tx)

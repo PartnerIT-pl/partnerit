@@ -365,6 +365,8 @@ export const registryHostDeleted = pgTable('registry_host_deleted', {
   deletedItem: bigint('deleted_item', { mode: 'number' }).notNull(),
   deletedUserId: text('deleted_user_id'),
   deletedDeviceId: text('deleted_device_id'),
+  /** The stored items about the record were emptied for everybody: a deletion by its creator, a manager or an administrator (server/lib/models/registry.ts `purgeHosts`). */
+  purgedEveryone: boolean('purged_everyone').notNull().default(false),
 })
 
 /**

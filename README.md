@@ -1150,7 +1150,9 @@ A system can be deleted for good, whatever it holds: choose **Delete system…**
 system's name to confirm (the core command is `registry_system_delete`). Its hosts go back to "Without a system",
 and its notes, generated document, collection settings and issue database are removed on the core and, through the
 synchronisation, on the server, which also refuses later uploads about it. Another core that still holds the system
-keeps its own copy.
+keeps its own copy. On the server a deletion removes the system or the host record for everybody only when the person who
+deleted it created it or is a manager or an administrator; from anyone else it removes only what that person's own cores
+uploaded about it, and the system, its notes and the other people's data stay.
 
 Direct connections. A host in the Systems view lists its ways in: SSH, RDP, VNC and web panels, as you
 entered them, as its configuration or a connection showed them, or as an agent suggested them, with where each comes

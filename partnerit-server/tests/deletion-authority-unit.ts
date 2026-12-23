@@ -1,0 +1,168 @@
+// Unit check of who may delete a system or a host record for everybody (server/lib/models/registry.ts `deletionScopes`,
+// `purgeSystems`, `purgeHosts`): the creator of the record, a manager and an administrator destroy the rows of every user;
+// anyone else's deletion takes away only what that user's devices sent, and the answer to the upload is the same as for any
+// other item, so a window's queue does not stall on it. The result does not depend on the order of arrival, the cut of the
+// batches or a rebuild. Every run happens in a transaction that is rolled back. Run as `npx tsx tests/deletion-authority-unit.ts`
+// (DATABASE_URL set); one PASS/FAIL line per assertion.
+import { eq, inArray } from 'drizzle-orm'
+import { createDb, type Db } from '../server/lib/db'
+import { applyItems } from '../server/lib/models/apply'
+import { rebuildModels } from '../server/lib/models/rebuild'
+import type { ModelItem } from '../server/lib/models/util'
+import { indexOf, storeBatch } from '../server/lib/sync'
+import { beadsDatabase, kbAgentFact, kbFact, kbNote, registryHost, registryHostDeleted, registrySystem, registrySystemDeleted, syncItem, user } from '../server/db/schema'
+
+let fails = 0
+const check = (ok: boolean, message: string, detail = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}: ${message}${!ok && detail ? ` (${detail.slice(0, 500)})` : ''}`)
+  if (!ok) fails++
+}
+const url = process.env.DATABASE_URL?.trim()
+if (!url) throw new Error('DATABASE_URL is not set')
+const { db, pool } = createDb(url)
+
+const SYS = 'f2000000-0000-4000-8000-000000000001'
+const HOST = 'f2000000-0000-4000-8000-0000000000a1'
+const NIL = '00000000-0000-0000-0000-000000000000'
+const DEVICES = { a: 'dev-da-a', b: 'dev-da-b', m: 'dev-da-m' } as const
+const userOf = (device: string) => `user-of-${device}`
+class Rollback extends Error {}
+async function inRollback<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+  let out: T | undefined
+  try {
+    await db.transaction(async (tx) => {
+      out = await fn(tx)
+      throw new Rollback()
+    })
+  } catch (error) {
+    if (!(error instanceof Rollback)) throw error
+  }
+  return out!
+}
+
+interface Draft { device: string; stream: 'registry' | 'kb' | 'beads'; kind: string; payload: Record<string, unknown> }
+const counters = new Map<string, number>()
+async function store(tx: any, list: Draft[]): Promise<ModelItem[]> {
+  const out: ModelItem[] = []
+  for (const d of list) {
+    const key = `${d.device}/${d.stream}`
+    const number = (counters.get(key) ?? 0) + 1
+    counters.set(key, number)
+    const payload = { kind: d.kind, ...d.payload }
+    const ix = indexOf(d.stream, { number, sha256: 'e'.repeat(64), payload })
+    const [row] = await tx.insert(syncItem).values({ deviceId: d.device, userId: userOf(d.device), stream: d.stream, number, sha256: 'e'.repeat(64), kind: ix.kind, subject: ix.subject, object: ix.object, payload }).returning()
+    out.push(row as ModelItem)
+  }
+  return out
+}
+const reg = (device: string, kind: string, at: string, payload: Record<string, unknown>): Draft => ({ device, stream: 'registry', kind, payload: { at, ...payload } })
+const kb = (device: string, kind: string, at: string, payload: Record<string, unknown>): Draft => ({ device, stream: 'kb', kind, payload: { at, ...payload } })
+const factOf = (id: string, host: string, device: string) => ({ id, host_id: host, key: 'net.hostname', value: `by ${device}`, collector: 'linux.identity', command: 'hostname', collected_at: '2026-12-20T10:03:00Z', confidence: 'read' })
+const noteOf = (id: string, doc: string, device: string) => ({ id, document_id: doc, kind: 'observation', text: `by ${device}`, basis: 'looked', author: 'claude:conv', created_at: '2026-12-20T10:04:00Z', refs: [] })
+const agentFactOf = (id: string, host: string, device: string) => ({ id, host_id: host, subject: 'service', key: 'svc[nginx].role', value: `by ${device}`, basis: 'systemctl', protocol: 'ssh', session: 's', author: 'claude:conv', recorded_at: '2026-12-20T10:05:00Z' })
+
+/** What the two records and their per-user rows look like now. */
+async function state(tx: any) {
+  const [system] = await tx.select().from(registrySystem).where(eq(registrySystem.systemId, SYS))
+  const [host] = await tx.select().from(registryHost).where(eq(registryHost.hostId, HOST))
+  const by = (rows: any[], column: string) => rows.map((r) => r[column]).sort().join(',')
+  return {
+    system: !!system,
+    systemTombstones: (await tx.select().from(registrySystemDeleted).where(eq(registrySystemDeleted.systemId, SYS))).length,
+    host: !!host,
+    hostTombstones: (await tx.select().from(registryHostDeleted).where(eq(registryHostDeleted.hostId, HOST))).length,
+    facts: by(await tx.select().from(kbFact).where(inArray(kbFact.hostId, [HOST])), 'userId'),
+    agentFacts: by(await tx.select().from(kbAgentFact).where(inArray(kbAgentFact.hostId, [HOST])), 'userId'),
+    notes: by(await tx.select().from(kbNote).where(inArray(kbNote.systemId, [SYS])), 'userId'),
+    databases: by(await tx.select().from(beadsDatabase).where(eq(beadsDatabase.systemId, SYS)), 'userId'),
+    items: (await tx.select({ d: syncItem.deviceId, s: syncItem.stream, k: syncItem.kind, p: syncItem.payload }).from(syncItem).where(inArray(syncItem.deviceId, Object.values(DEVICES))))
+      .map((x: any) => JSON.stringify([x.d, x.s, x.k, x.p?.purged === true])).sort().join('|'),
+  }
+}
+
+// The content of both records: the creator (a) made the system and the host record, and a and b each wrote facts, notes and an
+// agent's fact about the host, and a Beads copy of the system.
+const content = (): Draft[] => {
+  const out: Draft[] = [
+    reg(DEVICES.a, 'system_created', '2026-12-20T10:00:00Z', { system_id: SYS, name: 'Shared', prefix: 'shr', area: null, created_by: 'ann' }),
+    reg(DEVICES.a, 'host_created', '2026-12-20T10:01:00Z', { host_id: HOST, machine_name: 'web01', address: 'web01.example.test:22' }),
+    reg(DEVICES.a, 'host_assigned', '2026-12-20T10:02:00Z', { host_id: HOST, system_id: SYS }),
+  ]
+  for (const [i, device] of [DEVICES.a, DEVICES.b].entries()) {
+    out.push(
+      kb(device, 'fact_added', '2026-12-20T10:03:00Z', { system_id: SYS, fact_id: `da-f${i}`, host_id: HOST, fact: factOf(`da-f${i}`, HOST, device) }),
+      kb(device, 'agent_fact_added', '2026-12-20T10:05:00Z', { system_id: SYS, fact_id: `da-g${i}`, host_id: HOST, fact: agentFactOf(`da-g${i}`, HOST, device) }),
+      kb(device, 'note_added', '2026-12-20T10:04:00Z', { system_id: SYS, document_id: `host:${HOST}`, note_id: `da-n${i}`, note: noteOf(`da-n${i}`, `host:${HOST}`, device) }),
+      { device, stream: 'beads', kind: 'event', payload: { database_id: `system:${SYS}`, kind: 'event', seq: 1, op: 'create', issue_id: `da-i${i}`, scope: 'system', prefix: 'shr', record: { issue: { title: `by ${device}` } } } },
+    )
+  }
+  return out
+}
+const deleteSystem = (device: string): Draft => reg(device, 'system_deleted', '2026-12-20T11:00:00Z', { system_id: SYS, deleted_by: 'x' })
+const deleteHost = (device: string): Draft => reg(device, 'host_deleted', '2026-12-20T11:00:01Z', { host_id: HOST, deleted_by: 'x' })
+
+async function play(order: Draft[][], how: 'whole' | 'single' | 'rebuilt') {
+  return inRollback(async (tx) => {
+    await tx.insert(user).values({ id: userOf(DEVICES.m), name: 'Manager', email: 'da-manager@example.invalid', role: 'manager' })
+    for (const part of order) {
+      const items = await store(tx, part)
+      if (how === 'single') for (const item of items) await applyItems(tx, [item])
+      else await applyItems(tx, items)
+    }
+    if (how === 'rebuilt') await rebuildModels(tx as unknown as Db)
+    return state(tx)
+  })
+}
+
+try {
+  // ---- a user who did not create the records deletes them ----
+  const stranger = await play([content(), [deleteSystem(DEVICES.b), deleteHost(DEVICES.b)]], 'whole')
+  check(stranger.system && stranger.host && stranger.systemTombstones === 1 && stranger.hostTombstones === 1,
+    'the deletion of another user\'s system and host record leaves them: the system and the record are still there, the tombstones are recorded', JSON.stringify(stranger))
+  check(stranger.facts === userOf(DEVICES.a) && stranger.agentFacts === userOf(DEVICES.a) && stranger.notes === userOf(DEVICES.a) && stranger.databases === userOf(DEVICES.a),
+    'only the rows the deleting user\'s devices sent are taken away: the creator keeps facts, agent\'s facts, notes and the Beads copy', JSON.stringify(stranger))
+  check(!stranger.items.includes('true'), 'no stored item is emptied by it')
+  for (const [name, other] of [
+    ['one item per batch', await play([content(), [deleteSystem(DEVICES.b), deleteHost(DEVICES.b)]], 'single')],
+    ['the deletion first', await play([[deleteSystem(DEVICES.b), deleteHost(DEVICES.b)], content()], 'single')],
+    ['rebuilt', await play([content(), [deleteSystem(DEVICES.b), deleteHost(DEVICES.b)]], 'rebuilt')],
+  ] as const) {
+    check(JSON.stringify(other) === JSON.stringify(stranger), `the result does not depend on the order, the batches nor a rebuild (${name})`, `${JSON.stringify(stranger)}\n${JSON.stringify(other)}`)
+  }
+
+  // ---- the creator, a manager ----
+  for (const [who, device] of [['the creator', DEVICES.a], ['a manager', DEVICES.m]] as const) {
+    const all = await play([content(), [deleteSystem(device), deleteHost(device)]], 'whole')
+    check(!all.system && !all.host && all.facts === '' && all.agentFacts === '' && all.notes === '' && all.databases === '' && all.systemTombstones === 1 && all.hostTombstones === 1,
+      `${who} deletes the system and the host record for everybody: every user's rows are gone`, JSON.stringify(all))
+    check(all.items.includes('true'), `${who}'s deletion empties the stored items about them`)
+    for (const [name, other] of [
+      ['one item per batch', await play([content(), [deleteSystem(device), deleteHost(device)]], 'single')],
+      ['the deletion first', await play([[deleteSystem(device), deleteHost(device)], content()], 'single')],
+      ['rebuilt', await play([content(), [deleteSystem(device), deleteHost(device)]], 'rebuilt')],
+    ] as const) {
+      check(JSON.stringify(other) === JSON.stringify(all), `${who}: the result does not depend on the order, the batches nor a rebuild (${name})`, `${JSON.stringify(all)}\n${JSON.stringify(other)}`)
+    }
+  }
+
+  // ---- a stranger first, then the creator: the later deletion is for everybody ----
+  const both = await play([content(), [deleteSystem(DEVICES.b), deleteHost(DEVICES.b)], [deleteSystem(DEVICES.a), deleteHost(DEVICES.a)]], 'whole')
+  check(!both.system && !both.host && both.facts === '' && both.notes === '', 'a stranger\'s deletion followed by the creator\'s still removes everything', JSON.stringify(both))
+
+  // ---- the answer to the upload does not change: the item is stored, not refused ----
+  const answers = await inRollback(async (tx) => {
+    const first = await store(tx, content())
+    await applyItems(tx, first)
+    const payload = { kind: 'system_deleted', at: '2026-12-20T11:00:00Z', system_id: SYS, deleted_by: 'x' }
+    // Another device of the same user, so that the numbers start from 1 in its own stream.
+    const outcome = await storeBatch(tx as unknown as Db, { userId: userOf(DEVICES.b), deviceId: 'dev-da-b-2' }, { stream: 'registry', items: [{ number: 1, sha256: 'f'.repeat(64), payload }] })
+    return outcome
+  })
+  check(!answers.gap && answers.results.length === 1 && answers.results[0]!.status === 'stored' && answers.chainBreaks.length === 0,
+    'the upload of a deletion that takes away only the sender\'s rows is answered like any stored item', JSON.stringify(answers))
+  throw new Rollback()
+} catch (error) {
+  if (!(error instanceof Rollback)) throw error
+}
+await pool.end()
+process.exit(fails ? 1 : 0)

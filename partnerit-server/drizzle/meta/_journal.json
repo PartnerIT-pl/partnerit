@@ -176,6 +176,13 @@
       "when": 1798058699318,
       "tag": "0024_kb_agent_fact_user",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798058936268,
+      "tag": "0025_host_deleted_purged_everyone",
+      "breakpoints": true
     }
   ]
 }

@@ -10,8 +10,8 @@ import {
 import { applyItems, type Conn } from './apply'
 import type { ModelItem } from './util'
 
-/** Raise it when a folding rule or a model table changes: the next `ensureModels` rebuilds. 19: notes and scopes are kept whole (they were cut to 8000 characters, 50 references, 32 namespaces, 8 regions and 8 tags). 20: a system has a list of groups (`areas`) instead of one `area`. 21: a placement's scope has `resource_groups` (Azure). 22: a time in a payload more than 15 minutes after the item was received counts as the time it was received. 23: a number beyond the `integer` columns is held at their ends and a time outside the years 1970 to 9999 is no time. 24: an agent's fact is kept per user, and it is the person's only when its author names the sender's account. */
-export const MODELS_VERSION = 24
+/** Raise it when a folding rule or a model table changes: the next `ensureModels` rebuilds. 19: notes and scopes are kept whole (they were cut to 8000 characters, 50 references, 32 namespaces, 8 regions and 8 tags). 20: a system has a list of groups (`areas`) instead of one `area`. 21: a placement's scope has `resource_groups` (Azure). 22: a time in a payload more than 15 minutes after the item was received counts as the time it was received. 23: a number beyond the `integer` columns is held at their ends and a time outside the years 1970 to 9999 is no time. 24: an agent's fact is kept per user, and it is the person's only when its author names the sender's account. 25: a deletion of a system or a host record by a user who did not create it and is neither manager nor administrator takes away only that user's rows. */
+export const MODELS_VERSION = 25
 const STATE_NAME = 'sync-models'
 const PAGE = 500
 

@@ -13,6 +13,13 @@
 // has no gaps) and ignored, and the rebuild gives the same rows as the intake. The identifier is a UUID: a new system
 // with the deleted one's prefix is another system.
 //
+// Who may delete for everybody. A deletion takes the records of every user away only when its sender created the system
+// (or the host record) or has the role manager or admin. From anyone else it takes away only what that user's devices sent
+// (their facts, notes, document versions, Beads copies and the knowledge they uploaded), and the item is stored and
+// answered like any other, so a window's queue does not stall on it. The creator is the user of the earliest stored item
+// that creates the record (the order of storing, not a time the client wrote), and a role is read when the models are folded,
+// so a rebuild after a change of role follows the role of that moment.
+//
 // A deleted host record (`host_deleted`, after its `host_unassigned` items) is a tombstone row too (registry_host_deleted)
 // and `purgeHosts` removes what the models hold of the record. The rule for stations that were offline (the same as in
 // crates/systems/src/person.rs): the deletion of an identifier wins over every other item about it, earlier or later by
@@ -27,11 +34,11 @@
 // Nothing is merged: two systems with one prefix stay two rows, and a host may have a placement in several systems
 // (registry_placement: one row per host and system, the latest (time, item id) of the pair wins). The read side reports
 // a prefix used twice as a collision, and one machine placed in several systems as information (server/lib/registry.ts).
-import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
 import {
   beadsDatabase, beadsIssue, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, registryAddress, registryAuthority, registryFingerprint, registryHost, registryHostDeleted,
   registryLaunchWorkspace, registryPlacement, registryProduction, registryReach, registryScope,
-  registrySystem, registrySystemDeleted, registryWorkspace, registryWorkspaceDeleted, syncItem,
+  registrySystem, registrySystemDeleted, registryWorkspace, registryWorkspaceDeleted, syncItem, user,
 } from '../../db/schema'
 import type { Conn } from './apply'
 import { areasOf, clip, isRecord, payloadOf, when, whenBy, type ModelItem } from './util'
@@ -630,6 +637,60 @@ async function addAddress(conn: Conn, hostId: string, value: unknown, at: Date):
 /** What an emptied item holds: the stored item stays (the stream has no gaps, a repeat is still a duplicate), its content does not. */
 export const PURGED = { purged: true }
 
+/** The users who sent a deletion of a record, and whether one of them may delete it for everybody. */
+export interface DeletionScope {
+  /** A deleter created the record or is a manager or an administrator: every user's rows of the record go. */
+  everyone: boolean
+  /** The users who sent the deletion: when `everyone` is false, only their rows go. */
+  users: string[]
+}
+
+const MANAGER_ROLES = ['manager', 'admin']
+
+/**
+ * Who deleted each of `ids` and with what right. `system_deleted` and `host_deleted` items are looked for among the stored
+ * items of the registry stream (the indexed `subject` is the record). The creator is the user of the earliest stored item that
+ * creates the record: `system_created` for a system, `host_created` for a host record (a record that no stored item creates has no creator, and only a manager or an administrator deletes it for everybody).
+ */
+export async function deletionScopes(conn: Conn, kind: 'system_deleted' | 'host_deleted', ids: string[]): Promise<Map<string, DeletionScope>> {
+  const out = new Map<string, DeletionScope>()
+  if (ids.length === 0) return out
+  const sent = await conn
+    .selectDistinct({ id: syncItem.subject, userId: syncItem.userId })
+    .from(syncItem)
+    .where(and(eq(syncItem.stream, 'registry'), eq(syncItem.kind, kind), inArray(syncItem.subject, ids), isNull(syncItem.rejectedRule)))
+  const creators = await conn
+    .selectDistinctOn([syncItem.subject], { id: syncItem.subject, userId: syncItem.userId })
+    .from(syncItem)
+    .where(and(eq(syncItem.stream, 'registry'), inArray(syncItem.subject, ids), isNull(syncItem.rejectedRule), eq(syncItem.kind, kind === 'system_deleted' ? 'system_created' : 'host_created')))
+    .orderBy(syncItem.subject, syncItem.id)
+  const creatorOf = new Map(creators.map((r) => [r.id, r.userId]))
+  const senders = [...new Set(sent.map((r) => r.userId))]
+  const roles = senders.length ? await conn.select({ id: user.id, role: user.role }).from(user).where(inArray(user.id, senders)) : []
+  const managers = new Set(roles.filter((r) => String(r.role ?? '').split(',').some((x) => MANAGER_ROLES.includes(x.trim()))).map((r) => r.id))
+  for (const id of ids) {
+    const users = [...new Set(sent.filter((r) => r.id === id).map((r) => r.userId))]
+    if (users.length > 0) out.set(id, { everyone: users.some((u) => managers.has(u) || creatorOf.get(id) === u), users })
+  }
+  return out
+}
+
+/**
+ * Removes what the models hold of the deleted systems `systemIds`. A system whose deletion came from its creator, a manager
+ * or an administrator loses everything (`purgeSystemsOfAll`); otherwise only the rows the deleting users' devices sent go
+ * (`purgeSystemsOf`).
+ */
+export async function purgeSystems(conn: Conn, systemIds: string[]): Promise<void> {
+  if (systemIds.length === 0) return
+  const scopes = await deletionScopes(conn, 'system_deleted', systemIds)
+  const everyone = systemIds.filter((id) => scopes.get(id)?.everyone)
+  await purgeSystemsOfAll(conn, everyone)
+  for (const id of systemIds) {
+    const scope = scopes.get(id)
+    if (scope && !scope.everyone) await purgeSystemsOf(conn, [id], scope.users)
+  }
+}
+
 /**
  * Removes everything the models hold of the deleted systems `systemIds` and empties the stored items about them:
  *  - registry: the system, its placements (the hosts stay), kb: the system and the users who uploaded about it, the
@@ -640,7 +701,7 @@ export const PURGED = { purged: true }
  *    of what happened (the application's audit log holds `system_deleted`).
  * Idempotent; the tombstone itself stays.
  */
-export async function purgeSystems(conn: Conn, systemIds: string[]): Promise<void> {
+async function purgeSystemsOfAll(conn: Conn, systemIds: string[]): Promise<void> {
   if (systemIds.length === 0) return
   const facts = conn.select({ id: kbFact.factId }).from(kbFact).where(inArray(kbFact.systemId, systemIds))
   await conn.delete(kbFactGone).where(inArray(kbFactGone.factId, facts))
@@ -668,6 +729,25 @@ export async function purgeSystems(conn: Conn, systemIds: string[]): Promise<voi
     )
 }
 
+/**
+ * The deletion of a system by a user who may not delete it for everybody: what the deleting `userIds` uploaded about the
+ * systems goes (facts and their gone marks, agents' facts, notes, document versions, Beads databases and issues, the system's
+ * visibility for them). The system, its hosts and placements, the other users' rows and the stored items stay; because
+ * the rows go again after every fold that names the system, a rebuild gives the same rows as the intake.
+ */
+async function purgeSystemsOf(conn: Conn, systemIds: string[], userIds: string[]): Promise<void> {
+  const theirs = <T extends { systemId: any; userId: any }>(t: T) => and(inArray(t.systemId, systemIds), inArray(t.userId, userIds))
+  const facts = conn.select({ id: kbFact.factId }).from(kbFact).where(theirs(kbFact))
+  await conn.delete(kbFactGone).where(inArray(kbFactGone.factId, facts))
+  await conn.delete(kbFact).where(theirs(kbFact))
+  await conn.delete(kbAgentFact).where(theirs(kbAgentFact))
+  await conn.delete(kbNote).where(theirs(kbNote))
+  await conn.delete(kbDocumentVersion).where(theirs(kbDocumentVersion))
+  await conn.delete(kbSystemUser).where(theirs(kbSystemUser))
+  await conn.delete(beadsIssue).where(theirs(beadsIssue))
+  await conn.delete(beadsDatabase).where(theirs(beadsDatabase))
+}
+
 /** Those of `systemIds` that have a tombstone. */
 export async function deletedAmong(conn: Conn, systemIds: string[]): Promise<string[]> {
   if (systemIds.length === 0) return []
@@ -691,6 +771,43 @@ export function hostOf(p: Record<string, unknown>): string | null {
  * `items`: the stored items that may be about the hosts; null reads the whole of both streams (once, for the deletion).
  */
 export async function purgeHosts(conn: Conn, hostIds: string[], items: number[] | null): Promise<void> {
+  if (hostIds.length === 0) return
+  const scopes = await deletionScopes(conn, 'host_deleted', hostIds)
+  const everyone = hostIds.filter((id) => scopes.get(id)?.everyone)
+  // A record that is deleted for everybody has every stored item about it emptied once (the whole streams are read); after
+  // that only the items stored since need it. Which deletion counts can become known later than the deletion (the creation
+  // of the record arrives after it), so the tombstone says whether that one reading has been made.
+  const done = new Set(
+    everyone.length === 0
+      ? []
+      : (await conn.select({ id: registryHostDeleted.hostId }).from(registryHostDeleted).where(and(inArray(registryHostDeleted.hostId, everyone), eq(registryHostDeleted.purgedEveryone, true)))).map((r) => r.id),
+  )
+  const first = items === null ? everyone : everyone.filter((id) => !done.has(id))
+  await purgeHostsOfAll(conn, first, null)
+  if (first.length > 0) await conn.update(registryHostDeleted).set({ purgedEveryone: true }).where(inArray(registryHostDeleted.hostId, first))
+  if (items !== null) await purgeHostsOfAll(conn, everyone.filter((id) => done.has(id)), items)
+  for (const id of hostIds) {
+    const scope = scopes.get(id)
+    if (scope && !scope.everyone) await purgeHostsOf(conn, [id], scope.users)
+  }
+}
+
+/**
+ * The deletion of a host record by a user who may not delete it for everybody: what the deleting `userIds` uploaded about it
+ * goes (facts and their gone marks, agents' facts, notes, document versions). The record, its placements, the other users'
+ * rows and the stored items stay (see `purgeSystemsOf`).
+ */
+async function purgeHostsOf(conn: Conn, hostIds: string[], userIds: string[]): Promise<void> {
+  const documents = hostIds.map((id) => `host:${id}`)
+  const facts = conn.select({ id: kbFact.factId }).from(kbFact).where(and(inArray(kbFact.hostId, hostIds), inArray(kbFact.userId, userIds)))
+  await conn.delete(kbFactGone).where(inArray(kbFactGone.factId, facts))
+  await conn.delete(kbFact).where(and(inArray(kbFact.hostId, hostIds), inArray(kbFact.userId, userIds)))
+  await conn.delete(kbAgentFact).where(and(inArray(kbAgentFact.hostId, hostIds), inArray(kbAgentFact.userId, userIds)))
+  await conn.delete(kbNote).where(and(inArray(kbNote.documentId, documents), inArray(kbNote.userId, userIds)))
+  await conn.delete(kbDocumentVersion).where(and(inArray(kbDocumentVersion.documentId, documents), inArray(kbDocumentVersion.userId, userIds)))
+}
+
+async function purgeHostsOfAll(conn: Conn, hostIds: string[], items: number[] | null): Promise<void> {
   if (hostIds.length === 0) return
   const documents = hostIds.map((id) => `host:${id}`)
   const ids = (list: string[]) => sql.join(list.map((id) => sql`${id}`), sql`, `)

@@ -1,0 +1,1 @@
+ALTER TABLE "registry_host_deleted" ADD COLUMN "purged_everyone" boolean DEFAULT false NOT NULL;
