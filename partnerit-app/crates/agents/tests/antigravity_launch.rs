@@ -1,5 +1,5 @@
 //! An Antigravity CLI launch (job-d4c0) with a stand-in `agy` (`fixtures/agy.py`): the wrappers that make its hooks fail closed, run with real shells, the files
-//! and settings of a launch, and the launches that are refused or start with a warning. The real CLI runs in `partnerit-app/tests/e2e-agents.sh`.
+//! and settings of a launch, and the launches that are refused or start with a warning. `real_cli.rs` runs the real CLI.
 #![cfg(unix)]
 
 use partnerit_agents::antigravity::{check_system, check_version, launch_settings, split_instructions, wrap_post, wrap_pre, wrap_prompt, ADDED_DIR, RULE_FILE_MAX};
