@@ -130,7 +130,9 @@ async fn approved_input_is_checked_and_sent_with_no_other_input_between() {
     let audit = Arc::new(Writer::open(dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
     let (approvals, panel) = Approvals::new(audit.clone(), Config::new(Arc::new(partnerit_secrets::AuditRedactor), Some("user-test".into())));
     let mut settings = RdpSettings::new(dir.path().join("drives"), dir.path().join("known_hosts"));
-    settings.worker = WorkerStart::Disabled;
+    // A worker that never runs, started by a click where the test clicks nowhere else.
+    settings.worker = WorkerStart::Custom { script_name: "none.ps1".into(), script: Vec::new(), steps: vec![StartStep::Click(300, 300)] };
+    (settings.worker_settle, settings.worker_wait) = (Duration::from_millis(100), Duration::from_millis(100));
     settings.ready_wait = Duration::from_secs(60);
     let m = RdpManager::new(audit, Arc::new(Answers), settings);
     m.set_approvals(approvals);
@@ -194,6 +196,16 @@ async fn approved_input_is_checked_and_sent_with_no_other_input_between() {
     })
     .await;
     assert!(at.is_some(), "the move did not come after the click: {}", c.pointer());
+
+    // A worker start types into the session: an approval given before it is withdrawn (job-75pj).
+    let id = approved_click(&m, &panel, &who, 120, 120).await;
+    let before = c.presses();
+    m.start_worker(&s, Duration::ZERO).await;
+    assert!(poll(Duration::from_secs(10), || (c.presses() == before + 1).then_some(())).await.is_some(), "the start's click was not seen");
+    let f = m.click(&who, None, 120, 120, "left", Some("Delete"), Some(&id)).await.expect_err("the approved click was sent after a worker start");
+    assert_eq!(f.kind, "session_changed", "{}", f.message);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(c.presses(), before + 1, "the withdrawn click reached the session");
     m.end_all("test finished").await;
 
     the_two_workspace_questions_of_a_connect(&m, c.port).await;

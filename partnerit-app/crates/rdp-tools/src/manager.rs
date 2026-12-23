@@ -978,6 +978,9 @@ impl RdpManager {
             if s.paused() {
                 return WorkerState::NotRunning;
             }
+            // Keys typed into the session like any other input: an approval measured before them no longer matches
+            // it (job-75pj).
+            s.ctx.note_send();
             for step in self.settings.worker.steps() {
                 let r = match step {
                     StartStep::Keys(k) => match keys::parse(&k) {
