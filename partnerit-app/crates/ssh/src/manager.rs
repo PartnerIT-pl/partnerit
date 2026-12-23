@@ -773,6 +773,27 @@ impl SshManager {
         self.watch_as(s, who, kind, &crate::guard::secret_text(typed), typed.shown(), approval)
     }
 
+    /// The rule of the secret that the arguments of `keys` or `send_raw` complete on the line which earlier calls began, when
+    /// the input alone has none: for the record of the call's arguments, which is written before the call runs. Without a
+    /// session name every session is looked at, because the record does not say whose call it is: to withhold too much
+    /// costs nothing.
+    pub(crate) fn completed_secret(&self, args: &serde_json::Map<String, Value>) -> Option<String> {
+        let named = args.get("session").and_then(Value::as_str);
+        let keys: Vec<&str> = args.get("keys").and_then(Value::as_array).map(|k| k.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        if keys.len() > partnerit_term_proto::typed::MAX_KEYS {
+            return None; // refused before anything is typed
+        }
+        let text = args.get("text").and_then(Value::as_str);
+        self.all().iter().filter(|s| named.is_none_or(|n| s.name() == n)).find_map(|s| {
+            let typed = match text {
+                Some(text) => s.term.typed_raw(text),
+                None => s.term.typed_keys(&keys),
+            };
+            let line = typed.continued().filter(|_| crate::guard::secret_in(typed.shown()).is_none())?;
+            crate::guard::secret_in(&line).map(|found| found.rule.to_string())
+        })
+    }
+
     /// `sent`: the text the session's observer will see leave.
     fn watch_as(&self, s: &SshSession, who: &ConversationId, kind: SendKind, text: &str, sent: &str, approval: Option<&str>) -> Option<Watch> {
         let field = match kind {

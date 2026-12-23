@@ -147,7 +147,7 @@ pub(crate) fn secret_text(typed: &TypedInput) -> String {
 /// call typed is not recognised in the rest alone, so the rest is withheld.
 pub(crate) fn written_input(text: &str, line: Option<&str>) -> String {
     match line.filter(|_| secret_in(text).is_none()).and_then(secret_in) {
-        Some(s) => format!("[withheld: completes a line with a secret, rule {}]", s.rule),
+        Some(s) => completes(&s.rule),
         None => written(text),
     }
 }
@@ -224,8 +224,29 @@ impl PreSendCheck for SshGuard {
 
 /// The audit summary of a tool's arguments (see `partnerit_mcp::ArgSummary`): the arguments as JSON, but a command or text with a
 /// secret in it is replaced by the rule's identifier: the record is cut, and a cut could leave half a value.
+///
+/// It sees one call; for `keys` and `send_raw` there is [`summarise_typed`].
 pub fn summarise_args(args: &serde_json::Map<String, serde_json::Value>) -> String {
+    summarise_typed(args, None)
+}
+
+/// What the records have instead of an input that completes a secret.
+fn completes(rule: &str) -> String {
+    format!("[withheld: completes a line with a secret, rule {rule}]")
+}
+
+/// [`summarise_args`] for a call of `keys` or `send_raw`. `completed`: the rule of the secret that the input completes on the
+/// line which earlier calls began ([`crate::SshManager::completed_secret`]). The input alone does not look like one, so it
+/// is withheld as a whole, as in the record of what was sent ([`written_input`]; job-j0yr).
+pub(crate) fn summarise_typed(args: &serde_json::Map<String, serde_json::Value>, completed: Option<&str>) -> String {
     let mut a = args.clone();
+    if let Some(rule) = completed {
+        for key in ["text", "keys"] {
+            if let Some(v) = a.get_mut(key) {
+                *v = json!(completes(rule));
+            }
+        }
+    }
     let withheld = |t: &str| secret_in(t).map(|s| json!(format!("[withheld: secret, rule {}]", s.rule)));
     for key in ["command", "text", "purpose"] {
         if let Some(w) = a.get(key).and_then(|v| v.as_str()).and_then(withheld) {
@@ -377,6 +398,10 @@ mod tests {
         assert!(!s.contains("fake-not-secret-4"), "{s}");
         let s = summarise_args(&m(json!({"keys": ["TOK", "EN=", "fake-not", "-secret-4", "Enter"]})));
         assert!(!s.contains("fake-not") && s.contains("withheld"), "{s}");
+        for args in [json!({"keys": ["-secret-4"], "session": "ai-a"}), json!({"text": "-secret-4", "session": "ai-a"})] {
+            let s = summarise_typed(&m(args), Some("fake-rule"));
+            assert!(!s.contains("-secret-4") && s.contains("completes a line with a secret, rule fake-rule") && s.contains("ai-a"), "{s}");
+        }
         let s = summarise_args(&m(json!({"command": "uptime"})));
         assert_eq!(s, r#"{"command":"uptime"}"#);
         let long = "x".repeat(2000);

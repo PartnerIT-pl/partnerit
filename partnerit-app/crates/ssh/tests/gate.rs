@@ -295,12 +295,23 @@ async fn the_tools_hold_and_redeem_through_the_mcp_host() {
     let (v, err) = call("tmux_ssh_stop", json!({"job": job})).await;
     assert!(!err, "{v}");
 
-    // Job-mltw: an approved reboot that takes the connection down is the expected end, not a protocol error. Simulated
-    // in the container by a command the guard reads as a reboot and that ends the login shell.
     let session = {
         let (v, _) = call("tmux_ssh_sessions", json!({})).await;
         v["sessions"][0]["session"].as_str().or(v["sessions"][0]["name"].as_str()).unwrap_or_else(|| panic!("{v}")).to_string()
     };
+    // job-j0yr: the rest of a secret whose beginning an earlier call typed is in no record, also not in that of the call's
+    // arguments, whether or not the call names the session.
+    for (rest, args) in [("ot-secret-0021", json!({"keys": ["ot-secret-0021", "Enter"]})), ("ot-secret-0022", json!({"text": "ot-secret-0022", "session": session}))] {
+        let (v, err) = call("tmux_ssh_keys", json!({"keys": ["TOKEN=fake-n"]})).await;
+        assert!(!err, "{v}");
+        let (v, err) = call(if args["text"].is_null() { "tmux_ssh_keys" } else { "tmux_ssh_send_raw" }, args).await;
+        assert!(!err && v["notes"].to_string().contains("recorded as an incident"), "{v}");
+        assert!(!fx.audit_text().contains(rest), "{rest} is in the audit log");
+        assert!(fx.audit_text().lines().any(|l| l.contains("tool_call_started") && l.contains("completes a line with a secret")));
+    }
+
+    // Job-mltw: an approved reboot that takes the connection down is the expected end, not a protocol error. Simulated
+    // in the container by a command the guard reads as a reboot and that ends the login shell.
     let reboot = "echo reboot >/dev/null; kill -9 $$";
     let (v, err) = call("tmux_ssh_run", json!({"command": reboot})).await;
     assert!(!err && v["error"] == "held_for_approval", "{v}");

@@ -10,7 +10,7 @@
 //! from the window to `ssh` or the terminal only. Secrets in what the server printed are replaced by
 //! `[REDACTED:<type>:<n>]` before the result is returned ([`crate::shield`]).
 
-use crate::guard::summarise_args;
+use crate::guard::{summarise_args, summarise_typed};
 use crate::manager::{Fail, SshManager, Target};
 use crate::shield::{CallInfo, CALL};
 use partnerit_tool_common::limits;
@@ -131,6 +131,11 @@ where
 /// replaced by its rule (see [`summarise_args`]).
 pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), RegistryError> {
     let summary: ArgSummary = Arc::new(summarise_args);
+    // The line that an input completes is known to the session only.
+    let typed_summary: ArgSummary = {
+        let mgr = mgr.clone();
+        Arc::new(move |args| summarise_typed(args, mgr.completed_secret(args).as_deref()))
+    };
     let reg = |name: &str, reach: Reach, description: &str, input_schema: Value, h: ToolHandler| {
         // The call being served, for the incidents of its result (crate::shield).
         let tool = name.to_string();
@@ -138,6 +143,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
             let info = CallInfo::new(&tool, &ctx.call_id, &args);
             Box::pin(CALL.scope(info, h(ctx, args)))
         });
+        let summary = if matches!(name, "tmux_ssh_keys" | "tmux_ssh_send_raw") { &typed_summary } else { &summary };
         registry.register_with_summary(ToolSpec { name: name.into(), description: description.into(), input_schema, reach }, h, Some(summary.clone()))
     };
 
