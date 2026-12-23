@@ -761,7 +761,7 @@ export interface EndedHoldView {
 /** `data` of the error `approval_ended`: a decision came too late, and this is how the hold had ended. */
 export type ApprovalEndedData = Pick<EndedHoldView, 'state' | 'reason' | 'ended_ms'>
 
-export type AgentCli = 'claude' | 'copilot' | 'codex' | 'opencode' | 'pi'
+export type AgentCli = 'claude' | 'copilot' | 'codex' | 'opencode' | 'pi' | 'grok'
 
 export interface AgentDefaultDirectory {
   /** The shared `PartnerIT` folder in the home of the core's account, in the core's own notation (`/` or `\\`). */

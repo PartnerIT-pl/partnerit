@@ -613,7 +613,8 @@
       "copilot": "Copilot CLI",
       "codex": "Codex CLI",
       "opencode": "OpenCode",
-      "pi": "Pi"
+      "pi": "Pi",
+      "grok": "Grok Build"
     },
     "start": {
       "entry": "Uruchom agenta",
@@ -689,6 +690,7 @@
     "cliAdvice": {
       "outside": "Znaleziono go w {path}, czyli poza ścieżką wyszukiwania rdzenia. Dodaj ten katalog do PATH w profilu logowania (~/.profile) konta rdzenia.",
       "missing": "Zainstaluj go na komputerze rdzenia tam, gdzie znajdzie go powłoka logowania konta rdzenia, na przykład w {path}.",
+      "cursorOnly": "Jest za to starsze narzędzie Cursora ({old}), którego PartnerIT nie obsługuje. Zastąp je Grok Build na komputerze rdzenia, na koncie rdzenia, poleceniem {command}.",
       "login": "Zaloguj się na komputerze rdzenia, na koncie rdzenia, poleceniem {command}.",
       "loginPi": "Zaloguj się na komputerze rdzenia, na koncie rdzenia, poleceniem {command} albo poleceniem {inside} w samym Pi.",
       "loginOpencode": "Aby korzystać z własnych dostawców, zaloguj się na komputerze rdzenia, na koncie rdzenia, poleceniem {command}."
@@ -707,7 +709,9 @@
       "credential": "zapisane dane logowania",
       "environment": "zmienna środowiskowa",
       "variable": "zmienna {name}",
-      "provider": "dostawca {name}"
+      "provider": "dostawca {name}",
+      "custom_model": "model z własnym kluczem",
+      "account": "konto"
     },
     "refusal": {
       "codexKeyring": "Codex przechowuje logowanie w systemowym pęku kluczy, do którego uruchomiony agent nie ma dostępu, więc agenta nie uruchomiono.",
@@ -716,7 +720,27 @@
       "codexHooksFix": "Codex pomija takie hooki bez ostrzeżenia. Hook niezaufany lub zmieniony oznacza, że ta wersja Codex inaczej wylicza zaufanie do hooków niż wersja znana PartnerIT (Codex CLI {version}); hook niewczytany lub wyłączony wyłącza ustawienie zarządzane albo inne.",
       "codexSaid": "Komunikat Codex: {notes}",
       "codexHookCheck": "PartnerIT nie mógł sprawdzić, czy Codex uruchomi hooki ochronne ({why}), więc agenta nie uruchomiono.",
-      "codexHookCheckFix": "Sprawdź, czy Codex CLI działa na komputerze rdzenia ({command}), i uruchom agenta ponownie."
+      "codexHookCheckFix": "Sprawdź, czy Codex CLI działa na komputerze rdzenia ({command}), i uruchom agenta ponownie.",
+      "grokPolicy": "Reguła Twojej organizacji pozwala Grok Build uruchamiać tylko hooki organizacji. Hooki ochronne aplikacji by nie działały, więc agent nie byłby chroniony i nie został uruchomiony.",
+      "grokPolicyFix": "To reguła {setting} w {file}. Zapytaj administratora, który ją ustawił, albo uruchom innego agenta.",
+      "grokPolicyFixAnywhere": "To reguła {setting} w ustawieniach zarządzanych Grok Build. Zapytaj administratora, który ją ustawił, albo uruchom innego agenta.",
+      "grokMcpTaken": "Inny serwer MCP o nazwie {name} zająłby w Grok Build miejsce serwera aplikacji, więc agenta nie uruchomiono.",
+      "grokMcpTakenFix": "Zmień nazwę tego serwera albo usuń go w {file}, a potem uruchom agenta ponownie.",
+      "grokMcpTakenFixAnywhere": "Zmień nazwę tego serwera albo usuń go w swojej konfiguracji lub w konfiguracji projektu, a potem uruchom agenta ponownie.",
+      "grokNoTools": "Grok Build nie wymienia serwera MCP aplikacji, więc agent nie miałby żadnych jej narzędzi i nie został uruchomiony.",
+      "grokHooks": "Grok Build nie uruchomiłby hooków ochronnych aplikacji ({problems}), więc agent nie byłby chroniony i nie został uruchomiony.",
+      "grokHooksFix": "Ta wersja Grok Build może inaczej odczytywać swoją konfigurację niż wersja znana PartnerIT (grok {version}). Porównaj ją poleceniem {command} na komputerze rdzenia.",
+      "grokVersion": "Grok Build {version} jest za stary: PartnerIT wymaga wersji {needed} lub nowszej, więc agenta nie uruchomiono.",
+      "grokVersionFix": "Zaktualizuj go na komputerze rdzenia poleceniem {command} i uruchom agenta ponownie.",
+      "grokDirectory": "Na komputerze rdzenia nie ma katalogu roboczego {directory}, więc agenta nie uruchomiono.",
+      "grokDirectoryFix": "Utwórz go albo uruchom agenta w innym katalogu.",
+      "grokCheck": "PartnerIT nie mógł sprawdzić, czy Grok Build uruchomi hooki ochronne ({why}), więc agenta nie uruchomiono.",
+      "grokCheckFix": "Sprawdź, czy Grok Build działa na komputerze rdzenia ({command}; wersja {needed} lub nowsza), i uruchom agenta ponownie.",
+      "grokWhy": {
+        "notRun": "nie udało się uruchomić {command}: {detail}",
+        "noHooks": "{command} nie podał listy hooków",
+        "noVersion": "{command} nie podał wersji"
+      }
     },
     "warning": {
       "claudeSettingsUnread": "Nie udało się odczytać Twojego pliku ustawień Claude Code {path}, więc wtyczki i serwery MCP projektu są wyłączone, także te, które wybrałeś.",
@@ -738,10 +762,24 @@
       "piSettingsUnread": "Nie udało się odczytać Twojego pliku ustawień Pi {path} ({why}), więc to uruchomienie działa bez Twoich ustawień Pi.",
       "piMcpReplaced": "Twój plik MCP Pi {path} definiuje serwer o nazwie {name}, który zastąpiłby własny serwer aplikacji, więc w tym uruchomieniu go pominięto.",
       "piMcpUnread": "Nie udało się odczytać Twojego pliku MCP Pi {path} ({why}), więc Twoje własne serwery MCP nie są w tym uruchomieniu wczytywane.",
+      "grokFileUnread": "Twojego pliku Grok Build {path} nie udało się odczytać jako TOML, więc to uruchomienie działa bez niego.",
+      "grokDisabledHooks": "Hooki wyłączone w widoku {view} Grok Build działają w tym uruchomieniu, bo ich lista wskazuje miejsca w Twoim własnym katalogu Grok.",
+      "grokMcpReplaced": "Twój serwer MCP Grok Build o nazwie {name} jest w tym uruchomieniu zastąpiony własnym serwerem aplikacji o tej nazwie.",
+      "grokMcpLogin": "Twoje serwery MCP, które wymagają logowania w przeglądarce, poproszą o nie ponownie: {servers}. Logowanie z Twojego własnego Grok Build tu nie działa, a wykonane tutaj obowiązuje tylko w tym uruchomieniu.",
+      "grokTrust": "Grok Build może zapytać, czy ufasz temu folderowi, bo projekt wnosi: {brings}. Odpowiedź „Yes” włączy także te rzeczy.",
+      "grokUntrusted": "W swoim własnym Grok Build nie zaufałeś temu folderowi, więc zapyta ponownie. Bez odpowiedzi „Yes” agent się nie uruchomi.",
+      "grokOtherBuild": "To inna kompilacja Grok Build niż ta, z którą testowano PartnerIT ({command} nie podaje {mark}), więc jej narzędzie monitor jest wyłączone.",
       "noDisplay": "Nie można pokazywać programów z interfejsem graficznym: {detail}",
       "opencodeDenyPolicy": "Plik konfiguracji OpenCode projektu {path} ma regułę, która zabrania {action} dla {resource}, a to wyłączyłoby strażnika aplikacji. To uruchomienie nie wczytuje konfiguracji OpenCode projektu, więc pomija też jego AGENTS.md, umiejętności, agentów i polecenia."
     },
-    "tabTitle": "{name} · {cli}"
+    "tabTitle": "{name} · {cli}",
+    "grokBrings": {
+      "ownHooks": "własne hooki lub serwery językowe",
+      "hooks": "hooki w {path}",
+      "variables": "zmienne dla poleceń powłoki agenta w {path}",
+      "rules": "reguły, które pozwalają narzędziom działać bez pytania, w {path}",
+      "unreadable": "ustawienia, których PartnerIT nie może odczytać, w {path}"
+    }
   },
   "sessions": {
     "entry": "Sesje",
@@ -1154,6 +1192,7 @@
       "codex_tool": "narzędzie Codex CLI",
       "opencode_tool": "narzędzie OpenCode",
       "pi_tool": "narzędzie Pi",
+      "grok_tool": "narzędzie Grok Build",
       "user_prompt": "prompt użytkownika",
       "audit_field": "tekst do dziennika"
     },

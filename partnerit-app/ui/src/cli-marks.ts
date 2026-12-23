@@ -1,8 +1,8 @@
 // The mark of each agent CLI, shown next to the CLI's name wherever the window offers or names one (the Start agent
 // dialog, an agent's tab, the dialogs that pick an agent). Decorative: the name is always there as text.
-// The files are their sources' own (src/assets/cli-icons/NOTICE), inserted as markup rather than as images: the
+// The files are their sources' own, except the neutral letter for Grok Build (src/assets/cli-icons/NOTICE), inserted as markup rather than as images: the
 // window's policy allows images from the page itself only, Vite would inline small files as data: addresses, and the
-// Codex mark is drawn in currentColor, which only markup in the page can follow. scripts/check-cli-marks.mjs holds the
+// Codex mark and ours for Grok Build are drawn in currentColor, which only markup in the page can follow. scripts/check-cli-marks.mjs holds the
 // files to shapes and fill colours in every build.
 import { ref } from 'vue'
 import claude from './assets/cli-icons/claude.svg?raw'
@@ -11,6 +11,7 @@ import copilot from './assets/cli-icons/copilot.svg?raw'
 import copilotLight from './assets/cli-icons/copilot_light.svg?raw'
 import opencode from './assets/cli-icons/opencode.svg?raw'
 import opencodeLight from './assets/cli-icons/opencode_light.svg?raw'
+import grok from './assets/cli-icons/grok.svg?raw'
 import pi from './assets/cli-icons/pi.svg?raw'
 import type { AgentCli } from './api'
 import { TOKENS_CHANGED_EVENT } from './desktop-theme'
@@ -25,6 +26,7 @@ const MARKS: Record<AgentCli, { light: string; dark: string }> = {
   codex: { light: markup(codex), dark: markup(codex) },
   opencode: { light: markup(opencodeLight), dark: markup(opencode) },
   pi: { light: markup(pi), dark: markup(pi) },
+  grok: { light: markup(grok), dark: markup(grok) },
 }
 
 /**

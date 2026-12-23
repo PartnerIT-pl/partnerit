@@ -10,7 +10,19 @@ import { codeParts, type CodePart } from './code-parts.ts'
 type T = (key: string, named?: Record<string, unknown>) => string
 
 /** The captured parts shown as code; every other capture is put in as words. */
-const LITERALS = new Set(['path', 'name', 'action', 'resource'])
+const LITERALS = new Set(['path', 'name', 'action', 'resource', 'view', 'command', 'mark'])
+
+/**
+ * What a project brings that Grok Build turns on only in a trusted folder: each reason of the warning `grokTrust` and its
+ * entry (`agent.grokBrings.*`). All but the first are followed by the file, "hooks (/path)".
+ */
+const BRINGS: [string, string][] = [
+  ['hooks or language servers of its own', 'ownHooks'],
+  ['hooks', 'hooks'],
+  ["variables for the agent's shell commands", 'variables'],
+  ['rules that let tools run without a question', 'rules'],
+  ['settings that PartnerIT cannot read', 'unreadable'],
+]
 
 /** Each warning: its words (anchored, the variable parts captured by name) and its catalogue entry. */
 const WARNINGS: [RegExp, string][] = [
@@ -39,16 +51,41 @@ const WARNINGS: [RegExp, string][] = [
   [/^your Pi settings file (?<path>.+) could not be read \((?<why>.*)\), so this launch runs without your Pi settings$/s, 'piSettingsUnread'],
   [/^your Pi MCP file (?<path>.+) defines a server named (?<name>.+), which would replace the application's own server; it is left out of this launch$/s, 'piMcpReplaced'],
   [/^your Pi MCP file (?<path>.+) could not be read \((?<why>.*)\), so your own MCP servers are not loaded in this launch$/s, 'piMcpUnread'],
+  // Grok Build (crates/agents/src/grok.rs). A clash with the user's own MCP server has Copilot's words above.
+  [/^your Grok Build file (?<path>.+) could not be read as TOML, so this launch runs without it$/s, 'grokFileUnread'],
+  [/^hooks that you turned off in Grok Build's (?<view>\/hooks) view run in this launch, because the list of them names places in your own Grok home$/s, 'grokDisabledHooks'],
+  [/^your Grok Build MCP server named (?<name>.+) is replaced in this launch by the application's own server of that name$/s, 'grokMcpReplaced'],
+  [/^an MCP server of yours that needs a login in the browser asks for it again in this launch, also when you are logged in to it in your own Grok Build, and the login lasts for this launch only \((?<servers>.*)\)$/s, 'grokMcpLogin'],
+  [/^the project brings (?<brings>.*), so Grok Build may ask whether you trust the folder; its answer "Yes" also turns on what the project brings$/s, 'grokTrust'],
+  [/^you did not trust this folder in your own Grok Build, so it asks you again; without "Yes" the agent does not start$/s, 'grokUntrusted'],
+  [/^this Grok Build is another build than the one PartnerIT was tested with \(`(?<command>grok --version)` does not say "(?<mark>\[unified\])"\); its monitor tool is turned off$/s, 'grokOtherBuild'],
   // Every CLI: no display for programs with a window (crates/services/src/display.rs `GraphicalEnv::warning`)
   [/^programs with a graphical interface cannot be shown: (?<detail>.*)$/s, 'noDisplay'],
 ]
 
-/** The refusals of a launch (`agent_start_failed`'s `detail`), crates/agents/src/codex.rs. */
+/** The refusals of a launch (`agent_start_failed`'s `detail`), crates/agents/src/codex.rs and grok.rs. */
 const REFUSALS: [RegExp, string][] = [
   [/^your Codex login is kept in the system keyring \(cli_auth_credentials_store\), which a launch cannot reach/s, 'codexKeyring'],
   [/^Codex would not run the application's guard hooks \((?<problems>.*?)\), and it skips such hooks without a word.*?\(Codex CLI (?<version>[^)]+)\);.*?turns it off\.(?: Codex said: (?<notes>.*))?$/s, 'codexHooks'],
   [/^the launch was refused because PartnerIT could not check that Codex will run its guard hooks: (?<why>.*)\. Check that Codex CLI is installed and works/s, 'codexHookCheck'],
+  [/^a policy of your organisation \((?<setting>allow_managed_hooks_only), in (?<place>.+?)\) lets Grok Build run only the organisation's own hooks/s, 'grokPolicy'],
+  [/^(?<place>.+) defines an MCP server named (?<name>\S+), which Grok Build would use instead of the application's own server/s, 'grokMcpTaken'],
+  [/^Grok Build does not list the application's MCP server/s, 'grokNoTools'],
+  [/^Grok Build would not run the application's guard hooks \((?<problems>.*?)\), so the agent would not be guarded.*\(grok (?<version>[^)]+)\)$/s, 'grokHooks'],
+  [/^the launch was refused because PartnerIT could not check that Grok Build will run its guard hooks: (?<why>.*)\. Check that Grok Build is installed and works \(`grok --version`; (?<needed>\S+) or newer\)/s, 'grokCheck'],
 ]
+
+/** Why Grok Build could not be asked about itself (the `why` of `grokCheck`). The first two have a refusal of their own. */
+const GROK_WHYS: [RegExp, string][] = [
+  [/^this is Grok Build (?<version>\S+), and PartnerIT needs (?<needed>\S+) or newer$/s, 'version'],
+  [/^the working directory (?<directory>.+) does not exist$/s, 'directory'],
+  [/^`(?<command>grok [^`]+)` could not be run \((?<detail>.*)\)$/s, 'notRun'],
+  [/^`(?<command>grok [^`]+)` gave no list of hooks$/s, 'noHooks'],
+  [/^`(?<command>grok [^`]+)` gave no version$/s, 'noVersion'],
+]
+
+/** The detail of a missing Grok Build when only the older Cursor CLI is there (`CURSOR_AGENT_ONLY`, crates/agents/src/cli_state.rs). */
+const CURSOR_ONLY = /^only the older Cursor CLI \((?<old>[^)]+)\) is installed; `(?<command>[^`]+)` replaces it with grok$/s
 
 function match(table: [RegExp, string][], text: string): { key: string; groups: Record<string, string> } | null {
   for (const [re, key] of table) {
@@ -64,6 +101,35 @@ export const warningKey = (text: string): string | null => match(WARNINGS, text)
 /** The catalogue entry (`agent.refusal.<key>`) of a refusal, or null for a text the page does not know. */
 export const refusalKey = (detail: string): string | null => match(REFUSALS, detail)?.key ?? null
 
+/** Which of the known reasons a `grokCheck` refusal gives, or null. */
+export const grokWhyKey = (detail: string): string | null => match(GROK_WHYS, match(REFUSALS, detail)?.groups.why ?? '')?.key ?? null
+
+/** The older Cursor CLI and the command that replaces it with Grok Build, from the detail of a missing CLI; null for any other. */
+export const cursorOnly = (detail: string | null | undefined): { old: string; command: string } | null => {
+  const g = detail ? CURSOR_ONLY.exec(detail)?.groups : undefined
+  return g ? { old: g.old, command: g.command } : null
+}
+
+/** One reason of `grokTrust` as its entry and its file; null for one the page does not know. */
+export function grokBringsKey(reason: string): { key: string; path: string | null } | null {
+  for (const [words, key] of BRINGS) {
+    if (key === 'ownHooks' ? reason === words : reason.startsWith(`${words} (`) && reason.endsWith(')'))
+      return { key, path: key === 'ownHooks' ? null : reason.slice(words.length + 2, -1) }
+  }
+  return null
+}
+
+/** The reasons of `grokTrust`, separated by commas in the text. A file's path may hold a comma too, so only a comma before a
+ *  known reason separates. */
+function brings(t: T, text: string): CodePart[] {
+  const next = BRINGS.map(([words, key]) => (key === 'ownHooks' ? words : `${words} \\(`)).join('|')
+  return text.split(new RegExp(`, (?=${next})`)).flatMap((reason, i) => {
+    const known = grokBringsKey(reason)
+    const parts = known ? codeParts(t, `agent.grokBrings.${known.key}`, known.path === null ? {} : { path: known.path }) : [{ text: reason }]
+    return i ? [{ text: '; ' }, ...parts] : parts
+  })
+}
+
 function split(groups: Record<string, string>): { literals: Record<string, string>; named: Record<string, string> } {
   const literals: Record<string, string> = {}
   const named: Record<string, string> = {}
@@ -76,8 +142,16 @@ export function warningParts(t: T, text: string): CodePart[] {
   const m = match(WARNINGS, text)
   if (!m) return [{ text }]
   const { literals, named } = split(m.groups)
+  // The reasons are sentences' parts of their own, with paths in them: they take the place of one literal.
+  if (m.key === 'grokTrust') return codeParts(t, 'agent.warning.grokTrust', { brings: '' }).flatMap((p) => (p.code ? brings(t, named.brings) : [p]))
   return codeParts(t, `agent.warning.${m.key}`, literals, named)
 }
+
+/** The grok the checks of the application were made with, where the refusal does not name it (`MIN_VERSION`, grok.rs). */
+export const GROK_KNOWN = '2.0.25'
+
+/** A place the backend names is a file's path, or words of its own ("its managed settings", "another configuration"). */
+const isPath = (place: string): boolean => /^(?:[/~\\]|[A-Za-z]:)/.test(place)
 
 /**
  * A refusal of a launch: the sentence that takes the place of "The agent could not be started: …", and what to do, as
@@ -97,6 +171,27 @@ export function refusalTexts(t: T, detail: string): { text: string; fix: CodePar
       const fix = codeParts(t, 'agent.refusal.codexHooksFix', {}, { version: g.version ?? '' })
       if (g.notes) fix.push({ text: ` ${t('agent.refusal.codexSaid', { notes: g.notes })}` })
       return { text: t('agent.refusal.codexHooks', { problems: g.problems ?? '' }), fix }
+    }
+    case 'grokPolicy': {
+      const known = isPath(g.place)
+      return { text: t('agent.refusal.grokPolicy'), fix: codeParts(t, `agent.refusal.grokPolicyFix${known ? '' : 'Anywhere'}`, { setting: g.setting, file: g.place }) }
+    }
+    case 'grokMcpTaken': {
+      const known = isPath(g.place)
+      return { text: t('agent.refusal.grokMcpTaken', { name: g.name }), fix: codeParts(t, `agent.refusal.grokMcpTakenFix${known ? '' : 'Anywhere'}`, { file: g.place }) }
+    }
+    case 'grokNoTools':
+      return { text: t('agent.refusal.grokNoTools'), fix: codeParts(t, 'agent.refusal.grokHooksFix', { command: 'grok --version' }, { version: GROK_KNOWN }) }
+    case 'grokHooks':
+      return { text: t('agent.refusal.grokHooks', { problems: g.problems }), fix: codeParts(t, 'agent.refusal.grokHooksFix', { command: 'grok --version' }, { version: g.version }) }
+    case 'grokCheck': {
+      const why = match(GROK_WHYS, g.why)
+      if (why?.key === 'version') return { text: t('agent.refusal.grokVersion', why.groups), fix: codeParts(t, 'agent.refusal.grokVersionFix', { command: 'grok update' }) }
+      if (why?.key === 'directory') return { text: t('agent.refusal.grokDirectory', why.groups), fix: codeParts(t, 'agent.refusal.grokDirectoryFix', {}) }
+      return {
+        text: t('agent.refusal.grokCheck', { why: why ? t(`agent.refusal.grokWhy.${why.key}`, why.groups) : g.why }),
+        fix: codeParts(t, 'agent.refusal.grokCheckFix', { command: 'grok --version' }, { needed: g.needed }),
+      }
     }
     default:
       return {

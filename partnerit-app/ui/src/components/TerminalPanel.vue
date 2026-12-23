@@ -70,7 +70,7 @@ const problem = computed(() => (session.state.problem ? errorText(t, te, session
 // The question of ssh that this tab's session caused, when it is the one shown (ssh-questions.ts): over the terminal.
 const asked = computed(() => (currentTab.value === props.tab ? currentQuestion.value : null))
 // An agent launch the core refused for its CLI: what to do on the core's computer, under the refusal. A refusal of the
-// launch's preparation that the page knows (launch-texts.ts: Codex's keyring login, Codex's guard hooks) says itself
+// launch's preparation that the page knows (launch-texts.ts: Codex's keyring login, the guard hooks of Codex and Grok Build) says itself
 // in the place of the generic error, with what to do under it.
 const refusal = computed(() => {
   const e = session.state.status === 'error' ? session.state.error : null
@@ -86,6 +86,7 @@ const cliFix = computed(() => {
     command: typeof d.command === 'string' ? d.command : null,
     installed: e.code === 'agent_cli_not_logged_in',
     outside_path: typeof d.outside_path === 'string' ? d.outside_path : null,
+    detail: typeof d.detail === 'string' ? d.detail : null,
     login: e.code === 'agent_cli_not_logged_in' ? 'not_logged_in' : null,
     login_command: typeof d.login_command === 'string' ? d.login_command : null,
   })

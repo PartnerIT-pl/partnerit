@@ -5,6 +5,7 @@
 // issue.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { AGENT_CLIS } from '../agent-clis'
 import { actorWord, hostWord, markOf, placeWord, priorityMark, priorityWord, stateWord, typeWord } from '../issue-text'
 import type { IssueRow } from '../issues-api'
 import { cliWords } from '../who-text'
@@ -14,9 +15,8 @@ import Icon from './ui/Icon.vue'
 const props = defineProps<{ issue: IssueRow; /** The list is already of one system or one host. */ noSystem?: boolean; noHost?: boolean }>()
 const { t, te } = useI18n()
 const mark = computed(() => markOf(props.issue))
-const KNOWN = ['claude', 'copilot', 'codex', 'opencode', 'pi']
 const agent = computed(() => (props.issue.created_by?.kind === 'agent' ? props.issue.created_by : null))
-const cli = computed(() => (agent.value?.cli && KNOWN.includes(agent.value.cli) ? agent.value.cli : null))
+const cli = computed(() => (agent.value?.cli && (AGENT_CLIS as readonly string[]).includes(agent.value.cli) ? agent.value.cli : null))
 const waits = computed(() => (props.issue.status === 'closed' ? [] : props.issue.blocked_by))
 </script>
 

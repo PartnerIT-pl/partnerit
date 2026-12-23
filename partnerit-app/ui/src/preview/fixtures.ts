@@ -992,11 +992,15 @@ export const linkQuestions: Record<string, SshLinkQuestion> = {
 /** What ssh says while a security key waits for a touch (`ssh-link-notice`). */
 export const linkNotice = { kind: 'notice', text: 'Confirm user presence for key ED25519-SK SHA256:FAKEkeyFAKEkeyFAKEkey00045' }
 
+/** The detail of a missing Grok Build when only the older Cursor CLI is there, as crates/agents/src/cli_state.rs words it. */
+export const CURSOR_AGENT_ONLY = 'only the older Cursor CLI (cursor-agent) is installed; `cursor-agent update --channel grok` replaces it with grok'
+
 /**
  * The agent CLIs of the core in use (`agent_clis`, crates/services/src/agents.rs), in the core's order. `clis=ok`
- * (default): all five logged in, each by another method; `mixed`: Claude Code logged in, Copilot CLI and Pi not logged
+ * (default): all six logged in, each by another method; `mixed`: Claude Code logged in, Copilot CLI, Pi and Grok Build not logged
  * in, Codex CLI logged in by a variable, OpenCode without a provider (free models only); `missing`: Claude Code found
- * only outside the core's search path, Copilot CLI, Codex CLI and Pi not installed; `unknown`: Claude Code's state
+ * only outside the core's search path, Copilot CLI, Codex CLI and Pi not installed, of
+ * Grok Build only the older `cursor-agent`; `grok`: Grok Build not logged in; `unknown`: Claude Code's state
  * could not be read; `pi`: Pi not logged in, chosen in the start dialog; `opencode`: OpenCode without a provider,
  * chosen in the start dialog.
  */
@@ -1021,6 +1025,10 @@ export function agentClis(kind: string | null): AgentCliState[] {
     cli: 'pi', name: 'Pi', command: 'pi', installed: true, program: '/home/operator/.local/bin/pi', outside_path: null,
     login: 'logged_in', method: 'anthropic', detail: null, login_command: 'pi auth login',
   }
+  const grok: AgentCliState = {
+    cli: 'grok', name: 'Grok Build', command: 'grok', installed: true, program: '/home/operator/.local/bin/grok', outside_path: null,
+    login: 'logged_in', method: 'grok.com', detail: null, login_command: 'grok login --device-auth',
+  }
   const freeOnly: Partial<AgentCliState> = { login: 'not_logged_in', method: null, detail: 'free models only' }
   const gone: Partial<AgentCliState> = { installed: false, program: null, login: null, method: null }
   if (kind === 'mixed')
@@ -1030,6 +1038,7 @@ export function agentClis(kind: string | null): AgentCliState[] {
       { ...codex, method: 'CODEX_API_KEY' },
       { ...opencode, ...freeOnly },
       { ...pi, login: 'not_logged_in', method: null },
+      { ...grok, login: 'not_logged_in', method: null },
     ]
   if (kind === 'missing')
     return [
@@ -1038,11 +1047,13 @@ export function agentClis(kind: string | null): AgentCliState[] {
       { ...codex, ...gone },
       { ...opencode, method: 'OPENROUTER_API_KEY' },
       { ...pi, ...gone },
+      { ...grok, ...gone, detail: CURSOR_AGENT_ONLY },
     ]
-  if (kind === 'unknown') return [{ ...claude, login: 'unknown', method: null, detail: 'the configuration could not be read' }, copilot, codex, opencode, pi]
-  if (kind === 'pi') return [claude, copilot, codex, opencode, { ...pi, login: 'not_logged_in', method: null }]
-  if (kind === 'opencode') return [claude, copilot, codex, { ...opencode, ...freeOnly }, pi]
-  return [claude, copilot, { ...codex, method: 'api_key' }, opencode, { ...pi, method: 'oauth' }]
+  if (kind === 'grok') return [claude, copilot, codex, opencode, pi, { ...grok, login: 'not_logged_in', method: null }]
+  if (kind === 'unknown') return [{ ...claude, login: 'unknown', method: null, detail: 'the configuration could not be read' }, copilot, codex, opencode, pi, grok]
+  if (kind === 'pi') return [claude, copilot, codex, opencode, { ...pi, login: 'not_logged_in', method: null }, grok]
+  if (kind === 'opencode') return [claude, copilot, codex, { ...opencode, ...freeOnly }, pi, grok]
+  return [claude, copilot, { ...codex, method: 'api_key' }, opencode, { ...pi, method: 'oauth' }, { ...grok, method: 'custom_model' }]
 }
 
 /** The refusals of a Codex CLI launch (`agenterror=keyring|codexhooks|codexcheck`), as crates/agents/src/codex.rs words them. */
@@ -1055,7 +1066,25 @@ export const CODEX_REFUSALS: Record<string, string> = {
     'the launch was refused because PartnerIT could not check that Codex will run its guard hooks: Codex did not answer hooks/list in 10 s. Check that Codex CLI is installed and works (`codex --version`), then start the agent again.',
 }
 
-/** Launch warnings of the CLIs added in job-oltp (`agent=newwarnings`, on the third tab), as the backend words them. */
+const GROK_UNCHECKED = (why: string) =>
+  `the launch was refused because PartnerIT could not check that Grok Build will run its guard hooks: ${why}. Check that Grok Build is installed and works (\`grok --version\`; 2.0.25 or newer), then start the agent again.`
+
+/** The refusals of a Grok Build launch (`agenterror=grok…` with agentcli=grok), as crates/agents/src/grok.rs words them. */
+export const GROK_REFUSALS: Record<string, string> = {
+  grokpolicy:
+    "a policy of your organisation (allow_managed_hooks_only, in /etc/grok/requirements.toml) lets Grok Build run only the organisation's own hooks, so it would not run the application's guard hooks and the agent would not be guarded; the launch was refused",
+  grokpolicyserver:
+    "a policy of your organisation (allow_managed_hooks_only, in its managed settings) lets Grok Build run only the organisation's own hooks, so it would not run the application's guard hooks and the agent would not be guarded; the launch was refused",
+  grokmcp:
+    "/home/fake-user/projects/demo-infra/.mcp.json defines an MCP server named partnerit, which Grok Build would use instead of the application's own server of that name; the launch was refused. Rename or remove that server",
+  grokhooks:
+    "Grok Build would not run the application's guard hooks (PreToolUse, UserPromptSubmit), so the agent would not be guarded; the launch was refused. This grok may read its configuration differently from what PartnerIT knows (grok 2.0.25)",
+  grokversion: GROK_UNCHECKED('this is Grok Build 2.0.11, and PartnerIT needs 2.0.25 or newer'),
+  grokdirectory: GROK_UNCHECKED('the working directory /srv/gone does not exist'),
+  grokcheck: GROK_UNCHECKED('`grok inspect` could not be run (no answer in 10 s)'),
+}
+
+/** Launch warnings of the CLIs added in job-oltp and job-zbln (`agent=newwarnings`, on the third tab), as the backend words them. */
 export const NEW_CLI_WARNINGS: Record<string, string[]> = {
   codex: [
     'your Codex MCP server named partnerit is replaced in this launch by the application\'s own server of that name',
@@ -1068,6 +1097,11 @@ export const NEW_CLI_WARNINGS: Record<string, string[]> = {
   pi: [
     "your Pi MCP file /home/fake-user/.pi/agent/mcp.json defines a server named partnerit, which would replace the application's own server; it is left out of this launch",
     'your Pi settings file /home/fake-user/.pi/agent/settings.json could not be read (Permission denied (os error 13)), so this launch runs without your Pi settings',
+  ],
+  grok: [
+    "the project brings hooks or language servers of its own, variables for the agent's shell commands (/home/fake-user/projects/demo-infra/.envrc), rules that let tools run without a question (/home/fake-user/projects/demo-infra/.claude/settings.json), so Grok Build may ask whether you trust the folder; its answer \"Yes\" also turns on what the project brings",
+    'an MCP server of yours that needs a login in the browser asks for it again in this launch, also when you are logged in to it in your own Grok Build, and the login lasts for this launch only (issues-demo, wiki-demo)',
+    'this Grok Build is another build than the one PartnerIT was tested with (`grok --version` does not say "[unified]"); its monitor tool is turned off',
   ],
 }
 

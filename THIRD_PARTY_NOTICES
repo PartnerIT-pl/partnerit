@@ -24,7 +24,8 @@ contain the wordfreq word list, whose notice (CC-BY-SA-4.0, wordfreq by Robyn Sp
 
 Marks of the agent CLIs
 -----------------------
-The window of partnerit-app shows the mark of each agent CLI next to its name. Each mark is the trademark of its owner;
+The window of partnerit-app shows the mark of each agent CLI next to its name; for Grok Build it is a
+letter drawn for PartnerIT, not a mark of that product. Each other mark is the trademark of its owner;
 PartnerIT uses it only to name the CLI it starts. The licences below cover the drawings, not the trademarks.
 
   Claude Code, Copilot, OpenCode   Material Icon Theme   https://github.com/material-extensions/vscode-material-icon-theme

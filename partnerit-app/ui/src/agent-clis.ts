@@ -4,6 +4,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { api, type AgentCli, type AgentCliState, type AgentDirectoryCheck } from './api'
 import { codeParts, type CodePart } from './code-parts.ts'
+import { cursorOnly } from './launch-texts.ts'
 import { app } from './state'
 
 type T = (key: string, named?: Record<string, unknown>) => string
@@ -26,7 +27,7 @@ export async function readAgentClis(): Promise<void> {
 }
 
 /** The CLIs the window can start, in the core's order (`CliKind::ALL`, crates/mcp/src/launch.rs). */
-export const AGENT_CLIS: readonly AgentCli[] = ['claude', 'copilot', 'codex', 'opencode', 'pi']
+export const AGENT_CLIS: readonly AgentCli[] = ['claude', 'copilot', 'codex', 'opencode', 'pi', 'grok']
 
 /**
  * The CLI and directory last chosen in the Start agent dialog. A start that the core accepted is kept by the window for its
@@ -131,11 +132,11 @@ export function cliTone(c: AgentCliState): 'success' | 'warning' | 'neutral' {
 }
 
 /** The login methods the core names in words (`method`, crates/agents/src/cli_state.rs); others are shown as sent. */
-const METHODS = new Set(['chatgpt', 'api_key', 'access_token', 'oauth', 'stored_login', 'credential', 'environment'])
+const METHODS = new Set(['chatgpt', 'api_key', 'access_token', 'oauth', 'stored_login', 'credential', 'environment', 'custom_model', 'account'])
 
 /**
  * How a logged-in CLI is logged in, as parts: a known method in words, the name of a login variable as code (Codex's
- * `CODEX_API_KEY`, a provider variable of Pi or OpenCode), Pi's provider by its name, anything else as the core sent it
+ * `CODEX_API_KEY`, a provider variable of Pi, OpenCode or Grok Build), Pi's provider by its name, anything else as the core sent it
  * (Claude Code's `authMethod`). Never a value: the core sends names only. Null when there is nothing to say.
  */
 export function cliMethodParts(t: T, c: AgentCliState): CodePart[] | null {
@@ -165,10 +166,13 @@ export function cliStateParts(t: T, c: AgentCliState): CodePart[] {
  */
 export function cliAdvice(
   t: T,
-  c: { cli?: string; command?: string | null; installed: boolean; outside_path?: string | null; login?: string | null; login_command?: string | null },
+  c: { cli?: string; command?: string | null; installed: boolean; outside_path?: string | null; login?: string | null; login_command?: string | null; detail?: string | null },
 ): CodePart[] | null {
   const cli = c.cli ?? c.command ?? undefined
   if (!c.installed && c.outside_path) return codeParts(t, 'agent.cliAdvice.outside', { path: c.outside_path })
+  // Grok Build is missing, but the program it replaced is there.
+  const older = c.installed ? null : cursorOnly(c.detail)
+  if (older) return codeParts(t, 'agent.cliAdvice.cursorOnly', older)
   if (!c.installed) return codeParts(t, 'agent.cliAdvice.missing', { path: '~/.local/bin' })
   if (c.login !== 'not_logged_in' || !c.login_command) return null
   if (cli === 'opencode') return codeParts(t, 'agent.cliAdvice.loginOpencode', { command: c.login_command })

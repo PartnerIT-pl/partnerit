@@ -6,7 +6,7 @@
 </h1>
 
 A desktop application in which AI coding agents that run in a terminal (Claude Code, GitHub Copilot CLI, Codex CLI,
-OpenCode and Pi)
+OpenCode, Pi and Grok Build)
 work on your servers in sessions you can see. You type the passwords, you approve the risky commands, and every step
 goes into an audit log. Built for IT administrators and DevOps engineers: a desktop window, and an optional server
 where the team signs in and a manager reads the audit, the incidents, the issues and the knowledge base.
@@ -194,7 +194,7 @@ The pages read the JSON API under `/api/manager/`; the comment at the top of eac
 
 **First start.** Start PartnerIT from the application menu and choose **Standalone**: no server, no login, nothing
 uploaded. The window opens with three ways to begin: a terminal, an agent, a connection to a host. "Start an agent"
-(Ctrl+Shift+N) runs Claude Code, Copilot CLI, Codex CLI, OpenCode or Pi, which you install
+(Ctrl+Shift+N) runs Claude Code, Copilot CLI, Codex CLI, OpenCode, Pi or Grok Build, which you install
 and log in to yourself.
 Ask the agent to work on a server: it connects over SSH in a terminal you see, the window asks you for the password,
 and a destructive command waits in Approvals.
@@ -264,14 +264,14 @@ PartnerIT has no agent loop of its own.
 Copilot CLI with your own model providers (BYOK, `~/.copilot/providers.json`) works too: when that file exists, each
 launch names it for Copilot (unless `COPILOT_PROVIDERS_CONFIG` is already set), without reading or copying it, so
 its models can be used with `--model <provider>/<model id>`.
-Grok Build (`grok`, formerly Cursor's CLI) is the sixth, in progress: the core starts it with the same MCP server, hooks and
-instructions, but the window's "Start agent" does not offer it yet. It was tested on Linux with the real `grok` 2.0.25 and a
+Grok Build (`grok`, formerly Cursor's CLI) is the sixth, in progress: "Start agent" offers it like the others, with
+its login state, and the core starts it with the same MCP server, hooks and instructions. It was tested on Linux with the real `grok` 2.0.25 and a
 stand-in model in a container, never with an account or a hosted model, and not on Windows. PartnerIT asks grok before
 each start whether it will run the guard hooks, and refuses the start when it would not or when `grok` is older than 2.0.25.
 Your login, your model settings and grok's variables for a company gateway or an identity provider (such as
 `GROK_MODELS_BASE_URL`) reach the agent; a key in a variable of your own naming (`env_key` of a model) does not. Logins to MCP
 servers stay in your own Grok home, so such a server asks for a login again and keeps it for that launch only. The older `cursor-agent` is not
-supported; `cursor-agent update --channel grok` replaces it with `grok`.
+supported; where only that one is installed, "Start agent" says so with the command that replaces it, `cursor-agent update --channel grok`.
 Codex CLI, OpenCode and Pi get the same MCP server, hooks and instructions; their launches pass the end-to-end runs
 with the real CLIs through the headless test driver, and "Start agent" lists them with their login state. The window's
 own end-to-end test starts Claude Code and Copilot CLI only; its cases for workspaces and issues use a stand-in for Claude Code.
@@ -401,7 +401,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Feature | What it is | Status |
 |---|---|---|
 | Work mode | "Standalone" (no login, no server) or "Multi-user (server)", chosen at the first start, changeable in Settings | works on Linux and Windows |
-| Agents in terminals | the agent's CLI started by PartnerIT, with PartnerIT's tools and guards | works on Linux; on a Windows core in progress: Claude Code, Copilot CLI, Codex CLI, OpenCode and Pi, logged in, each pass a run on the Windows 11 test VM in print mode (MCP tool call and the guard's denial of `ssh -V` in the audit log); the guard reads commands there as PowerShell, `cmd` and Git Bash lines with Windows program names (`ssh.exe`, `C:\Windows\System32\OpenSSH\ssh`), checked with each CLI's hook on the VM without a model run |
+| Agents in terminals | the agent's CLI started by PartnerIT, with PartnerIT's tools and guards | works on Linux (Grok Build in progress: checked there only with a stand-in model); on a Windows core in progress: Claude Code, Copilot CLI, Codex CLI, OpenCode and Pi, logged in, each pass a run on the Windows 11 test VM in print mode (MCP tool call and the guard's denial of `ssh -V` in the audit log); the guard reads commands there as PowerShell, `cmd` and Git Bash lines with Windows program names (`ssh.exe`, `C:\Windows\System32\OpenSSH\ssh`), checked with each CLI's hook on the VM without a model run |
 | `tmux_ssh_*` | SSH in a visible session that one conversation holds at a time, prompt detection, background jobs, `su` with a password question | works on Linux (Unix targets); you take control by pausing the agents (Sessions panel or Ctrl+Shift+D) |
 | Approval gate | holds a risky command, measures its impact read-only, Refuse or Approve | works on Linux for the SSH tools and the agent's own shell; also holds the actions of the RDP, VNC and web tools, which are in progress |
 | Secret-leak control | detection (own rules and the provider rules of the Kingfisher catalog), redaction, an incident to decide (and to undo), a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
@@ -1512,7 +1512,8 @@ The marks of the agent CLIs (`partnerit-app/ui/src/assets/cli-icons/`) are their
 each CLI. Claude Code, Copilot and OpenCode come from
 [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (MIT, © 2025 Material
 Extensions), Codex's from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT, © 2023 LobeHub; its title and style
-are removed and a margin is added, the shape is unchanged), and Pi's from [pi.dev](https://pi.dev/logo-auto.svg). The
+are removed and a margin is added, the shape is unchanged), and Pi's from [pi.dev](https://pi.dev/logo-auto.svg). Grok Build has a
+neutral letter G drawn for PartnerIT in place of its mark. The
 sources and the licence texts are in that folder (`NOTICE`, `LICENSE-…`); the licence texts are also in
 [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES).
 

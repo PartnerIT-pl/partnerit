@@ -20,9 +20,22 @@ for (const file of files) {
     }
   }
 }
+// Every CLI the core can start (`CliKind::ALL`) is offered, in the core's order, and has a mark and a name.
+const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
+const launch = read('../../crates/mcp/src/launch.rs')
+const names = Object.fromEntries([...launch.matchAll(/CliKind::(\w+) => "(\w+)"/g)].map((m) => [m[1], m[2]]))
+const core = [...(/const ALL: [^=]*= \[([^\]]*)\]/.exec(launch)?.[1] ?? '').matchAll(/CliKind::(\w+)/g)].map((m) => names[m[1]])
+const offered = [...(/AGENT_CLIS[^=]*= \[([^\]]*)\]/.exec(read('../src/agent-clis.ts'))?.[1] ?? '').matchAll(/'(\w+)'/g)].map((m) => m[1])
+if (!core.length || core.join() !== offered.join()) failures.push(`the core starts ${core.join(', ')}; the window offers ${offered.join(', ')}`)
+const marks = read('../src/cli-marks.ts')
+for (const locale of ['en', 'pl']) {
+  const { agent } = JSON.parse(read(`../src/locales/${locale}.json`))
+  for (const cli of core) if (!agent.cli[cli]) failures.push(`${locale}.json: no name of ${cli} (agent.cli)`)
+}
+for (const cli of core) if (!new RegExp(`^  ${cli}: \\{ light: `, 'm').test(marks)) failures.push(`no mark of ${cli} (cli-marks.ts)`)
 if (!files.length) failures.push('no marks found')
 if (failures.length) {
-  console.error(`The marks of the agent CLIs may only draw (src/assets/cli-icons):\n${failures.join('\n')}`)
+  console.error(`The agent CLIs of the window and their marks, which may only draw (src/assets/cli-icons):\n${failures.join('\n')}`)
   process.exit(1)
 }
-console.log(`cli-marks OK: ${files.length} mark(s) hold only shapes and fill colours`)
+console.log(`cli-marks OK: ${files.length} mark(s) hold only shapes and fill colours, one for each of the ${core.length} CLIs of the core`)

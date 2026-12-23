@@ -1,6 +1,6 @@
 The marks of the agent CLIs (cli-marks.ts shows them next to the CLI's name)
 
-The files in this directory are copied unchanged from their sources, except for what is said about codex.svg. Each mark is the trademark of its owner; PartnerIT
+The files in this directory are copied unchanged from their sources, except for what is said about codex.svg and grok.svg. Each copied mark is the trademark of its owner; PartnerIT
 uses it only to name the CLI it starts, and implies no endorsement.
 
 claude.svg, copilot.svg, copilot_light.svg, opencode.svg, opencode_light.svg
@@ -18,6 +18,12 @@ codex.svg
 
 pi.svg
   Pi's logo, https://pi.dev/logo-auto.svg (downloaded 2026-12-15).
+
+grok.svg
+  Drawn for PartnerIT and under its licence (AGPL-3.0): the letter G in a frame, not the mark of Grok Build. xAI's terms ask for
+  permission before its logos are used (https://x.ai/legal/terms-of-service, brand guidelines at
+  https://x.ai/legal/brand-guidelines; read through a search on 2026-12-23, the pages refuse automated readers), and
+  none was asked for. It is drawn in currentColor.
 
 Every file is plain SVG: paths and shapes with fill colours, no script, no event attribute, no link and no external
 reference (partnerit-app/ui/scripts/check-cli-marks.mjs checks it in every build).

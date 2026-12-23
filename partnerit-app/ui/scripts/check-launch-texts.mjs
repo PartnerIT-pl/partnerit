@@ -1,10 +1,10 @@
-// Reads the English texts an agent launch's preparation sends (the launch warnings and the refusals of Codex's keyring
-// login and guard hooks) from the Rust sources, fills in their variable parts, and checks that the page knows each one
+// Reads the English texts an agent launch's preparation sends (the launch warnings, the refusals of Codex's keyring
+// login and guard hooks, and those of Grok Build with their reasons) from the Rust sources, fills in their variable parts, and checks that the page knows each one
 // (src/launch-texts.ts) and has its catalogue entry. The same for the doubts about the cluster of a held command
 // (src/cluster-doubts.ts). A backend text changed without the page would otherwise fall back
 // to English unnoticed. Needs a Node that runs TypeScript files (Node 22.18 or later).
 import { readFileSync } from 'node:fs'
-import { refusalKey, warningKey } from '../src/launch-texts.ts'
+import { cursorOnly, GROK_KNOWN, grokBringsKey, grokWhyKey, refusalKey, refusalTexts, warningKey, warningParts } from '../src/launch-texts.ts'
 import { doubtKey } from '../src/cluster-doubts.ts'
 
 const crates = new URL('../../crates/', import.meta.url)
@@ -50,7 +50,7 @@ const known = (group, key) => key !== null && typeof catalogue.agent?.[group]?.[
 
 // The warnings: every `warnings.push(` of the CLIs' preparation, and the display's warning.
 let warnings = 0
-for (const file of ['agents/src/lib.rs', 'agents/src/codex.rs', 'agents/src/opencode.rs', 'agents/src/pi.rs']) {
+for (const file of ['agents/src/lib.rs', 'agents/src/codex.rs', 'agents/src/opencode.rs', 'agents/src/pi.rs', 'agents/src/grok.rs']) {
   const source = read(file)
   for (const m of source.matchAll(/warnings\.push\(\s*(?:format!\(\s*)?"/g)) {
     const text = filled(literal(source, m.index + m[0].length - 1))
@@ -69,7 +69,7 @@ for (const file of ['agents/src/lib.rs', 'agents/src/codex.rs', 'agents/src/open
     if (!known('warning', warningKey(text))) fail(`display.rs: the page does not know the warning "${text}"`)
   }
 }
-if (warnings < 20) fail(`only ${warnings} warnings were read from the Rust sources`)
+if (warnings < 28) fail(`only ${warnings} warnings were read from the Rust sources`)
 
 // The refusals of Codex's preparation (crates/agents/src/codex.rs).
 const codex = read('agents/src/codex.rs')
@@ -91,6 +91,81 @@ if (refusals.length < 4) fail(`only ${refusals.length} refusals were read from c
 for (const [want, text] of refusals) {
   const key = refusalKey(text)
   if (key !== want || !known('refusal', key)) fail(`codex.rs: the refusal "${text.slice(0, 80)}…" is known as ${key}, not ${want}`)
+}
+
+// Grok Build (crates/agents/src/grok.rs): the refusals of `check_inspection`, every reason why it could not be asked
+// about itself, what a project brings that makes it ask about the folder, and the detail of a CLI that is missing while
+// the older Cursor CLI is there. The texts are also put together with the English catalogue, so a missing entry or a
+// value left out shows.
+let groks = 0
+{
+  const source = read('agents/src/grok.rs').split('#[cfg(test)]')[0]
+  const named = (key, values = {}) => {
+    const text = key.split('.').reduce((o, k) => o?.[k], catalogue)
+    if (typeof text !== 'string') {
+      fail(`the catalogue has no ${key}`)
+      return key
+    }
+    return text.replace(/\{(\w+)\}/g, (_, name) => (name in values ? values[name] : fail(`${key}: no value for {${name}}`)))
+  }
+  const words = (parts) => parts.map((p) => p.text).join('')
+  const FILE = '/home/fake-user/projects/demo, two (old)/config.toml'
+  const version = /pub const MIN_VERSION: \(u32, u32, u32\) = \((\d+), (\d+), (\d+)\)/.exec(source)?.slice(1).join('.')
+  if (version !== GROK_KNOWN) fail(`grok.rs checks against grok ${version}, the page names ${GROK_KNOWN}`)
+
+  const inspection = source.slice(source.indexOf('pub fn check_inspection'), source.indexOf('/// What the project under `root` brings'))
+  const wrapper = source.indexOf('"the launch was refused because PartnerIT could not check')
+  if (!inspection || wrapper < 0) fail('grok.rs: the refusals were not found')
+  const literals = (text, re) => [...text.matchAll(re)].map((m) => literal(text, m.index + m[0].length - 1))
+  const REFUSAL = /\bErr\((?:format!\(\s*)?"/g
+  const refused = literals(inspection, REFUSAL).map((t) => filled(t, t.includes('hooks ({})') ? 'PreToolUse, Stop' : FILE))
+  if (refused.length !== 4 || (inspection.match(/\bErr\(/g) ?? []).length !== 4) fail(`${refused.length} refusals of check_inspection were read from grok.rs, not 4`)
+  for (const text of refused) {
+    groks++
+    const key = refusalKey(text)
+    if (!key?.startsWith('grok')) fail(`grok.rs: the page does not know the refusal "${text}" (key ${key})`)
+    else {
+      const said = refusalTexts(named, text)
+      if (text.startsWith('a policy') || text.includes('defines an MCP server') ? !words(said.fix).includes(FILE) : false) fail(`grok.rs: the refusal ${key} does not name the file`)
+    }
+  }
+  const rest = source.slice(0, source.indexOf('pub fn check_inspection')) + source.slice(source.indexOf('/// What the project under `root` brings'))
+  const whys = [...literals(rest, REFUSAL), ...literals(rest, /\bunchecked\((?:format!\(\s*)?"/g)]
+  if (whys.length !== 5) fail(`${whys.length} reasons of a failed check were read from grok.rs, not 5`)
+  for (const why of whys) {
+    groks++
+    const reason = why.replace('{x}.{y}.{z}', '1.9.3').replace('{a}.{b}.{c}', version).replace('{}', why.startsWith('the working') ? '/srv/gone' : 'inspect').replace('{e}', 'no answer in 10 s')
+    const text = literal(source, wrapper).replace('{why}', reason).replace('{}.{}.{}', version)
+    const key = grokWhyKey(text)
+    if (refusalKey(text) !== 'grokCheck' || key === null) fail(`grok.rs: the page does not know the reason "${reason}" (${refusalKey(text)}, ${key})`)
+    else {
+      const said = refusalTexts(named, text)
+      if (key === 'version' && !(said.text.includes('1.9.3') && said.text.includes(version))) fail(`the refusal of an old grok names no versions: ${said.text}`)
+    }
+  }
+
+  const known = Object.fromEntries([...source.matchAll(/^const (VARIABLES|RULES|UNREADABLE): &str = "/gm)].map((m) => [m[1], literal(source, m.index + m[0].length - 1)]))
+  const used = new Set([...source.matchAll(/(?:\bv\.push\(|vec!\[)([A-Z_]+)[)\]]/g)].map((m) => m[1]))
+  for (const name of used) if (!known[name]) fail(`grok.rs: what a project brings has a kind ${name} this check does not read`)
+  const reasons = [
+    ...Object.values(known).map((w) => `${w} (${FILE})`),
+    ...literals(source, /found\.push\(format!\("/g).map((t) => t.replace('{VARIABLES}', known.VARIABLES).replace('{}', FILE)),
+    ...literals(source, /brings\.insert\(0, "/g),
+  ]
+  if (reasons.length !== 6) fail(`${reasons.length} reasons for the question about the folder were read from grok.rs, not 6`)
+  for (const reason of reasons) {
+    groks++
+    const got = grokBringsKey(reason)
+    if (!got || typeof catalogue.agent.grokBrings?.[got.key] !== 'string' || (got.path !== null && got.path !== FILE)) fail(`grok.rs: the page does not know the reason "${reason}" (${JSON.stringify(got)})`)
+  }
+  const trust = literals(source, /warnings\.push\(format!\(\s*"/g).find((t) => t.startsWith('the project brings'))
+  const parts = warningParts(named, (trust ?? '').replace('{}', reasons.join(', ')))
+  if (parts.filter((p) => p.code && p.text === FILE).length !== 5) fail(`the warning about the folder does not show each file: ${words(parts)}`)
+
+  const state = read('agents/src/cli_state.rs')
+  const older = /pub const CURSOR_AGENT_ONLY: &str = "/.exec(state)
+  const found = older && cursorOnly(literal(state, older.index + older[0].length - 1))
+  if (found?.command !== 'cursor-agent update --channel grok' || found.old !== 'cursor-agent') fail('cli_state.rs: the page does not know the detail CURSOR_AGENT_ONLY')
 }
 
 // Why the name of the cluster or the account of a held command may be wrong: the `doubt: match` of the clusters and the
@@ -115,4 +190,4 @@ for (const [file, start] of [['kb-tools/src/targets.rs', 'doubt: match k.state']
 if (doubts !== 7) fail(`${doubts} doubts about a cluster's name were read from the Rust sources, not 7`)
 
 if (failed) process.exit(1)
-console.log(`launch texts: ${warnings} warnings and ${refusals.length} refusals of the Rust sources, and ${doubts} doubts about a cluster, are known to the page`)
+console.log(`launch texts: ${warnings} warnings and ${refusals.length} refusals of the Rust sources, ${groks} refusals and reasons of Grok Build, and ${doubts} doubts about a cluster, are known to the page`)

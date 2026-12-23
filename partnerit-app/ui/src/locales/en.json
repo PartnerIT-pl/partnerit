@@ -613,7 +613,8 @@
       "copilot": "Copilot CLI",
       "codex": "Codex CLI",
       "opencode": "OpenCode",
-      "pi": "Pi"
+      "pi": "Pi",
+      "grok": "Grok Build"
     },
     "start": {
       "entry": "Start agent",
@@ -689,6 +690,7 @@
     "cliAdvice": {
       "outside": "It was found at {path}, which is not on the core's search path. Put that directory on PATH in the login profile (~/.profile) of the core's account.",
       "missing": "Install it on the core's computer where the login shell of the core's account finds it, for example in {path}.",
+      "cursorOnly": "The older Cursor CLI ({old}) is installed instead, which PartnerIT does not support. Replace it with Grok Build on the core's computer, under the core's account, with {command}.",
       "login": "Log in on the core's computer, under the core's account, with {command}.",
       "loginPi": "Log in on the core's computer, under the core's account, with {command}, or with {inside} inside Pi.",
       "loginOpencode": "To use your own providers, log in on the core's computer, under the core's account, with {command}."
@@ -707,7 +709,9 @@
       "credential": "saved credentials",
       "environment": "environment variable",
       "variable": "variable {name}",
-      "provider": "provider {name}"
+      "provider": "provider {name}",
+      "custom_model": "a model with its own key",
+      "account": "account"
     },
     "refusal": {
       "codexKeyring": "Codex keeps its login in the system keyring, which a launch cannot reach, so the agent was not started.",
@@ -716,7 +720,27 @@
       "codexHooksFix": "Codex skips such hooks without a word. An untrusted or modified hook means this Codex computes hook trust differently from the version PartnerIT knows (Codex CLI {version}); a hook that is not loaded or disabled is turned off by a managed or other setting.",
       "codexSaid": "Codex said: {notes}",
       "codexHookCheck": "PartnerIT could not check that Codex will run its guard hooks ({why}), so the agent was not started.",
-      "codexHookCheckFix": "Check that Codex CLI works on the core's computer ({command}), then start the agent again."
+      "codexHookCheckFix": "Check that Codex CLI works on the core's computer ({command}), then start the agent again.",
+      "grokPolicy": "A policy of your organisation lets Grok Build run only the organisation's own hooks. The application's guard hooks would not run, so the agent would not be guarded and was not started.",
+      "grokPolicyFix": "The policy is {setting} in {file}. Ask the administrator who set it, or start another agent.",
+      "grokPolicyFixAnywhere": "The policy is {setting} in Grok Build's managed settings. Ask the administrator who set it, or start another agent.",
+      "grokMcpTaken": "Another MCP server named {name} would take the place of the application's own server in Grok Build, so the agent was not started.",
+      "grokMcpTakenFix": "Rename or remove that server in {file}, then start the agent again.",
+      "grokMcpTakenFixAnywhere": "Rename or remove that server in your or the project's configuration, then start the agent again.",
+      "grokNoTools": "Grok Build does not list the application's MCP server, so the agent would have none of its tools and was not started.",
+      "grokHooks": "Grok Build would not run the application's guard hooks ({problems}), so the agent would not be guarded and was not started.",
+      "grokHooksFix": "This Grok Build may read its configuration differently from the version PartnerIT knows (grok {version}). Compare it with {command} on the core's computer.",
+      "grokVersion": "Grok Build {version} is too old: PartnerIT needs {needed} or newer, so the agent was not started.",
+      "grokVersionFix": "Update it on the core's computer with {command}, then start the agent again.",
+      "grokDirectory": "The working directory {directory} does not exist on the core's computer, so the agent was not started.",
+      "grokDirectoryFix": "Create it or start the agent in another directory.",
+      "grokCheck": "PartnerIT could not check that Grok Build will run its guard hooks ({why}), so the agent was not started.",
+      "grokCheckFix": "Check that Grok Build works on the core's computer ({command}; {needed} or newer), then start the agent again.",
+      "grokWhy": {
+        "notRun": "{command} could not be run: {detail}",
+        "noHooks": "{command} gave no list of hooks",
+        "noVersion": "{command} gave no version"
+      }
     },
     "warning": {
       "claudeSettingsUnread": "Your Claude Code settings file {path} could not be read, so plugins and MCP servers the project brings are turned off, even those you chose.",
@@ -738,10 +762,24 @@
       "piSettingsUnread": "Your Pi settings file {path} could not be read ({why}), so this launch runs without your Pi settings.",
       "piMcpReplaced": "Your Pi MCP file {path} defines a server named {name}, which would replace the application's own server, so it is left out of this launch.",
       "piMcpUnread": "Your Pi MCP file {path} could not be read ({why}), so your own MCP servers are not loaded in this launch.",
+      "grokFileUnread": "Your Grok Build file {path} could not be read as TOML, so this launch runs without it.",
+      "grokDisabledHooks": "Hooks that you turned off in Grok Build's {view} view run in this launch, because the list of them names places in your own Grok home.",
+      "grokMcpReplaced": "Your Grok Build MCP server named {name} is replaced in this launch by the application's own server of that name.",
+      "grokMcpLogin": "MCP servers of yours that need a login in the browser ask for it again: {servers}. A login in your own Grok Build does not reach this launch, and one made here lasts only for this launch.",
+      "grokTrust": "Grok Build may ask whether you trust the folder, because the project brings: {brings}. Your answer “Yes” turns these on too.",
+      "grokUntrusted": "You did not trust this folder in your own Grok Build, so it asks you again. Without “Yes” the agent does not start.",
+      "grokOtherBuild": "This Grok Build is not the build PartnerIT was tested with ({command} does not say {mark}), so its monitor tool is turned off.",
       "noDisplay": "Programs with a graphical interface cannot be shown: {detail}",
       "opencodeDenyPolicy": "The project's OpenCode configuration file {path} has a policy that denies {action} for {resource}, which would switch off the application's guard. This launch does not load the project's OpenCode configuration, so its AGENTS.md, skills, agents and commands are left out too."
     },
-    "tabTitle": "{name} · {cli}"
+    "tabTitle": "{name} · {cli}",
+    "grokBrings": {
+      "ownHooks": "hooks or language servers of its own",
+      "hooks": "hooks in {path}",
+      "variables": "variables for the agent's shell commands in {path}",
+      "rules": "rules that let tools run without a question in {path}",
+      "unreadable": "settings that PartnerIT cannot read in {path}"
+    }
   },
   "sessions": {
     "entry": "Sessions",
@@ -1154,6 +1192,7 @@
       "codex_tool": "tool of Codex CLI",
       "opencode_tool": "tool of OpenCode",
       "pi_tool": "tool of Pi",
+      "grok_tool": "tool of Grok Build",
       "user_prompt": "prompt of the user",
       "audit_field": "text for the log"
     },
