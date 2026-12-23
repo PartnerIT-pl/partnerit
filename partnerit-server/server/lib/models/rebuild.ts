@@ -10,8 +10,8 @@ import {
 import { applyItems, type Conn } from './apply'
 import type { ModelItem } from './util'
 
-/** Raise it when a folding rule or a model table changes: the next `ensureModels` rebuilds. 19: notes and scopes are kept whole (they were cut to 8000 characters, 50 references, 32 namespaces, 8 regions and 8 tags). 20: a system has a list of groups (`areas`) instead of one `area`. 21: a placement's scope has `resource_groups` (Azure). */
-export const MODELS_VERSION = 21
+/** Raise it when a folding rule or a model table changes: the next `ensureModels` rebuilds. 19: notes and scopes are kept whole (they were cut to 8000 characters, 50 references, 32 namespaces, 8 regions and 8 tags). 20: a system has a list of groups (`areas`) instead of one `area`. 21: a placement's scope has `resource_groups` (Azure). 22: a time in a payload more than 15 minutes after the item was received counts as the time it was received. */
+export const MODELS_VERSION = 22
 const STATE_NAME = 'sync-models'
 const PAGE = 500
 

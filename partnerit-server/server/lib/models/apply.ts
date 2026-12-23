@@ -20,7 +20,7 @@ import { foldIncident, type IncidentRow } from './incidents'
 import { checkAccessFact, isAccessKey, isConnectionCollector } from './access'
 import { agentFactRow, upsertAgentFacts } from './agent-facts'
 import { applyLaunchWorkspaces, applyRegistry, deletedAmong, deletedHostsAmong, EPOCH, hostOf, purgeHosts, purgeSystems, upsertPlacements, type PlacementWrite } from './registry'
-import { clip, int, isRecord, payloadOf, when, type ModelItem } from './util'
+import { clip, int, isRecord, payloadOf, whenBy, type ModelItem } from './util'
 
 /** The database or a transaction of it. */
 export type Conn = PgDatabase<NodePgQueryResultHKT, typeof schema>
@@ -251,7 +251,7 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
     const p = payloadOf(item)
     const systemId = clip(p.system_id)
     if (!systemId) continue
-    const at = when(p.at)
+    const at = whenBy(p.at, item)
     const seen = at ?? item.receivedAt
     const system = systems.get(systemId)
     systems.set(systemId, { first: system && system.first < seen ? system.first : seen, last: system && system.last > seen ? system.last : seen })
@@ -280,7 +280,7 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
         touchHost(hostId, true)
         facts.push({
           factId, itemId: item.id, deviceId: item.deviceId, userId: item.userId, systemId, hostId, key, value: { v: value },
-          collector, command: clip(fact.command, 2000), collectedAt: when(fact.collected_at) ?? seen,
+          collector, command: clip(fact.command, 2000), collectedAt: whenBy(fact.collected_at, item) ?? seen,
           confidence: clip(fact.confidence, 32), supersedes: clip(fact.supersedes),
         })
         break
@@ -294,7 +294,7 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
       }
       case 'fact_gone': {
         const factId = clip(p.fact_id)
-        if (factId) gone.push({ factId, at: when(p.gone_at) ?? seen })
+        if (factId) gone.push({ factId, at: whenBy(p.gone_at, item) ?? seen })
         touchHost(clip(p.host_id), true)
         break
       }
@@ -307,9 +307,9 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
         if (!note || !noteId || !documentId) break
         const row: NoteRow = {
           noteId, itemId: item.id, deviceId: item.deviceId, userId: item.userId, systemId, documentId, kind: clip(note.kind, 32), text: clip(note.text, Infinity),
-          basis: clip(note.basis, Infinity), author: clip(note.author), createdAt: when(note.created_at) ?? seen,
+          basis: clip(note.basis, Infinity), author: clip(note.author), createdAt: whenBy(note.created_at, item) ?? seen,
           refs: Array.isArray(note.refs) ? note.refs.map((r) => clip(r, Infinity)).filter((r) => r !== null) : [],
-          revision: Math.max(0, int(note.revision) ?? 0), editedAt: when(note.edited_at), deletedAt: when(note.deleted_at) ?? (item.kind === 'note_deleted' ? seen : null),
+          revision: Math.max(0, int(note.revision) ?? 0), editedAt: whenBy(note.edited_at, item), deletedAt: whenBy(note.deleted_at, item) ?? (item.kind === 'note_deleted' ? seen : null),
         }
         if (row.deletedAt) Object.assign(row, { text: null, basis: null, refs: [] })
         notes.push(row)

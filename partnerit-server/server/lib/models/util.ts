@@ -38,6 +38,23 @@ export function when(value: unknown): Date | null {
   return Number.isNaN(date.getTime()) ? null : date
 }
 
+/**
+ * How far ahead of the moment the server received an item a time in its payload may lie. The shared rows of the models are
+ * ordered by client-chosen times ("the latest wins"), so a time far in the future would win every later comparison for
+ * good. A bound on receipt is the smallest rule that holds: a time in the past is never touched (an offline client sends
+ * its older changes later and they must still order by when they happened), a clock a few minutes fast is within the
+ * bound, and the bound uses the stored `received_at`, so replaying the stored items (the rebuild) gives the same rows
+ * and also repairs rows that an earlier version stored with such a time. Any other rule (clamping at the database, a
+ * server-assigned time) either changes the order that the offline case needs or needs a second pass over stored rows.
+ */
+export const FUTURE_SKEW_MS = 15 * 60 * 1000
+
+/** Like `when`, but a time more than FUTURE_SKEW_MS after the item was received is replaced by the time it was received. */
+export function whenBy(value: unknown, item: Pick<ModelItem, 'receivedAt'>): Date | null {
+  const date = when(value)
+  return date && date.getTime() > item.receivedAt.getTime() + FUTURE_SKEW_MS ? item.receivedAt : date
+}
+
 export function int(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) ? value : null
 }

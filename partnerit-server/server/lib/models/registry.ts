@@ -34,7 +34,7 @@ import {
   registrySystem, registrySystemDeleted, registryWorkspace, registryWorkspaceDeleted, syncItem,
 } from '../../db/schema'
 import type { Conn } from './apply'
-import { areasOf, clip, isRecord, payloadOf, when, type ModelItem } from './util'
+import { areasOf, clip, isRecord, payloadOf, when, whenBy, type ModelItem } from './util'
 import { checkLabel, LabelError } from '../device-labels'
 import { findSecret } from '../secret-check'
 
@@ -323,7 +323,7 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
     if (item.rejectedRule) continue
     const p = payloadOf(item)
     if (isRecord(p.withheld)) continue // a stub: the application withheld the change (a secret, or too large)
-    const at = when(p.at) ?? item.receivedAt
+    const at = whenBy(p.at, item) ?? item.receivedAt
     const systemId = clip(p.system_id)
     const hostId = clip(p.host_id)
     const hostRow = (extra: Partial<typeof registryHost.$inferInsert>): typeof registryHost.$inferInsert => ({

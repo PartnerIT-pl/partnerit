@@ -45,8 +45,9 @@ const systems = [S1, S2, S3]
 const hosts = [H1, H2, H3, H4, H5]
 
 let id = 900_000_000
+// The received time is later than every time the fixture items carry: a time ahead of it counts as the time of receipt (server/lib/models/util.ts whenBy).
 const item = (device: string, number: number, kind: string, payload: Record<string, unknown>, extra: Partial<ModelItem> = {}): ModelItem => ({
-  id: ++id, deviceId: device, userId: `user-of-${device}`, stream: 'registry', number, sha256: 'a'.repeat(64), receivedAt: new Date('2026-12-07T00:00:00Z'),
+  id: ++id, deviceId: device, userId: `user-of-${device}`, stream: 'registry', number, sha256: 'a'.repeat(64), receivedAt: new Date('2027-01-01T00:00:00Z'),
   kind, subject: (payload.host_id ?? payload.system_id) as string, object: null, payload: { kind, ...payload }, rejectedRule: null, ...extra,
 })
 const fp = { kind: 'ssh-host-key', algorithm: 'ED25519', value: FP }

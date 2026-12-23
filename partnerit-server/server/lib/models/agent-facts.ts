@@ -9,7 +9,7 @@ import { kbAgentFact } from '../../db/schema'
 import type { Conn } from './apply'
 import { checkAccessFact, isAccessKey, isPersonAuthor } from './access'
 import { greater, pick } from './registry'
-import { clip, isRecord, when, type ModelItem } from './util'
+import { clip, isRecord, whenBy, type ModelItem } from './util'
 
 const CHANNEL = /^[a-z][a-z0-9-]{0,31}$/
 const SUBJECT = /^[a-z][a-z_]{0,31}$/
@@ -40,7 +40,7 @@ export function agentFactRow(item: ModelItem, p: Record<string, unknown>, system
   return {
     person, hostId, systemId, key, factId, itemId: item.id, deviceId: item.deviceId, userId: item.userId,
     subject: typeof fact.subject === 'string' && SUBJECT.test(fact.subject) ? fact.subject : null,
-    value: { v: value }, basis, channel, session: clip(fact.session, 64), author, recordedAt: when(fact.recorded_at) ?? seen,
+    value: { v: value }, basis, channel, session: clip(fact.session, 64), author, recordedAt: whenBy(fact.recorded_at, item) ?? seen,
   }
 }
 
