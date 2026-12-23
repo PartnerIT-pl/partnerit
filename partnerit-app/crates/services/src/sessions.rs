@@ -64,7 +64,11 @@
 //!   forward; null otherwise), and `gcp_iap` and `gcp_iap_forward` (job-3ie8: the Google Cloud project and
 //!   `<zone>/<instance>:<port>` of the core's IAP TCP forward; null otherwise), and `azure_bastion` and
 //!   `azure_bastion_forward` (job-jh8v: the Azure subscription and `<bastion group>/<bastion>/<VM group>/<VM>:<port>` of
-//!   the core's Azure Bastion tunnel; null otherwise). Titles, URLs, purposes and
+//!   the core's Azure Bastion tunnel; null otherwise), and `tunnel_state` ([`WebTunnelState`], job-kti1: whether that
+//!   tunnel is open, its restarts, and the codes of why it failed or ended; null without one). A session that is gone
+//!   because its tunnel ended on its own, and one an agent asked for whose forward the core could not open, keep an `ENDED`
+//!   row (`phase` `closed`) for five minutes, until a session of that name is opened, or until
+//!   `web_session_disconnect`, which only takes the row away then. Titles, URLs, purposes and
 //!   dialog texts are the page's own and are redacted for secrets like every other text of a row. The person's own
 //!   web sessions (`user-web-<host>`, opened with `user_web_open`, job-w646.6) carry `person` as the SSH ones do
 //!   (`host_differs` is always false; `logged_in` means the first page loaded) and the command `session_take_back`
@@ -240,6 +244,52 @@ pub struct WebPageView {
     pub azure_bastion: Option<String>,
     /// What it forwards to: `<bastion group>/<bastion>/<VM group>/<VM>:<port>`; null without one.
     pub azure_bastion_forward: Option<String>,
+    /// How the tunnel is, whichever of the five it is; null without one (job-kti1).
+    pub tunnel_state: Option<WebTunnelState>,
+}
+
+/// The state of a web session's tunnel, in codes: the page has the words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WebTunnelState {
+    /// `open`; `ended` (it ended on its own and the session with it); `failed` (it could not be opened, so there never was
+    /// a session). The last two only in a row whose `state` is `ENDED`.
+    pub state: &'static str,
+    /// How often the core started its own forward again within `restart_window_secs`, counted when the last restart began;
+    /// 0: never. An SSH tunnel is not started again.
+    pub restarts: u32,
+    /// The most restarts within `restart_window_secs` (the end after them is final); null when `restarts` is 0.
+    pub restart_limit: Option<u32>,
+    pub restart_window_secs: Option<u64>,
+    /// Why the forward's program had ended before the last restart (see `cause`).
+    pub restart_reason: Option<String>,
+    /// When the last restart began (the core's clock).
+    pub restarted_at_ms: Option<u64>,
+    /// `ended`: `restarts_exhausted`, `restart_failed` or `ended`. `failed`: the code of the forward's `*_forward_failed`
+    /// record.
+    pub reason: Option<String>,
+    /// `ended`: why the forward's program ended the last time, when it is known: a code of its records.
+    pub cause: Option<String>,
+    /// When it ended or failed (the core's clock).
+    pub ended_at_ms: Option<u64>,
+}
+
+fn tunnel_state(t: &TunnelInfo) -> WebTunnelState {
+    let (r, e) = (t.restarts.as_ref(), t.end.as_ref());
+    WebTunnelState {
+        state: match e {
+            None => "open",
+            Some(e) if e.failed => "failed",
+            Some(_) => "ended",
+        },
+        restarts: r.map_or(0, |r| r.count),
+        restart_limit: r.map(|r| r.limit),
+        restart_window_secs: r.map(|r| r.window_secs),
+        restart_reason: r.map(|r| r.reason.clone()),
+        restarted_at_ms: r.map(|r| r.at_ms),
+        reason: e.map(|e| e.code.clone()),
+        cause: e.and_then(|e| e.cause.clone()),
+        ended_at_ms: e.map(|e| e.at_ms),
+    }
 }
 
 /// The tunnel of a VNC or web session.
@@ -565,7 +615,11 @@ pub fn web_rows(web: &WebManager, agents: &Agents) -> Vec<SessionRow> {
 /// [`web_rows`] with the holder's view from `holder`.
 pub fn web_rows_with(web: &WebManager, holder: impl Fn(&ConversationId) -> HolderView) -> Vec<SessionRow> {
     let ttl = web.settings().lease_ttl.as_secs();
-    web.list().into_iter().map(|i| web_row(web, i, ttl, &holder)).collect()
+    // The list first: a session that ends meanwhile is among the lost before it leaves the list, so it is never in neither.
+    let mut list = web.list();
+    let gone: Vec<WebSessionInfo> = web.lost().into_iter().filter(|g| !list.iter().any(|i| i.name == g.name)).collect();
+    list.extend(gone);
+    list.into_iter().map(|i| web_row(web, i, ttl, &holder)).collect()
 }
 
 fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> HolderView) -> SessionRow {
@@ -611,6 +665,7 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
         vnc: None,
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), false, p.loaded)),
         web: Some(WebPageView {
+            tunnel_state: i.tunnel.as_ref().map(tunnel_state),
             origin: i.origin.clone(),
             url: i.url,
             title: i.title,

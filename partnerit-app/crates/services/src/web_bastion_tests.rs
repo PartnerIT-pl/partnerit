@@ -129,7 +129,7 @@ async fn run() {
     let tmp = tempfile::tempdir().unwrap();
     let st = crate::web::settings(&tmp.path().join("run"), &tmp.path().join("data"), Some("user-test".into()));
     let web = Arc::new(WebLayer::new(fx.audit.clone(), st, |_| {}).unwrap());
-    assert!(web.mgr.set_bastion_tunnels(crate::web_bastion::forwards(&layer)));
+    assert!(web.mgr.set_bastion_tunnels(crate::web_bastion::forwards(&layer, &crate::tunnel_watch::TunnelWatch::on(&fx.audit))));
     partnerit_web_tools::register_tools(host.registry(), &web.mgr).unwrap();
     let who = ConversationId::native("test-web-bastion-a").unwrap();
     let call = |tool: &'static str, args: serde_json::Value| {
@@ -162,6 +162,8 @@ async fn run() {
     assert!(is_error && text.contains("Standard or Premium"), "{text}");
     mode(None);
     assert!(web.mgr.list().is_empty() && fx.audit_records("bastion_forward_opened").is_empty(), "nothing was opened");
+    let end = web.mgr.lost().pop().and_then(|i| i.tunnel).and_then(|t| t.end).expect("the failed open is kept for its row (job-kti1)");
+    assert_eq!((end.failed, end.code.as_str()), (true, "bastion_no_native_client"));
 
     // 2. The panel by its private name, which resolves nowhere here: the forward carries it, the page sees the name.
     let (text, is_error) = call("tmux_web_open", json!({"url": URL, "purpose": "read the dashboards", "name": "ai-grafana", "azure_bastion": tunnel})).await;
@@ -231,6 +233,8 @@ async fn run() {
         assert!(Instant::now() < until, "the session did not end with its tunnel");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    let end = web.mgr.lost().into_iter().find(|i| i.name == "ai-grafana-2").and_then(|i| i.tunnel).and_then(|t| t.end).expect("the ended session is kept for its row (job-kti1)");
+    assert_eq!((end.failed, end.code.as_str(), end.cause.is_some()), (false, "restart_failed", true));
     mode(None);
     web.end("the test ended").await;
 

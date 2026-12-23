@@ -962,6 +962,28 @@ export interface WebPage {
   gcp_iap_forward?: string | null
   azure_bastion?: string | null
   azure_bastion_forward?: string | null
+  /** How that tunnel is, in codes; null without one, absent in older cores' rows. */
+  tunnel_state?: WebTunnelState | null
+}
+
+/** The state of a web session's tunnel (crates/services/src/sessions.rs `WebTunnelState`, job-kti1). `ended` and `failed`
+ *  only in a row whose `state` is `ENDED`: the session is gone and its row stays for five minutes, or until
+ *  `web_session_disconnect`. */
+export interface WebTunnelState {
+  state: 'open' | 'ended' | 'failed'
+  /** Restarts of the core's own forward within `restart_window_secs`, counted when the last one began; 0: never. */
+  restarts: number
+  /** The most restarts in that window; null when `restarts` is 0, as the next three. */
+  restart_limit: number | null
+  restart_window_secs: number | null
+  /** Why the forward's program had ended before the last restart: a code of its audit records. */
+  restart_reason: string | null
+  restarted_at_ms: number | null
+  /** `ended`: `restarts_exhausted`, `restart_failed` or `ended`; `failed`: a code of the audit record. */
+  reason: string | null
+  /** `ended`: why the program ended the last time, when it is known: a code as `restart_reason`. */
+  cause: string | null
+  ended_at_ms: number | null
 }
 
 /**

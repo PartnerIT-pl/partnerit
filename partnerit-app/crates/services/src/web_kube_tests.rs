@@ -252,7 +252,7 @@ async fn run(c: Cluster) {
     let tmp = tempfile::tempdir().unwrap();
     let st = crate::web::settings(&tmp.path().join("run"), &tmp.path().join("data"), Some("user-test".into()));
     let web = Arc::new(WebLayer::new(fx.audit.clone(), st, |_| {}).unwrap());
-    assert!(web.mgr.set_kube_tunnels(crate::web_kube::forwards(&layer)));
+    assert!(web.mgr.set_kube_tunnels(crate::web_kube::forwards(&layer, &crate::tunnel_watch::TunnelWatch::on(&fx.audit))));
     partnerit_web_tools::register_tools(host.registry(), &web.mgr).unwrap();
     let who = ConversationId::native("test-web-kube-a").unwrap();
     let call = |tool: &'static str, args: serde_json::Value| {
@@ -361,22 +361,65 @@ async fn run(c: Cluster) {
     if let Some(state) = &c.stand_in {
         let (text, is_error) = call("tmux_web_open", json!({"url": URL, "purpose": "read the cluster's dashboard", "name": "ai-grafana-2", "kubernetes": kube})).await;
         assert!(!is_error, "{text}");
+        let state_of = |name: &str| {
+            let rows = web_rows_with(&web.mgr, other);
+            let row = rows.iter().find(|r| r.name == name).unwrap_or_else(|| panic!("the row of {name}: {rows:?}"));
+            (row.state, row.phase, row.target.clone(), row.web.clone().unwrap().tunnel_state.expect("a tunnelled session's row"))
+        };
+        let (row, _, _, t) = state_of("ai-grafana-2");
+        assert_eq!((row, t.state, t.restarts, t.restart_limit, t.restart_reason, t.reason), ("READY", "open", 0, None, None, None));
+        let kill = || {
+            let pid: i32 = std::fs::read_to_string(state.join("pf-pid")).unwrap().trim().parse().unwrap();
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            pid
+        };
+        // It ends once and is started again: the row counts it (job-kti1).
+        let first = kill();
+        let until = Instant::now() + Duration::from_secs(20);
+        while state_of("ai-grafana-2").3.restarts == 0 || std::fs::read_to_string(state.join("pf-pid")).unwrap().trim().parse::<i32>().is_ok_and(|p| p == first) {
+            assert!(Instant::now() < until, "the restart is not in the row");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let (row, _, _, t) = state_of("ai-grafana-2");
+        assert_eq!((row, t.state, t.restarts, t.restart_limit, t.restart_window_secs, t.restart_reason.as_deref(), t.restarted_at_ms.is_some()), ("READY", "open", 1, Some(3), Some(120), Some("failed"), true));
+        // Until it forwards again: a kill before that would be the restart's own failure.
+        tokio::time::sleep(Duration::from_secs(1)).await;
         std::fs::write(state.join("pf-mode"), "notfound").unwrap();
-        let pid: i32 = std::fs::read_to_string(state.join("pf-pid")).unwrap().trim().parse().unwrap();
-        unsafe { libc::kill(pid, libc::SIGKILL) };
+        kill();
         let until = Instant::now() + Duration::from_secs(30);
         // Until the session's end is recorded: the browser shows ENDED a moment before the record is written.
         while !fx.audit_records("web_ended").iter().any(|l| l["data"]["session"] == "ai-grafana-2") {
             assert!(Instant::now() < until, "the session did not end with its forward");
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
+        // The session is gone, its row says why in codes until the person takes it away (job-kti1).
+        assert!(web.mgr.list().is_empty() && kube_tunnel_rows(&web.mgr).is_empty());
+        let (row, phase, target, t) = state_of("ai-grafana-2");
+        assert_eq!((row, phase, target.as_str()), ("ENDED", "closed", "http://grafana.shop.example.test"));
+        assert_eq!((t.state, t.restarts, t.reason.as_deref(), t.cause.as_deref(), t.ended_at_ms.is_some()), ("ended", 2, Some("restart_failed"), Some("failed"), true));
+        assert!(web.mgr.disconnect_by_user("ai-grafana-2", "user-test").await);
+        assert!(web_rows_with(&web.mgr, other).is_empty() && !web.mgr.disconnect_by_user("ai-grafana-2", "user-test").await);
+        // One that cannot be opened has a row with the code of its record; the agent's result has no field for it. A
+        // session of the same name that opens takes its place.
+        let args = json!({"url": URL, "purpose": "read the cluster's dashboard", "name": "ai-grafana-3", "kubernetes": kube});
+        let (text, is_error) = call("tmux_web_open", args.clone()).await;
+        assert!(is_error && !text.contains("tunnel_failure"), "{text}");
+        let (row, phase, target, t) = state_of("ai-grafana-3");
+        assert_eq!((row, phase, target.as_str(), t.state, t.restarts, t.reason.as_deref()), ("ENDED", "closed", "http://grafana.shop.example.test", "failed", 0, Some("failed")));
         std::fs::remove_file(state.join("pf-mode")).unwrap();
+        let (text, is_error) = call("tmux_web_open", args).await;
+        assert!(!is_error, "{text}");
+        assert_eq!((web_rows_with(&web.mgr, other).len(), state_of("ai-grafana-3").3.state), (1, "open"));
+        // Closed by the agent: no row stays.
+        let (text, is_error) = call("tmux_web_close", json!({"session": "ai-grafana-3"})).await;
+        assert!(!is_error, "{text}");
+        assert!(web_rows_with(&web.mgr, other).is_empty());
     }
     web.end("the test ended").await;
 
     // 8. The audit log: the forwards' opening and closing, the session's record names the forward, the agent's calls.
     let opened = fx.audit_records("kube_forward_opened");
-    let want = if c.stand_in.is_some() { 3 } else { 2 };
+    let want = if c.stand_in.is_some() { 4 } else { 2 };
     assert_eq!(opened.len(), want, "{opened:?}");
     assert!(opened.iter().all(|o| o["host"] == json!(cluster.id) && o["data"]["command"].as_str().unwrap().contains("--context k3s-demo -n monitoring port-forward --address 127.0.0.1 service/grafana :3000")), "{opened:?}");
     assert!(opened.iter().any(|o| o["data"]["by"] == "person") && opened.iter().any(|o| o["data"]["by"] == "agent" && o["conversation"] == json!(who.as_str())));

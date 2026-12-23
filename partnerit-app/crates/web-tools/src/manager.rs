@@ -172,6 +172,8 @@ pub struct Session {
     cleaned: AtomicBool,
     /// Why the application ends the session, set before it closes the browser (the end watcher writes it).
     end_note: Mutex<Option<String>>,
+    /// Set when the session ends because its tunnel ended on its own (`tunnelled.rs`).
+    tunnel_end: OnceLock<crate::tunnel::TunnelEnd>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// Where the browser runs; for `Local` the token that names its streams on the link (`local.rs`).
     placement: Placement,
@@ -407,6 +409,8 @@ pub struct WebManager {
     bastion_tunnels: OnceLock<Arc<dyn crate::tunnel::BastionTunnels>>,
     /// The core's own forwards that are being opened for sessions that are not listed yet (job-r56o).
     openings: Mutex<Vec<Arc<tunnelled::Opening>>>,
+    /// The sessions whose tunnel failed or ended on its own, for [`tunnelled::LOST_KEPT`] (job-kti1).
+    lost: Mutex<Vec<(std::time::Instant, SessionInfo)>>,
 }
 
 fn make_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
@@ -518,6 +522,7 @@ impl WebManager {
             iap_tunnels: OnceLock::new(),
             bastion_tunnels: OnceLock::new(),
             openings: Mutex::new(Vec::new()),
+            lost: Mutex::new(Vec::new()),
         })
     }
 
@@ -1080,7 +1085,7 @@ impl WebManager {
                     return Err(f);
                 }
                 opening = self.opening(&name, t);
-                Some(self.open_tunnel(&Opener::Agent(who), url, &name, t, opening.as_ref()).await?)
+                Some(self.open_tunnel(&Opener::Agent(who), url, &name, t, opening.as_ref()).await.map_err(|f| self.tunnel_failed(&name, url, purpose, placement, t, f))?)
             }
             None => None,
         };
@@ -1275,6 +1280,7 @@ impl WebManager {
             finished_downloads: Mutex::new(HashMap::new()),
             cleaned: AtomicBool::new(false),
             end_note: Mutex::new(None),
+            tunnel_end: OnceLock::new(),
             tasks: Mutex::new(Vec::new()),
             placement,
             local_token,
@@ -1346,6 +1352,7 @@ impl WebManager {
         }
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).push(s.clone());
         self.ended.lock().unwrap_or_else(|p| p.into_inner()).remove(name);
+        self.forget_lost(name);
         self.spawn_events(&s, rx);
         self.watch_end(&s);
         self.bump();
@@ -1782,6 +1789,14 @@ impl WebManager {
     fn cleanup(&self, s: &Arc<Session>, code: &str, reason: &str) {
         if s.cleaned.swap(true, Ordering::SeqCst) {
             return;
+        }
+        if s.tunnel_end.get().is_some() {
+            let mut info = self.info(s);
+            // The browser is gone, and with it the page it was on last.
+            if info.origin.is_empty() {
+                info.origin = s.opened_origin.clone();
+            }
+            self.keep_lost(info);
         }
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).retain(|x| !Arc::ptr_eq(x, s));
         self.ended.lock().unwrap_or_else(|p| p.into_inner()).insert(s.name(), (reason.to_string(), s.passage.opener().cloned()));
@@ -2663,37 +2678,36 @@ impl WebManager {
     /// Every session with owner and state, for the sessions panel. Title and URL are redacted (no incident: the
     /// panel shows the same text again on every refresh); the URL is origin and path.
     pub fn list(&self) -> Vec<SessionInfo> {
-        self.all()
-            .into_iter()
-            .map(|s| {
-                let holder = self.book.leases().holder(&s.id());
-                let paused = if s.paused() { s.paused_by.lock().unwrap_or_else(|p| p.into_inner()).clone() } else { None };
-                let tab = s.current_tab();
-                let (url, title) = s.page(&tab);
-                let (w, h) = self.settings.viewport;
-                let d = s.web.device_scale();
-                SessionInfo {
-                    name: s.name(),
-                    id: s.id(),
-                    key: s.ctx.session_key(),
-                    purpose: partnerit_secrets::redact(&s.purpose).text,
-                    origin: origin_of(&url).unwrap_or_default(),
-                    url: partnerit_secrets::redact(&origin_and_path(&url)).text,
-                    title: partnerit_secrets::redact(&title).text,
-                    tabs: s.web.tabs().len(),
-                    state: if s.ended() { "ENDED" } else if s.paused() { "PAUSED" } else { "READY" },
-                    idle_secs: holder.as_ref().map(|h| h.idle_secs).unwrap_or(0),
-                    holder: holder.map(|h| h.holder),
-                    created_ms: s.created_ms,
-                    paused_by: paused.as_ref().map(|p| p.0.clone()),
-                    paused_since_ms: paused.map(|p| p.1),
-                    view: ((f64::from(w) * d).round() as u32, (f64::from(h) * d).round() as u32),
-                    placement: s.placement.as_str(),
-                    person: self.person_info(&s),
-                    tunnel: s.tunnel_info(),
-                }
-            })
-            .collect()
+        self.all().iter().map(|s| self.info(s)).collect()
+    }
+
+    fn info(&self, s: &Arc<Session>) -> SessionInfo {
+        let holder = self.book.leases().holder(&s.id());
+        let paused = if s.paused() { s.paused_by.lock().unwrap_or_else(|p| p.into_inner()).clone() } else { None };
+        let tab = s.current_tab();
+        let (url, title) = s.page(&tab);
+        let (w, h) = self.settings.viewport;
+        let d = s.web.device_scale();
+        SessionInfo {
+            name: s.name(),
+            id: s.id(),
+            key: s.ctx.session_key(),
+            purpose: partnerit_secrets::redact(&s.purpose).text,
+            origin: origin_of(&url).unwrap_or_default(),
+            url: partnerit_secrets::redact(&origin_and_path(&url)).text,
+            title: partnerit_secrets::redact(&title).text,
+            tabs: s.web.tabs().len(),
+            state: if s.ended() { "ENDED" } else if s.paused() { "PAUSED" } else { "READY" },
+            idle_secs: holder.as_ref().map(|h| h.idle_secs).unwrap_or(0),
+            holder: holder.map(|h| h.holder),
+            created_ms: s.created_ms,
+            paused_by: paused.as_ref().map(|p| p.0.clone()),
+            paused_since_ms: paused.map(|p| p.1),
+            view: ((f64::from(w) * d).round() as u32, (f64::from(h) * d).round() as u32),
+            placement: s.placement.as_str(),
+            person: self.person_info(s),
+            tunnel: s.tunnel_info(),
+        }
     }
 
     /// `tmux_web_release`.
@@ -2753,6 +2767,7 @@ impl WebManager {
         for s in &all {
             self.end_session(s, reason).await;
         }
+        self.lost.lock().unwrap_or_else(|p| p.into_inner()).clear();
         let watchers: Vec<_> = std::mem::take(&mut *self.watchers.lock().unwrap_or_else(|p| p.into_inner()));
         for h in watchers {
             let _ = tokio::time::timeout(Duration::from_secs(5), h).await;
@@ -2958,7 +2973,7 @@ impl WebManager {
 
     /// The user ends the session from the window, whoever holds it. False when there is no such session.
     pub async fn disconnect_by_user(&self, name: &str, by: &str) -> bool {
-        let Some(s) = self.by_name(name) else { return self.stop_opening(name, by) };
+        let Some(s) = self.by_name(name) else { return self.stop_opening(name, by) || self.forget_lost(name) };
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_disconnect", json!({"by": "user", "user": by}));
         self.end_session(&s, "closed by the user").await;
         true

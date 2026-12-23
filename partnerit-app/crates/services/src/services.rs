@@ -1133,16 +1133,18 @@ impl Services {
                         crate::kb_sources::attach(&layer, &rdp.mgr, &vnc.mgr, &web.mgr);
                         // A panel reachable only inside a cluster (`kubernetes`, job-kps7): the layer runs the port-forward
                         // with the linked context, under the cluster rules of an agent's kubectl command.
-                        web.mgr.set_kube_tunnels(crate::web_kube::forwards(&layer));
+                        // The rows of their sessions show the forwards' restarts and failures (job-kti1).
+                        let watch = crate::tunnel_watch::TunnelWatch::on(&audit);
+                        web.mgr.set_kube_tunnels(crate::web_kube::forwards(&layer, &watch));
                         // A panel on a private AWS host (`aws_ssm`, job-m9st): the layer runs the Session Manager port
                         // forward with the linked profile, under the account rules of PartnerIT's aws commands.
-                        web.mgr.set_ssm_tunnels(crate::web_ssm::forwards(&layer));
+                        web.mgr.set_ssm_tunnels(crate::web_ssm::forwards(&layer, &watch));
                         // A panel on a private Compute Engine instance (`gcp_iap`, job-3ie8): the layer runs the IAP TCP
                         // forward in the linked project, under the account rules of PartnerIT's gcloud commands.
-                        web.mgr.set_iap_tunnels(crate::web_iap::forwards(&layer));
+                        web.mgr.set_iap_tunnels(crate::web_iap::forwards(&layer, &watch));
                         // A panel on a private Azure VM (`azure_bastion`, job-jh8v): the layer runs the Azure Bastion
                         // tunnel in the linked subscription, under the account rules of PartnerIT's az commands.
-                        web.mgr.set_bastion_tunnels(crate::web_bastion::forwards(&layer));
+                        web.mgr.set_bastion_tunnels(crate::web_bastion::forwards(&layer, &watch));
                         Some(layer)
                     }
                     Err(e) => {

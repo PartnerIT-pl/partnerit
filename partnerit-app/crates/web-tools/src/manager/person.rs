@@ -174,7 +174,7 @@ impl WebManager {
                 };
                 o.attempt.named(&name);
                 opening = self.opening(&name, v);
-                Some((name.clone(), self.open_tunnel(&Opener::Person(&o), &o.url, &name, v, opening.as_ref()).await?))
+                Some((name.clone(), self.open_tunnel(&Opener::Person(&o), &o.url, &name, v, opening.as_ref()).await.map_err(tunnelled::without_code)?))
             }
             None => None,
         };

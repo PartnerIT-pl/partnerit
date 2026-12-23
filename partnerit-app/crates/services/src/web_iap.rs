@@ -7,20 +7,21 @@
 //! The forward is named after the web session; the sessions panel shows it as the session's `tunnel` row (kind
 //! `gcp_iap`, `sessions.rs`), and it ends with the session.
 
+use crate::tunnel_watch::{end_code, Followed, TunnelWatch};
 use partnerit_desktop_tools::{code, Fail};
 use partnerit_identity::ConversationId;
 use partnerit_kb_tools::{ForwardBy, KnowledgeLayer, Refusal, IapForward, IapRequest};
 use partnerit_tool_common::attempt::Attempt;
 use partnerit_web::route::LocalEnd;
-use partnerit_web_tools::tunnel::{BoxFuture, IapTunnels, Tunnel};
+use partnerit_web_tools::tunnel::{BoxFuture, IapTunnels, Tunnel, TunnelRestarts};
 use partnerit_web_tools::WebIap;
 use std::sync::{Arc, Weak};
 
 /// The web tools' IAP opener on the knowledge layer.
-pub struct IapForwards(pub Weak<KnowledgeLayer>);
+pub struct IapForwards(pub Weak<KnowledgeLayer>, pub Arc<TunnelWatch>);
 
 /// One IAP forward as a web session's tunnel.
-struct IapTunnel(IapForward);
+struct IapTunnel(IapForward, Followed);
 
 fn request(iap: &WebIap, name: &str) -> IapRequest {
     IapRequest { project: iap.project.clone(), zone: iap.zone.clone(), instance: iap.instance.clone(), port: iap.port, session: name.to_string() }
@@ -49,8 +50,9 @@ fn fail(r: Refusal) -> Fail {
 impl IapForwards {
     async fn open_by(&self, by: ForwardBy<'_>, iap: &WebIap, name: &str) -> Result<Box<dyn Tunnel>, Fail> {
         let layer = self.0.upgrade().ok_or_else(|| Fail::new(code::NOT_AVAILABLE, "no_tunnel", "The knowledge layer has ended, so no IAP forward can be opened. Nothing was opened."))?;
-        let f = layer.open_iap_forward(by, &request(iap, name)).await.map_err(fail)?;
-        Ok(Box::new(IapTunnel(f)) as Box<dyn Tunnel>)
+        let f = layer.open_iap_forward(by, &request(iap, name)).await.map_err(|r| self.1.with_code(name, fail(r)))?;
+        let followed = self.1.follow(name, f.local_port());
+        Ok(Box::new(IapTunnel(f, followed)) as Box<dyn Tunnel>)
     }
 }
 
@@ -91,6 +93,12 @@ impl Tunnel for IapTunnel {
     fn host_fingerprints(&self) -> Vec<String> {
         Vec::new()
     }
+    fn restarts(&self) -> Option<TunnelRestarts> {
+        self.1.restarts()
+    }
+    fn end_code(&self) -> (&'static str, Option<String>) {
+        end_code(self.0.ended())
+    }
     fn ended(&self) -> Option<String> {
         self.0.ended()
     }
@@ -102,7 +110,8 @@ impl Tunnel for IapTunnel {
     }
 }
 
-/// The opener of `layer`, held weakly (the layer's sources hold the web manager).
-pub fn forwards(layer: &Arc<KnowledgeLayer>) -> Arc<IapForwards> {
-    Arc::new(IapForwards(Arc::downgrade(layer)))
+/// The opener of `layer`, held weakly (the layer's sources hold the web manager), with the restarts `watch` sees in the
+/// layer's audit log.
+pub fn forwards(layer: &Arc<KnowledgeLayer>, watch: &Arc<TunnelWatch>) -> Arc<IapForwards> {
+    Arc::new(IapForwards(Arc::downgrade(layer), watch.clone()))
 }

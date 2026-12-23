@@ -26,7 +26,7 @@
 //! - The certificate the person is asked about is read through the same tunnel (`partnerit_web::tls`).
 
 use super::*;
-use crate::tunnel::{forward_destination, BastionTunnels, IapTunnels, KubeTunnels, SsmTunnels, Tunnel, Tunnels, WebBastion, WebIap, WebKube, WebSsm, WebThrough, WebVia};
+use crate::tunnel::{forward_destination, BastionTunnels, IapTunnels, KubeTunnels, SsmTunnels, Tunnel, Tunnels, WebBastion, WebIap, TunnelEnd, TunnelRestarts, WebKube, WebSsm, WebThrough, WebVia, FAILURE_CODE};
 use partnerit_web::proxy::{Credential, LocalProxy, OpenError, Opener as ProxyOpener, Upstream};
 use partnerit_web::route::{url_authority, LocalEnd, Route, Routes};
 
@@ -107,7 +107,16 @@ pub struct TunnelInfo {
     pub remote: String,
     /// The local end: `127.0.0.1:<port>`, or the path of a Unix socket; empty while a core's own forward is being opened.
     pub local: String,
+    /// The restarts of a core's own forward so far; `None`: none (job-kti1).
+    pub restarts: Option<TunnelRestarts>,
+    /// Why it could not be opened, or ended on its own; `None` while it is open and when its session was closed.
+    pub end: Option<TunnelEnd>,
 }
+
+/// How long a session whose tunnel failed or ended on its own is told about after it is gone ([`WebManager::lost`]).
+pub(crate) const LOST_KEPT: Duration = Duration::from_secs(300);
+/// At most so many of them, the newest.
+const LOST_MAX: usize = 20;
 
 /// A forward of the core's own (`kubectl port-forward`, Session Manager, IAP, Azure Bastion) that is being opened for a
 /// session that is not listed yet (job-r56o). An SSH tunnel is not among these: the SSH layer lists it, and its questions
@@ -143,6 +152,14 @@ impl Drop for OpeningGuard {
 /// A name of a tunnel's way as a row shows it. It is the caller's own text and nothing has checked it yet.
 fn way_text(s: &str) -> String {
     partnerit_secrets::redact(&s.chars().filter(|c| !c.is_control()).take(300).collect::<String>()).text
+}
+
+/// A failure of a tunnel opener without [`FAILURE_CODE`].
+pub(crate) fn without_code(mut f: Fail) -> Fail {
+    if let Some(d) = f.data.as_object_mut() {
+        d.remove(FAILURE_CODE);
+    }
+    f
 }
 
 /// The person stopped the open.
@@ -212,7 +229,7 @@ impl Session {
     }
 
     pub(crate) fn tunnel_info(&self) -> Option<TunnelInfo> {
-        self.tunnel.as_ref().map(|t| TunnelInfo { kind: t.tunnel.kind(), via: t.tunnel.through(), remote: t.tunnel.remote(), local: t.local_text() })
+        self.tunnel.as_ref().map(|t| TunnelInfo { kind: t.tunnel.kind(), via: t.tunnel.through(), remote: t.tunnel.remote(), local: t.local_text(), restarts: t.tunnel.restarts(), end: self.tunnel_end.get().cloned() })
     }
 }
 
@@ -255,7 +272,7 @@ impl WebManager {
     /// Lists the forward of `through` as being opened for the session `name`; `None` for an SSH tunnel.
     pub(crate) fn opening(&self, name: &str, through: &WebThrough) -> Option<OpeningGuard> {
         let (kind, via, remote) = through.core_forward()?;
-        let tunnel = TunnelInfo { kind, via: way_text(via), remote: way_text(&remote), local: String::new() };
+        let tunnel = TunnelInfo { kind, via: way_text(via), remote: way_text(&remote), local: String::new(), restarts: None, end: None };
         let opening = Arc::new(Opening { view: OpeningTunnel { name: name.to_string(), tunnel }, stop: watch::channel(false).0 });
         self.openings.lock().unwrap_or_else(|p| p.into_inner()).push(opening.clone());
         self.bump();
@@ -272,6 +289,86 @@ impl WebManager {
             }
         }
         !found.is_empty()
+    }
+
+    /// The sessions that are gone because their tunnel ended on its own, and those an agent asked for whose forward (one of
+    /// the core's own) could not be opened: as [`WebManager::list`] had them last, `ENDED`, with [`TunnelInfo::end`]. A
+    /// session is told about for [`LOST_KEPT`], until one of its name is opened, or until the person disconnects it. The
+    /// person's own failed open is not among them: its dialog says why.
+    pub fn lost(&self) -> Vec<SessionInfo> {
+        let mut lost = self.lost.lock().unwrap_or_else(|p| p.into_inner());
+        lost.retain(|(at, _)| at.elapsed() < LOST_KEPT);
+        lost.iter().map(|(_, i)| i.clone()).collect()
+    }
+
+    pub(crate) fn keep_lost(&self, info: SessionInfo) {
+        let person = info.person.map(|p| person::PersonInfo { delegate: None, requests: Vec::new(), ..p });
+        let info = SessionInfo { state: "ENDED", holder: None, idle_secs: 0, paused_by: None, paused_since_ms: None, person, ..info };
+        let mut lost = self.lost.lock().unwrap_or_else(|p| p.into_inner());
+        lost.retain(|(_, i)| i.name != info.name);
+        lost.push((std::time::Instant::now(), info));
+        let over = lost.len().saturating_sub(LOST_MAX);
+        lost.drain(..over);
+        // The page hears of it when its time is over; without this the row would stay until something else changes.
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let me = self.me.clone();
+            rt.spawn(async move {
+                tokio::time::sleep(LOST_KEPT + Duration::from_millis(100)).await;
+                if let Some(m) = me.upgrade() {
+                    m.bump();
+                }
+            });
+        }
+    }
+
+    /// False when there is none of that name.
+    pub(crate) fn forget_lost(&self, name: &str) -> bool {
+        let mut lost = self.lost.lock().unwrap_or_else(|p| p.into_inner());
+        let n = lost.len();
+        lost.retain(|(_, i)| i.name != name);
+        lost.len() < n
+    }
+
+    /// An agent's session whose tunnel could not be opened: kept for the sessions panel when it is a forward of the core's
+    /// own that failed. A wrong request, the person's own refusal or stop, and an SSH tunnel (whose questions the person
+    /// saw) are not. Returns the failure for the agent.
+    pub(crate) fn tunnel_failed(&self, name: &str, url: &str, purpose: &str, placement: Placement, through: &WebThrough, mut f: Fail) -> Fail {
+        let finer = f.data.get(FAILURE_CODE).cloned();
+        f = without_code(f);
+        let Some((kind, via, remote)) = through.core_forward() else { return f };
+        if f.code == code::USAGE || matches!(f.kind, "outside_workspace" | "timed_out" | "no_operator_window" | "cancelled") {
+            return f;
+        }
+        let code = finer.as_ref().and_then(Value::as_str).unwrap_or(f.kind).to_string();
+        self.keep_lost(SessionInfo {
+            name: name.to_string(),
+            id: 0,
+            key: String::new(),
+            purpose: partnerit_secrets::redact(purpose).text,
+            origin: origin_of(url).unwrap_or_default(),
+            url: partnerit_secrets::redact(&origin_and_path(url)).text,
+            title: String::new(),
+            tabs: 0,
+            state: "ENDED",
+            holder: None,
+            idle_secs: 0,
+            created_ms: now_ms(),
+            paused_by: None,
+            paused_since_ms: None,
+            view: self.settings.viewport,
+            placement: placement.as_str(),
+            person: None,
+            tunnel: Some(TunnelInfo {
+                kind,
+                via: way_text(via),
+                remote: way_text(&remote),
+                local: String::new(),
+                restarts: None,
+                end: Some(TunnelEnd { failed: true, code, cause: None, at_ms: now_ms() }),
+            }),
+        });
+        self.bump();
+        f
     }
 
     /// The session of an open is listed now. When the person stopped it meanwhile (its browser was starting), it ends.
@@ -465,7 +562,15 @@ impl WebManager {
                     "azure_bastion" => "the Azure Bastion tunnel",
                     _ => "the SSH tunnel",
                 };
-                s.end_note.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(|| format!("{what} ended: {why}"));
+                {
+                    let mut note = s.end_note.lock().unwrap_or_else(|p| p.into_inner());
+                    // With a note the session is being ended already, and its tunnel with it.
+                    if note.is_none() {
+                        *note = Some(format!("{what} ended: {why}"));
+                        let (code, cause) = t.tunnel.end_code();
+                        let _ = s.tunnel_end.set(TunnelEnd { failed: false, code: code.into(), cause, at_ms: now_ms() });
+                    }
+                }
                 let _ = s.web.close().await;
                 s.web.wait_ended().await
             }

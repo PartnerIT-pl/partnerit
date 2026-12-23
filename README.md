@@ -963,7 +963,9 @@ as an agent's kubectl commands: only a context linked to a cluster of the regist
 with the advice to link it or ask you), a context whose file now names another server is refused, and a cluster outside
 the agent's workspace is asked of you first. `kubectl` listens on 127.0.0.1 on a port it chooses; the core waits until
 it is forwarding, starts it again on the same port when it ends on its own (at most three times in two minutes), and
-otherwise ends the session. The browser keeps the address the agent gave: an ingress host that `kb_system` lists for
+otherwise ends the session. The Disconnect of the session also stops a forward that is still being opened; the data of
+the Sessions panel counts the restarts and, for this and the cloud tunnels below, keeps a session whose tunnel failed or
+ended on its own for five minutes with the reason. The browser keeps the address the agent gave: an ingress host that `kb_system` lists for
 the service, or the service's DNS name; only that host and port go to the forward. The forward shows under its session
 in the Sessions panel data (a `tunnel` row of kind `kubernetes`) and ends with the session; the audit log has its
 command, its opening, restarts and closing (`kube_forward_opened`, `kube_forward_restarted`, `kube_forward_closed`,

@@ -36,6 +36,9 @@ struct Inner {
     poisoned: bool,
 }
 
+/// Told every event a writer has written.
+type Observer = Box<dyn Fn(&Event) + Send + Sync>;
+
 /// Appends records to one log file. Share it between threads with `Arc`.
 ///
 /// There is exactly one writer per file: appends are serialised inside the process, and a second writer (another
@@ -49,6 +52,7 @@ pub struct Writer {
     path: PathBuf,
     /// `data.context.core` of every record, when the log is a core's.
     core: Option<serde_json::Value>,
+    observers: Mutex<Vec<Observer>>,
 }
 
 impl Writer {
@@ -134,6 +138,7 @@ impl Writer {
             device_id: config.device_id,
             path,
             core,
+            observers: Mutex::default(),
         };
         if let Some(tail) = scan.trailing {
             // Keep the fragment byte for byte. If it does not end with a newline, add the separator NUL + newline so
@@ -171,6 +176,12 @@ impl Writer {
         &self.path
     }
 
+    /// `observer` is told every event appended from now on, redacted, once it is on disk and in the caller's thread: for a
+    /// part of the application that follows what another part only records. It must be quick and must not append.
+    pub fn observe(&self, observer: impl Fn(&Event) + Send + Sync + 'static) {
+        self.observers.lock().unwrap_or_else(|p| p.into_inner()).push(Box::new(observer));
+    }
+
     /// Redacts the free text of `event`, then appends it (and one secret-detected record for each redactor hit),
     /// flushes and syncs the file, and returns. The record is on disk when this returns.
     pub fn append(&self, ctx: &Context, mut event: Event) -> Result<Appended, AuditError> {
@@ -180,6 +191,7 @@ impl Writer {
             hits.extend(r.hits.into_iter().map(|h| (field, h)));
             r.text
         });
+        let written = event.clone();
         let mut events = vec![event];
         for (field, hit) in hits {
             events.push(Event::SecretDetected {
@@ -194,8 +206,14 @@ impl Writer {
                 format: hit.format,
             });
         }
-        let mut inner = self.lock()?;
-        self.write_batch(&mut inner, ctx, events, b"")
+        let appended = {
+            let mut inner = self.lock()?;
+            self.write_batch(&mut inner, ctx, events, b"")?
+        };
+        for o in self.observers.lock().unwrap_or_else(|p| p.into_inner()).iter() {
+            o(&written);
+        }
+        Ok(appended)
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Inner>, AuditError> {

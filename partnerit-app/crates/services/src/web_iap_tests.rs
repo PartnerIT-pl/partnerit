@@ -116,7 +116,7 @@ async fn run() {
     let tmp = tempfile::tempdir().unwrap();
     let st = crate::web::settings(&tmp.path().join("run"), &tmp.path().join("data"), Some("user-test".into()));
     let web = Arc::new(WebLayer::new(fx.audit.clone(), st, |_| {}).unwrap());
-    assert!(web.mgr.set_iap_tunnels(crate::web_iap::forwards(&layer)));
+    assert!(web.mgr.set_iap_tunnels(crate::web_iap::forwards(&layer, &crate::tunnel_watch::TunnelWatch::on(&fx.audit))));
     partnerit_web_tools::register_tools(host.registry(), &web.mgr).unwrap();
     let who = ConversationId::native("test-web-iap-a").unwrap();
     let call = |tool: &'static str, args: serde_json::Value| {
@@ -144,6 +144,8 @@ async fn run() {
     assert!(is_error && text.contains("35.235.240.0/20"), "{text}");
     mode(None);
     assert!(web.mgr.list().is_empty() && fx.audit_records("iap_forward_opened").is_empty(), "nothing was opened");
+    let end = web.mgr.lost().pop().and_then(|i| i.tunnel).and_then(|t| t.end).expect("the failed open is kept for its row (job-kti1)");
+    assert_eq!((end.failed, end.code.as_str()), (true, "iap_backend_unreachable"));
 
     // 2. The panel by its private name, which resolves nowhere here: the forward carries it, the page sees the name.
     let (text, is_error) = call("tmux_web_open", json!({"url": URL, "purpose": "read the dashboards", "name": "ai-grafana", "gcp_iap": iap})).await;
@@ -213,6 +215,8 @@ async fn run() {
         assert!(Instant::now() < until, "the session did not end with its forward");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    let end = web.mgr.lost().into_iter().find(|i| i.name == "ai-grafana-2").and_then(|i| i.tunnel).and_then(|t| t.end).expect("the ended session is kept for its row (job-kti1)");
+    assert_eq!((end.failed, end.code.as_str(), end.cause.is_some()), (false, "restart_failed", true));
     mode(None);
     web.end("the test ended").await;
 

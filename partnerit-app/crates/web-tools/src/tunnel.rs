@@ -18,6 +18,36 @@ use std::pin::Pin;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// How often a forward of the core's own was started again after its program ended by itself (job-kti1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TunnelRestarts {
+    /// The restarts within `window_secs` when the last one began: 1 to `limit`.
+    pub count: u32,
+    /// So many are made within `window_secs`; the next end is final.
+    pub limit: u32,
+    pub window_secs: u64,
+    /// Why the program had ended before the last restart, a code of its `*_forward_restarted` record.
+    pub reason: String,
+    pub at_ms: u64,
+}
+
+/// Why a tunnel could not be opened, or ended on its own (job-kti1): codes, no sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TunnelEnd {
+    /// It never opened; else it was open and ended.
+    pub failed: bool,
+    /// Ended: `restarts_exhausted`, `restart_failed` or `ended`. Failed: the code of the `*_forward_failed` record, else the
+    /// failure's kind.
+    pub code: String,
+    /// Ended: the code of why the forward's program ended the last time, when it is known.
+    pub cause: Option<String>,
+    pub at_ms: u64,
+}
+
+/// The field of a tunnel opener's `Fail` that has the failure's code when it is finer than its kind. The manager takes it
+/// for the session's row; the agent does not get it.
+pub const FAILURE_CODE: &str = "tunnel_failure";
+
 /// One open tunnel to a `host:port` as its far side sees it.
 pub trait Tunnel: Send + Sync {
     /// The local end the session's connections to the tunnelled origin go to.
@@ -40,6 +70,14 @@ pub trait Tunnel: Send + Sync {
     }
     /// The host-key fingerprints `ssh` accepted (empty for other kinds).
     fn host_fingerprints(&self) -> Vec<String>;
+    /// The restarts of a forward of the core's own; `None`: none yet, or a kind that is not started again (`ssh`).
+    fn restarts(&self) -> Option<TunnelRestarts> {
+        None
+    }
+    /// [`TunnelEnd::code`] and [`TunnelEnd::cause`] of a tunnel that ended on its own.
+    fn end_code(&self) -> (&'static str, Option<String>) {
+        ("ended", None)
+    }
     /// Why it ended, once it has.
     fn ended(&self) -> Option<String>;
     fn wait_ended(&self) -> BoxFuture<'_, String>;
