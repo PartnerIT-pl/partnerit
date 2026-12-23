@@ -68,6 +68,13 @@ WSS is off. To accept links from windows over WSS, the administrator does all th
 The listener is reachable before authentication: keep its port (`[::]:7443` by default) behind the VPN, or leave it
 disabled and use SSH.
 
+### Limits
+
+A minute lets in 60 connections of one source address (an IPv6 source is its /64 network), 30 of one source to one
+account and 600 to one account; 16 connections of a source and 1024 in all may be on their way to a core. So a source that uses up its
+share leaves the account's owner a place. A core that does not take a connection within 3 seconds costs that connection
+alone: the other accounts are served meanwhile, and the core gets its next one.
+
 ## Display sessions
 
 Programs with a graphical interface run in a virtual display (TigerVNC's `Xvnc`). Without `Xvnc` they are refused with

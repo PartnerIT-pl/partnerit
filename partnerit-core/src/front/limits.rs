@@ -1,11 +1,15 @@
 //! The front's limits. It cannot see whether a link authenticates (the account's core terminates TLS and checks the
-//! window key), so it limits connections: how many a source may open in a period, how many may reach one account in a
-//! period, how many a source may hold open at once (hellos being read and connections waiting for their core), and how
-//! many the front holds open at all.
+//! window key), so it limits connections: how many a source may open in a period, how many of one source and how many
+//! altogether may reach one account in a period, how many a source may hold open at once (hellos being read and
+//! connections waiting for their core), how many may wait for one account's core at once, and how many the front holds
+//! open at all.
+//!
+//! The limits of an account count each source on its own first and all sources together much higher: a source that uses
+//! up its own share leaves the account's owner, who comes from another address, a place.
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -13,11 +17,17 @@ use std::time::{Duration, Instant};
 pub struct Limits {
     /// Connections one source address may open per [`Limits::period`].
     pub per_source: usize,
-    /// Connections that may reach one account per [`Limits::period`].
+    /// Connections of one source that may reach one account per [`Limits::period`].
+    pub per_account_source: usize,
+    /// Connections of all sources together that may reach one account per [`Limits::period`].
     pub per_account: usize,
     pub period: Duration,
     /// Connections one source may hold open in the front at once.
     pub open_per_source: usize,
+    /// Connections of one source that may wait for one account's core at once.
+    pub waiting_per_account_source: usize,
+    /// Connections of all sources together that may wait for one account's core at once.
+    pub waiting_per_account: usize,
     /// Connections the front holds open at once.
     pub open: usize,
 }
@@ -25,7 +35,16 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Limits {
         // A window retries a broken link after 1, 2, 4 … 30 s, so a person's windows stay far below these.
-        Limits { per_source: 60, per_account: 60, period: Duration::from_secs(60), open_per_source: 16, open: 1024 }
+        Limits {
+            per_source: 60,
+            per_account_source: 30,
+            per_account: 600,
+            period: Duration::from_secs(60),
+            open_per_source: 16,
+            waiting_per_account_source: 8,
+            waiting_per_account: 128,
+            open: 1024,
+        }
     }
 }
 
@@ -53,16 +72,22 @@ impl<K: Hash + Eq + Clone> Window<K> {
 }
 
 /// The address a limit counts: an IPv4 address that arrived on the dual-stack socket as `::ffff:a.b.c.d` counts as
-/// that IPv4 address.
+/// that IPv4 address, and an IPv6 address counts as its /64 network, which one customer or one machine holds whole.
 pub fn source_key(ip: IpAddr) -> IpAddr {
-    ip.to_canonical()
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from_bits(v6.to_bits() & (u128::MAX << 64))),
+        v4 => v4,
+    }
 }
 
 struct State {
     sources: Window<IpAddr>,
     accounts: Window<u32>,
+    account_sources: Window<(u32, IpAddr)>,
     open_by_source: HashMap<IpAddr, usize>,
     open: usize,
+    /// Connections waiting for the core of an account, by source.
+    waiting: HashMap<u32, HashMap<IpAddr, usize>>,
 }
 
 /// The counters of one front.
@@ -91,6 +116,30 @@ impl Drop for Open {
     }
 }
 
+/// One connection waiting for its account's core; the count goes down when it is dropped.
+pub struct Waiting {
+    account: u32,
+    source: IpAddr,
+    state: Arc<Mutex<State>>,
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(sources) = s.waiting.get_mut(&self.account) {
+            if let Some(n) = sources.get_mut(&self.source) {
+                *n -= 1;
+                if *n == 0 {
+                    sources.remove(&self.source);
+                }
+            }
+            if sources.is_empty() {
+                s.waiting.remove(&self.account);
+            }
+        }
+    }
+}
+
 /// Which limit refused a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exceeded {
@@ -100,8 +149,10 @@ pub enum Exceeded {
     OpenPerSource,
     /// The source opened as many connections as it may in the period.
     Source,
-    /// The account was reached as many times as it may be in the period.
+    /// The account was reached as many times as it may be in the period, by this source or by all together.
     Account,
+    /// As many connections wait for the account's core as may, of this source or of all together.
+    Waiting,
 }
 
 impl Counters {
@@ -111,8 +162,10 @@ impl Counters {
             state: Arc::new(Mutex::new(State {
                 sources: Window { seen: HashMap::new() },
                 accounts: Window { seen: HashMap::new() },
+                account_sources: Window { seen: HashMap::new() },
                 open_by_source: HashMap::new(),
                 open: 0,
+                waiting: HashMap::new(),
             })),
         }
     }
@@ -135,14 +188,22 @@ impl Counters {
         Ok(Open { source, state: self.state.clone() })
     }
 
-    /// A connection for the account of `uid`.
-    pub fn account(&self, uid: u32) -> Result<(), Exceeded> {
+    /// A connection from `source` for the account of `uid`: counted, and waiting for the account's core until the
+    /// returned guard is dropped. A connection over the source's own share does not count for the account.
+    pub fn account(&self, uid: u32, source: IpAddr) -> Result<Waiting, Exceeded> {
+        let source = source_key(source);
+        let l = &self.limits;
         let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if s.accounts.admit(&uid, self.limits.per_account, self.limits.period, Instant::now()) {
-            Ok(())
-        } else {
-            Err(Exceeded::Account)
+        let (own, all) = s.waiting.get(&uid).map_or((0, 0), |w| (w.get(&source).copied().unwrap_or(0), w.values().sum()));
+        if own >= l.waiting_per_account_source || all >= l.waiting_per_account {
+            return Err(Exceeded::Waiting);
         }
+        let now = Instant::now();
+        if !s.account_sources.admit(&(uid, source), l.per_account_source, l.period, now) || !s.accounts.admit(&uid, l.per_account, l.period, now) {
+            return Err(Exceeded::Account);
+        }
+        *s.waiting.entry(uid).or_default().entry(source).or_default() += 1;
+        Ok(Waiting { account: uid, source, state: self.state.clone() })
     }
 }
 
@@ -151,7 +212,16 @@ mod tests {
     use super::*;
 
     fn limits() -> Limits {
-        Limits { per_source: 3, per_account: 2, period: Duration::from_millis(200), open_per_source: 2, open: 3 }
+        Limits {
+            per_source: 3,
+            per_account_source: 2,
+            per_account: 3,
+            period: Duration::from_millis(200),
+            open_per_source: 2,
+            waiting_per_account_source: 1,
+            waiting_per_account: 2,
+            open: 3,
+        }
     }
 
     #[test]
@@ -180,12 +250,43 @@ mod tests {
     }
 
     #[test]
-    fn an_account_is_limited_per_period() {
+    fn a_source_that_used_up_its_share_of_an_account_leaves_the_others_a_place() {
         let c = Counters::new(limits());
-        assert!(c.account(1000).is_ok() && c.account(1000).is_ok());
-        assert_eq!(c.account(1000), Err(Exceeded::Account));
-        assert!(c.account(1001).is_ok());
+        let (stranger, owner, third): (IpAddr, IpAddr, IpAddr) = ("192.0.2.1".parse().unwrap(), "192.0.2.2".parse().unwrap(), "192.0.2.3".parse().unwrap());
+        assert!(c.account(1000, stranger).is_ok() && c.account(1000, stranger).is_ok());
+        for _ in 0..5 {
+            assert_eq!(c.account(1000, stranger).err(), Some(Exceeded::Account));
+        }
+        assert!(c.account(1000, owner).is_ok(), "the owner's address has its own share");
+        assert_eq!(c.account(1000, third).err(), Some(Exceeded::Account), "all sources together have a limit too");
+        assert!(c.account(1001, stranger).is_ok());
         std::thread::sleep(Duration::from_millis(220));
-        assert!(c.account(1000).is_ok());
+        assert!(c.account(1000, stranger).is_ok());
+    }
+
+    #[test]
+    fn connections_waiting_for_an_accounts_core_are_limited() {
+        let c = Counters::new(limits());
+        let at = |i: u8| -> IpAddr { format!("192.0.2.{i}").parse().unwrap() };
+        let first = c.account(1000, at(1)).unwrap();
+        assert_eq!(c.account(1000, at(1)).err(), Some(Exceeded::Waiting));
+        let _second = c.account(1000, at(2)).unwrap();
+        assert_eq!(c.account(1000, at(3)).err(), Some(Exceeded::Waiting));
+        assert!(c.account(1001, at(1)).is_ok(), "another account has its own places");
+        drop(first);
+        assert!(c.account(1000, at(3)).is_ok());
+    }
+
+    #[test]
+    fn an_ipv6_source_is_its_64_network() {
+        let key = |s: &str| source_key(s.parse().unwrap()).to_string();
+        assert_eq!(key("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::");
+        assert_eq!(key("2001:db8:1:2:ffff::1"), key("2001:db8:1:2::9"));
+        assert_ne!(key("2001:db8:1:3::1"), key("2001:db8:1:2::1"));
+        assert_eq!(key("::ffff:192.0.2.1"), "192.0.2.1");
+        let c = Counters::new(limits());
+        let held: Vec<_> = (1..=2).map(|i| c.connection(format!("2001:db8::{i}").parse().unwrap()).unwrap()).collect();
+        assert_eq!(c.connection("2001:db8::3".parse().unwrap()).err(), Some(Exceeded::OpenPerSource));
+        drop(held);
     }
 }

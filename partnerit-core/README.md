@@ -185,8 +185,11 @@ split into at most four records, 16 KiB at most, within 5 s), routes by the firs
 the connection's descriptor with `SCM_RIGHTS` over its `SOCK_SEQPACKET` socket `/run/partnerit-core-front/handoff.sock`
 to the core whose peer credentials are that account's. The account's core (not a core with `--state-dir`) links itself
 to that socket, again every 5 s while it is not there, after checking that the front's user owns the socket and that
-its directory is writable by its owner alone. The limits: 60 connections per source and 60 per account a minute, 16
-open per source, 1024 open in all. A core whose `wss` switch is set serves what it is handed (`src/wss.rs`,
+its directory is writable by its owner alone. A core has 3 s to take a
+connection; when it does not, that connection is closed, the core keeps its link and the other accounts are served
+meanwhile. The limits: 60 connections per source (an IPv6 source is its /64), 30 per source and account and 600 per
+account a minute; at one time 16 per source, 8 per source and account, 128 per account and 1024 in all may wait for
+their core. A core whose `wss` switch is set serves what it is handed (`src/wss.rs`,
 `partnerit_link::wss`): TLS 1.3 with its own certificate authority (made at its first start with the switch set, in
 `<data>/wss/authority.pem` and `authority.key`, 0600) or the `tls_cert`/`tls_key` chain, a WebSocket on
 `/partnerit-link`, and the link's handshake with the window key bound to the TLS exporter value (with

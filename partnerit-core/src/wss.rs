@@ -10,6 +10,7 @@
 //! trusts, so a refusal inside TLS could not be read by the window anyway, and nothing of an unauthenticated peer is
 //! processed.
 
+use crate::front::limits::source_key;
 use crate::Links;
 use partnerit_link::wss::{self, ServerTls};
 use partnerit_link::CORE_TIME_LIMIT;
@@ -81,8 +82,10 @@ impl WssLinks {
     /// link, on the core's runtime. Refused (closed) when the WSS switch is off, when the core has no usable
     /// certificate and when too many connections are opening.
     pub fn hand(&self, stream: std::net::TcpStream) {
-        // The address alone, not the port: the attempt limits count per source.
-        let source = stream.peer_addr().map(|a| a.ip().to_string()).unwrap_or_else(|_| "an unknown source".into());
+        let peer = stream.peer_addr().map(|a| a.ip());
+        let source = peer.as_ref().map(|ip| ip.to_string()).unwrap_or_else(|_| "an unknown source".into());
+        // The attempt limits count the address alone, not the port, and an IPv6 address as its network, as the front does.
+        let counted = peer.map(|ip| source_key(ip).to_string()).unwrap_or_else(|_| source.clone());
         if !self.on {
             eprintln!("[PartnerIT] a WSS connection from {source} is refused: this core's WSS switch is off");
             return;
@@ -102,7 +105,7 @@ impl WssLinks {
                 let tcp = tokio::net::TcpStream::from_std(stream)?;
                 // No Nagle delay and a small unsent-data limit, so pictures wait in the link, behind keystrokes.
                 partnerit_link::tune_tcp(&tcp);
-                wss::accept(tcp, source.clone(), &tls).await
+                wss::accept(tcp, counted, &tls).await
             };
             let (stream, incoming) = match tokio::time::timeout(CORE_TIME_LIMIT, opened).await {
                 Ok(Ok(o)) => o,

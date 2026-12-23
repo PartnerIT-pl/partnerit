@@ -24,6 +24,8 @@ Restart=on-failure
 # The hand-off socket's directory; the socket itself is open to every local account, which receives only the
 # connections whose server name names it.
 RuntimeDirectory=partnerit-core-front
+# Descriptors on their way to the cores count against this limit too (unix(7), ETOOMANYREFS).
+LimitNOFILE=65536
 RuntimeDirectoryMode=0755
 UMask=0077
 NoNewPrivileges=yes

@@ -4,6 +4,7 @@
 
 use std::ffi::{CStr, CString};
 use std::io;
+use std::path::Path;
 
 /// What the front makes of an account name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +20,9 @@ pub enum Served {
 /// The accounts the front looks up. The system's is [`Group`]; the tests use their own.
 pub trait Directory: Send + Sync {
     fn served(&self, account: &str) -> Served;
+
+    /// Whether the front serves an account with this uid: its core may link itself to the front.
+    fn serves_uid(&self, uid: u32) -> bool;
 }
 
 /// The account a server name names: its first label, when the name has at least two labels and that label could be an
@@ -49,33 +53,83 @@ impl Group {
     }
 }
 
-impl Directory for Group {
-    fn served(&self, account: &str) -> Served {
-        let Ok(Some((uid, gid))) = passwd(account) else { return Served::Unknown };
+impl Group {
+    fn serves(&self, account: &Entry) -> bool {
         // root is never served: its core would be the machine's.
-        if uid == 0 {
-            return Served::NotAllowed;
-        }
-        match group(&self.name) {
-            Ok(Some((group_gid, members))) if group_gid == gid || members.iter().any(|m| m == account) => Served::Uid(uid),
-            _ => Served::NotAllowed,
-        }
+        account.uid != 0
+            && matches!(group(&self.name), Ok(Some((gid, members))) if gid == account.gid || members.contains(&account.name))
     }
 }
 
-/// The uid and primary gid of `name`, from the account database.
-fn passwd(name: &str) -> io::Result<Option<(u32, u32)>> {
-    let c = CString::new(name).map_err(io::Error::other)?;
+impl Directory for Group {
+    fn served(&self, account: &str) -> Served {
+        match entry(Who::Name(account)) {
+            Ok(Some(e)) if self.serves(&e) => Served::Uid(e.uid),
+            Ok(Some(_)) => Served::NotAllowed,
+            _ => Served::Unknown,
+        }
+    }
+
+    fn serves_uid(&self, uid: u32) -> bool {
+        matches!(entry(Who::Uid(uid)), Ok(Some(e)) if self.serves(&e))
+    }
+}
+
+/// Where `systemctl` may be. Fixed places, not the front's `PATH`.
+const SYSTEMCTL: &[&str] = &["/usr/bin/systemctl", "/bin/systemctl"];
+
+/// Runs `systemctl` with `args`: what it printed, or its message as the error.
+pub(super) fn systemctl(args: &[&str]) -> io::Result<String> {
+    let program = SYSTEMCTL.iter().map(Path::new).find(|p| p.is_file()).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "systemctl is not installed"))?;
+    let out = std::process::Command::new(program).args(args).env_clear().stdin(std::process::Stdio::null()).output()?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(io::Error::other(format!("systemctl: {}", String::from_utf8_lossy(&out.stderr).trim())))
+    }
+}
+
+/// One account of the account database.
+struct Entry {
+    name: String,
+    uid: u32,
+    gid: u32,
+}
+
+enum Who<'a> {
+    Name(&'a str),
+    Uid(u32),
+}
+
+/// The account `who`, from the account database.
+fn entry(who: Who<'_>) -> io::Result<Option<Entry>> {
     let mut buf = vec![0 as libc::c_char; 16 * 1024];
-    // SAFETY: plain data, filled by getpwnam_r.
+    // SAFETY: plain data, filled by the calls below.
     let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
     let mut found: *mut libc::passwd = std::ptr::null_mut();
-    // SAFETY: every pointer is valid for the stated size.
-    let r = unsafe { libc::getpwnam_r(c.as_ptr(), &mut pwd, buf.as_mut_ptr(), buf.len(), &mut found) };
+    let r = match who {
+        Who::Name(name) => {
+            let c = CString::new(name).map_err(io::Error::other)?;
+            // SAFETY: every pointer is valid for the stated size.
+            unsafe { libc::getpwnam_r(c.as_ptr(), &mut pwd, buf.as_mut_ptr(), buf.len(), &mut found) }
+        }
+        // SAFETY: every pointer is valid for the stated size.
+        Who::Uid(uid) => unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut found) },
+    };
     if r != 0 {
         return Err(io::Error::from_raw_os_error(r));
     }
-    Ok((!found.is_null()).then_some((pwd.pw_uid, pwd.pw_gid)))
+    if found.is_null() {
+        return Ok(None);
+    }
+    let text = |p: *const libc::c_char| {
+        if p.is_null() {
+            return String::new();
+        }
+        // SAFETY: the call succeeded, so the entry's strings are NUL-terminated and lie in `buf`.
+        unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+    };
+    Ok(Some(Entry { name: text(pwd.pw_name), uid: pwd.pw_uid, gid: pwd.pw_gid }))
 }
 
 /// The gid and the member names of the group `name`.
@@ -134,6 +188,8 @@ mod tests {
         assert_eq!(g.served("root"), Served::NotAllowed);
         assert_eq!(g.served("no-such-account-partnerit"), Served::Unknown);
         assert!(Group::new("no-such-group-partnerit").is_err());
+        assert!(!g.serves_uid(0));
+        assert!(!g.serves_uid(u32::MAX - 7), "nobody has this uid");
     }
 
     #[test]
@@ -147,8 +203,10 @@ mod tests {
         }
         let own = Group::new(&group_name(gid)).unwrap();
         assert_eq!(own.served(&name), Served::Uid(account.uid));
+        assert!(own.serves_uid(account.uid));
         let root = Group::new(&group_name(0)).unwrap();
         assert_eq!(root.served(&name), Served::NotAllowed);
+        assert!(!root.serves_uid(account.uid));
     }
 
     fn group_name(gid: u32) -> String {

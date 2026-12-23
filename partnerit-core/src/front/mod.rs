@@ -10,6 +10,16 @@
 pub mod hello;
 pub mod limits;
 
+/// A name a stranger sent, as the log shows it: quoted, and at most 64 characters of it. A server name may be 64 KiB
+/// long, and every refused connection writes a line.
+#[cfg(any(target_os = "linux", windows))]
+fn shown(name: &str) -> String {
+    match name.char_indices().nth(64) {
+        Some((cut, _)) => format!("{:?}… ({} bytes)", &name[..cut], name.len()),
+        None => format!("{name:?}"),
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub mod directory;
 #[cfg(target_os = "linux")]
@@ -25,3 +35,13 @@ pub use linux::*;
 pub mod rules;
 #[cfg(windows)]
 pub mod windows;
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod tests {
+    #[test]
+    fn a_long_name_is_shortened_in_the_log() {
+        assert_eq!(super::shown("operator.jump"), "\"operator.jump\"");
+        let long = super::shown(&"\u{17c}".repeat(5000));
+        assert!(long.len() < 200 && long.ends_with("(10000 bytes)"), "{long}");
+    }
+}

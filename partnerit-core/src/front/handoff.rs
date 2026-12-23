@@ -7,7 +7,9 @@
 //! core reads the ClientHello itself.
 //!
 //! The socket is open to every local account (0666): connecting gives an account only the connections whose server name
-//! names that same account, so a core of one account never receives another account's connection.
+//! names that same account, so a core of one account never receives another account's connection. The front keeps one
+//! link per account and only of accounts it serves, and gives each hand-over a time limit
+//! ([`CoreLink::hand`]): a core that takes nothing costs only its own account the connection.
 //!
 //! The core checks the other end too: the front's uid must own the socket file, and the socket's directory must belong
 //! to that uid or to root and be writable by its owner alone, so no other account can put a socket there in the front's
@@ -33,6 +35,28 @@ pub const RETRY: Duration = Duration::from_secs(5);
 
 /// The one data byte that carries a descriptor.
 const CONNECTION: u8 = b'C';
+
+/// The send buffer of the front's end of a link (the kernel doubles it): room for some twenty connections the core has
+/// not taken yet. The system counts descriptors on their way against the front's user as a whole, so what one core
+/// leaves lying must stay small.
+const SEND_BUFFER: libc::c_int = 8 * 1024;
+
+/// How long the front waits before it tries a hand-over again that the system had no room for.
+const ROOM_RETRY: Duration = Duration::from_millis(50);
+
+/// Why a connection was not handed over.
+#[derive(Debug)]
+pub enum NotTaken {
+    /// The link is over: the core stopped or closed it.
+    Gone(io::Error),
+    /// The core took nothing within the time limit, or the system had no room for the descriptor. The link stays.
+    Busy(io::Error),
+}
+
+/// Whether the system lacked room for the message or the descriptor, which says nothing about the link.
+fn no_room(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::ETOOMANYREFS | libc::ENOBUFS | libc::ENOMEM | libc::EMFILE | libc::ENFILE | libc::EINTR))
+}
 
 fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
     if r < 0 {
@@ -181,6 +205,8 @@ impl Listener {
                     // SAFETY: just accepted, owned by nobody else.
                     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
                     let uid = peer_uid(fd.as_fd())?;
+                    // SAFETY: the option's value is an int, valid for the call.
+                    cvt(unsafe { libc::setsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDBUF, (&SEND_BUFFER as *const libc::c_int).cast(), std::mem::size_of::<libc::c_int>() as libc::socklen_t) })?;
                     return Ok((CoreLink { fd: register(fd)? }, uid));
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => guard.clear_ready(),
@@ -207,9 +233,30 @@ impl CoreLink {
         Ok(())
     }
 
-    /// Hands `connection` to the core. The caller closes its own copy afterwards.
-    pub async fn hand(&self, connection: BorrowedFd<'_>) -> io::Result<()> {
-        self.fd.async_io(Interest::WRITABLE, |s| send(s.as_raw_fd(), &[CONNECTION], Some(connection.as_raw_fd()))).await
+    /// Hands `connection` to the core, within `limit`. The caller closes its own copy afterwards.
+    pub async fn hand(&self, connection: BorrowedFd<'_>, limit: Duration) -> Result<(), NotTaken> {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            let sent = self.fd.async_io(Interest::WRITABLE, |s| send(s.as_raw_fd(), &[CONNECTION], Some(connection.as_raw_fd())));
+            match tokio::time::timeout_at(deadline, sent).await {
+                Ok(Ok(())) => return Ok(()),
+                Ok(Err(e)) if no_room(&e) => {
+                    if tokio::time::Instant::now() + ROOM_RETRY >= deadline {
+                        return Err(NotTaken::Busy(e));
+                    }
+                    tokio::time::sleep(ROOM_RETRY).await;
+                }
+                Ok(Err(e)) => return Err(NotTaken::Gone(e)),
+                Err(_) => return Err(NotTaken::Busy(io::Error::new(io::ErrorKind::TimedOut, "the core takes no connections"))),
+            }
+        }
+    }
+
+    /// Ends the link: [`CoreLink::closed`] resolves, and a core that still runs sees the end and links itself again.
+    /// Connections it has not taken yet stay readable for it.
+    pub fn close(&self) {
+        // SAFETY: plain integers; the descriptor is open for as long as `self` lives.
+        unsafe { libc::shutdown(self.fd.as_raw_fd(), libc::SHUT_RDWR) };
     }
 
     /// Resolves when the core has closed its end (it stopped, or it was killed).

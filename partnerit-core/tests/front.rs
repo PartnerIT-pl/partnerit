@@ -10,23 +10,33 @@ use partnerit_core::front::{Config, Front, Outcome, Refusal, Starter};
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::mpsc;
 
-/// The accounts of the tests: `operator` is served (as the test's own uid, so the test can play its core), `outsider`
-/// exists and is not allowed, everything else is unknown.
-struct Accounts;
+/// The accounts of the tests: `operator` is served (as the test's own uid, so the test can play its core), `second` is
+/// served under a uid nobody plays, `outsider` exists and is not allowed, everything else is unknown.
+#[derive(Default)]
+struct Accounts {
+    /// The front does not serve the test's uid any more.
+    not_served: AtomicBool,
+}
 
 impl Directory for Accounts {
     fn served(&self, account: &str) -> Served {
         match account {
             "operator" => Served::Uid(uid()),
+            "second" => Served::Uid(uid() + 1),
             "outsider" => Served::NotAllowed,
             _ => Served::Unknown,
         }
+    }
+
+    fn serves_uid(&self, asked: u32) -> bool {
+        asked == uid() && !self.not_served.load(SeqCst)
     }
 }
 
@@ -50,6 +60,7 @@ struct Bed {
     addr: SocketAddr,
     handoff: PathBuf,
     asked: Arc<Asked>,
+    accounts: Arc<Accounts>,
     outcomes: mpsc::UnboundedReceiver<Outcome>,
     _dir: tempfile::TempDir,
     run: tokio::task::JoinHandle<()>,
@@ -69,11 +80,12 @@ async fn bed(configure: impl FnOnce(&mut Config)) -> Bed {
     config.core_time_limit = Duration::from_millis(1500);
     configure(&mut config);
     let asked = Arc::new(Asked::default());
+    let accounts = Arc::new(Accounts::default());
     let (tx, outcomes) = mpsc::unbounded_channel();
-    let front = Front::bind(config, Arc::new(Accounts), asked.clone()).await.unwrap().observe(tx);
+    let front = Front::bind(config, accounts.clone(), asked.clone()).await.unwrap().observe(tx);
     let addr = front.local_addr().unwrap();
     let run = tokio::spawn(front.run());
-    Bed { addr, handoff, asked, outcomes, _dir: dir, run }
+    Bed { addr, handoff, asked, accounts, outcomes, _dir: dir, run }
 }
 
 impl Bed {
@@ -200,11 +212,11 @@ async fn slow_and_malformed_hellos_are_closed() {
 
 #[tokio::test]
 async fn connections_are_limited_per_source_and_per_account() {
-    let limits = Limits { per_source: 3, per_account: 2, period: Duration::from_secs(60), open_per_source: 2, open: 100 };
+    let limits = Limits { per_source: 3, per_account_source: 2, open_per_source: 2, ..Limits::default() };
     let mut bed = bed(|c| c.limits = limits).await;
     let core = bed.core().await;
     let hello = client_hello(Some("operator.jump.example"));
-    // Two connections reach the account; the third is over the account's limit.
+    // Two connections reach the account; the third is over the source's share of it.
     let mut kept = Vec::new();
     for _ in 0..2 {
         let mut c = TcpStream::connect(bed.addr).await.unwrap();
@@ -223,7 +235,7 @@ async fn connections_are_limited_per_source_and_per_account() {
 
 #[tokio::test]
 async fn a_source_may_hold_only_so_many_connections_open() {
-    let limits = Limits { per_source: 100, per_account: 100, period: Duration::from_secs(60), open_per_source: 2, open: 100 };
+    let limits = Limits { open_per_source: 2, ..Limits::default() };
     let mut bed = bed(|c| {
         c.limits = limits;
         c.hello_time_limit = Duration::from_secs(5);
@@ -297,4 +309,126 @@ async fn a_core_refuses_a_socket_in_a_directory_others_may_write() {
     assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(FrontLink::connect(&bed.handoff).await.is_ok());
+}
+
+/// A connection to the front from another local address, with the hello for `account` sent.
+async fn from(source: &str, bed: &Bed, account: &str) -> TcpStream {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind(format!("{source}:0").parse().unwrap()).unwrap();
+    let mut client = socket.connect(bed.addr).await.unwrap();
+    client.write_all(&client_hello(Some(&format!("{account}.jump.example")))).await.unwrap();
+    client
+}
+
+#[tokio::test]
+async fn a_source_that_used_up_its_share_leaves_the_owner_a_place() {
+    let mut bed = bed(|c| c.limits = Limits { per_account_source: 3, ..Limits::default() }).await;
+    let core = bed.core().await;
+    for i in 0..10 {
+        let _stranger = from("127.0.0.2", &bed, "operator").await;
+        let outcome = bed.outcome().await;
+        if i < 3 {
+            assert!(matches!(outcome, Outcome::Handed { .. }), "{i}: {outcome:?}");
+            core.next().await.unwrap().unwrap();
+        } else {
+            assert!(matches!(outcome, Outcome::Refused { why: Refusal::AccountLimit(_), .. }), "{i}: {outcome:?}");
+        }
+    }
+    let _owner = from("127.0.0.3", &bed, "operator").await;
+    assert!(matches!(bed.outcome().await, Outcome::Handed { .. }));
+}
+
+#[tokio::test]
+async fn a_core_that_takes_nothing_costs_only_its_own_account_and_keeps_its_link() {
+    let mut bed = bed(|c| {
+        c.limits = Limits { per_source: 10_000, per_account_source: 10_000, per_account: 10_000, ..Limits::default() };
+        c.hand_time_limit = Duration::from_millis(200);
+        c.core_time_limit = Duration::from_millis(400);
+    })
+    .await;
+    // The core is linked and takes nothing.
+    let core = bed.core().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut clients = Vec::new();
+    let mut handed = 0;
+    loop {
+        clients.push(from("127.0.0.1", &bed, "operator").await);
+        match bed.outcome().await {
+            Outcome::Handed { .. } => handed += 1,
+            Outcome::Refused { why, .. } => {
+                assert_eq!(why, Refusal::CoreBusy("operator".into()));
+                break;
+            }
+        }
+        assert!(handed < 100, "what waits for a core that takes nothing has a limit");
+    }
+    // Another account is served as before (its core is asked for).
+    let _second = from("127.0.0.1", &bed, "second").await;
+    assert!(matches!(bed.outcome().await, Outcome::Refused { why: Refusal::NoCore(a), .. } if a == "second"));
+    assert_eq!(*bed.asked.0.lock().unwrap(), vec!["second".to_string()], "the linked core is not started again");
+    // The core comes back to life on the same link: it takes what waited, and the next connection.
+    for i in 0..handed {
+        assert!(tokio::time::timeout(Duration::from_secs(5), core.next()).await.unwrap().unwrap().is_some(), "{i}");
+    }
+    let _again = from("127.0.0.1", &bed, "operator").await;
+    assert!(matches!(bed.outcome().await, Outcome::Handed { .. }));
+    assert!(tokio::time::timeout(Duration::from_secs(5), core.next()).await.unwrap().unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_newer_core_closes_the_older_link_and_a_core_not_served_gets_none() {
+    let mut bed = bed(|c| c.core_time_limit = Duration::from_millis(300)).await;
+    let ended = |link: FrontLink| async move { tokio::time::timeout(Duration::from_secs(3), link.next()).await.expect("the front ended the link").unwrap().is_none() };
+    let older = bed.core().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let newer = bed.core().await;
+    assert!(ended(older).await);
+    // More cores in a row than an account may hold links: each closes the one before, so the newest always gets in.
+    let mut newest = newer;
+    for _ in 0..8 {
+        let next = bed.core().await;
+        assert!(ended(newest).await);
+        newest = next;
+    }
+    let _client = from("127.0.0.1", &bed, "operator").await;
+    assert!(matches!(bed.outcome().await, Outcome::Handed { .. }));
+    assert!(newest.next().await.unwrap().is_some());
+
+    bed.accounts.not_served.store(true, SeqCst);
+    assert!(ended(bed.core().await).await);
+}
+
+#[tokio::test]
+async fn one_account_holds_only_so_many_links_to_the_front() {
+    let bed = bed(|_| {}).await;
+    // Links that never say hello.
+    let silent: Vec<_> = (0..12).map(|_| silent_link(&bed.handoff)).collect();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let open = silent.iter().filter(|s| !at_end(s)).count();
+    assert_eq!(open, 4);
+}
+
+fn silent_link(path: &std::path::Path) -> std::os::fd::OwnedFd {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: plain integers; the descriptor is this test's own.
+    let fd = unsafe { OwnedFd::from_raw_fd(libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_NONBLOCK, 0)) };
+    // SAFETY: plain data.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_family = libc::AF_UNIX as _;
+    for (d, s) in addr.sun_path.iter_mut().zip(path.as_os_str().as_bytes()) {
+        *d = *s as _;
+    }
+    // SAFETY: `addr` is a whole sockaddr_un with a NUL-terminated path.
+    let r = unsafe { libc::connect(fd.as_raw_fd(), (&addr as *const libc::sockaddr_un).cast(), std::mem::size_of_val(&addr) as _) };
+    assert_eq!(r, 0, "{}", io::Error::last_os_error());
+    fd
+}
+
+/// Whether the front closed the link.
+fn at_end(fd: &std::os::fd::OwnedFd) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut b = [0u8; 1];
+    // SAFETY: `b` is valid for one byte.
+    unsafe { libc::recv(fd.as_raw_fd(), b.as_mut_ptr().cast(), 1, libc::MSG_DONTWAIT) == 0 }
 }
