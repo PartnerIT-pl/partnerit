@@ -398,6 +398,21 @@ fn parts<'e>(e: &'e str, mark: &str) -> Vec<&'e str> {
     out
 }
 
+/// An expression longer or nested deeper than anybody writes is not read, so that reading it takes bounded work.
+fn too_complex(e: &str) -> bool {
+    let mut open = 0_usize;
+    let mut deepest = 0;
+    for c in e.chars() {
+        match c {
+            '(' | '[' | '{' => open += 1,
+            ')' | ']' | '}' => open = open.saturating_sub(1),
+            _ => {}
+        }
+        deepest = deepest.max(open);
+    }
+    e.len() > 8192 || deepest > 24
+}
+
 /// What is between the brackets that enclose the whole of `e`: `(X)`, `[X]`, `{X}`.
 fn enclosed(e: &str, open: char, close: char) -> Option<&str> {
     let inner = e.strip_prefix(open)?.strip_suffix(close)?;
@@ -451,6 +466,9 @@ fn names_only(e: &str) -> bool {
                 .map(|s| s.trim())
                 .find(|s| !(*s == ".[]" || call(s, "select").is_some() || call(s, "map").is_some_and(|inner| call(inner.trim(), "select").is_some())))
                 .is_some_and(|s| is_key(&s.replace(' ', "")))
+    }
+    if too_complex(e) {
+        return false;
     }
     let stages = parts(e, "|");
     !reads_elsewhere(e) && (stages.iter().any(|s| stage(s)) || entries(&stages) || enclosed(e.trim(), '[', ']').is_some_and(|inner| entries(&parts(inner, "|"))))
@@ -593,7 +611,7 @@ fn jq_reach(e: &str) -> Reach {
     if names_only(e) {
         return Reach::Names;
     }
-    if reads_elsewhere(e) {
+    if reads_elsewhere(e) || too_complex(e) {
         return Reach::Value;
     }
     let mut reached = Reach::Whole;
@@ -650,14 +668,17 @@ fn jq_stage(s: &str) -> Reach {
 /// The expressions in a string of `jq`: `"a \(X) b"`. The rest of the string when one has no end.
 fn interpolations(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
-    for (at, _) in s.match_indices("\\(") {
-        let inner = &s[at + 2..];
+    let mut rest = s;
+    while let Some((_, inner)) = rest.split_once("\\(") {
         let mut depth = 1;
         let end = inner.char_indices().find(|(_, c)| {
             depth += i32::from(*c == '(') - i32::from(*c == ')');
             depth == 0
         });
-        out.push(&inner[..end.map_or(inner.len(), |(end, _)| end)]);
+        let end = end.map_or(inner.len(), |(end, _)| end);
+        out.push(&inner[..end]);
+        // One inside this one is read with it.
+        rest = &inner[end..];
     }
     out
 }

@@ -340,6 +340,14 @@ fn odd_lines_end() {
             let _ = secret_output(&format!("{line} kubectl create token a {line}"), d);
         }
     }
+    for (open, close) in [("(", ")"), ("[", "]"), ("{a: ", "}"), ("map(", ")"), ("\"\\(", ")\""), (".a, ", ""), ("keys | ", "")] {
+        for times in [20, 23, 40, 20_000] {
+            let filter = format!("{}.data.x{}", open.repeat(times), close.repeat(times));
+            let line = format!("kubectl get secret db -o json | jq '{filter}'");
+            let found = secret_output(&line, Dialect::Posix);
+            assert!(open.starts_with("keys") || found.is_some(), "{open} {times}");
+        }
+    }
     let _ = secret_output(&"(".repeat(20_000), Dialect::Posix);
     let _ = secret_output(&"$(kubectl create token a ".repeat(300), Dialect::Posix);
 }
