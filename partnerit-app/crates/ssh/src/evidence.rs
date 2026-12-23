@@ -259,10 +259,16 @@ pub(crate) fn read_fingerprints_within(
     Ok(found)
 }
 
+// The fake programs are written by the helper that the integration tests share (why: tests/common/executable.rs).
+#[cfg(all(test, unix))]
+#[path = "../tests/common/executable.rs"]
+mod executable_for_tests;
+
 // The fixtures are shell scripts made executable with Unix modes (job-8vg.26).
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use executable_for_tests as executable;
 
     #[test]
     fn config_and_names() {
@@ -330,10 +336,7 @@ mod tests {
         }
 
         fn script(&self, name: &str, body: &str) {
-            use std::os::unix::fs::PermissionsExt;
-            let f = self.dir.path().join(name);
-            std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+            executable::write_executable(self.dir.path().join(name), &format!("#!/bin/sh\n{body}\n"));
         }
 
         fn read(&self, limit: Duration) -> Result<Vec<Fingerprint>, ReadError> {

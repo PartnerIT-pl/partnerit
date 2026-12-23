@@ -7,6 +7,8 @@
 //! known-hosts file: it reads the account's real `~/.ssh` whatever `$HOME` says.
 #![allow(dead_code)]
 
+pub mod executable;
+
 use partnerit_audit::{SystemClock, Writer, WriterConfig};
 use partnerit_core_client::{Client, EnvPolicy, InProcessTransport};
 use partnerit_pty::server::Core as PtyCore;
