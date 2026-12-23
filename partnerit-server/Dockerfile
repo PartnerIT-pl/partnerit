@@ -38,6 +38,9 @@ WORKDIR /app
 COPY --from=build /src/.output ./.output
 COPY --from=build /out/scripts ./scripts
 COPY --from=build /src/drizzle ./drizzle
+# The notices of the libraries in the pages' client bundle (written by scripts/third-party-js.mjs, checked by
+# scripts/check-notices.sh): the licences ask for them in every copy. The build fails without the file.
+COPY THIRD_PARTY_NOTICES /usr/share/doc/partnerit-server/THIRD_PARTY_NOTICES
 # The `node` user (uid 1000) of the base image; the files stay owned by root and are read-only to it.
 USER node
 EXPOSE 3000

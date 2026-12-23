@@ -1491,7 +1491,9 @@ window) and `partnerit-server/THIRD_PARTY_NOTICES` (the server image). Both are 
 `node scripts/third-party-js.mjs write` from the lock files and the installed packages, never by hand, and list only the
 packages that have code left in a build (`node scripts/third-party-js.mjs collect` builds both bundles and records which, in
 `packaging/third-party-js/bundled.json`). `node scripts/third-party-js.mjs check` says when the notices are out of date (add
-`--rebuild` to build the bundles again and compare).
+`--rebuild` to build the bundles again and compare). `scripts/release.sh` runs that check before it builds anything, and
+looks inside every file it builds (`scripts/check-notices.sh`: the .deb, .rpm and Arch packages, the AppImage, the Windows
+installer, the .dmg, the core archives and the server image): a release fails when one of them lacks the notices.
 
 The marks of the agent CLIs (`partnerit-app/ui/src/assets/cli-icons/`) are their owners' trademarks, used only to name
 each CLI. Claude Code, Copilot and OpenCode come from

@@ -279,6 +279,19 @@ fi
 
 if [ "$dry" = 0 ]; then mkdir -p "$OUT"; WORK="$(mktemp -d)"; fi
 
+# THIRD_PARTY_NOTICES (job-x0e4, job-zcgr): the licences of what PartnerIT contains ask for their notice in every copy. Before
+# anything is built, the file of the source tree must be current (its list of JavaScript libraries is written from the lock
+# files) and the Windows installer template must install and remove it; after each build, every published file is looked into
+# (scripts/check-notices.sh). A release without the notices in a package fails.
+step "$ROOT/scripts/check-notices.sh" --source --template || die "THIRD_PARTY_NOTICES is out of date or the Windows template does not carry it (node scripts/third-party-js.mjs write)"
+
+check_notices() { # <file>...: the files of one build, each of which must carry THIRD_PARTY_NOTICES
+  echo "  + scripts/check-notices.sh: THIRD_PARTY_NOTICES in the published files of this build"
+  [ "$dry" = 0 ] || return 0
+  [ "$#" -gt 0 ] || { echo "  no file of this build to look into for THIRD_PARTY_NOTICES" >&2; return 1; }
+  "$ROOT/scripts/check-notices.sh" "$@"
+}
+
 # ---------------------------------------------------------------- components
 core_built=""
 build_core_binary() { # <triple>
@@ -404,14 +417,15 @@ EOF
     rm -rf "$bundle"
   fi
   step_in "$PA/src-tauri" env -u CARGO_TARGET_DIR NO_STRIP=true APPIMAGE_EXTRACT_AND_RUN=1 ${stage_env[@]+"${stage_env[@]}"} "${HEAVY[@]}" "${TAURI[@]}" build --config "$cfg_arg" || return 1
-  [ "$dry" = 0 ] || return 0
-  local n=0 f
+  [ "$dry" = 0 ] || { check_notices; return 0; }
+  local n=0 f copied=()
   for f in "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage "$bundle"/dmg/*.dmg "$bundle"/msi/*.msi "$bundle"/nsis/*.exe; do
     [ -f "$f" ] || continue
-    cp "$f" "$OUT/" && n=$((n + 1))
+    cp "$f" "$OUT/" && n=$((n + 1)) && copied+=("$OUT/$(basename "$f")")
   done
   [ "$n" -gt 0 ] || { echo "  the build made no installer in $bundle" >&2; return 1; }
   echo "  $n installer file(s) copied to ${OUT#"$ROOT"/}/"
+  check_notices "${copied[@]}"
 }
 
 # The partnerit-core package: .deb and .rpm on Linux, an archive on the other systems. Besides the program it carries the
@@ -444,7 +458,7 @@ build_core_archive() { # <triple>
   else
     echo "  + archive $name.tar.gz (usr/local/bin: partnerit-core; usr/local/lib/partnerit-core: bd; etc/partnerit-core/core.toml; LICENSE; THIRD_PARTY_NOTICES)"
   fi
-  [ "$dry" = 0 ] || return 0
+  [ "$dry" = 0 ] || { check_notices; return 0; }
   stage="$WORK/core-$triple/$name"
   if [ -n "$ext" ]; then
     stage_windows_core "$triple" "$stage" && cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES" "$stage/" || return 1
@@ -476,6 +490,7 @@ PYZIP
     cp "$ROOT/partnerit-core/packaging/core.toml" "$stage/etc/partnerit-core/core.toml" && cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES" "$stage/" || return 1
     tar -C "$WORK/core-$triple" -czf "$OUT/$name.tar.gz" "$name" || return 1
   fi
+  if [ -n "$ext" ]; then check_notices "$OUT/$name.zip"; else check_notices "$OUT/$name.tar.gz"; fi
 }
 
 # The core refuses a `bd` that is not the pinned one, and then has no issues at all; the .deb packages up to v0.2.8 (and the
@@ -522,7 +537,9 @@ build_core_packages() {
   fi
   stage_core_extras "$rpmroot" || return 1
   step_in "$core" env -u CARGO_TARGET_DIR cargo generate-rpm --target-dir "$rpmroot" --auto-req disabled -s "version = \"$pkgver\"" -o "$OUT/" || return 1
-  check_packaged_bd
+  check_packaged_bd || return 1
+  # shellcheck disable=SC2086
+  check_notices "$OUT"/partnerit-core_"$pkgver"_*.deb "$OUT"/partnerit-core-"$pkgver"-*.rpm
 }
 
 # The server's container image for the host's platform, not pushed (the development build; the image of a release is built and
@@ -531,6 +548,7 @@ build_server() {
   echo "== server image"
   if [ "$dry" = 0 ]; then command -v docker >/dev/null || { echo "  docker is required" >&2; return 1; }; fi
   step docker build --build-arg "VERSION=$version" -t "$IMAGE:$version" "$ROOT/partnerit-server" || return 1
+  if [ "$dry" = 0 ]; then "$ROOT/scripts/check-notices.sh" --image "$IMAGE:$version" || return 1; else echo "  + scripts/check-notices.sh --image $IMAGE:$version"; fi
   echo "  + copy docker-compose.release.yml to ${OUT#"$ROOT"/}/partnerit-server-compose-$version.yml, with the image tag pinned to $version"
   if [ "$dry" = 0 ]; then
     # The compose file carries the whole configuration; only the default of the image tag changes.
@@ -675,8 +693,9 @@ for o in ${local_oses//,/ }; do
   echo "== Arch packages ($o)"
   if [ "$dry" = 1 ]; then
     echo "  + scripts/arch.sh build $version --assets ${OUT#"$ROOT"/} --arch x86_64"
+    check_notices
     record "arch packages $o" OK
-  elif "${LIMITED[@]}" "$ROOT/scripts/arch.sh" build "$version" --assets "$OUT" --arch x86_64; then record "arch packages $o" OK
+  elif "${LIMITED[@]}" "$ROOT/scripts/arch.sh" build "$version" --assets "$OUT" --arch x86_64 && check_notices "$OUT"/*.pkg.tar.zst; then record "arch packages $o" OK
   else record "arch packages $o" FAILED "see the output above"; fi
 done
 if [ "$image_local" = 1 ]; then
