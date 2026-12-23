@@ -239,3 +239,50 @@ async fn concurrent_calls_keep_the_longest_reservation() {
     assert!(v["notes"].to_string().contains("took over"), "{v}");
     fx.finish().await;
 }
+
+/// job-g04a: a login is finished by one call, however many find the prompt at once: the calls after a connect that gave up
+/// waiting, and a call next to the connect that still waits. Each session is recorded as opened once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_is_finished_once() {
+    let Some(sshd) = Sshd::start("a_login_is_finished_once") else { return };
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |_| {}).await;
+    let m = fx.mgr().clone();
+    let c = conv(31);
+    let target = || Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap();
+    let probes = || fx.audit_records("ssh_command_sent").iter().filter(|r| r.to_string().contains("\"text\":\":\"")).count();
+
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Late(Duration::from_secs(3), USER_PASSWORD));
+    let f = err_of(m.connect(&c, target(), None, false, Some(Duration::from_secs(1))).await, "waiting_for_user");
+    let name = f.data["session"].as_str().unwrap().to_string();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let calls: Vec<_> = (0..4)
+        .map(|i| {
+            let (m, c, name) = (m.clone(), c.clone(), name.clone());
+            tokio::spawn(async move {
+                if i % 2 == 0 { m.status(&c, Some(&name)).await } else { m.capture(&c, Some(&name), 5).await }
+            })
+        })
+        .collect();
+    for call in calls {
+        call.await.unwrap().unwrap();
+    }
+    assert_eq!((fx.audit_records("session_opened").len(), fx.audit_records("ssh_connected").len(), probes()), (1, 1, 1));
+
+    script.push(PromptKind::Password, Answer::Late(Duration::from_secs(1), USER_PASSWORD));
+    let connect = {
+        let (m, c, target) = (m.clone(), c.clone(), target());
+        tokio::spawn(async move { m.connect(&c, target, Some("ai-second".into()), true, None).await })
+    };
+    while !connect.is_finished() {
+        let _ = m.status(&c, Some("ai-second")).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let v = connect.await.unwrap().unwrap();
+    assert_eq!((s(&v, "session"), s(&v, "state"), s(&v, "host")), ("ai-second".into(), "READY".into(), CONTAINER_HOSTNAME.into()), "{v}");
+    assert!(!v["host_fingerprints"].as_array().unwrap().is_empty(), "{v}");
+    assert_eq!((fx.audit_records("session_opened").len(), fx.audit_records("ssh_connected").len(), probes()), (2, 2, 2));
+    drop(m);
+    fx.finish().await;
+}

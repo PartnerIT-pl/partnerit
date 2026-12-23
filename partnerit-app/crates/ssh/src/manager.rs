@@ -323,8 +323,8 @@ pub struct SshSession {
     person: Option<person::PersonState>,
     /// Who opened it, and whether the workspace gate let its opener have it (`workspace.rs`).
     passage: Passage,
-    /// Finishing a login is one call's work at a time, when two connects of an agent in a workspace wait for one session.
-    /// Never held while the person is asked.
+    /// Finishing a login is one call's work: the connect that waits for it, or the first call that finds it done, while others
+    /// wait ([`SshManager::finish_connecting`], job-g04a). Never held while the person is asked.
     finishing: tokio::sync::Mutex<()>,
     /// The connect calls that wait for the person's word on this session.
     asking: std::sync::atomic::AtomicUsize,
@@ -353,6 +353,15 @@ impl SshSession {
 
     fn set_phase(&self, p: Phase) {
         *self.phase.lock().unwrap_or_else(|x| x.into_inner()) = p;
+    }
+
+    /// Marks a finished login; `false` when the session was closed meanwhile, which it stays.
+    fn opened(&self) -> bool {
+        let mut phase = self.phase.lock().unwrap_or_else(|x| x.into_inner());
+        if *phase != Phase::Closed {
+            *phase = Phase::Ready;
+        }
+        *phase == Phase::Ready
     }
 
     pub fn identity(&self) -> Option<String> {
@@ -1375,7 +1384,11 @@ impl SshManager {
                     drop(ticket);
                     return self.finish_gated(gate, &s, who, notes).await;
                 }
-                let mut v = self.finish_login(&s).await?;
+                // `None`: another call of this conversation found the login done first.
+                let mut v = match self.finish_connecting(&s).await? {
+                    Some(v) => v,
+                    None => self.connected(&s),
+                };
                 if !ticket.notes.is_empty() {
                     v["notes"] = json!(ticket.notes);
                 }
@@ -1576,6 +1589,37 @@ impl SshManager {
         .with("questions", json!(questions))
     }
 
+    /// [`SshManager::finish_login`] by one call only (job-g04a): several may find the prompt at the same time (the waiting
+    /// connect and a status call, or two calls after a connect that gave up waiting), and each would type the login's probes and
+    /// record a session opened. The others wait and get `None`; when the first one failed, the next one tries.
+    async fn finish_connecting(&self, s: &Arc<SshSession>) -> Result<Option<Value>, Fail> {
+        let _one = s.finishing.lock().await;
+        match s.phase() {
+            Phase::Connecting => self.finish_login(s).await.map(Some),
+            Phase::Ready => Ok(None),
+            Phase::Closed => Err(self.ended_fail(s)),
+        }
+    }
+
+    /// The result of a connect whose login another call finished.
+    fn connected(&self, s: &SshSession) -> Value {
+        let ident = s.identity().unwrap_or_default();
+        let host = ident.split_once('@').map(|(_, h)| h).unwrap_or_default();
+        let shown: Vec<String> = s.host_evidence().map(|e| e.fingerprints.iter().map(|f| f.to_string()).collect()).unwrap_or_default();
+        json!({
+            "session": s.name(), "state": s.phase().as_str(), "target": s.target.label(), "host": host, "identity": ident,
+            "host_fingerprints": shown, "last_line": s.shown_last_line(&self.incidents, "last_line"),
+        })
+    }
+
+    fn ended_fail(&self, s: &SshSession) -> Fail {
+        Fail::new(
+            code::NO_TERMINAL,
+            "session_ended",
+            format!("Session '{}' has ended: its SSH connection is closed, so there is no terminal to use. Nothing was sent. {}", s.name(), Self::setup_instructions()),
+        )
+    }
+
     /// Port of `connect_finish`: shell detection (which silences the history), the real host name from the remote
     /// shell, and the final name `ai-<host>` for an automatically named session.
     async fn finish_login(&self, s: &Arc<SshSession>) -> Result<Value, Fail> {
@@ -1634,7 +1678,10 @@ impl SshManager {
                 let _ = self.client.label(&s.address, &l).await;
             }
         }
-        s.set_phase(Phase::Ready);
+        if !s.opened() {
+            // Disconnected while the login was finished: it is not recorded as opened after it was closed.
+            return Err(self.ended_fail(s));
+        }
         event(&self.audit, &s.ctx, Event::SessionOpened { transport: "ssh".into() });
         record(&self.audit, &s.ctx, "ssh_connected", json!({"target": s.target.destination(), "port": s.target.port, "identity": ident}));
         Ok(json!({
@@ -1689,11 +1736,7 @@ impl SshManager {
                 }
                 Ok(None)
             }
-            Phase::Closed => Err(Fail::new(
-                code::NO_TERMINAL,
-                "session_ended",
-                format!("Session '{}' has ended: its SSH connection is closed, so there is no terminal to use. Nothing was sent. {}", s.name(), Self::setup_instructions()),
-            )),
+            Phase::Closed => Err(self.ended_fail(s)),
             Phase::Connecting => {
                 let (closed, free, changing) = s.term.with_model(|m| {
                     (matches!(m.status(), ModelStatus::Closed(_)), m.is_live() && s.term.is_free_now(m), m.is_live() && password_change_screen(&model_tail(m, 8)))
@@ -1705,7 +1748,7 @@ impl SshManager {
                     return Err(self.connect_failure(s, reason).await);
                 }
                 if free {
-                    return self.finish_login(s).await.map(Some);
+                    return self.finish_connecting(s).await;
                 }
                 if changing {
                     // As in `connect_raw`: the forced password change is not typed into; ssh is ended.

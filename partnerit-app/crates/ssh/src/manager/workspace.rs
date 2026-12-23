@@ -149,9 +149,8 @@ impl SshManager {
         found.cloned()
     }
 
-    /// Finishes the login of a session this conversation opened, unless another of its calls did.
+    /// Finishes the login of a session this conversation opened, unless another of its calls did ([`SshManager::finish_connecting`]).
     async fn finish_once(&self, s: &Arc<SshSession>) -> Result<Option<Value>, Fail> {
-        let _one = s.finishing.lock().await;
         self.ensure_ready(s).await.map_err(|f| {
             // Whatever else went wrong would quote the screen of a machine that is not judged yet.
             let says_nothing = matches!(f.kind, "connecting" | "connect_failed" | "no_operator_window");
