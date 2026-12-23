@@ -1056,7 +1056,7 @@ const VIEWS = [
   ['kt-link-many', 'view=kb&targets=on&targetsmany=700&kbsel=shop&targetdo=link&targetsearch='],
   ['kt-link-search', 'view=kb&targets=on&targetsmany=700&kbsel=shop&targetdo=link&targetsearch=forklift'],
   ['kt-link-search-none', 'view=kb&targets=on&targetsmany=700&kbsel=shop&targetdo=link&targetsearch=no-such-name'],
-  ['kt-link-disabled', 'view=kb&targets=on&targetsmany=700&kbsel=shop&targetdo=link&targetpick=0004'],
+  ['kt-link-disabled', 'view=kb&targets=on&targetsmany=700&kbsel=shop&targetdo=link&targetpick=abc003'],
   ['kt-link-azure', 'view=kb&targets=on&kbsel=shop&targetdo=link&targetpick=Sandbox%20b2'],
   ['kt-link-gcp', 'view=kb&targets=on&kbsel=shop&targetdo=link&targetpick=demo-sandbox'],
   ['kt-link-errors', 'view=kb&targets=on&kbsel=shop&targetdo=link-errors'],
