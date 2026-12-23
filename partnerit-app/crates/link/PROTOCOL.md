@@ -423,7 +423,8 @@ A message on channel 0 that is not JSON is ignored and logged by its length.
 
 `command` names one command of `crates/services` or an `auth.*` command; `args` are its arguments. The reply's `result`
 is the command's result. Arguments and results pass through the link as the JSON text the sender wrote: neither end
-parses or rewrites them, so the page keeps its contracts. A failed command answers with the `api` error above.
+parses or rewrites them, so the page keeps its contracts. A failed command answers with the `api` error above, and so
+does one whose answer is larger than a frame carries (`core_error`).
 
 The core's own commands, answered by the core and never by the services, so no agent's MCP call reaches them:
 `core_end_all`, `core_refused_steps`, `core_refused_steps_clear`, `core_work_mode`, `core_work_mode_set`, and
@@ -478,7 +479,8 @@ half of its levels (3 or 4 of the 5 JPEG levels), so the page can say the pictur
 `{"channel":N,"result":{...}}`. Both directions carry DATA, metered by CREDIT (section 7).
 
 A **terminal** (`terminal.attach {terminal, history?}`): the core queues, in this order, the reply on channel 0, then
-exactly one DATA frame with the paint, then the terminal's bytes from the moment of the paint on. With `history` (rows,
+exactly one DATA frame with the paint (a paint above 8 MiB, which only a huge terminal has, goes on in further DATA
+frames), then the terminal's bytes from the moment of the paint on. With `history` (rows,
 at most 10000) the paint starts with up to that many rows of the terminal's history, pushed into the receiver's
 scrollback (`partnerit-core/PROTOCOL.md`, section 5.2), and so does every later paint of the stream; such an attach only
 watches, and the terminal's size stays the one its typing claims. The window sends typed input as DATA, input on the person's behalf

@@ -21,8 +21,8 @@
 //!   where the shared channel is in doubt; a screen model fed by it (the guard's) loses track of a running command.
 //!
 //! The "first paint" has no marker in the protocol: it is the first DATA frames after the attach reply. On the
-//! shared channel this crate takes everything up to a short quiet period (`AttachOptions::paint_quiet`) as the
-//! paint. A prompt or program output arriving within that window is part of it, which is harmless because the paint
+//! shared channel this crate takes everything up to a short quiet period (`AttachOptions::paint_quiet`), and at most
+//! `FIRST_PAINT_LIMIT` bytes, as the paint. A prompt or program output arriving within that window is part of it, which is harmless because the paint
 //! is a stream of terminal bytes to feed to the screen model.
 //!
 //! # Private channels (job-8vg.52)
@@ -524,7 +524,13 @@ impl AttachedTerminal {
     }
 }
 
-/// Waits for the first paint: the first DATA frame, then everything until `quiet` passes without a frame.
+/// The most bytes that count as the first paint of a shared channel, beyond its first DATA frame. Output that never
+/// pauses would otherwise be collected for the whole of `paint_timeout`, and one paint travels to the window as one
+/// message. What comes after it reaches the subscribers as `Data`, so nothing is lost.
+const FIRST_PAINT_LIMIT: usize = 1024 * 1024;
+
+/// Waits for the first paint: the first DATA frame, then everything until `quiet` passes without a frame, at most
+/// [`FIRST_PAINT_LIMIT`].
 async fn collect_paint(rx: &mut mpsc::UnboundedReceiver<ChannelMsg>, opts: &AttachOptions) -> Result<Vec<u8>> {
     let deadline = tokio::time::Instant::now() + opts.paint_timeout;
     let mut paint = Vec::new();
@@ -535,7 +541,7 @@ async fn collect_paint(rx: &mut mpsc::UnboundedReceiver<ChannelMsg>, opts: &Atta
             Ok(Some(ChannelMsg::Data(b))) => {
                 paint.extend_from_slice(&b);
                 seen = true;
-                if tokio::time::Instant::now() >= deadline {
+                if paint.len() >= FIRST_PAINT_LIMIT || tokio::time::Instant::now() >= deadline {
                     break;
                 }
             }
@@ -710,5 +716,32 @@ async fn pump(
                 }
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Output that never pauses does not grow the first paint without end: the paint ends at its limit, and what follows
+    /// is still in the channel for the subscribers.
+    #[tokio::test]
+    async fn the_first_paint_of_a_shared_channel_has_a_limit() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let piece = 64 * 1024;
+        let pieces = 4 * FIRST_PAINT_LIMIT / piece;
+        for _ in 0..pieces {
+            assert!(tx.send(ChannelMsg::Data(vec![b'x'; piece])).is_ok());
+        }
+        let paint = collect_paint(&mut rx, &AttachOptions::new(80, 24)).await.unwrap();
+        assert_eq!(paint.len(), FIRST_PAINT_LIMIT);
+        let mut rest = 0;
+        while let Ok(ChannelMsg::Data(b)) = rx.try_recv() {
+            rest += b.len();
+        }
+        assert_eq!(paint.len() + rest, pieces * piece, "nothing is lost");
+        // A paint in one frame is taken whole, however long it is.
+        assert!(tx.send(ChannelMsg::Data(vec![b'y'; 3 * FIRST_PAINT_LIMIT])).is_ok());
+        assert_eq!(collect_paint(&mut rx, &AttachOptions::new(80, 24)).await.unwrap().len(), 3 * FIRST_PAINT_LIMIT);
     }
 }

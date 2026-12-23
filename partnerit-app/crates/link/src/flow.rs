@@ -12,6 +12,9 @@ use crate::sched::{Out, Outgoing};
 pub const WINDOW: i64 = 256 * 1024;
 /// Largest DATA frame sent from a backlog.
 const MAX_FRAME: usize = 64 * 1024;
+/// Largest DATA frame of a paint, half of what a frame may carry ([`frame::MAX_PAYLOAD`]). A paint is far below it unless
+/// the terminal is huge; the rest of one above it follows in further frames, which build the same screen.
+const PAINT_FRAME: usize = frame::MAX_PAYLOAD / 2;
 
 pub(crate) struct Flow {
     /// Its DATA may be compressed: a terminal's bytes. A relay's bytes are not (TLS of the login view, or a browser's
@@ -110,7 +113,9 @@ impl Flow {
         if bytes.is_empty() {
             return;
         }
-        data(out, channel, bytes, self.compress);
+        for piece in bytes.chunks(PAINT_FRAME) {
+            data(out, channel, piece, self.compress);
+        }
         self.credit -= bytes.len() as i64;
     }
 

@@ -48,6 +48,9 @@ pub const MAX_LIMIT: usize = 500;
 const DEFAULT_LIMIT: usize = 100;
 /// Most lines one call examines.
 pub const SCAN_LINES: u64 = 40_000;
+/// Bytes of records after which a page ends although fewer were found than asked for. A page travels to the window as one
+/// message of the link, which has a limit, and one record may have a megabyte.
+const PAGE_BYTES: usize = 4 * 1024 * 1024;
 /// Size of one read from the end of the file.
 const CHUNK: u64 = 128 * 1024;
 /// The binary search stops narrowing at this width and reads on line by line.
@@ -409,7 +412,8 @@ pub struct Page {
     pub next_before: Option<u64>,
     /// Sequence number of the newest record of the log (whatever the filter), for `after`.
     pub head_seq: u64,
-    /// The call examined as many lines as it may before it found `limit` matches: ask again from `next_before`. With
+    /// The call examined as many lines as it may, or its records reached the size one page may have ([`PAGE_BYTES`]),
+    /// before it found `limit` matches: ask again from `next_before`. With
     /// `after` it means more than `limit` new records matched, so some are missing between the page and `after`.
     pub partial: bool,
 }
@@ -427,6 +431,7 @@ pub fn page_from(path: &Path, filter: &AuditFilter, before: Option<u64>, after: 
     };
     let len = file.metadata()?.len();
     let limit = limit.clamp(1, MAX_LIMIT);
+    let mut bytes = 0;
     let end = match before {
         Some(b) => offset_before_seq(&mut file, len, b)?,
         None => len,
@@ -446,6 +451,12 @@ pub fn page_from(path: &Path, filter: &AuditFilter, before: Option<u64>, after: 
             if let Ok(v) = serde_json::from_slice::<Value>(&line) {
                 if !needs_data || data_match(filter, &v) {
                     page.records.push(v);
+                    bytes += line.len();
+                    if bytes >= PAGE_BYTES && page.records.len() < limit && lite.seq > 1 {
+                        page.partial = true;
+                        page.next_before = Some(lite.seq);
+                        return Ok(page);
+                    }
                     if page.records.len() >= limit {
                         page.partial = after.is_some();
                         page.next_before = (lite.seq > 1).then_some(lite.seq);
@@ -1032,6 +1043,36 @@ mod tests {
         // Filters combine.
         let f = AuditFilter { conversation: Some("conv-b".into()), outcomes: vec!["refused".into()], from: Some(ts_of(100)), ..Default::default() };
         assert_eq!(run(f), pick(&|s| s >= 100 && s % 35 == 0));
+    }
+
+    /// A page of long records ends early and says where to go on: the walk over the pages still finds every record.
+    #[test]
+    fn a_page_has_a_limit_of_bytes_and_the_walk_misses_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.jsonl");
+        let mut f = std::io::BufWriter::new(File::create(&path).unwrap());
+        let mut prev = "0".repeat(64);
+        let long = "a".repeat(300 * 1024);
+        for seq in 1..=60u64 {
+            let (l, h) = line(seq, &prev, &ts_of(seq), None, None, "web_navigated", &serde_json::json!({ "url": format!("https://site.example/{long}") }));
+            writeln!(f, "{l}").unwrap();
+            prev = h;
+        }
+        f.flush().unwrap();
+        let (mut got, mut before) = (Vec::new(), None);
+        loop {
+            let p = page_from(&path, &AuditFilter::default(), before, None, 100, SCAN_LINES).unwrap();
+            let size = serde_json::to_vec(&p).unwrap().len();
+            assert!(size < PAGE_BYTES + 1024 * 1024, "a page of {size} bytes");
+            assert!(!p.records.is_empty());
+            got.extend(seqs(&p));
+            assert_eq!(p.partial, p.next_before.is_some(), "a page that was cut says so");
+            match p.next_before {
+                Some(b) => before = Some(b),
+                None => break,
+            }
+        }
+        assert_eq!(got, (1..=60).rev().collect::<Vec<_>>());
     }
 
     #[test]

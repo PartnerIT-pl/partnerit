@@ -160,7 +160,7 @@ impl ByteSender {
     }
 
     /// Sends `bytes` as one DATA frame now, whatever the credit, and clears the overflow mark: a terminal's paint,
-    /// which must be one frame and replaces everything that was dropped.
+    /// which replaces everything that was dropped. Only a paint above 8 MiB takes further frames.
     pub fn paint(&self, bytes: &[u8]) {
         lock(&self.shared.flow).send_unmetered(&self.conn.out, self.channel, bytes);
     }

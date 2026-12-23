@@ -846,3 +846,33 @@ async fn what_a_window_sent_before_it_closed_its_link_is_carried_out() {
     drop(c);
     assert!(timeout(Duration::from_secs(1), requests.recv()).await.unwrap().is_none());
 }
+
+/// What does not fit one frame does not break the link: an answer that is too large fails its command, a huge paint
+/// goes on in further frames.
+#[tokio::test]
+async fn an_answer_and_a_paint_larger_than_a_frame_keep_the_link() {
+    let (_core, mut requests, window, _q) = pair().await;
+    let w = window.clone();
+    let call = tokio::spawn(async move { w.call("audit_page", &raw("{}")).await });
+    let Request::Call(c) = next_request(&mut requests).await else { panic!("a call") };
+    c.reply.ok(&raw(&format!("\"{}\"", "x".repeat(frame::MAX_PAYLOAD))));
+    let e = timeout(Duration::from_secs(10), call).await.unwrap().unwrap().unwrap_err();
+    assert!(matches!(e, CallError::Api { ref code, .. } if code == "core_error"), "{e:?}");
+
+    let w = window.clone();
+    let attach = tokio::spawn(async move { w.attach(&raw(r#"{"terminal":"t1"}"#)).await });
+    let Request::Attach(open) = next_request(&mut requests).await else { panic!("an attach") };
+    let terminal = open.accept(&raw("{}"));
+    let paint: Vec<u8> = (0..frame::MAX_PAYLOAD + 1000).map(|i| (i % 251) as u8).collect();
+    terminal.sender.paint(&paint);
+    let (_, mut on_window) = attach.await.unwrap().unwrap();
+    let mut got = Vec::new();
+    while got.len() < paint.len() {
+        match timeout(Duration::from_secs(20), on_window.receiver.recv()).await.unwrap() {
+            Some(StreamItem::Data(b)) => got.extend(b),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(got == paint);
+    assert!(!window.is_closed());
+}

@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::fmt;
 use std::sync::atomic::Ordering;
 use crate::flow::Flow;
+use crate::frame;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
@@ -99,7 +100,12 @@ impl Reply {
             return;
         }
         self.sent = true;
-        let msg = serde_json::to_vec(&Response { jsonrpc: "2.0", id: &self.id, result, error }).expect("a response serialises");
+        let mut msg = serde_json::to_vec(&Response { jsonrpc: "2.0", id: &self.id, result, error }).expect("a response serialises");
+        if msg.len() > frame::MAX_PAYLOAD {
+            // The window ends a link that brings it a longer frame: the command fails instead.
+            let error = Some(api_error("core_error", json!({"detail": format!("the answer of {} bytes is larger than the link carries", msg.len())})));
+            msg = serde_json::to_vec(&Response { jsonrpc: "2.0", id: &self.id, result: None, error }).expect("a response serialises");
+        }
         self.conn.send_control(&msg);
     }
 

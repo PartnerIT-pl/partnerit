@@ -21,7 +21,7 @@ use crate::rpc::RpcError;
 use crate::screen::{self, Model};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -31,8 +31,14 @@ use tokio::sync::{mpsc, watch};
 const ATTACH_LIMIT: usize = 4 * 1024 * 1024;
 
 /// Answers to a program's queries that may wait until it reads its input. A program that asks and never reads gets no
-/// answer to what it asks beyond this; what a person or an agent types always waits.
+/// answer to what it asks beyond this.
 const REPLIES_WAITING: usize = 64 * 1024;
+
+/// Input of the clients that may wait until the program reads it. Far more than anybody types or pastes; a client's
+/// terminal also answers queries the program sends, so a program that asks and never reads could fill any queue. What
+/// comes past the limit is dropped, and so is everything after it until the program has read what waits: input with a
+/// piece missing in its middle would be another command than the one that was typed.
+const INPUT_WAITING: usize = 8 * 1024 * 1024;
 
 /// Why a program ended, when the core ended it.
 pub const RUNNING: u8 = 0;
@@ -86,22 +92,44 @@ struct Input {
     tx: mpsc::UnboundedSender<(Vec<u8>, bool)>,
     /// Bytes of the core's own answers in the queue.
     replies: Arc<AtomicUsize>,
+    /// Bytes of the clients' input in the queue.
+    typed: Arc<AtomicUsize>,
+    /// The clients' input went over [`INPUT_WAITING`]: it is dropped until none of it waits.
+    full: AtomicBool,
 }
 
 /// The program's end of [`Input`].
 struct InputQueue {
     rx: mpsc::UnboundedReceiver<(Vec<u8>, bool)>,
     replies: Arc<AtomicUsize>,
+    typed: Arc<AtomicUsize>,
+}
+
+impl InputQueue {
+    /// `bytes` of the queue have left it (`reply`: the core's own answer).
+    fn taken(&self, bytes: usize, reply: bool) {
+        if reply { &self.replies } else { &self.typed }.fetch_sub(bytes, Ordering::SeqCst);
+    }
 }
 
 impl Input {
     fn queue() -> (Input, InputQueue) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let replies = Arc::new(AtomicUsize::new(0));
-        (Input { tx, replies: replies.clone() }, InputQueue { rx, replies })
+        let (replies, typed) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        (Input { tx, replies: replies.clone(), typed: typed.clone(), full: AtomicBool::new(false) }, InputQueue { rx, replies, typed })
     }
 
     fn send(&self, bytes: Vec<u8>) {
+        let waiting = self.typed.load(Ordering::SeqCst);
+        if waiting == 0 {
+            self.full.store(false, Ordering::SeqCst);
+        } else if waiting + bytes.len() > INPUT_WAITING {
+            self.full.store(true, Ordering::SeqCst);
+        }
+        if self.full.load(Ordering::SeqCst) {
+            return;
+        }
+        self.typed.fetch_add(bytes.len(), Ordering::SeqCst);
         let _ = self.tx.send((bytes, false));
     }
 
@@ -535,10 +563,10 @@ fn broadcast(st: &State, bytes: &[u8]) {
 
 async fn write_input(master: Arc<Master>, mut input: InputQueue) {
     while let Some((bytes, reply)) = input.rx.recv().await {
-        if reply {
-            input.replies.fetch_sub(bytes.len(), Ordering::SeqCst);
-        }
-        if master.write_all(&bytes).await.is_err() {
+        let written = master.write_all(&bytes).await;
+        // An answer counts until it is on its way, the clients' input until the program has taken it.
+        input.taken(bytes.len(), reply);
+        if written.is_err() {
             return;
         }
     }
@@ -599,7 +627,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn answers_nobody_reads_are_bounded_and_typed_input_is_not() {
+    fn answers_nobody_reads_are_bounded_apart_from_typed_input() {
         let (input, mut queue) = Input::queue();
         let answers = vec![b'a'; 1000];
         for _ in 0..10_000 {
@@ -610,7 +638,7 @@ mod tests {
         while let Ok((bytes, reply)) = queue.rx.try_recv() {
             if reply {
                 replies += bytes.len();
-                queue.replies.fetch_sub(bytes.len(), Ordering::SeqCst);
+                queue.taken(bytes.len(), true);
             } else {
                 typed += 1;
             }
@@ -620,5 +648,32 @@ mod tests {
         // The program reads again: it is answered again.
         input.reply(answers);
         assert_eq!(queue.rx.try_recv().map(|(b, r)| (b.len(), r)), Ok((1000, true)));
+    }
+
+    #[test]
+    fn input_a_program_does_not_read_has_a_limit_and_never_loses_its_middle() {
+        let (input, mut queue) = Input::queue();
+        let piece = vec![b'x'; 64 * 1024];
+        for _ in 0..(4 * INPUT_WAITING / piece.len()) {
+            input.send(piece.clone());
+        }
+        // A key typed now would follow a piece that is missing: it is dropped as well.
+        input.send(b"\r".to_vec());
+        let mut waiting = Vec::new();
+        while let Ok(item) = queue.rx.try_recv() {
+            waiting.push(item);
+        }
+        assert_eq!(waiting.iter().map(|(b, _)| b.len()).sum::<usize>(), INPUT_WAITING, "what fits waits, whole");
+        // While something still waits, nothing new joins it.
+        let last = waiting.pop().unwrap();
+        for (b, reply) in &waiting {
+            queue.taken(b.len(), *reply);
+        }
+        input.send(b"\r".to_vec());
+        assert!(queue.rx.try_recv().is_err(), "a piece still waits");
+        // The program has read all of it: input goes on.
+        queue.taken(last.0.len(), last.1);
+        input.send(b"ls\r".to_vec());
+        assert_eq!(queue.rx.try_recv(), Ok((b"ls\r".to_vec(), false)));
     }
 }
