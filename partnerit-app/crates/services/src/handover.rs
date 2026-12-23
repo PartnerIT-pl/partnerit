@@ -583,13 +583,17 @@ impl HandOver {
         };
         self.emit_queue();
         // Closes the question and the request when the call is dropped before it ends (the conversation's connection
-        // closed): nothing is left open in the window or the lease.
+        // closed): nothing is left open in the window or the lease, and the request has its outcome in the audit log and in
+        // the window like any other.
         struct Asked<'a> {
             me: &'a HandOver,
             family: &'a Arc<dyn PersonSessions>,
             name: &'a str,
             who: &'a ConversationId,
+            host_id: Option<String>,
+            protocol: &'static str,
             id: u64,
+            started: Instant,
             settled: bool,
         }
         impl Drop for Asked<'_> {
@@ -597,13 +601,18 @@ impl HandOver {
                 if !self.settled {
                     self.me.drop_question(self.id);
                     self.family.withdraw_request(self.name, self.who);
+                    let reason = "the agent's call ended before the answer";
+                    let answered = json!({"protocol": self.protocol, "session": self.name, "outcome": "withdrawn", "after_s": self.started.elapsed().as_secs(), "share_lines": 0, "reason": reason});
+                    self.me.record(self.who, self.host_id.take(), "session_handover_answered", answered);
+                    let outcome = HandoverOutcomeView { id: self.id, protocol: self.protocol, session: self.name.to_string(), conversation: self.who.short().to_string(), outcome: "withdrawn", reason: Some(reason.into()) };
+                    ui::emit(&*self.me.ui, OUTCOME_EVENT, outcome);
                 }
             }
         }
-        let mut asked = Asked { me: self, family: &family, name: &name, who, id, settled: false };
+        let started = Instant::now();
+        let mut asked = Asked { me: self, family: &family, name: &name, who, host_id: ps.host_id.clone(), protocol, id, started, settled: false };
 
         // ---- 4. the answer
-        let started = Instant::now();
         let deadline = tokio::time::Instant::now() + wait;
         enum End {
             Reply(Reply),
@@ -1184,6 +1193,9 @@ mod tests {
         let _ = call.await;
         assert!(f.h.view().questions.is_empty());
         assert!(f.family.st().requests.is_empty());
+        let log = std::fs::read_to_string(&f.path).unwrap();
+        let answered: Vec<Value> = log.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|r| r["kind"] == "session_handover_answered").collect();
+        assert_eq!((answered.len(), answered[0]["data"]["outcome"].as_str()), (1, Some("withdrawn")), "{log}");
     }
 
     #[tokio::test]
