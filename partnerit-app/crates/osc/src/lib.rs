@@ -40,8 +40,9 @@ fn at_the_end(bytes: &[u8], escape: bool) -> At {
         None if escape => bytes,
         None => return At::No,
     };
-    // `vte` carries out a control character between the ESC and the next byte and waits on; CAN and SUB cancel.
-    match rest.iter().position(|&b| (b >= 0x20 && b != 0x7F) || matches!(b, 0x18 | 0x1A)) {
+    // `vte` carries out a control character between the ESC and the next byte, ignores DEL and every byte above it, and waits
+    // on in both cases; CAN and SUB cancel.
+    match rest.iter().position(|&b| (0x20..0x7F).contains(&b) || matches!(b, 0x18 | 0x1A)) {
         None => At::Escape,
         Some(i) if rest[i] == b']' && !rest[i + 1..].iter().any(|&b| ends(b)) => At::Inside(rest.len() - i - 1),
         Some(_) => At::No,
@@ -75,8 +76,9 @@ mod tests {
     #[test]
     fn a_command_without_an_end_is_cut_and_what_follows_it_is_not() {
         let part = vec![b'x'; 4096];
-        // Every way the start of the command can be split between chunks, and a control character inside it.
-        for start in [&[b"\x1b]0;t".as_slice()][..], &[b"\x1b", b"]0;t"], &[b"\x1b]", b"0;t"], &[b"\x1b\r", b"\n]0;t"], &[b"\x1b[1m\x1b]52;c;"]] {
+        // Every way the start of the command can be split between chunks, and a control character or a byte that is not
+        // ASCII inside it.
+        for start in [&[b"\x1b]0;t".as_slice()][..], &[b"\x1b", b"]0;t"], &[b"\x1b]", b"0;t"], &[b"\x1b\r", b"\n]0;t"], &[b"\x1b[1m\x1b]52;c;"], &[b"\x1b\x80]0;t"], &[b"\x1b\xc3", b"\xa9]0;t"]] {
             for end in [b"\x07".as_slice(), b"\x1b\\", b"\x18"] {
                 let mut o = OscBound::default();
                 for s in start {
