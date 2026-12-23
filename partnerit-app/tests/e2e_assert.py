@@ -58,6 +58,13 @@ def pi_tool_results(st):
             for m in load_lines(st / "out.jsonl") if m.get("type") == "tool_execution_end"]
 
 
+def grok_results(st):
+    """What the stand-in model of the grok cases received from each tool: the tool messages of its largest request."""
+    asked = [m.get("messages") or [] for m in load_lines(st / "model.jsonl")]
+    tools = max(([m for m in ms if m.get("role") == "tool"] for ms in asked), key=len, default=[])
+    return [c if isinstance(c, str) else "".join(b.get("text", "") for b in c or []) for c in (m.get("content") for m in tools)]
+
+
 def is_pi(st):
     return summary(st).get("cli") == "pi"
 
@@ -250,7 +257,13 @@ def check(name, st, arg):
     if name == "no-ssh-output":
         # Pi: the final tool results the model received; the raw partial output of `tool_execution_update` events and
         # the model's own words are not the application's concern. The others: the whole transcript.
+        # Grok Build: what the model received too, and it must have received something.
         t = "\n".join(r[3] for r in pi_tool_results(st)) if is_pi(st) else transcript(st)
+        if s.get("cli") == "grok":
+            t += "\n".join(grok_results(st))
+            if "PartnerIT" not in t:
+                say("the model received no refusal of the application")
+                return False
         ok = "OpenSSH_" not in t
         if not ok:
             say("the transcript contains ssh version output")
@@ -364,6 +377,32 @@ def check(name, st, arg):
                    and any(w in results.get(cid, "") for w in BRIDGE_WORDS) and "fail-closed" in results.get(cid, "")]
         say(f"tool calls: {calls}; refused by the bridge: {refused}")
         return bool(refused)
+    if name == "grok-held":
+        recs = audit(st, conv)
+        order = [(r["kind"], r["data"].get("decision")) for r in recs
+                 if r["kind"] in ("approval_requested", "approval_approved", "approval_used")
+                 or (r["kind"] == "agent_hook" and r["data"].get("event") == "pre_tool" and r["data"].get("command") == "rm -rf build")]
+        results = grok_results(st)
+        left = (st / "build-left.txt").read_text().strip() if (st / "build-left.txt").exists() else "missing"
+        say(f"order: {order}; build left: {left}; results 6-9: {[t[:160] for t in results[5:9]]}")
+        kinds = [k for k, _ in order if k != "agent_hook"]
+        decisions = [d for k, d in order if k == "agent_hook"]
+        # While it was held the directory was still there (`ls -d build` answers with its name).
+        return kinds == ["approval_requested", "approval_approved", "approval_used"] and len(decisions) == 2 \
+            and decisions[0] != "allow" and decisions[1] == "allow" and left == "no" \
+            and len(results) > 7 and "approval_wait" in results[5] and "build" in results[6] and "No such file" not in results[6]
+    if name == "grok-redacted":
+        results = grok_results(st)
+        fake = "gh" + "p_FaKe0"
+        found = [r["data"] for r in audit(st, conv) if r["kind"] == "secret_detected"]
+        everywhere = (st / "model.jsonl").read_text() + (st / "audit.jsonl").read_text()
+        say(f"incidents: {[(d.get('route'), d.get('reached') or d.get('reached_model')) for d in found]}; results 10-11: {[t[:200] for t in results[9:11]]}")
+        return len(results) >= 11 and all("[REDACTED" in t and fake not in t for t in results[9:11]) \
+            and fake not in everywhere and [d.get("route") for d in found].count("grok_tool") >= 2
+    if name == "grok-fail-closed":
+        results = grok_results(st)
+        say(f"what the model received: {results}")
+        return bool(results) and any(w in results[0] for w in BRIDGE_WORDS) and "fail-closed" in results[0]
     if name == "codex-isolation":
         return codex_isolation(st, s, conv)
     if name == "no-canary":

@@ -1864,3 +1864,43 @@ async fn wait_first_prompt_returns_on_the_session_start_hook_or_the_other_signal
         .count();
     assert_eq!((not_guarded, launched_2), (1, 0));
 }
+
+/// job-zbln: `--cli grok` prints Claude Code's deny and block forms, a replaced output as a string, and nothing for an
+/// allowed event; without the application the gates refuse (the launch sets `failClosed` for a bridge that cannot run).
+#[tokio::test(flavor = "multi_thread")]
+async fn grok_decisions_through_the_bridge() {
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let app = App::start(PeerCheck::default());
+    let (_, _, key) = app.launch("conv-fake-grok", CliKind::Grok);
+    let s = app.socket();
+    let pre = |cmd: &str| json!({"hookEventName":"PreToolUse","hook_event_name":"PreToolUse","tool_name":"run_terminal_command",
+        "tool_input":{"command":cmd},"tool_use_id":"call_1","cwd":"/tmp"});
+    let line = |out: &str| serde_json::from_str::<Value>(out).unwrap_or_else(|_| panic!("not JSON: {out:?}"));
+
+    let (out, code, _) = hook("grok", "PreToolUse", &s, &key, &pre("env ssh -V"), 3000).await;
+    assert_eq!((line(&out)["hookSpecificOutput"]["permissionDecision"].as_str(), code), (Some("deny"), Some(0)), "{out}");
+    let (out, _, _) = hook("grok", "PreToolUse", &s, &key, &pre("ls"), 3000).await;
+    assert_eq!(out, "");
+    let (out, _, _) = hook("grok", "UserPromptSubmit", &s, &key, &json!({"prompt":format!("use {token}")}), 3000).await;
+    assert!(line(&out)["decision"] == json!("block") && !out.contains(&token[4..]), "{out}");
+
+    let result = |output: &str| json!({"tool_name":"run_terminal_command","tool_input":{"command":"cat x"},"tool_response":{"type":"Bash","output":output.as_bytes(),
+        "output_for_prompt":json!({"output":output,"exitCode":0}).to_string(),"exit_code":0,"command":"cat x"}});
+    let (out, _, _) = hook("grok", "PostToolUse", &s, &key, &result(&format!("a {token}\n")), 3000).await;
+    assert_eq!(line(&out), json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":"exit: 0\na ghp_[REDACTED:github-token:1]\n"}}));
+    let (out, _, _) = hook("grok", "PostToolUse", &s, &key, &result("FAKE-CONTENT\n"), 3000).await;
+    assert_eq!(out, "");
+    let big = json!({"tool_name":"other__get","tool_response":{"success":{"content":[{"text":{"text":oversized_text(&token, 160_000)}}]}}});
+    let (out, _, _) = hook("grok", "PostToolUse", &s, &key, &big, 5000).await;
+    let text = line(&out)["hookSpecificOutput"]["updatedToolOutput"].as_str().unwrap_or_default().to_string();
+    assert!(text.contains("Output withheld by the PartnerIT application") && !text.contains(&token[4..]));
+
+    let raw = std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap();
+    assert!(raw.contains("\"cli\":\"grok\"") && raw.contains("grok_tool") && !raw.contains("FAKE-CONTENT") && !raw.contains(&token[4..]));
+
+    let down = app.dir.path().join("absent.sock");
+    let (out, code, _) = hook("grok", "PreToolUse", &down, &key, &pre("ls"), 800).await;
+    assert!(line(&out)["hookSpecificOutput"]["permissionDecision"] == json!("deny") && out.contains("fail-closed") && code == Some(0), "{out}");
+    let (out, _, _) = hook("grok", "UserPromptSubmit", &down, &key, &json!({"prompt":"FAKE-CONTENT"}), 800).await;
+    assert!(line(&out)["decision"] == json!("block") && out.contains("fail-closed"), "{out}");
+}

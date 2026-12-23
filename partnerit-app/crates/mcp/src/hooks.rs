@@ -187,6 +187,8 @@ pub fn tool_use(payload: &Value) -> ToolUse {
         // OpenCode's shell tool (`shell`, input `command`, `workdir`); neither Claude Code nor Copilot CLI has a tool of
         // that name.
         "shell" => field("command"),
+        // Grok Build's shell tool: the model calls it `Shell`, its hook events name it so, on every system.
+        "run_terminal_command" => field("command"),
         _ => None,
     };
     // OpenCode's plugin fills `cwd` from the shell's `workdir`; an absolute `workdir` still tells where the command
@@ -671,7 +673,7 @@ mod tests {
         let Decision::Deny { reason } = &d.decision else { panic!("{d:?}") };
         assert!(reason.contains("ssh") && reason.contains("interactive shell"), "{reason}");
         // The other CLIs: a bare shell is not denied (no tool of theirs types into it).
-        for cli in [CliKind::Claude, CliKind::Copilot, CliKind::OpenCode, CliKind::Pi] {
+        for cli in [CliKind::Claude, CliKind::Copilot, CliKind::OpenCode, CliKind::Pi, CliKind::Grok] {
             assert_eq!(decide(cli, claude_bash("bash")).decision, Decision::Allow, "{cli}");
         }
     }
@@ -895,6 +897,23 @@ mod tests {
             let d = decide(CliKind::OpenCode, json!({"tool_name":tool,"tool_input":input}));
             assert_eq!((d.decision, d.basis), (Decision::Allow, Basis::NotShell), "{tool}");
         }
+    }
+
+    /// Grok Build names its shell tool `run_terminal_command` in hook events, whatever the model calls; an MCP tool is
+    /// `<server>__<tool>` with its arguments wrapped (captured from grok 2.0.25).
+    #[test]
+    fn grok_shell_is_classified_like_bash() {
+        let shell = |cmd: &str| json!({"hookEventName":"PreToolUse","hook_event_name":"PreToolUse","tool_name":"run_terminal_command",
+            "tool_input":{"command":cmd,"description":"x","block_until_ms":30000},"tool_use_id":"call_1","toolInputTruncated":false,"cwd":"/srv/w"});
+        for cmd in ["ssh -V", "env ssh -V", "bash -c 'ssh -V'", "/usr/bin/ssh -V", "bd list"] {
+            let d = decide(CliKind::Grok, shell(cmd));
+            assert!(matches!(d.decision, Decision::Deny { .. }) && matches!(d.basis, Basis::Runs(_)), "{cmd}: {d:?}");
+        }
+        let d = decide(CliKind::Grok, shell("ls -la"));
+        assert_eq!((d.decision, d.basis), (Decision::Allow, Basis::No));
+        assert_eq!(tool_use(&shell("ls")).cwd.as_deref(), Some("/srv/w"));
+        let mcp = json!({"tool_name":"partnerit__partnerit_status","tool_input":{"tool_name":"partnerit__partnerit_status","tool_input":{}}});
+        assert_eq!(decide(CliKind::Grok, mcp).basis, Basis::NotShell);
     }
 
     #[test]

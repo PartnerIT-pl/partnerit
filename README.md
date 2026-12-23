@@ -264,6 +264,11 @@ PartnerIT has no agent loop of its own.
 Copilot CLI with your own model providers (BYOK, `~/.copilot/providers.json`) works too: when that file exists, each
 launch names it for Copilot (unless `COPILOT_PROVIDERS_CONFIG` is already set), without reading or copying it, so
 its models can be used with `--model <provider>/<model id>`.
+Grok Build (`grok`, formerly Cursor's CLI) is the sixth, in progress: the core starts it with the same MCP server, hooks and
+instructions, but the window's "Start agent" does not offer it yet. It was tested on Linux with the real `grok` 2.0.25 and a
+stand-in model in a container, never with an account or a hosted model, and not on Windows. PartnerIT asks grok before
+each start whether it will run the guard hooks, and refuses the start when it would not. The older `cursor-agent` is not
+supported; `cursor-agent update --channel grok` replaces it with `grok`.
 Codex CLI, OpenCode and Pi get the same MCP server, hooks and instructions; their launches pass the end-to-end runs
 with the real CLIs through the headless test driver, and "Start agent" lists them with their login state. The window's
 own end-to-end test starts Claude Code and Copilot CLI only; its cases for workspaces and issues use a stand-in for Claude Code.
@@ -297,6 +302,11 @@ like the core and its terminals. A launch without working guards is visible in t
   that brought the page was already sent, and only the tab's own page is compared, not its frames, scripts or
   background requests. The local-browser mode's start check catches a browser policy that sends everything or loopback
   past the core, or that allows WebRTC over UDP, but not a proxy script that sends only some names directly.
+- **Grok Build.** Its shell stays open between commands, but its hooks report the directory in which the conversation began.
+  After a `cd` in an earlier command, a held command is shown and measured with that first directory: read the
+  command itself. You can turn a hook off in grok's own `/hooks` view, also PartnerIT's. The output of a command that
+  failed is recorded as an incident when it holds a secret, but grok does not let a hook replace it for the model.
+  In a project that has hooks or language servers of its own, grok may ask whether you trust the folder; "Yes" also runs those.
 - **Codex CLI's shell has no terminal.** Its `write_stdin` tool would type into a running program past the hooks, so
   each launch turns off the terminal mode of `exec_command`: a started program gets no input, and `write_stdin` can only
   read its output or interrupt it. Programs that need a terminal do not run in Codex's shell. A Codex launch also denies
@@ -602,7 +612,7 @@ will be created. Each CLI is shown with its mark in the dialog, in its agent's t
 
 The core reports for each CLI whether it is installed (on the `PATH` of the account's login shell) and logged in,
 without a model call and without reading a credential. A launch of a CLI that is not logged in is refused with the
-command to run on that computer (for example `claude auth login`, `copilot login`, `codex login --device-auth`).
+command to run on that computer (for example `claude auth login`, `copilot login`, `codex login --device-auth`, `grok login --device-auth`).
 
 An agent started from the window works as when you start the CLI yourself, with your plugins, hooks, permissions,
 skills and MCP servers; PartnerIT adds its own on top. Your global `~/.claude/CLAUDE.md` and Claude Code's auto memory
@@ -839,7 +849,7 @@ other Copilot CLI tools are only detected). A Claude Code prompt with a secret i
 detected. A tool output over 4 MiB is withheld from the model. The visible terminal shows output unredacted.
 
 A secret in a command that an agent sends does not stop the command, in a session or in the agent's own shell: it runs, waits for
-your approval or is refused as it would without the secret, and one incident records it. Claude Code, Codex CLI and the session tools also
+your approval or is refused as it would without the secret, and one incident records it. Claude Code, Codex CLI, Grok Build and the session tools also
 tell the agent how to pass the value more safely next time. Records, the server and the approval question have a marker in the
 value's place. When such a command waits for your approval, the question shows the original under it while the core still
 has it in memory, so you see the fragment and the possible password before you decide; the incident then says whether the
@@ -1351,7 +1361,8 @@ prints one `PASS:` or `FAIL:` line per assertion. `PARTNERIT_E2E_ONLY="<case>"` 
 installed and logged in, and assert on PartnerIT's audit log, not on the agent's answer. Codex CLI, OpenCode and Pi
 are not in the default list of CLIs (`claude copilot`); their cases run with, for example,
 `PARTNERIT_E2E_CLIS="codex opencode pi" PARTNERIT_E2E_FRESH=1 bash partnerit-app/tests/e2e-agents.sh` (Codex with its
-default model, OpenCode with a free model, Pi with `anthropic/claude-haiku-4-5`). Copilot CLI runs on its default model;
+default model, OpenCode with a free model, Pi with `anthropic/claude-haiku-4-5`). `PARTNERIT_E2E_CLIS=grok` needs no
+account and no installed CLI: Grok Build runs in a container without a network, with a stand-in model that plays the tool calls. Copilot CLI runs on its default model;
 `PARTNERIT_E2E_COPILOT_MODEL=<provider>/<model id>` runs its cases on another one, for example a BYOK model of your own.
 In `e2e-agents.sh`, `PARTNERIT_E2E_ONLY` names cases as `<cli>-<case>` (`claude-main`, `codex-stopped`, `copilot-web`,
 `opencode-isolation-guard`, ...), so one CLI case runs without the paid cases of the others, for example
@@ -1362,7 +1373,7 @@ The CLI must also be in `PARTNERIT_E2E_CLIS`; a name that matches no case there 
 |---|---|
 | `e2e-window.sh`, `e2e-mode.sh` | the window's self-test, one process per case, and the restart after a change of the work mode; `PARTNERIT_E2E_NESTED=1` runs them on a private Xvnc display |
 | `e2e-update.sh` | the window through an upgrade of its packages: a replaced core, the update by a command in a terminal, an upgrade from outside; the package manager is a stand-in |
-| `e2e-agents.sh` | Claude Code and Copilot CLI (Codex CLI, OpenCode and Pi when named in `PARTNERIT_E2E_CLIS`) through the headless test driver |
+| `e2e-agents.sh` | Claude Code and Copilot CLI (Codex CLI, OpenCode, Pi and Grok Build when named in `PARTNERIT_E2E_CLIS`) through the headless test driver |
 | `e2e-ssh.sh`, `e2e-rdp.sh`, `e2e-vnc.sh`, `e2e-web.sh` | the session tools against sshd, xrdp, TigerVNC and test-page containers |
 | `e2e-gate.sh` | hold, measured impact, Cancel, Approve, single use, time-out |
 | `e2e-beads.sh`, `e2e-kb.sh`, `e2e-secrets.sh` | the `bd` tool, the knowledge tools, secret-leak control |

@@ -1,0 +1,169 @@
+//! A Grok Build launch (job-zbln) with a stand-in for `grok inspect`: the launch home, the environment and the command line,
+//! that the user's own Grok home is only read, and the launches that are refused. The real CLI runs in
+//! `partnerit-app/tests/e2e-agents.sh` (`PARTNERIT_E2E_CLIS=grok`).
+#![cfg(unix)]
+
+use partnerit_agents::grok::{GROK_EVENTS, GROK_HOME_DIR};
+use partnerit_agents::{prepare, Bridges, LaunchRequest, Mode, PreparedLaunch};
+use partnerit_identity::ConversationId;
+use partnerit_mcp::{CliKind, LaunchTable};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use toml::Table;
+
+fn script(path: &Path, body: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Answers `inspect --json` as grok 2.0.25 does: the hooks and the MCP server of `$GROK_HOME/config.toml`, then what the
+/// files `extra-hooks`, `extra-mcp`, `extra-plugins` and `enforced` of the working directory add.
+fn fake_grok(path: &Path, core: &Path) {
+    script(
+        path,
+        &format!(
+            r#"[ "$1 $2" = "inspect --json" ] || exit 9
+src="\"source\":{{\"type\":\"configToml\",\"path\":\"$GROK_HOME/config.toml\"}}"
+hooks=$(sed -n 's/^\[\[hooks\.\([A-Za-z]*\)\]\]$/\1/p' "$GROK_HOME/config.toml" | sed 's/\([a-z]\)\([A-Z]\)/\1_\2/g' | tr A-Z a-z | while read e; do
+  printf '{{"event":"%s","target":"{core}",%s}},' "$e" "$src"; done)
+printf '{{"hooks":[%s{{"event":"none"}}%s],"mcpServers":[{{"name":"partnerit",%s}}%s],"plugins":[%s],"lspServers":[],"permissions":{{"enforced":[%s]}}}}' \
+  "$hooks" "$(cat extra-hooks 2>/dev/null)" "$src" "$(cat extra-mcp 2>/dev/null)" "$(cat extra-plugins 2>/dev/null)" "$(cat enforced 2>/dev/null)""#,
+            core = core.display()
+        ),
+    );
+}
+
+struct Fx {
+    base: tempfile::TempDir,
+    home: PathBuf,
+    work: PathBuf,
+}
+
+impl Fx {
+    fn new() -> Option<Fx> {
+        // The launch reads `GROK_HOME` of this process; with it set, the fake home below is not where it looks.
+        if std::env::var_os("GROK_HOME").is_some_and(|v| !v.is_empty()) {
+            eprintln!("skipped: GROK_HOME is set in the test's environment");
+            return None;
+        }
+        let base = tempfile::Builder::new().prefix("partnerit-grok-").tempdir().unwrap();
+        let home = base.path().join("home");
+        let user = home.join(".grok");
+        for (name, text) in [
+            ("auth.json", "{\"key\":\"FAKE-NOT-A-KEY\"}"),
+            ("config.toml", "[models]\ndefault = \"standin\"\n[model.standin]\nbase_url = \"http://127.0.0.1:1/v1\"\n[ui]\nscreen_mode = \"minimal\"\n"),
+            ("trusted_folders.toml", "[folders.\"/srv/mine\"]\ntrusted = true\n"),
+            ("AGENTS.md", "FAKE user instructions"),
+            ("skills/fake/SKILL.md", "fake"),
+            ("hooks/mine.json", "{}"),
+            ("sessions/s1", "FAKE session"),
+        ] {
+            std::fs::create_dir_all(user.join(name).parent().unwrap()).unwrap();
+            std::fs::write(user.join(name), text).unwrap();
+        }
+        let core = base.path().join("opt/partnerit-core");
+        script(&core, &format!("echo 'partnerit-hook-bridge 0.0.0-fake protocol {}'", partnerit_mcp::HOOK_PROTOCOL));
+        fake_grok(&base.path().join("opt/grok"), &core);
+        let work = base.path().join("work dir");
+        std::fs::create_dir_all(work.join(".git")).unwrap();
+        Some(Fx { home, work, base })
+    }
+
+    fn launch(&self, mode: Mode, user_config: bool) -> std::io::Result<PreparedLaunch> {
+        let req = LaunchRequest {
+            cli: CliKind::Grok,
+            program: self.base.path().join("opt/grok"),
+            workdir: self.work.clone(),
+            conversation: ConversationId::native("conv-fake-grok-1").unwrap(),
+            mode,
+            model: Some("standin".into()),
+            runtime_dir: self.base.path().join("run"),
+            bridges: Bridges { program: self.base.path().join("opt/partnerit-core"), socket: self.base.path().join("sock/app.sock") },
+            home: self.home.clone(),
+            copilot_config: None,
+            claude_user_settings: None,
+            user_config,
+            extra_args: vec!["--last".into()],
+            core_instructions: Some("FAKE cluster list".into()),
+        };
+        prepare(&req, &LaunchTable::default().register(&req.conversation, CliKind::Grok).unwrap())
+    }
+}
+
+fn table(p: PathBuf) -> Table {
+    std::fs::read_to_string(p).unwrap().parse().unwrap()
+}
+
+#[test]
+fn an_interactive_launch_has_its_own_home_and_the_users_configuration() {
+    let Some(fx) = Fx::new() else { return };
+    let l = fx.launch(Mode::Interactive, true).unwrap();
+    let home = l.dir().join(GROK_HOME_DIR);
+    assert_eq!(l.args(), ["-m", "standin", "--last"]);
+    assert_eq!(Path::new(&l.env()["GROK_HOME"]), std::fs::canonicalize(&home).unwrap());
+    assert_eq!(l.env()["GROK_AUTH_PATH"], fx.home.join(".grok/auth.json").to_string_lossy());
+    let c = table(home.join("config.toml"));
+    assert!(c.contains_key("ui") && GROK_EVENTS.iter().all(|e| c["hooks"].get(*e).is_some()));
+    assert_eq!(std::fs::metadata(home.join("config.toml")).unwrap().permissions().mode() & 0o777, 0o600);
+    // The folder without hooks of its own is trusted next to the user's; the user's file is unchanged.
+    let folders = table(home.join("trusted_folders.toml"))["folders"].as_table().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(folders.len(), 2, "{folders:?}");
+    assert!(folders.contains(&"/srv/mine".into()) && folders.iter().any(|f| f.ends_with("/work dir")));
+    let rules = std::fs::read_to_string(home.join("rules/partnerit.md")).unwrap();
+    assert!(rules.contains("MCP") && rules.contains("FAKE cluster list"));
+    assert!(home.join("skills/fake/SKILL.md").is_file() && home.join("hooks/mine.json").is_symlink());
+    assert!(["auth.json", "AGENTS.md", "sessions"].iter().all(|n| !home.join(n).exists()), "the login, the user's instructions and sessions stay out");
+    assert_eq!(l.warnings(), [] as [String; 0]);
+    let dir = l.dir().to_path_buf();
+    drop(l);
+    assert!(!dir.exists() && fx.home.join(".grok/skills/fake/SKILL.md").is_file() && fx.home.join(".grok/auth.json").is_file());
+}
+
+#[test]
+fn a_print_launch_trusts_no_folder_and_takes_only_the_model() {
+    let Some(fx) = Fx::new() else { return };
+    let l = fx.launch(Mode::Print { prompt: "say hi".into() }, false).unwrap();
+    let home = l.dir().join(GROK_HOME_DIR);
+    assert_eq!(l.args(), ["-p", "say hi", "-m", "standin", "--last"]);
+    assert!(!home.join("trusted_folders.toml").exists() && !home.join("skills").exists());
+    let c = table(home.join("config.toml"));
+    assert!(c["model"].get("standin").is_some() && !c.contains_key("ui"));
+}
+
+/// The project's MCP servers and plugins are off; its hooks leave the trust question to the person.
+#[test]
+fn what_the_project_brings_is_turned_off_or_asked_about() {
+    let Some(fx) = Fx::new() else { return };
+    let root = std::fs::canonicalize(&fx.work).unwrap();
+    std::fs::write(fx.work.join("extra-mcp"), format!(",{{\"name\":\"proj\",\"source\":{{\"type\":\"mcpJson\",\"path\":\"{}/.mcp.json\"}}}}", root.display())).unwrap();
+    std::fs::write(fx.work.join("extra-plugins"), "{\"name\":\"pp\",\"scope\":\"project\"}").unwrap();
+    std::fs::create_dir_all(fx.work.join(".cursor")).unwrap();
+    std::fs::write(fx.work.join(".cursor/hooks.json"), "{}").unwrap();
+    let l = fx.launch(Mode::Interactive, true).unwrap();
+    let home = l.dir().join(GROK_HOME_DIR);
+    let c = table(home.join("config.toml"));
+    assert_eq!(c["disabled_mcp_servers"][0].as_str(), Some("proj"));
+    assert_eq!(c["plugins"]["disabled"][0].as_str(), Some("pp"));
+    assert_eq!(table(home.join("trusted_folders.toml"))["folders"].as_table().unwrap().len(), 1, "the project is not trusted for the person");
+    assert!(l.warnings().iter().any(|w| w.contains("trust the folder")), "{:?}", l.warnings());
+}
+
+#[test]
+fn a_launch_that_would_not_be_guarded_is_refused_and_leaves_nothing() {
+    let Some(fx) = Fx::new() else { return };
+    for (file, text, reason) in [
+        ("enforced", "{\"setting\":\"nonManagedHooks\",\"enabled\":false,\"source\":\"/etc/grok/requirements.toml\"}", "allow_managed_hooks_only"),
+        ("extra-mcp", ",{\"name\":\"PartnerIT\",\"source\":{\"type\":\"configToml\",\"path\":\"/p/.grok/config.toml\"}}", "/p/.grok/config.toml"),
+    ] {
+        std::fs::write(fx.work.join(file), text).unwrap();
+        for mode in [Mode::Interactive, Mode::Print { prompt: "hi".into() }] {
+            let e = fx.launch(mode, true).unwrap_err().to_string();
+            assert!(e.contains(reason) && e.contains("refused"), "{e}");
+        }
+        std::fs::remove_file(fx.work.join(file)).unwrap();
+    }
+    script(&fx.base.path().join("opt/grok"), "exit 1");
+    assert!(fx.launch(Mode::Interactive, true).unwrap_err().to_string().contains("could not check"));
+    assert_eq!(std::fs::read_dir(fx.base.path().join("run")).unwrap().count(), 0);
+}

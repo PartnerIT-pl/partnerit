@@ -30,13 +30,15 @@ pub enum CliKind {
     OpenCode,
     /// Pi (`pi`, earendil-works/pi-coding-agent).
     Pi,
+    /// Grok Build (`grok`), formerly Cursor's CLI (design `agent-clis-grok.md`).
+    Grok,
 }
 
 impl CliKind {
     /// Every kind, in the order the page lists them (the CLIs whose state the core reads).
-    pub const ALL: [CliKind; 5] = [CliKind::Claude, CliKind::Copilot, CliKind::Codex, CliKind::OpenCode, CliKind::Pi];
+    pub const ALL: [CliKind; 6] = [CliKind::Claude, CliKind::Copilot, CliKind::Codex, CliKind::OpenCode, CliKind::Pi, CliKind::Grok];
 
-    /// `claude`, `copilot`, `codex`, `opencode` or `pi`.
+    /// `claude`, `copilot`, `codex`, `opencode`, `pi` or `grok`.
     pub fn as_str(self) -> &'static str {
         match self {
             CliKind::Claude => "claude",
@@ -44,10 +46,11 @@ impl CliKind {
             CliKind::Codex => "codex",
             CliKind::OpenCode => "opencode",
             CliKind::Pi => "pi",
+            CliKind::Grok => "grok",
         }
     }
 
-    /// Parses `claude`, `copilot`, `codex`, `opencode` or `pi`.
+    /// Parses `claude`, `copilot`, `codex`, `opencode`, `pi` or `grok`.
     pub fn parse(s: &str) -> Option<CliKind> {
         match s {
             "claude" => Some(CliKind::Claude),
@@ -55,6 +58,7 @@ impl CliKind {
             "codex" => Some(CliKind::Codex),
             "opencode" => Some(CliKind::OpenCode),
             "pi" => Some(CliKind::Pi),
+            "grok" => Some(CliKind::Grok),
             _ => None,
         }
     }

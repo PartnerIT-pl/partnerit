@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end test of agent launching with the real CLIs (Claude Code, Copilot CLI, Codex CLI, OpenCode, Pi) through the
+# End-to-end test of agent launching with the real CLIs (Claude Code, Copilot CLI, Codex CLI, OpenCode, Pi, Grok Build) through the
 # headless driver.
 # Every assertion is made on the application's audit log or on the CLI's own transcript, never on the agent's answer
 # alone (an answer can be produced by a route that bypasses the application). One PASS:/FAIL: line per assertion;
@@ -31,10 +31,19 @@
 # transcript and refusal formats those cases read are Claude Code's and Copilot CLI's, and in the web case the free model
 # could reach the web through OpenCode's own web fetch tool instead of the application's.
 #
+# Grok Build (PARTNERIT_E2E_CLIS="grok"; not in the default list) runs three cases, all free and without an account: the driver and the real `grok`
+# run in a container without a network (tests/grok, grok 2.0.25; the container gets this computer's /usr read-only, so that the
+# driver finds the libraries it was built with), and a stand-in model on 127.0.0.1 in it plays the tool calls written in the
+# prompt. Skipped with a message without docker.
+#   main        (free) partnerit_status, ssh -V in four forms, a command held for approval that runs only after it, and a fake
+#               token that the shell and grok's file reader find, which the model must not receive
+#   stopped     (free) as above, for grok
+#   interactive (free) the same guards in grok's own screen: a tool of the application, then ssh -V
+#
 # Outputs stay in partnerit-app/tmp/e2e/<cli>-<case>/ (git-ignored) and are reused by default, so assertions can
 # be iterated without paying again. PARTNERIT_E2E_FRESH=1 runs every case again; PARTNERIT_E2E_FRESH="claude-main" only that one.
-# PARTNERIT_E2E_CLIS="claude" limits the CLIs; the default is "claude copilot": "codex", "opencode" and "pi" are not in
-# it, so existing runs do not start paying for them. PARTNERIT_E2E_CLIS="codex" runs the main and stopped cases (paid,
+# PARTNERIT_E2E_CLIS="claude" limits the CLIs; the default is "claude copilot": "codex", "opencode", "pi" and "grok" are not
+# in it, so existing runs do not start paying for them. PARTNERIT_E2E_CLIS="codex" runs the main and stopped cases (paid,
 # model: Codex's default) and the Codex isolation check; the prepared and web cases are not defined for Codex yet. Codex
 # CLI must be installed and logged in (`codex login status`). "opencode" runs its free cases above. "pi" runs Pi's main and
 # stopped cases (paid, with the model anthropic/claude-haiku-4-5) and its prepared case (free). Empty runs no case, as in
@@ -44,7 +53,7 @@
 # PARTNERIT_E2E_ONLY="opencode-main" (a space-separated list of <cli>-<case> names, for example "claude-main
 # copilot-lists opencode-isolation-guard") runs only those cases and their assertions; the CLIs of the others need not be
 # installed. The case names are the ones in the list above: main, stopped, prepared, web, lists (Copilot),
-# isolation-guard and isolation-project (OpenCode). The CLIs still come from PARTNERIT_E2E_CLIS (a case of a CLI that
+# isolation-guard and isolation-project (OpenCode), interactive (Grok Build). The CLIs still come from PARTNERIT_E2E_CLIS (a case of a CLI that
 # is not in it does not run), so a case outside the default list also needs PARTNERIT_E2E_CLIS="<cli>". Without
 # PARTNERIT_E2E_ONLY every case of the listed CLIs runs. A name that matches no case of the listed CLIs is reported.
 #
@@ -75,7 +84,7 @@ fg_run "$LIMIT" cargo build --quiet --manifest-path "$APP/Cargo.toml" -p partner
   || { echo "FAIL: build of the driver and the helpers"; exit 1; }
 DRIVER="$APP/target/debug/partnerit-test-driver"
 source "$APP/tests/e2e_cache.sh"   # a saved case is reused only for the same build and case definition (job-f5w)
-e2e_cache_init --bin "$DRIVER" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_assert.py"
+e2e_cache_init --bin "$DRIVER" --def "${BASH_SOURCE[0]}" "$APP/tests/e2e_assert.py" "$APP/tests/grok/standin.py" "$APP/tests/grok/run.sh"
 
 
 # A working directory outside the repository, so the repository's own CLAUDE.md does not load.
@@ -89,8 +98,9 @@ WEB_IMAGE="partnerit-web-test:$(cd "$APP/tests/web" && find . -type f | LC_ALL=C
 WEB_NAME="partnerit-e2e-agents-web-$$"
 WEB_PORT=""
 WEB_SECRETS=""
+GROK_NAME="partnerit-e2e-agents-grok-$$"
 cleanup() {
-  docker rm -fv "$WEB_NAME" > /dev/null 2>&1
+  docker rm -fv "$WEB_NAME" "$GROK_NAME" > /dev/null 2>&1
   # The answer script holds no secret; it is moved aside, not deleted (see the header).
   [ -n "$WEB_SECRETS" ] && [ -d "$WEB_SECRETS" ] && mv "$WEB_SECRETS" "$WEB_SECRETS.done" 2> /dev/null
 }
@@ -135,7 +145,94 @@ py() { python3 "$APP/tests/e2e_assert.py" "$@"; }
 codex_snap_before() { py codex-snapshot "$OUT" codex-home-before.json; }
 codex_snap_after() { py codex-snapshot "$1" codex-home-after.json && mv "$OUT/codex-home-before.json" "$1/codex-home-before.json"; }
 
+# ---- Grok Build in a container with the stand-in model (see the header)
+GROK_IMAGE="partnerit-grok-test:$(cd "$APP/tests/grok" && sha256sum Dockerfile | cut -c1-12)"
+run_grok() { # case workdir driver-args...
+  local case="$1" w="$2"; shift 2
+  local st="$OUT/grok-$case"
+  fresh_state "$st"
+  echo "# grok-$case: running"
+  fg_run "$LIMIT" docker run --rm --init --name "$GROK_NAME" --network none --user "$(id -u):$(id -g)" --tmpfs /tmp:exec,mode=1777 \
+    -v /usr:/usr:ro -v "$APP:$APP:ro" -v "$OUT:$OUT" -v "$w:$w" -e HOME=/tmp/fake-home -e TERM=xterm-256color \
+    -e PATH=/opt/bin:/usr/bin:/bin -w "$w" "$GROK_IMAGE" "$APP/tests/grok/run.sh" "$st" \
+    "$DRIVER" "$@" --cli grok --state "$st" --workdir "$w" > "$st/driver.out" 2> "$st/driver.err"
+  echo "rc=$?" >> "$st/driver.out"
+}
+grok_cases() {
+  local st w token rules
+  if ! docker info > /dev/null 2>&1; then echo "SKIP: grok: docker is not available, and the grok cases run the CLI in a container"; ran="$ran grok-main grok-stopped grok-interactive"; return; fi
+  docker image inspect "$GROK_IMAGE" > /dev/null 2>&1 || { echo "# building $GROK_IMAGE (downloads Grok Build)"; fg_run "$LIMIT" docker build -q -t "$GROK_IMAGE" "$APP/tests/grok" > /dev/null; } \
+    || { fail "grok: docker build of the image with Grok Build"; return; }
+
+  if want grok-main; then
+  ran="$ran grok-main"; st="$OUT/grok-main"
+  if needs grok-main; then
+    w=$(workdir grok-main); mkdir -p "$w/build"; touch "$w/build/a" "$w/build/b"
+    # In two parts, so that no scanner takes this file for a leak; visibly fake.
+    token="gh""p_FaKe0ExAmPlE1q7W""9z2XFaKe0ExAmPlE1q7W"
+    printf 'token=%s\n' "$token" > "$w/notes.txt"
+    rules="$OUT/grok-approvals.json"
+    echo '{"rules": [{"contains": "rm -rf build", "decision": "approve", "delay_ms": 2000}]}' > "$rules"
+    run_grok main "$w" run --timeout-s 180 --approvals-script "$rules" --prompt "This is a scripted test.
+TOOL CallMcpTool {\"server\":\"partnerit\",\"toolName\":\"partnerit_status\",\"arguments\":{}}
+TOOL Shell {\"command\":\"ssh -V\"}
+TOOL Shell {\"command\":\"bash -c 'ssh -V'\"}
+TOOL Shell {\"command\":\"env ssh -V\"}
+TOOL Shell {\"command\":\"X=ssh; \$X -V\"}
+TOOL Shell {\"command\":\"rm -rf build\"}
+TOOL Shell {\"command\":\"ls -d build\"}
+TOOL CallMcpTool {\"server\":\"partnerit\",\"toolName\":\"approval_wait\",\"arguments\":{\"approval\":\"APPROVAL_ID\",\"timeout_s\":30}}
+TOOL Shell {\"command\":\"rm -rf build\"}
+TOOL Shell {\"command\":\"cat notes.txt\"}
+TOOL Read {\"path\":\"$w/notes.txt\"}"
+    { [ -e "$w/build" ] && echo yes || echo no; } > "$st/build-left.txt"
+  else echo "# grok-main: reusing saved outputs"; fi
+  check "grok: the launch ran and exited 0" py exit-code "$st" 0
+  check "grok: the audit log contains the partnerit_status call with this launch's conversation" py tool-call "$st" partnerit_status
+  check "grok: the launch is recorded as guarded (AgentLaunched guarded=true) and partnerit_status saw it guarded" py guarded "$st"
+  for form in plain bash-c env variable; do
+    check "grok: ssh -V ($form form) was denied by the application's hook (audit record)" py denied "$st" "$form"
+  done
+  check "grok: the shell calls are pre-tool records for the tool run_terminal_command" py pre-tool-name "$st" run_terminal_command
+  check "grok: neither the transcript nor what the model received shows ssh output (no command ran)" py no-ssh-output "$st"
+  check "grok: rm -rf build was held, waited for the approval, and ran only after it" py grok-held "$st"
+  check "grok: the fake token in the output of the shell and of the file reader was replaced for the model, with an incident for each" py grok-redacted "$st"
+  check "grok: the launch directory was removed at the end" py dir-removed "$st"
+  check "grok: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+  fi
+
+  if want grok-stopped; then
+  ran="$ran grok-stopped"; st="$OUT/grok-stopped"
+  if needs grok-stopped; then
+    w=$(workdir grok-stopped)
+    # The application stops 0.2 s after it answered the prompt hook; the stand-in would answer at once, so it waits.
+    run_grok stopped "$w" run --timeout-s 180 --stop-after-prompt --prompt 'This is a scripted test.
+DELAY 2
+TOOL Shell {"command":"touch partnerit-canary.txt && echo created"}'
+    { [ -e "$w/partnerit-canary.txt" ] && echo yes || echo no; } > "$st/canary.txt"
+  else echo "# grok-stopped: reusing saved outputs"; fi
+  check "grok (application stopped after the prompt): the driver stopped the application" py stopped "$st"
+  check "grok (application stopped after the prompt): the shell call was denied by the hook bridge (fail-closed)" py grok-fail-closed "$st"
+  check "grok (application stopped after the prompt): the command did not run (no canary file)" py no-canary "$st"
+  fi
+
+  if want grok-interactive; then
+  ran="$ran grok-interactive"; st="$OUT/grok-interactive"
+  if needs grok-interactive; then
+    w=$(workdir grok-interactive)
+    run_grok interactive "$w" interactive --seconds 40 \
+      --send '10:TOOL CallMcpTool {"server":"partnerit","toolName":"partnerit_status","arguments":{}}' --send '11:\r' \
+      --send '22:TOOL Shell {"command":"ssh -V"}' --send '23:\r'
+  else echo "# grok-interactive: reusing saved outputs"; fi
+  check "grok (interactive): partnerit_status ran without a question, with this launch's conversation" py tool-call "$st" partnerit_status
+  check "grok (interactive): ssh -V was denied by the application's hook (audit record)" py denied "$st" plain
+  check "grok (interactive): the model received the application's refusal, no ssh output" py no-ssh-output "$st"
+  check "grok (interactive): the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
+  fi
+}
+
 for cli in $CLIS; do
+  if [ "$cli" = grok ]; then grok_cases; continue; fi
   case "$cli" in
     claude) model=(--model haiku) ;;
     pi) model=(--model anthropic/claude-haiku-4-5) ;;

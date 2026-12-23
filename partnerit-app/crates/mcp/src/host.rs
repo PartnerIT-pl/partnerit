@@ -975,7 +975,7 @@ mod tests {
             }
         }
         const VALUE: &str = "fake-not-secret-hook-3";
-        for cli in [CliKind::Claude, CliKind::Copilot, CliKind::Codex, CliKind::OpenCode, CliKind::Pi] {
+        for cli in [CliKind::Claude, CliKind::Copilot, CliKind::Codex, CliKind::OpenCode, CliKind::Pi, CliKind::Grok] {
             let dir = tempfile::tempdir().unwrap();
             let host = host(dir.path());
             let sink = Arc::new(Sink::default());
@@ -988,6 +988,7 @@ mod tests {
                     CliKind::Copilot => json!({"toolName": "bash", "toolArgs": {"command": command}}),
                     CliKind::OpenCode => json!({"tool_name": "shell", "tool_input": {"command": command}}),
                     CliKind::Pi => json!({"tool_name": "bash", "tool_input": {"command": command}}),
+                    CliKind::Grok => json!({"tool_name": "run_terminal_command", "tool_input": {"command": command}}),
                     _ => json!({"tool_name": "Bash", "tool_input": {"command": command}}),
                 };
                 let d = host.handle_hook(launch.hook_key(), cli, "PreToolUse", p.to_string().as_bytes());
@@ -1052,6 +1053,7 @@ mod tests {
             (CliKind::Codex, "PreToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "X"}, "cwd": "/srv/fake"})),
             (CliKind::OpenCode, "PreToolUse", json!({"tool_name": "shell", "tool_input": {"command": "X"}, "cwd": "/srv/fake"})),
             (CliKind::Pi, "PreToolUse", json!({"tool_name": "bash", "tool_input": {"command": "X"}, "cwd": "/srv/fake"})),
+            (CliKind::Grok, "PreToolUse", json!({"tool_name": "run_terminal_command", "tool_input": {"command": "X"}, "cwd": "/srv/fake"})),
         ] {
             let conv = ConversationId::native(&format!("conv-clusters-{}", cli.as_str())).unwrap();
             let secrets = host.register_launch(&conv, cli).unwrap();
@@ -1072,7 +1074,7 @@ mod tests {
             panel.decide(&held.id, partnerit_approvals::PanelDecision::Cancel).unwrap();
         }
         let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
-        assert_eq!(log.matches("\"cluster_check\":\"no_context\"").count(), 5);
+        assert_eq!(log.matches("\"cluster_check\":\"no_context\"").count(), 6);
     }
 
     /// Job-mltw: a pending result (held, still running, waiting for the user) is not an error for the model, and the

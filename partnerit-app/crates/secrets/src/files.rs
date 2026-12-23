@@ -113,6 +113,11 @@ pub fn credential_file(path: &str) -> Option<CredentialFile> {
     if name == "auth.json" && (parent == ".codex" || parent == "codex-home") {
         return Some(TOKEN_FILE);
     }
+    // Grok Build's credential files (job-zbln), in the user's `~/.grok` and in the `grok-home` a PartnerIT launch makes, where
+    // they are links to the user's files. A `GROK_HOME` elsewhere is not recognised by its path.
+    if matches!(name, "auth.json" | "mcp_credentials.json" | "auth-xai-subscription-token.json") && (parent == ".grok" || parent == "grok-home") {
+        return Some(TOKEN_FILE);
+    }
     // OpenCode's credential files (job-oltp) in its data directory (`~/.local/share/opencode`): `auth.json` of the
     // versions before 2.5 and `mcp-auth.json`. OpenCode 2.5 keeps its logins in `opencode.db`, next to the sessions,
     // which is not listed (a read of it is a read of the sessions as well).
@@ -208,6 +213,9 @@ mod tests {
             ("/run/user/1000/partnerit/launch-x/pi-agent/auth.json", "file.credential.token-file"),
             ("/home/u/.codex/auth.json", "file.credential.token-file"),
             ("/run/user/1000/partnerit/launch-x/codex-home/auth.json", "file.credential.token-file"),
+            ("~/.grok/auth.json", "file.credential.token-file"),
+            ("/home/u/.grok/mcp_credentials.json", "file.credential.token-file"),
+            ("/run/user/1000/partnerit/launch-x/grok-home/auth-xai-subscription-token.json", "file.credential.token-file"),
             ("~/.local/share/opencode/auth.json", "file.credential.token-file"),
             ("/home/u/.local/share/opencode/mcp-auth.json", "file.credential.token-file"),
         ] {
@@ -227,6 +235,7 @@ mod tests {
             "/home/u/.pi/agent/settings.json",
             "/srv/app/auth.json",
             "/home/u/.codex/config.toml",
+            "/home/u/.grok/config.toml",
             "/home/u/.local/share/opencode/opencode.db",
             "",
         ] {

@@ -23,6 +23,7 @@
 pub mod approvals;
 pub mod bridge;
 pub mod clusters;
+mod grok;
 pub mod hooks;
 pub mod host;
 pub mod images;

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Per-launch directory, command line and environment for the agent CLIs (Claude Code, Copilot CLI, Codex CLI, OpenCode, Pi)"
+description = "Per-launch directory, command line and environment for the agent CLIs (Claude Code, Copilot CLI, Codex CLI, OpenCode, Pi, Grok Build)"
 
 [features]
 # Only for the headless test driver: keeping a launch directory after the launch ends. The window crate must not

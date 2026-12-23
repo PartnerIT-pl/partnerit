@@ -87,7 +87,7 @@ pub enum SecretRoute {
     Command,
     /// The agent's own tools, CLI not known. Written before work package 6.2; still read. New records name the CLI
     /// ([`SecretRoute::ClaudeCodeTool`], [`SecretRoute::CopilotTool`], and since job-oltp `codex_tool`, `opencode_tool` and
-    /// `pi_tool`), because they are handled differently
+    /// `pi_tool`, since job-zbln `grok_tool`), because they are handled differently
     /// (Claude Code's results are replaced through the hook, Copilot CLI's only where the hook spike verified it).
     AgentTool,
     /// A tool of Claude Code itself (`Read`, `Bash`, ...).
@@ -102,6 +102,8 @@ pub enum SecretRoute {
     OpenCodeTool,
     /// A tool of Pi itself (`read`, `bash`, ...).
     PiTool,
+    /// A tool of Grok Build itself (`read_file`, `run_terminal_command`, ...).
+    GrokTool,
     /// User prompt.
     UserPrompt,
     /// Free text that was about to be written to this log.

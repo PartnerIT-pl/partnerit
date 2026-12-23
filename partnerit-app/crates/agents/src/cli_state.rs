@@ -4,7 +4,7 @@
 //! launch of a CLI that is not logged in is refused with that reason instead of starting a CLI that would stop at its
 //! own login prompt. Every state is read without a model call and without reading the content of a credential:
 //!
-//! - **Installed**: the first executable called `claude`, `copilot` or `codex` in the `PATH` the launch gets (the core's own
+//! - **Installed**: the first executable called like the CLI ([`command_name`]) in the `PATH` the launch gets (the core's own
 //!   search path: the account's `~/.local/bin` first, then the system's directories). When it is not there, the usual
 //!   install places outside that path are looked at only to say where the CLI was found ([`CliState::outside_path`]):
 //!   a launch never uses a program outside the search path, because its interpreter and helpers are looked up on the
@@ -33,6 +33,8 @@
 //! - **OpenCode**: its own status command, `opencode auth list --standalone --format json` ([`opencode_auth_answer`]):
 //!   only the connection types are kept, never a label or an id. OpenCode also runs without any connection (free
 //!   models), which is reported as not logged in with the detail [`OPENCODE_FREE_ONLY`].
+//! - **Grok Build** (2.0.25): a key variable ([`GROK_KEY_VARS`]), else the first line of `grok models`, then `grok whoami` (see `grok_login`).
+//!   Without a network the first takes about 6 s.
 
 use partnerit_mcp::CliKind;
 use serde_json::Value;
@@ -152,7 +154,7 @@ pub const OPENCODE_KEY_VARS: &[&str] = &[
 /// The provider settings that go with those credentials and that the providers need to work (Pi's
 /// `docs/providers.md`, the models.dev entries of OpenCode's built-in providers): regions, projects, accounts,
 /// resource names and the AWS session parts. They are not secrets and are not counted as a login; the agent's
-/// terminal gets them with [`PI_KEY_VARS`] and [`OPENCODE_KEY_VARS`] (see [`PROVIDER_ENV`]).
+/// terminal gets them with [`PI_KEY_VARS`] and [`OPENCODE_KEY_VARS`] (see [`provider_env`]).
 pub const PROVIDER_SETTINGS: &[&str] = &[
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
@@ -175,11 +177,11 @@ pub const PROVIDER_SETTINGS: &[&str] = &[
     "SNOWFLAKE_ACCOUNT",
 ];
 
-/// Every provider variable the agent's terminal gets from the core's environment: Pi's and OpenCode's credentials,
-/// then their settings. Passed to the process only, never written to a file, the audit or a log.
+/// Every provider variable the agent's terminal gets from the core's environment: Pi's, OpenCode's and Grok Build's
+/// credentials, then their settings. Passed to the process only, never written to a file, the audit or a log.
 pub fn provider_env() -> impl Iterator<Item = &'static str> {
     let mut seen = std::collections::BTreeSet::new();
-    PI_KEY_VARS.iter().chain(OPENCODE_KEY_VARS).chain(PROVIDER_SETTINGS).copied().filter(move |k| seen.insert(*k))
+    PI_KEY_VARS.iter().chain(OPENCODE_KEY_VARS).chain(GROK_KEY_VARS).chain(PROVIDER_SETTINGS).copied().filter(move |k| seen.insert(*k))
 }
 
 /// The first of `vars` that is set and not blank in `env`, as a login: its name is the method.
@@ -221,8 +223,8 @@ pub struct CliState {
     /// How the CLI is logged in: Claude Code's `authMethod` (`claude.ai`, `api_key`, …), or for Copilot CLI the
     /// name of the token variable or `stored_login`. Never a credential.
     pub method: Option<String>,
-    /// Why the state is [`Login::Unknown`], or for an OpenCode without a connection [`OPENCODE_FREE_ONLY`] (English, no
-    /// secret).
+    /// Why the state is [`Login::Unknown`], for an OpenCode without a connection [`OPENCODE_FREE_ONLY`], or for a missing
+    /// Grok Build [`CURSOR_AGENT_ONLY`] (English, no secret).
     pub detail: Option<String>,
 }
 
@@ -246,6 +248,8 @@ pub fn login_command(cli: CliKind) -> &'static str {
         CliKind::Codex => "codex login --device-auth",
         CliKind::OpenCode => "opencode auth login",
         CliKind::Pi => "pi auth login",
+        // As for Codex CLI: needs no browser on the core's computer.
+        CliKind::Grok => "grok login --device-auth",
     }
 }
 
@@ -294,7 +298,7 @@ fn is_executable(p: &Path) -> bool {
 /// native installer's versions, `~/bin`, Homebrew and snap.
 #[cfg(not(windows))]
 pub fn places_outside_path(home: &Path) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = [".npm-global/bin", ".local/share/pnpm", ".bun/bin", ".volta/bin", ".claude/local", "bin"]
+    let mut dirs: Vec<PathBuf> = [".npm-global/bin", ".local/share/pnpm", ".bun/bin", ".volta/bin", ".claude/local", ".grok/bin", "bin"]
         .iter()
         .map(|d| home.join(d))
         .collect();
@@ -333,6 +337,8 @@ pub fn windows_places(home: &Path, appdata: Option<PathBuf>, localappdata: Optio
         local.join("Microsoft").join("WinGet").join("Links"),
         local.join("Programs").join("OpenAI").join("Codex").join("bin"),
         home.join(".pi").join("agent").join("bin"),
+        // Grok Build's installer (`x.ai/cli/unified/install.ps1`).
+        home.join(".grok").join("bin"),
         home.join("scoop").join("shims"),
         local.join("pnpm"),
         home.join(".bun").join("bin"),
@@ -357,7 +363,7 @@ pub fn find_outside_path(cli: CliKind, home: &Path) -> Option<PathBuf> {
     let joined = std::env::join_paths(places_outside_path(home)).ok()?;
     find_program(name, Some(&joined)).or_else(|| match cli {
         CliKind::Claude => claude_native_version(home),
-        CliKind::Copilot | CliKind::Codex | CliKind::Pi => None,
+        CliKind::Copilot | CliKind::Codex | CliKind::Pi | CliKind::Grok => None,
         // OpenCode's curl installer puts it in `~/.opencode/bin`; mise's shims are another usual place.
         CliKind::OpenCode => {
             let joined = std::env::join_paths([home.join(".opencode/bin"), home.join(".local/share/mise/shims")]).ok()?;
@@ -379,7 +385,7 @@ pub fn cli_state(cli: CliKind, env: &BTreeMap<String, String>) -> CliState {
             outside_path: home.as_deref().and_then(|h| find_outside_path(cli, h)),
             login: None,
             method: None,
-            detail: None,
+            detail: (cli == CliKind::Grok && old_cursor_cli(env, home.as_deref())).then(|| CURSOR_AGENT_ONLY.to_string()),
         };
     };
     let (login, method, detail) = match cli {
@@ -388,6 +394,7 @@ pub fn cli_state(cli: CliKind, env: &BTreeMap<String, String>) -> CliState {
         CliKind::Codex => codex_login(&program, env, home.as_deref()),
         CliKind::OpenCode => opencode_login(&program, env, home.as_deref()),
         CliKind::Pi => pi_login(&program, env, home.as_deref()),
+        CliKind::Grok => grok_login(&program, env, home.as_deref()),
     };
     CliState { cli, program: Some(program), outside_path: None, login: Some(login), method, detail }
 }
@@ -409,7 +416,7 @@ fn claude_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Pa
     if let Some(h) = home.filter(|h| h.is_dir()) {
         cmd.current_dir(h);
     }
-    let out = match run_bounded(cmd, STATUS_WAIT) {
+    let out = match run_bounded(cmd, STATUS_WAIT, ANSWER_MAX) {
         Ok(o) => o.stdout,
         Err(e) => return unknown(format!("`claude auth status` could not be run: {e}")),
     };
@@ -428,7 +435,7 @@ fn codex_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Pat
     if let Some(h) = home.filter(|h| h.is_dir()) {
         cmd.current_dir(h);
     }
-    let out = match run_bounded(cmd, STATUS_WAIT) {
+    let out = match run_bounded(cmd, STATUS_WAIT, ANSWER_MAX) {
         Ok(o) => o,
         Err(e) => return unknown(format!("`codex login status` could not be run: {e}")),
     };
@@ -515,7 +522,7 @@ fn pi_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Path>)
         return pi_list_models_login(cmd, &dir);
     };
     cmd.args(["auth", "check", "--provider", &provider, "--json", "--no-refresh"]);
-    match run_bounded(cmd, STATUS_WAIT) {
+    match run_bounded(cmd, STATUS_WAIT, ANSWER_MAX) {
         Ok(out) => pi_check_answer(&out.stdout),
         Err(e) => unknown(format!("`pi auth check` could not be run: {e}")),
     }
@@ -569,7 +576,7 @@ fn pi_list_models_login(mut cmd: Command, user_dir: &Path) -> LoginRead {
         }
     }
     cmd.env("PI_OFFLINE", "1").env_remove("PI_CODING_AGENT_DIR").arg("--list-models").arg("--agent-dir").arg(&scratch);
-    let out = run_bounded(cmd, STATUS_WAIT);
+    let out = run_bounded(cmd, STATUS_WAIT, ANSWER_MAX);
     // Removes the links, not what they point to.
     let _ = std::fs::remove_dir_all(&scratch);
     match out {
@@ -583,7 +590,7 @@ fn scratch_dir() -> std::io::Result<PathBuf> {
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-    let p = std::env::temp_dir().join(format!("partnerit-pi-state-{}-{nanos:x}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let p = std::env::temp_dir().join(format!("partnerit-cli-state-{}-{nanos:x}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     crate::create_private(&p)?;
     Ok(p)
 }
@@ -638,6 +645,91 @@ pub fn copilot_config_has_login(config: &[u8]) -> Option<bool> {
     Some(users || last)
 }
 
+/// The variables with which Grok Build is logged in without its `auth.json` (grok 2.0.25).
+pub const GROK_KEY_VARS: &[&str] = &["XAI_API_KEY", "GROK_CODE_XAI_API_KEY", "CURSOR_API_KEY"];
+
+/// The detail of a missing Grok Build when the older Cursor CLI (`cursor-agent`) is installed: that program is not supported,
+/// and this is how it becomes `grok`.
+pub const CURSOR_AGENT_ONLY: &str = "only the older Cursor CLI (cursor-agent) is installed; `cursor-agent update --channel grok` replaces it with grok";
+
+fn old_cursor_cli(env: &BTreeMap<String, String>, home: Option<&Path>) -> bool {
+    let local = home.and_then(|h| std::env::join_paths([h.join(".local/bin")]).ok());
+    find_program("cursor-agent", env.get("PATH").map(OsStr::new)).or_else(|| find_program("cursor-agent", local.as_deref())).is_some()
+}
+
+/// Grok Build: a key variable, else the first line of its own `models` command, which says how the next model call would
+/// be paid for and makes none. It runs in a scratch home with a copy of the user's `config.toml` (a model with its own key is
+/// a login too) and `GROK_AUTH_PATH` naming the user's `auth.json`, so nothing is written to the user's home but a login grok
+/// renews. Where that says "not authenticated", `grok whoami` is asked as well: it knows a Cursor account.
+fn grok_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Path>) -> LoginRead {
+    if let Some(l) = key_var_login(GROK_KEY_VARS, env) {
+        return l;
+    }
+    let unknown = |d: String| (Login::Unknown, None, Some(d));
+    let user_home = match (env.get("GROK_HOME").filter(|h| !h.is_empty()), home) {
+        (Some(h), _) => PathBuf::from(h),
+        (None, Some(h)) => h.join(".grok"),
+        (None, None) => return unknown("the core's account has no home directory".into()),
+    };
+    let scratch = match scratch_dir() {
+        Ok(s) => s,
+        Err(e) => return unknown(format!("a scratch directory for `grok models` could not be made: {e}")),
+    };
+    if let Ok(config) = std::fs::read(user_home.join("config.toml")) {
+        let _ = crate::write_private(&scratch.join("config.toml"), &config);
+    }
+    let run = |args: &[&str]| {
+        let mut cmd = crate::launcher::command(program);
+        cmd.args(args)
+            .env_clear()
+            .envs(env)
+            .env("GROK_HOME", &scratch)
+            .env("GROK_AUTH_PATH", user_home.join("auth.json"))
+            .env("GROK_DISABLE_AUTOUPDATER", "1")
+            .env("GROK_SHARED_DAEMON", "0")
+            .current_dir(&scratch)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        run_bounded(cmd, STATUS_WAIT, ANSWER_MAX)
+    };
+    let read = match run(&["models"]) {
+        Ok(o) => grok_models_answer(&o.stdout),
+        Err(e) => unknown(format!("`grok models` could not be run: {e}")),
+    };
+    let read = if read.0 == Login::NotLoggedIn {
+        let account = run(&["whoami", "--format", "json"]).ok().and_then(|o| serde_json::from_str::<Value>(o.stdout.trim()).ok());
+        match account.and_then(|v| v.get("isAuthenticated").and_then(Value::as_bool)) {
+            Some(true) => (Login::LoggedIn, Some("account".into()), None),
+            _ => read,
+        }
+    } else {
+        read
+    };
+    let _ = std::fs::remove_dir_all(&scratch);
+    read
+}
+
+/// Reads the first lines of `grok models` (grok 2.0.25). Only the method is kept: `grok.com`, the key variable's name, or
+/// `custom_model` for a model with a key of its own.
+pub fn grok_models_answer(out: &str) -> LoginRead {
+    for l in out.lines().map(str::trim) {
+        if let Some(by) = l.strip_prefix("You are logged in with ") {
+            return (Login::LoggedIn, sanitised_method(by.trim_end_matches('.')), None);
+        }
+        if let Some(var) = l.strip_prefix("You are using ") {
+            return (Login::LoggedIn, sanitised_method(var.trim_end_matches('.')), None);
+        }
+        if l.starts_with("Model ") && l.ends_with("is using its own API key.") {
+            return (Login::LoggedIn, Some("custom_model".into()), None);
+        }
+        if l.starts_with("You are not authenticated") {
+            return (Login::NotLoggedIn, None, None);
+        }
+    }
+    (Login::Unknown, None, Some("`grok models` gave an answer of an unknown shape".into()))
+}
+
 /// The detail of an OpenCode that has no connection: it still runs on OpenCode's free models (spike job-oltp.1,
 /// finding 6), so "not logged in" does not stop it at a login prompt the way it stops the other CLIs.
 pub const OPENCODE_FREE_ONLY: &str = "free models only";
@@ -670,7 +762,7 @@ fn opencode_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&
     if let Some(h) = home.filter(|h| h.is_dir()) {
         cmd.current_dir(h);
     }
-    let out = run_bounded(cmd, STATUS_WAIT);
+    let out = run_bounded(cmd, STATUS_WAIT, ANSWER_MAX);
     let _ = std::fs::remove_dir_all(&tmp);
     match out {
         Ok(o) => opencode_auth_answer(&o.stdout),
@@ -723,28 +815,31 @@ pub fn opencode_auth_answer(out: &str) -> LoginRead {
     }
 }
 
+/// Most of a status command's answer that is read.
+const ANSWER_MAX: u64 = 64 * 1024;
+
 /// What a bounded command wrote and how it ended.
-struct Bounded {
+pub(crate) struct Bounded {
     code: Option<i32>,
-    stdout: String,
+    pub(crate) stdout: String,
     /// Empty unless the command's standard error was piped.
     stderr: String,
 }
 
-/// Reads at most 64 KiB of `r` in a thread, so a long answer cannot block the child on a full pipe.
-fn read_capped<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<String> {
+/// Reads at most `max` bytes of `r` in a thread, so a long answer cannot block the child on a full pipe.
+fn read_capped<R: Read + Send + 'static>(r: Option<R>, max: u64) -> std::thread::JoinHandle<String> {
     std::thread::spawn(move || {
         let mut out = String::new();
         if let Some(mut o) = r {
-            let _ = o.by_ref().take(64 * 1024).read_to_string(&mut out);
+            let _ = o.by_ref().take(max).read_to_string(&mut out);
         }
         out
     })
 }
 
-/// Runs `cmd` (its standard output and, when piped, standard error captured) and returns at most 64 KiB of each and
+/// Runs `cmd` (its standard output and, when piped, standard error captured) and returns at most `max` bytes of each and
 /// the exit code, waiting at most `wait`.
-fn run_bounded(mut cmd: Command, wait: Duration) -> std::io::Result<Bounded> {
+pub(crate) fn run_bounded(mut cmd: Command, wait: Duration, max: u64) -> std::io::Result<Bounded> {
     // "Text file busy": a program written a moment ago can still be open for writing in a process another thread is
     // just forking (seen with the fake CLIs of this crate's parallel tests); the moment passes, so try again briefly.
     let mut attempt = 0;
@@ -761,8 +856,8 @@ fn run_bounded(mut cmd: Command, wait: Duration) -> std::io::Result<Bounded> {
     // also a program the CLI left behind, before the output is collected.
     #[cfg(windows)]
     let job = crate::win::KillOnDrop::contain(&child).ok();
-    let stdout = read_capped(child.stdout.take());
-    let stderr = read_capped(child.stderr.take());
+    let stdout = read_capped(child.stdout.take(), max);
+    let stderr = read_capped(child.stderr.take(), max);
     let started = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait()? {
@@ -1024,6 +1119,62 @@ else exit 9; fi"#,
         let mut v: Vec<String> = std::fs::read_dir(dir).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
         v.sort();
         v
+    }
+
+    /// Grok Build (job-zbln): asked in a scratch home with the user's `config.toml` and the path of their login, then the
+    /// scratch home is gone and the user's own has nothing new. The answers are those of grok 2.0.25.
+    #[test]
+    #[cfg(unix)]
+    fn grok_is_asked_without_touching_the_users_home() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let bin = home.join(".local/bin");
+        script(
+            &bin,
+            "grok",
+            r#"echo "$GROK_HOME" > "$HOME/seen"; [ "$GROK_HOME" != "$HOME/.grok" ] && [ "$GROK_DISABLE_AUTOUPDATER" = 1 ] || exit 9
+case "$1" in
+models) if [ -e "$GROK_AUTH_PATH" ]; then echo "You are logged in with grok.com."
+  elif grep -q api_key "$GROK_HOME/config.toml" 2>/dev/null; then echo "Model 'standin' is using its own API key."
+  else echo "You are not authenticated."; fi;;
+whoami) [ -e "$HOME/cursor-account" ] && echo '{"status":"ok","isAuthenticated":true,"email":"fake@example.org"}' || echo '{"isAuthenticated":false}';;
+esac"#,
+        );
+        let user = home.join(".grok");
+        std::fs::create_dir_all(&user).unwrap();
+        let mut env = env_of(&home, &bin);
+        let read = |env: &BTreeMap<String, String>| {
+            let s = cli_state(CliKind::Grok, env);
+            assert!(!format!("{s:?}").contains("fake"), "{s:?}");
+            (s.login.unwrap(), s.method)
+        };
+        assert_eq!(read(&env), (Login::NotLoggedIn, None));
+        std::fs::write(home.join("cursor-account"), "").unwrap();
+        assert_eq!(read(&env), (Login::LoggedIn, Some("account".into())));
+        std::fs::remove_file(home.join("cursor-account")).unwrap();
+        std::fs::write(user.join("config.toml"), "[model.standin]\napi_key = \"fake-key-not-real\"\n").unwrap();
+        assert_eq!(read(&env), (Login::LoggedIn, Some("custom_model".into())));
+        std::fs::write(user.join("auth.json"), "{}").unwrap();
+        assert_eq!(read(&env), (Login::LoggedIn, Some("grok.com".into())));
+        assert_eq!(names_in(&user), ["auth.json", "config.toml"]);
+        assert!(!Path::new(std::fs::read_to_string(home.join("seen")).unwrap().trim()).exists(), "the scratch home is removed");
+        env.insert("CURSOR_API_KEY".into(), "fake-key-not-real".into());
+        assert_eq!(read(&env), (Login::LoggedIn, Some("CURSOR_API_KEY".into())));
+        assert_eq!(grok_models_answer("You are using XAI_API_KEY.\n\nmodels").1.as_deref(), Some("XAI_API_KEY"));
+        assert_eq!(grok_models_answer("Not a known answer").0, Login::Unknown);
+    }
+
+    /// Only the older Cursor CLI is installed: said with the missing program.
+    #[test]
+    #[cfg(unix)]
+    fn the_older_cursor_cli_alone_is_named() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().join("home");
+        let bin = home.join(".local/bin");
+        script(&bin, "cursor-agent", "exit 0");
+        let s = cli_state(CliKind::Grok, &env_of(&home, &bin));
+        assert_eq!((s.program, s.detail.as_deref()), (None, Some(CURSOR_AGENT_ONLY)));
+        assert_eq!(cli_state(CliKind::Pi, &env_of(&home, &bin)).detail, None);
     }
 
     #[test]
@@ -1305,7 +1456,7 @@ esac"#,
         let mut cmd = Command::new(program);
         cmd.args(["login", "status"]).stdout(Stdio::piped()).stderr(Stdio::piped());
         let started = Instant::now();
-        let e = run_bounded(cmd, Duration::from_millis(200)).err().expect("timeout");
+        let e = run_bounded(cmd, Duration::from_millis(200), ANSWER_MAX).err().expect("timeout");
         assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(5));
         // `cli_state` maps the error to Unknown (the wait there is STATUS_WAIT).

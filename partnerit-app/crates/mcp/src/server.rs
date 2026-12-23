@@ -57,8 +57,9 @@ pub const MAX_HOOK_EVENT: usize = 4 * 1024 * 1024;
 /// (job-5d5.6). 4: the CLI kinds of job-oltp, one bump for all three: `codex` (`--cli codex` and its preamble value,
 /// work package C1), `opencode` (its output format: an explicit `allow` line, `deny`, `block`, `replace` with
 /// `decision` keys) and `pi` (`deny`, `block`, `replace` with `decision` keys, nothing for an allow); an older bridge
-/// rejects the new `--cli` values, which a launch would only show as every call refused. The bridge is a module of this crate ([`crate::bridge::hook`]) and prints this very constant.
-pub const HOOK_PROTOCOL: u32 = 4;
+/// rejects the new `--cli` values, which a launch would only show as every call refused. 5: the CLI kind `grok` (job-zbln: Claude Code's forms, with a replaced output as text), for the same
+/// reason. The bridge is a module of this crate ([`crate::bridge::hook`]) and prints this very constant.
+pub const HOOK_PROTOCOL: u32 = 5;
 /// Time a peer has to send its preamble and hook event.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Name of the socket file in the socket directory.

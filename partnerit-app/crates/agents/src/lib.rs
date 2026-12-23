@@ -47,8 +47,12 @@
 //!   with `-e` registers the application's MCP server and runs the hook bridge (`--cli pi`); an agent directory and a
 //!   session directory of the launch, `--no-approve`, and links to the user's credential files; see [`pi`].
 //!
-//! The user's configuration directories are only read; nothing is written under `~/.claude`, `~/.copilot`, `~/.codex`,
-//! `~/.pi`, `~/.agents` or `~/.config`. The directory is removed when the [`PreparedLaunch`] is dropped.
+//! - **Grok Build** (`grok`, checked with 2.0.25): an application-owned `GROK_HOME` with a generated `config.toml` (the MCP server, hooks that
+//!   fail closed, deny rules), the instructions as a rule file, the user's login named by `GROK_AUTH_PATH`, and a check with
+//!   `grok inspect` that its hooks will run; see [`grok`].
+//!
+//! The user's configuration directories are only read (a CLI renews its login in its own file there); nothing is written under `~/.claude`, `~/.copilot`, `~/.codex`,
+//! `~/.pi`, `~/.grok`, `~/.agents` or `~/.config`. The directory is removed when the [`PreparedLaunch`] is dropped.
 //!
 //! Whether each CLI is installed and logged in under the core's account is read by [`cli_state`]; a launch of a CLI
 //! that is not logged in is refused before anything is prepared.
@@ -62,6 +66,7 @@
 
 pub mod cli_state;
 pub mod codex;
+pub mod grok;
 pub mod launcher;
 pub mod opencode;
 pub mod pi;
@@ -170,9 +175,11 @@ const COPILOT_DISABLED_BUILTINS: &[&str] = &["computer-use"];
 /// application may itself run inside one during development), and those of an enclosing terminal multiplexer (tmux,
 /// GNU screen, Zellij), so that an agent started from a terminal inside one (the test driver, a development run)
 /// cannot reach that multiplexer's session through them (owner's decision, 2026-12-11, job-d2o). (The variables of
-/// the terminal core the application bundled before were stripped here too; `partnerit-core` exports none.)
+/// the terminal core the application bundled before were stripped here too; `partnerit-core` exports none.) `GROK_` and
+/// `CURSOR_` are those of an enclosing Grok Build session and grok's settings, some of which turn its hooks or its folder
+/// trust off (`GROK_CONFIG`, `GROK_FOLDER_TRUST`; job-zbln).
 const STRIP_PREFIXES: &[&str] =
-    &["CLAUDE_CODE_", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "AI_AGENT", "TMUX", "ZELLIJ"];
+    &["CLAUDE_CODE_", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "AI_AGENT", "TMUX", "ZELLIJ", "GROK_", "CURSOR_"];
 /// Variables stripped by their whole name (GNU screen's session name; a prefix would also catch unrelated names). And
 /// those of an enclosing Codex CLI session (work package C1, design agent-clis-codex.md): its thread and its sandbox
 /// markers. By name, because a `CODEX_` prefix would also strip the credentials `CODEX_API_KEY` and
@@ -194,7 +201,7 @@ const STRIP_NAMES: &[&str] = &[
     "PI_CODING_AGENT_SESSION_DIR",
 ];
 /// Credentials that stay even though they match a prefix above.
-const KEEP: &[&str] = &["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"];
+const KEEP: &[&str] = &["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "GROK_CODE_XAI_API_KEY", "CURSOR_API_KEY"];
 
 /// How the CLI runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -773,8 +780,9 @@ fn mcp_config(cli: CliKind, bridges: &Bridges, token_file: &Path) -> Value {
     let args = json!([MCP_SUBCOMMAND, "--socket", bridges.socket, "--token-file", token_file]);
     let server = match cli {
         // Codex reads its servers from the launch's own `config.toml`; this file only records the same server. Pi does not
-        // read this file (its extension registers the server); the Claude form is written for it.
-        CliKind::Claude | CliKind::Codex | CliKind::Pi => json!({"type": "stdio", "command": bridges.program, "args": args}),
+        // read this file (its extension registers the server); the Claude form is written for it. Grok Build has it in its
+        // `config.toml`, as Codex.
+        CliKind::Claude | CliKind::Codex | CliKind::Pi | CliKind::Grok => json!({"type": "stdio", "command": bridges.program, "args": args}),
         // Without `timeout` (milliseconds) Copilot ends a tool call after 180 s (its changelog; 1.0.127), sooner than the
         // person has to answer the question of a connect outside the workspace (300 s, after a login that also waits).
         CliKind::Copilot => json!({"type": "local", "command": bridges.program, "args": args, "tools": ["*"], "timeout": codex::MCP_TOOL_TIMEOUT_S * 1000}),
@@ -1201,6 +1209,11 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
         // Pi (job-oltp.1): its module builds the whole command line, the print prompt after `req.extra_args`.
         CliKind::Pi => {
             launch.args = pi::prepare(&mut launch, req, &dir, &token_file, &key_file, print.as_deref())?;
+            return Ok(launch);
+        }
+        // Grok Build (job-zbln): the same.
+        CliKind::Grok => {
+            launch.args = grok::prepare(&mut launch, req, &dir, &token_file, &key_file, print.as_deref())?;
             return Ok(launch);
         }
         CliKind::Copilot => {

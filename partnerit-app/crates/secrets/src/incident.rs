@@ -21,7 +21,7 @@ use crate::evidence::{Excerpt, Missing, Subject};
 /// The five paths of the plan's table "Secret leak control".
 ///
 /// Converts to the audit type with [`From`]; since work package 6.2 the audit type names the CLI too
-/// (`claude_code_tool`, `copilot_tool`, `codex_tool`, `opencode_tool`, `pi_tool`; `agent_tool` stays readable for older
+/// (`claude_code_tool`, `copilot_tool`, `codex_tool`, `opencode_tool`, `pi_tool`, `grok_tool`; `agent_tool` stays readable for older
 /// records).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -46,6 +46,9 @@ pub enum Route {
     /// A tool of Pi itself (`read`, `bash`, ...; read refused, or result replaced through the generated extension's
     /// `tool_result` handler).
     PiTool,
+    /// A tool of Grok Build itself (`read_file`, `run_terminal_command`, ...; read refused, or result replaced through the
+    /// post-tool hook).
+    GrokTool,
     /// The user's prompt.
     UserPrompt,
 }
@@ -60,6 +63,7 @@ impl From<Route> for SecretRoute {
             Route::CodexTool => SecretRoute::CodexTool,
             Route::OpenCodeTool => SecretRoute::OpenCodeTool,
             Route::PiTool => SecretRoute::PiTool,
+            Route::GrokTool => SecretRoute::GrokTool,
             Route::UserPrompt => SecretRoute::UserPrompt,
         }
     }
@@ -342,6 +346,7 @@ mod route_names {
             (Route::CodexTool, "codex_tool"),
             (Route::OpenCodeTool, "opencode_tool"),
             (Route::PiTool, "pi_tool"),
+            (Route::GrokTool, "grok_tool"),
         ] {
             assert_eq!(serde_json::to_value(route).unwrap(), name);
             assert_eq!(serde_json::to_value(SecretRoute::from(route)).unwrap(), name);

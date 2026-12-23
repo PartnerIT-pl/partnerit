@@ -1,5 +1,5 @@
 //! Secret leak control on the agents' own routes (plan, "Secret leak control"; work package 6.2): the hook events of
-//! Claude Code, Copilot CLI, Codex CLI, OpenCode and Pi, with the detector of `partnerit-secrets`. OpenCode (job-oltp)
+//! Claude Code, Copilot CLI, Codex CLI, OpenCode, Pi and Grok Build, with the detector of `partnerit-secrets`. OpenCode (job-oltp)
 //! is handled like Claude Code: a credential-file read (`read`, `grep`, `shell`) is denied, every tool result with a hit
 //! is replaced (its guard plugin replaces the whole result, so `reached.model` is `no` for every tool), and a prompt
 //! with a secret is blocked.
@@ -11,6 +11,9 @@
 //! | post-tool failure | detected only | detected only | (Codex has no such event) | not sent (the extension sends error results as post-tool) |
 //! | prompt | blocked with a request to rephrase | detected only (the plan: Copilot's command hooks cannot change prompts by their documentation) | blocked, as Claude Code (design `agent-clis-codex.md` E6) | blocked (the extension answers `input` with `handled`) |
 //!
+//! Grok Build (job-zbln) is handled like Claude Code, except that its results are first made plain text ([`crate::grok`]) and
+//! are replaced by a text, which reaches the model for every tool. The error text of a failed call cannot be replaced.
+//!
 //! `reached.model` says what the record can stand behind: `no` only where the replacement is a shape the spike
 //! verified (Claude Code `Read` and MCP tools, Copilot CLI `view` and MCP tools, Codex CLI `Bash` and MCP tools, Pi
 //! every tool: its `tool_result` handler replaces the content of any tool, and the Pi spike saw it for `bash` and an
@@ -19,7 +22,7 @@
 //!
 //! A secret on the line of a shell command (pre-tool, every CLI) does not deny it (owner's decision, 2026-12-17): the command
 //! runs, is held or is denied as it would be without the secret, and one incident says which ([`SecretHooks::command`]).
-//! Claude Code and Codex CLI also give the model a note; Copilot CLI, OpenCode and Pi have no channel for a note beside
+//! Claude Code, Codex CLI and Grok Build also give the model a note; Copilot CLI, OpenCode and Pi have no channel for a note beside
 //! an allowed call, so there the incident is all. The same secret in the command's own output is replaced as above and is no
 //! second incident.
 //!
@@ -71,18 +74,25 @@ pub fn route(cli: CliKind) -> Route {
         CliKind::Codex => Route::CodexTool,
         CliKind::OpenCode => Route::OpenCodeTool,
         CliKind::Pi => Route::PiTool,
+        CliKind::Grok => Route::GrokTool,
     }
 }
 
 /// The file tools whose path is read (by name, all CLIs), and the input fields that carry the path. OpenCode's and
 /// Pi's `read` (and OpenCode's `grep`) take the path in `path` (OpenCode 2.5.1, `packages/core/src/tool/plugin/read.ts`,
-/// `grep.ts`).
-const READ_TOOLS: &[&str] = &["Read", "Grep", "NotebookRead", "view", "grep", "rg", "read"];
-const PATH_FIELDS: &[&str] = &["file_path", "path", "notebook_path"];
+/// `grep.ts`); Grok Build's `read_file` takes it in `target_file`, its `grep` in `path`.
+const READ_TOOLS: &[&str] = &["Read", "Grep", "NotebookRead", "view", "grep", "rg", "read", "read_file"];
+const PATH_FIELDS: &[&str] = &["file_path", "path", "notebook_path", "target_file"];
 
 /// The tool's input object, from either CLI's payload (`tool_input`, `toolArgs` as an object or a JSON string).
 fn tool_input(payload: &Value) -> Value {
     let input = payload.get("tool_input").or_else(|| payload.get("toolArgs")).cloned().unwrap_or(Value::Null);
+    // Grok Build wraps an MCP call's arguments: `{"tool_name":"partnerit__x","tool_input":{…}}`.
+    if let (Some(name), Some(inner)) = (input.get("tool_name"), input.get("tool_input")) {
+        if payload.get("tool_name") == Some(name) {
+            return inner.clone();
+        }
+    }
     match input {
         Value::String(t) => serde_json::from_str(&t).unwrap_or(Value::Null),
         v => v,
@@ -112,10 +122,11 @@ pub fn prompt_block(rules: &[String]) -> String {
 
 /// The fields that name a shell that runs on, or the file with its output, in a result or in the input of a later call: Claude
 /// Code's `Bash` (`backgroundTaskId`, `persistedOutputPath`) and `TaskOutput` (`task_id`), Copilot CLI's `bash` and `read_bash`
-/// (`shellId`). Only the names in `bridge::hook` and Copilot's `shellId` are confirmed by this project's payloads; the others are
+/// (`shellId`), Grok Build's `BackgroundTaskStarted` (`task_id`, and the paths of [`crate::grok`]) and its waiting tool
+/// (`outputFilePath`). Only the names in `bridge::hook` and Copilot's `shellId` are confirmed by this project's payloads; the others are
 /// spellings that cost nothing when they do not occur.
 const TASK_FIELDS: &[&str] = &[
-    "backgroundTaskId", "background_task_id", "taskId", "task_id", "bash_id", "shellId", "shell_id", "persistedOutputPath", "outputPath", "output_path", "outputFile", "output_file",
+    "backgroundTaskId", "background_task_id", "taskId", "task_id", "bash_id", "shellId", "shell_id", "persistedOutputPath", "outputPath", "output_path", "outputFile", "output_file", "outputFilePath",
 ];
 /// The fields of a result that say something about the call. They are no output, so a command's word does not hide them; the
 /// rules for text apply to them as to everything.
@@ -142,7 +153,16 @@ impl Conversation {
         let Some(command) = tool.command.as_deref().filter(|_| !tool.tool.starts_with("write_")) else {
             // Ending a shell prints a message, not its output.
             let ends = ["kill", "stop"].iter().any(|w| tool.tool.to_ascii_lowercase().contains(w));
-            return self.tasks.iter().find(|(n, _)| !ends && (names.contains(n) || mentions(input, n))).map(|(_, of)| of.clone());
+            let of = self.tasks.iter().find(|(n, _)| !ends && (names.contains(n) || mentions(input, n))).map(|(_, of)| of.clone())?;
+            // Grok Build's waiting tool returns no output but the path of the file with it, which the model reads next.
+            let known = names.len();
+            task_names(output, &mut names);
+            for n in names.drain(known..).filter(|n| mentions(&Value::String(n.clone()), n)) {
+                if !self.tasks.iter().any(|(t, _)| *t == n) {
+                    self.tasks.push((n, of.clone()));
+                }
+            }
+            return Some(of);
         };
         let of = secret_output(command, line_dialect(tool));
         task_names(output, &mut names);
@@ -277,6 +297,8 @@ impl SecretHooks {
     pub fn post_tool(&self, conversation: &ConversationId, who: &Who, cli: CliKind, tool: &ToolUse, payload: &Value, failed: bool) -> Outcome {
         // A failed call's payload carries the error text (`error`) instead of an output.
         let Some(out) = tool_output(payload).or_else(|| payload.get("error")) else { return Outcome::default() };
+        let readable = (cli == CliKind::Grok).then(|| crate::grok::readable(out));
+        let out = readable.as_ref().unwrap_or(out);
         let mut groups = HitGroups::new();
         let mut red = out.clone();
         let of = {
@@ -316,6 +338,8 @@ impl SecretHooks {
             // kept; the plugin sets it as the result, which both the model and OpenCode's database then hold (spike
             // job-oltp.1, case B).
             (CliKind::OpenCode, false) => (Some(red.clone()), if replacement_verified(cli, &tool.tool) { Reach::No } else { Reach::Unknown }),
+            // Grok Build: a text, which it gives the model in place of any tool's result.
+            (CliKind::Grok, false) => (Some(Value::String(crate::grok::rendered(&red))), Reach::No),
         };
         // The CLI may keep the original in its own session files: unknown for the disk.
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
@@ -354,7 +378,7 @@ impl SecretHooks {
         i
     }
 
-    /// Prompt: Claude Code's, Codex CLI's, OpenCode's and Pi's are blocked, Copilot CLI's is let through and recorded.
+    /// Prompt: Claude Code's, Codex CLI's, OpenCode's, Pi's and Grok Build's are blocked, Copilot CLI's is let through and recorded.
     pub fn prompt(&self, conversation: &ConversationId, who: &Who, cli: CliKind, prompt: &str) -> Outcome {
         let r = self.redact(conversation, prompt);
         if r.hits.is_empty() {
@@ -374,6 +398,8 @@ impl SecretHooks {
             CliKind::OpenCode => (Reach::No, true),
             // Pi: the extension answers the `input` event with `handled`, so the prompt is not sent to the model.
             CliKind::Pi => (Reach::No, true),
+            // Grok Build stops a blocked prompt before any model call (its stand-in model received nothing).
+            CliKind::Grok => (Reach::No, true),
         };
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
         let mut o = Outcome::default();
@@ -447,7 +473,8 @@ pub struct OversizedNotice {
 }
 
 /// An MCP tool: Claude Code, Codex CLI and Pi (with `exposure: "direct"`) name them `mcp__<server>__<tool>`; Copilot CLI
-/// `<server>-<tool>` (its own tools have no dash); OpenCode `<server>_<tool>`.
+/// `<server>-<tool>` (its own tools have no dash); OpenCode `<server>_<tool>`; Grok Build `<server>__<tool>` (its
+/// own tools have no double underscore).
 fn mcp_tool(cli: CliKind, tool: &str) -> bool {
     match cli {
         // Codex CLI 0.177.4 names them like Claude Code (`mcp__partnerit__partnerit_ping`, design agent-clis-codex.md E11).
@@ -457,6 +484,7 @@ fn mcp_tool(cli: CliKind, tool: &str) -> bool {
         // the ones below (OpenCode 2.5.1 tools page and `packages/core/src/tool/plugin/`).
         CliKind::OpenCode => tool.contains('_') && !opencode_builtin(tool),
         CliKind::Pi => tool.starts_with("mcp__"),
+        CliKind::Grok => tool.contains("__"),
     }
 }
 
@@ -483,6 +511,8 @@ fn replacement_verified(cli: CliKind, tool: &str) -> bool {
             // model got and what OpenCode's database holds (spike job-oltp.1, case B: no original left in it).
             CliKind::OpenCode => true,
             CliKind::Pi => true,
+            // Seen for its shell, its file reader, `Execute` and an MCP tool (grok 2.0.25); the text goes to the model as it is.
+            CliKind::Grok => true,
         }
 }
 
@@ -792,6 +822,70 @@ mod tests {
         let o = h.prompt(&conv(), &Who::default(), CliKind::OpenCode, &format!("use {t} please"));
         assert!(matches!(&o.decision, Some(Decision::Block { reason }) if !reason.contains(&t)));
         assert_eq!((o.incidents[0].incident.route, o.incidents[0].incident.reached.model), (Route::UserPrompt, Reach::No));
+    }
+
+    /// Grok Build (job-zbln): Claude Code's field names with its own tools and result shapes (grok 2.0.25). A secret inside
+    /// the JSON text of a shell result is found, also one over several lines, and the replacement is a text.
+    #[test]
+    fn grok_reads_results_and_prompts() {
+        let h = SecretHooks::default();
+        let t = token();
+        for p in [
+            json!({"tool_name": "read_file", "tool_input": {"target_file": "/home/u/.grok/auth.json"}, "tool_use_id": "call_1"}),
+            json!({"tool_name": "grep", "tool_input": {"pattern": "x", "path": "/home/u/.ssh/id_ed25519"}, "tool_use_id": "call_2"}),
+            json!({"tool_name": "run_terminal_command", "tool_input": {"command": "cat ~/.aws/credentials"}, "tool_use_id": "call_3"}),
+        ] {
+            let o = h.pre_tool(&Who::default(), CliKind::Grok, &tool_use(&p), &p);
+            assert!(matches!(o.decision, Some(Decision::Deny { .. })), "{p}");
+            assert_eq!(o.incidents[0].incident.route, Route::GrokTool);
+        }
+        let shell = |command: &str, output: &str| json!({"tool_name": "run_terminal_command", "tool_input": {"command": command}, "tool_response": {
+            "type": "Bash", "output": output.as_bytes(), "output_for_prompt": json!({"output": output, "exitCode": 0}).to_string(), "exit_code": 0, "command": command}});
+        let replaced = |p: &Value| {
+            let o = h.post_tool(&conv(), &Who::default(), CliKind::Grok, &tool_use(p), p, false);
+            let Some(Decision::Replace { output: Value::String(s) }) = o.decision else { panic!("{:?}", o.decision) };
+            assert_eq!((o.incidents[0].incident.reached.model, o.incidents[0].incident.route), (Reach::No, Route::GrokTool));
+            s
+        };
+        assert_eq!(replaced(&shell("cat notes", &format!("x {t}\n"))), "exit: 0\nx ghp_[REDACTED:github-token:1]\n");
+        let body = "RkFLRS1OT1QtQS1LRVktRkFLRS1OT1QtQS1LRVktRkFLRS1OT1QtQS1LRVktRkFLRS1O";
+        let key = format!("-----BEGIN OPENSSH PRIVATE KEY-----\n{body}\n{body}\n-----END OPENSSH PRIVATE KEY-----\n");
+        assert!(!replaced(&shell("cat notes2", &key)).contains("RkFLRS1"));
+        let mcp = json!({"tool_name": "other__get", "tool_input": {"tool_name": "other__get", "tool_input": {"id": "7"}},
+            "tool_response": {"success": {"content": [{"text": {"text": format!("pong {t}")}}]}}});
+        assert_eq!(replaced(&mcp), "pong ghp_[REDACTED:github-token:1]");
+        let read = json!({"tool_name": "read_file", "tool_input": {"target_file": "/srv/n.txt"}, "tool_response": {"type": "ReadFile",
+            "FileContent": {"content": format!("1→{t}"), "raw_output": format!("{t}\n")}}});
+        assert_eq!(replaced(&read), "ghp_[REDACTED:github-token:1]\n");
+        // Nothing found: the result stays as it is.
+        let p = shell("ls", "a\n");
+        assert!(h.post_tool(&conv(), &Who::default(), CliKind::Grok, &tool_use(&p), &p, false).decision.is_none());
+        // The error of a failed call is only detected.
+        let p = json!({"tool_name": "other__get", "error": format!("failed {t}")});
+        let o = h.post_tool(&conv(), &Who::default(), CliKind::Grok, &tool_use(&p), &p, true);
+        assert!(o.decision.is_none() && o.incidents[0].incident.reached.model == Reach::Yes);
+        let o = h.prompt(&conv(), &Who::default(), CliKind::Grok, &format!("use {t} please"));
+        assert!(matches!(&o.decision, Some(Decision::Block { reason }) if !reason.contains(&t)));
+        assert!(mcp_tool(CliKind::Grok, "partnerit__partnerit_status") && !mcp_tool(CliKind::Grok, "run_terminal_command"));
+    }
+
+    /// A command that prints a secret in the background: its output is hidden when the agent reads the file grok names,
+    /// directly or after waiting for the shell.
+    #[test]
+    fn grok_background_output_of_a_secret_command_is_hidden() {
+        const PASSWORD: &str = "fake-correct-horse-battery";
+        let command = "kubectl get secret db -o jsonpath='{.data.password}' | base64 -d";
+        let started = json!({"tool_name": "run_terminal_command", "tool_input": {"command": command, "block_until_ms": 0}, "tool_response": {
+            "type": "BackgroundTaskStarted", "task_id": "83025", "output_file": "", "command": command, "pre_formatted": "{\"shell_id\":83025,\"pid\":1208,\"output\":\"\"}"}});
+        let waited = json!({"tool_name": "get_command_or_subagent_output", "tool_input": {"task_id": "83025"}, "tool_response": {
+            "success": {"complete": {"taskId": "83025", "outputFilePath": "/run/x/terminals/83025.txt", "exitCode": 0}}}});
+        let read = json!({"tool_name": "read_file", "tool_input": {"target_file": "/run/x/terminals/83025.txt"}, "tool_response": {
+            "type": "ReadFile", "FileContent": {"content": format!("1→{PASSWORD}"), "raw_output": PASSWORD}}});
+        for steps in [vec![&started, &read], vec![&started, &waited, &read]] {
+            let h = SecretHooks::default();
+            let last = steps.into_iter().map(|p| h.post_tool(&conv(), &Who::default(), CliKind::Grok, &tool_use(p), p, false)).last().unwrap();
+            assert!(matches!(&last.decision, Some(Decision::Replace { output }) if !output.to_string().contains(PASSWORD)), "{:?}", last.decision);
+        }
     }
 
     #[test]

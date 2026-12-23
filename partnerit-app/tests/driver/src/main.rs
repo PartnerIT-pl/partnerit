@@ -5,7 +5,7 @@
 //!
 //! Subcommands (all take `--state <dir>`; the audit log is `<dir>/audit.jsonl`, the summary `<dir>/summary.json`):
 //!
-//! - `run --cli C (claude, copilot, codex, opencode or pi) --workdir W --prompt P [--model M] [--out F] [--timeout-s N] [--stop-after-prompt] [--test-note T]`:
+//! - `run --cli C (claude, copilot, codex, opencode, pi or grok) --workdir W --prompt P [--model M] [--out F] [--timeout-s N] [--stop-after-prompt] [--test-note T]`:
 //!   starts the application side, launches the CLI with `-p`, waits for it, ends the launch. With
 //!   `--stop-after-prompt` the application stops serving (socket removed, connections dropped) shortly after the
 //!   prompt hook was answered, so the CLI's next tool call meets an absent application. `--test-note` (Claude Code only)
@@ -431,6 +431,7 @@ fn stream_args(cli: CliKind) -> Vec<String> {
         // integration); a second one here could make the CLI reject a repeated option. `require_stream` checks it.
         CliKind::OpenCode => Vec::new(),
         CliKind::Pi => ["--mode", "json"].map(String::from).to_vec(),
+        CliKind::Grok => ["--output-format", "stream-json"].map(String::from).to_vec(),
     }
 }
 

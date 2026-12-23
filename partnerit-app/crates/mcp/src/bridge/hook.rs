@@ -4,7 +4,7 @@
 //! `credential-handoff.md`, section 5). [`run`] is what `main()` calls for it, before any other start-up of the
 //! program: its watchdog is the first thing that runs after the arguments are read, so the hook deadline holds.
 //!
-//! Usage: `partnerit-core hook-bridge --cli claude|copilot|codex|opencode|pi --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]`
+//! Usage: `partnerit-core hook-bridge --cli claude|copilot|codex|opencode|pi|grok --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]`
 //! and `partnerit-core hook-bridge --version`, which prints `partnerit-hook-bridge <version> protocol <n>`: the hook protocol
 //! the bridge speaks ([`HOOK_PROTOCOL`], the one constant of this crate), which the application checks before it
 //! launches an agent (a program replaced on disk while the core runs can speak another).
@@ -25,7 +25,7 @@
 //! answer the bridge itself gives is printed here.
 //!
 //! An allowed pre-tool event can carry a note for the model (`reason` of an `allow`; since 2026-12-17, a command with a secret on its line):
-//! printed as `additionalContext` for Claude Code and Codex CLI, dropped for the others, which have no channel for it.
+//! printed as `additionalContext` for Claude Code, Codex CLI and Grok Build, dropped for the others, which have no channel for it.
 //!
 //! Post-tool events (work package 6.2): when the application answers `replace` with an `output`, the bridge prints
 //! it as the CLI's replacement of the tool output: Claude Code `{"hookSpecificOutput":{"hookEventName":"PostToolUse",
@@ -59,6 +59,11 @@
 //! `{"decision":"block","reason":R}`, a replacement `{"decision":"replace","output":<content array>}`, and no output
 //! for an allow. The extension treats anything else, a non-zero exit and its own deadline as a refusal on the gate
 //! events, so the fail-closed rules above hold for Pi too.
+//!
+//! Grok Build (job-zbln, hook protocol 5) reads Claude Code's forms: the pre-tool deny, the prompt block, `additionalContext`
+//! and `updatedToolOutput`. The replaced output is always a string, which it gives the model for every tool; an object in
+//! another shape than its own it ignores silently. A hook that fails lets the call run, unless the hook has
+//! `failClosed = true`, which the launch sets for the pre-tool and prompt events (`partnerit-agents`).
 //!
 //! Only JSON built here is printed; no byte of the application's answer is passed through, and the event content
 //! is never written to stderr or to a log.
@@ -107,6 +112,8 @@ enum Cli {
     OpenCode,
     /// Pi, through the launch's generated extension.
     Pi,
+    /// Grok Build (hook protocol 5): Claude Code's forms, a replaced output as text.
+    Grok,
 }
 
 /// The first line of a Codex post-tool replacement (English, for the model). Codex shows a blocked post-tool answer to
@@ -148,7 +155,7 @@ struct Args {
 }
 
 const USAGE: &str =
-    "usage: partnerit-core hook-bridge --cli claude|copilot|codex|opencode|pi --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]";
+    "usage: partnerit-core hook-bridge --cli claude|copilot|codex|opencode|pi|grok --event <EventName> --socket <path> --key-file <path> [--deadline-ms N]";
 
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
     let (mut cli, mut event, mut socket, mut key_file, mut deadline) = (None, None, None, None, DEFAULT_DEADLINE_MS);
@@ -163,6 +170,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
                     Some("codex") => Some(Cli::Codex),
                     Some("opencode") => Some(Cli::OpenCode),
                     Some("pi") => Some(Cli::Pi),
+                    Some("grok") => Some(Cli::Grok),
                     _ => return Err(USAGE.into()),
                 }
             }
@@ -191,7 +199,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> 
 fn refusal(cli: Cli, kind: Kind, reason: &str) -> Option<String> {
     let v = match (kind, cli) {
         // Codex CLI 0.177.4 reads Claude Code's deny form unchanged (design agent-clis-codex.md E11).
-        (Kind::PreTool, Cli::Claude | Cli::Codex) => json!({"hookSpecificOutput": {
+        (Kind::PreTool, Cli::Claude | Cli::Codex | Cli::Grok) => json!({"hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}),
         (Kind::PreTool, Cli::Copilot) => json!({"permissionDecision": "deny", "permissionDecisionReason": reason}),
         (Kind::PreTool, Cli::OpenCode) => json!({"decision": "deny", "reason": reason}),
@@ -202,7 +210,7 @@ fn refusal(cli: Cli, kind: Kind, reason: &str) -> Option<String> {
     Some(v.to_string())
 }
 
-/// What an allowed event prints: nothing for Claude Code, Copilot CLI, Codex CLI and Pi (silence is consent to them), an explicit
+/// What an allowed event prints: nothing for Claude Code, Copilot CLI, Codex CLI, Pi and Grok Build (silence is consent to them), an explicit
 /// `{"decision":"allow"}` for OpenCode's pre-tool and prompt events, because its plugin refuses on silence (fail
 /// closed inside the plugin, design `agent-clis-opencode.md`, "The guard plugin").
 fn allowance(cli: Cli, kind: Kind) -> Option<String> {
@@ -212,12 +220,12 @@ fn allowance(cli: Cli, kind: Kind) -> Option<String> {
     }
 }
 
-/// An allowed tool call with a note for the model. Claude Code and Codex CLI read `additionalContext` beside no decision of
+/// An allowed tool call with a note for the model. Claude Code, Codex CLI and Grok Build read `additionalContext` beside no decision of
 /// the hook, so their own permission rules still apply (a `permissionDecision` of `allow` would skip them). The other CLIs have
 /// no such field.
 fn noted(cli: Cli, kind: Kind, note: &str) -> Option<String> {
     match (cli, kind) {
-        (Cli::Claude | Cli::Codex, Kind::PreTool) => Some(json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": note}}).to_string()),
+        (Cli::Claude | Cli::Codex | Cli::Grok, Kind::PreTool) => Some(json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": note}}).to_string()),
         _ => allowance(cli, kind),
     }
 }
@@ -283,6 +291,10 @@ fn replacement(cli: Cli, output: serde_json::Value) -> String {
         // The plugin sets the tool result (`{output, content, metadata}`) to `output` in `execute.after`.
         Cli::OpenCode => json!({"decision": "replace", "output": output}),
         Cli::Pi => json!({"decision": "replace", "output": output}),
+        Cli::Grok => {
+            let text = output.as_str().map_or_else(|| output.to_string(), str::to_string);
+            json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": text}})
+        }
     }
     .to_string()
 }
@@ -316,6 +328,7 @@ fn cli_name(cli: Cli) -> &'static str {
         Cli::Codex => "codex",
         Cli::OpenCode => "opencode",
         Cli::Pi => "pi",
+        Cli::Grok => "grok",
     }
 }
 
@@ -416,8 +429,8 @@ const KEEP_KEYS: &[&str] = &["type", "resultType", "filePath", "file_path", "mim
 /// array its `tool_result` handler takes for every tool (no structure of the output is kept, so no key is printed).
 fn withhold(cli: Cli, output: &Value, text: &str) -> Value {
     match cli {
-        // A Codex replacement is text: no structure to keep, nothing of the output printed.
-        Cli::Codex => Value::String(text.to_string()),
+        // A Codex or Grok Build replacement is text: no structure to keep, nothing of the output printed.
+        Cli::Codex | Cli::Grok => Value::String(text.to_string()),
         Cli::Pi => json!([{"type": "text", "text": text}]),
         Cli::Copilot => {
             let kind = output.get("resultType").filter(|v| v.is_string()).cloned().unwrap_or(json!("success"));
@@ -512,7 +525,7 @@ fn replace_strings(v: &Value, text: &str, keep: bool) -> Value {
 /// reach as unknown.
 fn best_effort(cli: Cli, tool: &str, text: &str) -> Value {
     match cli {
-        Cli::Codex => Value::String(text.to_string()),
+        Cli::Codex | Cli::Grok => Value::String(text.to_string()),
         Cli::Copilot => json!({"resultType": "success", "textResultForLlm": text}),
         Cli::Pi => json!([{"type": "text", "text": text}]),
         Cli::Claude if tool.starts_with("mcp__") => json!([{"type": "text", "text": text}]),
@@ -592,14 +605,15 @@ fn oversized(args: &Args, started: Instant, mut payload: Vec<u8>, kind: Kind) ->
     if kind == Kind::PostTool {
         let kept = output
             // Copilot's, OpenCode's and Pi's withheld forms print no key of the output (fixed frames); Claude Code's
-            // keeps the output's keys, so only a tool's own schema may pass. (Codex's form is text; its structure flag is
-            // set below.)
+            // keeps the output's keys, so only a tool's own schema may pass. (Codex's and Grok Build's form is text; their structure
+            // flag is set below.)
             .filter(|o| matches!(cli, Cli::Copilot | Cli::OpenCode | Cli::Pi) || structure_is_schema(&tool, o))
             .map(|o| withhold(cli, o, &text))
             .filter(|w| json_len(w) <= MAX_REPLACEMENT);
         // Codex's replacement is the same text block whatever could be read of the event: the form E14 verified, so it
         // is reported as kept ("structure") and the application's reach follows the tool alone.
-        structure = kept.is_some() || cli == Cli::Codex;
+        // Grok Build's is a text for every tool as well.
+        structure = kept.is_some() || matches!(cli, Cli::Codex | Cli::Grok);
         let out = kept.unwrap_or_else(|| best_effort(cli, &tool, &text));
         *WITHHELD.lock().unwrap_or_else(|p| p.into_inner()) = Some(replacement(cli, out));
     }

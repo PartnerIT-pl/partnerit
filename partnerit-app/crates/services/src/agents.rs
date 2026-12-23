@@ -92,6 +92,7 @@ pub fn cli_names(cli: CliKind) -> (&'static str, &'static str) {
         CliKind::Codex => ("codex", "Codex CLI"),
         CliKind::OpenCode => ("opencode", "OpenCode"),
         CliKind::Pi => ("pi", "Pi"),
+        CliKind::Grok => ("grok", "Grok Build"),
     }
 }
 
@@ -99,9 +100,9 @@ pub fn cli_names(cli: CliKind) -> (&'static str, &'static str) {
 pub use partnerit_agents::cli_state::find_program;
 
 /// The variables the state of the CLIs is read with: the launch's environment without the launch's own variables,
-/// plus `COPILOT_HOME`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` when the core has them (the launches read the user's
-/// Copilot and Pi configuration, and link the user's Codex login, from there; a launch's own `CODEX_HOME` is its launch
-/// directory's).
+/// plus `COPILOT_HOME`, `CODEX_HOME`, `PI_CODING_AGENT_DIR` and `GROK_HOME` when the core has them (the launches read the
+/// user's Copilot, Pi and Grok Build configuration, and link the user's Codex login, from there; a launch's own `CODEX_HOME` and
+/// `GROK_HOME` are its launch directory's).
 pub fn probe_env(get: impl Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
     let mut env = agent_env(&get, &BTreeMap::new());
     // Windows (job-213): the status commands run with exactly this environment, and a Windows program needs the
@@ -112,7 +113,7 @@ pub fn probe_env(get: impl Fn(&str) -> Option<String>) -> BTreeMap<String, Strin
             env.entry((*k).to_string()).or_insert(v);
         }
     }
-    for k in ["COPILOT_HOME", "CODEX_HOME", "PI_CODING_AGENT_DIR"] {
+    for k in ["COPILOT_HOME", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GROK_HOME"] {
         if let Some(h) = get(k).filter(|h| !h.is_empty()) {
             env.insert(k.into(), h);
         }
@@ -125,7 +126,8 @@ pub fn probe_env(get: impl Fn(&str) -> Option<String>) -> BTreeMap<String, Strin
 /// `login` is `logged_in`, `not_logged_in`, `unknown`, or `null` when the CLI is not installed; `method` says how it
 /// is logged in (Claude Code's `authMethod`, for Copilot CLI the token variable's name or `stored_login`, for Codex CLI
 /// `chatgpt`, `api_key`, `access_token`, `other` or the token variable's name); `detail`
-/// says why the state is `unknown`. No credential, e-mail address or account name is ever part of it.
+/// says why the state is `unknown`, or that only the older Cursor CLI is installed in place of Grok Build
+/// ([`partnerit_agents::cli_state::CURSOR_AGENT_ONLY`]). No credential, e-mail address or account name is ever part of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AgentCli {
     pub cli: &'static str,
@@ -159,7 +161,7 @@ impl AgentCli {
 }
 
 /// The program to launch for `s`, or the reason the launch is refused:
-/// - `agent_cli_missing` `{name, command, outside_path}` when the CLI is not on the core's search path
+/// - `agent_cli_missing` `{name, command, outside_path, detail}` when the CLI is not on the core's search path
 ///   (`outside_path` names where it was found outside it, or is `null`);
 /// - `agent_cli_not_logged_in` `{name, command, login_command}` when it is installed but not logged in under the
 ///   core's account. A state that could not be read (`unknown`) does not refuse the launch. OpenCode is the
@@ -170,7 +172,7 @@ pub fn launchable(s: &CliState) -> Result<PathBuf, ApiError> {
     let (command, name) = cli_names(s.cli);
     let Some(program) = s.program.clone() else {
         let outside = s.outside_path.as_ref().map(|p| p.display().to_string());
-        return Err(ApiError::with("agent_cli_missing", json!({ "name": name, "command": command, "outside_path": outside })));
+        return Err(ApiError::with("agent_cli_missing", json!({ "name": name, "command": command, "outside_path": outside, "detail": s.detail })));
     };
     if s.login == Some(Login::NotLoggedIn) && s.cli != CliKind::OpenCode {
         return Err(ApiError::with(
@@ -288,7 +290,7 @@ pub fn new_conversation() -> Result<ConversationId, ApiError> {
 /// runtime directory (Copilot CLI keeps its login in the system keyring), the XDG directories, the CLIs' own login
 /// variables and proxies. The headless driver passes its whole environment minus the stripped prefixes of
 /// `partnerit-agents`; the window passes an allow-list instead (its environment may carry the variables of whatever started
-/// it), so the list names what the CLIs need. Pi's and OpenCode's provider variables are added from
+/// it), so the list names what the CLIs need. Pi's, OpenCode's and Grok Build's provider variables are added from
 /// [`partnerit_agents::cli_state::provider_env`].
 const AGENT_ENV: &[&str] = &[
     "DBUS_SESSION_BUS_ADDRESS",
@@ -431,13 +433,14 @@ pub fn end_of_record(terminal: Option<partnerit_core_client::Terminal>) -> Optio
 /// one value each. Claude Code takes the prompt as its positional argument. Copilot CLI takes it with `-i` (start
 /// interactive and run this prompt). Codex CLI takes it as its positional argument too (`codex [PROMPT]`). OpenCode's
 /// TUI takes it with `--prompt` (design `agent-clis-opencode.md`). Pi takes a positional message; `--` goes first, so
-/// a prompt that starts with `-` or `@` is not read as an option or a file.
+/// a prompt that starts with `-` or `@` is not read as an option or a file; Grok Build the same (it would read a prompt
+/// `login` as its subcommand).
 pub fn first_prompt_args(cli: CliKind, prompt: String) -> Vec<String> {
     match cli {
         CliKind::Claude | CliKind::Codex => vec![prompt],
         CliKind::Copilot => vec!["-i".to_string(), prompt],
         CliKind::OpenCode => vec!["--prompt".to_string(), prompt],
-        CliKind::Pi => vec!["--".to_string(), prompt],
+        CliKind::Pi | CliKind::Grok => vec!["--".to_string(), prompt],
     }
 }
 
@@ -447,7 +450,7 @@ pub fn first_prompt_args(cli: CliKind, prompt: String) -> Vec<String> {
 /// fire only with the first prompt, design agent-clis-codex.md E12). A launch given a first prompt (`-i`, the
 /// self-test) starts with it, so its deadline counts from the start, like every Claude Code launch. OpenCode's guard plugin sends its
 /// session-start event when its server starts, before any prompt (spike job-oltp.1, case T), so it counts from the
-/// start too.
+/// start too; Grok Build runs its session-start hook at start as well (2.0.25).
 pub fn deadline_waits_for_prompt(cli: CliKind, first_prompt: Option<&str>) -> bool {
     matches!(cli, CliKind::Copilot | CliKind::Codex) && first_prompt.is_none_or(str::is_empty)
 }
@@ -1282,13 +1285,13 @@ mod tests {
         assert_eq!(read(",\"workspace\":\"w\""), Some(Some("w".into())));
     }
 
-    /// job-213, on a Windows test account with the five CLIs installed and none of them logged in: the core finds each
+    /// job-213, on a Windows test account with every CLI installed and none of them logged in: the core finds each
     /// (npm's `.cmd` launchers included), reads its state with the environment the launch's status commands get, and
     /// refuses or launches as on Linux: OpenCode is launched (free models), the others are refused with the login
     /// command to run. `#[ignore]`d and SKIP unless `PARTNERIT_WIN_CLIS=1`; it prints each CLI's state.
     #[test]
     #[cfg(windows)]
-    #[ignore = "needs the five agent CLIs installed and not logged in: set PARTNERIT_WIN_CLIS=1"]
+    #[ignore = "needs every agent CLI installed and not logged in: set PARTNERIT_WIN_CLIS=1"]
     fn installed_clis_are_found_and_read_as_not_logged_in() {
         if std::env::var("PARTNERIT_WIN_CLIS").as_deref() != Ok("1") {
             println!("SKIP: PARTNERIT_WIN_CLIS is not 1");
@@ -1445,6 +1448,8 @@ mod tests {
             |k| match k {
                 "OPENROUTER_API_KEY" => Some("fake-key-not-real".into()),
                 "AWS_REGION" => Some("eu-central-1".into()),
+                "CURSOR_API_KEY" => Some("fake-key-not-real".into()),
+                "GROK_FOLDER_TRUST" => Some("0".into()),
                 "SOME_OTHER_API_KEY" => Some("fake-key-not-real".into()),
                 _ => None,
             },
@@ -1452,6 +1457,7 @@ mod tests {
         );
         assert_eq!(env.get("OPENROUTER_API_KEY").map(String::as_str), Some("fake-key-not-real"));
         assert_eq!(env.get("AWS_REGION").map(String::as_str), Some("eu-central-1"));
+        assert!(env.contains_key("CURSOR_API_KEY") && !env.contains_key("GROK_FOLDER_TRUST"));
         assert!(!env.contains_key("SOME_OTHER_API_KEY"), "only the named providers' variables pass");
     }
 
@@ -1587,7 +1593,7 @@ mod tests {
     /// A fake core account: `claude`, `copilot`, `codex` and `pi` on its `~/.local/bin`, Claude Code logged in when
     /// `$HOME/logged-in` exists (its status command answers as Claude Code 2.1.341 does), Copilot CLI by its
     /// configuration, Codex CLI by its `login status`, Pi when `$HOME/.pi/agent/auth.json` exists (its `--list-models`
-    /// lists a row then). OpenCode is not installed.
+    /// lists a row then), Grok Build when `$HOME/.grok/auth.json` exists. OpenCode is not installed.
     #[cfg(unix)]
     fn fake_account(root: &Path) -> (PathBuf, BTreeMap<String, String>) {
         use std::os::unix::fs::PermissionsExt;
@@ -1607,7 +1613,12 @@ echo "provider  model  context"
 [ -L "$3/auth.json" ] && echo "anthropic  claude-fake  200K"
 exit 0
 "#;
-        for (name, body) in [("claude", claude), ("copilot", "#!/bin/sh\nexit 0\n"), ("codex", codex), ("pi", pi)] {
+        let grok = r#"#!/bin/sh
+[ "$1" = models ] || { echo '{"status":"none","isAuthenticated":false}'; exit 0; }
+if [ -e "$GROK_AUTH_PATH" ]; then echo 'You are logged in with grok.com.'
+else echo 'You are not authenticated.'; fi
+"#;
+        for (name, body) in [("grok", grok), ("claude", claude), ("copilot", "#!/bin/sh\nexit 0\n"), ("codex", codex), ("pi", pi)] {
             std::fs::write(bin.join(name), body).unwrap();
             std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -1641,6 +1652,8 @@ exit 0
             assert_eq!(page[3]["cli"], "pi");
             assert_eq!(page[3]["login"], "not_logged_in");
             assert_eq!(page[3]["login_command"], "pi auth login");
+            assert_eq!((page[4]["cli"].as_str(), page[4]["name"].as_str(), page[4]["login"].as_str()), (Some("grok"), Some("Grok Build"), Some("not_logged_in")));
+            assert_eq!(page[4]["login_command"], "grok login --device-auth");
             for s in &states {
                 let e = launchable(s).unwrap_err();
                 assert_eq!(e.code, "agent_cli_not_logged_in");
@@ -1703,6 +1716,8 @@ exit 0
         assert_eq!(first_prompt_args(CliKind::Claude, "say hi".into()), ["say hi"]);
         assert_eq!(first_prompt_args(CliKind::Copilot, "say hi".into()), ["-i", "say hi"]);
         assert_eq!(first_prompt_args(CliKind::Pi, "--help".into()), ["--", "--help"]);
+        assert_eq!(first_prompt_args(CliKind::Grok, "login".into()), ["--", "login"]);
+        assert!(!deadline_waits_for_prompt(CliKind::Grok, None));
         assert_eq!(first_prompt_args(CliKind::Codex, "say hi".into()), ["say hi"]);
         assert_eq!(first_prompt_args(CliKind::OpenCode, "say hi".into()), ["--prompt", "say hi"]);
         assert!(!deadline_waits_for_prompt(CliKind::Pi, None));

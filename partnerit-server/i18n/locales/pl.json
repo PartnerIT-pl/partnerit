@@ -529,6 +529,7 @@
     "codex_tool": "Narzędzie Codex CLI",
     "opencode_tool": "Narzędzie OpenCode",
     "pi_tool": "Narzędzie Pi",
+    "grok_tool": "Narzędzie Grok Build",
     "agent_tool": "Narzędzie agenta",
     "user_prompt": "Prompt użytkownika"
   },

@@ -90,6 +90,26 @@ done
     }
 }
 
+/// A stand-in for `grok inspect --json`, which a Grok Build launch asks (the same as in `grok_launch.rs`).
+fn fake_grok(path: &Path, core: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(
+        path,
+        format!(
+            r#"#!/bin/sh
+[ "$1 $2" = "inspect --json" ] || exit 9
+src="\"source\":{{\"type\":\"configToml\",\"path\":\"$GROK_HOME/config.toml\"}}"
+hooks=$(sed -n 's/^\[\[hooks\.\([A-Za-z]*\)\]\]$/\1/p' "$GROK_HOME/config.toml" | sed 's/\([a-z]\)\([A-Z]\)/\1_\2/g' | tr A-Z a-z | while read e; do
+  printf '{{"event":"%s","target":"{core}",%s}},' "$e" "$src"; done)
+printf '{{"hooks":[%s{{"event":"none"}}%s],"mcpServers":[{{"name":"partnerit",%s}}%s],"plugins":[%s],"lspServers":[],"permissions":{{"enforced":[%s]}}}}' \
+  "$hooks" "$(cat extra-hooks 2>/dev/null)" "$src" "$(cat extra-mcp 2>/dev/null)" "$(cat extra-plugins 2>/dev/null)" "$(cat enforced 2>/dev/null)""#,
+            core = core.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 fn read_json(p: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
 }
@@ -128,18 +148,25 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
     let ssh = "ssh admin-fake@203.0.113.10 uptime";
     let codex = base.path().join("codex");
     fake_codex(&codex);
+    let grok = base.path().join("grok");
+    fake_grok(&grok, program());
 
     for (cli, conv) in [
         (CliKind::Claude, "conv-fake-deny-claude"),
         (CliKind::Copilot, "conv-fake-deny-copilot"),
         (CliKind::Codex, "conv-fake-deny-codex"),
         (CliKind::Pi, "conv-fake-deny-pi"),
+        (CliKind::Grok, "conv-fake-deny-grok"),
     ] {
         let conversation = ConversationId::native(conv).unwrap();
         let secrets = host.register_launch(&conversation, cli).unwrap();
         let req = LaunchRequest {
             cli,
-            program: if cli == CliKind::Codex { codex.clone() } else { PathBuf::from(cli.as_str()) },
+            program: match cli {
+                CliKind::Codex => codex.clone(),
+                CliKind::Grok => grok.clone(),
+                _ => PathBuf::from(cli.as_str()),
+            },
             workdir: work.clone(),
             conversation: conversation.clone(),
             mode: Mode::Interactive,
@@ -208,6 +235,18 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
                     "tool_name": "bash", "tool_input": {"command": ssh}, "tool_use_id": "call_fake_1"});
                 (command, event)
             }
+            CliKind::Grok => {
+                let c: toml::Table = std::fs::read_to_string(launch.dir().join("grok-home/config.toml")).unwrap().parse().unwrap();
+                let hook = &c["hooks"]["PreToolUse"][0]["hooks"][0];
+                assert_eq!(hook["failClosed"].as_bool(), Some(true));
+                assert!(!c["permission"]["allow"].as_array().unwrap().iter().any(|r| r.as_str() == Some("Bash")), "{c}");
+                // The argument vector grok starts without a shell, as a shell line.
+                let words = std::iter::once(&hook["command"]).chain(hook["args"].as_array().unwrap());
+                let command = words.map(|w| sq(w.as_str().unwrap())).collect::<Vec<_>>().join(" ");
+                let event = json!({"hook_event_name": "PreToolUse", "session_id": "s-fake", "cwd": work, "tool_name": "run_terminal_command",
+                    "tool_input": {"command": ssh}, "tool_use_id": "call_fake_1", "toolInputTruncated": false});
+                (command, event)
+            }
         };
         let w = work.clone();
         let (out, code) = tokio::task::spawn_blocking(move || run_hook(&command, &event, &w)).await.unwrap();
@@ -223,8 +262,8 @@ async fn the_interactive_launch_hook_denies_ssh_and_the_audit_log_records_it() {
                 assert_eq!(v["permissionDecision"], "deny", "{v}");
                 v["permissionDecisionReason"].as_str().unwrap_or_default().to_string()
             }
-            // Codex reads Claude Code's form of a denial.
-            CliKind::Codex => {
+            // Codex and Grok Build read Claude Code's form of a denial.
+            CliKind::Codex | CliKind::Grok => {
                 assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PreToolUse", "{v}");
                 assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny", "{v}");
                 v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default().to_string()
