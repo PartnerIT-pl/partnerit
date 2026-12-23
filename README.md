@@ -6,7 +6,7 @@
 </h1>
 
 A desktop application in which AI coding agents that run in a terminal (Claude Code, GitHub Copilot CLI, Codex CLI,
-OpenCode, Pi and Grok Build)
+OpenCode, Pi, Grok Build and Antigravity CLI)
 work on your servers in sessions you can see. You type the passwords, you approve the risky commands, and every step
 goes into an audit log. Built for IT administrators and DevOps engineers: a desktop window, and an optional server
 where the team signs in and a manager reads the audit, the incidents, the issues and the knowledge base.
@@ -196,7 +196,7 @@ The pages read the JSON API under `/api/manager/`; the comment at the top of eac
 
 **First start.** Start PartnerIT from the application menu and choose **Standalone**: no server, no login, nothing
 uploaded. The window opens with three ways to begin: a terminal, an agent, a connection to a host. "Start an agent"
-(Ctrl+Shift+N) runs Claude Code, Copilot CLI, Codex CLI, OpenCode, Pi or Grok Build, which you install
+(Ctrl+Shift+N) runs Claude Code, Copilot CLI, Codex CLI, OpenCode, Pi, Grok Build or Antigravity CLI, which you install
 and log in to yourself.
 Ask the agent to work on a server: it connects over SSH in a terminal you see, the window asks you for the password,
 and a destructive command waits in Approvals.
@@ -272,6 +272,16 @@ Your login, your model settings and grok's variables for a company gateway or an
 `GROK_MODELS_BASE_URL`) reach the agent; a key in a variable of your own naming (`env_key` of a model) does not. Logins to MCP
 servers stay in your own Grok home, so such a server asks for a login again and keeps it for that launch only. The older `cursor-agent` is not
 supported; where only that one is installed, "Start agent" says so with the command that replaces it, `cursor-agent update --channel grok`.
+Antigravity CLI (`agy`, Google's) is the seventh. It works on Linux with `agy` 1.6.3 or newer: an older one is refused, a newer one
+starts with a warning that names the tested version. Before each start PartnerIT asks agy itself which hooks and rules it will use (`/hooks`,
+`/permissions`), and refuses the start when the guard hooks or the plugin that checks prompts would not run. The launch adds a read-only
+folder with PartnerIT's hooks, MCP server and instructions as one more place for agy to read; PartnerIT writes nothing to `~/.gemini`, and
+your own hooks, rules and settings stay in use. Each hook runs in a shell wrapper that lets only a whole answer of PartnerIT through and
+turns every other answer or a crash into a refusal; the check of prompts also has a time limit of 20 seconds, before agy's own limit of 30. The login is agy's own: your Google account, a Gemini API key (`GEMINI_API_KEY`) or a
+company gateway (the `AGY_LLM_GATEWAY_…` variables, which reach the agent); a launch of an agent that is not logged in is refused with `agy login`.
+Google Cloud default credentials (`AGY_ADC_AUTH`) are refused. In an interactive launch, agy's own question about a command stays: a command
+that PartnerIT lets through still asks you in agy's screen. A project's own MCP servers do not start in the launch; in an interactive launch, when the project brings hooks,
+a plugin or agents, agy asks you whether to trust the folder before anything of the project runs.
 Codex CLI, OpenCode and Pi get the same MCP server, hooks and instructions, and "Start agent" lists them with their login state.
 
 ## Protection limits
@@ -311,6 +321,18 @@ like the core and its terminals. A launch without working guards is visible in t
   ends without running them. In an interactive launch PartnerIT marks the project folder as trusted for grok only when that turns on nothing but the
   project's skills and instructions. When the project has hooks, language servers, variables for the shell (`.envrc`, `env`) or rules that let
   tools run without a question, or you once refused to trust the folder, grok asks you; "Yes" also turns those on.
+- **Antigravity CLI.** What a command prints in its first seconds, before agy moves a long command to the background, and the
+  text of a tool's error reach the model without a check for secrets; a secret found there is recorded as an incident that does not
+  claim the model never saw it. Output that comes later (the end of a command, a task's status, its log) is checked and
+  redacted. Interactive shells and interpreters (`bash`, `python3 -i`), workflows (`run_workflow`), agent types that a file defines and a
+  second agent session (`agy`, `agentapi`) are refused, because commands run through them would not meet PartnerIT's hooks. Input to a
+  running program is allowed only for a task that the agent started in the same session with a command PartnerIT could read as a
+  whole; what is typed to it is checked as a shell line, so input to a program with commands of its own (a database client, a script of the
+  project) is not read as those commands. Your allow rules for commands in agy's own settings do not apply in a launch, so agy asks about more commands;
+  a rule that you save with "always allow" is left out of the next launch, with a warning. A hook of yours that approves
+  commands by itself takes away agy's own question, and you can turn any hook off in agy's `/hooks` view, also PartnerIT's.
+  Windows is refused: the hook wrappers need `sh`. agy sends its own
+  telemetry to Google, also with a key or a gateway.
 - **Codex CLI's shell has no terminal.** Its `write_stdin` tool would type into a running program past the hooks, so
   each launch turns off the terminal mode of `exec_command`: a started program gets no input, and `write_stdin` can only
   read its output or interrupt it. Programs that need a terminal do not run in Codex's shell. A Codex launch also denies
@@ -399,7 +421,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Feature | What it is | Status |
 |---|---|---|
 | Work mode | "Standalone" (no login, no server) or "Multi-user (server)", chosen at the first start, changeable in Settings | works on Linux and Windows |
-| Agents in terminals | the agent's CLI started by PartnerIT, with PartnerIT's tools and guards | works on Linux; on a Windows core for Claude Code, Copilot CLI, Codex CLI, OpenCode and Pi, where the guard reads commands as PowerShell, `cmd` and Git Bash lines with Windows program names (`ssh.exe`, `C:\Windows\System32\OpenSSH\ssh`); Grok Build needs `grok` 2.0.25 or newer and is refused with an older one |
+| Agents in terminals | the agent's CLI started by PartnerIT, with PartnerIT's tools and guards | works on Linux; on a Windows core for Claude Code, Copilot CLI, Codex CLI, OpenCode and Pi, where the guard reads commands as PowerShell, `cmd` and Git Bash lines with Windows program names (`ssh.exe`, `C:\Windows\System32\OpenSSH\ssh`); Grok Build needs `grok` 2.0.25 or newer and is refused with an older one; Antigravity CLI works on Linux only, with `agy` 1.6.3 or newer |
 | `tmux_ssh_*` | SSH in a visible session that one conversation holds at a time, prompt detection, background jobs, `su` with a password question | works on Linux (Unix targets); you take control by pausing the agents (Sessions panel or Ctrl+Shift+D) |
 | Approval gate | holds a risky command, measures its impact read-only, Refuse or Approve | works for the SSH tools and the agent's own shell; also holds the actions of the RDP, VNC and web tools |
 | Secret-leak control | detection (own rules and the provider rules of the Kingfisher catalog), redaction, an incident to decide (and to undo), a report for the manager | works on Linux; some Copilot CLI routes are only detected, not blocked |
@@ -619,7 +641,7 @@ The core reports for each CLI whether it is installed (on the `PATH` of the acco
 without a model call. It never reads the files that hold only a login; of Copilot CLI's `config.json` it takes only whether an account is
 named, and Grok Build's `config.toml`, which may hold a model's key, is copied for grok's own status command into a private temporary
 folder that is removed right after it (what a crash leaves is removed when the core starts). A launch of a CLI that is not logged in is refused with the
-command to run on that computer (for example `claude auth login`, `copilot login`, `codex login --device-auth`, `grok login --device-auth`).
+command to run on that computer (for example `claude auth login`, `copilot login`, `codex login --device-auth`, `grok login --device-auth`, `agy login`).
 
 An agent started from the window works as when you start the CLI yourself, with your plugins, hooks, permissions,
 skills and MCP servers; PartnerIT adds its own on top. Your global `~/.claude/CLAUDE.md` and Claude Code's auto memory
@@ -1378,7 +1400,9 @@ installed and logged in, and assert on PartnerIT's audit log, not on the agent's
 are not in the default list of CLIs (`claude copilot`); their cases run with, for example,
 `PARTNERIT_E2E_CLIS="codex opencode pi" PARTNERIT_E2E_FRESH=1 bash partnerit-app/tests/e2e-agents.sh` (Codex with its
 default model, OpenCode with a free model, Pi with `anthropic/claude-haiku-4-5`). `PARTNERIT_E2E_CLIS=grok` needs no
-account and no installed CLI: Grok Build runs in a container without a network, with a stand-in model that plays the tool calls. Copilot CLI runs on its default model;
+account and no installed CLI: Grok Build runs in a container without a network, with a stand-in model that plays the tool calls;
+`PARTNERIT_E2E_CLIS=antigravity` does the same for Antigravity CLI (`agy` 1.6.3 in the image of `partnerit-app/tests/antigravity`, a fake key, eight cases:
+`main`, `stopped`, `interactive`, `escape`, `prompt`, `foreign`, `noprompt` and `failclosed`). Copilot CLI runs on its default model;
 `PARTNERIT_E2E_COPILOT_MODEL=<provider>/<model id>` runs its cases on another one, for example a BYOK model of your own.
 In `e2e-agents.sh`, `PARTNERIT_E2E_ONLY` names cases as `<cli>-<case>` (`claude-main`, `codex-stopped`, `copilot-web`,
 `opencode-isolation-guard`, ...), so one CLI case runs without the paid cases of the others, for example
@@ -1389,7 +1413,7 @@ The CLI must also be in `PARTNERIT_E2E_CLIS`; a name that matches no case there 
 |---|---|
 | `e2e-window.sh`, `e2e-mode.sh` | the window's self-test, one process per case, and the restart after a change of the work mode; `PARTNERIT_E2E_NESTED=1` runs them on a private Xvnc display |
 | `e2e-update.sh` | the window through an upgrade of its packages: a replaced core, the update by a command in a terminal, an upgrade from outside; the package manager is a stand-in |
-| `e2e-agents.sh` | Claude Code and Copilot CLI (Codex CLI, OpenCode, Pi and Grok Build when named in `PARTNERIT_E2E_CLIS`) through the headless test driver |
+| `e2e-agents.sh` | Claude Code and Copilot CLI (Codex CLI, OpenCode, Pi, Grok Build and Antigravity CLI when named in `PARTNERIT_E2E_CLIS`) through the headless test driver |
 | `e2e-ssh.sh`, `e2e-rdp.sh`, `e2e-vnc.sh`, `e2e-web.sh` | the session tools against sshd, xrdp, TigerVNC and test-page containers |
 | `e2e-gate.sh` | hold, measured impact, Cancel, Approve, single use, time-out |
 | `e2e-beads.sh`, `e2e-kb.sh`, `e2e-secrets.sh` | the `bd` tool, the knowledge tools, secret-leak control |
@@ -1508,8 +1532,8 @@ The marks of the agent CLIs (`partnerit-app/ui/src/assets/cli-icons/`) are their
 each CLI. Claude Code, Copilot and OpenCode come from
 [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (MIT, © 2025 Material
 Extensions), Codex's from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT, © 2023 LobeHub; its title and style
-are removed and a margin is added, the shape is unchanged), and Pi's from [pi.dev](https://pi.dev/logo-auto.svg). Grok Build has a
-neutral letter G drawn for PartnerIT in place of its mark. The
+are removed and a margin is added, the shape is unchanged), and Pi's from [pi.dev](https://pi.dev/logo-auto.svg). Grok Build and Antigravity CLI have a
+neutral mark drawn for PartnerIT in place of their own. The
 sources and the licence texts are in that folder (`NOTICE`, `LICENSE-…`); the licence texts are also in
 [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES).
 

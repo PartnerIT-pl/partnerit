@@ -1,6 +1,6 @@
 # Installing PartnerIT with an AI agent
 
-You can ask a coding agent that runs commands on your computer (Claude Code, Codex CLI, Copilot CLI, Grok Build, OpenCode and
+You can ask a coding agent that runs commands on your computer (Claude Code, Codex CLI, Copilot CLI, Grok Build, Antigravity CLI, OpenCode and
 others) to install PartnerIT. Paste this into it:
 
 > Install and configure PartnerIT on this computer. Follow the instructions in
