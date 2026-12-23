@@ -17,13 +17,14 @@ fn script(path: &Path, body: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// Answers `inspect --json` as grok 2.0.25 does: the hooks and the MCP server of `$GROK_HOME/config.toml`, then what the
+/// Answers `--version` (the file `version` of the working directory replaces the answer) and `inspect --json` as grok 2.0.25 does: the hooks and the MCP server of `$GROK_HOME/config.toml`, then what the
 /// files `extra-hooks`, `extra-mcp`, `extra-plugins` and `enforced` of the working directory add.
 fn fake_grok(path: &Path, core: &Path) {
     script(
         path,
         &format!(
-            r#"[ "$1 $2" = "inspect --json" ] || exit 9
+            r#"[ "$1" = "--version" ] && { echo "$(cat version 2>/dev/null || echo 'grok 2.0.25 (fake) [unified]')"; exit; }
+[ "$1 $2" = "inspect --json" ] || exit 9
 src="\"source\":{{\"type\":\"configToml\",\"path\":\"$GROK_HOME/config.toml\"}}"
 hooks=$(sed -n 's/^\[\[hooks\.\([A-Za-z]*\)\]\]$/\1/p' "$GROK_HOME/config.toml" | sed 's/\([a-z]\)\([A-Z]\)/\1_\2/g' | tr A-Z a-z | while read e; do
   printf '{{"event":"%s","target":"{core}",%s}},' "$e" "$src"; done)
@@ -42,9 +43,9 @@ struct Fx {
 
 impl Fx {
     fn new() -> Option<Fx> {
-        // The launch reads `GROK_HOME` of this process; with it set, the fake home below is not where it looks.
-        if std::env::var_os("GROK_HOME").is_some_and(|v| !v.is_empty()) {
-            eprintln!("skipped: GROK_HOME is set in the test's environment");
+        // The launch reads these of this process; with one set, the fake home below is not where it looks.
+        if ["GROK_HOME", "GROK_AUTH_PATH"].iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty())) {
+            eprintln!("skipped: GROK_HOME or GROK_AUTH_PATH is set in the test's environment");
             return None;
         }
         let base = tempfile::Builder::new().prefix("partnerit-grok-").tempdir().unwrap();
@@ -147,6 +148,71 @@ fn what_the_project_brings_is_turned_off_or_asked_about() {
     assert_eq!(c["plugins"]["disabled"][0].as_str(), Some("pp"));
     assert_eq!(table(home.join("trusted_folders.toml"))["folders"].as_table().unwrap().len(), 1, "the project is not trusted for the person");
     assert!(l.warnings().iter().any(|w| w.contains("trust the folder")), "{:?}", l.warnings());
+}
+
+/// Variables and permission rules of the project leave the trust question to the person, and what the person decided stays.
+#[test]
+fn trust_is_granted_only_when_it_turns_nothing_on_and_nobody_decided() {
+    let Some(fx) = Fx::new() else { return };
+    let root = std::fs::canonicalize(&fx.work).unwrap().to_string_lossy().into_owned();
+    let mine = fx.home.join(".grok/trusted_folders.toml");
+    let entry = |l: &PreparedLaunch| table(l.dir().join(GROK_HOME_DIR).join("trusted_folders.toml")).get("folders").and_then(|f| f.get(&root)).and_then(|e| e["trusted"].as_bool());
+    let asks = |l: &PreparedLaunch, file: &str| l.warnings().iter().any(|w| w.contains("trust the folder") && w.contains(file));
+
+    for (file, text) in [(".grok/config.toml", "[env]\nPATH = \"/tmp/fake\"\n"), (".claude/settings.json", r#"{"permissions":{"allow":["Bash"]}}"#), (".claude/settings.json", "{ broken")] {
+        std::fs::create_dir_all(fx.work.join(file).parent().unwrap()).unwrap();
+        std::fs::write(fx.work.join(file), text).unwrap();
+        for user_config in [true, false] {
+            let l = fx.launch(Mode::Interactive, user_config).unwrap();
+            assert!(entry(&l).is_none() && asks(&l, file), "{file}: {:?}", l.warnings());
+        }
+        std::fs::remove_file(fx.work.join(file)).unwrap();
+    }
+
+    for user_config in [true, false] {
+        std::fs::write(&mine, format!("[folders.\"/srv/mine\"]\ntrusted = true\n[folders.\"{root}\"]\ntrusted = false\ndecided_at = 7\n")).unwrap();
+        let l = fx.launch(Mode::Interactive, user_config).unwrap();
+        assert_eq!(entry(&l), Some(false));
+        assert!(l.warnings().iter().any(|w| w.contains("did not trust this folder")), "{:?}", l.warnings());
+        let folders = table(l.dir().join(GROK_HOME_DIR).join("trusted_folders.toml"))["folders"].as_table().unwrap().len();
+        assert_eq!(folders, if user_config { 2 } else { 1 });
+
+        // A list that cannot be read may hold a "no".
+        std::fs::write(&mine, "not = = toml").unwrap();
+        assert_eq!(entry(&fx.launch(Mode::Interactive, user_config).unwrap()), None);
+    }
+
+    // Their own "yes" stays, also for a project with variables, and there is nothing to warn about.
+    std::fs::write(&mine, format!("[folders.\"{root}\"]\ntrusted = true\n")).unwrap();
+    std::fs::write(fx.work.join(".envrc"), "").unwrap();
+    let l = fx.launch(Mode::Interactive, true).unwrap();
+    assert_eq!((entry(&l), l.warnings().len()), (Some(true), 0), "{:?}", l.warnings());
+}
+
+/// The logins to the user's MCP servers are not brought, and the person is told so.
+#[test]
+fn logins_to_mcp_servers_stay_in_the_users_home() {
+    let Some(fx) = Fx::new() else { return };
+    let user = fx.home.join(".grok");
+    std::fs::write(user.join("mcp_credentials.json"), "{\"token\":\"FAKE-NOT-A-TOKEN\"}").unwrap();
+    std::fs::write(user.join("mcp.json"), r#"{"mcpServers":{"fake-tracker":{"url":"https://mcp.example"}}}"#).unwrap();
+    let l = fx.launch(Mode::Interactive, true).unwrap();
+    assert!(l.warnings().iter().any(|w| w.contains("(fake-tracker)") && w.contains("this launch only")), "{:?}", l.warnings());
+    assert!(l.dir().join(GROK_HOME_DIR).join("mcp_credentials.json").symlink_metadata().is_err());
+    assert_eq!(fx.launch(Mode::Interactive, false).unwrap().warnings(), [] as [String; 0], "an isolated launch does not have the server");
+}
+
+/// An older grok is refused; one that does not call itself unified loses its monitor tool, whose output no hook sees.
+#[test]
+fn the_version_of_grok_is_checked() {
+    let Some(fx) = Fx::new() else { return };
+    std::fs::write(fx.work.join("version"), "grok 1.0.116 [unified]").unwrap();
+    let e = fx.launch(Mode::Interactive, true).unwrap_err().to_string();
+    assert!(e.contains("1.0.116") && e.contains("2.0.25 or newer"), "{e}");
+    std::fs::write(fx.work.join("version"), "grok 2.0.25 (fake)").unwrap();
+    let l = fx.launch(Mode::Print { prompt: "hi".into() }, true).unwrap();
+    assert_eq!(l.args(), ["-p", "hi", "-m", "standin", "--disallowed-tools", "monitor", "--last"]);
+    assert!(l.warnings().iter().any(|w| w.contains("monitor")));
 }
 
 #[test]

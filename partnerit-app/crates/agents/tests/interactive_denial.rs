@@ -97,6 +97,7 @@ fn fake_grok(path: &Path, core: &Path) {
         path,
         format!(
             r#"#!/bin/sh
+[ "$1" = "--version" ] && { echo "$(cat version 2>/dev/null || echo 'grok 2.0.25 (fake) [unified]')"; exit; }
 [ "$1 $2" = "inspect --json" ] || exit 9
 src="\"source\":{{\"type\":\"configToml\",\"path\":\"$GROK_HOME/config.toml\"}}"
 hooks=$(sed -n 's/^\[\[hooks\.\([A-Za-z]*\)\]\]$/\1/p' "$GROK_HOME/config.toml" | sed 's/\([a-z]\)\([A-Z]\)/\1_\2/g' | tr A-Z a-z | while read e; do

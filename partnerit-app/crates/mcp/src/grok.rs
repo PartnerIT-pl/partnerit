@@ -62,10 +62,19 @@ pub(crate) fn readable(out: &Value) -> Value {
         }
         Some("BackgroundTaskStarted") => {
             let id = text(out, "task_id").unwrap_or_default();
-            let output = text(out, "pre_formatted").as_deref().and_then(shell_text).and_then(|m| m["output"].as_str().map(str::to_string));
+            // Of a text in another shape the whole, and without one the bytes: the check must see whatever the model may read.
+            // JSON is taken apart for it, because a key's line breaks are escaped inside its text.
+            let output = match out.get("pre_formatted") {
+                Some(Value::String(t)) if !t.is_empty() => match shell_text(t) {
+                    Some(m) => m["output"].clone(),
+                    None => serde_json::from_str(t).ok().filter(Value::is_object).unwrap_or_else(|| json!(t)),
+                },
+                None | Some(Value::Null | Value::String(_)) => out.get("output").map_or(json!(""), |o| bytes_text(o).map_or_else(|| o.clone(), Value::String)),
+                Some(other) => other.clone(),
+            };
             // `output_file` is empty in the event, but the model is told `…/terminals/<id>.txt`: named here, in both
             // systems' forms, so that a later read of that file is known to show this command's output.
-            return json!({"type": "BackgroundTaskStarted", "task_id": id, "output": output.unwrap_or_default(),
+            return json!({"type": "BackgroundTaskStarted", "task_id": id, "output": output,
                 "output_file": format!("terminals/{id}.txt"), "outputPath": format!("terminals\\{id}.txt")});
         }
         Some("ReadFile") => {
@@ -97,12 +106,16 @@ pub(crate) fn readable(out: &Value) -> Value {
 
 /// The text the model reads for a value of [`readable`], in grok's own words where it has some.
 pub(crate) fn rendered(v: &Value) -> String {
-    let output = || v.get("output").and_then(Value::as_str).unwrap_or_default();
+    let output = || match v.get("output") {
+        Some(Value::String(s)) => s.clone(),
+        None | Some(Value::Null) => String::new(),
+        Some(other) => other.to_string(),
+    };
     match (v, v.get("type").and_then(Value::as_str)) {
         (Value::String(s), _) => s.clone(),
         (_, Some("Bash")) => match v.get("exitCode").filter(|c| c.is_number()) {
             Some(code) => format!("exit: {code}\n{}", output()),
-            None => output().to_string(),
+            None => output(),
         },
         (_, Some("BackgroundTaskStarted")) => {
             let id = v.get("task_id").and_then(Value::as_str).unwrap_or_default();
@@ -146,6 +159,31 @@ mod tests {
         ] {
             assert_eq!(rendered(&readable(&out)), text, "{out}");
         }
+    }
+
+    /// Whatever shape the first output of a background command has, the check gets it.
+    #[test]
+    fn a_background_commands_output_is_never_dropped() {
+        let token = "FAKE-TOKEN-1";
+        let started = |more: Value| {
+            let mut v = json!({"type": "BackgroundTaskStarted", "task_id": "7"});
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            readable(&v)
+        };
+        for (more, output) in [
+            (json!({"pre_formatted": format!("{{\"output\":\"{token}\",\"pid\":1}}"), "output": [120]}), json!(token)),
+            // A key that is not known: the whole, with its line breaks as they are.
+            (json!({"pre_formatted": format!("{{\"output\":\"a\\n{token}\",\"later\":1}}")}), json!({"output": format!("a\n{token}"), "later": 1})),
+            (json!({"pre_formatted": format!("started: {token}")}), json!(format!("started: {token}"))),
+            (json!({"pre_formatted": {"text": token}}), json!({"text": token})),
+            (json!({"pre_formatted": "", "output": token.as_bytes()}), json!(token)),
+            (json!({"output": token}), json!(token)),
+        ] {
+            let v = started(more.clone());
+            assert_eq!(v["output"], output, "{more}");
+            assert!(rendered(&v).contains(token), "{more}");
+        }
+        assert_eq!(rendered(&started(json!({}))), "Background command started successfully.\nShell ID: 7\n");
     }
 
     /// A file that happens to be JSON with an `output` keeps every key, and unknown results keep their fields.

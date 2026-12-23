@@ -189,6 +189,9 @@ pub fn tool_use(payload: &Value) -> ToolUse {
         "shell" => field("command"),
         // Grok Build's shell tool: the model calls it `Shell`, its hook events name it so, on every system.
         "run_terminal_command" => field("command"),
+        // Its other tool that takes a shell command: it reports each line of a script's output (guide of grok 2.0.25; the unified build
+        // that was tested has no such tool). No hook sees that output, so a launch also takes the tool away where it exists.
+        "monitor" => field("command"),
         _ => None,
     };
     // OpenCode's plugin fills `cwd` from the shell's `workdir`; an absolute `workdir` still tells where the command
@@ -909,6 +912,9 @@ mod tests {
             let d = decide(CliKind::Grok, shell(cmd));
             assert!(matches!(d.decision, Decision::Deny { .. }) && matches!(d.basis, Basis::Runs(_)), "{cmd}: {d:?}");
         }
+        let monitor = |cmd: &str| json!({"tool_name":"monitor","tool_input":{"command":cmd,"description":"x","persistent":true},"cwd":"/srv/w"});
+        assert!(matches!(decide(CliKind::Grok, monitor("while true; do ssh -V; done")).basis, Basis::Runs(_)));
+        assert_eq!(decide(CliKind::Grok, monitor("tail -f x.log")).basis, Basis::No);
         let d = decide(CliKind::Grok, shell("ls -la"));
         assert_eq!((d.decision, d.basis), (Decision::Allow, Basis::No));
         assert_eq!(tool_use(&shell("ls")).cwd.as_deref(), Some("/srv/w"));

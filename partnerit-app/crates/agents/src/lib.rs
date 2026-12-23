@@ -200,7 +200,7 @@ const STRIP_NAMES: &[&str] = &[
     "PI_CODING_AGENT_DIR",
     "PI_CODING_AGENT_SESSION_DIR",
 ];
-/// Credentials that stay even though they match a prefix above.
+/// Credentials that stay even though they match a prefix above; [`cli_state::GROK_LOGIN_SETTINGS`] stay as well.
 const KEEP: &[&str] = &["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "GROK_CODE_XAI_API_KEY", "CURSOR_API_KEY"];
 
 /// How the CLI runs.
@@ -804,7 +804,7 @@ fn stripped_env() -> Vec<String> {
 
 /// Whether the launching process's variable `k` is kept from the agent.
 fn is_stripped(k: &str) -> bool {
-    (STRIP_PREFIXES.iter().any(|p| k.starts_with(p)) || STRIP_NAMES.contains(&k)) && !KEEP.contains(&k)
+    (STRIP_PREFIXES.iter().any(|p| k.starts_with(p)) || STRIP_NAMES.contains(&k)) && !KEEP.contains(&k) && !cli_state::GROK_LOGIN_SETTINGS.contains(&k)
 }
 
 /// The MCP server names of Copilot's workspace files (`.mcp.json` and `.github/mcp.json`) from `workdir` up to the
@@ -1467,14 +1467,19 @@ fn copilot_user_configuration(
 /// the post-tool hook replaced a secret (job-5d5.1). Directories of a running process are kept, whichever process it
 /// is (another instance of the application shares the runtime directory). Returns the directories removed.
 pub fn remove_stale_launch_dirs(parent: &Path) -> Vec<PathBuf> {
+    remove_stale_dirs(parent, launch_dir_pid)
+}
+
+/// Removes this account's directories in `parent` whose name holds (`pid_of`) the id of a process that no longer runs.
+pub(crate) fn remove_stale_dirs(parent: &Path, pid_of: fn(&str) -> Option<u32>) -> Vec<PathBuf> {
     let mut removed = Vec::new();
     let Ok(entries) = std::fs::read_dir(parent) else { return removed };
     for e in entries.flatten() {
         let name = e.file_name();
-        let Some(pid) = name.to_str().and_then(launch_dir_pid) else { continue };
+        let Some(pid) = name.to_str().and_then(pid_of) else { continue };
         let path = e.path();
-        // Only real directories: a symbolic link with a launch name is not followed.
-        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) || process_alive(pid) {
+        // Only real directories: a symbolic link with such a name is not followed.
+        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && of_this_account(&m)) || process_alive(pid) {
             continue;
         }
         if std::fs::remove_dir_all(&path).is_ok() {
@@ -1482,6 +1487,19 @@ pub fn remove_stale_launch_dirs(parent: &Path) -> Vec<PathBuf> {
         }
     }
     removed
+}
+
+/// Whether the file belongs to the account of this process: the temporary directory is shared with others.
+#[cfg(unix)]
+fn of_this_account(m: &std::fs::Metadata) -> bool {
+    // SAFETY: geteuid only returns a number.
+    m.uid() == unsafe { libc::geteuid() }
+}
+
+/// Windows: an account has a temporary directory of its own.
+#[cfg(not(unix))]
+fn of_this_account(_: &std::fs::Metadata) -> bool {
+    true
 }
 
 /// The application's process id in a launch directory name (`launch-<conversation>-<pid>-<suffix>`, see

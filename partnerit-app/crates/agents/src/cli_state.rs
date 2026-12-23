@@ -2,7 +2,9 @@
 //!
 //! Agent CLIs run next to the core and log in there themselves (plan, "Remote cores and the jumphost", agent CLIs). A
 //! launch of a CLI that is not logged in is refused with that reason instead of starting a CLI that would stop at its
-//! own login prompt. Every state is read without a model call and without reading the content of a credential:
+//! own login prompt. Every state is read without a model call, and no token or key is reported, logged or kept. The files that hold
+//! only a login (`auth.json`, `.credentials.json`) are never read; two configuration files that may hold one are, as said below: Copilot
+//! CLI's `config.json` and Grok Build's `config.toml`:
 //!
 //! - **Installed**: the first executable called like the CLI ([`command_name`]) in the `PATH` the launch gets (the core's own
 //!   search path: the account's `~/.local/bin` first, then the system's directories). When it is not there, the usual
@@ -34,6 +36,8 @@
 //!   only the connection types are kept, never a label or an id. OpenCode also runs without any connection (free
 //!   models), which is reported as not logged in with the detail [`OPENCODE_FREE_ONLY`].
 //! - **Grok Build** (2.0.25): a key variable ([`GROK_KEY_VARS`]), else the first line of `grok models`, then `grok whoami` (see `grok_login`).
+//!   Its `config.toml`, which may hold the `api_key` of a model, is copied for these commands into a private scratch directory that is
+//!   removed afterwards; [`remove_stale_scratch_dirs`] removes what a core that ended meanwhile left.
 //!   Without a network the first takes about 6 s.
 
 use partnerit_mcp::CliKind;
@@ -181,7 +185,7 @@ pub const PROVIDER_SETTINGS: &[&str] = &[
 /// credentials, then their settings. Passed to the process only, never written to a file, the audit or a log.
 pub fn provider_env() -> impl Iterator<Item = &'static str> {
     let mut seen = std::collections::BTreeSet::new();
-    PI_KEY_VARS.iter().chain(OPENCODE_KEY_VARS).chain(GROK_KEY_VARS).chain(PROVIDER_SETTINGS).copied().filter(move |k| seen.insert(*k))
+    PI_KEY_VARS.iter().chain(OPENCODE_KEY_VARS).chain(GROK_KEY_VARS).chain(GROK_LOGIN_SETTINGS).chain(PROVIDER_SETTINGS).copied().filter(move |k| seen.insert(*k))
 }
 
 /// The first of `vars` that is set and not blank in `env`, as a login: its name is the method.
@@ -585,14 +589,29 @@ fn pi_list_models_login(mut cmd: Command, user_dir: &Path) -> LoginRead {
     }
 }
 
+const SCRATCH_PREFIX: &str = "partnerit-cli-state-";
+
 /// A new directory (0700) in the system's temporary directory.
 fn scratch_dir() -> std::io::Result<PathBuf> {
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-    let p = std::env::temp_dir().join(format!("partnerit-cli-state-{}-{nanos:x}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let p = std::env::temp_dir().join(format!("{SCRATCH_PREFIX}{}-{nanos:x}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     crate::create_private(&p)?;
     Ok(p)
+}
+
+/// Removes the scratch directories (see [`scratch_dir`]) that a process of this account which no longer runs left in `parent`, the
+/// system's temporary directory: one may hold a copy of Grok Build's `config.toml`. Returns the directories removed.
+pub fn remove_stale_scratch_dirs(parent: &Path) -> Vec<PathBuf> {
+    crate::remove_stale_dirs(parent, scratch_dir_pid)
+}
+
+fn scratch_dir_pid(name: &str) -> Option<u32> {
+    let parts: Vec<&str> = name.strip_prefix(SCRATCH_PREFIX)?.split('-').collect();
+    let [pid, nanos, n] = parts[..] else { return None };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(pid) && digits(n) && !nanos.is_empty() && nanos.bytes().all(|b| b.is_ascii_hexdigit())).then(|| pid.parse().ok())?.filter(|p| *p > 0)
 }
 
 /// Logged in when `pi --list-models` lists at least one model; the method is the first provider (the first column of
@@ -648,6 +667,21 @@ pub fn copilot_config_has_login(config: &[u8]) -> Option<bool> {
 /// The variables with which Grok Build is logged in without its `auth.json` (grok 2.0.25).
 pub const GROK_KEY_VARS: &[&str] = &["XAI_API_KEY", "GROK_CODE_XAI_API_KEY", "CURSOR_API_KEY"];
 
+/// What decides where Grok Build sends its credential and how it logs in: a company's gateway, a login command, an identity provider
+/// (names from the user guide of grok 2.0.25). They go wherever the key variables go; without them a key meant for the
+/// gateway would be sent to the default host. A name that a model's own `env_key` gives is not known here and does not reach a launch.
+pub const GROK_LOGIN_SETTINGS: &[&str] = &[
+    "GROK_MODELS_BASE_URL",
+    "GROK_MODELS_LIST_URL",
+    "GROK_XAI_API_BASE_URL",
+    "GROK_AUTH_PROVIDER_COMMAND",
+    "GROK_AUTH_PROVIDER_LABEL",
+    "GROK_OIDC_ISSUER",
+    "GROK_OIDC_CLIENT_ID",
+    "GROK_OIDC_AUDIENCE",
+    "GROK_OIDC_SCOPES",
+];
+
 /// The detail of a missing Grok Build when the older Cursor CLI (`cursor-agent`) is installed: that program is not supported,
 /// and this is how it becomes `grok`.
 pub const CURSOR_AGENT_ONLY: &str = "only the older Cursor CLI (cursor-agent) is installed; `cursor-agent update --channel grok` replaces it with grok";
@@ -659,8 +693,9 @@ fn old_cursor_cli(env: &BTreeMap<String, String>, home: Option<&Path>) -> bool {
 
 /// Grok Build: a key variable, else the first line of its own `models` command, which says how the next model call would
 /// be paid for and makes none. It runs in a scratch home with a copy of the user's `config.toml` (a model with its own key is
-/// a login too) and `GROK_AUTH_PATH` naming the user's `auth.json`, so nothing is written to the user's home but a login grok
+/// a login too) and `GROK_AUTH_PATH` naming the user's `auth.json` (or the file they set there themselves), so nothing is written to the user's home but a login grok
 /// renews. Where that says "not authenticated", `grok whoami` is asked as well: it knows a Cursor account.
+/// Both commands together get the time of one.
 fn grok_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Path>) -> LoginRead {
     if let Some(l) = key_var_login(GROK_KEY_VARS, env) {
         return l;
@@ -678,30 +713,35 @@ fn grok_login(program: &Path, env: &BTreeMap<String, String>, home: Option<&Path
     if let Ok(config) = std::fs::read(user_home.join("config.toml")) {
         let _ = crate::write_private(&scratch.join("config.toml"), &config);
     }
+    let auth = crate::grok::auth_path(env.get("GROK_AUTH_PATH").map(Into::into), &user_home);
+    let deadline = std::time::Instant::now() + STATUS_WAIT;
     let run = |args: &[&str]| {
         let mut cmd = crate::launcher::command(program);
         cmd.args(args)
             .env_clear()
             .envs(env)
             .env("GROK_HOME", &scratch)
-            .env("GROK_AUTH_PATH", user_home.join("auth.json"))
+            .env("GROK_AUTH_PATH", &auth)
             .env("GROK_DISABLE_AUTOUPDATER", "1")
             .env("GROK_SHARED_DAEMON", "0")
             .current_dir(&scratch)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        run_bounded(cmd, STATUS_WAIT, ANSWER_MAX)
+        run_bounded(cmd, deadline.saturating_duration_since(std::time::Instant::now()), ANSWER_MAX)
     };
     let read = match run(&["models"]) {
         Ok(o) => grok_models_answer(&o.stdout),
         Err(e) => unknown(format!("`grok models` could not be run: {e}")),
     };
     let read = if read.0 == Login::NotLoggedIn {
-        let account = run(&["whoami", "--format", "json"]).ok().and_then(|o| serde_json::from_str::<Value>(o.stdout.trim()).ok());
-        match account.and_then(|v| v.get("isAuthenticated").and_then(Value::as_bool)) {
-            Some(true) => (Login::LoggedIn, Some("account".into()), None),
-            _ => read,
+        match run(&["whoami", "--format", "json"]) {
+            Ok(o) => match serde_json::from_str::<Value>(o.stdout.trim()).ok().and_then(|v| v.get("isAuthenticated").and_then(Value::as_bool)) {
+                Some(true) => (Login::LoggedIn, Some("account".into()), None),
+                _ => read,
+            },
+            // Out of time: not known, so a launch is not refused for it.
+            Err(e) => unknown(format!("`grok whoami` could not be run: {e}")),
         }
     } else {
         read
@@ -1158,10 +1198,56 @@ esac"#,
         assert_eq!(read(&env), (Login::LoggedIn, Some("grok.com".into())));
         assert_eq!(names_in(&user), ["auth.json", "config.toml"]);
         assert!(!Path::new(std::fs::read_to_string(home.join("seen")).unwrap().trim()).exists(), "the scratch home is removed");
+        // The login file the person named is asked about, not the one in their Grok home.
+        std::fs::write(user.join("config.toml"), "").unwrap();
+        env.insert("GROK_AUTH_PATH".into(), home.join("no-such-login.json").to_string_lossy().into_owned());
+        assert_eq!(read(&env), (Login::NotLoggedIn, None));
         env.insert("CURSOR_API_KEY".into(), "fake-key-not-real".into());
         assert_eq!(read(&env), (Login::LoggedIn, Some("CURSOR_API_KEY".into())));
         assert_eq!(grok_models_answer("You are using XAI_API_KEY.\n\nmodels").1.as_deref(), Some("XAI_API_KEY"));
         assert_eq!(grok_models_answer("Not a known answer").0, Login::Unknown);
+    }
+
+    /// The second command gets what the first left of the time, and a login that could not be asked about is unknown.
+    #[test]
+    #[cfg(unix)]
+    fn both_grok_commands_share_one_deadline() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        script(&bin, "grok", r#"if [ "$1" = models ]; then /usr/bin/env sleep 3; echo "You are not authenticated."; else exec /usr/bin/env sleep 30; fi"#);
+        let started = Instant::now();
+        let s = cli_state(CliKind::Grok, &env_of(t.path(), &bin));
+        assert_eq!(s.login, Some(Login::Unknown), "{s:?}");
+        assert!(started.elapsed() < STATUS_WAIT + Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn scratch_directories_of_ended_processes_are_removed() {
+        let mut ended = Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let old = ended.id();
+        ended.wait().unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let elsewhere = t.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("keep"), "").unwrap();
+        let stale = t.path().join(format!("partnerit-cli-state-{old}-1a2b3c-0"));
+        std::fs::create_dir(&stale).unwrap();
+        std::fs::write(stale.join("config.toml"), "api_key = \"fake-key-not-real\"").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, stale.join("link")).unwrap();
+        let running = format!("partnerit-cli-state-{}-1a2b3c-0", std::process::id());
+        std::fs::create_dir(t.path().join(&running)).unwrap();
+        for other in [format!("partnerit-cli-state-{old}"), format!("partnerit-cli-state-{old}-xyz-0"), format!("other-{old}-1a-0")] {
+            std::fs::create_dir(t.path().join(other)).unwrap();
+        }
+        std::os::unix::fs::symlink(&elsewhere, t.path().join(format!("partnerit-cli-state-{old}-1a2b3c-1"))).unwrap();
+        assert_eq!(remove_stale_scratch_dirs(t.path()), [stale]);
+        assert_eq!(names_in(t.path()).len(), 6);
+        assert!(elsewhere.join("keep").exists());
+        // The name a running process gives is the one that is recognised.
+        let mine = scratch_dir().unwrap();
+        assert_eq!(scratch_dir_pid(mine.file_name().unwrap().to_str().unwrap()), Some(std::process::id()));
+        std::fs::remove_dir(mine).unwrap();
     }
 
     /// Only the older Cursor CLI is installed: said with the missing program.
@@ -1439,7 +1525,7 @@ esac"#,
         let all: Vec<&str> = provider_env().collect();
         let unique: std::collections::BTreeSet<&str> = all.iter().copied().collect();
         assert_eq!(all.len(), unique.len());
-        for k in PI_KEY_VARS.iter().chain(OPENCODE_KEY_VARS).chain(PROVIDER_SETTINGS) {
+        for k in PI_KEY_VARS.iter().chain(OPENCODE_KEY_VARS).chain(GROK_KEY_VARS).chain(GROK_LOGIN_SETTINGS).chain(PROVIDER_SETTINGS) {
             assert!(unique.contains(k), "{k}");
             assert!(k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'), "{k}");
         }

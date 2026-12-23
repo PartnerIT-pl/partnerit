@@ -100,7 +100,7 @@ pub fn cli_names(cli: CliKind) -> (&'static str, &'static str) {
 pub use partnerit_agents::cli_state::find_program;
 
 /// The variables the state of the CLIs is read with: the launch's environment without the launch's own variables,
-/// plus `COPILOT_HOME`, `CODEX_HOME`, `PI_CODING_AGENT_DIR` and `GROK_HOME` when the core has them (the launches read the
+/// plus `COPILOT_HOME`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `GROK_HOME` and `GROK_AUTH_PATH` when the core has them (the launches read the
 /// user's Copilot, Pi and Grok Build configuration, and link the user's Codex login, from there; a launch's own `CODEX_HOME` and
 /// `GROK_HOME` are its launch directory's).
 pub fn probe_env(get: impl Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
@@ -113,7 +113,7 @@ pub fn probe_env(get: impl Fn(&str) -> Option<String>) -> BTreeMap<String, Strin
             env.entry((*k).to_string()).or_insert(v);
         }
     }
-    for k in ["COPILOT_HOME", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GROK_HOME"] {
+    for k in ["COPILOT_HOME", "CODEX_HOME", "PI_CODING_AGENT_DIR", "GROK_HOME", "GROK_AUTH_PATH"] {
         if let Some(h) = get(k).filter(|h| !h.is_empty()) {
             env.insert(k.into(), h);
         }
@@ -184,11 +184,23 @@ pub fn launchable(s: &CliState) -> Result<PathBuf, ApiError> {
 }
 
 /// The states of every CLI ([`CliKind::ALL`]), read with `env` (off the async runtime: the status commands are
-/// processes).
+/// processes), at the same time: one that waits for a network does not hold up the others.
 pub async fn cli_states(env: BTreeMap<String, String>) -> Vec<CliState> {
-    tokio::task::spawn_blocking(move || CliKind::ALL.into_iter().map(|c| cli_state(c, &env)).collect())
-        .await
-        .unwrap_or_default()
+    let env = Arc::new(env);
+    each_cli(move |c| cli_state(c, &env)).await
+}
+
+/// `read` for every CLI, each on a thread of its own; the results in the order of [`CliKind::ALL`].
+async fn each_cli<T: Send + 'static>(read: impl Fn(CliKind) -> T + Clone + Send + 'static) -> Vec<T> {
+    let tasks = CliKind::ALL.map(|c| {
+        let read = read.clone();
+        tokio::task::spawn_blocking(move || read(c))
+    });
+    let mut all = Vec::new();
+    for t in tasks {
+        all.extend(t.await);
+    }
+    all
 }
 
 /// The state of `cli`, read with `env`.
@@ -651,6 +663,10 @@ impl Agents {
         // kill): they hold launch credentials and Copilot CLI's session state with unredacted tool results (job-5d5.1).
         for d in partnerit_agents::remove_stale_launch_dirs(&agents.launches_dir()) {
             eprintln!("[partnerit] removed the launch directory {} left by an application process that ended", d.display());
+        }
+        // The same for the scratch directories of the CLIs' status commands; one may hold a copy of a configuration with a key in it.
+        for d in partnerit_agents::cli_state::remove_stale_scratch_dirs(&std::env::temp_dir()) {
+            eprintln!("[partnerit] removed the scratch directory {} left by an application process that ended", d.display());
         }
         // The host's events of a launch change what the page shows.
         let weak = Arc::downgrade(&agents);
@@ -1682,6 +1698,21 @@ else echo 'You are not authenticated.'; fi
         });
     }
 
+    /// Every CLI is read at the same time (each read here waits until all have begun), and the order stays.
+    #[test]
+    fn the_states_are_read_side_by_side_and_keep_their_order() {
+        let begun = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let read = move |c: CliKind| {
+            begun.fetch_add(1, Ordering::SeqCst);
+            let started = std::time::Instant::now();
+            while begun.load(Ordering::SeqCst) < CliKind::ALL.len() && started.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            (c, begun.load(Ordering::SeqCst))
+        };
+        assert_eq!(crate::rt::block_on(each_cli(read)), CliKind::ALL.map(|c| (c, CliKind::ALL.len())));
+    }
+
     #[test]
     fn a_state_that_could_not_be_read_does_not_refuse_the_launch() {
         let s = CliState {
@@ -1731,6 +1762,11 @@ else echo 'You are not authenticated.'; fi
         let env = probe_env(|k| (k == "PI_CODING_AGENT_DIR").then(|| "/srv/pi".into()));
         assert_eq!(env.get("PI_CODING_AGENT_DIR").map(String::as_str), Some("/srv/pi"));
         assert!(!probe_env(|_| None).contains_key("PI_CODING_AGENT_DIR"));
+        // Grok Build's gateway goes with its key, to the status commands and to the agent's terminal.
+        let vars = |k: &str| (k == "XAI_API_KEY" || k == "GROK_MODELS_BASE_URL" || k == "GROK_AUTH_PATH").then(|| "fake".to_string());
+        assert!(["XAI_API_KEY", "GROK_MODELS_BASE_URL", "GROK_AUTH_PATH"].iter().all(|k| probe_env(vars).contains_key(*k)));
+        let terminal = agent_env(vars, &BTreeMap::new());
+        assert!(terminal.contains_key("GROK_MODELS_BASE_URL") && !terminal.contains_key("GROK_AUTH_PATH"), "the launch names the login file itself");
     }
 
     /// OpenCode without a connection is launched (free models only); the other CLIs are refused when not logged in.

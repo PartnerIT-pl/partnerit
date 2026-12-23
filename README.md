@@ -267,7 +267,10 @@ its models can be used with `--model <provider>/<model id>`.
 Grok Build (`grok`, formerly Cursor's CLI) is the sixth, in progress: the core starts it with the same MCP server, hooks and
 instructions, but the window's "Start agent" does not offer it yet. It was tested on Linux with the real `grok` 2.0.25 and a
 stand-in model in a container, never with an account or a hosted model, and not on Windows. PartnerIT asks grok before
-each start whether it will run the guard hooks, and refuses the start when it would not. The older `cursor-agent` is not
+each start whether it will run the guard hooks, and refuses the start when it would not or when `grok` is older than 2.0.25.
+Your login, your model settings and grok's variables for a company gateway or an identity provider (such as
+`GROK_MODELS_BASE_URL`) reach the agent; a key in a variable of your own naming (`env_key` of a model) does not. Logins to MCP
+servers stay in your own Grok home, so such a server asks for a login again and keeps it for that launch only. The older `cursor-agent` is not
 supported; `cursor-agent update --channel grok` replaces it with `grok`.
 Codex CLI, OpenCode and Pi get the same MCP server, hooks and instructions; their launches pass the end-to-end runs
 with the real CLIs through the headless test driver, and "Start agent" lists them with their login state. The window's
@@ -307,7 +310,9 @@ like the core and its terminals. A launch without working guards is visible in t
   command itself. You can turn a hook off in grok's own `/hooks` view, also PartnerIT's. The output of a command that
   failed is recorded as an incident when it holds a secret, but grok does not let a hook replace it for the model.
   grok asks about `rm`, `chmod`, `kill` and `git push` itself, after PartnerIT's approval; a run without a screen (`-p`) then
-  ends without running them. In a project that has hooks or language servers of its own, grok may ask whether you trust the folder; "Yes" also runs those.
+  ends without running them. In an interactive launch PartnerIT marks the project folder as trusted for grok only when that turns on nothing but the
+  project's skills and instructions. When the project has hooks, language servers, variables for the shell (`.envrc`, `env`) or rules that let
+  tools run without a question, or you once refused to trust the folder, grok asks you; "Yes" also turns those on.
 - **Codex CLI's shell has no terminal.** Its `write_stdin` tool would type into a running program past the hooks, so
   each launch turns off the terminal mode of `exec_command`: a started program gets no input, and `write_stdin` can only
   read its output or interrupt it. Programs that need a terminal do not run in Codex's shell. A Codex launch also denies
@@ -612,7 +617,9 @@ the home directory itself). Under the empty field the dialog shows that folder's
 will be created. Each CLI is shown with its mark in the dialog, in its agent's tab and wherever an agent is picked.
 
 The core reports for each CLI whether it is installed (on the `PATH` of the account's login shell) and logged in,
-without a model call and without reading a credential. A launch of a CLI that is not logged in is refused with the
+without a model call. It never reads the files that hold only a login; of Copilot CLI's `config.json` it takes only whether an account is
+named, and Grok Build's `config.toml`, which may hold a model's key, is copied for grok's own status command into a private temporary
+folder that is removed right after it (what a crash leaves is removed when the core starts). A launch of a CLI that is not logged in is refused with the
 command to run on that computer (for example `claude auth login`, `copilot login`, `codex login --device-auth`, `grok login --device-auth`).
 
 An agent started from the window works as when you start the CLI yourself, with your plugins, hooks, permissions,

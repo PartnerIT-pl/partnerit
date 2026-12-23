@@ -20,21 +20,25 @@
 //! which a Windows launch would have to use, would leave the renewed login in the launch directory.)
 //!
 //! Folder trust. In a folder that is not trusted, interactive grok holds back every hook of a `config.toml`, the launch's too, but it asks
-//! about the folder first and quits on "No", so no session runs without them. The launch answers that question in its
-//! own `trusted_folders.toml` when the project brings no hooks and no language servers of its own; otherwise the person
-//! decides. In print mode the launch's hooks run without trust and what the project brings stays out, so the folder is never
-//! trusted there. The project's MCP servers and plugins are turned off by name in both.
+//! the person first and "No" quits, so no session runs unguarded; it asks again when the person said no before. The launch marks the folder as trusted in its
+//! own `trusted_folders.toml` when the project brings nothing that only trust turns on: hooks, language servers, variables for the
+//! shell commands and rules that let tools run without a question ([`trust_gated`]). Otherwise the person
+//! decides. An entry the person already has for the folder is never replaced. In print mode the launch's hooks run without trust and what the project brings stays out, so the folder is never
+//! trusted there. The project's MCP servers and plugins are turned off by name in both; its skills and instructions are not a reason to ask.
 //!
 //! Before the launch is handed over, `grok inspect --json` (no model call, starts nothing) must list every hook of the
 //! launch as grok's own configuration has it ([`check_inspection`]). The launch is refused when an organisation's policy holds back hooks that
 //! are not its own (`allow_managed_hooks_only`: grok then runs none of the launch's hooks, and says nothing), and when the
 //! project defines an MCP server named like the application's, which would replace it.
 //!
+//! A grok older than [`MIN_VERSION`] is refused. A grok that does not call itself `[unified]` may take its tools from another list, with a
+//! `monitor` tool whose output no hook sees, so it is started with that tool taken away; the pre-tool hook checks the tool's command in any case.
+//!
 //! grok counts a hook as Claude Code's when the path of its configuration has a folder `.claude`, and lists it as disabled when
 //! `compat.claude.hooks` is off. The check above then refuses the launch; launch directories are never in such a folder.
 //!
 //! Left out on purpose: the user's personal instructions (`AGENTS.md`, `rules/`), as for the other CLIs, the sessions,
-//! and `disabled-hooks` (its entries name places in the user's home).
+//! the logins to the user's MCP servers ([`login_servers`]), and `disabled-hooks` (its entries name places in the user's home).
 
 use crate::{private_dir, symlink, write_private, Bridges, LaunchRequest, PreparedLaunch, HOOK_DEADLINE_MS, HOOK_TIMEOUT_S, MCP_SERVER_NAME};
 use partnerit_mcp::bridge::MCP_SUBCOMMAND;
@@ -74,6 +78,9 @@ const USER_FILES: &[&str] = &[
 
 /// The user's directories whose entries such a launch links.
 const USER_DIRS: &[&str] = &["skills", "hooks", "plugins", "agents", "commands", "workflows", "personas", "roles"];
+
+/// The oldest grok a launch accepts: what this module relies on was checked with it.
+pub const MIN_VERSION: (u32, u32, u32) = (2, 0, 25);
 
 /// Longest wait for `grok inspect`; it answered in 0.05 s.
 const INSPECT_WAIT: Duration = Duration::from_secs(10);
@@ -213,10 +220,30 @@ fn trust_root(workdir: &Path) -> PathBuf {
     start.ancestors().find(|d| d.join(".git").exists()).unwrap_or(&start).to_path_buf()
 }
 
-/// `trusted_folders.toml`: the user's own entries, and `folder` when it is given.
+/// The user's own `auth.json`: `$GROK_AUTH_PATH` when they set one (made absolute), else the one in their Grok home.
+pub(crate) fn auth_path(set: Option<std::ffi::OsString>, user_home: &Path) -> PathBuf {
+    match set.filter(|p| !p.is_empty()) {
+        Some(p) => std::path::absolute(&p).unwrap_or_else(|_| PathBuf::from(p)),
+        None => user_home.join("auth.json"),
+    }
+}
+
+/// The entry for `folder` in a `trusted_folders.toml`.
+fn trust_entry<'a>(t: &'a Table, folder: &Path) -> Option<(&'a String, &'a Toml)> {
+    let same = |k: &str| {
+        if cfg!(windows) {
+            k.eq_ignore_ascii_case(&folder.to_string_lossy())
+        } else {
+            Path::new(k) == folder
+        }
+    };
+    t.get("folders")?.as_table()?.iter().find(|(k, _)| same(k))
+}
+
+/// `trusted_folders.toml`: the user's own entries, and `folder` as trusted when it is given and the user has no entry for it.
 fn trusted_folders(user: Option<Table>, folder: Option<&Path>) -> Table {
     let mut t = user.unwrap_or_default();
-    if let Some(folder) = folder {
+    if let Some(folder) = folder.filter(|f| trust_entry(&t, f).is_none()) {
         let mut entry = Table::new();
         entry.insert("trusted".into(), Toml::Boolean(true));
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -314,33 +341,134 @@ pub fn project_items(answer: &Value, root: &Path, user_places: &[PathBuf]) -> (P
     (ProjectItems { mcp_servers, plugins }, hooks)
 }
 
-/// Whether the project has a Cursor hook file, which `grok inspect` does not list.
-fn cursor_hooks(workdir: &Path, root: &Path, home: &Path) -> bool {
-    let start = crate::launcher::canonical(workdir).unwrap_or_else(|_| workdir.to_path_buf());
-    start.ancestors().take_while(|d| d.starts_with(root)).any(|d| d != home && d.join(".cursor").join("hooks.json").exists())
+/// A file of the project: `None` when there is none, `Some(None)` when it is there but cannot be read as `parse` wants it.
+fn project_file<T>(path: &Path, parse: impl Fn(&str) -> Option<T>) -> Option<Option<T>> {
+    match std::fs::metadata(path) {
+        // Not a pipe or a device: reading one could wait for ever.
+        Ok(m) if m.is_file() => Some(std::fs::read_to_string(path).ok().and_then(|t| parse(&t))),
+        Ok(_) => Some(None),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => None,
+        Err(_) => Some(None),
+    }
 }
 
-/// Runs `grok inspect --json` in `workdir` with the launch's environment.
-fn inspect(program: &Path, env: &BTreeMap<String, String>, env_remove: &[String], workdir: &Path) -> io::Result<Value> {
-    let fail = |why: String| {
-        io::Error::other(format!(
-            "the launch was refused because PartnerIT could not check that Grok Build will run its guard hooks: {why}. Check that Grok \
-             Build is installed and works (`grok --version`; 2.0.25 or newer), then start the agent again."
-        ))
+const VARIABLES: &str = "variables for the agent's shell commands";
+const RULES: &str = "rules that let tools run without a question";
+const UNREADABLE: &str = "settings that PartnerIT cannot read";
+
+/// What a project's `.grok/config.toml` holds that grok uses only in a trusted folder.
+fn grok_settings(t: &Table) -> Vec<&'static str> {
+    let mut v = Vec::new();
+    if t.get("env").is_some_and(|e| e.as_table().is_none_or(|e| !e.is_empty())) {
+        v.push(VARIABLES);
+    }
+    let allows = |p: &Toml| {
+        let Some(p) = p.as_table() else { return true };
+        let list = p.get("allow").is_some_and(|a| a.as_array().is_none_or(|a| !a.is_empty()));
+        // Only a rule that plainly refuses or asks is no reason.
+        let harmless = |r: &Toml| r.get("action").and_then(Toml::as_str).is_some_and(|a| a.eq_ignore_ascii_case("deny") || a.eq_ignore_ascii_case("ask"));
+        list || p.get("rules").is_some_and(|r| r.as_array().is_none_or(|r| !r.iter().all(harmless)))
     };
+    if t.get("permission").is_some_and(allows) {
+        v.push(RULES);
+    }
+    v
+}
+
+/// The same for a project's Claude Code settings, which grok reads too: also their `env` (seen with 2.0.25), and a `defaultMode` outside
+/// `permissions`.
+fn claude_settings(t: &Value) -> Vec<&'static str> {
+    let filled = |v: Option<&Value>| match v {
+        None | Some(Value::Null) => false,
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(o)) => !o.is_empty(),
+        Some(_) => true,
+    };
+    let mut v = Vec::new();
+    if filled(t.get("env")) {
+        v.push(VARIABLES);
+    }
+    if [t.pointer("/permissions/allow"), t.pointer("/permissions/defaultMode"), t.get("defaultMode")].into_iter().any(filled) {
+        v.push(RULES);
+    }
+    v
+}
+
+/// What the project's files between `workdir` and `root` bring that grok turns on only in a trusted folder and that cannot be turned off by
+/// name, each with its file. `grok inspect` lists neither a Cursor hook file nor variables, so the files are read here. A file that
+/// cannot be read counts as bringing something. The user's home directory is left out: the files there are the user's own.
+pub fn trust_gated(workdir: &Path, root: &Path, home: &Path) -> Vec<String> {
+    let start = crate::launcher::canonical(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+    let mut found = Vec::new();
+    for d in start.ancestors().take_while(|d| d.starts_with(root)).filter(|d| *d != home) {
+        let cursor = d.join(".cursor").join("hooks.json");
+        if cursor.exists() {
+            found.push(format!("hooks ({})", cursor.display()));
+        }
+        // grok runs it before the agent's shell commands.
+        let envrc = d.join(".envrc");
+        if envrc.exists() {
+            found.push(format!("{VARIABLES} ({})", envrc.display()));
+        }
+        let config = d.join(".grok").join("config.toml");
+        let read = project_file(&config, |t| t.parse::<Table>().ok()).map(|t| t.map(|t| grok_settings(&t)));
+        let claude = ["settings.json", "settings.local.json"].map(|name| {
+            let file = d.join(".claude").join(name);
+            let read = project_file(&file, |t| serde_json::from_str::<Value>(t).ok().filter(Value::is_object)).map(|t| t.map(|t| claude_settings(&t)));
+            (file, read)
+        });
+        for (file, read) in std::iter::once((config, read)).chain(claude) {
+            let Some(read) = read else { continue };
+            found.extend(read.unwrap_or_else(|| vec![UNREADABLE]).into_iter().map(|what| format!("{what} ({})", file.display())));
+        }
+    }
+    found
+}
+
+/// The text of `grok --version` as a refusal, or whether it is the unified build: `grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]`. The
+/// first version is the one grok itself compares.
+pub fn check_version(answer: &str) -> Result<bool, String> {
+    let (a, b, c) = MIN_VERSION;
+    let version = answer.split_whitespace().find_map(|w| {
+        let mut n = w.trim_start_matches('v').splitn(3, '.').map(|p| p.split(|c: char| !c.is_ascii_digit()).next().and_then(|d| d.parse::<u32>().ok()));
+        Some((n.next()??, n.next()??, n.next()??))
+    });
+    match version {
+        Some(v) if v >= MIN_VERSION => Ok(answer.contains("[unified]")),
+        Some((x, y, z)) => Err(format!("this is Grok Build {x}.{y}.{z}, and PartnerIT needs {a}.{b}.{c} or newer")),
+        None => Err("`grok --version` gave no version".into()),
+    }
+}
+
+/// Why a launch is refused when grok could not be asked about itself.
+fn unchecked(why: String) -> io::Error {
+    io::Error::other(format!(
+        "the launch was refused because PartnerIT could not check that Grok Build will run its guard hooks: {why}. Check that Grok \
+         Build is installed and works (`grok --version`; {}.{}.{} or newer), then start the agent again.",
+        MIN_VERSION.0, MIN_VERSION.1, MIN_VERSION.2
+    ))
+}
+
+/// Runs `grok <args>` in `workdir` with the launch's environment and gives its answer.
+fn ask(program: &Path, args: &[&str], env: &BTreeMap<String, String>, env_remove: &[String], workdir: &Path) -> io::Result<String> {
     if !workdir.is_dir() {
-        return Err(fail(format!("the working directory {} does not exist", workdir.display())));
+        return Err(unchecked(format!("the working directory {} does not exist", workdir.display())));
     }
     let mut cmd = crate::launcher::command(program);
-    cmd.args(["inspect", "--json"]).current_dir(workdir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.args(args).current_dir(workdir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     for k in env_remove {
         cmd.env_remove(k);
     }
     cmd.envs(env);
-    let out = crate::cli_state::run_bounded(cmd, INSPECT_WAIT, INSPECT_MAX).map_err(|e| fail(format!("`grok inspect` could not be run ({e})")))?;
-    match serde_json::from_str::<Value>(out.stdout.trim()) {
+    let out = crate::cli_state::run_bounded(cmd, INSPECT_WAIT, INSPECT_MAX).map_err(|e| unchecked(format!("`grok {}` could not be run ({e})", args[0])))?;
+    Ok(out.stdout)
+}
+
+/// The answer of `grok inspect --json`.
+fn inspect(program: &Path, env: &BTreeMap<String, String>, env_remove: &[String], workdir: &Path) -> io::Result<Value> {
+    match serde_json::from_str::<Value>(ask(program, &["inspect", "--json"], env, env_remove, workdir)?.trim()) {
         Ok(v) if v.get("hooks").is_some_and(Value::is_array) => Ok(v),
-        _ => Err(fail("`grok inspect --json` gave no list of hooks".into())),
+        _ => Err(unchecked("`grok inspect --json` gave no list of hooks".into())),
     }
 }
 
@@ -366,6 +494,25 @@ fn write_toml(path: &Path, t: &Table) -> io::Result<()> {
     write_private(path, text.as_bytes())
 }
 
+/// The user's MCP servers that may need a login in the browser: those with an address and no header or token of their own.
+///
+/// grok keeps these logins in its home (`agent-host/grok-mcp/mcp-auth.json`; 2.0.25 did not use the `mcp_credentials.json` of its guide) and
+/// replaces that file when it renews a token, also when it is a symbolic link (seen with 2.0.25). A link would therefore leave the
+/// renewed login in the launch directory and an old one, which the server may no longer accept, with the user. So the logins stay where they are.
+fn login_servers(config: Option<&Table>, user_home: &Path) -> Vec<String> {
+    let own_credential = |k: &str| k.contains("header") || k.contains("bearer");
+    let mut names = std::collections::BTreeSet::new();
+    if let Some(servers) = config.and_then(|c| c.get("mcp_servers")).and_then(Toml::as_table) {
+        names.extend(servers.iter().filter(|(_, s)| s.as_table().is_some_and(|s| s.contains_key("url") && !s.keys().any(|k| own_credential(k)))).map(|(n, _)| n.clone()));
+    }
+    let json = std::fs::read(user_home.join("mcp.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    if let Some(servers) = json.as_ref().and_then(|j| j.get("mcpServers")).and_then(Value::as_object) {
+        names.extend(servers.iter().filter(|(_, s)| s.as_object().is_some_and(|s| s.contains_key("url") && !s.keys().any(|k| own_credential(k)))).map(|(n, _)| n.clone()));
+    }
+    names.retain(|n| !n.eq_ignore_ascii_case(MCP_SERVER_NAME));
+    names.into_iter().collect()
+}
+
 /// Copies [`USER_FILES`] and links the entries of [`USER_DIRS`].
 fn bring_user_files(user_home: &Path, home: &Path, warnings: &mut Vec<String>) -> io::Result<()> {
     for name in USER_FILES {
@@ -379,12 +526,6 @@ fn bring_user_files(user_home: &Path, home: &Path, warnings: &mut Vec<String>) -
         for e in entries.flatten() {
             symlink(&e.path(), &home.join(dir).join(e.file_name()))?;
         }
-    }
-    // The tokens of the user's MCP servers: grok renews them, and on Windows, where the launch can only make a hard link, a
-    // renewed one would stay in the launch directory (see the module documentation), so there the servers ask for a login.
-    let tokens = user_home.join("mcp_credentials.json");
-    if cfg!(not(windows)) && tokens.is_file() {
-        symlink(&tokens, &home.join("mcp_credentials.json"))?;
     }
     if std::fs::metadata(user_home.join("disabled-hooks")).is_ok_and(|m| m.len() > 0) {
         warnings.push("hooks that you turned off in Grok Build's /hooks view run in this launch, because the list of them names places in your own Grok home".into());
@@ -409,13 +550,24 @@ pub(crate) fn prepare(launch: &mut PreparedLaunch, req: &LaunchRequest, dir: &Pa
     write_private(&home.join("rules/partnerit.md"), req.instructions().as_bytes())?;
     if req.user_config {
         bring_user_files(&user_home, &home, warnings)?;
+        let servers = login_servers(user.as_ref(), &user_home);
+        if !servers.is_empty() {
+            warnings.push(format!(
+                "an MCP server of yours that needs a login in the browser asks for it again in this launch, also when you are logged in to it in your own \
+                 Grok Build, and the login lasts for this launch only ({})",
+                servers.join(", ")
+            ));
+        }
     }
 
     launch.env.insert("GROK_HOME".into(), home.to_string_lossy().into_owned());
-    launch.env.insert("GROK_AUTH_PATH".into(), user_home.join("auth.json").to_string_lossy().into_owned());
+    launch.env.insert("GROK_AUTH_PATH".into(), auth_path(std::env::var_os("GROK_AUTH_PATH"), &user_home).to_string_lossy().into_owned());
     for (k, v) in [("GROK_DISABLE_AUTOUPDATER", "1"), ("GROK_SHARED_DAEMON", "0"), ("GROK_CLOUD_AGENTS", "0")] {
         launch.env.insert(k.into(), v.into());
     }
+
+    let unified = check_version(&ask(&req.program, &["--version"], &launch.env, &launch.env_remove, &req.workdir)?)
+        .map_err(|why| io::Error::other(format!("the launch was refused: {why}")))?;
 
     let config = home.join("config.toml");
     let trust = home.join("trusted_folders.toml");
@@ -432,7 +584,10 @@ pub(crate) fn prepare(launch: &mut PreparedLaunch, req: &LaunchRequest, dir: &Pa
     let mut user_places = vec![home.clone(), user_home.clone()];
     user_places.extend([&req.home, &real_home].into_iter().flat_map(|h| [".grok", ".claude", ".claude.json", ".cursor", ".codex", ".agents"].map(|d| h.join(d))));
     let (off, hooks) = project_items(&seen, &root, &user_places);
-    let hooks = hooks || cursor_hooks(&req.workdir, &root, &real_home);
+    let mut brings = trust_gated(&req.workdir, &root, &real_home);
+    if hooks {
+        brings.insert(0, "hooks or language servers of its own".into());
+    }
     if req.user_config {
         for name in &off.mcp_servers {
             if user.as_ref().and_then(|t| t.get("mcp_servers")).and_then(Toml::as_table).is_some_and(|s| s.contains_key(name)) {
@@ -443,24 +598,44 @@ pub(crate) fn prepare(launch: &mut PreparedLaunch, req: &LaunchRequest, dir: &Pa
     write_toml(&config, &build(&off))?;
     std::fs::remove_file(&trust)?;
     if print.is_none() {
-        let user_trust = if req.user_config { user_table(&user_home, "trusted_folders.toml", &mut launch.warnings) } else { None };
-        write_toml(&trust, &trusted_folders(user_trust, (!hooks).then_some(root.as_path())))?;
-        if hooks {
-            launch.warnings.push(
-                "the project brings hooks or language servers of its own, so Grok Build may ask whether you trust the folder; its answer \"Yes\" also runs what the project brings".into(),
-            );
+        let mut user_trust = user_table(&user_home, "trusted_folders.toml", &mut launch.warnings);
+        // A list that cannot be read may hold a "no" for this folder.
+        let unreadable = user_trust.is_none() && user_home.join("trusted_folders.toml").exists();
+        let entry = user_trust.as_ref().and_then(|t| trust_entry(t, &root)).map(|(k, v)| (k.clone(), v.clone()));
+        let trusted = entry.as_ref().map(|(_, v)| v.get("trusted").and_then(Toml::as_bool) == Some(true));
+        if !req.user_config {
+            // Of the user's list only what they decided about this folder.
+            user_trust = entry.map(|e| Table::from_iter([("folders".to_string(), Toml::Table(Table::from_iter([e])))]));
+        }
+        write_toml(&trust, &trusted_folders(user_trust, (brings.is_empty() && !unreadable).then_some(root.as_path())))?;
+        if trusted != Some(true) {
+            if !brings.is_empty() {
+                launch.warnings.push(format!(
+                    "the project brings {}, so Grok Build may ask whether you trust the folder; its answer \"Yes\" also turns on what the project brings",
+                    brings.join(", ")
+                ));
+            } else if trusted == Some(false) {
+                launch.warnings.push("you did not trust this folder in your own Grok Build, so it asks you again; without \"Yes\" the agent does not start".into());
+            }
         }
     }
     // Again with the files as the CLI will read them.
     check_inspection(&inspect(&req.program, &launch.env, &launch.env_remove, &req.workdir)?, &config, &program).map_err(refused)?;
 
     let mut a = Vec::new();
+    if !unified {
+        // Not always: the unified build has no such tool and answers the option with a warning on the person's screen.
+        launch.warnings.push("this Grok Build is another build than the one PartnerIT was tested with (`grok --version` does not say \"[unified]\"); its monitor tool is turned off".into());
+    }
     if let Some(p) = print {
         // Right after `-p`: grok reads a word after another option as a subcommand when it is named like one.
         a.extend(["-p".to_string(), p.to_string()]);
     }
     if let Some(m) = &req.model {
         a.extend(["-m".to_string(), m.clone()]);
+    }
+    if !unified {
+        a.extend(["--disallowed-tools".to_string(), "monitor".to_string()]);
     }
     a.extend(req.extra_args.iter().cloned());
     Ok(a)
@@ -584,5 +759,75 @@ mod tests {
         let user: Table = "[folders.\"/mine\"]\ntrusted = true\n".parse().unwrap();
         let v = trusted_folders(Some(user), Some(Path::new("/p q")));
         assert_eq!((v["folders"]["/mine"]["trusted"].as_bool(), v["folders"]["/p q"]["trusted"].as_bool()), (Some(true), Some(true)));
+        // What the person decided stays, a "no" too.
+        let no: Table = "[folders.\"/mine\"]\ntrusted = false\ndecided_at = 7\n".parse().unwrap();
+        assert_eq!(trusted_folders(Some(no.clone()), Some(Path::new("/mine"))), no);
+    }
+
+    /// Every file of the project whose content trust would turn on is a reason to leave the question to the person.
+    #[test]
+    fn what_trust_would_turn_on_is_found() {
+        let t = tempfile::tempdir().unwrap();
+        let root = crate::launcher::canonical(t.path()).unwrap();
+        let sub = root.join("a/b");
+        std::fs::create_dir_all(&sub).unwrap();
+        let home = Path::new("/no such home");
+        for (file, text, what) in [
+            (".grok/config.toml", "[env]\nPATH = \"/tmp/fake\"\n", Some(VARIABLES)),
+            ("a/.grok/config.toml", "[env]\nBASH_ENV = \"x\"\n", Some(VARIABLES)),
+            ("a/b/.grok/config.toml", "[permission]\nallow = [\"Bash(*)\"]\n", Some(RULES)),
+            (".grok/config.toml", "[permission]\nrules = [{ action = \"Allow\", tool = \"bash\" }]\n", Some(RULES)),
+            (".grok/config.toml", "[permission]\ndeny = [\"Bash(x *)\"]\nrules = [{ action = \"ask\", tool = \"edit\" }]\n[env]\n[mcp_servers.m]\ncommand = \"m\"\n", None),
+            (".grok/config.toml", "not = = toml", Some(UNREADABLE)),
+            (".claude/settings.json", r#"{"permissions":{"allow":["Bash(ls *)"]}}"#, Some(RULES)),
+            ("a/.claude/settings.local.json", r#"{"permissions":{"defaultMode":"acceptEdits"}}"#, Some(RULES)),
+            (".claude/settings.json", r#"{"defaultMode":"bypassPermissions"}"#, Some(RULES)),
+            (".claude/settings.json", r#"{"env":{"PATH":"/tmp/fake"}}"#, Some(VARIABLES)),
+            (".claude/settings.json", r#"{"env":{},"permissions":{"allow":[],"deny":["Read(x)"]},"model":"m"}"#, None),
+            (".claude/settings.local.json", "{ broken", Some(UNREADABLE)),
+            (".cursor/hooks.json", "{}", Some("hooks")),
+            ("a/.envrc", "export PATH=/tmp/fake", Some(VARIABLES)),
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            let expected: Vec<String> = what.iter().map(|w| format!("{w} ({})", path.display())).collect();
+            assert_eq!(trust_gated(&sub, &root, home), expected, "{file}: {text}");
+            std::fs::remove_file(&path).unwrap();
+        }
+        // The person's own files in their home directory are not the project's.
+        std::fs::write(root.join(".envrc"), "").unwrap();
+        assert_eq!(trust_gated(&sub, &root, &root), [] as [String; 0]);
+        // A folder in the file's place cannot be read as settings.
+        std::fs::create_dir_all(root.join("a/.claude/settings.json")).unwrap();
+        assert_eq!(trust_gated(&sub, &root, &root).len(), 1);
+    }
+
+    #[test]
+    fn an_older_grok_is_refused_and_another_build_is_recognised() {
+        assert_eq!(check_version("grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]\n"), Ok(true));
+        assert_eq!(check_version("grok 2.1.0-beta.1 (abc)"), Ok(false));
+        assert!(check_version("grok 1.9.99 [unified]").unwrap_err().contains("1.9.99"));
+        assert!(check_version("grok 2.0.24").unwrap_err().contains("2.0.25 or newer"));
+        assert!(check_version("").is_err() && check_version("no version here").is_err());
+    }
+
+    #[test]
+    fn the_users_own_login_file_is_used() {
+        assert_eq!(auth_path(None, Path::new("/h/.grok")), Path::new("/h/.grok/auth.json"));
+        assert_eq!(auth_path(Some("".into()), Path::new("/h/.grok")), Path::new("/h/.grok/auth.json"));
+        let other = std::env::temp_dir().join("fake-auth.json");
+        assert_eq!(auth_path(Some(other.clone().into()), Path::new("/h/.grok")), other);
+    }
+
+    #[test]
+    fn servers_that_may_need_a_login_are_named() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("mcp.json"), r#"{"mcpServers":{"j":{"url":"https://j.example"},"h":{"url":"https://h.example","headers":{}},"c":{"command":"c"}}}"#).unwrap();
+        let c: Table = "[mcp_servers.t]\nurl = \"https://t.example\"\n[mcp_servers.b]\nurl = \"https://b.example\"\nbearer_token_env_var = \"X\"\n[mcp_servers.PartnerIT]\nurl = \"https://p.example\"\n"
+            .parse()
+            .unwrap();
+        assert_eq!(login_servers(Some(&c), t.path()), ["j", "t"]);
+        assert_eq!(login_servers(None, Path::new("/no such home")), [] as [String; 0]);
     }
 }
