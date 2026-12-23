@@ -122,8 +122,8 @@ depends = "libc6"
 # account's core through polkit.
 recommends = "tigervnc-standalone-server, x11-xserver-utils, polkitd"
 # The front listener's units are plain assets, installed disabled: no `systemd-units` section, which would enable and
-# start them. The postinst creates the front's user, reloads systemd's unit files and, on an upgrade, restarts the running
-# cores (packaging/restart-cores.sh).
+# start them. The postinst creates the front's user, reloads systemd's unit files and, on an upgrade, has the running
+# cores restarted after the package manager's end (packaging/restart-cores.sh).
 maintainer-scripts = "packaging/debian/"
 assets = [
     ["target/release/partnerit-core", "usr/bin/", "755"],
@@ -149,8 +149,8 @@ url = "https://github.com/PartnerIT-pl/partnerit"
 vendor = "PartnerIT"
 auto-req = "no"
 # The front listener's user; its units stay disabled. On an upgrade ($1 is 2 or more; 1 is a first install) the running cores
-# are restarted, so that they run the new version (owner's decision, 2026-12-15: after an upgrade the window got
-# version_mismatch from the old core that kept running; see packaging/restart-cores.sh).
+# are restarted once the package manager has ended, so that they run the new version (owner's decision, 2026-12-15: after
+# an upgrade the window got version_mismatch from the old core that kept running; see packaging/restart-cores.sh).
 post_install_script = "systemd-sysusers partnerit-core-front.conf || :; [ -d /run/systemd/system ] && systemctl daemon-reload || :; if [ \"$1\" -ge 2 ] 2>/dev/null && [ -x /usr/lib/partnerit-core/restart-cores ]; then /usr/lib/partnerit-core/restart-cores || :; fi"
 assets = [
     { source = "target/release/partnerit-core", dest = "/usr/bin/partnerit-core", mode = "755" },

@@ -190,6 +190,21 @@ pub fn restart_begins() {
 #[cfg(not(feature = "ui-selftest"))]
 pub fn restart_begins() {}
 
+/// The restart into an updated version (tests/e2e-update.sh) leaves the core running, as the installed window does: the
+/// second window links it, and its own end stops it.
+#[cfg(feature = "ui-selftest")]
+static KEEP_CORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called by `updates::relaunch_and_exit` just before the exit.
+#[cfg(feature = "ui-selftest")]
+pub fn update_restart_begins() {
+    RESTARTING.store(true, Ordering::SeqCst);
+    KEEP_CORE.store(true, Ordering::SeqCst);
+}
+
+#[cfg(not(feature = "ui-selftest"))]
+pub fn update_restart_begins() {}
+
 /// The restart test (`tests/e2e-mode.sh`), no page involved. The process that finds itself in another mode than the
 /// target waits for its start-up (in the standalone mode also for the core), notes what it has in
 /// `$PARTNERIT_SELFTEST_DIR/mode-first.json`, and changes the mode through `Controller::set_work_mode` with a real restart. The
@@ -267,6 +282,10 @@ pub fn on_exit(app: &AppHandle) {
 /// The end of a self-test run: it stops its own core (the installed window never stops the account's core).
 pub fn shut_down(app: &AppHandle) {
     if !enabled() {
+        return;
+    }
+    #[cfg(feature = "ui-selftest")]
+    if KEEP_CORE.load(Ordering::SeqCst) {
         return;
     }
     if let Some(core) = app.try_state::<Arc<Links>>().and_then(|l| l.shared().test_core().cloned()) {

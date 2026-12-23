@@ -24,11 +24,21 @@ to the account's core or starts it detached. The account needs no service and no
 A core is one long-lived process, so an old core would keep running after the package is upgraded: windows would go on
 using the old program, and a window would be refused with `version_mismatch` when the new release changed the link
 protocol (a window links a core of another version as long as their protocols are compatible). The upgrade therefore
-restarts the running cores itself: the
-front listener and every active `partnerit-core@<account>.service` are restarted through systemd, and a core started
-outside systemd (by a window or by `partnerit-core start`) is stopped like `partnerit-core stop` does. This ends the
-terminals and agents of those cores; the next link starts the new version. A first installation and a removal restart
-nothing, and a failed restart never fails the upgrade.
+restarts the running cores itself, a few seconds after the package manager has ended: the front listener and every active
+`partnerit-core@<account>.service` are restarted through systemd, and a core started outside systemd (by a window or by
+`partnerit-core start`) is stopped like `partnerit-core stop` does. This ends the terminals and agents of those cores;
+the next link starts the new version. A first installation and a removal restart nothing, and a failed restart never
+fails the upgrade.
+
+The restart waits, so an upgrade may run in a terminal of the very core it upgrades. The package's script prints one
+line that names the cores and returns; a transient systemd unit (`partnerit-core-restart-<number>.service`; without
+systemd a detached process) waits until the package manager and what the same terminal job still runs have ended and no
+other package manager works. After two hours it stops waiting: a core under which a package manager still works goes on
+with the old program, and the others restart. What was done is in the journal:
+
+    journalctl -u 'partnerit-core-restart-*'
+
+A core that was left out runs the new version after `partnerit-core stop`, or after `systemctl restart` of its unit.
 
 ## A core that outlives the login
 

@@ -115,6 +115,8 @@
 //            agent" (free, no container; the agent is the stand-in): see selftest-issues.ts
 //   cluster  start with the stored login; the Kubernetes screens of Systems against a real API server (k3s in a local
 //            container, a test core whose home holds a kubeconfig; free, no model call): see selftest-cluster.ts
+//   core-replaced, update-terminal, update-outside, update-after  the window through an upgrade of its packages, driven
+//                   by tests/e2e-update.sh (selftest-update.ts)
 //   display-window  start with the stored login; the separate windows of display sessions (src-tauri/src/display_windows.rs):
 //            an agent's display session shown in a real window display-<n> with its program in the title, the window
 //            following the desktop's size and display_window_fit, display_move to a tab and back, and the person's close
@@ -137,6 +139,7 @@ import { tools } from './tools'
 import type { setupI18n } from './i18n'
 import type { TerminalSession } from './terminal-session'
 import { activate, closeTab, openAgentTab, openTab, workspace, type Tab } from './workspace'
+import { coreReplacedCase, updateAfterCase, updateOutsideCase, updateTerminalCase, type UpdateKit } from './selftest-update'
 import { closeViewTab, pressBeside, pressInRowMenu, pressTool, toolInMenu } from './selftest-menu'
 import { rdpCase } from './selftest-rdp'
 import { vncCase } from './selftest-vnc'
@@ -545,6 +548,11 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
   /** A terminal of the known test shell that runs a command. */
   async function terminalRuns(marker: string): Promise<string> {
     await closeTab((await firstTabRunning()).key)
+    return furtherTerminalRuns(marker)
+  }
+
+  /** The same in a workspace that is open already. */
+  async function furtherTerminalRuns(marker: string): Promise<string> {
     const tab = await openShell()
     type(tab.session, `echo ${marker}_$((6*7))\r`)
     await waitFor(`${marker}_42`, () => hasLine(tab.session.term, `${marker}_42`))
@@ -3327,6 +3335,14 @@ Then report the exact output of step 2.`
         wholeLines: (tab) => wholeLines(tab.session.term),
       }
       await (testCase === 'issues' ? issuesCase(kit) : workspacesCase(kit))
+      break
+    }
+    case 'core-replaced':
+    case 'update-terminal':
+    case 'update-outside':
+    case 'update-after': {
+      const kit: UpdateKit = { step, waitFor, report, workspaceOpens, terminalRuns, furtherTerminalRuns }
+      await { 'core-replaced': coreReplacedCase, 'update-terminal': updateTerminalCase, 'update-outside': updateOutsideCase, 'update-after': updateAfterCase }[testCase](kit)
       break
     }
     case 'display-window':

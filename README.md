@@ -37,7 +37,10 @@ recommends the core and does not require it, because a window's cores can all be
 
 The Linux packages need glibc 2.35 or newer (Ubuntu 22.04 and later); after installing, the system's updater keeps
 them current. An upgrade of `partnerit-core` restarts the running cores of the machine (through systemd, or by
-stopping a core that a window started), which ends their terminals and agents; the next link starts the new version.
+stopping a core that a window started), which ends their terminals and agents; the next link starts the new version. The
+restart comes a few seconds after the package manager has ended, so you can run the upgrade in a PartnerIT terminal; it
+waits for at most two hours, and a line in the package manager's output names the cores. A window that is open
+meanwhile links its local core again by itself.
 
 **Updates from the window.** A released window asks GitHub once per start for the newest release of this repository
 (`api.github.com/repos/PartnerIT-pl/partnerit/releases/latest`). The request carries a generic program name and nothing
@@ -53,13 +56,15 @@ version you run, read from its GitHub release when you press it (a development b
 |---|---|
 | Windows installer | downloads the release's installer, checks its SHA-256 against the release's signed checksum file and runs it; Windows shows the UAC prompt only when PartnerIT is installed outside the account's folder (for example in Program Files) |
 | deb or rpm package | the package manager under polkit, which asks for an administrator's password in its own window; from the project's repository, or from the release's checked package files when the repository is not set up |
-| Arch Linux package | opens a terminal tab on this computer with `sudo pacman -Syu` typed but not run (pacman supports no partial upgrades); you check it and press Enter |
+| Arch Linux package | opens a terminal tab on this computer with `sudo pacman -Syu` typed but not run (pacman supports no partial upgrades); you check it and press Enter; the window restarts when pacman has ended |
 | AppImage | downloads and checks the new AppImage and puts it in place of the old file, under the same name; a folder your account cannot write is left alone |
 | a deb or rpm system without polkit | the same terminal tab, with the `sudo` form of the package manager's command |
 | built from source, macOS, the AUR packages | the release page |
 
 The core on the same computer is updated together with a package or installer window that carries it, which ends its terminals and
-agents; the window then closes and starts its new version. For a core on another computer the window never runs a
+agents; the window then closes and starts its new version, also after an update by the command in the terminal tab, once the
+package manager has ended (within two hours of opening the tab). When a system updater or a command elsewhere upgrades
+the window's package, the window goes on in its old version until you start it again. For a core on another computer the window never runs a
 privileged command: its update command, for the way that core is installed, is typed into a new terminal tab on that core
 for you to check and run (sudo asks there), or, when the core no longer links because its version is not compatible,
 shown for you to copy. For a core installed from a release file that command first checks the signature of the checksum file with `gpgv` against the project key built into the window, then the checksums; it needs `gpgv` on that computer and stops with a message when it is missing. A core installed by the window's core installer is updated by running the installer for that computer again.
@@ -389,7 +394,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Workspaces | groups of systems and hosts, for example of one client, one inside another; Systems, Issues, Audit and Incidents each have a workspace filter, and an agent started in one is given only what is in it and asks you before it connects to a known host outside it | works on Linux: tested in the real window with a stand-in for Claude Code as the agent in a workspace, and with the question before an SSH connection (`e2e-window.sh` case `workspaces`); the question before RDP, VNC, web and cluster connections is not tested in the window yet. On the server's pages the filter does not find the audit records and incidents of an SSH session by its host, only by the workspace its agent was started in |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works; pages checked in headless Chromium only |
 | Omarchy theme | on an Omarchy desktop the window follows the current theme's colours and light or dark mode | in progress: checked in the preview with copies of four themes |
-| Update check and update in place | the window checks GitHub once per start for a newer release, shows its version in the status bar (the core's is in the core button's tooltip), and updates itself (and the core on the same computer) the way it is installed; a core on another computer gets its update command typed into a terminal tab on it, or shown to copy ([Install](#install)) | works: the check, the downloads, the signature and checksum checks, the choice of method and the commands are tested in the window's Rust code against a local fake server; the Windows installer update (an install in the account's folder, one in Program Files with the UAC prompt for an administrator and for a standard account, a declined prompt, a bad signature) passed on the Windows 11 test machine against a fake release; the Linux package, Arch and AppImage updates are tested as built commands, not run on a real system; no update has been run against a real GitHub release yet; the status bar and the dialogs are checked in the preview |
+| Update check and update in place | the window checks GitHub once per start for a newer release, shows its version in the status bar (the core's is in the core button's tooltip), and updates itself (and the core on the same computer) the way it is installed; a core on another computer gets its update command typed into a terminal tab on it, or shown to copy ([Install](#install)) | works: the check, the downloads, the signature and checksum checks, the choice of method and the commands are tested in the window's Rust code against a local fake server; the Windows installer update (an install in the account's folder, one in Program Files with the UAC prompt for an administrator and for a standard account, a declined prompt, a bad signature) passed on the Windows 11 test machine against a fake release; the restart of the cores after a package upgrade is tested with real pacman, dnf and apt transactions in containers (`scripts/e2e-upgrade.sh`), the window through a replaced core and its own restart with a stand-in for the package manager (`e2e-update.sh`); the window's Linux package, Arch and AppImage updates are otherwise tested as built commands, not run on a real system; no update has been run against a real GitHub release yet; the status bar and the dialogs are checked in the preview |
 | Interface language | English, or Polish when the system language is Polish; the server's pages follow the browser or a per-user choice | works |
 
 ## How to use it
@@ -1333,6 +1338,7 @@ The CLI must also be in `PARTNERIT_E2E_CLIS`; a name that matches no case there 
 | Script | What it covers |
 |---|---|
 | `e2e-window.sh`, `e2e-mode.sh` | the window's self-test, one process per case, and the restart after a change of the work mode; `PARTNERIT_E2E_NESTED=1` runs them on a private Xvnc display |
+| `e2e-update.sh` | the window through an upgrade of its packages: a replaced core, the update by a command in a terminal, an upgrade from outside; the package manager is a stand-in |
 | `e2e-agents.sh` | Claude Code and Copilot CLI (Codex CLI, OpenCode and Pi when named in `PARTNERIT_E2E_CLIS`) through the headless test driver |
 | `e2e-ssh.sh`, `e2e-rdp.sh`, `e2e-vnc.sh`, `e2e-web.sh` | the session tools against sshd, xrdp, TigerVNC and test-page containers |
 | `e2e-gate.sh` | hold, measured impact, Cancel, Approve, single use, time-out |
@@ -1343,6 +1349,7 @@ The CLI must also be in `PARTNERIT_E2E_CLIS`; a name that matches no case there 
 | `e2e-core-install.sh` | installing the core into fresh Debian, Fedora and Arch containers, offline, per user, through a second login, through `su -` and through a jump host |
 | `e2e-keystore.sh` | the refresh token in gnome-keyring in a private D-Bus session |
 | `scripts/e2e-repos.sh`, `scripts/e2e-arch.sh` | the package repositories with real `dnf`, `apt` and `pacman` |
+| `scripts/e2e-upgrade.sh` | an upgrade of `partnerit-core` typed in a terminal of the core it upgrades, with real `pacman`, `dnf` and `apt`, with and without systemd: the transaction ends, then the cores restart |
 
 The test of the Kubernetes collectors starts the control plane of k3s in a container (about 300 MiB, no published port):
 `docker pull rancher/k3s:v1.37.3-k3s1`, then `cargo test -p partnerit-kb-tools --test k3s -- --ignored --nocapture`. It prints

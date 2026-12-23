@@ -1,10 +1,11 @@
 #!/bin/sh
 # Creates the front listener's user (partnerit-front) and lets systemd read the new unit files. Nothing is enabled or
 # started: the front listener stays disabled until the administrator enables it.
-# On an upgrade ($2 is the previously configured version; it is empty on a first install) it also restarts the running
-# cores, so that they run the new version (owner's decision, 2026-12-15: after an upgrade the window got version_mismatch
-# from the old core that kept running). The helper is part of this package; see packaging/restart-cores.sh. A failed
-# restart never fails the upgrade.
+# On an upgrade ($2 is the previously configured version; it is empty on a first install) it also has the running cores
+# restarted, so that they run the new version (owner's decision, 2026-12-15: after an upgrade the window got
+# version_mismatch from the old core that kept running): the helper only starts a wait, and the cores restart once the
+# package manager has ended (job-0ryh). It is part of this package; see packaging/restart-cores.sh. A failed restart
+# never fails the upgrade.
 set -e
 if [ "$1" = configure ]; then
     if command -v systemd-sysusers >/dev/null 2>&1; then

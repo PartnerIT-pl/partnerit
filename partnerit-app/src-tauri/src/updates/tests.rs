@@ -656,9 +656,84 @@ fn the_windows_hand_over_runs_the_installer_then_the_window() {
     assert!(s.contains("[IO.File]::WriteAllText('C:\\U\\cfg\\update-handover.json', (@{ code = $code; detail = $detail; from = '0.2.9'; to = '0.3.0' }"), "{s}");
     let s = installer_script(Path::new("C:\\s.exe"), Path::new("C:\\d"), Path::new("C:\\w\\w.exe"), false, false, &h).unwrap();
     assert!(!s.contains("runas") && !s.contains("/NOCORE") && s.contains("$si.Arguments = '/P /UPDATE /D=C:\\w';"), "{s}");
-    // A folder with a quotation mark PowerShell would read as its own makes no script.
-    let e = installer_script(Path::new("C:\\s.exe"), Path::new("C:\\d"), Path::new("C:\\D\u{2019}Arcy\\w.exe"), false, false, &h).unwrap_err();
-    assert!(e.contains("U+2019"), "{e}");
+}
+
+/// Reads a single-quoted PowerShell word back as PowerShell does (its tokenizer: any of the five characters is a quote,
+/// and two of them in a row are the first one): the value and what follows the word.
+fn read_ps_word(s: &str) -> (String, &str) {
+    let quote = |c: char| matches!(c, '\'' | '\u{2018}'..='\u{201b}');
+    let mut value = String::new();
+    let mut it = s.char_indices().peekable();
+    assert!(it.next().is_some_and(|(_, c)| quote(c)));
+    while let Some((i, c)) = it.next() {
+        if quote(c) && it.next_if(|(_, n)| quote(*n)).is_none() {
+            return (value, &s[i + c.len_utf8()..]);
+        }
+        value.push(c);
+    }
+    panic!("the word does not end: {s}");
+}
+
+#[test]
+fn a_path_with_any_of_powershell_s_quotation_marks_stays_one_word() {
+    for path in ["C:\\D'Arcy\\w.exe", "C:\\D\u{2019}Arcy\\w.exe", "C:\\\u{2018}a\u{2019}\u{201a}\u{201b}'; calc #\\w.exe", "C:\\ends\u{2019}"] {
+        let q = ps_quote(path).unwrap();
+        assert_eq!(read_ps_word(&q), (path.to_string(), ""), "{q}");
+    }
+    assert_eq!(ps_quote("D\u{2019}Arcy").unwrap(), "'D\u{2019}\u{2019}Arcy'");
+    let h = HandoverTo { report: PathBuf::from("C:\\D\u{2019}Arcy\\r.json"), from: "0.2.9".into(), to: "0.3.0".into() };
+    let window = "C:\\D\u{2019}Arcy\\w.exe";
+    let s = installer_script(Path::new("C:\\s.exe"), Path::new("C:\\d"), Path::new(window), false, false, &h).unwrap();
+    assert_eq!(read_ps_word(s.split_once("Start-Process -FilePath ").unwrap().1), (window.to_string(), ""));
+    assert_eq!(read_ps_word(s.split_once("$si.Arguments = ").unwrap().1).0, "/P /UPDATE /D=C:\\D\u{2019}Arcy");
+    assert_eq!(read_ps_word(s.split_once("WriteAllText(").unwrap().1).0, "C:\\D\u{2019}Arcy\\r.json");
+    // A line end or another control character makes no script.
+    for bad in ["a\nb", "a\rb", "a\u{2028}b", "a\u{2029}b", "a\0b", "a\u{85}b"] {
+        assert!(ps_quote(bad).is_err(), "{bad:?}");
+        assert!(installer_script(Path::new("C:\\s.exe"), Path::new("C:\\d"), Path::new(&format!("C:\\{bad}\\w.exe")), false, false, &h).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn only_a_change_after_the_typed_command_is_its_work() {
+    let file = |n| (1u64, n, 10u64, None);
+    let soon = Duration::from_secs(60);
+    assert!(by_the_command(soon, Some(&file(1)), &file(2)));
+    assert!(!by_the_command(soon, Some(&file(2)), &file(2)), "that version was installed before the command");
+    assert!(!by_the_command(TYPED_LIMIT + soon, Some(&file(1)), &file(2)), "too long ago");
+}
+
+/// The shell that starts the new version, on a process of the test: `program` writes that it ran.
+#[cfg(target_os = "linux")]
+fn relaunch_after(dir: &Path, pid: u32, limit_s: u32) -> std::process::Child {
+    use std::os::unix::fs::PermissionsExt as _;
+    let program = dir.join("new version");
+    std::fs::write(&program, format!("#!/bin/sh\necho ran >'{}'\n", dir.join("ran").display())).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::process::Command::new("/bin/sh").args(["-c", RELAUNCH, "sh", &pid.to_string(), &limit_s.to_string()]).arg(program).spawn().unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_new_version_starts_when_the_old_process_has_ended_or_the_limit_is_over() {
+    let sleeper = || std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    // Not while it runs; at its end, also while nobody has collected it (a zombie).
+    let d = tempfile::tempdir().unwrap();
+    let mut old = sleeper();
+    let mut shell = relaunch_after(d.path(), old.id(), 30);
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(!d.path().join("ran").exists());
+    old.kill().unwrap();
+    assert!(shell.wait().unwrap().success());
+    assert!(d.path().join("ran").exists());
+    old.wait().unwrap();
+    // One that does not end is ended after the limit.
+    let d = tempfile::tempdir().unwrap();
+    let mut old = sleeper();
+    let t0 = Instant::now();
+    assert!(relaunch_after(d.path(), old.id(), 1).wait().unwrap().success());
+    assert!(d.path().join("ran").exists() && t0.elapsed() < Duration::from_secs(20));
+    assert!(!old.wait().unwrap().success());
 }
 
 #[test]

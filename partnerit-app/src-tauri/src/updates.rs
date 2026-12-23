@@ -38,12 +38,23 @@
 //!   writable the window says so and changes nothing (no elevation for a file the person put there).
 //! - *Anything else* (built from source, macOS, the AUR `-bin` packages): `manual`, with the release page.
 //!
-//! After a package or AppImage update the window starts its new version and exits (a small shell waits for this
-//! process to end, so the single-instance check does not hand the start back to it). The local core: a package
-//! upgrade of `partnerit-core` restarts the running cores itself (`restart-cores`, the package's scriptlet); the Windows
-//! installer replaces the core beside the window after the window stopped it; the next link starts the new version. A
-//! local core that the same update does not cover (an AppImage window with a packaged core) is listed with the cores
-//! whose protocol would stop being compatible, and has its own status and update.
+//! **The restart of the window.** After a package or AppImage update the window starts its new version and exits
+//! ([`relaunch_and_exit`]: a small shell waits for this process to end, so the single-instance check does not hand the
+//! start back to it; both the window's exit and the shell's wait have a limit). After the update by a typed command
+//! (the terminal tab) the window restarts as well (job-0ryh): it watches its own package ([`installed`]) and, once another
+//! version is installed and no package manager works any more, does the same. The window counts a new version as its own
+//! update for [`TYPED_LIMIT`] after the command was typed, and only when the program changed after that. A version that
+//! came another way (a system updater, a command in another terminal) never restarts the window by itself: its status
+//! names it (`restart`), and `update_window_restart` restarts the window when the person asks.
+//!
+//! **The local core.** A package upgrade of `partnerit-core` restarts the running cores itself, but only a few seconds
+//! after the package manager has ended (`restart-cores`, started by the package's scriptlet; before job-0ryh it did so in
+//! the middle of the transaction, which killed a package manager running in a terminal of that core). The window's link
+//! to the local core then breaks and is linked again by itself (`core_link.rs`); before the window restarts, it waits up
+//! to [`CORE_WAIT`] for that, so its new version finds the new core. While the window runs the package manager itself it
+//! starts no local core. The Windows installer replaces the core beside the window after the window stopped it; the next
+//! link starts the new version. A local core that the same update does not cover (an AppImage window with a packaged
+//! core) is listed with the cores whose protocol would stop being compatible, and has its own status and update.
 //!
 //! **Cores.** A window links any core whose link protocol is compatible with its own, whatever its version (job-q38c;
 //! owner's decision, 2026-12-21); the welcome tells the core's version, protocols and capabilities, which the link
@@ -76,7 +87,7 @@
 
 use crate::core_install::fetch::{listed, RunDir};
 use crate::core_install::plan::{sq, Format, ReleaseFile};
-use crate::core_link::{Emit, LinkState, PageError};
+use crate::core_link::{file_id, CoreLink, Emit, FileId, LinkState, PageError};
 use crate::links::Links;
 use partnerit_install::{Freshness, Install, Kind};
 use serde::{Deserialize, Serialize};
@@ -86,9 +97,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt as _;
 
+mod installed;
 pub mod signature;
 
 /// The repository whose releases are PartnerIT's.
@@ -119,6 +131,18 @@ pub const PROGRESS_EVENT: &str = "app-update-progress";
 const HANDOVER_FILE: &str = "update-handover.json";
 /// How long the restarted window waits for its local core before it records a failed hand-over.
 const HANDOVER_RECORD_WAIT: Duration = Duration::from_secs(120);
+/// How often the window looks whether its package was upgraded.
+const LOOK_EVERY: Duration = Duration::from_secs(3);
+/// How long after an update command was typed into a terminal a new version of the window counts as that update.
+const TYPED_LIMIT: Duration = Duration::from_secs(2 * 3600);
+/// How long the window waits for its local core to be replaced before it restarts into its new version (the package's
+/// `restart-cores` acts about four seconds after the package manager's end, and a core has a few seconds to stop).
+const CORE_WAIT: Duration = Duration::from_secs(30);
+/// How long this process may take to exit before it is ended; and how long the shell that starts the new version waits
+/// for it (then it ends it).
+const EXIT_LIMIT: Duration = Duration::from_secs(10);
+#[cfg(unix)]
+const RELAUNCH_LIMIT_S: u32 = 20;
 /// The commands of the core ([`partnerit_core::install_info`]).
 const CORE_INSTALL_INFO: &str = "core_install_info";
 const CORE_UPDATE_RECORD: &str = "core_update_record";
@@ -587,6 +611,16 @@ pub struct Status {
     pub window: WindowPart,
     /// An update of the window or the local core runs.
     pub busy: bool,
+    /// Another version of the window is installed than the one that runs, and the window does not restart by itself:
+    /// the person restarts it (`update_window_restart`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restart: Option<Restart>,
+}
+
+/// The version a restart of the window brings.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Restart {
+    pub version: String,
 }
 
 /// A core's status.
@@ -888,6 +922,27 @@ pub struct Updates {
     pending: Mutex<Option<(Job, Failure)>>,
     /// The release notes asked for so far, by version, for the window's lifetime (only answers, never failures).
     notes: Mutex<BTreeMap<String, ReleaseNotes>>,
+    /// The installed version that waits for a restart of the window.
+    restart: Mutex<Option<Restart>>,
+    /// The window's update by a typed command, from the moment the command was given out.
+    typed: Mutex<Option<Typed>>,
+    /// The window's links, from the page's first question for the status.
+    links: OnceLock<Arc<Links>>,
+}
+
+/// An update command of the window that the person runs in a terminal.
+#[derive(Clone)]
+struct Typed {
+    at: Instant,
+    /// The window's program then: only a change after it is this command's work.
+    file: Option<FileId>,
+    app: tauri::AppHandle,
+    links: Arc<Links>,
+}
+
+/// Whether the installed file `file` is the work of the command typed `age` ago, when the program was `then`.
+fn by_the_command(age: Duration, then: Option<&FileId>, file: &FileId) -> bool {
+    age <= TYPED_LIMIT && then != Some(file)
 }
 
 fn detect_here(exe: &Path) -> Install {
@@ -944,7 +999,7 @@ impl Updates {
         let source = build_source();
         let check = if source.is_some() { Check::Running } else { Check::Off };
         let pending = Mutex::new(take_handover(&config_dir.join(HANDOVER_FILE)));
-        Arc::new(Updates { emit, source, check: Mutex::new(check), window: OnceLock::new(), local_core: OnceLock::new(), cores: Mutex::new(cores), file, busy: AtomicBool::new(false), pending, notes: Mutex::new(BTreeMap::new()) })
+        Arc::new(Updates { emit, source, check: Mutex::new(check), window: OnceLock::new(), local_core: OnceLock::new(), cores: Mutex::new(cores), file, busy: AtomicBool::new(false), pending, notes: Mutex::new(BTreeMap::new()), restart: Mutex::default(), typed: Mutex::default(), links: OnceLock::new() })
     }
 
     /// Reports a failed hand-over of the previous process once the page asks for the status (its listeners are up by
@@ -969,6 +1024,9 @@ impl Updates {
             let w = warm.window();
             eprintln!("[PartnerIT] this window: {:?} at {} (writable: {})", w.kind, w.path, w.writable);
             warm.local_core();
+            if matches!(w.kind, Kind::Deb | Kind::Rpm | Kind::Arch) {
+                warm.watch_package();
+            }
         });
         let Some(source) = self.source.clone() else { return };
         let me = self.clone();
@@ -983,6 +1041,84 @@ impl Updates {
             };
             (me.emit)(STATUS_EVENT, serde_json::to_value(me.status(false)).unwrap_or(Value::Null));
         });
+    }
+
+    /// Looks after the window's own package for the window's lifetime (its own thread; Linux packages only).
+    fn watch_package(self: Arc<Self>) {
+        let Some(running) = installed::running_file() else { return };
+        std::thread::spawn(move || {
+            let path = PathBuf::from(&self.window().path);
+            let package = self.window().package.clone().unwrap_or_else(|| "partnerit".into());
+            let mut before: Option<installed::Look> = None;
+            loop {
+                std::thread::sleep(LOOK_EVERY);
+                let file = file_id(&path);
+                if file.as_ref() == Some(&running) {
+                    before = None;
+                    continue;
+                }
+                // The window's own update decides itself what happens next.
+                if self.busy.load(Ordering::SeqCst) {
+                    before = None;
+                    continue;
+                }
+                let works = installed::package_manager_works();
+                let version = if works { None } else { installed::installed_version(self.window().kind, &package) };
+                let now = installed::Look { file, works, version };
+                if let installed::Verdict::Installed { version, file } = installed::verdict(&running, partnerit_link::VERSION, before.as_ref(), &now) {
+                    self.new_version_installed(version, &file);
+                }
+                before = Some(now);
+            }
+        });
+    }
+
+    /// Another version of the window is installed and the package manager has ended: the window restarts when that was
+    /// its own typed command, else the page can offer it.
+    fn new_version_installed(self: &Arc<Self>, version: String, file: &FileId) {
+        let typed = lock(&self.typed).clone().filter(|t| by_the_command(t.at.elapsed(), t.file.as_ref(), file));
+        if let Some(t) = typed {
+            *lock(&self.typed) = None;
+            if !self.busy.swap(true, Ordering::SeqCst) {
+                eprintln!("[PartnerIT] the typed command installed version {version} of the window: restarting into it");
+                self.restart_into(t.app, t.links);
+                return;
+            }
+        }
+        let new = Some(Restart { version });
+        let changed = {
+            let mut r = lock(&self.restart);
+            let changed = *r != new;
+            *r = new;
+            changed
+        };
+        if changed {
+            eprintln!("[PartnerIT] another version of the window is installed; a restart brings it");
+            let linked = self.links.get().and_then(|l| l.get(crate::cores::LOCAL)).is_some_and(|l| l.is_linked());
+            (self.emit)(STATUS_EVENT, serde_json::to_value(self.status(linked)).unwrap_or(Value::Null));
+        }
+    }
+
+    /// Restarts the window into the installed version, once its local core has been replaced too. `busy` is held.
+    fn restart_into(self: &Arc<Self>, app: tauri::AppHandle, links: Arc<Links>) {
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            core_replaced(&links).await;
+            me.progress("window", "restarting", Value::Null);
+            relaunch_and_exit(&app, Relaunch::Program(PathBuf::from(&me.window().path)));
+        });
+    }
+
+    /// Restarts the window into the version that is installed already ([`Status::restart`]).
+    pub fn restart_window(self: &Arc<Self>, app: tauri::AppHandle, links: Arc<Links>) -> Result<(), PageError> {
+        if lock(&self.restart).is_none() {
+            return Err(PageError::new("update_not_needed"));
+        }
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return Err(PageError::new("update_busy"));
+        }
+        self.restart_into(app, links);
+        Ok(())
     }
 
     /// The release notes of `version`, from the memory or from GitHub (a development build with no source of its own
@@ -1032,6 +1168,7 @@ impl Updates {
             release_page: latest.as_ref().map_or_else(|| RELEASE_PAGE.to_string(), |r| r.page.clone()),
             window,
             busy: self.busy.load(Ordering::SeqCst),
+            restart: lock(&self.restart).clone(),
         }
     }
 
@@ -1094,7 +1231,7 @@ impl Updates {
             method: status.window.method,
             elevation: status.window.elevation,
             local_core_with_window: with,
-            restarts: matches!(status.window.method, Method::Installer | Method::Package | Method::PackageFile | Method::AppImage),
+            restarts: matches!(status.window.method, Method::Installer | Method::Package | Method::PackageFile | Method::AppImage | Method::Terminal),
             mismatching: mismatching(rows, partnerit_link::VERSION, &latest.version, latest.protocols, with),
         })
     }
@@ -1193,7 +1330,9 @@ impl Updates {
         let _ = local.call_json(CORE_UPDATE_RECORD, args).await;
     }
 
-    /// Starts the window's update. `Terminal` is only an answer; the others run in the background.
+    /// Starts the window's update. `Terminal` is an answer, and the window restarts once the command has installed its
+    /// new version ([`Updates::watch_package`]); the others run in the background. When the newest version is installed
+    /// already and only the restart is left, the window restarts.
     pub fn start_window(self: &Arc<Self>, app: tauri::AppHandle, links: Arc<Links>) -> Result<Started, PageError> {
         let local_linked = links.get(crate::cores::LOCAL).is_some_and(|l| l.is_linked());
         let status = self.status(local_linked);
@@ -1204,8 +1343,13 @@ impl Updates {
         if !status.window.can_update && status.window.method != Method::Terminal {
             return Err(PageError { code: "update_unavailable".into(), data: json!({ "blocked": status.window.blocked }) });
         }
+        if status.restart.as_ref().is_some_and(|r| r.version == latest.version) {
+            self.restart_window(app, links)?;
+            return Ok(Started::Running);
+        }
         if status.window.method == Method::Terminal {
             let command = status.window.command.ok_or_else(|| PageError::new("update_unavailable"))?;
+            *lock(&self.typed) = Some(Typed { at: Instant::now(), file: file_id(Path::new(&self.window().path)), app, links });
             return Ok(Started::Terminal { command, tab_core: local_linked.then(|| crate::cores::LOCAL.to_string()) });
         }
         if self.busy.swap(true, Ordering::SeqCst) {
@@ -1215,9 +1359,13 @@ impl Updates {
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
             Self::record(&links, &job, None).await;
+            // The package manager replaces the core's program: should the core end meanwhile, nothing starts the old one.
+            let hold = matches!(job.method, Method::Package | Method::PackageFile).then(|| links.shared().hold_local());
             let result = me.run_window(&links, &job, &latest).await;
+            drop(hold);
             match result {
                 Ok(relaunch) => {
+                    core_replaced(&links).await;
                     me.progress("window", "restarting", Value::Null);
                     relaunch_and_exit(&app, relaunch);
                 }
@@ -1257,6 +1405,7 @@ impl Updates {
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
             Self::record(&links, &job, None).await;
+            let hold = links.shared().hold_local();
             let r = match job.method {
                 Method::Package => me.package_from_repository("local_core", &install, &target, &["partnerit-core"]).await,
                 _ => match latest {
@@ -1264,8 +1413,13 @@ impl Updates {
                     None => Err(Failure::new("update_check_unknown", "the newest release is not known")),
                 },
             };
+            drop(hold);
             match r {
-                Ok(()) => me.progress("local_core", "done", Value::Null),
+                Ok(()) => {
+                    // "Done" once the window is linked to the new core, not while the old one still runs.
+                    core_replaced(&links).await;
+                    me.progress("local_core", "done", Value::Null);
+                }
                 Err(f) => {
                     Self::record(&links, &job, Some(&f)).await;
                     me.progress("local_core", "failed", json!({ "code": f.code, "detail": f.detail }));
@@ -1473,21 +1627,77 @@ pub struct HandoverTo {
     pub to: String,
 }
 
-/// Hands over and exits.
+/// Waits (at most [`CORE_WAIT`]) until the window's local core is no longer one whose program was replaced: the
+/// package's `restart-cores` stops the old one shortly after the package manager's end, and the link comes back by
+/// itself to the new one. Nothing to wait for when the window has no such core.
+async fn core_replaced(links: &Links) {
+    let old = |l: &Arc<CoreLink>| match l.state() {
+        LinkState::Linked { .. } | LinkState::Failed { reconnect: Some(_), .. } => l.program_replaced(),
+        _ => false,
+    };
+    let deadline = tokio::time::Instant::now() + CORE_WAIT;
+    while links.get(crate::cores::LOCAL).as_ref().is_some_and(old) {
+        if tokio::time::Instant::now() >= deadline {
+            eprintln!("[PartnerIT] the local core still runs its old program after {CORE_WAIT:?}");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Hands over and exits. An exit that hangs (a page or a library that does not end) is cut off after [`EXIT_LIMIT`]:
+/// the new version starts only when this process has ended.
 fn relaunch_and_exit(app: &tauri::AppHandle, relaunch: Relaunch) {
+    std::thread::spawn(|| {
+        std::thread::sleep(EXIT_LIMIT);
+        eprintln!("[PartnerIT] the window did not exit within {EXIT_LIMIT:?}: ended");
+        // Not std::process::exit, whose handlers may be what hangs.
+        #[cfg(unix)]
+        // SAFETY: _exit takes a plain integer and only ends this process.
+        unsafe {
+            libc::_exit(0)
+        }
+        #[cfg(not(unix))]
+        std::process::abort()
+    });
+    crate::selftest::update_restart_begins();
     if let Err(e) = spawn_relaunch(&relaunch) {
         eprintln!("[PartnerIT] the new version could not be started: {e}");
     }
     app.exit(0);
 }
 
+/// Waits for the process `$1` to end, at most `$2` seconds, then ends it, and becomes the program `$3`: a second window
+/// would hand its start to the first (single instance). The original waited without a limit on `kill -0` alone, which
+/// holds for a zombie (a parent that does not collect it) and for a pid given to another process meanwhile. So the state
+/// and the start time in `/proc` count where there is one: field 3 and field 22, the 1st and the 20th after the name.
+#[cfg(unix)]
+const RELAUNCH: &str = r#"
+start() {
+    kill -0 "$1" 2>/dev/null || return 1
+    [ -r /proc/self/stat ] || { echo here; return 0; }
+    line=
+    { read -r line <"/proc/$1/stat"; } 2>/dev/null
+    set -- ${line##*\) }
+    case "${1:-X}" in Z | X) return 1 ;; esac
+    shift 19 && echo "$1"
+}
+pid=$1 left=$(($2 * 5)) program=$3
+first=$(start "$pid")
+while [ -n "$first" ] && [ "$(start "$pid")" = "$first" ]; do
+    [ "$left" -gt 0 ] || { kill -KILL "$pid" 2>/dev/null; sleep 1; break; }
+    left=$((left - 1))
+    sleep 0.2
+done
+exec "$program"
+"#;
+
 #[cfg(unix)]
 fn spawn_relaunch(r: &Relaunch) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
     let Relaunch::Program(program) = r else { return Ok(()) };
-    // Waits for this process to end first: a second window would hand its start to this one (single instance).
     std::process::Command::new("/bin/sh")
-        .args(["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; exec \"$2\"", "sh", &std::process::id().to_string()])
+        .args(["-c", RELAUNCH, "sh", &std::process::id().to_string(), &RELAUNCH_LIMIT_S.to_string()])
         .arg(program)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -1502,7 +1712,7 @@ fn spawn_relaunch(r: &Relaunch) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     let script = match r {
         Relaunch::Installer { script } => script.clone(),
-        Relaunch::Program(p) => format!("Start-Process -FilePath {}", crate::core_install::plan::ps_quote(&p.display().to_string()).map_err(std::io::Error::other)?),
+        Relaunch::Program(p) => format!("Start-Process -FilePath {}", ps_quote(&p.display().to_string()).map_err(std::io::Error::other)?),
     };
     // Not DETACHED_PROCESS (the original flags were CREATE_NO_WINDOW | DETACHED_PROCESS): Windows PowerShell 5.1 started
     // without a console ran nothing at all, so the window exited and no installer ever started (seen on the win11 VM,
@@ -1525,6 +1735,28 @@ fn spawn_relaunch(_: &Relaunch) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A word quoted for PowerShell. PowerShell takes U+2018 to U+201B for a single quote as well, so such a character in a
+/// path (an account named D'Arcy with U+2019) would end the word: each of them, like the ordinary one, is doubled, which
+/// PowerShell reads as that one character (its own `EscapeSingleQuotedStringContent` does the same; job-t7ow). A line
+/// end or another control character is refused: no path of an installation has one. The core installer's function of the
+/// same name (`core_install/plan.rs`) refuses the quotation marks as well; here they come in the paths of the person's
+/// own computer, whose update has to work.
+fn ps_quote(s: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for c in s.chars() {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            return Err(format!("the value {s:?} cannot be put into a PowerShell command: it has the character U+{:04X}", u32::from(c)));
+        }
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    Ok(out)
+}
+
 /// The PowerShell of the Windows hand-over: waits for the window to exit, runs the installer (passive, `/UPDATE`,
 /// `/NOCORE` when the folder had no core, `/D=` the window's folder; through UAC when the folder is not the account's),
 /// removes it, and starts the window again, the old one when the installer did not run (UAC declined).
@@ -1544,10 +1776,8 @@ fn spawn_relaunch(_: &Relaunch) -> std::io::Result<()> {
 /// code other than 0) leaves `{code, detail, from, to}` in `handover.report`, which the started window reports
 /// ([`Updates::report_handover`]). The original design restarted the old window without a word.
 ///
-/// The paths hold the account's name and the chosen folder; one that [`crate::core_install::plan::ps_quote`] refuses is
-/// an error.
+/// The paths hold the account's name and the chosen folder; one that [`ps_quote`] refuses is an error.
 pub fn installer_script(setup: &Path, dir: &Path, window: &Path, elevate: bool, no_core: bool, handover: &HandoverTo) -> Result<String, String> {
-    use crate::core_install::plan::ps_quote;
     let window_text = window.display().to_string();
     let folder = window_text.rfind(['\\', '/']).map_or("", |i| &window_text[..i]);
     let mut args = vec!["/P".to_string(), "/UPDATE".to_string()];
@@ -1585,6 +1815,7 @@ pub fn installer_script(setup: &Path, dir: &Path, window: &Path, elevate: bool, 
 /// `app-update-status` carries the status when it is).
 #[tauri::command]
 pub fn update_status(updates: tauri::State<'_, Arc<Updates>>, links: tauri::State<'_, Arc<Links>>) -> Status {
+    let _ = updates.links.set(links.inner().clone());
     updates.inner().report_handover(links.inner().clone());
     updates.status(links.get(crate::cores::LOCAL).is_some_and(|l| l.is_linked()))
 }
@@ -1606,6 +1837,13 @@ pub fn update_window_plan(updates: tauri::State<'_, Arc<Updates>>, controller: t
 #[tauri::command]
 pub fn update_window_start(app: tauri::AppHandle, updates: tauri::State<'_, Arc<Updates>>, links: tauri::State<'_, Arc<Links>>) -> Result<Started, PageError> {
     updates.start_window(app, links.inner().clone())
+}
+
+/// Restarts the window into its version that is installed already (`restart` of the status). It answers, then
+/// `app-update-progress` says `restarting` and the window closes. `update_not_needed`: no other version is installed.
+#[tauri::command]
+pub fn update_window_restart(app: tauri::AppHandle, updates: tauri::State<'_, Arc<Updates>>, links: tauri::State<'_, Arc<Links>>) -> Result<(), PageError> {
+    updates.inner().restart_window(app, links.inner().clone())
 }
 
 /// Starts a core's update: the local core's package under polkit, or the terminal command of any core.

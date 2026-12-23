@@ -86,6 +86,11 @@ export interface UpdateStatus {
   window: WindowPart
   /** An update of the window or the local core runs. */
   busy: boolean
+  /** Another version of the window is installed than the one that runs, by an upgrade the window did not start: a restart
+   *  brings `version`. The window never restarts for it by itself; the command `update_window_restart` does it
+   *  (`app-update-progress` then says `restarting`). Told by `app-update-status` as well, at any time while the window
+   *  runs. After the window's own update, also one by a command typed into a terminal, the window restarts without asking. */
+  restart?: { version: string }
 }
 
 /** `update_core_status`. */
@@ -226,7 +231,8 @@ export interface WindowUpdateDeps {
 export type WindowUpdateOutcome =
   /** The update runs; `app-update-progress` follows, and the window restarts at the end. */
   | { outcome: 'running' }
-  /** A terminal tab has the command typed. */
+  /** A terminal tab has the command typed. Once the person has run it and the package manager has ended, the window
+   *  restarts into the new version (`app-update-progress` says `restarting` first). */
   | { outcome: 'tab' }
   /** The command is shown for copying. */
   | { outcome: 'command' }

@@ -60,6 +60,7 @@ macro_rules! window_commands {
             updates::update_core_status,
             updates::update_window_plan,
             updates::update_window_start,
+            updates::update_window_restart,
             updates::update_core_start,
             updates::release_notes,
             cores::cores_list,

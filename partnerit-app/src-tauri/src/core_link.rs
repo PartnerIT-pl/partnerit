@@ -63,6 +63,14 @@
 //!   link. The window shows `core_link_stopped` (the core stopped, by a person's "end all and stop", a stop signal or a
 //!   change of its work mode), forgets its token and does not link again by itself; "Try again" links the core when
 //!   it runs again.
+//! - **A local core that an upgrade replaced** (job-0ryh). An upgrade of `partnerit-core` stops the running core once the
+//!   package manager has ended (the package's `restart-cores`). The core says `core_stopping` as always, and the window
+//!   used to take it for a person's stop: the workspace gave way to the screen "The PartnerIT core stopped" in the middle
+//!   of the update, and nothing linked the new core until somebody pressed "Try again". So a stop of the local core whose
+//!   program on disk is no longer the one it runs ([`CoreLink::program_replaced`]) is a link that broke: the window waits
+//!   until the old core has ended and links again, which starts the new program. A stop the person asked for in this
+//!   window ("end all and stop") stays a stop. While the window itself runs the package manager ([`Shared::hold_local`]),
+//!   it starts no local core, so the old program does not come up again beside its own replacement.
 
 use crate::error::ApiError;
 use crate::mode::Isolation;
@@ -350,6 +358,78 @@ struct Inner {
     /// Counts the instances of the core whose terminals and views the page has: another instance, or the window giving
     /// the core up ([`CoreLink::end`]), ends the waits of [`CoreLink::relinked`].
     epoch: u64,
+    /// The local core's program at the last link.
+    program: Option<Program>,
+    /// The person asked in this window that the core stops (`core_end_all_and_stop`): it is not started again.
+    stop_asked: bool,
+}
+
+/// The program file a local core was linked with, to tell later whether an upgrade has replaced it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Program {
+    path: PathBuf,
+    id: Option<FileId>,
+    /// The core already ran when the window linked it, and it is older than the file: it runs the replaced program.
+    older: bool,
+}
+
+impl Program {
+    fn replaced(&self) -> bool {
+        // A file that is missing is being replaced now.
+        self.older || self.id.is_some() && file_id(&self.path) != self.id
+    }
+}
+
+/// What tells a program file from the one an upgrade puts in its place: a package manager writes a new file and renames
+/// it over the old one.
+pub(crate) type FileId = (u64, u64, u64, Option<std::time::SystemTime>);
+
+/// The identity of the file at `path`; `None` when there is none.
+pub(crate) fn file_id(path: &Path) -> Option<FileId> {
+    let m = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let (dev, ino) = {
+        use std::os::unix::fs::MetadataExt as _;
+        (m.dev(), m.ino())
+    };
+    #[cfg(not(unix))]
+    let (dev, ino) = (0, 0);
+    Some((dev, ino, m.len(), m.modified().ok()))
+}
+
+/// Whether the process `pid` started before the file at `path` was put there, by the time of the file's last change of
+/// name or attributes. Its `/proc/<pid>/exe` would say it outright, but the core is not dumpable, so no other process of
+/// the account may read that link. A few seconds are left for the clock's corrections. False when it cannot be told.
+#[cfg(target_os = "linux")]
+fn started_before(pid: u32, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let started = || -> Option<i64> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // The 22nd field; the name in parentheses may hold spaces, so the fields are counted after it.
+        let ticks: i64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+        let boot: i64 = std::fs::read_to_string("/proc/stat").ok()?.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
+        // SAFETY: sysconf takes a plain integer and has no preconditions.
+        let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        (hz > 0).then(|| boot + ticks / hz)
+    };
+    match (started(), std::fs::metadata(path)) {
+        (Some(s), Ok(m)) => s + 3 < m.ctime(),
+        _ => false,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn started_before(_pid: u32, _path: &Path) -> bool {
+    false
+}
+
+/// Holds the start of the local core back while the window's own update replaces its program ([`Shared::hold_local`]).
+pub struct LocalHold(Arc<Shared>);
+
+impl Drop for LocalHold {
+    fn drop(&mut self) {
+        self.0.held.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// Which link a terminal or a view was opened on ([`CoreLink::relinked`]).
@@ -396,6 +476,8 @@ pub struct Shared {
     /// The person's switch for the local-browser mode, by registered core (`core_set_web_local`). The link tells its
     /// core on every link (`core_web_local_set`); the local core is told nothing.
     web_local: Mutex<std::collections::HashMap<String, bool>>,
+    /// How many updates of this window replace the local core's program now ([`Shared::hold_local`]).
+    held: std::sync::atomic::AtomicUsize,
 }
 
 /// What changed on a link.
@@ -428,6 +510,9 @@ impl Inner {
             .collect()
     }
 }
+
+/// The core's command that ends everything it runs and stops it (`partnerit-core/src/requests.rs`).
+const END_ALL_AND_STOP: &str = "core_end_all_and_stop";
 
 /// The link question the window answers itself from its copy of the core's refresh token.
 const REFRESH_TOKEN_QUESTION: &str = "refresh_token";
@@ -510,7 +595,7 @@ impl Shared {
     #[allow(clippy::too_many_arguments)]
     fn with(emit: Emit, key: WindowKeyPair, places: Places, serve_args: Vec<OsString>, test_core: Option<TestCore>, dialer: Dialer, ssh: Arc<SshLinks>, rdp: Arc<crate::rdp_link::RdpLinks>) -> Arc<Shared> {
         let window_id = format!("w-{}", &key.public().to_text()[..12]);
-        Arc::new(Shared { emit, key, window_id, places, serve_args, test_core, dialer, ssh, rdp, on_change: Mutex::new(None), web_local: Mutex::default() })
+        Arc::new(Shared { emit, key, window_id, places, serve_args, test_core, dialer, ssh, rdp, on_change: Mutex::new(None), web_local: Mutex::default(), held: Default::default() })
     }
 
     /// The links of a test: its own key and events, WSS cores reached through `dialer`, no local core.
@@ -549,6 +634,24 @@ impl Shared {
     /// nothing when none runs. Before the Windows installer replaces the core's program (job-q59c, `updates.rs`).
     pub fn stop_local_core(&self) -> Result<(), String> {
         stop_core(&self.places)
+    }
+
+    /// Until the returned value is dropped, no local core is started by this window (one that runs is linked as always):
+    /// the window's own update replaces the program meanwhile (`updates.rs`).
+    pub fn hold_local(self: &Arc<Self>) -> LocalHold {
+        self.held.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        LocalHold(self.clone())
+    }
+
+    fn is_held(&self) -> bool {
+        self.held.load(std::sync::atomic::Ordering::SeqCst) > 0
+    }
+
+    /// Waits while a local core would have to be started and the window's update holds that back.
+    async fn local_start_allowed(&self) {
+        while self.is_held() && self.places.lock_dir().ok().is_some_and(|d| matches!(probe(&d), Ok(Holder::None))) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
     }
 
     /// The window's hello to a remote core: no desktop (a remote core gives its programs display sessions), no session
@@ -791,7 +894,23 @@ impl CoreLink {
     /// One command of the core (`ui.call`). While the window is still connecting it waits for the link
     /// ([`Self::end_when_linked`]).
     pub async fn call(&self, command: &str, args: &RawValue) -> Result<Box<RawValue>, PageError> {
-        Ok(self.end_when_linked().await?.call(command, args).await?)
+        let end = self.end_when_linked().await?;
+        let stops = command == END_ALL_AND_STOP;
+        if stops {
+            // Before the call: the core's `core_stopping` can come before its answer is read.
+            lock(&self.inner).stop_asked = true;
+        }
+        let answer = end.call(command, args).await;
+        if stops && answer.is_err() {
+            lock(&self.inner).stop_asked = false;
+        }
+        Ok(answer?)
+    }
+
+    /// Whether the local core runs a program that is no longer the one on disk: an upgrade replaced it, and the core
+    /// stops soon to make room for the new one (see the module). Always false for a core on another computer.
+    pub fn program_replaced(&self) -> bool {
+        self.endpoint() == Endpoint::Local && lock(&self.inner).program.clone().is_some_and(|p| p.replaced())
     }
 
     /// The link's end, waiting (at most [`CONNECTING_WAIT`]) while the window is connecting. The page reads its first
@@ -978,6 +1097,9 @@ impl CoreLink {
         let program = crate::sidecar::locate().map_err(|e| failed("core_missing", e.code.to_string()))?;
         // Twice at most: a core in the other mode is changed and stops, and the second start is in the wanted mode.
         for attempt in 0..2 {
+            shared.local_start_allowed().await;
+            // Read before the start: a file replaced in between is then seen as replaced, never the other way round.
+            let id = file_id(&program);
             let attached = partnerit_link::attach_or_start(&program, &shared.places, &shared.serve_args, START_TIME_LIMIT).await.map_err(|e| failed("core_not_started", e.to_string()))?;
             let desktop = desktop();
             let resume = lock(&self.inner).resume.clone();
@@ -1017,6 +1139,7 @@ impl CoreLink {
                     }
                 }
             }
+            lock(&self.inner).program = Some(Program { older: !attached.started && started_before(attached.pid, &program), path: program, id });
             return Ok((welcomed, end, questions, mode));
         }
         Err(failed("core_not_started", "the core did not start in the wanted work mode".into()))
@@ -1028,6 +1151,7 @@ impl CoreLink {
         let (generation, withdrawn, resumed, relinked, since) = {
             let mut inner = lock(&self.inner);
             inner.generation += 1;
+            inner.stop_asked = false;
             inner.end = Some(end.clone());
             inner.mode = mode.clone();
             // The local web sessions' browsers keep running across a break: their DevTools streams open again.
@@ -1175,7 +1299,8 @@ impl CoreLink {
     /// there; a revoked key too; otherwise the link broke and the window links the core again.
     fn on_link_end(self: &Arc<Self>, generation: u64, end: &WindowEnd) {
         let closing = end.closing();
-        let (current, withdrawn) = {
+        let replaced = self.program_replaced() || (self.endpoint() == Endpoint::Local && self.shared.is_held());
+        let (current, stop_asked, withdrawn) = {
             let mut inner = lock(&self.inner);
             let current = inner.generation == generation;
             let mut withdrawn = Vec::new();
@@ -1187,7 +1312,7 @@ impl CoreLink {
                     inner.resume = None;
                 }
             }
-            (current, withdrawn)
+            (current, inner.stop_asked, withdrawn)
         };
         self.withdraw(withdrawn);
         if !current {
@@ -1197,6 +1322,10 @@ impl CoreLink {
             Some(c) if c.reason == "taken_over" => {
                 self.set_state(LinkState::taken_over(&c.data));
             }
+            Some(c) if c.reason == "core_stopping" && replaced && !stop_asked => {
+                let me = self.clone();
+                tauri::async_runtime::spawn(async move { me.reconnect(generation, true).await });
+            }
             Some(c) if c.reason == "core_stopping" => {
                 self.set_state(LinkState::failed("core_link_stopped", "the core stopped"));
             }
@@ -1205,14 +1334,15 @@ impl CoreLink {
             }
             _ => {
                 let me = self.clone();
-                tauri::async_runtime::spawn(async move { me.reconnect(generation).await });
+                tauri::async_runtime::spawn(async move { me.reconnect(generation, false).await });
             }
         }
     }
 
     /// Links the core again after the link of `generation` broke: after 1, 2, 4 … 30 s, until it is linked, a failure
-    /// no retry fixes, or the window ended the link (or linked it itself).
-    async fn reconnect(self: Arc<Self>, generation: u64) {
+    /// no retry fixes, or the window ended the link (or linked it itself). `stopping`: the local core is on its way out
+    /// after an upgrade; the first try waits until it has ended, so it meets the new core and not the old one.
+    async fn reconnect(self: Arc<Self>, generation: u64, stopping: bool) {
         let wanted = lock(&self.inner).wanted.clone();
         let Some(wanted) = wanted else {
             self.set_state_of(generation, LinkState::failed("core_link_lost", "the link to the core ended"));
@@ -1232,6 +1362,10 @@ impl CoreLink {
             // The self-test holds the next link for a time to make a gap (`selftest_link_gap`).
             #[cfg(feature = "ui-selftest")]
             crate::selftest_tools::hold_reconnect().await;
+            if stopping && attempt == 1 {
+                // A core that does not end in time is met by the tries that follow.
+                let _ = self.shared.wait_stopped().await;
+            }
             if lock(&self.inner).generation != generation {
                 return;
             }
@@ -1434,6 +1568,35 @@ pub fn stop_core(places: &Places) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_core_s_program_is_replaced_by_another_file_at_its_path() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("partnerit-core");
+        std::fs::write(&path, "old").unwrap();
+        let p = Program { id: file_id(&path), path: path.clone(), older: false };
+        assert!(p.id.is_some() && !p.replaced());
+        // As a package manager does: a new file, renamed over the old one.
+        std::fs::write(d.path().join("new"), "new").unwrap();
+        std::fs::rename(d.path().join("new"), &path).unwrap();
+        assert!(p.replaced());
+        std::fs::remove_file(&path).unwrap();
+        assert!(p.replaced(), "between the two files");
+        // A core that ran before its file came: replaced whatever the file is now.
+        std::fs::write(&path, "x").unwrap();
+        assert!(Program { id: file_id(&path), path, older: true }.replaced());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_older_than_a_file_is_told() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("f");
+        std::fs::write(&path, "").unwrap();
+        assert!(!started_before(std::process::id(), &path), "within the seconds left for the clock");
+        assert!(started_before(1, &path));
+        assert!(!started_before(1, &d.path().join("none")));
+    }
 
     #[test]
     fn link_questions_belong_to_the_queues_the_page_answers() {
