@@ -203,7 +203,9 @@ const portHint = computed(() => {
 
 async function connect(external = false): Promise<void> {
   const e = entry.value
-  if (!e || busy.value || attempt.value) return
+  // The core is chosen once the one remembered for the host is read. Without one the window would take the core in use,
+  // not the one this dialog shows a moment later: Enter pressed that early does nothing (job-7g4n).
+  if (!e || !core.value || busy.value || attempt.value) return
   problem.value = null
   const p = readPort()
   // SSH and RDP need an account (the core refuses them without one): said here, before anything is tried.
@@ -445,10 +447,10 @@ function ask(): void {
       <p id="connect-hint" class="field-hint">{{ t('connect.dialog.hint') }}</p>
       <div class="actions">
         <button type="button" class="btn" data-testid="connect-cancel" @click="close()">{{ t('connect.dialog.cancel') }}</button>
-        <button v-if="entry?.protocol === 'web' && isLocal" type="button" class="btn" :aria-disabled="busy" data-testid="connect-external" @click="connect(true)">
+        <button v-if="entry?.protocol === 'web' && isLocal" type="button" class="btn" :aria-disabled="busy || !core" data-testid="connect-external" @click="connect(true)">
           <Icon name="appWindow" />{{ t('connect.dialog.external') }}
         </button>
-        <button v-if="entry" type="submit" class="btn btn-primary" :aria-disabled="busy" data-testid="connect-ok">
+        <button v-if="entry" type="submit" class="btn btn-primary" :aria-disabled="busy || !core" data-testid="connect-ok">
           <Icon name="plug" />{{ needsConfirm ? t('connect.dialog.confirmConnect') : t('connect.dialog.connect') }}
         </button>
       </div>

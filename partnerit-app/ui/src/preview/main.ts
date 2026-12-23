@@ -1017,6 +1017,8 @@ mockIPC(
       case 'display_tab_closed':
         return null
       case 'connect_core_get':
+        // connectcore=slow: the setting is read only when the event `preview-connect-core` comes.
+        if (q.get('connectcore') === 'slow') await new Promise((r) => window.addEventListener('preview-connect-core', r, { once: true }))
         return connectCores.get(String(args.hostId)) ?? null
       case 'connect_core_set':
         connectCores.set(String(args.hostId), String(args.coreId))

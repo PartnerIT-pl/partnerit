@@ -4942,6 +4942,24 @@ async function keyChecks(mode, extra) {
 
   // A new address and an attempt (job-7qhx.18): from the picker to the form with the keys alone; one dialog at a time;
   // Cancel stops the attempt itself and the form comes back with what was typed.
+  // Enter pressed before the core remembered for the host is read (job-7g4n): nothing is sent; after it, the core shown is.
+  await group(mode, 'connecting before the core is known', async (ok) => {
+    const opens = () => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => /^user_(ssh|rdp|vnc|web)_open$/.test(c.cmd)).map((c) => c.args))`).then(JSON.parse)
+    await open(`connect=web01&cores=many&connectcore=slow${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-ok]')`)
+    ok((await evaluate(`document.querySelector('[data-testid=connect-dialog]').dataset.core`)) === '' && (await evaluate(`document.querySelector('[data-testid=connect-ok]').getAttribute('aria-disabled')`)) === 'true', 'no core is chosen yet, and Connect says that it cannot be pressed', '')
+    await evaluate(`document.querySelector('input[name=connect-way]:checked').focus()`)
+    await key('Enter')
+    await sleep(200)
+    ok((await opens()).length === 0 && (await shown('connect-dialog')), 'Enter before the core is known sends nothing', JSON.stringify(await opens()))
+    await evaluate(`window.dispatchEvent(new Event('preview-connect-core'))`)
+    await waitFor(`document.querySelector('[data-testid=connect-dialog]')?.dataset.core`)
+    const core = await evaluate(`document.querySelector('[data-testid=connect-dialog]').dataset.core`)
+    await key('Enter')
+    await sleep(300)
+    const sent = await opens()
+    ok(sent.length === 1 && Object.values(sent[0]).concat(Object.values(sent[0].request ?? {})).includes(core), 'then Enter connects through the core shown', `${core} ${JSON.stringify(sent)}`)
+  })
   await group(mode, 'connecting to a new address', async (ok) => {
     const set = (id, v) => evaluate(`(() => { const f = document.querySelector('[data-testid=${id}]'); f.value = ${JSON.stringify(v)}; f.dispatchEvent(new Event('input', { bubbles: true })) })()`)
     const value = (id) => evaluate(`document.querySelector('[data-testid=${id}]')?.value ?? ''`)
