@@ -4838,11 +4838,18 @@ async function keyChecks(mode, extra) {
     ok((await contacts()) === 0 && (await shown('target-link-what-error')) && (await active()) === 'target-link-what', 'what is typed and not taken links nothing, and the field says so', await active())
     await key('Escape')
     ok((await value()) === 'dev-kind' && !(await shown('target-link-what-error')) && (await shown('target-link')), 'Escape brings the choice back', await value())
+    // The name of what is chosen is searched for like any other text; left in the field, it is the choice.
+    await type('dev-kind')
+    ok((await text('target-link-what-count')) === 'Matches: 1 of 705' && !(await shown('target-link-details')), 'the name of the present choice is searched for as well', await text('target-link-what-count'))
+    await key('Tab')
+    ok((await value()) === 'dev-kind' && (await shown('target-link-details')) && !(await shown('target-link-what-list')), 'left in the field, the name of the choice is the choice', await value())
+    await evaluate(`document.querySelector('[data-testid=target-link-what]').focus()`)
     // By a part of an id; a mouse on the button while the list is open meets the button, although the list closes.
     await type('abc003')
     ok((await marked()).endsWith(' 1/1') && (await text('target-link-what-mark')) === 'Disabled', 'a part of an id finds one, and it says Disabled', await marked())
     await key('Enter')
     ok((await contacts()) === 0 && (await text('target-link-disabled')) === 'Disabled' && (await text('target-link-details')).includes('00000000-0000-4000-8000-000000abc003'), 'taken, its details say its id and that it is disabled', await text('target-link-details'))
+    ok((await text('target-link-details')).split('abc003').length === 2 && !(await text('target-link-details')).includes('tenant'), 'the id of a subscription stands there once, and nothing is called a tenant', await text('target-link-details'))
     ok((await text('target-link-ok')) === 'Link the subscription' && (await text('target-link-contact')).startsWith('PartnerIT asks Azure once which subscription this is.'), 'a subscription is called a subscription', await text('target-link-ok'))
     await type('demo-billing')
     const [x, y] = await evaluate(`(() => { const r = document.querySelector('[data-testid=target-link-ok]').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()`)
@@ -4866,6 +4873,43 @@ async function keyChecks(mode, extra) {
     await waitFor(`!document.querySelector('[data-testid=target-link]')`)
     const sent = await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'registry_profile_link').map((c) => c.args.profile))`)
     ok(sent === JSON.stringify([JSON.parse(row[2].slice(2))[2]]), 'exactly the row that was taken is linked', sent)
+    // Two of the same name: typing that name finds both, also when one of them is the choice.
+    await start(0)
+    await type('Sandbox b2')
+    await key('Enter')
+    await type('Sandbox')
+    ok((await text('target-link-what-count')) === 'Matches: 3 of 5', 'the others of the same name are found by typing it', await text('target-link-what-count'))
+    // The button pressed with the mouse meets the button, and the name of the choice in the field is the choice.
+    const [bx, by] = await evaluate(`(() => { const r = document.querySelector('[data-testid=target-link-ok]').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()`)
+    const linked = await contacts()
+    await page('Input.dispatchMouseEvent', { type: 'mousePressed', x: bx, y: by, button: 'left', clickCount: 1 })
+    await sleep(100)
+    await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x: bx, y: by, button: 'left', clickCount: 1 })
+    await sleep(200)
+    ok((await contacts()) === linked + 1 && (await evaluate(`window.__preview.calls.filter((c) => c.cmd === 'registry_profile_link').pop()?.args.profile`)) === '00000000-0000-4000-8000-0000000000b2', 'the button then links the choice', `${linked}, ${await contacts()}`)
+    // An agent links an entry while the list is open: the mark stays on its entry, and goes with the entry that left.
+    await start(700)
+    await key('Enter')
+    for (let i = 0; i < 40; i++) await key('ArrowDown')
+    const before = await marked()
+    await evaluate(`window.__preview.linkElsewhere('old-lab')`)
+    await waitFor(`document.querySelector('.pick-field-option')?.getAttribute('aria-setsize') === '704'`)
+    const now = await marked()
+    ok(before.endsWith(' 41/705') && now === before.replace('41/705', '40/704') && (await inSight()), 'the mark stays on its entry when the list is read again', `${before}, then ${now}`)
+    await evaluate(`window.__preview.linkElsewhere('dev-kind')`)
+    await waitFor(`document.querySelector('.pick-field-option')?.getAttribute('aria-setsize') === '703'`)
+    await key('Enter')
+    ok((await value()) + ' 39/703' === before.replace('41/705', '39/703'), 'Enter takes the entry that was marked', await value())
+    await start(0)
+    await key('Enter')
+    await key('ArrowDown')
+    ok((await marked()) === 'old-lab 2/5', 'old-lab is marked', await marked())
+    await evaluate(`window.__preview.linkElsewhere('old-lab')`)
+    await waitFor(`document.querySelector('.pick-field-option')?.getAttribute('aria-setsize') === '4'`)
+    await key('Enter')
+    ok((await marked()) === '' && (await value()) === 'dev-kind' && (await shown('target-link-what-list')), 'when the marked entry left the list, Enter takes no other', `${await marked()}, ${await value()}`)
+    await key('ArrowUp')
+    ok(/ 4\/4$/.test(await marked()), 'the arrows then start from the ends of the list', await marked())
     // 2000 of them: each letter is answered well under a tenth of a second.
     await start(2000)
     const slowest = await evaluate(`(async () => { const i = document.querySelector('[data-testid=target-link-what]'); let worst = 0; for (const v of ['', 'c', 'ch', 'che', 'chec', '00', '000', '']) { const t0 = performance.now(); i.value = v; i.dispatchEvent(new Event('input', { bubbles: true })); await new Promise((r) => requestAnimationFrame(() => setTimeout(r))); worst = Math.max(worst, performance.now() - t0) } return Math.round(worst) })()`)
@@ -4878,6 +4922,8 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=audit-row][data-seq="115"]')`)
     const cell = (seq, id) => evaluate(`document.querySelector('[data-testid=audit-row][data-seq="${seq}"] [data-testid=${id}]').textContent.replace(/\\s+/g, ' ').trim()`)
     for (const [seq, want] of [
+      [113, 'System Shop, now the whole cluster or account'],
+      [114, 'System Shop, now resource groups: shop-prod-rg; tags: env'],
       [115, 'System shop, resource groups: shop-prod-rg, Shop-Shared(EU); regions: westeurope, northeurope; tags: env=prod, team=shop'],
       [116, 'System shop, added resource groups: shop-stage-rg'],
       [117, 'System billing, the whole account'],
@@ -4887,6 +4933,12 @@ async function keyChecks(mode, extra) {
       [138, 'System shop, added namespaces: shop-jobs'],
     ]) ok((await cell(seq, 'audit-summary')) === want, `the summary of record ${seq} says what was placed`, await cell(seq, 'audit-summary'))
     ok((await cell(116, 'audit-server')) === 'account Shop old', 'an account that the registry no longer has is called an account', await cell(116, 'audit-server'))
+    for (const [seq, want] of [
+      [110, 'cluster old-cluster'],
+      [111, 'account Shop old'],
+      [112, 'cluster or account Shop old'],
+      [113, 'cluster or account 3f0c1b5e'],
+    ]) ok((await cell(seq, 'audit-server')) === want, `record ${seq} of a person says what it is about, after its deletion too`, await cell(seq, 'audit-server'))
   })
 
   await group(mode, 'the part of a cluster and deleting a cluster', async (ok) => {

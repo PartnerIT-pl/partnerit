@@ -777,7 +777,7 @@
     "kb_cluster_linked": "Powiązano klaster z kontekstem kubectl",
     "kb_cluster_placed": "Dodano klaster do systemu",
     "kb_account_placed": "Dodano konto do systemu",
-    "kb_scope_extended": "Dodano przestrzenie nazw klastra lub regiony konta do systemu",
+    "kb_scope_extended": "Dodano część klastra lub konta do systemu",
     "kb_account_linked": "Powiązano konto chmury",
     "kb_fact_added": "Agent dodał fakt",
     "kb_person_note_added": "Osoba dodała notatkę",

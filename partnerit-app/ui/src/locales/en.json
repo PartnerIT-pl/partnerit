@@ -1088,7 +1088,7 @@
       "kb_cluster_linked": "Cluster linked to a kubectl context",
       "kb_cluster_placed": "Cluster added to a system",
       "kb_account_placed": "Account added to a system",
-      "kb_scope_extended": "Namespaces of a cluster or regions of an account added to a system",
+      "kb_scope_extended": "Part of a cluster or an account added to a system",
       "kb_account_linked": "Cloud account linked",
       "target_placed": "Cluster or account placed in a system by a person",
       "target_scope_set": "Scope of a cluster or an account in a system changed by a person",
@@ -1230,6 +1230,7 @@
       "placed": "System {system}, {parts}",
       "wholeRecord": "the whole cluster or account",
       "scopeExtended": "System {system}, added {parts}",
+      "scopeSet": "System {system}, now {parts}",
       "accountLinked": "Profile {profile}, region {region}",
       "collected": "Collectors run: {run}, failed: {failed}. New facts: {added}",
       "appUpdate": "From {from} to {to} · {method}",
@@ -1282,6 +1283,7 @@
     "about": {
       "cluster": "cluster",
       "cloud_account": "account",
+      "target": "cluster or account",
       "id": "host",
       "session": "session"
     },
@@ -4514,8 +4516,7 @@
         "aws": "Profiles of AWS",
         "azure": "Subscriptions of Azure",
         "gcp": "Projects of Google Cloud"
-      },
-      "tenant": "tenant {id}"
+      }
     },
     "file": {
       "tool_missing": "{file} was not read: {tool} is missing on this core.",

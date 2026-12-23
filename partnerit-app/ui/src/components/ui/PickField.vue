@@ -11,7 +11,8 @@
 //               pressed once too often, must not act on a choice nobody looked at
 //   Escape      closes the list and brings back what was chosen; the dialog stays. The next one is the dialog's
 // What is typed and not taken is not a choice, and not the old choice either: it stays in the field and `pending` is true,
-// so the form can ask for a choice instead of acting on the one before.
+// so the form can ask for a choice instead of acting on the one before. That holds while the keyboard is in the field also for
+// a text that reads like the choice's name, because others may have the same name; left like that, it is the choice.
 //
 // Two thousand choices: only the first part of the list is drawn, and more of it as it is scrolled or walked through. The
 // screen reader hears each choice's place among all of them (aria-setsize, aria-posinset).
@@ -45,17 +46,22 @@ const PART = 100
 const input = ref<HTMLInputElement | null>(null)
 const list = ref<HTMLElement | null>(null)
 const open = ref(false)
-const active = ref(-1)
+/** The marked choice, by its value: its place changes when the list is read again. Null when none is marked. */
+const markedValue = ref<string | null>(null)
 const drawn = ref(PART)
+/** Something is typed and not taken, also when it reads like the name of what is chosen. */
 const typed = ref(false)
+/** What the open list is searched for; empty for the whole list. */
+const query = ref('')
 
 const all = computed(() => props.groups.flatMap((g) => g.items.map((item) => ({ item, group: g.key, hay: `${item.text} ${item.detail ?? ''} ${item.search ?? ''}`.toLowerCase() }))))
 const chosen = computed(() => all.value.find((x) => x.item.value === props.modelValue)?.item)
 const text = ref(chosen.value?.text ?? '')
 const matches = computed(() => {
-  const words = typed.value ? text.value.toLowerCase().split(/\s+/).filter(Boolean) : []
+  const words = query.value.toLowerCase().split(/\s+/).filter(Boolean)
   return words.length ? all.value.filter((x) => words.every((w) => x.hay.includes(w))) : all.value
 })
+const active = computed(() => (markedValue.value === null ? -1 : matches.value.findIndex((x) => x.item.value === markedValue.value)))
 const totals = computed(() => {
   const n: Record<string, number> = {}
   for (const x of matches.value) n[x.group] = (n[x.group] ?? 0) + 1
@@ -75,30 +81,43 @@ const parts = computed(() => {
 const said = computed(() => {
   if (!open.value) return ''
   if (!matches.value.length) return t('pickField.none', { text: text.value.trim() })
-  return typed.value && text.value.trim() ? t('pickField.count', { n: matches.value.length, total: all.value.length }) : t('pickField.all', { total: all.value.length })
+  return query.value ? t('pickField.count', { n: matches.value.length, total: all.value.length }) : t('pickField.all', { total: all.value.length })
 })
 const shown = computed(() => open.value && matches.value.length > 0)
 
 const listId = `${props.id}-list`
 const optionId = (i: number) => `${props.id}-option-${i}`
 
-watch(typed, (now) => emit('update:pending', now))
+// At once: a submit that the same click starts reads it (`settle`).
+watch(typed, (now) => emit('update:pending', now), { flush: 'sync' })
 // The caller's list was read again, or another choice was made from outside.
 watch(chosen, (now) => {
   if (!typed.value) text.value = now?.text ?? ''
 })
 
 async function mark(i: number): Promise<void> {
-  active.value = i
+  markedValue.value = matches.value[i]?.item.value ?? null
   if (i >= drawn.value - 1) drawn.value = i + PART
   await nextTick()
   if (i >= 0) document.getElementById(optionId(i))?.scrollIntoView({ block: 'nearest' })
 }
 /** Marks what is chosen, else the first match. */
-const markFirst = () => mark(typed.value && text.value.trim() ? (matches.value.length ? 0 : -1) : Math.max(0, matches.value.findIndex((x) => x.item.value === props.modelValue)))
+const markFirst = () => mark(query.value ? 0 : Math.max(0, matches.value.findIndex((x) => x.item.value === props.modelValue)))
+
+// The list was read again while it is open: the mark stays on its choice. A marked choice that left the list leaves none
+// marked, so the Enter that was meant for it takes nothing. The list follows the mark only when the mark was in sight.
+watch(matches, () => {
+  if (!open.value || markedValue.value === null) return
+  if (active.value < 0) return void (markedValue.value = null)
+  const l = list.value?.getBoundingClientRect()
+  const row = list.value?.querySelector('[data-active=true]')?.getBoundingClientRect()
+  if (l && row && row.bottom > l.top && row.top < l.bottom) void mark(active.value)
+  else if (active.value >= drawn.value) drawn.value = active.value + PART
+})
 
 async function show(): Promise<void> {
   if (open.value) return
+  query.value = typed.value ? text.value.trim() : ''
   open.value = true
   drawn.value = PART
   await nextTick()
@@ -108,7 +127,7 @@ async function show(): Promise<void> {
 }
 function shut(): void {
   open.value = false
-  active.value = -1
+  markedValue.value = null
 }
 /** What was chosen is in the field again. */
 function restore(): void {
@@ -118,7 +137,8 @@ function restore(): void {
 }
 
 function onInput(): void {
-  typed.value = text.value !== chosen.value?.text
+  typed.value = true
+  query.value = text.value.trim()
   drawn.value = PART
   if (!open.value) void show()
   else {
@@ -127,9 +147,7 @@ function onInput(): void {
   }
 }
 
-async function take(i: number): Promise<void> {
-  const item = matches.value[i]?.item
-  if (!item) return
+async function take(item: PickItem): Promise<void> {
   typed.value = false
   text.value = item.text
   shut()
@@ -146,11 +164,12 @@ function onKey(e: KeyboardEvent): void {
     e.preventDefault()
     const n = matches.value.length
     if (!open.value) void show()
+    else if (n && active.value < 0) void mark(step < 0 ? n - 1 : 0)
     else if (n) void mark(Math.abs(step) === 1 ? (active.value + step + n) % n : Math.min(n - 1, Math.max(0, active.value + step)))
   } else if (e.key === 'Enter') {
     e.preventDefault()
     if (!open.value) void show()
-    else if (active.value >= 0) void take(active.value)
+    else if (active.value >= 0) void take(matches.value[active.value].item)
   } else if (e.key === 'Escape' && (open.value || typed.value)) {
     // A prevented keydown makes no close request, so the dialog around the field stays.
     e.preventDefault()
@@ -175,26 +194,34 @@ const onRelease = () => {
   if (!pressed) return
   pressed = false
   setTimeout(() => {
-    if (document.activeElement !== input.value) shut()
+    if (document.activeElement === input.value) return
+    settle()
+    shut()
   })
+}
+/** An emptied field, and one that reads as what is chosen, are not a search once the keyboard has left: the choice stands. */
+function settle(): void {
+  if (document.activeElement === input.value || (text.value.trim() && text.value !== chosen.value?.text)) return
+  typed.value = false
+  text.value = chosen.value?.text ?? ''
 }
 onMounted(() => {
   window.addEventListener('pointerdown', onPress, true)
   window.addEventListener('pointerup', onRelease, true)
   window.addEventListener('pointercancel', onRelease, true)
+  // Before the pressed button acts on it, and not before the press has met the button: the form changes with it.
+  window.addEventListener('click', settle, true)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', onPress, true)
   window.removeEventListener('pointerup', onRelease, true)
   window.removeEventListener('pointercancel', onRelease, true)
+  window.removeEventListener('click', settle, true)
 })
 function onBlur(): void {
-  // An emptied field is not a search: what was chosen comes back.
-  if (!text.value.trim()) {
-    typed.value = false
-    text.value = chosen.value?.text ?? ''
-  }
-  if (!pressed) shut()
+  if (pressed) return
+  settle()
+  shut()
 }
 
 function onScroll(): void {
@@ -252,8 +279,8 @@ function onScroll(): void {
           :data-active="at === active"
           :data-testid="`${testid}-option`"
           :data-value="item.value"
-          @pointermove="active = at"
-          @click="take(at)"
+          @pointermove="markedValue = item.value"
+          @click="take(item)"
         >
           <span class="pick-field-text">{{ item.text }}</span>
           <span v-if="item.mark" class="badge" data-tone="neutral" :data-testid="`${testid}-mark`">{{ item.mark }}</span>

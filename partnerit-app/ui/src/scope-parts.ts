@@ -14,9 +14,9 @@ export function scopeParts(t: T, d: Data): string {
   return [...part('namespaces', names(d.namespaces)), ...part('resourceGroups', names(d.resource_groups)), ...part('regions', names(d.regions)), ...part('tags', tagNames(d.tags))].join('; ')
 }
 
-const PLACED = new Set(['kb_cluster_placed', 'kb_account_placed', 'kb_scope_extended', 'target_placed'])
+const PLACED = new Set(['kb_cluster_placed', 'kb_account_placed', 'kb_scope_extended', 'target_placed', 'target_scope_set'])
 
-/** What of a cluster or an account a record put in a system; null for a record that is not about that. `about` is the kind
+/** What of a cluster or an account a record put in a system, or what a person left in it; null for a record that is not about that. `about` is the kind
  *  of the record's cluster or account, `system` the name of the record's system, where the registry still knows them: a
  *  person's own placement names neither in its data. */
 export function placedText(t: T, kind: string, d: Data, about: string | undefined, system: string | undefined): string | null {
@@ -25,5 +25,6 @@ export function placedText(t: T, kind: string, d: Data, about: string | undefine
   const whole = about === 'cluster' ? t('targets.scope.wholeCluster') : about === 'cloud_account' ? t('targets.scope.wholeAccount') : t('audit.summary.wholeRecord')
   const parts = scopeParts(t, d) || whole
   if (!of) return parts
-  return t(kind === 'kb_scope_extended' ? 'audit.summary.scopeExtended' : 'audit.summary.placed', { system: of, parts })
+  const text = kind === 'kb_scope_extended' ? 'scopeExtended' : kind === 'target_scope_set' ? 'scopeSet' : 'placed'
+  return t(`audit.summary.${text}`, { system: of, parts })
 }

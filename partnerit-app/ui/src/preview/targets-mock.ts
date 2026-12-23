@@ -156,8 +156,8 @@ const FREE_CONTEXTS: FreeContext[] = [
 ]
 const FREE_PROFILES: FreeProfile[] = [
   { provider: 'aws', config: '~/.aws/config', profile: 'sandbox', label: null, region: 'eu-central-1', login: 'sso', account: '210987654321', role: 'ReadOnly', disabled: false },
-  { provider: 'azure', config: '~/.azure/azureProfile.json', profile: '00000000-0000-4000-8000-0000000000b2', label: 'Sandbox', region: null, login: 'user', account: '00000000-0000-4000-8000-0000000000f1', role: null, disabled: false },
-  { provider: 'gcp', config: '~/.config/gcloud/configurations/config_sandbox', profile: 'demo-sandbox-456', label: 'sandbox', region: null, login: 'user', account: 'demo@example.test', role: null, disabled: false },
+  { provider: 'azure', config: '~/.azure/azureProfile.json', profile: '00000000-0000-4000-8000-0000000000b2', label: 'Sandbox', region: null, login: 'user', account: '00000000-0000-4000-8000-0000000000b2', role: null, disabled: false },
+  { provider: 'gcp', config: '~/.config/gcloud/configurations/config_sandbox', profile: 'demo-sandbox-456', label: 'sandbox', region: null, login: 'user', account: null, role: null, disabled: false },
 ]
 
 /** The free profiles of a login of a large organisation, all names invented: `n` of them, 4 in 5 subscriptions of Azure, one
@@ -168,9 +168,10 @@ function manyProfiles(n: number): FreeProfile[] {
   const all = Array.from({ length: n }, (_, i): FreeProfile => {
     const name = `${teams[i % teams.length]} ${stages[Math.floor(i / teams.length) % stages.length]} ${String(i + 1).padStart(4, '0')}`
     const slug = name.toLowerCase().replace(/ /g, '-')
-    if (i % 10 === 8) return { provider: 'gcp', config: '~/.config/gcloud/configurations/config_default', profile: `demo-${slug}`, label: null, region: null, login: 'user', account: 'demo@example.test', role: null, disabled: false }
+    if (i % 10 === 8) return { provider: 'gcp', config: '~/.config/gcloud/configurations/config_default', profile: `demo-${slug}`, label: null, region: null, login: 'user', account: null, role: null, disabled: false }
     if (i % 10 === 9) return { provider: 'aws', config: '~/.aws/config', profile: slug, label: null, region: 'eu-central-1', login: 'sso', account: String(200000000000 + i), role: 'ReadOnly', disabled: false }
-    return { provider: 'azure', config: '~/.azure/azureProfile.json', profile: `00000000-0000-4000-8000-${(0xabc000 + i).toString(16).padStart(12, '0')}`, label: name, region: null, login: 'user', account: '00000000-0000-4000-8000-0000000000f1', role: null, disabled: i % 8 === 3 }
+    const id = `00000000-0000-4000-8000-${(0xabc000 + i).toString(16).padStart(12, '0')}`
+    return { provider: 'azure', config: '~/.azure/azureProfile.json', profile: id, label: name, region: null, login: 'user', account: id, role: null, disabled: i % 8 === 3 }
   })
   return [...all.filter((p) => !p.disabled), ...all.filter((p) => p.disabled)]
 }
@@ -528,5 +529,8 @@ export function targetsPreview(q: URLSearchParams) {
     await nextTick()
   }
 
-  return { handle, hosts, systems, scenario }
+  /** An agent linked a context: it is no longer free. The caller tells the window that the knowledge base changed. */
+  const linkedElsewhere = (context: string) => void (freeContexts = freeContexts.filter((c) => c.context !== context))
+
+  return { handle, hosts, systems, scenario, linkedElsewhere }
 }

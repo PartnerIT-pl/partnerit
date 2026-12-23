@@ -307,16 +307,18 @@ export function whoOf(r: AuditRecord, facets: AuditFacets | null): Who {
 /** The session column: the name when the record has one, else the key. */
 export const sessionOf = (r: AuditRecord): string => str(r.data?.session) || r.session || ''
 
-/** What a record is about: a server, a cluster or an account, by its name or address; a host that only its registry id
- *  names (`id`); nothing for a record that does not say (those written before 2026-12-16, or about no server). */
+/** What a record is about: a server, a cluster or an account, by its name or address; a cluster or an account of which the
+ *  record does not say which of the two (`target`); a host that only its registry id names (`id`); nothing for a record that does not say (those written before 2026-12-16, or about no server). */
 export interface About {
-  kind: 'host' | 'cluster' | 'cloud_account' | 'id'
+  kind: 'host' | 'cluster' | 'cloud_account' | 'target' | 'id'
   name: string
 }
 
 const CLUSTER_KINDS = new Set(['kb_cluster_linked', 'kb_cluster_placed', 'kb_scope_extended'])
 /** A scope may be added to a cluster or to an account: the record names the one it is about. */
 const ACCOUNT_KINDS = new Set(['kb_account_placed', 'kb_scope_extended'])
+/** A person's changes of a cluster or an account (crates/kb-tools/src/person.rs), never of a host. */
+const TARGET_KINDS = new Set(['target_placed', 'target_scope_set', 'target_unplaced', 'target_production_set', 'target_deleted'])
 const REGISTRY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function aboutOf(r: AuditRecord): About | null {
@@ -333,6 +335,8 @@ export function aboutOf(r: AuditRecord): About | null {
   if (r.kind === 'kb_collected' && d.protocol === 'k8s' && str(d.context)) return { kind: 'cluster', name: str(d.context) }
   if (r.kind === 'kb_collected' && d.protocol === 'cloud' && str(d.profile)) return { kind: 'cloud_account', name: str(d.profile) }
   if (!r.host) return null
+  // Most of them hold the name, and only the deletion holds the kind.
+  if (TARGET_KINDS.has(r.kind)) return { kind: d.kind === 'cluster' || d.kind === 'cloud_account' ? d.kind : 'target', name: str(d.name) || shortId(r.host) }
   const known = audit.facets?.servers.find((s) => s.host_ids.includes(r.host!))
   if (known) return { kind: 'host', name: known.server }
   // The decisions on incidents hold the host's address there, not an id.

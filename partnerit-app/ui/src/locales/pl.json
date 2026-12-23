@@ -1088,7 +1088,7 @@
       "kb_cluster_linked": "Powiązano klaster z kontekstem kubectl",
       "kb_cluster_placed": "Dodano klaster do systemu",
       "kb_account_placed": "Dodano konto do systemu",
-      "kb_scope_extended": "Dodano przestrzenie nazw klastra lub regiony konta do systemu",
+      "kb_scope_extended": "Dodano część klastra lub konta do systemu",
       "kb_account_linked": "Powiązano konto chmury",
       "target_placed": "Osoba wstawiła klaster lub konto do systemu",
       "target_scope_set": "Osoba zmieniła zakres klastra lub konta w systemie",
@@ -1230,6 +1230,7 @@
       "placed": "System {system}, {parts}",
       "wholeRecord": "cały klaster albo całe konto",
       "scopeExtended": "System {system}, dodano: {parts}",
+      "scopeSet": "System {system}, teraz {parts}",
       "accountLinked": "Profil {profile}, region {region}",
       "collected": "Uruchomione kolektory: {run}, nieudane: {failed}. Nowe fakty: {added}",
       "appUpdate": "Z {from} na {to} · {method}",
@@ -1282,6 +1283,7 @@
     "about": {
       "cluster": "klaster",
       "cloud_account": "konto",
+      "target": "klaster lub konto",
       "id": "host",
       "session": "sesja"
     },
@@ -4514,8 +4516,7 @@
         "aws": "Profile AWS",
         "azure": "Subskrypcje Azure",
         "gcp": "Projekty Google Cloud"
-      },
-      "tenant": "dzierżawa {id}"
+      }
     },
     "file": {
       "tool_missing": "Nie odczytano {file}: na tym rdzeniu brakuje programu {tool}.",

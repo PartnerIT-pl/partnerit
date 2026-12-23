@@ -241,7 +241,8 @@ const action = computed(() =>
                 <span>{{ kindText(t, 'cloud_account', chosen.profile.provider) }}</span>
                 <span v-if="chosen.profile.disabled" class="badge" data-tone="neutral" data-testid="target-link-disabled">{{ t('targets.link.disabled') }}</span>
                 <span v-if="idBeside(chosen.profile)"><code>{{ chosen.profile.profile }}</code></span>
-                <span v-if="chosen.profile.account">{{ t(chosen.profile.provider === 'azure' ? 'targets.link.tenant' : 'targets.link.account', { id: chosen.profile.account }) }}</span>
+                <!-- For Azure the core sends the subscription's own id here, which stands beside already. -->
+                <span v-if="chosen.profile.account && chosen.profile.account !== chosen.profile.profile">{{ t('targets.link.account', { id: chosen.profile.account }) }}</span>
                 <span v-if="chosen.profile.role">{{ t('targets.link.role', { name: chosen.profile.role }) }}</span>
                 <span v-if="chosen.profile.region">{{ t('targets.way.region', { region: chosen.profile.region }) }}</span>
                 <span v-if="te(`targets.login.${chosen.profile.login}`)">{{ t(`targets.login.${chosen.profile.login}`) }}</span>

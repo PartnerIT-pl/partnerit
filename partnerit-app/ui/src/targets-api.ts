@@ -194,6 +194,7 @@ export interface FreeProfile {
   label: string | null
   region: string | null
   login: string
+  /** The account that the file names: for AWS its number, for Azure the subscription's id again; Google Cloud: none. */
   account: string | null
   role: string | null
   /** Its file says that it cannot be used now (an Azure subscription). The core sends these last. */

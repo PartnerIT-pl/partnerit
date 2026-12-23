@@ -1700,7 +1700,7 @@ async function workspaceScenario(): Promise<void> {
     if (set === 'all') Object.assign(audit.sel, { ...first, session: 'ssh-1', kinds: ['ssh_command_sent', 'ssh_command_result'], outcome: 'ok', text: 'exit code' })
     if (set === 'cluster') audit.sel.server = F.CLUSTER_ID
     if (set === 'session') openAudit({ session: 'ssh-2' })
-    if (set === 'placed') audit.sel.kinds = ['kb_cluster_placed', 'kb_account_placed', 'kb_scope_extended', 'target_placed']
+    if (set === 'placed') audit.sel.kinds = ['kb_cluster_placed', 'kb_account_placed', 'kb_scope_extended', 'target_placed', 'target_scope_set', 'target_unplaced', 'target_deleted']
     if (set === 'tunnel') openAudit({ session: 'web-0000000000d1' })
     if (set === 'range') {
       Object.assign(audit.sel, { period: 'range', from: '2026-12-01T08:00' })
@@ -2227,6 +2227,11 @@ async function scenario(): Promise<void> {
       const id = `hold-demo-${++holdNumber}-${calls.length}`
       holds = [{ ...F.hold, id }, ...(n > 1 ? [{ ...F.hold2, id: `${id}-b` }] : [])]
       void emit('approvals', holds, askCore ?? undefined)
+    },
+    /** An agent links a context of kubectl while the window shows it as free. */
+    linkElsewhere: (context: string) => {
+      targetsMock.linkedElsewhere(context)
+      void emit('kb_changed', {})
     },
     /** Five commands of one agent are held, and it ends. */
     endsMany,

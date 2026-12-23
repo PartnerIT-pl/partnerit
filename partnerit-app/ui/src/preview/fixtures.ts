@@ -427,6 +427,12 @@ export const CLOUD_ID = '3f0c1b5e-0000-4000-8000-0000000000d9'
 const PLACE_RECORDS: Record<number, Partial<AuditRecord> & { kind: string; data: Record<string, unknown> }> = {
   // Placements of an account (crates/kb-tools/src/accounts.rs) and of a person (person.rs, which holds the keys of the tags only).
   // 116 is about an account that the registry no longer has. They are older than an hour, so they leave the checks of the time filter alone.
+  // 110 to 113 are a person's changes of a cluster and an account that the registry no longer has.
+  110: { kind: 'target_deleted', host: '3f0c1b5e-0000-4000-8000-0000000000ca', conversation: null, data: { name: 'old-cluster', kind: 'cluster', systems: 1, facts: 12, notes: 0, issues_untied: 0, issues_failed: 0, problems: 0 } },
+  111: { kind: 'target_deleted', host: '3f0c1b5e-0000-4000-8000-0000000000da', conversation: null, data: { name: 'Shop old', kind: 'cloud_account', systems: 0, facts: 4, notes: 0, issues_untied: 0, issues_failed: 0, problems: 0 } },
+  112: { kind: 'target_unplaced', host: '3f0c1b5e-0000-4000-8000-0000000000da', conversation: null, system: SHOP_ID, data: { name: 'Shop old' } },
+  113: { kind: 'target_scope_set', host: '3f0c1b5e-0000-4000-8000-0000000000da', conversation: null, system: SHOP_ID, data: { namespaces: [], regions: [], resource_groups: [], tags: [], whole: true, narrowed: false, before: { namespaces: [], regions: [], resource_groups: ['shop-stage-rg'], tags: [], whole: false } } },
+  114: { kind: 'target_scope_set', host: CLOUD_ID, conversation: null, system: SHOP_ID, data: { namespaces: [], regions: [], resource_groups: ['shop-prod-rg'], tags: ['env'], whole: false, narrowed: true, before: { namespaces: [], regions: [], resource_groups: [], tags: [], whole: true } } },
   115: { kind: 'kb_account_placed', host: CLOUD_ID, data: { system: 'shop', account: '123456789012', regions: ['westeurope', 'northeurope'], resource_groups: ['shop-prod-rg', 'Shop-Shared(EU)'], tags: { env: 'prod', team: 'shop' }, how: 'the deploy repository', agent: 'claude', call_id: 'call-115' } },
   116: { kind: 'kb_scope_extended', host: '3f0c1b5e-0000-4000-8000-0000000000da', data: { system: 'shop', account: 'Shop old', regions: [], resource_groups: ['shop-stage-rg'], tags: {}, how: 'the pipeline', agent: 'claude', call_id: 'call-116' } },
   117: { kind: 'kb_account_placed', host: CLOUD_ID, data: { system: 'billing', account: '123456789012', regions: [], resource_groups: [], tags: {}, how: 'the user said so', agent: 'claude', call_id: 'call-117' } },
