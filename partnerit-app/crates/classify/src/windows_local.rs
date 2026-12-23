@@ -26,7 +26,9 @@ use crate::powershell::{ps_args, ps_cmd, ps_cmd_index, ps_param, ps_units, stage
 
 /// Adds the risks of `line` to those of its POSIX reading.
 pub(crate) fn add_windows_risks(risks: &mut Vec<PosixRisk>, line: &str) {
-    let direct: Vec<PsRisk> = ps_units(line).into_iter().filter_map(|(stage, piped, left)| unit_risk(stage, piped, left)).collect();
+    let units = ps_units(line);
+    let released: Vec<String> = units.iter().filter(|(stage, ..)| stage_is_exempt(stage)).map(|(stage, ..)| command_name(stage)).collect();
+    let direct: Vec<PsRisk> = units.into_iter().filter_map(|(stage, piped, left)| unit_risk(stage, piped, left)).collect();
     let carried = RefCell::new(Vec::new());
     detect_in(&for_both_readings(line), Dialect::Windows, &|words| {
         let stage = words.iter().map(|w| if *w == "," { PsToken::Comma } else { PsToken::Word(PsWord { w: w.to_string(), q: Quote::None }) });
@@ -41,7 +43,15 @@ pub(crate) fn add_windows_risks(risks: &mut Vec<PosixRisk>, line: &str) {
     direct.into_iter().for_each(|risk| add(risks, risk));
     // The detector sees the plain commands too, twice and without their quotes: only a label that is not known is new. In
     // the POSIX reading a path loses its `\` and ends in the name (`C:WindowsSystem32reg`).
+    let lower = line.to_ascii_lowercase();
+    let nested_shell = ["powershell", "pwsh"].iter().any(|shell| lower.contains(shell));
     for risk in carried {
+        // The detector ends a command at a `(`, so it does not see the `-WhatIf` behind one. When the line has the name
+        // once, this is the command that was released above; a text for another PowerShell may hide the name (`-enc`).
+        let name = command_name(risk.stage());
+        if released.contains(&name) && !nested_shell && lower.matches(name.as_str()).count() == 1 {
+            continue;
+        }
         let label = risk.label();
         if !known.contains(&label) && !all.iter().any(|l| *l != label && label.ends_with(l.as_str())) {
             known.push(label);
@@ -80,15 +90,20 @@ fn add(risks: &mut Vec<PosixRisk>, risk: PsRisk) {
     risks.push(PosixRisk::PowerShell(risk));
 }
 
+/// Without the path or the module in front (`C:\Windows\System32\shutdown.exe`).
+fn command_name(stage: &[PsToken]) -> String {
+    windows_program_name(&ps_cmd(stage))
+}
+
 /// The risk of one pipeline stage.
 fn unit_risk(stage: Stage, piped: bool, left: Option<Stage>) -> Option<PsRisk> {
     if stage_is_exempt(&stage) {
         return None;
     }
-    // Without the path or the module in front (`C:\Windows\System32\shutdown.exe`).
-    let name = windows_program_name(&ps_cmd(&stage));
-    // `(Stop-Service x)`: the detector reads it without the parenthesis.
-    if name.is_empty() || name.contains('(') {
+    let name = command_name(&stage);
+    // `(Stop-Service x)`: the detector reads it without the parenthesis. A name with a space is a text, for example a
+    // here-string that is written to a file.
+    if name.is_empty() || name.contains(|c: char| c == '(' || c.is_whitespace()) {
         return None;
     }
     let args = &stage[ps_cmd_index(&stage)? + 1..];

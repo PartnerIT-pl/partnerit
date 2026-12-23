@@ -120,6 +120,11 @@ fn ordinary_work_is_not_held() {
         "$r = Stop-Computer -WhatIf",
         "powershell -Command \"Stop-Service W3SVC -WhatIf\"",
         "(Stop-Service W3SVC -WhatIf)",
+        "Stop-Service (Get-Content list.txt) -WhatIf",
+        "Remove-Item (Join-Path $a b) -Recurse -Force -WhatIf",
+        // Text for a file.
+        "@'\nit's a script\nStop-Service x\nRemove-Item -Recurse y\n'@ | Set-Content fake.ps1",
+        "'Stop-Service x' | Out-File fake.ps1",
     ] {
         let got = windows(line);
         if !got.is_empty() {
@@ -132,6 +137,17 @@ fn ordinary_work_is_not_held() {
 #[test]
 fn what_if_releases_only_its_own_command() {
     for line in ["Get-Item y -WhatIf; Stop-Service x", "Stop-Service x # -WhatIf", "Stop-Service x -WhatIf:$false", "Stop-Service x \u{201C}-WhatIf\u{201D}"] {
+        assert_eq!(windows(line), ["ps-service|stop-service"], "{line}");
+    }
+    for line in [
+        "Get-Item (Stop-Service x) -WhatIf",
+        "Get-Item \"$(Stop-Service x)\" -WhatIf",
+        "Stop-Service (Get-Item y) -WhatIf; $r = Stop-Service z",
+        "Stop-Service (Stop-Service y -PassThru) -WhatIf",
+        "Stop-Service (Get-Item y) -WhatIf; powershell -Command 'Stop-Service z'",
+        // `Stop-Service z`
+        "Stop-Service (Get-Item y) -WhatIf; pwsh -EncodedCommand UwB0AG8AcAAtAFMAZQByAHYAaQBjAGUAIAB6AA==",
+    ] {
         assert_eq!(windows(line), ["ps-service|stop-service"], "{line}");
     }
 }
