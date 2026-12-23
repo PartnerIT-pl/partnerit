@@ -950,7 +950,8 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (inRow('session-paused')!.textContent?.trim() !== tr('sessions.paused')) throw new Error('the paused text differs')
       if (inRow('session-state')!.textContent?.trim() !== tr('sessions.control.you')) throw new Error(`the paused row says "${inRow('session-state')!.textContent?.trim()}"`)
       const { r, v } = await callJson('tmux_ssh_run', { command: 'touch /tmp/partnerit-sessions-paused' })
-      if (!r.is_error || v.error !== 'paused_by_user' || v.state !== 'PAUSED_BY_USER') throw new Error(r.text.slice(0, 300))
+      // A pause is a normal answer since job-mltw (nothing is sent; the first line says so), not an error.
+      if (r.is_error || !r.text.startsWith('NOT SENT') || v.error !== 'paused_by_user' || v.state !== 'PAUSED_BY_USER') throw new Error(r.text.slice(0, 300))
       if (!/another route/.test(String(v.message)) || !/later/.test(String(v.message))) throw new Error(`message: ${v.message}`)
       const st = await callJson('tmux_ssh_status', {})
       if (st.r.is_error || st.v.paused_by_user !== true) throw new Error(st.r.text.slice(0, 300))
