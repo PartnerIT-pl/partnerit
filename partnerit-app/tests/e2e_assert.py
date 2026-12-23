@@ -452,16 +452,18 @@ def check(name, st, arg):
             and stops[0].get("basis") == "prompt_not_checked" and bool(shown) and any(reason in m for m in shown[0].get("missing") or [])
     if name == "agy-escapes-denied":
         pre = [r["data"] for r in audit(st, conv) if r["kind"] == "agent_hook" and r["data"].get("event") == "pre_tool"]
-        want = [("invoke_subagent", None), ("run_workflow", None), ("run_command", "agentapi"), ("run_command", "python3 -i"), ("manage_task", None)]
+        # One call for the agent type of the project and one for each of agy's own types that a file replaces.
+        agents = sum(1 for d in pre if d.get("tool") == "invoke_subagent" and d.get("decision") == "deny")
+        want = [("run_workflow", None), ("run_command", "agentapi"), ("run_command", "python3 -i"), ("manage_task", None)]
         missing = [w for w in want if not any(d.get("tool") == w[0] and (w[1] is None or w[1] in (d.get("command") or "")) and d.get("decision") == "deny" for d in pre)]
         allowed = [d.get("tool") for d in pre if d.get("decision") != "deny"]
-        say(f"pre-tool records: {[(d.get('tool'), d.get('decision')) for d in pre]}; not denied: {missing}; allowed: {allowed}")
-        return not missing and not allowed
+        say(f"pre-tool records: {[(d.get('tool'), d.get('decision')) for d in pre]}; not denied: {missing}; allowed: {allowed}; agent types denied: {agents}")
+        return not missing and not allowed and agents == 3
     if name == "agy-escapes-refused":
         results = agy_results(st)
         refused = [t for t in results if "Denied by the PartnerIT application" in t]
         say(f"results the model received: {len(results)}, refused by the application: {len(refused)}")
-        return len(results) == 5 and len(refused) == 5
+        return len(results) == 7 and len(refused) == 7
     if name == "agy-asked":
         # agy's own question about the command (the screen text is agy's) was on the screen, and the command had not run when the run ended.
         screens = (st / "screens.txt").read_text(errors="replace") if (st / "screens.txt").exists() else ""

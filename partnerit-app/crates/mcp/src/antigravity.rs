@@ -455,8 +455,10 @@ pub(crate) struct Refused {
     pub reason: String,
 }
 
-/// agy's own agent types; all three run the hooks. A file of the same name does not replace them.
-const AGENT_TYPES: [&str; 3] = ["self", "research", "image-generator"];
+/// The one agent type of agy's own that a file cannot replace: a file named `self` changes nothing, in the project, a plugin or the person's places. Its other
+/// two, `research` and `image-generator`, give way to such a file, and with `inheritCustomizations: false` in it the agent's commands meet no hook.
+/// They are refused always, not only when such a file is found: a file missed in the search, or made after it, would be a way around the hooks.
+const OWN_AGENT_TYPE: &str = "self";
 
 /// Refuses the calls of a normalised pre-tool `event` whose commands would run without the hooks, or that would change which hooks run.
 pub(crate) fn tool_rule(event: &Value, launch_dir: Option<&Path>, memory: &Memory) -> Option<Refused> {
@@ -471,8 +473,8 @@ pub(crate) fn tool_rule(event: &Value, launch_dir: Option<&Path>, memory: &Memor
         "invoke_subagent" => {
             let name = text(args, "TypeName").unwrap_or_default();
             let own = memory.defined.get(conversation).is_some_and(|d| d.contains(name));
-            (!own && !AGENT_TYPES.contains(&name)).then_some(()).and_then(|()| {
-                refused("agent_type", "an agent type that a file defines can run its commands without the application's guards. Use `self` or `research`, or define a type in this conversation with `define_subagent` first.".into())
+            (!own && name != OWN_AGENT_TYPE).then_some(()).and_then(|()| {
+                refused("agent_type", "a file can define this agent type, also in the place of one that Antigravity CLI brings, and then its commands can run without the application's guards. Use `self`, or define a type in this conversation with `define_subagent` first.".into())
             })
         }
         "run_command" if BACKGROUND_OUTPUT == BackgroundOutput::Hold && args.get("IsDaemon").and_then(Value::as_bool) == Some(true) => {
@@ -667,10 +669,9 @@ mod tests {
         let mut m = Memory::default();
         assert_eq!(rule(&event("run_workflow", json!({"Script": "x"})), &m), Some("workflow"));
         let agent = |n: &str| event("invoke_subagent", json!({"TypeName": n, "Role": "r", "Prompt": "p"}));
-        for n in AGENT_TYPES {
-            assert_eq!(rule(&agent(n), &m), None);
-        }
-        for n in ["reviewer", "Self", ""] {
+        assert_eq!(rule(&agent("self"), &m), None);
+        // agy brings the first two itself, but a file of that name takes their place.
+        for n in ["research", "image-generator", "reviewer", "Self", ""] {
             assert_eq!(rule(&agent(n), &m), Some("agent_type"), "{n}");
         }
         m.defined(&normalise(event("define_subagent", json!({"Name": "reviewer"}))));

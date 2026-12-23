@@ -446,7 +446,7 @@ pub fn denial_message(programs: &[String]) -> String {
     if !session.is_empty() {
         text.push_str(&format!(
             " {} starts or reaches a second agent session outside the PartnerIT application, where its guards do not run. Do the \
-             work in this session, or use `invoke_subagent` with `self` or `research`.",
+             work in this session, or use `invoke_subagent` with `self`.",
             list(&session)
         ));
     }
