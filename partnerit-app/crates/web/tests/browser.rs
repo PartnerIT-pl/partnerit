@@ -1029,11 +1029,15 @@ async fn focused_element_and_the_default_button_of_a_form() {
     let f = h.ws.focused(&h.tab).await.unwrap().expect("the focused field");
     assert_eq!((f.role.as_str(), f.name.as_str()), ("textbox", "User"));
     // Enter in the field submits the form through its first submit button.
-    let b = h.ws.default_button(&user).await.unwrap().expect("the form's default button");
-    assert_eq!((b.role.as_str(), b.name.as_str()), ("button", "Sign in"));
-    // A textarea does not submit on Enter; a button is no field.
-    assert!(h.ws.default_button(&one_ref(&s, "textbox", "Comment")).await.unwrap().is_none());
-    assert!(h.ws.default_button(&one_ref(&s, "button", "Sign in")).await.unwrap().is_none());
+    let enter = partnerit_web::KeyPress::parse("Enter").unwrap();
+    let a = h.ws.key_activation(&h.tab, None, &enter).await.unwrap();
+    assert_eq!(a.element.as_ref().map(|e| e.reference.as_str()), Some(user.as_str()));
+    assert_eq!(a.also.iter().map(|b| (b.role.as_str(), b.name.as_str())).collect::<Vec<_>>(), [("button", "Sign in")]);
+    // A textarea does not submit on Enter; a button is no field; another key submits nothing.
+    for (role, name) in [("textbox", "Comment"), ("button", "Sign in")] {
+        assert!(h.ws.key_activation(&h.tab, Some(&one_ref(&s, role, name)), &enter).await.unwrap().also.is_empty(), "{name}");
+    }
+    assert!(h.ws.key_activation(&h.tab, None, &partnerit_web::KeyPress::parse("Tab").unwrap()).await.unwrap().also.is_empty());
     // A focused button.
     h.open("/table").await;
     let s = h.snap().await;

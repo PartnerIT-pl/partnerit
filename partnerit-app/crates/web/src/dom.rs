@@ -31,7 +31,8 @@ pub enum ShadowKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Control {
     pub backend: i64,
-    /// `INPUT`, `TEXTAREA`, `SELECT`.
+    /// `input`, `textarea`, `select`: the local name, which is lower case also in an XHTML document (`nodeName` is not
+    /// the same in both).
     pub tag: String,
     pub attrs: HashMap<String, String>,
     /// Inside a same-process frame of the walked document.
@@ -40,22 +41,28 @@ pub struct Control {
     pub shadow: Option<ShadowKind>,
 }
 
-fn attrs_of(n: &Value) -> HashMap<String, String> {
+pub(crate) fn attrs_of(n: &Value) -> HashMap<String, String> {
     let a = n.get("attributes").and_then(Value::as_array).cloned().unwrap_or_default();
     a.chunks(2)
         .filter_map(|p| Some((p.first()?.as_str()?.to_ascii_lowercase(), p.get(1)?.as_str().unwrap_or_default().to_owned())))
         .collect()
 }
 
-/// Every `INPUT`, `TEXTAREA` and `SELECT` under a `DOM.getDocument(depth -1, pierce)` root.
+/// An element's local name in lower case.
+pub(crate) fn tag_of(n: &Value) -> String {
+    let name = n.get("localName").and_then(Value::as_str).filter(|t| !t.is_empty()).or_else(|| n.get("nodeName").and_then(Value::as_str));
+    name.unwrap_or_default().to_ascii_lowercase()
+}
+
+/// Every `input`, `textarea` and `select` under a `DOM.getDocument(depth -1, pierce)` root.
 pub fn controls(root: &Value) -> Vec<Control> {
     let mut out = Vec::new();
     let mut stack: Vec<(&Value, bool, Option<ShadowKind>)> = vec![(root, false, None)];
     while let Some((n, in_frame, shadow)) = stack.pop() {
-        let tag = n.get("nodeName").and_then(Value::as_str).unwrap_or_default();
-        if matches!(tag, "INPUT" | "TEXTAREA" | "SELECT") {
+        let tag = tag_of(n);
+        if matches!(tag.as_str(), "input" | "textarea" | "select") {
             if let Some(b) = n.get("backendNodeId").and_then(Value::as_i64) {
-                out.push(Control { backend: b, tag: tag.to_owned(), attrs: attrs_of(n), in_frame, shadow });
+                out.push(Control { backend: b, tag, attrs: attrs_of(n), in_frame, shadow });
             }
         }
         if let Some(d) = n.get("contentDocument") {
@@ -80,7 +87,7 @@ pub fn controls(root: &Value) -> Vec<Control> {
 /// Whether a control is a password or one-time-code field: `type=password`, or an `autocomplete` token
 /// `current-password`, `new-password` or `one-time-code`.
 pub fn secret_kind(tag: &str, attrs: &HashMap<String, String>) -> Option<SecretKind> {
-    if tag != "INPUT" {
+    if !tag.eq_ignore_ascii_case("input") {
         return None;
     }
     let ac = attrs.get("autocomplete").map(|s| s.to_ascii_lowercase()).unwrap_or_default();
@@ -104,14 +111,14 @@ pub fn hash_function() -> String {
     format!(
         "function(){{{SHA256_JS}const el=this;let v='';\
          if(el.type==='checkbox'||el.type==='radio'){{v=(el.checked?'1':'0')+el.value}}\
-         else if(el.tagName==='SELECT'){{v=[...el.options].map(o=>o.selected?'1':'0').join('')}}\
+         else if(el.localName==='select'){{v=[...el.options].map(o=>o.selected?'1':'0').join('')}}\
          else{{v=String(el.value??'')}}\
-         return {{h:sha256(unescape(encodeURIComponent(v))),empty:(el.tagName==='SELECT'?false:String(el.value??'')==='')}}}}"
+         return {{h:sha256(unescape(encodeURIComponent(v))),empty:(el.localName==='select'?false:String(el.value??'')==='')}}}}"
     )
 }
 
 /// Run on a `<select>`: its options (an option is disabled also through a disabled `<optgroup>`).
-pub const SELECT_OPTIONS_JS: &str = "function(){const el=this;if(el.tagName!=='SELECT')return null;\
+pub const SELECT_OPTIONS_JS: &str = "function(){const el=this;if(el.localName!=='select')return null;\
     return {multiple:el.multiple,options:[...el.options].map(o=>({label:o.label,value:o.value,selected:o.selected,disabled:o.matches(':disabled')}))}}";
 
 /// Run on a `<select>` with (kind, wanted): finds the option by `index`, `value` or `label` (exact, then trimmed and
@@ -120,7 +127,7 @@ pub const SELECT_OPTIONS_JS: &str = "function(){const el=this;if(el.tagName!=='S
 /// `already` says the option is the whole selection now and `open` that the browser's own list of the drop-down is
 /// open (the `:open` pseudo-class; a browser without it answers false). An option is disabled also through a disabled `<optgroup>`
 /// (`:disabled` covers both; the `disabled` property does not).
-pub const SELECT_FIND_JS: &str = "function(kind,wanted){const el=this;if(el.tagName!=='SELECT')return {error:'not_select'};const o=[...el.options];let i=-1;\
+pub const SELECT_FIND_JS: &str = "function(kind,wanted){const el=this;if(el.localName!=='select')return {error:'not_select'};const o=[...el.options];let i=-1;\
     if(kind==='index'){i=(wanted>=0&&wanted<o.length)?wanted:-1}\
     else if(kind==='value'){i=o.findIndex(x=>x.value===wanted)}\
     else{i=o.findIndex(x=>x.label===wanted);if(i<0){const w=String(wanted).trim().toLowerCase();i=o.findIndex(x=>x.label.trim().toLowerCase()===w)}}\
@@ -177,31 +184,22 @@ pub const FILL_JS: &str = concat!(
      return d.execCommand('insertText',false,text)?null:'refused'}"
 );
 
-/// Evaluated in a document: the focused `<select>`, following open shadow roots and same-process frames (a closed
-/// shadow root cannot be followed from the page's script); `'frame'` when the focus is in a cross-process frame (asked
-/// separately); `null` otherwise. (A headless page has no window focus, so `document.hasFocus()` is not used.)
-pub const FOCUSED_SELECT_JS: &str = "(()=>{let e=document.activeElement;\
-    while(e){if(e.shadowRoot&&e.shadowRoot.activeElement){e=e.shadowRoot.activeElement;continue}\
-    if(e.tagName==='IFRAME'){let d=null;try{d=e.contentDocument}catch(x){}if(d&&d.activeElement){e=d.activeElement;continue}}break}\
-    return e&&e.tagName==='SELECT'?e:(e&&e.tagName==='IFRAME'?'frame':null)})()";
+/// Run on the element a key goes to, in a world of our own, with (the key, an index): the elements the key activates
+/// besides the element itself, one an index, then `null`. Enter in a control of a form clicks the form's default button
+/// (its first enabled submit button in tree order), whatever the kind of the control, except for one that is itself a
+/// button; Enter and Space in a list with `aria-activedescendant` act on that element. `form.elements` is not used: it
+/// leaves out `<input type=image>`. `c.type` is the type in effect (an unknown one of a `<button>` is `submit`).
+pub const KEY_ACTIVATES_JS: &str = "function(key,i){const el=this,out=[],t=el.localName,k=String(el.type||''),root=el.getRootNode();\
+    const button=t==='button'||(t==='input'&&['button','submit','reset','image','file','color'].includes(k));\
+    if(key==='Enter'&&!button&&(t==='input'||t==='select')&&el.form){for(const c of root.querySelectorAll('button,input')){\
+    if(c.form===el.form&&(c.type==='submit'||c.type==='image')&&!c.matches(':disabled')){out.push(c);break}}}\
+    const id=el.getAttribute('aria-activedescendant'),a=el.ariaActiveDescendantElement||(id&&root.getElementById?root.getElementById(id):null);\
+    if(a)out.push(a);return out[i]||null}";
 
-/// Evaluated in a document: the focused element, following open shadow roots and same-process frames as
-/// [`FOCUSED_SELECT_JS`] does; `'frame'` when the focus is in a cross-process frame; `null` when nothing but the
-/// document's body has the focus. Added for the tool layer's gate (8.2): a key goes to this element.
-pub const FOCUSED_JS: &str = "(()=>{let e=document.activeElement;\
-    while(e){if(e.shadowRoot&&e.shadowRoot.activeElement){e=e.shadowRoot.activeElement;continue}\
-    if(e.tagName==='IFRAME'){let d=null;try{d=e.contentDocument}catch(x){}if(d&&d.activeElement){e=d.activeElement;continue}return 'frame'}break}\
-    return (!e||e.tagName==='BODY'||e.tagName==='HTML')?null:e})()";
-
-/// Run on a field: the button that Enter in it would submit its form with (the form's default button: its first
-/// submit button), or `null` when Enter does not submit through a button (not an `<input>` of a text-like kind, no
-/// form, no submit button). Added for the tool layer's gate (8.2).
-pub const DEFAULT_BUTTON_JS: &str = "function(){const el=this;if(el.tagName!=='INPUT')return null;\
-    const t=(el.type||'').toLowerCase();if(['checkbox','radio','button','submit','reset','image','file','color','range','hidden'].includes(t))return null;\
-    const f=el.form;if(!f)return null;\
-    for(const c of f.elements){const k=(c.getAttribute('type')||'').toLowerCase();\
-    if(c.tagName==='BUTTON'&&(k===''||k==='submit'))return c;if(c.tagName==='INPUT'&&(k==='submit'||k==='image'))return c}\
-    return null}";
+/// Run on an element without an accessible name: what a person would read on it.
+pub const SHOWN_NAME_JS: &str = "function(){const el=this,t=el.localName;let s=el.getAttribute('aria-label')||'';\
+    if(!s&&t==='input'&&['button','submit','reset'].includes(el.type))s=el.value;if(!s&&t!=='input'&&t!=='textarea'&&t!=='select')s=el.textContent||'';\
+    return (s.trim()||el.getAttribute('title')||el.getAttribute('alt')||'').replace(/\\s+/g,' ').trim().slice(0,500)}";
 
 /// Whether a protocol error means the element (or its document) is gone.
 pub fn is_gone_message(m: &str) -> bool {
@@ -230,7 +228,7 @@ mod tests {
     #[test]
     fn classifies_secret_fields() {
         let a = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<HashMap<_, _>>();
-        assert_eq!(secret_kind("INPUT", &a(&[("type", "PASSWORD")])), Some(SecretKind::Password));
+        assert_eq!(secret_kind("input", &a(&[("type", "PASSWORD")])), Some(SecretKind::Password));
         assert_eq!(secret_kind("INPUT", &a(&[("autocomplete", "one-time-code")])), Some(SecretKind::OneTimeCode));
         assert_eq!(secret_kind("INPUT", &a(&[("type", "password"), ("autocomplete", "section-x one-time-code")])), Some(SecretKind::OneTimeCode));
         assert_eq!(secret_kind("INPUT", &a(&[("autocomplete", "current-password")])), Some(SecretKind::Password));
@@ -247,6 +245,8 @@ mod tests {
             {"nodeName": "SPAN", "shadowRoots": [{"nodeName": "#document-fragment", "shadowRootType": "closed", "children": [input(4, &["type", "password"]), input(5, &["autocomplete", "one-time-code"])]}]},
             {"nodeName": "INPUT", "backendNodeId": 6, "attributes": ["type", "text"], "shadowRoots": [{"shadowRootType": "user-agent", "children": [input(99, &[])]}]},
             {"nodeName": "TEXTAREA", "backendNodeId": 7},
+            // An XHTML document: the node names are lower case.
+            {"nodeName": "input", "localName": "input", "backendNodeId": 10, "attributes": ["type", "password"]},
         ]}]});
         let c = controls(&doc);
         let got: Vec<(i64, bool, Option<ShadowKind>, Option<SecretKind>)> = c.iter().map(|c| (c.backend, c.in_frame, c.shadow, secret_kind(&c.tag, &c.attrs))).collect();
@@ -261,6 +261,7 @@ mod tests {
                 (5, false, Some(ShadowKind::Closed), Some(SecretKind::OneTimeCode)),
                 (6, false, None, None),
                 (7, false, None, None),
+                (10, false, None, Some(SecretKind::Password)),
             ]
         );
     }

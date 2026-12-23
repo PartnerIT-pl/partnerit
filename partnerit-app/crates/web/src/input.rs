@@ -22,7 +22,8 @@ pub struct KeyPress {
 impl KeyPress {
     /// Parses `Mod+Mod+Key`. Modifier names: `Control`/`Ctrl`, `Shift`, `Alt`, `Meta`/`Cmd`/`Super`. Key names are
     /// the DOM's (`Enter`, `Escape`, `Tab`, `Backspace`, `Delete`, `ArrowUp`, `PageDown`, `Home`, `F1`…`F12`, `Space`)
-    /// or one character.
+    /// or one character. A control character is the key that types it (a line end is Enter, a tab is Tab), as the browser
+    /// takes it, so that the key is judged by what it does; the others are no keys.
     pub fn parse(spec: &str) -> Option<KeyPress> {
         let parts: Vec<&str> = spec.split('+').collect();
         // `Control++` names the plus key.
@@ -40,14 +41,23 @@ impl KeyPress {
         let key = match key {
             "Space" | "space" => " ".to_owned(),
             "Esc" => "Escape".to_owned(),
-            "Return" => "Enter".to_owned(),
-            "Del" => "Delete".to_owned(),
+            "Return" | "NumpadEnter" | "\r" | "\n" | "\r\n" => "Enter".to_owned(),
+            "\t" => "Tab".to_owned(),
+            "\u{8}" => "Backspace".to_owned(),
+            "\u{1b}" => "Escape".to_owned(),
+            "Del" | "\u{7f}" => "Delete".to_owned(),
             k => k.to_owned(),
         };
-        if key.is_empty() || (key.chars().count() > 1 && code_of(&key).is_none()) {
+        if key.is_empty() || key.chars().any(char::is_control) || (key.chars().count() > 1 && code_of(&key).is_none()) {
             return None;
         }
         Some(KeyPress { key, modifiers })
+    }
+
+    /// Whether the key acts on the focused element like a click: Enter or Space, with any modifiers. (Measured: Space with
+    /// Control clicks a button, Enter with Control, Alt or Meta follows a link, and pages submit on Control+Enter.)
+    pub fn activates(&self) -> bool {
+        self.key == "Enter" || self.key == " "
     }
 }
 

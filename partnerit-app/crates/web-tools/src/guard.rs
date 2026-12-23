@@ -7,8 +7,8 @@
 //!   in it stops nothing since 2026-12-17 (owner's decision): one incident records it. A password or one-time-code field is
 //!   never typed into (the user is asked), and a secret is no answer to a dialog that asks for a password.
 //! - The agent's message to the user and the purpose of a page are stored and shown: a secret in them is refused.
-//! - An element's accessible name (`click`, `key` Enter or Space on it, the default button of a form submitted with
-//!   Enter, the chosen option of a `<select>`, the message of a `confirm` the agent accepts): held when it matches the
+//! - The accessible name of every element an input activates (`partnerit_web::Activation`: `click`, `key` Enter or Space),
+//!   the chosen option of a `<select>`, the message of a `confirm` the agent accepts): held when it matches the
 //!   destructive labels.
 //! - A key combination: held when it matches the dangerous keys (`alt+F4`, `ctrl+alt+Delete`, `super+l`), after
 //!   the web key names are turned into the RDP tools' names ([`key_name`]).
@@ -22,7 +22,7 @@ pub use partnerit_desktop_tools::guard::Block;
 use partnerit_desktop_tools::guard::{secret_in, ANY_SHELL};
 use partnerit_secrets::CommandSecret;
 use partnerit_web::input::{ALT, CTRL, META, SHIFT};
-use partnerit_web::KeyPress;
+use partnerit_web::{Activation, ElementInfo, KeyPress};
 use serde_json::{json, Map, Value};
 
 /// The secret in a text, when there is one: the shells' secret rules first (as RDP's `type`), then the text rules
@@ -70,9 +70,10 @@ pub fn types_character(k: &KeyPress) -> bool {
     k.key.chars().count() == 1 && k.modifiers & (CTRL | ALT | META) == 0
 }
 
-/// Whether the key activates the focused element like a click (Enter, or Space without modifiers).
-pub fn activates(k: &KeyPress) -> bool {
-    k.modifiers & (CTRL | ALT | META) == 0 && (k.key == "Enter" || k.key == " ")
+/// The first of the elements an input activates (`partnerit_web::Activation`) whose name is held, with the block. Every one
+/// is judged: a click on a card may press the button under the point, Enter in a field the form's default button.
+pub fn decide_activation(a: &Activation) -> Option<(Block, &ElementInfo)> {
+    a.all().find_map(|e| decide_label(&e.name).map(|b| (b, e)))
 }
 
 /// The audit summary of a tool's arguments (`partnerit_mcp::ArgSummary`), written before the call runs: a URL as origin
@@ -150,7 +151,15 @@ mod tests {
         assert_eq!(decide_key(&k("Enter")), None);
         assert_eq!(decide_key(&k("Control+a")), None);
         assert!(types_character(&k("a")) && types_character(&k("Shift+A")) && !types_character(&k("Control+a")) && !types_character(&k("Enter")));
-        assert!(activates(&k("Enter")) && activates(&k("Space")) && !activates(&k("Tab")));
+        for key in ["Enter", "Return", "NumpadEnter", "\r", "\n", "Shift+Enter", "Control+Enter", "Shift+\r", "Space", " ", "Control+Space"] {
+            assert!(k(key).activates(), "{key:?}");
+            assert_eq!(k(key).key.chars().filter(|c| c.is_control()).count(), 0, "{key:?}");
+        }
+        assert!(!k("Tab").activates() && !k("\t").activates() && !types_character(&k("\t")) && !types_character(&k("\r")));
+        // No keys of any keyboard.
+        for key in ["\0", "\u{3}", "Control+\u{85}"] {
+            assert_eq!(KeyPress::parse(key), None, "{key:?}");
+        }
     }
 
     #[test]

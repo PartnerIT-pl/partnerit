@@ -987,8 +987,9 @@ another account is signed in, the agent is told why and asks you first.
 removed when the session ends. Sites see the browser's ordinary user agent, not its headless one, because some
 sign-in pages give a headless browser no session cookie and then ask you to allow cookies. Every site new to a session, a certificate, a password, a one-time code and an HTTP
 login are questions in the window, and their answers never reach the agent. The agents read the page as text and
-click, type, select and answer dialogs; a click on Delete and the like waits for approval with a picture of the
-element; secrets on a page are redacted. An accepted certificate is checked again against the certificate the
+click, type, select and answer dialogs; a click or a key that presses Delete and the like waits for approval with a
+picture of the element: the button under the click, and the one Enter submits a form with, count, and for an element
+in a frame of another site the question names that site. Secrets on a page are redacted. An accepted certificate is checked again against the certificate the
 browser itself received once the page loads; when they differ, the tab is emptied and you are asked about the
 browser's certificate. "Show" opens the page in a tab where you can take control. On a Windows
 core the browser starts too (Chrome or Edge); the browser and its helpers end with the session or with the core.

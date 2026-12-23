@@ -33,6 +33,7 @@
 //! functions in the page's main world to hash field state and to set a `<select>`; a hostile page could interfere with
 //! them (it already holds its own field values).
 
+mod activation;
 pub mod browser;
 #[cfg(windows)]
 mod win;

@@ -150,6 +150,30 @@ pub struct ElementInfo {
     pub edited_by_user: bool,
 }
 
+/// What an input would act on (`activation.rs`): the element it is given to and the elements it activates besides. The gate
+/// judges all of them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Activation {
+    /// The element of the reference, or the focused one; `None` when a key goes to a document only.
+    pub element: Option<ElementInfo>,
+    /// The control under the point of a click, the link around it, the field of a label; the default button of the form for
+    /// Enter, the active option of a list.
+    pub also: Vec<ElementInfo>,
+}
+
+impl Activation {
+    /// Every element the input acts on, the given one first.
+    pub fn all(&self) -> impl Iterator<Item = &ElementInfo> {
+        self.element.iter().chain(&self.also)
+    }
+
+    /// Whether another reading is about the same elements under the same names.
+    pub fn same_as(&self, other: &Activation) -> bool {
+        let key = |e: &ElementInfo| (e.reference.clone(), e.tab.clone(), e.role.clone(), e.name.clone(), e.tag.clone());
+        self.element.as_ref().map(key) == other.element.as_ref().map(key) && self.also.iter().map(key).eq(other.also.iter().map(key))
+    }
+}
+
 /// What a field is and where, read when the user is asked for its value: [`crate::WebSession::fill_secret`] puts the
 /// answer only into a field that is still the same.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]

@@ -32,7 +32,7 @@ fn value_hash(value: &str) -> String {
 
 impl WebSession {
     /// Where a reference points, if it is still usable.
-    fn resolve(&self, reference: &str) -> Result<RefTarget> {
+    pub(crate) fn resolve(&self, reference: &str) -> Result<RefTarget> {
         let st = self.inner.st();
         let rt = st.refs.get(reference).cloned().ok_or_else(|| WebError::UnknownReference(reference.to_owned()))?;
         if !st.tabs.contains_key(&rt.tab) {
@@ -49,7 +49,7 @@ impl WebSession {
     }
 
     /// A call about an element: a gone node or frame becomes a stale reference.
-    async fn node_call(&self, reference: &str, rt: &RefTarget, method: &str, params: Value) -> Result<Value> {
+    pub(crate) async fn node_call(&self, reference: &str, rt: &RefTarget, method: &str, params: Value) -> Result<Value> {
         match self.inner.conn.call(method, params, Some(&rt.session)).await {
             Err(WebError::Protocol(_, m)) if dom::is_gone_message(&m) => Err(WebError::StaleReference(reference.to_owned())),
             Err(WebError::TargetGone(_)) => Err(WebError::StaleReference(reference.to_owned())),
@@ -69,7 +69,7 @@ impl WebSession {
     ///
     /// A window of an older version, which hosts the browser of a local session, refuses `Page.createIsolatedWorld`: the
     /// element is then an object of the page's own world, as it was before (`false`).
-    async fn isolated_object_of(&self, reference: &str, rt: &RefTarget) -> Result<(String, bool)> {
+    pub(crate) async fn isolated_object_of(&self, reference: &str, rt: &RefTarget) -> Result<(String, bool)> {
         let tree = self.node_call(reference, rt, "Page.getFrameTree", json!({})).await?;
         let mut frames = Vec::new();
         let mut next = vec![&tree["frameTree"]];
@@ -78,14 +78,14 @@ impl WebSession {
             next.extend(t["childFrames"].as_array().into_iter().flatten());
         }
         for frame in frames {
-            let world = match self.inner.conn.call("Page.createIsolatedWorld", json!({"frameId": frame, "worldName": "partnerit"}), Some(&rt.session)).await {
-                Ok(w) => w,
-                Err(WebError::Protocol(_, m)) if m.contains("allow-list") => return Ok((self.object_of(reference, rt).await?, false)),
+            let world = match self.world(&rt.session, frame).await {
+                Ok(Some(w)) => w,
+                Ok(None) => return Ok((self.object_of(reference, rt).await?, false)),
                 // The frame is gone meanwhile.
                 Err(WebError::Protocol(..)) => continue,
                 Err(e) => return Err(e),
             };
-            let node = json!({"backendNodeId": rt.backend, "objectGroup": "partnerit", "executionContextId": world["executionContextId"]});
+            let node = json!({"backendNodeId": rt.backend, "objectGroup": "partnerit", "executionContextId": world});
             match self.inner.conn.call("DOM.resolveNode", node, Some(&rt.session)).await {
                 Ok(r) => {
                     if let Some(id) = r["object"]["objectId"].as_str() {
@@ -104,7 +104,7 @@ impl WebSession {
         self.call_object(reference, rt, object, function, args).await
     }
 
-    async fn call_object(&self, reference: &str, rt: &RefTarget, object: String, function: &str, args: Vec<Value>) -> Result<Value> {
+    pub(crate) async fn call_object(&self, reference: &str, rt: &RefTarget, object: String, function: &str, args: Vec<Value>) -> Result<Value> {
         let r = self
             .node_call(
                 reference,
@@ -127,11 +127,8 @@ impl WebSession {
         let rt = self.resolve(reference)?;
         let node = self.node_call(reference, &rt, "DOM.describeNode", json!({"backendNodeId": rt.backend})).await?;
         let node = &node["node"];
-        let tag = node["nodeName"].as_str().unwrap_or_default().to_owned();
-        let attrs: HashMap<String, String> = node["attributes"]
-            .as_array()
-            .map(|a| a.chunks(2).filter_map(|p| Some((p.first()?.as_str()?.to_ascii_lowercase(), p.get(1)?.as_str()?.to_owned()))).collect())
-            .unwrap_or_default();
+        let tag = dom::tag_of(node);
+        let attrs = dom::attrs_of(node);
         let key = Self::key_of(&rt);
         let mut secret = dom::secret_kind(&tag, &attrs);
         {
@@ -142,10 +139,8 @@ impl WebSession {
                 secret = Some(SecretKind::Password);
             }
         }
-        let ax = self
-            .node_call(reference, &rt, "Accessibility.getPartialAXTree", json!({"backendNodeId": rt.backend, "fetchRelatives": false}))
-            .await
-            .unwrap_or_default();
+        // Without the tree the element has no name, and the gate would judge an empty one: an error, not a guess.
+        let ax = self.node_call(reference, &rt, "Accessibility.getPartialAXTree", json!({"backendNodeId": rt.backend, "fetchRelatives": false})).await?;
         let n = ax["nodes"]
             .as_array()
             .and_then(|a| a.iter().find(|n| n["backendDOMNodeId"].as_i64() == Some(rt.backend)).or_else(|| a.first()))
@@ -156,12 +151,17 @@ impl WebSession {
             secret = Some(SecretKind::Password);
         }
         let edited = self.inner.st().edited.contains(&key);
+        let mut name = n["name"]["value"].as_str().unwrap_or_default().to_owned();
+        if name.is_empty() && !edited && secret.is_none() && n["ignored"].as_bool() == Some(true) {
+            // An element hidden from the tree (`aria-hidden`) still gets a click.
+            name = self.shown_name(reference, &rt).await?;
+        }
         Ok(ElementInfo {
             reference: reference.to_owned(),
             tab: rt.tab.clone(),
             role: n["role"]["value"].as_str().unwrap_or_default().to_owned(),
-            name: n["name"]["value"].as_str().unwrap_or_default().to_owned(),
-            tag: tag.to_ascii_lowercase(),
+            name,
+            tag,
             secret,
             edited_by_user: edited,
         })
@@ -366,6 +366,13 @@ impl WebSession {
 
     /// The element's box in the tab's viewport as it is now (no scrolling), CSS pixels; `None` when not laid out.
     async fn quad_box(&self, reference: &str, rt: &RefTarget) -> Result<Option<(f64, f64, f64, f64)>> {
+        let Some((x, y, w, h)) = self.quad(reference, rt).await? else { return Ok(None) };
+        let off = self.frame_offset(&rt.session).await?;
+        Ok(Some((x + off.0, y + off.1, w, h)))
+    }
+
+    /// The element's box in the viewport of its own target (a cross-process frame's, not the tab's).
+    pub(crate) async fn quad(&self, reference: &str, rt: &RefTarget) -> Result<Option<(f64, f64, f64, f64)>> {
         let q = match self.node_call(reference, rt, "DOM.getContentQuads", json!({"backendNodeId": rt.backend})).await {
             Err(WebError::Protocol(_, m)) if m.contains("layout object") => return Ok(None),
             r => r?,
@@ -378,8 +385,7 @@ impl WebSession {
         let ys: Vec<f64> = quad.iter().skip(1).step_by(2).filter_map(Value::as_f64).collect();
         let (x0, x1) = (xs.iter().cloned().fold(f64::MAX, f64::min), xs.iter().cloned().fold(f64::MIN, f64::max));
         let (y0, y1) = (ys.iter().cloned().fold(f64::MAX, f64::min), ys.iter().cloned().fold(f64::MIN, f64::max));
-        let off = self.frame_offset(&rt.session).await?;
-        Ok(Some((x0 + off.0, y0 + off.1, x1 - x0, y1 - y0)))
+        Ok(Some((x0, y0, x1 - x0, y1 - y0)))
     }
 
     /// The element's box in frame pixels (x, y, width, height) where the viewport shows it now, without scrolling it
@@ -400,49 +406,26 @@ impl WebSession {
         Ok((x * d, y * d, w * d, h * d))
     }
 
-    /// Whether the point hits the element (or something inside it): a covering element (an overlay, a cookie banner)
-    /// would get the click instead, and the gate would have judged the wrong element. Only checked in the tab's own
-    /// document; true when it cannot be told.
-    async fn hits(&self, reference: &str, rt: &RefTarget, tab_session: &str, x: f64, y: f64) -> bool {
-        if rt.session != tab_session {
-            return true;
-        }
-        let Ok(hit) = self.inner.conn.call("DOM.getNodeForLocation", json!({"x": x.round() as i64, "y": y.round() as i64, "includeUserAgentShadowDOM": false, "ignorePointerEventsNone": true}), Some(tab_session)).await else {
-            return true;
-        };
-        let Some(hb) = hit["backendNodeId"].as_i64() else { return true };
-        if hb == rt.backend {
-            return true;
-        }
-        let Ok(r) = self.inner.conn.call("DOM.resolveNode", json!({"backendNodeId": hb, "objectGroup": "partnerit"}), Some(tab_session)).await else { return true };
-        let Some(hit_obj) = r["object"]["objectId"].as_str().map(str::to_owned) else { return true };
-        let Ok(target) = self.object_of(reference, rt).await else { return true };
-        let r = self
-            .inner
-            .conn
-            .call(
-                "Runtime.callFunctionOn",
-                json!({"objectId": target, "functionDeclaration": "function(h){let n=h;while(n){if(n===this)return true;n=n.parentNode||n.host}return false}",
-                       "arguments": [{"objectId": hit_obj}], "returnByValue": true}),
-                Some(tab_session),
-            )
-            .await;
-        self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit"}), Some(tab_session));
-        r.map(|v| v["result"]["value"].as_bool().unwrap_or(true)).unwrap_or(true)
-    }
-
     /// Clicks the element (left button, its centre, after scrolling it into view). The page sees trusted events.
     pub async fn click(&self, reference: &str) -> Result<ActionOutcome> {
+        let activation = self.click_activation(reference).await?;
+        self.click_expecting(reference, &activation).await
+    }
+
+    /// Clicks the element when the click activates exactly what `expected` says ([`WebSession::click_activation`]), which
+    /// is read again after the pointer has moved there; [`WebError::Changed`] otherwise, and no button was pressed.
+    pub async fn click_expecting(&self, reference: &str, expected: &Activation) -> Result<ActionOutcome> {
         let rt = self.resolve(reference)?;
         self.refuse_if_dialog(&rt.tab)?;
         let ts = self.tab_session(&rt.tab)?;
-        let element = self.describe(reference).await?;
-        let (x, y, w, h) = self.element_box(reference, &rt).await?;
-        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-        if !self.hits(reference, &rt, &ts, cx, cy).await {
-            return Err(WebError::WrongElement("another element covers it".into()));
-        }
+        let (_, cx, cy) = self.aim(reference, &rt).await?;
         self.inner.conn.call("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": cx, "y": cy}), Some(&ts)).await?;
+        // The pointer's arrival can open a menu or show another control.
+        let (now, cx, cy) = self.aim(reference, &rt).await?;
+        if !now.same_as(expected) {
+            return Err(WebError::Changed("the click would act on another element".into()));
+        }
+        let element = now.element;
         for t in ["mousePressed", "mouseReleased"] {
             let (_, dialog) = self
                 .call_or_dialog(&rt.tab, "Input.dispatchMouseEvent", json!({"type": t, "x": cx, "y": cy, "button": "left", "buttons": if t == "mousePressed" {1} else {0}, "clickCount": 1}), &ts, INPUT_TIMEOUT)
@@ -452,10 +435,10 @@ impl WebSession {
                     // The release still has to reach the page once the dialog is answered.
                     self.inner.conn.post("Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "buttons": 0, "clickCount": 1}), Some(&ts));
                 }
-                return Ok(ActionOutcome { element: Some(element), dialog });
+                return Ok(ActionOutcome { element, dialog });
             }
         }
-        Ok(ActionOutcome { element: Some(element), dialog: None })
+        Ok(ActionOutcome { element, dialog: None })
     }
 
     /// Types text into the element (focus, then `Input.insertText`); `clear` replaces what is there. Refused with
@@ -640,94 +623,10 @@ impl WebSession {
     /// The focused `<select>` of a tab, if any (the open list is not in the screencast: the window draws it from
     /// this and answers with [`WebSession::select_option`]).
     pub async fn focused_select(&self, tab: &str) -> Result<Option<SelectInfo>> {
-        // The tab's document first; its cross-process frames only when the focus is in one of them.
-        for (i, s) in self.tab_sessions(tab)?.into_iter().enumerate() {
-            let r = match self.inner.conn.call("Runtime.evaluate", json!({"expression": dom::FOCUSED_SELECT_JS, "objectGroup": "partnerit"}), Some(&s)).await {
-                Ok(r) => r,
-                Err(WebError::TargetGone(_)) => continue,
-                Err(e) => return Err(e),
-            };
-            if r["result"]["value"] == "frame" {
-                continue;
-            }
-            let Some(obj) = r["result"]["objectId"].as_str() else {
-                if i == 0 {
-                    return Ok(None);
-                }
-                continue;
-            };
-            let d = self.inner.conn.call("DOM.describeNode", json!({"objectId": obj}), Some(&s)).await;
-            self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit"}), Some(&s));
-            let Some(backend) = d?["node"]["backendNodeId"].as_i64() else { continue };
-            let reference = {
-                let mut st = self.inner.st();
-                let st = &mut *st;
-                let Some(epoch) = st.sessions.get(&s).map(|t| t.epoch) else { continue };
-                st.refs.reference(tab, &s, epoch, backend)
-            };
-            return self.select_options(&reference).await.map(Some);
+        match self.focused(tab).await? {
+            Some(e) if e.tag == "select" => self.select_options(&e.reference).await.map(Some),
+            _ => Ok(None),
         }
-        Ok(None)
-    }
-
-    /// A reference for the element behind a protocol object of a target session; the object group is released.
-    async fn reference_of_object(&self, tab: &str, session: &str, object: &str) -> Result<Option<String>> {
-        let d = self.inner.conn.call("DOM.describeNode", json!({"objectId": object}), Some(session)).await;
-        self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit"}), Some(session));
-        let Some(backend) = d?["node"]["backendNodeId"].as_i64() else { return Ok(None) };
-        let mut st = self.inner.st();
-        let st = &mut *st;
-        let Some(epoch) = st.sessions.get(session).map(|t| t.epoch) else { return Ok(None) };
-        Ok(Some(st.refs.reference(tab, session, epoch, backend)))
-    }
-
-    /// The element a key pressed in the tab goes to (the focused one, also inside frames and open shadow roots), with
-    /// its role and name; `None` when only the document has the focus. Added for the tool layer's gate (8.2): Enter on
-    /// a focused "Delete" button is a click on it.
-    pub async fn focused(&self, tab: &str) -> Result<Option<ElementInfo>> {
-        for (i, s) in self.tab_sessions(tab)?.into_iter().enumerate() {
-            let r = match self.inner.conn.call("Runtime.evaluate", json!({"expression": dom::FOCUSED_JS, "objectGroup": "partnerit"}), Some(&s)).await {
-                Ok(r) => r,
-                Err(WebError::TargetGone(_)) => continue,
-                Err(e) => return Err(e),
-            };
-            if r["result"]["value"] == "frame" {
-                continue;
-            }
-            let Some(obj) = r["result"]["objectId"].as_str() else {
-                if i == 0 {
-                    return Ok(None);
-                }
-                continue;
-            };
-            let Some(reference) = self.reference_of_object(tab, &s, obj).await? else { continue };
-            return self.describe(&reference).await.map(Some);
-        }
-        Ok(None)
-    }
-
-    /// The button Enter in this field submits its form with (the form's default button), with its role and name;
-    /// `None` when Enter in it submits through no button. Added for the tool layer's gate (8.2): the submission of a
-    /// form through a destructive control is held like a click on it.
-    pub async fn default_button(&self, reference: &str) -> Result<Option<ElementInfo>> {
-        let rt = self.resolve(reference)?;
-        let object = self.object_of(reference, &rt).await?;
-        let r = self
-            .node_call(reference, &rt, "Runtime.callFunctionOn", json!({"objectId": object, "functionDeclaration": dom::DEFAULT_BUTTON_JS, "objectGroup": "partnerit"}))
-            .await;
-        let r = match r {
-            Ok(r) => r,
-            Err(e) => {
-                self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit"}), Some(&rt.session));
-                return Err(e);
-            }
-        };
-        let Some(obj) = r["result"]["objectId"].as_str() else {
-            self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit"}), Some(&rt.session));
-            return Ok(None);
-        };
-        let Some(button) = self.reference_of_object(&rt.tab, &rt.session, obj).await? else { return Ok(None) };
-        self.describe(&button).await.map(Some)
     }
 
     /// Presses a key with modifiers in the tab (to the focused element).

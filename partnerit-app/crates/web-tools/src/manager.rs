@@ -37,7 +37,7 @@ use partnerit_desktop_tools::guard::{written, ANY_SHELL};
 use partnerit_secrets::IncidentSink;
 use partnerit_tool_common::command::{asks_for_password, refused, Sent};
 use partnerit_web::{
-    origin_and_path, origin_of, ElementInfo, KeyPress, LaunchOptions, Navigated, OptionChoice, SessionEvent, SessionOptions, SweepReport, UserInput,
+    origin_and_path, origin_of, Activation, ElementInfo, KeyPress, LaunchOptions, Navigated, OptionChoice, SessionEvent, SessionOptions, SweepReport, UserInput,
     WebError, WebSession,
 };
 use serde_json::{json, Value};
@@ -58,7 +58,7 @@ pub const MAX_WAIT: Duration = Duration::from_secs(120);
 /// Longest `tmux_web_ask_user`.
 pub const MAX_ASK: Duration = Duration::from_secs(900);
 
-/// The details of `WebError::WrongElement` that a different view of the page fixes (`partnerit-web`'s `page.rs`): the
+/// The details of `WebError::WrongElement` that a different view of the page fixes (`partnerit-web`'s `activation.rs`): the
 /// click's answer then says what to do instead of repeating it (job-mltw).
 const COVERED: &str = "another element covers it";
 const NOT_DISPLAYED: &str = "the element is not displayed";
@@ -319,12 +319,12 @@ pub struct SessionInfo {
 struct Recheck<'a> {
     /// The element by its reference, as described.
     element: Option<(&'a str, &'a ElementInfo)>,
-    /// The focused element of a tab (a key without a reference), or none.
-    focused: Option<(&'a str, Option<&'a ElementInfo>)>,
+    /// What a click on the element of a reference activates.
+    click: Option<(&'a str, &'a Activation)>,
+    /// What a key does in a tab: the element of a reference or the focused one, and what the key activates.
+    key: Option<(&'a str, Option<&'a str>, &'a KeyPress, &'a Activation)>,
     /// The option of the element's list, by its index and label.
     option: Option<(usize, &'a str)>,
-    /// The button a field submits its form through (Enter), or none.
-    submit: Option<(&'a str, Option<&'a ElementInfo>)>,
     /// The open dialog of a tab: its kind and message.
     dialog: Option<(&'a str, &'a str, &'a str)>,
     /// Whether an element that became a password or one-time-code field counts as the same (`type` asks the user then).
@@ -469,8 +469,50 @@ fn dialog_json(d: &partnerit_web::DialogInfo) -> Value {
     json!({"kind": d.kind, "message": d.message, "default_prompt": d.default_prompt, "answer_with": "tmux_web_dialog"})
 }
 
+/// Where an element's document comes from ([`WebManager::destination`]): its origin, the page's origin when the document
+/// is a frame of another one, and whether it is sandboxed.
+type Destination = (String, Option<String>, bool);
+
+/// The page for the text of an approval, with the frame's own origin when the element is in a frame of another one.
+fn shown_place(page: &str, (origin, of_page, sandboxed): &Destination) -> String {
+    match (of_page, sandboxed) {
+        (Some(_), true) => format!("{page}, inside a sandboxed frame of {origin}"),
+        (Some(_), false) => format!("{page}, inside a frame of {origin}"),
+        (None, _) => page.to_string(),
+    }
+}
+
+/// The origin an approval is bound to: the element's own, and the page around it when it is another one.
+fn bound_origin((origin, of_page, sandboxed): &Destination) -> String {
+    let mut s = origin.clone();
+    if *sandboxed {
+        s.push_str(" sandboxed");
+    }
+    if let Some(p) = of_page {
+        s.push_str(&format!(" in {p}"));
+    }
+    s
+}
+
+/// What an input activates besides its element, for the text an approval is bound to.
+fn also_text(a: &Activation) -> String {
+    a.also.iter().map(|e| format!("activates {} {}", e.reference, describe_el(e))).collect::<Vec<_>>().join("\n")
+}
+
+/// `detail` with the elements an input activates besides its own.
+fn with_also(mut detail: Value, a: &Activation) -> Value {
+    if !a.also.is_empty() {
+        detail["activates"] = json!(a.also.iter().map(|e| json!({"role": e.role, "name": e.name})).collect::<Vec<_>>());
+    }
+    detail
+}
+
+fn same_element(a: &ElementInfo, b: &ElementInfo) -> bool {
+    a.tab == b.tab && a.role == b.role && a.name == b.name && a.tag == b.tag
+}
+
 /// `detail` of an audit record with where a value or file went ([`WebManager::destination`]).
-fn with_destination(mut detail: Value, (origin, page, sandboxed): &(String, Option<String>, bool)) -> Value {
+fn with_destination(mut detail: Value, (origin, page, sandboxed): &Destination) -> Value {
     detail["origin"] = json!(origin);
     if let Some(page) = page {
         detail["page_origin"] = json!(page);
@@ -875,40 +917,29 @@ impl WebManager {
 
     /// Reads again under the action lock what a gated call read before it (job-4edi); see [`WebManager::gated`].
     async fn recheck(&self, s: &Session, r: &Recheck<'_>) -> Result<(), Fail> {
-        let changed = |what: String| {
-            Fail::new(code::BUSY, "element_changed", format!(
-                "The page changed while this call waited for the session: {what}. Nothing was done, because the check of the call was about what the page showed before. Take a snapshot and call again."
-            ))
-            .with("session", json!(s.name()))
-        };
-        let same = |a: &ElementInfo, b: &ElementInfo| a.tab == b.tab && a.role == b.role && a.name == b.name && a.tag == b.tag && (r.secret_may_change || a.secret == b.secret);
+        let changed = |what: String| Self::changed(s, &what);
+        let same = |a: &ElementInfo, b: &ElementInfo| same_element(a, b) && (r.secret_may_change || a.secret == b.secret);
         if let Some((reference, seen)) = r.element {
             let now = s.web.describe(reference).await.map_err(|e| self.fail(s, e))?;
             if !same(seen, &now) {
                 return Err(changed(format!("the element {reference} was {} and is now {}", describe_el(seen), describe_el(&now))));
             }
         }
-        if let Some((tab, seen)) = r.focused {
-            let now = s.web.focused(tab).await.map_err(|e| self.fail(s, e))?;
-            let alike = match (seen, &now) {
-                (None, None) => true,
-                (Some(a), Some(b)) => a.reference == b.reference && same(a, b),
-                _ => false,
-            };
-            if !alike {
-                return Err(changed("another element has the focus".into()));
+        if let Some((reference, seen)) = r.click {
+            let now = s.web.click_activation(reference).await.map_err(|e| self.fail(s, e))?;
+            Self::same_activation(s, seen, &now)?;
+        }
+        if let Some((tab, reference, key, seen)) = r.key {
+            let now = self.key_activation(s, tab, reference, key).await?;
+            Self::same_activation(s, seen, &now)?;
+            if seen.element.as_ref().map(|e| e.secret) != now.element.as_ref().map(|e| e.secret) {
+                return Err(changed("the field is of another kind now".into()));
             }
         }
         if let (Some((reference, _)), Some((index, label))) = (r.element, r.option) {
             let info = s.web.select_options(reference).await.map_err(|e| self.fail(s, e))?;
             if info.options.get(index).map(|o| o.label.as_str()) != Some(label) {
                 return Err(changed(format!("the list no longer has the option {} in its place", serde_json::to_string(label).unwrap_or_default())));
-            }
-        }
-        if let Some((field, seen)) = r.submit {
-            let now = s.web.default_button(field).await.ok().flatten();
-            if now.as_ref().map(|b| (&b.role, &b.name)) != seen.map(|b| (&b.role, &b.name)) {
-                return Err(changed("the button that submits the form is another one".into()));
             }
         }
         if let Some((tab, kind, message)) = r.dialog {
@@ -919,6 +950,43 @@ impl WebManager {
             }
         }
         Ok(())
+    }
+
+    fn changed(s: &Session, what: &str) -> Fail {
+        Fail::new(code::BUSY, "element_changed", format!(
+            "The page changed while this call waited for the session: {what}. Nothing was done, because the check of the call was about what the page showed before. Take a snapshot and call again."
+        ))
+        .with("session", json!(s.name()))
+    }
+
+    /// Refuses an input that would act on other elements than the ones the gate judged.
+    fn same_activation(s: &Session, seen: &Activation, now: &Activation) -> Result<(), Fail> {
+        if seen.same_as(now) {
+            return Ok(());
+        }
+        let list = |a: &Activation| match a.all().map(describe_el).collect::<Vec<_>>().join(" and ") {
+            t if t.is_empty() => "no element".to_string(),
+            t => t,
+        };
+        Err(Self::changed(s, &match seen.element.as_ref().map(|e| &e.reference) == now.element.as_ref().map(|e| &e.reference) {
+            true => format!("the input would have acted on {} and would now act on {}", list(seen), list(now)),
+            false => "another element has the focus".into(),
+        }))
+    }
+
+    /// What a key does, without a reference to the focused element ([`WebSession::key_activation`]). When it cannot be told
+    /// where the focus is, a key that neither activates nor types goes through (scrolling, Escape).
+    async fn key_activation(&self, s: &Session, tab: &str, reference: Option<&str>, key: &KeyPress) -> Result<Activation, Fail> {
+        match s.web.key_activation(tab, reference, key).await {
+            Err(WebError::Undetermined(_)) if reference.is_none() && !key.activates() && !guard::types_character(key) => Ok(Activation::default()),
+            r => r.map_err(|e| self.fail(s, e)),
+        }
+    }
+
+    /// Where the element's own document comes from: an element in a frame of another site is not the page's.
+    async fn place(&self, s: &Session, el: &ElementInfo) -> Result<Destination, Fail> {
+        let field = s.web.field_state(&el.reference).await.map_err(|e| self.fail(s, e))?;
+        Ok(Self::destination(s, &el.tab, &field))
     }
 
     /// The tool's error for a library error.
@@ -960,6 +1028,8 @@ impl WebManager {
                 format!("{e}. Nothing was done. Repeating this call with the same reference will fail again. {}", wrong_element_next(d).unwrap_or_default()),
             ),
             WebError::WrongElement(_) | WebError::NoSuchOption(_) | WebError::InvalidUrl(_) | WebError::NoSuchTab(_) => Fail::new(code::USAGE, e.code(), format!("{e}. Nothing was done.")),
+            WebError::Undetermined(_) => Fail::new(code::BLOCKED, e.code(), format!("{e}. Nothing was done, because the user could not be asked about the right element. Take a snapshot and act on an element by its reference, or ask the user to do it (tmux_web_ask_user).")),
+            WebError::Changed(_) => Fail::new(code::BUSY, e.code(), format!("{e}. Nothing was pressed. Take a snapshot and call again.")),
             WebError::RefusedField(k) => Fail::new(code::BLOCKED, "refused_field", format!("Not typed: a {} field is entered only by the user, because credentials must not pass through the agent. Nothing was typed. Ask the user to fill it in (tmux_web_ask_user), then take a snapshot.", k.as_str())),
             WebError::WindowDetached => Self::detached(),
             WebError::BrowserEnded | WebError::TargetGone(_) => Fail::new(code::NOT_AVAILABLE, e.code(), format!("{e}. {}", Self::setup_instructions())),
@@ -1688,7 +1758,7 @@ impl WebManager {
     /// document, which may be a frame of another site than the tab's (consoles sign in that way, so it is said, not
     /// refused), the page's origin when the document is a frame of
     /// another one or a sandboxed frame, and whether the document is sandboxed (a page can be, by its server's header).
-    fn destination(s: &Session, tab: &str, field: &partnerit_web::FieldState) -> (String, Option<String>, bool) {
+    fn destination(s: &Session, tab: &str, field: &partnerit_web::FieldState) -> Destination {
         let sandboxed = field.origin == "null";
         let origin = if sandboxed { field.site.clone() } else { field.origin.clone() };
         let page = s.origin_of_tab(tab);
@@ -2173,28 +2243,44 @@ impl WebManager {
             self.alive(&s, Some(who))?;
             self.not_paused(&s)?;
             let el = self.element(&s, who, reference).await?;
-            let origin = s.origin_of_tab(&el.tab);
+            // Looked at under the action lock: it scrolls the element into view, which must not happen between the check
+            // and the press of another action.
+            let act = {
+                let _look = self.action(&s).await?;
+                self.not_paused(&s)?;
+                s.web.click_activation(reference).await.map_err(|e| self.fail(&s, e))?
+            };
+            if let Some(now) = act.element.as_ref().filter(|now| !same_element(&el, now)) {
+                return Err(Self::changed(&s, &format!("the element {reference} was {} and is now {}", describe_el(&el), describe_el(now))));
+            }
+            let to = self.place(&s, &el).await?;
+            let page = shown_place(&origin_and_path(&s.page(&el.tab).0), &to);
+            let risky = guard::decide_activation(&act).map(|(_, e)| e.clone());
+            let about = risky.unwrap_or_else(|| act.also.first().unwrap_or(&el).clone());
             let call = GateCall {
                 tool: "click",
                 field: "reference",
                 text: "",
-                exact: exact("click", &origin, Some(&el), ""),
-                display: format!("click {} on {}", describe_el(&el), origin_and_path(&s.page(&el.tab).0)),
-                picture: Some(reference.to_string()),
+                exact: exact("click", &bound_origin(&to), Some(&el), &also_text(&act)),
+                display: match about.reference == el.reference {
+                    true => format!("click {} on {page}", describe_el(&el)),
+                    false => format!("click {} (acts on {}) on {page}", describe_el(&el), describe_el(&about)),
+                },
+                picture: Some(about.reference.clone()),
                 action: UnmeasuredAction::ClickWebElement,
-                label: el.name.clone(),
-                origin: origin.clone(),
+                label: about.name.clone(),
+                origin: to.0.clone(),
                 tab: el.tab.clone(),
-                element: Some((el.role.clone(), el.name.clone())),
+                element: Some((about.role.clone(), about.name.clone())),
                 secret: None,
             };
-            let recheck = Recheck { element: Some((reference, &el)), ..Recheck::default() };
-            let _g = self.gated(&s, who, &call, guard::decide_label(&el.name), approval, &recheck).await?;
+            let recheck = Recheck { click: Some((reference, &act)), ..Recheck::default() };
+            let _g = self.gated(&s, who, &call, guard::decide_activation(&act).map(|(b, _)| b), approval, &recheck).await?;
             self.not_paused(&s)?;
             s.ctx.note_send();
-            let out = s.web.click(reference).await.map_err(|e| self.fail(&s, e))?;
-            record(&self.audit, &s.ctx, "web_click", json!({"origin": origin, "role": el.role, "name": el.name}));
-            let mut v = json!({"clicked": element_json(&el)});
+            let out = s.web.click_expecting(reference, &act).await.map_err(|e| self.fail(&s, e))?;
+            record(&self.audit, &s.ctx, "web_click", with_also(with_destination(json!({"role": el.role, "name": el.name}), &to), &act));
+            let mut v = with_also(json!({"clicked": element_json(&el)}), &act);
             self.after(&s, &mut v, out.dialog, approval, &t.notes).await;
             Ok(v)
         }
@@ -2216,18 +2302,19 @@ impl WebManager {
             if el.secret.is_some() {
                 return Err(self.secret_field(&s, who, &el, "type").await);
             }
-            let origin = s.origin_of_tab(&el.tab);
+            let to = self.place(&s, &el).await?;
+            let page = shown_place(&origin_and_path(&s.page(&el.tab).0), &to);
             let n = text.chars().count();
             let call = GateCall {
                 tool: "type",
                 field: "text",
                 text,
-                exact: exact("type", &origin, Some(&el), &format!("{clear}\n{text}")),
-                display: format!("type {} into {} on {}", serde_json::to_string(&written(text, ANY_SHELL)).unwrap_or_default(), describe_el(&el), origin_and_path(&s.page(&el.tab).0)),
+                exact: exact("type", &bound_origin(&to), Some(&el), &format!("{clear}\n{text}")),
+                display: format!("type {} into {} on {page}", serde_json::to_string(&written(text, ANY_SHELL)).unwrap_or_default(), describe_el(&el)),
                 picture: Some(reference.to_string()),
                 action: UnmeasuredAction::TypeIntoWebPage,
                 label: el.name.clone(),
-                origin: origin.clone(),
+                origin: to.0.clone(),
                 tab: el.tab.clone(),
                 element: Some((el.role.clone(), el.name.clone())),
                 secret: secret.as_ref(),
@@ -2250,7 +2337,7 @@ impl WebManager {
                 }
                 r => r.map_err(|e| self.fail(&s, e))?,
             };
-            record(&self.audit, &s.ctx, "web_text", json!({"origin": origin, "role": el.role, "name": el.name, "length": n, "clear": clear}));
+            record(&self.audit, &s.ctx, "web_text", with_destination(json!({"role": el.role, "name": el.name, "length": n, "clear": clear}), &to));
             let mut v = json!({"typed_characters": n, "into": element_json(&el)});
             self.after(&s, &mut v, out.dialog, approval, &t.notes).await;
             Ok(v)
@@ -2282,17 +2369,18 @@ impl WebManager {
                 let labels: Vec<&str> = info.options.iter().map(|o| o.label.as_str()).collect();
                 return Err(Fail::new(code::USAGE, "no_such_option", format!("The list has no such option, so nothing was selected. The options are: {}. Call again with one of them.", serde_json::to_string(&labels).unwrap_or_default())).with("session", json!(s.name())));
             };
-            let origin = s.origin_of_tab(&el.tab);
+            let to = self.place(&s, &el).await?;
+            let page = shown_place(&origin_and_path(&s.page(&el.tab).0), &to);
             let call = GateCall {
                 tool: "select",
                 field: "option",
                 text: "",
-                exact: exact("select", &origin, Some(&el), &opt.label),
-                display: format!("choose {} in {} on {}", serde_json::to_string(&opt.label).unwrap_or_default(), describe_el(&el), origin_and_path(&s.page(&el.tab).0)),
+                exact: exact("select", &bound_origin(&to), Some(&el), &opt.label),
+                display: format!("choose {} in {} on {page}", serde_json::to_string(&opt.label).unwrap_or_default(), describe_el(&el)),
                 picture: Some(reference.to_string()),
                 action: UnmeasuredAction::ClickWebElement,
                 label: opt.label.clone(),
-                origin: origin.clone(),
+                origin: to.0.clone(),
                 tab: el.tab.clone(),
                 element: Some((el.role.clone(), el.name.clone())),
                 secret: None,
@@ -2304,7 +2392,7 @@ impl WebManager {
             // By the index of the option the gate showed: two options may share a value (the library chooses by
             // value the first of them).
             let out = s.web.select_option(reference, &OptionChoice::Index(index)).await.map_err(|e| self.fail(&s, e))?;
-            record(&self.audit, &s.ctx, "web_select", json!({"origin": origin, "role": el.role, "name": el.name, "option": opt.label}));
+            record(&self.audit, &s.ctx, "web_select", with_destination(json!({"role": el.role, "name": el.name, "option": opt.label}), &to));
             let mut v = json!({"selected": opt.label, "in": element_json(&el)});
             self.after(&s, &mut v, out.dialog, approval, &t.notes).await;
             Ok(v)
@@ -2333,84 +2421,70 @@ impl WebManager {
                 Some(_) => None,
                 None => Some(s.current_tab()),
             };
-            let target = match reference {
-                Some(r) => Some(self.element(&s, who, r).await?),
-                None => s.web.focused(tab.as_deref().unwrap_or_default()).await.map_err(|e| self.fail(&s, e))?,
-            };
+            if reference.is_some() {
+                self.baseline(&s, who)?;
+            }
+            let act = self.key_activation(&s, tab.as_deref().unwrap_or_default(), reference, &kp).await?;
+            let target = act.element.clone();
             let tab = target.as_ref().map(|e| e.tab.clone()).or(tab).unwrap_or_else(|| s.current_tab());
             if let Some(el) = &target {
                 if el.secret.is_some() && guard::types_character(&kp) {
                     return Err(self.secret_field(&s, who, el, "key").await);
                 }
             }
-            let origin = s.origin_of_tab(&tab);
-            let page = origin_and_path(&s.page(&tab).0);
+            let to = match &target {
+                Some(el) => self.place(&s, el).await?,
+                None => (s.origin_of_tab(&tab), None, false),
+            };
+            let page = shown_place(&origin_and_path(&s.page(&tab).0), &to);
             let name_of_key = guard::key_name(&kp);
+            // A control character is shown as the key it is.
+            let key = if key.chars().any(char::is_control) { name_of_key.as_str() } else { key };
             let mut block = guard::decide_key(&kp);
             let mut picture = None;
             let mut label = name_of_key.clone();
             let mut display = format!("press {key} on {page}");
             let mut action = UnmeasuredAction::SendWebKeys;
-            // The button an Enter in a field submits the form through, when it was looked up (job-4edi re-checks it).
-            let mut submit: Option<(String, Option<ElementInfo>)> = None;
-            if block.is_none() && guard::activates(&kp) {
-                if let Some(el) = &target {
-                    if let Some(b) = guard::decide_label(&el.name) {
-                        block = Some(b);
-                        picture = Some(el.reference.clone());
-                        label = el.name.clone();
-                        display = format!("press {key} on {} (acts like a click) on {page}", describe_el(el));
-                        action = UnmeasuredAction::ClickWebElement;
-                    }
-                }
-            }
-            if block.is_none() && kp.key == "Enter" && kp.modifiers == 0 {
-                if let Some(el) = &target {
-                    if el.tag == "input" {
-                        let found = s.web.default_button(&el.reference).await.ok().flatten();
-                        submit = Some((el.reference.clone(), found.clone()));
-                        if let Some(b) = found {
-                            if let Some(bl) = guard::decide_label(&b.name) {
-                                block = Some(bl);
-                                picture = Some(b.reference.clone());
-                                label = b.name.clone();
-                                display = format!("press Enter in {}: submits the form through {} on {page}", describe_el(el), describe_el(&b));
-                                action = UnmeasuredAction::ClickWebElement;
-                            }
-                        }
-                    }
+            if let (None, true, Some(el)) = (&block, kp.activates(), &target) {
+                if let Some((b, risky)) = guard::decide_activation(&act) {
+                    block = Some(b);
+                    picture = Some(risky.reference.clone());
+                    label = risky.name.clone();
+                    display = match risky.reference == el.reference {
+                        true => format!("press {key} on {} (acts like a click) on {page}", describe_el(el)),
+                        false => format!("press {key} in {}: acts like a click on {} on {page}", describe_el(el), describe_el(risky)),
+                    };
+                    action = UnmeasuredAction::ClickWebElement;
                 }
             }
             let call = GateCall {
                 tool: "key",
                 field: "key",
                 text: "",
-                exact: exact("key", &origin, target.as_ref(), &name_of_key),
+                exact: exact("key", &bound_origin(&to), target.as_ref(), &format!("{name_of_key}\n{}", also_text(&act))),
                 display,
                 picture,
                 action,
                 label,
-                origin: origin.clone(),
+                origin: to.0.clone(),
                 tab: tab.clone(),
                 element: target.as_ref().map(|e| (e.role.clone(), e.name.clone())),
                 secret: None,
             };
-            let recheck = Recheck {
-                element: reference.zip(target.as_ref()),
-                focused: if reference.is_none() { Some((tab.as_str(), target.as_ref())) } else { None },
-                submit: submit.as_ref().map(|(f, b)| (f.as_str(), b.as_ref())),
-                ..Recheck::default()
-            };
+            let recheck = Recheck { key: Some((tab.as_str(), reference, &kp, &act)), ..Recheck::default() };
             let _g = self.gated(&s, who, &call, block, approval, &recheck).await?;
             self.not_paused(&s)?;
             s.ctx.note_send();
             if let Some(r) = reference {
                 s.web.focus(r).await.map_err(|e| self.fail(&s, e))?;
+                // The key goes to whatever has the focus now: the page may have moved it on.
+                let now = self.key_activation(&s, &tab, None, &kp).await?;
+                Self::same_activation(&s, &act, &now)?;
             }
             let out = s.web.key(&tab, &kp).await.map_err(|e| self.fail(&s, e))?;
             let (role, ename) = target.as_ref().map(|e| (e.role.clone(), e.name.clone())).unwrap_or_default();
-            record(&self.audit, &s.ctx, "web_key", json!({"origin": origin, "key": name_of_key, "role": role, "name": ename}));
-            let mut v = json!({"pressed": key});
+            record(&self.audit, &s.ctx, "web_key", with_also(with_destination(json!({"key": name_of_key, "role": role, "name": ename}), &to), &act));
+            let mut v = with_also(json!({"pressed": key}), &act);
             if let Some(el) = &target {
                 v["to"] = element_json(el);
             }
@@ -2433,7 +2507,11 @@ impl WebManager {
             self.not_paused(&s)?;
             let tab = s.current_tab();
             let d = s.web.dialog(&tab).ok_or_else(|| self.fail(&s, WebError::NoDialog))?;
-            let origin = s.origin_of_tab(&tab);
+            // The document that opened the dialog may be a frame of another site.
+            let of_page = s.origin_of_tab(&tab);
+            let origin = origin_of(&d.url).unwrap_or_else(|| of_page.clone());
+            let to: Destination = (origin.clone(), (origin != of_page).then_some(of_page), false);
+            let page = shown_place(&origin_and_path(&s.page(&tab).0), &to);
             let text = if d.kind == "prompt" && accept { text } else { None };
             let mut block = None;
             if accept {
@@ -2453,8 +2531,8 @@ impl WebManager {
                 tool: "dialog",
                 field: "prompt_text",
                 text: text.unwrap_or_default(),
-                exact: exact("dialog", &origin, None, &format!("{}\n{}\n{answer}\n{}", d.kind, d.message, text.unwrap_or_default())),
-                display: format!("{answer} the {} dialog {} on {}", d.kind, serde_json::to_string(&d.message).unwrap_or_default(), origin_and_path(&s.page(&tab).0)),
+                exact: exact("dialog", &bound_origin(&to), None, &format!("{}\n{}\n{answer}\n{}", d.kind, d.message, text.unwrap_or_default())),
+                display: format!("{answer} the {} dialog {} on {page}", d.kind, serde_json::to_string(&d.message).unwrap_or_default()),
                 picture: None,
                 action: UnmeasuredAction::AnswerWebDialog,
                 label: d.message.clone(),
@@ -3123,6 +3201,9 @@ pub use person::{PersonInfo, PersonOpen, PersonOpened};
 mod gate_tests;
 
 #[cfg(test)]
+mod page_tests;
+
+#[cfg(test)]
 mod secret_tests;
 
 #[cfg(test)]
@@ -3131,8 +3212,8 @@ mod tests {
 
     #[test]
     fn a_covered_or_hidden_element_gets_next_steps() {
-        // The details are the library's own words (partnerit-web's page.rs); a change there must change them here.
-        let page = include_str!("../../web/src/page.rs");
+        // The details are the library's own words (partnerit-web); a change there must change them here.
+        let page = include_str!("../../web/src/activation.rs");
         assert!(page.contains(&format!("{COVERED:?}")) && page.contains(&format!("{NOT_DISPLAYED:?}")));
         for d in [COVERED, NOT_DISPLAYED] {
             let next = wrong_element_next(d).unwrap();

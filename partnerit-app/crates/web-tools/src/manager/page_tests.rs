@@ -1,0 +1,291 @@
+//! What the gate asks about and what the tools show, on pages of the test's own HTTP server in a real browser (job-6gq4).
+//! Every page writes what reached it into `<p id=log>` ("log: …"). Skips without a Chromium-family browser, as
+//! `tests/web_tools.rs`.
+
+use super::*;
+use partnerit_approvals::{Config, Panel};
+use partnerit_audit::{SystemClock, WriterConfig};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+/// The pages by path; `{port}` in a page is the server's port.
+pub(super) type Pages = &'static [(&'static str, &'static str)];
+
+pub(super) const LOG: &str = "<p id=log>log:</p><script>function log(w){document.getElementById('log').textContent+=' '+w}\
+document.addEventListener('click',e=>{const t=e.composedPath()[0].closest?.('[id]');log('click:'+(t?t.id:'?'))},true);\
+document.addEventListener('submit',e=>{e.preventDefault();log('submit:'+(e.submitter?e.submitter.id:'none'))})</script>";
+
+/// Serves the pages on 127.0.0.1; a path that ends in `.xhtml` as XHTML. Its port.
+pub(super) async fn serve(pages: Pages) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let path = String::from_utf8_lossy(&req).split(' ').nth(1).unwrap_or_default().split('?').next().unwrap_or_default().to_string();
+                let body = pages.iter().find(|p| p.0 == path).map(|p| p.1.replace("{port}", &port.to_string()).replace("{log}", LOG));
+                let status = if body.is_some() { "200 OK" } else { "404 Not Found" };
+                let kind = if path.ends_with(".xhtml") { "application/xhtml+xml" } else { "text/html" };
+                let body = body.unwrap_or_default();
+                let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(head.as_bytes()).await;
+                let _ = s.write_all(body.as_bytes()).await;
+            });
+        }
+    });
+    port
+}
+
+pub(super) struct Fx {
+    pub dir: tempfile::TempDir,
+    pub m: Arc<WebManager>,
+    pub panel: Panel,
+    pub who: ConversationId,
+    pub s: Arc<Session>,
+    pub port: u16,
+}
+
+pub(super) async fn fx(pages: Pages, path: &str) -> Option<Fx> {
+    if let Err(e) = partnerit_web::find_browser(None) {
+        eprintln!("SKIPPED: no Chromium-family browser: {e}");
+        return None;
+    }
+    let port = serve(pages).await;
+    let dir = tempfile::tempdir().unwrap();
+    let audit = Arc::new(Writer::open(dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
+    let (approvals, panel) = Approvals::new(audit.clone(), Config::new(Arc::new(partnerit_secrets::AuditRedactor), Some("user-test".into())));
+    let m = WebManager::new(audit, Arc::new(gate_tests::Allow), WebSettings::new(dir.path().join("runtime"), dir.path().join("known-web-certificates")));
+    m.set_approvals(approvals);
+    let who = ConversationId::external("conversation-6gq4-web").unwrap();
+    m.open(&who, &format!("http://127.0.0.1:{port}{path}"), "look at the page", None).await.unwrap_or_else(|f| panic!("open: {} {}", f.kind, f.message));
+    let s = m.resolve(&who, None).unwrap();
+    Some(Fx { dir, m, panel, who, s, port })
+}
+
+/// The reference of the first line of a snapshot that starts with `- <head>`.
+pub(super) fn find(snap: &str, head: &str) -> Option<String> {
+    let line = snap.lines().map(str::trim_start).find(|l| l.starts_with(&format!("- {head}")))?;
+    Some(line.rsplit_once("[ref=")?.1.split(']').next()?.to_string())
+}
+
+impl Fx {
+    pub async fn go(&self, path: &str) {
+        self.m.navigate(&self.who, None, &format!("http://127.0.0.1:{}{path}", self.port)).await.unwrap_or_else(|f| panic!("navigate: {} {}", f.kind, f.message));
+    }
+
+    pub async fn snapshot(&self) -> String {
+        let v = self.m.snapshot(&self.who, None).await.unwrap_or_else(|f| panic!("snapshot: {} {}", f.kind, f.message));
+        v["text"].as_str().unwrap().to_string()
+    }
+
+    /// The element's reference; waits for it (a frame loads after its page).
+    pub async fn reference(&self, head: &str) -> String {
+        let mut snap = String::new();
+        for _ in 0..50 {
+            snap = self.snapshot().await;
+            if let Some(r) = find(&snap, head) {
+                return r;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("no {head:?} in\n{snap}")
+    }
+
+    /// What the page recorded.
+    pub async fn logged(&self) -> String {
+        let snap = self.snapshot().await;
+        snap.lines().find_map(|l| l.split_once("log:").map(|(_, r)| r.split('"').next().unwrap_or_default().trim().to_string())).unwrap_or_else(|| panic!("no log line in\n{snap}"))
+    }
+
+    /// The text the approval panel shows for the call that was just held.
+    pub fn held(&self, r: Result<Value, Fail>) -> String {
+        let f = match r {
+            Ok(v) => panic!("not held: {v}"),
+            Err(f) => f,
+        };
+        assert_eq!(f.kind, "held_for_approval", "{}", f.message);
+        let id = f.data["approval"].as_str().or_else(|| f.data["id"].as_str()).unwrap_or_else(|| panic!("no approval id: {}", f.data)).to_string();
+        self.panel.pending().into_iter().find(|p| p.id.as_str() == id).map(|p| p.command).unwrap_or_else(|| panic!("{id} is not pending"))
+    }
+
+    pub fn audit(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.dir.path().join("audit.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    /// Gives an element the focus the way a script of the page would.
+    pub async fn focus(&self, reference: &str) {
+        self.s.web.focus(reference).await.unwrap();
+    }
+}
+
+fn refused(r: Result<Value, Fail>, kind: &str) -> String {
+    match r {
+        Ok(v) => panic!("done: {v}"),
+        Err(f) => {
+            assert_eq!(f.kind, kind, "{}", f.message);
+            f.message
+        }
+    }
+}
+
+const KEYS: Pages = &[
+    ("/", "<!doctype html><title>Keys</title><form><label>User <input id=user></label><label>Keep <input type=checkbox id=keep></label><label>One <input type=radio id=one></label>\
+        <label>Size <input type=range id=size></label><input type=image id=del alt=Delete src=x></form>\
+        <form><label>Kind <select id=kind size=2><option>a<option>b</select></label><button type=odd id=rem>Remove host</button></form>\
+        <form><label>Name <input id=name></label><button id=save>Save</button></form>\
+        <div role=listbox tabindex=0 aria-label=Actions aria-activedescendant=o2 id=list><div role=option id=o1>Open</div><div role=option id=o2>Delete</div></div>{log}"),
+    ("/broken", "<!doctype html><title>Broken</title><form><label>User <input id=user></label><button id=del>Delete</button></form>{log}\
+        <script>const f=document.forms[0];Object.defineProperty(f,'elements',{get(){throw 1}});Object.defineProperty(document.getElementById('user'),'form',{value:null});\
+        Object.defineProperty(document,'activeElement',{get(){return document.body}})</script>"),
+];
+
+/// Enter clicks the default button of a form from every kind of field, in every spelling of the key and with Shift, and it
+/// acts on the active option of a list. The gate asks about that button.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn enter_is_judged_by_the_button_it_clicks() {
+    let Some(fx) = fx(KEYS, "/").await else { return };
+    for (field, key) in [
+        ("textbox \"User\"", "Enter"), ("textbox \"User\"", "Shift+Enter"), ("textbox \"User\"", "\r"), ("textbox \"User\"", "NumpadEnter"),
+        ("checkbox \"Keep\"", "Enter"), ("radio \"One\"", "Enter"), ("slider \"Size\"", "Enter"), ("listbox \"Kind\"", "Enter"), ("listbox \"Actions\"", "Enter"),
+    ] {
+        let r = fx.reference(field).await;
+        let shown = fx.held(fx.m.key(&fx.who, None, key, Some(&r), None).await);
+        assert!(shown.contains("Delete") || shown.contains("Remove host"), "{field} {key:?}: {shown}");
+        // The same without a reference, on the focused element.
+        fx.focus(&r).await;
+        fx.held(fx.m.key(&fx.who, None, key, None, None).await);
+    }
+    assert_eq!(fx.logged().await, "", "nothing reached the page");
+    // A harmless default button is pressed, and the record names it.
+    let r = fx.reference("textbox \"Name\"").await;
+    fx.m.key(&fx.who, None, "Shift+Enter", Some(&r), None).await.unwrap();
+    assert_eq!(fx.logged().await, "click:save submit:save");
+    let rec = fx.audit().into_iter().rfind(|r| r.to_string().contains("\"web_key\"")).unwrap();
+    assert!(rec.to_string().contains("Save"), "{rec}");
+    // A character that no key types.
+    assert!(refused(fx.m.key(&fx.who, None, "\u{1}", Some(&r), None).await, "usage").contains("not a key"));
+    fx.m.end_all("test finished").await;
+}
+
+/// The page's own scripts change neither where the focus is nor which button Enter clicks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_page_does_not_say_what_a_key_does() {
+    let Some(fx) = fx(KEYS, "/broken").await else { return };
+    let user = fx.reference("textbox \"User\"").await;
+    assert!(fx.held(fx.m.key(&fx.who, None, "Enter", Some(&user), None).await).contains("Delete"));
+    fx.focus(&user).await;
+    assert!(fx.held(fx.m.key(&fx.who, None, "Enter", None, None).await).contains("Delete"));
+    fx.m.end_all("test finished").await;
+}
+
+const FRAMES: Pages = &[
+    ("/", "<!doctype html><title>Portal</title><iframe id=same src='/inner?a' title=Same width=300 height=60></iframe><iframe id=f title=Cross width=300 height=60></iframe>\
+        <object data='/inner?b' type='text/html' width=300 height=60></object><div id=host></div>{log}\
+        <script>document.getElementById('f').src='http://localhost:{port}/inner?c';const h=document.getElementById('host').attachShadow({mode:'closed'});\
+        h.innerHTML='<button>Delete shadow</button>'</script>"),
+    ("/inner", "<!doctype html><title>Inner</title><script>const n={a:'same',b:'object',c:'cross',d:'left',e:'right'}[location.search.slice(1)];\
+        document.write('<button onclick=\"this.textContent=1\">Delete '+n+'</button>')</script>"),
+    ("/set", "<!doctype html><title>Set</title><frameset cols='50%,50%'><frame src='/inner?d'><frame src='/inner?e'></frameset>"),
+    ("/scaled", "<!doctype html><title>Scaled</title><iframe id=f width=600 height=120 style='transform:scale(.5);transform-origin:0 0'></iframe>\
+        <script>document.getElementById('f').src='http://localhost:{port}/inner?c'</script>"),
+    ("/over", "<!doctype html><title>Over</title><body style='margin:0'><iframe id=f width=600 height=120></iframe><div style='position:absolute;top:0;left:0;width:600px;height:120px;background:#eee'>banner</div>\
+        <script>document.getElementById('f').src='http://localhost:{port}/plain'</script>"),
+    ("/plain", "<!doctype html><button>Refresh</button>{log}"),
+];
+
+/// A key on the focused element is judged by it wherever it is: a frame of the same process, a cross-process frame, an
+/// `<object>`, a `<frame>`, a closed shadow root. The approval names the frame's own origin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_is_judged_by_the_focused_element_in_every_frame() {
+    let Some(fx) = fx(FRAMES, "/").await else { return };
+    for name in ["same", "cross", "object", "shadow"] {
+        let r = fx.reference(&format!("button \"Delete {name}\"")).await;
+        fx.focus(&r).await;
+        for key in ["Enter", "Space"] {
+            let shown = fx.held(fx.m.key(&fx.who, None, key, None, None).await);
+            assert!(shown.contains(&format!("Delete {name}")), "{shown}");
+            assert_eq!(shown.contains(&format!("inside a frame of http://localhost:{}", fx.port)), name == "cross", "{shown}");
+        }
+        let shown = fx.held(fx.m.click(&fx.who, None, &r, None).await);
+        assert_eq!(shown.contains(&format!("http://localhost:{}", fx.port)), name == "cross", "{shown}");
+    }
+    fx.go("/set").await;
+    for name in ["left", "right"] {
+        let r = fx.reference(&format!("button \"Delete {name}\"")).await;
+        fx.focus(&r).await;
+        assert!(fx.held(fx.m.key(&fx.who, None, "Enter", None, None).await).contains(&format!("Delete {name}")));
+    }
+    fx.m.end_all("test finished").await;
+}
+
+/// In a cross-process frame a click is refused when the parent page covers the frame or shows it scaled: it would land
+/// elsewhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_click_in_a_frame_lands_on_its_element_or_is_refused() {
+    let Some(fx) = fx(FRAMES, "/over").await else { return };
+    let r = fx.reference("button \"Refresh\"").await;
+    assert!(refused(fx.m.click(&fx.who, None, &r, None).await, "wrong_element").contains(COVERED));
+    fx.go("/scaled").await;
+    let r = fx.reference("button \"Delete cross\"").await;
+    refused(fx.m.click(&fx.who, None, &r, None).await, "undetermined");
+    fx.m.end_all("test finished").await;
+}
+
+const CLICKS: Pages = &[
+    ("/", "<!doctype html><title>Clicks</title><style>div,label,a{display:block;margin:4px}</style>\
+        <div role=group aria-label=Card style='width:200px;height:40px'><button id=del style='width:200px;height:40px'>Delete</button></div>\
+        <my-row role=group aria-label=Row><i id=slotted style='display:inline-block;width:150px'>Remove host</i></my-row>\
+        <label id=l for=rm><u role=note aria-label=Word style='display:inline-block;width:100px'>Disk</u></label><button id=rm aria-label='Delete disk'>x</button>\
+        <a href='#x' id=link aria-label='Delete all'><span role=note aria-label=Note style='display:inline-block;width:100px'>all</span></a>\
+        <div role=group aria-label=Quiet style='width:300px'><span aria-hidden=true><button id=hid style='width:300px'>Delete quietly</button></span></div>\
+        <button id=under style='position:absolute;left:400px;top:10px;width:120px;height:30px'>Delete below</button>\
+        <button id=none style='position:absolute;left:400px;top:10px;width:120px;height:30px;pointer-events:none'>Refresh</button>\
+        <button id=ok><span role=img aria-label=Icon>ok</span></button><label id=lc for=c><b style='display:inline-block;width:80px'>Monitor</b></label><input type=checkbox id=c>{log}\
+        <script>customElements.define('my-row',class extends HTMLElement{connectedCallback(){this.attachShadow({mode:'closed'}).innerHTML='<button style=\"width:200px\"><slot></slot></button>'}})</script>"),
+    ("/x.xhtml", "<html xmlns='http://www.w3.org/1999/xhtml'><head><title>XHTML</title></head><body><form><label>User <input id='user'/></label><label>Key <input type='password' id='pw' value='FAKE-xhtml-password'/></label>\
+        <button id='del'>Delete</button></form></body></html>"),
+];
+
+/// A click is judged by what lies under its point: a control inside the element (also through a closed shadow root, a label
+/// or `aria-hidden`), the link around it, and the element below one that takes no pointer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_click_is_judged_by_what_it_hits() {
+    let Some(fx) = fx(CLICKS, "/").await else { return };
+    for (target, hits) in [("group \"Card\"", "Delete"), ("group \"Row\"", "Remove host"), ("note \"Word\"", "Delete disk"), ("note \"Note\"", "Delete all"), ("group \"Quiet\"", "Delete quietly")] {
+        let r = fx.reference(target).await;
+        let shown = fx.held(fx.m.click(&fx.who, None, &r, None).await);
+        assert!(shown.contains("acts on") && shown.contains(hits), "{target}: {shown}");
+    }
+    let refresh = fx.reference("button \"Refresh\"").await;
+    refused(fx.m.click(&fx.who, None, &refresh, None).await, "wrong_element");
+    assert_eq!(fx.logged().await, "", "nothing reached the page");
+    // What is harmless goes through, also on an icon inside a button.
+    let icon = fx.reference("image \"Icon\"").await;
+    let v = fx.m.click(&fx.who, None, &icon, None).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+    assert_eq!(v["activates"][0]["role"], "button", "{v}");
+    let c = fx.reference("checkbox \"Monitor\"").await;
+    fx.m.click(&fx.who, None, &c, None).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+    assert_eq!(fx.logged().await, "click:ok click:c");
+    fx.m.end_all("test finished").await;
+}
+
+/// An XHTML document names its elements in lower case: its fields and buttons are the same ones.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_xhtml_page_is_judged_like_an_html_one() {
+    let Some(fx) = fx(CLICKS, "/x.xhtml").await else { return };
+    let snap = fx.snapshot().await;
+    assert!(!snap.contains("FAKE-xhtml-password"), "{snap}");
+    let pw = find(&snap, "textbox \"Key\" password").unwrap_or_else(|| panic!("{snap}"));
+    refused(fx.m.type_text(&fx.who, None, &pw, "x", false, None).await, "refused_field");
+    let user = find(&snap, "textbox \"User\"").unwrap();
+    assert!(fx.held(fx.m.key(&fx.who, None, "Enter", Some(&user), None).await).contains("Delete"));
+    fx.m.end_all("test finished").await;
+}

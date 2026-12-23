@@ -43,6 +43,10 @@ pub enum WebError {
     NoDialog,
     /// The element is not of the kind the call needs (for example not a `<select>`).
     WrongElement(String),
+    /// It cannot be told what an input would activate, or which element would get it: the input was not sent.
+    Undetermined(String),
+    /// The input would now activate something else than what it was checked for: it was not sent.
+    Changed(String),
     /// The `<select>` has no such option.
     NoSuchOption(String),
     /// The `<select>` does not show the chosen option after the input that should have chosen it (the labels
@@ -95,6 +99,8 @@ impl WebError {
             WebError::DialogOpen => "dialog_open",
             WebError::NoDialog => "no_dialog",
             WebError::WrongElement(_) => "wrong_element",
+            WebError::Undetermined(_) => "undetermined",
+            WebError::Changed(_) => "element_changed",
             WebError::NoSuchOption(_) => "no_such_option",
             WebError::NotSelected(_) => "not_selected",
             WebError::NoSuchQuestion(_) => "no_such_question",
@@ -125,6 +131,8 @@ impl fmt::Display for WebError {
             WebError::DialogOpen => write!(f, "a script dialog is open on the page and must be answered first"),
             WebError::NoDialog => write!(f, "no script dialog is open"),
             WebError::WrongElement(d) => write!(f, "wrong element: {d}"),
+            WebError::Undetermined(d) => write!(f, "it cannot be told what this input would act on: {d}"),
+            WebError::Changed(d) => write!(f, "the page changed after the input was checked: {d}"),
             WebError::NoSuchOption(o) => write!(f, "no option {o:?}"),
             WebError::NotSelected(d) => write!(f, "the choice did not take effect: {d}"),
             WebError::NoSuchQuestion(id) => write!(f, "no open question {id}"),
