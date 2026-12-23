@@ -303,7 +303,7 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<SshManager>) -> Result<(), 
     reg(
         "tmux_ssh_su",
         Reach::Session,
-        "Switch the session to another account with `su - <account>` (root by default). The user types the password in the application's password window; you never see it and must never ask for it. Give the purpose: the user sees it in the window.",
+        "Switch the session to another account with `su - <account>` (root by default). The user types the password in the application's password window; you never see it and must never ask for it. Give the purpose: the user sees it in the window. The system's own su is started, whatever the shell calls `su`; `su_not_trusted` means that it could not be made sure of, and nothing was asked.",
         schema(
             json!({
                 "account": {"type": "string", "description": "default root"},

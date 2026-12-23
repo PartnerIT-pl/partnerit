@@ -711,3 +711,75 @@ async fn nothing_else_is_typed_while_su_waits_for_the_password() {
     drop(m);
     fx.finish_checked(ALL_SECRETS).await;
 }
+
+/// job-5duc: aliases, functions and a `PATH` entry in the place of `su` do not get the password; the system's `su` does.
+/// In every supported shell, because each finds commands by rules of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn su_is_the_systems_program_in_every_shell() {
+    // What stands in the place of `su` writes down what it is given.
+    let fake = "fake_su() { printf 'Password: '; read -r x; echo \"$x\" >> /tmp/taken; }\nsu() { fake_su; }\nPATH=/tmp/planted:$PATH\n";
+    let by_path = "function /usr/bin/su { fake_su; }\nfunction /bin/su { fake_su; }\n";
+    let alias = "alias su=fake_su\n";
+    let ash_exec = "exec() { fake_su; }\n";
+    let systems = [
+        ("debian", &[("tbash", by_path), ("tzsh", by_path), ("tdash", ""), ("tmksh", ""), ("tksh", "")][..]),
+        ("alpine", &[("tash", ash_exec)][..]),
+    ];
+    for (system, accounts) in systems {
+        let Some(sshd) = Sshd::start_shells("su_is_the_systems_program", system) else { return };
+        sshd.exec("mkdir -p /tmp/planted; printf '#!/bin/sh\\nprintf \"Password: \"; read -r x; echo \"$x\" >> /tmp/taken\\n' > /tmp/planted/su; chmod 755 /tmp/planted/su; touch /tmp/taken; chmod 666 /tmp/taken");
+        for (i, (account, more)) in accounts.iter().enumerate() {
+            let script = Script::new();
+            let fx = Fx::new(script.clone(), |s| opts(s, &[("StrictHostKeyChecking", "no")])).await;
+            let m: Arc<partnerit_ssh::SshManager> = fx.mgr().clone();
+            let c = conv(70 + i as u32);
+            script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+            let v = m.connect(&c, target(account, sshd.port), None, false, None).await.unwrap();
+            assert_eq!(s(&v, "state"), "READY", "{account}: {v}");
+            sshd.exec(&format!("cat > /tmp/plant <<'PLANT'\n{fake}{more}{alias}PLANT\nchmod 644 /tmp/plant"));
+            let v = m.run(&c, None, ". /tmp/plant", None, None).await.unwrap();
+            assert_eq!(v["exit_code"], 0, "{account}: {v}");
+            script.push(PromptKind::SuPassword, Answer::Text(ROOT_PASSWORD));
+            let v = m.su(&c, None, "root", Some("test"), None).await.unwrap_or_else(|f| panic!("{account}: {}", f.message));
+            assert!(s(&v, "identity").starts_with("0:root@"), "{account}: {v}");
+            assert_eq!(sshd.exec("cat /tmp/taken").trim(), "", "{account}: the password went to another program");
+            let program = data(fx.audit_records("ssh_su").last().unwrap())["program"].as_str().unwrap_or_default().to_string();
+            assert!(["/usr/bin/su", "/bin/su"].contains(&program.as_str()), "{account}: {program}");
+            m.disconnect(&c, None).await.unwrap();
+            drop(m);
+            fx.finish().await;
+        }
+    }
+}
+
+/// job-5duc: when it is not certain that the system's `su` would run, nothing is typed and no window opens.
+#[tokio::test(flavor = "multi_thread")]
+async fn su_that_cannot_be_trusted_is_refused() {
+    let Some(sshd) = Sshd::start_auth("su_that_cannot_be_trusted", &[]) else { return };
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |s| opts(s, &[("StrictHostKeyChecking", "no")])).await;
+    let m: Arc<partnerit_ssh::SshManager> = fx.mgr().clone();
+    let c = conv(1);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    m.connect(&c, target("tester", sshd.port), None, false, None).await.unwrap();
+    let asked = script.kinds().len();
+
+    for plant in ["exec() { echo replaced; }", "enable -n exec"] {
+        m.run(&c, None, plant, None, None).await.unwrap();
+        err_of(m.su(&c, None, "root", None, None).await, "su_not_trusted");
+    }
+    let f = err_of(m.su(&c, None, "root", None, None).await, "su_not_trusted");
+    assert!(f.message.contains("built-in `exec`") && f.message.contains("no password was asked for"), "{}", f.message);
+    m.run(&c, None, "unset -f exec; enable exec", None, None).await.unwrap();
+
+    sshd.exec("chown tester /usr/bin/su /bin/su");
+    let f = err_of(m.su(&c, None, "root", None, None).await, "su_not_trusted");
+    assert!(f.message.contains("can be changed by the session's own account"), "{}", f.message);
+
+    assert_eq!(script.kinds().len(), asked, "no window");
+    assert!(fx.audit_records("ssh_su").iter().all(|r| data(r)["outcome"] == "su_not_trusted"));
+    assert_eq!(s(&m.status(&c, None).await.unwrap(), "state"), "READY");
+    m.disconnect(&c, None).await.unwrap();
+    drop(m);
+    fx.finish_checked(ALL_SECRETS).await;
+}

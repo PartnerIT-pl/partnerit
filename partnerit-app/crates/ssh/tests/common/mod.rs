@@ -88,6 +88,18 @@ impl Sshd {
         Self::start_image(test, AUTH_IMAGE, "tests/sshd-auth", AUTH_HOSTNAME, None, env, &[])
     }
 
+    /// A container of the shell matrix (`tests/sshd-shells`), `system` = `debian` or `alpine`: one account per login shell.
+    pub fn start_shells(test: &str, system: &str) -> Option<Sshd> {
+        let image = format!("partnerit-test-shells-{system}:local");
+        if docker(&["image", "inspect", &image]).is_ok_and(|o| !o.status.success()) {
+            let dir = app_dir().join("tests/sshd-shells");
+            let file = dir.join(format!("Dockerfile.{system}"));
+            let o = docker(&["build", "-q", "-t", &image, "-f", file.to_str().unwrap(), dir.to_str().unwrap()]).unwrap();
+            assert!(o.status.success(), "docker build: {}", String::from_utf8_lossy(&o.stderr));
+        }
+        Self::start_image(test, &image, "tests/sshd-shells", "partnerit-shells-test", None, &[], &[])
+    }
+
     fn start_image(test: &str, image: &str, context: &str, hostname: &str, host_port: Option<u16>, env: &[(&str, &str)], command: &[&str]) -> Option<Sshd> {
         if docker(&["version", "--format", "{{.Server.Version}}"]).map(|o| !o.status.success()).unwrap_or(true) {
             eprintln!("SKIPPED {test}: docker is not available");

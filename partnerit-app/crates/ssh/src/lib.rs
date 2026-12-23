@@ -21,6 +21,7 @@ mod evidence;
 pub mod guard;
 pub mod manager;
 pub mod shield;
+mod su;
 pub mod tools;
 
 pub use askpass::{AskpassConfig, AskpassService, PromptAnswer, PromptKind, PromptRequest, PromptResponder, Secret};

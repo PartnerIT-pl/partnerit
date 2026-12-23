@@ -2548,7 +2548,8 @@ impl SshManager {
     /// before typing. History of the new shell is silenced.
     ///
     /// Differences: the password is typed by the application into the terminal (the original pasted it through a
-    /// one-time tmux buffer); the question goes through the same prompt interface as `ssh`'s questions
+    /// one-time tmux buffer); the program is a checked, fixed path instead of whatever the shell calls `su`
+    /// ([`crate::su`], job-5duc); the question goes through the same prompt interface as `ssh`'s questions
     /// ([`PromptKind::SuPassword`]) instead of a separate askpass program; a local session does not exist here.
     pub async fn su(&self, who: &ConversationId, name: Option<&str>, account: &str, purpose: Option<&str>, wait: Option<Duration>) -> Result<Value, Fail> {
         if !Regex::new(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$").unwrap().is_match(account) {
@@ -2595,12 +2596,13 @@ impl SshManager {
         // still write to the terminal or end `su`; `asked` below notices a prompt that was replaced, not one that a
         // program with the account's rights imitates from the start.
         let _hold = s.term.hold_input();
-        // Who and where, from the remote shell itself.
+        // Who and where, from the remote shell itself, and which `su` it has (job-5duc). Part of this operation, so no
+        // other call changes the shell between the answer and the line typed below.
         s.ctx.set_internal(true);
-        let id = s.term.run(":", RunOptions::default()).await;
+        let probe = s.term.run(&crate::su::probe(), RunOptions::default()).await;
         s.ctx.set_internal(false);
-        let id = match id {
-            Ok(o) => o.identity,
+        let (id, shell, probed) = match probe {
+            Ok(o) => (o.identity, o.shell, o.output),
             Err(e) => return Err(self.term_fail(&s, e).await),
         };
         s.note_identity(&id);
@@ -2619,8 +2621,24 @@ impl SshManager {
         if p.state != PaneState::Free {
             return Err(self.term_error(&s, TermError::NotReady { report: p }));
         }
+        let program = crate::su::choose(&probed, id.starts_with("0:"));
         let su_record = |outcome: &str| {
-            record(&self.audit, &s.ctx, "ssh_su", json!({"account": account, "host": host, "purpose": purpose, "outcome": outcome}));
+            record(&self.audit, &s.ctx, "ssh_su", json!({"account": account, "host": host, "purpose": purpose, "program": program.as_ref().ok(), "outcome": outcome}));
+        };
+        let program = match &program {
+            Ok(p) => *p,
+            Err(why) => {
+                su_record("su_not_trusted");
+                return Err(Fail::new(
+                    code::BLOCKED,
+                    "su_not_trusted",
+                    format!(
+                        "REFUSED: su was not started and no password was asked for: {} Tell the user. A new connection with tmux_ssh_connect, directly as {account} or from a clean login, avoids this session's shell.",
+                        why.message()
+                    ),
+                )
+                .with("session", json!(s.name())));
+            }
         };
         su_record("started");
         let send = |b: &[u8]| ex.send(b).map_err(|e| Fail::new(code::NO_TERMINAL, "session_ended", format!("The terminal ended while the password was being typed ({e}); the password was not delivered. Connect again.")));
@@ -2629,7 +2647,7 @@ impl SshManager {
         // `su` types without a `Sent` event: counted here (it changes the session's account and directory).
         s.ctx.note_send();
         send(b"\x15")?;
-        send(format!("su - {account}\r").as_bytes())?;
+        send(format!("{}\r", crate::su::line(&shell, program, account)).as_bytes())?;
 
         // The line judged below is `prompt_line`, not the original's last line of the pane: on a shell with a right-hand
         // prompt (zsh `RPROMPT`) the last line never ends like a prompt, and every wait here would run to its limit
@@ -2645,7 +2663,7 @@ impl SshManager {
                 let started = Instant::now();
                 while started.elapsed() < SU_PROMPT_BACK {
                     let last = s.term.with_model(|m| m.prompt_line());
-                    if patterns.is_prompt(&last) && !su_prompt(&last) && !last.trim_end().ends_with(&format!("su - {account}")) {
+                    if patterns.is_prompt(&last) && !su_prompt(&last) && !crate::su::is_line(&last, account) {
                         return;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -2660,7 +2678,7 @@ impl SshManager {
             if su_prompt(&last) {
                 break;
             }
-            if fail || (started.elapsed() > Duration::from_secs(1) && self.prompt_patterns.is_prompt(&last) && !last.trim_end().ends_with(&format!("su - {account}"))) {
+            if fail || (started.elapsed() > Duration::from_secs(1) && self.prompt_patterns.is_prompt(&last) && !crate::su::is_line(&last, account)) {
                 back_at_prompt("su's refusal").await;
                 su_record("no_password_prompt");
                 drop(ex);
