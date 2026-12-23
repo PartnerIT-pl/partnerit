@@ -245,7 +245,7 @@ part. The guards prevent mistakes; they are not a security boundary (see [Protec
 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-systems-dark.png">
-    <img alt="The Systems view: at the left the field Find and the systems Billing, Platform and Shop with their hosts, clusters and cloud accounts. Shop is shown: its prefix and its system group retail, its hosts, each with its address and Connect, and its clusters and cloud accounts, prod-eu with the namespaces shop and checkout, marked Production and working, and shop-aws with the region eu-west-1, whose login has expired; then the first of its 8 open issues, with Show in Issues and New issue" src="branding/screenshot-systems-light.png" width="720">
+    <img alt="The Systems view: at the left the field Find and the systems Billing, Platform and Shop with their hosts, clusters and cloud accounts. Shop is shown: its prefix and its two system groups, retail and eu-west, its hosts, each with its address and Connect, and its clusters and cloud accounts, prod-eu with the namespaces shop and checkout, marked Production and working, shop-aws with the region eu-west-1 and the Azure subscription Shop production with two resource groups and the tag env=prod, whose logins have expired; then the first of its 8 open issues, with Show in Issues and New issue" src="branding/screenshot-systems-light.png" width="720">
   </picture>
 
 - **A server for the team (optional).** Sign-in with password and TOTP, roles (`admin`, `manager`, `operator`), and
