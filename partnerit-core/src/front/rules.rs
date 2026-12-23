@@ -73,6 +73,13 @@ pub fn pipe_sddl(owner: &str) -> String {
     format!("O:{owner}D:P(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12018b;;;AU)")
 }
 
+/// The folders `PartnerIT` and `PartnerIT\\core` under `%ProgramData%`, where the system's configuration file is
+/// ([`crate::system_file`]): owned by Administrators, full for them and SYSTEM, readable by every account, nothing
+/// inherited from `%ProgramData%` (which lets every account add files).
+pub fn shared_dir_sddl() -> String {
+    "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)".to_string()
+}
+
 /// The front's log directory under `%ProgramData%`: SYSTEM and Administrators full, the front's account modify (it
 /// writes its log there), nobody else.
 pub fn log_dir_sddl(front: &str) -> String {

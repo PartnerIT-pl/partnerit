@@ -143,8 +143,10 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
   settings             Each setting is given, strongest first, by its flag, its PARTNERIT_CORE_* variable (read only
                        by a serve started directly: a core started on demand has the account's own environment
                        without them), the user's file %APPDATA%\\PartnerIT\\core\\core.toml and the system file
-                       %ProgramData%\\PartnerIT\\core\\core.toml. lock = true in the system file makes every setting
-                       it sets binding. Both files are TOML with the settings' names as keys (--user-config <file> and
+                       %ProgramData%\\PartnerIT\\core\\core.toml, which is ignored with a warning unless only
+                       SYSTEM and Administrators own and can write it and its folders. lock = true in the system
+                       file makes every setting it sets binding. Both files are TOML with the settings'
+                       names as keys (--user-config <file> and
                        --system-config <file> name other files, for tests); a file that cannot be read or understood
                        stops the core.
     --wss, --no-wss    Accept links handed over by the front listener (default: off, never on by default;
@@ -611,7 +613,14 @@ fn config_main() -> i32 {
         let config = effective(&args, !on_demand).map_err(|e| format!("the configuration is not valid: {e}"))?;
         for (name, file) in [("user file", args.files.user.as_deref()), ("system file", Some(args.files.system.as_path()))] {
             match file {
-                Some(f) => eprintln!("{name}: {} ({})", f.display(), if f.is_file() { "read" } else { "not there" }),
+                Some(f) => {
+                    let state = match f.is_file() {
+                        false => "not there",
+                        true if name == "system file" && config.ignored().is_some() => "ignored, see the warning below",
+                        true => "read",
+                    };
+                    eprintln!("{name}: {} ({state})", f.display());
+                }
                 None => eprintln!("{name}: none"),
             }
         }
@@ -703,6 +712,9 @@ fn serve_main() -> i32 {
         for key in ["KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"] {
             std::env::remove_var(key);
         }
+    }
+    if let Some(warning) = config.ignored() {
+        log(warning);
     }
     for (key, source) in config.overridden() {
         log(&format!("{} from the {source} is ignored: the system file locks it", key.name()));

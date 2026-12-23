@@ -44,6 +44,8 @@ mod rdp;
 pub mod requests;
 #[cfg(unix)]
 pub mod search_path;
+#[cfg(any(windows, test))]
+pub mod system_file;
 #[cfg(feature = "test-driver")]
 pub mod test_driver;
 pub mod window_session;

@@ -127,6 +127,22 @@ started with a cleared environment, so it is configured by the two files alone a
 `serve` has read its settings it removes the `PARTNERIT_CORE_*` variables from its own environment, so no program it starts
 inherits them. A file that cannot be read or understood stops the core with a message that names the file.
 
+The system file binds every account's core, so only an administrator may have written it. On Unix a system file that is
+not root's, or that others can write, stops the core. On Windows the files are `%APPDATA%\PartnerIT\core\core.toml` and
+`%ProgramData%\PartnerIT\core\core.toml`; the second is used only when SYSTEM, Administrators or TrustedInstaller owns
+it and its two folders and no one else can write them, and only as a real file, not a link. Otherwise it is ignored, with
+a warning in the core's log and in `config show`. `partnerit-core front install` makes both folders so; without the
+front, do it in an elevated prompt. For a file that is there already, read its content first, because these commands make
+it count:
+
+```bat
+mkdir "%ProgramData%\PartnerIT\core"
+icacls "%ProgramData%\PartnerIT" /setowner *S-1-5-32-544
+icacls "%ProgramData%\PartnerIT" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX
+icacls "%ProgramData%\PartnerIT\core" /setowner *S-1-5-32-544 /T
+icacls "%ProgramData%\PartnerIT\core" /reset /T
+```
+
 | Key | Variable | Flag | Default |
 |---|---|---|---|
 | `ssh` | `PARTNERIT_CORE_SSH` (`0`/`1`) | `--ssh` / `--no-ssh` | on |

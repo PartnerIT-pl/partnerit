@@ -115,6 +115,7 @@ fn install_parts(scm: &Sc, group_sid: &str, listen: Option<&str>) -> Result<(), 
     let exe = dir.join("partnerit-core.exe");
     let me = std::env::current_exe().map_err(|e| format!("this program's path: {e}"))?;
     std::fs::copy(&me, &exe).map_err(|e| format!("the program could not be copied to {}: {e}", exe.display()))?;
+    make_shared_dirs()?;
     make_log_dir().map_err(|e| format!("{}: {e}", log_dir().display()))?;
 
     let mut command = format!("\"{}\" front service --group {group_sid}", exe.display());
@@ -181,12 +182,19 @@ fn install_parts(scm: &Sc, group_sid: &str, listen: Option<&str>) -> Result<(), 
     Ok(())
 }
 
+/// `%ProgramData%\PartnerIT` and the folder of the system's configuration file in it, the administrators' alone, so an
+/// administrator can put a `core.toml` there and no other account can (`crate::system_file`).
+fn make_shared_dirs() -> Result<(), String> {
+    let shared = known_folder("ProgramData", r"C:\ProgramData").join("PartnerIT");
+    for dir in [shared.clone(), shared.join("core")] {
+        crate::system_file::protect_folder(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    Ok(())
+}
+
 /// The log directory, open to SYSTEM, Administrators and the front's account only.
 fn make_log_dir() -> io::Result<()> {
     let dir = log_dir();
-    if let Some(parent) = dir.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let descriptor = Descriptor::from_sddl(&rules::log_dir_sddl(&rules::front_sid()))?;
     let sa = descriptor.attributes();
     // SAFETY: a NUL-terminated path and security attributes valid for the call.

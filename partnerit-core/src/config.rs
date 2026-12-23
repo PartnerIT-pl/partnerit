@@ -3,7 +3,9 @@
 //! Precedence, strongest first: the command line, the environment (`PARTNERIT_CORE_*`), the user's file
 //! (`~/.config/partnerit-core/core.toml`), the system file (`/etc/partnerit-core/core.toml`), the default. A system
 //! file with `lock = true` makes every setting it sets binding: no other source changes it, and the window shows it as
-//! read-only ([`Effective::locked`]).
+//! read-only ([`Effective::locked`]). The system file counts only when it is an administrator's: on Unix one that is not
+//! root's alone stops the core ([`File::read_owned_by`]), on Windows it is ignored with a warning ([`crate::system_file`],
+//! [`Effective::ignored`]).
 //!
 //! Whose environment counts. Variables are read only by `partnerit-core serve` started directly (by hand, by a unit
 //! file's `Environment=`, by a test). A core started on demand (by the window, `stdio`, the front, the RDP worker) is
@@ -377,8 +379,9 @@ impl Files {
     }
 
     /// Windows: the user's file in `%APPDATA%` and the system's in `%ProgramData%`, both folders as the system names
-    /// them, never the variables. The system file is not checked for its owner: a person who can write it is binding
-    /// only themselves.
+    /// them, never the variables. Any account may create files under `%ProgramData%`, and the system file binds every
+    /// account's core, so it is used only when the administrators alone own and write it and its two folders
+    /// ([`crate::system_file`]).
     #[cfg(windows)]
     pub fn account() -> Files {
         match partnerit_link::start::Account::current() {
@@ -395,6 +398,21 @@ pub struct Effective {
     front: Option<Front>,
     /// The values a lock overrode: what the command line, the environment or the user's file said.
     overridden: Vec<(Key, Source)>,
+    /// The warning about a system file that is there and was not used.
+    ignored: Option<String>,
+}
+
+impl File {
+    /// The system file from the result of its check, with the warning when it was refused.
+    #[cfg(any(windows, test))]
+    fn of_checked(checked: crate::system_file::Checked, path: &Path) -> Result<(File, Option<String>), String> {
+        use crate::system_file::{warning, Checked};
+        Ok(match checked {
+            Checked::Absent => (File::default(), None),
+            Checked::Trusted(text) => (File::parse(&text, path, true)?, None),
+            Checked::Refused(why) => (File::default(), Some(warning(path, &why))),
+        })
+    }
 }
 
 impl Effective {
@@ -417,7 +435,7 @@ impl Effective {
             };
             values.insert(key, entry);
         }
-        let e = Effective { values, front: system.front.clone(), overridden };
+        let e = Effective { values, front: system.front.clone(), overridden, ignored: None };
         if e.text(Key::RefreshToken).is_some() && e.text(Key::Server).is_none() {
             return Err("refresh_token needs a server".into());
         }
@@ -434,14 +452,21 @@ impl Effective {
         // The system file at its own place must be root's and closed to everyone else, or `lock` could be defeated. A file named
         // with `--system-config` is the caller's own choice (the tests' hook) and is not checked.
         #[cfg(unix)]
-        let system = if files.system == Path::new(SYSTEM_FILE) { File::read_owned_by(&files.system, 0)? } else { File::read(&files.system, true)? };
-        #[cfg(not(unix))]
-        let system = File::read(&files.system, true)?;
+        let (system, ignored) = (if files.system == Path::new(SYSTEM_FILE) { File::read_owned_by(&files.system, 0)? } else { File::read(&files.system, true)? }, None);
+        // On Windows it must be the administrators' alone, and so must its folders under `%ProgramData%`, `PartnerIT` and `core`.
+        #[cfg(windows)]
+        let (system, ignored) = if files.system == Files::account().system { File::of_checked(crate::system_file::read(&files.system, 2), &files.system)? } else { (File::read(&files.system, true)?, None) };
         let environment = match var {
             Some(var) => Some(Layer::from_environment(var)?),
             None => None,
         };
-        Effective::resolve(flags, environment.as_ref(), &user, &system)
+        Ok(Effective { ignored, ..Effective::resolve(flags, environment.as_ref(), &user, &system)? })
+    }
+
+    /// The warning about a system file that is there and was not used, because someone else than an administrator could
+    /// have written it (Windows).
+    pub fn ignored(&self) -> Option<&str> {
+        self.ignored.as_deref()
     }
 
     fn flag(&self, key: Key) -> bool {
@@ -540,6 +565,9 @@ impl Effective {
         }
         for (key, source) in &self.overridden {
             out.push_str(&format!("# {} from the {source} is ignored: the system file locks it\n", key.name()));
+        }
+        if let Some(warning) = &self.ignored {
+            out.push_str(&format!("# {warning}\n"));
         }
         out
     }
@@ -743,6 +771,27 @@ mod tests {
             assert!(e.starts_with(&path.display().to_string()) && e.contains("writable"), "{e}");
         }
         assert_eq!(File::read_owned_by(&dir.path().join("none.toml"), me).unwrap(), File::default());
+    }
+
+    /// Windows: a system file that is not the administrators' alone sets and locks nothing, and `config show` says so.
+    #[test]
+    fn a_system_file_that_fails_the_windows_check_is_ignored_with_a_warning() {
+        use crate::system_file::Checked;
+        let path = Path::new("core.toml");
+        let user = file("server = \"https://mine.example\"\n", false);
+        let text = "lock = true\nserver = \"https://other.example\"\n";
+        let effective = |checked| {
+            let (system, ignored) = File::of_checked(checked, path)?;
+            Ok::<_, String>(Effective { ignored, ..Effective::resolve(&flags(&[]), None, &user, &system)? })
+        };
+        let trusted = effective(Checked::Trusted(text.into())).unwrap();
+        assert!(trusted.locked(Key::Server) && trusted.ignored().is_none());
+        let refused = effective(Checked::Refused("it is owned by S-1-5-21-1".into())).unwrap();
+        assert_eq!((refused.server(), refused.locked(Key::Server)), (Some("https://mine.example"), false));
+        assert!(refused.ignored().unwrap().contains("is ignored: it is owned by S-1-5-21-1"));
+        assert!(refused.show().contains("# the system file core.toml is ignored: "), "{}", refused.show());
+        assert!(effective(Checked::Absent).unwrap().ignored().is_none());
+        assert!(effective(Checked::Trusted("wss = 1".into())).is_err(), "an administrator's file with an error is an error, as on Unix");
     }
 
     #[test]
