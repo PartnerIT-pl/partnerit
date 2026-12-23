@@ -22,7 +22,8 @@
 //!   `git diff --shortstat`, `git clean -n` (of the agent's flags only those that choose the
 //!   paths are passed on, before `-n`), `git rev-parse` and `git log`.
 //! - The status command of a migration tool is not run: it loads code of the project.
-//! - What cannot be found out is reported as not known, never as "nothing".
+//! - What a POSIX measurement cannot find out is reported as not known, never as "nothing". (The PowerShell one still counts a
+//!   path that the account cannot read as missing.)
 //! - Git runs with `GIT_OPTIONAL_LOCKS=0`, so `git status` does not refresh the index file, with
 //!   `LC_ALL=C`, so its messages are not translated, and with pagers set to `cat` and `stdin` from
 //!   `/dev/null`.
