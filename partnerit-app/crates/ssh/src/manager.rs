@@ -2209,7 +2209,8 @@ impl SshManager {
             self.refuse_at_password_prompt(&s, SendKind::Keys, &watch)?;
             // Read again: another call may have typed while this one waited. The guard reads it a last time as it is typed.
             self.approval_gate(&s, who, SendKind::Keys, Proposed::Typed(&s.term.typed_keys(keys)), approval, &mut sh, &watch).await?;
-            self.refuse_if_paused(&s, who, "tmux_ssh_keys")?;
+            // The user may have paused the session meanwhile. A redeemed approval ends with this call, sent or not.
+            self.refuse_if_paused(&s, who, "tmux_ssh_keys").inspect_err(|_| s.ctx.set_permit(None))?;
             let r = s.term.keys(keys, s.baseline_for(who)).await;
             s.ctx.set_permit(None);
             drop(op);
@@ -2243,7 +2244,8 @@ impl SshManager {
             let op = self.gate_operation(&s, SendKind::Raw, &typed, approval).await?;
             self.refuse_at_password_prompt(&s, SendKind::Raw, &watch)?;
             self.approval_gate(&s, who, SendKind::Raw, Proposed::Typed(&s.term.typed_raw(text)), approval, &mut sh, &watch).await?;
-            self.refuse_if_paused(&s, who, "tmux_ssh_send_raw")?;
+            // The user may have paused the session meanwhile. A redeemed approval ends with this call, sent or not.
+            self.refuse_if_paused(&s, who, "tmux_ssh_send_raw").inspect_err(|_| s.ctx.set_permit(None))?;
             let r = s.term.send_raw(text, s.baseline_for(who)).await;
             s.ctx.set_permit(None);
             drop(op);
