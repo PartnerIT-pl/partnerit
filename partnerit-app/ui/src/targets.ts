@@ -96,12 +96,18 @@ export const freeCount = () => (targets.view?.contexts_free.length ?? 0) + (targ
 
 type T = (key: string, named?: Record<string, unknown>) => string
 
+/** The text key's part of a record's scope: `Cluster`, `Account` (AWS and Google Cloud) or `Azure` (a subscription). */
+export const scopeWord = (kind: TargetKind, provider: Provider | null | undefined): 'Cluster' | 'Account' | 'Azure' =>
+  kind === 'cluster' ? 'Cluster' : provider === 'azure' ? 'Azure' : 'Account'
+
 /** The part of a record that belongs to a system, in words. */
-export function scopeText(t: T, kind: TargetKind, p: PlacementView): string {
-  if (p.whole) return t(kind === 'cluster' ? 'targets.scope.wholeCluster' : 'targets.scope.wholeAccount')
+export function scopeText(t: T, kind: TargetKind, p: PlacementView, provider: Provider | null | undefined = null): string {
+  if (p.whole) return t(`targets.scope.whole${scopeWord(kind, provider)}`)
   const tags = Object.entries(p.tags).map(([k, v]) => `${k}=${v}`)
+  const groups = p.resource_groups ?? []
   return [
     p.namespaces.length ? t('targets.scope.namespaces', { names: p.namespaces.join(', ') }) : '',
+    groups.length ? t('targets.scope.resourceGroups', { names: groups.join(', ') }) : '',
     p.regions.length ? t('targets.scope.regions', { names: p.regions.join(', ') }) : '',
     tags.length ? t('targets.scope.tags', { names: tags.join(', ') }) : '',
   ]
@@ -115,21 +121,33 @@ export interface ScopeDraft {
   namespaces: string
   regions: string
   tags: string
+  /** The resource groups of an Azure subscription, one value each (TokenField.vue). */
+  groups: string[]
 }
-export const emptyScope = (): ScopeDraft => ({ whole: false, namespaces: '', regions: '', tags: '' })
+export const emptyScope = (): ScopeDraft => ({ whole: false, namespaces: '', regions: '', tags: '', groups: [] })
 export const scopeDraft = (p: PlacementView): ScopeDraft => ({
   whole: p.whole,
   namespaces: p.namespaces.join(', '),
   regions: p.regions.join(', '),
   tags: Object.entries(p.tags).map(([k, v]) => `${k}=${v}`).join(', '),
+  groups: [...(p.resource_groups ?? [])],
 })
 
-export type ScopeErrors = Partial<Record<'namespaces' | 'regions' | 'tags', string>>
+export type ScopeErrors = Partial<Record<'namespaces' | 'regions' | 'tags' | 'groups', string>>
 const words = (s: string) => [...new Set(s.split(/[\s,;]+/).filter(Boolean))]
 const WORD = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 
-/** The scope a form says, or what is wrong with it, by field (the limits of `PlacementScope` in partnerit-systems). */
-export function readScope(t: T, kind: TargetKind, d: ScopeDraft): { scope: Scope | null; errors: ScopeErrors } {
+/** The name of an Azure resource group, as the core checks it (partnerit-systems `PlacementScope`): 1 to 90 letters,
+ *  digits and `_ - . ( )`, not ending in a dot. Letters and digits are those of any script, as Azure allows. */
+export const RESOURCE_GROUP_RULE = /^(?=.{1,90}$)[\p{L}\p{N}_.()-]*[\p{L}\p{N}_()-]$/u
+/** The most resource groups in one scope. */
+export const MAX_RESOURCE_GROUPS = 16
+/** Two names of one resource group: Azure does not tell them apart by letter case. */
+export const sameGroup = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+
+/** The scope a form says, or what is wrong with it, by field (the limits of `PlacementScope` in partnerit-systems).
+ *  Resource groups are read only for an Azure subscription; an error never repeats a group's name, the field marks it. */
+export function readScope(t: T, kind: TargetKind, d: ScopeDraft, provider: Provider | null | undefined = null): { scope: Scope | null; errors: ScopeErrors } {
   if (d.whole) return { scope: { whole: true }, errors: {} }
   const errors: ScopeErrors = {}
   if (kind === 'cluster') {
@@ -140,18 +158,32 @@ export function readScope(t: T, kind: TargetKind, d: ScopeDraft): { scope: Scope
     else if (namespaces.length > 32) errors.namespaces = t('targets.scope.error.many', { n: 32 })
     return { scope: errors.namespaces ? null : { namespaces }, errors }
   }
+  const azure = provider === 'azure'
+  const groups = azure ? d.groups.map((g) => g.trim()).filter(Boolean) : []
   const regions = words(d.regions)
   const pairs = d.tags.split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean)
   const badRegion = regions.find((r) => !WORD.test(r))
   const badTag = pairs.find((p) => !/^[^=]+=.+$/.test(p))
-  if (!regions.length && !pairs.length) errors.regions = t('targets.scope.error.accountNeeded')
+  if (groups.some((g) => !RESOURCE_GROUP_RULE.test(g))) errors.groups = t('targets.scope.error.group')
+  else if (groups.some((g, i) => groups.findIndex((h) => sameGroup(g, h)) !== i)) errors.groups = t('targets.scope.error.groupTwice')
+  else if (groups.length > MAX_RESOURCE_GROUPS) errors.groups = t('targets.scope.error.many', { n: MAX_RESOURCE_GROUPS })
+  const nothing = !groups.length && !regions.length && !pairs.length
+  if (nothing && azure) errors.groups = t('targets.scope.error.azureNeeded')
+  else if (nothing) errors.regions = t('targets.scope.error.accountNeeded')
   else if (badRegion) errors.regions = t('targets.scope.error.name', { name: badRegion })
   else if (regions.length > 8) errors.regions = t('targets.scope.error.many', { n: 8 })
   if (badTag) errors.tags = t('targets.scope.error.tag', { tag: badTag })
   else if (pairs.length > 8) errors.tags = t('targets.scope.error.many', { n: 8 })
-  if (errors.regions || errors.tags) return { scope: null, errors }
+  if (errors.groups || errors.regions || errors.tags) return { scope: null, errors }
   const tags = Object.fromEntries(pairs.map((p) => [p.slice(0, p.indexOf('=')).trim(), p.slice(p.indexOf('=') + 1).trim()]))
-  return { scope: { ...(regions.length ? { regions } : {}), ...(pairs.length ? { tags } : {}) }, errors }
+  return { scope: { ...(groups.length ? { resource_groups: groups } : {}), ...(regions.length ? { regions } : {}), ...(pairs.length ? { tags } : {}) }, errors }
+}
+
+/** The field a refusal of the core is about, when it says so (`data.field`: `resource_groups`, `regions`, `tags` or
+ *  `namespaces`); its words then stand under that field, as the form's own errors do. */
+export function refusedField(e: ApiError): keyof ScopeErrors | null {
+  const field = e.data && typeof e.data === 'object' ? (e.data as Record<string, unknown>).field : null
+  return field === 'resource_groups' ? 'groups' : field === 'regions' || field === 'tags' || field === 'namespaces' ? field : null
 }
 
 // ---- actions. Each throws the application's error; the answer replaces the row, and the lists are read again.

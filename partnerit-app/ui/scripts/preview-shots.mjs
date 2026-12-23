@@ -1051,6 +1051,11 @@ const VIEWS = [
   ['kt-place', 'view=kb&targets=on&targetsel=prod-eu&targetdo=place'],
   ['kt-scope', 'view=kb&targets=on&targetsel=prod-eu&targetdo=scope'],
   ['kt-scope-account', 'view=kb&targets=on&targetsel=shop-aws&targetdo=scope'],
+  // The part of an Azure subscription (job-b3i6): resource groups in a token field, empty, given, refused at the field
+  // and refused by the core.
+  ['kt-azure-place', 'view=kb&targets=on&targetsel=shop-azure&targetdo=place'],
+  ['kt-azure-scope', 'view=kb&targets=on&targetsel=shop-azure&targetdo=scope'],
+  ['kt-azure-scope-bad', 'view=kb&targets=on&targetsel=shop-azure&targetdo=scope-bad'],
   ['kt-delete', 'view=kb&targets=on&targetsel=prod-eu&targetdo=delete'],
   ['kt-list-fail', 'view=kb&targets=fail&kbsel=shop'],
   ['kt-toast', 'targets=on&targetdo=toast'],
@@ -4632,6 +4637,58 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=toast-target-deleted]')`)
     await sleep(200)
     ok(await evaluate(`Boolean(document.activeElement?.matches('[data-kb-item]'))`), 'after the deletion the keyboard is in the list', await active())
+  })
+
+  // The resource groups of an Azure subscription (job-b3i6): a token field only there, a repeat in another letter case
+  // dropped, a name that breaks the rule refused at the field without being repeated, the core's refusal under the field.
+  await group(mode, 'the resource groups of an Azure subscription', async (ok) => {
+    const groupsArg = () => evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'registry_target_scope_set').pop()?.args.scope.resource_groups ?? null)`)
+    const items = () => evaluate(`[...document.querySelectorAll('[data-testid=scope-groups-item]')].map((e) => e.dataset.value).join('|')`)
+    const type = async (text) => {
+      await page('Input.insertText', { text })
+      await sleep(100)
+    }
+    for (const sel of ['shop-aws', 'prod-eu']) {
+      await open(`view=kb&targets=on&targetsel=${sel}${extra}`)
+      await menuItem('[data-testid=target-placement]', 'target-scope-change')
+      await waitFor(`document.querySelector('[data-testid=target-place-dialog]')`)
+      ok(!(await shown('scope-groups')), `the ${sel === 'prod-eu' ? 'cluster' : 'AWS account'} has no field of resource groups`, 'it has')
+    }
+    await open(`view=kb&targets=on&targetsel=shop-azure${extra}`)
+    ok(await evaluate(`document.querySelector('[data-testid=target-scope]').textContent.includes('shop-prod-rg, Shop-Shared(EU)')`), 'the page of the subscription names its resource groups', await evaluate(`document.querySelector('[data-testid=target-scope]')?.textContent`))
+    await menuItem('[data-testid=target-placement]', 'target-scope-change')
+    await waitFor(`document.querySelector('[data-testid=scope-groups]')`)
+    ok((await items()) === 'shop-prod-rg|Shop-Shared(EU)' && (await evaluate(`document.querySelector('[data-testid=scope-fields] .field label').getAttribute('for')`)) === 'scope-groups', 'the groups in force are in the field, the first of the part', await items())
+    await evaluate(`document.querySelector('[data-testid=scope-groups]').focus()`)
+    await type('SHOP-PROD-RG')
+    await key('Enter')
+    await sleep(100)
+    ok((await items()) === 'shop-prod-rg|Shop-Shared(EU)', 'a group named again in other letters is not added twice', await items())
+    await type('shop-legacy.')
+    await key('Enter')
+    await sleep(100)
+    await key('Enter')
+    await sleep(200)
+    const error = await evaluate(`document.querySelector('[data-testid=scope-groups-error]')?.textContent ?? ''`)
+    ok((await count('registry_target_scope_set')) === 0 && (await active()) === 'scope-groups' && error && !error.includes('shop-legacy'), 'a name ending in a dot is refused at the field, and the error does not repeat it', `${await active()} | ${error}`)
+    ok(await evaluate(`document.querySelector('[data-testid=scope-groups-item][data-invalid]')?.dataset.value === 'shop-legacy.' && document.getElementById('scope-groups').getAttribute('aria-describedby').includes('scope-groups-error')`), 'the name is marked in the list and the error describes the field', 'not marked')
+    await key('Backspace')
+    await key('Backspace')
+    await sleep(100)
+    await type('billing-rg')
+    await key('Enter')
+    await sleep(100)
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=target-place-dialog]')`)
+    ok((await groupsArg()) === JSON.stringify(['shop-prod-rg', 'billing-rg']), 'two groups are saved as the scope', await groupsArg())
+    ok(await evaluate(`document.querySelector('[data-testid=target-scope]').textContent.includes('shop-prod-rg, billing-rg')`), 'and shown on the page', 'not shown')
+    await open(`view=kb&targets=on&targetsel=shop-azure&targeterr=group${extra}`)
+    await menuItem('[data-testid=target-placement]', 'target-scope-change')
+    await waitFor(`document.querySelector('[data-testid=scope-groups]')`)
+    await evaluate(`document.querySelector('[data-testid=target-place-ok]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=scope-groups-error]')`)
+    ok(!(await shown('target-place-problem')) && (await active()) === 'scope-groups', "the core's refusal of a group stands under the field", await active())
   })
 
   await group(mode, 'deleting a host', async (ok) => {

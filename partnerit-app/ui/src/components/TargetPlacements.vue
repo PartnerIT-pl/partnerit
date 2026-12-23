@@ -65,7 +65,7 @@ const actionsOf = (p: PlacementView): RowAction[] => [
           <p class="access-line">
             <Icon name="layers" />
             <button type="button" class="btn-link" @click="show(p.system.id)">{{ p.system.name }}</button>
-            <span class="target-scope" data-testid="target-scope">{{ scopeText(t, target.kind, p) }}</span>
+            <span class="target-scope" data-testid="target-scope">{{ scopeText(t, target.kind, p, target.provider) }}</span>
             <StatusBadge v-if="p.counts_as_production" data-testid="target-production">{{ t('targets.production.badge') }}</StatusBadge>
           </p>
           <div v-if="p.production === 'suggested' && !p.counts_as_production" class="target-suggestion" data-testid="target-placement-suggested">

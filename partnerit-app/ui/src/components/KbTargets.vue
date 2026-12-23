@@ -49,7 +49,7 @@ function show(h: HostRow): void {
           <p class="access-line">
             <Icon :name="targetIcon(l.host.kind)" />
             <button type="button" class="btn-link" data-testid="kb-target-link" @click="show(l.host)">{{ l.row?.label ?? hostName(l.host) }}</button>
-            <span v-if="l.row && l.place" class="target-scope" data-testid="kb-target-scope">{{ scopeText(t, l.row.kind, l.place) }}</span>
+            <span v-if="l.row && l.place" class="target-scope" data-testid="kb-target-scope">{{ scopeText(t, l.row.kind, l.place, l.row.provider) }}</span>
             <StatusBadge v-if="l.place?.counts_as_production" data-testid="kb-target-production">{{ t('targets.production.badge') }}</StatusBadge>
           </p>
           <p v-if="l.row" class="access-meta">

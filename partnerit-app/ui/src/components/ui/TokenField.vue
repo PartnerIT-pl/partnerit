@@ -39,13 +39,15 @@ const props = withDefaults(
     max?: number
     /** How a typed value is written before it is added (trimmed always). */
     normalize?: ((v: string) => string) | null
+    /** Values that differ only in letter case are the same value (Azure resource groups): a repeat is dropped. */
+    caseless?: boolean
     describedby?: string
     invalid?: boolean
     name?: string
     /** Base of the self-test hooks: the input has it, the parts have `-item`, `-remove`, `-list`, `-option`, `-full`. */
     testid: string
   }>(),
-  { suggestions: () => [], rule: null, max: Infinity, normalize: null, describedby: undefined, invalid: undefined, name: undefined },
+  { suggestions: () => [], rule: null, max: Infinity, normalize: null, caseless: false, describedby: undefined, invalid: undefined, name: undefined },
 )
 const emit = defineEmits<{ 'update:modelValue': [values: string[]] }>()
 const { t } = useI18n()
@@ -68,11 +70,13 @@ const broken = (v: string) => Boolean(props.rule && !props.rule.test(v))
 useRoving(items, { items: '[data-token-remove]' })
 
 
+const same = (a: string, b: string) => (props.caseless ? a.toLowerCase() === b.toLowerCase() : a === b)
+const given = (list: readonly string[], v: string) => list.some((x) => same(x, v))
 const written = (v: string) => (props.normalize ? props.normalize(v.trim()) : v.trim())
 /** The suggestions for what is typed: those starting with it first, then those containing it. */
 const matches = computed(() => {
   const typed = written(text.value)
-  const left = [...new Set(props.suggestions)].filter((s) => !props.modelValue.includes(s))
+  const left = [...new Set(props.suggestions)].filter((s) => !given(props.modelValue, s))
   if (!typed) return left.slice(0, 50)
   const starts = left.filter((s) => s.startsWith(typed))
   return [...starts, ...left.filter((s) => s.includes(typed) && !s.startsWith(typed))].slice(0, 50)
@@ -103,7 +107,7 @@ function add(values: string[]): string[] {
   for (const [i, raw] of values.entries()) {
     const v = written(raw)
     if (!v) continue
-    if (next.includes(v)) {
+    if (given(next, v)) {
       repeated.push(v)
       continue
     }

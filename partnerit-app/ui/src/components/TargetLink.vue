@@ -15,7 +15,7 @@ import { asApiError } from '../api'
 import { kb } from '../kb'
 import type { SystemHead } from '../kb-api'
 import { kbErrorText, when } from '../kb-text'
-import { afterLink, anyTool, cloudName, emptyScope, kindText, placementIn, placeTarget, readScope, targets, type Provider, type ScopeErrors } from '../targets'
+import { afterLink, anyTool, cloudName, emptyScope, kindText, placementIn, placeTarget, readScope, refusedField, targets, type Provider, type ScopeErrors } from '../targets'
 import { loginCommandIn } from '../web-ways'
 import { targetsApi, type Decision, type LinkAnswer, type TargetKind, type TargetRow } from '../targets-api'
 import ScopeFields from './ScopeFields.vue'
@@ -58,6 +58,9 @@ const chosen = computed(() => {
 })
 const kind = computed<TargetKind>(() => (props.context || chosen.value.context ? 'cluster' : chosen.value.profile ? 'cloud_account' : (chosen.value.record?.kind ?? 'cluster')))
 
+/** The provider of the account chosen; null for a cluster. */
+const provider = computed<Provider | null>(() => (kind.value === 'cluster' ? null : (chosen.value.profile?.provider ?? chosen.value.record?.provider ?? 'aws')))
+const scopeFields = ref<InstanceType<typeof ScopeFields> | null>(null)
 const f = reactive({ name: '', region: '', system: props.system?.id ?? '' })
 const scope = ref(emptyScope())
 const system = computed(() => props.system ?? kb.systems.find((s) => s.id === f.system) ?? null)
@@ -106,7 +109,8 @@ async function submit(): Promise<void> {
   const { profile, record } = props.context ? { profile: undefined, record: undefined } : chosen.value
   // Only a profile of AWS needs a region; a subscription and a project have none of their own.
   if (profile && (profile.provider ?? 'aws') === 'aws' && !profile.region && !f.region.trim()) errors.region = t('targets.link.regionNeeded')
-  const said = system.value && !props.context ? readScope(t, kind.value, scope.value) : null
+  scopeFields.value?.commit()
+  const said = system.value && !props.context ? readScope(t, kind.value, scope.value, provider.value) : null
   if (said) errors.scope = said.errors
   if (errors.region || (said && !said.scope)) return focusError()
   busy.value = true
@@ -127,7 +131,12 @@ async function submit(): Promise<void> {
     form.value?.querySelector<HTMLElement>('[data-testid=target-question-title]')?.focus()
   } catch (e) {
     const err = asApiError(e)
-    problem.value = kbErrorText(t, te, err)
+    // A refusal about one field of the scope stands under it, as the form's own errors do; any other one under the form.
+    const field = refusedField(err)
+    if (field) {
+      errors.scope = { [field]: kbErrorText(t, te, err) }
+      void focusError()
+    } else problem.value = kbErrorText(t, te, err)
     if (err.code === 'target_login_expired' || err.code === 'target_needs_person') login.value = loginFor(err.code === 'target_login_expired', String((err.data as { message?: string } | undefined)?.message ?? ''), profile)
   } finally {
     busy.value = false
@@ -245,7 +254,7 @@ const action = computed(() =>
                 </span>
               </template>
             </FormField>
-            <ScopeFields v-if="system" :key="kind" v-model="scope" :kind="kind" :system="system.name" :errors="errors.scope" @change="errors.scope = {}" />
+            <ScopeFields v-if="system" ref="scopeFields" :key="`${kind}-${provider}`" v-model="scope" :kind="kind" :provider="provider" :system="system.name" :errors="errors.scope" @change="errors.scope = {}" />
           </template>
         </template>
         <div v-if="!context && (targets.view?.problems.length || targets.view?.left_out)" class="message" data-tone="warning" data-testid="target-file-problems">

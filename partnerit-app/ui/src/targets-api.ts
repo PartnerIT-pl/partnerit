@@ -29,6 +29,9 @@ export interface SystemRef {
 export interface Scope {
   namespaces?: string[]
   regions?: string[]
+  /** Only for an Azure subscription: a resource is in the scope when it is in any of these groups (and has every tag).
+   *  Absent when there are none (job-b3i6). */
+  resource_groups?: string[]
   tags?: Record<string, string>
   /** Must be true, with no parts, to say "the whole record"; an empty scope without it is `target_scope_required`. */
   whole?: boolean
@@ -38,6 +41,8 @@ export interface PlacementView {
   system: SystemRef
   namespaces: string[]
   regions: string[]
+  /** Only for an Azure subscription; absent when there are none. */
+  resource_groups?: string[]
   tags: Record<string, string>
   whole: boolean
   production: ProductionMark | null

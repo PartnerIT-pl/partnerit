@@ -8,7 +8,7 @@ import { asApiError } from '../api'
 import { kb } from '../kb'
 import type { SystemHead } from '../kb-api'
 import { kbErrorText } from '../kb-text'
-import { emptyScope, placementIn, placeTarget, readScope, scopeDraft, setTargetScope, type ScopeErrors } from '../targets'
+import { emptyScope, placementIn, placeTarget, readScope, refusedField, scopeDraft, setTargetScope, type ScopeErrors } from '../targets'
 import type { PlacementView, TargetRow } from '../targets-api'
 import ScopeFields from './ScopeFields.vue'
 import FormField from './ui/FormField.vue'
@@ -28,12 +28,14 @@ const errors = ref<ScopeErrors>({})
 const systemError = ref<string | null>(null)
 const problem = ref<string | null>(null)
 const busy = ref(false)
+const fields = ref<InstanceType<typeof ScopeFields> | null>(null)
 
 async function save(): Promise<void> {
   if (busy.value) return
   problem.value = null
   systemError.value = system.value ? null : t('targets.place.systemNeeded')
-  const said = system.value ? readScope(t, props.target.kind, scope.value) : null
+  fields.value?.commit()
+  const said = system.value ? readScope(t, props.target.kind, scope.value, props.target.provider) : null
   errors.value = said?.errors ?? {}
   if (!system.value || !said?.scope) {
     await nextTick()
@@ -46,8 +48,16 @@ async function save(): Promise<void> {
     const row = props.placement ? await setTargetScope(props.target.record_id, to.id, said.scope) : await placeTarget(props.target.record_id, to.id, said.scope)
     emit('saved', row, to, !props.placement)
   } catch (e) {
-    problem.value = kbErrorText(t, te, asApiError(e))
+    // A refusal about one field stands under it, as the form's own errors do; any other one under the form.
+    const error = asApiError(e)
+    const field = refusedField(error)
+    if (field) errors.value = { [field]: kbErrorText(t, te, error) }
+    else problem.value = kbErrorText(t, te, error)
     busy.value = false
+    if (field) {
+      await nextTick()
+      form.value?.querySelector<HTMLElement>('[aria-invalid=true]')?.focus()
+    }
   }
 }
 </script>
@@ -73,7 +83,7 @@ async function save(): Promise<void> {
             </span>
           </template>
         </FormField>
-        <ScopeFields v-if="system" v-model="scope" :kind="target.kind" :system="system.name" :errors="errors" @change="errors = {}" />
+        <ScopeFields v-if="system" ref="fields" v-model="scope" :kind="target.kind" :provider="target.provider" :system="system.name" :errors="errors" @change="errors = {}" />
       </template>
       <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="target-place-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       <div class="actions">

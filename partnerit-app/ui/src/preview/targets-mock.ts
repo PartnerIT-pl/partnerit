@@ -10,6 +10,7 @@
 //   shop-aws    an AWS account; its profile shop-sso has an EXPIRED login (login command shown); confirmed production;
 //               in Shop (one region) and Platform (the whole account)
 //   shop-azure  an Azure subscription (job-n7uc); its login has EXPIRED (the core names `az login --tenant ...`); in Shop
+//               (two resource groups and a tag, job-b3i6)
 //   lab-gcp     a Google Cloud project (job-ip5j); its configuration works; in Platform
 //   archive-eu  in no system; only another core reaches it, and the context this core had is gone from its file
 //   free        the contexts dev-kind and old-lab, the AWS profile sandbox, the Azure subscription Sandbox and the Google
@@ -21,11 +22,13 @@
 //   targetsel=prod-eu|staging-eu|shop-aws|shop-azure|lab-gcp|archive-eu   the page of that record shown (with view=kb)
 //   targetstate=<state>         the state of the context prod-eu at its last check (login_expired, needs_person, ...)
 //   targetdo=check|collect|commands|link|link-question|link-answered|link-add|link-errors|link-refused|link-again|place|scope|scope-account|
+//            scope-bad (with targetsel=shop-azure: a resource group that breaks the rule typed, then Save)|
 //            unplace|unlink|delete|delete-typed|production|toast   what is pressed then, see `scenario`
 //   targetq=rebuilt|restored|address|several   linking the context dev-kind asks the question of a rebuilt cluster (record
 //                               staging-eu), of a restored copy, or of several records (cluster_ambiguous); the same
 //                               call with a decision goes on
 //   targeterr=login|unreachable|tool    a contact (link, check, collect) is refused: login expired, no answer, no kubectl
+//   targeterr=group             a scope with resource groups is refused by the core (target_scope_invalid, field resource_groups)
 //   targetoff=1                 the collection is switched off for every record (check says collection_disabled)
 import { nextTick } from 'vue'
 import { emit } from './emit'
@@ -63,7 +66,8 @@ const way = (p: Partial<Way> & Pick<Way, 'binding' | 'config'>): Way => ({
 const withState = (w: Way, state: WayState | null): Way => ({ ...w, state, meaning: meaningOf(state) })
 const placement = (system: SystemRef, scope: Partial<Scope> = {}, production: PlacementView['production'] = null): PlacementView => ({
   system, namespaces: scope.namespaces ?? [], regions: scope.regions ?? [], tags: scope.tags ?? {},
-  whole: !scope.namespaces?.length && !scope.regions?.length && !Object.keys(scope.tags ?? {}).length,
+  ...(scope.resource_groups?.length ? { resource_groups: scope.resource_groups } : {}),
+  whole: !scope.namespaces?.length && !scope.regions?.length && !scope.resource_groups?.length && !Object.keys(scope.tags ?? {}).length,
   production, counts_as_production: production === 'confirmed',
 })
 
@@ -110,7 +114,7 @@ function fixtures(): TargetRow[] {
     {
       record_id: SHOP_AZURE, short_id: 'a1000000', kind: 'cloud_account', provider: 'azure', label: 'Shop production', identity_confirmed: true,
       addresses: [FAKE_SUB], account: null, production: null, counts_as_production: false,
-      systems: [placement(SHOP)],
+      systems: [placement(SHOP, { resource_groups: ['shop-prod-rg', 'Shop-Shared(EU)'], tags: { env: 'prod' } })],
       ways: [withState(way({
         binding: `cloud-azure-${FAKE_SUB}`, config: '~/.azure/azureProfile.json', profile: FAKE_SUB, login: 'user',
         login_command: 'az login --tenant 00000000-0000-4000-8000-0000000000f1', command: `az --subscription ${FAKE_SUB}`, verified_at: ago(30),
@@ -187,11 +191,13 @@ export function targetsPreview(q: URLSearchParams) {
   /** The scope rules of the core: the whole record is said, never implied. */
   function scopeOf(row: TargetRow, raw: unknown): Scope {
     const s = (raw ?? {}) as Scope
-    const parts = (s.namespaces?.length ?? 0) + (s.regions?.length ?? 0) + Object.keys(s.tags ?? {}).length
+    const parts = (s.namespaces?.length ?? 0) + (s.regions?.length ?? 0) + (s.resource_groups?.length ?? 0) + Object.keys(s.tags ?? {}).length
     if (!parts && !s.whole) fail('target_scope_required')
     if (parts && s.whole) fail('target_scope_invalid', { detail: 'a scope and the whole record together' })
     if (row.kind === 'cluster' && (s.regions?.length || Object.keys(s.tags ?? {}).length)) fail('target_scope_invalid', { detail: 'a cluster is divided by namespaces' })
     if (row.kind === 'cloud_account' && s.namespaces?.length) fail('target_scope_invalid', { detail: 'an account is divided by regions and tags' })
+    if (s.resource_groups?.length && (row.kind !== 'cloud_account' || row.provider !== 'azure')) fail('target_scope_invalid', { detail: 'resource groups are for an Azure subscription', field: 'resource_groups' })
+    if (s.resource_groups?.length && refusal === 'group') fail('target_scope_invalid', { detail: 'a resource group the core refused', field: 'resource_groups' })
     return s
   }
 
@@ -447,6 +453,12 @@ export function targetsPreview(q: URLSearchParams) {
       if (act === 'place') {
         fill('target-place-system', kb.systems.find((s) => !rows.find((r) => r.record_id === sel)?.systems.some((p) => p.system.id === s.id))?.id ?? '')
         await nextTick()
+      }
+      if (act === 'scope-bad') {
+        // A name ending in a dot, typed and left in the input: Save adds it, and the form refuses it at the field.
+        fill('scope-groups', 'shop-legacy.')
+        el('target-place-ok')?.click()
+        await until(() => el('scope-groups-error'))
       }
     } else if (act === 'delete' || act === 'delete-typed') {
       pressInRowMenu(head(), 'target-delete-open')

@@ -24,7 +24,7 @@ const target = computed(() => (isTarget(props.host) ? targetRow(props.host.host_
 const name = computed(() => target.value?.label ?? hostName(props.host))
 const scope = computed(() => {
   const p = placementIn(target.value, props.systemId)
-  return target.value && p ? scopeText(t, target.value.kind, p) : ''
+  return target.value && p ? scopeText(t, target.value.kind, p, target.value.provider) : ''
 })
 const trouble = computed(() => needsPerson(target.value))
 const isNew = computed(() => !props.systemId && registry.waiting.some((w) => w.host_id === props.host.host_id))
