@@ -5416,6 +5416,20 @@ async function keyChecks(mode, extra) {
     await sleep(100)
     ok((await active()) === 'update-cancel', 'the confirmation starts at Cancel', await active())
     ok((await shown('update-local-core')) && (await shown('update-mismatch-list')) && (await shown('update-method')) && (await shown('update-elevation')), 'it says how, the rights, the local core and the cores that stop matching', '')
+    // Every route that restarts the window says that it comes back without its tabs (job-rxth), and nothing more is said to
+    // go on in this computer's core when the update ends it.
+    for (const [method, local] of [['installer', 1], ['package', 1], ['package_file', 1], ['app_image', 0], ['terminal', 1]]) {
+      await open(`tab=1&update=outdated&updmethod=${method}&updlocal=${local}&upddialog=confirm${extra}`)
+      await waitFor(`document.querySelector('[data-testid=update-dialog][data-step=confirm]')`)
+      const text = await evaluate(`document.querySelector('[data-testid=update-tabs]')?.textContent ?? ''`)
+      ok(/without its tabs, also those of cores on other computers/.test(text) && /in those cores/.test(text) === Boolean(local), `the confirmation of the route ${method} says what happens to the tabs`, text)
+    }
+    await open(`tab=1&update=outdated${extra}`)
+    await waitFor(`document.querySelector('button[data-testid=update-window]')`)
+    await evaluate(`document.querySelector('[data-testid=update-window]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=update-dialog][data-step=confirm]')`)
+    await sleep(100)
     await key('Escape')
     await sleep(200)
     ok(!(await shown('update-dialog')) && (await active()) === 'update-window' && (await count('update_window_start')) === 0, 'Escape cancels, starts nothing and returns to the version', await active())

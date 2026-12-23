@@ -4949,6 +4949,8 @@
       "localCoreTerminal": "Rdzeń PartnerIT na tym komputerze też zostanie zaktualizowany. Kilka sekund po zakończeniu polecenia jego terminale i agenci zostaną zakończeni, także karta z poleceniem.",
       "restarts": "Potem okno zamknie się i uruchomi ponownie w wersji {to}.",
       "restartsTerminal": "Gdy polecenie zainstaluje nową wersję, okno zamknie się i samo uruchomi ponownie.",
+      "tabs": "Uruchomi się bez swoich kart, także kart rdzeni na innych komputerach. To, co działa w rdzeniach, działa dalej: przycisk Pokaż w panelu Sesje i agenci otworzy nową kartę dla każdego agenta, ale nie dla zwykłego terminala.",
+      "tabsOther": "Uruchomi się bez swoich kart, także kart rdzeni na innych komputerach. To, co działa w tamtych rdzeniach, działa dalej: przycisk Pokaż w panelu Sesje i agenci otworzy nową kartę dla każdego agenta, ale nie dla zwykłego terminala.",
       "mismatchTitle": "Te rdzenie przestaną łączyć się z oknem",
       "mismatchText": "Okno łączy się tylko ze zgodnym rdzeniem. Po aktualizacji wybierz każdy z nich na pasku stanu i zaktualizuj go do {to}.",
       "mismatchVersion": "wersja {version}",
@@ -4970,7 +4972,7 @@
     "restart": {
       "title": "Uruchomić PartnerIT ponownie w wersji {to}?",
       "installed": "Na tym komputerze jest już zainstalowana wersja {to}, a to okno działa jeszcze w wersji {from}.",
-      "tabs": "Okno zamknie się i uruchomi ponownie bez swoich kart. Agenci dalej działają w swoich rdzeniach: przycisk Pokaż w panelu Sesje i agenci otworzy dla każdego z nich nową kartę.",
+      "tabs": "Okno zamknie się i uruchomi ponownie bez swoich kart, także kart rdzeni na innych komputerach. To, co działa w rdzeniach, działa dalej: przycisk Pokaż w panelu Sesje i agenci otworzy nową kartę dla każdego agenta, ale nie dla zwykłego terminala.",
       "core": "Jeśli zaktualizowano też rdzeń na tym komputerze, sam uruchomi się ponownie w ciągu kilku sekund od aktualizacji. To kończy jego terminale i agentów, niezależnie od ponownego uruchomienia okna.",
       "cancel": "Anuluj",
       "ok": "Uruchom okno ponownie",

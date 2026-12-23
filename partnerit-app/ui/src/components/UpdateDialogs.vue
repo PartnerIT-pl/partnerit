@@ -7,7 +7,8 @@
 //     how it is done, in words (the Windows installer, the package manager, the release's package files, the AppImage
 //     replaced, or a command in a terminal tab); what will ask for rights (UAC, polkit's password window, sudo in the
 //     tab); that the local core is updated too and its terminals and agents end (a warning: it cannot be undone); that
-//     the window closes and starts again; and the linked cores that will stop linking with the window (or may, when the release names no protocols), by name
+//     the window closes and starts again without its tabs, also those of cores on other computers, what goes on running
+//     and what can be shown again (job-rxth); and the linked cores that will stop linking with the window (or may, when the release names no protocols), by name
 //     and host with their version (the window links only a compatible core). Cancel has the keyboard (the safe answer, ux-guide section 2) and Escape is Cancel; Update is
 //     the primary button. Then the progress, as the window reports it: the steps (download, install, restart) with the
 //     current one marked, the file with the bytes so far and the size, and a "Hide" that leaves the update running (the
@@ -226,6 +227,8 @@ function openCores(): void {
               <Icon name="alert" /><span>{{ t(isCore ? 'updates.run.localCoreAlone' : run.method === 'terminal' ? 'updates.run.localCoreTerminal' : 'updates.run.localCore') }}</span>
             </p>
             <p v-if="run.restarts" data-testid="update-restarts">{{ run.method === 'terminal' ? t('updates.run.restartsTerminal') : t('updates.run.restarts', { to: run.to }) }}</p>
+            <!-- What the restart takes from the person, on every route: the tabs, also those of cores on other computers. -->
+            <p v-if="run.restarts" data-testid="update-tabs">{{ t(run.localCore ? 'updates.run.tabsOther' : 'updates.run.tabs') }}</p>
             <section v-if="run.mismatching?.length" class="update-mismatch" data-testid="update-mismatch-list" aria-labelledby="update-mismatch-title">
               <h3 id="update-mismatch-title">{{ t(mismatchAllKnown ? 'updates.run.mismatchTitle' : 'updates.run.mismatchMaybeTitle', { n: run.mismatching.length }) }}</h3>
               <p class="muted">{{ t(mismatchAllKnown ? 'updates.run.mismatchText' : 'updates.run.mismatchMaybeText', { to: run.to }) }}</p>
