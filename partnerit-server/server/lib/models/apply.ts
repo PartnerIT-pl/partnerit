@@ -6,7 +6,7 @@
 //  - the knowledge-base tables are shared between devices, so their writes do not depend on the order across devices:
 //    inserts that ignore a repeat, LEAST / GREATEST for times, and "latest (time, item id) wins" for each placement of
 //    a host in a system (registry_placement: one row per pair, so a host may be in several systems);
-//  - agents' facts (kb_agent_fact) likewise: per (host, system, key, person) the latest (time, item id) wins (the person's
+//  - agents' facts (kb_agent_fact) likewise: per (host, system, key, person, user) the latest (time, item id) wins (the person's
 //    own facts have their own slot);
 //  - the registry tables likewise (server/lib/models/registry.ts).
 import { and, asc, eq, getTableColumns, inArray, isNull, lt, sql } from 'drizzle-orm'

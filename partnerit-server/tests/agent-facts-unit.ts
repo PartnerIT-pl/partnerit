@@ -193,5 +193,36 @@ check(described.all.hosts[0]?.last_seen_at === '2026-12-12T11:00:00.000Z', 'the 
 check(described.afterFirstRefresh === 1 && described.afterDownload === 2 && described.afterRefreshes === 2 && described.badRefresh,
   'a refresh from a device without a record counts as a download, one from a device with a record is not recorded again, and refresh accepts only 1', JSON.stringify([described.afterFirstRefresh, described.afterDownload, described.afterRefreshes, described.badRefresh]))
 
+// Two users state the same key: each keeps their own row, a later statement of the other user replaces nothing, the person's
+// slot belongs to the sender (an author that names another account is an agent's fact), and a reader gets one row per slot:
+// the latest of the users' rows. Replayed in any order the rows are the same.
+const shared = await inRollback(async (tx) => {
+  const key = 'svc[nginx].role'
+  const fromA = agentFact(0, key, 'owned by A', '2026-12-12T10:00:00Z', { author: 'user:user-of-dev-af-a', protocol: 'other', session: null, basis: 'entered in the Systems view' })
+  const fromB = agentFact(1, key, 'claimed by B', '2026-12-12T11:00:00Z', { author: 'user:user-of-dev-af-a', protocol: 'other', session: null, basis: 'entered in the Systems view' })
+  fromB.device = 'dev-af-b'
+  const ownB = agentFact(2, key, 'B on its own', '2026-12-12T12:00:00Z', { author: 'user:user-of-dev-af-b', protocol: 'other', session: null, basis: 'entered in the Systems view' })
+  ownB.device = 'dev-af-b'
+  const [a, b, c] = await store(tx, [fromA, fromB, ownB]) as [ModelItem, ModelItem, ModelItem]
+  await applyItems(tx, [a])
+  await applyItems(tx, [b])
+  const afterClaim = await tx.select().from(kbAgentFact).where(inArray(kbAgentFact.hostId, [HA]))
+  await applyItems(tx, [c])
+  const afterOwn = await tx.select().from(kbAgentFact).where(inArray(kbAgentFact.hostId, [HA]))
+  const old = new Date('2026-12-01T00:00:00Z')
+  await tx.insert(registrySystem).values({ systemId: SA, name: 'Billing', nameRank: 1, nameAt: old, nameItem: 1, prefix: 'bil', createdRank: 1, createdAt: old, createdItem: 1, firstSeenAt: old, lastSeenAt: old })
+  await tx.insert(registryHost).values({ hostId: HA, machineName: 'web01', nameAt: old, nameItem: 1, firstSeenAt: old, lastSeenAt: old, lastSeenItem: 1, lastSeenUserId: 'user-of-old', lastSeenDeviceId: 'dev-old' })
+  const read = await describe(tx as unknown as Db, { userId: 'user-of-reader', deviceId: 'dev-af-reader' }, SA, {})
+  return { afterClaim, afterOwn, read }
+})
+const rowOf = (rows: any[], user: string, person: boolean) => rows.find((r) => r.userId === user && r.person === person)
+check(shared.afterClaim.length === 2 && rowOf(shared.afterClaim, 'user-of-dev-af-a', true)?.value?.v === 'owned by A' && rowOf(shared.afterClaim, 'user-of-dev-af-b', false)?.value?.v === 'claimed by B',
+  'a later statement of another user does not replace the first user\'s row: both are kept, each under its sender', JSON.stringify(shared.afterClaim.map((r: any) => [r.userId, r.person, r.value])))
+check(rowOf(shared.afterClaim, 'user-of-dev-af-b', false)?.author === 'user:user-of-dev-af-a', 'an author that names another account is kept as text, but the fact is an agent\'s, not the person\'s')
+check(shared.afterOwn.length === 3 && rowOf(shared.afterOwn, 'user-of-dev-af-b', true)?.value?.v === 'B on its own', 'the person\'s own fact (the author names the sender) has its slot, apart from the agent\'s row of the same user')
+const sharedDl = (shared.read.agent_facts as any[]).filter((f) => f.key === 'svc[nginx].role')
+check(sharedDl.length === 2 && sharedDl.find((f) => f.author === 'user:user-of-dev-af-b')?.value === 'B on its own' && sharedDl.find((f) => f.author === 'user:user-of-dev-af-a')?.value === 'claimed by B',
+  'a reader gets one row per slot: the latest statement of any user, the person\'s slot of the sender apart from the agent slot', JSON.stringify(sharedDl.map((f) => [f.author, f.value])))
+
 await pool.end()
 process.exit(fails > 0 ? 1 : 0)

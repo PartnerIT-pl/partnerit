@@ -2,7 +2,7 @@
 // "the latest wins" cannot be held by a time in the far future, a time in the past or a few minutes ahead is kept, and a
 // rebuild repairs a row stored with such a time. Every run happens in a transaction that is rolled back. Run as
 // `npx tsx tests/future-time-unit.ts` (DATABASE_URL set); one PASS/FAIL line per assertion.
-import { eq } from 'drizzle-orm'
+import { desc, eq } from 'drizzle-orm'
 import { createDb } from '../server/lib/db'
 import { applyItems } from '../server/lib/models/apply'
 import { rebuildModels } from '../server/lib/models/rebuild'
@@ -33,7 +33,8 @@ const fact = (id: string, value: string, at: string) => ({
   seq: 1, at, system_id: SYSTEM, fact_id: id, host_id: HOST,
   fact: { id, host_id: HOST, subject: 'service', key: 'svc[nginx].role', value, basis: 'systemctl status nginx', protocol: 'ssh', session: 'ai-web01', author: 'claude:conv-1', recorded_at: at },
 })
-const roleOf = async (tx: any) => (await tx.select().from(kbAgentFact).where(eq(kbAgentFact.hostId, HOST)))[0]
+// What a reader gets of the key: the latest row of any user (the rows are kept per user).
+const roleOf = async (tx: any) => (await tx.select().from(kbAgentFact).where(eq(kbAgentFact.hostId, HOST)).orderBy(desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId)))[0]
 
 try {
   await db.transaction(async (tx) => {

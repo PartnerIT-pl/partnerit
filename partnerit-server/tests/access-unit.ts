@@ -82,7 +82,7 @@ const agentFact = (n: number, key: string, value: unknown, at: string, extra: Re
     fact: { id: fid(n), host_id: HA, subject: 'other', key, value, basis: 'read from the panel on the host', protocol: 'ssh', session: 'ai-web01', author: 'claude:conv-1', recorded_at: at, ...extra },
   },
 })
-const person = (n: number, key: string, value: unknown, at: string): Draft => agentFact(n, key, value, at, { author: 'user:ann', protocol: 'other', session: null, basis: 'entered in the Systems view' })
+const person = (n: number, key: string, value: unknown, at: string): Draft => agentFact(n, key, value, at, { author: 'user:user-of-dev-ac-a', protocol: 'other', session: null, basis: 'entered in the Systems view' })
 const collected = (n: number, key: string, value: unknown, at: string, collector: string): Draft => ({
   device: DEVICE,
   kind: 'fact_added',
@@ -179,7 +179,7 @@ for (const [name, cut] of orders) {
 }
 
 const agentRow = (key: string, isPerson: boolean) => forward.agentRows.find((r: any) => r.key === key && r.person === isPerson)
-check(agentRow('access.ssh[2222].port', true)?.value?.v === 2222 && agentRow('access.ssh[2222].port', true)?.author === 'user:ann' && agentRow('access.ssh[2222].port', false)?.value?.v === 2200 && agentRow('access.ssh[2222].port', false)?.author === 'claude:conv-1',
+check(agentRow('access.ssh[2222].port', true)?.value?.v === 2222 && agentRow('access.ssh[2222].port', true)?.author === 'user:user-of-dev-ac-a' && agentRow('access.ssh[2222].port', false)?.value?.v === 2200 && agentRow('access.ssh[2222].port', false)?.author === 'claude:conv-1',
   'the person\'s fact and an agent\'s fact of the same key are two rows, though the agent\'s is the later: neither replaces the other', forward.agentRows.map((r: any) => `${r.key}/${r.person}`).join())
 check(forward.agentRows.length === 7 && forward.agentRows.every((r: any) => r.person === r.author.startsWith('user:')),
   'the person flag of a row is the author\'s prefix; the other rows are the valid ones (the person\'s 4, the agent\'s port, panel and role)', forward.agentRows.map((r: any) => `${r.key}/${r.person}`).join())
@@ -197,7 +197,7 @@ const ssh = entry('ssh', '2222')
 check(ssh?.port === 2222 && ssh.winner === 'person' && ssh.account === 'deploy' && ssh.label === 'management VLAN' && ssh.last_used === '2026-12-12' && JSON.stringify(ssh.reached_from) === '["ann@jump (a1)"]' && ssh.retired === false,
   'the person\'s port wins over the connection and the agent although the agent\'s is the later; the fields of the other sources fill in', JSON.stringify(ssh));
 const portSources = ssh?.sources.filter((s: any) => s.field === 'port') ?? []
-check(portSources.map((s: any) => s.kind).join() === 'person,connection,agent' && portSources[0].author === 'user:ann' && portSources[2].author === 'claude:conv-1',
+check(portSources.map((s: any) => s.kind).join() === 'person,connection,agent' && portSources[0].author === 'user:user-of-dev-ac-a' && portSources[2].author === 'claude:conv-1',
   'the port has three sources in the order person, connection, agent, each with its author and date', JSON.stringify(portSources))
 check(ssh?.conflict === true && ssh.differs.length === 1 && ssh.differs[0].kind === 'agent' && ssh.differs[0].value === 2200 && ssh.needs_confirmation === false && ssh.outdated === null,
   'the agent\'s different port is a conflict and is listed as the value that differs; the entry does not need confirmation', JSON.stringify(ssh?.differs))
@@ -210,11 +210,11 @@ check(forward.mine === -1, 'an operator whose device uploaded nothing is told th
 
 const factItems = forward.facts.items as any[]
 const listedPort = factItems.find((i) => i.key === 'access.ssh[2222].port')
-check(listedPort?.source === 'collected' && listedPort.agent?.author === 'user:ann' && listedPort.conflict === false,
+check(listedPort?.source === 'collected' && listedPort.agent?.author === 'user:user-of-dev-ac-a' && listedPort.conflict === false,
   'in the manager\'s fact list the person\'s fact is the one attached to the collector\'s (not the agent\'s), and the same value is no conflict', JSON.stringify(listedPort))
 
 const dl = (forward.downloaded.agent_facts as any[]).filter((f) => f.key === 'access.ssh[2222].port')
-check(dl.length === 2 && dl[0].author === 'claude:conv-1' && dl[0].value === 2200 && dl[1].author === 'user:ann' && dl[1].value === 2222,
+check(dl.length === 2 && dl[0].author === 'claude:conv-1' && dl[0].value === 2200 && dl[1].author === 'user:user-of-dev-ac-a' && dl[1].value === 2222,
   'the download of the system carries the agent\'s and the person\'s fact of one key as two rows (agent first, then the person), so another core keeps both', JSON.stringify(dl))
 const dlFacts = (forward.downloaded.facts.items as any[]).filter((f) => f.key.startsWith('access.'))
 check(dlFacts.some((f) => f.key === 'access.ssh[2222].port' && f.collector === 'connection.ssh' && f.value === 2222) && !dlFacts.some((f) => f.key === 'access.web[cockpit].url'),

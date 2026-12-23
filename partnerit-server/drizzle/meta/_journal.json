@@ -169,6 +169,13 @@
       "when": 1798025151755,
       "tag": "0023_device_registered_from",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798058699318,
+      "tag": "0024_kb_agent_fact_user",
+      "breakpoints": true
     }
   ]
 }
