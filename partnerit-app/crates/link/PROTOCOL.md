@@ -314,9 +314,11 @@ names it):
 - a handshake must reach a checked signature within 10 seconds (`CoreConfig::time_limit`); a slower one is refused with
   `handshake_timeout` and closed;
 - a message longer than 64 KiB is refused from its header, before its payload is read;
-- after 10 failed handshakes of a source within 60 seconds, new handshakes from it are refused at once with
-  `too_many_attempts` until the oldest failure is 60 seconds old; at most 8 handshakes of a source are open at a time
-  (`AttemptLimits`).
+- after 10 failed handshakes of a source within 60 seconds, only a window key the core accepts gets a link from it;
+  every other handshake is refused with `too_many_attempts` until the oldest failure is 60 seconds old, and does not
+  extend the wait. A window therefore links from an address it shares with others (a proxy, a network behind one
+  address) whatever they do;
+- at most 8 handshakes of a source are open at a time (`AttemptLimits`); an IPv6 source on WSS is its /64 network.
 
 The window gives up after 30 seconds by default (the accepting side may have to start the core first).
 

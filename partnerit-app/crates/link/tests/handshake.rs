@@ -473,11 +473,14 @@ async fn too_many_failed_attempts_are_refused_until_the_period_passes() {
     for _ in 0..3 {
         assert_eq!(try_key(&stranger, "source-a").await.unwrap_err().code(), "window_key_not_accepted");
     }
-    // Past the limit even the paired key is refused from that source, at once; another source is not affected.
-    assert_eq!(try_key(&key, "source-a").await.unwrap_err().code(), "too_many_attempts");
-    try_key(&key, "source-b").await.unwrap();
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    // Past the limit the source is refused whatever it does; the paired key still links from it, because the failures
+    // may be those of other people behind the same address. Another source is not affected.
+    assert_eq!(try_key(&stranger, "source-a").await.unwrap_err().code(), "too_many_attempts");
     try_key(&key, "source-a").await.unwrap();
+    assert_eq!(try_key(&stranger, "source-a").await.unwrap_err().code(), "too_many_attempts");
+    assert_eq!(try_key(&stranger, "source-b").await.unwrap_err().code(), "window_key_not_accepted");
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(try_key(&stranger, "source-a").await.unwrap_err().code(), "window_key_not_accepted", "refused attempts do not extend the wait");
 
     // Handshakes open at the same time from one source are limited too.
     let (_stalled1, _b1) = accepting(&acceptor, incoming("source-c"));

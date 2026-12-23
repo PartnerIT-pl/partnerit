@@ -868,7 +868,7 @@ pub struct Incoming {
 /// Limits on handshakes per source.
 #[derive(Clone, Copy, Debug)]
 pub struct AttemptLimits {
-    /// Failed handshakes allowed within `period`; past it new handshakes from the source are refused at once.
+    /// Failed handshakes allowed within `period`; past it the source gets a link only with a key the core accepts.
     pub max_failures: usize,
     pub period: Duration,
     /// Handshakes of the source in progress at the same time.
@@ -894,6 +894,9 @@ struct SourceState {
     open: usize,
 }
 
+/// Sources the counter keeps before it drops those that have nothing left to count.
+const MAX_SOURCES: usize = 4096;
+
 impl Attempts {
     pub fn new(limits: AttemptLimits) -> Attempts {
         Attempts { limits, sources: Default::default() }
@@ -905,16 +908,20 @@ impl Attempts {
 
     fn begin(&self, source: &str) -> Option<Slot> {
         let mut map = self.lock();
-        let s = map.entry(source.to_string()).or_default();
         let now = Instant::now();
+        if map.len() >= MAX_SOURCES {
+            map.retain(|_, s| s.open > 0 || s.failures.back().is_some_and(|t| now.duration_since(*t) < self.limits.period));
+        }
+        let s = map.entry(source.to_string()).or_default();
         while s.failures.front().is_some_and(|t| now.duration_since(*t) >= self.limits.period) {
             s.failures.pop_front();
         }
-        if s.failures.len() >= self.limits.max_failures || s.open >= self.limits.max_open {
+        if s.open >= self.limits.max_open {
             return None;
         }
         s.open += 1;
-        Some(Slot { attempts: self.clone(), source: source.to_string() })
+        let spent = s.failures.len() >= self.limits.max_failures;
+        Some(Slot { attempts: self.clone(), source: source.to_string(), spent })
     }
 
     fn failed(&self, source: &str) {
@@ -926,6 +933,10 @@ impl Attempts {
 struct Slot {
     attempts: Attempts,
     source: String,
+    /// The source used up its failures: only a key the core accepts gets a link. Other people may share the address of
+    /// the core's own window (a network behind one address, a proxy), and their failures must not lock it out; an
+    /// accepted key needs no limit, because a signature cannot be found by trying.
+    spent: bool,
 }
 
 impl Drop for Slot {
@@ -1045,11 +1056,17 @@ impl Acceptor {
             refuse_and_close(&mut write, &e).await;
             return Err(e);
         };
-        let outcome = match timeout(self.config.time_limit, self.steps(&mut read, &mut write, &incoming)).await {
+        let outcome = match timeout(self.config.time_limit, self.steps(&mut read, &mut write, &incoming, slot.spent)).await {
             Ok(r) => r,
             Err(_) => Err(HandshakeError::Timeout),
         };
+        let spent = slot.spent;
         drop(slot);
+        // Past the limit every failure is this one, and it does not extend the wait.
+        let outcome = match outcome {
+            Err(e) if spent && !matches!(e, HandshakeError::Io(_) | HandshakeError::VersionMismatch { .. }) => Err(HandshakeError::TooManyAttempts),
+            o => o,
+        };
         match outcome {
             Ok((transport, hello, pairing)) => {
                 let what = if pairing.is_some() { "proved the pairing code" } else { "verified" };
@@ -1057,7 +1074,9 @@ impl Acceptor {
                 Ok(Verified { read, write, hello, transport, config: self.config.clone(), keys: self.keys.clone(), pairing })
             }
             Err(e) => {
-                self.attempts.failed(&incoming.source);
+                if !spent {
+                    self.attempts.failed(&incoming.source);
+                }
                 self.log(&format!("handshake from {} refused: {}", incoming.source, e.code()));
                 refuse_and_close(&mut write, &e).await;
                 Err(e)
@@ -1065,7 +1084,7 @@ impl Acceptor {
         }
     }
 
-    async fn steps<R, W>(&self, read: &mut R, write: &mut W, incoming: &Incoming) -> Result<(Transport, Hello, Option<PairingState>), HandshakeError>
+    async fn steps<R, W>(&self, read: &mut R, write: &mut W, incoming: &Incoming, spent: bool) -> Result<(Transport, Hello, Option<PairingState>), HandshakeError>
     where
         R: AsyncRead + Unpin,
         W: AsyncWrite + Unpin,
@@ -1147,6 +1166,9 @@ impl Acceptor {
         // since the window may have lost its pinned authority, and only a code proof lets it pin one.
         if self.keys.accepts(&hello.key) && (window_nonce.is_none() || incoming.authority.is_none()) {
             return Ok((transport, hello, None));
+        }
+        if spent {
+            return Err(HandshakeError::TooManyAttempts);
         }
         let Some(window_nonce) = window_nonce else { return Err(HandshakeError::KeyNotAccepted) };
         let proof: [u8; 32] = p.pairing_proof.as_deref().and_then(key::decode).ok_or(HandshakeError::Malformed("a pairing hello needs a pairing proof"))?;
