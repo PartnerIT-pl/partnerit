@@ -795,7 +795,7 @@ mod tests {
     #[tokio::test]
     async fn a_file_chooser_and_a_download_are_questions_with_their_own_answers() {
         let (p, _) = prompts();
-        let f = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://panel.example.test".into(), multiple: true });
+        let f = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://panel.example.test".into(), page_origin: None, multiple: true });
         let q = p.view().questions[0].clone();
         assert_eq!((q.kind, q.session.as_str(), q.multiple), ("file_chooser", "ai-web-panel", Some(true)));
         assert_eq!(p.file_question(q.id), Some(("ai-web-panel".to_string(), true)));
@@ -805,7 +805,7 @@ mod tests {
         assert_eq!(f.await, FileAnswer::Files(vec![PathBuf::from("/run/uploads/u1/report.txt")]));
         assert_eq!(p.file_question(q.id), None, "answered once");
 
-        let f = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://panel.example.test".into(), multiple: false });
+        let f = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://panel.example.test".into(), page_origin: None, multiple: false });
         let id = p.view().questions[0].id;
         p.answer(id, WebChoice::Refuse, None, None).unwrap();
         assert_eq!(f.await, FileAnswer::Refuse);
