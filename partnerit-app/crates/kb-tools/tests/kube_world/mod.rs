@@ -9,7 +9,6 @@ use partnerit_kb_tools::{register_tools_with, Asker, Caller, KnowledgeLayer, Kub
 use partnerit_mcp::{CliKind, Host, HostConfig};
 use partnerit_secrets::{Incident, IncidentSink};
 use partnerit_systems::{CoreRef, Registry};
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -92,8 +91,7 @@ pub async fn world_with(bd: Option<partnerit_beads::VerifiedBd>) -> World {
     let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), partnerit_systems::AgentRegistry::new(systems.clone()), beads, fx.audit.clone(), incidents.clone(), settings, Options::default()).unwrap();
     layer.set_core(CoreRef { instance: format!("core-{:032x}", 7), host: "ws.example.test".into(), account: "ops".into() });
     let program = dir.path().join("kubectl");
-    std::fs::write(&program, KUBECTL.replace("@DIR@", &dir.path().display().to_string())).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::executable::write_executable(&program, &KUBECTL.replace("@DIR@", &dir.path().display().to_string()));
     let w = World { fx, dir, kb, systems, host, layer, incidents };
     w.cluster("a", Some(UID_A), Some("ZmFrZS1h"));
     w.cluster("b", Some(UID_B), Some("ZmFrZS1i"));

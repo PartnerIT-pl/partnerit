@@ -15,7 +15,6 @@ use partnerit_kb_tools::{AwsSetup, ClusterGuide};
 use partnerit_mcp::ClusterKnowledge;
 use partnerit_systems::{ClusterAddition, ClusterEvidence, Host};
 use serde_json::{json, Value};
-use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
 
 /// `profiles/<name>` says how a profile fails (`expired`), `profiles/<name>.account` is the account it reaches (default
@@ -55,8 +54,7 @@ async fn aws_world() -> World {
     }
     std::fs::write(w.path(AWSFILE), CONFIG).unwrap();
     let program = w.path("aws");
-    std::fs::write(&program, AWS.replace("@DIR@", &w.dir.path().display().to_string())).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::executable::write_executable(&program, &AWS.replace("@DIR@", &w.dir.path().display().to_string()));
     let home = w.path("home");
     let env = partnerit_kb::aws::AWS_ENV.iter().map(|(k, v)| (k.into(), v.into())).collect();
     w.layer.set_aws(AwsSetup { program: LocalProgram { program: program.into(), env, directory: Some(home.clone()) }, config_file: Some(w.path(AWSFILE)), credentials_file: Some(w.path("home/.aws/credentials")), home: Some(home) });

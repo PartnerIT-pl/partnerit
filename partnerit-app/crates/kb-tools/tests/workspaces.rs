@@ -10,7 +10,6 @@
 mod common;
 mod kube_world;
 
-use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
 
 use common::*;
@@ -136,8 +135,7 @@ impl Two {
         std::fs::write(w.path("clusters/a.example.test/mail"), "bravomk-api").unwrap();
         w.start();
         let program = w.path("aws");
-        std::fs::write(&program, AWS.replace("@DIR@", &w.dir.path().display().to_string())).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        common::executable::write_executable(&program, &AWS.replace("@DIR@", &w.dir.path().display().to_string()));
         std::fs::create_dir_all(w.path("home/.aws")).unwrap();
         std::fs::write(w.path("home/.aws/config"), PROFILES).unwrap();
         let env = partnerit_kb::aws::AWS_ENV.iter().map(|(k, v)| (k.into(), v.into())).collect();

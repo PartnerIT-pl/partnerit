@@ -14,7 +14,6 @@ use partnerit_kb_tools::{register_tools_with, AccountRequest, Asker, AwsSetup, C
 use partnerit_mcp::{Host, HostConfig};
 use partnerit_secrets::{Incident, IncidentSink};
 use partnerit_systems::{ClusterAddition, ClusterEvidence, CoreRef, PlacementScope, Registry};
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -78,8 +77,7 @@ async fn world() -> World {
     let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), incidents.clone(), settings, Options::default()).unwrap();
     layer.set_core(CoreRef { instance: format!("core-{:032x}", 7), host: "ws.example.test".into(), account: "ops".into() });
     let program = dir.path().join("aws");
-    std::fs::write(&program, AWS.replace("@DIR@", &dir.path().display().to_string())).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::executable::write_executable(&program, &AWS.replace("@DIR@", &dir.path().display().to_string()));
     World { fx, dir, kb, systems, _host: host, layer, incidents }
 }
 

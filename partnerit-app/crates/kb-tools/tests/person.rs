@@ -14,7 +14,6 @@ use partnerit_kb_tools::person::{ContextLinkInput, DecisionInput, LinkAnswer, Pe
 use partnerit_kb_tools::AwsSetup;
 use partnerit_systems::{CoreRef, ProductionMark, RecordKind};
 use serde_json::json;
-use std::os::unix::fs::PermissionsExt;
 
 const BY: &str = "alice.example";
 
@@ -44,8 +43,7 @@ fn aws(w: &World) {
     }
     std::fs::write(w.path("home/.aws/config"), CONFIG).unwrap();
     let program = w.path("aws");
-    std::fs::write(&program, AWS.replace("@DIR@", &w.dir.path().display().to_string())).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::executable::write_executable(&program, &AWS.replace("@DIR@", &w.dir.path().display().to_string()));
     let home = w.path("home");
     let env = partnerit_kb::aws::AWS_ENV.iter().map(|(k, v)| (k.into(), v.into())).collect();
     w.layer.set_aws(AwsSetup { program: LocalProgram { program: program.into(), env, directory: Some(home.clone()) }, config_file: Some(w.path("home/.aws/config")), credentials_file: Some(w.path("home/.aws/credentials")), home: Some(home) });

@@ -93,8 +93,7 @@ const FILE: &str = "home/.azure/azureProfile.json";
 
 fn program(w: &World, name: &str, script: &str) -> std::path::PathBuf {
     let p = w.path(name);
-    std::fs::write(&p, script.replace("@DIR@", &w.dir.path().display().to_string())).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::executable::write_executable(&p, &script.replace("@DIR@", &w.dir.path().display().to_string()));
     p
 }
 
