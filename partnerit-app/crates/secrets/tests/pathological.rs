@@ -36,6 +36,8 @@ fn inputs(n: usize) -> Vec<(&'static str, Vec<u8>)> {
         ("markers in one value", [b"?password=a".to_vec(), repeat_to("[REDACTED:a:1]", n), b"b".to_vec()].concat()),
         ("markers of passwords", repeat_to("[REDACTED:password:1],", n)),
         ("names of names", repeat_to("name:", n)),
+        ("names in tags", repeat_to("name=\"password\">", n)),
+        ("pem header with dashes", [b"-----BEGIN PRIVATE KEY-----\nX: ".to_vec(), repeat_to("----a", n)].concat()),
         ("names and values", repeat_to("name=password value=", n)),
         ("open secret objects", repeat_to("{\"kind\": \"Secret\",\n", n)),
         ("dashes", vec![b'-'; n]),

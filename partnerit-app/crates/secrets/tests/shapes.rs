@@ -504,6 +504,19 @@ fn behind_a_marker() {
     leaves("password: [REDACTED:password:1], user: shop");
 }
 
+/// The text of a header is the exporter's to choose.
+#[test]
+fn keys_with_dashes_in_a_header() {
+    let body = "lQOYBFakeFakeFakeFakeFakeFake000";
+    for header in ["Comment: Alice -- backup", "Comment: made by hand -", "Version: x --- y ----"] {
+        for end in ["{{PEM-END:PGP PRIVATE KEY BLOCK}}\n", ""] {
+            let text = common::expand(&format!("{{{{PEM-BEGIN:PGP PRIVATE KEY BLOCK}}}}\n{header}\n\n{body}\n{body}\n=Fa0e\n{end}"));
+            let r = partnerit_secrets::redact(&text);
+            assert!(!r.text.contains(body), "{header}: {}", r.text);
+        }
+    }
+}
+
 /// The lines of a key behind what `git diff`, `grep` and an indentation put in front of them.
 #[test]
 fn keys_with_something_in_front_of_each_line() {

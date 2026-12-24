@@ -378,10 +378,10 @@ pub(crate) static RULES: &[Rule] = &[
         // lines and lines of base64 only, each to its end of line, so text after the key is not swallowed; also base64
         // that follows the header on its own line.
         // `git diff`, `grep -A`, `cat -n` and an indentation put something in front of each line; there only a long run of base64
-        // (or one with its padding) counts. No header holds `--`: with it, every header line `X: -----BEGIN …` would read the rest.
+        // (or one with its padding) counts. No header holds five dashes: with them, every header line `X: -----BEGIN …` would read the rest.
         concat!(r#"(?m)\A-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?:(?:[^-]|-[^-])*-?-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|[A-Za-z0-9+/=]*(?:\r?\n(?:"#,
             key_line_prefix!(),
-            r#")?[A-Za-z][A-Za-z-]*: (?:[^\n-]|-[^\n-])*$|\r?\n[ \t\r]*$|\r?\n[A-Za-z0-9+/=]+[ \t\r]*$|\r?\n(?:"#,
+            r#")?[A-Za-z][A-Za-z-]*: (?:[^\n-]|-{1,4}[^\n-])*-{0,4}$|\r?\n[ \t\r]*$|\r?\n[A-Za-z0-9+/=]+[ \t\r]*$|\r?\n(?:"#,
             key_line_prefix!(),
             r#")(?:[A-Za-z0-9+/]{16,}={0,2}|[A-Za-z0-9+/]+={1,2})?[ \t\r]*$|\\r?\\n[A-Za-z0-9+/=]*)*)"#
         ),
@@ -1003,7 +1003,7 @@ pub(crate) static RULES: &[Rule] = &[
                 r#"(?i)\A(?:name|key)["']?\s*[:=>]\s*["']?(?:[a-z0-9_.:-]{0,100}(?:password|passwd|passphrase|pwd|[_.-]pass|(?-i:[a-z0-9]Pass)|secret|token|credentials?"#,
                 r#"|(?:api|access|secret|private|auth|encryption|signing|master)[_.-]?key)|pass)"#,
                 r#"(?:["']?(?:[ \t]*,|[ \t]*</(?:name|key)>|[ \t\r]*\n|[ \t])\s*(?:[+-][ \t]*)?["'<]?value["']?\s*[:=>]\s*"#,
-                r#"(?:"((?:[^"\\\n]|\\.)*)"|'([^'\n]*)'|([^\s"'<>,}][^\s"',}<]*))|["']\s*>([^<\s][^<\n]*)</)"#
+                r#"(?:"((?:[^"\\\n]|\\.)*)"|'([^'\n]*)'|([^\s"'<>,}][^\s"',}<]*))|["']\s*>([^<\s][^<\n]{0,1024})</)"#
             ),
         ),
         Check::ConfigPassword,
