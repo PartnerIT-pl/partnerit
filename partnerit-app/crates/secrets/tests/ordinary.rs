@@ -14,6 +14,7 @@ const REPORTED: &[&str] = &[
     "# password = changeme",
     "curl -u user:password https://example.test",
     "postgres://user:password@localhost/db",
+    "redis://:password@localhost:6379",
     "  - secretKey: password",
     "Dec 14 08:03:19 web01 app[3001]: login failed: password: incorrect",
 ];

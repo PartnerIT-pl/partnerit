@@ -83,16 +83,16 @@
 //! | `anthropic.api-key` | api-key | `sk-ant-api03-…`-style keys | none known |
 //! | `openai.api-key` | api-key | `sk-…`, `sk-proj-…` with upper case, lower case and digits | an `sk-` identifier with mixed case and digits |
 //! | `jwt.token` | jwt | `eyJ….….…` whose first part decodes to a JSON header | none known (the header is decoded) |
-//! | `http.basic` | basic-auth | `Authorization: Basic …` | none known |
-//! | `http.bearer` | bearer-token | `Bearer …` with letters and digits | prose "bearer" followed by a long word with a digit |
-//! | `url.password` | password | `scheme://user:password@host` | documentation examples (`user:password@`) are reported |
+//! | `http.basic` | basic-auth | `Authorization: Basic …`, also in JSON and source code | none known |
+//! | `http.bearer` | bearer-token | the value of an `Authorization` header with any scheme or none, also in JSON and source code; `Bearer …` with letters and digits anywhere | prose "bearer" followed by a long word with a digit |
+//! | `url.password` | password | `scheme://user:password@host`, `redis://:password@host` | documentation examples (`user:password@`) are reported |
 //! | `connection-string.password` | password | `Password=`/`Pwd=` in ADO.NET/ODBC/JDBC strings (with `;`), also quoted with braces (`PWD={x}`; a template's `{db_password}` is not reported) | none known |
 //! | `url.query-password`, `url.query-token` | password, token | `?password=`, `&token=`, `?api_key=`, `?key=` (8+ characters) | a long harmless `key=` query parameter |
 //! | `config.docker-auth` | basic-auth | `"auth": "…"` of Docker `config.json` | another JSON `"auth"` field with base64 |
 //! | `config.wp-config` | secret | `DB_PASSWORD` and the keys and salts of `wp-config.php` | none known (the sample's default phrase is a placeholder) |
 //! | `config.netrc` | password | `machine … login … password …` (one or several lines) | prose "machine … password …" |
 //! | `config.pgpass` | password | `host:port:db:user:password` lines | a five-field line whose second field is a number |
-//! | `shadow.hash` | password-hash | `$1$`, `$5$`, `$6$`, `$y$`, `$2b$`, `$apr1$`… hashes in shadow/htpasswd lines | none known (locked `!`/`*` entries have no hash) |
+//! | `shadow.hash` | password-hash | `$1$`, `$5$`, `$6$`, `$y$`, `$2b$`, `$apr1$`… hashes in shadow/htpasswd lines, also as `grep` prints them | none known (locked `!`/`*` entries have no hash) |
 //! | `cisco.typed-password` | password | `password`/`secret` with an encoding type 4 to 10 and a value of that shape (`password 7 0822…`, `secret 9 $9$…`), `key-string 7`, Arista `secret sha512` | "password 7" followed by an even number of digits (a date) |
 //! | `cisco.account-password` | password | plain `enable secret\|password x`, `username x password\|secret y`, also after a prompt or `file:` | a line of prose that starts with `username x password` and ends with one more word |
 //! | `cisco.server-key` | password | the key of `tacacs-server`, `radius-server`, `server-private`, `server-key`; `key 6\|7 …` alone on a line (an untyped `key x` in a server block is not reported: ambiguous) | a line `key 7 <digits>` of another format |
@@ -114,7 +114,7 @@
 //! | `cmdline.expect-send` | password | `expect "*assword*" { send "x\r" }` on one line | an answer that is no password right after the prompt for one |
 //! | `cmdline.sshpass`, `cmdline.mysql`, `cmdline.curl-user` | password | `sshpass -p`, `mysql -p…`, `curl -u user:pass` seen in `ps`, history, scripts | `mysql … -p<db-name>`-like misuse |
 //! | `cmdline.password-option`, `cmdline.token-option` | password, token | `--password x`, `-Password x`, `-pw x`, `-passin pass:x`, `--token x`, `--api-key=x` | an option named like a credential that takes a non-secret value |
-//! | `config.password` | password | `password=…`, `DB_PASS: …`, `"password": "…"`, `$db_password = '…'`; here and in the next two rules also literals of source code behind a type (`PASSWORD: &str = "…"`, `password string = "…"`, `char password[] = "…"`) or with a prefix (`b"…"`, `r#"…"#`, `` `…` ``; between backticks with white space a command or a template is told from a literal, see `validate::spaced_literal`) | a variable assigned a literal that is not a password (`passwd: files`, sudoers' `NOPASSWD:`, names of variables and about 200 words of documentation and code as whole values are excluded, and so are bare values with the shape of source code: types, paths, calls, members; also for the next two rules. One bare word stays reported) |
+//! | `config.password` | password | `password=…`, `DB_PASS: …`, `MYSQL_PWD=…`, `"password": "…"`, `$db_password = '…'`; here and in the next two rules also literals of source code behind a type (`PASSWORD: &str = "…"`, `password string = "…"`, `char password[] = "…"`) or with a prefix (`b"…"`, `r#"…"#`, `` `…` ``; between backticks with white space a command or a template is told from a literal, see `validate::spaced_literal`) | a variable assigned a literal that is not a password (`passwd: files`, sudoers' `NOPASSWD:`, names of variables and about 200 words of documentation and code as whole values are excluded, and so are bare values with the shape of source code: types, paths, calls, members; also for the next two rules. One bare word stays reported) |
 //! | `config.secret` | secret | `secret_key=…`, `client_secret: …`, `private_key=…`, `client-key-data: …`, `credentials=…` | a key that names a secret object (`existingSecret`, systemd's `ImportCredential=`, paths, key file names and PKCS#11 URIs are excluded) |
 //! | `config.token` | token | `TOKEN=…`, `api_key: …`, `_authToken=…`, `X-Auth-Token: …` | a key ending in `token` with a non-secret value |
 //! | `keyword.high-entropy` | token | a 20+ character string with ≥ 3.5 bits/character (≥ 2.6 when it is hexadecimal), letters and digits, right after a credential keyword (`--token abc…`, `secret: …`) | an identifier or digest printed right after such a keyword |

@@ -151,3 +151,62 @@ fn random_keys_pass_the_check_for_randomness_at_every_length() {
         leaves(t);
     }
 }
+
+/// The credentials of an HTTP header are found however the header is written.
+#[test]
+fn an_authorization_header_is_read_in_every_notation() {
+    for t in [
+        r#"{"Authorization": "Basic ⟦{{B64:FAKE-USER:FAKE-PW}}⟧"}"#,
+        r#"headers = {'Authorization': 'Basic ⟦{{B64:FAKE-USER:FAKE-PW}}⟧'}"#,
+        r#"headers["Authorization"] = "Basic ⟦{{B64:FAKE-USER:FAKE-PW}}⟧""#,
+        r#"req.setRequestHeader("Authorization", "Basic ⟦{{B64:FAKE-USER:FAKE-PW}}⟧");"#,
+        "HTTP_AUTHORIZATION=Basic ⟦{{B64:FAKE-USER:FAKE-PW}}⟧",
+        "'Authorization' => 'Basic ⟦{{B64:FAKE-USER:FAKE-PW}}⟧',",
+        "Proxy-Authorization: Basic ⟦{{B64:FAKE-USER:FAKE-PW}}⟧",
+        "Authorization: Bearer ⟦QWfakeRTYfakeUIOPas⟧",
+        r#""authorization": "Bearer ⟦QWfakeRTYfakeUIOPas⟧""#,
+        "curl -H 'Authorization: ⟦fake0example0Q7w9z⟧' https://api.example.test",
+        "Authorization: ⟦fake0example0Q7w9z⟧",
+        "Authorization: ⟦123e4567-e89b-12d3-a456-426614174000⟧",
+        "Authorization: SSWS ⟦00fake0example0Q7w9z⟧",
+        "Authorization: Token ⟦fakeexamplefakeexample⟧",
+        "< authorization: ⟦Fk9Q-EXAMPLE⟧",
+        "authorization=⟦fake0example0Q7w9z1kTb⟧",
+    ] {
+        finds(t);
+    }
+    for t in [
+        "Authorization: Bearer <token>", "Authorization: Bearer $TOKEN", "Authorization: Bearer ACCESS_TOKEN", "authorization: required", "Access-Control-Allow-Headers: Authorization, X-Request-Id2",
+        "Authorization: Bearer ${token}", "authorization: user admin1 logged in", "Vary: Authorization, Accept-Encoding", "authorization = client.header(x1)",
+        "The bearer of characteristics", "authorization: /etc/polkit-1/rules.d",
+    ] {
+        leaves(t);
+    }
+}
+
+/// Keys, names in front and options in the forms that programs accept.
+#[test]
+fn a_password_is_found_under_every_form_of_its_name() {
+    for t in [
+        "REDIS_URL=redis://:⟦Fk9Q-EXAMPLE⟧@db:6379/0",
+        "MYSQL_PWD=⟦Fk9Q-EXAMPLE⟧",
+        "DB_PWD: ⟦Fk9Q-EXAMPLE⟧",
+        r#""db.pwd": "⟦Fk9Q-EXAMPLE⟧""#,
+        r#""dbPwd": "⟦Fk9Q-EXAMPLE⟧""#,
+        "/etc/shadow:root:⟦$6$FAKESALT$FAKEEXAMPLEHASHQ7w9z0⟧:19700:0:99999:7:::",
+        "1:root:⟦$6$FAKESALT$FAKEEXAMPLEHASHQ7w9z0⟧:19700:0:99999:7:::",
+        "/etc/shadow:1:root:⟦$y$j9T$FAKESALT$FAKEEXAMPLEHASHQ7w9z0⟧:19700:0:99999:7:::",
+        "curl -uadmin:⟦Fk9Q-EXAMPLE⟧ https://db.example.test",
+        "curl -sku admin:⟦Fk9Q-EXAMPLE⟧ https://db.example.test",
+        "curl -u 'admin:⟦Fk9Q EXAMPLE⟧' https://db.example.test",
+        "curl --proxy-user admin:⟦Fk9Q-EXAMPLE⟧ https://db.example.test",
+    ] {
+        finds(t);
+    }
+    for t in [
+        "PWD=/srv/shop", "OLDPWD=/tmp", "PWD=shop", "echo $PWD", "LAST_PWD=/work/shop", r#"INIT_PWD="C:\work\shop""#, "curl --url http://db.example.test:8080/x",
+        "http://localhost:8080/@user", "curl -o update:x https://db.example.test", "/etc/shadow:1:daemon:*:19700:0:99999:7:::",
+    ] {
+        leaves(t);
+    }
+}

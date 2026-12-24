@@ -71,6 +71,9 @@ pub(crate) enum Check {
     AdminLiteral,
     /// [`Check::AdminLiteral`] in a command of Windows: not any expression of PowerShell either (`$args[0]`).
     PowerShellLiteral,
+    /// A token of an HTTP header: behind the word `bearer` alone letters and digits; behind the name of the header see
+    /// `validate::header_token`.
+    HttpToken,
     /// The value of an option for a password: not where openssl finds it (`-password env:PW`, `file:`, `fd:`).
     OptionPassword,
     /// [`Check::AdminLiteral`], and not a prompt or the name of the setting (see `validate::redis_prompt_or_name`).
@@ -299,6 +302,14 @@ macro_rules! assignment_start {
     };
 }
 
+/// The name of an HTTP header with credentials and what joins it to its value: `:` in a header, `=`, `=>` or `,` with
+/// a quote in source code (`headers.set("Authorization", "…")`), with the quotes of JSON and of code, also behind the backslash of JSON in a string.
+macro_rules! authorization {
+    () => {
+        r#"authorization\\?["'`]?\]?\s*(?:(?:=>|[:=])\s*(?:[bfr]?\\?["'`])?|,\s*[bfr]?\\?["'`])\s*"#
+    };
+}
+
 /// The start of a device configuration command: the start of the line, optionally after the `file:` or `12:` prefix
 /// of `grep`, or right after a prompt (`sw1(config)#`) or an opening quote (`echo "enable secret …"`).
 macro_rules! command_start {
@@ -502,21 +513,26 @@ pub(crate) static RULES: &[Rule] = &[
         "basic-auth",
         "The credentials of an HTTP Authorization: Basic header.",
         &["authorization"],
-        r#"(?i)\bauthorization\s*:\s*basic\s+([A-Za-z0-9+/]{4,}={0,2})"#,
+        concat!("(?i)", authorization!(), r#"basic\s+([A-Za-z0-9+/_-]{4,}={0,2})"#),
         Check::None,
     ),
     with_min(
         line(
             "text.secret.http.bearer",
             "bearer-token",
-            "A Bearer token (HTTP header, curl argument, log line).",
-            &["bearer"],
+            "A token in an HTTP Authorization header, or behind the word Bearer (curl argument, log line).",
+            &["bearer", "authorization"],
             // Wider than the header's grammar (RFC 6750): tokens such as `<id>|<secret>`, `<id>:<secret>` or base64 parts
             // joined after their `=` are sent all the same, and whatever is left out of the match stays readable.
-            r#"(?i)\bbearer\s+([A-Za-z0-9._~+/-][A-Za-z0-9._~+/=:|%@$!-]{11,})"#,
-            Check::LetterAndDigit,
+            // The name of the header says what the value is, with a scheme (`Bearer`, `Token`, `SSWS` …) or none; there the value
+            // ends the line or the quotes, and the check reads the name and the scheme in `k`.
+            concat!(
+                "(?i)(?:(?P<k>", authorization!(), r#"(?:[a-z][a-z0-9_-]*\s+)?)([A-Za-z0-9._~+/-][A-Za-z0-9._~+/=:|%@$!-]{7,})(?:\\?["'`]|\s*[,;)}\]]|\s*$)"#,
+                r#"|\bbearer\s+([A-Za-z0-9._~+/-][A-Za-z0-9._~+/=:|%@$!-]{11,}))"#
+            ),
+            Check::HttpToken,
         ),
-        12,
+        8,
     ),
     // --- Connection strings and URLs ----------------------------------------------------------------------------
     line(
@@ -524,8 +540,8 @@ pub(crate) static RULES: &[Rule] = &[
         "password",
         "The password of a URL with credentials (scheme://user:password@host).",
         &["://"],
-        // Up to the last `@` before the path: a password with an unescaped `@` is invalid in a URL but common.
-        r#"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/?#@"'<>]+:([^\s/?#"'<>]+)@"#,
+        // The name may be empty: `redis://:password@host`. Up to the last `@` before the path: a password with an unescaped `@` is invalid in a URL but common.
+        r#"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/?#@"'<>]*:([^\s/?#"'<>]+)@"#,
         Check::None,
     ),
     line(
@@ -604,7 +620,8 @@ pub(crate) static RULES: &[Rule] = &[
         "password-hash",
         "A crypt(3) password hash in /etc/shadow, /etc/master.passwd or an htpasswd file.",
         &[":$"],
-        r#"^[A-Za-z_][A-Za-z0-9_.-]*\$?:(\$(?:1|2[abxy]|5|6|7|y|gy|sha1|md5|apr1|argon2(?:id|i|d))\$[^:\s]+)(?::|\s*$)"#,
+        // Also behind the `file:` or `12:` of `grep`.
+        r#"^(?:[^\s:]+:)?(?:[0-9]+[:-])?[A-Za-z_][A-Za-z0-9_.-]*\$?:(\$(?:1|2[abxy]|5|6|7|y|gy|sha1|md5|apr1|argon2(?:id|i|d))\$[^:\s]+)(?::|\s*$)"#,
         Check::None,
     ),
     // --- Network devices ----------------------------------------------------------------------------------------
@@ -883,9 +900,10 @@ pub(crate) static RULES: &[Rule] = &[
     line(
         "text.secret.cmdline.curl-user",
         "password",
-        "The password of curl -u / --user user:password.",
+        "The password of curl -u / --user user:password, also for a proxy (-U, --proxy-user).",
         &["curl"],
-        r#"\bcurl\s[^\n]*?(?:-u|--user)(?:\s+|=)["']?[^\s:"']+:([^\s"']+)"#,
+        // The short option may stand behind others that take no value (`-sku`), and its value right behind it.
+        r#"\bcurl\s(?:[^\n]*?\s)?(?:-[sSkLvfiIgGjJlnNOqRa#0-6]*[uU]\s*=?|--(?:proxy-)?user(?:\s+|=))(?:"[^\s:"']*:([^"]+)"|'[^\s:"']*:([^']+)'|[^\s:"']*:([^\s"']+))"#,
         Check::None,
     ),
     line(
@@ -930,11 +948,12 @@ pub(crate) static RULES: &[Rule] = &[
         "text.secret.config.password",
         "password",
         "A password assigned in a configuration file, environment, YAML, JSON, PHP or INI (password=…, DB_PASS: …).",
-        &["pass"],
+        &["pass", "pwd"],
+        // `PWD` and `OLDPWD` alone are directories (`validate.rs` also reads the value behind the longer names).
         concat!(
             "(?i)",
             assignment_start!(),
-            r#"(?:[a-z0-9_.-]*(?:password|passwd|passphrase|[_.-]pass)|pass)"#,
+            r#"(?:[a-z0-9_.-]*(?:password|passwd|passphrase|[_.-]pass|[_.-]pwd|(?-i:[a-z0-9]Pwd))|pass)"#,
             assignment_value!(),
             ")"
         ),

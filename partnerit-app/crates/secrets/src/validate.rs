@@ -12,6 +12,10 @@ pub(crate) fn passes(check: Check, value: &[u8], key: Option<&[u8]>) -> bool {
     match check {
         Check::None => true,
         Check::LetterAndDigit => value.iter().any(u8::is_ascii_alphabetic) && value.iter().any(u8::is_ascii_digit),
+        Check::HttpToken => match key {
+            Some(header) => header_token(header, value),
+            None => value.len() >= 12 && passes(Check::LetterAndDigit, value, None),
+        },
         Check::MixedCase => mixed_case(value),
         Check::OpenAiKey => mixed_case(value) && !value.starts_with(b"ant-"),
         Check::Jwt => jwt_header(value),
@@ -21,7 +25,9 @@ pub(crate) fn passes(check: Check, value: &[u8], key: Option<&[u8]>) -> bool {
             !system_path(&plain_slashes(value))
                 && !variable_reference(value)
                 && !key.map(|k| Assignment::of(k, value)).is_some_and(|a| {
-                    a.key.eq_ignore_ascii_case(b"nopasswd") || nsswitch_source(&a, value) || no_value(a.key, value) || source_code(&a, value, true) || a.names_no_value(value)
+                    a.key.eq_ignore_ascii_case(b"nopasswd") || nsswitch_source(&a, value)
+                        || a.key.len() >= 3 && a.key[a.key.len() - 3..].eq_ignore_ascii_case(b"pwd") && (path_like(value) || a.bare && value == b"pwd")
+                        || no_value(a.key, value) || source_code(&a, value, true) || a.names_no_value(value)
                 })
         }
         Check::Pgpass => !hex_fingerprint_tail(value),
@@ -57,6 +63,25 @@ fn redis_prompt_or_name(v: &[u8]) -> bool {
         r.iter().rposition(|c| *c == b':').is_some_and(|i| r.get(i + 1).is_some_and(u8::is_ascii_digit))
     });
     name || shell || redis
+}
+
+/// The value of an `Authorization` header. `header` holds the name, what joins it to the value, and the scheme if there is one.
+/// - Behind `Bearer` or `Token` everything is a token except the name of one (`ACCESS_TOKEN`) and a word of documentation.
+/// - Behind another first word, or none, it needs a letter and a digit: "authorization: required", "authorization: user admin".
+/// - Behind `=` without a quote and without a scheme it may be an expression of source code, so it must look random.
+fn header_token(header: &[u8], v: &[u8]) -> bool {
+    if no_value(b"", v) {
+        return false;
+    }
+    let words = header.trim_ascii_end();
+    let scheme = &words[words.iter().rposition(|c| !(c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))).map_or(0, |i| i + 1)..];
+    if [&b"bearer"[..], b"token"].iter().any(|s| scheme.eq_ignore_ascii_case(s)) {
+        return true;
+    }
+    if scheme.is_empty() && words.ends_with(b"=") {
+        return high_entropy(v);
+    }
+    passes(Check::LetterAndDigit, v, None) && !path_like(v)
 }
 
 fn mixed_case(v: &[u8]) -> bool {
