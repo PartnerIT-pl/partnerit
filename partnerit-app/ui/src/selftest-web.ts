@@ -157,7 +157,7 @@ export async function webCase(k: WebKit): Promise<void> {
   await step('Show opens the page in a tab: drawn, acknowledged, the agents drive, the address is read-only', async () => {
     ;(inRow('session-desktop') as HTMLButtonElement).click()
     const tab = await waitFor('the page tab', () => page(), 5000)
-    await waitFor('frames drawn', () => tab.desktop.stats.rects > 0, 30000)
+    await waitFor('frames drawn', () => tab.desktop.stats.rects > 0 && tab.desktop.state.status !== 'starting', 30000)
     if (tab.desktop.state.status !== 'running') throw new Error(`the view is ${tab.desktop.state.status}: ${JSON.stringify(tab.desktop.state.error)}`)
     if (bar()?.dataset.control !== 'agent') throw new Error(`the bar says ${bar()?.dataset.control}`)
     const c = canvas()!
@@ -459,7 +459,7 @@ export async function webCase(k: WebKit): Promise<void> {
     await waitFor('the page tab to close', () => !page(), 5000)
     ;(inRow('session-desktop') as HTMLButtonElement).click()
     const fresh = await waitFor('the page tab again', () => page(), 5000)
-    await waitFor('frames drawn', () => fresh.desktop.stats.rects > 0, 30000)
+    await waitFor('frames drawn', () => fresh.desktop.stats.rects > 0 && fresh.desktop.state.status !== 'starting', 30000)
     await settled('the new view to be drawn')
     const off = differ(drawnBack, pixels(canvas()!))
     if (off > 20) throw new Error(`${off} pixels of the picture drawn after coming back differ from the page now`)

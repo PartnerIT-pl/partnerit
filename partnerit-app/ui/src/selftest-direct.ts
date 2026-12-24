@@ -401,7 +401,8 @@ export async function directCase(k: DirectKit): Promise<void> {
     await waitFor('the question to close', () => !byId('rdp-prompt'), 10000)
     await dialogGone()
     const tab = await waitFor('the desktop tab', () => desktopTab('rdp'), 60000)
-    await waitFor('rectangles drawn', () => tab.desktop.stats.rects > 0, 60000)
+    // The first picture comes on its own channel and may arrive before the answer that sets the view running.
+    await waitFor('rectangles drawn', () => tab.desktop.stats.rects > 0 && tab.desktop.state.status !== 'starting', 60000)
     if (tab.desktop.state.status !== 'running') throw new Error(`the view is ${tab.desktop.state.status}: ${JSON.stringify(tab.desktop.state.error)}`)
     sessionOf.rdp = tab.name
     if (leaked()) throw new Error('a typed password is in the page')
@@ -421,7 +422,7 @@ export async function directCase(k: DirectKit): Promise<void> {
     await waitFor('the question to close', () => !byId('vnc-prompt'), 10000)
     await dialogGone()
     const tab = await waitFor('the desktop tab', () => desktopTab('vnc'), 30000)
-    await waitFor('rectangles drawn', () => tab.desktop.stats.rects > 0, 30000)
+    await waitFor('rectangles drawn', () => tab.desktop.stats.rects > 0 && tab.desktop.state.status !== 'starting', 30000)
     if (tab.desktop.state.status !== 'running') throw new Error(`the view is ${tab.desktop.state.status}: ${JSON.stringify(tab.desktop.state.error)}`)
     sessionOf.vnc = tab.name
     if (leaked()) throw new Error('a typed password is in the page')

@@ -132,7 +132,7 @@ export async function vncCase(k: VncKit): Promise<void> {
   await step('Show opens the VNC desktop in a tab: drawn, acknowledged, the agents have control', async () => {
     ;(inRow('session-desktop') as HTMLButtonElement).click()
     const tab = await waitFor('the desktop tab', () => desktop(), 5000)
-    await waitFor('rectangles drawn', () => tab.desktop.stats.rects > 0, 30000)
+    await waitFor('rectangles drawn', () => tab.desktop.stats.rects > 0 && tab.desktop.state.status !== 'starting', 30000)
     if (tab.desktop.state.status !== 'running') throw new Error(`the view is ${tab.desktop.state.status}: ${JSON.stringify(tab.desktop.state.error)}`)
     if (bar()?.dataset.control !== 'agent') throw new Error(`the bar says ${bar()?.dataset.control}`)
     const c = canvas()!
