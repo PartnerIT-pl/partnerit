@@ -607,17 +607,28 @@ impl AuthManager {
                 return Err(error.into());
             }
         };
-        self.finish_login(&device_id, tokens)
+        self.finish_login(&device_id, tokens, None)
     }
 
     /// The end of a login, interactive or delegated, once the server issued the tokens: verifies the ticket, checks the
     /// owner before anything is stored, stores the refresh token and the ticket, and announces `LoggedIn`. Call it
     /// holding `renew_lock`.
-    fn finish_login(&self, device_id: &str, tokens: TokenResponse) -> Result<Ticket, FlowError> {
+    ///
+    /// `user`: the person the login must be of, when the caller knows it. Another person's tokens are refused like those
+    /// of another owner; a device that had no owner is forgotten then, because the server has just bound it to that
+    /// person, and the next login registers a new one.
+    fn finish_login(&self, device_id: &str, tokens: TokenResponse, user: Option<&str>) -> Result<Ticket, FlowError> {
         let device_id = device_id.to_string();
         let Some(refresh) = tokens.refresh_token.clone() else { return Err(AuthError::Protocol("the server issued no refresh token").into()) };
         let ticket = self.verify_token(&tokens.access_token, &device_id)?;
         let owner = relock(&self.inner).owner.clone();
+        if user.is_some_and(|u| u != ticket.user_id) {
+            self.revoke_quietly(&device_id, &refresh);
+            if owner.is_none() {
+                self.forget_device();
+            }
+            return Err(FlowError::OwnerMismatch);
+        }
         match owner {
             Some(owner) if owner != ticket.user_id => {
                 // The server keeps the device's first user too; the tokens it issued for this login are of no use.
@@ -668,8 +679,9 @@ impl AuthManager {
 
     /// The target core's last step: redeems the code the delegating core obtained, with the verifier of
     /// [`AuthManager::challenge`], at the standard token endpoint (no `redirect_uri`), and finishes the login as
-    /// [`AuthManager::complete`] does, with the same owner rule. Blocks; call it from a worker thread.
-    pub fn complete_delegated(&self, code: &Secret) -> Result<Ticket, FlowError> {
+    /// [`AuthManager::complete`] does, with the same owner rule. `user`: the person the window signs in; a code for
+    /// another person gives [`FlowError::OwnerMismatch`] before anything is stored. Blocks; call it from a worker thread.
+    pub fn complete_delegated(&self, code: &Secret, user: Option<&str>) -> Result<Ticket, FlowError> {
         let pending = {
             let mut inner = relock(&self.inner);
             let Some(pending) = inner.delegated.take() else { return Err(FlowError::NoLoginInProgress) };
@@ -688,7 +700,7 @@ impl AuthManager {
                 return Err(error.into());
             }
         };
-        self.finish_login(&pending.device_id, tokens)
+        self.finish_login(&pending.device_id, tokens, user)
     }
 
     /// Takes a copy of the refresh token back from the window (a core that keeps its refresh token in memory, after a

@@ -615,7 +615,7 @@ are accepted only from the window's authenticated link. A core in the standalone
 | `auth.complete` | `{callback}`: the address the login view was redirected to | the status; errors `no_login_in_progress`, `not_this_login` (another address or `state`; the login stays open), `owner_mismatch` (another user than the device's owner; nothing is stored), `authorization_denied`, `issuer_mismatch`, `login_timeout`, `rejected`, `device_refused` (the server no longer knows the device), `network`, `certificate` (the server's TLS certificate was not accepted) |
 | `auth.challenge` | - | `{device_id, code_challenge}`: the target of a delegation registers its device first when it has none and keeps a fresh PKCE verifier (S256); a later `auth.challenge` replaces it |
 | `auth.delegate` | `{client_id, code_challenge, window_key, signed_at, signature}`: the window's signed request (below) | `{code, expires_in}`: a one-time code for the target core; the core renews its own ticket first and passes the request on unchanged; errors `not_logged_in`, the server's refusals `signature_required`, `invalid_window_key`, `unknown_window_key`, `window_key_revoked`, `stale_signature`, `invalid_signature`, `stale_ticket`, `invalid_target`, `rate_limited`, `device_revoked` (`delegation_refused` for another answer), and the network errors of `auth.complete` |
-| `auth.complete_delegated` | `{code}`: the code `auth.delegate` answered on the delegating core | the status; the target redeems the code with its verifier (no `redirect_uri`); errors `no_login_in_progress` (no `auth.challenge`), `login_timeout`, `owner_mismatch`, `rejected` (a spent code, or one for an earlier challenge), `device_refused`, `network`, `certificate` |
+| `auth.complete_delegated` | `{code, user?}`: the code `auth.delegate` answered on the delegating core, and the user id of the person the window signs in when the target has no owner (a core up to v0.2.11 takes `code` only and answers `invalid_arguments`) | the status; a code for another person than `user` is `owner_mismatch`: nothing is stored, and the device is forgotten; the target redeems the code with its verifier (no `redirect_uri`); errors `no_login_in_progress` (no `auth.challenge`), `login_timeout`, `owner_mismatch`, `rejected` (a spent code, or one for an earlier challenge), `device_refused`, `network`, `certificate` |
 | `auth.logout` | - | `{server_revoked}`; the core's refresh token is revoked and everything the core runs ends |
 | `auth.refresh_token` | - | `{device_id, rotation, refresh_token}`; only a core that keeps its refresh token in memory (else `refresh_token_in_key_store`) |
 
@@ -668,8 +668,17 @@ base64url without padding (`partnerit_link::WindowKeyPair::sign_delegation`). Th
 it was registered at an interactive login (the window adds `window_key` to the authorization request in its login
 view). The window then hands the code to the target (`auth.complete_delegated`), which gets its own tokens and refresh
 family; the delegating core never sees them. These three commands, like every `auth.*` command, are window commands
-only: an agent's MCP call cannot reach them. The window signs no delegation for a target that names the device of another
-signed-in core it is linked to.
+only: an agent's MCP call cannot reach them.
+
+What the window checks before it signs (`src-tauri/src/logins.rs`; it keeps the device and the owner of every core of its
+list, from the logins it saw on that core's link):
+- the target names no device of another core of the list, linked or not, and the device it had before; a core that names
+  another one is logged in interactively once, which records it;
+- the target's last login did not end with `ended` `revoked` (it then waits for an interactive login through itself) or
+  `logout` (for an interactive login through any core of the window). The window keeps the reason, because `ended` is gone
+  when the core restarts;
+- a target without an owner is signed in only as a person the window knows from its own computer's core, or from a second
+  core of the list that agrees with the delegating one. The window names that person in `auth.complete_delegated`.
 
 ### 5.7 The relay to the server
 

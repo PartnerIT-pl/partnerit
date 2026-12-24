@@ -45,7 +45,7 @@ fn a_second_core_is_signed_in_without_typing_and_gets_its_own_device_and_refresh
     let body = rig.fake.last_body("/api/auth/device/delegate").unwrap();
     assert!(!body.contains("refresh") && !body.contains("access_token"), "the delegation carries no token of either core: {body}");
 
-    let ticket = b.complete_delegated(&delegated.code).expect("the target redeems the code with its verifier");
+    let ticket = b.complete_delegated(&delegated.code, None).expect("the target redeems the code with its verifier");
     assert_eq!((ticket.device_id.as_str(), ticket.user_id.as_str()), ("dev-b", "user-1"));
     assert_eq!(b.owner().as_deref(), Some("user-1"), "the delegated login binds the target to the user like a login");
     let redemption = rig.fake.last_body("/api/auth/oauth2/token").unwrap();
@@ -68,7 +68,7 @@ fn a_delegating_core_with_an_old_ticket_renews_first_so_the_server_takes_it() {
     rig.clock.advance(1000); // the ticket is valid, but far older than the two minutes the server takes
     let challenge = b.challenge().unwrap();
     let delegated = a.delegate(&request(&key, "dev-a", &challenge, rig.clock.now())).expect("renewed first, the server takes the ticket");
-    assert!(b.complete_delegated(&delegated.code).is_ok());
+    assert!(b.complete_delegated(&delegated.code, None).is_ok());
 }
 
 #[test]
@@ -128,20 +128,20 @@ fn the_code_is_redeemed_once_with_the_verifier_of_the_last_challenge() {
     let key = WindowKeyPair::generate().unwrap();
     let a = first_core(&rig, &key);
     let b = rig.other_core("b", "dev-b", Arc::new(MemoryTokenStore::new()));
-    assert_eq!(b.complete_delegated(&Secret::new("fake-code")).unwrap_err().code(), "no_login_in_progress", "no challenge was made");
+    assert_eq!(b.complete_delegated(&Secret::new("fake-code"), None).unwrap_err().code(), "no_login_in_progress", "no challenge was made");
 
     // A code for an earlier challenge: a newer challenge replaced its verifier, so the server refuses it.
     let first = b.challenge().unwrap();
     let delegated = a.delegate(&request(&key, "dev-a", &first, rig.clock.now())).unwrap();
     b.challenge().unwrap();
-    assert_eq!(b.complete_delegated(&delegated.code).unwrap_err().code(), "rejected");
+    assert_eq!(b.complete_delegated(&delegated.code, None).unwrap_err().code(), "rejected");
     assert!(b.may_start_work().is_err(), "nothing was stored");
 
     // A challenge that waited longer than the login's time limit is refused by the core itself.
     let late = b.challenge().unwrap();
     let delegated = a.delegate(&request(&key, "dev-a", &late, rig.clock.now())).unwrap();
     rig.clock.advance(11);
-    assert_eq!(b.complete_delegated(&delegated.code).unwrap_err().code(), "login_timeout");
+    assert_eq!(b.complete_delegated(&delegated.code, None).unwrap_err().code(), "login_timeout");
 }
 
 #[test]
@@ -156,6 +156,30 @@ fn a_delegated_login_of_another_user_than_the_target_s_owner_is_refused() {
     let a = first_core(&rig, &key);
     let challenge = b.challenge().unwrap();
     let delegated = a.delegate(&request(&key, "dev-a", &challenge, rig.clock.now())).unwrap();
-    assert!(matches!(b.complete_delegated(&delegated.code), Err(FlowError::OwnerMismatch)));
+    assert!(matches!(b.complete_delegated(&delegated.code, None), Err(FlowError::OwnerMismatch)));
     assert!(b.may_start_work().is_err() && b.owner().as_deref() == Some("user-2"));
+}
+
+/// A core without an owner takes only a code for the person the window signs in: nothing of another person's login is
+/// kept, the tokens are revoked, and the next login registers a new device (the server bound the old one).
+#[test]
+fn a_new_core_is_not_bound_to_another_person_than_the_window_signs_in() {
+    let rig = Rig::new();
+    let key = WindowKeyPair::generate().unwrap();
+    let a = first_core(&rig, &key);
+    let store = Arc::new(MemoryTokenStore::new());
+    let b = rig.other_core("b", "dev-b", store.clone());
+    let challenge = b.challenge().unwrap();
+    let delegated = a.delegate(&request(&key, "dev-a", &challenge, rig.clock.now())).unwrap();
+    assert!(matches!(b.complete_delegated(&delegated.code, Some("user-2")), Err(FlowError::OwnerMismatch)));
+    assert!(b.owner().is_none() && b.device_id().is_none() && b.may_start_work().is_err());
+    assert!(store.load().unwrap().is_none());
+    assert!(rig.fake.last_body("/api/auth/oauth2/revoke").is_some_and(|r| r.contains("client_id=dev-b")), "the tokens were revoked");
+    // The person the window named is signed in as before.
+    rig.fake.state.lock().unwrap().device_id = "dev-b2".into();
+    let challenge = b.challenge().unwrap();
+    assert_eq!(challenge.device_id, "dev-b2");
+    let delegated = a.delegate(&request(&key, "dev-a", &challenge, rig.clock.now())).unwrap();
+    assert_eq!(b.complete_delegated(&delegated.code, Some("user-1")).unwrap().user_id, "user-1");
+    assert_eq!(b.owner().as_deref(), Some("user-1"));
 }

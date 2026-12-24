@@ -11,8 +11,8 @@
 //!     `auth.challenge` (the target core) registers the device when it has none, keeps a fresh PKCE verifier and
 //!     answers `{device_id, code_challenge}`; `auth.delegate {client_id, code_challenge, window_key, signed_at,
 //!     signature}` (a signed-in core) renews its own ticket and passes the window's signed request on to the server,
-//!     answering `{code, expires_in}`; `auth.complete_delegated {code}` (the target) redeems the code with its verifier
-//!     and answers the status. The window signs every delegation with its window key; this core has none and cannot
+//!     answering `{code, expires_in}`; `auth.complete_delegated {code, user?}` (the target) redeems the code with its
+//!     verifier and answers the status; a code for another person than `user` is refused. The window signs every delegation with its window key; this core has none and cannot
 //!     sign one;
 //!   - `auth.logout` revokes the core's refresh token and ends everything the core runs; answers `{server_revoked}`;
 //!   - `auth.refresh_token` answers `{device_id, rotation, refresh_token}` to the window that keeps the copy (only when
@@ -552,11 +552,14 @@ pub async fn call(login: Option<&Arc<Login>>, command: &str, args: &RawValue) ->
             #[serde(deny_unknown_fields)]
             struct A {
                 code: String,
+                /// The person the window signs in, when this core has no owner yet.
+                #[serde(default)]
+                user: Option<String>,
             }
             let a: A = serde_json::from_str(args.get()).map_err(invalid)?;
             let auth = login.auth.clone();
             login.delegated_login.store(true, Ordering::SeqCst);
-            let outcome = blocking(move || auth.complete_delegated(&Secret::new(a.code))).await?;
+            let outcome = blocking(move || auth.complete_delegated(&Secret::new(a.code), a.user.as_deref())).await?;
             login.delegated_login.store(false, Ordering::SeqCst);
             outcome.map_err(flow)?;
             Ok(raw(&login.status()))

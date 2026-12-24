@@ -233,7 +233,8 @@ fn a_second_core_is_signed_in_by_delegation_over_the_window_s_links() {
         let signed = key.sign_delegation("dev-a", "dev-b", &code_challenge, now);
         let delegated = call(&a_window, "auth.delegate", body(&signed)).await;
         assert_eq!(delegated["expires_in"], 60);
-        let status = call(&b_window, "auth.complete_delegated", json!({ "code": delegated["code"] })).await;
+        let user = call(&a_window, "auth.status", json!({})).await["owner"].clone();
+        let status = call(&b_window, "auth.complete_delegated", json!({ "code": delegated["code"], "user": user })).await;
         assert_eq!((status["state"].as_str(), status["device_id"].as_str()), (Some("valid"), Some("dev-b")), "{status}");
         let a_status = call(&a_window, "auth.status", json!({})).await;
         assert_eq!(status["owner"], a_status["owner"], "the same user");
