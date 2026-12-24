@@ -55,7 +55,7 @@ const detailOf = (row: IncidentRow) => `/incidents/${segment(row.device?.id ?? '
     <ViewState v-if="state !== 'ready'" :state="state" :detail="detail" :cleared="list.cleared.value" @retry="reload" />
     <template v-else-if="data">
       <div v-if="data.items.length" class="table-wrap">
-        <table class="data-table wide" :aria-busy="busy">
+        <table class="data-table wide incident-table" :aria-busy="busy">
           <caption>{{ t('incidents.caption', { count: n(data.total) }) }}</caption>
           <thead>
             <tr>

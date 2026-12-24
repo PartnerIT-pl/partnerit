@@ -298,6 +298,8 @@ export const shots = [
 
   // ---- incidents ----
   { name: 'incidents', path: '/incidents', role: 'manager', variants: MAIN },
+  // Every state, also a refused one, and a system without a name: the widest rows of the table (job-z31z).
+  { name: 'incidents-hundred', path: '/incidents?limit=100', role: 'manager', variants: ['light', 'pl'] },
   { name: 'incidents-format', path: '/incidents?conversation=conv-a-04&sort=detected_at&order=desc', role: 'manager', variants: [...MAIN, 'pl-dark'] },
   { name: 'incidents-page-2', path: '/incidents?limit=25&page=2&sort=state&order=asc', role: 'manager', variants: STATE },
   { name: 'incidents-filtered', path: '/incidents?state=open&reached_model=yes&from=2026-11-01', role: 'manager', variants: MAIN },
@@ -306,7 +308,7 @@ export const shots = [
   { name: 'incidents-error', path: '/incidents', role: 'manager', variants: STATE, block: ['*/api/manager/incidents*'], allow: ['Failed to load resource', 'net::ERR'] },
   // What became of a command with a secret, from the incident's `command`.
   ...['ran', 'held', 'refused'].map((command) => ({ name: `incident-command-${command}`, path: incident('conversation=conv-a-05', (row) => row.incident_id === `inc-a-command-${command}`), role: 'manager', variants: command === 'ran' ? MAIN : ['light', 'pl'] })),
-  { name: 'incidents-operator', path: '/incidents', role: 'operatorA', variants: ['light', 'small'] },
+  { name: 'incidents-operator', path: '/incidents', role: 'operatorA', variants: ['light', 'small', 'pl'] },
   { name: 'incidents-empty', path: '/incidents', role: 'newcomer', variants: STATE },
   { name: 'incident-confirmed', path: incident('state=confirmed', (row) => row.reached?.model === 'yes'), role: 'manager', variants: MAIN },
   { name: 'incident-open', path: incident('state=open', (row) => row.secret_type !== 'unchecked'), role: 'manager', variants: STATE },

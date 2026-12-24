@@ -1139,6 +1139,52 @@
     border: 0;
   }
 
+  /*
+   * The list of incidents has ten columns, and in Polish their names and states are long: while it is a table, a name of a
+   * column and a state take a second line where there is no room for one, and the gaps are tight until the window is wide.
+   * Nothing is hidden or shortened, and the page does not scroll sideways.
+   */
+  @container table (62rem <= inline-size < 96rem) {
+    .incident-table.wide :is(th, td) {
+      padding-inline: var(--space-2);
+    }
+
+    .incident-table.wide thead :is(th, a) {
+      white-space: normal;
+    }
+
+    .incident-table .badge {
+      white-space: normal;
+    }
+
+    .incident-table .badge > .icon {
+      flex: none;
+    }
+
+    .incident-table .format-hint {
+      min-inline-size: 7rem;
+    }
+  }
+
+  /* Down to the width where a row becomes a card, the date and the number of an incident take a second line too. */
+  @container table (62rem <= inline-size < 74rem) {
+    .incident-table.wide :is(th, td) {
+      padding-inline: 0.375rem;
+    }
+
+    .incident-table.wide time {
+      white-space: normal;
+    }
+
+    .incident-table.wide th > a > .whole {
+      max-inline-size: 7.5rem;
+    }
+
+    .incident-table .copy-short {
+      --copy-width: 9ch;
+    }
+  }
+
   /* The subject in a row of the list: its beginning says enough, the page of the incident has it whole. */
   .incident-subject {
     max-inline-size: 22rem;
