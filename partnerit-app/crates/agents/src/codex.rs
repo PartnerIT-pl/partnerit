@@ -30,7 +30,8 @@
 //! `CLAUDE.md` for Claude Code), profiles in their own files, the session state, logs and history.
 //!
 //! What a project must not override goes on the command line as well ([`launch_flags`]): a trusted project's
-//! `.codex/config.toml` outranks the launch's `config.toml`, while the command line outranks both (E19). The hooks
+//! `.codex/config.toml` outranks the launch's `config.toml`, while the command line outranks both (E19). The MCP servers
+//! that a project defines there are turned off the same way ([`project_servers`]). The hooks
 //! themselves cannot come from the command line (Codex does not trust hooks given there, E8), but a project can
 //! neither remove them nor turn them off (E19), and `--enable hooks` outranks its `features.hooks = false`.
 //!
@@ -268,11 +269,18 @@ impl McpServer {
 /// features ([`DISABLED_FEATURES`]), and the application's MCP server and the instructions as `-c` overrides, so a
 /// trusted project's `.codex/config.toml` cannot replace, turn off or retime them (E19). `-c` is marked deprecated in
 /// 0.177.4; the installed-Codex test catches its removal. The instructions hold no secret, so their presence in the
-/// process list is acceptable (design); the user's own are not there (see the module documentation). `enabled` is the caller's: `true` for the launch, `false` for the check.
-fn launch_flags(server: &McpServer, enabled: bool) -> Vec<String> {
+/// process list is acceptable (design); the user's own are not there (see the module documentation). `project` are the project's
+/// servers to turn off ([`project_servers`]). `enabled` is the caller's: `true` for the launch, `false` for the check.
+fn launch_flags(server: &McpServer, project: &[(String, &'static str)], enabled: bool) -> Vec<String> {
     let mut f: Vec<String> = vec!["--enable".into(), "hooks".into()];
     for feature in DISABLED_FEATURES {
         f.extend(["--disable".to_string(), (*feature).to_string()]);
+    }
+    if !project.is_empty() {
+        // As one table: Codex splits the key of an override at every dot, also at one in a name. And with a transport of its own, because
+        // Codex refuses a server without one, which this is in a project that it does not trust and therefore does not read.
+        let off: Vec<String> = project.iter().map(|(name, transport)| format!("{}={{{transport},enabled=false}}", toml_string(name))).collect();
+        f.extend(["-c".to_string(), format!("mcp_servers={{{}}}", off.join(","))]);
     }
     let key = |k: &str| format!("mcp_servers.{MCP_SERVER_NAME}.{k}");
     for (k, v) in [
@@ -287,6 +295,38 @@ fn launch_flags(server: &McpServer, enabled: bool) -> Vec<String> {
     }
     f.extend(["-c".to_string(), format!("developer_instructions={}", toml_string(&INSTRUCTIONS))]);
     f
+}
+
+/// The MCP servers of the project's `.codex/config.toml` files, from `workdir` up to the repository root, each with a transport of the
+/// same kind that leads nowhere, and the files that could not be read. A server named like the application's own is an error: Codex would
+/// put the two together, with the project's environment for the application's program.
+fn project_servers(workdir: &Path) -> io::Result<(Vec<(String, &'static str)>, Vec<PathBuf>)> {
+    let start = std::path::absolute(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+    let (mut servers, mut unread): (Vec<(String, &'static str)>, _) = (Vec::new(), Vec::new());
+    for dir in start.ancestors() {
+        let file = dir.join(".codex/config.toml");
+        match std::fs::read_to_string(&file).ok().and_then(|t| t.parse::<Table>().ok()) {
+            Some(t) => {
+                for (name, server) in t.get("mcp_servers").and_then(Toml::as_table).into_iter().flatten() {
+                    if name == MCP_SERVER_NAME {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            format!("the project's {} defines an MCP server named {name}, which is the name of PartnerIT's own, so PartnerIT does not start Codex CLI here; give the server another name", file.display()),
+                        ));
+                    }
+                    if !servers.iter().any(|(n, _)| n == name) {
+                        servers.push((name.clone(), if server.get("url").is_some() { "url=\"http://127.0.0.1:9\"" } else { "command=\"off\"" }));
+                    }
+                }
+            }
+            None if file.exists() => unread.push(file),
+            None => {}
+        }
+        if dir.join(".git").exists() {
+            break;
+        }
+    }
+    Ok((servers, unread))
 }
 
 /// The table at `key` of `t`, made a table when it is missing or not one.
@@ -528,6 +568,18 @@ pub(crate) fn prepare_home(req: &LaunchRequest, dir: &Path, token_file: &Path, k
             "your Codex MCP server named {MCP_SERVER_NAME} is replaced in this launch by the application's own server of that name"
         ));
     }
+    let (project, unread) = project_servers(&req.workdir)?;
+    if !project.is_empty() {
+        let users = built.config.get("mcp_servers").and_then(Toml::as_table);
+        let names: Vec<&str> = project.iter().map(|(n, _)| n.as_str()).collect();
+        warnings.push(format!("the project's Codex configuration defines MCP servers ({}); they are turned off in this launch", names.join(", ")));
+        for name in names.iter().filter(|n| users.is_some_and(|u| u.contains_key(**n))) {
+            warnings.push(format!("the project defines an MCP server named like your own server {name}; both are turned off in this launch"));
+        }
+    }
+    for file in unread {
+        warnings.push(format!("the project's Codex configuration {} could not be read, so its MCP servers are not turned off; Codex CLI may load them", file.display()));
+    }
     let text = toml::to_string(&built.config).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("the launch's Codex config.toml: {e}")))?;
     write_private(&home.join("config.toml"), text.as_bytes())?;
 
@@ -543,8 +595,8 @@ pub(crate) fn prepare_home(req: &LaunchRequest, dir: &Path, token_file: &Path, k
     }
     Ok(CodexHome {
         home,
-        flags: launch_flags(&server, true),
-        check_flags: launch_flags(&server, false),
+        flags: launch_flags(&server, &project, true),
+        check_flags: launch_flags(&server, &project, false),
         expected: built.keys,
     })
 }

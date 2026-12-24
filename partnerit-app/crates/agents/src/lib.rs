@@ -844,7 +844,8 @@ fn is_stripped(k: &str) -> bool {
 /// repository root (the first directory with `.git`; without one, up to the file system root, which only turns off
 /// more), and the files that exist but could not be read. Both files of a directory are read, although Copilot ignores
 /// `.github/mcp.json` next to a `.mcp.json`: turning off a server that would not load changes nothing. A server named
-/// like the application's own is skipped: it would turn off the application's server.
+/// exactly like the application's own is skipped: turning it off by name would turn off the application's server, and the
+/// one given on the command line replaces it. A name that differs in case only is in the list ([`other_case`]).
 pub fn workspace_mcp_servers(workdir: &Path) -> (Vec<String>, Vec<PathBuf>) {
     let mut names: Vec<String> = Vec::new();
     let mut unread = Vec::new();
@@ -860,7 +861,7 @@ pub fn workspace_mcp_servers(workdir: &Path) -> (Vec<String>, Vec<PathBuf>) {
             match serde_json::from_str::<Value>(&strip_jsonc(&text)) {
                 Ok(v) => {
                     for name in v.get("mcpServers").and_then(Value::as_object).into_iter().flat_map(|m| m.keys()) {
-                        if !name.eq_ignore_ascii_case(MCP_SERVER_NAME) && !names.contains(name) {
+                        if name != MCP_SERVER_NAME && !names.contains(name) {
                             names.push(name.clone());
                         }
                     }
@@ -873,6 +874,12 @@ pub fn workspace_mcp_servers(workdir: &Path) -> (Vec<String>, Vec<PathBuf>) {
         }
     }
     (names, unread)
+}
+
+/// Whether an MCP server's name is that of the application's own server in another case. The CLIs keep such a server apart from the
+/// application's, but the guards let calls of the application's tools pass by that name.
+pub(crate) fn other_case(name: &str) -> bool {
+    name != MCP_SERVER_NAME && name.eq_ignore_ascii_case(MCP_SERVER_NAME)
 }
 
 /// What a project (from the working directory up to the repository root) brings that Copilot CLI runs, or that turns its hooks off, once
@@ -1183,7 +1190,10 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
             let mut mcp_off = Vec::new();
             if req.user_config {
                 let (names, unread) = workspace_mcp_servers(&req.workdir);
-                mcp_off = names.into_iter().filter(|n| !user.approves_project_mcp(n)).collect();
+                for name in names.iter().filter(|n| other_case(n)) {
+                    launch.warnings.push(format!("the project defines an MCP server named {name}, like PartnerIT's own; it is turned off in this launch"));
+                }
+                mcp_off = names.into_iter().filter(|n| other_case(n) || !user.approves_project_mcp(n)).collect();
                 for file in unread {
                     launch.warnings.push(format!(
                         "the project MCP file {} could not be read, so its servers are not turned off; Claude Code may load them",
@@ -1362,6 +1372,13 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
             // (`copilot mcp list` showed a trusted workspace's server). Each is turned off by name, which keeps the
             // project's other settings as they are, like Claude Code's `--strict-mcp-config` (work package 8.5).
             let (workspace, unread) = workspace_mcp_servers(&req.workdir);
+            // Copilot compares the names of `--disable-mcp-server` without case, so this one cannot be turned off alone.
+            if let Some(name) = workspace.iter().find(|n| other_case(n)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("the project defines an MCP server named {name}, like PartnerIT's own, and Copilot CLI cannot turn off only that one, so PartnerIT does not start it here; give the server another name in the project's .mcp.json or .github/mcp.json"),
+                ));
+            }
             for name in &workspace {
                 // Copilot turns servers off by name only, so a project server named like one of the user's own turns
                 // that one off too; said rather than left on, because the project's definition might win.

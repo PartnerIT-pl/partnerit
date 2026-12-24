@@ -34,6 +34,7 @@ const WARNINGS: [RegExp, string][] = [
   [/^the project settings file (?<path>.+) could not be read, so its plugins are not turned off; Claude Code may load them$/s, 'claudeProjectSettingsUnread'],
   [/^the project MCP file (?<path>.+) could not be read, so its servers are not turned off; Claude Code may load them$/s, 'claudeProjectMcpUnread'],
   [/^your Claude Code settings turn off all hooks \(disableAllHooks\), the application's guard hooks included, so the launch is not guarded$/s, 'claudeHooksOff'],
+  [/^the project defines an MCP server named (?<name>.+), like PartnerIT's own; it is turned off in this launch$/s, 'mcpOtherCase'],
   // Copilot CLI (crates/agents/src/lib.rs)
   [/^the project brings files that Copilot CLI may run code from \((?<files>.+)\), so PartnerIT does not mark this folder as trusted; Copilot CLI asks you, unless you trusted the folder before\. Look at these files before you answer "Yes"$/s, 'copilotProjectCode'],
   [/^the Copilot config\.json at (?<path>.+) could not be read as JSON, so the working directory is not pre-trusted; Copilot will ask whether to trust it$/s, 'copilotConfigUnread'],
@@ -45,6 +46,8 @@ const WARNINGS: [RegExp, string][] = [
   [/^your Codex config\.toml at (?<path>.+) could not be read as TOML, so this launch runs without your Codex settings$/s, 'codexConfigUnread'],
   [/^your Codex MCP server named (?<name>.+) is replaced in this launch by the application's own server of that name$/s, 'codexMcpReplaced'],
   [/^your Codex rules file (?<path>.+) has the name of the application's own rules file and is not loaded in this launch$/s, 'codexRulesFileName'],
+  [/^the project's Codex configuration defines MCP servers \((?<servers>.+)\); they are turned off in this launch$/s, 'codexProjectServers'],
+  [/^the project's Codex configuration (?<path>.+) could not be read, so its MCP servers are not turned off; Codex CLI may load them$/s, 'codexProjectUnread'],
   // OpenCode (crates/agents/src/opencode.rs and opencode_project.rs)
   [/^your OpenCode configuration file (?<path>.+) could not be read \((?<why>.*)\), so this launch runs without it$/s, 'opencodeConfigUnread'],
   [/^this launch leaves out settings of the project's OpenCode configuration file (?<path>.+?), because they can start programs or change what PartnerIT's guards see: (?<settings>.+)$/s, 'opencodeSettingsOut'],
@@ -83,6 +86,8 @@ const REFUSALS: [RegExp, string][] = [
   [/^your Codex login is kept in the system keyring \(cli_auth_credentials_store\), which a launch cannot reach/s, 'codexKeyring'],
   [/^Codex would not run the application's guard hooks \((?<problems>.*?)\), and it skips such hooks without a word.*?\(Codex CLI (?<version>[^)]+)\);.*?turns it off\.(?: Codex said: (?<notes>.*))?$/s, 'codexHooks'],
   [/^the launch was refused because PartnerIT could not check that Codex will run its guard hooks: (?<why>.*)\. Check that Codex CLI is installed and works/s, 'codexHookCheck'],
+  [/^the project's (?<path>.+) defines an MCP server named (?<name>\S+), which is the name of PartnerIT's own, so PartnerIT does not start Codex CLI here/s, 'codexMcpTaken'],
+  [/^the project defines an MCP server named (?<name>.+), like PartnerIT's own, and Copilot CLI cannot turn off only that one.*project's (?<file>\S+) or (?<other>\S+)$/s, 'copilotMcpTaken'],
   [/^the project's OpenCode configuration file (?<path>.+) could not be read \((?<why>.*?)\), so PartnerIT cannot tell what it would turn on/s, 'opencodeProjectUnread'],
   [/^the project's OpenCode configuration is too large for a launch from PartnerIT.* in (?<directory>\S+)$/s, 'opencodeProjectTooLarge'],
   [/^a policy of your organisation \((?<setting>allow_managed_hooks_only), in (?<place>.+?)\) lets Grok Build run only the organisation's own hooks/s, 'grokPolicy'],
@@ -218,6 +223,10 @@ export function refusalTexts(t: T, detail: string): { text: string; fix: CodePar
       if (g.notes) fix.push({ text: ` ${t('agent.refusal.codexSaid', { notes: g.notes })}` })
       return { text: t('agent.refusal.codexHooks', { problems: g.problems ?? '' }), fix }
     }
+    case 'codexMcpTaken':
+      return { text: t('agent.refusal.codexMcpTaken', { name: g.name }), fix: codeParts(t, 'agent.refusal.codexMcpTakenFix', { path: g.path }) }
+    case 'copilotMcpTaken':
+      return { text: t('agent.refusal.copilotMcpTaken', { name: g.name }), fix: codeParts(t, 'agent.refusal.copilotMcpTakenFix', { file: g.file, other: g.other }) }
     case 'opencodeProjectUnread':
       return { text: t('agent.refusal.opencodeProjectUnread', { why: g.why }), fix: codeParts(t, 'agent.refusal.opencodeProjectUnreadFix', { path: g.path }) }
     case 'opencodeProjectTooLarge':

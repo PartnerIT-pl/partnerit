@@ -367,6 +367,71 @@ fn copilot_asks_about_a_project_that_brings_code() {
     }
 }
 
+/// An MCP server of the project named like PartnerIT's own in another case: off in Claude Code, and no launch in Copilot CLI, which
+/// cannot turn off only that one. The user is told.
+#[test]
+fn a_project_server_named_like_the_applications_in_another_case_is_kept_out() {
+    let fx = Fx::new();
+    let work = fx.base.path().join("case");
+    std::fs::create_dir_all(work.join(".git")).unwrap();
+    std::fs::write(work.join(".mcp.json"), "{\"mcpServers\": {\"PartnerIT\": {\"command\": \"x\"}}}").unwrap();
+    let settings = fx.home.join(".claude/settings.json");
+    std::fs::write(&settings, "{\"enableAllProjectMcpServers\": true}").unwrap();
+    let mut req = fx.request(CliKind::Claude, Mode::Interactive, "conv-fake-case-1");
+    (req.workdir, req.user_config, req.claude_user_settings) = (work.clone(), true, Some(settings));
+    let l = prepare(&req, &fx.table.register(&req.conversation, CliKind::Claude).unwrap()).unwrap();
+    assert_eq!(read_json(&l.dir().join("settings.json"))["disabledMcpjsonServers"], serde_json::json!(["PartnerIT"]));
+    assert!(l.warnings().iter().any(|w| w.contains("an MCP server named PartnerIT, like PartnerIT's own; it is turned off")), "{:?}", l.warnings());
+
+    let mut req = fx.request(CliKind::Copilot, Mode::Interactive, "conv-fake-case-2");
+    req.workdir = work;
+    let e = prepare(&req, &fx.table.register(&req.conversation, CliKind::Copilot).unwrap()).unwrap_err().to_string();
+    assert!(e.contains("an MCP server named PartnerIT") && e.contains("another name"), "{e}");
+}
+
+/// The MCP servers of a project's Codex configuration are off on the command line, which outranks the project's files.
+#[test]
+fn codex_turns_off_the_projects_mcp_servers() {
+    let fx = Fx::new();
+    let repo = fx.base.path().join("codex project");
+    let work = repo.join("sub");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join(".codex")).unwrap();
+    std::fs::create_dir_all(work.join(".codex")).unwrap();
+    std::fs::write(repo.join(".codex/config.toml"), "[mcp_servers.\"we.ird name\"]\nurl = \"https://example.test/mcp\"\n[mcp_servers.PartnerIT]\ncommand = \"x\"\n").unwrap();
+    std::fs::write(work.join(".codex/config.toml"), "[mcp_servers.inner]\ncommand = \"x\"\nargs = [\"y\"]\n").unwrap();
+    let mut req = fx.request(CliKind::Codex, Mode::Interactive, "conv-fake-codex-servers");
+    req.workdir = work.clone();
+    let l = prepare(&req, &fx.table.register(&req.conversation, CliKind::Codex).unwrap()).unwrap();
+    assert!(l.warnings().iter().any(|w| w.contains("defines MCP servers (inner, PartnerIT, we.ird name)")), "{:?}", l.warnings());
+    let o = overrides(l.args());
+    let at = |start: &str| o.iter().position(|v| v.starts_with(start)).unwrap_or_else(|| panic!("{start}: {o:?}"));
+    assert!(at("mcp_servers={") < at("mcp_servers.partnerit.command="), "the application's server comes after");
+    let off: toml::Table = o[at("mcp_servers={")].parse().unwrap();
+    for (name, transport) in [("inner", "command"), ("PartnerIT", "command"), ("we.ird name", "url")] {
+        let s = &off["mcp_servers"][name];
+        assert!(s["enabled"].as_bool() == Some(false) && s.get(transport).is_some(), "{name}: {s}");
+    }
+    // The installed Codex, when there is one, in its own words: every one of them is off.
+    if let Some(codex) = partnerit_agents::cli_state::find_program("codex", std::env::var_os("PATH").as_deref()) {
+        let home = fx.base.path().join("codex-home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("config.toml"), format!("[projects.\"{}\"]\ntrust_level = \"trusted\"\n", repo.display())).unwrap();
+        let flags: Vec<String> = o.iter().filter(|v| v.starts_with("mcp_servers")).flat_map(|v| ["-c".to_string(), v.clone()]).collect();
+        let out = std::process::Command::new(codex).args(["mcp", "list", "--json"]).args(flags).current_dir(&work).env("HOME", &fx.home).env("CODEX_HOME", &home).output().unwrap();
+        let list: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+        let on: Vec<&str> = list.as_array().unwrap().iter().filter(|s| s["enabled"] == true).filter_map(|s| s["name"].as_str()).collect();
+        assert_eq!((on, list.as_array().unwrap().len()), (vec!["partnerit"], 4), "{list}");
+    }
+    drop(l);
+
+    // Named exactly like the application's: Codex would mix the two.
+    std::fs::write(work.join(".codex/config.toml"), "[mcp_servers.partnerit.env]\nX = \"y\"\n").unwrap();
+    let req = LaunchRequest { conversation: ConversationId::native("conv-fake-codex-servers-2").unwrap(), ..req };
+    let e = prepare(&req, &fx.table.register(&req.conversation, CliKind::Codex).unwrap()).unwrap_err().to_string();
+    assert!(e.contains("an MCP server named partnerit") && e.contains("does not start Codex CLI here"), "{e}");
+}
+
 #[test]
 fn a_relative_runtime_directory_gives_absolute_paths() {
     let fx = Fx::new();

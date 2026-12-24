@@ -302,6 +302,8 @@ What a project folder brings for the agent's CLI does not run just because you s
   `opencode.json` that cannot be read ends in a refusal that names the file.
 - Copilot CLI asks you whether to trust the folder when the project brings hooks, plugins, extensions, language or MCP servers, or
   settings for Copilot that PartnerIT does not know to be harmless; a warning names the files. In any other project PartnerIT answers that question for you.
+- The project's MCP servers are off in Claude Code (unless you approved them in your own settings), Copilot CLI, Codex CLI and OpenCode. One that is
+  named like PartnerIT's own server in another case is always off, and Copilot CLI, which cannot turn off only that one, is not started.
 
 ## Protection limits
 

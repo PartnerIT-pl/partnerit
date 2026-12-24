@@ -107,6 +107,8 @@ const words = (parts) => parts.map((p) => p.text).join('')
 {
   const FILE = '/home/fake-user/projects/demo, two (old)/config'
   for (const [file, start, want, says] of [
+    ['agents/src/codex.rs', "the project's {} defines an MCP server named {name}", 'codexMcpTaken', ['partnerit', FILE]],
+    ['agents/src/lib.rs', 'the project defines an MCP server named {name}, like PartnerIT\'s own, and Copilot CLI', 'copilotMcpTaken', ['partnerit', '.mcp.json', '.github/mcp.json']],
     ['agents/src/opencode_project.rs', "the project's OpenCode configuration file {} could not be read", 'opencodeProjectUnread', [SAMPLE.why, FILE]],
     ['agents/src/opencode_project.rs', "the project's OpenCode configuration is too large", 'opencodeProjectTooLarge', ['.opencode']],
   ]) {
