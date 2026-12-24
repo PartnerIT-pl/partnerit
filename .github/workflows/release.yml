@@ -422,9 +422,10 @@ jobs:
           printf '%s\n' "$SUMS" > sums/SHA256SUMS-linux-arm64
           cd assets
           "$GITHUB_WORKSPACE/scripts/checksums.sh" merge ../sums/SHA256SUMS-linux-arm64 *.pkg.tar.zst *.pkg.tar.zst.sig
-          { echo 'sums<<PARTNERIT_SUMS'; cat ../sums/SHA256SUMS-linux-arm64; echo PARTNERIT_SUMS; } >> "$GITHUB_OUTPUT"
           gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber -- *.pkg.tar.zst *.pkg.tar.zst.sig
           gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber -- ../sums/SHA256SUMS-linux-arm64
+          # After the upload, as in the action publish-system: a failed upload must not hand on a list the release does not have.
+          { echo 'sums<<PARTNERIT_SUMS'; cat ../sums/SHA256SUMS-linux-arm64; echo PARTNERIT_SUMS; } >> "$GITHUB_OUTPUT"
 
   # The server's container image, one job per platform on a native runner (the Nuxt build under emulation would take much
   # longer). The build runs npm packages, so it cannot push: the image leaves the job as an OCI archive, with its digest as
@@ -500,7 +501,7 @@ jobs:
       contents: write
       packages: write
     outputs:
-      sums: ${{ steps.compose.outputs.sums }}
+      sums: ${{ steps.attach.outputs.sums }}
     env:
       IMAGE: ghcr.io/partnerit-pl/partnerit-server
       VERSION: ${{ needs.plan.outputs.version }}
@@ -552,7 +553,6 @@ jobs:
 
       # The compose file carries the whole configuration; only the default of the image tag changes.
       - name: Compose file with the image tag pinned
-        id: compose
         shell: bash
         run: |
           set -eu
@@ -561,7 +561,6 @@ jobs:
           sed "s|\${PARTNERIT_VERSION:-latest}|\${PARTNERIT_VERSION:-$VERSION}|" partnerit-server/docker-compose.release.yml > "$out"
           grep -qF "PARTNERIT_VERSION:-$VERSION}" "$out" || { echo "::error::the image tag was not pinned in the compose file"; exit 1; }
           scripts/checksums.sh write "$RUNNER_TEMP/compose" SHA256SUMS-server
-          { echo 'sums<<PARTNERIT_SUMS'; cat "$RUNNER_TEMP/compose/SHA256SUMS-server"; echo PARTNERIT_SUMS; } >> "$GITHUB_OUTPUT"
 
       - name: Keep the compose file as a run artifact
         if: ${{ needs.plan.outputs.publish != 'true' }}
@@ -572,6 +571,7 @@ jobs:
           if-no-files-found: error
 
       - name: Attach the compose file to the release
+        id: attach
         if: ${{ needs.plan.outputs.publish == 'true' }}
         shell: bash
         run: |
@@ -587,6 +587,8 @@ jobs:
             sleep 30
           done
           gh release upload "$VERSION" --clobber -- *
+          # After the upload, as in the action publish-system: a failed upload must not hand on a list the release does not have.
+          { echo 'sums<<PARTNERIT_SUMS'; cat SHA256SUMS-server; echo PARTNERIT_SUMS; } >> "$GITHUB_OUTPUT"
 
   # Every checksum file of the release gets a detached signature with the project key, SHA256SUMS-<x>.asc (job-s3lf): the
   # window verifies SHA256SUMS-<system> with the public key compiled into it before it trusts a line (src/updates/signature.rs).
@@ -595,8 +597,9 @@ jobs:
   # Signed here, once, after every job that writes or rewrites a checksum file has finished (the publish jobs write
   # SHA256SUMS-<os>, arch-aarch64 rewrites SHA256SUMS-linux-arm64, image publish writes SHA256SUMS-server), so no file
   # changes after its signature; a re-run of one of those jobs re-runs this one too (it depends on them). Runs whatever
-  # they concluded (!cancelled()): what a failed system left out has no checksum file to sign. On an ubuntu runner, so
-  # only gpg is needed (scripts/sign-sums.sh). The job's name starts with "sign ", which scripts/release.sh reports.
+  # they concluded (!cancelled()): a job gives its list only after it uploaded it, so a system that failed is left out and the
+  # others are signed. On an ubuntu runner, so only gpg is needed (scripts/sign-sums.sh). The job's name starts with "sign ",
+  # which scripts/release.sh reports.
   sign-checksums:
     name: sign checksums
     needs: [plan, publish-linux, publish-linux-arm64, publish-windows, publish-macos, arch-aarch64, image-publish]
@@ -620,6 +623,7 @@ jobs:
           LINUX: ${{ needs.publish-linux.outputs.sums }}
           # With the aarch64 Arch packages when they were made, otherwise as the build left it.
           LINUX_ARM64: ${{ needs.arch-aarch64.outputs.sums || needs.publish-linux-arm64.outputs.sums }}
+          ARCH_AARCH64: ${{ needs.arch-aarch64.result }}
           WINDOWS: ${{ needs.publish-windows.outputs.sums }}
           MACOS: ${{ needs.publish-macos.outputs.sums }}
           SERVER: ${{ needs.image-publish.outputs.sums }}
@@ -634,6 +638,13 @@ jobs:
             exit 0
           fi
           gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir release --pattern 'SHA256SUMS-*'
+          # arch-aarch64 replaces the list of "publish linux-arm64" on the release. When it failed in the middle of that, the
+          # release has no list, or one this run does not vouch for: only that list is left out, the others are signed.
+          if [ "$ARCH_AARCH64" != success ] && [ -f sums/SHA256SUMS-linux-arm64 ] && ! cmp -s sums/SHA256SUMS-linux-arm64 release/SHA256SUMS-linux-arm64; then
+            echo "::warning::arch-aarch64 did not finish and SHA256SUMS-linux-arm64 on the release is not the list of publish linux-arm64: it is not signed; re-run the failed jobs"
+            rm sums/SHA256SUMS-linux-arm64
+            if [ -z "$(ls sums)" ]; then echo "any=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          fi
           echo "any=true" >> "$GITHUB_OUTPUT"
 
       - name: Sign
@@ -654,8 +665,10 @@ jobs:
         run: gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber -- sums/*.asc
 
   # The DNF and APT indexes need the rpm and deb files, the signed checksum files that vouch for the deb files, and the Arch
-  # packages, so this waits for "sign checksums", the last job that touches the release (!cancelled(): one system's failure
-  # must not leave the Linux packages out of them, but a cancelled run publishes nothing). A pre-release does not
+  # packages, so this waits for "sign checksums", the last job that touches the release (!cancelled(): the failure of
+  # Windows, macOS or the server must not leave the Linux packages out of them, but a cancelled run publishes nothing). A Linux
+  # system whose upload stopped in the middle can leave .deb files that no signed list names; scripts/repos.sh then refuses the
+  # version until the failed jobs are run again. A pre-release does not
   # enter the repositories (scripts/repos.sh would only report it), so the job is not started for one. A run with repositories off (scripts/release.sh --local, which starts repos.yml itself after its
   # own machine's files are uploaded as well) does not do this.
   repositories:

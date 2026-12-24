@@ -29,7 +29,7 @@ inputs:
 
 outputs:
   sums:
-    description: "The checksum file SHA256SUMS-<os> as it was published"
+    description: "The checksum file SHA256SUMS-<os> as it was published; empty when the upload failed"
     value: ${{ steps.publish.outputs.sums }}
 
 runs:
@@ -101,7 +101,6 @@ runs:
         # made later by the job arch-aarch64, which adds them to SHA256SUMS-linux-arm64. The job "sign checksums" signs the
         # list it gets from this output, not the one it finds on the release.
         "$GITHUB_WORKSPACE/scripts/checksums.sh" write . "SHA256SUMS-$OS"
-        { echo 'sums<<PARTNERIT_SUMS'; cat "SHA256SUMS-$OS"; echo PARTNERIT_SUMS; } >> "$GITHUB_OUTPUT"
         # The release is made by scripts/release.sh, or here when it is still missing (a tag pushed by hand); wait for it for up to an hour.
         if [ "$EVENT" = push ]; then
           pre=""; case "$VERSION" in *-*) pre="--prerelease" ;; esac
@@ -113,3 +112,6 @@ runs:
           sleep 30
         done
         gh release upload "$VERSION" --clobber -- *
+        # Only now: a job hands on its outputs also when it fails, and "sign checksums" refuses to sign anything when a list it
+        # was given is not on the release. A system whose upload failed gives no list and is left out.
+        { echo 'sums<<PARTNERIT_SUMS'; cat "SHA256SUMS-$OS"; echo PARTNERIT_SUMS; } >> "$GITHUB_OUTPUT"

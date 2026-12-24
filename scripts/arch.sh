@@ -9,8 +9,8 @@
 #   scripts/arch.sh sign <dir>
 #       Signs every .pkg.tar.zst in <dir> with the project key (a detached binary <file>.sig, which pacman looks for).
 #   scripts/arch.sh update <version> --assets <dir> --repo <dir>
-#       Adds the signed packages of <version> found in <assets> to the pacman repositories kept in <repo> (the state of
-#       the GitHub releases "arch-x86_64" and "arch-aarch64": an empty directory starts new ones). For each architecture
+#       Adds the signed packages of <version> found in <assets> to the pacman repositories kept in <repo> (their
+#       databases as the last update left them: an empty directory starts new ones). For each architecture
 #       <repo>/<arch>/ ends up holding the files to upload to that release: partnerit.db and partnerit.files (and their
 #       .sig, made by repo-add --sign), the packages and their .sig. <repo>/<arch>.keep lists the files the release
 #       must keep; every other asset of it is superseded and can be deleted. Pre-release versions are not added. The
@@ -28,7 +28,9 @@
 #       Server = https://github.com/PartnerIT-pl/partnerit/releases/download/arch-$arch
 #   The release of a version keeps its own copy of the packages (they are also installable with pacman -U); the rolling
 #   release keeps only the current version of each package, like every pacman repository: repo-add replaces the entry and the
-#   workflow deletes the superseded files.
+#   workflow deletes the superseded files. The branch gh-pages keeps a copy of the databases and their signatures
+#   (pacman/<arch>/), which the next update extends: one push changes them together, while an interrupted upload to the
+#   rolling release can leave a database there without its signature. Running the workflow repos.yml again repairs the release.
 #   The official archlinux image is x86_64 only. The packages only repackage binaries, so the aarch64 ones are built in the
 #   same x86_64 container with a makepkg configuration whose CARCH is aarch64 (nothing runs the aarch64 binaries); the
 #   result is an ordinary package for Arch Linux ARM.
@@ -179,7 +181,8 @@ sign_packages() { # <dir>
 
 # The databases of the earlier releases are extended and signed again, so each must carry the project's signature. One that
 # is not there starts a new repository. (An older database that the project signed passes: it lacks packages, it adds none.
-# After a change of the signing key the databases of the old key are refused: sign them again with the new key first.)
+# After a change of the signing key the databases of the old key are refused: sign the copies on gh-pages, pacman/<arch>/,
+# again with the new key first.)
 check_state() { # <repo>
   local arch n f
   for arch in $ARCHES; do

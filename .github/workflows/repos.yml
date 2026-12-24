@@ -16,10 +16,10 @@
 #
 # Only genuine files enter the indexes: every rpm and Arch package must carry the project's signature, every deb must be named
 # in a checksum file that carries it (SHA256SUMS-linux*.asc; the releases from v0.2.10 on have them), and the earlier state
-# (gh-pages, the databases of the pacman releases) must be the one signed before. Otherwise the job fails and publishes
+# (gh-pages, which also keeps the pacman databases) must be the one signed before. Otherwise the job fails and publishes
 # nothing. `scripts/repos.sh verify` and `scripts/arch.sh verify` make the same checks by hand.
 #
-# Arch Linux (pacman): see the last three steps; the repositories are the releases arch-x86_64 and arch-aarch64.
+# Arch Linux (pacman): see the last four steps; the repositories are the releases arch-x86_64 and arch-aarch64.
 #
 # Needs the repository secrets PARTNERIT_GPG_PRIVATE_KEY (armored private key) and PARTNERIT_GPG_PASSPHRASE, the committed
 # public key packaging/partnerit.gpg.asc, and GitHub Pages enabled with the source "Deploy from a branch: gh-pages, / (root)".
@@ -149,6 +149,10 @@ jobs:
       # packages with their .sig. The packages come from the release of the version (release.sh and the job arch-aarch64
       # made and signed them); scripts/arch.sh update adds them with repo-add --sign. A version without Arch packages
       # (before v0.2.0) changes nothing.
+      # The databases to extend come from the copy on gh-pages (pacman/<arch>/), not from the rolling release: gh replaces
+      # assets one by one, so an upload that failed can leave a database there without its signature or with an older one, and
+      # arch.sh would refuse that in every later run. The release is read only while gh-pages has no copy yet (the releases up
+      # to v0.2.11).
       - name: Fetch the Arch packages and the pacman databases
         run: |
           set -eu
@@ -164,7 +168,9 @@ jobs:
           fi
           for arch in x86_64 aarch64; do
             mkdir -p "arch-repo/$arch"
-            if gh release view "arch-$arch" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if [ -d "pages/pacman/$arch" ]; then
+              cp "pages/pacman/$arch"/partnerit.* "arch-repo/$arch/"
+            elif gh release view "arch-$arch" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
               repo_names="$(gh release view "arch-$arch" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
               if grep -qxF partnerit.db <<<"$repo_names"; then
                 gh release download "arch-$arch" --repo "$GITHUB_REPOSITORY" --dir "arch-repo/$arch" --pattern 'partnerit.db' --pattern 'partnerit.db.sig' --pattern 'partnerit.files' --pattern 'partnerit.files.sig'
@@ -177,6 +183,23 @@ jobs:
           PARTNERIT_GPG_PRIVATE_KEY: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
           PARTNERIT_GPG_PASSPHRASE: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
         run: scripts/arch.sh update "$VERSION" --assets "$PWD/arch-assets" --repo "$PWD/arch-repo"
+
+      # One push, before the uploads: the new databases and their signatures are there together or not at all. When a later step
+      # fails, running the job again adds the same packages to them and uploads everything anew.
+      - name: Keep the pacman databases as the state (branch gh-pages)
+        run: |
+          set -eu
+          for arch in x86_64 aarch64; do
+            [ -f "arch-repo/$arch.keep" ] || continue
+            mkdir -p "pages/pacman/$arch"
+            for f in partnerit.db partnerit.db.sig partnerit.files partnerit.files.sig; do cp "arch-repo/$arch/$f" "pages/pacman/$arch/$f"; done
+          done
+          cd pages
+          git add -A
+          if git diff --cached --quiet; then echo "Nothing changed on gh-pages."; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "Pacman databases: $VERSION"
+          git push --quiet origin gh-pages
 
       # Packages and signatures first, the database last: pacman never sees a database that names a file that is not there
       # yet. Then the files no longer named by the database (the superseded versions) are deleted.

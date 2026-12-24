@@ -3,6 +3,7 @@
 # scripts/oci-image.sh accept genuine files and refuse everything else, with a throwaway key ("PartnerIT Test Key") in a
 # temporary directory and tiny made-up packages. After every refusal the repository state must be byte for byte what it was.
 #   scripts/run-limited.sh bash scripts/test-signing.sh
+# The parts "arch" and "sums" also run steps of the release workflows with a gh whose uploads can fail (needs python3 with yaml).
 # PARTNERIT_TEST_ONLY="repos arch aur sums image" limits the parts. Needs docker and gpg; the network only to build the tool
 # images and to fetch skopeo and a registry when they are missing. Containers are named partnerit-signing-*, listen on
 # 127.0.0.1 and are removed.
@@ -10,6 +11,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPTS="${PARTNERIT_TEST_SCRIPTS:-$ROOT/scripts}" # the variable is for showing that the test fails with other scripts
+GH_DIR="${PARTNERIT_TEST_GITHUB:-$ROOT/.github}" # the same for the workflows
 PARTS=" ${PARTNERIT_TEST_ONLY:-repos arch aur sums image} "
 PASS="test-passphrase-not-secret"
 V=v0.9.1
@@ -53,6 +55,66 @@ sign_other() { gpg --homedir "$W/gnupg-other" --batch --yes --quiet --armor --de
 
 # <dir> <image> <script>: runs the script in one of the tool images, with <dir> as /w
 in_image() { docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$1:/w" -w /w "$2" bash -ec "$3"; }
+
+# ---------------------------------------------------------------- the steps of the workflows
+# A gh that keeps each release in a directory of $W/gh. Like the real one, upload --clobber deletes the old file before it
+# stores the new one, file by file. It fails at the file named in GH_FAIL: before storing it, or after it when GH_LATE is set.
+mkdir "$W/bin" "$W/gh"
+printf '#!/usr/bin/env bash\nset -eu\nG=%q\n' "$W/gh" >"$W/bin/gh"
+cat >>"$W/bin/gh" <<'EOF'
+[ "$1" = release ] || exit 9
+cmd="$2" tag="$3" dir="" names=0 pats=() files=(); shift 3
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dir) dir="$2"; shift 2 ;;
+    --pattern) pats+=("$2"); shift 2 ;;
+    --json) names=1; shift 2 ;;
+    --repo|--jq|--title|--notes) shift 2 ;;
+    --clobber|--yes|--latest=false|--) shift ;;
+    *) files+=("$1"); shift ;;
+  esac
+done
+[ "$cmd" = create ] || [ -d "$G/$tag" ] || { echo "release not found" >&2; exit 1; }
+case "$cmd" in
+  view) [ "$names" = 0 ] || ls "$G/$tag" ;;
+  create) mkdir "$G/$tag" ;;
+  delete-asset) rm "$G/$tag/${files[0]}" ;;
+  download)
+    n=0; mkdir -p "$dir"
+    for p in "${pats[@]}"; do for f in "$G/$tag"/$p; do [ ! -f "$f" ] || { cp "$f" "$dir/"; n=1; }; done; done
+    [ "$n" = 1 ] || { echo "no assets match" >&2; exit 1; } ;;
+  upload)
+    for f in "${files[@]}"; do
+      b="${f##*/}"; rm -f "$G/$tag/$b"
+      if [ "$b" = "${GH_FAIL:-}" ]; then [ -z "${GH_LATE:-}" ] || cp "$f" "$G/$tag/$b"; echo "HTTP 502: upload of $b failed" >&2; exit 1; fi
+      cp "$f" "$G/$tag/$b"
+    done ;;
+  *) exit 9 ;;
+esac
+EOF
+chmod +x "$W/bin/gh"
+# <workflow file under .github> <job, or "-" for a composite action> <pattern of the step names>: runs the matching steps in
+# order, in the checkout $W/run, and stops at the first that fails.
+steps() {
+  rm -rf "$W/steps"; mkdir "$W/steps"
+  python3 -I -c '
+import re, sys, yaml
+path, job, pattern, out = sys.argv[1:]
+doc = yaml.safe_load(open(path))
+found = [s for s in (doc["runs"] if job == "-" else doc["jobs"][job])["steps"] if re.search(pattern, s.get("name", ""))]
+for n, s in enumerate(found):
+    open(f"{out}/{n}", "w").write(re.sub(r"\$\{\{.*?\}\}", "test", s["run"]))
+sys.exit(not found)' "$GH_DIR/$1" "$2" "$3" "$W/steps" || return 1
+  local s
+  for s in "$W"/steps/*; do
+    ( cd "$W/run" && PATH="$W/bin:$PATH" VERSION="$V" GITHUB_REPOSITORY=test/test GITHUB_WORKSPACE="$W/run" GITHUB_OUTPUT="$W/output" bash -e "$s" ) || return 1
+  done
+}
+checkout() { # a fresh $W/run, as actions/checkout leaves it, and an empty $GITHUB_OUTPUT
+  rm -rf "$W/run"; mkdir -p "$W/run/partnerit-server"; : >"$W/output"
+  cp -r "$SCRIPTS" "$W/run/scripts"; cp -r "$ROOT/packaging" "$ROOT/LICENSE" "$W/run/"
+  cp "$ROOT/partnerit-server/docker-compose.release.yml" "$W/run/partnerit-server/"
+}
 
 # ---------------------------------------------------------------- the tiny packages of a release
 # A .deb and an .rpm of the window and of the core for one architecture, the checksum file and its signature.
@@ -141,6 +203,28 @@ if part arch; then
   tryarch "a database without its signature" "has no signature" 'rm "$r/x86_64/partnerit.db.sig"'
   tryarch "a changed list of files" "the signature is not valid" 'echo x >>"$r/x86_64/partnerit.files"'
   tryarch "a database signed with another key" "signature is not valid\|other than the project key" 'gpg --homedir "$W/gnupg-other" --batch --yes --quiet --detach-sign -o "$r/x86_64/partnerit.db.sig" "$r/x86_64/partnerit.db"'
+
+  # repos.yml when an upload to the rolling release stops in the middle. gh-pages has no copy of the databases at first.
+  pacman_run() {
+    checkout
+    git clone --quiet --branch gh-pages "$W/pages.git" "$W/run/pages" && steps workflows/repos.yml update '[Pp]acman'
+  }
+  published() { # the rolling release holds a signed database that names the new package, and the package
+    rm -rf "$W/rolling"; mkdir "$W/rolling"; cp -r "$W/gh/arch-x86_64" "$W/rolling/x86_64"
+    arch verify --repo "$W/rolling" && test -f "$W/rolling/x86_64/partnerit.db" -a -f "$W/rolling/x86_64/partnerit-0.9.1-1-x86_64.pkg.tar.zst.sig" &&
+      in_image "$W/rolling/x86_64" partnerit-arch-tools:local "bsdtar -tf partnerit.db | grep -q '^partnerit-0.9.1-1/'"
+  }
+  mkdir "$W/gh/$V"; cp "$W"/pk1/* "$W/gh/$V/"
+  for broken in partnerit.files.sig partnerit.db partnerit.db.sig; do
+    rm -rf "$W/gh/arch-x86_64" "$W/pages.git" "$W/seed"; cp -r "$W/repo/x86_64" "$W/gh/arch-x86_64"
+    git init --quiet --bare "$W/pages.git"; git init --quiet --initial-branch gh-pages "$W/seed"
+    git -C "$W/seed" -c user.name=test -c user.email=test@invalid -c commit.gpgsign=false commit --quiet --allow-empty -m seed
+    git -C "$W/seed" push --quiet "$W/pages.git" gh-pages
+    GH_FAIL="$broken" refused "the upload stops at $broken" "HTTP 502" pacman_run
+    ok "running the job again after that passes" pacman_run
+    ok "and the rolling release is whole" published
+  done
+
   ok "the next genuine release is added to the genuine database" arch update "$V" --assets "$W/pk1" --repo "$W/repo"
 fi
 
@@ -182,13 +266,53 @@ if part sums; then
   ok "nothing was signed in either case" bash -c "! ls $W/made/*.asc 2>/dev/null"
   : >"$W/made/SHA256SUMS-macos"
   refused "an empty list" "there is nothing to sign" sign "$W/made/SHA256SUMS-macos"
+
+  # The publish jobs of release.yml: a list is handed on only when it is on the release.
+  mkdir -p "$W/gh/$V"
+  no_list() { ! grep -q '^sums<<' "$W/output"; }
+  publish_system() { checkout; mkdir "$W/run/files"; echo x >"$W/run/files/$OS.file"; steps actions/publish-system/action.yml - '^Attach'; }
+  publish_arch() {
+    checkout; mkdir "$W/run/assets"; echo x >"$W/run/assets/p.pkg.tar.zst"; echo x >"$W/run/assets/p.pkg.tar.zst.sig"
+    SUMS="$ARM" steps workflows/release.yml arch-aarch64 '^Upload and add'
+  }
+  publish_image() { checkout; rm -rf "$W/rt"; mkdir "$W/rt"; RUNNER_TEMP="$W/rt" steps workflows/release.yml image-publish '^(Compose file|Attach)'; }
+  export EVENT=test ARM OS=windows; ARM="$(printf '%064d' 3)  arm.file"
+  for x in "publish_system SHA256SUMS-windows" "publish_arch SHA256SUMS-linux-arm64" "publish_image SHA256SUMS-server"; do
+    f="${x#* }"; x="${x% *}"
+    ok "$x uploads its files" "$x"
+    ok "and hands on the list of the release" test "$(sed '1d;$d' "$W/output")" = "$(cat "$W/gh/$V/$f")"
+    GH_FAIL="$f" refused "$x fails to upload" "HTTP 502" "$x"
+    ok "and hands on no list" no_list
+  done
+
+  # "sign checksums" after a failure: the lists of the jobs that finished are signed.
+  collect_sign() { # <result of arch-aarch64>
+    checkout
+    export LINUX LINUX_ARM64="$ARM" WINDOWS="" MACOS="" SERVER="" ARCH_AARCH64="$1"
+    LINUX="$(cat "$W/gh/$V/SHA256SUMS-linux")"
+    steps workflows/release.yml sign-checksums '^(Collect|Sign|Upload the signatures)'
+  }
+  signed() { [ "$(cd "$W/gh/$V" && echo *.asc)" = "$1" ]; }
+  OS=linux; ok "publish linux finishes" publish_system
+  echo "$ARM" >"$W/gh/$V/SHA256SUMS-linux-arm64"
+  ok "arch-aarch64 failed before its upload: the signing passes" collect_sign failure
+  ok "both Linux lists are signed" signed "SHA256SUMS-linux-arm64.asc SHA256SUMS-linux.asc"
+  for x in gone stored; do
+    late=""; [ "$x" = gone ] || late=1
+    rm -f "$W/gh/$V"/*.asc
+    GH_LATE="$late" GH_FAIL=SHA256SUMS-linux-arm64 refused "arch-aarch64 fails, its list is $x" "HTTP 502" publish_arch
+    ok "the signing passes" collect_sign failure
+    ok "only that list is left out" signed "SHA256SUMS-linux.asc"
+  done
+  rm -f "$W/gh/$V"/*.asc
+  refused "another list on the release although arch-aarch64 finished" "is not the file that was made here" collect_sign success
+  ok "nothing was signed" signed "*.asc"
 fi
 
 if part image; then
   if ! command -v skopeo >/dev/null; then
     # The version of the runner ubuntu-24.04. This image names an auth file of its own; the runner's skopeo reads the one
     # docker login writes.
-    mkdir "$W/bin"
     printf '#!/bin/bash\nexec docker run --rm -i --network host --user "$(id -u):$(id -g)" -e HOME=%q -e REGISTRY_AUTH_FILE= -v %q:%q quay.io/skopeo/stable:v1.13.3 "$@"\n' "$W/home" "$W" "$W" >"$W/bin/skopeo"
     chmod +x "$W/bin/skopeo"; PATH="$W/bin:$PATH"
   fi
