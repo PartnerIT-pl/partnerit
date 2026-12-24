@@ -165,7 +165,12 @@ export async function decisions({ ui, views, only, setup, open, evaluate, sleep,
   for (const lang of ['en', 'pl']) {
     await setup({ width: 1280, height: 800 })
     for (const [name, query] of small) {
-      await open(`${query}&lang=${lang}`)
+      try {
+        await open(`${query}&lang=${lang}`)
+      } catch (e) {
+        fail(`${name} (${lang}, 1280x800)`, String(e.message ?? e).split('\n')[0])
+        continue
+      }
       if (FIRST[name]) {
         await evaluate(FIRST[name])
         await sleep(300)
