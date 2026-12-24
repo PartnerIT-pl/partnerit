@@ -624,7 +624,7 @@ impl Installs {
                 // endpoint it asks nothing.
                 let launch = self.ssh.askpass_launch(&session, &format!("PartnerIT core installation ssh {who}")).await.ok();
                 let program = self.ssh.program().to_owned();
-                let spec = run::Spec { program: &program, target: &target, env: launch.as_ref().map(|l| l.env()), steps: &steps.steps, root, programs: &self.programs, file, version };
+                let spec = run::Spec { program: &program, target: &target, env: launch.as_ref().map(|l| l.env()), steps: &steps.steps, root, programs: &self.programs, file, file_name: steps.file.as_ref().map(|f| f.name.as_str()), version };
                 let outcome = run::run(spec, sink, cancel).await;
                 drop(launch);
                 outcome

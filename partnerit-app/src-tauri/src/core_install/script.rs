@@ -247,13 +247,21 @@ pub enum Root {
     Su,
 }
 
+/// The file of a run that the account receives and root installs (`Root::Su`).
+pub struct Received {
+    /// The name the plan's steps give it.
+    pub name: String,
+    /// Its size, `PIT_SIZE` for the receiving step: that step must not read to the end of the input.
+    pub size: u64,
+}
+
 /// The whole script of a run: the outer script as the account, the root script inside it.
 ///
 /// The outer script works in a temporary folder of its own (a per-user installation downloads and extracts there),
 /// removed at its end. Steps that receive the file as the account (a per-user installation, `su`) run before the root
-/// steps; the other steps of the account after them. `size`: the size of the file the window sends, `PIT_SIZE` for a
-/// receiving step that must not read to the end of the input (`su`). A run with root steps chooses `programs` first.
-pub fn compose(m: &Markers, steps: &[Step], root: Root, size: Option<u64>, programs: &Programs) -> String {
+/// steps; the other steps of the account after them. `file`: the file the window sends when the account receives it for
+/// root (`su`). A run with root steps chooses `programs` first.
+pub fn compose(m: &Markers, steps: &[Step], root: Root, file: Option<&Received>, programs: &Programs) -> String {
     let root_steps: Vec<&Step> = steps.iter().filter(|s| s.place == Place::RemoteRoot).collect();
     let receive: Vec<&Step> = steps.iter().filter(|s| s.place == Place::Remote && s.kind == "receive").collect();
     let user_steps: Vec<&Step> = steps.iter().filter(|s| s.place == Place::Remote && s.kind != "receive").collect();
@@ -274,8 +282,8 @@ pub fn compose(m: &Markers, steps: &[Step], root: Root, size: Option<u64>, progr
         "trap 'rm -rf \"$u\"; exit 1' HUP INT TERM PIPE".into(),
         "cd \"$u\" || exit 1".into(),
     ]);
-    if let Some(n) = size {
-        outer.push(format!("PIT_SIZE={n}"));
+    if let Some(f) = file {
+        outer.push(format!("PIT_SIZE={}", f.size));
     }
     outer.extend(receive.iter().map(|s| step(m, s)));
     if !root_steps.is_empty() {
@@ -288,9 +296,12 @@ pub fn compose(m: &Markers, steps: &[Step], root: Root, size: Option<u64>, progr
             "trap 'rm -rf \"$d\"; exit 1' HUP INT TERM PIPE".into(),
             "cd \"$d\" || exit 1".into(),
         ];
-        if root == Root::Su {
-            // The file the account received, out of the account's folder ($1) into root's own.
-            r.push("[ -z \"$1\" ] || for f in \"$1\"/*; do [ ! -f \"$f\" ] || cp -- \"$f\" .; done".into());
+        // Under `su` root takes the one file the account received out of the account's folder ($1) into its own, where a
+        // root step checks it again. Whatever else the account's folder holds stays there; a run whose plan receives
+        // nothing gets no folder of the account at all.
+        let taken = file.filter(|_| root == Root::Su && !receive.is_empty());
+        if let Some(f) = taken {
+            r.push(format!("[ ! -f \"$1\"/{0} ] || cp -- \"$1\"/{0} .", sq(&f.name)));
         }
         r.extend(root_steps.iter().map(|s| step(m, s)));
         let script = r.join("\n");
@@ -306,9 +317,11 @@ pub fn compose(m: &Markers, steps: &[Step], root: Root, size: Option<u64>, progr
                 outer.push(m.line("su"));
                 // `script` runs its command with `$SHELL`, which may be any login shell: `sh` here. `-e`: its exit
                 // status is the command's; `-q`: no banner. The command: `<su> - root -c '<the root script> sh <$u>'`,
-                // `$u` being the root script's `$1`; `$su` and `$u` need no quoting (see above).
+                // `$u` being the root script's `$1` when root takes the file from it; `$su` and `$u` need no quoting
+                // (see above).
                 const U: &str = "PIT-FOLDER";
-                let command = format!(" - root -c {}", sq(&format!("{inner} sh {U}")));
+                let folder = if taken.is_some() { format!(" sh {U}") } else { String::new() };
+                let command = format!(" - root -c {}", sq(&format!("{inner}{folder}")));
                 let command = sq(&command).replace(U, "'\"$u\"'");
                 outer.push(format!("SHELL=/bin/sh \"$script\" -qec \"$su\"{command} /dev/null <&3 3<&-"));
             }
@@ -407,7 +420,7 @@ mod tests {
         let line = auto.lines().find(|l| l.starts_with("if [ \"$(id -u)\" = 0 ]; then /bin/sh -c ")).expect("the root test");
         assert!(line.contains("; else \"$sudo\" -S -k -p '@@PIT-aa77-sudo:' -- /bin/sh -c "), "{line}");
         let receive = Step { id: 1, kind: "receive", place: Place::Remote, condition: None, commands: vec!["head -c \"$PIT_SIZE\" <&3 > f".into()] };
-        let su = compose(&m, &[receive, st(2, Place::RemoteRoot, None, &["true"]), st(3, Place::Remote, None, &["true"])], Root::Su, Some(25), &Programs::system());
+        let su = compose(&m, &[receive, st(2, Place::RemoteRoot, None, &["true"]), st(3, Place::Remote, None, &["true"])], Root::Su, Some(&Received { name: "f".into(), size: 25 }), &Programs::system());
         let lines: Vec<&str> = su.lines().collect();
         let at = |p: &str| lines.iter().position(|l| l.starts_with(p)).unwrap_or_else(|| panic!("{p}: {su}"));
         assert!(at("PIT_SIZE=25") < at("printf '%s\\n' '@@PIT-aa77 step 1 begin'"), "the size before the receiving step");

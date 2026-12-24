@@ -4,7 +4,7 @@
 
 use super::plan::{Place, Step};
 use super::probe::SshTarget;
-use super::script::{compose, marker_free_line, wrap, Marker, Markers, Programs, Root};
+use super::script::{compose, marker_free_line, wrap, Marker, Markers, Programs, Received, Root};
 use partnerit_link::process::diagnose;
 use partnerit_link::Secret;
 use serde::Serialize;
@@ -97,6 +97,8 @@ pub struct Spec<'a> {
     pub programs: &'a Programs,
     /// The file the computer receives (the routes from the window).
     pub file: Option<PathBuf>,
+    /// The name the steps give it on the computer; the person's own file may have another one.
+    pub file_name: Option<&'a str>,
     pub version: &'a str,
 }
 
@@ -175,14 +177,14 @@ pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receive
     // Under `su` the input stays open after the file (`su` reads root's password from it later), so the computer reads
     // the file by its size.
     let su = spec.root == Root::Su;
-    let size = match (&spec.file, su) {
+    let received = match (&spec.file, su) {
         (Some(f), true) => match tokio::fs::metadata(f).await {
-            Ok(m) => Some(m.len()),
+            Ok(m) => Some(Received { name: spec.file_name.map_or_else(|| f.file_name().unwrap_or_default().to_string_lossy().into_owned(), str::to_string), size: m.len() }),
             Err(e) => return Outcome::failed("file_unreadable", None, Some(e.to_string())),
         },
         _ => None,
     };
-    let script = compose(&markers, &remote, spec.root, size, spec.programs);
+    let script = compose(&markers, &remote, spec.root, received.as_ref(), spec.programs);
     let mut c = Command::new(spec.program);
     c.args(spec.target.args(spec.env.is_none(), &wrap(&script))).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     super::probe::no_console(&mut c);

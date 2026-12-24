@@ -270,7 +270,7 @@ async fn su_gets_root_s_password_at_its_prompt_and_nothing_else_does() {
     std::fs::write(&file, b"0123456789-a-fake-package").unwrap();
     let steps = vec![
         step(1, "pick_file", Place::Window, &["the file"]),
-        step(2, "receive", Place::Remote, &["head -c \"$PIT_SIZE\" <&3 > partnerit-core_0.2.2_amd64.deb", "wc -c < partnerit-core_0.2.2_amd64.deb"]),
+        step(2, "receive", Place::Remote, &["head -c \"$PIT_SIZE\" <&3 > partnerit-core_0.2.2_amd64.deb", "wc -c < partnerit-core_0.2.2_amd64.deb", "echo planted > partnerit-release_9_all.deb"]),
         step(3, "install_file", Place::RemoteRoot, &["echo as-root", "ls", "cat; echo stdin-was-empty", "wc -c < partnerit-core_0.2.2_amd64.deb"]),
         step(4, "verify", Place::Remote, &["partnerit-core --version", "printf 'package %s\\n' \"$(dpkg-query -W partnerit-core)\""]),
     ];
@@ -285,6 +285,7 @@ async fn su_gets_root_s_password_at_its_prompt_and_nothing_else_does() {
     assert!(out.iter().filter(|l| l.trim() == "25").count() == 2, "the account received the whole file, root has the same copy: {out:?}");
     assert!(out.iter().any(|l| l == "as-root") && out.iter().any(|l| l == "stdin-was-empty"), "{out:?}");
     assert!(out.iter().any(|l| l == "partnerit-core_0.2.2_amd64.deb") && !out.iter().any(|l| l == "root.sh"), "root's folder holds the file only: {out:?}");
+    assert!(!out.iter().any(|l| l.contains("partnerit-release_9")), "another file of the account's folder is not root's: {out:?}");
     let asked: Vec<Value> = lock(&events).iter().filter(|(n, _)| n == "core-install-sudo-prompt").map(|(_, p)| p.clone()).collect();
     assert_eq!(asked.len(), 1, "su asked once: {asked:?}");
     assert_eq!((asked[0]["kind"].as_str(), asked[0]["account"].as_str()), (Some("su"), Some("root")));
@@ -307,6 +308,24 @@ async fn su_gets_root_s_password_at_its_prompt_and_nothing_else_does() {
     assert_eq!(outcome["code"], "su_password_wrong", "{outcome}");
     assert!(outcome["detail"].as_str().unwrap_or_default().contains("Authentication failure"), "{outcome}");
     assert!(!outputs(&events).iter().any(|l| l == "never"));
+}
+
+/// A plan that receives no file gives root nothing of the account's folder.
+#[tokio::test]
+async fn root_gets_no_folder_of_the_account_when_the_plan_receives_nothing() {
+    let base = tempfile::Builder::new().prefix("pit-ci-").tempdir_in("/tmp").unwrap();
+    let steps = vec![
+        step(1, "repository", Place::RemoteRoot, &["echo \"root holds [$(ls)] and is given [$*]\""]),
+        step(2, "verify", Place::Remote, &["partnerit-core --version", "printf 'package %s\\n' \"$(dpkg-query -W partnerit-core)\""]),
+    ];
+    let (i, events, _) = installs(base.path(), steps, "no_sudo", Route::Repository, None);
+    su_stand_ins(base.path());
+    lock(&i.plans).get_mut("i1").unwrap().steps.install = Some(Install::ElevatedSu);
+    let answering = person_by_kind(&i, &events, "fake-not-asked-0004", ROOT_PASSWORD);
+    let outcome = tokio::time::timeout(Duration::from_secs(30), i.run("i1", false)).await.unwrap().unwrap();
+    answering.abort();
+    assert_eq!(outcome["state"], "installed", "{outcome} {:?}", lock(&events));
+    assert!(outputs(&events).iter().any(|l| l == "root holds [] and is given []"), "{:?}", outputs(&events));
 }
 
 /// A `sudo` or `su` the login account can change ends the run before the person is asked for a password.

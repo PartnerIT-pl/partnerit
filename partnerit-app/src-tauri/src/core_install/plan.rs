@@ -595,15 +595,20 @@ fn release_file_step(b: &mut Builder, s: &System, file: &ReleaseFile, kind: &'st
 /// one source here has none of the system's.
 ///
 /// `update` ends with 0 when the repository could not be reached; `download` then finds no package and fails.
+///
+/// The package's file name has its version, which the window does not know, so the last step names it with a pattern: apt
+/// downloads it into a new folder that holds nothing else.
 fn release_deb() -> Vec<String> {
-    let own = "-o Dir::Etc::SourceList=\"$PWD/partnerit.list\" -o Dir::Etc::SourceParts=/dev/null -o Dir::State::Lists=\"$PWD/lists\" -o APT::Default-Release= -o Dir::Etc::Preferences=/dev/null -o Dir::Etc::PreferencesParts=/dev/null -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= -o APT::Sandbox::User=root";
+    let own = "-o Dir::Etc::SourceList=\"$pit_apt/partnerit.list\" -o Dir::Etc::SourceParts=/dev/null -o Dir::State::Lists=\"$pit_apt/lists\" -o APT::Default-Release= -o Dir::Etc::Preferences=/dev/null -o Dir::Etc::PreferencesParts=/dev/null -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= -o APT::Sandbox::User=root";
     vec![
         // The repository is read over HTTPS; the computer may have a downloader and no certificates.
         format!("[ -e /etc/ssl/certs/ca-certificates.crt ] || {{ {APT} update && {APT} install -y ca-certificates; }}"),
         signature::write_key(),
         format!("printf 'deb [signed-by=%s] %s apt/\\n' \"$PWD/{}\" {} >partnerit.list", signature::KEY_FILE, sq(&format!("{RELEASE_BASE}/"))),
         "mkdir -p lists/partial".into(),
+        "pit_apt=$PWD".into(),
         format!("{APT} {own} update"),
+        "mkdir release && cd release || exit 1".into(),
         format!("{APT} {own} download partnerit-release"),
         format!("{APT} install -y ./partnerit-release_*.deb"),
         format!("{APT} update"),
@@ -1137,6 +1142,8 @@ mod tests {
         for c in r.iter().filter(|c| c.contains("$PWD/lists")) {
             assert!(["Dir::Etc::SourceParts=/dev/null", "$PWD/partnerit.list", "-o APT::Default-Release= ", "Dir::Etc::Preferences=/dev/null", "Dir::Etc::PreferencesParts=/dev/null"].iter().all(|o| c.contains(o)), "{c}");
         }
+        // The package's name is a pattern: the folder holds only what apt downloaded.
+        assert!(at("pit_apt=$PWD") < at("mkdir release && cd release || exit 1") && at("mkdir release && cd release || exit 1") < at(" download partnerit-release"), "{r:?}");
         assert!(at("BEGIN PGP PUBLIC KEY") < at(" download partnerit-release") && at(" download partnerit-release") < at("install -y ./partnerit-release_"), "{r:?}");
         assert!(!c.contains("curl -fsSL 'https://partnerit-pl"), "the key is not fetched");
         assert!(c.contains("apt-get install -y 'partnerit-core=0.2.2'"));
