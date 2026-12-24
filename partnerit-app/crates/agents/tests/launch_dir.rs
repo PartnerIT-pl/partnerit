@@ -1102,7 +1102,10 @@ trusted_hash = "sha256:fake-plugin-hash"
     assert_eq!(std::fs::read_link(h.join("auth.json")).unwrap(), user.join("auth.json"));
     let c = read_toml(&h.join("config.toml"));
     assert_eq!(c["model"].as_str(), Some("fake-model"));
-    assert_eq!(c["developer_instructions"].as_str().unwrap(), format!("FAKE user instructions\n\n{}", *INSTRUCTIONS));
+    // The user's own instructions are not on the command line, which every account of the machine can read.
+    assert_eq!(c["developer_instructions"].as_str().unwrap(), *INSTRUCTIONS);
+    assert!(!l.args().iter().any(|a| a.contains("FAKE user instructions")));
+    assert_eq!((std::fs::read_to_string(h.join("AGENTS.md")).unwrap().as_str(), mode(&h.join("AGENTS.md"))), ("FAKE user instructions\n", 0o600));
     assert_eq!(c["mcp_servers"]["mine"]["command"].as_str(), Some("fake-mine"));
     assert_eq!(c["mcp_servers"]["partnerit"]["command"].as_str(), Some(fx.helpers.join("partnerit-core").to_str().unwrap()));
     let pre = c["hooks"]["PreToolUse"].as_array().unwrap();
@@ -1127,7 +1130,7 @@ trusted_hash = "sha256:fake-plugin-hash"
     assert!(std::fs::symlink_metadata(h.join("skills/.system")).is_err(), "Codex writes its bundled skills into its own home");
     assert!(!std::fs::symlink_metadata(h.join("skills")).unwrap().is_symlink(), "linked per entry, not as a directory");
     assert_eq!(std::fs::read_link(h.join("plugins/fake-plugin")).unwrap(), user.join("plugins/fake-plugin"));
-    assert!(std::fs::symlink_metadata(h.join("AGENTS.md")).is_err(), "the user's personal instructions are not brought");
+    assert!(!std::fs::read_to_string(h.join("AGENTS.md")).unwrap().contains("fake personal instructions"), "the user's AGENTS.md is not brought");
 
     let w = l.warnings();
     assert_eq!(w.len(), 2, "{w:?}");

@@ -8,17 +8,17 @@
 //!   `~/.codex/auth.json`), only when that file exists. Never a copy: Codex writes a refreshed login through the link
 //!   onto the user's file (design E16, section 5), and the application never reads it;
 //! - `config.toml` (0600), generated ([`launch_config`]): with the user's configuration the user's `config.toml` is
-//!   its base; on top come the application's MCP server, its instructions (`developer_instructions`, after the
-//!   user's), its hooks with their trust hashes ([`codex_hook_hash`]; Codex runs only hooks it trusts, and skips the
+//!   its base; on top come the application's MCP server, its instructions (`developer_instructions`), its hooks with their trust hashes ([`codex_hook_hash`]; Codex runs only hooks it trusts, and skips the
 //!   others without a word, E5), the user's own trust entries moved to the launch's paths, Codex's browser and desktop
 //!   control turned off (work package 8.5), interactive terminals for the agent's shell turned off (see
 //!   [`launch_flags`]), and in print mode `approval_policy = "never"` and `sandbox_mode = "workspace-write"`. Without
 //!   the user's configuration every skill under `~/.agents/skills` (which Codex reads whatever its home is, E15) is
 //!   turned off by a `skills.config` rule;
-//! - `AGENTS.md` (0600), only when the core has something to add to the instructions (the clusters it reaches,
-//!   [`LaunchRequest::core_instructions`]). Codex reads it as the instructions of its home, before a project's, and a
+//! - `AGENTS.md` (0600), only when there is something to add to the instructions: the user's own `developer_instructions`, and what the
+//!   core says (the clusters it reaches, [`LaunchRequest::core_instructions`]). Codex reads it as the instructions of its home, before a project's, and a
 //!   project cannot turn it off (checked with `codex debug prompt-input` of 0.178.0). Not in `developer_instructions`:
-//!   those are on the command line as well, where they already take most of the 32,767 characters that Windows allows;
+//!   those are on the command line as well, where every account of the machine can read them and where the application's own already
+//!   take most of the 32,767 characters that Windows allows;
 //! - `rules/partnerit.rules` (0600): Codex's own command rules forbid the programs the agent's shell must not run, a
 //!   second layer behind the pre-tool hook (E11); with the user's configuration the user's rule files are linked next
 //!   to it;
@@ -268,8 +268,8 @@ impl McpServer {
 /// features ([`DISABLED_FEATURES`]), and the application's MCP server and the instructions as `-c` overrides, so a
 /// trusted project's `.codex/config.toml` cannot replace, turn off or retime them (E19). `-c` is marked deprecated in
 /// 0.177.4; the installed-Codex test catches its removal. The instructions hold no secret, so their presence in the
-/// process list is acceptable (design). `enabled` is the caller's: `true` for the launch, `false` for the check.
-fn launch_flags(server: &McpServer, instructions: &str, enabled: bool) -> Vec<String> {
+/// process list is acceptable (design); the user's own are not there (see the module documentation). `enabled` is the caller's: `true` for the launch, `false` for the check.
+fn launch_flags(server: &McpServer, enabled: bool) -> Vec<String> {
     let mut f: Vec<String> = vec!["--enable".into(), "hooks".into()];
     for feature in DISABLED_FEATURES {
         f.extend(["--disable".to_string(), (*feature).to_string()]);
@@ -285,7 +285,7 @@ fn launch_flags(server: &McpServer, instructions: &str, enabled: bool) -> Vec<St
     ] {
         f.extend(["-c".to_string(), format!("{}={v}", key(k))]);
     }
-    f.extend(["-c".to_string(), format!("developer_instructions={}", toml_string(instructions))]);
+    f.extend(["-c".to_string(), format!("developer_instructions={}", toml_string(&INSTRUCTIONS))]);
     f
 }
 
@@ -357,6 +357,8 @@ pub struct LaunchConfig {
     pub config: Table,
     pub keys: Vec<String>,
     pub replaced_user_server: bool,
+    /// The user's own `developer_instructions`, which go into the launch's `AGENTS.md`.
+    pub user_instructions: Option<String>,
 }
 
 /// Builds the launch's `config.toml` (see the module documentation).
@@ -364,11 +366,8 @@ pub fn launch_config(input: ConfigInput<'_>) -> LaunchConfig {
     let mut cfg = input.user.unwrap_or_default();
     let config_path = input.launch_home.join("config.toml");
 
-    let instructions = match cfg.get("developer_instructions").and_then(Toml::as_str).filter(|s| !s.trim().is_empty()) {
-        Some(user) => format!("{user}\n\n{}", *INSTRUCTIONS),
-        None => INSTRUCTIONS.clone(),
-    };
-    cfg.insert("developer_instructions".into(), Toml::String(instructions));
+    let user_instructions = cfg.get("developer_instructions").and_then(Toml::as_str).filter(|s| !s.trim().is_empty()).map(str::to_string);
+    cfg.insert("developer_instructions".into(), Toml::String(INSTRUCTIONS.clone()));
 
     let server = McpServer { command: input.mcp_command, args: input.mcp_args };
     let servers = table_at(&mut cfg, "mcp_servers");
@@ -441,7 +440,7 @@ pub fn launch_config(input: ConfigInput<'_>) -> LaunchConfig {
             }
         }
     }
-    LaunchConfig { config: cfg, keys, replaced_user_server }
+    LaunchConfig { config: cfg, keys, replaced_user_server, user_instructions }
 }
 
 /// The content of `rules/partnerit.rules`: one rule that forbids the programs of
@@ -529,12 +528,12 @@ pub(crate) fn prepare_home(req: &LaunchRequest, dir: &Path, token_file: &Path, k
             "your Codex MCP server named {MCP_SERVER_NAME} is replaced in this launch by the application's own server of that name"
         ));
     }
-    let instructions = built.config.get("developer_instructions").and_then(Toml::as_str).unwrap_or_default().to_string();
     let text = toml::to_string(&built.config).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("the launch's Codex config.toml: {e}")))?;
     write_private(&home.join("config.toml"), text.as_bytes())?;
 
-    if let Some(text) = req.core_text() {
-        write_private(&home.join("AGENTS.md"), format!("{text}\n").as_bytes())?;
+    let own: Vec<&str> = built.user_instructions.as_deref().into_iter().chain(req.core_text()).collect();
+    if !own.is_empty() {
+        write_private(&home.join("AGENTS.md"), format!("{}\n", own.join("\n\n")).as_bytes())?;
     }
 
     private_dir(&home.join("rules"))?;
@@ -544,8 +543,8 @@ pub(crate) fn prepare_home(req: &LaunchRequest, dir: &Path, token_file: &Path, k
     }
     Ok(CodexHome {
         home,
-        flags: launch_flags(&server, &instructions, true),
-        check_flags: launch_flags(&server, &instructions, false),
+        flags: launch_flags(&server, true),
+        check_flags: launch_flags(&server, false),
         expected: built.keys,
     })
 }
