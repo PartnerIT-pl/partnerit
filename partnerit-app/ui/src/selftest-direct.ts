@@ -105,7 +105,16 @@ export async function directCase(k: DirectKit): Promise<void> {
       const kind = q.dataset.kind ?? ''
       asked.push(kind)
       if (kind === 'host_key_unknown') {
-        await approve(byId('prompt-accept'))
+        // A question that comes before its tab stands in the window's dialog first and then moves to the tab, where its
+        // button waits again (settle.ts): it is read again there.
+        const moved = await approve(byId('prompt-accept')).then(() => false, (e) => {
+          if (q.isConnected) throw e
+          return true
+        })
+        if (moved) {
+          asked.pop()
+          continue
+        }
       } else if (kind === 'password') {
         const field = byId('prompt-field') as HTMLInputElement | null
         if (!field || field.type !== 'password') throw new Error('there is no hidden password field')
