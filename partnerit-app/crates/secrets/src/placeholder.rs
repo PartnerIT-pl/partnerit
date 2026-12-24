@@ -85,7 +85,7 @@ fn only_closers(v: &[u8]) -> bool {
 /// command decides how long the text is, and a step into the stack for every few of its bytes would end the process.
 const MAX_DEPTH: u8 = 8;
 
-/// A value that starts with a bracket (or `.` of a regular expression) and is, as a whole, no credential.
+/// A value that starts with a bracket (or `.` or an escape of a regular expression) and is, as a whole, no credential.
 fn bracketed(v: &[u8], depth: u8) -> bool {
     match v[0] {
         b'<' => {
@@ -107,14 +107,14 @@ fn bracketed(v: &[u8], depth: u8) -> bool {
             text_ends(rest, depth)
         }
         b'[' => match v.iter().position(|c| *c == b']') {
-            _ if pattern(v) => true,
+            _ if pattern(v, depth) => true,
             Some(i) => names(&v[1..i]) && (text_ends(&v[i + 1..], depth) || link_target(&v[i + 1..])),
             None => open_words(&v[1..]),
         },
         b'(' => {
             let inner = trim(v, |c| c == b'(');
             match inner.iter().position(|c| *c == b')') {
-                _ if pattern(v) => true,
+                _ if pattern(v, depth) => true,
                 Some(i) => names(&inner[..i]) && text_ends(&inner[i + 1..], depth),
                 None => open_words(inner) || inner.len() < v.len() && !inner.is_empty() && (placeholder(inner, depth) || cmdlet(inner)),
             }
@@ -124,7 +124,7 @@ fn bracketed(v: &[u8], depth: u8) -> bool {
             let rest = trim(v, |c| c == b')');
             only_closers(rest) || placeholder(rest, depth)
         }
-        b'.' => pattern(v),
+        b'.' | b'\\' => pattern(v, depth),
         _ => false,
     }
 }
@@ -174,8 +174,9 @@ fn cmdlet(v: &[u8]) -> bool {
 }
 
 /// A regular expression that matches a value: character classes, escapes, groups and quantifiers, and no text of its own. It may
-/// end early, where a quote or a space inside a class ends the value (`[^`), or go on behind the `/` of a `sed` command.
-fn pattern(v: &[u8]) -> bool {
+/// end early, where a quote or a space inside a class ends the value (`[^`), or go on behind the `/` of a `sed` command with a
+/// replacement that holds no value ([`no_value_put_in`]).
+fn pattern(v: &[u8], depth: u8) -> bool {
     let (mut i, mut found) = (0, false);
     while i < v.len() {
         match v[i] {
@@ -222,7 +223,7 @@ fn pattern(v: &[u8]) -> bool {
                 found = true;
                 i += 2 + v[i + 2..].iter().take_while(|c| c.is_ascii_alphabetic() || matches!(c, b'<' | b'>' | b'_' | b'=' | b'!' | b':')).count();
             }
-            b'/' if found => return true,
+            b'/' if found => return no_value_put_in(&v[i + 1..], depth),
             // The next alternative: `password=.*|token=.+`.
             b'|' if found && v[i + 1..].first().is_some_and(u8::is_ascii_lowercase) => {
                 let name = v[i + 1..].iter().take_while(|c| c.is_ascii_lowercase() || **c == b'_').count();
@@ -236,6 +237,34 @@ fn pattern(v: &[u8]) -> bool {
         }
     }
     found
+}
+
+/// What stands behind the pattern of a `sed` command, the replacement and perhaps its flags: nothing, a placeholder, or words. A
+/// value may stand behind the name of a setting or behind a reference to the group that matched the name: `password=<HIDDEN>/`,
+/// `\1****/g`, but not `\1Fk9Q/`.
+fn no_value_put_in(v: &[u8], depth: u8) -> bool {
+    // The last delimiter, when only flags stand behind it.
+    let end = v.iter().rposition(|c| *c == b'/').filter(|e| v.len() - e <= 5 && v[e + 1..].iter().all(|c| matches!(c, b'g' | b'i' | b'I' | b'p' | b'm' | b'M') || only_closers(&[*c]))).unwrap_or(v.len());
+    let text = &v[..end];
+    let digits = usize::from(text.get(1).is_some_and(u8::is_ascii_digit));
+    let rest = match text {
+        [b'\\' | b'$', ..] if digits == 1 => &text[2..],
+        [b'&', rest @ ..] => rest,
+        _ => text,
+    };
+    let name = rest.iter().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b'"' | b'\'')).count();
+    let value = match rest.get(name) {
+        Some(b'=' | b':') => trim(&rest[name + 1..], |c| matches!(c, b'"' | b'\'')),
+        _ if rest.len() < text.len() => rest,
+        // Words behind no name: a path.
+        _ => return names(rest) || placeholder(rest, depth),
+    };
+    let value = &value[..value.iter().rposition(|c| !matches!(c, b'"' | b'\'')).map_or(0, |i| i + 1)];
+    // Between references to other groups: `\1xxx\2`.
+    value.split(|c| *c == b'\\').enumerate().all(|(i, part)| {
+        let part = if i > 0 && part.first().is_some_and(u8::is_ascii_digit) { &part[1..] } else { part };
+        only_closers(part) || is_word(part) || placeholder(part, depth)
+    })
 }
 
 pub(crate) fn is_placeholder(v: &[u8]) -> bool {
@@ -428,7 +457,7 @@ mod tests {
             "$insta::secret", "$self->token", "on|off", "{all|private}", "&quot",
             "<your password>", "<set", "<none>", "</label><input", "<HIDDEN>/g", "[hidden]", "[HIDDEN-by-policy-7]", "[", "[]", "[db,", "[tokens](docs/x)", "(none)",
             "(known", "(sensitive", "(Get-Secret", "(Get-VaultItem", "($env", ")", "))", ")[^ ]*", "(.*)", "(\\S+)", "([^\"]+)", "([^", "(?P<pw>[^&]+)", "[^&]*&",
-            "[A-Za-z0-9]+", "[[:alnum:]_]{8,}", "[^ ]*/password=<HIDDEN>/", ".{8,}$", "*", "**", "****************AB12", "*)", "<b>****</b>", "</b><font color=", "[1..10]</dt>", "=`a`||b", ".*|token=.+",
+            "[A-Za-z0-9]+", "[[:alnum:]_]{8,}", "[^ ]*/password=<HIDDEN>/", ".*/\\1****/g", ".*/\\1xxx\\2/", "\\S+", "\\K.*", "\\([^ ]*\\)", ".{8,}$", "*", "**", "****************AB12", "*)", "<b>****</b>", "</b><font color=", "[1..10]</dt>", "=`a`||b", ".*|token=.+",
             "<user>:<password>@<host>", "<password>&user=bob", "[hidden].", "(none)/", "<HIDDEN>|gI", "<b>.</b>", "[a](docs/tokens.md#rotate)", "[a](docs", "<pw>&quot",
         ] {
             assert!(is_placeholder(p.as_bytes()), "{p} should be a placeholder");
@@ -438,6 +467,7 @@ mod tests {
             "[Fk9Q!x", "[Fk9Q7z]", "[a]Fk9Q", "(Fk9Q", "(fk9Q)", "(Summer2024)", ")Fk9Q", "<Fk9Q", "<Fk9Q7z>", "<b>Fk9Q</b>", "<b>Fk9Q7z</b", "*Fk9Q7z", "****Fk9Q7z", "*fake*word", "=Fk9Q7z", "==Fk9Q",
             "<Admin>/Fk9Q7z", "[Shop].Fk9Q7z", "(Shop):Fk9Q7z", "<Shop>@Fk9Q7z", "[REDACTED:a:1]/Fk9Q7z", "[Shop](Fk9Q7z2x)", "[Shop](x)Fk9Q7z", "<Admin>&Fk9Q7z",
             "${DB_PASS}Fk9Q7z", "$(cat /run/x)Fk9Q7z", "{{ vault_pw }}Fk9Q7z", "{%x%}Fk9Q7z", "#{x}Fk9Q7z", "ENC[AES256_GCM,data:x]Fk9Q7z", "%(pw)sFk9Q7z",
+            "\\Fk9Q7z", "\\S+Fk9Q", ".*/Fk9Q7z", ".*/\\1Fk9Q7z/", ".*/\\1xxx\\2Fk9Q/", "[^ ]*/password=Fk9Q7z/g", ".*/&Fk9Q7z",
             "<Admin>/gFk9Q", ".*Fk9Q", ".+fake", "[^x]fake", "Zima2026(!x", "Admin[2026]", "correct.horse.battery", "getenv(", "settings.db_password",
         ] {
             assert!(!is_placeholder(s.as_bytes()), "{s} should not be a placeholder");

@@ -151,6 +151,13 @@ const fn line(
     Rule { id, kind, description, triggers, shape: Shape::Line, pattern, check, min_len: 3, trim_comma: false }
 }
 
+impl Rule {
+    /// Whether the rule also reads the parts of a substitution of `sed` ([`crate::sed`]).
+    pub(crate) fn in_sed(&self) -> bool {
+        matches!(self.id, "text.secret.config.password" | "text.secret.config.secret" | "text.secret.config.token")
+    }
+}
+
 const fn words(id: &'static str, description: &'static str, triggers: &'static [&'static str], form: crate::cmdline::Form) -> Rule {
     Rule { id, kind: "password", description, triggers, shape: Shape::Words(form), pattern: "", check: Check::AdminLiteral, min_len: 3, trim_comma: false }
 }

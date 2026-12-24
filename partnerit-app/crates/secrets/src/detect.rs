@@ -222,6 +222,7 @@ impl Engine {
                 s = e + 1;
             }
         }
+        let mut hits = Vec::new();
         for (rule, ls, le) in line_jobs {
             let line = &text[ls..le];
             if let Shape::Words(form) = RULES[rule].shape {
@@ -232,20 +233,21 @@ impl Engine {
                 }
                 continue;
             }
-            let re = self.rules[rule].re.as_ref().expect("line rule");
-            let mut from = 0;
-            while let Some(caps) = re.captures_at(line, from) {
-                let found = out.len();
-                self.accept(rule, line, &caps, ls, &mut out);
-                let end = caps.get_match().end().max(from + 1);
-                // A command in backticks that is no value may hold an assignment itself (`` token=`curl -d password=x` ``).
-                // The text between two backticks holds no third one, so every part of the line is read at most twice.
-                from = match self.value(rule, &caps) {
-                    Some(v) if out.len() == found && v.start() > from && line[v.start() - 1] == b'`' => v.start(),
-                    _ => end,
-                };
-                if from > line.len() {
-                    break;
+            self.line(rule, line, ls, &mut out);
+            if RULES[rule].in_sed() {
+                for part in crate::sed::parts(line) {
+                    match part {
+                        crate::sed::Part::Line(r) => self.line(rule, &line[r.clone()], ls + r.start, &mut out),
+                        crate::sed::Part::Value(r) => {
+                            let part = &line[r.clone()];
+                            let whole = [b"password=", part].concat();
+                            // Shorter than any value that counts, or the flags of a pattern.
+                            if part.len() >= 3 {
+                                self.accept_range(rule, line, r.start, r.end, Some(&whole), &mut hits);
+                                out.extend(hits.drain(..).map(|h| Hit::new(h.rule, h.range.start + ls..h.range.end + ls)));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -264,6 +266,26 @@ impl Engine {
         }
         drop_marker_overlaps(text, &mut out);
         merge(out)
+    }
+
+    /// One line rule on `line`, which starts at `base` in the text.
+    fn line(&self, rule: usize, line: &[u8], base: usize, out: &mut Vec<Hit>) {
+        let re = self.rules[rule].re.as_ref().expect("line rule");
+        let mut from = 0;
+        while let Some(caps) = re.captures_at(line, from) {
+            let found = out.len();
+            self.accept(rule, line, &caps, base, out);
+            let end = caps.get_match().end().max(from + 1);
+            // A command in backticks that is no value may hold an assignment itself (`` token=`curl -d password=x` ``).
+            // The text between two backticks holds no third one, so every part of the line is read at most twice.
+            from = match self.value(rule, &caps) {
+                Some(v) if out.len() == found && v.start() > from && line[v.start() - 1] == b'`' => v.start(),
+                _ => end,
+            };
+            if from > line.len() {
+                break;
+            }
+        }
     }
 
     /// What a command over several lines holds ([`crate::cmdline::across`]). Not for a stream, which cuts at the line.

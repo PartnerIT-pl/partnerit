@@ -150,6 +150,7 @@ mod k8s;
 mod output;
 mod placeholder;
 mod rules;
+mod sed;
 mod sink;
 mod store;
 mod stream;

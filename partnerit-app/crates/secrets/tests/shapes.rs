@@ -66,6 +66,43 @@ fn a_password_may_start_with_any_character() {
     }
 }
 
+/// What stands behind a pattern in a substitution of `sed` is the new value, and the pattern may hold the old one.
+#[test]
+fn both_sides_of_a_substitution_are_read() {
+    for t in [
+        "sed -i 's/password=.*/password=⟦Fk9Q7zX3⟧/' app.conf",
+        "sed -i 's/^password=.*/password=⟦Fk9Q7zX3⟧/g' app.conf",
+        r"sed -i 's|^\s*db_password: .*|db_password: ⟦Fk9Q/7zX3⟧|' app.yml",
+        "sed -i 's#password=[^#]*#password=⟦Fk9Q7zX3⟧#' app.conf",
+        "sed -i 's/password=[^/]*/password=⟦Fk9Q7zX3⟧/' app.conf",
+        "sed -i 's/api_key=.*/api_key=⟦Fk9Q7zX3⟧/; s/token=.*/token=⟦Zk4Q7zX9⟧/' app.conf",
+        "sed -i 's/password=⟦Zk4Q⟧/password=⟦Fk9Q⟧/' app.conf",
+        r#"sed -i 's/"password": ".*"/"password": "⟦Fk9Q7zX3⟧"/' app.json"#,
+        r"sed -E 's/^(\s*password:\s*).*/\1⟦Fk9Q7zX3⟧/' app.yml",
+        r"sed 's/^\(.*secret=\).*/\1⟦Fk9Q7zX3⟧/' app.conf",
+        r"sed -E 's/^(DB_PASSWORD)=.*/\1=⟦Fk9Q7zX3⟧/' .env",
+        r"perl -pi -e 's/password=\K.*/⟦Fk9Q7zX3⟧/' app.conf",
+        "sed '/^password=/s/password=.*/password=⟦Fk9Q7zX3⟧/' app.conf",
+        "sed '3s/password=.*/password=⟦Fk9Q7zX3⟧/' app.conf",
+        "sed 's/password=.*/password=⟦${X}Fk9Q7zX3⟧/' app.conf",
+    ] {
+        finds(t);
+    }
+    // The value of the rule starts at the pattern here.
+    for t in [r"sed -E 's/(password=).*/\1Fk9Q7zX3/' app.conf", r"sed 's/\(password=\).*/\1Fk9Q7zX3/' app.conf", r#"password=".*/Fk9Q7zX3""#, r"perl -pi -e 's/(?<=password=)\S+/Fk9Q7zX3/' app.conf", r#"x "password=.*/password=Fk9Q7zX3/""#] {
+        let shown = partnerit_secrets::redact(t);
+        assert!(!shown.text.contains("Fk9Q"), "{t}: {}", shown.text);
+    }
+    for t in [
+        "sed 's/password=.*/password=/' x", "sed 's/password=.*/password=<HIDDEN>/g' x", r"sed -E 's/(password=).*/\1****/' x", r"sed 's/\(password=\)[^ ]*/\1[hidden]/g' x",
+        r"sed -E 's/(password: ).*/\1REDACTED/' x", "sed 's/password=.*/password=${DB_PASS}/' x", r#"sed "s|password=.*|password=$DB_PASS|" x"#, r#"sed -E "s/(token=).*/\1$TOKEN/" x"#,
+        r"sed -E 's/(password=)[^&]*(&.*)/\1xxx\2/' x", r"sed 's/(password).*/\1 is set/' x", "sed 's/password=//' x", "sed '/password=/d' x", "sed -n 's/^password=//p' x",
+        r"perl -pe 's/token=\K\S+/hidden/' x", r"grep -oP 'password=\K\S+' x", r"sed -E 's/password=\S+/password=/' x", r"sed 's/password=\([^ ]*\)/\1/' x", "grep -E 'password=.*/var/lib' x", r#"grep "token=[^ ]*/api/v1" x"#, "ls /etc/apps/x/password/s/y",
+    ] {
+        leaves(t);
+    }
+}
+
 /// An expression of a shell or a template excuses a value only when no literal stands beside it.
 #[test]
 fn an_expression_in_front_does_not_excuse_a_literal() {
