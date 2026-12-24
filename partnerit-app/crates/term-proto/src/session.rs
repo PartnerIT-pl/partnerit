@@ -258,6 +258,8 @@ struct InputGate {
     prompt: Option<String>,
     /// Set while `line` is unknown.
     edit: Option<LineEdit>,
+    /// When `keys` or `send-raw` last typed.
+    typed_at: Option<tokio::time::Instant>,
 }
 
 impl InputGate {
@@ -265,6 +267,11 @@ impl InputGate {
         TURN.try_with(|t| *t != self.turn).unwrap_or(false)
     }
 }
+
+/// How long the screen must stay as it is before the line on it is taken for the whole reaction to the earlier keys.
+const LINE_QUIET: Duration = Duration::from_millis(150);
+/// Longest wait for that: a program may write all the time.
+const LINE_SETTLE: Duration = Duration::from_secs(1);
 
 /// Longest part of the screen judged as one edited line, in lines.
 const MAX_EDITED_LINES: usize = 200;
@@ -952,6 +959,27 @@ impl TermSession {
         InputOutput { alternate_screen, screen, dirty: self.clear_dirty_if_clean() }
     }
 
+    /// Waits until the terminal has shown the whole reaction to what earlier calls typed, as far as that can be told: the
+    /// screen has not changed for [`LINE_QUIET`]. A shell draws a line in pieces (after `Home` and a letter first the
+    /// cursor moves, then the letter comes), so a line read at the first change may lack what Enter would run. Returns at
+    /// once when nothing is on the line and the last input is older than [`LINE_SETTLE`]. For a caller that reads
+    /// [`TermSession::typed_keys`] before the call; `keys` and `send_raw` wait themselves.
+    pub async fn settle_line(&self) {
+        {
+            let gate = self.input();
+            if gate.line.is_empty() && gate.typed_at.is_none_or(|t| t.elapsed() >= LINE_SETTLE) {
+                return;
+            }
+        }
+        let mut rx = self.shared.changed.subscribe();
+        let deadline = tokio::time::Instant::now() + LINE_SETTLE;
+        while tokio::time::Instant::now() < deadline {
+            if !matches!(tokio::time::timeout(LINE_QUIET, rx.changed()).await, Ok(Ok(()))) {
+                return;
+            }
+        }
+    }
+
     /// What [`TermSession::keys`] would type now, as the terminal receives it: for checks before the call.
     pub fn typed_keys<S: AsRef<str>>(&self, names: &[S]) -> TypedInput {
         self.reading(&self.input(), |m| Input::keys(names, m.application_cursor())).0
@@ -1033,6 +1061,7 @@ impl TermSession {
             self.state.lock().unwrap().pending_raw = Some(before.clone());
         }
         self.attached.send_input(&typed.bytes).map_err(|e| TermError::TerminalGone { reason: e.to_string() })?;
+        gate.typed_at = Some(tokio::time::Instant::now());
         gate.line = left;
         if !gate.line.unknown {
             gate.edit = None;
@@ -1068,6 +1097,7 @@ impl TermSession {
             return Err(TermError::Usage(too_many_keys(names.len())));
         }
         self.require_live().await?;
+        self.settle_line().await;
         let before = self.type_input(SendKind::Keys, |m| Input::keys(names, m.application_cursor()))?;
         Ok(self.after_input(&before, self.cfg.keys_wait, 15, baseline).await)
     }
@@ -1084,6 +1114,7 @@ impl TermSession {
     /// the documented way to lift the dirty mark before the next command.
     pub async fn send_raw(&self, text: &str, baseline: Option<Baseline>) -> Result<InputOutput, TermError> {
         self.require_live().await?;
+        self.settle_line().await;
         let before = self.type_input(SendKind::Raw, |_| Input::raw(text))?;
         Ok(self.after_input(&before, self.cfg.raw_wait, 20, baseline).await)
     }

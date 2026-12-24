@@ -2354,6 +2354,8 @@ impl SshManager {
     pub async fn keys(&self, who: &ConversationId, name: Option<&str>, keys: &[String], approval: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
         let mut sh = self.shield(&s, who, "tmux_ssh_keys");
+        // The line these keys continue, once the terminal has shown all of it.
+        s.term.settle_line().await;
         let typed = s.term.typed_keys(keys);
         let watch = self.watch_typed(&s, who, SendKind::Keys, &typed, approval);
         let r = self.in_turn(&s, who, "tmux_ssh_keys", async {
@@ -2389,6 +2391,7 @@ impl SshManager {
     pub async fn send_raw(&self, who: &ConversationId, name: Option<&str>, text: &str, approval: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
         let mut sh = self.shield(&s, who, "tmux_ssh_send_raw");
+        s.term.settle_line().await;
         let typed = s.term.typed_raw(text);
         let watch = self.watch_typed(&s, who, SendKind::Raw, &typed, approval);
         let r = self.in_turn(&s, who, "tmux_ssh_send_raw", async {
