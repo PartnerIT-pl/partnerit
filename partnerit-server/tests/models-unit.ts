@@ -138,6 +138,8 @@ check(limits?.context === null && limits.rule === 'text.secret.password', 'agent
 check(ctxOf({ agent_tool: 'x'.repeat(200), subject: { kind: 'command', text: 'y'.repeat(500) } })?.context?.subject?.text.length === 500, 'the limits themselves are allowed')
 check(ctxOf({ subject: { kind: 'url', text: 'a' } })?.context === null && ctxOf({ subject: 'a', agent_tool: 7 })?.context === null, 'a subject of an unknown kind or shape and an agent_tool that is not text are dropped')
 check(incidentContext({ excerpt: null, agent_tool: 'Bash' })?.agent_tool === 'Bash', 'a null excerpt is the same as none')
+check(['Bash', 'mcp__partnerit__tmux_run', 'Zażółć'].every((t) => incidentContext({ agent_tool: t })?.agent_tool === t), 'the names of tools, also with letters of other scripts, are kept')
+check(['Ba\u202esh', 'a\u200bb', 'a\nb', 'a\u0000b', 'a\u2028b'].every((t) => incidentContext({ agent_tool: t }) === null), 'a tool name with a control, direction, zero-width or separator character is left out of the context')
 check(['ran', 'held', 'refused'].every((c) => ctxOf({ command: c })?.context?.command === c), 'what became of the command is kept')
 check(['', 'RAN', 'a-later-value', 7, null, { ran: true }, ['ran']].every((c) => ctxOf({ command: c })?.context === null), 'an unknown value of command is left out, the incident stays')
 const decidedCtx = foldIncident(full ?? undefined, item('incidents', 31, 'incident_state', 'inc-ctx', { incident_id: 'inc-ctx', state: { state: 'confirmed', by: 'user-fake-2', at: '2026-12-01T09:30:00.000Z' } }))

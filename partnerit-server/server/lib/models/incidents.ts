@@ -45,6 +45,9 @@ export interface IncidentContext {
   excerpt_missing?: string
 }
 
+/** Control, format (direction marks, zero-width characters), line and paragraph separator characters. */
+const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
+
 const bounded = (value: unknown, max: number): string | null => (typeof value === 'string' && value.length > 0 && value.length <= max ? value : null)
 
 /**
@@ -56,8 +59,10 @@ const bounded = (value: unknown, max: number): string | null => (typeof value ==
  */
 export function incidentContext(p: Record<string, unknown>): IncidentContext | null {
   const out: IncidentContext = {}
+  // A tool's name is shown inside a sentence and a code span: one with a control, a direction mark or another invisible
+  // (format) character is not a name a tool has and is left out like any field that does not fit.
   const tool = bounded(p.agent_tool, CONTEXT_LIMITS.agentTool)
-  if (tool) out.agent_tool = tool
+  if (tool && !INVISIBLE.test(tool)) out.agent_tool = tool
   const command = COMMAND_OUTCOMES.find((o) => o === p.command)
   if (command) out.command = command
   if (isRecord(p.subject)) {
