@@ -3,6 +3,7 @@
 
 use crate::antigravity::{self, Memory};
 use crate::approvals::written;
+use crate::bridge::hook::{TOO_MUCH, UNREAD};
 use crate::clusters::ClusterKnowledge;
 use crate::hooks::{
     tool_output, tool_use, Basis, Decision, HookEventKind, OutputFilter, PassOutputs, PassPrompts, PreToolPolicy,
@@ -620,6 +621,9 @@ impl Host {
         let Some((conversation, launch_cli)) = self.launches.by_hook_key(key) else {
             let d = if kind.fails_closed() {
                 Decision::refuse(kind, "Denied by the PartnerIT application: this agent was not started by the application, so its launch is not known to it, and the application only approves actions of agents it started. The action did not run. A retry is pointless; ask the user to start the agent from the application.")
+            } else if matches!(kind, HookEventKind::PostTool | HookEventKind::PostToolFailure) {
+                // Nobody looks at its result, so the bridge withholds it.
+                Decision::Deny { reason: "this agent was not started by the application, or its session has ended there".into() }
             } else {
                 Decision::Allow
             };
@@ -773,14 +777,17 @@ impl Host {
                     }
                 }
                 audit_fields(&secret, &mut data);
-                let replaced = secret.decision.clone();
+                let replaced = match secret.unchecked {
+                    true => Some(self.not_checked(&conversation, cli, kind, (tool.tool.clone(), tool.call_id.clone(), payload.len()), tool_output(p), TOO_MUCH, &mut data)),
+                    false => secret.decision.clone(),
+                };
                 self.record_incidents(secret.incidents);
                 let decision = match (replaced, kind, tool_output(p)) {
                     (Some(d), _, _) => Some(d),
                     (None, HookEventKind::PostTool, Some(out)) => self.outputs.filter(cli, &tool, out).map(|output| Decision::Replace { output }),
                     _ => None,
                 };
-                if decision.is_some() {
+                if matches!(decision, Some(Decision::Replace { .. })) {
                     data.insert("output_replaced".into(), json!(true));
                 }
                 decision.unwrap_or(Decision::Allow)
@@ -935,26 +942,45 @@ impl Host {
     /// A post-tool event that cannot be read: its output is withheld where the CLI takes a replacement, and the incident says that nobody
     /// checked it, as for one too large ([`Host::handle_oversized`]).
     fn unread_output(&self, conversation: &ConversationId, cli: CliKind, kind: HookEventKind, payload: &[u8], data: &mut Map<String, Value>) -> Decision {
-        let failed = kind == HookEventKind::PostToolFailure;
         let (tool, call_id) = crate::bridge::hook::names_in(payload);
-        let output = crate::bridge::hook::withheld_unread(cli, &tool, failed);
+        self.not_checked(conversation, cli, kind, (tool, call_id, payload.len()), None, UNREAD, data)
+    }
+
+    /// Withholds a result that nobody checked where the CLI takes a replacement, with `text` for the model, and records the incident that says so. `of`: the tool, the call and the size
+    /// of the event; `output`: the result, when it could be read.
+    #[allow(clippy::too_many_arguments)]
+    fn not_checked(
+        &self,
+        conversation: &ConversationId,
+        cli: CliKind,
+        kind: HookEventKind,
+        of: (String, Option<String>, usize),
+        output: Option<&Value>,
+        text: &str,
+        data: &mut Map<String, Value>,
+    ) -> Decision {
+        let withheld = crate::bridge::hook::withheld_result(cli, &of.0, output, kind == HookEventKind::PostToolFailure, text);
         let notice = crate::secret_hooks::OversizedNotice {
-            tool,
-            call_id,
-            event_bytes: payload.len() as u64,
+            tool: of.0,
+            call_id: of.1,
+            event_bytes: of.2 as u64,
             event_bytes_exact: true,
-            withheld: output.is_some(),
-            replacement: if output.is_some() { "best_effort" } else { "none" }.into(),
+            withheld: withheld.is_some(),
+            replacement: withheld.as_ref().map_or("none", |(_, how)| how).into(),
             ..Default::default()
         };
         data.insert("tool".into(), json!(notice.tool));
         data.insert("event_bytes".into(), json!(notice.event_bytes));
         data.insert("output_withheld".into(), json!(notice.withheld));
-        let incident = self.secrets.unread(&self.who(conversation), cli, kind.as_str(), &notice);
+        let who = self.who(conversation);
+        let incident = match text {
+            UNREAD => self.secrets.unread(&who, cli, kind.as_str(), &notice),
+            _ => self.secrets.unchecked(&who, cli, kind.as_str(), &notice),
+        };
         data.insert("secrets".into(), json!(1));
         data.insert("secret_rules".into(), json!([incident.rule.clone()]));
         self.record_incidents(vec![incident.into()]);
-        output.map_or(Decision::Allow, |output| Decision::Replace { output })
+        withheld.map_or(Decision::Allow, |(output, _)| Decision::Replace { output })
     }
 
     /// [`ClusterKnowledge::for_agent`], when there is a knowledge layer.
@@ -1145,6 +1171,32 @@ mod tests {
             let call = r#"{"tool_name":"Bash","tool_input":{"command":"echo \ud83d"}}"#;
             assert!(matches!(host.handle_hook(&key, cli, "PreToolUse", call.as_bytes()), Decision::Deny { .. }));
         }
+    }
+
+    /// A result of an agent that the application does not know (any more) is refused, which makes the bridge withhold it.
+    #[test]
+    fn a_result_of_an_ended_launch_is_not_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, key) = launched(dir.path(), CliKind::Claude);
+        let result = br#"{"tool_name":"Bash","tool_response":{"stdout":"x","stderr":""}}"#;
+        assert_eq!(host.handle_hook(&key, CliKind::Claude, "PostToolUse", result), Decision::Allow);
+        for event in ["PostToolUse", "PostToolUseFailure"] {
+            assert!(matches!(host.handle_hook(&"0".repeat(64), CliKind::Claude, event, result), Decision::Deny { .. }));
+        }
+        assert_eq!(host.handle_hook(&"0".repeat(64), CliKind::Claude, "SessionEnd", b"{}"), Decision::Allow);
+    }
+
+    /// Too much in one result: withheld in the tool's own structure, with an incident.
+    #[test]
+    fn a_result_with_too_much_in_it_is_withheld_and_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, key) = launched(dir.path(), CliKind::Claude);
+        let many: String = (0..2100).map(|n| format!("ghp_{}{n:04}\n", "Ab1".repeat(12))).collect();
+        let event = json!({"tool_name": "Bash", "tool_response": {"stdout": many, "stderr": "", "interrupted": false}}).to_string();
+        let Decision::Replace { output } = host.handle_hook(&key, CliKind::Claude, "PostToolUse", event.as_bytes()) else { panic!("not replaced") };
+        assert!(output["stdout"].as_str().unwrap().contains("Output withheld") && output["interrupted"] == false, "{output}");
+        let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
+        assert!(log.contains(crate::secret_hooks::UNCHECKED_TOO_LARGE) && !log.contains("ghp_Ab1"));
     }
 
     /// The approval of a held command names the directory in which it runs, or says that nobody knows it.

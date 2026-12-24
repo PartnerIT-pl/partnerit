@@ -225,7 +225,7 @@ test("automation tools are refused without asking the bridge", async () => {
   await f.cleanup()
 })
 
-test("a replacement sets the result; a failed post-tool call leaves it", async () => {
+test("a replacement sets the result; one that nobody checked is withheld", async () => {
   const f = await start("allow")
   process.env.FAKE_REPLACE = '{"output":"pong [HIDDEN]","content":[{"type":"text","text":"pong [HIDDEN]"}]}'
   const ev = { ...preTool("partnerit_partnerit_ping", { text: "hi" }), status: "completed", result: { output: "pong FAKE-SECRET-12345", content: [] } }
@@ -235,13 +235,21 @@ test("a replacement sets the result; a failed post-tool call leaves it", async (
   assert.deepEqual(post.payload.tool_response, { output: "pong FAKE-SECRET-12345", content: [] })
 
   process.env.FAKE_MODE = "crash"
-  const kept = { ...ev, result: { output: "unchanged", content: [] } }
-  await f.hooks["tool.execute.after"](kept)
-  assert.equal(kept.result.output, "unchanged")
+  const text = { ...ev, result: { output: "FAKE-SECRET-12345", content: [], metadata: { FAKE: 1 } } }
+  await f.hooks["tool.execute.after"](text)
+  assert.match(text.result.output, /^\[Output withheld/)
+  assert.match(text.result.content[0].text, /^\[Output withheld/)
+  const shell = { ...preTool(), status: "completed", result: { output: { exitCode: 0, wallTimeSeconds: 1, output: "FAKE-SECRET-12345" }, content: [] } }
+  await f.hooks["tool.execute.after"](shell)
+  assert.match(shell.result.output.output, /^\[Output withheld/)
+  const error = { ...preTool(), status: "error", error: { message: "FAKE-SECRET-12345" } }
+  await f.hooks["tool.execute.after"](error)
+  assert.match(error.error.message, /^\[Output withheld/)
+  assert.ok(!JSON.stringify([text.result, shell.result, error.error]).includes("FAKE"))
 
   process.env.FAKE_MODE = "allow"
   await f.hooks["tool.execute.after"]({ ...preTool(), status: "error", error: { message: "exit 1" } })
-  const failure = entries().find((e) => e.args[4] === "PostToolUseFailure")
+  const failure = entries().findLast((e) => e.args[4] === "PostToolUseFailure")
   assert.deepEqual(failure.payload.error, { message: "exit 1" })
 
   // The error text is what the model gets, so it can be replaced too.

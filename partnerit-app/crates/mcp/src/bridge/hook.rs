@@ -17,7 +17,7 @@
 //! fails open unless `onFailure` is `block`. So a watchdog started before anything else prints a deny for pre-tool
 //! events and a block for prompt events once `--deadline-ms` (default 5000, well under the 30 s hook timeout the
 //! launch configures) has passed, and the same answer is printed when the application is unreachable, refuses, or
-//! answers anything that does not parse strictly. Other events cannot be refused and print nothing.
+//! answers anything that does not parse strictly. Other events cannot be refused; what they print is said below.
 //!
 //! Codex CLI (work package C1, design `agent-clis-codex.md`) copies Claude Code's hook protocol: the pre-tool deny and
 //! the prompt block are Claude Code's forms (E11, E6). A failing Codex hook fails open, so the launch wraps the
@@ -32,10 +32,10 @@
 //! "updatedToolOutput":<output>}}`, Copilot CLI `{"modifiedResult":<output>}` (the forms spike 0.4 verified). Codex
 //! CLI cannot rewrite an output; its post-tool `{"decision":"block","reason":<text>}` replaces what the model sees
 //! (E14), so the bridge prints that, with [`CODEX_REPLACED`] as the first line and the output flattened to text after
-//! it ([`codex_text`]). A
-//! post-tool event cannot be refused, so when the application does not answer, the output passes unchanged (fail
-//! open): the application's own tool results are redacted before they are returned, and the CLI's own tools'
-//! results are then only missing their redaction.
+//! it ([`codex_text`]). A post-tool event cannot be refused, but its output can be withheld: when the application does not answer, answers something unreadable
+//! or not in time, the bridge prints a replacement that says that the output was not checked ([`unchecked`]), as for an oversized event below. The person sees why in the
+//! CLI's record of the hook (stderr), and an application that is only late records its incident itself. A post-tool failure event passes unchanged then: except for OpenCode
+//! no CLI takes a replacement for the error text of a failed call.
 //!
 //! Oversized post-tool events (job-5d5.6). An event over [`MAX_EVENT`] is not forwarded, so the application cannot
 //! check the output for secrets; a refusal after the tool ran would withhold nothing. Instead the bridge withholds the
@@ -80,7 +80,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The release version stamped through `PARTNERIT_VERSION` (scripts/release.sh), else this crate's version.
@@ -291,8 +291,54 @@ fn fail_closed(cli: Cli, kind: Kind, why: &str) -> ! {
         "Denied by the PartnerIT hook bridge: {why}, so the application's guards cannot check this \
          (fail-closed). Ask the user to start or restore the PartnerIT application; do not try to work around it."
     );
-    // An event that cannot be refused passes, which has to be said to Antigravity CLI's wrapper.
-    finish(withheld().or_else(|| refusal(cli, kind, &reason)).or_else(|| allowance(cli, kind)), Some(why))
+    // Any other event passes, which has to be said to Antigravity CLI's wrapper.
+    finish(withheld().or_else(|| refusal(cli, kind, &reason)).or_else(|| unchecked(cli, kind, why)).or_else(|| allowance(cli, kind)), Some(why))
+}
+
+/// The event, for [`unchecked`]: the watchdog has no other way to it.
+static EVENT: OnceLock<Vec<u8>> = OnceLock::new();
+
+/// The replacement of a tool result that the application did not check, for the reason `why`; `None` for an event without one.
+fn unchecked(cli: Cli, kind: Kind, why: &str) -> Option<String> {
+    if !replaceable(cli, kind) {
+        return None;
+    }
+    let text = format!(
+        "[Output withheld by the PartnerIT application: this tool call's result was not checked for secrets ({why}), so it was not given to you. The call itself ran: do not \
+         repeat one that changes something. Ask the user to look whether the PartnerIT application is running; a very large result can be read in smaller parts.]"
+    );
+    if kind == Kind::PostToolFailure {
+        return Some(replacement(cli, json!({"message": text})));
+    }
+    let payload = EVENT.get().map(Vec::as_slice).unwrap_or_default();
+    let event: Option<Value> = serde_json::from_slice(payload).ok();
+    let tool = names_in(payload).0;
+    Some(replacement(cli, withheld_output(cli, event.as_ref().map_or(tool, tool_of).as_str(), event.as_ref().and_then(output_of), &text).0))
+}
+
+/// The name of the tool in an event that could be read.
+fn tool_of(event: &Value) -> String {
+    ["tool_name", "toolName"].iter().find_map(|k| event.get(*k).and_then(Value::as_str)).map(|s| s.chars().take(200).collect()).unwrap_or_default()
+}
+
+fn output_of(event: &Value) -> Option<&Value> {
+    ["tool_response", "toolResult", "result", "error"].iter().find_map(|k| event.get(*k))
+}
+
+/// The withheld form of the output of a successful call: in the tool's own structure where it could be read and is known to hold no data, else the best effort.
+/// The second value says whether it is the tool's own.
+fn withheld_output(cli: Cli, tool: &str, output: Option<&Value>, text: &str) -> (Value, bool) {
+    let kept = output
+        // Copilot's, OpenCode's and Pi's withheld forms print no key of the output (fixed frames); Claude Code's
+        // keeps the output's keys, so only a tool's own schema may pass.
+        .filter(|o| matches!(cli, Cli::Copilot | Cli::OpenCode | Cli::Pi) || structure_is_schema(tool, o))
+        .map(|o| withhold(cli, o, text))
+        .filter(|w| json_len(w) <= MAX_REPLACEMENT);
+    // Codex's replacement is the same text block whatever could be read of the event: the form E14 verified, so it
+    // is reported as kept ("structure") and the application's reach follows the tool alone.
+    // Grok Build's and Antigravity CLI's are a text for every tool as well.
+    let structure = kept.is_some() || matches!(cli, Cli::Codex | Cli::Grok | Cli::Antigravity);
+    (kept.unwrap_or_else(|| best_effort(cli, tool, text)), structure)
 }
 
 /// The application's answer. Anything else is treated as garbage.
@@ -598,15 +644,20 @@ pub(crate) fn names_in(payload: &[u8]) -> (String, Option<String>) {
     (scan_string(head, &["tool_name", "toolName", "name"]).unwrap_or_default(), scan_string(head, &["tool_use_id", "toolCallId", "id"]))
 }
 
-/// What the model reads in place of an output whose event the application could not read; `None` where the CLI takes no
-/// replacement (the error text of a failed call, except OpenCode's).
-pub(crate) fn withheld_unread(cli: crate::CliKind, tool: &str, failed: bool) -> Option<Value> {
+/// What the model reads in place of an output whose event the application could not read.
+pub(crate) const UNREAD: &str = "[Output withheld by the PartnerIT application: the agent program sent this tool call's result in a form that could not be read, so it was \
+                                 not checked for secrets and not given to you. The call itself ran: do not repeat one that changes something. Read what you need in \
+                                 another way, for example a smaller part or as plain text.]";
+/// The same for one whose check was given up ([`crate::secret_hooks::CHECK_TIME`]).
+pub(crate) const TOO_MUCH: &str = "[Output withheld by the PartnerIT application: this tool call's result has too much in it to be checked for secrets in time, so it was not given to \
+                                   you. The call itself ran: do not repeat one that changes something. Get what you need in smaller parts: read a file in ranges, page or \
+                                   filter command output.]";
+/// A withheld output with `text`, and how it was made (`structure` or `best_effort`); `None` where the CLI takes no replacement (the error text of a failed call,
+/// except OpenCode's). `output`: the result, when it could be read.
+pub(crate) fn withheld_result(cli: crate::CliKind, tool: &str, output: Option<&Value>, failed: bool, text: &str) -> Option<(Value, &'static str)> {
     use crate::CliKind as K;
-    const TEXT: &str = "[Output withheld by the PartnerIT application: the agent program sent this tool call's result in a form that could not be read, so it was \
-                        not checked for secrets and not given to you. The call itself ran: do not repeat one that changes something. Read what you need in \
-                        another way, for example a smaller part or as plain text.]";
     let cli = match cli {
-        K::OpenCode if failed => return Some(json!({"message": TEXT})),
+        K::OpenCode if failed => return Some((json!({"message": text}), "structure")),
         _ if failed => return None,
         K::Claude => Cli::Claude,
         K::Copilot => Cli::Copilot,
@@ -616,7 +667,8 @@ pub(crate) fn withheld_unread(cli: crate::CliKind, tool: &str, failed: bool) -> 
         K::Grok => Cli::Grok,
         K::Antigravity => Cli::Antigravity,
     };
-    Some(best_effort(cli, tool, TEXT))
+    let (out, own) = withheld_output(cli, tool, output, text);
+    Some((out, if own { "structure" } else { "best_effort" }))
 }
 
 /// Whether the application's `replace` for this event can be printed: every tool result, and OpenCode's error of a failed call.
@@ -669,23 +721,13 @@ fn oversized(args: &Args, started: Instant, mut payload: Vec<u8>, kind: Kind) ->
         Some(p) => (field(p, &["tool_name", "toolName"]).unwrap_or_default(), field(p, &["tool_use_id", "toolCallId"])),
         None => (head_tool, scan_string(&payload[..payload.len().min(64 * 1024)], &["tool_use_id", "toolCallId"])),
     };
-    let output = parsed.as_ref().and_then(|p| p.get("tool_response").or_else(|| p.get("toolResult")).or_else(|| p.get("result")).or_else(|| p.get("error")));
+    let output = parsed.as_ref().and_then(output_of);
     let output_bytes = output.map(json_len);
     let text = notice(event_bytes, exact);
     let mut structure = false;
     if kind == Kind::PostTool {
-        let kept = output
-            // Copilot's, OpenCode's and Pi's withheld forms print no key of the output (fixed frames); Claude Code's
-            // keeps the output's keys, so only a tool's own schema may pass. (Codex's and Grok Build's form is text; their structure
-            // flag is set below.)
-            .filter(|o| matches!(cli, Cli::Copilot | Cli::OpenCode | Cli::Pi) || structure_is_schema(&tool, o))
-            .map(|o| withhold(cli, o, &text))
-            .filter(|w| json_len(w) <= MAX_REPLACEMENT);
-        // Codex's replacement is the same text block whatever could be read of the event: the form E14 verified, so it
-        // is reported as kept ("structure") and the application's reach follows the tool alone.
-        // Grok Build's and Antigravity CLI's are a text for every tool as well.
-        structure = kept.is_some() || matches!(cli, Cli::Codex | Cli::Grok | Cli::Antigravity);
-        let out = kept.unwrap_or_else(|| best_effort(cli, &tool, &text));
+        let (out, own) = withheld_output(cli, &tool, output, &text);
+        structure = own;
         *WITHHELD.lock().unwrap_or_else(|p| p.into_inner()) = Some(replacement(cli, out));
     } else if replaceable(cli, kind) {
         structure = true;
@@ -744,7 +786,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ! {
         drain_stdin();
         fail_closed(cli, kind, "the hook event is too large");
     }
-    let answer = match exchange(&args, started, &payload, false) {
+    let payload = EVENT.get_or_init(|| payload);
+    let answer = match exchange(&args, started, payload, false) {
         Ok(a) => a,
         Err(why) => fail_closed(cli, kind, why),
     };
@@ -752,7 +795,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ! {
     match (answer.decision.as_str(), kind) {
         ("allow", Kind::PreTool) if args.answer.is_some() => {
             // It has no field for a note, so the answer is the same with one.
-            let event = serde_json::from_slice(&payload).unwrap_or(Value::Null);
+            let event = serde_json::from_slice(payload).unwrap_or(Value::Null);
             finish(args.answer.map(|a| antigravity::allowed(&event, a)), None)
         }
         ("stop", Kind::PreInvocation) => finish(refusal(cli, kind, &reason), None),
@@ -766,6 +809,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ! {
             Some(o) => finish(Some(replacement(cli, o)), None),
             None => fail_closed(cli, kind, "the application's answer has no replacement output"),
         },
+        // The application did not check this result (an agent it did not start, or whose launch has ended there, or an incomplete event).
+        ("deny", Kind::PostTool | Kind::PostToolFailure) => fail_closed(cli, kind, if reason.is_empty() { "the application refused to check it" } else { &reason }),
         // A refusal for an event that cannot be refused: as if it was allowed.
         ("deny" | "block", Kind::PostTool | Kind::PostToolFailure | Kind::Other) => finish(allowance(cli, kind), None),
         _ => fail_closed(cli, kind, "the application's answer does not fit the event"),

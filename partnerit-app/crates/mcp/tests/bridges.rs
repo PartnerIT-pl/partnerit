@@ -642,7 +642,7 @@ async fn codex_forms_through_the_bridge() {
         assert!(took < Duration::from_millis(800) + LOAD_MARGIN, "{name}: took {took:?}");
         let (out, _, _) = hook("codex", "UserPromptSubmit", &sock, &key, &json!({"prompt":"FAKE-CONTENT"}), 800).await;
         assert!(is_block(&out) && out.contains("fail-closed"), "{name}: {out}");
-        for event in ["PostToolUse", "SessionStart", "Stop", "SessionEnd", "PermissionRequest"] {
+        for event in ["SessionStart", "Stop", "SessionEnd", "PermissionRequest"] {
             let (out, code, _) = hook("codex", event, &sock, &key, &json!({"hook_event_name":event,"tool_name":"Bash"}), 800).await;
             assert_eq!((out.as_str(), code), ("", Some(0)), "{name}: {event}");
         }
@@ -730,8 +730,6 @@ async fn pi_formats_through_the_bridge() {
     assert!(is_pi_deny(&out) && out.contains("fail-closed") && code == Some(0), "{out}");
     let (out, _, _) = hook("pi", "UserPromptSubmit", &down, &key, &json!({"prompt":"FAKE-CONTENT"}), 800).await;
     assert!(is_block(&out) && out.contains("fail-closed"), "{out}");
-    let (out, code, _) = hook("pi", "PostToolUse", &down, &key, &json!({"tool_name":"bash"}), 800).await;
-    assert_eq!((out.as_str(), code), ("", Some(0)));
 
     // The records name the CLI; the secrets are on Pi's route (the audit type's "agent tool") and the prompt's.
     let recs = app.records();
@@ -1104,9 +1102,11 @@ async fn hook_bridge_fails_closed_in_both_formats() {
         assert!(is_block(&out), "{name}: {out}");
         let (out, _, _) = hook("copilot", "userPromptSubmitted", sock, &key, &json!({"prompt":"FAKE-CONTENT"}), bound).await;
         assert!(is_block(&out), "{name}: {out}");
-        // Events that cannot be refused print nothing.
-        let (out, code, _) = hook("copilot", "postToolUse", sock, &key, &json!({"toolName":"bash"}), bound).await;
-        assert_eq!((out.as_str(), code), ("", Some(0)), "{name}");
+        // Events that can neither be refused nor replaced print nothing.
+        for (cli, event) in [("claude", "PostToolUseFailure"), ("copilot", "postToolUseFailure"), ("claude", "SessionStart")] {
+            let (out, code, _) = hook(cli, event, sock, &key, &json!({"tool_name":"Bash","error":"FAKE-CONTENT"}), bound).await;
+            assert_eq!((out.as_str(), code), ("", Some(0)), "{name}");
+        }
     }
     // A decision that does not fit the event (deny for a prompt) is treated as garbage.
     let (out, _, _) = hook("claude", "UserPromptSubmit", &deny_for_prompt, &key, &json!({"prompt":"x"}), bound).await;
@@ -1202,8 +1202,44 @@ async fn opencode_decisions_through_the_bridge() {
     assert!(!raw.contains("FAKE-CONTENT") && !raw.contains(&token[4..]));
 }
 
+/// A result that the application did not check in time, or at all, is withheld in the form in which each CLI takes a replacement.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_that_was_not_checked_is_withheld() {
+    let app = App::start(PeerCheck::default());
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("k");
+    std::fs::write(&key, "ab".repeat(32)).unwrap();
+    let stalled = fake_app(&tempfile::tempdir_in(dir.path()).unwrap().keep(), None).await;
+    let garbage = fake_app(&tempfile::tempdir_in(dir.path()).unwrap().keep(), Some("garbage\n")).await;
+    // The last one is the real application, which knows no launch with this key.
+    for (name, sock) in [("down", dir.path().join("absent.sock")), ("stalled", stalled), ("garbage", garbage), ("ended launch", app.socket())] {
+        let post = async |cli: &str, more: &[&str], event: &str, payload: Value| {
+            let (out, code, _) = hook_with(cli, more, event, &sock, &key, &payload, 1500).await;
+            assert!(code == Some(0) && out.contains("Output withheld") && !out.contains("FAKE-CONTENT"), "{name} {cli}: {out}");
+            serde_json::from_str::<Value>(&out).unwrap()
+        };
+        let read = json!({"tool_name":"Read","tool_response":{"type":"text","file":{"filePath":"/w/a","content":"FAKE-CONTENT","numLines":3,"startLine":1,"totalLines":3}}});
+        // Claude Code takes only a replacement in the tool's own structure.
+        let v = post("claude", &[], "PostToolUse", read).await;
+        assert_eq!(v["hookSpecificOutput"]["updatedToolOutput"]["file"]["numLines"], json!(3), "{v}");
+        let v = post("copilot", &[], "postToolUse", json!({"toolName":"bash","toolResult":{"resultType":"success","textResultForLlm":"FAKE-CONTENT"}})).await;
+        assert_eq!(v["modifiedResult"]["resultType"], json!("success"));
+        let v = post("codex", &[], "PostToolUse", json!({"tool_name":"Bash","tool_response":"FAKE-CONTENT"})).await;
+        assert_eq!(v["decision"], json!("block"));
+        let v = post("grok", &[], "PostToolUse", json!({"tool_name":"read_file","tool_response":{"content":"FAKE-CONTENT"}})).await;
+        assert!(v["hookSpecificOutput"]["updatedToolOutput"].is_string());
+        let v = post("pi", &[], "PostToolUse", json!({"tool_name":"bash","tool_response":[{"type":"text","text":"FAKE-CONTENT"}]})).await;
+        assert_eq!(v["output"][0]["type"], json!("text"));
+        let v = post("opencode", &[], "PostToolUse", json!({"tool_name":"shell","tool_response":{"output":{"exitCode":1,"wallTimeSeconds":2,"output":"FAKE-CONTENT"},"content":[]}})).await;
+        assert_eq!(v["output"]["output"]["exitCode"], json!(1));
+        let v = post("opencode", &[], "PostToolUseFailure", json!({"tool_name":"shell","error":{"message":"FAKE-CONTENT"}})).await;
+        assert!(v["output"]["message"].is_string());
+        post("antigravity", &["--answer", "ask"], "PostToolUse", json!({"toolCall":{"name":"read_file"},"result":"FAKE-CONTENT"})).await;
+    }
+}
+
 /// job-oltp: with `--cli opencode` the watchdog and every fail-closed path print OpenCode's refusal and block
-/// forms; a post-tool event prints nothing (the plugin then leaves the result unchanged).
+/// forms.
 #[tokio::test(flavor = "multi_thread")]
 async fn opencode_hook_bridge_fails_closed() {
     let dir = tempfile::tempdir().unwrap();
@@ -1221,8 +1257,6 @@ async fn opencode_hook_bridge_fails_closed() {
         assert!(took < Duration::from_millis(bound) + LOAD_MARGIN, "{name}: took {took:?}");
         let (out, _, _) = hook("opencode", "UserPromptSubmit", sock, &key, &json!({"prompt":"FAKE-CONTENT"}), bound).await;
         assert!(is_opencode(&out, "block") && out.contains("fail-closed"), "{name}: {out}");
-        let (out, code, _) = hook("opencode", "PostToolUse", sock, &key, &json!({"tool_name":"shell","tool_response":{"content":[]}}), bound).await;
-        assert_eq!((out.as_str(), code), ("", Some(0)), "{name}");
     }
 }
 
@@ -2009,7 +2043,9 @@ async fn antigravity_decisions_through_the_bridge() {
         }
         let out = run("PreInvocation", &turn).await;
         assert!(out.starts_with(r#"{"injectSteps":[{"errorMessage":{"userMessage":""#) && out.ends_with(r#""}}],"terminationBehavior":"terminate"}"#), "{out}");
-        assert_eq!((run("PostToolUse", &result(2, "run_command", "x")).await.as_str(), run("Stop", &turn).await.as_str()), ("{}", ""));
+        let out = run("PostToolUse", &result(2, "run_command", "FAKE-CONTENT")).await;
+        assert!(out.starts_with(r#"{"overwriteResult":""#) && out.ends_with(r#""}"#) && out.contains("Output withheld"), "{out}");
+        assert_eq!(run("Stop", &turn).await, "");
     }
 
     // `--answer` is needed here and unknown to the other CLIs: a usage error, for which the wrapper refuses.

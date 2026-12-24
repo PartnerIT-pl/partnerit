@@ -348,7 +348,8 @@ like the core and its terminals. A launch without working guards is visible in t
   past the core, or that allows WebRTC over UDP, but not a proxy script that sends only some names directly.
 - **What a CLI does not let PartnerIT take back.** The error text of a failed call is checked for secrets, and one that is found is
   recorded as an incident, but Claude Code, Copilot CLI, Grok Build and Antigravity CLI take no replacement for that text, so the model
-  has seen it. What Claude Code's `Monitor` tool prints reaches the model line by line without a check; its command is judged like any shell command, and one that prints a
+  has seen it. A result that PartnerIT could not check (the core does not answer within 5 seconds, or the result has too much in it) is withheld from the model
+  where the CLI takes a replacement: the model reads why, and that the call itself ran. What Claude Code's `Monitor` tool prints reaches the model line by line without a check; its command is judged like any shell command, and one that prints a
   secret (for example `kubectl get secret`) is refused there.
 - **Grok Build.** Its shell stays open between commands, but its hooks report the directory in which the conversation began.
   After a command that may have changed the directory (`cd`, `source` and similar), a held command is shown without a directory and

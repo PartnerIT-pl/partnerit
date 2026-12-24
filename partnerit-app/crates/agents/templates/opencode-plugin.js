@@ -20,6 +20,18 @@ const FAIL_CLOSED =
   "Denied by the PartnerIT guard plugin: the application's guards could not check this call (fail-closed). Ask the " +
   "user to start or restore the PartnerIT application; do not try to work around it."
 
+// What the model reads in place of a result that was not checked for secrets. The tool ran; its result cannot be refused, only withheld.
+const WITHHELD =
+  "[Output withheld by the PartnerIT guard plugin: this tool call's result could not be checked for secrets, because the application's hook bridge failed, so it was " +
+  "not given to you. The call itself ran: do not repeat one that changes something. Ask the user to look whether the PartnerIT application is running.]"
+
+// The withheld form of a result. A shell's `output` has a structure of its own; no field of the original is kept.
+function withheld(result) {
+  const o = result?.output
+  const output = o !== null && typeof o === "object" ? { exitCode: null, wallTimeSeconds: 0, output: WITHHELD } : WITHHELD
+  return { output, content: [{ type: "text", text: WITHHELD }] }
+}
+
 export default {
   id: "partnerit",
   async setup(ctx) {
@@ -157,8 +169,8 @@ export default {
         try {
           a = await send("PostToolUse", { ...base, tool_response: e.result })
         } catch {
-          // Fail open, as for the other CLIs: the tool already ran, and a refusal now would withhold nothing. The
-          // bridge prints a replacement itself on its own failure paths once it withholds an output.
+          // The bridge prints a withheld result itself when the application does not answer; this is for a bridge that failed.
+          e.result = withheld(e.result)
           return
         }
         if (a && a.decision === "replace" && Object.prototype.hasOwnProperty.call(a, "output")) e.result = a.output
@@ -172,6 +184,7 @@ export default {
         try {
           a = await send("PostToolUseFailure", { ...base, error })
         } catch {
+          e.error = { message: WITHHELD }
           return
         }
         if (a && a.decision === "replace" && typeof a.output?.message === "string") e.error = a.output

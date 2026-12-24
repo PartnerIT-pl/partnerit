@@ -58,8 +58,9 @@ use partnerit_secrets::{
     Occurrence, Origin, RedactionContext, Route, SecretFormat, Subject, SubjectKind, Where, Who,
 };
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// What a hook's secret check decided, with its incidents (recorded by the host).
 #[derive(Debug, Default)]
@@ -69,6 +70,8 @@ pub struct Outcome {
     pub incidents: Vec<Detected>,
     /// Rules of the hits, for the hook's audit record (never the text).
     pub rules: Vec<String>,
+    /// The check of a tool's result was given up ([`CHECK_TIME`], [`MAX_FOUND`]): nothing is known about it, and the host withholds it.
+    pub unchecked: bool,
 }
 
 /// The route of a CLI's own tools.
@@ -252,27 +255,35 @@ fn mentions(input: &Value, name: &str) -> bool {
         }
 }
 
-/// The secret checks of the hook events, with one redaction context per conversation.
+/// The secret checks of the hook events, with one redaction context per conversation. Each has a lock of its own, because a large result takes seconds to
+/// check: the others go on meanwhile.
 #[derive(Default)]
 pub struct SecretHooks {
-    contexts: Mutex<HashMap<String, Conversation>>,
+    contexts: Mutex<HashMap<String, Arc<Mutex<Conversation>>>>,
+}
+
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 impl SecretHooks {
     /// Forgets a conversation's numbering (its launch ended).
     pub fn forget(&self, conversation: &ConversationId) {
-        self.contexts.lock().unwrap_or_else(|p| p.into_inner()).remove(conversation.as_str());
+        locked(&self.contexts).remove(conversation.as_str());
+    }
+
+    fn of(&self, conversation: &ConversationId) -> Arc<Mutex<Conversation>> {
+        locked(&self.contexts).entry(conversation.as_str().to_string()).or_default().clone()
     }
 
     fn redact(&self, conversation: &ConversationId, text: &str) -> partnerit_secrets::Redaction {
-        let mut map = self.contexts.lock().unwrap_or_else(|p| p.into_inner());
-        map.entry(conversation.as_str().to_string()).or_default().redaction.redact(text)
+        locked(&self.of(conversation)).redaction.redact(text)
     }
 
     /// Redacts a text of the output of a command that prints `of`, found in `field`.
     fn redact_told(&self, conversation: &ConversationId, field: &str, text: &str, of: &SecretOutput) -> partnerit_secrets::Redaction {
-        let mut map = self.contexts.lock().unwrap_or_else(|p| p.into_inner());
-        let c = &mut map.entry(conversation.as_str().to_string()).or_default().redaction;
+        let own = self.of(conversation);
+        let c = &mut locked(&own).redaction;
         match field {
             f if TASK_FIELDS.contains(&f) || ABOUT_FIELDS.contains(&f) => c.redact(text),
             "stderr" => c.redact_error_output(text, of),
@@ -312,7 +323,7 @@ impl SecretHooks {
         d.evidence = refused.map(|t| Evidence::of(t, None));
         let mut found = vec![d];
         with_tool(&mut found, &tool.tool, Subject::of_arguments(&arguments(tool, &input)));
-        Outcome { decision: Some(Decision::Deny { reason: credential_denial(&c) }), incidents: found, rules: vec![c.rule.to_string()] }
+        Outcome { decision: Some(Decision::Deny { reason: credential_denial(&c) }), incidents: found, rules: vec![c.rule.to_string()], unchecked: false }
     }
 
     /// Pre-tool: the incident of a secret on a shell command's line, `None` without one. The host sets its outcome
@@ -321,8 +332,8 @@ impl SecretHooks {
         let command = tool.command.as_deref()?;
         let secret = crate::approvals::shells(line_dialect(tool)).iter().find_map(|s| partnerit_secrets::command_secret(command, *s))?;
         let correlation = {
-            let mut map = self.contexts.lock().unwrap_or_else(|p| p.into_inner());
-            let c = map.entry(conversation.as_str().to_string()).or_default();
+            let own = self.of(conversation);
+            let mut c = locked(&own);
             let mut keys: Vec<CorrelationKey> = c.redaction.redact(command).hits.into_iter().map(|h| h.correlation).collect();
             let marks = partnerit_secrets::redact_command(command, crate::approvals::shells(line_dialect(tool))).secrets;
             keys.extend(marks.into_iter().filter_map(|m| c.redaction.correlation_of(command, m.original)));
@@ -341,8 +352,7 @@ impl SecretHooks {
     /// stand for it, because the agent can read them before the command ends.
     pub fn started(&self, conversation: &ConversationId, tool: &ToolUse, names: Vec<String>) -> Option<SecretOutput> {
         let of = secret_output(tool.command.as_deref()?, line_dialect(tool))?;
-        let mut map = self.contexts.lock().unwrap_or_else(|p| p.into_inner());
-        map.entry(conversation.as_str().to_string()).or_default().remember(names, &of);
+        locked(&self.of(conversation)).remember(names, &of);
         Some(of)
     }
 
@@ -360,22 +370,28 @@ impl SecretHooks {
 
     /// Post-tool (and post-tool failure): the output is scanned; on a hit it is replaced where the CLI allows it.
     pub fn post_tool(&self, conversation: &ConversationId, who: &Who, cli: CliKind, tool: &ToolUse, payload: &Value, failed: bool) -> Outcome {
+        self.post_tool_within(CHECK_TIME, conversation, who, cli, tool, payload, failed)
+    }
+
+    /// [`SecretHooks::post_tool`] with the time that the check may take.
+    #[allow(clippy::too_many_arguments)]
+    fn post_tool_within(&self, limit: Duration, conversation: &ConversationId, who: &Who, cli: CliKind, tool: &ToolUse, payload: &Value, failed: bool) -> Outcome {
         // A failed call's payload carries the error text (`error`) instead of an output.
         let Some(out) = tool_output(payload).or_else(|| payload.get("error")) else { return Outcome::default() };
         let readable = (cli == CliKind::Grok).then(|| crate::grok::readable(out));
         let out = readable.as_ref().unwrap_or(out);
-        let mut found = Found::default();
+        let mut found = Found::new(limit);
         let mut red = out.clone();
-        let of = {
-            let mut map = self.contexts.lock().unwrap_or_else(|p| p.into_inner());
-            map.entry(conversation.as_str().to_string()).or_default().prints(tool, &tool_input(payload), out)
-        };
+        let of = locked(&self.of(conversation)).prints(tool, &tool_input(payload), out);
         self.redact_value(conversation, "tool_output", &mut red, of.as_ref(), &mut found);
         found.hide_again(&mut red);
-        let groups = found.groups;
-        if groups.is_empty() {
+        if found.over() {
+            return Outcome { unchecked: true, ..Outcome::default() };
+        }
+        if found.groups.is_empty() {
             return Outcome::default();
         }
+        let groups = std::mem::take(&mut found.groups);
         let (replacement, model) = match (cli, failed) {
             // OpenCode gives the model the error that its plugin leaves behind, so the redacted one takes its place.
             (CliKind::OpenCode, true) => (Some(red.clone()), Reach::No),
@@ -421,13 +437,12 @@ impl SecretHooks {
         let event = if failed { "post_tool_failure" } else { "post_tool" };
         let (mut incidents, rules) = incidents(groups, who, cli, event, reached);
         {
-            let map = self.contexts.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(c) = map.get(conversation.as_str()) {
-                incidents.retain(|d| !d.incident.correlation.as_ref().is_some_and(|k| c.sent.contains(k)));
-            }
+            let own = self.of(conversation);
+            let c = locked(&own);
+            incidents.retain(|d| !d.incident.correlation.as_ref().is_some_and(|k| c.sent.contains(k)));
         }
         with_tool(&mut incidents, &tool.tool, Subject::of_arguments(&arguments(tool, &tool_input(payload))));
-        Outcome { decision: replacement.map(|output| Decision::Replace { output }), incidents, rules }
+        Outcome { decision: replacement.map(|output| Decision::Replace { output }), incidents, rules, unchecked: false }
     }
 
     /// A post-tool (or post-tool failure) event too large for the application to check (job-5d5.6): the bridge
@@ -509,6 +524,10 @@ impl SecretHooks {
     }
 
     fn redact_value(&self, conversation: &ConversationId, field: &str, v: &mut Value, of: Option<&SecretOutput>, found: &mut Found) {
+        // The rest is not looked at: the whole result will be withheld.
+        if found.over() {
+            return;
+        }
         match v {
             Value::String(s) => {
                 let r = match of {
@@ -524,6 +543,9 @@ impl SecretHooks {
             }
             Value::Object(m) => {
                 for (k, mut x) in std::mem::take(m) {
+                    if found.over() {
+                        return;
+                    }
                     // A name can be data too: a map of tokens, a key's identifier. The incidents of what is below it name it without the secret.
                     let r = self.redact(conversation, &k);
                     let label: String = r.text.chars().take(MAX_LABEL).collect();
@@ -589,32 +611,60 @@ impl SecretHooks {
 /// Longest name of a field in an incident.
 const MAX_LABEL: usize = 120;
 
+/// How long the check of one result may take, below the 5 s that the bridge waits, and how many secrets it may find. A result over one of them is
+/// withheld: what was hidden so far says nothing about the rest. The time is looked at between two texts of the result, so one very long text can take longer; then the
+/// bridge has withheld the result already.
+pub const CHECK_TIME: Duration = Duration::from_millis(3500);
+const MAX_FOUND: usize = 2000;
+
 /// What was found in one result: the incidents by field, and the values with their markers, only while the result is checked.
-#[derive(Default)]
 struct Found {
     groups: HitGroups<String>,
     values: Vec<(String, String)>,
+    /// The values above, to find them quickly.
+    known: HashSet<String>,
+    hits: usize,
+    until: Instant,
 }
 
 impl Found {
+    fn new(limit: Duration) -> Found {
+        Found { groups: HitGroups::new(), values: Vec::new(), known: HashSet::new(), hits: 0, until: Instant::now() + limit }
+    }
+
+    fn over(&self) -> bool {
+        self.hits > MAX_FOUND || Instant::now() >= self.until
+    }
+
     fn add(&mut self, field: &str, text: &str, hits: Vec<partnerit_secrets::RedactedHit>) {
         for h in hits {
-            let value = text.get(h.original.clone()).filter(|v| says_itself(v) && !self.values.iter().any(|(x, _)| x == v));
+            self.hits += 1;
+            if self.hits > MAX_FOUND {
+                return;
+            }
+            let value = text.get(h.original.clone()).filter(|v| says_itself(v) && self.known.insert(v.to_string()));
             self.values.extend(value.map(|v| (v.to_string(), h.marker())));
             self.groups.add(field.to_string(), h);
         }
     }
 
+    /// `s` without the values. `None` when the time is over before all were looked for.
+    fn hidden(&self, s: &str) -> Option<String> {
+        self.values.iter().try_fold(s.to_string(), |s, (value, marker)| (!self.over()).then(|| if s.contains(value.as_str()) { without(&s, value, marker) } else { s }))
+    }
+
     /// Hides a value that one field told in every other field, where nothing beside it says what it is.
     fn hide_again(&self, v: &mut Value) {
-        let hidden = |s: &str| self.values.iter().fold(s.to_string(), |s, (value, marker)| without(&s, value, marker));
+        if self.over() {
+            return;
+        }
         match v {
-            Value::String(s) => *s = hidden(s),
+            Value::String(s) => *s = self.hidden(s).unwrap_or_default(),
             Value::Array(a) => a.iter_mut().for_each(|x| self.hide_again(x)),
             Value::Object(m) if !self.values.is_empty() => {
                 for (k, mut x) in std::mem::take(m) {
                     self.hide_again(&mut x);
-                    let mut name = hidden(&k);
+                    let mut name = self.hidden(&k).unwrap_or_default();
                     while m.contains_key(&name) {
                         name.push('\'');
                     }
@@ -996,6 +1046,33 @@ mod tests {
         let Some(Decision::Replace { output }) = d else { panic!("not replaced") };
         assert!(output["db"]["password"].as_str().unwrap().contains("[REDACTED:") && output["db"]["user"] == "app" && n == 1, "{output}");
         assert_eq!(read(json!({"stdout": "ok", "count": 2, "path": "/srv/password"})), (None, 0));
+    }
+
+    /// The check has an end: by the time, and by how much it finds.
+    #[test]
+    fn a_check_that_is_given_up_says_so() {
+        let h = SecretHooks::default();
+        let post = |limit: Duration, response: Value| {
+            let p = json!({"tool_name": "Bash", "tool_response": response});
+            h.post_tool_within(limit, &conv(), &Who::default(), CliKind::Claude, &tool_use(&p), &p, false)
+        };
+        let o = post(Duration::ZERO, json!({"stdout": token()}));
+        assert!(o.unchecked && o.decision.is_none() && o.incidents.is_empty());
+        let many: Vec<Value> = (0..MAX_FOUND + 10).map(|n| json!(format!("{}{n:04}", token()))).collect();
+        assert!(post(Duration::from_secs(600), json!(many)).unchecked);
+        let o = post(Duration::from_secs(600), json!(many[..20]));
+        assert!(!o.unchecked && matches!(o.decision, Some(Decision::Replace { .. })));
+    }
+
+    /// The check of one conversation's result does not wait for that of another.
+    #[test]
+    fn conversations_are_checked_side_by_side() {
+        let h = SecretHooks::default();
+        let busy = h.of(&ConversationId::native("conv-busy").unwrap());
+        let _busy = busy.lock().unwrap();
+        let p = json!({"tool_name": "Bash", "tool_response": {"stdout": token()}});
+        assert!(h.post_tool(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p), &p, false).decision.is_some());
+        h.forget(&ConversationId::native("conv-busy").unwrap());
     }
 
     /// What `Monitor` prints reaches the model without a hook event.

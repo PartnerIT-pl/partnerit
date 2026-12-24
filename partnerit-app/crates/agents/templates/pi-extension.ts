@@ -24,7 +24,7 @@ type Config = {
 
 const CFG = /*LAUNCH_CONFIG*/ {} as Config;
 
-type Answer = { kind: "allow" } | { kind: "deny"; reason: string } | { kind: "replace"; output: unknown };
+type Answer = { kind: "allow" } | { kind: "failed" } | { kind: "deny"; reason: string } | { kind: "replace"; output: unknown };
 
 // The extension's own deadline beyond the bridge's: the bridge answers by its deadline (and fails closed itself);
 // this covers a bridge that does not start or hangs before its watchdog runs.
@@ -33,7 +33,7 @@ const EXTRA_MS = 3000;
 // Runs the hook bridge with one event on stdin and reads Pi's format from stdout: nothing for an allow,
 // {"decision":"deny"|"block","reason"} for a refusal, {"decision":"replace","output":[…]} for a replacement.
 // On a gate event (pre-tool, prompt) anything else is a refusal: a spawn error, a non-zero exit, the deadline, an
-// unreadable or unknown answer. On the other events a failure changes nothing.
+// unreadable or unknown answer. On the other events it is "failed", which only the event of a tool's result looks at.
 function hook(event: string, payload: Record<string, unknown>, gate: boolean): Promise<Answer> {
   const failed = (why: string): Answer =>
     gate
@@ -43,7 +43,7 @@ function hook(event: string, payload: Record<string, unknown>, gate: boolean): P
             `Denied by the PartnerIT extension: ${why} (fail-closed), so the application's guards cannot check this. ` +
             "Ask the user to start or restore the PartnerIT application; do not try to work around it.",
         }
-      : { kind: "allow" };
+      : { kind: "failed" };
   return new Promise((resolve) => {
     let out = "";
     let done = false;
@@ -87,6 +87,12 @@ function hook(event: string, payload: Record<string, unknown>, gate: boolean): P
     child.stdin?.end(JSON.stringify(payload));
   });
 }
+
+// What the model reads in place of a result that was not checked for secrets, because the bridge failed. (When only the application does not answer, the bridge itself
+// answers with a replacement.) The tool ran; its result cannot be refused, only withheld.
+const WITHHELD =
+  "[Output withheld by the PartnerIT extension: this tool call's result could not be checked for secrets, because the application's hook bridge failed, so it was not " +
+  "given to you. The call itself ran: do not repeat one that changes something. Ask the user to look whether the PartnerIT application is running.]";
 
 // The launch's agent directory as given and as resolved, for dropping context files that live there.
 function agentDirs(): string[] {
@@ -186,6 +192,7 @@ export default function (pi: ExtensionAPI) {
       tool_response: event.content,
     }, false);
     if (a.kind === "replace") return { content: a.output as any };
+    if (a.kind !== "allow") return { content: [{ type: "text", text: WITHHELD }] as any };
   });
 
   pi.on("agent_settled", async (_event: any, ctx: any) => {

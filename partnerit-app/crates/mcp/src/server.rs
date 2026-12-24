@@ -351,7 +351,7 @@ where
             }
         }
         "hook" => {
-            let decision = hook(&host, &mut reader, pre, check, peer.pid).await;
+            let decision = hook(host.clone(), &mut reader, pre, check, peer.pid).await;
             let answer = match decision {
                 crate::hooks::Decision::Allow => json!({"v": 1, "decision": "allow", "reason": null}),
                 // The bridge reads the note in the field it has had since protocol 1.
@@ -372,7 +372,7 @@ where
 }
 
 async fn hook<R: AsyncRead + Unpin>(
-    host: &Host,
+    host: Arc<Host>,
     reader: &mut BufReader<R>,
     pre: Preamble,
     check: &PeerCheck,
@@ -380,8 +380,9 @@ async fn hook<R: AsyncRead + Unpin>(
 ) -> crate::hooks::Decision {
     use crate::hooks::{Decision, HookEventKind};
     let kind = HookEventKind::from_name(pre.event.as_deref().unwrap_or(""));
+    // The refusal of a post-tool event makes the bridge withhold the result.
     let refuse = |why: &str| {
-        if kind.fails_closed() {
+        if kind.fails_closed() || matches!(kind, HookEventKind::PostTool | HookEventKind::PostToolFailure) {
             Decision::refuse(kind, format!("Denied by the PartnerIT application: {why}."))
         } else {
             Decision::Allow
@@ -418,7 +419,10 @@ async fn hook<R: AsyncRead + Unpin>(
         return host.handle_oversized(&key, cli, &event, &payload);
     }
     host.refresh_clusters(&event).await;
-    host.handle_hook_in(&key, cli, &event, &payload, launch_dir.as_deref())
+    // A large result takes seconds to check: not in a thread that the other connections need.
+    let decided = tokio::task::spawn_blocking(move || host.handle_hook_in(&key, cli, &event, &payload, launch_dir.as_deref())).await;
+    // It ends without a decision only when it panicked: the event is refused, a result withheld.
+    decided.unwrap_or_else(|_| refuse("the application could not check this event"))
 }
 
 /// One MCP connection, bound to a launch.
