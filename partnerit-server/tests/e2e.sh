@@ -168,6 +168,9 @@ fg_run "${LIM[@]}" npx tsx tests/auth-routes-unit.ts
 # Revoking a window key withdraws the open delegation codes of its user.
 fg_run "${LIM[@]}" npx tsx tests/window-key-revoke-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
+# A core retires the copies of its refresh token: a copy is refused and ends nothing, the core's own login goes on.
+fg_run "${LIM[@]}" npx tsx tests/retire-tokens-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 # A batch is stored only while its device and user are still allowed, checked inside the write.
 fg_run "${LIM[@]}" npx tsx tests/batch-revocation-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))

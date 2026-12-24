@@ -185,6 +185,22 @@ impl Api {
         Ok((Secret::new(answer.code), answer.expires_in))
     }
 
+    /// Makes every other refresh token of the device useless (`POST /api/auth/device/retire-tokens`): the grant of the
+    /// first token of `tokens` goes on under the second, which the caller made. Answers whether a grant goes on; without
+    /// `tokens` none does.
+    pub fn retire(&self, access_token: &str, tokens: Option<(&Secret, &Secret)>) -> Result<bool, AuthError> {
+        let body = match tokens {
+            Some((held, replacement)) => serde_json::json!({ "refresh_token": held.expose(), "replacement": replacement.expose() }),
+            None => serde_json::json!({}),
+        };
+        let response = self.client.post(self.url("/api/auth/device/retire-tokens")).bearer_auth(access_token).json(&body).send().map_err(network)?;
+        if !response.status().is_success() {
+            return Err(error_from(response));
+        }
+        let body: Value = response.json().map_err(|_| AuthError::Protocol("the answer about the retired tokens is not JSON"))?;
+        body.get("kept").and_then(Value::as_bool).ok_or(AuthError::Protocol("the answer about the retired tokens has an unexpected shape"))
+    }
+
     pub fn refresh(&self, device_id: &str, refresh_token: &str) -> Result<TokenResponse, AuthError> {
         self.token(&[("grant_type", "refresh_token"), ("refresh_token", refresh_token), ("client_id", device_id), ("resource", RESOURCE)])
     }

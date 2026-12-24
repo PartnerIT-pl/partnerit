@@ -88,6 +88,9 @@ export const DEFAULT_DELEGATION_TICKET_MAX_AGE_SECONDS = 120
 export const DELEGATION_MAX_PER_MINUTE = 10
 export const DELEGATION_MAX_PER_DAY = 100
 
+/** Requests a core may make a minute to retire the copies of its refresh token (server/lib/retire-tokens.ts). */
+export const RETIRE_MAX_PER_MINUTE = 10
+
 /**
  * The window's signature on a delegation (server/lib/window-keys.ts): how old the signed time may be, and how far ahead
  * of the server's clock it may be.

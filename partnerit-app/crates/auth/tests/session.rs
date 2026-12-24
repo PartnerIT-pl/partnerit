@@ -567,3 +567,78 @@ fn nothing_printable_contains_a_token() {
     assert!(!printed.contains(refresh.expose()) && !printed.contains(&access[..30]) && !printed.contains("hunter2"), "{printed}");
     assert!(printed.contains("Secret(hidden)"));
 }
+
+// ---- the copies of the refresh token ----
+
+/// What anyone with a copy can do with it: the token request of the device.
+fn use_copy(rig: &Rig, copy: &str) -> bool {
+    let store = Arc::new(MemoryTokenStore::new());
+    store.save(&Secret::new(copy)).unwrap();
+    let mut config = rig.config();
+    config.data_dir = rig.dir.path().join("copy");
+    std::fs::create_dir_all(&config.data_dir).unwrap();
+    std::fs::copy(rig.dir.path().join("data/device.json"), config.data_dir.join("device.json")).unwrap();
+    AuthManager::new(config, rig.clock.clone(), store, Arc::new(|_| {})).unwrap().renew_now().is_ok()
+}
+
+#[test]
+fn a_retired_copy_is_useless_and_the_login_goes_on() {
+    let rig = Rig::new();
+    let manager = rig.manager();
+    rig.login(&manager);
+    let copy = manager.refresh_token().unwrap().unwrap().expose().to_string();
+    rig.take_events();
+    assert!(manager.retire_copies().unwrap());
+    assert_eq!(rig.take_events(), [AuthEvent::RefreshTokenReplaced], "nothing ends and nobody is asked to log in");
+    let held = manager.refresh_token().unwrap().unwrap().expose().to_string();
+    assert!(held != copy && held.len() == 32 && held.bytes().all(|b| b.is_ascii_alphabetic()));
+    assert!(!use_copy(&rig, &copy), "the copy renews nothing");
+    assert!(manager.renew_now().is_ok(), "and trying it ended nothing");
+    assert_eq!(manager.state(), SessionState::Valid);
+}
+
+#[test]
+fn a_lost_answer_or_an_unreachable_server_costs_no_login() {
+    for lost in [true, false] {
+        let rig = Rig::new();
+        let manager = rig.manager();
+        rig.login(&manager);
+        if lost {
+            rig.fake.state.lock().unwrap().retire_answer_lost = true;
+        } else {
+            rig.fake.set_online(false);
+        }
+        assert!(manager.retire_copies().is_err());
+        rig.fake.set_online(true);
+        rig.fake.state.lock().unwrap().retire_answer_lost = false;
+        rig.take_events();
+        assert!(manager.renew_now().is_ok(), "lost: {lost}");
+        assert!(ended(&rig.take_events()).is_empty(), "lost: {lost}");
+        // Made again, it also succeeds.
+        assert!(manager.retire_copies().unwrap() && manager.renew_now().is_ok(), "lost: {lost}");
+    }
+    // The answer is lost and the call is made again before any renewal: the same replacement is sent.
+    let rig = Rig::new();
+    let manager = rig.manager();
+    rig.login(&manager);
+    rig.fake.state.lock().unwrap().retire_answer_lost = true;
+    assert!(manager.retire_copies().is_err());
+    rig.fake.state.lock().unwrap().retire_answer_lost = false;
+    assert!(manager.retire_copies().unwrap() && manager.renew_now().is_ok());
+}
+
+#[test]
+fn without_a_token_of_its_own_only_the_copies_end() {
+    let rig = Rig::new();
+    rig.login(&rig.manager());
+    let copy = rig.fake.current_refresh().unwrap();
+    // A core that restarted with its token in memory: the ticket is still good, the token is gone.
+    let restarted = rig.manager_with_store(rig.config(), Arc::new(MemoryTokenStore::new()));
+    assert!(!restarted.retire_copies().unwrap());
+    assert!(!use_copy(&rig, &copy));
+    assert!(restarted.may_start_work().is_ok(), "the ticket in force stays until it runs out");
+    rig.clock.set(EXP + LEEWAY);
+    restarted.tick();
+    assert_eq!(restarted.state(), SessionState::LoginRequired);
+    assert!(ended(&rig.take_events()).is_empty());
+}

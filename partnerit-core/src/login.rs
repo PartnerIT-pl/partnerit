@@ -28,9 +28,15 @@
 //!   the window then fetches the token with `auth.refresh_token`. After a restart the core asks the attached window for
 //!   its copy with the link question `refresh_token` (choices `provide`, with the token as the answer's secret value,
 //!   and `none`), and takes it only while it holds none.
+//! - **A revoked window's copy**: after a window key was revoked, the login thread closes that window's link and makes every
+//!   copy useless, on the server too (`AuthManager::retire_copies`): the core goes on with a new token, which the attached
+//!   window fetches as after a renewal. Without the server it tries again until it succeeds, also after a restart.
+//!   A core that has just restarted waits a while for the attached window's copy ([`COPY_WAIT`]), so that the login
+//!   can go on; without one its ticket stays valid until it runs out, and then a login is needed.
 //!
 //! Every change of the login state is the event `auth` with the [`Status`].
 
+use crate::key_changes::KeyChanges;
 use crate::link_ui::LinkUi;
 use partnerit_auth::{AuthConfig, AuthEvent, AuthManager, DelegationRequest, EndReason, EventSink, FlowError, KeyringTokenStore, MemoryTokenStore, Secret, SessionState, SystemClock, TokenStore};
 use partnerit_services::error::ApiError;
@@ -53,6 +59,10 @@ pub const REFRESH_TOKEN_QUESTION: &str = "refresh_token";
 const KEYRING_SERVICE: &str = "partnerit-core";
 /// How often the ticket is looked at by default (`AuthManager::tick` asks for "every few seconds").
 pub const TICK: Duration = Duration::from_secs(5);
+/// How many ticks a core that holds no refresh token waits for a window's copy before it retires the copies without one.
+const COPY_WAIT: u32 = 24;
+/// How many ticks pass between two attempts to retire the copies.
+const RETIRE_RETRY: u32 = 6;
 
 /// Where a core keeps its refresh token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -161,6 +171,8 @@ pub struct Login {
     stop: Arc<AtomicBool>,
     renewal: Mutex<Option<std::thread::JoinHandle<()>>>,
     ui: Arc<LinkUi>,
+    /// The journal of the window keys, and what closes the links of revoked ones ([`Login::watch_keys`]).
+    keys: Mutex<Option<Arc<WatchedKeys>>>,
     me: OnceLock<Weak<Login>>,
 }
 
@@ -216,21 +228,72 @@ impl Login {
             stop: stop.clone(),
             renewal: Mutex::new(None),
             ui: ui.clone(),
+            keys: Mutex::new(None),
             me: OnceLock::new(),
         });
         let _ = login.me.set(Arc::downgrade(&login));
         let _ = slot.set(Arc::downgrade(&login));
+        let of = Arc::downgrade(&login);
         let renewal = std::thread::Builder::new()
             .name("partnerit-login".into())
             .spawn(move || {
+                let mut copies = Copies::default();
                 while !stop.load(Ordering::SeqCst) {
                     auth.tick();
+                    if let Some(login) = of.upgrade() {
+                        login.retire_copies(&mut copies);
+                    }
                     std::thread::park_timeout(tick);
                 }
             })
             .map_err(|e| format!("the renewal thread could not start: {e}"))?;
         *login.renewal.lock().unwrap_or_else(|p| p.into_inner()) = Some(renewal);
         Ok(login)
+    }
+
+    /// From now on the login retires the copies of the refresh token when `changes` holds a revocation. `close_revoked`
+    /// closes the links of revoked keys: it runs first, so a revoked window is not told the new token.
+    pub(crate) fn watch_keys(&self, changes: KeyChanges, close_revoked: impl Fn() + Send + Sync + 'static) {
+        *self.keys.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(WatchedKeys { changes, close_revoked: Box::new(close_revoked) }));
+    }
+
+    /// One look at the mark of [`KeyChanges::copies_to_retire`], on the login thread.
+    fn retire_copies(&self, copies: &mut Copies) {
+        let Some(keys) = self.keys.lock().unwrap_or_else(|p| p.into_inner()).clone() else { return };
+        let WatchedKeys { changes, close_revoked } = &*keys;
+        let Some(mark) = changes.copies_to_retire() else {
+            *copies = Copies::default();
+            return;
+        };
+        copies.ticks += 1;
+        let retired = if self.place != RefreshTokenPlace::Window {
+            // The token never left the key store: there is no copy.
+            Ok(true)
+        } else {
+            let held = self.auth.refresh_token().ok().flatten().is_some();
+            if copies.ticks < copies.next || (!held && (copies.ticks < COPY_WAIT || self.auth.may_start_work().is_err())) {
+                return;
+            }
+            close_revoked();
+            self.auth.retire_copies()
+        };
+        match retired {
+            Ok(kept) => {
+                if let Err(e) = changes.copies_retired(&mark) {
+                    eprintln!("[PartnerIT] the mark of the revoked window keys could not be removed: {e}");
+                }
+                if !kept {
+                    eprintln!("[PartnerIT] a window key was revoked while this core held no refresh token: every copy of it is useless now, and the core needs a login when its ticket runs out");
+                }
+            }
+            Err(e) => {
+                copies.next = copies.ticks + RETIRE_RETRY;
+                if copies.said != Some(e.code()) {
+                    copies.said = Some(e.code());
+                    eprintln!("[PartnerIT] a window key was revoked, but the copy of this core's refresh token that the window may hold is still good ({}); trying again. An administrator can revoke the core on the server.", e.code());
+                }
+            }
+        }
     }
 
     pub fn auth(&self) -> &Arc<AuthManager> {
@@ -262,6 +325,8 @@ impl Login {
             renewal.thread().unpark();
             let _ = renewal.join();
         }
+        // What closes the links holds the services; a stopped login keeps nothing of them.
+        *self.keys.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     fn set_ended(&self, ended: Option<&'static str>) {
@@ -328,6 +393,22 @@ impl Login {
     }
 }
 
+/// See [`Login::watch_keys`].
+struct WatchedKeys {
+    changes: KeyChanges,
+    close_revoked: Box<dyn Fn() + Send + Sync>,
+}
+
+/// What the login thread remembers while copies are to be retired.
+#[derive(Default)]
+struct Copies {
+    ticks: u32,
+    /// The tick of the next attempt.
+    next: u32,
+    /// The error that was logged.
+    said: Option<&'static str>,
+}
+
 /// The login's events: the services start with a valid ticket, a revocation or the logout ends everything, and the
 /// window hears of every change.
 fn on_event(login: Option<&Arc<Login>>, gate: &Weak<Gate>, services: &Weak<Services>, event: AuthEvent) {
@@ -355,6 +436,11 @@ fn on_event(login: Option<&Arc<Login>>, gate: &Weak<Gate>, services: &Weak<Servi
         AuthEvent::RenewalFailed { code, .. } => {
             if let Some(login) = login {
                 login.set_renewal_failed(Some(code));
+            }
+        }
+        AuthEvent::RefreshTokenReplaced => {
+            if let Some(login) = login {
+                login.rotation.fetch_add(1, Ordering::SeqCst);
             }
         }
         // An expired ticket ends nothing; `partnerit_auth` emits only these two, the filter keeps it that way.

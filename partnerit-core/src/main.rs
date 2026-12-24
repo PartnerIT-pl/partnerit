@@ -587,6 +587,7 @@ fn windows_main() -> i32 {
             ["revoke", key] => match partnerit_core::admin::revoke(&data_dir, key).map_err(|e| e.to_string())? {
                 Some(e) => {
                     println!("revoked {}  {}", e.key, e.label);
+                    eprintln!("If that window held a copy of the core's login, the core makes it useless as soon as it runs and reaches the server.");
                     Ok(())
                 }
                 None => Err(format!("no paired window key starts with {key:?}")),

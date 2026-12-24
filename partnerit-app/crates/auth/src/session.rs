@@ -41,7 +41,7 @@ use crate::clock::Clock;
 use crate::error::{AuthError, FlowError};
 use crate::files::{DataDir, DEVICE_FILE, KEYS_FILE, TICKET_FILE};
 use crate::jwt::{verify_ticket, Expect, KeySet, Ticket, VerifyError};
-use crate::login::{code_challenge, random_urlsafe};
+use crate::login::{code_challenge, random_refresh_token, random_urlsafe};
 use partnerit_credentials::Secret;
 use crate::store::TokenStore;
 
@@ -114,6 +114,8 @@ pub enum AuthEvent {
     Renewed { ticket: Ticket },
     RenewalFailed { will_retry: bool, code: &'static str },
     LoginRequired,
+    /// The refresh token was replaced without a renewal ([`AuthManager::retire_copies`]); the copies made of it are useless.
+    RefreshTokenReplaced,
     /// The caller must end every session (SSH, RDP, VNC) and stop the agents.
     EndAllSessions { reason: EndReason },
     LoggedOut,
@@ -172,6 +174,9 @@ struct Inner {
     /// The stored refresh token is a copy handed back by the window that the server has not taken yet: a refusal then
     /// means the copy was out of date, not that access was revoked.
     unverified_copy: bool,
+    /// The token held and its replacement of a [`AuthManager::retire_copies`] whose answer did not arrive: one of the two is
+    /// the live one.
+    replacing: Option<(Secret, Secret)>,
 }
 
 /// What the core keeps of a login between `begin` and `complete`. The verifier never leaves this process.
@@ -303,6 +308,7 @@ impl AuthManager {
                 delegated: None,
                 access: None,
                 unverified_copy: false,
+                replacing: None,
             }),
             renew_lock: Mutex::new(()),
             generation: AtomicU64::new(0),
@@ -482,6 +488,7 @@ impl AuthManager {
         let saved = self.store.save(refresh);
         let mut inner = relock(&self.inner);
         inner.unverified_copy = false;
+        inner.replacing = None;
         match saved {
             Ok(()) => inner.unsaved_refresh = None,
             Err(error) if persist_required => return Err(error),
@@ -809,7 +816,17 @@ impl AuthManager {
                 return Err(error);
             }
         };
-        let outcome = self.api.refresh(&device_id, refresh.expose()).and_then(|tokens| self.accept(tokens, &device_id));
+        let replacement = relock(&self.inner).replacing.as_ref().filter(|(held, _)| held.expose() == refresh.expose()).map(|(_, new)| new.clone());
+        let mut answer = match &replacement {
+            Some(new) => self.api.refresh(&device_id, new.expose()),
+            None => self.api.refresh(&device_id, refresh.expose()),
+        };
+        // The replacement never took its place: an unknown token is refused and changes nothing on the server.
+        if replacement.is_some() && matches!(&answer, Err(AuthError::Rejected { error, .. }) if error == "invalid_grant") {
+            relock(&self.inner).replacing = None;
+            answer = self.api.refresh(&device_id, refresh.expose());
+        }
+        let outcome = answer.and_then(|tokens| self.accept(tokens, &device_id));
         match outcome {
             Ok(ticket) => {
                 self.emit(vec![AuthEvent::Renewed { ticket: ticket.clone() }]);
@@ -868,6 +885,45 @@ impl AuthManager {
         self.emit(events);
     }
 
+    /// Makes every copy of the refresh token that left this process useless, on the server too, while this login goes on: the
+    /// server moves the grant to a new token that only this process knows and deletes the device's other ones. Call it
+    /// when a window that was given a copy is not trusted any more. An expired ticket is renewed first. `Ok(true)`: the
+    /// login has its new token; `Ok(false)`: this process held no live token, so the server only deleted, and a new
+    /// login is needed when the ticket runs out. After an error nothing is lost and the call can be made again. Blocks;
+    /// call it from a worker thread.
+    pub fn retire_copies(&self) -> Result<bool, AuthError> {
+        let _guard = relock(&self.renew_lock);
+        if self.may_start_work().is_err() {
+            self.renew_locked()?;
+        }
+        let Some(access) = relock(&self.inner).access.clone() else { return Err(AuthError::NotLoggedIn) };
+        let tokens = match self.current_refresh()? {
+            None => None,
+            Some(held) => {
+                let earlier = relock(&self.inner).replacing.clone().filter(|(old, _)| old.expose() == held.expose());
+                Some(match earlier {
+                    Some(pair) => pair,
+                    None => (held, random_refresh_token()?),
+                })
+            }
+        };
+        // Before the request: when its answer is lost, the next renewal knows both.
+        relock(&self.inner).replacing = tokens.clone();
+        let kept = self.api.retire(access.expose(), tokens.as_ref().map(|(held, new)| (held, new)))?;
+        match tokens {
+            Some((_, new)) if kept => self.save_refresh(&new, false)?,
+            _ => {
+                let _ = self.store.delete();
+                let mut inner = relock(&self.inner);
+                inner.unsaved_refresh = None;
+                inner.unverified_copy = false;
+                inner.replacing = None;
+            }
+        }
+        self.emit(vec![AuthEvent::RefreshTokenReplaced]);
+        Ok(kept)
+    }
+
     /// Forgets a refused copy of the refresh token; the ticket in force stays until it runs out.
     fn drop_copy(&self) {
         let _ = self.store.delete();
@@ -887,6 +943,7 @@ impl AuthManager {
             inner.ticket = None;
             inner.access = None;
             inner.unsaved_refresh = None;
+            inner.replacing = None;
             inner.state = SessionState::LoginRequired;
             inner.expired_since = None;
             inner.next_due = self.clock.now() + self.config.renew_interval_secs;
@@ -915,6 +972,7 @@ impl AuthManager {
             inner.ticket = None;
             inner.access = None;
             inner.unsaved_refresh = None;
+            inner.replacing = None;
             inner.state = SessionState::LoggedOut;
             inner.expired_since = None;
         }

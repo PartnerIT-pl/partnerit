@@ -213,6 +213,81 @@ fn a_second_core_is_signed_in_by_delegation_over_the_window_s_links() {
     b.stop();
 }
 
+/// Waits until `done`, at most ten seconds.
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{what}: not in time");
+}
+
+/// A window that keeps the copy of the core's refresh token loses it with its key: the core's login goes on with a token
+/// that window never sees, with the server away for a while and with the core stopped at the revocation too.
+#[test]
+fn a_revoked_window_s_copy_of_the_login_is_useless() {
+    use partnerit_auth::{Clock, ManualClock, SystemClock};
+    let clock = std::sync::Arc::new(ManualClock::new(SystemClock.now()));
+    let fake = fake::Fake::start(clock);
+    let settings = || {
+        let mut s = LoginSettings::new(fake.url.clone(), RefreshTokenPlace::Window);
+        s.tick = Duration::from_millis(50);
+        s
+    };
+    let core = Core::start_server(settings());
+    let (revoked, kept, third) = (WindowKeyPair::generate().unwrap(), WindowKeyPair::generate().unwrap(), WindowKeyPair::generate().unwrap());
+    for key in [&revoked, &kept, &third] {
+        partnerit_core::authorized::AuthorizedWindows::in_data_dir(&core.data).add(&key.public(), "test").unwrap();
+    }
+    let (socket, data) = (core.socket(), core.data.clone());
+    let current = || fake.current_refresh_of("partnerit_dev_test-device");
+    let mark = || data.join(partnerit_core::key_changes::COPIES).exists();
+    rt::block_on(async {
+        let (_, window, _q) = link(&socket, &revoked).await.unwrap();
+        let begun = call(&window, "auth.begin", json!({})).await;
+        let url = url::Url::parse(begun["url"].as_str().unwrap()).unwrap();
+        let q: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
+        let code = fake.issue_code(&q["code_challenge"], &q["redirect_uri"]);
+        call(&window, "auth.complete", json!({ "callback": format!("{}?code={code}&state={}", q["redirect_uri"], q["state"]) })).await;
+        let copy = call(&window, "auth.refresh_token", json!({})).await["refresh_token"].as_str().unwrap().to_string();
+        assert_eq!(current().as_deref(), Some(copy.as_str()));
+
+        // The server is away at the revocation: the core tries again.
+        fake.set_online(false);
+        partnerit_core::admin::revoke(&data, &revoked.public().to_text()).unwrap().expect("a paired key");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(mark() && current().as_deref() == Some(copy.as_str()));
+        let refused = window.call("auth.refresh_token", &raw("{}")).await;
+        assert!(refused.is_err(), "the revoked window's link is closed before the token is replaced");
+        fake.set_online(true);
+        until("the copy is retired", || !mark()).await;
+        assert!(current().is_some_and(|t| t != copy));
+
+        // Another window goes on with the login and its new token.
+        let (_, window, _q) = link(&socket, &kept).await.unwrap();
+        let answer = call(&window, "auth.refresh_token", json!({})).await;
+        assert_eq!(current().as_deref(), answer["refresh_token"].as_str());
+        assert!(answer["rotation"].as_u64().unwrap() >= 2, "a window that holds a copy sees that it is out of date: {answer}");
+        assert_eq!(call(&window, "auth.status", json!({})).await["state"], "valid");
+    });
+
+    // The core is stopped when the key is revoked: it holds no token after its start, and retires the copies all the same.
+    let dir = core.stop_keeping_dir();
+    partnerit_core::admin::revoke(&data, &kept.public().to_text()).unwrap().expect("a paired key");
+    assert!(mark() && current().is_some());
+    let core = Core::start_in(dir, Default::default(), Some(settings()));
+    let socket = core.socket();
+    rt::block_on(async {
+        until("the copies are retired", || !mark()).await;
+        assert_eq!(current(), None);
+        let (_, window, _q) = link(&socket, &third).await.unwrap();
+        assert_eq!(call(&window, "auth.status", json!({})).await["state"], "valid", "the ticket in force goes on");
+    });
+    core.stop();
+}
+
 #[path = "../../partnerit-app/crates/auth/tests/common/mod.rs"]
 mod fake;
 

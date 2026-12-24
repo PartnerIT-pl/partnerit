@@ -229,6 +229,10 @@ impl Program {
             services: services.clone(),
         };
         keys.sweep();
+        if let Some(login) = &login {
+            let keys = keys.clone();
+            login.watch_keys(keys.changes.clone(), move || keys.sweep());
+        }
         // The code file is in the state directory, next to the socket: the core's private runtime directory, where a
         // window on this computer reads it (`partnerit_link::link_local`).
         let mut config = CoreConfig::new(&core.instance, &core.host, &core.account);

@@ -126,6 +126,8 @@ pub struct FakeState {
     /// While set, the token endpoint holds every request (it answers when the test clears the flag): a test decides
     /// when the answer comes, so it does not depend on how fast the machine is.
     pub token_hold: bool,
+    /// The answer of `retire-tokens` is lost on its way; the server has done its part.
+    pub retire_answer_lost: bool,
     pub revocation_endpoint: bool,
     pub revoked: Vec<String>,
     /// The user the issued tokens name (`sub`).
@@ -166,6 +168,7 @@ impl Fake {
             delegation_ticket_age: 120,
             token_override: None,
             token_hold: false,
+            retire_answer_lost: false,
             revocation_endpoint: true,
             revoked: vec![],
             sub: "user-1".into(),
@@ -306,6 +309,21 @@ fn delegate(state: &Arc<Mutex<FakeState>>, now: i64, bearer: Option<&str>, body:
     (200, json!({ "code": code, "expires_in": 60, "resource": RESOURCE }).to_string())
 }
 
+/// `POST /api/auth/device/retire-tokens` as the server answers it (`partnerit-server/server/lib/retire-tokens.ts`): the grant
+/// goes on under the replacement when the token named (or the replacement, a repeated request) is the live one; every
+/// other token of the client is unknown afterwards.
+fn retire(state: &Arc<Mutex<FakeState>>, bearer: Option<&str>, body: &str) -> (u16, String) {
+    let mut s = state.lock().unwrap();
+    let Some((client, _)) = bearer.and_then(|b| s.access_issued.get(b).cloned()) else { return (401, json!({ "error": "invalid_token" }).to_string()) };
+    let body: Value = serde_json::from_str(body).unwrap_or_default();
+    let text = |k: &str| body.get(k).and_then(Value::as_str).map(str::to_string);
+    let (held, new) = (text("refresh_token"), text("replacement"));
+    let family = s.families.entry(client).or_default();
+    let kept = held.is_some() && new.is_some() && (family.current == held || family.current == new);
+    *family = Family { current: new.filter(|_| kept), ..Family::default() };
+    (200, json!({ "kept": kept }).to_string())
+}
+
 fn serve(mut stream: TcpStream, state: Arc<Mutex<FakeState>>, clock: Arc<ManualClock>, issuer: &str) {
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
     if !state.lock().unwrap().online {
@@ -337,6 +355,12 @@ fn serve(mut stream: TcpStream, state: Arc<Mutex<FakeState>>, clock: Arc<ManualC
     let bearer = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("authorization")).and_then(|(_, v)| v.trim().strip_prefix("Bearer ").map(str::to_string)));
     let (status, text) = if (method.as_str(), path.as_str()) == ("POST", "/api/auth/device/delegate") {
         delegate(&state, clock.now(), bearer.as_deref(), &body)
+    } else if (method.as_str(), path.as_str()) == ("POST", "/api/auth/device/retire-tokens") {
+        let answer = retire(&state, bearer.as_deref(), &body);
+        if state.lock().unwrap().retire_answer_lost {
+            return;
+        }
+        answer
     } else {
         route(&state, &clock, issuer, &method, &path, &body)
     };

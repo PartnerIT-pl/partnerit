@@ -23,11 +23,13 @@ import {
   OAUTH_RATE_LIMIT_WINDOW_SECONDS,
   REFRESH_TOKEN_SECONDS,
   RESOURCE_ID,
+  RETIRE_MAX_PER_MINUTE,
   SCOPES,
 } from './constants'
 import { ACCOUNT_MAX, checkLabel, HOST_MAX, LabelError } from './device-labels'
 import { addressKey, canRegisterAnotherDevice, revokeDevicesOfUser, REVOKED_BY_USER_DELETION } from './devices'
 import { delegateEndpoint } from './delegation'
+import { retireTokensEndpoint } from './retire-tokens'
 import { withdrawOpenCodes } from './delegation-records'
 import { DEFAULT_REDIRECT_URIS, normalizeLoopbackRedirects } from './loopback'
 import { issuedBeforeFloor, revokeRefreshTokens, voidIssuedTokens } from './revocation'
@@ -219,9 +221,12 @@ function deviceRegistrationPlugin(db: Db, env: Env, provider: OAuthOptions<Scope
       { pathMatcher: (path: string) => path === '/device/register', window: 60, max: 10 },
       // Per address; the endpoint adds a counter per delegating core (server/lib/delegation.ts).
       { pathMatcher: (path: string) => path === '/device/delegate', window: 60, max: DELEGATION_MAX_PER_MINUTE },
+      // Per address, with a counter per core in the endpoint (server/lib/retire-tokens.ts).
+      { pathMatcher: (path: string) => path === '/device/retire-tokens', window: 60, max: 6 * RETIRE_MAX_PER_MINUTE },
     ],
     endpoints: {
       delegateDevice: delegateEndpoint(db, env.baseUrl, { provider, ticketMaxAgeSeconds: delegationTicketMaxAgeSeconds }),
+      retireDeviceTokens: retireTokensEndpoint(db, env.baseUrl, provider),
       registerDevice: createAuthEndpoint(
         '/device/register',
         {

@@ -593,6 +593,11 @@ partnerit-core windows list          # the paired window keys
 partnerit-core windows revoke <key>  # the core closes that window's link within seconds
 ```
 
+Revoking a window also ends the copy of the core's login it may hold: the core moves its login to a new token that the
+window never sees and the server forgets the old one, while your other windows and the core stay signed in. A core that
+is stopped, or that cannot reach the server, does it as soon as it can. An access ticket made with that copy earlier stays
+valid until it runs out; to end that too, a manager revokes the core on the server's devices page.
+
 The front listener serves WSS. An administrator names the accounts it serves (`[front]` with `group = "partnerit"` in
 `/etc/partnerit-core/core.toml`), each of those accounts sets `wss = true` in `~/.config/partnerit-core/core.toml`,
 and the administrator runs `sudo systemctl enable --now partnerit-core-front.service`. Keep port 7443 behind the VPN.

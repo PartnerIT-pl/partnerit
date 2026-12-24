@@ -634,6 +634,14 @@ that came over the links of this core, and only for the device it was issued to;
 core takes a copy only while it holds none and renews with it at once; a copy the server refuses as out of date is
 dropped and ends nothing (the core is then signed in again by delegation or a new login).
 
+When a window key is revoked, the copy its window may hold must not outlive it. The core closes the revoked key's links,
+then calls the server's `POST /api/auth/device/retire-tokens` with its access token, the refresh token it holds and a
+replacement it made: the grant goes on under the replacement, and the server deletes the device's other refresh tokens of
+the user. `rotation` rises as after a renewal, so the attached window fetches the new token. A revocation made while the
+core is stopped or the server cannot be reached is remembered in the data directory (`refresh_token_copies`). A core
+that holds no token after a restart waits about two minutes for a window's copy and then has every token deleted; its
+ticket stays valid until it runs out.
+
 **Single sign-on by delegation.** One interactive login signs in every core the window uses. For a core that is not
 signed in (the target), the window asks it for `auth.challenge`, signs the delegation with its window key, and sends
 the signed request to a signed-in core of the same server and user (`auth.delegate`). The signature is Ed25519 over the

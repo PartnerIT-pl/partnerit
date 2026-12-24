@@ -12,6 +12,18 @@ pub(crate) fn random_urlsafe(bytes: usize) -> Result<String, AuthError> {
     Ok(URL_SAFE_NO_PAD.encode(buffer))
 }
 
+/// A refresh token of the form the server's library makes: 32 random letters.
+pub(crate) fn random_refresh_token() -> Result<partnerit_credentials::Secret, AuthError> {
+    let mut token = String::with_capacity(32);
+    let mut buffer = [0u8; 64];
+    while token.len() < 32 {
+        getrandom::fill(&mut buffer).map_err(|_| AuthError::Storage("the system random generator failed".into()))?;
+        // 208 = 4 * 52: every letter is as likely as the others.
+        token.extend(buffer.iter().filter(|b| **b < 208).map(|b| (if b % 52 < 26 { b'A' + b % 52 } else { b'a' + b % 52 - 26 }) as char).take(32 - token.len()));
+    }
+    Ok(partnerit_credentials::Secret::new(token))
+}
+
 /// PKCE S256 (RFC 7636): BASE64URL(SHA-256(verifier)).
 pub fn code_challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))

@@ -8,6 +8,9 @@
 //! of the next window that attaches, and it leaves the file once a window with another key than the one it is about
 //! has been welcomed with it, so the window that was just paired cannot clear the notice its person's other window
 //! should see. The file is changed under an exclusive lock on `window_key_changes.lock`.
+//!
+//! A window may hold a copy of the core's refresh token ([`crate::login`]). A revocation, by the command too, therefore
+//! leaves a mark in [`COPIES`] until the core's login has made every copy useless ([`KeyChanges::copies_to_retire`]).
 
 use partnerit_link::{KeyChange, WindowKey, MAX_KEY_CHANGES};
 use serde::{Deserialize, Serialize};
@@ -18,6 +21,8 @@ use std::path::{Path, PathBuf};
 /// The file name in the data directory.
 pub const FILE: &str = "window_key_changes";
 const LOCK: &str = "window_key_changes.lock";
+/// The mark of a revocation after which the copies of the refresh token are still to be made useless.
+pub const COPIES: &str = "refresh_token_copies";
 
 /// The audit kinds.
 pub const PAIRED: &str = "window_key_paired";
@@ -88,10 +93,30 @@ impl KeyChanges {
 
     /// Adds a change; `audited` says whether its audit record is written already.
     pub fn add(&self, change: KeyChange, audited: bool) -> io::Result<()> {
+        if change.event == REVOKED {
+            // One line per revocation: the mark differs from the one of an earlier revocation.
+            let mut mark = private_options().read(false).write(false).append(true).create(true).open(self.dir.join(COPIES))?;
+            writeln!(mark, "{} {}", change.at, change.key)?;
+            mark.sync_all()?;
+        }
         self.change(|lines| {
             lines.push(Line { change, audited });
             (true, ())
         })
+    }
+
+    /// The mark of the revocations after which no copy of the refresh token was retired yet; `None` when there is none.
+    pub fn copies_to_retire(&self) -> Option<String> {
+        std::fs::read_to_string(self.dir.join(COPIES)).ok().filter(|m| !m.is_empty())
+    }
+
+    /// Every copy that existed at the time of `mark` is useless now. A revocation made since then keeps the mark.
+    pub fn copies_retired(&self, mark: &str) -> io::Result<()> {
+        self.change(|_| {
+            let path = self.dir.join(COPIES);
+            let same = std::fs::read_to_string(&path).is_ok_and(|now| now == mark);
+            (false, if same { std::fs::remove_file(&path) } else { Ok(()) })
+        })?
     }
 
     /// Writes the audit record of every change that has none yet (`record` says whether it succeeded); a change whose
