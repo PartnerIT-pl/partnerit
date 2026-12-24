@@ -90,7 +90,8 @@ fn destructive_rule(text: &str) -> Option<RuleId> {
                 let one_word = |w: &&str| w.replace(|c: char| c.is_whitespace() || ";&|()<>'\"`".contains(c), "_");
                 let args = words[1..].iter().map(one_word).collect::<Vec<_>>().join(" ");
                 let rule = posix::destructive_rule(&format!("{} {args}", one_word(&words[0])));
-                found.set(rule.filter(|_| posix::destructive_rule(&format!("_ {args}")).is_none()));
+                // (`systemctl reboot` does what its argument names.)
+                found.set(rule.filter(|_| name == "systemctl" || posix::destructive_rule(&format!("_ {args}")).is_none()));
             }
             None
         });

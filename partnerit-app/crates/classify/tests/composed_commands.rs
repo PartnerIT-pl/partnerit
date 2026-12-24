@@ -162,3 +162,33 @@ fn options_of_carriers() {
         ],
     );
 }
+
+/// What the words of a command mean: options of git, a verb in quotes.
+#[test]
+fn words_of_the_commands_themselves() {
+    check(posix, &["git push --repo -- --force origin main", "systemctl re\"boot\"", "kubectl $OPTS delete ns shop"], &["git push -o -- origin main", "git push --repo origin main", "systemctl \"status\" nginx"]);
+}
+
+/// The directory in which a removal is measured is the one it runs in, or is not told.
+#[test]
+fn the_directory_of_a_command() {
+    let dirs = |line: &str| -> Vec<String> { assess_local(line).iter().map(|r| r.dir().unwrap_or(".").to_string()).collect() };
+    for (line, want) in [
+        ("true || cd /tmp/empty; rm -rf build", "-"),
+        ("false && cd /tmp/empty; rm -rf build", "-"),
+        ("cd /tmp/empty | true; rm -rf build", "."),
+        ("cd /tmp/empty & rm -rf build", "."),
+        ("if test -d x; then cd x; fi; rm -rf build", "-"),
+        // A `cd` that is certain, or without which the command does not run.
+        ("cd /srv; rm -rf build", "/srv"),
+        ("cd /srv && rm -rf build", "/srv"),
+        ("cd /srv || exit 1; rm -rf build", "/srv"),
+        ("mkdir -p x && cd x && rm -rf build", "x"),
+        ("if test -d x; then cd x; rm -rf build; fi", "x"),
+        ("(cd /srv && ls); rm -rf build", "."),
+    ] {
+        assert_eq!(dirs(line), [want], "{line}");
+    }
+    // Each command is told once, also when the same one stands in the text of a shell.
+    assert_eq!(assess_local("sh -c 'rm -rf $(cat list)'; rm -rf build").len(), 2);
+}

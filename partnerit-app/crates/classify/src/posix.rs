@@ -158,19 +158,48 @@ pub fn classify_segments(segs: &[Segment]) -> Vec<PosixRisk> {
     let mut dir: Option<String> = None;
     let mut scopes: Vec<Option<String>> = Vec::new();
     let mut pushed: Vec<Option<String>> = Vec::new();
+    // Deliberate difference: a `cd` that may not run (behind `&&` and `||`, in a branch or a loop) leaves the directory unknown for
+    // the commands that run in either case, and one in a pipe or in the background changes nothing for them. The original takes
+    // every `cd` as done.
+    let unknown = || Some("-".to_string());
+    let (mut prev, mut unsure, mut branch) = (None, false, false);
+    let mut list_start = dir.clone();
     for seg in segs {
+        let word = seg.words.first().filter(|w| !w.q).map_or("", |w| w.w.as_str());
+        if (unsure && prev != Some(Sep::And)) || (branch && matches!(word, "fi" | "done" | "else" | "elif")) {
+            dir = unknown();
+            (unsure, branch) = (false, false);
+        }
         match classify_words(&seg.words, &dir, &mut pushed) {
             Some(Step::Risk(r)) => risks.push(r),
-            Some(Step::Cd(d)) => dir = d,
-            None => {}
-        }
-        if seg.sep == Some(Sep::Open) {
-            scopes.push(dir.clone());
-        } else if seg.sep == Some(Sep::Close) {
-            if let Some(d) = scopes.pop() {
+            Some(Step::Cd(_)) if prev == Some(Sep::Pipe) || seg.sep == Some(Sep::Pipe) => {}
+            Some(Step::Cd(d)) => {
+                unsure |= matches!(prev, Some(Sep::And | Sep::Or)) && d != dir;
+                branch |= matches!(word, "then" | "do" | "else");
                 dir = d;
             }
+            None => {}
         }
+        match seg.sep {
+            Some(Sep::Open) => {
+                scopes.push(dir.clone());
+                list_start = dir.clone();
+            }
+            Some(Sep::Close) => {
+                if let Some(d) = scopes.pop() {
+                    dir = d;
+                }
+                (unsure, branch) = (false, false);
+                list_start = dir.clone();
+            }
+            Some(Sep::Background) => {
+                dir = list_start.clone();
+                unsure = false;
+            }
+            Some(Sep::Newline | Sep::Semicolon) => list_start = if unsure { unknown() } else { dir.clone() },
+            _ => {}
+        }
+        prev = seg.sep;
     }
     risks
 }
@@ -239,6 +268,18 @@ pub(crate) fn git_subcommand(args: &[&str]) -> usize {
         i += if args[i] == "-C" || GIT_VALUE_OPTIONS.contains(&args[i]) { 2 } else { 1 };
     }
     i.min(args.len())
+}
+
+/// The options of `git push`, without the values that stand in a word of their own: one of those may be `--`.
+fn push_options(rest: &[String]) -> impl Iterator<Item = &str> {
+    let mut words = rest.iter().map(String::as_str);
+    std::iter::from_fn(move || {
+        let a = words.next().filter(|a| *a != "--")?;
+        if matches!(a, "-o" | "--push-option" | "--repo" | "--receive-pack" | "--exec") {
+            words.next();
+        }
+        Some(a)
+    })
 }
 
 /// Whether `git clean` with the options `rest` only lists: the last of `-n`, `--dry-run` and `--no-dry-run` decides, and the
@@ -356,7 +397,7 @@ fn classify_words(input: &[Word], dir: &Option<String>, pushed: &mut Vec<Option<
         }
         // `--mirror` forces every branch and tag, and deletes the ones that are not here.
         let force = |a: &str| long(a, "--force", "--fo") || a.starts_with("--force-w") || long(a, "--mirror", "--m") || short(a, 'f', "o");
-        if sub == Some("push") && (options().any(force) || rest.iter().any(|a| a.starts_with('+'))) {
+        if sub == Some("push") && (push_options(&rest).any(force) || rest.iter().any(|a| a.starts_with('+'))) {
             return Some(Step::Risk(PosixRisk::GitPushForce { args: rest, dir: git_dir }));
         }
         let staged = options().any(|a| long(a, "--staged", "--st") || short(a, 'S', "sU"));

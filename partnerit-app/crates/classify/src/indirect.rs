@@ -52,7 +52,8 @@ pub(crate) fn indirect_risks(line: &str, direct: &mut [PosixRisk]) -> Vec<PosixR
         let mut state = state.borrow_mut();
         let name = words.first().map(|w| w.rsplit('/').next().unwrap_or(w)).unwrap_or("");
         match name {
-            "cd" | "pushd" | "popd" | "su" => state.moved = true,
+            "cd" | "pushd" | "popd" | "su" | "runuser" => state.moved = true,
+            "git" if words.contains(&"submodule") && words.contains(&"foreach") => state.moved = true,
             "env" | "sudo" | "doas" | "run0" | "systemd-run" | "unshare" | "nsenter" | "chroot" | "firejail" => {
                 let (elsewhere, rooted) = changes_directory(name, &words[1..]);
                 state.elsewhere |= elsewhere;
@@ -95,12 +96,18 @@ pub(crate) fn indirect_risks(line: &str, direct: &mut [PosixRisk]) -> Vec<PosixR
             *risk = in_dir(risk.clone(), Some("-".into()));
         }
     }
-    let mut out = Vec::new();
+    let mut out: Vec<PosixRisk> = Vec::new();
+    // The scanner also sees the plain commands; each of those answers for one found here, first for the one with the same words.
+    // The ported scanner cuts a word at `$(`, so there only the label is the same.
+    let mut left = Vec::new();
     for risk in found {
-        // The scanner also sees the plain commands; each of those answers for one found here. The ported scanner cuts a word
-        // at `$(`, so there only the label is the same.
-        let same = known.iter().position(|k| *k == in_dir(risk.clone(), None));
-        if let Some(i) = same.or_else(|| known.iter().position(|k| has_substitution(&risk) && k.label() == risk.label())) {
+        match known.iter().position(|k| *k == in_dir(risk.clone(), None)) {
+            Some(i) => drop(known.remove(i)),
+            None => left.push(risk),
+        }
+    }
+    for risk in left {
+        if let Some(i) = known.iter().position(|k| has_substitution(&risk) && k.label() == risk.label()) {
             known.remove(i);
             continue;
         }
@@ -110,7 +117,11 @@ pub(crate) fn indirect_risks(line: &str, direct: &mut [PosixRisk]) -> Vec<PosixR
                 targets.push(PLACEHOLDER.into()); // `awk '{system("rm -rf " $1)}'`
             }
         }
-        out.push(if moved && !absolute(&risk) { in_dir(risk, Some("-".into())) } else { risk });
+        let risk = if moved && !absolute(&risk) { in_dir(risk, Some("-".into())) } else { risk };
+        // A command that is read with two values of a variable is one command.
+        if !out.contains(&risk) && !direct.contains(&risk) {
+            out.push(risk);
+        }
     }
     if unread {
         out.push(PosixRisk::Unread);
@@ -151,14 +162,22 @@ fn removal_of_found(words: &[&str], state: &State) -> Option<PosixRisk> {
     let find = state.find.as_ref()?;
     let ends = |carrier: &[String]| carrier.len() > words.len() && carrier[carrier.len() - words.len()..].iter().eq(words.iter());
     let executed = find.iter().any(|w| matches!(w.as_str(), "-exec" | "-execdir")) && words[1..].iter().any(|w| w.contains(PLACEHOLDER));
-    let fed = executed || ends(find) || state.xargs.as_ref().is_some_and(|(carrier, _)| ends(carrier));
+    // `… | xargs sh -c 'rm "$@"' _`: in the text of a shell, with what the search gives it.
+    let inserted = words[1..].iter().any(|w| w.contains('$') || w.contains(PLACEHOLDER) || state.xargs.as_ref().and_then(|(_, r)| r.as_deref()).is_some_and(|r| w.contains(r)));
+    let holds = |carrier: &[String]| inserted && carrier.iter().any(|text| text.contains(char::is_whitespace) && words.iter().all(|w| text.contains(w)));
+    let searches = find.iter().any(|w| matches!(w.as_str(), "-exec" | "-execdir" | "-x" | "-X" | "--exec" | "--exec-batch"));
+    let in_text = (searches && holds(find)) || state.xargs.as_ref().is_some_and(|(carrier, _)| holds(carrier));
+    let fed = executed || in_text || ends(find) || state.xargs.as_ref().is_some_and(|(carrier, _)| ends(carrier));
     // `--interactive=never`, by any beginning of its two parts.
     let never = |w: &str| w.split_once('=').is_some_and(|(_, when)| when.starts_with('n'));
-    let asks = words[1..].iter().any(|w| (w.starts_with("--i") && !never(w)) || (w.starts_with('-') && !w.starts_with("--") && w.contains(['i', 'I'])));
+    // The last option decides.
+    let asks = words[1..].iter().filter(|w| w.starts_with("--i") || (w.starts_with('-') && !w.starts_with("--") && w.contains(['i', 'I']))).next_back().is_some_and(|w| !w.starts_with("--") || !never(w));
     if !fed || asks || words.first()?.rsplit('/').next() != Some("rm") {
         return None;
     }
-    let (flags, targets) = words[1..].iter().map(|w| w.to_string()).partition(|w: &String| w.starts_with('-') && w.len() > 1);
+    let (flags, mut targets): (Vec<String>, Vec<String>) = words[1..].iter().map(|w| w.to_string()).partition(|w: &String| w.starts_with('-') && w.len() > 1);
+    // (`"$1"` and `"$@"` in the text of a shell hold what was found.)
+    targets.iter_mut().filter(|t| in_text && t.starts_with('$')).for_each(|t| *t = PLACEHOLDER.into());
     Some(PosixRisk::Remove { flags, targets, dir: None })
 }
 
@@ -279,11 +298,17 @@ mod tests {
             ("find . -name x -exec rm {} \\;", "rm {}@"),
             ("find . -name x | xargs rm", "rm {}@"),
             ("find . -name x | xargs rm --interactive=never", "rm --interactive=never {}@"),
+            ("find . -name x | xargs rm -i --interactive=never", "rm -i --interactive=never {}@"),
+            ("find . -type f -exec sh -c 'rm \"$1\"' _ {} \\;", "rm {}@"),
+            ("find . -type f | xargs sh -c 'rm \"$@\"' _", "rm {}@"),
+            ("find . | xargs -I{} sh -c 'rm {}'", "rm {}@"),
+            // The directory is the one of the user, or of each submodule.
+            ("runuser -l app -c 'rm -rf build'", "rm -rf build@-"),
             ("fd -e log -x rm -rf", "rm -rf {}@"),
             ("ls | awk '{system(\"rm -rf \" $1)}'", "rm -rf {}@"),
             ("sed '1e rm -rf build' f", "rm -rf build@"),
             ("git bisect run git reset --hard", "git reset --hard @"),
-            ("git submodule foreach 'git reset --hard'", "git reset --hard @"),
+            ("git submodule foreach 'git reset --hard'", "git reset --hard @-"),
             ("git rebase --exec 'git clean -fd' main", "git clean @"),
             ("git -c alias.x='reset --hard' x", "git reset --hard @"),
             ("alias x='rm -rf'", "rm -rf {}@"),
@@ -365,7 +390,12 @@ mod tests {
         let quoted = |n: usize| (0..n).fold("ls".to_string(), |inner, _| format!("sh -c '{}'", inner.replace('\'', "'\\''")));
         assert_eq!(risks(&quoted(3)), Vec::<String>::new());
         let started = std::time::Instant::now();
-        for text in ["$(".repeat(20_000), "`".repeat(40_001), "echo \"$(".repeat(8_000), "${x:-".repeat(9_000), "<<a ".repeat(10_000), "sh -c \"$X\" $(".repeat(4_000), "'\"".repeat(20_001), format!("echo {}", "{,}".repeat(10_000)), format!("echo {}", "{a,b}".repeat(10_000)), "{a,b} ".repeat(8_000)] {
+        for text in ["$(".repeat(20_000), "`".repeat(40_001), "echo \"$(".repeat(8_000), "${x:-".repeat(9_000), "<<a ".repeat(10_000), "sh -c \"$X\" $(".repeat(4_000), "'\"".repeat(20_001), format!("echo {}", "{,}".repeat(10_000)), format!("echo {}", "{a,b}".repeat(10_000)), "{a,b} ".repeat(8_000),
+            // What the reader puts together itself: values in words, groups, bodies of heredocs, alternatives of a variable.
+            format!("A={}; echo {}", "x".repeat(20_000), "$A".repeat(10_000)), format!("A={}; echo {}", "x ".repeat(10_000), "x$A ".repeat(8_000)), format!("A=1; echo {}", "$(".repeat(10_000)),
+            "false && A=$A$A; ".repeat(3_000), format!("{}echo rm{}| sh", "{ ".repeat(8_000), "; }".repeat(8_000)), "(echo x) | sh; ".repeat(3_000), format!("bash -c \"{}\"", "$(cat <<E\nx\nE\n)".repeat(3_000)),
+            "ssh h <<E\nx\nE\n".repeat(4_000), format!("echo {} | xargs -I{{}} rm {}", "a ".repeat(8_000), "{} ".repeat(8_000)), "sh -c 'x $1' a b; ".repeat(3_000), format!("find . -exec sh -c '{}' \\;", "rm $1; ".repeat(4_000)),
+            format!("parallel --x {}", "a ".repeat(30_000)), format!("fd {}", "-x rm ".repeat(6_000)), "cd a && ".repeat(6_000)] {
             let _ = risks(&text);
         }
         assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
