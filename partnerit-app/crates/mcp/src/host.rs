@@ -1084,9 +1084,18 @@ fn reports_operator_window(tool: &str) -> bool {
     tool.starts_with("tmux_") && (tool.ends_with("_connect") || tool.ends_with("_sessions") || tool == "tmux_web_open" || tool == "tmux_display_open")
 }
 
-/// Short summary of tool arguments for the audit log (the writer redacts it).
+/// Short summary of tool arguments for the audit log. Redacted here, before it is shortened: the writer redacts too, but does not know a secret of which only the
+/// beginning is left, nor a key block whose lines are written as `\\n`.
 fn summarise(args: &Map<String, Value>) -> String {
-    let mut s = Value::Object(args.clone()).to_string();
+    fn clean(v: &Value) -> Value {
+        match v {
+            Value::String(s) => Value::String(partnerit_secrets::redact(s).text),
+            Value::Array(a) => Value::Array(a.iter().map(clean).collect()),
+            Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), clean(x))).collect()),
+            v => v.clone(),
+        }
+    }
+    let mut s = partnerit_secrets::redact(&clean(&Value::Object(args.clone())).to_string()).text;
     if s.len() > 512 {
         let mut cut = 509;
         while !s.is_char_boundary(cut) {
@@ -1197,6 +1206,20 @@ mod tests {
         assert!(output["stdout"].as_str().unwrap().contains("Output withheld") && output["interrupted"] == false, "{output}");
         let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
         assert!(log.contains(crate::secret_hooks::UNCHECKED_TOO_LARGE) && !log.contains("ghp_Ab1"));
+    }
+
+    /// The summary of a call is redacted before it is cut, so no half of a secret stays in it.
+    #[test]
+    fn the_summary_of_a_call_has_no_part_of_a_secret() {
+        let secret = format!("ghp_{}", "Ab1".repeat(12));
+        for before in 440..512 {
+            let s = summarise(json!({"text": format!("{} {secret}", "x".repeat(before))}).as_object().unwrap());
+            assert!(s.len() <= 512 && !s.contains("Ab1"), "{before}: {s}");
+        }
+        let block = format!("-----BEGIN {} KEY-----\n{}\n", "PRIVATE", "RkFLRS1LRVktTElORS1PTkU\n".repeat(80));
+        let s = summarise(json!({"text": block, "n": 1}).as_object().unwrap());
+        assert!(!s.contains("RkFLRS1LRV"), "{s}");
+        assert_eq!(summarise(json!({"host": "a.example", "port": 22}).as_object().unwrap()), r#"{"host":"a.example","port":22}"#);
     }
 
     /// The approval of a held command names the directory in which it runs, or says that nobody knows it.

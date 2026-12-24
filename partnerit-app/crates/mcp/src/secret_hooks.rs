@@ -435,7 +435,7 @@ impl SecretHooks {
         // The CLI may keep the original in its own session files: unknown for the disk.
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
         let event = if failed { "post_tool_failure" } else { "post_tool" };
-        let (mut incidents, rules) = incidents(groups, who, cli, event, reached);
+        let (mut incidents, rules) = incidents(groups, |f| found.hidden(f).unwrap_or_default(), who, cli, event, reached);
         {
             let own = self.of(conversation);
             let c = locked(&own);
@@ -504,7 +504,7 @@ impl SecretHooks {
         };
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
         let mut o = Outcome::default();
-        let (incidents, rules) = incidents(groups, who, cli, "prompt", reached);
+        let (incidents, rules) = incidents(groups, str::to_string, who, cli, "prompt", reached);
         let mut seen: Vec<String> = Vec::new();
         for r in &rules {
             if !seen.contains(r) {
@@ -548,9 +548,8 @@ impl SecretHooks {
                     }
                     // A name can be data too: a map of tokens, a key's identifier. The incidents of what is below it name it without the secret.
                     let r = self.redact(conversation, &k);
-                    let label: String = r.text.chars().take(MAX_LABEL).collect();
-                    if !self.redact_pair(conversation, &k, &label, &mut x, found) {
-                        self.redact_value(conversation, &label, &mut x, of, found);
+                    if !self.redact_pair(conversation, &k, &r.text, &mut x, found) {
+                        self.redact_value(conversation, &r.text, &mut x, of, found);
                     }
                     found.add(field, &k, r.hits);
                     // Two names may be the same with a marker in them; neither value is lost.
@@ -831,10 +830,12 @@ fn arguments(tool: &ToolUse, input: &Value) -> Map<String, Value> {
     m
 }
 
-fn incidents(groups: HitGroups<String>, who: &Who, cli: CliKind, event: &str, reached: Reached) -> (Vec<Detected>, Vec<String>) {
+/// `named`: how the name of a field is written. It can be a value that another field told, so it is cut only after that.
+fn incidents(groups: HitGroups<String>, named: impl Fn(&str) -> String, who: &Who, cli: CliKind, event: &str, reached: Reached) -> (Vec<Detected>, Vec<String>) {
     let mut out = Vec::new();
     let mut rules = Vec::new();
     for (field, hit, n) in groups.into_vec() {
+        let field: String = named(&field).chars().take(MAX_LABEL).collect();
         let mut d = Detected::from_hit(&hit, occurrence(who, cli, event, Some(&field), reached));
         d.incident.occurrences = n;
         rules.push(d.incident.rule.clone());
@@ -1046,6 +1047,19 @@ mod tests {
         let Some(Decision::Replace { output }) = d else { panic!("not replaced") };
         assert!(output["db"]["password"].as_str().unwrap().contains("[REDACTED:") && output["db"]["user"] == "app" && n == 1, "{output}");
         assert_eq!(read(json!({"stdout": "ok", "count": 2, "path": "/srv/password"})), (None, 0));
+    }
+
+    /// The name of a field can be a value that only another field tells to be a secret.
+    #[test]
+    fn a_field_named_by_a_secret_is_not_written() {
+        let value = "fake-Zx81-not-secret";
+        let p = json!({"tool_name": "x", "tool_response": {"db": {"password": value}, "by_value": {value: token()}}});
+        let o = SecretHooks::default().post_tool(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p), &p, false);
+        assert_eq!(o.incidents.len(), 2);
+        let written = serde_json::to_string(&o.incidents.iter().map(|d| &d.incident).collect::<Vec<_>>()).unwrap();
+        assert!(written.contains("password") && !written.contains(value), "{written}");
+        let Some(Decision::Replace { output }) = o.decision else { panic!("not replaced") };
+        assert!(!output.to_string().contains(value), "{output}");
     }
 
     /// The check has an end: by the time, and by how much it finds.
