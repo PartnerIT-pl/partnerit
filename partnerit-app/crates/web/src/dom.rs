@@ -252,10 +252,18 @@ pub const KEY_ACTIVATES_JS: &str = "function(key,i){const el=this,out=[],t=el.lo
     const id=el.getAttribute('aria-activedescendant'),a=el.ariaActiveDescendantElement||(id&&root.getElementById?root.getElementById(id):null);\
     if(a)out.push(a);return out[i]||null}";
 
-/// Run on an element without an accessible name: what a person would read on it.
-pub const SHOWN_NAME_JS: &str = "function(){const el=this,t=el.localName;let s=el.getAttribute('aria-label')||'';\
-    if(!s&&t==='input'&&['button','submit','reset'].includes(el.type))s=el.value;if(!s&&t!=='input'&&t!=='textarea'&&t!=='select')s=el.textContent||'';\
-    return (s.trim()||el.getAttribute('title')||el.getAttribute('alt')||'').replace(/\\s+/g,' ').trim().slice(0,500)}";
+/// Run on a node with (whether all of it is wanted): what a person would read on it, as `[whole, shown]`; `shown` leaves out
+/// the content of editable elements, which may be the person's. The label, the text (as laid out, so hidden parts are not in
+/// it), the title: the first there is, or all of them. Both are empty for a text node (its element has the text) and for an
+/// editable element (a click there only puts the caret), and for the whole page.
+pub const SHOWN_TEXT_JS: &str = "function(all){const el=this;if(el.nodeType!==1||el.isContentEditable||el===el.ownerDocument.body||el===el.ownerDocument.documentElement)return ['',''];\
+    const t=el.localName,at=n=>el.getAttribute(n)||'',field=['input','textarea','select'].includes(t),flat=s=>String(s).replace(/\\s+/g,' ').trim();\
+    const button=t==='input'&&['button','submit','reset'].includes(el.type);\
+    const text=button?el.value:field?'':(el.innerText??el.textContent??'');let own=text;\
+    if(!field&&el.querySelector('[contenteditable]')){own='';const w=document.createTreeWalker(el,4);\
+    for(let n;n=w.nextNode();){const p=n.parentElement;if(!p.isContentEditable&&!p.closest('script,style,noscript')&&p.checkVisibility())own+=' '+n.data}}\
+    const say=s=>{const parts=[at('aria-label'),s,at('title'),at('alt')].map(flat).filter(Boolean);return all?[...new Set(parts)].join(' '):parts[0]||''};\
+    return [say(text).slice(0,20000),say(own).slice(0,500)]}";
 
 /// Whether a protocol error means the element (or its document) is gone.
 pub fn is_gone_message(m: &str) -> bool {

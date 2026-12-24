@@ -31,7 +31,7 @@
 //! than the viewport ([`Frame::view_width`]); the desktop view keeps the default, the whole viewport.
 
 use crate::error::{Result, WebError};
-use crate::input::UserInput;
+use crate::input::{InputState, UserInput};
 use crate::session::{Inner, WebSession};
 use base64::Engine;
 use serde_json::{json, Value};
@@ -410,9 +410,16 @@ impl WebSession {
         let t = st.tabs.get_mut(tab).ok_or_else(|| WebError::NoSuchTab(tab.to_owned()))?;
         let s = t.session.clone();
         for e in events {
+            let edits = t.input.can_edit(e);
+            let mut last = None;
             for (m, p) in t.input.translate(e, self.inner.dsf) {
                 // Counted until the browser answers: a reading of the page waits for it (`typed.rs`).
-                self.inner.conn.post_input(m, p, Some(&s));
+                last = Some(self.inner.conn.post_input(m, p, Some(&s)));
+            }
+            if let Some(c) = t.control.as_mut().filter(|_| edits) {
+                if c.note_input(last, InputState::can_leave(e), InputState::can_move_focus(e)) {
+                    self.follow_typing(tab.to_owned());
+                }
             }
         }
         Ok(())

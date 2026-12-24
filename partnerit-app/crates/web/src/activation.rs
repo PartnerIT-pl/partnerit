@@ -4,7 +4,9 @@
 //! - A click goes to what lies under its point, not to the element a reference names: a control inside the element, the
 //!   link or button around it, or the field a label belongs to. The hit node is the browser's
 //!   (`DOM.getNodeForLocation`), and the way up from it is the accessibility tree's, which is the flattened tree: slotted
-//!   content and open and closed shadow roots are in it.
+//!   content and open and closed shadow roots are in it. An element without an interactive role can have a click handler
+//!   too, its own or a framework's further up, and nothing tells reliably: so what a person reads on the elements between
+//!   the hit node and the control (or the element of the reference) is judged as well, when their names do not say it.
 //! - A key goes to the focused element, which may lie in a frame of the same process, a cross-process frame, a `<frame>`
 //!   or an `<object>`, or a shadow root of either kind. Enter in a form control also clicks the form's default button
 //!   (measured on Chromium 159: text-like fields, check boxes, radio buttons, ranges, dates, list boxes; with and without
@@ -40,6 +42,8 @@ const COVERED: &str = "another element covers it";
 /// The element a click at a point activates.
 #[derive(Debug, Clone)]
 struct Hit {
+    /// The elements without an interactive role from the hit node up to the one that acts, or to the element clicked.
+    between: Vec<i64>,
     /// `None`: nothing under the point acts by itself; the click is only the element's own.
     activates: Option<i64>,
     x: f64,
@@ -62,7 +66,13 @@ impl WebSession {
     }
 
     fn release(&self, session: &str) {
-        self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit"}), Some(session));
+        self.release_group(session, "partnerit");
+    }
+
+    /// Lets the script objects of a group go. What runs beside other calls has a group of its own: a release takes the objects
+    /// of every call of the group.
+    pub(crate) fn release_group(&self, session: &str, group: &str) {
+        self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": group}), Some(session));
     }
 
     /// The node behind a script object: its backend id and the rest of `DOM.describeNode`.
@@ -75,16 +85,21 @@ impl WebSession {
 
     /// The node a key pressed in the tab goes to, as (session, backend id); `None` when only a document has the focus.
     pub(crate) async fn focused_node(&self, tab: &str) -> Result<Option<(String, i64)>> {
+        self.focused_node_in(tab, "partnerit").await
+    }
+
+    /// [`WebSession::focused_node`] with the script objects in a group.
+    pub(crate) async fn focused_node_in(&self, tab: &str, group: &str) -> Result<Option<(String, i64)>> {
         let mut session = self.tab_session(tab)?;
         let mut used = vec![session.clone()];
-        let r = self.follow_focus(tab, &mut session, &mut used).await;
+        let r = self.follow_focus(tab, group, &mut session, &mut used).await;
         for s in used {
-            self.release(&s);
+            self.release_group(&s, group);
         }
         r
     }
 
-    async fn follow_focus(&self, tab: &str, session: &mut String, used: &mut Vec<String>) -> Result<Option<(String, i64)>> {
+    async fn follow_focus(&self, tab: &str, group: &str, session: &mut String, used: &mut Vec<String>) -> Result<Option<(String, i64)>> {
         let mut frame = tab.to_owned();
         // The document of a frame of the same process or the shadow root to look in; `None`: the session's own document.
         let mut scope: Option<i64> = None;
@@ -93,15 +108,15 @@ impl WebSession {
             let world = self.world(session, &frame).await?;
             let r = match scope {
                 None => {
-                    let mut p = json!({"expression": "document.activeElement", "objectGroup": "partnerit"});
+                    let mut p = json!({"expression": "document.activeElement", "objectGroup": group});
                     if let Some(w) = world {
                         p["contextId"] = json!(w);
                     }
                     self.inner.conn.call("Runtime.evaluate", p, Some(session.as_str())).await?
                 }
                 Some(backend) => {
-                    let object = self.node_object(session, backend, world).await?;
-                    let call = json!({"objectId": object, "functionDeclaration": "function(){return this.activeElement}", "objectGroup": "partnerit"});
+                    let object = self.node_object(session, backend, world, group).await?;
+                    let call = json!({"objectId": object, "functionDeclaration": "function(){return this.activeElement}", "objectGroup": group});
                     self.inner.conn.call("Runtime.callFunctionOn", call, Some(session.as_str())).await?
                 }
             };
@@ -138,8 +153,8 @@ impl WebSession {
         Err(undetermined("the focus is nested too deeply"))
     }
 
-    async fn node_object(&self, session: &str, backend: i64, world: Option<i64>) -> Result<String> {
-        let mut p = json!({"backendNodeId": backend, "objectGroup": "partnerit"});
+    async fn node_object(&self, session: &str, backend: i64, world: Option<i64>, group: &str) -> Result<String> {
+        let mut p = json!({"backendNodeId": backend, "objectGroup": group});
         if let Some(w) = world {
             p["executionContextId"] = json!(w);
         }
@@ -214,6 +229,19 @@ impl WebSession {
         if let Some(b) = hit.activates.filter(|b| *b != rt.backend) {
             also.push(self.describe(&self.reference_of(&rt.tab, &rt.session, b)?).await?);
         }
+        let mut said: Vec<String> = also.iter().chain([&element]).map(|e| words(e.judged_name())).collect();
+        for b in hit.between {
+            let r = self.reference_of(&rt.tab, &rt.session, b)?;
+            let (whole, shown) = self.shown_text(&r, &RefTarget { backend: b, ..rt.clone() }, true).await?;
+            let text = words(&whole);
+            if text.is_empty() || said.iter().any(|s| s.contains(&text)) {
+                continue;
+            }
+            said.push(text);
+            let (name, judged) = self.name_and_judged(whole, shown);
+            also.push(ElementInfo { name, judged, ..self.describe(&r).await? });
+        }
+        self.release(&rt.session);
         Ok((Activation { element: Some(element), also }, hit.x, hit.y))
     }
 
@@ -235,8 +263,10 @@ impl WebSession {
         }
         let mut within = path.iter().any(|n| n["backendDOMNodeId"].as_i64() == Some(rt.backend));
         let mut activates = None;
+        let (mut between, mut below) = (Vec::new(), true);
         for n in &path {
             let Some(b) = n["backendDOMNodeId"].as_i64() else { continue };
+            below &= b != rt.backend;
             let role = n["role"]["value"].as_str().unwrap_or_default();
             let ignored = n["ignored"].as_bool().unwrap_or(false);
             let tag = if ignored { self.tag_and_role(reference, rt, b).await? } else { (String::new(), String::new()) };
@@ -247,18 +277,24 @@ impl WebSession {
                     activates = Some(c);
                     break;
                 }
+                if below {
+                    between.push(b);
+                }
                 continue;
             }
             if INTERACTIVE_ROLES.contains(&role) || INTERACTIVE_TAGS.contains(&tag.0.as_str()) || INTERACTIVE_ROLES.contains(&tag.1.as_str()) {
                 activates = Some(b);
                 break;
             }
+            if below && role != "RootWebArea" {
+                between.push(b);
+            }
         }
         if !within {
             return Err(covered());
         }
         let (x, y) = self.in_tab(&rt.session, x, y).await?;
-        Ok(Hit { activates, x, y })
+        Ok(Hit { between, activates, x, y })
     }
 
     /// The node a mouse event at a point of a session's viewport goes to. `pointer-events: none` is honoured, as for a
@@ -327,10 +363,15 @@ impl WebSession {
         Err(undetermined("the frame is nested too deeply"))
     }
 
-    /// The name of an element the accessibility tree leaves out, for the gate: what a person would read on it.
-    pub(crate) async fn shown_name(&self, reference: &str, rt: &RefTarget) -> Result<String> {
+    /// What a person would read on an element: the whole for the gate, and the part to show, without the content of editable
+    /// elements ([`dom::SHOWN_TEXT_JS`]). `all`: its label, its text and its title, not only the first of them.
+    pub(crate) async fn shown_text(&self, reference: &str, rt: &RefTarget, all: bool) -> Result<(String, String)> {
         let (object, _) = self.isolated_object_of(reference, rt).await?;
-        Ok(self.call_object(reference, rt, object, dom::SHOWN_NAME_JS, vec![]).await?.as_str().unwrap_or_default().to_owned())
+        let v = self.call_object(reference, rt, object, dom::SHOWN_TEXT_JS, vec![json!(all)]).await?;
+        match (v[0].as_str(), v[1].as_str()) {
+            (Some(whole), Some(shown)) => Ok((whole.to_owned(), shown.to_owned())),
+            _ => Err(undetermined("the page does not say what the element shows")),
+        }
     }
 
     /// The focused element of a tab with its role and name; `None` when only a document has the focus.
@@ -340,6 +381,11 @@ impl WebSession {
             None => Ok(None),
         }
     }
+}
+
+/// A text for comparing: its words in lower case.
+fn words(t: &str) -> String {
+    t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
 /// The nodes of a partial accessibility tree from the node of `backend` up to its document.

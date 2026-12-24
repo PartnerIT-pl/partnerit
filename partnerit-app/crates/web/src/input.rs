@@ -193,6 +193,34 @@ pub struct InputState {
     last_press: Option<(std::time::Instant, f64, f64, i64)>,
 }
 
+impl InputState {
+    /// Whether an input can change a field of the page: a key, text, a press or a drag. A pointer that only moves cannot.
+    pub(crate) fn can_edit(&self, e: &UserInput) -> bool {
+        match e {
+            UserInput::Move { .. } => self.buttons != 0,
+            UserInput::Button { down, .. } | UserInput::Key { down, .. } => *down,
+            UserInput::Text { .. } => true,
+            UserInput::Wheel { .. } => false,
+        }
+    }
+
+    /// Whether an input can make the page load another one by itself: Enter or a press.
+    pub(crate) fn can_leave(e: &UserInput) -> bool {
+        matches!(e, UserInput::Button { down: true, .. }) || matches!(e, UserInput::Key { code, down: true, .. } if code.ends_with("Enter"))
+    }
+}
+
+impl InputState {
+    /// Whether an input can move the focus to another element: a press, or a key that types nothing and deletes nothing.
+    pub(crate) fn can_move_focus(e: &UserInput) -> bool {
+        match e {
+            UserInput::Button { down, .. } => *down,
+            UserInput::Key { code, key, down } => *down && !matches!(code.as_str(), "Backspace" | "Delete") && key.as_ref().is_none_or(|k| k.chars().count() != 1),
+            _ => false,
+        }
+    }
+}
+
 fn modifier_bit(code: &str) -> i64 {
     match code {
         "AltLeft" => ALT,

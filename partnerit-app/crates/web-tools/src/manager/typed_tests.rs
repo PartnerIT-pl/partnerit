@@ -245,3 +245,122 @@ async fn a_moving_field_is_covered() {
     let (v, _) = fx.m.screenshot(&fx.who, None, None).await.unwrap();
     assert_eq!(v["masked_fields"], 2, "{v}");
 }
+
+const REPEATS: Pages = &[("/", "<!doctype html><title>Repeats</title><label>Password <input type=password id=p></label><button id=b>Copy</button><div id=g role=group aria-label=Card style='width:200px;height:30px'><span id=s></span></div>\
+    <select id=l aria-label=Kind><option>a<option id=o>b</select><button id=a>Ask</button><button id=q>Prompt</button>\
+    <script>p.oninput=()=>{const v=p.value;b.textContent='Copy '+v;s.textContent='Now '+v;o.textContent='with '+v;document.title='Title '+v;\
+    a.onclick=()=>setTimeout(()=>alert('It is '+v),50);q.onclick=()=>setTimeout(()=>prompt('Delete '+v+'?',v),50)}</script>")];
+
+/// What a page makes of an entered password is in no result and no record: names, what a click acts on, options, the title,
+/// dialogs, and the text of an approval.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_the_page_repeats_is_in_no_result_and_no_record() {
+    let Some(fx) = fx(REPEATS, "/").await else { return };
+    assert_eq!(fx.person_types(&[("textbox \"Password\"", "FAKE-pass")]).await, 1);
+    let mut said = Vec::new();
+    let ok = |r: Result<Value, Fail>| r.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message)).to_string();
+    let copy = fx.reference("button \"Copy [withheld]\"").await;
+    said.push(ok(fx.m.click(&fx.who, None, &copy, None).await));
+    assert!(said[0].contains("Copy [withheld]") && said[0].contains("Title [withheld]"), "{}", said[0]);
+    said.push(ok(fx.m.key(&fx.who, None, "Tab", Some(&copy), None).await));
+    let card = fx.reference("group \"Card\"").await;
+    said.push(ok(fx.m.click(&fx.who, None, &card, None).await));
+    assert!(said[2].contains("Now [withheld]"), "{}", said[2]);
+    let list = fx.reference("combobox \"Kind\"").await;
+    said.push(ok(fx.m.select(&fx.who, None, &list, OptionChoice::Index(1), None).await));
+    let f = fx.m.select(&fx.who, None, &list, OptionChoice::Index(9), None).await.unwrap_err();
+    said.push(format!("{} {}", f.message, f.data));
+    said.push(ok(fx.m.tabs(&fx.who, None, "list", None).await));
+    said.push(fx.m.sessions(&fx.who).to_string());
+    let tab = fx.s.current_tab();
+    for name in ["Ask", "Prompt"] {
+        let b = fx.reference(&format!("button \"{name}\"")).await;
+        said.push(ok(fx.m.click(&fx.who, None, &b, None).await));
+        for _ in 0..100 {
+            if fx.s.web.dialog(&tab).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let v = ok(fx.m.status(&fx.who, None).await);
+        assert!(v.contains(if name == "Ask" { "It is [withheld]" } else { "Delete [withheld]?" }), "{v}");
+        said.push(v);
+        if name == "Prompt" {
+            said.push(fx.held(fx.m.dialog(&fx.who, None, true, None, None).await));
+        }
+        said.push(ok(fx.m.dialog(&fx.who, None, name == "Ask", None, None).await));
+    }
+    said.push(format!("{:?}", fx.panel.pending()));
+    said.extend(fx.audit().iter().map(Value::to_string));
+    for t in said {
+        assert!(!t.contains("FAKE-pass"), "{t}");
+    }
+    fx.m.end_all("test finished").await;
+}
+
+const LEFT: Pages = &[
+    ("/", "<!doctype html><title>Login</title><form action=/after onsubmit=\"sessionStorage.v=p.value\"><label>Password <input type=password id=p></label></form>"),
+    ("/after", "<!doctype html><title>After</title><p id=o></p><script>o.textContent='You entered '+sessionStorage.v</script>"),
+];
+
+/// A password typed into a page that the person left by themselves is known when the next page shows it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_typed_on_a_page_that_was_left_is_withheld() {
+    let Some(fx) = fx(LEFT, "/").await else { return };
+    let field = at(&fx, &fx.reference("textbox \"Password\"").await).await;
+    assert!(fx.m.pause_by_user(&fx.s.name(), "user-test").await);
+    for c in "FAKE-pass".chars() {
+        click_and_type(&fx, field, &c.to_string());
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let enter = |down| UserInput::Key { code: "Enter".into(), key: Some("Enter".into()), down };
+    fx.m.user_input(&fx.s.name(), &[enter(true), enter(false)]).unwrap();
+    fx.reference_of_title("After").await;
+    fx.m.resume_by_user(&fx.s.name()).await.unwrap();
+    let seen = fx.seen().await;
+    assert!(seen.contains("You entered [withheld]"), "{seen}");
+    fx.m.end_all("test finished").await;
+}
+
+const LOGIN: Pages = &[
+    ("/", "<!doctype html><title>Login</title><form action=/panel method=get><label>User <input name=user></label></form>"),
+    ("/panel", "<!doctype html><title>Panel</title><label>MTU <input name=mtu value=1500></label><label>State <select name=state><option>on<option selected>off</select></label>\
+        <label>User <input name=user id=u></label><label>Lines <input name=lines id=l></label><script>u.value=new URLSearchParams(location.search).get('user')||'root';setTimeout(()=>l.value='25',300)</script>"),
+];
+
+/// A page that opens while the person has control has its own values: they are readable, at once and after a reload. What the
+/// person typed on the page before is recognised in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_page_prefilled_is_not_the_persons() {
+    let Some(fx) = fx(LOGIN, "/").await else { return };
+    let field = at(&fx, &fx.reference("textbox \"User\"").await).await;
+    assert!(fx.m.pause_by_user(&fx.s.name(), "user-test").await);
+    click_and_type(&fx, field, "FAKE-user");
+    // A person's keys are not all at once.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let enter = |down| UserInput::Key { code: "Enter".into(), key: Some("Enter".into()), down };
+    fx.m.user_input(&fx.s.name(), &[enter(true), enter(false)]).unwrap();
+    fx.reference_of_title("Panel").await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    fx.m.user_input(&fx.s.name(), &[UserInput::Move { x: 30.0, y: 30.0 }]).unwrap();
+    assert_eq!(fx.m.resume_by_user(&fx.s.name()).await, Some(1), "the user name");
+    for round in ["at once", "loaded again"] {
+        let seen = fx.seen().await;
+        assert!(seen.contains("value=\\\"1500\\\"") && seen.contains("value=\\\"off\\\"") && seen.contains("User\\\" edited-by-user"), "{round}: {seen}");
+        assert!(!seen.contains("value=\\\"FAKE-user"), "{round}: {seen}");
+        if round == "at once" {
+            assert!(seen.contains("value=\\\"25\\\""), "{seen}");
+        }
+        fx.go("/panel?user=FAKE-user").await;
+    }
+    // The person edits a prefilled field of a page that opened in their control.
+    fx.go("/").await;
+    assert!(fx.m.pause_by_user(&fx.s.name(), "user-test").await);
+    fx.m.user_navigate(&fx.s.name(), &format!("http://127.0.0.1:{}/panel", fx.port)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    click_and_type(&fx, field, "7");
+    assert_eq!(fx.m.resume_by_user(&fx.s.name()).await, Some(1));
+    let seen = fx.seen().await;
+    assert!(seen.contains("MTU\\\" edited-by-user") && seen.contains("value=\\\"root\\\""), "{seen}");
+    fx.m.end_all("test finished").await;
+}

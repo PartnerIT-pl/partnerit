@@ -42,7 +42,7 @@ use partnerit_web::{
 };
 use serde_json::{json, Value};
 use partnerit_tool_common::workspace::{Address, GateSlot, Passage, SessionStanding, Unanswered, WorkspaceGate, ANSWER_LIMIT};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -166,6 +166,8 @@ fn recorded_address(url: &str) -> String {
 
 /// The most text of an unfinished line kept ([`Session::line_in`]).
 const MAX_LINE: usize = 8 * 1024;
+/// The elements whose unfinished lines are kept.
+const MAX_LINES: usize = 32;
 
 /// The records a page caused lately.
 struct PageRecords {
@@ -230,8 +232,10 @@ pub struct Session {
     /// The origin it was opened with: what the gate judges. The person answers for every other one.
     opened_origin: String,
     page_records: Mutex<PageRecords>,
-    /// What the agent typed into one element since its last Enter: a terminal in a page runs the pieces as one line.
-    line: Mutex<Option<(String, String)>>,
+    /// What the agent typed into each element since its last Enter there, by reference, the latest last and at most
+    /// [`MAX_LINES`]: a terminal in a page runs the pieces as one line, also with calls to other elements between them. (A
+    /// reference is never used again for another element, so the lines of a replaced document only take room.)
+    lines: Mutex<VecDeque<(String, String)>>,
     /// Downloads, HTTP logins and file questions of the page open now.
     page_questions: AtomicUsize,
     /// Questions about the page open now (a new origin, a certificate, an HTTP login): a hand-over waits for none.
@@ -243,7 +247,7 @@ pub struct Session {
 impl Session {
     /// What the agent typed into the element since its last Enter there.
     fn line_in(&self, reference: &str) -> String {
-        self.line.lock().unwrap_or_else(|p| p.into_inner()).as_ref().filter(|(r, _)| r == reference).map(|(_, t)| t.clone()).unwrap_or_default()
+        self.lines.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(r, _)| r == reference).map(|(_, t)| t.clone()).unwrap_or_default()
     }
 
     /// Keeps the end of the line typed into the element: `before` and `text`, from the last line break on.
@@ -251,7 +255,14 @@ impl Session {
         let whole = format!("{before}{text}");
         let line = whole.rsplit(['\n', '\r']).next().unwrap_or_default();
         let from = (line.len().saturating_sub(MAX_LINE)..=line.len()).find(|i| line.is_char_boundary(*i)).unwrap_or(0);
-        *self.line.lock().unwrap_or_else(|p| p.into_inner()) = Some((reference.to_string(), line[from..].to_string()));
+        let mut lines = self.lines.lock().unwrap_or_else(|p| p.into_inner());
+        lines.retain(|(r, _)| r != reference);
+        if !line.is_empty() {
+            lines.push_back((reference.to_string(), line[from..].to_string()));
+        }
+        if lines.len() > MAX_LINES {
+            lines.pop_front();
+        }
     }
 
     /// Where the session's browser runs.
@@ -529,7 +540,8 @@ fn exact(tool: &str, origin: &str, element: Option<&ElementInfo>, detail: &str) 
 }
 
 fn describe_el(e: &ElementInfo) -> String {
-    format!("{} {}", if e.role.is_empty() { &e.tag } else { &e.role }, serde_json::to_string(&e.name).unwrap_or_default())
+    // An element that has no role is known to the person by its tag, if at all.
+    format!("{} {}", if matches!(e.role.as_str(), "" | "generic" | "none") { &e.tag } else { &e.role }, serde_json::to_string(&e.name).unwrap_or_default())
 }
 
 fn element_json(e: &ElementInfo) -> Value {
@@ -540,8 +552,9 @@ fn element_json(e: &ElementInfo) -> Value {
     v
 }
 
-fn dialog_json(d: &partnerit_web::DialogInfo) -> Value {
-    json!({"kind": d.kind, "message": d.message, "default_prompt": d.default_prompt, "answer_with": "tmux_web_dialog"})
+/// The dialog for a result, without the secrets the user gave.
+fn dialog_json(s: &Session, d: &partnerit_web::DialogInfo) -> Value {
+    json!({"kind": d.kind, "message": s.web.without_secrets(&d.message), "default_prompt": s.web.without_secrets(&d.default_prompt), "answer_with": "tmux_web_dialog"})
 }
 
 /// Where an element's document comes from ([`WebManager::destination`]): its origin, the page's origin when the document
@@ -1026,7 +1039,7 @@ impl WebManager {
         if let (Some((reference, _)), Some((index, label))) = (r.element, r.option) {
             let info = s.web.select_options(reference).await.map_err(|e| self.fail(s, e))?;
             if info.options.get(index).map(|o| o.label.as_str()) != Some(label) {
-                return Err(changed(format!("the list no longer has the option {} in its place", serde_json::to_string(label).unwrap_or_default())));
+                return Err(changed(format!("the list no longer has the option {} in its place", serde_json::to_string(&s.web.without_secrets(label)).unwrap_or_default())));
             }
         }
         if let Some((tab, kind, message)) = r.dialog {
@@ -1100,7 +1113,7 @@ impl WebManager {
             WebError::DialogOpen => {
                 let mut f = Fail::new(code::BUSY, "dialog_open", "A dialog of the page is open and must be answered first (tmux_web_dialog). Nothing was done.");
                 if let Some(d) = s.web.dialog(&s.current_tab()) {
-                    f = f.with("dialog", dialog_json(&d));
+                    f = f.with("dialog", dialog_json(s, &d));
                 }
                 f
             }
@@ -1137,13 +1150,13 @@ impl WebManager {
             Err(_) => s.page(&tab),
         };
         v["session"] = json!(s.name());
-        v["page"] = json!({"url": url, "title": title});
+        v["page"] = json!({"url": url, "title": s.web.without_secrets(&title)});
         let tabs = s.web.tabs().len();
         if tabs > 1 {
             v["tabs"] = json!(tabs);
         }
         if let Some(d) = dialog.or_else(|| s.web.dialog(&tab)) {
-            v["dialog"] = dialog_json(&d);
+            v["dialog"] = dialog_json(s, &d);
         }
         if let Some(a) = approval {
             v["approval"] = json!(a);
@@ -1462,7 +1475,7 @@ impl WebManager {
                 Opener::Person(_) => Passage::of_person(),
             },
             opened_origin: origin.to_string(),
-            line: Mutex::new(None),
+            lines: Mutex::new(VecDeque::new()),
             page_records: Mutex::new(PageRecords { since: Instant::now(), written: 0, left_out: 0 }),
             page_questions: AtomicUsize::new(0),
             questions_open: AtomicUsize::new(0),
@@ -2544,20 +2557,21 @@ impl WebManager {
                 }),
             };
             let Some((index, opt)) = chosen.map(|(i, o)| (i, o.clone())) else {
-                let labels: Vec<&str> = info.options.iter().map(|o| o.label.as_str()).collect();
+                let labels: Vec<String> = info.options.iter().map(|o| s.web.without_secrets(&o.label)).collect();
                 return Err(Fail::new(code::USAGE, "no_such_option", format!("The list has no such option, so nothing was selected. The options are: {}. Call again with one of them.", serde_json::to_string(&labels).unwrap_or_default())).with("session", json!(s.name())));
             };
             let to = self.place(&s, &el).await?;
             let page = shown_place(&origin_and_path(&s.page(&el.tab).0), &to);
+            let label = s.web.without_secrets(&opt.label);
             let call = GateCall {
                 tool: "select",
                 field: "option",
                 text: "",
                 exact: exact("select", &bound_origin(&to), Some(&el), &opt.label),
-                display: format!("choose {} in {} on {page}", serde_json::to_string(&opt.label).unwrap_or_default(), describe_el(&el)),
+                display: format!("choose {} in {} on {page}", serde_json::to_string(&label).unwrap_or_default(), describe_el(&el)),
                 picture: Some(reference.to_string()),
                 action: UnmeasuredAction::ClickWebElement,
-                label: opt.label.clone(),
+                label: label.clone(),
                 origin: to.0.clone(),
                 tab: el.tab.clone(),
                 element: Some((el.role.clone(), el.name.clone())),
@@ -2570,8 +2584,8 @@ impl WebManager {
             // By the index of the option the gate showed: two options may share a value (the library chooses by
             // value the first of them).
             let out = s.web.select_option(reference, &OptionChoice::Index(index)).await.map_err(|e| self.fail(&s, e))?;
-            record(&self.audit, &s.ctx, "web_select", with_destination(json!({"role": el.role, "name": el.name, "option": opt.label}), &to));
-            let mut v = json!({"selected": opt.label, "in": element_json(&el)});
+            record(&self.audit, &s.ctx, "web_select", with_destination(json!({"role": el.role, "name": el.name, "option": label}), &to));
+            let mut v = json!({"selected": label, "in": element_json(&el)});
             self.after(&s, &mut v, out.dialog, approval, &t.notes).await;
             Ok(v)
         }
@@ -2719,6 +2733,8 @@ impl WebManager {
                 }
             }
             let answer = if accept { "accept" } else { "dismiss" };
+            // What is shown, recorded or returned; the approval is bound to the message itself (only a digest of it is kept).
+            let message = s.web.without_secrets(&d.message);
             let call = GateCall {
                 tool: "dialog",
                 field: "prompt_text",
@@ -2726,12 +2742,12 @@ impl WebManager {
                 exact: exact("dialog", &bound_origin(&to), None, &format!("{}\n{}\n{answer}\n{}", d.kind, d.message, text.unwrap_or_default())),
                 // The text the agent enters is part of what the person approves.
                 display: match text {
-                    Some(t) => format!("{answer} the {} dialog {} on {page} with the text {}", d.kind, serde_json::to_string(&d.message).unwrap_or_default(), serde_json::to_string(&written(t, ANY_SHELL)).unwrap_or_default()),
-                    None => format!("{answer} the {} dialog {} on {page}", d.kind, serde_json::to_string(&d.message).unwrap_or_default()),
+                    Some(t) => format!("{answer} the {} dialog {} on {page} with the text {}", d.kind, serde_json::to_string(&message).unwrap_or_default(), serde_json::to_string(&written(t, ANY_SHELL)).unwrap_or_default()),
+                    None => format!("{answer} the {} dialog {} on {page}", d.kind, serde_json::to_string(&message).unwrap_or_default()),
                 },
                 picture: None,
                 action: UnmeasuredAction::AnswerWebDialog,
-                label: d.message.clone(),
+                label: message,
                 origin: origin.clone(),
                 tab: tab.clone(),
                 element: None,
@@ -2808,7 +2824,7 @@ impl WebManager {
                 .tabs()
                 .iter()
                 .enumerate()
-                .map(|(i, t)| json!({"number": i + 1, "tab": t.tab, "url": t.url, "title": t.title, "current": t.tab == cur, "opened_by_page": t.opener.is_some()}))
+                .map(|(i, t)| json!({"number": i + 1, "tab": t.tab, "url": t.url, "title": s.web.without_secrets(&t.title), "current": t.tab == cur, "opened_by_page": t.opener.is_some()}))
                 .collect::<Vec<_>>());
             if !t.notes.is_empty() {
                 v["notes"] = json!(t.notes);
@@ -2975,7 +2991,7 @@ impl WebManager {
             purpose: partnerit_secrets::redact(&s.purpose).text,
             origin: origin_of(&url).unwrap_or_default(),
             url: partnerit_secrets::redact(&origin_and_path(&url)).text,
-            title: partnerit_secrets::redact(&title).text,
+            title: partnerit_secrets::redact(&s.web.without_secrets(&title)).text,
             tabs: s.web.tabs().len(),
             state: if s.ended() { "ENDED" } else if s.paused() { "PAUSED" } else { "READY" },
             idle_secs: holder.as_ref().map(|h| h.idle_secs).unwrap_or(0),

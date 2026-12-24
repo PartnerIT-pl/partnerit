@@ -148,7 +148,7 @@ pub struct ElementInfo {
     pub secret: Option<SecretKind>,
     /// The user edited it while in control (its value stays out of snapshots).
     pub edited_by_user: bool,
-    /// The whole name when `name` leaves out what the user typed. Only for the gate's decision: never to be shown to an
+    /// The whole name when `name` leaves out what the user typed or a secret they gave. Only for the gate's decision: never to be shown to an
     /// agent or recorded.
     #[serde(skip)]
     pub(crate) judged: Option<String>,
@@ -169,7 +169,8 @@ pub struct Activation {
     /// The element of the reference, or the focused one; `None` when a key goes to a document only.
     pub element: Option<ElementInfo>,
     /// The control under the point of a click, the link around it, the field of a label; the default button of the form for
-    /// Enter, the active option of a list.
+    /// Enter, the active option of a list. Also an element without an interactive role under the point that shows what no other
+    /// name here says: it may have a click handler.
     pub also: Vec<ElementInfo>,
 }
 

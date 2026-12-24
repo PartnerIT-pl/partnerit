@@ -2,8 +2,11 @@
 //!
 //! While the person controls the page nothing of it is read. The state of every editable element (form controls,
 //! `contenteditable` elements, documents in design mode) is hashed in the page when the person takes control and again when
-//! they give it back; an element whose state changed, or that appeared with content, is marked as edited. A mark stays
-//! until its document is replaced. The same text is recognised later in three places where the browser or the page puts it
+//! they give it back; an element whose state changed, or that appeared with content, is marked as edited. A page that opens
+//! while the person has control is hashed too, as long as they have done nothing on it ([`WebSession::read_opened`]), so what
+//! the page itself prefilled is not taken for theirs; and the element they type into is followed
+//! ([`WebSession::follow_typing`]), so a next page that shows the text again is recognised. A mark stays until its document is
+//! replaced. The same text is recognised later in three places where the browser or the page puts it
 //! into other elements or brings it back: a control with the same name and value of the same origin (a page that renders its
 //! form again), a page of the history the person was on (the browser restores what was entered, also what this library
 //! never saw), and a page restored whole from the back-forward cache.
@@ -17,14 +20,16 @@
 use crate::dom::{self, FrameKind};
 use crate::error::{Result, SecretKind, WebError};
 use crate::events::*;
-use crate::page::value_hash;
 use crate::session::{NodeKey, State, WebSession};
-use crate::snapshot::{RefTarget, Withheld};
+use crate::snapshot::{RefTarget, Withheld, MAX_TEXT, WITHHELD};
 use base64::Engine;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -53,6 +58,57 @@ pub(crate) struct Control {
     baseline: HashMap<NodeKey, FieldHash>,
     /// The edits of the control before this one were never marked, so there is no baseline.
     due: bool,
+    /// The person's inputs that can change a field, counted, and the last one's id among the input the browser has not
+    /// answered ([`crate::cdp::Connection::unanswered_input`]).
+    inputs: u64,
+    last: Option<u64>,
+    /// The last one can make the page load another one by itself.
+    leaving: bool,
+    /// The count up to which `latest` has what the person typed.
+    kept: u64,
+    /// The focus may have moved on before `latest` had what was typed in the element before.
+    missed: bool,
+    /// The state of the elements the person typed into, and whether each is a secret field
+    /// ([`WebSession::follow_typing`]).
+    latest: HashMap<NodeKey, (FieldHash, bool)>,
+    following: bool,
+    /// The count when the tab's document was opened during this control. `None`: it was there before, or an input may have
+    /// reached it already.
+    opened: Option<u64>,
+}
+
+impl Control {
+    /// An input that can change a field. True when [`WebSession::follow_typing`] is to be started.
+    pub(crate) fn note_input(&mut self, id: Option<u64>, leaving: bool, moves_focus: bool) -> bool {
+        self.missed |= moves_focus && self.kept < self.inputs;
+        self.inputs += 1;
+        self.last = id.or(self.last);
+        self.leaving = leaving;
+        !std::mem::replace(&mut self.following, true)
+    }
+
+    /// The tab has a new document. An input the browser has not answered yet may be on its way into it.
+    pub(crate) fn document_opened(&mut self, unanswered: &HashSet<u64>) {
+        let answered = self.last.is_none_or(|id| !unanswered.contains(&id));
+        // Of the input that made the page leave nothing is known, but it typed nothing.
+        let known = self.kept + u64::from(self.leaving) >= self.inputs;
+        let missed = std::mem::take(&mut self.missed);
+        self.opened = (answered && !self.due && known && !missed).then_some(self.inputs);
+    }
+
+    /// Nothing the person did can be in the document.
+    fn untouched(&self) -> bool {
+        !self.due && self.opened == Some(self.inputs)
+    }
+
+    /// Whether the content of an element is the person's: it is not the one of the baseline.
+    fn edited(&self, k: &NodeKey, hash: &str, empty: bool) -> bool {
+        match self.baseline.get(k) {
+            Some(FieldHash::Read { hash: before, .. }) => before != hash,
+            Some(FieldHash::Unreadable) => true,
+            None => !empty,
+        }
+    }
 }
 
 /// What a session keeps about the person's input. No text: hashes only.
@@ -74,6 +130,11 @@ const MAX_VISITED: usize = 2000;
 const MAX_TYPED: usize = 20_000;
 /// The calls to the browser in flight at once when many elements are read.
 const AT_ONCE: usize = 64;
+/// When a page that opened while the person has control is read, after its load: again later, for a page that fills its form
+/// by script.
+const OPENED_READS: [Duration; 6] = [Duration::ZERO, Duration::from_millis(250), Duration::from_millis(250), Duration::from_millis(500), Duration::from_secs(1), Duration::from_secs(2)];
+/// How long one reading of the element the person types into may take.
+const TYPING_READ: Duration = Duration::from_secs(3);
 /// How long the person's last input may take to reach the page.
 const INPUT_ARRIVES: Duration = Duration::from_secs(2);
 /// How often a reading starts again when the page's document is replaced meanwhile.
@@ -138,8 +199,19 @@ async fn all<T>(mut futures: impl Iterator<Item = impl Future<Output = T>>) -> V
     }
 }
 
+/// A group of script objects for one reading: readings run beside each other, and a release takes the objects of its group.
+fn own_group() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("partnerit-hash-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 fn is_gone(e: &WebError) -> bool {
     matches!(e, WebError::Protocol(_, m) if dom::is_gone_message(m)) || matches!(e, WebError::TargetGone(_) | WebError::StaleReference(_))
+}
+
+/// The password and one-time-code fields read, by (session, backend).
+fn secret_nodes(read: &[SessionFields]) -> HashSet<(&str, i64)> {
+    read.iter().flat_map(|r| r.fields.secrets().map(|(c, _)| (r.session.as_str(), c.backend))).collect()
 }
 
 fn replaced() -> WebError {
@@ -150,6 +222,41 @@ impl State {
     /// Whether the documents of these sessions are still the ones that were read.
     pub(crate) fn unchanged(&self, read: &[SessionFields]) -> bool {
         read.iter().all(|f| self.sessions.get(&f.session).is_none_or(|t| t.navigations == f.navigations))
+    }
+
+    /// The documents of a tab, as the count of navigations of each of its sessions.
+    fn documents(&self, tab: &str) -> Vec<(String, u64)> {
+        let mut v: Vec<_> = self.sessions.iter().filter(|(_, t)| t.tab == tab).map(|(s, t)| (s.clone(), t.navigations)).collect();
+        v.sort();
+        v
+    }
+
+    /// A document of the tab is replaced while the person may have control: what they typed is remembered.
+    pub(crate) fn document_left(&mut self, tab: &str) {
+        let Some(mut c) = self.tabs.get_mut(tab).and_then(|t| t.control.take()) else { return };
+        let latest = std::mem::take(&mut c.latest);
+        self.remember_latest(&c, latest);
+        if let Some(t) = self.tabs.get_mut(tab) {
+            t.control = Some(c);
+        }
+    }
+
+    fn remember_latest(&mut self, c: &Control, latest: impl IntoIterator<Item = (NodeKey, (FieldHash, bool))>) {
+        for (k, (s, secret)) in latest {
+            if let FieldHash::Read { hash, empty: false, id, length, .. } = s {
+                if c.edited(&k, &hash, false) {
+                    self.remember(&k, &id, &hash, length, secret);
+                }
+            }
+        }
+    }
+
+    /// Keeps what tells an edited element's content later. No text: hashes only.
+    fn remember(&mut self, k: &NodeKey, id: &str, hash: &str, length: usize, secret: bool) {
+        self.person.remember(id);
+        if secret || self.secret_sticky.contains(k) {
+            self.secret_values.insert(hash.to_owned(), length);
+        }
     }
 
     /// The elements of a tab whose content is withheld: edited by the person, or a secret field.
@@ -243,8 +350,8 @@ impl WebSession {
 
     /// The state of the editable elements, by element. One that is gone meanwhile is left out.
     async fn hashes(&self, tab: &str, read: &[SessionFields]) -> Result<HashMap<NodeKey, FieldHash>> {
-        let f = dom::field_hash_function();
         let mut out = HashMap::new();
+        let group = own_group();
         for r in read {
             let restored = {
                 let st = self.inner.st();
@@ -252,19 +359,9 @@ impl WebSession {
                 let was_there = st.tabs.get(tab).is_some_and(|t| st.person.was_at(&t.url));
                 json!({"cache": from_cache, "visited": was_there})
             };
-            let one = |backend: i64| {
-                let (c, f, restored) = (self.inner.conn.clone(), &f, restored.clone());
-                async move {
-                    let node = c.call("DOM.resolveNode", json!({"backendNodeId": backend, "objectGroup": "partnerit-hash"}), Some(&r.session)).await?;
-                    let Some(object) = node["object"]["objectId"].as_str() else { return Ok(Some(FieldHash::Unreadable)) };
-                    let call = json!({"objectId": object, "functionDeclaration": f, "arguments": [{"value": restored}], "returnByValue": true});
-                    let v = c.call("Runtime.callFunctionOn", call, Some(&r.session)).await?;
-                    Ok(field_hash(&v))
-                }
-            };
             let nodes: Vec<i64> = r.fields.backends().collect();
-            let states = all(nodes.iter().map(|b| one(*b))).await;
-            self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit-hash"}), Some(&r.session));
+            let states = all(nodes.iter().map(|b| self.hash_of(&r.session, *b, &restored, &group))).await;
+            self.release_group(&r.session, &group);
             for (b, s) in nodes.into_iter().zip(states) {
                 match s {
                     Ok(Some(h)) => {
@@ -300,29 +397,26 @@ impl WebSession {
         if !st.unchanged(read) {
             return Err(replaced());
         }
-        let ended = st.tabs.get_mut(tab).and_then(|t| t.control.take());
-        let secret: HashSet<(&str, i64)> = read.iter().flat_map(|r| r.fields.secrets().map(|(c, _)| (r.session.as_str(), c.backend))).collect();
+        let mut ended = st.tabs.get_mut(tab).and_then(|t| t.control.take());
+        // What they typed in a frame that is gone.
+        let gone: Vec<_> = ended.as_mut().map(|c| std::mem::take(&mut c.latest)).into_iter().flatten().filter(|(k, _)| !states.contains_key(k)).collect();
+        if let Some(c) = &ended {
+            st.remember_latest(c, gone);
+        }
+        let secret = secret_nodes(read);
         let mut marked = Vec::new();
         for (k, s) in states {
             let typed = match &s {
                 FieldHash::Unreadable => true,
                 FieldHash::Read { hash, empty, id, restored, .. } => {
-                    let edited = ended.as_ref().is_some_and(|c| match c.baseline.get(&k) {
-                        Some(FieldHash::Read { hash: before, .. }) => before != hash,
-                        Some(FieldHash::Unreadable) => true,
-                        None => !*empty,
-                    });
-                    edited || *restored || st.person.typed.contains(id)
+                    ended.as_ref().is_some_and(|c| c.edited(&k, hash, *empty)) || *restored || st.person.typed.contains(id)
                 }
             };
             if !typed {
                 continue;
             }
             if let FieldHash::Read { hash, empty: false, id, length, .. } = &s {
-                st.person.remember(id);
-                if secret.contains(&(k.0.as_str(), k.2)) || st.secret_sticky.contains(&k) {
-                    st.secret_values.insert(hash.clone(), *length);
-                }
+                st.remember(&k, id, hash, *length, secret.contains(&(k.0.as_str(), k.2)));
             }
             if st.edited.insert(k.clone()) || ended.is_some() {
                 marked.push(k);
@@ -346,7 +440,7 @@ impl WebSession {
             st.person.turns += 1;
             for t in st.tabs.values_mut() {
                 st.person.at(&t.url);
-                t.control = Some(Control { baseline: HashMap::new(), due: t.control.as_ref().is_some_and(|c| c.due || !again) });
+                t.control = Some(Control { due: t.control.as_ref().is_some_and(|c| c.due || !again), ..Control::default() });
             }
             st.tabs.keys().cloned().collect()
         };
@@ -366,10 +460,109 @@ impl WebSession {
         n
     }
 
+    /// Takes the state of a page that opened while the person has control as the one the person found, when nothing they did
+    /// can be in it. Otherwise everything with content on it that was not read before counts as edited.
+    pub async fn read_opened(&self, tab: &str) {
+        let untouched = |st: &State| st.person.in_control && st.tabs.get(tab).and_then(|t| t.control.as_ref()).is_some_and(Control::untouched);
+        let turn = {
+            let st = self.inner.st();
+            if !untouched(&st) {
+                return;
+            }
+            st.person.turns
+        };
+        let r = async {
+            self.refuse_if_dialog(tab)?;
+            let read = self.tab_fields(tab).await?;
+            let states = self.hashes(tab, &read).await?;
+            Ok::<_, WebError>((read, states))
+        };
+        let Ok((read, states)) = r.await else { return };
+        let mut st = self.inner.st();
+        if untouched(&st) && st.person.turns == turn && st.unchanged(&read) {
+            if let Some(c) = st.tabs.get_mut(tab).and_then(|t| t.control.as_mut()) {
+                c.baseline.extend(states);
+            }
+        }
+    }
+
+    /// Reads a page that has just loaded while the person has control ([`WebSession::read_opened`]).
+    pub(crate) fn opened_in_control(&self, tab: String) {
+        if !self.inner.st().person.in_control {
+            return;
+        }
+        let inner = std::sync::Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            for delay in OPENED_READS {
+                tokio::time::sleep(delay).await;
+                let Some(inner) = inner.upgrade() else { return };
+                WebSession { inner }.read_opened(&tab).await;
+            }
+        });
+    }
+
+    /// Keeps the state of the element the person types into up to date, for the moment its page goes ([`State::document_left`]):
+    /// the next page may show the text again (a search field, a form with an error), and a password stays theirs. It cannot be
+    /// read then: the browser answers no question about a page whose next one was requested (measured with Chromium 159).
+    /// Runs until it has read the state after the last input.
+    pub(crate) fn follow_typing(&self, tab: String) {
+        let ws = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let (inputs, documents) = {
+                    let st = ws.inner.st();
+                    let Some(c) = st.tabs.get(&tab).and_then(|t| t.control.as_ref()) else { return };
+                    (c.inputs, st.documents(&tab))
+                };
+                let r = tokio::time::timeout(TYPING_READ, ws.focused_state(&tab)).await;
+                let mut st = ws.inner.st();
+                let same = st.documents(&tab) == documents;
+                let Some(c) = st.tabs.get_mut(&tab).and_then(|t| t.control.as_mut()) else { return };
+                if let (Ok(Ok(state)), true) = (r, same) {
+                    if let Some((k, state)) = state {
+                        c.latest.insert(k, state);
+                    }
+                    c.kept = inputs;
+                }
+                if c.inputs == inputs {
+                    c.following = false;
+                    return;
+                }
+            }
+        });
+    }
+
+    /// The state of the focused element and whether it is a secret field; `None` when no element has the focus, or it is not
+    /// editable.
+    async fn focused_state(&self, tab: &str) -> Result<Option<(NodeKey, (FieldHash, bool))>> {
+        self.input_arrived(tab).await?;
+        let group = own_group();
+        let Some((session, backend)) = self.focused_node_in(tab, &group).await? else { return Ok(None) };
+        let epoch = self.inner.st().sessions.get(&session).map(|t| t.epoch).ok_or_else(replaced)?;
+        let node = self.inner.conn.call("DOM.describeNode", json!({"backendNodeId": backend}), Some(&session)).await?;
+        let secret = dom::secret_kind(&dom::tag_of(&node["node"]), &dom::attrs_of(&node["node"])).is_some();
+        let state = self.hash_of(&session, backend, &json!({"cache": false, "visited": false}), &group).await;
+        self.release_group(&session, &group);
+        Ok(state?.map(|s| ((session, epoch, backend), (s, secret))))
+    }
+
+    /// The state of one element ([`dom::field_hash_function`]).
+    async fn hash_of(&self, session: &str, backend: i64, at: &Value, group: &str) -> Result<Option<FieldHash>> {
+        let c = &self.inner.conn;
+        let node = c.call("DOM.resolveNode", json!({"backendNodeId": backend, "objectGroup": group}), Some(session)).await?;
+        let Some(object) = node["object"]["objectId"].as_str() else { return Ok(Some(FieldHash::Unreadable)) };
+        let call = json!({"objectId": object, "functionDeclaration": dom::field_hash_function(), "arguments": [{"value": at}], "returnByValue": true});
+        Ok(field_hash(&c.call("Runtime.callFunctionOn", call, Some(session)).await?))
+    }
+
     /// The person gives control back: the elements they edited are marked, and their content stays out of names, snapshots
     /// and pictures. Returns them. Input of the person must not be sent any more. A tab whose edits cannot be marked now (a
     /// dialog is open on it) is not readable until they are.
     pub async fn end_user_control(&self) -> Vec<ElementInfo> {
+        let open: Vec<String> = self.inner.st().tabs.keys().cloned().collect();
+        for tab in open {
+            self.read_opened(&tab).await;
+        }
         let tabs: Vec<String> = {
             let mut st = self.inner.st();
             st.person.in_control = false;
@@ -435,13 +628,16 @@ impl WebSession {
         if name.is_empty() || !Withheld::made_of_content(n) {
             return Ok(name.to_owned());
         }
-        let keys: Vec<i64> = self.inner.st().withheld_nodes(&rt.tab).into_iter().filter(|k| k.0 == rt.session).map(|k| k.2).collect();
+        let (keys, longest): (Vec<i64>, usize) = {
+            let st = self.inner.st();
+            (st.withheld_nodes(&rt.tab).into_iter().filter(|k| k.0 == rt.session).map(|k| k.2).collect(), st.secret_values.values().copied().max().unwrap_or(0))
+        };
         let nodes = all(keys.into_iter().map(|b| {
             let p = json!({"backendNodeId": b, "fetchRelatives": true});
             async move { (b, self.inner.conn.call("Accessibility.getPartialAXTree", p, Some(&rt.session)).await) }
         }))
         .await;
-        let mut w = Withheld::default();
+        let mut w = Withheld::new(longest);
         for (b, r) in nodes {
             match r {
                 Ok(ax) => w.add_partial(b, &ax),
@@ -450,6 +646,17 @@ impl WebSession {
             }
         }
         Ok(w.name(n))
+    }
+
+    /// The secrets the person gave in this session.
+    pub(crate) fn secrets(&self) -> Secrets {
+        Secrets::of(&self.inner.st().secret_values)
+    }
+
+    /// A text of the page (a title, a dialog's message, an option) without the secrets the person gave, for a result or a
+    /// record. Once there are any it is also cut at the length a snapshot shows.
+    pub fn without_secrets(&self, text: &str) -> String {
+        self.secrets().cleaned(text).map_or_else(|| text.to_owned(), |c| c.0)
     }
 
     // ----------------------------------------------------------------------------------------------------------------
@@ -527,11 +734,10 @@ impl WebSession {
         Err(replaced())
     }
 
-    /// The documents of a tab, as the count of navigations of each of its sessions.
+    /// The documents of a tab ([`State::documents`]).
     fn documents(&self, tab: &str) -> Result<Vec<(String, u64)>> {
-        let sessions = self.tab_sessions(tab)?;
-        let st = self.inner.st();
-        Ok(sessions.into_iter().filter_map(|s| st.sessions.get(&s).map(|t| t.navigations).map(|n| (s, n))).collect())
+        self.tab_session(tab)?;
+        Ok(self.inner.st().documents(tab))
     }
 
     /// Reads a page while its documents stay the same: again when one was replaced meanwhile, at most [`READINGS`] times.
@@ -565,26 +771,86 @@ fn field_hash(answer: &Value) -> Option<FieldHash> {
     Some(read().unwrap_or(FieldHash::Unreadable))
 }
 
-/// The text without the secrets the person gave, by their hashes and lengths; `None` when none is in it. A secret of less
-/// than four characters is looked for only as a whole word: it would be found in ordinary text.
-pub(crate) fn without_secrets(secrets: &HashMap<String, usize>, text: &str) -> Option<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut hidden = vec![false; chars.len()];
-    let lengths: HashSet<usize> = secrets.values().copied().filter(|n| *n > 0 && *n <= chars.len()).collect();
-    let mut found = false;
-    for n in lengths {
-        let edge = |i: usize| i == 0 || i >= chars.len() || !chars[i - 1].is_alphanumeric() || !chars[i].is_alphanumeric();
-        for i in 0..=chars.len() - n {
-            if n < 4 && !(edge(i) && edge(i + n)) {
-                continue;
-            }
-            if secrets.get(&value_hash(&chars[i..i + n].iter().collect::<String>())) == Some(&n) {
-                hidden[i..i + n].fill(true);
-                found = true;
+/// The SHA-256 blocks spent on looking for secrets in one page (well under a second of work); a text that needs more is
+/// withheld as a whole.
+const MAX_BLOCKS: usize = 4_000_000;
+
+/// The secrets the person gave, as a copy that is searched for without holding the session's state.
+pub(crate) struct Secrets {
+    /// The digests by the length of the secret in characters.
+    by_length: HashMap<usize, HashSet<[u8; 32]>>,
+    longest: usize,
+    left: Cell<usize>,
+}
+
+impl Secrets {
+    pub(crate) fn of(values: &HashMap<String, usize>) -> Secrets {
+        let mut by_length: HashMap<usize, HashSet<[u8; 32]>> = HashMap::new();
+        for (hash, n) in values.iter().filter(|(_, n)| **n > 0) {
+            let mut digest = [0u8; 32];
+            if (0..32).all(|i| hash.get(2 * i..2 * i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).map(|b| digest[i] = b).is_some()) {
+                by_length.entry(*n).or_default().insert(digest);
             }
         }
+        Secrets { longest: by_length.keys().copied().max().unwrap_or(0), by_length, left: Cell::new(MAX_BLOCKS) }
     }
-    found.then(|| crate::snapshot::withhold(&chars, &hidden))
+
+    /// The length of the longest one, in characters.
+    pub(crate) fn longest(&self) -> usize {
+        self.longest
+    }
+
+    /// Whether a text is one of them.
+    pub(crate) fn is(&self, text: &str) -> bool {
+        !self.by_length.is_empty() && self.by_length.get(&text.chars().count()).is_some_and(|d| d.contains(&digest(text)))
+    }
+
+    /// The part of a text that is shown ([`MAX_TEXT`] characters) without the secrets, and whether one was in it. `None` when
+    /// the text can be shown as it is. A secret of less than four characters is looked for only as a whole word: it would be
+    /// found in ordinary text.
+    pub(crate) fn cleaned(&self, text: &str) -> Option<(String, bool)> {
+        if self.by_length.is_empty() {
+            return None;
+        }
+        // A secret that begins in the shown part is looked at whole.
+        let chars: Vec<char> = text.chars().take(MAX_TEXT + self.longest).collect();
+        let shown = chars.len().min(MAX_TEXT);
+        let part: String = chars.iter().collect();
+        let mut at: Vec<usize> = part.char_indices().map(|(i, _)| i).collect();
+        at.push(part.len());
+        let edge = |i: usize| i == 0 || i >= chars.len() || !chars[i - 1].is_alphanumeric() || !chars[i].is_alphanumeric();
+        let mut hidden = vec![false; chars.len()];
+        let mut found = false;
+        for (&n, digests) in self.by_length.iter().filter(|(n, _)| **n <= chars.len()) {
+            for i in (0..=chars.len() - n).take(shown) {
+                if n < 4 && !(edge(i) && edge(i + n)) {
+                    continue;
+                }
+                let window = &part[at[i]..at[i + n]];
+                // (The padding takes nine bytes.)
+                let Some(left) = self.left.get().checked_sub((window.len() + 9).div_ceil(64)) else {
+                    return Some((WITHHELD.into(), true));
+                };
+                self.left.set(left);
+                if digests.contains(&digest(window)) {
+                    hidden[i..i + n].fill(true);
+                    found = true;
+                }
+            }
+        }
+        let cut = chars.len() > shown;
+        (found || cut).then(|| {
+            let mut t = crate::snapshot::withhold(&chars[..shown], &hidden[..shown]);
+            if cut {
+                t.push('…');
+            }
+            (t, found)
+        })
+    }
+}
+
+fn digest(text: &str) -> [u8; 32] {
+    Sha256::digest(text.as_bytes()).into()
 }
 
 /// Decodes a picture of the browser.
@@ -594,7 +860,7 @@ pub(crate) fn picture(v: &Value) -> Result<Vec<u8>> {
 
 /// The hash and the length of a secret the person gave.
 pub(crate) fn secret_mark(secret: &str) -> (String, usize) {
-    (value_hash(secret), secret.chars().count())
+    (digest(secret).iter().map(|b| format!("{b:02x}")).collect(), secret.chars().count())
 }
 
 #[cfg(test)]
@@ -610,12 +876,66 @@ mod tests {
         assert!(matches!(field_hash(&json!({"result": {"value": {"h": h, "empty": true, "id": "", "restored": false, "length": 0}}})), Some(FieldHash::Read { empty: true, .. })));
     }
 
+    fn secrets(of: &[&str]) -> Secrets {
+        Secrets::of(&of.iter().map(|s| secret_mark(s)).collect())
+    }
+
     #[test]
     fn an_entered_secret_is_found_in_text() {
-        let s: HashMap<String, usize> = ["FAKE-pass 1", "42"].into_iter().map(secret_mark).collect();
-        assert_eq!(without_secrets(&s, "Your password is FAKE-pass 1.").as_deref(), Some("Your password is [withheld]."));
-        assert_eq!(without_secrets(&s, "code 42").as_deref(), Some("code [withheld]"));
-        assert_eq!(without_secrets(&s, "port 4242 of FAKE-pass 2"), None);
+        let s = secrets(&["FAKE-pass 1", "42", "zażółć"]);
+        let clean = |t: &str| s.cleaned(t).map(|c| c.0);
+        assert_eq!(clean("Your password is FAKE-pass 1.").as_deref(), Some("Your password is [withheld]."));
+        assert_eq!(clean("code 42").as_deref(), Some("code [withheld]"));
+        assert_eq!(clean("„zażółć”").as_deref(), Some("„[withheld]”"));
+        assert_eq!(clean("port 4242 of FAKE-pass 2"), None);
+        assert!(s.is("FAKE-pass 1") && !s.is("FAKE-pass 2") && !s.is("FAKE-pass 1 "));
+        assert_eq!(secrets(&[]).cleaned(&"x".repeat(5000)), None);
+    }
+
+    /// Only the shown part of a long text is searched, with what a secret at its end needs; past the limit of the work a text
+    /// is withheld.
+    #[test]
+    fn looking_for_secrets_is_bounded() {
+        let s = secrets(&["FAKE-pass 1"]);
+        let (t, found) = s.cleaned(&"x".repeat(20_000_000)).unwrap();
+        assert!(!found && t.chars().count() == MAX_TEXT + 1 && MAX_BLOCKS - s.left.get() <= MAX_TEXT + 1);
+        // A secret across the end of the shown part, and one after it.
+        let (t, found) = s.cleaned(&format!("{}FAKE-pass 1 and more", "x".repeat(MAX_TEXT - 4))).unwrap();
+        assert!(found && t.ends_with("x[withheld]…"), "{}", &t[MAX_TEXT - 10..]);
+        assert!(!s.cleaned(&format!("{}FAKE-pass 1", "x".repeat(MAX_TEXT))).unwrap().1);
+        let many = secrets(&["FAKE-pass 1"]);
+        let texts = (0..).take_while(|_| many.cleaned(&"x".repeat(MAX_TEXT)).is_none()).count();
+        assert_eq!(texts, MAX_BLOCKS / (MAX_TEXT - 10));
+        assert_eq!(many.cleaned("Refresh the list"), Some((WITHHELD.into(), true)));
+    }
+
+    /// The person's input decides whether what a new page holds can be theirs.
+    #[test]
+    fn a_page_is_the_pages_own_until_the_person_does_something() {
+        let (none, waiting) = (HashSet::new(), HashSet::from([7, 9]));
+        let mut c = Control::default();
+        c.document_opened(&waiting);
+        assert!(c.untouched(), "only the pointer moved");
+        assert!(c.note_input(Some(7), false, false) && !c.note_input(Some(7), false, false));
+        assert!(!c.untouched());
+        c.document_opened(&none);
+        assert!(!c.untouched(), "the edits of the page before are not known");
+        c.kept = 1;
+        c.leaving = true;
+        c.document_opened(&none);
+        assert!(c.untouched(), "all but the Enter that left it");
+        c.leaving = false;
+        c.note_input(Some(9), false, true);
+        c.kept = c.inputs;
+        c.document_opened(&none);
+        assert!(!c.untouched(), "the focus moved on before the text was read");
+        c.kept = c.inputs;
+        c.document_opened(&waiting);
+        assert!(!c.untouched(), "an input is on its way");
+        c.document_opened(&none);
+        assert!(c.untouched());
+        c.due = true;
+        assert!(!c.untouched());
     }
 
     #[test]

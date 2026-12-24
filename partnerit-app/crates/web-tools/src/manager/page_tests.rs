@@ -277,6 +277,40 @@ async fn a_click_is_judged_by_what_it_hits() {
     fx.m.end_all("test finished").await;
 }
 
+const PLAIN: Pages = &[("/", "<!doctype html><title>Plain</title><style>.p{width:200px;height:40px;margin:4px}.p>*,.p>*>*{display:block;width:200px;height:40px}</style>\
+    <div class=p role=group aria-label=web01><span id=span onclick=\"log('ran')\">Delete</span></div>\
+    <div class=p role=group aria-label=web02><div id=outer onclick=\"log('ran')\" title='Remove host'><i>x</i></div></div>\
+    <div class=p role=group aria-label=web03><span id=calm onclick=\"log('ran')\">Refresh</span></div>\
+    <div class=p role=group aria-label=web04 id=box><b style='display:none'>Delete</b></div>\
+    <button class=p id=go><span>Go on</span></button>\
+    <div class=p role=textbox contenteditable aria-label=Notes id=notes><p>delete the old notes</p></div>{log}")];
+
+/// A control drawn without a role (a `span` with a click handler, or one of a framework further up) is judged by what it
+/// shows, and the approval, the result and the record name it. Text that is not shown, that the element's own name says, or
+/// that is being edited adds nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_click_on_a_control_without_a_role_is_judged_by_its_text() {
+    let Some(fx) = fx(PLAIN, "/").await else { return };
+    for (target, hits) in [("group \"web01\"", "span \"Delete\""), ("group \"web02\"", "div \"x Remove host\"")] {
+        let r = fx.reference(target).await;
+        let shown = fx.held(fx.m.click(&fx.who, None, &r, None).await);
+        assert!(shown.contains("acts on") && shown.contains(hits), "{target}: {shown}");
+    }
+    assert_eq!(fx.logged().await, "", "nothing reached the page");
+    let r = fx.reference("group \"web03\"").await;
+    let v = fx.m.click(&fx.who, None, &r, None).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+    assert_eq!(v["activates"][0]["name"], "Refresh", "{v}");
+    let rec = fx.audit().into_iter().rfind(|r| r["kind"] == "web_click").unwrap();
+    assert_eq!(rec["data"]["activates"][0]["name"], "Refresh", "{rec}");
+    for target in ["group \"web04\"", "button \"Go on\"", "textbox \"Notes\""] {
+        let r = fx.reference(target).await;
+        let v = fx.m.click(&fx.who, None, &r, None).await.unwrap_or_else(|f| panic!("{target}: {} {}", f.kind, f.message));
+        assert!(v.get("activates").is_none(), "{target}: {v}");
+    }
+    assert_eq!(fx.logged().await, "click:calm ran click:box click:go click:notes");
+    fx.m.end_all("test finished").await;
+}
+
 /// An XHTML document names its elements in lower case: its fields and buttons are the same ones.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_xhtml_page_is_judged_like_an_html_one() {
@@ -401,9 +435,13 @@ async fn a_command_typed_in_pieces_is_judged_as_a_whole() {
     ok(fx.m.type_text(&fx.who, None, &t, "rm", false, None).await);
     let shown = fx.held(fx.m.type_text(&fx.who, None, &t, " -rf /srv/data", false, None).await);
     assert!(shown.contains(" after \"rm\"") && shown.contains("-rf /srv/data"), "{shown}");
-    // Another field, and a line begun after Enter, are judged alone.
+    // Another field is judged alone, and a call to it does not make the gate forget the line.
     let other = fx.reference("textbox \"Other\"").await;
     ok(fx.m.type_text(&fx.who, None, &other, " -rf /srv/data", false, None).await);
+    let shown = fx.held(fx.m.type_text(&fx.who, None, &t, " -rf /srv/data", false, None).await);
+    assert!(shown.contains(" after \"rm\""), "{shown}");
+    // So is a line begun after Enter.
+    ok(fx.m.key(&fx.who, None, "Enter", Some(&t), None).await);
     let t = fx.reference("textbox \"Terminal\"").await;
     ok(fx.m.type_text(&fx.who, None, &t, "rm", false, None).await);
     ok(fx.m.key(&fx.who, None, "Enter", Some(&t), None).await);

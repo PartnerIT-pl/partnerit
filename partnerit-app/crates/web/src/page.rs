@@ -8,19 +8,13 @@ use crate::events::*;
 use crate::input::{key_events, KeyPress};
 use crate::session::{NodeKey, WebSession};
 use crate::snapshot::{render, FieldMark, Hidden, RefTarget, Tree};
-use crate::typed::{picture, secret_mark, without_secrets};
+use crate::typed::{picture, secret_mark, Secrets};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// How long an input call may wait for the page.
 const INPUT_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// The hash of a field's value as [`dom::field_hash_function`] computes it in the page.
-pub(crate) fn value_hash(value: &str) -> String {
-    Sha256::digest(value.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
 
 impl WebSession {
     /// Where a reference points, if it is still usable.
@@ -156,14 +150,13 @@ impl WebSession {
             secret = Some(SecretKind::Password);
         }
         let edited = self.inner.st().edited.contains(&key);
-        let mut name = n["name"]["value"].as_str().unwrap_or_default().to_owned();
-        if name.is_empty() && !edited && secret.is_none() && n["ignored"].as_bool() == Some(true) {
+        let mut whole = n["name"]["value"].as_str().unwrap_or_default().to_owned();
+        let mut shown = self.name_without_typed(&rt, &n).await?;
+        if whole.is_empty() && !edited && secret.is_none() && n["ignored"].as_bool() == Some(true) {
             // An element hidden from the tree (`aria-hidden`) still gets a click.
-            name = self.shown_name(reference, &rt).await?;
+            (whole, shown) = self.shown_text(reference, &rt, false).await?;
         }
-        let shown = self.name_without_typed(&rt, &n).await?;
-        // (The name of an ignored element is the text a person reads on it, without fields.)
-        let judged = (!shown.is_empty() && shown != name).then(|| std::mem::replace(&mut name, shown));
+        let (name, judged) = self.name_and_judged(whole, shown);
         Ok(ElementInfo {
             reference: reference.to_owned(),
             tab: rt.tab.clone(),
@@ -174,6 +167,14 @@ impl WebSession {
             edited_by_user: edited,
             judged,
         })
+    }
+
+    /// The name to show for an element and the one to judge when it is another: `shown` leaves out what the person typed into
+    /// editable elements; the secrets they gave are taken out here.
+    pub(crate) fn name_and_judged(&self, whole: String, shown: String) -> (String, Option<String>) {
+        let name = self.without_secrets(&shown);
+        let judged = (name != whole).then_some(whole);
+        (name, judged)
     }
 
     /// The password and one-time-code fields of a tab: its document, its frames (also cross-origin ones, which are
@@ -265,56 +266,62 @@ impl WebSession {
         }
         let secret_map: HashMap<(String, i64), SecretKind> = secrets.iter().map(|(s, _, c, kind, _)| ((s.clone(), c.backend), *kind)).collect();
         let info = c.call("Target.getTargetInfo", json!({"targetId": tab}), None).await?;
-        let mut st = self.inner.st();
-        let st = &mut *st;
-        // The marks belong to the documents of the fields read; the tree must be of the same ones.
-        if !st.unchanged(&read) {
-            return Err(WebError::Changed("the page's document was replaced while it was read".into()));
-        }
-        let epochs: HashMap<String, u64> = st.sessions.iter().map(|(k, v)| (k.clone(), v.epoch)).collect();
-        let sticky = &st.secret_sticky;
-        let edited = &st.edited;
-        let mut edited_count = 0;
-        // A field that shows the value of a secret field: the page replaced the password field by a plain one.
-        let mut copies: HashSet<(&str, i64)> = HashSet::new();
-        if !st.secret_values.is_empty() {
+        // The state is copied and let go: the text of a large page takes a while to make, and events and the person's input wait
+        // for the state.
+        let gone = || WebError::Changed("the page's document was replaced while it was read".into());
+        let (epochs, marked, edited_fields, secrets_given) = {
+            let mut st = self.inner.st();
+            // The marks belong to the documents of the fields read; the tree must be of the same ones.
+            if !st.unchanged(&read) {
+                return Err(gone());
+            }
+            st.refs.make_room();
+            let epochs: HashMap<String, u64> = sessions.iter().filter_map(|s| Some((s.clone(), st.sessions.get(s)?.epoch))).collect();
+            let here = |k: &&NodeKey| epochs.get(&k.0) == Some(&k.1);
+            let mut marked: HashMap<(String, i64), FieldMark> = st.edited.iter().filter(here).map(|k| ((k.0.clone(), k.2), FieldMark::EditedByUser)).collect();
+            let edited_fields = marked.len();
+            marked.extend(st.secret_sticky.iter().filter(here).map(|k| ((k.0.clone(), k.2), FieldMark::Secret(SecretKind::Password))));
+            (epochs, marked, edited_fields, Secrets::of(&st.secret_values))
+        };
+        let title = info["targetInfo"]["title"].as_str().unwrap_or_default().to_owned();
+        let (inner, tab_id) = (self.inner.clone(), tab.to_owned());
+        let work = move || {
+            let mut marked = marked;
+            marked.extend(secret_map.iter().map(|(k, kind)| (k.clone(), FieldMark::Secret(*kind))));
+            // A field that shows the value of a secret field: the page replaced the password field by a plain one.
+            let mut copies: Vec<(String, i64)> = Vec::new();
             for t in &trees {
                 for n in &t.nodes {
                     if let (Some(b), Some(v)) = (n["backendDOMNodeId"].as_i64(), n["value"]["value"].as_str()) {
-                        if st.secret_values.contains_key(&value_hash(v)) {
-                            copies.insert((t.session.as_str(), b));
+                        if secrets_given.is(v) {
+                            copies.push((t.session.clone(), b));
                         }
                     }
                 }
             }
-        }
-        let mark = |s: &str, b: i64| -> Option<FieldMark> {
-            if copies.contains(&(s, b)) {
-                return Some(FieldMark::Secret(secret_map.get(&(s.to_owned(), b)).copied().unwrap_or(SecretKind::Password)));
+            for k in &copies {
+                marked.insert(k.clone(), FieldMark::Secret(secret_map.get(k).copied().unwrap_or(SecretKind::Password)));
             }
-            if let Some(k) = secret_map.get(&(s.to_owned(), b)) {
-                return Some(FieldMark::Secret(*k));
-            }
-            let key = (s.to_owned(), epochs.get(s).copied().unwrap_or_default(), b);
-            if sticky.contains(&key) {
-                return Some(FieldMark::Secret(SecretKind::Password));
-            }
-            edited.contains(&key).then_some(FieldMark::EditedByUser)
+            let mark = |s: &str, b: i64| marked.get(&(s.to_owned(), b)).copied();
+            let scrub = |t: &str| secrets_given.cleaned(t);
+            let mut refer = |s: &str, epoch: u64, b: i64| inner.st().refs.reference(&tab_id, s, epoch, b);
+            let r = render(&trees, &mut refer, &Hidden { mark: &mark, scrub: &scrub, longest_secret: secrets_given.longest() });
+            let title = scrub(&title).map_or(title, |c| c.0);
+            let shows_secret = copies.into_iter().chain(r.scrubbed).map(|(s, b)| (epochs.get(&s).copied().unwrap_or_default(), s, b)).map(|(e, s, b)| (s, e, b)).collect();
+            (r.text, r.elements, title, shows_secret)
         };
-        let secret_values = &st.secret_values;
-        let scrub = |t: &str| if secret_values.is_empty() { None } else { without_secrets(secret_values, t) };
-        let r = render(&trees, tab, &mut st.refs, &Hidden { mark: &mark, scrub: &scrub });
-        let shows_secret = copies.iter().map(|(s, b)| (s.to_string(), *b)).chain(r.scrubbed).map(|(s, b)| (s.clone(), epochs.get(&s).copied().unwrap_or_default(), b)).collect();
-        let title = info["targetInfo"]["title"].as_str().unwrap_or_default();
-        edited_count += st.edited.iter().filter(|k| sessions.contains(&k.0) && epochs.get(&k.0) == Some(&k.1)).count();
+        let (text, elements, title, shows_secret) = tokio::task::spawn_blocking(work).await.map_err(|e| WebError::Protocol("snapshot".into(), e.to_string()))?;
+        if !self.inner.st().unchanged(&read) {
+            return Err(gone());
+        }
         Ok(Snapshot {
             tab: tab.to_owned(),
             url: info["targetInfo"]["url"].as_str().unwrap_or_default().to_owned(),
-            title: scrub(title).unwrap_or_else(|| title.to_owned()),
-            text: r.text,
-            elements: r.elements,
+            title,
+            text,
+            elements,
             secret_fields: secrets.len(),
-            edited_fields: edited_count,
+            edited_fields,
             shows_secret,
         })
     }
@@ -575,9 +582,19 @@ impl WebSession {
     /// The person's choice in the window's own list, while they have control. Nothing about the page is returned:
     /// [`WebSession::select_option`], the agent's way, is refused then.
     pub async fn choose_option(&self, reference: &str, index: usize) -> Result<()> {
-        self.refuse_if_dialog(&self.resolve(reference)?.tab)?;
-        let element = self.describe_field(reference).await?;
-        self.select(reference, &OptionChoice::Index(index), element).await.map(drop)
+        let tab = self.resolve(reference)?.tab;
+        self.refuse_if_dialog(&tab)?;
+        // Counted before, so that the page is not read as untouched meanwhile, and after, so that the choice is read.
+        let note = || self.inner.st().tabs.get_mut(&tab).and_then(|t| t.control.as_mut()).is_some_and(|c| c.note_input(None, false, false));
+        let start = note();
+        let r = match self.describe_field(reference).await {
+            Ok(element) => self.select(reference, &OptionChoice::Index(index), element).await.map(drop),
+            Err(e) => Err(e),
+        };
+        if note() || start {
+            self.follow_typing(tab.clone());
+        }
+        r
     }
 
     async fn select(&self, reference: &str, choice: &OptionChoice, element: ElementInfo) -> Result<ActionOutcome> {
@@ -592,7 +609,7 @@ impl WebSession {
             Some("not_select") => return Err(WebError::WrongElement(format!("a {} is not a select", element.tag))),
             Some("no_option") => return Err(WebError::NoSuchOption(wanted.as_str().map(str::to_owned).unwrap_or_else(|| wanted.to_string()))),
             Some("disabled_select") => return Err(WebError::WrongElement("the select is disabled".into())),
-            Some("disabled_option") => return Err(WebError::WrongElement(format!("the option {:?} is disabled", found["label"].as_str().unwrap_or_default()))),
+            Some("disabled_option") => return Err(WebError::WrongElement(format!("the option {:?} is disabled", self.without_secrets(found["label"].as_str().unwrap_or_default())))),
             Some(other) => return Err(WebError::Protocol("select".into(), other.to_owned())),
             None => {}
         }
@@ -628,8 +645,8 @@ impl WebSession {
         }
         let check = self.call_on(reference, &rt, dom::SELECT_CHECK_JS, vec![json!(index)]).await?;
         if check["ok"].as_bool() != Some(true) {
-            let label = found["label"].as_str().unwrap_or_default();
-            return Err(WebError::NotSelected(format!("{label:?} was chosen, the select shows {}", check["selected"])));
+            let label = self.without_secrets(found["label"].as_str().unwrap_or_default());
+            return Err(WebError::NotSelected(format!("{label:?} was chosen, the select shows {}", self.without_secrets(&check["selected"].to_string()))));
         }
         Ok(ActionOutcome { element: Some(element), dialog: self.dialog(&rt.tab) })
     }

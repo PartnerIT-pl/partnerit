@@ -981,6 +981,7 @@ fn handle(ws: &WebSession, ev: Event) {
             let old = ts.epoch;
             ts.epoch += 1;
             let (tab, is_frame) = (ts.tab.clone(), ts.is_frame);
+            st.document_left(&tab);
             st.refs.retire(&s, old);
             st.secret_sticky.retain(|k| !(k.0 == s && k.1 == old));
             st.edited.retain(|k| !(k.0 == s && k.1 == old));
@@ -990,6 +991,9 @@ fn handle(ws: &WebSession, ev: Event) {
                     let changed = t.ready && t.url != url;
                     t.url = url;
                     t.loader = str_of(frame, "loaderId").to_owned();
+                    if let Some(c) = &mut t.control {
+                        c.document_opened(&inner.conn.unanswered_input().borrow());
+                    }
                     st.person.at(&t.url);
                     if let Some(o) = origin_of(&t.url).filter(|o| o.starts_with("https://")) {
                         t.documents.retain(|(d, _)| *d != o);
@@ -1017,6 +1021,7 @@ fn handle(ws: &WebSession, ev: Event) {
                 })
             };
             if let Some(tab) = tab {
+                ws.opened_in_control(tab.clone());
                 refresh_title(ws, tab);
             }
         }

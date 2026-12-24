@@ -187,8 +187,8 @@ impl Connection {
     }
 
     /// The person's input: sent like [`Connection::post`], and counted in [`Connection::unanswered_input`] until the browser
-    /// answers it, with an error too.
-    pub(crate) fn post_input(&self, method: &str, params: Value, session: Option<&str>) {
+    /// answers it, with an error too. Its id there.
+    pub(crate) fn post_input(&self, method: &str, params: Value, session: Option<&str>) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         self.input.send_modify(|i| {
             i.insert(id);
@@ -196,6 +196,7 @@ impl Connection {
         if self.write(id, method, params, session).is_err() {
             self.answered_input(id);
         }
+        id
     }
 
     /// The person's input the browser has not answered yet.

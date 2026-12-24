@@ -26,7 +26,7 @@ const SKIP_ROLES: &[&str] = &["none", "generic", "InlineTextBox", "LineBreak", "
 /// Boolean properties shown on a line when true.
 const FLAGS: &[&str] = &["checked", "expanded", "focused", "disabled", "selected", "required", "readonly"];
 /// The longest name or value shown, in characters.
-const MAX_TEXT: usize = 2000;
+pub(crate) const MAX_TEXT: usize = 2000;
 /// The text of a page stops at this size; the tools show a fraction of it.
 const MAX_PAGE: usize = 4 * 1024 * 1024;
 /// The deepest indent. Deeper elements are shown at this one.
@@ -63,7 +63,7 @@ impl RefTable {
     }
 
     /// Makes room before a page is read: the oldest references go when there are too many.
-    fn make_room(&mut self) {
+    pub(crate) fn make_room(&mut self) {
         if self.by_ref.len() > MAX_REFERENCES {
             let from = self.next - (MAX_REFERENCES / 2) as u64;
             self.by_ref.retain(|r, _| r[1..].parse::<u64>().is_ok_and(|n| n > from));
@@ -136,6 +136,9 @@ pub(crate) struct Withheld {
     inside: HashMap<i64, Vec<i64>>,
     around: usize,
     spent: Cell<usize>,
+    /// The characters of a name that are looked at: what is shown and the longest secret of the person, which the search
+    /// for those needs whole ([`crate::typed::Secrets::cleaned`]).
+    reach: usize,
 }
 
 fn backend_of(n: &Value) -> Option<i64> {
@@ -165,9 +168,13 @@ fn related_nodes(source: Option<&Value>) -> Vec<i64> {
 }
 
 impl Withheld {
+    pub(crate) fn new(longest_secret: usize) -> Withheld {
+        Withheld { reach: MAX_TEXT + longest_secret, ..Withheld::default() }
+    }
+
     /// The fields `marked` of a whole tree.
-    fn of_tree(by_id: &HashMap<&str, &Value>, nodes: &[Value], marked: &dyn Fn(i64) -> bool) -> Withheld {
-        let mut w = Withheld::default();
+    fn of_tree(by_id: &HashMap<&str, &Value>, nodes: &[Value], longest_secret: usize, marked: &dyn Fn(i64) -> bool) -> Withheld {
+        let mut w = Withheld::new(longest_secret);
         let fields: Vec<(&Value, i64)> = nodes.iter().filter_map(|n| Some((n, backend_of(n)?))).filter(|(_, b)| marked(*b)).collect();
         if fields.is_empty() {
             return w;
@@ -244,7 +251,7 @@ impl Withheld {
             fields.push(r);
             fields.extend(self.inside.get(&r).into_iter().flatten());
         }
-        let chars: Vec<char> = name.chars().take(MAX_TEXT + 1).collect();
+        let chars: Vec<char> = name.chars().take(self.reach + 1).collect();
         let mut hidden = vec![false; chars.len()];
         // Its own content is in a name only when the name is made of it; a label around a field leaves the field out.
         for f in own.into_iter().filter(|b| self.texts.contains_key(b)) {
@@ -276,7 +283,7 @@ impl Withheld {
 
     /// Marks a text wherever it is in a name, white space aside: a name joins lines and paragraphs in its own way.
     fn hide_text(&self, name: &[char], hidden: &mut [bool], text: &str) -> bool {
-        let text: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).take(MAX_TEXT + 1).collect();
+        let text: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).take(self.reach + 1).collect();
         let mut found = false;
         for start in (0..name.len()).filter(|i| !name[*i].is_whitespace()) {
             let (mut i, mut k) = (start, 0);
@@ -291,7 +298,7 @@ impl Withheld {
             }
             self.spent.set(self.spent.get() + k + 1);
             // The end of a name that is cut counts as the rest of the text.
-            if k == text.len() || (i == name.len() && name.len() > MAX_TEXT) {
+            if k == text.len() || (i == name.len() && name.len() > self.reach) {
                 hidden[start..i].fill(true);
                 found = true;
             }
@@ -323,9 +330,14 @@ pub struct Rendered {
 pub(crate) struct Hidden<'a> {
     /// Which fields are secret or edited, by (session, backend).
     pub mark: &'a dyn Fn(&str, i64) -> Option<FieldMark>,
-    /// A shown text without the secrets the person gave; `None` when none is in it.
-    pub scrub: &'a dyn Fn(&str) -> Option<String>,
+    /// A shown text without the secrets the person gave, and whether one was in it; `None` when it can be shown as it is.
+    pub scrub: &'a dyn Fn(&str) -> Option<(String, bool)>,
+    /// The longest of those secrets, in characters.
+    pub longest_secret: usize,
 }
+
+/// Gives the reference of an element, by (session, epoch, backend).
+pub(crate) type Refer<'a> = &'a mut dyn FnMut(&str, u64, i64) -> String;
 
 fn s<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
     let mut cur = v;
@@ -356,12 +368,11 @@ fn mark_of(n: &Value, session: &str, hidden: &Hidden<'_>) -> Option<FieldMark> {
 }
 
 /// Renders the trees from `trees[0]` down, without what is `hidden`.
-pub(crate) fn render(trees: &[Tree], tab: &str, refs: &mut RefTable, hidden: &Hidden<'_>) -> Rendered {
-    refs.make_room();
+pub(crate) fn render(trees: &[Tree], refer: Refer<'_>, hidden: &Hidden<'_>) -> Rendered {
     let mut out = Vec::new();
     let mut r = Rendered { text: String::new(), elements: 0, scrubbed: Vec::new(), size: 0 };
     if let Some(t) = trees.first() {
-        render_tree(trees, 0, t.nodes.first(), 0, "", tab, refs, hidden, &mut out, &mut r, &mut vec![0]);
+        render_tree(trees, 0, t.nodes.first(), 0, "", refer, hidden, &mut out, &mut r, &mut vec![0]);
     }
     r.text = out.join("\n");
     r
@@ -374,8 +385,7 @@ fn render_tree(
     root: Option<&Value>,
     depth: usize,
     parent_text: &str,
-    tab: &str,
-    refs: &mut RefTable,
+    refer: Refer<'_>,
     hidden: &Hidden<'_>,
     out: &mut Vec<String>,
     done: &mut Rendered,
@@ -384,7 +394,7 @@ fn render_tree(
     let tree = &trees[ti];
     let by_id: HashMap<&str, &Value> = tree.nodes.iter().filter_map(|n| Some((s(n, &["nodeId"])?, n))).collect();
     let marked: HashSet<i64> = tree.nodes.iter().filter(|n| mark_of(n, &tree.session, hidden).is_some()).filter_map(backend_of).collect();
-    let withheld = Withheld::of_tree(&by_id, &tree.nodes, &|b| marked.contains(&b));
+    let withheld = Withheld::of_tree(&by_id, &tree.nodes, hidden.longest_secret, &|b| marked.contains(&b));
     // Iterative walk: (node, depth, the text of the nearest shown ancestor, shared by all its children).
     let mut stack: Vec<(&Value, usize, Rc<str>)> = Vec::new();
     if let Some(r) = root {
@@ -418,8 +428,8 @@ fn render_tree(
                 .map(|a| a.iter().filter_map(|p| Some((s(p, &["name"])?, p.get("value")?.get("value")?))).collect())
                 .unwrap_or_default();
             let mut shown = |t: &str| match (hidden.scrub)(t) {
-                Some(clean) => {
-                    done.scrubbed.extend(backend.map(|b| (tree.session.clone(), b)));
+                Some((clean, found)) => {
+                    done.scrubbed.extend(backend.filter(|_| found).map(|b| (tree.session.clone(), b)));
                     quoted(&clean)
                 }
                 None => quoted(t),
@@ -443,7 +453,7 @@ fn render_tree(
                 }
             }
             if let Some(b) = backend {
-                let r = refs.reference(tab, &tree.session, tree.epoch, b);
+                let r = refer(&tree.session, tree.epoch, b);
                 line.push_str(&format!(" [ref={r}]"));
                 done.elements += 1;
             }
@@ -468,7 +478,7 @@ fn render_tree(
             if !visiting.contains(&fi) && fi < trees.len() {
                 visiting.push(fi);
                 let sub = &trees[fi];
-                render_tree(trees, fi, sub.nodes.first(), child_depth, &child_text, tab, refs, hidden, out, done, visiting);
+                render_tree(trees, fi, sub.nodes.first(), child_depth, &child_text, &mut *refer, hidden, out, done, visiting);
                 visiting.pop();
             }
         }
@@ -520,7 +530,8 @@ mod tests {
     }
 
     fn render(trees: &[Tree], tab: &str, refs: &mut RefTable, mark: &dyn Fn(&str, i64) -> Option<FieldMark>) -> Rendered {
-        super::render(trees, tab, refs, &Hidden { mark, scrub: &|_| None })
+        refs.make_room();
+        super::render(trees, &mut |s, e, b| refs.reference(tab, s, e, b), &Hidden { mark, scrub: &|_| None, longest_secret: 0 })
     }
 
     fn marks(_s: &str, b: i64) -> Option<FieldMark> {

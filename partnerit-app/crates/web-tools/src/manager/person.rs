@@ -216,21 +216,17 @@ impl WebManager {
             let Ok(_g) = m.action(&s2).await else { return };
             let tab = s2.current_tab();
             s2.ctx.note_send();
-            let sends = s2.ctx.sends();
             let mut opened = false;
             if let Ok(n) = s2.web.navigate(&tab, &url, wait).await {
                 s2.ctx.set_host(&s2.origin_of_tab(&n.tab));
                 // The server answered with a page, and its certificate is good or the person accepted it.
                 opened = n.loaded && n.error.is_none();
             }
-            // The fields' state is hashed in the page, so the person's edits can be told at a hand-over.
-            // Only when the person has typed nothing yet: otherwise all of it counts as theirs.
+            // The fields' state is hashed in the page, so the person's edits can be told at a hand-over. Only when the person
+            // has done nothing on the page yet that can change a field (moving the pointer does not); otherwise everything
+            // with content counts as theirs.
             let turn = s2.turn.lock().await;
-            s2.open_input(false);
-            if s2.paused() && s2.ctx.sends() == sends {
-                s2.web.begin_user_control().await;
-            }
-            s2.open_input(s2.paused());
+            s2.web.read_opened(&tab).await;
             drop(turn);
             if let Some(p) = &s2.person {
                 p.loaded.store(true, Ordering::SeqCst);
@@ -649,6 +645,44 @@ mod tests {
         assert!(PersonSessions::person_session(&*m, &name).is_none());
     }
 
+
+    /// The pointer that moves over the view while the person's panel loads edits nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn moving_the_pointer_while_the_panel_loads_edits_nothing() {
+        if let Err(e) = partnerit_web::find_browser(None) {
+            eprintln!("SKIPPED: no Chromium-family browser: {e}");
+            return;
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}/", listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let _ = s.read(&mut [0u8; 4096]).await;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    let page = "<!doctype html><title>Slow</title><input aria-label=MTU value=1500><select aria-label=State><option>on</select>";
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len()).as_bytes()).await;
+                });
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let audit = Arc::new(Writer::open(dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
+        let m = WebManager::new(audit, Arc::new(Allow), WebSettings::new(dir.path().join("runtime"), dir.path().join("known-web-certificates")));
+        let a = ConversationId::external("conversation-person-web-a").unwrap();
+        let name = m.open_person(PersonOpen { url, by: "user-test".into(), ..Default::default() }).await.unwrap_or_else(|f| panic!("open_person: {} {}", f.kind, f.message)).session;
+        let mut x = 0.0;
+        while !info(&m, &name).person.unwrap().loaded {
+            x += 1.0;
+            m.user_input(&name, &[partnerit_web::UserInput::Move { x, y: 20.0 }, partnerit_web::UserInput::Wheel { vertical: true, units: 1.0 }]).unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        PersonSessions::request(&*m, &name, &a).unwrap();
+        let h = m.hand_over(&name, &a, 0).await.unwrap_or_else(|e| panic!("hand_over: {e:?}"));
+        assert!(!h.notes[0].contains("edited"), "{:?}", h.notes);
+        let v = m.snapshot(&a, Some(&name)).await.unwrap_or_else(|f| panic!("snapshot: {} {}", f.kind, f.message));
+        assert!(v.to_string().contains("1500") && !v.to_string().contains("edited-by-user"), "{v}");
+        m.end_all("test finished").await;
+    }
 
     #[test]
     fn person_web_sessions_are_named_user_web_and_the_host() {
