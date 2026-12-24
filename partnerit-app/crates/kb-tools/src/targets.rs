@@ -247,6 +247,7 @@ impl KnowledgeLayer {
     }
 
     /// The context a command uses, when the files this core knows tell it.
+    /// `cwd` is the directory in which the line starts.
     fn context_of(&self, c: &KubeCommand, cwd: Option<&str>) -> Option<ContextView> {
         if c.other_server {
             return None;
@@ -273,6 +274,9 @@ impl KnowledgeLayer {
     /// "unknown". For the guards (design section 8): it decides nothing. It is for the question to the person, who sees
     /// everything; what of it reaches the agent passes [`KnowledgeLayer::hide_outside`].
     pub fn command_clusters(&self, line: &str, dialect: Dialect, cwd: Option<&str>) -> Vec<CommandCluster> {
+        // Behind a change of the directory a relative file is another one than from here.
+        let moves = line.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|w| ["cd", "chdir", "pushd", "popd", "sl", "set-location", "push-location", "pop-location"].contains(&w.to_ascii_lowercase().as_str()));
+        let cwd = cwd.filter(|_| !moves);
         kube_commands(line, dialect)
             .into_iter()
             .filter(|c| matches!(c.choice, Choice::Named | Choice::Missing | Choice::Unclear))

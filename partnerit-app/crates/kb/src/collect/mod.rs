@@ -298,19 +298,28 @@ pub fn parse(collector_id: &str, output: &str, exit_code: Option<i32>) -> ParseR
     } else {
         (c.parser)(&text, &mut out);
     }
-    let mut secrets = Vec::new();
-    for hit in &redaction.hits {
-        let marker = hit.marker();
-        let key = out.facts.iter().find(|f| value_contains(&f.value, &marker)).map(|f| f.key.clone());
-        secrets.push(SecretHit::of(hit, key));
-    }
+    let places = marker_places(&out.facts);
+    let secrets = redaction.hits.iter().map(|hit| SecretHit::of(hit, places.get(hit.marker().as_str()).map(|k| k.to_string()))).collect();
     ParseResult { collector: c.id.to_string(), complete: out.incomplete.is_none(), facts: out.facts, unparsed: out.unparsed, secrets }
 }
 
-fn value_contains(v: &Value, needle: &str) -> bool {
-    match v {
-        Value::Text(s) => s.contains(needle),
-        Value::List(l) => l.iter().any(|s| s.contains(needle)),
-        _ => false,
+/// The key of the first fact with each marker of a secret, read in one pass: an output can hold thousands of both.
+fn marker_places(facts: &[ParsedFact]) -> std::collections::HashMap<&str, &str> {
+    const START: &str = "[REDACTED:";
+    let mut out = std::collections::HashMap::new();
+    for f in facts {
+        let texts: &[String] = match &f.value {
+            Value::Text(s) => std::slice::from_ref(s),
+            Value::List(l) => l,
+            _ => &[],
+        };
+        for text in texts {
+            for (at, _) in text.match_indices(START) {
+                if let Some(end) = text[at..].bytes().take(200).position(|b| b == b']') {
+                    out.entry(&text[at..=at + end]).or_insert(f.key.as_str());
+                }
+            }
+        }
     }
+    out
 }

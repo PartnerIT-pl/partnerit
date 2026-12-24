@@ -339,3 +339,22 @@ fn hosts_come_from_ingresses_and_routes() {
     let odd = k8s::parse_entries(Output("\"web\"\t\"Evil Host\"\t\t\nend 1\n", Some(0)), Absent, "shop");
     assert!(odd.facts.iter().all(|f| !f.key.contains("Evil")));
 }
+
+/// What stands behind an `@` that is no part of the host is a cut password, not a path.
+#[test]
+fn a_repository_address_keeps_nothing_of_a_password() {
+    use k8s::repository_url as url;
+    for (given, kept) in [
+        ("https://ci:Fk9Q@git.example.test/a/b.git?x=1", Some("https://git.example.test/a/b.git")),
+        ("https://git.example.test:8443/a/b", Some("https://git.example.test:8443/a/b")),
+        ("ssh://git@[2001:db8::1]:22/a.git", Some("ssh://[2001:db8::1]:22/a.git")),
+        ("git@git.example.test:a/b.git", Some("git.example.test:a/b.git")),
+        ("https://ci:Fk/9Q@git.example.test/a.git", None),
+        ("https://ci:Fk?9Q@git.example.test/a.git", None),
+        ("https://ci:Fk#9Q@git.example.test/a.git", None),
+        ("https://ci:Fk9Q", None),
+        ("ci:Fk#9Q@git.example.test:a.git", None),
+    ] {
+        assert_eq!(url(given).as_deref(), kept, "{given}");
+    }
+}

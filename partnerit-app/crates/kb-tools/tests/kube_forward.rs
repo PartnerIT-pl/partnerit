@@ -122,6 +122,17 @@ async fn the_core_forwards_through_a_linked_context_restarts_it_and_ends_it() {
     let closed = w.audit("kube_forward_closed");
     assert!(closed.len() == 1 && closed[0]["data"]["reason"] == "the web session ended" && closed[0]["data"]["restarts"] == 1, "{closed:?}");
 
+    // A forward that nobody closed, because the session did not come about, ends with its last owner.
+    std::fs::remove_file(w.path("pf-pid")).unwrap();
+    let dropped = w.layer.open_port_forward(ForwardBy::Agent(&who), &req("prod")).await.unwrap_or_else(|r| panic!("{r:?}"));
+    let (port, pid) = (dropped.local_port(), std::fs::read_to_string(w.path("pf-pid")).unwrap());
+    drop(dropped);
+    let until = Instant::now() + Duration::from_secs(10);
+    while alive(pid.trim()) || fetch(port).await.is_ok() {
+        assert!(Instant::now() < until, "the forward outlived its session");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
     // A service that is not there: kubectl's own reason, nothing kept running, a failure record.
     std::fs::write(w.path("pf-mode"), "notfound").unwrap();
     let r = w.layer.open_port_forward(ForwardBy::Person, &req("prod")).await.err().unwrap();

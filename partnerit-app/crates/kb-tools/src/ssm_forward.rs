@@ -183,7 +183,7 @@ impl Recorder {
 
 /// One Session Manager port forward the core runs.
 #[derive(Clone)]
-pub struct SsmForward(Arc<Shared>);
+pub struct SsmForward(Arc<Shared>, #[allow(dead_code)] Arc<crate::local::CloseOnDrop>);
 
 struct Shared {
     local_port: u16,
@@ -359,7 +359,7 @@ impl KnowledgeLayer {
         let (close, close_rx) = watch::channel(None);
         let shared = Arc::new(Shared { local_port, profile: linked.profile.clone(), record: linked.record.clone(), remote: req.remote(), ended, close });
         tokio::spawn(supervise(shared.clone(), running, setup.program.clone(), args, req.clone(), login, close_rx, rec));
-        Ok(SsmForward(shared))
+        Ok(SsmForward(shared.clone(), Arc::new(crate::local::CloseOnDrop(shared.close.clone()))))
     }
 
     /// The linked profile a request names (see the module).

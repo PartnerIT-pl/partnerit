@@ -63,7 +63,7 @@ pub use access_store::BindingInput;
 pub use partnerit_systems::{PlacementScope, RecordKind};
 pub use scope::{key_fits_kind, rights_in_scope, rights_in_scopes, Limits, Sight};
 pub use notes::{person_author, PersonNoteInput};
-pub use kb::{AgentFactInput, AgentFactOutcome, CollectorRun, ConnectionInput, ConnectionOutcome, DocumentWrite, HostHoldings, Kb, NoteInput, PersonFactInput, RunOutcome, StoredDocument};
+pub use kb::{named_value, AgentFactInput, AgentFactOutcome, CollectorRun, ConnectionInput, ConnectionOutcome, DocumentWrite, HostHoldings, Kb, NoteInput, PersonFactInput, RunOutcome, StoredDocument};
 pub use model::{
     short_id, AgentFact, Catalog, Confidence, Fact, Gone, HostInfo, Note, NoteKind, Origin, Record, Run, Subject, SystemInfo, Target, Value, is_channel_name, AGENT_SOURCE, CONNECTION_COLLECTOR_PREFIX, KNOWN_CHANNELS, PERSON_AUTHOR_PREFIX, is_connection_collector,
     MAX_CURRENT_FACTS_PER_HOST, MAX_KEY_BYTES, MAX_LIST_ITEMS, MAX_LIST_ITEM_BYTES, NOTE_ITEM_BYTES, MAX_TEXT_BYTES, json_bytes, TRUNCATED_MARK,

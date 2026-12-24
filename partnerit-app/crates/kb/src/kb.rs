@@ -410,6 +410,15 @@ pub(crate) fn line<T: Serialize>(v: &T) -> String {
     serde_json::to_string(v).expect("the record serialises")
 }
 
+/// `name: value` as one line, for the check for secrets: `config[db_password]` names `db_password`, `a.password` names `password`.
+pub fn named_value(name: &str, value: &str) -> String {
+    let n = name.trim().trim_end_matches(']');
+    let n = n.rsplit(['[', ']']).next().unwrap_or(n);
+    let n = n.trim_start_matches('.');
+    let words: String = n.rsplit('.').next().unwrap_or(n).split_whitespace().collect::<Vec<_>>().join("_");
+    format!("{words}: {value}")
+}
+
 impl Kb {
     /// Opens the knowledge base in `root` (creating it), taking the process lock and reading every file.
     pub fn open(root: &Path) -> Result<Kb> {
@@ -841,7 +850,9 @@ impl Kb {
         if author.starts_with(PERSON_AUTHOR_PREFIX) {
             return Err(invalid("fact author", &author, "the prefix `user:` belongs to the person, whose facts the window writes"));
         }
-        for part in [key.as_str(), value.as_str(), basis, author.as_str()].into_iter().chain(name.as_deref()).chain(session.as_deref()) {
+        // A password of no known form is told by its name, which stands in another field.
+        let named: Vec<String> = [key.as_str()].into_iter().chain(name.as_deref()).map(|n| named_value(n, &value)).collect();
+        for part in [key.as_str(), value.as_str(), basis, author.as_str()].into_iter().chain(named.iter().map(String::as_str)).chain(name.as_deref()).chain(session.as_deref()) {
             if let Some(hit) = partnerit_secrets::scan(part).first() {
                 return Err(Error::SecretInFact { rule: hit.rule().id().to_string() });
             }

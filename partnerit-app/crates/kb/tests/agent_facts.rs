@@ -144,6 +144,9 @@ fn a_secret_or_a_bad_argument_is_refused_and_nothing_is_stored() {
         AgentFactInput { value: format!("api key {token}"), ..input(Subject::Config, None, None, "") },
         AgentFactInput { basis: format!("saw {token} in the panel"), ..input(Subject::Config, None, None, "x") },
         AgentFactInput { name: Some(token.clone()), ..input(Subject::Config, None, None, "x") },
+        // A password without a form of its own is told by its name.
+        input(Subject::Config, Some("db password"), None, "Zk7qVw2mXp"),
+        input(Subject::Config, None, Some("config[db_password]"), "Zk7qVw2mXp"),
     ] {
         match kb.add_agent_fact(HOST_A, None, &f) {
             Err(Error::SecretInFact { rule }) => assert!(!Error::SecretInFact { rule }.to_string().contains(&token)),

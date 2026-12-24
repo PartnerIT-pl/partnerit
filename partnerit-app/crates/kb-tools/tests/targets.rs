@@ -261,7 +261,7 @@ async fn a_held_command_names_its_cluster() {
     assert_eq!(names("kubectl --context prod-admin delete pod -A -l x=y"), got("prod-eu", "shop,mail", None, false));
     assert_eq!(names("kubectl --context prod-admin delete pod x"), got("prod-eu", "", Some("default"), false), "a namespace of no system");
     assert_eq!(names("kubectl --kubeconfig ./.kube/config --context lab delete ns x"), got("lab", "", Some("x"), false));
-    for line in ["kubectl --context old delete ns x", "kubectl --context nothing delete ns x", "kubectl --context $C delete ns x", "kubectl --server https://a.example.test:6443 delete ns x", "KUBECONFIG=/tmp/other kubectl --context lab delete ns x", "kubectl delete ns x"] {
+    for line in ["cd /tmp; kubectl --kubeconfig ./.kube/config --context lab delete ns x", "kubectl --context old delete ns x", "kubectl --context nothing delete ns x", "kubectl --context $C delete ns x", "kubectl --server https://a.example.test:6443 delete ns x", "KUBECONFIG=/tmp/other kubectl --context lab delete ns x", "kubectl delete ns x"] {
         assert_eq!(names(line), None, "unknown: {line}");
     }
     assert!(w.layer.command_clusters("ssh h kubectl --context lab delete ns x", Dialect::Posix, None).is_empty(), "another machine's contexts");

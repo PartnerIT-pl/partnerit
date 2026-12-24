@@ -21,6 +21,7 @@ use partnerit_systems::{Error as RegistryError, Evidence, Host, HostAddition, St
 use serde_json::{json, Map, Value};
 
 use crate::layer::{clean, host_label, KnowledgeLayer};
+use crate::settings::SettingsTarget;
 use crate::reader::{granted, granted_refusal, granted_text};
 use crate::tools::{author_of, fail, output, registry_failure, str_arg, system_list};
 
@@ -72,7 +73,7 @@ impl KnowledgeLayer {
     }
 
     pub(crate) async fn tool_add_system(&self, ctx: CallContext, a: Map<String, Value>) -> Result<ToolOutput, ToolError> {
-        self.refuse_secrets(&ctx, "kb_add_system", &a)?;
+        self.refuse_secrets_in(&ctx, "kb_add_system", &a)?;
         let name = str_arg(&a, "name").ok_or_else(|| fail("usage", "parameter `name` is required: the system's name for people, for example \"Web shop\""))?;
         let prefix = str_arg(&a, "prefix").ok_or_else(|| fail("usage", "parameter `prefix` is required: 2 to 12 lower-case letters and digits, starting with a letter; it starts the identifiers of the system's issues"))?;
         let why = str_arg(&a, "why").ok_or_else(|| fail("usage", "parameter `why` is required: what the system is and how you found it, one line"))?;
@@ -269,7 +270,7 @@ impl KnowledgeLayer {
         let own = |id: &str| view.standing(id) == Some(Standing::InScope);
         for gone in registry.added_duplicates(&kept.id, &evidence.address).into_iter().filter(|g| own(&g.id) && own(&kept.id)).collect::<Vec<_>>() {
             // The knowledge base first: its merge can be repeated after a crash, the registry's removes the record.
-            let joined = registry.check_merge(&kept.id, &gone.id).map_err(|e| e.to_string()).and_then(|()| self.kb.merge_host(&kept.id, &gone.id).map_err(|e| e.to_string())).and_then(|moved| registry.merge_hosts(&kept.id, &gone.id).map(|h| (moved, h)).map_err(|e| e.to_string()));
+            let joined = self.join_records(registry, &kept.id, &gone.id);
             match joined {
                 Ok((moved, h)) => {
                     let ctx = Context { user_id: self.ssh().and_then(|m| m.settings().user_id.clone()), host_id: Some(h.id.clone()), ..Context::default() };
@@ -283,6 +284,17 @@ impl KnowledgeLayer {
             }
         }
         kept
+    }
+
+    /// Joins two records of one machine. What the person switched off on either stays off on the kept one.
+    pub(crate) fn join_records(&self, registry: &partnerit_systems::Registry, keep: &str, absorb: &str) -> Result<(partnerit_kb::HostMerge, Host), String> {
+        registry.check_merge(keep, absorb).map_err(|e| e.to_string())?;
+        // Before the knowledge base, whose merge can be repeated after a crash; the registry's removes the record.
+        self.settings.join_hosts(keep, absorb).map_err(|e| format!("the switches of the collection could not be written: {e}"))?;
+        let moved = self.kb.merge_host(keep, absorb).map_err(|e| e.to_string())?;
+        let host = registry.merge_hosts(keep, absorb).map_err(|e| e.to_string())?;
+        let _ = self.settings.remove(&SettingsTarget::Host(absorb.to_string()));
+        Ok((moved, host))
     }
 
     /// For the connect of `host`: the records that were added for one of its addresses and did not become it, because the

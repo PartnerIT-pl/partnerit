@@ -426,13 +426,16 @@ impl KnowledgeLayer {
             None => return Err(Refusal::new("no_region", format!("The profile {} has no region, and none was given. Name one, for example eu-central-1. Nothing was contacted.", named.profile.name))),
         };
         // The person is asked about an account of another workspace before it is contacted.
-        if let Some(outside) = self.linked_profiles().into_iter().find(|l| l.profile == named.profile.name).filter(|l| view.standing(&l.record).is_none()).and_then(|l| self.stored(&l.record)) {
+        if let Some(outside) = self.linked_profiles().into_iter().find(|l| l.provider == "aws" && l.profile == named.profile.name).filter(|l| view.standing(&l.record).is_none()).and_then(|l| self.stored(&l.record)) {
             view = self.ask_to_link(by, &mut scope, CLOUD, &[outside]).await?;
         }
         // A profile that is linked and checked already is not contacted again.
-        let known = self.linked_profiles_in(&view).into_iter().find(|l| l.profile == named.profile.name && l.state.as_deref() == Some("ok") && l.region.as_deref() == Some(region.as_str()));
+        let known = self.linked_profiles_in(&view).into_iter().find(|l| l.provider == "aws" && l.profile == named.profile.name && l.state.as_deref() == Some("ok") && l.region.as_deref() == Some(region.as_str()));
         if let Some((l, record)) = known.and_then(|l| view.host(&l.record).map(|h| (l, h))) {
             return Ok(LinkedAccount { record, created: false, profile: Some(l) });
+        }
+        for l in self.linked_profiles().iter().filter(|l| l.provider == "aws" && l.profile == named.profile.name) {
+            self.may_contact(by, &l.record)?;
         }
         let mut run = Run::new(by, None, Duration::from_secs(30));
         let p = self.probe_profile(&mut run, &named.profile.name, &region).await.map_err(|t| {
@@ -443,13 +446,16 @@ impl KnowledgeLayer {
         if let Recognised::Outside(hosts) = view.recognise_account(&evidence) {
             view = self.ask_to_link(by, &mut scope, CLOUD, &hosts).await?;
         }
+        if let Recognised::Visible(hosts) = view.recognise_account(&evidence) {
+            hosts.iter().try_for_each(|h| self.may_contact(by, &h.id))?;
+        }
         let name = req.name.or(p.alias.as_deref()).unwrap_or(&named.profile.name);
         let (record, created) = match view.add_account(&evidence, name, req.adder).map_err(|e| Refusal::new("registry_error", crate::tools::registry_failure(&e)))? {
             AccountAddition::Created(h) => (h, true),
             AccountAddition::Known(h) => (h, false),
         };
         // The profile was linked to another account before.
-        for old in self.linked_profiles().into_iter().filter(|l| l.profile == named.profile.name && l.record != record.id) {
+        for old in self.linked_profiles().into_iter().filter(|l| l.provider == "aws" && l.profile == named.profile.name && l.record != record.id) {
             if let (Ok(true), Some(h)) = (self.kb.binding_gone(&old.record, "cloud", &old.binding), self.stored(&old.record)) {
                 self.write_documents(&h);
             }
@@ -457,7 +463,7 @@ impl KnowledgeLayer {
         let record = self.confirmed_profile(by, &record, &named, &region, &p);
         self.audit_account_link(by, &record, &named, &region, if created { "created" } else { "linked" }, None);
         let record = view.host(&record.id).unwrap_or(record);
-        let profile = self.linked_profiles_for(&record, &view).into_iter().find(|l| l.profile == named.profile.name);
+        let profile = self.linked_profiles_for(&record, &view).into_iter().find(|l| l.provider == "aws" && l.profile == named.profile.name);
         Ok(LinkedAccount { record, created, profile })
     }
 

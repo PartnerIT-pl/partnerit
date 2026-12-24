@@ -228,3 +228,13 @@ mod windows_tests {
         behind.assert_gone(Duration::from_secs(5), "after the program's own end").await;
     }
 }
+/// Ends a forward when its last owner lets go of it without closing it: an attempt that was given up, or a session that ended
+/// before it had the forward.
+pub(crate) struct CloseOnDrop(pub tokio::sync::watch::Sender<Option<String>>);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.send_if_modified(|r| r.is_none().then(|| *r = Some("no session uses it".into())).is_some());
+    }
+}
+

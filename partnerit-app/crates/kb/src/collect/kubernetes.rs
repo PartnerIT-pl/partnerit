@@ -181,6 +181,12 @@ impl Reach<'_> {
         self.with("--request-timeout=5s", &["get", "configmap", "kube-root-ca.crt", "-n", namespace, "-o", r"jsonpath={.data.ca\.crt}"])
     }
 
+    /// The certificate authority with which `kubectl` checks the server, from the person's file. Reads the file only, and prints
+    /// nothing else of it.
+    pub fn trusted_authority(&self) -> Vec<String> {
+        args(&["config", "view", "--kubeconfig", self.config, "--context", self.context, "--minify", "--flatten", "--raw", "-o", "jsonpath={.clusters[0].cluster.certificate-authority-data}"])
+    }
+
     pub fn whoami(&self) -> Vec<String> {
         self.with("--request-timeout=5s", &["auth", "whoami", "-o", "jsonpath={.status.userInfo.username}"])
     }
@@ -411,6 +417,18 @@ pub fn authority_fingerprint(pem: &str) -> Option<String> {
     let text: String = body.chars().filter(|c| !c.is_whitespace()).collect();
     let der = base64::engine::general_purpose::STANDARD.decode(text).ok().filter(|d| !d.is_empty())?;
     Some(format!("SHA256:{}", sha256_hex(&der)))
+}
+
+/// The fingerprint of the first certificate in a PEM text that is written in Base64, as cloud providers give it.
+pub fn bundle_authority(bundle: &str) -> Option<String> {
+    let pem = base64::engine::general_purpose::STANDARD.decode(bundle.trim()).ok()?;
+    authority_fingerprint(std::str::from_utf8(&pem).ok()?)
+}
+
+/// Whether the bundle of [`Reach::trusted_authority`] (PEM in Base64) has the certificate with this fingerprint.
+pub fn trusts(bundle: &str, fingerprint: &str) -> bool {
+    let Some(pem) = base64::engine::general_purpose::STANDARD.decode(bundle.trim()).ok().and_then(|b| String::from_utf8(b).ok()) else { return false };
+    pem.split_inclusive("-----END CERTIFICATE-----").take(50).any(|c| authority_fingerprint(c).as_deref() == Some(fingerprint))
 }
 
 /// The facts of [`K8S_IDENTITY`]. Complete only when the cluster said both its UID and its version.
@@ -792,7 +810,14 @@ pub fn repository_url(s: &str) -> Option<String> {
     if s.is_empty() || s.len() > 300 || s.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return None;
     }
-    let s = s.split(['?', '#']).next().unwrap_or("");
+    // A password may hold `/`, `?` or `#` as they are; then an `@` stands behind the place where the address would be cut.
+    let start = s.find("://").map_or(0, |i| i + 3);
+    let cut = |stops: &[char]| s[start..].find(stops).map_or(s.len(), |i| start + i);
+    let stops: &[char] = if start > 0 { &['/', '?', '#'] } else { &['?', '#'] };
+    if s[cut(stops)..].contains('@') {
+        return None;
+    }
+    let s = &s[..cut(&['?', '#'])];
     let shown = match s.split_once("://") {
         Some((scheme, rest)) => {
             if !["https", "http", "ssh", "git", "oci"].contains(&scheme) {
@@ -811,8 +836,19 @@ pub fn repository_url(s: &str) -> Option<String> {
             rest.to_string()
         }
     };
-    let host_ok = shown.split_once("://").map_or(true, |(_, r)| r.split('/').next().is_some_and(|h| !h.is_empty() && !h.contains('@')));
+    let host_ok = shown.split_once("://").map_or(true, |(_, r)| r.split('/').next().is_some_and(|h| host_and_port(h)));
     (host_ok && shown.len() <= 300 && partnerit_secrets::scan(&shown).is_empty()).then_some(shown)
+}
+
+/// `host`, `host:port` or `[IPv6]:port`.
+fn host_and_port(s: &str) -> bool {
+    let (host, port) = match s.strip_prefix('[').and_then(|r| r.split_once(']')) {
+        Some((h, "")) => (h, None),
+        Some((h, p)) => (h, Some(p.strip_prefix(':').unwrap_or(""))),
+        None => s.split_once(':').map_or((s, None), |(h, p)| (h, Some(p))),
+    };
+    let named = if s.starts_with('[') { host.parse::<std::net::Ipv6Addr>().is_ok() } else { word(host, b".-_", 253) };
+    named && port.is_none_or(|p| p.parse::<u16>().is_ok_and(|n| n > 0))
 }
 
 fn path_text(s: &str) -> Option<String> {

@@ -200,13 +200,16 @@ impl KnowledgeLayer {
         };
         let id = named.profile.name.clone();
         // The person is asked about an account of another workspace before it is contacted.
-        if let Some(outside) = self.linked_profiles().into_iter().find(|l| l.profile == id).filter(|l| view.standing(&l.record).is_none()).and_then(|l| self.stored(&l.record)) {
+        if let Some(outside) = self.linked_profiles().into_iter().find(|l| l.provider == "azure" && l.profile == id).filter(|l| view.standing(&l.record).is_none()).and_then(|l| self.stored(&l.record)) {
             view = self.ask_to_link(by, &mut scope, CLOUD, &[outside]).await?;
         }
         // A subscription that is linked and checked already is not contacted again.
-        let known = self.linked_profiles_in(&view).into_iter().find(|l| l.profile == id && l.state.as_deref() == Some("ok"));
+        let known = self.linked_profiles_in(&view).into_iter().find(|l| l.provider == "azure" && l.profile == id && l.state.as_deref() == Some("ok"));
         if let Some((l, record)) = known.and_then(|l| view.host(&l.record).map(|h| (l, h))) {
             return Ok(LinkedAccount { record, created: false, profile: Some(l) });
+        }
+        for l in self.linked_profiles().iter().filter(|l| l.provider == "azure" && l.profile == id) {
+            self.may_contact(by, &l.record)?;
         }
         let mut run = Run::of(Provider::Azure, by, None, Duration::from_secs(40));
         let p = self.probe_subscription(&mut run, &id).await.map_err(|t| {
@@ -218,13 +221,16 @@ impl KnowledgeLayer {
         if let Recognised::Outside(hosts) = view.recognise_account(&evidence) {
             view = self.ask_to_link(by, &mut scope, CLOUD, &hosts).await?;
         }
+        if let Recognised::Visible(hosts) = view.recognise_account(&evidence) {
+            hosts.iter().try_for_each(|h| self.may_contact(by, &h.id))?;
+        }
         let name = req.name.or(p.identity.label.as_deref()).unwrap_or(&id);
         let (record, created) = match view.add_account(&evidence, name, req.adder).map_err(|e| Refusal::new("registry_error", crate::tools::registry_failure(&e)))? {
             AccountAddition::Created(h) => (h, true),
             AccountAddition::Known(h) => (h, false),
         };
         // The subscription was linked to another account before.
-        for old in self.linked_profiles().into_iter().filter(|l| l.profile == id && l.record != record.id) {
+        for old in self.linked_profiles().into_iter().filter(|l| l.provider == "azure" && l.profile == id && l.record != record.id) {
             if let (Ok(true), Some(h)) = (self.kb.binding_gone(&old.record, "cloud", &old.binding), self.stored(&old.record)) {
                 self.write_documents(&h);
             }
@@ -232,7 +238,7 @@ impl KnowledgeLayer {
         let record = self.confirmed_subscription(by, &record, &named, &p);
         self.audit_account_link(by, &record, &named, "", if created { "created" } else { "linked" }, None);
         let record = view.host(&record.id).unwrap_or(record);
-        let profile = self.linked_profiles_for(&record, &view).into_iter().find(|l| l.profile == id);
+        let profile = self.linked_profiles_for(&record, &view).into_iter().find(|l| l.provider == "azure" && l.profile == id);
         Ok(LinkedAccount { record, created, profile })
     }
 

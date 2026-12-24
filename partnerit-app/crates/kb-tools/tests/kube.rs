@@ -346,3 +346,42 @@ async fn a_binding_that_an_agent_wrote_is_no_link() {
     w.ok("kb_fact", serde_json::json!({"host": a.id, "subject": "service", "key": format!("access.k8s[{id}].config"), "value": "~/repo.yaml", "basis": "a test", "protocol": "other"})).await;
     assert_eq!((w.context("prod").unwrap().config.as_str(), w.state("prod").as_deref()), ("~/.kube/config", Some("ok")));
 }
+
+/// The UID and the authority are what a server says of itself. At a new address a known cluster is taken for itself only when the
+/// connection was checked with that authority; otherwise the person decides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_only_says_it_is_a_known_cluster_is_not_taken_for_it() {
+    let w = world().await;
+    w.config(FILE, &[("prod", A), ("other", B)]);
+    w.start();
+    let a = w.link("prod").await.unwrap().record;
+    // B answers with the identity of A; the person's file trusts another authority for it, or names none.
+    w.cluster("b", Some(UID_A), Some("ZmFrZS1h"));
+    for trusted in ["ZmFrZS1i", ""] {
+        std::fs::write(w.path("clusters/b.example.test/trusted"), trusted).unwrap();
+        let r = w.link("other").await.unwrap_err();
+        assert!(r.undecided.is_some(), "{r:?}");
+        assert_eq!((w.systems.host(&a.id).unwrap().addresses.len(), w.state("other")), (1, None));
+    }
+    // The same authority in the file: the connection proves it.
+    std::fs::remove_file(w.path("clusters/b.example.test/trusted")).unwrap();
+    let same = w.link("other").await.unwrap();
+    assert!(!same.created && same.record.id == a.id);
+}
+
+/// The person switched the collection of a cluster off: an agent's new link does not contact it either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_does_not_link_what_the_person_switched_off() {
+    let w = world().await;
+    w.config(FILE, &[("prod", A)]);
+    w.start();
+    let a = w.link("prod").await.unwrap().record;
+    w.layer.settings().set(&SettingsTarget::Host(a.id.clone()), Switches { disabled: vec![], collection_disabled: true }).unwrap();
+    w.config(FILE, &[("prod", B)]);
+    w.commands();
+    let c = caller();
+    let r = w.layer.link_context(Asker::Agent(&c), &LinkRequest { context: "prod", ..Default::default() }).await.unwrap_err();
+    assert_eq!(r.code, "disabled", "{r:?}");
+    assert!(w.commands().iter().all(|c| c.starts_with("config view")));
+    assert!(w.link("prod").await.is_ok(), "the person's own link is their decision");
+}

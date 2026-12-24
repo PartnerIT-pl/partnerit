@@ -183,7 +183,7 @@ impl Recorder {
 
 /// One `kubectl port-forward` the core runs.
 #[derive(Clone)]
-pub struct PortForward(Arc<Shared>);
+pub struct PortForward(Arc<Shared>, #[allow(dead_code)] Arc<crate::local::CloseOnDrop>);
 
 struct Shared {
     local_port: u16,
@@ -321,7 +321,7 @@ impl KnowledgeLayer {
         // The same local port again, so the web session's route stays right.
         restart_args.push(format!("{local_port}:{}", req.port));
         tokio::spawn(supervise(shared.clone(), running, setup.program.clone(), restart_args, close_rx, rec));
-        Ok(PortForward(shared))
+        Ok(PortForward(shared.clone(), Arc::new(crate::local::CloseOnDrop(shared.close.clone()))))
     }
 
     /// The linked context a request names (see the module).

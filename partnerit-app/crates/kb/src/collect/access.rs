@@ -138,8 +138,10 @@ fn fact(out: &mut Out, protocol: &str, id: &str, field: &str, v: Value, unsure: 
     }
 }
 
-/// An entry with a port and, for a binding to one address, that address.
+/// An entry with a port and, for a binding to one address, that address. A service binds to addresses: a name in that place
+/// can be another machine's, and only the host says it, so the person confirms it before it is used.
 fn emit_port_entry(out: &mut Out, protocol: &str, addr: Option<&str>, port: u16, unsure: bool) {
+    let unsure = unsure || addr.is_some_and(|a| a != "localhost" && a.split('%').next().is_none_or(|a| a.parse::<std::net::IpAddr>().is_err()));
     let id = entry_id(addr, port);
     fact(out, protocol, &id, "port", Value::Int(i64::from(port)), unsure);
     if let Some(a) = addr {
@@ -201,15 +203,35 @@ fn sshd_entries(lines: &[&str]) -> Vec<(Option<String>, u16)> {
     entries_from(&ports, &listens)
 }
 
+/// Most entries of one service on one host. A configuration has a handful; every address applies to every port, so without a
+/// bound a short text of a host would give millions.
+const MAX_ENTRIES: usize = 32;
+
+/// The first entries of a service, and the run is incomplete when there were more.
+fn bounded(service: &str, entries: impl IntoIterator<Item = (Option<String>, u16)>, out: &mut Out) -> Vec<(Option<String>, u16)> {
+    let mut e = entries.into_iter().filter(|(a, _)| a.as_ref().is_none_or(|a| a.len() <= 253));
+    let first: Vec<_> = e.by_ref().take(MAX_ENTRIES).collect();
+    if e.next().is_some() {
+        out.incomplete(format!("more than {MAX_ENTRIES} addresses and ports of {service}: only the first are kept"));
+    }
+    first
+}
+
 /// Combines the configured ports with the listen addresses: an address without a port applies to every configured
 /// port; a wildcard address (or none) gives an entry without an address. No port named: no entry for it.
+///
+/// Never more than one over [`MAX_ENTRIES`] of each kind are combined, so [`bounded`] still sees that there were more.
 fn entries_from(ports: &[u16], listens: &[(String, Option<u16>)]) -> Vec<(Option<String>, u16)> {
     let mut set: BTreeSet<(Option<String>, u16)> = BTreeSet::new();
+    let ports: Vec<u16> = ports.iter().copied().collect::<BTreeSet<_>>().into_iter().take(MAX_ENTRIES + 1).collect();
     let any_wild = listens.iter().any(|(a, p)| p.is_none() && wildcard(a));
     if listens.is_empty() || any_wild {
         set.extend(ports.iter().map(|p| (None, *p)));
     }
     for (a, p) in listens {
+        if set.len() > MAX_ENTRIES {
+            break;
+        }
         let addr = (!wildcard(a)).then(|| a.trim_matches(['[', ']']).to_string());
         match p {
             Some(p) => {
@@ -271,14 +293,14 @@ fn emit_ssh(sshd: &[&str], socket: Option<&[&str]>, out: &mut Out) {
     let socket_active = socket.is_some_and(|s| s.iter().any(|l| l.trim().starts_with("# unit ")));
     if !from_socket.is_empty() {
         // Socket activation decides the port; `Port` of the file is not used then.
-        for (a, p) in from_socket {
+        for (a, p) in bounded("sshd", from_socket, out) {
             emit_port_entry(out, "ssh", a.as_deref(), p, false);
         }
         return;
     }
     // An active socket unit without an override takes its port from the vendor unit, which is not read: the
     // file's `Port` may not be the one in use, so it is to be confirmed.
-    for (a, p) in sshd_entries(sshd) {
+    for (a, p) in bounded("sshd", sshd_entries(sshd), out) {
         emit_port_entry(out, "ssh", a.as_deref(), p, socket_active);
     }
 }
@@ -322,7 +344,7 @@ fn emit_xrdp(lines: &[&str], out: &mut Out) {
             set.insert(((!wildcard(&addr)).then(|| addr.trim_matches(['[', ']']).to_string()), p));
         }
     }
-    for (a, p) in set {
+    for (a, p) in bounded("xrdp", set, out) {
         emit_port_entry(out, "rdp", a.as_deref(), p, false);
     }
 }
@@ -355,7 +377,10 @@ fn emit_tigervnc(users: &[&str], config: &[&str], out: &mut Out) {
         }
     }
     let single = displays.len() == 1;
-    for d in &displays {
+    if displays.len() > MAX_ENTRIES {
+        out.incomplete(format!("more than {MAX_ENTRIES} VNC displays: only the first are kept"));
+    }
+    for d in displays.iter().take(MAX_ENTRIES) {
         let port = rfbport.filter(|_| single);
         let id = port.map_or_else(|| (5900 + d).to_string(), |p| p.to_string());
         fact(out, "vnc", &id, "display", Value::Int(*d), false);
@@ -372,7 +397,7 @@ fn emit_tigervnc(users: &[&str], config: &[&str], out: &mut Out) {
 // ---- web panels
 
 fn emit_cockpit(lines: &[&str], host: &str, out: &mut Out) {
-    for (i, (a, p)) in listen_streams(lines).iter().enumerate() {
+    for (i, (a, p)) in bounded("cockpit", listen_streams(lines), out).iter().enumerate() {
         let id = if i == 0 { "cockpit".to_string() } else { format!("cockpit-{p}") };
         let h = a.as_deref().unwrap_or(host);
         if hostname_ok(h) {
@@ -449,7 +474,7 @@ pub(super) fn parse_windows(text: &str, out: &mut Out) {
     // SSH: the OpenSSH server's file; its `Include` lines are not followed.
     let lines: Vec<String> = jlist(&d, "sshd_lines").iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
     let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-    for (a, p) in sshd_entries(&refs) {
+    for (a, p) in bounded("sshd", sshd_entries(&refs), out) {
         emit_port_entry(out, "ssh", a.as_deref(), p, false);
     }
     // RDP: on only when `fDenyTSConnections` is 0.
@@ -495,6 +520,10 @@ pub(super) fn parse_windows(text: &str, out: &mut Out) {
         }
         id.truncate(32);
         let id = id.trim_end_matches('-').to_string();
+        if seen.len() >= 4 * MAX_ENTRIES {
+            out.incomplete(format!("more than {} IIS bindings: only the first are kept", 4 * MAX_ENTRIES));
+            break;
+        }
         if seen.insert(id.clone()) {
             emit_web(out, &id, "IIS", &proto, &host, port);
         }

@@ -227,7 +227,7 @@ pub(crate) fn show(key: &str, v: &Value) -> String {
 }
 
 fn cell(s: &str) -> String {
-    s.replace('\n', " ").replace('|', "\\|")
+    s.replace(['\n', '\r'], " ").replace('|', "\\|")
 }
 
 fn code(s: &str) -> String {
@@ -377,7 +377,7 @@ fn note_line(n: &Note, out: &mut String) {
         NoteKind::Observation => ("observation", "Seen"),
         NoteKind::Conclusion => ("conclusion", "Rests on"),
     };
-    let mut b = n.basis.replace('\n', " ");
+    let mut b = n.basis.replace(['\n', '\r'], " ");
     if !b.ends_with(['.', '!', '?']) {
         b.push('.');
     }
@@ -386,7 +386,7 @@ fn note_line(n: &Note, out: &mut String) {
         Some(at) => format!("{}, changed {}", date(&n.created_at), date(at)),
         None => date(&n.created_at).to_string(),
     };
-    let _ = write!(out, "- {when} · {kind} · {} — {}  \n  {basis}: {b}", code(&n.author), n.text.replace('\n', " "));
+    let _ = write!(out, "- {when} · {kind} · {} — {}  \n  {basis}: {b}", code(&n.author), n.text.replace(['\n', '\r'], " "));
     if !n.refs.is_empty() {
         let _ = write!(out, " Facts: {}.", n.refs.iter().map(|r| code(r)).collect::<Vec<_>>().join(", "));
     }
@@ -458,13 +458,13 @@ pub(crate) fn render(inner: &Inner, target: &Target, catalog: Sight<'_>) -> Stri
         Target::Area(a) => format!("Area {a}"),
     };
     let what = if let Target::Host(h) = target { catalog.kind(h).label() } else { "" };
-    let _ = writeln!(out, "# {}\n", title.replace('\n', " "));
+    let _ = writeln!(out, "# {}\n", title.replace(['\n', '\r'], " "));
     match target {
         Target::System(s) => {
             let info = catalog.system(s);
             let _ = writeln!(out, "- **Kind:** system `{s}` with {}", count_records(catalog, &hosts));
             if let Some(role) = info.and_then(|i| i.role.as_deref()) {
-                let _ = writeln!(out, "- **Role:** {}", role.replace('\n', " "));
+                let _ = writeln!(out, "- **Role:** {}", role.replace(['\n', '\r'], " "));
             }
             match info.map(|i| i.areas.as_slice()).unwrap_or_default() {
                 [] => {}
@@ -570,7 +570,7 @@ pub(crate) fn render(inner: &Inner, target: &Target, catalog: Sight<'_>) -> Stri
                 continue;
             }
             if multi {
-                let _ = writeln!(body, "### {}\n", host_name(inner, catalog, h).replace('\n', " "));
+                let _ = writeln!(body, "### {}\n", host_name(inner, catalog, h).replace(['\n', '\r'], " "));
             }
             render_host_section(&ctx, title, &facts, &mut body);
         }
@@ -589,7 +589,7 @@ pub(crate) fn render(inner: &Inner, target: &Target, catalog: Sight<'_>) -> Stri
             continue;
         }
         if multi {
-            let _ = writeln!(body, "### {}\n", host_name(inner, catalog, h).replace('\n', " "));
+            let _ = writeln!(body, "### {}\n", host_name(inner, catalog, h).replace(['\n', '\r'], " "));
         }
         render_agent_facts(&ctx, catalog, state(h), &facts, &mut body);
     }
@@ -644,7 +644,7 @@ pub(crate) fn render(inner: &Inner, target: &Target, catalog: Sight<'_>) -> Stri
                     continue;
                 }
                 any = true;
-                let _ = writeln!(out, "\n### Notes on {}\n", host_name(inner, catalog, h).replace('\n', " "));
+                let _ = writeln!(out, "\n### Notes on {}\n", host_name(inner, catalog, h).replace(['\n', '\r'], " "));
                 for n in &notes {
                     note_line(n, &mut out);
                 }
@@ -667,7 +667,7 @@ pub(crate) fn render(inner: &Inner, target: &Target, catalog: Sight<'_>) -> Stri
             for (title, notes) in &groups {
                 any = true;
                 if headed {
-                    let _ = writeln!(out, "\n### {}\n", title.replace('\n', " "));
+                    let _ = writeln!(out, "\n### {}\n", title.replace(['\n', '\r'], " "));
                 }
                 for n in notes {
                     note_line(n, &mut out);

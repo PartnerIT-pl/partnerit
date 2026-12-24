@@ -264,7 +264,9 @@ impl Kb {
         let mut new_keys = 0;
         for (key, value) in wanted {
             let is_route = [".via", ".kubernetes", ".aws_ssm", ".gcp_iap", ".azure_bastion"].iter().any(|f| key.ends_with(f));
-            let confidence = if is_route { route } else { Confidence::Read };
+            // The address of the page an agent went to does not replace the known one of the entry by itself.
+            let other_url = key.ends_with(".url") && hs.current.get(&key).is_some_and(|cur| cur.confidence == Confidence::Read && cur.value != value);
+            let confidence = if is_route || other_url { route } else { Confidence::Read };
             let supersedes = match hs.current.get(&key) {
                 // Another core's fact is written again as this core's own, which it now is.
                 Some(cur) if cur.origin.is_none() && (cur.confidence == Confidence::Read || confidence == Confidence::ToConfirm) && cur.value == value => continue,

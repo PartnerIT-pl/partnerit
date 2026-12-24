@@ -161,3 +161,20 @@ fn garbage_does_not_panic() {
         }
     }
 }
+
+/// Every address applies to every port: a short text of a host may not give millions of entries.
+#[test]
+fn a_host_cannot_multiply_its_entries() {
+    let ports: String = (1..3000).map(|p| format!("Port {p}\n")).collect();
+    let listens: String = (0..1900).map(|i| format!("ListenAddress 10.0.{}.{}\n", i / 250, i % 250 + 1)).collect();
+    let r = partnerit_kb::parse("linux.access", &format!("== host\nweb1\n== sshd\n{ports}{listens}== end\n"), Some(0));
+    assert!((32..=64).contains(&r.facts.len()) && !r.complete, "{} {:?}", r.facts.len(), r.unparsed);
+}
+
+/// A service binds to addresses. A name in that place may be another machine's: the person confirms it.
+#[test]
+fn a_name_as_a_listen_address_is_to_be_confirmed() {
+    let r = partnerit_kb::parse("linux.access", "== host\nweb1\n== sshd\nPort 22\nListenAddress other.example.test\nListenAddress 10.0.0.5\n== end\n", Some(0));
+    let sure = |v: &str| r.facts.iter().find(|f| f.value.display() == v).map(|f| f.confidence);
+    assert_eq!((sure("other.example.test"), sure("10.0.0.5")), (Some(partnerit_kb::Confidence::ToConfirm), Some(partnerit_kb::Confidence::Read)), "{:?}", r.facts);
+}

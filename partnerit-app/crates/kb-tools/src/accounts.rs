@@ -641,6 +641,16 @@ impl KnowledgeLayer {
         best
     }
 
+    /// Refuses an agent's link through which a record is contacted whose collection the person switched off. The person's own
+    /// link is their decision.
+    pub(crate) fn may_contact(&self, by: Asker<'_>, record: &str) -> Result<(), crate::Refusal> {
+        let Some(h) = self.stored(record).filter(|_| matches!(by, Asker::Agent(_))) else { return Ok(()) };
+        if !self.settings.effective(&h.id, &h.systems).switches.collection_disabled {
+            return Ok(());
+        }
+        Err(crate::Refusal::new("disabled", format!("The user has turned the collection off for {}, so PartnerIT does not contact it for an agent. Nothing was linked. Ask the user when your work needs it.", crate::layer::host_label(&h))))
+    }
+
     /// The line of an account in the index of the start instructions.
     pub(crate) fn account_line(l: &LinkedProfile) -> String {
         let state = match l.state.as_deref() {
@@ -667,9 +677,17 @@ impl KnowledgeLayer {
                 let (azure, gcp) = (risk.tool == CloudTool::Az, risk.tool == CloudTool::Gcloud);
                 let scope = if azure { Scope::Subscription } else if gcp { Scope::Project } else { Scope::Profile };
                 let profile = risk.scopes.iter().find(|(s, _)| *s == scope).and_then(|(_, v)| v.clone()).filter(|p| !p.contains(['$', '`', '%']))?;
+                // `az` takes a name from the person's profile file, not the label a record has here.
+                let profile = if azure && !partnerit_kb::azure::uuid(&profile) {
+                    match &self.found_subscriptions(|s| s.label.as_deref() == Some(profile.as_str()))[..] {
+                        [one] => one.profile.name.clone(),
+                        _ => return None,
+                    }
+                } else {
+                    profile
+                };
                 let region = risk.scopes.iter().find(|(s, _)| *s == Scope::Region).and_then(|(_, v)| v.clone()).filter(|r| !r.contains(['$', '`', '%']));
-                // A subscription is named by its id or by its name.
-                let mut of = linked.iter().filter(|l| if azure { l.provider == "azure" && (l.profile.eq_ignore_ascii_case(&profile) || l.label == profile) } else if gcp { l.provider == "gcp" && l.profile == profile } else { l.provider == "aws" && l.profile == profile });
+                let mut of = linked.iter().filter(|l| if azure { l.provider == "azure" && l.profile.eq_ignore_ascii_case(&profile) } else if gcp { l.provider == "gcp" && l.profile == profile } else { l.provider == "aws" && l.profile == profile });
                 let (l, other) = (of.next()?, of.next());
                 if other.is_some_and(|o| o.record != l.record) {
                     return None;

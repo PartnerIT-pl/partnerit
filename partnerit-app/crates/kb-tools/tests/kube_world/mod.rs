@@ -17,11 +17,12 @@ pub const UID_B: &str = "bbbbbbbb-0000-4000-8000-000000000002";
 pub const A: &str = "https://a.example.test:6443";
 pub const B: &str = "https://b.example.test:6443";
 
-/// `clusters/<host>/uid|ca|...` is what a cluster answers; `contexts/<name>` is a failure of the context itself.
+/// `clusters/<host>/uid|ca|...` is what a cluster answers, `trusted` the authority in the person's file when it is another one; `contexts/<name>` is a failure of the context itself.
 pub const KUBECTL: &str = r#"#!/bin/sh
 F=@DIR@
 echo "$*" >> "$F/log"
 [ "$KUBERC" = off ] || exit 9
+[ "$1" = config ] && [ "$5" = --context ] && { s=$(awk -F'\t' -v c="$6" '$1=="c" && $2==c {n=$3} $1=="s" && $2==n {print $3}' "$4" | sed 's|https://||; s|:.*||'); a="$F/clusters/$s/trusted"; [ -f "$a" ] || a="$F/clusters/$s/ca"; [ -f "$a" ] && printf -- '-----BEGIN CERTIFICATE-----\n%s\n-----END CERTIFICATE-----\n' "$(cat "$a")" | base64 -w0; exit 0; }
 [ "$1" = config ] && { grep -q '^broken' "$4" && { echo 'error: error loading config file: FAKE-CONTENT' >&2; exit 1; }; cat "$4"; exit 0; }
 config=$2; context=$4; shift 5
 cluster=$(awk -F'\t' -v c="$context" '$1=="c" && $2==c {print $3}' "$config")

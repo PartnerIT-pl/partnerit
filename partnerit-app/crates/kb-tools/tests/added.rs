@@ -275,11 +275,12 @@ async fn refusals_name_the_candidates_and_leave_nothing_behind() {
         ("kb_add_system", json!({"name": "Sec", "prefix": "sec", "why": format!("token {secret}")})),
         ("kb_add_host", json!({"address": "h1.example.test", "port": 22, "how": format!("token {secret}")})),
         ("kb_add_host", json!({"address": secret, "port": 22, "how": HOW})),
+        ("kb_add_system", json!({"name": "Sec", "prefix": "sec", "why": HOW, "areas": [secret]})),
     ] {
         let (v, e) = w.call(tool, args).await;
         assert!(e && !v.to_string().contains(&secret), "{v}");
     }
-    assert_eq!(w.incidents.0.lock().unwrap().len(), before + 4);
+    assert_eq!(w.incidents.0.lock().unwrap().len(), before + 5);
     assert!(!std::fs::read_to_string(&w.fx.audit_path).unwrap().contains(&secret));
     assert_eq!((w.systems.systems().len(), w.systems.hosts().len()), (2, 2));
 

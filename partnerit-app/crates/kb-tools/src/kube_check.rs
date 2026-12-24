@@ -241,6 +241,12 @@ impl KnowledgeLayer {
                 break;
             }
         }
+        // What a server says about its own authority proves nothing: it counts when the connection was checked with it. Without
+        // that the authority is one that was not read, and the person decides about a known cluster at a new address.
+        if let Some(said) = authority.take() {
+            let bundle = run.ask(self, k8s::K8S_CONFIG, reach.trusted_authority()).await.and_then(|a| a.text().ok());
+            authority = Some(said).filter(|f| bundle.is_some_and(|b| k8s::trusts(&b, f)));
+        }
         let user = run.ask(self, k8s::K8S_RIGHTS, reach.whoami()).await.and_then(|a| a.text().ok()).and_then(|t| k8s::parse_user(&t));
         if let Some(t) = run.stopped.clone() {
             return Err(t);
@@ -500,6 +506,9 @@ impl KnowledgeLayer {
             if let Some((l, record)) = known.and_then(|l| view.host(&l.record).map(|h| (l, h))) {
                 return Ok(Linked { identified: !record.awaits_identity(), record, created: false, context: Some(l) });
             }
+        }
+        for l in self.linked_contexts().iter().filter(|l| here(l)) {
+            self.may_contact(by, &l.record)?;
         }
         let mut run = Run::new(by, None, Duration::from_secs(30));
         let p = self.probe(&mut run, &named, &[]).await.map_err(|t| Refusal::new(t.state(), format!("The context {:?} was not linked: {}.", named.context.name, t.message())))?;

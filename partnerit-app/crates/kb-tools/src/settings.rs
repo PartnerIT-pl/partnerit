@@ -115,11 +115,31 @@ impl Settings {
             SettingsTarget::Host(h) => f.hosts.remove(&h.to_ascii_lowercase()).is_some(),
         };
         if had {
-            let tmp = self.path.with_extension("json.tmp");
-            std::fs::write(&tmp, serde_json::to_vec_pretty(&f).map_err(std::io::Error::other)?)?;
-            std::fs::rename(&tmp, &self.path)?;
+            self.write(&f)?;
         }
         Ok(had)
+    }
+
+    fn write(&self, f: &File) -> std::io::Result<()> {
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = self.path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(f).map_err(std::io::Error::other)?)?;
+        std::fs::rename(&tmp, &self.path)
+    }
+
+    /// Gives the host `keep` what is switched off on `absorb` as well; the switches of `absorb` stay until its record is gone.
+    pub fn join_hosts(&self, keep: &str, absorb: &str) -> std::io::Result<()> {
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mut f = self.read();
+        let Some(more) = f.hosts.get(&absorb.to_ascii_lowercase()).filter(|s| **s != Switches::default()).cloned() else { return Ok(()) };
+        let kept = f.hosts.entry(keep.to_ascii_lowercase()).or_default();
+        kept.disabled.extend(more.disabled);
+        kept.disabled.sort();
+        kept.disabled.dedup();
+        kept.collection_disabled |= more.collection_disabled;
+        self.write(&f)
     }
 
     /// Sets the switches of `target` (the window's settings, or a test). Unknown collector identifiers are kept: the
@@ -134,12 +154,7 @@ impl Settings {
             SettingsTarget::System(s) => f.systems.insert(s.to_ascii_lowercase(), sw),
             SettingsTarget::Host(h) => f.hosts.insert(h.to_ascii_lowercase(), sw),
         };
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&f).map_err(std::io::Error::other)?)?;
-        std::fs::rename(&tmp, &self.path)
+        self.write(&f)
     }
 }
 
@@ -174,6 +189,20 @@ mod tests {
         assert_eq!(s.switches("h", Some(b)), off);
         assert!(!s.remove(&SettingsTarget::System(a.into())).unwrap(), "nothing to remove the second time");
         assert!(!d.path().join("collection-settings.json.tmp").exists());
+    }
+
+    #[test]
+    fn joined_hosts_keep_what_was_switched_off_on_either() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Settings::new(d.path().join(SETTINGS_FILE));
+        let (keep, gone) = ("5a1d0c3e-0000-4000-8000-000000000001", "5a1d0c3e-0000-4000-8000-000000000002");
+        s.join_hosts(keep, gone).unwrap();
+        assert!(!s.path().exists(), "nothing to write");
+        s.set(&SettingsTarget::Host(keep.into()), Switches { disabled: vec!["ports".into()], collection_disabled: false }).unwrap();
+        s.set(&SettingsTarget::Host(gone.into()), Switches { disabled: vec!["packages".into(), "ports".into()], collection_disabled: true }).unwrap();
+        s.join_hosts(keep, gone).unwrap();
+        s.join_hosts(keep, gone).unwrap();
+        assert_eq!(s.switches(keep, None), Switches { disabled: vec!["packages".into(), "ports".into()], collection_disabled: true });
     }
 
     #[test]

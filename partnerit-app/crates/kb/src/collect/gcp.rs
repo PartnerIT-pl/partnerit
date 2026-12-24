@@ -201,7 +201,7 @@ impl Reach<'_> {
         self.run(
             &["container", "clusters", "list"],
             &["--limit", &limit],
-            "json(name,location,currentMasterVersion,endpoint,createTime,privateClusterConfig.privateEndpoint,resourceLabels)",
+            "json(name,location,currentMasterVersion,endpoint,createTime,privateClusterConfig.privateEndpoint,masterAuth.clusterCaCertificate,resourceLabels)",
         )
     }
 
@@ -360,6 +360,8 @@ pub struct GkeCluster {
     pub endpoint: Option<String>,
     /// The private address, for a cluster whose API server has none public.
     pub private_endpoint: Option<String>,
+    /// The fingerprint of its public certificate authority.
+    pub authority: Option<String>,
     /// The day it was created.
     pub created: Option<String>,
     /// The labels of the cluster, as `key=value`; kept only for those some system asks for ([`gke_facts`]).
@@ -372,9 +374,11 @@ impl GkeCluster {
         region_of(&self.location)
     }
 
-    /// The addresses the kubeconfig of this cluster can have.
-    pub fn addresses(&self) -> impl Iterator<Item = &str> {
-        self.endpoint.iter().chain(&self.private_endpoint).map(String::as_str)
+    /// Whether a cluster of the registry is this one: it has the public address, or the private address and the certificate
+    /// authority. Networks of different projects use the same private addresses.
+    pub fn is(&self, cluster: &partnerit_systems::Host) -> bool {
+        let has = |a: &Option<String>| a.as_deref().is_some_and(|a| cluster.has_address(a));
+        has(&self.endpoint) || has(&self.private_endpoint) && self.authority.as_ref().is_some_and(|a| cluster.authorities.contains(a))
     }
 }
 
@@ -406,6 +410,7 @@ pub fn parse_gke(output: &str) -> Option<(Vec<GkeCluster>, bool)> {
                 version: c["currentMasterVersion"].as_str().filter(|s| word(s, b".-_", 40)).map(str::to_string),
                 endpoint: address(c.get("endpoint")),
                 private_endpoint: address(at(c, "privateClusterConfig.privateEndpoint")),
+                authority: at(c, "masterAuth.clusterCaCertificate").and_then(|a| a.as_str()).and_then(super::kubernetes::bundle_authority),
                 created: c["createTime"].as_str().map(|c| c.chars().take(10).collect::<String>()).filter(|c| c.len() == 10 && c.bytes().all(|b| b.is_ascii_digit() || b == b'-')),
                 labels,
             })

@@ -205,7 +205,7 @@ impl Recorder {
 
 /// One Azure Bastion tunnel the core runs.
 #[derive(Clone)]
-pub struct BastionForward(Arc<Shared>);
+pub struct BastionForward(Arc<Shared>, #[allow(dead_code)] Arc<crate::local::CloseOnDrop>);
 
 struct Shared {
     local_port: u16,
@@ -406,7 +406,7 @@ impl KnowledgeLayer {
         let (close, close_rx) = watch::channel(None);
         let shared = Arc::new(Shared { local_port, subscription: req.subscription.clone(), record: linked.record.clone(), remote: req.remote(), ended, close });
         tokio::spawn(supervise(shared.clone(), running, setup.program.clone(), args, req.clone(), login, close_rx, rec));
-        Ok(BastionForward(shared))
+        Ok(BastionForward(shared.clone(), Arc::new(crate::local::CloseOnDrop(shared.close.clone()))))
     }
 
     /// The linked binding of the subscription a request names (see the module).

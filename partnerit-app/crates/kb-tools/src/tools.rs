@@ -536,6 +536,12 @@ impl KnowledgeLayer {
                 }
             }
         }
+        // The name tells a password that has no form of its own.
+        for n in [name, key].into_iter().flatten() {
+            if let Some(e) = self.refuse_secret(&ctx, "kb_fact", "value", &partnerit_kb::named_value(n, value)) {
+                return Err(e);
+            }
+        }
         let protocol_arg = str_arg(&a, "protocol").map(str::to_ascii_lowercase);
         if let Some(p) = &protocol_arg {
             if !partnerit_kb::is_channel_name(p) {
@@ -625,6 +631,13 @@ impl KnowledgeLayer {
             partnerit_kb::Error::SecretInFact { rule } => fail("secret_refused", format!("the fact contains what looks like a secret (rule {rule}). Nothing was stored.")),
             e => fail("invalid_argument", kb_failure(&e)),
         })?;
+        // The collected value as this reader sees it: without the tags of systems outside the workspace.
+        let mut out = out;
+        if let Some(c) = &mut out.collected {
+            if let Some(f) = self.kb.facts_seen(seen.sight(), &host.id).0.into_iter().find(|f| f.key == c.key) {
+                c.value = f.value;
+            }
+        }
         let conflict = out.conflict();
         if !out.unchanged {
             // The documents that show the fact: the host's, and each system's that shows it.

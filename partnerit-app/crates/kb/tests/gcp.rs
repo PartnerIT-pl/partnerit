@@ -202,3 +202,17 @@ fn instances_are_named_with_their_zone_and_keep_network_tags_not_labels() {
     let r = gcp::instance_facts(&many.into_values().collect::<Vec<_>>());
     assert!(!r.complete && r.facts.len() == 2 * gcp::MAX_ITEMS);
 }
+
+/// Private addresses repeat between networks: such a cluster is recognised by its certificate authority as well.
+#[test]
+fn a_private_address_alone_makes_no_cluster_of_a_project() {
+    use base64::Engine as _;
+    let pem = |body: &str| base64::engine::general_purpose::STANDARD.encode(format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n"));
+    let list = |ca: &str| gcp::parse_gke(&format!(r#"[{{"name":"p","location":"europe-west1","privateClusterConfig":{{"privateEndpoint":"10.0.0.2"}},"masterAuth":{{"clusterCaCertificate":"{ca}"}}}}]"#)).unwrap().0.remove(0);
+    let own = list(&pem("ZmFrZS1h"));
+    let dir = tempfile::tempdir().unwrap();
+    let registry = partnerit_systems::Registry::open(dir.path()).unwrap();
+    let evidence = partnerit_systems::ClusterEvidence::new("https://10.0.0.2:443", Some("aaaaaaaa-0000-4000-8000-000000000001"), own.authority.as_deref()).unwrap();
+    let partnerit_systems::ClusterAddition::Created(h) = registry.add_cluster(&evidence, "p", None, None).unwrap() else { panic!("not created") };
+    assert!(own.is(&h) && !list(&pem("ZmFrZS1i")).is(&h) && !list("").is(&h));
+}

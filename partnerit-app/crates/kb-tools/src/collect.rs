@@ -579,7 +579,7 @@ impl KnowledgeLayer {
                 host_label(&other)
             )),
             Ok(Identification::SameMachine { keep, absorb }) if !own(&keep) || !own(&absorb) => Some(NOT_JOINED.to_string()),
-            Ok(Identification::SameMachine { keep, absorb }) => match registry.check_merge(&keep, &absorb).map_err(|e| e.to_string()).and_then(|()| self.kb.merge_host(&keep, &absorb).map_err(|e| e.to_string())).and_then(|moved| registry.merge_hosts(&keep, &absorb).map(|h| (moved, h)).map_err(|e| e.to_string())) {
+            Ok(Identification::SameMachine { keep, absorb }) => match self.join_records(registry, &keep, &absorb) {
                 Ok((moved, joined)) => {
                     let ctx = Context {
                         user_id: self.ssh().and_then(|m| m.settings().user_id.clone()),
