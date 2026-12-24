@@ -341,7 +341,7 @@ fn resolve(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, 
 /// A cloud account is allowed the same way with an `awsSsm` forward or an entry that has one (job-m9st), or a `gcpIap` one
 /// (job-3ie8).
 fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, entry: Option<&str>, url: Option<&str>, forward: bool) -> Result<Panel, ApiError> {
-    let r = services.require()?;
+    let r = services.require_login()?;
     let host = match (host_id, &r.systems) {
         (Some(id), Some(reg)) => reg.host(&id.trim().to_ascii_lowercase()),
         _ => None,
@@ -403,7 +403,7 @@ fn local_window(services: &Services, link: Option<u64>) -> bool {
 pub async fn user_web_open(services: &Arc<Services>, link: Option<u64>, a: UserWebOpen) -> Result<UserWebOpened, ApiError> {
     const CODE: &str = "user_web_open_failed";
     let panel = resolve_with(services, CODE, a.host_id.as_deref(), a.entry.as_deref(), a.url.as_deref(), a.kubernetes.is_some() || a.aws_ssm.is_some() || a.gcp_iap.is_some() || a.azure_bastion.is_some())?;
-    let r = services.require()?;
+    let r = services.require_login()?;
     let cluster_context = || {
         let (layer, id) = (r.knowledge.clone()?, panel.host_id.clone()?);
         let cluster = r.systems.as_ref()?.host(&id)?;
@@ -518,7 +518,7 @@ pub fn web_open_external(services: &Arc<Services>, link: Option<u64>, a: WebOpen
         ));
     }
     let panel = resolve(services, CODE, a.host_id.as_deref(), a.entry.as_deref(), a.url.as_deref())?;
-    let r = services.require()?;
+    let r = services.require_login()?;
     let mut data = json!({ "url": origin_and_path(&panel.url), "origin": origin_of(&panel.url), "opened_by": "user", "by": services.user_label() });
     if let Some(h) = &panel.host_id {
         data["host_id"] = json!(h);

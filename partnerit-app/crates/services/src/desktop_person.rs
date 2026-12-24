@@ -149,7 +149,7 @@ fn recorded_address(host: Option<&Host>) -> Option<String> {
 
 /// The registry host of `host_id` and the access entry `entry` of `protocol` on it.
 fn host_and_entry(services: &Arc<Services>, command: &'static str, protocol: &str, host_id: Option<&str>, entry: Option<&str>) -> Result<(Option<Host>, Option<EntryTarget>), ApiError> {
-    let r = services.require()?;
+    let r = services.require_login()?;
     let host = match (host_id, &r.systems) {
         (Some(id), Some(reg)) => reg.host(&id.trim().to_ascii_lowercase()),
         _ => None,
@@ -259,7 +259,7 @@ fn record_vnc(services: &Arc<Services>, session: &str, typed: Option<String>) {
 
 /// `user_rdp_open`: see the module.
 pub async fn user_rdp_open(services: &Arc<Services>, a: UserRdpOpen) -> Result<UserRdpOpened, ApiError> {
-    let r = services.require()?;
+    let r = services.require_login()?;
     let (host, entry) = host_and_entry(services, "user_rdp_open", "rdp", a.host_id.as_deref(), a.entry.as_deref())?;
     let mut open = rdp_open(&a, host.as_ref(), entry.as_ref(), services.user_label())?;
     let started = crate::attempts::begin(services, a.attempt.as_deref(), "rdp", "user_rdp_open_failed")?;
@@ -282,7 +282,7 @@ pub async fn user_rdp_open(services: &Arc<Services>, a: UserRdpOpen) -> Result<U
 
 /// `user_vnc_open`: see the module.
 pub async fn user_vnc_open(services: &Arc<Services>, a: UserVncOpen) -> Result<UserVncOpened, ApiError> {
-    let r = services.require()?;
+    let r = services.require_login()?;
     let (host, entry) = host_and_entry(services, "user_vnc_open", "vnc", a.host_id.as_deref(), a.entry.as_deref())?;
     let mut open = vnc_open(&a, host.as_ref(), entry.as_ref(), services.user_label())?;
     let started = crate::attempts::begin(services, a.attempt.as_deref(), "vnc", "user_vnc_open_failed")?;

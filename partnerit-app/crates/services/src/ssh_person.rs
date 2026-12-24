@@ -163,7 +163,7 @@ fn new_machine(registry: &Registry, evidence: &Evidence) -> bool {
 
 /// `user_ssh_open`: see the module.
 pub async fn user_ssh_open(services: &Arc<Services>, manager: &Manager, a: UserSshOpen) -> Result<UserSshOpened, ApiError> {
-    let r = services.require()?;
+    let r = services.require_login()?;
     let host = match (&a.host_id, &r.systems) {
         (Some(id), Some(reg)) => reg.host(&id.trim().to_ascii_lowercase()),
         _ => None,
