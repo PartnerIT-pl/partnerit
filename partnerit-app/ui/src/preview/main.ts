@@ -2246,6 +2246,18 @@ async function scenario(): Promise<void> {
       targetsMock.linkedElsewhere(context)
       void emit('kb_changed', {})
     },
+    /** The computer of an installation sends `n` long lines and as many steps that its plan does not have; the time the
+     *  page needed for them, in milliseconds. */
+    installFlood: async (n: number) => {
+      const plan = String((calls.find((c) => c.cmd === 'core_install_run')?.args as { plan?: string } | undefined)?.plan ?? '')
+      const began = performance.now()
+      for (let i = 0; i < n; i++) {
+        void emit('core-install-output', { plan, step: 1, line: `line ${i} ${'x'.repeat(200)}` })
+        void emit('core-install-step', { plan, step: 1000 + i, state: 'running', rc: null })
+        if (i % 20 === 19) await new Promise((r) => setTimeout(r, 0))
+      }
+      return performance.now() - began
+    },
     /** Five commands of one agent are held, and it ends. */
     endsMany,
     endHoldUnseen,

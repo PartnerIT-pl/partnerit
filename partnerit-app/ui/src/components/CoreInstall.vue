@@ -471,7 +471,7 @@ async function startRun(): Promise<void> {
     acceptBox.value?.focus()
     return
   }
-  watchRun(p.id)
+  watchRun(p.id, p.steps.map((s) => s.id))
   outcome.value = null
   busy.value = 'run'
   said.value = ''
@@ -530,7 +530,7 @@ const outputText = computed(() => installRun.output.map((o) => o.line).join('\n'
 const outputEl = ref<HTMLElement | null>(null)
 // The output follows its end while the person has not scrolled up.
 watch(
-  () => installRun.output.length,
+  () => installRun.output,
   async () => {
     const el = outputEl.value
     if (!el) return

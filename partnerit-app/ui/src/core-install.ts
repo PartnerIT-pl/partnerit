@@ -11,14 +11,13 @@
 //     the page heard of the wait (its countdown counts from it);
 //   - `core-install-finished` `{plan, outcome}`: the run's end (the run command answers the same outcome).
 // Only the run being watched is kept. Output lines are the computer's own words (never an answer: the window takes the
-// typed password out of them before they are sent); the page keeps the last OUTPUT_MAX of them.
+// typed password out of them before they are sent); the page keeps the end of them and draws it a few times a second
+// (install-output.ts). A step that the plan does not have is not kept.
 import { noteDeadline } from './question-deadlines'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { reactive } from 'vue'
+import { DRAW_MS, InstallOutput, type OutputLine } from './install-output'
 import type { InstallOutcome, InstallSessionEvent, InstallSudoQuestion, InstallUacEvent } from './api'
-
-/** How many output lines the run's view keeps. */
-const OUTPUT_MAX = 2000
 
 export type StepState = 'pending' | 'running' | 'done' | 'failed' | 'skipped'
 
@@ -26,7 +25,7 @@ export const installRun = reactive({
   /** The plan whose run is watched, or null. */
   plan: null as string | null,
   steps: {} as Record<number, { state: StepState; rc: number | null }>,
-  output: [] as { step: number; line: string }[],
+  output: [] as OutputLine[],
   /** Lines dropped from the start because the view keeps only the last ones. */
   dropped: 0,
   sudo: null as InstallSudoQuestion | null,
@@ -37,8 +36,22 @@ export const installRun = reactive({
   outcome: null as InstallOutcome | null,
 })
 
-/** Starts watching the run of `plan`: what an earlier run left is forgotten. */
-export function watchRun(plan: string): void {
+let known = new Set<number>()
+let output = new InstallOutput()
+let drawing = 0
+function draw(): void {
+  window.clearTimeout(drawing)
+  drawing = 0
+  installRun.output = output.shown()
+  installRun.dropped = output.dropped
+}
+
+/** Starts watching the run of `plan`, whose steps are `steps`: what an earlier run left is forgotten. */
+export function watchRun(plan: string, steps: number[] = []): void {
+  known = new Set(steps)
+  output = new InstallOutput()
+  window.clearTimeout(drawing)
+  drawing = 0
   installRun.plan = plan
   installRun.steps = {}
   installRun.output = []
@@ -61,18 +74,16 @@ export async function listenInstall(): Promise<() => void> {
   const mine = (p: { plan: string }) => installRun.plan !== null && p.plan === installRun.plan
   offs.push(
     await listen<{ plan: string; step: number; state: StepState; rc: number | null }>('core-install-step', ({ payload: p }) => {
-      if (mine(p)) installRun.steps = { ...installRun.steps, [p.step]: { state: p.state, rc: p.rc ?? null } }
+      if (!mine(p) || !known.has(p.step)) return
+      const now = installRun.steps[p.step]
+      if (now?.state !== p.state || now.rc !== (p.rc ?? null)) installRun.steps[p.step] = { state: p.state, rc: p.rc ?? null }
     }),
   )
   offs.push(
     await listen<{ plan: string; step: number; line: string }>('core-install-output', ({ payload: p }) => {
       if (!mine(p)) return
-      installRun.output.push({ step: p.step, line: p.line })
-      if (installRun.output.length > OUTPUT_MAX) {
-        const extra = installRun.output.length - OUTPUT_MAX
-        installRun.output.splice(0, extra)
-        installRun.dropped += extra
-      }
+      output.add(p.step, p.line)
+      drawing ||= window.setTimeout(draw, DRAW_MS)
     }),
   )
   offs.push(
@@ -104,6 +115,7 @@ export async function listenInstall(): Promise<() => void> {
   offs.push(
     await listen<{ plan: string; outcome: InstallOutcome }>('core-install-finished', ({ payload: p }) => {
       if (mine(p)) {
+        draw()
         installRun.outcome = p.outcome
         installRun.sudo = null
       }

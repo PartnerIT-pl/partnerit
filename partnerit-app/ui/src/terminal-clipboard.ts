@@ -84,7 +84,42 @@ export class CopyGate {
   }
 }
 
+/**
+ * One write at a time: a text that comes while one is being written waits, and a later one takes its place, so however
+ * many a program sends, the clipboard gets the last one and nothing queues up. The promise of a text that was replaced
+ * settles without a write.
+ */
+export class LastWrite {
+  private busy = false
+  private next: { text: string; done: () => void; failed: (e: unknown) => void } | null = null
+  private readonly send: (text: string) => Promise<void>
+
+  constructor(send: (text: string) => Promise<void>) {
+    this.send = send
+  }
+
+  write(text: string): Promise<void> {
+    return new Promise((done, failed) => {
+      this.next?.done()
+      this.next = { text, done, failed }
+      if (!this.busy) void this.run()
+    })
+  }
+
+  private async run(): Promise<void> {
+    this.busy = true
+    while (this.next) {
+      const { text, done, failed } = this.next
+      this.next = null
+      await this.send(text).then(done, failed)
+    }
+    this.busy = false
+  }
+}
+
+const clipboard = new LastWrite((text) => invoke<void>('clipboard_write_text', { text }))
+
 /** Writes the clipboard of this computer through the window process. */
 export function writeClipboard(text: string): Promise<void> {
-  return invoke<void>('clipboard_write_text', { text })
+  return clipboard.write(text)
 }

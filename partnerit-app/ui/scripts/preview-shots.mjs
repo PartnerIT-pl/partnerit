@@ -3053,6 +3053,18 @@ async function keyChecks(mode, extra) {
     ok(await evaluate(`/with the id [0-9a-f-]{36} \\(its recorded name, only a label: "[\\p{L}\\p{N}._ -]{0,63}"\\)/u.test(document.querySelector('[data-testid=ask-task]').value)`), 'the task for an agent names the host by its id and its name as a label', await evaluate(`document.querySelector('[data-testid=ask-task]').value`))
   })
 
+  // However much the computer of an installation sends, the page draws a bounded end of it and stays usable.
+  await group(mode, 'a flood of output during an installation', async (ok) => {
+    await open(`screen=core-setup&setup=install-running${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-install-step][data-state=running]')`)
+    const took = await evaluate(`window.__preview.installFlood(6000)`)
+    await sleep(500)
+    const log = await evaluate(`(() => { const t = document.querySelector('[data-testid=core-install-log]').textContent; return { chars: t.length, last: t.includes('line 5999 '), steps: document.querySelectorAll('[data-testid=core-install-step]').length } })()`)
+    ok(log.last && log.chars < 250_000, 'the view keeps the end of the output, within its bound', JSON.stringify(log))
+    ok(took < 6000, 'and the page takes it in without falling behind', `${Math.round(took)} ms`)
+    console.log(`# the flood took ${Math.round(took)} ms`)
+  })
+
   await group(mode, 'the host-key question', async (ok) => {
     await open(`tab=1${extra}`)
     await evaluate(`window.__preview.ask('hostkey')`)

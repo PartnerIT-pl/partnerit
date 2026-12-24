@@ -1,6 +1,6 @@
 // Runs src/terminal-clipboard.ts over the sequences programs send (OSC 52) and over the rule that says when one may write
 // the clipboard. Needs a Node that runs TypeScript files (22.18 or later); the file's import of Tauri is never reached.
-import { CopyGate, INPUT_WINDOW_MS, MAX_TEXT_BYTES, parseOsc52 } from '../src/terminal-clipboard.ts'
+import { CopyGate, INPUT_WINDOW_MS, LastWrite, MAX_TEXT_BYTES, parseOsc52 } from '../src/terminal-clipboard.ts'
 
 const b64 = (text) => Buffer.from(text, 'utf8').toString('base64')
 const bytes64 = (bytes) => Buffer.from(bytes).toString('base64')
@@ -69,8 +69,30 @@ check('a later input renews it', gate.accepts(10_000 + INPUT_WINDOW_MS, true))
 gate.reset()
 check('a replayed screen forgets the input', !gate.accepts(10_100, true))
 
+// However many texts come, one write runs at a time and the last text is the one that stays.
+{
+  const sent = []
+  let running = 0
+  let most = 0
+  const w = new LastWrite(async (text) => {
+    most = Math.max(most, ++running)
+    await new Promise((r) => setTimeout(r, 5))
+    running--
+    if (text === 'refused') throw new Error('refused')
+    sent.push(text)
+  })
+  const all = []
+  for (let i = 0; i < 10_000; i++) all.push(w.write(`text ${i}`))
+  await Promise.all(all)
+  check('a flood of texts: the first and the last are written, one at a time', most === 1 && JSON.stringify(sent) === JSON.stringify(['text 0', 'text 9999']), `${sent.length} writes, ${most} at once`)
+  let refused = false
+  await w.write('refused').catch(() => (refused = true))
+  await w.write('after')
+  check('a refused write is told, and the next one goes', refused && sent.at(-1) === 'after', String(sent.at(-1)))
+}
+
 if (failed > 0) {
   console.error(`terminal-clipboard: ${failed} check(s) failed`)
   process.exit(1)
 }
-console.log(`terminal-clipboard: ${PARSE.length} sequences and 8 rules of the gate as expected`)
+console.log(`terminal-clipboard: ${PARSE.length} sequences and 8 rules of the gate, and the writes one at a time, as expected`)
