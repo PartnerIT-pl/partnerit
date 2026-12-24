@@ -827,6 +827,7 @@
       "opencodeFileOut": "This launch leaves out {path} of the project, because OpenCode could run code from it.",
       "opencodeNotChecked": "This launch leaves out {files} of the project, because PartnerIT could not check what is there ({why}).",
       "opencodeAbove": "This launch does not use OpenCode's files above the project ({files}), because they do not belong to it.",
+      "opencodeInstructionsOut": "This launch does not use these instructions of your OpenCode configuration, because PartnerIT cannot look for them in the project: {files}.",
       "piSettingsUnread": "Your Pi settings file {path} could not be read ({why}), so this launch runs without your Pi settings.",
       "piMcpReplaced": "Your Pi MCP file {path} defines a server named {name}, which would replace the application's own server, so it is left out of this launch.",
       "piMcpUnread": "Your Pi MCP file {path} could not be read ({why}), so your own MCP servers are not loaded in this launch.",

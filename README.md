@@ -303,6 +303,7 @@ What a project folder brings for the agent's CLI does not run just because you s
   `CLAUDE.md`), skills, agents and commands, and leaves out what can start a program or change the guards: MCP servers, plugins,
   custom tools, providers, policies, formatters, commands with a shell line of their own and the like. A warning names what was left out. The
   skills and instructions are copies that PartnerIT checked and made when the session started, so a later change in the project counts from the next session on.
+  In a pattern of `instructions`, `**` does not search `node_modules` and `.git`, and a pattern of your own configuration that PartnerIT cannot look for in the project is named in a warning.
   Links that lead out of the project, files that cannot be read and OpenCode's files above the project are left out too, with a warning. An
   `opencode.json` that cannot be read, or has a placeholder (`{env:…}`, `{file:…}`) in a place where PartnerIT cannot decide what it becomes, ends in a refusal that names the file.
 - Copilot CLI asks you whether to trust the folder when the project brings hooks, plugins, extensions, language or MCP servers, skills,

@@ -387,6 +387,42 @@ fn copilot_asks_about_a_project_that_brings_code() {
     }
 }
 
+/// What a skill brings beside its `SKILL.md` is no skill for Copilot CLI: a virtual environment or `node_modules` in it is no reason for the question. Where
+/// Copilot does look, at any depth, a skill that allows itself tools is one.
+#[test]
+fn copilot_does_not_ask_about_the_dependencies_of_a_skill() {
+    let plain = "---\nname: s\ndescription: x\n---\n";
+    let allows = "---\nname: s\nallowed-tools: shell\n---\n";
+    let deep = "a/b/c/d/e/f/g/h/i/j";
+    for (n, (skill, file, text, asked)) in [
+        ("pdf", "pdf/.venv/lib/python3.12/site-packages/pip/_internal/operations/build/wheel.py".to_string(), "x", false),
+        ("pdf", format!("pdf/node_modules/{deep}/index.js"), "x", false),
+        ("pdf", "pdf/examples/SKILL.md".to_string(), allows, false),
+        ("group/pdf", format!("group/.venv/{deep}/SKILL.md"), allows, false),
+        ("group/pdf", format!("group/node_modules/{deep}/index.js"), "x", false),
+        ("group/pdf", format!("group/{deep}/SKILL.md"), allows, true),
+        ("group/pdf", "group/node_modules/p/SKILL.md".to_string(), allows, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let fx = Fx::new();
+        std::fs::write(fx.home.join(".copilot/config.json"), "{}").unwrap();
+        let repo = fx.base.path().join("project");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let skills = repo.join(".claude/skills");
+        for (at, text) in [(skills.join(skill).join("SKILL.md"), plain), (skills.join(&file), text)] {
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        let mut req = fx.request(CliKind::Copilot, Mode::Interactive, &format!("conv-fake-copilot-deps-{n}"));
+        req.workdir = repo;
+        let l = prepare(&req, &fx.table.register(&req.conversation, CliKind::Copilot).unwrap()).unwrap();
+        assert_eq!(l.warnings().iter().any(|w| w.contains("does not mark this folder as trusted")), asked, "{file}: {:?}", l.warnings());
+        assert_eq!(read_json(&l.dir().join("copilot-home/config.json")).get("trustedFolders").is_none(), asked, "{file}");
+    }
+}
+
 /// A folder of skills that leads out of the project was not checked, so the person is asked.
 #[cfg(unix)]
 #[test]

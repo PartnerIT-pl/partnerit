@@ -1005,15 +1005,19 @@ pub fn copilot_project_code(workdir: &Path, home: &Path) -> Vec<String> {
 /// Adds to `found` the Markdown files below `folder` that give themselves servers, hooks or approved tools in their front matter, and everything there that was
 /// not checked: a file that cannot be read, front matter in any but the simple form (YAML has many spellings of a key), what leads out of `limit`, lies
 /// too deep or is too much. `skills`: only a `SKILL.md` counts, the other Markdown files are text for the model.
+///
+/// Skills are looked for where Copilot CLI looks (`copilot skill list`, 1.0.113, 1.0.124 and 1.0.129): at any depth and also in `node_modules`, but not
+/// in folders that begin with a dot, and not below a folder with a `SKILL.md` of its own, whose folders are resources of that skill. Otherwise the
+/// `.venv` or `node_modules` of an ordinary skill would be a reason for the question at every start.
 fn files_with_rights(folder: &Path, limit: &Path, skills: bool, found: &mut Vec<String>) {
-    const MAX_DEPTH: usize = 8;
     const MAX_ENTRIES: usize = 20_000;
+    let max_depth = if skills { 64 } else { 8 };
     let gives = |text: &str| {
         let key = |k: &str| k.to_lowercase().replace(['-', '_'], "");
         let text = text.trim_start_matches('\u{feff}').trim_start();
         opencode_project::front_matter(text).is_none_or(|f| f.iter().any(|(k, _)| ["mcpservers", "hooks", "allowedtools"].contains(&key(k).as_str())))
     };
-    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut entries = 0;
     let mut queue = std::collections::VecDeque::from([(folder.to_path_buf(), 0)]);
     while let Some((at, depth)) = queue.pop_front() {
@@ -1024,10 +1028,17 @@ fn files_with_rights(folder: &Path, limit: &Path, skills: bool, found: &mut Vec<
         }
         let inside = real.starts_with(limit);
         if real.is_dir() {
-            seen.push(real);
+            seen.insert(real);
             match std::fs::read_dir(&at).and_then(|d| d.map(|e| e.map(|e| e.path())).collect::<io::Result<Vec<_>>>()) {
-                Ok(mut below) if inside && depth <= MAX_DEPTH && entries + below.len() <= MAX_ENTRIES => {
+                Ok(mut below) if inside && depth <= max_depth && entries + below.len() <= MAX_ENTRIES => {
                     entries += below.len();
+                    if skills {
+                        // Only this spelling ends Copilot's search, and only as a file (a link to nothing does not).
+                        match below.iter().position(|p| p.file_name().is_some_and(|n| n == "SKILL.md") && p.is_file()) {
+                            Some(own) => below = vec![below.swap_remove(own)],
+                            None => below.retain(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))),
+                        }
+                    }
                     below.sort();
                     queue.extend(below.into_iter().map(|p| (p, depth + 1)));
                 }

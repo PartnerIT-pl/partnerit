@@ -121,8 +121,9 @@ struct Reader<'a> {
 pub fn read(input: &Input) -> io::Result<Project> {
     let real = |p: &Path| canonical(p).unwrap_or_else(|_| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
     let (start, home) = (real(input.workdir), real(input.home));
-    // A `.git` in a folder where every account can write, or at the top of a drive, says nothing about whose project this is.
-    let own = |d: &&Path| d.join(".git").exists() && (*d == start || d.parent().is_some() && !anyone_writes(d));
+    // A `.git` in a folder that is shared by the accounts, or at the top of a drive, says nothing about whose project this is.
+    let repository = |d: &&Path| d.join(".git").exists();
+    let own = |d: &&Path| repository(d) && (*d == start || d.parent().is_some() && !shared(d));
     let root = start.ancestors().find(own).unwrap_or(&start);
     let top = if start.starts_with(&home) && root.starts_with(&home) { home.as_path() } else { root };
     let mut r = Reader {
@@ -146,8 +147,19 @@ pub fn read(input: &Input) -> io::Result<Project> {
     for dir in &folders {
         r.instruction_file(dir)?;
     }
+    let mut lost: Vec<&str> = Vec::new();
     for own in input.user_instructions {
-        r.instruction(own)?;
+        // An absolute path, one in the home directory and one with a placeholder are OpenCode's to find: the user's configuration is in the launch.
+        let opencodes = own.starts_with("~/") || own.starts_with('/') || Path::new(own).is_absolute() || placeholder(own);
+        if !opencodes && !r.instruction(own)? && !lost.contains(&own.as_str()) {
+            lost.push(own);
+        }
+    }
+    if !lost.is_empty() {
+        r.out.warnings.push(format!(
+            "this launch does not use these instructions of your OpenCode configuration, because PartnerIT cannot look for them in the project: {}",
+            lost.join(", ")
+        ));
     }
     let mut kinds = vec![".agents"];
     if input.claude {
@@ -155,6 +167,9 @@ pub fn read(input: &Input) -> io::Result<Project> {
     }
     let foreign = |d: &&Path| {
         let there = FILES.iter().map(|f| d.join(f)).chain([d.join(".opencode")]).chain(kinds.iter().map(|k| d.join(k).join("skills")));
+        // Without the refusal of its repository, the instructions of these folders would be in the launch. Those further up never are.
+        let refused = start.ancestors().find(repository).is_some_and(|r| d.starts_with(r));
+        let there = there.chain(instruction_names(input).iter().map(|n| d.join(n)).find(|f| f.is_file()).filter(|_| refused));
         there.filter(|p| std::fs::symlink_metadata(p).is_ok() && !same(p, input.user_dir) && !same(d, input.user_dir)).collect::<Vec<_>>()
     };
     let foreign: Vec<String> = above.iter().flat_map(foreign).map(|p| path_text(&p)).collect();
@@ -403,8 +418,7 @@ impl Reader<'_> {
 
     /// `AGENTS.md`, or `CLAUDE.md` where there is none, of one folder (`packages/core/src/config/plugin/instruction.ts`).
     fn instruction_file(&mut self, dir: &Path) -> io::Result<()> {
-        let names: &[&str] = if self.input.claude { &["AGENTS.md", "CLAUDE.md"] } else { &["AGENTS.md"] };
-        match names.iter().map(|n| dir.join(n)).find(|f| f.is_file()) {
+        match instruction_names(self.input).iter().map(|n| dir.join(n)).find(|f| f.is_file()) {
             Some(file) => self.instruction_text(&file, dir),
             None => Ok(()),
         }
@@ -781,11 +795,20 @@ fn usable_name(name: &str) -> bool {
     !placeholder(name) && !name.eq_ignore_ascii_case(crate::opencode::PRINT_AGENT)
 }
 
-/// Whether every account of the computer can write into `dir`, so that anybody can put a file there. Windows: not known, so `false`; the top of a
-/// drive, where every account can make folders, is left out before.
-fn anyone_writes(dir: &Path) -> bool {
+/// The files with instructions in a folder; the first that is there counts.
+fn instruction_names(input: &Input) -> &'static [&'static str] {
+    if input.claude { &["AGENTS.md", "CLAUDE.md"] } else { &["AGENTS.md"] }
+}
+
+/// Whether `dir` is a folder in which other accounts of the computer put their files, like `/tmp`: every account can write there, and it has the sticky
+/// bit or belongs to another account. The write permission alone says little: a Windows drive in WSL, a network share and a checkout without a umask
+/// show it for the user's own folders. Windows: not known, so `false`; the top of a drive, where every account can make folders, is left out before.
+fn shared(dir: &Path) -> bool {
     #[cfg(unix)]
-    return std::fs::metadata(dir).is_ok_and(|m| std::os::unix::fs::MetadataExt::mode(&m) & 0o002 != 0);
+    return std::fs::metadata(dir).is_ok_and(|m| {
+        let mode = std::os::unix::fs::MetadataExt::mode(&m);
+        mode & 0o002 != 0 && (mode & 0o1000 != 0 || !crate::of_this_account(&m))
+    });
     #[cfg(not(unix))]
     {
         let _ = dir;
@@ -896,6 +919,8 @@ fn alternatives(pattern: &str) -> Option<Vec<String>> {
 }
 
 /// The files that the parts of a pattern lead to from `dir`; `left` is how many entries may still be looked at (0 at the end: not all were).
+/// Unlike in OpenCode, `**` does not lead into `.git` and `node_modules` (a part of the pattern with that name does): installed packages alone would use
+/// up `left`, and their texts are those of other projects.
 fn matching(dir: &Path, parts: &[&str], left: &mut usize, out: &mut Vec<PathBuf>) {
     let Some((part, rest)) = parts.split_first() else { return };
     if !part.contains(['*', '?']) {
@@ -920,6 +945,9 @@ fn matching(dir: &Path, parts: &[&str], left: &mut usize, out: &mut Vec<PathBuf>
         if deep {
             // OpenCode does not follow a link to a folder here either.
             if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+                if [".git", "node_modules"].contains(&name.as_str()) {
+                    continue;
+                }
                 matching(&p, parts, left, out);
             } else if rest.is_empty() {
                 step(p, rest, left, out);

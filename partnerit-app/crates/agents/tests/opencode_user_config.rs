@@ -43,7 +43,7 @@ fn opencode_with_the_user_configuration_copies_and_links_the_users_directory() {
     std::fs::write(
         user.join("opencode.json"),
         r#"{"mcp": {"servers": {"usermcp": {"type": "local", "command": ["u"]}}},
-            "instructions": ["NOTES.md", "/abs/own.md"],
+            "instructions": ["NOTES.md", "/abs/own.md", "~/own.md", "{env:HOME}/own.md", "docs/[a-z]*.md", "../shared/rules.md"],
             "plugins": ["-opencode.fork-notice", "-opencode.*", "./herdr-opencode", "-opencode.fork-notice"]}"#,
     )
     .unwrap();
@@ -130,6 +130,9 @@ fn opencode_with_the_user_configuration_copies_and_links_the_users_directory() {
     assert!(c["mcp"]["servers"].get("usermcp").is_none());
     let warnings = l.warnings().join("\n");
     assert!(warnings.contains(": mcp: usermcp"), "{warnings}");
+    // What PartnerIT cannot look for is named; what OpenCode finds itself is not.
+    let lost = l.warnings().iter().find(|w| w.contains("instructions of your OpenCode configuration")).expect("a warning");
+    assert!(lost.ends_with("in the project: docs/[a-z]*.md, ../shared/rules.md"), "{lost}");
     // A relative instruction of the user's is looked for in the project; `CLAUDE.md` counts with the user's configuration.
     let read = |v: &Value| std::fs::read_to_string(v.as_str().unwrap()).unwrap();
     let texts: Vec<String> = c["instructions"].as_array().unwrap().iter().map(read).collect();

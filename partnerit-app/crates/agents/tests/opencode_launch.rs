@@ -427,6 +427,32 @@ fn what_cannot_be_checked_is_left_out_and_named() {
     }
 }
 
+/// `**` does not get lost in the installed packages, whose texts are not the project's; a pattern that names them finds them.
+#[test]
+fn a_deep_pattern_passes_over_installed_packages() {
+    let fx = Fx::new();
+    for d in 0..51 {
+        let packages = fx.base.path().join(format!("repo/node_modules/p{d}"));
+        std::fs::create_dir_all(&packages).unwrap();
+        for f in 0..1000 {
+            std::fs::File::create(packages.join(f.to_string())).unwrap();
+        }
+    }
+    fx.write("node_modules/p0/CONTRIBUTING.md", "PACKAGE");
+    fx.write(".git/CONTRIBUTING.md", "GIT");
+    fx.write("CONTRIBUTING.md", "OUTER");
+    fx.write("packages/a/CONTRIBUTING.md", "INNER");
+    let texts = |pattern: &str| -> Vec<String> {
+        fx.write("opencode.json", &format!(r#"{{"instructions": ["{pattern}"]}}"#));
+        let l = fx.launch().unwrap();
+        assert_eq!(l.warnings(), [] as [String; 0]);
+        let read = |p: &Value| std::fs::read_to_string(p.as_str().unwrap()).unwrap().lines().last().unwrap().to_string();
+        inline(&l)["instructions"].as_array().unwrap().iter().map(read).collect()
+    };
+    assert_eq!(texts("**/CONTRIBUTING.md"), ["OUTER", "INNER"]);
+    assert_eq!(texts("**/node_modules/p0/*.md"), ["PACKAGE"]);
+}
+
 /// A project does not get the settings of a folder that somebody else can write to, and the person reads which files that are.
 #[test]
 fn folders_above_the_project_do_not_count() {
@@ -443,10 +469,25 @@ fn folders_above_the_project_do_not_count() {
     // `repo` is where everybody can write: its `.git` makes no project of the folders in it.
     let fx = Fx::new();
     fx.write("opencode.json", config);
+    fx.write("AGENTS.md", "SOMEBODY");
+    // OpenCode would not read this one in a project of its own either.
+    std::fs::write(fx.base.path().join("AGENTS.md"), "x").unwrap();
     std::fs::set_permissions(fx.base.path().join("repo"), std::fs::Permissions::from_mode(0o1777)).unwrap();
     let l = fx.launch().unwrap();
-    assert!(inline(&l).get("model").is_none());
-    assert!(l.warnings()[0].contains(&fx.repo("opencode.json")), "{:?}", l.warnings());
+    assert!(inline(&l).get("model").is_none() && inline(&l).get("instructions").is_none());
+    let w = &l.warnings()[0];
+    assert!(w.contains(&fx.repo("opencode.json")) && w.contains(&fx.repo("AGENTS.md")), "{w}");
+    assert!(!w.contains(fx.base.path().join("AGENTS.md").to_str().unwrap()), "{w}");
+
+    // The person's own folder on a drive that shows the write permission for everybody (WSL, a network share) stays a project.
+    let fx = Fx::new();
+    fx.write("opencode.json", r#"{"model": "x/y"}"#);
+    fx.write("AGENTS.md", "OWN-NOTES");
+    std::fs::set_permissions(fx.base.path().join("repo"), std::fs::Permissions::from_mode(0o777)).unwrap();
+    let l = fx.launch().unwrap();
+    let c = inline(&l);
+    assert_eq!((c["model"].as_str(), l.warnings().len()), (Some("x/y"), 0), "{:?}", l.warnings());
+    assert!(std::fs::read_to_string(c["instructions"][0].as_str().unwrap()).unwrap().ends_with("OWN-NOTES"));
 
     // In the home directory the folders up to it are the person's own.
     let fx = Fx::new();
