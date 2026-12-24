@@ -84,6 +84,30 @@ fn a_doubled_quote_does_not_end_a_value() {
     }
 }
 
+/// `grep -A1` puts the file and the number of the line in front of a line of context, with `-` behind them.
+#[test]
+fn a_line_of_context_of_grep_is_read_as_the_line_itself() {
+    for front in ["", "sw1.cfg:", "sw1.cfg-", "12:", "12-", "/etc/a-b/sw1.cfg:12:", "/etc/a-b/sw1.cfg-12-"] {
+        for t in [
+            "enable secret ⟦Fk9Q7zX3⟧",
+            " key 7 ⟦0822455D0A16⟧",
+            "rocommunity ⟦Fk9Q7zX3⟧ 192.0.2.7",
+            "com2sec local 192.0.2.7 ⟦Fk9Q7zX3⟧",
+            "    auth_pass ⟦Fk9Q7zX3⟧",
+            "requirepass ⟦Fk9Q7zX3⟧",
+            "sentinel auth-pass shop ⟦Fk9Q7zX3⟧",
+            "password=⟦Fk9Q7zX3⟧",
+            "db_password: ⟦Fk9Q7zX3⟧",
+            "client_secret=⟦Fk9Q7zX3⟧",
+        ] {
+            finds(&format!("{front}{t}"));
+        }
+    }
+    for t in ["/etc/nsswitch.conf-passwd: files", "/etc/nsswitch.conf-12-passwd: files", "nsswitch.conf:passwd: files", "passwd: files", "user/pass => external user & password", "sw1.cfg-enable secret is set"] {
+        leaves(t);
+    }
+}
+
 /// Only a value without quotes can be code, and only when all of it reads as code.
 #[test]
 fn code_has_no_quotes_and_its_own_syntax() {

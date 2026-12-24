@@ -292,14 +292,16 @@ macro_rules! declaration {
 }
 
 /// What may stand right before the key of an assignment: start of line, whitespace, a quote, `{ , ; ( [ $ = :`.
-/// Not `?`, `&`, `/`, `.` or `-`: query strings and command-line options have their own rules.
+/// Not `?`, `&`, `/`, `.` or `-`: query strings and command-line options have their own rules. At the start of the line also the
+/// path of a file, which `grep` puts in front of a line of context (`/etc/shop.conf-password=…`); a name without a directory
+/// reads as a part of the key.
 ///
 /// Behind it opens the group `k`, which holds the whole assignment up to the end of the value, so that the check sees the
 /// key, whether the value is quoted, and the keyword of a declaration in front of the key (`let token = …`). See
 /// [`declaration`].
 macro_rules! assignment_start {
     () => {
-        concat!(r#"(?:^|[\s"'{,;(\[$=:])(?P<k>\*?"#, declaration!())
+        concat!(r#"(?:^(?:[^\s:=]*/[^\s:=/]*-)?|[\s"'{,;(\[$=:])(?P<k>\*?"#, declaration!())
     };
 }
 
@@ -313,11 +315,19 @@ macro_rules! authorization {
     };
 }
 
-/// The start of a device configuration command: the start of the line, optionally after the `file:` or `12:` prefix
-/// of `grep`, or right after a prompt (`sw1(config)#`) or an opening quote (`echo "enable secret …"`).
+/// What `grep` puts in front of a line: the file, the number of the line, or both, with `:` behind them where the line matched and
+/// `-` where it is one of the context (`-A`, `-B`, `-C`).
+macro_rules! grep_prefix {
+    () => {
+        r"(?:[^\s:]*[:-])?(?:[0-9]+[:-])?"
+    };
+}
+
+/// The start of a device configuration command: the start of the line, optionally after a [`grep_prefix`], or right after a
+/// prompt (`sw1(config)#`) or an opening quote (`echo "enable secret …"`).
 macro_rules! command_start {
     () => {
-        r#"(?:^(?:[^\s:]+:)?(?:[0-9]+[:-])?\s*|[#>"']\s*)(?:no )?"#
+        concat!("(?:^", grep_prefix!(), r#"\s*|[#>"']\s*)(?:no )?"#)
     };
 }
 
@@ -667,7 +677,7 @@ pub(crate) static RULES: &[Rule] = &[
         concat!(
             r#"(?:(?i:(?:(?:tacacs|radius)-server|server-private)\s(?:[^\n]*?\s)?key|\bserver-key)\s+(?:[0678]\s+)?"#,
             device_value!(),
-            r#"|^(?:[^\s:]+:)?\s*key 7 "?([0-5][0-9](?:[0-9A-Fa-f]{2}){2,})"?\s*$|^(?:[^\s:]+:)?\s*key (?P<k>6) "?([^\s"]+)"?\s*$)"#
+            "|^", grep_prefix!(), r#"\s*key 7 "?([0-5][0-9](?:[0-9A-Fa-f]{2}){2,})"?\s*$|^"#, grep_prefix!(), r#"\s*key (?P<k>6) "?([^\s"]+)"?\s*$)"#
         ),
         Check::AdminLiteral,
     ),
@@ -687,11 +697,11 @@ pub(crate) static RULES: &[Rule] = &[
         // The directive starts the line and only its own arguments may follow: the source, then an OID or `-V <view>`
         // (and a context). Otherwise it is a sentence about it. The last form is a line written by `echo '…'` or `sed`.
         concat!(
-            r#"(?i)(?:^(?:[^\s:]+:)?(?:[0-9]+[:-])?\s*(?:ro|rw)community6?\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))"#,
+            r#"(?i)(?:^"#, grep_prefix!(), r#"\s*(?:ro|rw)community6?\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))"#,
             r#"(?:\s+[^\s#]\S*(?:\s+(?:-V\s+\S+|\.?[0-9][0-9.]*|\.?iso\S*|\S+::\S+)(?:\s+[^\s#]\S*)?)?)?\s*(?:#.*)?$"#,
             r#"|["'/](?:ro|rw)community6?\s+([^\s"'/][^\s"']*?)(?:\s[^"'\n]*?)?/?["']"#,
             // `com2sec [-Cn <context>] <security name> <source> <community>`: the community is the last argument.
-            r#"|^(?:[^\s:]+:)?(?:[0-9]+[:-])?\s*com2sec(?:6|unix)?\s+(?:-Cn\s+\S+\s+)?[^\s#]\S*\s+[^\s#]\S*\s+(?:"([^"]+)"|'([^']+)'|([^\s"'#][^\s"']*))\s*(?:#.*)?$"#,
+            r#"|^"#, grep_prefix!(), r#"\s*com2sec(?:6|unix)?\s+(?:-Cn\s+\S+\s+)?[^\s#]\S*\s+[^\s#]\S*\s+(?:"([^"]+)"|'([^']+)'|([^\s"'#][^\s"']*))\s*(?:#.*)?$"#,
             r#"|["'/]com2sec(?:6|unix)?\s+(?:-Cn\s+\S+\s+)?[^\s"'#]+\s+[^\s"'#]+\s+([^\s"'/#][^\s"']*?)\s*/?["'])"#
         ),
         Check::AdminLiteral,
@@ -704,7 +714,7 @@ pub(crate) static RULES: &[Rule] = &[
         // The directive starts the line or stands in the braces of its block, and its argument ends the line or the block.
         // The last form is a line written by `echo '…'` or `sed`. `auth_pass = …` is an assignment (`config.password`).
         concat!(
-            r#"(?:(?:^(?:[^\s:]+:)?(?:[0-9]+[:-])?|[{]|\sauth_type\s+\S+)\s*auth_pass\s+(?:"([^"]+)"|'([^']+)'|([^\s"'=:#!}][^\s"'}]*))\s*(?:[}#!].*)?$"#,
+            r#"(?:(?:^"#, grep_prefix!(), r#"|[{]|\sauth_type\s+\S+)\s*auth_pass\s+(?:"([^"]+)"|'([^']+)'|([^\s"'=:#!}][^\s"'}]*))\s*(?:[}#!].*)?$"#,
             r#"|["'/]\s*auth_pass\s+([^\s"'/=:][^\s"']*?)/?["'])"#
         ),
         Check::AdminLiteral,
@@ -782,14 +792,14 @@ pub(crate) static RULES: &[Rule] = &[
         // In a file the directive starts the line and takes one argument that ends it, so `grep requirepass redis.conf`
         // and "requirepass is not set" do not match. The last form is a line written by `echo '…'` or `sed 's/…/…/'`.
         concat!(
-            r#"(?i)(?:^(?:[^\s:]+:)?(?:[0-9]+:)?\s*(?:requirepass|masterauth)\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))\s*$"#,
+            r#"(?i)(?:^"#, grep_prefix!(), r#"\s*(?:requirepass|masterauth)\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))\s*$"#,
             r#"|\bconfig\s+set\s+(?:requirepass|masterauth)\s+(?:\\?"([^"\\]+)\\?"|'([^']+)'|([^\s"';|&)]+)(?:\s*$|\s*["';|&)>]))"#,
             r#"|\s--(?:requirepass|masterauth)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s"'-][^\s"']*))"#,
             r#"|["'/](?:requirepass|masterauth)\s+([^\s"'/][^\s"']*?)/?["']"#,
             // The answer of CONFIG GET as a map (RESP3): `1# "requirepass" => "…"`.
             r#"|"(?:requirepass|masterauth)"\s*=>\s*"((?:[^"\\]|\\.)+)""#,
             // Sentinel: `sentinel auth-pass <master> <password>` in its file, `SENTINEL SET <master> … auth-pass <password>`.
-            r#"|(?:^(?:[^\s:]+:)?(?:[0-9]+:)?\s*|["'/])sentinel\s+auth-pass\s+[^\s"']+\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+?))(?:\s*$|/?["'])"#,
+            r#"|(?:^"#, grep_prefix!(), r#"\s*|["'/])sentinel\s+auth-pass\s+[^\s"']+\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+?))(?:\s*$|/?["'])"#,
             r#"|\bsentinel\s+set\s+\S+\s+(?:[^\n]*?\s)?auth-pass\s+(?:\\?"([^"\\]+)\\?"|'([^']+)'|([^\s"';|&)]+)))"#
         ),
         Check::AdminLiteral,

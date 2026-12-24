@@ -794,13 +794,19 @@ fn no_value(key: &[u8], v: &[u8]) -> bool {
 }
 
 /// `nsswitch.conf` sources: `passwd: files` is a database lookup order, not a password. Only behind that file's own keys: under
-/// any other name the same word is a weak password.
+/// any other name the same word is a weak password. `grep` puts the file's name in front of a line of context.
 fn nsswitch_source(a: &Assignment<'_>, v: &[u8]) -> bool {
     const SOURCES: &[&[u8]] = &[
         b"files", b"compat", b"db", b"nis", b"nisplus", b"ldap", b"sss", b"systemd", b"winbind", b"cache", b"hesiod", b"dns",
         b"mdns", b"mymachines", b"extrausers", b"altfiles",
     ];
-    a.colon && a.bare && (a.key == b"passwd" || a.key == b"passwd_compat") && SOURCES.contains(&v)
+    let key = match memchr::memmem::rfind(a.key, b"nsswitch.conf-") {
+        Some(i) => &a.key[i + b"nsswitch.conf-".len()..],
+        None => a.key,
+    };
+    // Its number, too: `nsswitch.conf-12-passwd`.
+    let key = key.iter().position(|c| !c.is_ascii_digit()).filter(|n| *n > 0 && key[*n] == b'-').map_or(key, |n| &key[n + 1..]);
+    a.colon && a.bare && (key == b"passwd" || key == b"passwd_compat") && SOURCES.contains(&v)
 }
 
 /// The rest of a certificate or key fingerprint (`AB:12:CD:…`, hex pairs joined by colons) that the `.pgpass` pattern reads

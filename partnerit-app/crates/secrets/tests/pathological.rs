@@ -62,6 +62,8 @@ fn inputs(n: usize) -> Vec<(&'static str, Vec<u8>)> {
         ("calls in calls", [b"token=a".to_vec(), repeat_to("(a", n)].concat()),
         ("doubled quotes", repeat_to("password='x9''", n)),
         ("doubled quotes open", [b"password='".to_vec(), repeat_to("''", n)].concat()),
+        ("words of context", repeat_to("a-", n)),
+        ("directories in front", [repeat_to("a/", n), b"password=x9Q7".to_vec()].concat()),
         ("machine", repeat_to("machine ", n)),
         ("netrc chain", [b"machine h".to_vec(), repeat_to(" login u", n)].concat()),
         ("unattend", repeat_to("<Password>", n)),
