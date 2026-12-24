@@ -31,6 +31,7 @@ import { delegateEndpoint } from './delegation'
 import { withdrawOpenCodes } from './delegation-records'
 import { DEFAULT_REDIRECT_URIS, normalizeLoopbackRedirects } from './loopback'
 import { issuedBeforeFloor, revokeRefreshTokens, voidIssuedTokens } from './revocation'
+import { rebuildModels } from './models/rebuild'
 import { deleteWindowKeysOfUser, isWindowKey, registerWindowKey } from './window-keys'
 import { and, eq, ne } from 'drizzle-orm'
 
@@ -398,6 +399,11 @@ export function createAuth(db: Db, env: Env, options: AuthOptions = {}) {
             await revokeDevicesOfUser(db, deleted.id, REVOKED_BY_USER_DELETION)
             await revokeRefreshTokens(db, { userId: deleted.id })
             await deleteWindowKeysOfUser(db, deleted.id)
+          },
+          // The records the account reported first pass to the first reporter among the accounts that remain; the models are
+          // rebuilt so that the owners are those a rebuild gives (the intake also lets a remaining account take over a row).
+          after: async () => {
+            await rebuildModels(db)
           },
         },
       },

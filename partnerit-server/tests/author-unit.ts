@@ -94,7 +94,7 @@ check(seen.notes[N(0, ALICE)] === `user:${ALICE}` && seen.notes[N(4, ALICE)] ===
 check(seen.notes[N(1, BOB)] === `relayed-by:${BOB}`, 'a note that claims the author of another account is stored as the sender\'s relay', String(seen.notes[N(1, BOB)]))
 check(seen.notes[N(2, BOB)] === `user:${BOB}` && seen.notes[N(3, BOB)] === 'claude:conv-9', 'the sender\'s own author and an agent\'s author are kept', JSON.stringify(seen.notes))
 check(seen.facts['svc[nginx].role'] === `relayed-by:${BOB}|false` && seen.facts['svc[nginx].owner'] === `user:${BOB}|true` && seen.facts['svc[nginx].version'] === 'claude:conv-9|false', 'an agent\'s fact is stored with the same rule, and only the sender\'s own is the person\'s', JSON.stringify(seen.facts))
-check(seen.described[NOTES[0]!] === `user:${ALICE}` && seen.described[NOTES[1]!] === `relayed-by:${BOB}` && seen.describedFacts['svc[nginx].role'] === `relayed-by:${BOB}`, 'the download shows no note and no fact as the person\'s that another account brought', JSON.stringify([seen.described, seen.describedFacts]))
+check(seen.described[NOTES[0]!] === `user:${ALICE}` && seen.described[NOTES[1]!] === `relayed-by:${BOB}` && Object.keys(seen.describedFacts).length === 0, 'the download shows no note as the person\'s that another account brought, and none of the agents\' facts that another account stated about the host (they are not the first reporter\'s)', JSON.stringify([seen.described, seen.describedFacts]))
 const sorted = (o: Record<string, unknown>) => JSON.stringify(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)))
 check(sorted(seen.rebuilt) === sorted(seen.notes), 'the rebuild of the models of version 28 gives the rows the intake gives', JSON.stringify([seen.rebuilt, seen.notes]))
 await pool.end()

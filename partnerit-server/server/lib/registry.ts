@@ -28,7 +28,7 @@ import { isRecord } from './models/util'
 import { effectiveOf, systemIn, workspaceParam } from './workspaces'
 import { namesOf, NotFound, readableSystemIds, refNamesOf, registryVisible, type Scope } from './manager/common'
 import { contains, iso, known, listParams, pageOf, ParamError, text, type Query } from './manager/params'
-import type { PgColumn } from 'drizzle-orm/pg-core'
+import type { AnyPgColumn, PgColumn } from 'drizzle-orm/pg-core'
 
 /** The id the application uses for hosts without a system: not a system anybody can download. */
 export const UNASSIGNED = '00000000-0000-0000-0000-000000000000'
@@ -439,7 +439,9 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
   // The current fact of a (host, key) is the latest one stated by the user who reported the host first or by the one who reported
   // the system first: a fact an item of another user names the host with is theirs to read, not what the others' cores take
   // over in its place.
-  const statedByOwner = sql`exists (select 1 from record_owner o where ${kbFact.userId} = o.user_id and ((o.kind = 'host' and o.record_id = ${kbFact.hostId}) or (o.kind = 'system' and lower(o.record_id) = ${systemId})))`
+  const statedBy = (userId: AnyPgColumn, hostId: AnyPgColumn) =>
+    sql`exists (select 1 from record_owner o where ${userId} = o.user_id and ((o.kind = 'host' and o.record_id = ${hostId}) or (o.kind = 'system' and lower(o.record_id) = ${systemId})))`
+  const statedByOwner = statedBy(kbFact.userId, kbFact.hostId)
   const current = db
     .selectDistinctOn([kbFact.hostId, kbFact.key], getTableColumns(kbFact))
     .from(kbFact)
@@ -451,12 +453,13 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
     db.select({ n: count() }).from(current).where(isNull(current.goneAt)),
   ])
   // The agents' current fact of each (host, key) as it holds in this system: a fact of this placement or of the host in every
-  // system (the nil system id); of the two the later wins (the order of the manager's fact list).
+  // system (the nil system id); of the two the later wins (the order of the manager's fact list). As with the collected facts, only
+  // what the first reporter of the host or of the system stated is given: another user's statement about it is theirs to read.
   const currentAgent = db
     .selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person], getTableColumns(kbAgentFact))
     .from(kbAgentFact)
     // A fact an agent recorded for this placement is not filtered; one of the record in every system is.
-    .where(and(ids.length ? inArray(kbAgentFact.hostId, ids) : sql`false`, inArray(kbAgentFact.systemId, [systemId, UNASSIGNED]), outsideAgent ? not(and(eq(kbAgentFact.systemId, UNASSIGNED), outsideAgent)!) : undefined))
+    .where(and(ids.length ? inArray(kbAgentFact.hostId, ids) : sql`false`, inArray(kbAgentFact.systemId, [systemId, UNASSIGNED]), statedBy(kbAgentFact.userId, kbAgentFact.hostId), outsideAgent ? not(and(eq(kbAgentFact.systemId, UNASSIGNED), outsideAgent)!) : undefined))
     .orderBy(kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
     .as('current_agent_fact')
   const [agentFacts, [agentTotal]] = await Promise.all([

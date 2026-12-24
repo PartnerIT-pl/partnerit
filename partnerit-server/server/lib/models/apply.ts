@@ -9,11 +9,11 @@
 //  - agents' facts (kb_agent_fact) likewise: per (host, system, key, person, user) the latest (time, item id) wins (the person's
 //    own facts have their own slot);
 //  - the registry tables likewise (server/lib/models/registry.ts).
-import { and, asc, eq, getTableColumns, inArray, isNull, lt, sql } from 'drizzle-orm'
+import { and, asc, eq, getTableColumns, inArray, isNull, lt, or, sql } from 'drizzle-orm'
 import type { NodePgQueryResultHKT } from 'drizzle-orm/node-postgres'
 import type { PgDatabase, PgTable } from 'drizzle-orm/pg-core'
 import type * as schema from '../../db/schema'
-import { auditRecord, beadsDatabase, beadsIssue, incident, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, recordOwner, syncItem } from '../../db/schema'
+import { auditRecord, beadsDatabase, beadsIssue, incident, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, recordOwner, syncItem, device, user } from '../../db/schema'
 import { foldAudit } from './audit'
 import { applyEvent, applyExport, completeExport, eventOf, newIssue, systemOf, type DatabaseState, type IssueState } from './beads'
 import { foldIncident, type IncidentRow } from './incidents'
@@ -68,8 +68,11 @@ export async function applyItems(conn: Conn, items: ModelItem[]): Promise<void> 
  */
 export async function applyOwners(conn: Conn, items: ModelItem[]): Promise<void> {
   const first = new Map<string, { kind: string; recordId: string; userId: string; item: number }>()
+  // An account that was deleted reports nothing first: the records it reported pass to the first reporter among the accounts that
+  // remain (a person whose account was created again, or the colleague who took over the core, can place the hosts they upload).
+  const gone = await goneUsers(conn, [...new Set(items.map((item) => item.userId))])
   const offer = (kind: string, recordId: string | null, item: ModelItem) => {
-    if (!recordId || (kind === 'system' && recordId === NIL)) return
+    if (!recordId || (kind === 'system' && recordId === NIL) || gone.has(item.userId)) return
     const key = `${kind}${sep}${recordId}`
     const known = first.get(key)
     if (!known || item.id < known.item) first.set(key, { kind, recordId, userId: item.userId, item: item.id })
@@ -86,6 +89,10 @@ export async function applyOwners(conn: Conn, items: ModelItem[]): Promise<void>
   }
   const o = recordOwner
   for (const part of chunks([...first.values()])) {
+    // A row that names a deleted account is dropped, so the offer of a remaining account takes its place (a row of a remaining one is kept).
+    const named = await conn.select({ kind: o.kind, recordId: o.recordId, userId: o.userId }).from(o).where(or(...part.map((r) => and(eq(o.kind, r.kind), eq(o.recordId, r.recordId)))))
+    const departed = await goneUsers(conn, [...new Set(named.map((r) => r.userId))])
+    for (const r of named) if (departed.has(r.userId)) await conn.delete(o).where(and(eq(o.kind, r.kind), eq(o.recordId, r.recordId)))
     await conn.insert(recordOwner).values(part).onConflictDoUpdate({
       target: [o.kind, o.recordId],
       set: { userId: sql`case when excluded."item" < ${o.item} then excluded."user_id" else ${o.userId} end`, item: sql`least(${o.item}, excluded."item")` },
@@ -97,6 +104,20 @@ export async function applyOwners(conn: Conn, items: ModelItem[]): Promise<void>
   for (const part of chunks(systems)) {
     await conn.execute(sql`insert into kb_system_user (system_id, user_id) select record_id, user_id from record_owner where kind = 'system' and record_id in (${sql.join(part.map((id) => sql`${id}`), sql`, `)}) on conflict do nothing`)
   }
+}
+
+/**
+ * Those of `userIds` whose account no longer exists: a device is registered for the user and the user's row is gone (deleting an
+ * account keeps its devices, revoked, and its stored items). A user none of whose devices is known is not counted as deleted.
+ */
+export async function goneUsers(conn: Conn, userIds: string[]): Promise<Set<string>> {
+  const gone = new Set<string>()
+  for (const part of chunks(userIds)) {
+    const withDevice = (await conn.selectDistinct({ id: device.userId }).from(device).where(inArray(device.userId, part))).map((r) => r.id)
+    const alive = new Set((await conn.select({ id: user.id }).from(user).where(inArray(user.id, part))).map((r) => r.id))
+    for (const id of withDevice) if (id && !alive.has(id)) gone.add(id)
+  }
+  return gone
 }
 
 /** The system identifiers the items name (kb: `system_id` and the system a host was placed from; Beads: the database; registry: `system_id`). */

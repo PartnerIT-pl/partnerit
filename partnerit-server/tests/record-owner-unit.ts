@@ -7,11 +7,11 @@
 import { and, eq, inArray } from 'drizzle-orm'
 import { createDb } from '../server/lib/db'
 import { applyItems } from '../server/lib/models/apply'
-import { ensureModelsReport } from '../server/lib/models/rebuild'
+import { ensureModelsReport, rebuildModels } from '../server/lib/models/rebuild'
 import type { ModelItem } from '../server/lib/models/util'
 import { describe } from '../server/lib/registry'
 import { hostRecordsVisible, registryVisible } from '../server/lib/manager/common'
-import { kbSystemUser, readModelState, recordOwner, registryHost, registryPlacement, registrySystem, syncItem } from '../server/db/schema'
+import { device, kbSystemUser, readModelState, recordOwner, registryDownload, registryHost, registryPlacement, registrySystem, syncItem } from '../server/db/schema'
 
 let fails = 0
 const check = (ok: boolean, message: string, detail = '') => {
@@ -28,7 +28,8 @@ const HA = 'a0720000-0000-4000-8000-0000000000a1' // Alice's host
 const HB = 'a0720000-0000-4000-8000-0000000000b1' // Bob's own host
 const ALICE = 'user-of-ro-alice-1'
 const BOB = 'user-of-ro-bob'
-const PERSON = (device: string) => (device.startsWith('ro-alice') ? ALICE : BOB)
+const CAROL = 'user-of-ro-carol'
+const PERSON = (device: string) => (device.startsWith('ro-alice') ? ALICE : device.startsWith('ro-carol') ? CAROL : BOB)
 
 class Rollback extends Error {}
 let n = 0
@@ -114,5 +115,58 @@ check(j(seen.downValues) === j(['alice-2.example.test']), 'the current fact of t
 check(j(seen.bobAfter) === j({ systems: [SA, SB], hosts: [HA, HB] }), 'a user whose device downloaded the description of a system (the way an adopted system is attached) reads it, and the hosts its first reporter placed in it', j(seen.bobAfter))
 check(seen.report !== null && seen.report.skipped === 0, 'models of version 29 are rebuilt without skipping an item', j(seen.report))
 check(j(seen.rebuiltPairs) === j(seen.pairs) && j(seen.rebuiltPlacements) === j(seen.placements) && j(seen.rebuiltBob) === j(seen.bobAfter) && j(seen.rebuiltPairsBob) === j(['2']), 'the rebuild of the models of version 29 gives the rows the intake gives, and takes the stored right Bob had to the system he only named back (his download stays)', j([seen.rebuiltPairs, seen.rebuiltPlacements, seen.rebuiltBob, seen.rebuiltPairsBob]))
+
+// The first reporter's account is deleted (its devices stay, revoked, and its items stay) and the colleague who takes over registers
+// the same machines: the hosts can be moved by the colleague, in the intake and in a rebuild alike.
+const taken: Record<string, any> = {}
+try {
+  await db.transaction(async (tx) => {
+    await applyItems(tx as never, [
+      await put(tx, 'ro-alice-1', 'registry', 'system_created', { at: '2026-12-12T09:00:00Z', system_id: SA, name: 'Alice billing', prefix: 'ab', area: null, created_by: 'alice' }),
+      await put(tx, 'ro-alice-1', 'registry', 'system_created', { at: '2026-12-12T09:00:30Z', system_id: SB, name: 'Alice second', prefix: 'as', area: null, created_by: 'alice' }),
+      await put(tx, 'ro-alice-1', 'registry', 'host_created', { at: '2026-12-12T09:01:00Z', host_id: HA, machine_name: 'web01', address: 'web01.example.test:22', fingerprints: [] }),
+      await put(tx, 'ro-alice-1', 'registry', 'host_assigned', { at: '2026-12-12T09:02:00Z', host_id: HA, system_id: SA }),
+    ])
+    // Alice's account is deleted: her device row is kept and her user row is gone. Carol's core registers the machine again.
+    await tx.insert(device).values({ clientId: 'ro-alice-1', name: 'alice-core', userId: ALICE, revokedAt: new Date(), revokedBy: 'system:user-deleted' })
+    const items = [
+      await put(tx, 'ro-carol', 'registry', 'host_created', { at: '2026-12-13T09:01:00Z', host_id: HA, machine_name: 'web01', address: 'web01.example.test:22', fingerprints: [] }),
+      await put(tx, 'ro-carol', 'registry', 'host_unassigned', { at: '2026-12-13T09:02:00Z', host_id: HA, system_id: SA }),
+      await put(tx, 'ro-carol', 'registry', 'host_assigned', { at: '2026-12-13T09:03:00Z', host_id: HA, system_id: SB }),
+    ]
+    await applyItems(tx as never, items)
+    const placements = async () => (await tx.select().from(registryPlacement).where(eq(registryPlacement.hostId, HA))).map((r: any) => `${r.systemId.slice(-1)}:${r.assigned}`).sort()
+    taken.placements = await placements()
+    taken.owner = (await tx.select().from(recordOwner).where(eq(recordOwner.recordId, HA))).map((r: any) => r.userId)
+    await rebuildModels(tx as never)
+    taken.rebuiltPlacements = await placements()
+    taken.rebuiltOwner = (await tx.select().from(recordOwner).where(eq(recordOwner.recordId, HA))).map((r: any) => r.userId)
+    throw new Rollback()
+  })
+} catch (error) {
+  if (!(error instanceof Rollback)) throw error
+}
+check(j(taken.placements) === j(['1:false', '2:true']) && j(taken.owner) === j([CAROL]), 'when the first reporter\'s account is gone, the account that reports the host next owns it and moves it between systems', j([taken.placements, taken.owner]))
+check(j(taken.rebuiltPlacements) === j(taken.placements) && j(taken.rebuiltOwner) === j(taken.owner), 'a rebuild gives the same owner and placements', j([taken.rebuiltPlacements, taken.rebuiltOwner]))
+
+// A user who deleted a system they only attached (by a download) stops reading it; downloading it again brings it back.
+const attached: Record<string, any> = {}
+try {
+  await db.transaction(async (tx) => {
+    await applyItems(tx as never, [await put(tx, 'ro-alice-1', 'registry', 'system_created', { at: '2026-12-12T09:00:00Z', system_id: SA, name: 'Alice billing', prefix: 'ab', area: null, created_by: 'alice' })])
+    await describe(tx as never, { userId: BOB, deviceId: 'ro-bob' }, SA, {})
+    attached.before = await readable(tx, BOB)
+    await applyItems(tx as never, [await put(tx, 'ro-bob', 'registry', 'system_deleted', { at: '2026-12-12T12:00:00Z', system_id: SA })])
+    attached.after = await readable(tx, BOB)
+    attached.alice = await readable(tx, ALICE)
+    await tx.insert(registryDownload).values({ userId: BOB, deviceId: 'ro-bob', systemId: SA, at: new Date(Date.now() + 60_000) })
+    attached.again = await readable(tx, BOB)
+    throw new Rollback()
+  })
+} catch (error) {
+  if (!(error instanceof Rollback)) throw error
+}
+check(j(attached.before.systems) === j([SA]) && j(attached.after.systems) === j([]) && j(attached.alice.systems) === j([SA]) && j(attached.again.systems) === j([SA]),
+  'a user who deletes a system they attached by a download stops reading it, its owner still does, and a later download brings it back', j(attached))
 await pool.end()
 process.exit(fails ? 1 : 0)

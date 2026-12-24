@@ -47,11 +47,14 @@ export async function namesOf(db: Db, userIds: Iterable<string | null>, deviceId
  * The identifiers of the systems a user may read in the manager's views, as a subquery: those the user reported first
  * (`kb_system_user`, filled only for the first reporter, see `applyOwners` in server/lib/models/apply.ts) and those whose
  * description the user's devices downloaded (`registry_download`: the description is open to every device by design, and a
- * download is logged and listed for the managers, so it is the way another person's system is attached). An item that only
+ * download is logged and listed for the managers, so it is the way another person's system is attached; a download stops counting
+ * when the user's own `system_deleted` item for the system is later than their last download). An item that only
  * names a system, or places a host in it, gives its sender no right to read it.
  */
 export const readableSystemIds = (userId: string): SQL =>
-  sql`(select system_id from kb_system_user where user_id = ${userId} union select system_id from registry_download where user_id = ${userId})`
+  sql`(select system_id from kb_system_user where user_id = ${userId} union select d.system_id from registry_download d where d.user_id = ${userId}
+    and not exists (select 1 from sync_item i where i.user_id = ${userId} and i.stream = 'registry' and i.kind = 'system_deleted' and lower(i.subject) = lower(d.system_id)
+      and i.received_at >= (select max(x.at) from registry_download x where x.user_id = ${userId} and x.system_id = d.system_id)))`
 
 /** The systems of the registry the caller may read: all for a manager; for an operator see `readableSystemIds`. */
 export const registryVisible = (scope: Scope): SQL | undefined => (scope.all ? undefined : inArray(registrySystem.systemId, readableSystemIds(scope.userId)))
