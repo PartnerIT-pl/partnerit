@@ -181,12 +181,7 @@ pub fn tool_use(payload: &Value) -> ToolUse {
     let s = |k: &str| payload.get(k).and_then(Value::as_str).map(str::to_string);
     let tool = s("tool_name").or_else(|| s("toolName")).unwrap_or_default();
     let call_id = s("tool_use_id").or_else(|| s("toolCallId"));
-    let mut input = payload.get("tool_input").or_else(|| payload.get("toolArgs")).cloned().unwrap_or(Value::Null);
-    if let Value::String(text) = &input {
-        if let Ok(v) = serde_json::from_str::<Value>(text) {
-            input = v;
-        }
-    }
+    let input = tool_input(payload);
     let field = |k: &str| input.get(k).and_then(Value::as_str).map(str::to_string);
     // A command line in `k`: a text, or a list of words (joined as a POSIX shell reads them).
     let line = |k: &str| match input.get(k) {
@@ -211,6 +206,21 @@ pub fn tool_use(payload: &Value) -> ToolUse {
     let cwd = s("cwd");
     let runs_in = command.as_ref().and_then(|_| run_directory(&tool, &input, cwd.as_deref()));
     ToolUse { tool, call_id, command, cwd, runs_in }
+}
+
+/// The tool's input object, from either CLI's payload (`tool_input`, `toolArgs` as an object or a JSON string). Grok Build wraps an MCP call's arguments:
+/// `{"tool_name":"partnerit__x","tool_input":{…}}`.
+pub(crate) fn tool_input(payload: &Value) -> Value {
+    let input = payload.get("tool_input").or_else(|| payload.get("toolArgs")).cloned().unwrap_or(Value::Null);
+    if let (Some(name), Some(inner)) = (input.get("tool_name"), input.get("tool_input")) {
+        if payload.get("tool_name") == Some(name) {
+            return inner.clone();
+        }
+    }
+    match input {
+        Value::String(t) => serde_json::from_str(&t).unwrap_or(Value::Null),
+        v => v,
+    }
 }
 
 /// The names of PartnerIT's own tools begin so, by CLI: Claude Code, Codex CLI and Pi; Copilot CLI; OpenCode and Grok Build; Antigravity
@@ -1169,6 +1179,10 @@ mod tests {
         assert_eq!(tool_use(&shell("ls")).cwd.as_deref(), Some("/srv/w"));
         let mcp = json!({"tool_name":"partnerit__partnerit_status","tool_input":{"tool_name":"partnerit__partnerit_status","tool_input":{}}});
         assert_eq!(decide(CliKind::Grok, mcp).basis, Basis::NotShell);
+        // A command that another MCP server gets is read in its wrapping too; one of the application's own tools has its own gate.
+        let wrapped = |tool: &str| json!({"tool_name": tool, "tool_input": {"tool_name": tool, "tool_input": {"command": "ssh -V"}}});
+        assert!(matches!(decide(CliKind::Grok, wrapped("box__exec")).basis, Basis::Runs(_)));
+        assert_eq!(decide(CliKind::Grok, wrapped("partnerit__tmux_ssh_run")).basis, Basis::NotShell);
     }
 
     #[test]

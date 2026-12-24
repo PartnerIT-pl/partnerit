@@ -48,7 +48,7 @@
 //! Of a payload, an incident stores what `partnerit-secrets` (`evidence.rs`) redacted: the lines around the marker, and the
 //! path or the command of the tool. The original lines go with it in memory only ([`Detected`]). Nothing else is kept.
 
-use crate::hooks::{line_dialect, tool_output, Decision, ToolUse};
+use crate::hooks::{line_dialect, tool_input, tool_output, Decision, ToolUse};
 use crate::launch::CliKind;
 use partnerit_audit::{Reach, Reached};
 use partnerit_classify::{secret_output, SecretOutput};
@@ -91,11 +91,58 @@ pub fn route(cli: CliKind) -> Route {
 /// Pi's `read` (and OpenCode's `grep`) take the path in `path` (OpenCode 2.5.1, `packages/core/src/tool/plugin/read.ts`,
 /// `grep.ts`); Grok Build's `read_file` takes it in `target_file`, its `grep` in `path`. Antigravity
 /// CLI's `Path` arrives as `file_path` (as written) and `path` (where it leads).
-const READ_TOOLS: &[&str] = &["Read", "Grep", "NotebookRead", "view", "grep", "rg", "read", "read_file"];
-const PATH_FIELDS: &[&str] = &["file_path", "path", "notebook_path", "target_file"];
+const READ_TOOLS: &[&str] = &["Read", "Grep", "NotebookRead", "view", "grep", "rg", "read", "read_file", "grep_search"];
+/// The fields of its `grep_search` are not known from an event: those are the names that its other tools and its predecessors use.
+const PATH_FIELDS: &[&str] = &["file_path", "path", "notebook_path", "target_file", "SearchPath", "SearchDirectory"];
 /// The search tools among them, and the fields with a pattern for the names of the files that they read.
-const SEARCH_TOOLS: &[&str] = &["Grep", "grep", "rg"];
-const GLOB_FIELDS: &[&str] = &["glob", "include"];
+const SEARCH_TOOLS: &[&str] = &["Grep", "grep", "rg", "grep_search"];
+const GLOB_FIELDS: &[&str] = &["glob", "include", "Includes"];
+/// Names that one pattern may stand for; a pattern for more is read as it is written.
+const MAX_NAMES: usize = 256;
+
+/// The patterns that a field for file names holds: a text, or a list of them. Claude Code's `Grep` takes several in one text, with spaces or commas between them
+/// (outside braces).
+fn patterns(v: &Value) -> Vec<String> {
+    let texts: Vec<&str> = match v {
+        Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
+        v => v.as_str().into_iter().collect(),
+    };
+    let mut out = Vec::new();
+    for t in texts {
+        let mut depth = 0usize;
+        out.extend(
+            t.split(|c: char| {
+                match c {
+                    '{' => depth += 1,
+                    '}' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                depth == 0 && (c.is_whitespace() || c == ',')
+            })
+            .filter(|p| !p.is_empty())
+            .map(str::to_string),
+        );
+        // A name with a space in it is one pattern as well.
+        out.push(t.to_string());
+    }
+    out
+}
+
+/// The names that a pattern with `{a,b}` stands for, also with several groups and one in another.
+fn names(pattern: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut todo = vec![pattern.to_string()];
+    while let Some(p) = todo.pop() {
+        // The innermost group first: the last `{` before a `}`.
+        let group = p.match_indices('}').find_map(|(end, _)| Some((p[..end].rfind('{')?, end)));
+        match group {
+            Some((from, end)) if todo.len() + out.len() < MAX_NAMES => todo.extend(p[from + 1..end].split(',').map(|i| format!("{}{i}{}", &p[..from], &p[end + 1..]))),
+            // What is left over of an unfinished group stands for nothing.
+            _ => out.push(p.replace(['{', '}'], "")),
+        }
+    }
+    out
+}
 
 /// The credential file that a search with this pattern for file names (`.env*`, `**/*.key`, `{.env,.npmrc}`) in `folder` is about.
 fn credential_glob(pattern: &str, folder: &str) -> Option<CredentialFile> {
@@ -103,27 +150,9 @@ fn credential_glob(pattern: &str, folder: &str) -> Option<CredentialFile> {
     if pattern.starts_with('!') {
         return None;
     }
-    let (before, rest) = pattern.split_once('{').unwrap_or((pattern, ""));
-    let (inner, after) = rest.split_once('}').unwrap_or((rest, ""));
-    inner.split(',').find_map(|i| {
-        let one = format!("{before}{i}{after}");
+    names(pattern).into_iter().find_map(|one| {
         [one.replace(['*', '?'], ""), one].iter().find_map(|p| credential_file(p).or_else(|| credential_file(&format!("{folder}/{p}"))))
     })
-}
-
-/// The tool's input object, from either CLI's payload (`tool_input`, `toolArgs` as an object or a JSON string).
-fn tool_input(payload: &Value) -> Value {
-    let input = payload.get("tool_input").or_else(|| payload.get("toolArgs")).cloned().unwrap_or(Value::Null);
-    // Grok Build wraps an MCP call's arguments: `{"tool_name":"partnerit__x","tool_input":{…}}`.
-    if let (Some(name), Some(inner)) = (input.get("tool_name"), input.get("tool_input")) {
-        if payload.get("tool_name") == Some(name) {
-            return inner.clone();
-        }
-    }
-    match input {
-        Value::String(t) => serde_json::from_str(&t).unwrap_or(Value::Null),
-        v => v,
-    }
 }
 
 /// The denial for a credential-file read (English, for the model; names the rule, not the path's content).
@@ -305,7 +334,7 @@ impl SecretHooks {
         }
         if found.is_none() && SEARCH_TOOLS.contains(&tool.tool.as_str()) {
             let folder = input.get("path").and_then(Value::as_str).unwrap_or_default();
-            found = GLOB_FIELDS.iter().find_map(|f| credential_glob(input.get(*f)?.as_str()?, folder).map(|c| (c, *f)));
+            found = GLOB_FIELDS.iter().find_map(|f| patterns(input.get(*f)?).iter().find_map(|p| credential_glob(p, folder)).map(|c| (c, *f)));
         }
         if found.is_none() {
             if let Some(c) = tool.command.as_deref().and_then(credential_file_in_command) {
@@ -893,7 +922,16 @@ mod tests {
         }
         assert!(denied(CliKind::Copilot, json!({"toolName": "rg", "toolArgs": {"pattern": ".", "path": "/home/u/.kube", "glob": "conf*ig"}})));
         assert!(denied(CliKind::OpenCode, json!({"tool_name": "grep", "tool_input": {"pattern": ".", "include": ".env"}})));
-        for glob in ["*.ts", "!.env", "**/*", ".env.example", "{a,b}/*.md"] {
+        // Several patterns, as a list or in one text, several groups and one in another; Grok Build's and Antigravity CLI's tools.
+        for glob in [json!(["*.ts", ".env"]), json!("*.ts .env"), json!("*.ts, .env"), json!("{a,b}/{x.ts,.env}"), json!("{*.ts,{.npmrc,.env}}"), json!("{.env")] {
+            assert!(denied(CliKind::Claude, json!({"tool_name": "Grep", "tool_input": {"pattern": ".", "path": "/srv/app", "glob": glob}})), "{glob}");
+        }
+        assert!(denied(CliKind::Grok, json!({"tool_name": "grep", "tool_input": {"pattern": ".", "glob": ["*.ts", ".env"]}})));
+        assert!(denied(CliKind::Antigravity, json!({"tool_name": "grep_search", "tool_input": {"Query": ".", "file_path": "/srv/app/.env", "path": "/srv/app/.env"}})));
+        assert!(denied(CliKind::Antigravity, json!({"tool_name": "grep_search", "tool_input": {"Query": ".", "SearchPath": "/srv/app", "Includes": [".env"]}})));
+        // The names are bounded.
+        assert!(names(&"{a,b,c,d}".repeat(400)).len() <= MAX_NAMES + 4);
+        for glob in ["*.ts", "!.env", "**/*", ".env.example", "{a,b}/*.md", "*.{ts,tsx} *.vue", "{src,test}/{a,b}.rs"] {
             assert!(!denied(CliKind::Claude, json!({"tool_name": "Grep", "tool_input": {"pattern": ".env", "path": "/srv/app", "glob": glob}})), "{glob}");
         }
     }
@@ -1087,6 +1125,28 @@ mod tests {
         let p = json!({"tool_name": "Bash", "tool_response": {"stdout": token()}});
         assert!(h.post_tool(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p), &p, false).decision.is_some());
         h.forget(&ConversationId::native("conv-busy").unwrap());
+    }
+
+    /// The numbers that a reading tool puts in front of the lines do not hide a manifest or a key block.
+    #[test]
+    fn a_secret_in_numbered_lines_is_found() {
+        let value = "RmFrZS1OdW1iZXJlZC1WYWx1ZS0xMg==";
+        // OpenCode's `read` puts `<line>: ` there, `cat -n` a tab. How Copilot CLI's `view` does it is not known here.
+        let numbered = |text: &str, sign: &str| text.lines().enumerate().map(|(n, l)| format!("{}{sign}{l}", n + 1)).collect::<Vec<_>>().join("\n");
+        let manifest = format!("apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\ndata:\n  word: {value}\n");
+        // Cut before its end, as a range of a file.
+        let key = format!("-----BEGIN {} KEY-----\n{}\n{}\n", "PRIVATE", "RkFLRS1LRVktTElORS1PTkU".repeat(2), "RkFLRS1LRVktTElORS1UV08".repeat(2));
+        for (text, secret) in [(&manifest, value), (&key, "RkFLRS1LRVktTElORS1UV08")] {
+            let (cat, text) = (numbered(text, "\t"), numbered(text, ": "));
+            for (cli, p) in [
+                (CliKind::Copilot, json!({"toolName": "view", "toolArgs": {"path": "/w/x.yaml"}, "toolResult": {"resultType": "success", "textResultForLlm": cat}})),
+                (CliKind::OpenCode, json!({"tool_name": "read", "tool_input": {"path": "/w/x.yaml"}, "tool_response": {"output": text, "content": [{"type": "text", "text": text}]}})),
+            ] {
+                let o = SecretHooks::default().post_tool(&conv(), &Who::default(), cli, &tool_use(&p), &p, false);
+                let Some(Decision::Replace { output }) = o.decision else { panic!("{cli:?}: not replaced: {text}") };
+                assert!(!output.to_string().contains(secret), "{output}");
+            }
+        }
     }
 
     /// What `Monitor` prints reaches the model without a hook event.

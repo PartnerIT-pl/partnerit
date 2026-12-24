@@ -850,7 +850,7 @@ impl Host {
         };
         if let Some(p) = parsed.as_ref().filter(|_| cli == CliKind::Grok && kind == HookEventKind::PreTool && matches!(decision, Decision::Allow | Decision::AllowNoted { .. })) {
             let tool = tool_use(p);
-            if tool.command.as_deref().is_some_and(|c| tool.tool == SHELL_STAYS_OPEN && (!plain || may_change_directory(c))) {
+            if tool.command.as_deref().is_some_and(|c| tool.tool == SHELL_STAYS_OPEN && (!plain || may_change_directory(c, tool.cwd.as_deref()))) {
                 self.moved.lock().unwrap_or_else(|p| p.into_inner()).insert(conversation.clone());
             }
         }
@@ -933,9 +933,16 @@ impl Host {
 /// Grok Build's shell tool. Its shell stays open between commands, and its events name the directory in which the conversation began.
 const SHELL_STAYS_OPEN: &str = "run_terminal_command";
 
-/// Whether a command has a word that can leave the shell in another directory. By its text, and rather once too often.
-fn may_change_directory(command: &str) -> bool {
-    command.split(|c: char| c.is_whitespace() || ";&|(){}`'\"\\".contains(c)).any(|w| matches!(w, "cd" | "pushd" | "popd" | "source" | "." | "eval" | "alias" | "exec"))
+/// Whether a command has a word that can leave the shell in another directory, or is only the name of a directory, which some shells take for a change into it. By its
+/// text, and rather once too often. `cwd`: the directory that the event names.
+fn may_change_directory(command: &str, cwd: Option<&str>) -> bool {
+    const WORDS: &[&str] = &[
+        "cd", "chdir", "pushd", "popd", "source", ".", "eval", "alias", "exec", // POSIX shells
+        "sl", "set-location", "push-location", "pop-location", "iex", "invoke-expression", // PowerShell
+    ];
+    let is_directory = |w: &str| w.starts_with('~') || Path::new(cwd.unwrap_or("/")).join(w).is_dir();
+    command.split(|c: char| c.is_whitespace() || ";&|(){}`'\"\\".contains(c)).any(|w| WORDS.contains(&w.to_ascii_lowercase().as_str()))
+        || command.split([';', '&', '|', '\n']).map(|c| c.trim().trim_matches(['\'', '"'])).any(|c| !c.is_empty() && !c.contains(char::is_whitespace) && is_directory(c))
 }
 
 impl Host {
@@ -1220,6 +1227,19 @@ mod tests {
         let s = summarise(json!({"text": block, "n": 1}).as_object().unwrap());
         assert!(!s.contains("RkFLRS1LRV"), "{s}");
         assert_eq!(summarise(json!({"host": "a.example", "port": 22}).as_object().unwrap()), r#"{"host":"a.example","port":22}"#);
+    }
+
+    #[test]
+    fn a_change_of_directory_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let at = dir.path().to_str();
+        for c in ["cd /x", "ls; chdir x", "Set-Location C:\\x", "sl ..", "Push-Location x", "..", "sub", "ls && ./sub", "~", "~/x", "/"] {
+            assert!(may_change_directory(c, at), "{c}");
+        }
+        for c in ["ls -la", "cargo build", "./run.sh", "ls sub", "git log -- sub", "echo abcd"] {
+            assert!(!may_change_directory(c, at), "{c}");
+        }
     }
 
     /// The approval of a held command names the directory in which it runs, or says that nobody knows it.
