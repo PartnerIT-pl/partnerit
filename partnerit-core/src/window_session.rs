@@ -66,6 +66,9 @@ struct State {
     generation: u64,
     current: Option<u64>,
     live: BTreeMap<u64, Live>,
+    /// The core is stopping, with what its windows are told: a link that finishes its handshake only now is told the
+    /// same and closed.
+    stopping: Option<Value>,
 }
 
 /// What [`WindowSessions::begin`] chose for a link whose window key is accepted.
@@ -152,6 +155,12 @@ impl WindowSessions {
         let window = json!({ "key": link.key.to_text(), "id": link.window_id, "transport": link.transport.as_str() });
         let local = link.transport == Transport::Local;
         let mut st = self.lock();
+        if let Some(data) = st.stopping.clone() {
+            // The window was welcomed while the core began to stop, so [`Self::close_for_stop`] did not see its link.
+            drop(st);
+            end.close_because(CORE_STOPPING_REASON, &data);
+            return;
+        }
         if st.current.is_some_and(|g| g > begun.generation) {
             // A newer link attached while this one finished its handshake: it is not the current one.
             drop(st);
@@ -254,6 +263,7 @@ impl WindowSessions {
     /// ([`CORE_STOPPING_REASON`]); `data` goes with it.
     pub fn close_for_stop(&self, data: &Value) {
         let mut st = self.lock();
+        st.stopping = Some(data.clone());
         let ends: Vec<CoreEnd> = st
             .live
             .values_mut()
