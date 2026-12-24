@@ -42,10 +42,12 @@ const START_TPL: &str = r#"command -v bash >/dev/null 2>&1 || { printf "%s\n" "b
 
 /// `JOB_STATUS_TPL`: one status line. A finished job carries `time=<s>` measured on the far side (mtime of
 /// `<id>.pid` at start to mtime of `<id>.rc` at the end, one clock; GNU or BSD `stat`).
-const STATUS_TPL: &str = r#"if [ -f "@JOBS@/@ID@.rc" ]; then __ai_t0=$(stat -c %Y "@JOBS@/@ID@.pid" 2>/dev/null || stat -f %m "@JOBS@/@ID@.pid" 2>/dev/null); __ai_t1=$(stat -c %Y "@JOBS@/@ID@.rc" 2>/dev/null || stat -f %m "@JOBS@/@ID@.rc" 2>/dev/null); if [ -n "$__ai_t0" ] && [ -n "$__ai_t1" ]; then printf "FINISHED rc=%s time=%ss\n" "$(cat "@JOBS@/@ID@.rc")" "$((__ai_t1 - __ai_t0))"; else printf "FINISHED rc=%s\n" "$(cat "@JOBS@/@ID@.rc")"; fi; unset __ai_t0 __ai_t1; elif [ -f "@JOBS@/@ID@.pid" ] && kill -0 "$(cat "@JOBS@/@ID@.pid")" 2>/dev/null; then printf "RUNNING pid=%s\n" "$(cat "@JOBS@/@ID@.pid")"; elif [ -f "@JOBS@/@ID@.pid" ]; then printf "INTERRUPTED\n"; else printf "UNKNOWN\n"; fi"#;
+/// Deliberate difference: the result file is looked for again when the process is gone. A job that ends between the two
+/// looks was called interrupted.
+const STATUS_TPL: &str = r#"if [ -f "@JOBS@/@ID@.rc" ]; then __ai_t0=$(stat -c %Y "@JOBS@/@ID@.pid" 2>/dev/null || stat -f %m "@JOBS@/@ID@.pid" 2>/dev/null); __ai_t1=$(stat -c %Y "@JOBS@/@ID@.rc" 2>/dev/null || stat -f %m "@JOBS@/@ID@.rc" 2>/dev/null); if [ -n "$__ai_t0" ] && [ -n "$__ai_t1" ]; then printf "FINISHED rc=%s time=%ss\n" "$(cat "@JOBS@/@ID@.rc")" "$((__ai_t1 - __ai_t0))"; else printf "FINISHED rc=%s\n" "$(cat "@JOBS@/@ID@.rc")"; fi; unset __ai_t0 __ai_t1; elif [ -f "@JOBS@/@ID@.pid" ] && kill -0 "$(cat "@JOBS@/@ID@.pid")" 2>/dev/null; then printf "RUNNING pid=%s\n" "$(cat "@JOBS@/@ID@.pid")"; elif [ -s "@JOBS@/@ID@.rc" ]; then printf "FINISHED rc=%s\n" "$(cat "@JOBS@/@ID@.rc")"; elif [ -f "@JOBS@/@ID@.pid" ]; then printf "INTERRUPTED\n"; else printf "UNKNOWN\n"; fi"#;
 
 /// `cmd_jobs`: no GNU-isms (`find -printf`, `stat -c` alone), the far side may be FreeBSD.
-const JOBS_TPL: &str = r#"__ai_o=0; if [ -d "@JOBS@" ]; then for __ai_f in "@JOBS@"/*.pid; do [ -e "$__ai_f" ] || continue; __ai_j="${__ai_f##*/}"; __ai_j="${__ai_j%.pid}"; [ "$(cat "@JOBS@/$__ai_j.wl" 2>/dev/null)" = "@WL@" ] || { __ai_o=$((__ai_o+1)); continue; }; if [ -f "@JOBS@/$__ai_j.rc" ]; then __ai_t0=$(stat -c %Y "@JOBS@/$__ai_j.pid" 2>/dev/null || stat -f %m "@JOBS@/$__ai_j.pid" 2>/dev/null); __ai_t1=$(stat -c %Y "@JOBS@/$__ai_j.rc" 2>/dev/null || stat -f %m "@JOBS@/$__ai_j.rc" 2>/dev/null); if [ -n "$__ai_t0" ] && [ -n "$__ai_t1" ]; then __ai_s=$(printf "FINISHED rc=%s time=%ss" "$(cat "@JOBS@/$__ai_j.rc")" "$((__ai_t1 - __ai_t0))"); else __ai_s="FINISHED rc=$(cat "@JOBS@/$__ai_j.rc")"; fi; unset __ai_t0 __ai_t1; elif kill -0 "$(cat "@JOBS@/$__ai_j.pid")" 2>/dev/null; then __ai_s="RUNNING pid=$(cat "@JOBS@/$__ai_j.pid")"; else __ai_s="INTERRUPTED"; fi; printf "%s %s %s log_lines=%s\n" "$__ai_j" "$__ai_s" "$( { stat -c %y "@JOBS@/$__ai_j.log" 2>/dev/null || stat -f %Sm -t "%F %T" "@JOBS@/$__ai_j.log" 2>/dev/null; } | cut -d. -f1)" "$(wc -l < "@JOBS@/$__ai_j.log" 2>/dev/null | tr -d " ")"; done; [ "$__ai_o" -gt 0 ] && printf "(+%s jobs of other conversations - not shown)\n" "$__ai_o"; else printf "NO JOBS (the jobs directory does not exist)\n"; fi; unset __ai_o __ai_f __ai_j __ai_s"#;
+const JOBS_TPL: &str = r#"__ai_o=0; if [ -d "@JOBS@" ]; then for __ai_f in "@JOBS@"/*.pid; do [ -e "$__ai_f" ] || continue; __ai_j="${__ai_f##*/}"; __ai_j="${__ai_j%.pid}"; [ "$(cat "@JOBS@/$__ai_j.wl" 2>/dev/null)" = "@WL@" ] || { __ai_o=$((__ai_o+1)); continue; }; if [ -f "@JOBS@/$__ai_j.rc" ]; then __ai_t0=$(stat -c %Y "@JOBS@/$__ai_j.pid" 2>/dev/null || stat -f %m "@JOBS@/$__ai_j.pid" 2>/dev/null); __ai_t1=$(stat -c %Y "@JOBS@/$__ai_j.rc" 2>/dev/null || stat -f %m "@JOBS@/$__ai_j.rc" 2>/dev/null); if [ -n "$__ai_t0" ] && [ -n "$__ai_t1" ]; then __ai_s=$(printf "FINISHED rc=%s time=%ss" "$(cat "@JOBS@/$__ai_j.rc")" "$((__ai_t1 - __ai_t0))"); else __ai_s="FINISHED rc=$(cat "@JOBS@/$__ai_j.rc")"; fi; unset __ai_t0 __ai_t1; elif kill -0 "$(cat "@JOBS@/$__ai_j.pid")" 2>/dev/null; then __ai_s="RUNNING pid=$(cat "@JOBS@/$__ai_j.pid")"; elif [ -s "@JOBS@/$__ai_j.rc" ]; then __ai_s="FINISHED rc=$(cat "@JOBS@/$__ai_j.rc")"; else __ai_s="INTERRUPTED"; fi; printf "%s %s %s log_lines=%s\n" "$__ai_j" "$__ai_s" "$( { stat -c %y "@JOBS@/$__ai_j.log" 2>/dev/null || stat -f %Sm -t "%F %T" "@JOBS@/$__ai_j.log" 2>/dev/null; } | cut -d. -f1)" "$(wc -l < "@JOBS@/$__ai_j.log" 2>/dev/null | tr -d " ")"; done; [ "$__ai_o" -gt 0 ] && printf "(+%s jobs of other conversations - not shown)\n" "$__ai_o"; else printf "NO JOBS (the jobs directory does not exist)\n"; fi; unset __ai_o __ai_f __ai_j __ai_s"#;
 
 const OWNED_TPL: &str = r#"cat "@JOBS@/@ID@.wl" 2>/dev/null; printf "\n""#;
 
@@ -426,6 +428,25 @@ impl TermSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `kill` stands for a job that writes its result and ends just before it is looked for.
+    #[cfg(unix)]
+    #[test]
+    fn a_job_that_ends_during_the_check_is_finished() {
+        let dir = std::env::temp_dir().join(format!("partnerit-job-race-{}", std::process::id()));
+        let d = dir.display().to_string();
+        for tpl in [STATUS_TPL, JOBS_TPL] {
+            std::fs::create_dir_all(&dir).unwrap();
+            for (name, text) in [("j.pid", "1"), ("j.wl", "me"), ("j.log", "")] {
+                std::fs::write(dir.join(name), text).unwrap();
+            }
+            let script = format!("kill() {{ printf 3 > '{d}/j.rc'; return 1; }}\n{}", tpl.replace("@JOBS@", &d).replace("@ID@", "j").replace("@WL@", "me"));
+            let out = std::process::Command::new("sh").args(["-c", &script]).output().unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(text.contains("FINISHED rc=3") && !text.contains("INTERRUPTED"), "{text}");
+        }
+    }
 
     #[test]
     fn states_parse_and_print() {
