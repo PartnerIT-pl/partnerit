@@ -745,7 +745,7 @@
         "noVersion": "{command} gave no version"
       },
       "antigravityWindows": "PartnerIT does not start Antigravity CLI on Windows. The application's guard hooks do not work there, so nothing would check what the agent does.",
-      "antigravityWindowsFix": "Start it on a core that runs on Linux or macOS, or start another agent.",
+      "antigravityWindowsFix": "Start it on a core that runs on Linux, or start another agent.",
       "antigravityAdc": "Antigravity CLI would log in with Google Cloud default credentials. The application's guard hooks may not run with that login, so the agent was not started.",
       "antigravityAdcFix": "Remove the variable {variable} from the environment of the PartnerIT core, log in with {command} on the core's computer, and start PartnerIT again.",
       "antigravityMcpTaken": "Another MCP server named {name} would take the place of the application's own server in Antigravity CLI, so the agent was not started.",

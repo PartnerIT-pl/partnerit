@@ -1127,7 +1127,7 @@ const ANTIGRAVITY_UNCHECKED = (why: string) =>
 /** The refusals of an Antigravity CLI launch (`agenterror=agy…` with agentcli=antigravity), as crates/agents/src/antigravity.rs words them. */
 export const ANTIGRAVITY_REFUSALS: Record<string, string> = {
   agywindows:
-    'Antigravity CLI cannot be started by PartnerIT on Windows: its guard hooks need `sh`, and without them nothing would check what the agent does; the launch was refused. Start it on a core that runs on Linux or macOS, or start another agent',
+    'Antigravity CLI cannot be started by PartnerIT on Windows: its guard hooks need `sh`, and without them nothing would check what the agent does; the launch was refused. Start it on a core that runs on Linux, or start another agent',
   agyadc:
     'the variable AGY_ADC_AUTH makes Antigravity CLI log in with Google Cloud default credentials, and its guard hooks may not run then, so the agent might not be guarded; the launch was refused. Remove the variable, log in with `agy login` and start PartnerIT again',
   agymcp:

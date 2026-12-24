@@ -360,7 +360,7 @@ pub fn check_system(windows: bool, adc: Option<&OsStr>) -> Result<(), String> {
     if windows {
         // agy runs a hook with `cmd.exe` there, where the wrappers do not work, and a hook that fails lets the call run.
         return Err("Antigravity CLI cannot be started by PartnerIT on Windows: its guard hooks need `sh`, and without them nothing would check what the \
-                    agent does; the launch was refused. Start it on a core that runs on Linux or macOS, or start another agent"
+                    agent does; the launch was refused. Start it on a core that runs on Linux, or start another agent"
             .into());
     }
     let off = |v: &OsStr| v.is_empty() || v.eq_ignore_ascii_case("false");

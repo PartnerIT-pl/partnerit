@@ -745,7 +745,7 @@
         "noVersion": "{command} nie podał wersji"
       },
       "antigravityWindows": "PartnerIT nie uruchamia Antigravity CLI w systemie Windows. Hooki ochronne aplikacji tam nie działają, więc nic nie sprawdzałoby, co robi agent.",
-      "antigravityWindowsFix": "Uruchom go na rdzeniu działającym w systemie Linux lub macOS albo uruchom innego agenta.",
+      "antigravityWindowsFix": "Uruchom go na rdzeniu działającym w systemie Linux albo uruchom innego agenta.",
       "antigravityAdc": "Antigravity CLI zalogowałby się domyślnymi poświadczeniami Google Cloud. Przy takim logowaniu hooki ochronne aplikacji mogą nie działać, więc agenta nie uruchomiono.",
       "antigravityAdcFix": "Usuń zmienną {variable} ze środowiska rdzenia PartnerIT, zaloguj się na komputerze rdzenia poleceniem {command} i uruchom PartnerIT ponownie.",
       "antigravityMcpTaken": "Inny serwer MCP o nazwie {name} zająłby w Antigravity CLI miejsce serwera aplikacji, więc agenta nie uruchomiono.",
