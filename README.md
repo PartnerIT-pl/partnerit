@@ -335,8 +335,8 @@ like the core and its terminals. A launch without working guards is visible in t
   background requests. The local-browser mode's start check catches a browser policy that sends everything or loopback
   past the core, or that allows WebRTC over UDP, but not a proxy script that sends only some names directly.
 - **Grok Build.** Its shell stays open between commands, but its hooks report the directory in which the conversation began.
-  After a `cd` in an earlier command, a held command is shown and measured with that first directory: read the
-  command itself. You can turn a hook off in grok's own `/hooks` view, also PartnerIT's. The output of a command that
+  After a command that may have changed the directory (`cd`, `source` and similar), a held command is shown without a directory and
+  without a measured impact. You can turn a hook off in grok's own `/hooks` view, also PartnerIT's. The output of a command that
   failed is recorded as an incident when it holds a secret, but grok does not let a hook replace it for the model.
   grok asks about `rm`, `chmod`, `kill` and `git push` itself, after PartnerIT's approval; a run without a screen (`-p`) then
   ends without running them. In an interactive launch PartnerIT marks the project folder as trusted for grok only when that turns on nothing but the

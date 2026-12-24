@@ -1259,7 +1259,7 @@ async fn opencode_oversized_results_are_withheld_in_its_frame() {
 
 /// job-gpf: the launch's current directory follows the `cwd` its CLI reports with any hook event (Copilot CLI's `/cd`),
 /// the change is recorded and announced, and a held command is measured in the directory it would run in: the event's
-/// own `cwd`, or the last known one when a payload has none. job-4ga: the end of a launch says how it ended.
+/// own `cwd`. A payload without one gives a hold without a directory, not a guess (job-ezkf). job-4ga: the end of a launch says how it ended.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_current_directory_follows_the_hooks_and_a_held_command_is_measured_there() {
     use partnerit_approvals::{Approvals, Config};
@@ -1306,7 +1306,7 @@ async fn the_current_directory_follows_the_hooks_and_a_held_command_is_measured_
     pre["cwd"] = json!(moved);
     let (out, _, _) = hook("copilot", "preToolUse", &s, &key, &pre, 5000).await;
     assert!(is_copilot_deny(&out), "{out}");
-    // A payload without cwd: the last known directory, after a pre-tool event moved the launch to `again`.
+    // A payload without cwd, after a pre-tool event moved the launch to `again`: nobody knows where the command would run.
     let mut moving = copilot_pre("ls");
     moving["cwd"] = json!(again);
     assert_eq!(hook("copilot", "preToolUse", &s, &key, &moving, 5000).await.0, "");
@@ -1320,7 +1320,7 @@ async fn the_current_directory_follows_the_hooks_and_a_held_command_is_measured_
     let summaries: Vec<String> = panel.pending().iter().map(|h| h.summary.clone()).collect();
     assert_eq!(summaries.len(), 2, "{summaries:?}");
     assert!(summaries.iter().any(|x| x.starts_with("delete 5 files")), "measured in the event's cwd: {summaries:?}");
-    assert!(summaries.iter().any(|x| x.starts_with("delete 3 files")), "measured in the last known directory: {summaries:?}");
+    assert!(summaries.iter().any(|x| x.contains("could not be measured")), "without a directory: {summaries:?}");
     assert!(work.path().join("moved/build/f0").exists() && work.path().join("again/build/f0").exists());
 
     // The end says how it ended, in agent_stopped; the directory is forgotten with the launch.

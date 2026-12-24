@@ -16,7 +16,7 @@ use partnerit_secrets::{Detected, IncidentSink};
 use partnerit_identity::ConversationId;
 use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -157,6 +157,8 @@ pub struct Host {
     secrets: SecretHooks,
     /// What each launch of Antigravity CLI needs from its earlier events ([`crate::antigravity`]).
     antigravity: Mutex<HashMap<ConversationId, Arc<Mutex<Memory>>>>,
+    /// The conversations whose shell may be in another directory than their events say ([`SHELL_STAYS_OPEN`]).
+    moved: Mutex<HashSet<ConversationId>>,
     /// Where the incidents of the hook routes go (default: the audit log).
     incidents: RwLock<Arc<dyn IncidentSink>>,
 }
@@ -206,6 +208,7 @@ impl Host {
             workspace_names: Default::default(),
             secrets: SecretHooks::default(),
             antigravity: Mutex::default(),
+            moved: Mutex::default(),
             incidents: RwLock::new(sink),
         });
         let version = host.config.app_version.clone();
@@ -410,6 +413,7 @@ impl Host {
 
     fn end_launch_with(&self, conversation: &ConversationId, end: Option<&LaunchEnd>) -> Option<GuardState> {
         self.record_not_guarded(conversation);
+        self.moved.lock().unwrap_or_else(|p| p.into_inner()).remove(conversation);
         let memory = self.antigravity.lock().unwrap_or_else(|p| p.into_inner()).remove(conversation);
         if let Some(m) = memory {
             self.report_early(conversation, &mut m.lock().unwrap_or_else(|p| p.into_inner()), "session_end", None);
@@ -704,10 +708,9 @@ impl Host {
                 if let Some(d) = &command_secret {
                     data.insert("command_secret".into(), json!(d.incident.rule));
                 }
-                // The command runs where the CLI is: the event's own `cwd`. A payload without one (none of the captured
-                // payloads lacks it) falls back to the launch's last known directory instead of leaving the hold
-                // unmeasured.
-                let cwd = tool.cwd.clone().or_else(|| self.launches.directory(&conversation));
+                // Where the command runs, which an approval is bound to. When the event does not tell it, or the CLI's shell may have
+                // gone elsewhere since, it stays unknown and the hold says so, instead of a guess that the person would decide on.
+                let cwd = tool.runs_in.clone().filter(|_| !self.moved.lock().unwrap_or_else(|p| p.into_inner()).contains(&conversation));
                 // Before the approval gate: the person is not asked about a command that does not say its cluster.
                 let correction = match (&denied, &pd.decision, &tool.command, self.clusters.get()) {
                     (None, Decision::Allow, Some(cmd), Some(c)) if rule.is_none() => c.correct(cmd, dialect, cwd.as_deref(), &self.launches.scope(&conversation)),
@@ -826,6 +829,12 @@ impl Host {
             Some(found) => self.command_with_secret(found, reported, held, decision),
             None => decision,
         };
+        if let Some(p) = parsed.as_ref().filter(|_| cli == CliKind::Grok && kind == HookEventKind::PreTool && matches!(decision, Decision::Allow | Decision::AllowNoted { .. })) {
+            let tool = tool_use(p);
+            if tool.command.as_deref().is_some_and(|c| tool.tool == SHELL_STAYS_OPEN && (!plain || may_change_directory(c))) {
+                self.moved.lock().unwrap_or_else(|p| p.into_inner()).insert(conversation.clone());
+            }
+        }
         if let (Some(m), Some(p)) = (&mut memory, &parsed) {
             if kind == HookEventKind::PreTool && matches!(decision, Decision::Allow | Decision::AllowNoted { .. }) {
                 let tool = tool_use(p);
@@ -900,6 +909,14 @@ impl Host {
         self.emit(HostEvent::Hook { conversation, kind, decision: "allow" });
         Decision::Allow
     }
+}
+
+/// Grok Build's shell tool. Its shell stays open between commands, and its events name the directory in which the conversation began.
+const SHELL_STAYS_OPEN: &str = "run_terminal_command";
+
+/// Whether a command has a word that can leave the shell in another directory. By its text, and rather once too often.
+fn may_change_directory(command: &str) -> bool {
+    command.split(|c: char| c.is_whitespace() || ";&|(){}`'\"\\".contains(c)).any(|w| matches!(w, "cd" | "pushd" | "popd" | "source" | "." | "eval" | "alias" | "exec"))
 }
 
 impl Host {
@@ -1050,6 +1067,50 @@ mod tests {
             .unwrap(),
         );
         Host::new(HostConfig { app_version: "0".into(), user_id: None }, audit)
+    }
+
+    /// The host with a launch of `cli` and its key.
+    fn launched(dir: &std::path::Path, cli: CliKind) -> (Arc<Host>, String) {
+        let host = host(dir);
+        let key = host.launches().register(&ConversationId::native("conv-fake-hooks").unwrap(), cli).unwrap().hook_key().to_string();
+        (host, key)
+    }
+
+    /// The approval of a held command names the directory in which it runs, or says that nobody knows it.
+    #[tokio::test]
+    async fn a_hold_is_bound_to_the_directory_in_which_the_command_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, key) = launched(dir.path(), CliKind::OpenCode);
+        let mut config = partnerit_approvals::Config::new(Arc::new(crate::PassThroughRedactor), None);
+        config.hold_limit = std::time::Duration::from_secs(60);
+        let (approvals, panel) = partnerit_approvals::Approvals::new(host.audit().clone(), config);
+        host.enable_approvals(approvals).unwrap();
+        let held = |cli: CliKind, tool: &str, input: Value| {
+            let p = json!({"tool_name": tool, "tool_input": input, "cwd": dir.path()});
+            let Decision::Deny { reason } = host.handle_hook(&key, cli, "PreToolUse", p.to_string().as_bytes()) else { panic!("{tool} was not held") };
+            let s = panel.pending().into_iter().find(|s| reason.contains(s.id.as_str())).unwrap();
+            (s.id.clone(), panel.origin(&s.id).unwrap().cwd, reason)
+        };
+        let reset = "git reset --hard";
+        let (here, at, _) = held(CliKind::OpenCode, "shell", json!({"command": reset}));
+        assert_eq!(at.as_deref(), Some(dir.path()));
+        let (there, at, _) = held(CliKind::OpenCode, "shell", json!({"command": reset, "workdir": "/srv/other"}));
+        assert_eq!(at.as_deref(), Some(Path::new("/srv/other")));
+        assert_ne!(here, there, "another directory, another approval");
+        let (_, at, reason) = held(CliKind::OpenCode, "shell", json!({"command": reset, "workdir": "gpu:/srv"}));
+        assert!(at.is_none() && reason.contains("does not know in which directory"), "{reason}");
+        let (_, at, _) = held(CliKind::Claude, "Monitor", json!({"command": "git clean -fdx"}));
+        assert_eq!(at.as_deref(), Some(dir.path()));
+
+        // Grok Build's shell stays open: after a `cd` its events no longer tell where it is.
+        let grok = |command: &str| json!({"command": command});
+        assert_eq!(held(CliKind::Grok, "run_terminal_command", grok("git reset --hard HEAD~1")).1.as_deref(), Some(dir.path()));
+        for (command, _) in [("ls -la", ()), ("cd sub && ls", ())] {
+            let p = json!({"tool_name": "run_terminal_command", "tool_input": grok(command), "cwd": dir.path()});
+            assert_eq!(host.handle_hook(&key, CliKind::Grok, "PreToolUse", p.to_string().as_bytes()), Decision::Allow);
+            let after = held(CliKind::Grok, "run_terminal_command", grok(&format!("git reset --hard HEAD~{}", command.len()))).1;
+            assert_eq!(after.is_some(), !command.contains("cd"), "{command}");
+        }
     }
 
     #[tokio::test]

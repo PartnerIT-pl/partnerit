@@ -170,6 +170,8 @@ pub struct ToolUse {
     pub command: Option<String>,
     /// The CLI's working directory when it sent the event (`cwd` in both CLIs' payloads).
     pub cwd: Option<String>,
+    /// The directory in which the command runs ([`run_directory`]); `None` when the event does not tell it.
+    pub runs_in: Option<String>,
 }
 
 /// Reads the tool use from a payload. Claude Code: `tool_name`, `tool_input`, `tool_use_id`. Copilot CLI:
@@ -202,25 +204,78 @@ pub fn tool_use(payload: &Value) -> ToolUse {
         "apply_patch" => None,
         // PartnerIT's own tools: their `command` runs in a session, behind the tool's own gate.
         t if OWN_TOOLS.iter().any(|p| t.starts_with(p)) => None,
-        // The shell tools and, unlike the original, which knows only `Bash`, every other tool that has a
+        // The shell tools ([`SHELL_TOOLS`]) and, unlike the original, which knows only `Bash`, every other tool that has a
         // `command`: a tool that a newer CLI or an MCP server brings is read as a shell and not let through unread.
         _ => line("command"),
     };
     let cwd = s("cwd");
-    ToolUse { tool, call_id, command, cwd }
+    let runs_in = command.as_ref().and_then(|_| run_directory(&tool, &input, cwd.as_deref()));
+    ToolUse { tool, call_id, command, cwd, runs_in }
 }
 
 /// The names of PartnerIT's own tools begin so, by CLI: Claude Code, Codex CLI and Pi; Copilot CLI; OpenCode and Grok Build; Antigravity
 /// CLI.
 const OWN_TOOLS: &[&str] = &["mcp__partnerit__", "partnerit-", "partnerit_", "mcp_partnerit_"];
 
+/// The tools known to start a command line in the directory their event names, all with the line in `command` except Antigravity CLI's:
+/// - `Bash`: Claude Code, and Codex CLI (whose event names the directory of the call, not that of the session); `bash`: Copilot CLI, Pi;
+/// - `PowerShell`: Claude Code on Windows (a real run on the Windows 11 test VM showed `ssh -V` sent through it, job-ymbt);
+///   `powershell`: Copilot CLI on Windows;
+/// - `Monitor`: Claude Code's command in the background, whose lines the model gets without a hook event;
+/// - `shell`: OpenCode; `run_terminal_command`: Grok Build (the model calls it `Shell`), on every system; `run_command`: Antigravity CLI;
+/// - `monitor`: Grok Build's counterpart of `Monitor` (guide of grok 2.0.25; the unified build that was tested has no such tool).
+///   No hook sees its output, so a launch also takes the tool away where it exists.
+const SHELL_TOOLS: &[&str] = &["Bash", "bash", "PowerShell", "powershell", "Monitor", "shell", "run_terminal_command", "run_command", "monitor"];
+
 /// The tools whose output reaches the model line by line without a hook event, so that nothing can check or replace it.
 pub(crate) const UNCHECKED_OUTPUT_TOOLS: &[&str] = &["Monitor", "monitor"];
+
+/// The input fields that name the directory of a command: OpenCode's `workdir`, Antigravity CLI's `Cwd`, and the usual names for a tool
+/// that this version does not know.
+const DIRECTORY_FIELDS: &[&str] = &["workdir", "Cwd", "cwd", "working_directory"];
 
 /// `w` as one word of a POSIX shell.
 fn quoted(w: &str) -> String {
     let plain = !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:=,+@%".contains(&b));
     if plain { w.to_string() } else { format!("'{}'", w.replace('\'', r"'\''")) }
+}
+
+/// The directory in which a call's command runs: the one its input names, else the CLI's own (`cwd`). `None` when the event does not
+/// tell it: a directory on another machine or in the home directory (OpenCode's `gpu:/srv`, `~/x`), input typed into a shell
+/// that runs already, and a tool that this version does not know and that names none.
+fn run_directory(tool: &str, input: &Value, cwd: Option<&str>) -> Option<String> {
+    let absolute = |p: &str| p.starts_with('/') || is_windows_path(p);
+    let cwd = cwd.filter(|c| absolute(c));
+    if let Some(named) = DIRECTORY_FIELDS.iter().find_map(|f| input.get(*f)) {
+        let named = named.as_str()?;
+        if absolute(named) {
+            return Some(named.to_string());
+        }
+        if named.is_empty() || named.starts_with('~') || named.contains(':') {
+            return None;
+        }
+        return Some(joined(cwd?, named));
+    }
+    SHELL_TOOLS.contains(&tool).then(|| cwd.map(str::to_string)).flatten()
+}
+
+/// `relative` seen from `base`, without a look at the file system; the core may run on another system than this program.
+fn joined(base: &str, relative: &str) -> String {
+    let windows = is_windows_path(base);
+    let breaks = |c: char| c == '/' || (windows && c == '\\');
+    let mut parts: Vec<&str> = base.trim_end_matches(breaks).split(breaks).collect();
+    for p in relative.split(breaks) {
+        match p {
+            "" | "." => {}
+            ".." if parts.len() > 1 => {
+                parts.pop();
+            }
+            ".." => {}
+            p => parts.push(p),
+        }
+    }
+    let path = parts.join(if windows { "\\" } else { "/" });
+    if path.is_empty() { "/".to_string() } else { path }
 }
 
 /// On what grounds the pre-tool policy decided.
@@ -948,7 +1003,7 @@ mod tests {
 
     #[test]
     fn windows_lines_are_recognised_by_tool_and_directory() {
-        let tool = |name: &str, cwd: Option<&str>| ToolUse { tool: name.into(), call_id: None, command: Some("x".into()), cwd: cwd.map(str::to_string) };
+        let tool = |name: &str, cwd: Option<&str>| ToolUse { tool: name.into(), call_id: None, command: Some("x".into()), cwd: cwd.map(str::to_string), runs_in: None };
         for cwd in [r"C:\Users\User", "c:/work", r"\\server\share\x", r"\\?\C:\Users\User"] {
             assert!(windows_line(&tool("Bash", Some(cwd))), "{cwd}");
         }
@@ -1001,6 +1056,27 @@ mod tests {
         }
         // A WebSocket that `Monitor` watches is no command.
         assert_eq!(decide(CliKind::Claude, call("Monitor", json!({"ws": {"url": "wss://example.test"}}))).basis, Basis::NotShell);
+    }
+
+    /// An approval is bound to the directory in which the command runs, and not to a guess.
+    #[test]
+    fn the_directory_of_a_command_is_the_one_it_runs_in() {
+        let of = |tool: &str, input: Value, cwd: Option<&str>| tool_use(&json!({"tool_name": tool, "tool_input": input, "cwd": cwd})).runs_in;
+        let shell = |workdir: &str| of("shell", json!({"command": "x", "workdir": workdir}), Some("/srv/w"));
+        assert_eq!(of("shell", json!({"command": "x"}), Some("/srv/w")).as_deref(), Some("/srv/w"));
+        assert_eq!(shell("/srv/other").as_deref(), Some("/srv/other"));
+        assert_eq!(shell("sub/./x").as_deref(), Some("/srv/w/sub/x"));
+        assert_eq!(shell("../../..").as_deref(), Some("/"));
+        for unknown in ["gpu:/srv", "gpu:~/x", "~/x", "~", ""] {
+            assert_eq!(shell(unknown), None, "{unknown}");
+        }
+        assert_eq!(of("shell", json!({"command": "x", "workdir": "sub"}), None), None);
+        assert_eq!(of("shell", json!({"command": "x", "workdir": r"..\b"}), Some(r"C:\w\a")).as_deref(), Some(r"C:\w\b"));
+        assert_eq!(of("run_command", json!({"CommandLine": "x", "Cwd": "/srv/a"}), Some("/srv/w")).as_deref(), Some("/srv/a"));
+        assert_eq!(of("Bash", json!({"command": "x"}), Some("/srv/w")).as_deref(), Some("/srv/w"));
+        // Typed into a shell that runs already, and a tool that says nothing about it.
+        assert_eq!(of("write_bash", json!({"input": "x"}), Some("/srv/w")), None);
+        assert_eq!(of("NextYearsShell", json!({"command": "x"}), Some("/srv/w")), None);
     }
 
     /// Grok Build names its shell tool `run_terminal_command` in hook events, whatever the model calls; an MCP tool is

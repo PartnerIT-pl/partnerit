@@ -10,8 +10,9 @@
 //!
 //! Deliberate differences from the original: the original blocked the `Bash` call until the decision and then ran it;
 //! here the agent repeats it (an MCP host cannot keep a CLI's hook waiting for ten minutes). The approval is bound to
-//! the command text and to the working directory the CLI reported, so the same text repeated in another directory is
-//! held again (the measurement was made in the first one). Unlike the SSH holds, which also require that nothing else was
+//! the command text and to the directory the command runs in (`ToolUse::runs_in`), so the same text repeated in another directory is
+//! held again (the measurement was made in the first one). When the CLI's event does not tell that directory, the hold says that it is
+//! not known and nothing is measured. Unlike the SSH holds, which also require that nothing else was
 //! sent in the session since the hold (a send counter, `partnerit_ssh`'s `approval_gate`), a local approval has no such
 //! counter: the application does not see what the agent's shell ran between the hold and the repeat (commands that pass
 //! the hook unheld are not reported back, and a shell can change state without a tool call), so the binding to the
@@ -123,13 +124,13 @@ pub enum LocalGate {
     Failed { message: String },
 }
 
-/// The text the approval is bound to: what runs, where.
+/// The text the approval is bound to: what runs, where. Without a directory it is bound to the command alone, and the hold says so.
 fn local_exact(command: &str, cwd: Option<&str>) -> String {
     format!("local shell\n{}\n{command}", cwd.unwrap_or(""))
 }
 
-/// The local gate for a shell command of the agent (`cwd` from the hook payload, `dialect` from
-/// [`crate::hooks::line_dialect`]).
+/// The local gate for a shell command of the agent (`cwd`: the directory it runs in, when that is known,
+/// [`crate::hooks::ToolUse::runs_in`]; `dialect` from [`crate::hooks::line_dialect`]).
 pub fn local_gate(approvals: &Arc<Approvals>, conversation: &str, command: &str, dialect: Dialect, cwd: Option<&str>) -> LocalGate {
     local_gate_on(approvals, conversation, command, dialect, cwd, None, Vec::new)
 }
@@ -165,8 +166,9 @@ pub fn local_gate_on(
         approval: st.id.as_str().to_string(),
         risks: kinds.clone(),
         message: format!(
-            "{}{advice} When approval_wait reports it approved, run exactly the same shell command again, unchanged, from the same directory.",
-            agent_text::held(&st.id, &st.summary)
+            "{}{advice} {}When approval_wait reports it approved, run exactly the same shell command again, unchanged, from the same directory.",
+            agent_text::held(&st.id, &st.summary),
+            if cwd.is_none() { "The application does not know in which directory the command runs, so nothing was measured, and the user sees that. " } else { "" },
         ),
     };
     if let Some(st) = approvals.existing(&exact, conversation, None) {
