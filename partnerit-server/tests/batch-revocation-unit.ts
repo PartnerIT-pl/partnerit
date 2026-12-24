@@ -12,7 +12,7 @@ import { loadEnv } from '../server/lib/env'
 import { AuthFailure } from '../server/lib/resource-auth'
 import { voidIssuedTokens } from '../server/lib/revocation'
 import { storeBatch } from '../server/lib/sync'
-import { device, syncItem, syncStream, user } from '../server/db/schema'
+import { device, incident, syncItem, syncStream, user } from '../server/db/schema'
 
 let fails = 0
 const check = (ok: boolean, message: string, detail = '') => {
@@ -72,6 +72,7 @@ try {
     holder.release()
   }
 } finally {
+  await db.delete(incident).where(like(incident.deviceId, 'bru-device-%')) // the intake folded the stored incidents into the model
   await db.delete(syncItem).where(like(syncItem.deviceId, 'bru-device-%'))
   await db.delete(syncStream).where(like(syncStream.deviceId, 'bru-device-%'))
   await db.delete(device).where(and(like(device.clientId, 'bru-device-%')))
