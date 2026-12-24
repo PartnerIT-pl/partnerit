@@ -39,10 +39,10 @@ use std::collections::BTreeMap;
 use partnerit_patterns::posix::destructive_rule;
 use serde_json::Value;
 
-use crate::detect::{read_risks, Dialect};
+use crate::detect::{read_risks, Dialect, DECLARATIONS};
 use crate::guard::{assess_powershell_exec, Assessment, Refusal};
 use crate::posix::{classify_segments, PosixRisk};
-use crate::shell::{Segment, Word};
+use crate::shell::{split_assignment, Segment, Word};
 
 pub use contexts::{kube_commands, Choice, KubeCommand};
 pub(crate) use reveal::{field_matches, reveals, Found, Form, Reveal};
@@ -625,6 +625,10 @@ const GCLOUD_OPTIONS: [&str; 24] = [
     "recursive", "read-paths-from-stdin", "delete-unmatched-destination-objects", "ssh-flag", "ssh-key-file", "tunnel-through-iap-port", "flags-file", "access-token-file", "secret", "out-file",
 ];
 
+/// Options that are complete and also the beginning of a listed one: they are never written out (`--tunnel-through-iap` would become
+/// `--tunnel-through-iap-port` and take the next word).
+const COMPLETE_OPTIONS: [&str; 5] = ["tunnel-through-iap", "config", "include", "document", "no-enable"];
+
 /// The arguments with the shortened names of options written out.
 fn full_options<'w>(tool: CloudTool, args: &[&'w str]) -> Vec<Cow<'w, str>> {
     let known: Vec<&str> = match tool {
@@ -636,7 +640,7 @@ fn full_options<'w>(tool: CloudTool, args: &[&'w str]) -> Vec<Cow<'w, str>> {
     let own = args.iter().position(|a| *a == "--").unwrap_or(args.len());
     let full = |w: &'w str| {
         let (name, value) = w.strip_prefix("--")?.split_once('=').map_or((&w[2..], None), |(name, value)| (name, Some(value)));
-        if name.len() < 3 || known.contains(&name) {
+        if name.len() < 3 || known.contains(&name) || COMPLETE_OPTIONS.contains(&name) {
             return None;
         }
         let full = known.iter().find(|full| full.starts_with(name))?;
@@ -750,8 +754,11 @@ fn begins(given: &str, full: &str) -> bool {
 /// When the line sets it to different values, which one a command gets is not known here, so all of them are named: `dev | prod`.
 ///
 /// In front of a command (`AWS_PROFILE=dev aws …`) it is that command's own: one of a command that does not run `tool` says nothing
-/// here, and neither does a comment.
+/// here, and neither does a comment. Without a command behind it (`A=1 B=2; …`), or behind `export`, it holds for the line.
 fn env_value(line: &str, name: &str, tool: Option<CloudTool>) -> Option<String> {
+    // A line goes on behind a `\`. (Of the same length, so that places in both texts agree.)
+    let joined = line.replace("\\\n", "  ");
+    let (written, line) = (line, joined.as_str());
     let mut values: Vec<&str> = Vec::new();
     let mut from = 0;
     while let Some(at) = line[from..].find(name).map(|p| p + from) {
@@ -768,7 +775,11 @@ fn env_value(line: &str, name: &str, tool: Option<CloudTool>) -> Option<String> 
         let stop = value.find(end).unwrap_or(value.len());
         let own = value[stop..].trim_start_matches(['\'', '"']).split([';', '\n', '&', '|']).next().unwrap_or_default();
         let runs_tool = |tool| own.contains(['$', '\'', '"']) || own.split_whitespace().any(|w| tool_of(basename(w)) == Some(tool));
-        if tool.is_some_and(|tool| !own.trim().is_empty() && !own.trim_start().starts_with(['#', ')', '}']) && !runs_tool(tool)) || in_comment(&line[..at]) {
+        // The first word that is no further assignment is the command.
+        let command = own.split_whitespace().find(|w| split_assignment(w).is_none()).filter(|w| !w.starts_with(['#', ')', '}']));
+        let before = line[..at].rsplit([';', '\n', '&', '|']).next().unwrap_or_default();
+        let declared = || before.split_whitespace().any(|w| DECLARATIONS.contains(&w.trim_start_matches(['\'', '"', '('])));
+        if tool.is_some_and(|tool| command.is_some() && !runs_tool(tool) && !declared()) || in_comment(&written[..at]) {
             continue;
         }
         let value = &value[..stop];

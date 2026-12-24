@@ -1,7 +1,8 @@
 //! Commands that a line composes: from variables, behind the options of another program, on the standard input of a shell, or in a
 //! text for one (job-z2lw). Each held line runs a command that is held when it is written plainly; each other line does not.
 
-use partnerit_classify::guard::{assess_local, assess_posix, assess_powershell_exec, Assessment, Context};
+use partnerit_classify::detect::Dialect;
+use partnerit_classify::guard::{assess_local, assess_local_in, assess_posix, assess_powershell_exec, Assessment, Context};
 
 fn posix(line: &str) -> Vec<String> {
     match assess_posix(line, Context::Job, false) {
@@ -58,6 +59,26 @@ fn variables_inside_words() {
             "git $OPTS status",
             "bash -c 'git log \"$1\"' _ --oneline",
         ],
+    );
+}
+
+/// Git Bash on Windows keeps the name of a variable as it is written; PowerShell does not tell the case apart.
+#[test]
+fn variables_inside_words_on_windows() {
+    let windows = |line: &str| assess_local_in(line, Dialect::Windows).iter().map(|r| r.label()).collect();
+    check(
+        windows,
+        &[
+            "N=0; kubectl scale deploy web --replicas=$N",
+            "n=0; kubectl scale deploy web --replicas=$n",
+            "N=0; kubectl scale deploy web --replicas=${N}",
+            "B=/usr/bin; $B/kubectl delete ns shop",
+            "V=delete; kubectl $V ns shop",
+            "Profile=prod; aws s3 rm s3://b --recursive --profile=$Profile",
+            "$N = '0'; kubectl scale deploy web --replicas=$n",
+            "$env:N = '0'; kubectl scale deploy web --replicas=$env:n",
+        ],
+        &["N=3; kubectl scale deploy web --replicas=$N", "B=/usr/bin; $B/kubectl get ns shop"],
     );
 }
 
@@ -238,6 +259,7 @@ fn words_of_the_commands_themselves() {
 #[test]
 fn the_directory_of_a_command() {
     let dirs = |line: &str| -> Vec<String> { assess_local(line).iter().map(|r| r.dir().unwrap_or(".").to_string()).collect() };
+    let mut wrong = Vec::new();
     for (line, want) in [
         ("true || cd /tmp/empty; rm -rf build", "-"),
         ("false && cd /tmp/empty; rm -rf build", "-"),
@@ -251,9 +273,39 @@ fn the_directory_of_a_command() {
         ("mkdir -p x && cd x && rm -rf build", "x"),
         ("if test -d x; then cd x; rm -rf build; fi", "x"),
         ("(cd /srv && ls); rm -rf build", "."),
+        // The body of a construct on lines of its own, and a loop.
+        ("if test -d x\nthen\n  cd x\nfi\nrm -rf build", "-"),
+        ("if test -d x; then ls; cd x; fi; rm -rf build", "-"),
+        ("if test -d x; then ls; else rm -rf build; fi", "."),
+        ("for d in a b; do cd /srv; done; rm -rf build", "-"),
+        ("cd /srv; for d in a b; do ls $d; done; rm -rf build", "/srv"),
+        // Each branch of a `case` starts where the `case` did.
+        ("case $1 in a) cd /srv/a;; b) rm -rf build;; esac", "."),
+        ("cd /srv; case $1 in a) cd a;; b) rm -rf build;; esac", "/srv"),
+        ("case $1 in\n  (a|b)\n    cd /srv/a\n    ;;\n  *) rm -rf build ;;\nesac", "."),
+        ("case $1 in a) cd /srv/a; rm -rf build;; esac", "/srv/a"),
+        ("case $1 in a) cd /srv/a;; esac; rm -rf build", "-"),
+        ("case $1 in a) cd /srv/a; esac; rm -rf build", "-"),
+        ("case $1 in a) cd /srv/a;; b) ls;; esac; rm -rf build", "-"),
+        ("case $1 in a) true && cd /srv/a;; esac; rm -rf build", "-"),
+        ("cd /srv; case $1 in cd) ls;; ls | cd) ls;; esac; rm -rf build", "/srv"),
+        ("case $1 in x) ls;; if) cd /srv/a;; b) rm -rf build;; esac", "."),
+        // `;&` goes on with the next branch.
+        ("case $1 in a) cd /srv/a;& b) rm -rf build;; esac", "-"),
+        ("case $1 in a) cd /srv/a;;& *) rm -rf build;; esac", "-"),
+        // Subshells and other constructs in and around it.
+        ("case $1 in a) (cd /srv/a; ls);; esac; rm -rf build", "."),
+        ("case $1 in a) if x; then cd /srv/a; fi;; b) rm -rf build;; esac", "."),
+        ("case $(uname -s) in Linux) cd /srv/a;; *) rm -rf build;; esac", "."),
+        ("cd /srv; (cd a; case $1 in @(x|y)) ls;; esac; rm -rf build)", "/srv/a"),
+        ("if x; then case $1 in a) cd /srv/a;; esac; fi; rm -rf build", "-"),
     ] {
-        assert_eq!(dirs(line), [want], "{line}");
+        let found = dirs(line);
+        if found != [want] {
+            wrong.push(format!("{line:?}: {found:?}, not {want:?}"));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     // Each command is told once, also when the same one stands in the text of a shell.
     assert_eq!(assess_local("sh -c 'rm -rf $(cat list)'; rm -rf build").len(), 2);
 }

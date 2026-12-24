@@ -152,44 +152,116 @@ enum Step {
     Risk(PosixRisk),
 }
 
+/// An `if`, a loop or a `case` that is open.
+struct Construct {
+    /// The directory in front of it.
+    before: Option<String>,
+    /// A part of it that may not run has changed the directory.
+    changed: bool,
+    /// For a `case`: whether a pattern is being read.
+    case: Option<bool>,
+    /// The subshells open around it.
+    scopes: usize,
+}
+
 /// `classifySegs(segs)`: every risky command of the segments, with its directory.
 pub fn classify_segments(segs: &[Segment]) -> Vec<PosixRisk> {
     let mut risks = Vec::new();
     let mut dir: Option<String> = None;
-    let mut scopes: Vec<Option<String>> = Vec::new();
+    // The subshells: the directory in front of each, and the constructs open around it.
+    let mut scopes: Vec<(Option<String>, usize)> = Vec::new();
+    let mut open: Vec<Construct> = Vec::new();
     let mut pushed: Vec<Option<String>> = Vec::new();
     // Deliberate difference: a `cd` that may not run (behind `&&` and `||`, in a branch or a loop) leaves the directory unknown for
     // the commands that run in either case, and one in a pipe or in the background changes nothing for them. The original takes
     // every `cd` as done.
     let unknown = || Some("-".to_string());
-    let (mut prev, mut unsure, mut branch) = (None, false, false);
+    let (mut prev, mut unsure) = (None, false);
     let mut list_start = dir.clone();
     for seg in segs {
-        let word = seg.words.first().filter(|w| !w.q).map_or("", |w| w.w.as_str());
-        if (unsure && prev != Some(Sep::And)) || (branch && matches!(word, "fi" | "done" | "else" | "elif")) {
+        if unsure && prev != Some(Sep::And) {
             dir = unknown();
-            (unsure, branch) = (false, false);
+            unsure = false;
         }
+        let pattern = open.last().is_some_and(|c| c.case == Some(true) && c.scopes == scopes.len());
+        for word in seg.words.iter().take_while(|w| !w.q).map(|w| w.w.as_str()) {
+            match word {
+                // (`case $1 in if) …`)
+                _ if pattern && word != "esac" => break,
+                "if" | "while" | "until" | "for" | "select" | "case" => {
+                    open.push(Construct { before: dir.clone(), changed: false, case: (word == "case").then_some(true), scopes: scopes.len() });
+                }
+                "else" | "elif" => {
+                    if let Some(c) = open.last_mut().filter(|c| c.case.is_none() && (c.changed || c.before != dir)) {
+                        c.changed = true;
+                        dir = unknown();
+                    }
+                }
+                "fi" | "done" | "esac" => {
+                    if let Some(c) = open.pop_if(|c| c.case.is_some() == (word == "esac")) {
+                        if c.changed || c.before != dir {
+                            dir = unknown();
+                        }
+                        // In the background, all of it is.
+                        list_start = c.before;
+                    }
+                }
+                "then" | "do" | "!" | "{" | "}" | "time" => {}
+                _ => break,
+            }
+            if matches!(word, "for" | "select" | "case") {
+                break;
+            }
+        }
+        let here = scopes.len();
+        // The `case` whose own words these are, not those of a subshell in it.
+        let mut case = open.last_mut().filter(|c| c.scopes == here);
+        if let Some(Construct { before, changed, case: Some(patterns), .. }) = case.as_deref_mut() {
+            // `;;`, `;&` and `;;&` are cut into separators with nothing between them.
+            if !*patterns && seg.words.is_empty() && prev == Some(Sep::Semicolon) && matches!(seg.sep, Some(Sep::Semicolon | Sep::Background)) {
+                *patterns = true;
+                *changed |= *before != dir;
+            }
+            if *patterns && *changed && seg.words.is_empty() && seg.sep == Some(Sep::Background) {
+                // The next branch may go on where this one ended.
+                *before = unknown();
+            }
+        }
+        let patterns = matches!(case, Some(Construct { case: Some(true), .. }));
         match classify_words(&seg.words, &dir, &mut pushed) {
             Some(Step::Risk(r)) => risks.push(r),
+            // (`case $1 in a) …;; cd) …`)
+            Some(Step::Cd(_)) if patterns => {}
             Some(Step::Cd(_)) if prev == Some(Sep::Pipe) || seg.sep == Some(Sep::Pipe) => {}
             Some(Step::Cd(d)) => {
                 unsure |= matches!(prev, Some(Sep::And | Sep::Or)) && d != dir;
-                branch |= matches!(word, "then" | "do" | "else");
                 dir = d;
             }
             None => {}
         }
+        if let Some(Construct { before, case: Some(patterns @ true), .. }) = case {
+            if seg.sep == Some(Sep::Close) {
+                // A branch starts where the `case` did.
+                *patterns = false;
+                dir = before.clone();
+                list_start = dir.clone();
+            }
+            prev = seg.sep;
+            continue;
+        }
         match seg.sep {
             Some(Sep::Open) => {
-                scopes.push(dir.clone());
+                scopes.push((dir.clone(), open.len()));
                 list_start = dir.clone();
             }
             Some(Sep::Close) => {
-                if let Some(d) = scopes.pop() {
+                // (One behind a pattern like `@(a|b))` closes no subshell around the `case`.)
+                let own = open.last().is_none_or(|c| c.scopes < scopes.len());
+                if let Some((d, constructs)) = scopes.pop_if(|_| own) {
                     dir = d;
+                    open.truncate(constructs);
                 }
-                (unsure, branch) = (false, false);
+                unsure = false;
                 list_start = dir.clone();
             }
             Some(Sep::Background) => {

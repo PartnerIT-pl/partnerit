@@ -602,8 +602,7 @@ fn printed_reach(e: &str, format: &str, named: bool) -> Reach {
     if template && template_names_only(e) {
         return Reach::Names;
     }
-    // Text between double quotes in a jsonpath is printed as it stands; a key is written `['data']`.
-    let code: String = if format.starts_with("jsonpath") { outside_quotes(e) } else { e.to_string() };
+    let code: String = if format.starts_with("jsonpath") { jsonpath_actions(e) } else { e.to_string() };
     if identifiers(&code).any(is_data) || code.contains("..") || code.contains(".*") || code.contains("last-applied") {
         return Reach::Value;
     }
@@ -649,6 +648,72 @@ fn paths(code: &str) -> Vec<String> {
     (0..words.len()).filter(printed).map(|i| words[i].clone()).collect()
 }
 
+/// The actions of a jsonpath (`{…}`) without their strings. Text outside the braces and strings in them (`{"\n"}`, `{' '}`) are
+/// printed as they stand; a string in brackets is a key (`['data']`). An expression without braces is taken whole.
+fn jsonpath_actions(e: &str) -> String {
+    if !e.contains('{') {
+        return outside_quotes(e);
+    }
+    let mut out = String::new();
+    let (mut inside, mut brackets) = (false, 0_i32);
+    let mut chars = e.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' if !inside => {
+                (inside, brackets) = (true, 0);
+                out.push(c);
+            }
+            _ if !inside => {}
+            '"' | '\'' => {
+                let mut string = String::new();
+                while let Some(s) = chars.next().filter(|s| *s != c) {
+                    string.push(s);
+                    if s == '\\' {
+                        string.extend(chars.next());
+                    }
+                }
+                if c == '\'' && brackets > 0 {
+                    out.extend(['\''].into_iter().chain(string.chars()).chain(['\'']));
+                } else {
+                    out.push(' ');
+                }
+            }
+            c => {
+                brackets += i32::from(c == '[') - i32::from(c == ']');
+                inside = c != '}';
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// An action of a Go template in which a single annotation is written as a path: `index .metadata.annotations "KEY"`. The one that
+/// holds the whole manifest stays as it is, and so does an action with an escape, which could spell it in another way.
+fn annotations_by_key(action: &str) -> String {
+    if action.contains('\\') {
+        return action.to_string();
+    }
+    let mut out = String::new();
+    for (i, part) in action.split('"').enumerate() {
+        let mut before = out.split_whitespace().rev();
+        let single = i % 2 == 1
+            && before.next().is_some_and(|path| path.ends_with(".annotations"))
+            && before.next().is_some_and(|word| word.trim_start_matches(['(', '-']) == "index")
+            && !part.is_empty()
+            && !part.contains("last-applied");
+        if single {
+            out.truncate(out.trim_end().len());
+            out.push_str(".key ");
+        } else if i % 2 == 1 {
+            out.extend(['"'].into_iter().chain(part.chars()).chain(['"']));
+        } else {
+            out.push_str(part);
+        }
+    }
+    out
+}
+
 /// Whether every action of a Go template prints only facts about the object. `{{.}}` and a variable that is not known print all.
 fn template_facts_only(e: &str) -> bool {
     // What `.` is in the blocks that are open, and the variables whose value is a fact.
@@ -656,7 +721,7 @@ fn template_facts_only(e: &str) -> bool {
     let mut known: Vec<String> = Vec::new();
     for part in e.split("{{").skip(1) {
         let Some((action, _)) = part.split_once("}}") else { return false };
-        let code = outside_quotes(action);
+        let code = outside_quotes(&annotations_by_key(action));
         let words: Vec<&str> = code.trim_matches(|c: char| c == '-' || c.is_whitespace()).split(|c: char| c.is_whitespace() || matches!(c, ',' | '|')).filter(|w| !w.is_empty()).collect();
         let first = words.first().copied().unwrap_or_default();
         if first.starts_with("/*") {

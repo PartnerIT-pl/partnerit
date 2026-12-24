@@ -180,6 +180,42 @@ fn the_context_belongs_to_its_file() {
     assert_eq!(profile("AWS_PROFILE=prod aws sts get-caller-identity; AWS_PROFILE=prod aws ec2 terminate-instances --instance-ids i-1").as_deref(), Some("prod"));
 }
 
+/// An assignment that no command follows, and one behind `export`, holds for the rest of the line (job-z2lw).
+#[test]
+fn several_variables_in_one_assignment() {
+    let scope = |line: &str, scope: Scope| cloud_risks(line, Dialect::Posix).last().and_then(|r| r.scopes.iter().find(|(s, _)| *s == scope).and_then(|(_, v)| v.clone()));
+    for line in [
+        "export AWS_PROFILE=prod AWS_REGION=eu-west-1; aws s3 rm s3://b --recursive",
+        "export AWS_REGION=eu-west-1 AWS_PROFILE=prod; aws s3 rm s3://b --recursive",
+        "export AWS_PROFILE=prod PATH; aws s3 rm s3://b --recursive",
+        "AWS_PROFILE=prod AWS_REGION=eu-west-1; aws s3 rm s3://b --recursive",
+        "AWS_PROFILE=prod AWS_REGION=eu-west-1 # both\naws s3 rm s3://b --recursive",
+        "AWS_PROFILE=prod AWS_REGION=eu-west-1 \\\n  aws s3 rm s3://b --recursive",
+        "AWS_PROFILE=prod \\\n  AWS_REGION=eu-west-1 aws s3 rm s3://b --recursive",
+        "AWS_PROFILE=dev AWS_REGION=eu-west-1 kubectl get ns; AWS_PROFILE=prod aws s3 rm s3://b --recursive",
+        "AWS_PROFILE=dev \\\n  terraform plan; AWS_PROFILE=prod aws s3 rm s3://b --recursive",
+    ] {
+        assert_eq!(scope(line, Scope::Profile).as_deref(), Some("prod"), "{line}");
+    }
+    assert_eq!(scope("export KUBECONFIG=~/.kube/prod NS=shop; kubectl delete ns shop", Scope::Kubeconfig).as_deref(), Some("~/.kube/prod"));
+}
+
+/// The complete name of an option is not the beginning of a longer one (job-z2lw).
+#[test]
+fn complete_options_stay_as_they_are() {
+    check(
+        &[
+            "gcloud compute ssh vm-1 --zone z --tunnel-through-iap -- kubectl delete ns shop",
+            "gcloud compute ssh vm-1 --tunnel-through-iap --command='kubectl delete ns shop'",
+            "gcloud compute ssh vm-1 --tunnel-through-iap --command 'git reset --hard'",
+            "gcloud compute ssh vm-1 --tunnel-through-iap --comm 'git reset --hard'",
+        ],
+        &["gcloud compute ssh vm-1 --tunnel-through-iap", "gcloud compute ssh vm-1 --tunnel-through-iap -- kubectl get ns", "gcloud compute ssh vm-1 --tunnel-through-iap --command 'git status'"],
+    );
+    let action = |line: &str| cloud_risks(line, Dialect::Posix).first().map(|r| r.action.clone());
+    assert_eq!(action("aws guardduty update-detector --detector-id d --no-enable").as_deref(), Some("guardduty update-detector (protection off)"));
+}
+
 /// Options, values and verbs as the clients read them, where the rules knew one spelling only (job-z2lw).
 #[test]
 fn other_spellings_of_options_and_verbs() {

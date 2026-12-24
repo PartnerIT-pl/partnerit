@@ -605,6 +605,14 @@ fn values_without_their_names() {
             "kubectl get secret -o jsonpath='{.items[?(@.metadata.name==\"db\")]}'",
             "kubectl get secret -o jsonpath='{range .items[*]}{.metadata.name}{@}{end}'",
             "kubectl get secret -o custom-columns=NAME:.metadata.name,ALL:.",
+            // Text outside the braces hides no path.
+            "kubectl get secret db -o jsonpath='\"{.data.password}\"'",
+            "kubectl get secret db -o jsonpath='name: {.metadata.name} {.data.password}'",
+            "kubectl get secret db -o jsonpath=\"{.metadata.name}/{['data']}\"",
+            "kubectl get secret db -o jsonpath='{.metadata.name}/{@}'",
+            "kubectl get secret db -o go-template='{{index .metadata.annotations \"kubectl.kubernetes.io/last-applied-configuration\"}}'",
+            "kubectl get secret db -o go-template='{{index .metadata.annotations \"kubectl.kubernetes.io/l\\u0061st-applied-configuration\"}}'",
+            "kubectl get secret db -o go-template='{{index .metadata \"annotations\"}} {{.metadata.annotations}}'",
             // The whole manifest in an annotation.
             "kubectl get secret db -o jsonpath='{.metadata.annotations}'",
             "kubectl get secret db -o jsonpath='{.metadata.annotations.kubectl\\.kubernetes\\.io/last-applied-configuration}'",
@@ -643,6 +651,13 @@ fn values_without_their_names() {
             "kubectl get secret -o jsonpath='{.items[?(@.type==\"Opaque\")].metadata.name}'",
             "kubectl get secret -o jsonpath='{range .items[?(@.type==\"Opaque\")]}{.metadata.name}{\"\\n\"}{end}'",
             "kubectl get secret -o jsonpath='{.items[0].metadata.creationTimestamp}'",
+            // Text between the fields.
+            "kubectl get secret -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{\"\\n\"}{end}'",
+            "kubectl get secret -A -o jsonpath='{range .items[*]}{.metadata.name}: {.type}{\"\\n\"}{end}'",
+            "kubectl get secret -A -o jsonpath='{range .items[*]}{.metadata.namespace} - {.metadata.name}{\"\\n\"}{end}'",
+            "kubectl get secret db -o jsonpath=\"{.metadata.namespace}{'/'}{.metadata.name}\"",
+            "kubectl get secret db -o go-template='{{index .metadata.annotations \"cert-manager.io/issuer-name\"}}'",
+            "kubectl get secret -o go-template='{{range .items}}{{.metadata.name}} {{index .metadata.annotations \"cert-manager.io/issuer-name\"}}{{\"\\n\"}}{{end}}'",
             "kubectl get secret -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,AGE:.metadata.creationTimestamp'",
             "kubectl get secret -o json | jq -r 'first(.items[].metadata.name)'",
             "kubectl get secret db -o json | jq '{(.metadata.name): .type}'",

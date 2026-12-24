@@ -272,7 +272,7 @@ fn simple_variable(w: &str) -> Option<&str> {
 }
 
 /// The name of the variable that starts at `t[i]`, and the index behind it: `$NAME`, `${NAME}`, `${NAME[0]}`, `$1`, `$@`; with `windows`
-/// also `$env:NAME`, in lower case, as the variables of a PowerShell line are kept.
+/// also `$env:NAME`.
 fn variable_at(t: &[char], i: usize, windows: bool) -> Option<(String, usize)> {
     if t.get(i) != Some(&'$') {
         return None;
@@ -297,7 +297,7 @@ fn variable_at(t: &[char], i: usize, windows: bool) -> Option<(String, usize)> {
         }
         end += 1;
     }
-    Some((if windows { name.to_ascii_lowercase() } else { name }, end))
+    Some((name, end))
 }
 
 /// `word` with the variables of `scope` in it (`--replicas=$N`, `of=$D`); `None` when it has none of them. What stands in `$(…)` and
@@ -306,10 +306,12 @@ fn substituted(word: &str, scope: &BTreeMap<String, String>, windows: bool, limi
     if !word.contains('$') || scope.is_empty() {
         return None;
     }
+    // An assignment of Git Bash keeps the name as it is written; the names of PowerShell are kept in lower case.
+    let value = |name: &str| scope.get(name).or_else(|| scope.get(&name.to_ascii_lowercase()).filter(|_| windows));
     let t: Vec<char> = word.chars().collect();
     let (mut out, mut changed, mut i) = (String::new(), false, 0);
     while i < t.len() && out.len() <= limit {
-        if let Some((value, end)) = variable_at(&t, i, windows).and_then(|(name, end)| Some((scope.get(&name)?, end))) {
+        if let Some((value, end)) = variable_at(&t, i, windows).and_then(|(name, end)| Some((value(&name)?, end))) {
             // `${A[0]}` of an array: its first element.
             let first = t[i..end].ends_with(&['[', '0', ']', '}']);
             out.push_str(if first { value.split_whitespace().next().unwrap_or_default() } else { value });
