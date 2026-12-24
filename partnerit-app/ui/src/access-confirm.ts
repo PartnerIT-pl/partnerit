@@ -55,6 +55,9 @@ export const isStaleEntry = (kind: unknown): boolean => kind === 'entry_changed'
 /** The ids `kb_access_confirm` takes. */
 export const toConfirm = (e: AccessEntry): string[] => unconfirmed(e).map((s) => s.fact_id)
 
+/** What a confirmation stands for: another text when a value, or where it comes from, has changed. */
+export const confirmKey = (e: AccessEntry | null | undefined): string => (e ? JSON.stringify([e.protocol, e.id, unconfirmed(e).map((s) => [s.fact_id, s.field, s.value])]) : '')
+
 /** Where an unconfirmed value comes from, in a sentence. "Read from the configuration" is said only of what this core read
  *  there. `day` and `author` are access-text.ts's and kb-text.ts's words for a date and an author. */
 export function originText(t: T, s: AccessSource, day: (ts: string) => string, author: (a: string) => string): string {

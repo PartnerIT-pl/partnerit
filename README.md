@@ -1265,8 +1265,8 @@ entered them, as its configuration or a connection showed them, or as an agent s
 from and when, and the marks "to be confirmed", "values differ", "gone from the configuration" and "did not answer".
 What another person's core or another of your own cores shared, and a route that an agent suggested, waits for your
 confirmation on this core; your own entry stays yours when a different one arrives.
-The connection dialog lists each value that waits, with where it came from; connecting confirms the values shown, never one
-that is only listed as different.
+The connection dialog, and the list beside its Confirm button, name each value that waits, with where it came from; you confirm the values
+shown, never one that is only listed as different. In a small window the dialog's button first brings them into view.
 The core opens exactly what the dialog showed: when the way in changed in between, or got a value that waits for your
 confirmation, it opens nothing and the dialog shows it again.
 Check asks the core whether the address answers as that protocol. With more than one core linked, a list chooses the

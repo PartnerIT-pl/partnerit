@@ -3273,9 +3273,10 @@
         "confirm": "Potwierdź parowanie",
         "decline": "Odmów",
         "textLocal": "Inne okno PartnerIT wpisało kod parowania rdzenia na tym komputerze i prosi o dostęp. Jeśli potwierdzisz, będzie mogło łączyć się z tym rdzeniem i pracować na nim tak jak Ty.",
-        "titleLocal": "Wpuścić inne okno do rdzenia na tym komputerze?"
+        "titleLocal": "Wpuścić inne okno do rdzenia na tym komputerze?",
+        "key": "Rdzeń sprawdził klucz; nazwę podaje samo okno. Po sparowaniu ten sam klucz pokazuje polecenie partnerit-core windows list."
       },
-      "window": "Identyfikator okna",
+      "window": "Nazwa podana przez okno",
       "through": "Połączenie",
       "unnamed": "bez nazwy",
       "via": {
@@ -3286,7 +3287,8 @@
       },
       "waiting": "Kolejne pytania w kolejce: {n}",
       "scroll": "Treść pytania o parowanie",
-      "short": "Parowanie do potwierdzenia"
+      "short": "Parowanie do potwierdzenia",
+      "key": "Klucz okna"
     },
     "failed": {
       "title": "Nie udało się połączyć z rdzeniem PartnerIT",
@@ -4104,7 +4106,8 @@
       "domain": "domena {domain}",
       "differs": "Inna wartość pola „{field}”: {value} ({source}, {date})",
       "confirmed": "Potwierdzono: {target}. Ten wpis jest teraz Twój.",
-      "retired": "Wycofano: {target}. Zostaje w historii; „Pokaż wycofane” znów go wyświetli."
+      "retired": "Wycofano: {target}. Zostaje w historii; „Pokaż wycofane” znów go wyświetli.",
+      "confirmLead": "Jeszcze niepotwierdzone. „Potwierdź” zapisze te wartości jako Twoje:"
     },
     "action": {
       "connect": "Połącz",
@@ -4168,7 +4171,9 @@
       "foreignListener": "Na tym porcie nasłuchuje inne konto na komputerze rdzenia ({account}), więc nic do niego nie wysłano i nie zapytano o hasło. Sprawdź port. Jeśli chodzi o serwer VNC tego konta, edytuj tę drogę dostępu: wpisz to konto i adres komputera w polu „Przez SSH”.",
       "editWay": "Edytuj tę drogę dostępu…",
       "openedExternally": "Otwarto w Twojej przeglądarce: {url}",
-      "accountNeeded": "Wpisz nazwę konta."
+      "accountNeeded": "Wpisz nazwę konta.",
+      "confirmShow": "Pokaż wartości",
+      "confirmShown": "Widać wartości, które potwierdzasz. Naciśnij jeszcze raz, aby przejść dalej."
     },
     "entry": {
       "addTitle": "Nowa droga dostępu do {host}",

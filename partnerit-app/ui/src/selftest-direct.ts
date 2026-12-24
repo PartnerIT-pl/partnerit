@@ -174,8 +174,13 @@ export async function directCase(k: DirectKit): Promise<void> {
   }
   /** Connect. The dialog stays until the connection is open: RDP, VNC and web ask their questions meanwhile, so the
    *  caller answers them and then waits for the dialog to go (`dialogGone`). */
-  function connectClick(): void {
-    byId('connect-ok')!.click()
+  async function connectClick(): Promise<void> {
+    // In a small window the values that are confirmed are brought into view first, by the same button.
+    for (let i = 0; i < 6 && byId('connect-ok')?.dataset.step === 'show'; i++) {
+      byId('connect-ok')!.click()
+      await new Promise((r) => setTimeout(r, 200))
+    }
+    await approve(byId('connect-ok'))
   }
   async function dialogGone(): Promise<void> {
     await waitFor('the connection dialog to close or say why not', () => !byId('connect-dialog') || byId('connect-problem'), 60000)
@@ -294,7 +299,7 @@ export async function directCase(k: DirectKit): Promise<void> {
     if (!byId('connect-new-note')?.textContent?.trim()) throw new Error('the dialog does not say when the host is recorded')
     ;(document.querySelector('[data-testid=connect-protocol][data-protocol=vnc] input') as HTMLInputElement).click()
     await waitFor('the VNC fields', () => byId('connect-fields')?.dataset.protocol === 'vnc', 3000)
-    connectClick()
+    await connectClick()
     await waitFor('the attempt in the place of the form', () => byId('connect-dialog')?.dataset.state === 'connecting' && byId('connect-stop'), 5000)
     if (byId('connect-fields')) throw new Error('the form is still there while the attempt runs')
     await sleep(1000)
@@ -315,7 +320,7 @@ export async function directCase(k: DirectKit): Promise<void> {
     const typed = () => [fieldValue('connect-address'), fieldValue('connect-port'), fieldValue('connect-account')].join('|')
     const want = `localhost|${ssh.port}|${sshAccount}`
     if (typed() !== want) throw new Error(`the form reads ${typed()}, expected ${want}`)
-    connectClick()
+    await connectClick()
     await dialogGone()
     await waitFor("ssh's question on the tab", () => byId('prompt-dialog')?.dataset.place === 'tab' && byId('person-opening')?.dataset.phase === 'asking', 30000)
     if ((await hostCount()) !== 1) throw new Error('a host is recorded before the login')
@@ -324,7 +329,7 @@ export async function directCase(k: DirectKit): Promise<void> {
     if (typed() !== want) throw new Error(`the form came back with ${typed()}`)
     if (byId('connect-problem')) throw new Error(`a cancel shows an error: "${byId('connect-problem')!.textContent?.trim()}"`)
     await waitFor('nothing left of the attempt', () => !personTab() && !byId('prompt-dialog') && !services.prompts.questions.length && !services.sessions.some((s) => s.kind === 'ssh'), 10000)
-    connectClick()
+    await connectClick()
     await dialogGone()
     const tab = await waitFor('the person\'s terminal tab', () => personTab(), 10000)
     const atPrompt = () => /[$#]\s*$/.test(k.terminalText(tab).trimEnd())
@@ -344,7 +349,7 @@ export async function directCase(k: DirectKit): Promise<void> {
   await step('Connect on the SSH way opens the person\'s terminal; the window asks the password, and typing reaches the host', async () => {
     await openConnectFromRow('ssh', ssh.port)
     if (!byId('connect-core-line') && !byId('connect-core')) throw new Error('the dialog does not say which core the connection goes through')
-    connectClick()
+    await connectClick()
     await dialogGone()
     const tab = await waitFor('the person\'s terminal tab', () => personTab(), 10000)
     // `user_ssh_open` answers once the session exists; the login (and its questions) goes on in the terminal.
@@ -371,7 +376,7 @@ export async function directCase(k: DirectKit): Promise<void> {
     const hostBtn = await waitFor('the host in the picker', () => document.querySelector<HTMLElement>(`[data-testid=picker-host][data-id="${hostId}"]`), 10000)
     hostBtn.click()
     await connectDialogReady('rdp', rdp.port)
-    connectClick()
+    await connectClick()
     await waitFor('the certificate question', () => {
       const p = byId('rdp-prompt')
       return p && p.dataset.kind === 'certificate_unknown' ? p : null
@@ -397,7 +402,7 @@ export async function directCase(k: DirectKit): Promise<void> {
   await step('Connect on the VNC way warns that VNC is not encrypted, asks the VNC password and opens the desktop', async () => {
     await openConnectFromRow('vnc', vnc.port)
     if (!byId('connect-vnc-warning')) throw new Error('the dialog does not warn that VNC is not encrypted')
-    connectClick()
+    await connectClick()
     const q = await waitFor('the VNC question', () => byId('vnc-prompt'), 30000)
     if (q.dataset.kind !== 'password') throw new Error(`the question is ${q.dataset.kind}`)
     const field = byId('vnc-prompt-field') as HTMLInputElement
@@ -432,7 +437,7 @@ export async function directCase(k: DirectKit): Promise<void> {
       (e) => asApiError(e).code,
     )
     if (refused !== 'url_scheme_not_allowed') throw new Error(`open_in_system_browser answered ${refused} to a file address`)
-    connectClick()
+    await connectClick()
     // A person who opens a site is not asked whether the site may be opened; if the window asks anyway, say so and allow.
     await waitFor('the page or a question', () => desktopTab('web') ?? byId('web-prompt'), 30000)
     if (byId('web-prompt')) {

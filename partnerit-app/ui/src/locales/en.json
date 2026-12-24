@@ -3273,9 +3273,10 @@
         "confirm": "Confirm the pairing",
         "decline": "Refuse",
         "textLocal": "Another PartnerIT window has typed the pairing code of the core on this computer and asks to be let in. If you confirm, it can link this core and work with it as you do.",
-        "titleLocal": "Let another window use the core on this computer?"
+        "titleLocal": "Let another window use the core on this computer?",
+        "key": "The core has checked the key; the name is only what the other window says about itself. After the pairing, partnerit-core windows list shows the same key."
       },
-      "window": "Window identifier",
+      "window": "Name the window gives",
       "through": "Comes",
       "unnamed": "not named",
       "via": {
@@ -3286,7 +3287,8 @@
       },
       "waiting": "More questions after this one: {n}",
       "scroll": "The pairing question",
-      "short": "A pairing to confirm"
+      "short": "A pairing to confirm",
+      "key": "Key of the window"
     },
     "failed": {
       "title": "The PartnerIT core could not be linked",
@@ -4104,7 +4106,8 @@
       "domain": "domain {domain}",
       "differs": "{field} differs: {value} ({source}, {date})",
       "confirmed": "Confirmed: {target}. It is your own entry now.",
-      "retired": "Retired: {target}. It stays in the history; Show retired brings it back into view."
+      "retired": "Retired: {target}. It stays in the history; Show retired brings it back into view.",
+      "confirmLead": "Not confirmed yet. Confirm takes these values as yours:"
     },
     "action": {
       "connect": "Connect",
@@ -4168,7 +4171,9 @@
       "foreignListener": "Another account of the core's computer listens on this port ({account}), so nothing was sent to it and no password was asked for. Check the port. If you mean that account's VNC server, edit this way in: enter that account with the computer's address in “Through SSH”.",
       "editWay": "Edit this way in…",
       "openedExternally": "Opened in your browser: {url}",
-      "accountNeeded": "Enter an account name."
+      "accountNeeded": "Enter an account name.",
+      "confirmShow": "Show the values",
+      "confirmShown": "The values you confirm are shown. Press again to go on."
     },
     "entry": {
       "addTitle": "Add a way into {host}",

@@ -1492,6 +1492,15 @@ details.kb-collector-groups > .kb-collectors {
   font-size: var(--text-sm);
 }
 
+/* What Confirm takes as the person's own. */
+.access-values {
+  font-size: var(--text-sm);
+}
+
+.access-values > p {
+  margin: 0;
+}
+
 .access-meta {
   display: flex;
   flex-wrap: wrap;
@@ -1626,6 +1635,22 @@ details.kb-collector-groups > .kb-collectors {
 
   .web-way-note {
     order: 1;
+  }
+
+  /* The title says which host it is about: it stays in view while the form scrolls. */
+  .modal .connect-dialog {
+    padding-block-start: 0;
+  }
+
+  .modal .connect-dialog > .modal-head {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    flex: none;
+    margin: 0 calc(-1 * var(--space-5)) calc(-1 * var(--space-1));
+    padding: var(--space-3) var(--space-5) var(--space-2);
+    border-block-end: var(--border-width) solid var(--border);
+    background: var(--surface);
   }
 }
 

@@ -37,14 +37,17 @@ import {
   type ProbeOutcome,
   type ProbeSuggestion,
 } from '../access'
-import { toConfirm } from '../access-confirm'
+import { confirmKey, toConfirm } from '../access-confirm'
 import { checkText, day, entrySource, kindWord, protocolName, valueText } from '../access-text'
 import { asApiError, shownCore } from '../api'
 import { activeCore, coreLabel } from '../cores'
 import { kbErrorText } from '../kb-text'
 import type { HostRow } from '../kb-api'
 import { announce } from '../notify'
+import ConfirmValues from './ConfirmValues.vue'
+import ApproveButton from './ui/ApproveButton.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
+import PlainText from './ui/PlainText.vue'
 import RowMenu, { type RowAction } from './ui/RowMenu.vue'
 import StatusBadge from './ui/StatusBadge.vue'
 
@@ -191,13 +194,13 @@ const listActions = computed<RowAction[]>(() => [
           <p class="access-line">
             <Icon :name="ICON[e.protocol] ?? 'server'" />
             <span class="access-protocol">{{ protocolName(t, e.protocol) }}</span>
-            <span v-if="nameOf(e)" class="access-name">{{ nameOf(e) }}</span>
-            <code class="access-target" data-testid="access-target">{{ targetText(e, fallback) }}</code>
-            <span v-if="e.account" class="access-account" data-testid="access-account">{{ t('connect.list.account', { account: e.account }) }}</span>
+            <span v-if="nameOf(e)" class="access-name"><PlainText :text="nameOf(e)" /></span>
+            <code class="access-target" data-testid="access-target"><PlainText :text="targetText(e, fallback)" /></code>
+            <span v-if="e.account" class="access-account" data-testid="access-account"><PlainText :text="t('connect.list.account', { account: e.account })" /></span>
           </p>
           <p class="access-meta">
-            <span data-testid="access-source">{{ entrySource(t, te, e) }}</span>
-            <span v-if="e.via">{{ t('connect.list.via', { via: e.via }) }}</span>
+            <span data-testid="access-source"><PlainText :text="entrySource(t, te, e)" /></span>
+            <span v-if="e.via"><PlainText :text="t('connect.list.via', { via: e.via })" /></span>
             <span v-if="e.domain">{{ t('connect.list.domain', { domain: e.domain }) }}</span>
           </p>
           <p v-if="e.needs_confirmation || e.conflict || e.outdated || e.retired || e.last_check?.status === 'no_answer'" class="access-marks">
@@ -210,6 +213,11 @@ const listActions = computed<RowAction[]>(() => [
           <ul v-if="e.differs.length" class="access-differs" data-testid="access-differs">
             <li v-for="(d, i) in e.differs" :key="i">{{ t('connect.list.differs', { field: t(`connect.field.${d.field}`), value: valueText(d.value), source: kindWord(t, d.kind), date: day(d.date) }) }}</li>
           </ul>
+          <!-- What Confirm takes, each value: also one the lines above do not show (a port, a route, a name). -->
+          <div v-if="e.needs_confirmation && !e.retired && toConfirm(e).length" :id="`${rowId(e)}-values`" class="access-values" data-testid="access-values">
+            <p>{{ t('connect.list.confirmLead') }}</p>
+            <ConfirmValues :entry="e" />
+          </div>
           <p v-if="isChecking(ways, e)" class="access-check" data-testid="access-checking"><Icon name="clock" /><span>{{ t('connect.action.checking') }}</span></p>
           <p v-else-if="e.last_check" class="access-check" :data-status="e.last_check.status" data-testid="access-check">
             <Icon :name="e.last_check.status === 'answers' ? 'check' : 'alert'" /><span>{{ checkText(t, e.last_check) }}</span>
@@ -217,13 +225,13 @@ const listActions = computed<RowAction[]>(() => [
           </p>
         </div>
         <div class="actions access-actions" role="group" :aria-labelledby="`${rowId(e)}-label`">
-          <span :id="`${rowId(e)}-label`" class="visually-hidden">{{ protocolName(t, e.protocol) }} {{ targetText(e, fallback) }}</span>
+          <span :id="`${rowId(e)}-label`" class="visually-hidden">{{ protocolName(t, e.protocol) }} <PlainText :text="targetText(e, fallback)" /></span>
           <button v-if="!e.retired" type="button" class="btn btn-sm" aria-haspopup="dialog" data-testid="access-connect" @click="openConnect(host.host_id, key(e))">
             <Icon name="plug" />{{ t('connect.action.connect') }}
           </button>
-          <button v-if="e.needs_confirmation && !e.retired" type="button" class="btn btn-sm" :aria-disabled="busy !== null" data-testid="access-confirm" @click="confirm(e)">
+          <ApproveButton v-if="e.needs_confirmation && !e.retired" class="btn btn-sm" :busy="busy !== null" :after="confirmKey(e)" :aria-describedby="`${rowId(e)}-values`" data-testid="access-confirm" @approve="confirm(e)">
             <Icon name="check" />{{ t('connect.action.confirm') }}
-          </button>
+          </ApproveButton>
           <RowMenu :of="`${protocolName(t, e.protocol)} ${targetText(e, fallback)}`" :actions="actionsOf(e)" testid="access-row-menu" />
         </div>
       </li>

@@ -17,6 +17,7 @@ import { CORE_KINDS, shownDialog, turnKey, waitingQuestions as waiting } from '.
 import ApproveButton from './ui/ApproveButton.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
+import PlainText from './ui/PlainText.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 import TimeLeft from './ui/TimeLeft.vue'
 
@@ -82,10 +83,15 @@ function forget(answered: CoreQuestion): void {
       <div id="core-question-text" class="stack">
         <p>{{ namedText(t, 'cores.question.pairing.text', askingCore) }}</p>
         <p>{{ t('cores.question.pairing.only') }}</p>
+        <p v-if="payload.key">{{ t('cores.question.pairing.key') }}</p>
       </div>
       <dl class="facts" data-testid="core-question-facts">
         <dt>{{ t('cores.question.window') }}</dt>
-        <dd class="core-literal" data-testid="core-question-window">{{ payload.window || t('cores.question.unnamed') }}</dd>
+        <dd class="core-literal" data-testid="core-question-window"><PlainText :text="payload.window || t('cores.question.unnamed')" /></dd>
+        <template v-if="payload.key">
+          <dt>{{ t('cores.question.key') }}</dt>
+          <dd class="core-literal" data-testid="core-question-key">{{ payload.key }}</dd>
+        </template>
         <dt>{{ t('cores.question.through') }}</dt>
         <dd data-testid="core-question-transport">{{ transportWords }}</dd>
       </dl>

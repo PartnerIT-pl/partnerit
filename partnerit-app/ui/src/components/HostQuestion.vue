@@ -5,11 +5,13 @@
 // recommended one: the window does not know, and a wrong "the same" mixes two machines' records.
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { coreTag } from '../cores'
 import { answerHostQuestion, hostQuestionKey, hostQuestions, type HostAnswer, type HostCandidate, type HostQuestion } from '../host-questions'
 import { kbErrorText } from '../kb-text'
 import { announce } from '../notify'
 import ApproveButton from './ui/ApproveButton.vue'
 import Icon from './ui/Icon.vue'
+import PlainText from './ui/PlainText.vue'
 
 const props = defineProps<{ q: HostQuestion; place: 'panel' | 'page' }>()
 const { t, te } = useI18n()
@@ -57,7 +59,7 @@ async function answer(how: HostAnswer): Promise<void> {
   <section ref="box" class="handover handover-panel host-question" :aria-labelledby="`${id}-title`" data-testid="host-question" :data-place="place" :data-kind="q.kind">
     <div class="handover-card">
       <component :is="place === 'panel' ? 'h5' : 'h4'" :id="`${id}-title`" class="handover-title"><Icon name="question" /><span>{{ t('hostQuestion.title') }}</span></component>
-      <p v-if="place === 'page'" class="muted handover-where">{{ t('hostQuestion.session', { session: q.session, target: q.target }) }}</p>
+      <p v-if="place === 'page'" class="muted handover-where">{{ t('hostQuestion.session', { session: q.session, target: q.target }) }}<template v-if="coreTag(t, q.core)">{{ ' ' }}<span data-testid="host-question-core">{{ t('cores.tag.line', { core: coreTag(t, q.core) }) }}</span></template></p>
       <p>{{ t(`hostQuestion.why.${q.kind}`) }}</p>
       <p v-if="q.kind === 'key_changed'" class="message" data-tone="warning" data-testid="host-question-warning"><Icon name="alert" /><span>{{ t('hostQuestion.other') }}</span></p>
       <!-- The two values of a fact stand under each other from the same edge: one differing letter is seen at once. -->
@@ -66,22 +68,22 @@ async function answer(how: HostAnswer): Promise<void> {
           <tr>
             <th scope="rowgroup" rowspan="2">{{ t('hostQuestion.name') }}</th>
             <th scope="row">{{ t('hostQuestion.now') }}</th>
-            <td data-testid="host-question-reported">{{ q.reported.machine_name ?? t('hostQuestion.noName') }}</td>
+            <td data-testid="host-question-reported"><PlainText :text="q.reported.machine_name ?? t('hostQuestion.noName')" /></td>
           </tr>
           <tr>
             <th scope="row">{{ t('hostQuestion.known') }}</th>
-            <td data-testid="host-question-known">{{ namesOf(known) }}</td>
+            <td data-testid="host-question-known"><PlainText :text="namesOf(known)" /></td>
           </tr>
         </tbody>
         <tbody>
           <tr>
             <th scope="rowgroup" rowspan="2">{{ t('hostQuestion.address') }}</th>
             <th scope="row">{{ t('hostQuestion.now') }}</th>
-            <td>{{ q.reported.address }}</td>
+            <td><PlainText :text="q.reported.address" /></td>
           </tr>
           <tr>
             <th scope="row">{{ t('hostQuestion.known') }}</th>
-            <td><span v-for="a in known.addresses" :key="a" class="host-question-address">{{ a }}</span><template v-if="!known.addresses.length">–</template></td>
+            <td><span v-for="a in known.addresses" :key="a" class="host-question-address"><PlainText :text="a" /></span><template v-if="!known.addresses.length">–</template></td>
           </tr>
         </tbody>
         <tbody>
@@ -93,13 +95,13 @@ async function answer(how: HostAnswer): Promise<void> {
         </tbody>
       </table>
       <template v-else>
-        <p>{{ t('hostQuestion.nowLine', { name: q.reported.machine_name ?? t('hostQuestion.noName'), address: q.reported.address }) }}</p>
+        <p><PlainText :text="t('hostQuestion.nowLine', { name: q.reported.machine_name ?? t('hostQuestion.noName'), address: q.reported.address })" /></p>
         <fieldset class="choice-list" :aria-describedby="missing ? `${id}-missing` : undefined">
           <legend>{{ t('hostQuestion.which') }}</legend>
           <label v-for="c in q.candidates" :key="c.host_id" class="choice" data-testid="host-question-candidate" :data-id="c.host_id">
             <input v-model="chosen" type="radio" :name="`${id}-which`" :value="c.host_id" @change="missing = false" />
             <span class="choice-text">
-              <span>{{ namesOf(c) }}</span>
+              <span><PlainText :text="namesOf(c)" /></span>
               <span class="muted choice-detail">{{ list(c.addresses) }} · {{ list(c.systems) || t('hostQuestion.noSystem') }}</span>
             </span>
           </label>

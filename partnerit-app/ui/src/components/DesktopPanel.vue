@@ -219,6 +219,8 @@ function sendCombo(name: string): void {
         <span class="term-bar-text">{{ t('rdp.view.opening', { name: tab.name }) }}</span>
       </template>
     </div>
+    <!-- The same warning as over a terminal (PersonBar.vue): before anything is typed on this desktop. -->
+    <p v-if="row?.person?.host_differs && !ended && !away" class="term-bar" data-tone="danger" role="alert" data-testid="desktop-host-differs"><Icon name="alert" /><span class="term-bar-text">{{ t('person.hostDiffers') }}</span></p>
     <HandoverQuestion v-if="personAsked && !ended" :key="`${personAsked.core}:${personAsked.id}`" :q="personAsked" place="tab" />
     <p v-if="problemText" class="term-status" data-tone="danger" role="alert" data-testid="desktop-problem"><Icon name="alert" /><span>{{ problemText }}</span></p>
     <div ref="stage" class="desktop-stage" data-testid="desktop-stage">

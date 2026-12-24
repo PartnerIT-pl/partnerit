@@ -43,8 +43,8 @@ import {
   type AccessEntry,
   type ConnectDraft,
 } from '../access'
-import { isStaleEntry, originText, shownEntry, toConfirm, unconfirmed } from '../access-confirm'
-import { day, entrySource, protocolName, valueText } from '../access-text'
+import { confirmKey, isStaleEntry, shownEntry, toConfirm } from '../access-confirm'
+import { day, entrySource, protocolName } from '../access-text'
 import { asApiError, shownCore, type CoreRow } from '../api'
 import { focusWithProblem, useConnectRun } from '../connect-run'
 import { isTarget, targetRow } from '../targets'
@@ -59,13 +59,16 @@ import { personApi } from '../person-sessions'
 import { hostName } from '../registry'
 import { app } from '../state'
 import { questionCovers } from '../question-turn'
+import { useReached } from '../reached'
+import { useSettled } from '../settle'
 import { errorText } from '../text'
-import { authorText } from '../kb-text'
+import ConfirmValues from './ConfirmValues.vue'
 import ConnectProgress from './ConnectProgress.vue'
 import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import ModalDialog from './ui/ModalDialog.vue'
+import PlainText from './ui/PlainText.vue'
 import StatusBadge from './ui/StatusBadge.vue'
 
 const props = defineProps<{ hostId: string; entry: string | null; draft?: ConnectDraft }>()
@@ -178,10 +181,23 @@ const bound = computed(() => (core.value === shown && isTarget(host.value) ? nam
 // ---- what the chosen entry needs
 
 const needsConfirm = computed(() => Boolean(entry.value?.needs_confirmation))
-/** What the confirmation is about: each value with where it comes from (the address, the route, a name). */
-const confirming = computed(() =>
-  (entry.value ? unconfirmed(entry.value) : []).map((s) => ({ field: s.field, value: valueText(s.value), origin: originText(t, s, day, (a) => authorText(t, te, a)) })),
-)
+/** The values the button confirms are named in a note, which has been in view before the button confirms (reached.ts); then
+ *  the button waits for a moment as every one that approves does (settle.ts), because its words have changed. */
+const confirming = computed(() => Boolean(entry.value && toConfirm(entry.value).length))
+const note = ref<HTMLElement | null>(null)
+const { reached: noteSeen, bring } = useReached(note, () => confirmKey(entry.value))
+const okButton = ref<HTMLElement | null>(null)
+const { ready, settled, restart } = useSettled(okButton)
+watch([noteSeen, () => confirmKey(entry.value)], restart, { flush: 'sync' })
+const okText = computed(() => t(!needsConfirm.value ? 'connect.dialog.connect' : confirming.value && !noteSeen.value ? 'connect.dialog.confirmShow' : 'connect.dialog.confirmConnect'))
+/** Whether a press may confirm now; when the note has not been seen, it brings it into view instead. */
+function mayConfirm(): boolean {
+  if (!confirming.value) return true
+  if (noteSeen.value) return settled()
+  bring()
+  announce(t('connect.dialog.confirmShown'))
+  return false
+}
 const unencrypted = computed(() => entry.value?.protocol === 'vnc' && !entry.value.via)
 const portLabel = computed(() => (entry.value?.protocol === 'vnc' && entry.value.display !== null && entry.value.port === null ? t('connect.field.display') : t('connect.field.port')))
 
@@ -204,6 +220,7 @@ async function connect(external = false): Promise<void> {
   // The core is chosen once the one remembered for the host is read. Without one the window would take the core in use,
   // not the one this dialog shows a moment later: Enter pressed that early does nothing (job-7g4n).
   if (!e || !core.value || busy.value || attempt.value) return
+  if (!mayConfirm()) return
   problem.value = null
   needsEdit.value = false
   const p = readPort()
@@ -366,13 +383,13 @@ function ask(): void {
             <span class="connect-way-line">
               <Icon :name="ICON[e.protocol] ?? 'server'" />
               <span class="access-protocol">{{ protocolName(t, e.protocol) }}</span>
-              <span v-if="e.label ?? e.product">{{ e.label ?? e.product }}</span>
-              <code class="access-target">{{ targetText(e, fallback) }}</code>
+              <span v-if="e.label ?? e.product"><PlainText :text="e.label ?? e.product" /></span>
+              <code class="access-target"><PlainText :text="targetText(e, fallback)" /></code>
             </span>
             <span class="muted choice-detail">
-              {{ entrySource(t, te, e) }}<template v-if="e.account"> · {{ t('connect.list.account', { account: e.account }) }}</template>
+              <PlainText :text="entrySource(t, te, e)" /><template v-if="e.account"> · <PlainText :text="t('connect.list.account', { account: e.account })" /></template>
             </span>
-            <span v-if="entryTunnel(e)" class="muted choice-detail" data-testid="connect-way-tunnel">{{ tunnelLine(t, entryTunnel(e)!) }}</span>
+            <span v-if="entryTunnel(e)" class="muted choice-detail" data-testid="connect-way-tunnel"><PlainText :text="tunnelLine(t, entryTunnel(e)!)" /></span>
             <span v-if="e.needs_confirmation || e.conflict || e.outdated || e.last_check?.status === 'no_answer'" class="access-marks">
               <StatusBadge v-if="e.needs_confirmation" tone="warning" icon="question">{{ t('connect.mark.confirm') }}</StatusBadge>
               <StatusBadge v-if="e.conflict" tone="warning" icon="alert">{{ t('connect.mark.conflict') }}</StatusBadge>
@@ -412,22 +429,17 @@ function ask(): void {
 
       <!-- The chosen entry's fields, for this connection. -->
       <div v-if="entry" class="connect-fields" data-testid="connect-fields" :data-protocol="entry.protocol">
-        <div v-if="confirming.length" class="message" data-tone="warning" data-testid="connect-confirm-note">
+        <div v-if="confirming" ref="note" class="message" data-tone="warning" data-testid="connect-confirm-note">
           <Icon name="question" />
           <div class="connect-confirm">
             <p>{{ t('connect.dialog.confirmLead') }}</p>
-            <ul>
-              <li v-for="c in confirming" :key="c.field" data-testid="connect-confirm-item" :data-field="c.field">
-                {{ t(`connect.field.${c.field}`) }}: <code>{{ c.value }}</code><br />
-                <span class="muted">{{ c.origin }}</span>
-              </li>
-            </ul>
+            <ConfirmValues :entry="entry" />
           </div>
         </div>
         <p v-if="unencrypted" class="message" data-tone="warning" data-testid="connect-vnc-warning"><Icon name="alert" /><span>{{ t('connect.dialog.vncUnencrypted') }}</span></p>
         <p v-else-if="entry.protocol === 'vnc' && entry.via" class="session-note"><Icon name="lock" /><span>{{ t('connect.dialog.vncVia', { via: entry.via }) }}</span></p>
         <template v-if="entry.protocol === 'web'">
-          <p class="connect-url"><span class="muted">{{ t('connect.field.url') }}</span> <code data-testid="connect-url">{{ entry.url }}</code></p>
+          <p class="connect-url"><span class="muted">{{ t('connect.field.url') }}</span> <code data-testid="connect-url"><PlainText :text="entry.url" /></code></p>
           <p class="field-hint">{{ isLocal ? t('connect.dialog.webLocal') : t('connect.dialog.webCore') }}</p>
           <WebWayFields v-model="way" :url="entry.url ?? ''" :errors="wayErrors" :bound="bound" :core="core" @edited="(f) => f !== 'way' && delete wayErrors[f]" />
         </template>
@@ -472,8 +484,8 @@ function ask(): void {
         <button v-if="entry?.protocol === 'web' && isLocal" type="button" class="btn" :aria-disabled="busy || !core" data-testid="connect-external" @click="connect(true)">
           <Icon name="appWindow" />{{ t('connect.dialog.external') }}
         </button>
-        <button v-if="entry" type="submit" class="btn btn-primary" :aria-disabled="busy || !core" data-testid="connect-ok">
-          <Icon name="plug" />{{ needsConfirm ? t('connect.dialog.confirmConnect') : t('connect.dialog.connect') }}
+        <button v-if="entry" ref="okButton" type="submit" class="btn btn-primary" :aria-disabled="busy || !core || (confirming && noteSeen && !ready)" :data-settling="(confirming && noteSeen && !ready) || undefined" :data-step="confirming && !noteSeen ? 'show' : undefined" data-testid="connect-ok">
+          <Icon :name="confirming && !noteSeen ? 'chevronDown' : 'plug'" />{{ okText }}
         </button>
       </div>
       </template>
