@@ -391,3 +391,30 @@ async fn a_call_that_lost_the_session_while_it_waited_does_nothing() {
     assert!(!v["text"].as_str().unwrap().contains("click:"), "{v}");
     fx.m.end_all("test finished").await;
 }
+
+/// A terminal of a page gets the pieces as one line, so the gate judges the line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_typed_in_pieces_is_judged_as_a_whole() {
+    let Some(fx) = fx(&[("/", "<!doctype html><title>Terminal</title><textarea aria-label=Terminal></textarea><input aria-label=Other>")], "/").await else { return };
+    let t = fx.reference("textbox \"Terminal\"").await;
+    let ok = |r: Result<Value, Fail>| r.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+    ok(fx.m.type_text(&fx.who, None, &t, "rm", false, None).await);
+    let shown = fx.held(fx.m.type_text(&fx.who, None, &t, " -rf /srv/data", false, None).await);
+    assert!(shown.contains(" after \"rm\"") && shown.contains("-rf /srv/data"), "{shown}");
+    // Another field, and a line begun after Enter, are judged alone.
+    let other = fx.reference("textbox \"Other\"").await;
+    ok(fx.m.type_text(&fx.who, None, &other, " -rf /srv/data", false, None).await);
+    let t = fx.reference("textbox \"Terminal\"").await;
+    ok(fx.m.type_text(&fx.who, None, &t, "rm", false, None).await);
+    ok(fx.m.key(&fx.who, None, "Enter", Some(&t), None).await);
+    ok(fx.m.type_text(&fx.who, None, &t, " -rf /srv/data", false, None).await);
+    // A character at a time.
+    ok(fx.m.key(&fx.who, None, "Enter", Some(&t), None).await);
+    ok(fx.m.type_text(&fx.who, None, &t, "rm", false, None).await);
+    let mut held = false;
+    for k in [" ", "-", "r", "f", " ", "/", "s"] {
+        held |= fx.m.key(&fx.who, None, k, Some(&t), None).await.is_err_and(|f| f.kind == "held_for_approval");
+    }
+    assert!(held);
+    fx.m.end_all("test finished").await;
+}
