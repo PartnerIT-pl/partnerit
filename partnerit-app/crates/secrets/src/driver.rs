@@ -93,6 +93,7 @@ fn places(command: &str, shell: CommandShell, rule: RuleId) -> Places {
     let mut values: Vec<Range<usize>> = Vec::new();
     // What this module understood; the rest has to be silent.
     let mut understood: Vec<Range<usize>> = Vec::new();
+    let quotes = quote_changes(command, if shell == CommandShell::Posix { b'\\' } else { b'`' });
     for finder in finders().iter().filter(|f| f.rule == rule.as_str()) {
         let mut look = |part: Range<usize>| {
             for c in finder.item.captures_iter(&command[part.clone()]) {
@@ -105,7 +106,12 @@ fn places(command: &str, shell: CommandShell, rule: RuleId) -> Places {
                 }
                 match c.name("v") {
                     Some(v) => {
-                        let word = cut_at_outer_quote(command, part.start + v.start()..part.start + v.end());
+                        let all = part.start + v.start()..part.start + v.end();
+                        let word = cut_at_outer_quote(command, all.clone(), &quotes);
+                        // The string around the option ends right behind it, and what stands there may be a value all the same.
+                        if word.is_empty() && all.len() > 1 && literal(command, all.start + 1..all.end, rule.as_str()).is_some() {
+                            continue;
+                        }
                         understood.push(whole.start..word.end.max(whole.start));
                         // An expression in the text (`password=[^ ]*`) is no match of the rule itself.
                         if finder.head.is_some() || fired(&command[whole.start..word.end], shell).contains(&rule) {
@@ -177,16 +183,35 @@ fn quoted(text: &str, part: Range<usize>) -> impl Iterator<Item = Range<usize>> 
     re.find_iter(&text[part.clone()]).map(move |m| part.start + m.start()..part.start + m.end())
 }
 
-/// The word `v` up to the quote that closes the string it stands in (`bash -c "TOKEN=abc"`).
-fn cut_at_outer_quote(text: &str, v: Range<usize>) -> Range<usize> {
-    for q in ['"', '\''] {
-        if text[..v.start].matches(q).count() % 2 == 1 {
-            if let Some(i) = text[v.clone()].find(q) {
-                return v.start..v.start + i;
+/// Where the open quote of a command changes: the place behind the change, and the quote that is open from there on. A quote inside
+/// a string of the other kind (`"it's"`) opens nothing, nor does one behind `escape`.
+fn quote_changes(text: &str, escape: u8) -> Vec<(usize, Option<char>)> {
+    let mut out = vec![(0, None)];
+    let mut open = None;
+    let mut bytes = text.bytes().enumerate();
+    while let Some((i, c)) = bytes.next() {
+        open = match (open, c) {
+            (Some('\''), b'\'') | (Some('"'), b'"') => None,
+            (None, b'\'' | b'"') => Some(char::from(c)),
+            (open, c) => {
+                if c == escape && open != Some('\'') {
+                    bytes.next();
+                }
+                continue;
             }
-        }
+        };
+        out.push((i + 1, open));
     }
-    v
+    out
+}
+
+/// The word `v` up to the quote that closes the string it stands in (`bash -c "TOKEN=abc"`).
+fn cut_at_outer_quote(text: &str, v: Range<usize>, quotes: &[(usize, Option<char>)]) -> Range<usize> {
+    let open = quotes[quotes.partition_point(|(at, _)| *at <= v.start) - 1].1;
+    match open.and_then(|q| text[v.clone()].find(q)) {
+        Some(i) => v.start..v.start + i,
+        None => v,
+    }
 }
 
 /// The literal value in the word `word`, without its quotes; `None` for a reference, an option or a marker.
@@ -216,9 +241,11 @@ fn literal(text: &str, word: Range<usize>, rule: &str) -> Option<Range<usize>> {
     let other = match rule {
         // `mysql -P3306` is the port: the driver's expression does not see the difference.
         "posix.secret.mysql-password" => text[..r.start].ends_with("-P") && v.bytes().all(|b| b.is_ascii_digit()),
-        // `msbuild /p:Configuration=Release`
+        // `msbuild /p:Configuration=Release`: only behind `/p`, and only a name with a value. A password may have a `=` too.
         "ps.secret.tool-password-option" => {
-            v.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.".contains(&b)) && {
+            let option = text[..r.start].trim_end_matches(['"', '\'']).as_bytes();
+            let property = option.len() > 2 && option[option.len() - 3..].eq_ignore_ascii_case(b"/p:") || option.ends_with(b"/p=");
+            property && v.split_once('=').is_some_and(|(name, value)| name.starts_with(|c: char| c.is_ascii_alphabetic()) && value.contains(|c| c != '=') && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.".contains(&b)) && {
                 let name = name.to_ascii_lowercase();
                 !["pass", "pwd", "secret", "token", "key"].iter().any(|w| name.contains(w))
             })
@@ -264,6 +291,7 @@ mod tests {
             "sshpass -p'⟦Fk9Q EXAMPLE⟧' ssh u@h.example.test",
             "sshpass -v -P word -p ⟦Fk9Q⟧ scp a b:",
             "tool --password ⟦Fk9Q⟧ --user fake",
+            "echo \"don't\"; sshpass -v -p '⟦Fk9Q⟧' ssh u@h.example.test",
             "tool --password=\"⟦Fk9Q;EX⟧\"; next",
             "PASSWORD=⟦Fk9Q⟧ ./x && API_KEY='⟦a b⟧' ./y",
             "bash -c \"TOKEN=⟦Fk9Q⟧ ./x\" \"arg\"",
@@ -294,6 +322,12 @@ mod tests {
             "sqlcmd -S db -U fake -P ⟦Fk9Q⟧ -Q 'select 1'",
             "cmdkey /add:srv /user:fake /pass:⟦Fk9Q⟧",
             "schtasks /create /rp:⟦Fk9Q⟧ /tn x",
+            "schtasks /create /rp:⟦FakeFake1==⟧ /tn x",
+            "cmdkey /add:srv /user:fake /pass:⟦Fake=Fk9Q⟧",
+            "tool /p:⟦FakeFake1==⟧",
+            "sqlcmd -S db -U fake -P ⟦Fake=Fk9Q⟧",
+            "Write-Host \"It's ready\"; Set-Thing -NewPassword '⟦Fk9Q-22x⟧'",
+            "Write-Host \"5`\" it's\"; Set-Thing -NewPassword '⟦Fk9Q-22x⟧'",
             "Invoke-WebRequest -Headers @{Authorization='Bearer ⟦FaKe0123456789⟧'}",
         ] {
             case(c, CommandShell::PowerShell);
@@ -317,14 +351,14 @@ mod tests {
         ] {
             assert_eq!(case(c, CommandShell::Posix).1.len(), 0);
         }
-        for c in ["net user fake $pw", "psexec \\\\srv -p $pw cmd", "msbuild x.sln /p:Configuration=Release", "cmdkey /list /pass"] {
+        for c in ["net user fake $pw", "psexec \\\\srv -p $pw cmd", "msbuild x.sln /p:Configuration=Release", "msbuild x.sln /p:\"OutDir=C:\\out\"", "cmdkey /list /pass"] {
             assert_eq!(case(c, CommandShell::PowerShell).1.len(), 0);
         }
     }
 
     #[test]
     fn what_is_not_understood_is_unknown() {
-        for c in ["sshpass $OPTS -p Fk9Q ssh u@h.example.test", "tool --password 'Fk9Q", "mysql -p'Fk9Q shop"] {
+        for c in ["sshpass $OPTS -p Fk9Q ssh u@h.example.test", "tool --password 'Fk9Q", "mysql -p'Fk9Q shop", "echo don't; sshpass -v -p 'Fk9Q' ssh u@h.example.test"] {
             assert!(found(c, CommandShell::Posix).iter().any(|(_, p)| *p == Places::Unknown), "{c}");
         }
         // The command substitution that writes the value out is the value.
