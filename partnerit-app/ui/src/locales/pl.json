@@ -782,6 +782,8 @@
       "codexHookCheckFix": "Sprawdź, czy Codex CLI działa na komputerze rdzenia ({command}), i uruchom agenta ponownie.",
       "codexMcpTaken": "Agenta nie uruchomiono: w konfiguracji Codex projektu jest serwer MCP o nazwie {name}, a tej nazwy potrzebuje serwer PartnerIT.",
       "codexMcpTakenFix": "Zmień nazwę tego serwera albo usuń go w pliku {path}, a potem uruchom agenta ponownie.",
+      "mcpTaken": "Agenta nie uruchomiono: projekt ma serwer MCP o nazwie {name}, a tej nazwy potrzebuje serwer PartnerIT.",
+      "mcpTakenFix": "Zmień nazwę tego serwera albo usuń go w plikach MCP projektu, na przykład {file}, a potem uruchom agenta ponownie.",
       "copilotMcpTaken": "Agenta nie uruchomiono: projekt ma serwer MCP o nazwie {name}, prawie takiej jak nazwa serwera PartnerIT, a Copilot CLI nie potrafi wyłączyć tylko jego.",
       "copilotMcpTakenFix": "Zmień nazwę tego serwera albo usuń go w pliku {file}, {other} lub {third} projektu, a potem uruchom agenta ponownie.",
       "opencodeProjectUnread": "Agenta nie uruchomiono: nie udało się odczytać konfiguracji OpenCode projektu ({why}), więc PartnerIT nie wie, co by włączyła.",
@@ -893,7 +895,10 @@
       "hooks": "hooki w {path}",
       "variables": "zmienne dla poleceń powłoki agenta w {path}",
       "rules": "reguły, które pozwalają narzędziom działać bez pytania, w {path}",
-      "unreadable": "ustawienia, których PartnerIT nie może odczytać, w {path}"
+      "unreadable": "ustawienia, których PartnerIT nie może odczytać, w {path}",
+      "servers": "serwery językowe w {path}",
+      "other": "inne ustawienia Grok Build w {path}",
+      "more": "więcej folderów, niż PartnerIT przegląda, w {path}"
     }
   },
   "sessions": {

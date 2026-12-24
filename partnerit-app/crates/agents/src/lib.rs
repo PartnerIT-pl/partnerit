@@ -67,6 +67,7 @@
 //! refused with an error naming both versions.
 
 pub mod antigravity;
+mod below;
 pub mod cli_state;
 pub mod codex;
 pub mod grok;
@@ -853,8 +854,7 @@ fn is_stripped(k: &str) -> bool {
 }
 
 /// The MCP server names of a project's workspace files, and the files that exist but could not be read or that the CLI may read differently from this
-/// program. A server named exactly like the application's own is skipped: turning it off by name would turn off the application's server, and the
-/// one given on the command line replaces it. A name that differs in case only is in the list ([`other_case`]).
+/// program. A server named like the application's own is in the list, whatever the case ([`taken`]).
 ///
 /// Copilot CLI (`cli`) reads `.mcp.json`, `.github/mcp.json` and `.copilot/mcp-config.json` (its changelog, 1.0.129) from `workdir` up to the repository root, the first
 /// directory with `.git`; without one, up to the file system root, which only turns off more. All files of a directory are read, although Copilot ignores
@@ -881,7 +881,7 @@ pub fn workspace_mcp_servers(workdir: &Path, home: &Path, cli: CliKind) -> (Vec<
         for file in files {
             let Some((v, sure)) = read_project_json(&file) else { continue };
             for name in v.iter().flat_map(mcp_names) {
-                if name != MCP_SERVER_NAME && !names.contains(name) {
+                if !names.contains(name) {
                     names.push(name.clone());
                 }
             }
@@ -903,18 +903,32 @@ pub fn workspace_mcp_servers(workdir: &Path, home: &Path, cli: CliKind) -> (Vec<
 const COPILOT_PROJECT_MCP: &str = ".copilot/mcp-config.json";
 
 /// The servers that a workspace MCP file defines. Without the key `mcpServers` every object at the top is one (Copilot CLI 1.0.129 starts
-/// such a server); with it, only what is below it.
+/// such a server); with it, only what is below it. The key in another case counts too: the CLIs that were tried pass over it, but another version may not,
+/// and turning off a server that would not load changes nothing.
 fn mcp_names(file: &Value) -> Vec<&String> {
-    match file.get("mcpServers") {
-        Some(servers) => servers.as_object().into_iter().flat_map(|m| m.keys()).collect(),
-        None => file.as_object().into_iter().flatten().filter(|(_, v)| v.is_object()).map(|(k, _)| k).collect(),
+    let servers: Vec<&Value> = file.as_object().into_iter().flatten().filter(|(k, _)| k.eq_ignore_ascii_case("mcpServers")).map(|(_, v)| v).collect();
+    if servers.is_empty() {
+        return file.as_object().into_iter().flatten().filter(|(_, v)| v.is_object()).map(|(k, _)| k).collect();
     }
+    servers.into_iter().filter_map(Value::as_object).flat_map(|m| m.keys()).collect()
 }
 
 /// Whether both paths lead to one directory.
 fn same_dir(a: &Path, b: &Path) -> bool {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     a == b || real(a) == real(b)
+}
+
+/// The refusal of a launch whose project defines an MCP server with the name of the application's own, as for every other CLI: turned off by name, the
+/// application's would be off too, and which of the two counts is the CLI's to decide.
+fn taken(names: &[String], cli: &str) -> io::Result<()> {
+    if !names.iter().any(|n| n == MCP_SERVER_NAME) {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("the project defines an MCP server named {MCP_SERVER_NAME}, which is the name of PartnerIT's own, so PartnerIT does not start {cli} here; give the server another name in the project's MCP files"),
+    ))
 }
 
 /// Whether an MCP server's name is that of the application's own server in another case. The CLIs keep such a server apart from the
@@ -930,76 +944,89 @@ pub(crate) fn other_case(name: &str) -> bool {
 /// The home directory is left out, as in [`grok::trust_gated`]: a project without `.git` can lie below it, and the files there are the
 /// user's own.
 pub fn copilot_project_code(workdir: &Path, home: &Path) -> Vec<String> {
-    // The keys that Copilot reads from Claude Code's files in a project; in its own files every setting but these harmless ones counts.
-    const CLAUDE_KEYS: [&str; 4] = ["hooks", "enabledPlugins", "extraKnownMarketplaces", "disableAllHooks"];
-    const HARMLESS: [&str; 6] = ["$schema", "companyAnnouncements", "model", "effortLevel", "contextTier", "disabledSkills"];
     let start = std::path::absolute(workdir).unwrap_or_else(|_| workdir.to_path_buf());
-    let filled = |v: &Value| match v {
-        Value::Null | Value::Bool(false) => false,
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(m) => !m.is_empty(),
-        _ => true,
-    };
     let mut found = Vec::new();
     let root = start.ancestors().find(|d| d.join(".git").exists());
     for dir in start.ancestors() {
-        if same_dir(dir, home) {
-            if dir.join(".git").exists() {
-                break;
-            }
-            continue;
-        }
-        for (rel, copilots) in
-            [(".github/copilot/settings.json", true), (".github/copilot/settings.local.json", true), (".claude/settings.json", false), (".claude/settings.local.json", false)]
-        {
-            let file = dir.join(rel);
-            match read_project_json(&file) {
-                None => {}
-                Some((Some(v), true)) => {
-                    let counts = |k: &str| if copilots { !HARMLESS.contains(&k) } else { CLAUDE_KEYS.contains(&k) };
-                    let keys: Vec<&str> = v.as_object().into_iter().flatten().filter(|(k, v)| counts(k) && filled(v)).map(|(k, _)| k.as_str()).collect();
-                    if !keys.is_empty() {
-                        found.push(format!("{} ({})", file.display(), keys.join(", ")));
-                    }
-                }
-                Some(_) => found.push(file.display().to_string()),
-            }
-        }
-        for rel in [".mcp.json", ".github/mcp.json"] {
-            let file = dir.join(rel);
-            let none = |(v, sure): (Option<Value>, bool)| sure && v.is_some_and(|v| !v.get("mcpServers").is_some_and(filled) && mcp_names(&v).is_empty());
-            if !read_project_json(&file).is_none_or(none) {
-                found.push(format!("{} (mcpServers)", file.display()));
-            }
-        }
-        for rel in [".github/hooks", ".github/extensions", ".github/lsp.json"] {
-            let at = dir.join(rel);
-            // A folder that cannot be listed counts as filled.
-            if at.is_file() || at.is_dir() && !std::fs::read_dir(&at).is_ok_and(|mut d| d.next().is_none()) {
-                found.push(at.display().to_string());
-            }
-        }
-        // Copilot's own folder in a project: its MCP servers are not in the documentation (only the changelog names them), so everything
-        // but the skills counts.
-        let own = dir.join(".copilot");
-        match std::fs::read_dir(&own) {
-            Ok(entries) => found.extend(entries.flatten().filter(|e| e.file_name() != "skills").map(|e| e.path().display().to_string())),
-            Err(_) if own.exists() => found.push(own.display().to_string()),
-            Err(_) => {}
-        }
-        // An agent's file can define MCP servers and hooks of its own; a skill or a command can name tools that Copilot then uses without its question
-        // (`allowed-tools`: `skill.invoked` adds them to the approved rules, 1.0.129).
-        let limit = std::fs::canonicalize(root.unwrap_or(dir)).unwrap_or_else(|_| dir.to_path_buf());
-        for (rel, skills) in
-            [(".github/agents", false), (".claude/agents", false), (".claude/commands", false), (".github/skills", true), (".claude/skills", true), (".agents/skills", true), (".copilot/skills", true)]
-        {
-            files_with_rights(&dir.join(rel), &limit, skills, &mut found);
+        if !same_dir(dir, home) {
+            copilot_code_in(dir, root.unwrap_or(dir), &mut found);
         }
         if dir.join(".git").exists() {
             break;
         }
     }
     found
+}
+
+/// [`copilot_project_code`] for the folders below `workdir`, the repositories in it among them, as far as [`below`] looks: a session that goes there loads
+/// their files with the trust of the folder above.
+fn copilot_code_below(workdir: &Path, home: &Path) -> Vec<String> {
+    let start = std::path::absolute(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+    let more = |top: &Path| format!("{} (more folders than PartnerIT looks through)", top.display());
+    below::below(&start, home, &[".github", ".claude", ".agents", ".copilot", ".mcp.json"], more, |dir, found| {
+        let root = dir.ancestors().find(|d| d.join(".git").exists()).unwrap_or(dir);
+        copilot_code_in(dir, root, found);
+    })
+}
+
+/// What one folder of a project brings, for [`copilot_project_code`]; `root` is that of its repository.
+fn copilot_code_in(dir: &Path, root: &Path, found: &mut Vec<String>) {
+    // The keys that Copilot reads from Claude Code's files in a project; in its own files every setting but these harmless ones counts.
+    const CLAUDE_KEYS: [&str; 4] = ["hooks", "enabledPlugins", "extraKnownMarketplaces", "disableAllHooks"];
+    const HARMLESS: [&str; 6] = ["$schema", "companyAnnouncements", "model", "effortLevel", "contextTier", "disabledSkills"];
+    let filled = |v: &Value| match v {
+        Value::Null | Value::Bool(false) => false,
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(m) => !m.is_empty(),
+        _ => true,
+    };
+    for (rel, copilots) in
+        [(".github/copilot/settings.json", true), (".github/copilot/settings.local.json", true), (".claude/settings.json", false), (".claude/settings.local.json", false)]
+    {
+        let file = dir.join(rel);
+        match read_project_json(&file) {
+            None => {}
+            Some((Some(v), true)) => {
+                let counts = |k: &str| if copilots { !HARMLESS.contains(&k) } else { CLAUDE_KEYS.iter().any(|c| c.eq_ignore_ascii_case(k)) };
+                let keys: Vec<&str> = v.as_object().into_iter().flatten().filter(|(k, v)| counts(k) && filled(v)).map(|(k, _)| k.as_str()).collect();
+                if !keys.is_empty() {
+                    found.push(format!("{} ({})", file.display(), keys.join(", ")));
+                }
+            }
+            Some(_) => found.push(file.display().to_string()),
+        }
+    }
+    for rel in [".mcp.json", ".github/mcp.json"] {
+        let file = dir.join(rel);
+        let key = |v: &Value| v.as_object().into_iter().flatten().any(|(k, v)| k.eq_ignore_ascii_case("mcpServers") && filled(v));
+        let none = |(v, sure): (Option<Value>, bool)| sure && v.is_some_and(|v| mcp_names(&v).is_empty() && !key(&v));
+        if !read_project_json(&file).is_none_or(none) {
+            found.push(format!("{} (mcpServers)", file.display()));
+        }
+    }
+    for rel in [".github/hooks", ".github/extensions", ".github/lsp.json"] {
+        let at = dir.join(rel);
+        // A folder that cannot be listed counts as filled.
+        if at.is_file() || at.is_dir() && !std::fs::read_dir(&at).is_ok_and(|mut d| d.next().is_none()) {
+            found.push(at.display().to_string());
+        }
+    }
+    // Copilot's own folder in a project: its MCP servers are not in the documentation (only the changelog names them), so everything
+    // but the skills counts.
+    let own = dir.join(".copilot");
+    match std::fs::read_dir(&own) {
+        Ok(entries) => found.extend(entries.flatten().filter(|e| e.file_name() != "skills").map(|e| e.path().display().to_string())),
+        Err(_) if own.exists() => found.push(own.display().to_string()),
+        Err(_) => {}
+    }
+    // An agent's file can define MCP servers and hooks of its own; a skill or a command can name tools that Copilot then uses without its question
+    // (`allowed-tools`: `skill.invoked` adds them to the approved rules, 1.0.129).
+    let limit = std::fs::canonicalize(root).unwrap_or_else(|_| dir.to_path_buf());
+    for (rel, skills) in
+        [(".github/agents", false), (".claude/agents", false), (".claude/commands", false), (".github/skills", true), (".claude/skills", true), (".agents/skills", true), (".copilot/skills", true)]
+    {
+        files_with_rights(&dir.join(rel), &limit, skills, found);
+    }
 }
 
 /// Adds to `found` the Markdown files below `folder` that give themselves servers, hooks or approved tools in their front matter, and everything there that was
@@ -1301,6 +1328,7 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
             let mut mcp_off = Vec::new();
             if req.user_config {
                 let (names, unread) = workspace_mcp_servers(&req.workdir, &req.home, CliKind::Claude);
+                taken(&names, "Claude Code")?;
                 for name in names.iter().filter(|n| other_case(n)) {
                     launch.warnings.push(format!("the project defines an MCP server named {name}, like PartnerIT's own; it is turned off in this launch"));
                 }
@@ -1399,7 +1427,15 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
             write_private(&home.join("hooks/partnerit.json"), &serde_json::to_vec_pretty(&copilot_hooks(&req.bridges, &key_file))?)?;
             write_private(&home.join("copilot-instructions.md"), req.instructions().as_bytes())?;
             let src = req.copilot_config.clone().unwrap_or_else(|| default_copilot_config(&req.home));
-            let brings = if print.is_none() { copilot_project_code(&req.workdir, &req.home) } else { Vec::new() };
+            let brings = if print.is_none() {
+                let mut own = copilot_project_code(&req.workdir, &req.home);
+                if own.is_empty() {
+                    own = copilot_code_below(&req.workdir, &req.home);
+                }
+                own
+            } else {
+                Vec::new()
+            };
             let mut user_config_json: Option<Vec<u8>> = None;
             match std::fs::read(&src) {
                 // The login identity (host and account, no token: the token is in the system keyring). Without it
@@ -1411,7 +1447,8 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
                     // runs with the trust ([`copilot_project_code`]): otherwise the question is the person's to answer. "No"
                     // ends the CLI (checked with Copilot 1.0.124). Print mode is left as it is: a `-p` run does
                     // not ask, and trusting the folder there would load its configuration (`copilot --help`,
-                    // `--trust-folder`). The trust lives in the launch's copy only and goes with the directory.
+                    // `--trust-folder`). The trust lives in the launch's copy only and goes with the directory. What the project gets during the
+                    // session is not looked at again, unlike for Grok Build and Antigravity CLI: no hook of Copilot CLI can stop a prompt.
                     let bytes = match &print {
                         Some(_) => bytes,
                         None if !brings.is_empty() => {
@@ -1483,6 +1520,7 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
             // (`copilot mcp list` showed a trusted workspace's server). Each is turned off by name, which keeps the
             // project's other settings as they are, like Claude Code's `--strict-mcp-config` (work package 8.5).
             let (workspace, unread) = workspace_mcp_servers(&req.workdir, &req.home, CliKind::Copilot);
+            taken(&workspace, "Copilot CLI")?;
             // Copilot compares the names of `--disable-mcp-server` without case, so this one cannot be turned off alone.
             if let Some(name) = workspace.iter().find(|n| other_case(n)) {
                 return Err(io::Error::new(

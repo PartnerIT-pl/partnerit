@@ -39,7 +39,7 @@ function filled(format, rest = '') {
     .replace(/\u0001/g, '{')
     .replace(/\u0002/g, '}')
 }
-const SAMPLE = { name: 'partnerit', MCP_SERVER_NAME: 'partnerit', why: 'Permission denied (os error 13)', action: 'plugin.use', resource: 'mcp:demo', e: 'no display: the display server is not running', version: '1.7.0-rc1', known: '1.6.3, 1.6.4' }
+const SAMPLE = { name: 'partnerit', cli: 'Copilot CLI', MCP_SERVER_NAME: 'partnerit', why: 'Permission denied (os error 13)', action: 'plugin.use', resource: 'mcp:demo', e: 'no display: the display server is not running', version: '1.7.0-rc1', known: '1.6.3, 1.6.4' }
 
 let failed = 0
 const fail = (message) => {
@@ -120,6 +120,7 @@ const words = (parts) => parts.map((p) => p.text).join('')
   for (const [file, start, want, says] of [
     ['agents/src/codex.rs', "the project's {} defines an MCP server named {name}", 'codexMcpTaken', ['partnerit', FILE]],
     ['agents/src/lib.rs', 'the project defines an MCP server named {name}, like PartnerIT\'s own, and Copilot CLI', 'copilotMcpTaken', ['partnerit', '.mcp.json', '.github/mcp.json', '.copilot/mcp-config.json']],
+    ['agents/src/lib.rs', 'the project defines an MCP server named {MCP_SERVER_NAME}, which is the name', 'mcpTaken', ['partnerit', '.mcp.json']],
     ['agents/src/opencode_project.rs', "the project's OpenCode configuration file {} could not be read", 'opencodeProjectUnread', [SAMPLE.why, FILE]],
     ['agents/src/opencode_project.rs', "the project's OpenCode configuration is too large", 'opencodeProjectTooLarge', ['.opencode']],
   ]) {
@@ -180,15 +181,15 @@ let groks = 0
     }
   }
 
-  const known = Object.fromEntries([...source.matchAll(/^const (VARIABLES|RULES|UNREADABLE): &str = "/gm)].map((m) => [m[1], literal(source, m.index + m[0].length - 1)]))
+  const known = Object.fromEntries([...source.matchAll(/^const (HOOKS|SERVERS|VARIABLES|RULES|UNREADABLE|OTHER|MORE): &str = "/gm)].map((m) => [m[1], literal(source, m.index + m[0].length - 1)]))
   const used = new Set([...source.matchAll(/(?:\bv\.push\(|vec!\[)([A-Z_]+)[)\]]/g)].map((m) => m[1]))
   for (const name of used) if (!known[name]) fail(`grok.rs: what a project brings has a kind ${name} this check does not read`)
   const reasons = [
     ...Object.values(known).map((w) => `${w} (${FILE})`),
-    ...literals(source, /found\.push\(format!\("/g).map((t) => t.replace('{VARIABLES}', known.VARIABLES).replace('{}', FILE)),
+    ...literals(source, /found\.push\(format!\("/g).map((t) => t.replace(/\{([A-Z]+)\}/, (_, name) => known[name]).replace('{}', FILE)),
     ...literals(source, /brings\.insert\(0, "/g),
   ]
-  if (reasons.length !== 6) fail(`${reasons.length} reasons for the question about the folder were read from grok.rs, not 6`)
+  if (reasons.length < 9) fail(`only ${reasons.length} reasons for the question about the folder were read from grok.rs`)
   for (const reason of reasons) {
     groks++
     const got = grokBringsKey(reason)
@@ -196,7 +197,7 @@ let groks = 0
   }
   const trust = literals(source, /warnings\.push\(format!\(\s*"/g).find((t) => t.startsWith('the project brings'))
   const parts = warningParts(named, (trust ?? '').replace('{}', reasons.join(', ')))
-  if (parts.filter((p) => p.code && p.text === FILE).length !== 5) fail(`the warning about the folder does not show each file: ${words(parts)}`)
+  if (parts.filter((p) => p.code && p.text === FILE).length !== reasons.filter((r) => r.includes(FILE)).length) fail(`the warning about the folder does not show each file: ${words(parts)}`)
 
   const state = read('agents/src/cli_state.rs')
   const older = /pub const CURSOR_AGENT_ONLY: &str = "/.exec(state)

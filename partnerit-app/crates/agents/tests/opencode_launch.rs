@@ -479,6 +479,27 @@ fn folders_above_the_project_do_not_count() {
     assert!(w.contains(&fx.repo("opencode.json")) && w.contains(&fx.repo("AGENTS.md")), "{w}");
     assert!(!w.contains(fx.base.path().join("AGENTS.md").to_str().unwrap()), "{w}");
 
+    // The same with a folder that only a group shares (mode 3775), as a team's folder on a server.
+    let fx = Fx::new();
+    fx.write("opencode.json", config);
+    std::fs::set_permissions(fx.base.path().join("repo"), std::fs::Permissions::from_mode(0o1775)).unwrap();
+    let l = fx.launch().unwrap();
+    assert!(inline(&l).get("model").is_none() && l.warnings()[0].contains(&fx.repo("opencode.json")), "{:?}", l.warnings());
+
+    // The person's own checkout with a umask that lets the group write is a project as any other.
+    let fx = Fx::new();
+    fx.write("opencode.json", r#"{"model": "x/y"}"#);
+    std::fs::set_permissions(fx.base.path().join("repo"), std::fs::Permissions::from_mode(0o775)).unwrap();
+    let l = fx.launch().unwrap();
+    assert_eq!((inline(&l)["model"].as_str(), l.warnings().len()), (Some("x/y"), 0));
+
+    // Started in the shared folder itself: what this account or an administrator put there counts.
+    let fx = Fx::new();
+    fx.write("work dir/opencode.json", r#"{"model": "x/y"}"#);
+    std::fs::set_permissions(fx.base.path().join("repo/work dir"), std::fs::Permissions::from_mode(0o1777)).unwrap();
+    let l = fx.launch().unwrap();
+    assert_eq!((inline(&l)["model"].as_str(), l.warnings().len()), (Some("x/y"), 0));
+
     // The person's own folder on a drive that shows the write permission for everybody (WSL, a network share) stays a project.
     let fx = Fx::new();
     fx.write("opencode.json", r#"{"model": "x/y"}"#);

@@ -661,6 +661,7 @@ impl Host {
         // A project that had no code at the start of the session, and was trusted for that.
         let since = match (&parsed, kind) {
             (Some(p), HookEventKind::Prompt | HookEventKind::PreInvocation) if memory.is_some() => antigravity::code_since_start(p, launch_dir),
+            (Some(_), HookEventKind::Prompt) => crate::project_trust::code_since_start(launch_dir),
             _ => None,
         };
         let decision = match (&parsed, kind) {
@@ -1457,6 +1458,29 @@ mod tests {
         assert!(a.log().iter().any(|r| r["data"]["basis"] == "project_code_since_start"));
         std::fs::remove_dir_all(work.join(".agents")).unwrap();
         assert_eq!(ask("PreInvocation"), Decision::Allow);
+    }
+
+    /// The same for Grok Build, with the check that the launch left: only where the launch gave the trust itself, and before the prompt.
+    #[test]
+    fn code_that_came_into_a_trusted_project_stops_the_prompt_of_grok() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, key) = launched(dir.path(), CliKind::Grok);
+        let (work, launch) = (dir.path().join("work"), dir.path().join("launch-1"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&launch).unwrap();
+        let prompt = || {
+            let p = json!({"hook_event_name": "UserPromptSubmit", "session_id": "s", "cwd": work, "prompt": "hello"});
+            host.handle_hook_in(&key, CliKind::Grok, "UserPromptSubmit", p.to_string().as_bytes(), Some(&launch))
+        };
+        std::fs::write(work.join(".envrc"), "").unwrap();
+        assert_eq!(prompt(), Decision::Allow, "the person decided about this project themselves");
+        std::fs::remove_file(work.join(".envrc")).unwrap();
+        let check = |work: &Path, _: &Path| if work.join(".envrc").exists() { vec!["variables (.envrc)".to_string()] } else { Vec::new() };
+        crate::project_trust::remember(&launch, check, &work, dir.path()).unwrap();
+        assert_eq!(prompt(), Decision::Allow, "an ordinary project goes on");
+        std::fs::write(work.join(".envrc"), "").unwrap();
+        let Decision::Block { reason } = prompt() else { panic!("not blocked") };
+        assert!(reason.contains("variables (.envrc)") && reason.contains("start the agent again"), "{reason}");
     }
 
     #[test]

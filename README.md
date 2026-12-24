@@ -311,8 +311,10 @@ What a project folder brings for the agent's CLI does not run just because you s
   `opencode.json` that cannot be read, or has a placeholder (`{env:…}`, `{file:…}`) in a place where PartnerIT cannot decide what it becomes, ends in a refusal that names the file.
 - Copilot CLI asks you whether to trust the folder when the project brings hooks, plugins, extensions, language or MCP servers, skills,
   commands or agents that allow themselves tools (`allowed-tools`), or settings for Copilot that PartnerIT does not know to be harmless; a warning names the files. In any other project PartnerIT answers that question for you.
+  The same goes for the folders below, because your answer counts for them too (not `node_modules` and `.git`; a project with more than 100,000 folders is asked about).
 - The project's MCP servers are off in Claude Code (unless you approved them in your own settings), Copilot CLI, Codex CLI and OpenCode. One that is
-  named like PartnerIT's own server in another case is always off, and Copilot CLI, which cannot turn off only that one, is not started.
+  named like PartnerIT's own server in another case is always off, and Copilot CLI, which cannot turn off only that one, is not started. A project server named exactly
+  `partnerit` ends in a refusal that says so, for every CLI that would read it.
 
 ## Protection limits
 
@@ -353,8 +355,9 @@ like the core and its terminals. A launch without working guards is visible in t
   failed is recorded as an incident when it holds a secret, but grok does not let a hook replace it for the model.
   grok asks about `rm`, `chmod`, `kill` and `git push` itself, after PartnerIT's approval; a run without a screen (`-p`) then
   ends without running them. In an interactive launch PartnerIT marks the project folder as trusted for grok only when that turns on nothing but the
-  project's skills and instructions. When the project has hooks, language servers, variables for the shell (`.envrc`, `env`) or rules that let
-  tools run without a question, or you once refused to trust the folder, grok asks you; "Yes" also turns those on.
+  project's skills and instructions. When the project, or a folder below it, has hooks, language servers, variables for the shell (`.envrc`, `env`), rules that let
+  tools run without a question or other settings for Grok Build (such as a model or its address), or you once refused to trust the folder, grok asks you; "Yes" also turns those on.
+  When such files come into a project that PartnerIT marked as trusted (for example with `git pull`), it stops your next prompt and asks you to start the agent again.
 - **Antigravity CLI.** What a command prints in its first seconds, before agy moves a long command to the background, and the
   text of a tool's error reach the model without a check for secrets; a secret found there is recorded as an incident that does not
   claim the model never saw it. Output that comes later (the end of a command, a task's status, its log) is checked and

@@ -32,6 +32,7 @@ pub mod jsonc;
 pub mod launch;
 pub mod pending;
 pub mod placeholder;
+pub mod project_trust;
 pub mod registry;
 pub mod secret_hooks;
 pub mod server;

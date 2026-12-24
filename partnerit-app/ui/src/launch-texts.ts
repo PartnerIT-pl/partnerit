@@ -28,6 +28,9 @@ const BRINGS: [string, string][] = [
   ["variables for the agent's shell commands", 'variables'],
   ['rules that let tools run without a question', 'rules'],
   ['settings that PartnerIT cannot read', 'unreadable'],
+  ['language servers', 'servers'],
+  ['other settings of Grok Build', 'other'],
+  ['more folders than PartnerIT looks through', 'more'],
 ]
 
 /** Each warning: its words (anchored, the variable parts captured by name) and its catalogue entry. */
@@ -94,6 +97,7 @@ const REFUSALS: [RegExp, string][] = [
   [/^Codex would not run the application's guard hooks \((?<problems>.*?)\), and it skips such hooks without a word.*?\(Codex CLI (?<version>[^)]+)\);.*?turns it off\.(?: Codex said: (?<notes>.*))?$/s, 'codexHooks'],
   [/^the launch was refused because PartnerIT could not check that Codex will run its guard hooks: (?<why>.*)\. Check that Codex CLI is installed and works/s, 'codexHookCheck'],
   [/^the project's (?<path>.+) defines an MCP server named (?<name>\S+), which is the name of PartnerIT's own, so PartnerIT does not start Codex CLI here/s, 'codexMcpTaken'],
+  [/^the project defines an MCP server named (?<name>\S+), which is the name of PartnerIT's own, so PartnerIT does not start (?<cli>Claude Code|Copilot CLI) here/s, 'mcpTaken'],
   [/^the project defines an MCP server named (?<name>.+), like PartnerIT's own, and Copilot CLI cannot turn off only that one.*project's (?<file>\S+), (?<other>\S+) or (?<third>\S+)$/s, 'copilotMcpTaken'],
   [/^the project's OpenCode configuration file (?<path>.+) could not be read \((?<why>.*?)\), so PartnerIT cannot tell what it would turn on/s, 'opencodeProjectUnread'],
   [/^the project's OpenCode configuration is too large for a launch from PartnerIT.* in (?<directory>\S+)$/s, 'opencodeProjectTooLarge'],
@@ -241,6 +245,8 @@ export function refusalTexts(t: T, detail: string): { text: string; fix: CodePar
     }
     case 'codexMcpTaken':
       return { text: t('agent.refusal.codexMcpTaken', { name: g.name }), fix: codeParts(t, 'agent.refusal.codexMcpTakenFix', { path: g.path }) }
+    case 'mcpTaken':
+      return { text: t('agent.refusal.mcpTaken', { name: g.name }), fix: codeParts(t, 'agent.refusal.mcpTakenFix', { file: g.cli === 'Claude Code' ? '.mcp.json' : '.mcp.json, .github/mcp.json' }) }
     case 'copilotMcpTaken':
       return { text: t('agent.refusal.copilotMcpTaken', { name: g.name }), fix: codeParts(t, 'agent.refusal.copilotMcpTakenFix', { file: g.file, other: g.other, third: g.third }) }
     case 'opencodeProjectUnread':

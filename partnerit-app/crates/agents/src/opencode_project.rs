@@ -54,6 +54,7 @@ const MAX_CONFIG: u64 = 4 * 1024 * 1024;
 /// Why something was not checked.
 const OUTSIDE: &str = "it leads out of the project";
 const UNREAD: &str = "it could not be read";
+const ANOTHERS: &str = "it belongs to another account";
 const TOO_MANY: &str = "there are too many files or folders in it";
 /// Files named in one warning at most.
 const MAX_NAMED: usize = 10;
@@ -104,6 +105,8 @@ struct Reader<'a> {
     root: PathBuf,
     /// The folder in which the agent starts, and those above it up to the project's own.
     inside: Vec<PathBuf>,
+    /// The folder in which the agent starts, when other accounts put their files there too.
+    shared: Option<PathBuf>,
     out: Project,
     /// What could not be checked, by the reason.
     unchecked: Vec<(&'static str, Vec<PathBuf>)>,
@@ -130,6 +133,7 @@ pub fn read(input: &Input) -> io::Result<Project> {
         input,
         root: root.to_path_buf(),
         inside: start.ancestors().take_while(|d| d.starts_with(root)).map(Path::to_path_buf).collect(),
+        shared: Some(start.clone()).filter(|s| shared(s)),
         out: Project::default(),
         unchecked: Vec::new(),
         seen: Vec::new(),
@@ -257,11 +261,19 @@ impl Reader<'_> {
         }
     }
 
+    /// Whether `file` is another account's, in a start folder that the accounts share. A folder above such a start is no part of the project ([`read`]).
+    fn anothers(&self, file: &Path) -> bool {
+        self.shared.as_ref().is_some_and(|s| of_a_stranger(file, s))
+    }
+
     /// The text of a file of the project in `dir`: the only way from the project to OpenCode. `None` without one, or for a reason that a warning names.
     fn checked(&mut self, file: &Path, dir: &Path) -> Option<String> {
         // Nothing there, also behind a link, is nothing for OpenCode either.
         let real = canonical(file).ok()?;
         let read = || -> Result<String, &'static str> {
+            if self.anothers(file) {
+                return Err(ANOTHERS);
+            }
             if !real.starts_with(self.limit(dir)) {
                 return Err(OUTSIDE);
             }
@@ -324,6 +336,10 @@ impl Reader<'_> {
         };
         if std::fs::metadata(file).is_ok_and(|m| !m.is_file() || m.len() > MAX_CONFIG) {
             return Err(unread("it is no file, or too large".into()));
+        }
+        if self.anothers(file) {
+            self.not_checked(file, ANOTHERS);
+            return Ok(());
         }
         // Only what this program understood of it goes on, so it may lie elsewhere.
         let text = match std::fs::read(file) {
@@ -800,20 +816,45 @@ fn instruction_names(input: &Input) -> &'static [&'static str] {
     if input.claude { &["AGENTS.md", "CLAUDE.md"] } else { &["AGENTS.md"] }
 }
 
-/// Whether `dir` is a folder in which other accounts of the computer put their files, like `/tmp`: every account can write there, and it has the sticky
-/// bit or belongs to another account. The write permission alone says little: a Windows drive in WSL, a network share and a checkout without a umask
-/// show it for the user's own folders. Windows: not known, so `false`; the top of a drive, where every account can make folders, is left out before.
+/// Whether `dir` is a folder in which other accounts of the computer put their files, like `/tmp` or a team's folder: it has the sticky bit and its group or
+/// every account can write there, or every account can and it belongs to another account. The write permission alone says little: a Windows drive in WSL, a
+/// network share and a checkout without a umask show it for the user's own folders. And where a group can write without the sticky bit, its
+/// members can replace every folder in it, so nothing is won by leaving out what lies there, while a team's common checkout would lose its instructions.
+/// Windows: not known, so `false`; the top of a drive, where every account can make folders, is left out before.
 fn shared(dir: &Path) -> bool {
     #[cfg(unix)]
-    return std::fs::metadata(dir).is_ok_and(|m| {
-        let mode = std::os::unix::fs::MetadataExt::mode(&m);
-        mode & 0o002 != 0 && (mode & 0o1000 != 0 || !crate::of_this_account(&m))
-    });
+    return std::fs::metadata(dir).is_ok_and(|m| shared_mode(std::os::unix::fs::MetadataExt::mode(&m), crate::of_this_account(&m)));
     #[cfg(not(unix))]
     {
         let _ = dir;
         false
     }
+}
+
+#[cfg(unix)]
+fn shared_mode(mode: u32, own: bool) -> bool {
+    mode & 0o1000 != 0 && mode & 0o022 != 0 || mode & 0o002 != 0 && !own
+}
+
+/// Whether `file` in the shared folder `dir` was put there by another account: not by this one, not by an administrator and not by the owner of the folder.
+fn of_a_stranger(file: &Path, dir: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let owner = std::fs::metadata(dir).map(|m| m.uid()).ok();
+        // Of a link both count: who made it, and who wrote the text behind it.
+        [std::fs::symlink_metadata(file), std::fs::metadata(file)].into_iter().flatten().any(|m| stranger(m.uid(), owner, crate::of_this_account(&m)))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, dir);
+        false
+    }
+}
+
+#[cfg(unix)]
+fn stranger(uid: u32, folder: Option<u32>, own: bool) -> bool {
+    !own && uid != 0 && Some(uid) != folder
 }
 
 /// A path that stays below the folder it is looked for in.
@@ -1051,4 +1092,19 @@ fn plain_scalar(v: &str) -> Option<String> {
     let v = ['"', '\''].iter().find_map(|q| v.strip_prefix(*q)?.strip_suffix(*q)).unwrap_or(v);
     let word = v.starts_with(|c: char| c.is_ascii_alphabetic()) && v.chars().all(|c| c.is_alphanumeric() || " _-./".contains(c));
     (word && !matches!(v.to_ascii_lowercase().as_str(), "true" | "false" | "null" | "yes" | "no" | "on" | "off")).then(|| v.to_string())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Whose file it is counts only in a folder that accounts share.
+    #[test]
+    fn a_shared_folder_and_the_files_of_strangers_are_known() {
+        for (mode, own, is) in [(0o1777, false, true), (0o1777, true, true), (0o3775, true, true), (0o3775, false, true), (0o777, false, true), (0o777, true, false), (0o2775, false, false), (0o775, true, false), (0o1755, false, false), (0o755, false, false)] {
+            assert_eq!(shared_mode(mode, own), is, "{mode:o} {own}");
+        }
+        assert!(stranger(2000, Some(0), false));
+        assert!(!stranger(1000, Some(0), true) && !stranger(0, Some(2001), false) && !stranger(2001, Some(2001), false));
+    }
 }

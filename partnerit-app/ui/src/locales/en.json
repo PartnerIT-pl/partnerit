@@ -782,6 +782,8 @@
       "codexHookCheckFix": "Check that Codex CLI works on the core's computer ({command}), then start the agent again.",
       "codexMcpTaken": "The agent was not started: the project's Codex configuration has an MCP server named {name}, and PartnerIT's own server needs that name.",
       "codexMcpTakenFix": "Rename or remove that server in {path}, then start the agent again.",
+      "mcpTaken": "The agent was not started: the project has an MCP server named {name}, and PartnerIT's own server needs that name.",
+      "mcpTakenFix": "Rename or remove that server in the project's MCP files, such as {file}, then start the agent again.",
       "copilotMcpTaken": "The agent was not started: the project has an MCP server named {name}, which is like the name of PartnerIT's own server, and Copilot CLI cannot turn off only that one.",
       "copilotMcpTakenFix": "Rename or remove that server in the project's {file}, {other} or {third}, then start the agent again.",
       "opencodeProjectUnread": "The agent was not started: the project's OpenCode configuration could not be read ({why}), so PartnerIT cannot tell what it would turn on.",
@@ -893,7 +895,10 @@
       "hooks": "hooks in {path}",
       "variables": "variables for the agent's shell commands in {path}",
       "rules": "rules that let tools run without a question in {path}",
-      "unreadable": "settings that PartnerIT cannot read in {path}"
+      "unreadable": "settings that PartnerIT cannot read in {path}",
+      "servers": "language servers in {path}",
+      "other": "other settings of Grok Build in {path}",
+      "more": "more folders than PartnerIT looks through in {path}"
     }
   },
   "sessions": {

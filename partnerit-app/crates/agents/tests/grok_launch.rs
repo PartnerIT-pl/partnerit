@@ -177,6 +177,20 @@ fn trust_is_granted_only_when_it_turns_nothing_on_and_nobody_decided() {
         std::fs::remove_file(fx.work.join(file)).unwrap();
     }
 
+    // The trust is that of the whole repository, also of what another folder of it or a repository below brings; ordinary packages are no reason.
+    let note = |l: &PreparedLaunch| l.dir().join("trusted-without-code.json").exists();
+    for n in 0..20 {
+        std::fs::create_dir_all(fx.work.join(format!("packages/p{n}/src"))).unwrap();
+        std::fs::write(fx.work.join(format!("packages/p{n}/package.json")), "{}").unwrap();
+    }
+    let l = fx.launch(Mode::Interactive, true).unwrap();
+    assert!(entry(&l) == Some(true) && note(&l) && l.warnings().is_empty(), "{:?}", l.warnings());
+    std::fs::create_dir_all(fx.work.join("packages/p3/sub")).unwrap();
+    std::fs::write(fx.work.join("packages/p3/sub/.envrc"), "").unwrap();
+    let l = fx.launch(Mode::Interactive, true).unwrap();
+    assert!(entry(&l).is_none() && !note(&l) && asks(&l, "packages/p3/sub/.envrc"), "{:?}", l.warnings());
+    std::fs::remove_file(fx.work.join("packages/p3/sub/.envrc")).unwrap();
+
     for user_config in [true, false] {
         std::fs::write(&mine, format!("[folders.\"/srv/mine\"]\ntrusted = true\n[folders.\"{root}\"]\ntrusted = false\ndecided_at = 7\n")).unwrap();
         let l = fx.launch(Mode::Interactive, user_config).unwrap();

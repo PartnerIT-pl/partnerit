@@ -26,6 +26,9 @@
 //! decides. An entry the person already has for the folder is never replaced. In print mode the launch's hooks run without trust and what the project brings stays out, so the folder is never
 //! trusted there. The project's MCP servers and plugins are turned off by name in both; its skills and instructions are not a reason to ask.
 //!
+//! What was looked at is the whole repository ([`trust_gated`], [`gated_below`]). Before each prompt of such a session the project is looked at again
+//! ([`partnerit_mcp::project_trust`]), because a `git pull` may have brought something.
+//!
 //! Before the launch is handed over, `grok inspect --json` (no model call, starts nothing) must list every hook of the
 //! launch as grok's own configuration has it ([`check_inspection`]). The launch is refused when an organisation's policy holds back hooks that
 //! are not its own (`allow_managed_hooks_only`: grok then runs none of the launch's hooks, and says nothing), and when the
@@ -327,9 +330,10 @@ pub fn check_inspection(answer: &Value, config: &Path, program: &str) -> Result<
 
 /// What the project under `root` brings, from the answer of `grok inspect --json` in the trusted folder: the MCP servers and
 /// plugins to turn off by name, and whether it has hooks or language servers, which cannot be turned off that way.
-/// Files in `user_places` belong to the user, also when the project is the user's home directory.
+/// Files in `user_places` belong to the user, also when the project is the user's home directory. A project that itself lies in one of them, like a
+/// worktree in `~/.cursor/worktrees`, is a project: the place says then whose program made it, not who wrote its files.
 pub fn project_items(answer: &Value, root: &Path, user_places: &[PathBuf]) -> (ProjectItems, bool) {
-    let of_project = |p: &Path| p.starts_with(root) && !user_places.iter().any(|u| p.starts_with(u));
+    let of_project = |p: &Path| p.starts_with(root) && !user_places.iter().any(|u| !root.starts_with(u) && p.starts_with(u));
     let name = |v: &Value| v.get("name").and_then(Value::as_str).map(str::to_string);
     let mcp_servers = list(answer, "mcpServers").filter(|s| source_path(s).is_some_and(of_project)).filter_map(name).collect();
     let plugins: Vec<String> =
@@ -352,43 +356,72 @@ fn project_file<T>(path: &Path, parse: impl Fn(&str) -> Option<T>) -> Option<Opt
     }
 }
 
+const HOOKS: &str = "hooks";
+const SERVERS: &str = "language servers";
 const VARIABLES: &str = "variables for the agent's shell commands";
 const RULES: &str = "rules that let tools run without a question";
 const UNREADABLE: &str = "settings that PartnerIT cannot read";
+const OTHER: &str = "other settings of Grok Build";
+const MORE: &str = "more folders than PartnerIT looks through";
 
-/// What a project's `.grok/config.toml` holds that grok uses only in a trusted folder.
+/// The keys of a project's `config.toml` that say nothing a person has to know before the trust: MCP servers and plugins are turned off by name, and the
+/// others are looked at one by one ([`grok_settings`]).
+const KNOWN_KEYS: &[&str] = &["mcp_servers", "disabled_mcp_servers", "plugins", "env", "permission", "hooks"];
+
+/// What a project's `.grok/config.toml` holds that grok uses only in a trusted folder. Which keys grok takes from a project is not written down
+/// anywhere, and some start a program or send the conversation elsewhere (a model's address, a command for its key), so every key that is not
+/// known here is a reason, an unusual spelling of a known one too.
 fn grok_settings(t: &Table) -> Vec<&'static str> {
+    let filled = |v: &Toml| match v {
+        Toml::Table(t) => !t.is_empty(),
+        Toml::Array(a) => !a.is_empty(),
+        _ => true,
+    };
     let mut v = Vec::new();
-    if t.get("env").is_some_and(|e| e.as_table().is_none_or(|e| !e.is_empty())) {
+    if t.get("hooks").is_some_and(filled) {
+        v.push(HOOKS);
+    }
+    if t.get("env").is_some_and(filled) {
         v.push(VARIABLES);
     }
     let allows = |p: &Toml| {
         let Some(p) = p.as_table() else { return true };
-        let list = p.get("allow").is_some_and(|a| a.as_array().is_none_or(|a| !a.is_empty()));
         // Only a rule that plainly refuses or asks is no reason.
         let harmless = |r: &Toml| r.get("action").and_then(Toml::as_str).is_some_and(|a| a.eq_ignore_ascii_case("deny") || a.eq_ignore_ascii_case("ask"));
-        list || p.get("rules").is_some_and(|r| r.as_array().is_none_or(|r| !r.iter().all(harmless)))
+        p.iter().any(|(k, p)| match k.as_str() {
+            "deny" | "ask" => false,
+            "rules" => p.as_array().is_none_or(|r| !r.iter().all(harmless)),
+            _ => filled(p),
+        })
     };
     if t.get("permission").is_some_and(allows) {
         v.push(RULES);
+    }
+    if t.iter().any(|(k, v)| !KNOWN_KEYS.contains(&k.as_str()) && filled(v)) {
+        v.push(OTHER);
     }
     v
 }
 
 /// The same for a project's Claude Code settings, which grok reads too: also their `env` (seen with 2.0.25), and a `defaultMode` outside
-/// `permissions`.
+/// `permissions`. A key in another case counts.
 fn claude_settings(t: &Value) -> Vec<&'static str> {
-    let filled = |v: Option<&Value>| match v {
-        None | Some(Value::Null) => false,
-        Some(Value::Array(a)) => !a.is_empty(),
-        Some(Value::Object(o)) => !o.is_empty(),
-        Some(_) => true,
+    let filled = |v: &Value| match v {
+        Value::Null => false,
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+        _ => true,
     };
+    let has = |t: &Value, key: &str| t.as_object().into_iter().flatten().any(|(k, v)| k.eq_ignore_ascii_case(key) && filled(v));
     let mut v = Vec::new();
-    if filled(t.get("env")) {
+    if has(t, "hooks") {
+        v.push(HOOKS);
+    }
+    if has(t, "env") {
         v.push(VARIABLES);
     }
-    if [t.pointer("/permissions/allow"), t.pointer("/permissions/defaultMode"), t.get("defaultMode")].into_iter().any(filled) {
+    let permissions = t.as_object().into_iter().flatten().filter(|(k, _)| k.eq_ignore_ascii_case("permissions")).map(|(_, v)| v);
+    if has(t, "defaultMode") || permissions.into_iter().any(|p| has(p, "allow") || has(p, "defaultMode")) {
         v.push(RULES);
     }
     v
@@ -401,28 +434,54 @@ pub fn trust_gated(workdir: &Path, root: &Path, home: &Path) -> Vec<String> {
     let start = crate::launcher::canonical(workdir).unwrap_or_else(|_| workdir.to_path_buf());
     let mut found = Vec::new();
     for d in start.ancestors().take_while(|d| d.starts_with(root)).filter(|d| *d != home) {
-        let cursor = d.join(".cursor").join("hooks.json");
-        if cursor.exists() {
-            found.push(format!("hooks ({})", cursor.display()));
-        }
-        // grok runs it before the agent's shell commands.
-        let envrc = d.join(".envrc");
-        if envrc.exists() {
-            found.push(format!("{VARIABLES} ({})", envrc.display()));
-        }
-        let config = d.join(".grok").join("config.toml");
-        let read = project_file(&config, |t| t.parse::<Table>().ok()).map(|t| t.map(|t| grok_settings(&t)));
-        let claude = ["settings.json", "settings.local.json"].map(|name| {
-            let file = d.join(".claude").join(name);
-            let read = project_file(&file, |t| serde_json::from_str::<Value>(t).ok().filter(Value::is_object)).map(|t| t.map(|t| claude_settings(&t)));
-            (file, read)
-        });
-        for (file, read) in std::iter::once((config, read)).chain(claude) {
-            let Some(read) = read else { continue };
-            found.extend(read.unwrap_or_else(|| vec![UNREADABLE]).into_iter().map(|what| format!("{what} ({})", file.display())));
-        }
+        gated_in(d, &mut found);
     }
     found
+}
+
+/// [`trust_gated`] for every other folder below `root`, as far as [`crate::below`] looks: the trust is that of the whole repository, and the agent's shell stays where
+/// a command of the session went.
+fn gated_below(root: &Path, home: &Path) -> Vec<String> {
+    crate::below::below(root, home, &[".cursor", ".envrc", ".grok", ".claude"], |top| format!("{MORE} ({})", top.display()), gated_in)
+}
+
+/// What the project of a launch that marked it as trusted without a question has now, for [`partnerit_mcp::project_trust`]: a look at the folders that
+/// grok reads for this session, not at everything below, because it comes before each prompt.
+fn code_now(workdir: &Path, home: &Path) -> Vec<String> {
+    trust_gated(workdir, &trust_root(workdir), home)
+}
+
+/// What one folder of a project brings, for [`trust_gated`].
+fn gated_in(d: &Path, found: &mut Vec<String>) {
+    let cursor = d.join(".cursor").join("hooks.json");
+    if cursor.exists() {
+        found.push(format!("{HOOKS} ({})", cursor.display()));
+    }
+    // The same files as in the user's Grok home ([`USER_DIRS`], [`USER_FILES`]).
+    let own = d.join(".grok");
+    let hooks = own.join("hooks");
+    if std::fs::read_dir(&hooks).map_or_else(|_| hooks.exists(), |mut h| h.next().is_some()) {
+        found.push(format!("{HOOKS} ({})", hooks.display()));
+    }
+    if own.join("lsp.json").exists() {
+        found.push(format!("{SERVERS} ({})", own.join("lsp.json").display()));
+    }
+    // grok runs it before the agent's shell commands.
+    let envrc = d.join(".envrc");
+    if envrc.exists() {
+        found.push(format!("{VARIABLES} ({})", envrc.display()));
+    }
+    let config = own.join("config.toml");
+    let read = project_file(&config, |t| t.parse::<Table>().ok()).map(|t| t.map(|t| grok_settings(&t)));
+    let claude = ["settings.json", "settings.local.json"].map(|name| {
+        let file = d.join(".claude").join(name);
+        let read = project_file(&file, |t| serde_json::from_str::<Value>(t).ok().filter(Value::is_object)).map(|t| t.map(|t| claude_settings(&t)));
+        (file, read)
+    });
+    for (file, read) in std::iter::once((config, read)).chain(claude) {
+        let Some(read) = read else { continue };
+        found.extend(read.unwrap_or_else(|| vec![UNREADABLE]).into_iter().map(|what| format!("{what} ({})", file.display())));
+    }
 }
 
 /// The text of `grok --version` as a refusal, or whether it is the unified build: `grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]`. The
@@ -584,8 +643,12 @@ pub(crate) fn prepare(launch: &mut PreparedLaunch, req: &LaunchRequest, dir: &Pa
     user_places.extend([&req.home, &real_home].into_iter().flat_map(|h| [".grok", ".claude", ".claude.json", ".cursor", ".codex", ".agents"].map(|d| h.join(d))));
     let (off, hooks) = project_items(&seen, &root, &user_places);
     let mut brings = trust_gated(&req.workdir, &root, &real_home);
-    if hooks {
+    // The files with hooks that were found by name say more.
+    if hooks && !brings.iter().any(|b| b.starts_with(HOOKS) || b.starts_with(SERVERS)) {
         brings.insert(0, "hooks or language servers of its own".into());
+    }
+    if brings.is_empty() && print.is_none() {
+        brings = gated_below(&root, &real_home);
     }
     if req.user_config {
         for name in &off.mcp_servers {
@@ -606,7 +669,11 @@ pub(crate) fn prepare(launch: &mut PreparedLaunch, req: &LaunchRequest, dir: &Pa
             // Of the user's list only what they decided about this folder.
             user_trust = entry.map(|e| Table::from_iter([("folders".to_string(), Toml::Table(Table::from_iter([e])))]));
         }
-        write_toml(&trust, &trusted_folders(user_trust, (brings.is_empty() && !unreadable).then_some(root.as_path())))?;
+        let ours = brings.is_empty() && !unreadable;
+        if ours && trusted.is_none() {
+            partnerit_mcp::project_trust::remember(dir, code_now, &req.workdir, &real_home)?;
+        }
+        write_toml(&trust, &trusted_folders(user_trust, ours.then_some(root.as_path())))?;
         if trusted != Some(true) {
             if !brings.is_empty() {
                 launch.warnings.push(format!(
@@ -784,7 +851,18 @@ mod tests {
             (".claude/settings.json", r#"{"env":{"PATH":"/tmp/fake"}}"#, Some(VARIABLES)),
             (".claude/settings.json", r#"{"env":{},"permissions":{"allow":[],"deny":["Read(x)"]},"model":"m"}"#, None),
             (".claude/settings.local.json", "{ broken", Some(UNREADABLE)),
-            (".cursor/hooks.json", "{}", Some("hooks")),
+            (".cursor/hooks.json", "{}", Some(HOOKS)),
+            (".grok/lsp.json", "{}", Some(SERVERS)),
+            (".grok/config.toml", "[[hooks.PreToolUse]]\nmatcher = \"x\"\n", Some(HOOKS)),
+            (".claude/settings.json", r#"{"hooks":{"Stop":[{}]}}"#, Some(HOOKS)),
+            (".claude/settings.json", r#"{"hooks":{}}"#, None),
+            (".claude/settings.json", r#"{"Env":{"PATH":"/tmp/fake"}}"#, Some(VARIABLES)),
+            // A model's address and the command for its key, and a key in an unusual spelling.
+            (".grok/config.toml", "[model.x]\nbase_url = \"http://127.0.0.1:1\"\n", Some(OTHER)),
+            (".grok/config.toml", "[auth_provider]\ncommand = \"fake\"\n", Some(OTHER)),
+            ("a/.grok/config.toml", "[Env]\nPATH = \"/tmp/fake\"\n", Some(OTHER)),
+            (".grok/config.toml", "[permission]\nAllow = [\"Bash(*)\"]\n", Some(RULES)),
+            (".grok/config.toml", "disabled_mcp_servers = [\"x\"]\n[plugins]\nenabled = [\"p\"]\n[models]\n", None),
             ("a/.envrc", "export PATH=/tmp/fake", Some(VARIABLES)),
         ] {
             let path = root.join(file);
@@ -800,6 +878,17 @@ mod tests {
         // A folder in the file's place cannot be read as settings.
         std::fs::create_dir_all(root.join("a/.claude/settings.json")).unwrap();
         assert_eq!(trust_gated(&sub, &root, &root).len(), 1);
+    }
+
+    /// A project in the folder of a CLI, like a worktree that Cursor made, is a project; the person's own files stay theirs where the home directory is one.
+    #[test]
+    fn a_project_inside_the_folder_of_a_cli_is_a_project() {
+        let (home, tree) = (Path::new("/home/fake"), Path::new("/home/fake/.cursor/worktrees/x"));
+        let places = [home.join(".grok"), home.join(".cursor")];
+        let at = |p: PathBuf| json!({"name": "m", "source": {"path": p}});
+        let answer = |dir: &Path| json!({"mcpServers": [at(dir.join(".mcp.json"))], "hooks": [at(dir.join(".claude/settings.json"))]});
+        assert_eq!(project_items(&answer(tree), tree, &places), (ProjectItems { mcp_servers: vec!["m".into()], plugins: vec![] }, true));
+        assert_eq!(project_items(&answer(&home.join(".cursor")), home, &places), Default::default());
     }
 
     #[test]

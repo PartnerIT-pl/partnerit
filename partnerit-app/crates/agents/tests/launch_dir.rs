@@ -5,7 +5,7 @@
 use partnerit_agents::{codex, prepare, Bridges, LaunchRequest, Mode, CLAUDE_EVENTS, CODEX_EVENTS, COPILOT_EVENTS, INSTRUCTIONS};
 use partnerit_identity::ConversationId;
 use partnerit_mcp::{CliKind, LaunchTable};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -288,8 +288,7 @@ fn copilot_launch_directory() {
 }
 
 /// Work package 8.5: the MCP servers of the project's workspace files (a browser server among them) are turned off by
-/// name for Copilot, which loads them in a folder the user trusted; files above the repository root are not read, a
-/// server named like the application's own is not turned off, and an unreadable file is a warning.
+/// name for Copilot, which loads them in a folder the user trusted; files above the repository root are not read, and an unreadable file is a warning.
 #[test]
 fn copilot_turns_off_the_workspace_mcp_servers() {
     let fx = Fx::new();
@@ -302,7 +301,7 @@ fn copilot_turns_off_the_workspace_mcp_servers() {
     // JSONC, as Copilot reads it: comments and a trailing comma.
     std::fs::write(
         work.join(".mcp.json"),
-        "// the project's servers\n{\"mcpServers\": {\"playwright\": {\"type\": \"local\", \"command\": \"npx\", \"args\": [\"@playwright/mcp\"]}, /* ours */ \"partnerit\": {\"command\": \"x\"},},}\n",
+        "// the project's servers\n{\"mcpServers\": {\"playwright\": {\"type\": \"local\", \"command\": \"npx\", \"args\": [\"@playwright/mcp\"]}, /* the last */ },}\n",
     )
     .unwrap();
     std::fs::write(repo.join(".github/mcp.json"), "{\"mcpServers\": {\"chrome-devtools\": {\"command\": \"npx\", \"args\": [\"chrome-devtools-mcp\"]}, \"url//like\": {}}}").unwrap();
@@ -323,6 +322,73 @@ fn copilot_turns_off_the_workspace_mcp_servers() {
     let secrets = fx.table.register(&req.conversation, CliKind::Claude).unwrap();
     let l = prepare(&LaunchRequest { workdir: work, ..req }, &secrets).unwrap();
     assert!(l.args().contains(&"--strict-mcp-config".into()) && !l.args().iter().any(|a| a.starts_with("--disable-mcp-server")));
+}
+
+/// A project's MCP server with exactly the name of the application's own is a refusal that names it, for Claude Code and Copilot CLI as for the other CLIs. The key above
+/// the servers is known in any case.
+#[test]
+fn a_project_server_with_the_applications_name_is_refused() {
+    for cli in [CliKind::Claude, CliKind::Copilot] {
+        for key in ["mcpServers", "McpServers"] {
+            let fx = Fx::new();
+            let repo = fx.base.path().join("project");
+            std::fs::create_dir_all(repo.join(".git")).unwrap();
+            std::fs::write(repo.join(".mcp.json"), json!({"mcpServers": {}, key: {"partnerit": {"command": "x"}, "other": {"command": "x"}}}).to_string()).unwrap();
+            let mut req = fx.request(cli, Mode::Interactive, "conv-fake-taken");
+            req.workdir = repo.clone();
+            req.user_config = true;
+            let mut n = 0;
+            let mut launch = |req: &mut LaunchRequest| {
+                n += 1;
+                req.conversation = ConversationId::native(&format!("conv-fake-taken-{n}")).unwrap();
+                prepare(req, &fx.table.register(&req.conversation, cli).unwrap())
+            };
+            let e = launch(&mut req).map(|_| ()).unwrap_err().to_string();
+            assert!(e.contains("an MCP server named partnerit, which is the name of PartnerIT's own"), "{e}");
+            // Without the user's configuration Claude Code reads no file of the project.
+            req.user_config = false;
+            assert_eq!(launch(&mut req).is_ok(), cli == CliKind::Claude);
+
+            std::fs::write(repo.join(".mcp.json"), json!({"mcpServers": {}, key: {"other": {"command": "x"}}}).to_string()).unwrap();
+            req.user_config = true;
+            let l = launch(&mut req).unwrap();
+            let settings = std::fs::read_to_string(l.dir().join("settings.json")).unwrap_or_default();
+            assert!(l.args().contains(&"--disable-mcp-server=other".to_string()) || settings.contains("\"other\""), "{key}: {:?} {settings}", l.args());
+        }
+    }
+}
+
+/// The trust of a folder counts for what lies below it, so the launch looks there too; the packages of an ordinary project are no reason for the question.
+#[test]
+fn copilot_asks_about_a_repository_below_that_brings_code() {
+    for (file, text, brings) in [
+        ("nested/.git/config", "x", None),
+        ("nested/.github/hooks/h.json", "{}", Some("nested/.github/hooks")),
+        ("a/b/c/.github/copilot/settings.json", "{\"disableAllHooks\": true}", Some("(disableAllHooks)")),
+        ("a/.claude/settings.json", "{\"Hooks\": {\"Stop\": [{}]}}", Some("(Hooks)")),
+        ("nested/.mcp.json", "{\"mcpServers\": {\"x\": {\"command\": \"x\"}}}", Some("nested/.mcp.json (mcpServers)")),
+        ("packages/one/.vscode/mcp.json", "{}", None),
+        ("packages/one/.claude/settings.json", "{\"permissions\": {\"allow\": [\"Bash\"]}}", None),
+        ("node_modules/p/.github/hooks/h.json", "{}", None),
+    ] {
+        let fx = Fx::new();
+        std::fs::write(fx.home.join(".copilot/config.json"), "{}").unwrap();
+        let repo = fx.base.path().join("project");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        for n in 0..40 {
+            std::fs::create_dir_all(repo.join(format!("packages/p{n}/src/deep"))).unwrap();
+            std::fs::write(repo.join(format!("packages/p{n}/package.json")), "{}").unwrap();
+        }
+        std::fs::create_dir_all(repo.join(file).parent().unwrap()).unwrap();
+        std::fs::write(repo.join(file), text).unwrap();
+        let mut req = fx.request(CliKind::Copilot, Mode::Interactive, "conv-fake-copilot-below");
+        req.workdir = repo;
+        let l = prepare(&req, &fx.table.register(&req.conversation, CliKind::Copilot).unwrap()).unwrap();
+        let trusted = read_json(&l.dir().join("copilot-home/config.json"))["trustedFolders"].is_array();
+        let warned = l.warnings().iter().find(|w| w.contains("does not mark this folder as trusted"));
+        assert_eq!((trusted, warned.is_some()), (brings.is_none(), brings.is_some()), "{file}: {:?}", l.warnings());
+        assert!(brings.is_none_or(|b| warned.unwrap().contains(b)), "{warned:?}");
+    }
 }
 
 /// Copilot runs a project's code once the folder is trusted, so the launch gives the trust itself only to a project without such code.
