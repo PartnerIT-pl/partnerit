@@ -53,6 +53,13 @@ fn inputs(n: usize) -> Vec<(&'static str, Vec<u8>)> {
         ("interpolations", [b"password=`".to_vec(), repeat_to("${", n), b"`".to_vec()].concat()),
         ("byte conversions", repeat_to("password=[]byte(", n)),
         ("keyword then spaces", [b"token".to_vec(), vec![b' '; n]].concat()),
+        ("brackets behind equals signs", [b"password=".to_vec(), repeat_to("(=", n)].concat()),
+        ("closing brackets behind equals signs", [b"password=".to_vec(), repeat_to(")=", n)].concat()),
+        ("placeholders behind each other", [b"password=".to_vec(), repeat_to("<a>/", n)].concat()),
+        ("tags around masks", [b"password=".to_vec(), repeat_to("<a>***", n)].concat()),
+        ("character classes open", [b"password=[^".to_vec(), repeat_to("[:", n)].concat()),
+        ("sums", [b"token=a.a".to_vec(), repeat_to("+a", n)].concat()),
+        ("calls in calls", [b"token=a".to_vec(), repeat_to("(a", n)].concat()),
         ("machine", repeat_to("machine ", n)),
         ("netrc chain", [b"machine h".to_vec(), repeat_to(" login u", n)].concat()),
         ("unattend", repeat_to("<Password>", n)),
@@ -256,6 +263,18 @@ const N: usize = 64 * 1024;
 /// which is a one-time step in cost rather than growth (measured: 64, 128, 256, 512 KiB of `eyJ` took 11, 33, 67,
 /// 146 ms in a debug build).
 const N_STREAM: usize = 2 * partnerit_secrets::MAX_HOLD;
+
+/// No text makes the scan go deeper into the stack with its length: every input on the stack of a worker thread of the core
+/// (a stack that overflows ends the process, and this test run with it).
+#[test]
+fn no_input_overflows_the_stack() {
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| inputs(1 << 18).iter().for_each(|(_, text)| scan(text)()))
+        .unwrap()
+        .join()
+        .unwrap();
+}
 
 #[test]
 fn pathological_inputs_stay_linear() {

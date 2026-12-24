@@ -954,8 +954,9 @@ incidents before the 200 newest, the same place shows the redacted lines and say
 The incident then leaves the open list, and in its place the view says what to do next (change the secret) and offers Undo.
 Under "All" every decided incident has Undo. A decision and its undoing are both in the audit log. Details shows the rule,
 the route and the rest of the record, and "Show in the audit" opens the audit on the minutes around it.
-A tool result with more than 100 different secrets gives 100 incidents and one more for all the others. The core keeps the
-2000 newest incidents; when it needs room, the oldest decided ones go first, and the audit log still has a record of each.
+A tool result with more than 100 different secrets gives 100 incidents and one more for all the others; they do not name
+the file or command, and they have no redacted lines to show later. The core keeps the 2000 newest incidents; when it needs
+room, the oldest decided ones go first, and the audit log still has a record of each.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-incidents-dark.png">

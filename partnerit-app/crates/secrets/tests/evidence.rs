@@ -192,6 +192,31 @@ fn a_text_with_too_many_secrets_has_no_stored_excerpts() {
     assert!(r.hits[MAX_HELD].shown.is_none());
 }
 
+/// Behind the limit of groups a value is not kept, so it cannot be looked for in the excerpts and in the subject.
+#[test]
+fn a_value_behind_the_limit_of_groups_is_in_no_excerpt_and_no_subject() {
+    let pw = "Fk9Q-EXAMPLE-V7x";
+    let lines = |from: usize, n: usize| (from..from + n).map(|i| format!("password=Zk7q-EXAMPLE-ST{i}\n")).collect::<String>();
+    let found = |second: usize| {
+        let mut ctx = RedactionContext::with_key([7; 32]);
+        let mut groups = HitGroups::new();
+        for text in [format!("{}login {pw}\n{}", lines(0, 5), lines(5, 85)), format!("{}password={pw}\n", lines(90, second))] {
+            for h in ctx.redact(&text).hits {
+                groups.add("f", h);
+            }
+        }
+        let mut found: Vec<Detected> = groups.into_vec().iter().map(|(_, h, _)| Detected::from_hit(h, occurrence("i"))).collect();
+        Detected::all_about(&mut found, Subject::new(SubjectKind::Command, &format!("grep {pw} notes")));
+        found.into_iter().map(|d| d.incident).collect::<Vec<Incident>>()
+    };
+    // The value within the limit and behind it.
+    for second in [5, 50] {
+        assert!(!serde_json::to_string(&found(second)).unwrap().contains(pw), "{second}");
+    }
+    assert_eq!(found(5)[40].excerpt_missing, None);
+    assert_eq!(found(50)[40].excerpt_missing, Some(Missing::TooMany));
+}
+
 #[test]
 fn a_nul_keeps_the_marker_in_its_place_on_the_server() {
     let x = first(&format!("a\0b {}", one())).incident.excerpt.unwrap();

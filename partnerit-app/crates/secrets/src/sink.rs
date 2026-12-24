@@ -91,7 +91,8 @@ pub const MAX_GROUPS: usize = 100;
 ///
 /// Behind [`MAX_GROUPS`] secrets the others are one more group together: the first of them, with the number of hits of all of
 /// them, no excerpt ([`crate::Missing::TooMany`]) and a correlation key made of all their keys, so the same carrier read again
-/// has the same one, and another set of secrets another.
+/// has the same one, and another set of secrets another. Then no group has an excerpt: the values of the others are not kept, so
+/// nothing could say whether one of them stands bare in it (`evidence::compare`).
 #[derive(Debug, Clone)]
 pub struct HitGroups<T> {
     groups: Vec<(T, RedactedHit, u32)>,
@@ -140,9 +141,11 @@ impl<T> HitGroups<T> {
     /// The groups: the tag and hit of the first occurrence, and how many hits the group has.
     pub fn into_vec(mut self) -> Vec<(T, RedactedHit, u32)> {
         crate::evidence::compare(&mut self.groups);
-        if let (true, Some(key), Some((_, hit, _))) = (self.index.len() > MAX_GROUPS + 1, self.others, self.groups.get_mut(MAX_GROUPS)) {
-            hit.correlation = key;
-            if let Some(shown) = &mut hit.shown {
+        if self.index.len() > MAX_GROUPS + 1 {
+            if let (Some(key), Some((_, hit, _))) = (self.others, self.groups.get_mut(MAX_GROUPS)) {
+                hit.correlation = key;
+            }
+            for shown in self.groups.iter_mut().filter_map(|(_, hit, _)| hit.shown.as_mut()) {
                 shown.excerpt = Err(Missing::TooMany);
             }
         }

@@ -77,8 +77,12 @@ fn only_closers(v: &[u8]) -> bool {
     v.iter().all(|c| matches!(c, b')' | b']' | b'}' | b'>' | b'"' | b'\'' | b'`' | b',' | b';' | b':' | b'.' | b'?' | b'/' | b'\\' | b'|'))
 }
 
+/// How often a placeholder may stand in or behind another one (`(=(=…`, `<a>/<b>/…`). One nested deeper is a value: a remote
+/// command decides how long the text is, and a step into the stack for every few of its bytes would end the process.
+const MAX_DEPTH: u8 = 8;
+
 /// A value that starts with a bracket (or `.` of a regular expression) and is, as a whole, no credential.
-fn bracketed(v: &[u8]) -> bool {
+fn bracketed(v: &[u8], depth: u8) -> bool {
     match v[0] {
         b'<' => {
             // `<password>`, `</label><input`, `<HIDDEN>/g`: names in angle brackets, then a delimiter. An open one ends with the value.
@@ -92,38 +96,58 @@ fn bracketed(v: &[u8]) -> bool {
                 }
                 // `<strong>****</strong>`
                 let text = rest.iter().position(|c| *c == b'<').unwrap_or(0);
-                if text > 0 && is_placeholder(&rest[..text]) {
+                if text > 0 && placeholder(&rest[..text], depth) {
                     rest = &rest[text..];
                 }
             }
-            delimited(rest)
+            text_ends(rest, depth)
         }
         b'[' => match v.iter().position(|c| *c == b']') {
             _ if pattern(v) => true,
-            Some(i) => names(&v[1..i]) && (delimited(&v[i + 1..]) || v[i + 1] == b'('),
+            Some(i) => names(&v[1..i]) && (text_ends(&v[i + 1..], depth) || link_target(&v[i + 1..])),
             None => open_words(&v[1..]),
         },
         b'(' => {
             let inner = trim(v, |c| c == b'(');
             match inner.iter().position(|c| *c == b')') {
                 _ if pattern(v) => true,
-                Some(i) => names(&inner[..i]) && delimited(&inner[i + 1..]),
-                None => open_words(inner) || inner.len() < v.len() && !inner.is_empty() && (is_placeholder(inner) || cmdlet(inner)),
+                Some(i) => names(&inner[..i]) && text_ends(&inner[i + 1..], depth),
+                None => open_words(inner) || inner.len() < v.len() && !inner.is_empty() && (placeholder(inner, depth) || cmdlet(inner)),
             }
         }
         // What closes the text in front: `(password=)[^ ]*`.
         b')' => {
             let rest = trim(v, |c| c == b')');
-            only_closers(rest) || is_placeholder(rest)
+            only_closers(rest) || placeholder(rest, depth)
         }
         b'.' => pattern(v),
         _ => false,
     }
 }
 
-/// Behind a closed bracket: the end, or what separates it from the text that follows.
-fn delimited(v: &[u8]) -> bool {
-    v.first().is_none_or(|c| matches!(c, b'/' | b'\\' | b'"' | b'\'' | b'`' | b',' | b';' | b':' | b'.' | b')' | b']' | b'}' | b'>' | b'<' | b'|' | b'&' | b'@'))
+/// Behind a closed bracket: the end, or a separator and nothing that could be a value: another placeholder, the flags of a `sed`
+/// command (`<HIDDEN>/g`), the next parameter of a query (`<password>&user=x`, which has rules of its own). Any other text is
+/// (the rest of) a value: `<Admin>/Fk9Q`, and `[REDACTED:a:1]/Fk9Q`, of which the marker is cut out later.
+fn text_ends(v: &[u8], depth: u8) -> bool {
+    let rest = trim(v, |c| only_closers(&[c]) || c == b'@');
+    if rest.is_empty() {
+        return true;
+    }
+    let parameter = rest.strip_prefix(b"&").is_some_and(|p| {
+        let name = p.iter().take_while(|c| c.is_ascii_lowercase() || matches!(c, b'_' | b'-')).count();
+        name > 0 && p.get(name) == Some(&b'=')
+    });
+    let flags = rest.iter().take_while(|c| matches!(c, b'g' | b'i' | b'I' | b'p')).count();
+    let sed = matches!(v[0], b'/' | b'|') && (1..=3).contains(&flags) && only_closers(&rest[flags..]);
+    parameter || sed || (rest.len() < v.len() || matches!(rest[0], b'<' | b'&')) && placeholder(rest, depth)
+}
+
+/// The address of a link in Markdown behind its text: `[tokens](docs/x.md#rotate)`, perhaps cut off at a space.
+fn link_target(v: &[u8]) -> bool {
+    v.strip_prefix(b"(").is_some_and(|t| {
+        let end = t.iter().position(|c| *c == b')').unwrap_or(t.len());
+        t[..end].split(|c| *c == b'#').all(names) && only_closers(&t[end..])
+    })
 }
 
 /// Words as people write them between brackets, not a random value and not a word with a year (`crate::validate::name_runs`).
@@ -158,7 +182,9 @@ fn pattern(v: &[u8]) -> bool {
                 let mut end = usize::from(class.first() == Some(&b']'));
                 while end < class.len() && class[end] != b']' {
                     end += if class[end..].starts_with(b"[:") {
-                        class[end..].windows(2).position(|w| w == b":]").map_or(1, |n| n + 2)
+                        // Within the length of the longest name (`[:xdigit:]`): a search to the end of the value for every `[:`
+                        // takes the square of its length.
+                        class[end..].windows(2).take(12).position(|w| w == b":]").map_or(1, |n| n + 2)
                     } else {
                         1 + usize::from(class[end] == b'\\')
                     };
@@ -209,9 +235,15 @@ fn pattern(v: &[u8]) -> bool {
 }
 
 pub(crate) fn is_placeholder(v: &[u8]) -> bool {
+    placeholder(v, MAX_DEPTH)
+}
+
+/// [`is_placeholder`] for a text that stands in or behind `MAX_DEPTH - depth` others.
+fn placeholder(v: &[u8], depth: u8) -> bool {
     let Some(&first) = v.first() else { return true };
+    let Some(depth) = depth.checked_sub(1) else { return false };
     // 1. Placeholders and patterns, as a whole.
-    if bracketed(v) {
+    if bracketed(v, depth) {
         return true;
     }
     // 2. Variables and templates.
@@ -250,7 +282,7 @@ pub(crate) fn is_placeholder(v: &[u8]) -> bool {
         b'E' if v.starts_with(b"ENC[") => return true,
         b'=' => {
             let operand = trim(v, |c| matches!(c, b'=' | b'~' | b'>'));
-            return only_closers(operand) || matches!(operand[0], b'"' | b'\'' | b'`') || is_placeholder(operand);
+            return only_closers(operand) || matches!(operand[0], b'"' | b'\'' | b'`') || placeholder(operand, depth);
         }
         _ => {}
     }
@@ -397,13 +429,15 @@ mod tests {
             "<your password>", "<set", "<none>", "</label><input", "<HIDDEN>/g", "[hidden]", "[HIDDEN-by-policy-7]", "[", "[]", "[db,", "[tokens](docs/x)", "(none)",
             "(known", "(sensitive", "(Get-Secret", "(Get-VaultItem", "($env", ")", "))", ")[^ ]*", "(.*)", "(\\S+)", "([^\"]+)", "([^", "(?P<pw>[^&]+)", "[^&]*&",
             "[A-Za-z0-9]+", "[[:alnum:]_]{8,}", "[^ ]*/password=<HIDDEN>/", ".{8,}$", "*", "**", "****************AB12", "*)", "<b>****</b>", "</b><font color=", "[1..10]</dt>", "=`a`||b", ".*|token=.+",
+            "<user>:<password>@<host>", "<password>&user=bob", "[hidden].", "(none)/", "<HIDDEN>|gI", "<b>.</b>", "[a](docs/tokens.md#rotate)", "[a](docs", "<pw>&quot",
         ] {
             assert!(is_placeholder(p.as_bytes()), "{p} should be a placeholder");
         }
         for s in ["changeme", "password", "Fk9Q-EXAMPLE-7zW3", "{SSHA}Zm9vYmFy", "$6$salt$hash", "$y$j9T$salt$hash", "x9", "a.b9", "$a::9b", "$ab->", "on|Zx8", "&quote", "a|b",
             // A password may start with any character, and look like code.
             "[Fk9Q!x", "[Fk9Q7z]", "[a]Fk9Q", "(Fk9Q", "(fk9Q)", "(Summer2024)", ")Fk9Q", "<Fk9Q", "<Fk9Q7z>", "<b>Fk9Q</b>", "<b>Fk9Q7z</b", "*Fk9Q7z", "****Fk9Q7z", "*fake*word", "=Fk9Q7z", "==Fk9Q",
-            ".*Fk9Q", ".+fake", "[^x]fake", "Zima2026(!x", "Admin[2026]", "correct.horse.battery", "getenv(", "settings.db_password",
+            "<Admin>/Fk9Q7z", "[Shop].Fk9Q7z", "(Shop):Fk9Q7z", "<Shop>@Fk9Q7z", "[REDACTED:a:1]/Fk9Q7z", "[Shop](Fk9Q7z2x)", "[Shop](x)Fk9Q7z", "<Admin>&Fk9Q7z",
+            "<Admin>/gFk9Q", ".*Fk9Q", ".+fake", "[^x]fake", "Zima2026(!x", "Admin[2026]", "correct.horse.battery", "getenv(", "settings.db_password",
         ] {
             assert!(!is_placeholder(s.as_bytes()), "{s} should not be a placeholder");
         }

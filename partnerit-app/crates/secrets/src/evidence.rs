@@ -461,9 +461,11 @@ impl Detected {
         d
     }
 
-    /// [`Self::about`] for the incidents of one carrier: the subject goes with none of them when it has the secret of one.
+    /// [`Self::about`] for the incidents of one carrier: the subject goes with none of them when it has the secret of one,
+    /// or when there were too many secrets to keep the value of each (`crate::HitGroups`).
     pub fn all_about(found: &mut [Detected], subject: Option<Subject>) {
-        let subject = subject.filter(|s| !found.iter().filter_map(|d| d.evidence.as_ref()?.secret()).any(|v| v.is_in(&s.text)));
+        let too_many = found.iter().any(|d| d.incident.excerpt_missing == Some(Missing::TooMany));
+        let subject = subject.filter(|s| !too_many && !found.iter().filter_map(|d| d.evidence.as_ref()?.secret()).any(|v| v.is_in(&s.text)));
         for d in found {
             d.incident.subject = subject.clone();
         }

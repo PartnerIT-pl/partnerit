@@ -304,9 +304,11 @@ macro_rules! assignment_start {
 
 /// The name of an HTTP header with credentials and what joins it to its value: `:` in a header, `=`, `=>` or `,` with
 /// a quote in source code (`headers.set("Authorization", "…")`), with the quotes of JSON and of code, also behind the backslash of JSON in a string.
+/// The value may be the first of a list, as Go keeps headers (`map[Authorization:[Basic …]]`, `"Authorization":["Basic …"]`), and
+/// name and value may be two fields of an object on one line (`{"name":"Authorization","value":"Basic …"}`, a HAR file).
 macro_rules! authorization {
     () => {
-        r#"authorization\\?["'`]?\]?\s*(?:(?:=>|[:=])\s*(?:[bfr]?\\?["'`])?|,\s*[bfr]?\\?["'`])\s*"#
+        r#"authorization\\?["'`]?\]?\s*(?:(?:=>|[:=])\s*(?:(?:[\[(]\s*)?[bfr]?\\?["'`]|\[)?|,\s*(?:\\?["']value\\?["']\s*:\s*)?(?:[\[(]\s*)?[bfr]?\\?["'`])\s*"#
     };
 }
 
@@ -620,8 +622,8 @@ pub(crate) static RULES: &[Rule] = &[
         "password-hash",
         "A crypt(3) password hash in /etc/shadow, /etc/master.passwd or an htpasswd file.",
         &[":$"],
-        // Also behind the `file:` or `12:` of `grep`.
-        r#"^(?:[^\s:]+:)?(?:[0-9]+[:-])?[A-Za-z_][A-Za-z0-9_.-]*\$?:(\$(?:1|2[abxy]|5|6|7|y|gy|sha1|md5|apr1|argon2(?:id|i|d))\$[^:\s]+)(?::|\s*$)"#,
+        // Also behind the `file:` or `12:` of `grep`, and the `file-` or `12-` of its context lines.
+        r#"^(?:[^\s:]*[:/-])?(?:[0-9]+[:-])?[A-Za-z_][A-Za-z0-9_.-]*\$?:(\$(?:1|2[abxy]|5|6|7|y|gy|sha1|md5|apr1|argon2(?:id|i|d))\$[^:\s]+)(?::|\s*$)"#,
         Check::None,
     ),
     // --- Network devices ----------------------------------------------------------------------------------------

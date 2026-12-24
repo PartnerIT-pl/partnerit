@@ -45,6 +45,10 @@ fn a_password_may_start_with_any_character() {
         r#"mysql -p'⟦[Fk9Q!x⟧' shop"#,
         r#"requirepass ⟦(Fk9Q!x⟧"#,
         r#"password=<b>⟦Fk9Q7z⟧</b>"#,
+        // A word in brackets in front says nothing about the rest.
+        r#"password="⟦<Admin>/Fk9Q7zX3⟧""#,
+        "password=⟦[Shop].Fk9Q7zX3⟧",
+        "password=⟦(Shop):Fk9Q7zX3⟧",
     ] {
         // The value in a tag is hidden with the tag.
         if t.contains("<b>") {
@@ -172,12 +176,21 @@ fn an_authorization_header_is_read_in_every_notation() {
         "Authorization: Token ⟦fakeexamplefakeexample⟧",
         "< authorization: ⟦Fk9Q-EXAMPLE⟧",
         "authorization=⟦fake0example0Q7w9z1kTb⟧",
+        // Lists, as Go keeps and prints headers, and objects with a name and a value.
+        r#"{"Authorization":["Basic ⟦{{B64:FAKE-USER:FAKE-PW}}⟧"],"Accept":["*/*"]}"#,
+        "map[Accept:[*/*] Authorization:[Basic ⟦{{B64:FAKE-USER:FAKE-PW}}⟧]]",
+        "map[Authorization:[Token ⟦fakeexample12345678⟧] Host:[db]]",
+        r#"{\"Authorization\":[\"Basic ⟦{{B64:FAKE-USER:FAKE-PW}}⟧\"]}"#,
+        "('Authorization', 'Basic ⟦{{B64:FAKE-USER:FAKE-PW}}⟧')",
+        r#"{"name":"Authorization","value":"Basic ⟦{{B64:FAKE-USER:FAKE-PW}}⟧"}"#,
+        r#"{"name": "Authorization", "value": "Token ⟦fakeexample12345678⟧"}"#,
     ] {
         finds(t);
     }
     for t in [
         "Authorization: Bearer <token>", "Authorization: Bearer $TOKEN", "Authorization: Bearer ACCESS_TOKEN", "authorization: required", "Access-Control-Allow-Headers: Authorization, X-Request-Id2",
         "Authorization: Bearer ${token}", "authorization: user admin1 logged in", "Vary: Authorization, Accept-Encoding", "authorization = client.header(x1)",
+        "map[Authorization:[Bearer <token>]]", "authorization = [client1234]", r#"{"name":"Authorization","value":"required"}"#,
         "The bearer of characteristics", "authorization: /etc/polkit-1/rules.d",
     ] {
         leaves(t);
@@ -196,6 +209,10 @@ fn a_password_is_found_under_every_form_of_its_name() {
         "/etc/shadow:root:⟦$6$FAKESALT$FAKEEXAMPLEHASHQ7w9z0⟧:19700:0:99999:7:::",
         "1:root:⟦$6$FAKESALT$FAKEEXAMPLEHASHQ7w9z0⟧:19700:0:99999:7:::",
         "/etc/shadow:1:root:⟦$y$j9T$FAKESALT$FAKEEXAMPLEHASHQ7w9z0⟧:19700:0:99999:7:::",
+        // `grep -A1`, with the file, the number of the line, and both.
+        "/etc/shadow-bob:⟦$6$FAKESALT$FAKEEXAMPLEHASHQ7w9z0⟧:19700:0:99999:7:::",
+        "2-bob:⟦$6$FAKESALT$FAKEEXAMPLEHASHQ7w9z0⟧:19700:0:99999:7:::",
+        "/etc/shadow--2-bob:⟦$6$FAKESALT$FAKEEXAMPLEHASHQ7w9z0⟧:19700:0:99999:7:::",
         "curl -uadmin:⟦Fk9Q-EXAMPLE⟧ https://db.example.test",
         "curl -sku admin:⟦Fk9Q-EXAMPLE⟧ https://db.example.test",
         "curl -u 'admin:⟦Fk9Q EXAMPLE⟧' https://db.example.test",
@@ -258,6 +275,7 @@ fn a_marker_covers_no_value_beside_it() {
         "password=⟦Fk9Q-EXAMPLE⟧[REDACTED:a:1]",
         "password=[REDACTED:a:1]⟦Fk9Q-EXAMPLE⟧",
         "password=⟦Fk9Q⟧[REDACTED:a:1]⟦EXAMPLE⟧",
+        "password=[REDACTED:a:1]⟦/Fk9Q7zX3⟧",
         "{{PEM-BEGIN:PRIVATE KEY}}\nQUJDREVG[REDACTED:a:1]\nQUJDREVGR0hJ\n{{PEM-END:PRIVATE KEY}}\n",
     ] {
         if t.contains("PEM") {
@@ -283,6 +301,8 @@ fn a_kubernetes_secret_is_read_in_every_notation() {
         // `jq --tab`
         "{\n\t\"apiVersion\": \"v1\",\n\t\"data\": {\n\t\t\"a\": \"⟦Zm9v⟧\",\n\t\t\"b\": \"⟦YmFy⟧\"\n\t},\n\t\"kind\": \"Secret\",\n\t\"metadata\": {\n\t\t\"name\": \"db\"\n\t}\n}\n",
         "apiVersion: v1\nkind: Secret # of the shop\ndata: {a: ⟦Zm9v⟧, \"b\": \"⟦YmFy⟧\"}\nmetadata: {name: db}\n",
+        // A doubled quote is a quote of the text.
+        "kind: Secret\nstringData: {password: '⟦abc''defgh⟧', user: ⟦x⟧, 'it''s': '⟦''y''⟧', empty: '', z: ⟦w⟧}\n",
         "kind: Secret\nstringData: # plain\n  a: ⟦one⟧\n  b: \"⟦one two⟧\"\n",
         "kind: Secret\ndata: {a: ⟦Zm9v⟧,\n  b: ⟦YmFy⟧\n}\nmetadata: {}\n",
         "{apiVersion: v1, kind: Secret, data: {a: ⟦Zm9v⟧}, metadata: {name: db}}\n",

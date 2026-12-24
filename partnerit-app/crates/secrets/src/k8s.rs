@@ -365,8 +365,9 @@ fn flow_values(s: &[u8], mut i: usize, base: usize, out: &mut Vec<(usize, usize)
     let quoted = |i: usize| {
         let q = s[i];
         let mut j = i + 1;
-        while j < s.len() && s[j] != q {
-            j += if s[j] == b'\\' && q == b'"' { 2 } else { 1 };
+        // `\"` in double quotes and `''` in single ones are a quote of the text itself.
+        while j < s.len() && (s[j] != q || q == b'\'' && s.get(j + 1) == Some(&q)) {
+            j += if s[j] == b'\\' && q == b'"' || s[j] == q { 2 } else { 1 };
         }
         j.min(s.len())
     };

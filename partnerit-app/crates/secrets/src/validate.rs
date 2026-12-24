@@ -78,7 +78,9 @@ fn header_token(header: &[u8], v: &[u8]) -> bool {
     if [&b"bearer"[..], b"token"].iter().any(|s| scheme.eq_ignore_ascii_case(s)) {
         return true;
     }
-    if scheme.is_empty() && words.ends_with(b"=") {
+    // A list may open in between: `authorization=[…`.
+    let joined = words.strip_suffix(b"[").unwrap_or(words).trim_ascii_end();
+    if scheme.is_empty() && joined.ends_with(b"=") {
         return high_entropy(v);
     }
     passes(Check::LetterAndDigit, v, None) && !path_like(v)
@@ -406,20 +408,30 @@ fn trim_statement(v: &[u8]) -> &[u8] {
     v.strip_suffix(b";").unwrap_or(v)
 }
 
+/// How many operands and arguments of an expression are read, one within the other or one behind the other. A longer one is a
+/// value: each is a step deeper into the stack, and a remote command decides how many there are.
+const MAX_OPERANDS: u8 = 8;
+
 /// Whether `rest`, what follows the names at the start of a value, is the syntax of an expression: nothing, a call or an index
 /// ([`bracket_of_code`]), the end of the text around it, or an operator between two operands.
 fn continues_as_code(rest: &[u8]) -> bool {
+    expression_goes_on(rest, MAX_OPERANDS)
+}
+
+/// [`continues_as_code`] with at most `left` more operands.
+fn expression_goes_on(rest: &[u8], left: u8) -> bool {
+    let Some(left) = left.checked_sub(1) else { return false };
     let rest = trim_statement(rest);
     trim_closers(rest).is_empty()
         || match rest[0] {
-            b'(' | b'[' => bracket_of_code(rest),
+            b'(' | b'[' => arguments_of_code(rest, left),
             b'<' | b'{' | b'.' => true,
             // `!=`, `==`, `||`, `&&`, `+x`, `, y`, `)?`.
             b'!' | b'=' | b'|' | b'&' | b'+' | b'-' | b'*' | b'?' | b',' | b')' | b']' | b'}' | b':' | b'/' => {
                 let operand = rest.iter().take(3).take_while(|c| !c.is_ascii_alphanumeric() && **c != b'_').count();
                 operand == rest.len() || operand > 1 && rest[0] != b'!' || rest.starts_with(b"!=")
                     || rest[0] != b'!' && Path::read(&rest[operand..]).is_some_and(|p| {
-                        continues_as_code(p.rest) && !p.last.iter().any(u8::is_ascii_digit)
+                        expression_goes_on(p.rest, left) && !p.last.iter().any(u8::is_ascii_digit)
                     })
             }
             _ => false,
@@ -429,6 +441,11 @@ fn continues_as_code(rest: &[u8]) -> bool {
 /// Whether `rest`, which starts with `(` or `[`, goes on like the arguments of a call or an index: it ends there (a quote or a
 /// space cut the value off), it is closed at once, or its first argument is a name or a small number followed by more code.
 fn bracket_of_code(rest: &[u8]) -> bool {
+    arguments_of_code(rest, MAX_OPERANDS)
+}
+
+/// [`bracket_of_code`] with at most `left` more operands.
+fn arguments_of_code(rest: &[u8], left: u8) -> bool {
     let inner = &rest[1..];
     let argument = &inner[inner.iter().take_while(|c| matches!(c, b'&' | b'*' | b'$' | b'(' | b'[')).count()..];
     let Some(first) = argument.first() else { return true };
@@ -445,7 +462,7 @@ fn bracket_of_code(rest: &[u8]) -> bool {
     if digits > 0 {
         return digits <= 3 && argument.get(digits).is_none_or(|c| matches!(c, b')' | b']' | b','));
     }
-    Path::read(argument).is_some_and(|p| continues_as_code(p.rest))
+    Path::read(argument).is_some_and(|p| expression_goes_on(p.rest, left))
 }
 
 /// The other shapes of an expression that a bare value may have, whatever stands before the key:
