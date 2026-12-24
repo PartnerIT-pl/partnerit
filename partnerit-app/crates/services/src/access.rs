@@ -16,8 +16,8 @@
 //!   product|null, label|null, account|null, domain|null, via|null, reached_from:[string], last_used|null, retired,
 //!   sources:[Source], winner:"person"|"configuration"|"connection"|"agent"|null, conflict, differs:[Differs],
 //!   outdated:{reason:"gone", since}|null, needs_confirmation, updated}`, with `Source = {field, kind, value, date,
-//!   basis, confidence:"read"|"to_confirm"|null, fact_id, author?, gone_at?}` (every fact that gives a field, the
-//!   winner of each field first) and `Differs = {field, value, kind, date, basis}` (a value that lost to the winner).
+//!   basis, confidence:"read"|"to_confirm"|null, fact_id, author?, gone_at?, elsewhere?, by_agent?}` (every fact that gives a field,
+//!   the winner of each field first; `elsewhere`: it came from another core, `by_agent`: a session an agent opened left it) and `Differs = {field, value, kind, date, basis}` (a value that lost to the winner).
 //!   Entries are ordered by protocol (ssh, rdp, vnc, web, others), current before outdated, then by id. Retired
 //!   entries only with `includeRetired`. A `value` is an integer, a string, a boolean or a list of strings.
 //! - `kb_access_set {hostId, protocol, id?, address?, port?, display?, url?, product?, label?, account?, domain?, via?,
@@ -27,8 +27,9 @@
 //!   for VNC, or `url` for web). Every field is checked before the first is written. Setting a field of a retired
 //!   entry brings it back. `basis` defaults to "entered in the Systems view".
 //! - `kb_access_confirm {hostId, protocol, id, factIds:[string]}` → the `Entry`. The person confirms facts of the
-//!   entry (an agent's, a `to_confirm` collected one, or any other source): a person fact with the same value is
-//!   written for each, so the other facts stay as history. Not for `retired`, `reached_from` and `last_used`.
+//!   entry: a person fact with the same value is written for each, so the other facts stay as history. Only the value the
+//!   entry shows for a field can be confirmed (the first source of the field): one that lost to it, or lost since the
+//!   window read the entry, is `kb_access_unknown_fact`, and nothing is written. Not for `retired`, `reached_from` and `last_used`.
 //! - `kb_access_retire {hostId, protocol, id}` → the `Entry` (with `retired: true`). Hides the entry from `host_access`
 //!   unless `includeRetired`; its history stays.
 //!
@@ -221,7 +222,8 @@ pub fn set(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protocol: &
     Ok(Written { entry, fields: written, created: before.is_none(), facts: Vec::new() })
 }
 
-/// The person confirms facts of an entry: a person fact with the same value for each.
+/// The person confirms facts of an entry: a person fact with the same value for each. A fact that is not the one its field
+/// shows is refused: the person has not seen it as the entry's value, and confirmed it would take that value's place.
 pub fn confirm(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protocol: &str, id: &str, fact_ids: &[String]) -> Result<Written, ApiError> {
     let host = host_of(registry, host_id)?;
     check_protocol_id(protocol, id)?;
@@ -229,12 +231,19 @@ pub fn confirm(registry: &Registry, kb: &Kb, label: &str, host_id: &str, protoco
     if fact_ids.is_empty() {
         return Err(detail("kb_invalid", "factIds must name at least one fact"));
     }
-    let mut chosen = Vec::new();
+    let mut chosen: Vec<(String, String, Value, String, String)> = Vec::new();
     for fid in fact_ids {
         let fid = fid.trim().to_ascii_lowercase();
         let source = entry.sources.iter().find(|s| s.fact_id == fid).ok_or_else(|| ApiError::with("kb_access_unknown_fact", json!({ "fact_id": fid })))?;
         if matches!(source.field.as_str(), "retired" | "reached_from" | "last_used") {
             return Err(detail("kb_invalid", format!("the field {} is not confirmed: it is the person's own or a connection's record", source.field)));
+        }
+        // The winner of each field stands first among its sources.
+        if entry.sources.iter().find(|s| s.field == source.field).is_some_and(|shown| shown.fact_id != fid) {
+            return Err(ApiError::with("kb_access_unknown_fact", json!({ "fact_id": fid })));
+        }
+        if chosen.iter().any(|c| c.3 == fid) {
+            continue;
         }
         chosen.push((AccessKey::key(protocol, id, &source.field), source.field.clone(), source.value.clone(), fid, format!("{:?}", source.kind).to_ascii_lowercase()));
     }
@@ -452,6 +461,31 @@ mod tests {
         assert_eq!(retire(&f.registry, &f.kb, BY, &host.id, "rdp", "nope").unwrap_err().code, "kb_access_unknown_entry");
         assert_eq!(confirm(&f.registry, &f.kb, BY, &host.id, "web", "cockpit", &["00000000-0000-4000-8000-000000000000".into()]).unwrap_err().code, "kb_access_unknown_fact");
         assert_eq!(host_access(&f.registry, &f.kb, "nope", false).unwrap_err().code, "kb_unknown_host");
+    }
+
+    #[test]
+    fn a_confirmation_never_writes_a_value_that_lost_to_the_one_shown() {
+        let (f, host) = fixture();
+        let (url, other) = ("https://web01.example.test", "https://other.example.test");
+        let through = |via: Option<&str>| ConnectionInput { protocol: "web".into(), address: None, port: None, account: None, url: Some(url.into()), via: via.map(str::to_string), ..connection(443) };
+        f.kb.record_connection(&host.id, &through(None), None).unwrap();
+        f.kb.record_agent_connection(&host.id, &through(Some("admin@jump.example.test:22")), None).unwrap();
+        f.kb.add_agent_fact(&host.id, None, &agent("access.web[https-443].url", other)).unwrap();
+        let entry = || find(&f.kb, &host, "web", "https-443").unwrap();
+        let e = entry();
+        assert_eq!((e.url.as_deref(), e.needs_confirmation), (Some(url), true), "{e:?}");
+        let id_of = |field: &str, value: &str| e.sources.iter().find(|s| s.field == field && s.value.display() == value).unwrap().fact_id.clone();
+        let (via, lost) = (id_of("via", "admin@jump.example.test:22"), id_of("url", other));
+
+        // With the losing address among them nothing is written, the route included.
+        let err = confirm(&f.registry, &f.kb, BY, &host.id, "web", "https-443", &[via.clone(), lost]).unwrap_err();
+        assert_eq!(err.code, "kb_access_unknown_fact");
+        assert_eq!(entry(), e);
+
+        let c = confirm(&f.registry, &f.kb, BY, &host.id, "web", "https-443", &[via.clone(), via]).unwrap();
+        assert_eq!(c.fields.len(), 1, "one fact named twice is written once: {:?}", c.fields);
+        assert_eq!((c.entry.url.as_deref(), c.entry.via.as_deref(), c.entry.needs_confirmation), (Some(url), Some("admin@jump.example.test:22"), false), "{:?}", c.entry);
+        assert!(!c.entry.sources.iter().any(|s| s.kind == SourceKind::Person && s.field == "url"), "{:?}", c.entry);
     }
 
     #[test]

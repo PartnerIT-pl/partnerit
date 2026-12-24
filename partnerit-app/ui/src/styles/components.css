@@ -1635,6 +1635,16 @@ input[type='checkbox'] {
   margin-block-start: 0.15em;
 }
 
+/* What connecting confirms: each value with where it comes from. */
+.connect-confirm > p {
+  margin: 0;
+}
+
+.connect-confirm > ul {
+  margin: var(--space-1) 0 0;
+  padding-inline-start: var(--space-4);
+}
+
 .message[data-tone='danger'] {
   border-inline-start-color: var(--danger);
 }

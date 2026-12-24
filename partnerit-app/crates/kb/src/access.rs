@@ -647,6 +647,13 @@ pub struct AccessSource {
     /// Set when a later complete collection no longer found the fact in the host's configuration (RFC 3339).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gone_at: Option<String>,
+    /// The fact came from another core: this core has not read it, and nobody wrote it here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub elsewhere: bool,
+    /// A connection's fact that a session an agent opened left ([`crate::Kb::record_agent_connection`]): the agent chose the
+    /// value, no configuration was read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_agent: bool,
 }
 
 /// A value that differs from the winning one.
@@ -908,6 +915,9 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
                 fact_id: c.fact_id.clone(),
                 author: c.author.clone(),
                 gone_at: c.gone_at.clone(),
+                elsewhere: c.imported,
+                // Only an agent's session records a connection's fact that waits to be confirmed.
+                by_agent: c.kind == SourceKind::Connection && c.confidence == Some(Confidence::ToConfirm),
             });
         }
         // The winner of each field first, in the order of the fields.

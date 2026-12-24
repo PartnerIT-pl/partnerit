@@ -876,6 +876,7 @@ const VIEWS = [
   ['dc-ways-probe-refused', 'view=kb&kbsel=bare&probeout=refused'],
   ['dc-connect', 'connect=web01'],
   ['dc-connect-confirm', 'connect=web01&connectway=web:proxmox'],
+  ['dc-connect-confirm-route', 'connect=web01&access=route&connectway=web:https-443'],
   ['dc-connect-vnc', 'connect=db01&connectway=vnc:main'],
   ['dc-connect-cores', 'connect=web01&cores=many'],
   ['dc-connect-none', 'connect=bare'],

@@ -39,12 +39,12 @@ import {
   rememberCore,
   rememberedCore,
   targetText,
-  toConfirm,
   waysOf,
   type AccessEntry,
   type ConnectDraft,
 } from '../access'
-import { day, entrySource, protocolName } from '../access-text'
+import { originText, toConfirm, unconfirmed } from '../access-confirm'
+import { day, entrySource, protocolName, valueText } from '../access-text'
 import { asApiError, shownCore, type CoreRow } from '../api'
 import { focusWithProblem, useConnectRun } from '../connect-run'
 import { isTarget, targetRow } from '../targets'
@@ -178,12 +178,10 @@ const bound = computed(() => (core.value === shown && isTarget(host.value) ? nam
 // ---- what the chosen entry needs
 
 const needsConfirm = computed(() => Boolean(entry.value?.needs_confirmation))
-/** The agent's (or the configuration's to-be-confirmed) fact the confirmation is about. */
-const suggestion = computed(() => {
-  const e = entry.value
-  if (!e?.needs_confirmation) return null
-  return e.sources.find((s) => toConfirm(e).includes(s.fact_id)) ?? null
-})
+/** What the confirmation is about: each value with where it comes from (the address, the route, a name). */
+const confirming = computed(() =>
+  (entry.value ? unconfirmed(entry.value) : []).map((s) => ({ field: s.field, value: valueText(s.value), origin: originText(t, s, day, (a) => authorText(t, te, a)) })),
+)
 const unencrypted = computed(() => entry.value?.protocol === 'vnc' && !entry.value.via)
 const portLabel = computed(() => (entry.value?.protocol === 'vnc' && entry.value.display !== null && entry.value.port === null ? t('connect.field.display') : t('connect.field.port')))
 
@@ -403,14 +401,18 @@ function ask(): void {
 
       <!-- The chosen entry's fields, for this connection. -->
       <div v-if="entry" class="connect-fields" data-testid="connect-fields" :data-protocol="entry.protocol">
-        <p v-if="suggestion" class="message" data-tone="warning" data-testid="connect-confirm-note">
+        <div v-if="confirming.length" class="message" data-tone="warning" data-testid="connect-confirm-note">
           <Icon name="question" />
-          <span>{{
-            suggestion.kind === 'agent'
-              ? t('connect.dialog.confirmAgent', { agent: suggestion.author ? authorText(t, te, suggestion.author) : t('connect.kind.agent'), date: day(suggestion.date), basis: suggestion.basis })
-              : t('connect.dialog.confirmConfiguration', { date: day(suggestion.date) })
-          }}</span>
-        </p>
+          <div class="connect-confirm">
+            <p>{{ t('connect.dialog.confirmLead') }}</p>
+            <ul>
+              <li v-for="c in confirming" :key="c.field" data-testid="connect-confirm-item" :data-field="c.field">
+                {{ t(`connect.field.${c.field}`) }}: <code>{{ c.value }}</code><br />
+                <span class="muted">{{ c.origin }}</span>
+              </li>
+            </ul>
+          </div>
+        </div>
         <p v-if="unencrypted" class="message" data-tone="warning" data-testid="connect-vnc-warning"><Icon name="alert" /><span>{{ t('connect.dialog.vncUnencrypted') }}</span></p>
         <p v-else-if="entry.protocol === 'vnc' && entry.via" class="session-note"><Icon name="lock" /><span>{{ t('connect.dialog.vncVia', { via: entry.via }) }}</span></p>
         <template v-if="entry.protocol === 'web'">

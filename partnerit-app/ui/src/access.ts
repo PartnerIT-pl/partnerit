@@ -43,6 +43,10 @@ export interface AccessSource {
   fact_id: string
   author?: string
   gone_at?: string
+  /** The fact came from another core. Absent when it did not. */
+  elsewhere?: boolean
+  /** A session an agent opened left this value of a connection. Absent when it did not. */
+  by_agent?: boolean
 }
 
 export interface AccessDiffers {
@@ -366,14 +370,6 @@ export const entriesOf = (w: HostWays, p: string) => (w.data?.entries ?? []).fil
 export function missingProbed(w: HostWays): Protocol[] {
   const have = new Set((w.data?.entries ?? []).filter((e) => !e.retired).map((e) => e.protocol))
   return PROBED.filter((p) => !have.has(p))
-}
-
-/** The facts of an entry the person has to confirm before the first connection: the agent's and the `to_confirm` ones
- *  of the identifying fields that no fact of the person's backs. */
-export function toConfirm(e: AccessEntry): string[] {
-  if (!e.needs_confirmation) return []
-  const mine = new Set(e.sources.filter((s) => s.kind === 'person').map((s) => s.field))
-  return e.sources.filter((s) => !mine.has(s.field) && (s.kind === 'agent' || s.confidence === 'to_confirm')).map((s) => s.fact_id)
 }
 
 /** The source of the entry's identifying field, whose kind the entry shows ("yours", "in the configuration"). */

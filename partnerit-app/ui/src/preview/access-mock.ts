@@ -166,6 +166,24 @@ function web01(): AccessEntry[] {
     }),
   ]
 }
+/** access=route: a page this core opened itself, a route an agent chose, and what another core shared. */
+const routes = (): AccessEntry[] => [
+  entry({
+    protocol: 'web',
+    id: 'https-443',
+    url: 'https://panel.example.test/',
+    via: 'demo-admin@jump.example.test:22',
+    sources: [
+      src('url', 'connection', 'https://panel.example.test/', '2026-12-14', 'web session', { confidence: 'read' }),
+      src('url', 'agent', 'https://other.example.test/', '2026-12-13', 'read from the runbook', { author: 'user:bob.example', elsewhere: true }),
+      src('product', 'agent', 'Cockpit', '2026-12-12', 'entered in the Systems view', { author: 'user:bob.example', elsewhere: true }),
+      src('via', 'connection', 'demo-admin@jump.example.test:22', '2026-12-14', 'web session', { confidence: 'to_confirm', by_agent: true }),
+    ],
+    conflict: true,
+    differs: [{ field: 'url', value: 'https://other.example.test/', kind: 'agent', date: day('2026-12-13'), basis: 'read from the runbook' }],
+    needs_confirmation: true,
+  }),
+]
 const RETIRED = (): AccessEntry =>
   entry({ protocol: 'ssh', id: 'old', port: 22022, account: 'root', retired: true, sources: [src('port', 'person', 22022, '2026-10-02', '')] })
 
@@ -180,7 +198,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
   const store = new Map<string, AccessEntry[]>()
   const probed = new Set<string>()
   const entriesOf = (hostId: string) => {
-    if (!store.has(hostId)) store.set(hostId, mode === 'none' ? [] : hostId === K.WEB01 ? [...web01(), RETIRED()] : hostId === K.DB01 ? db01() : [])
+    if (!store.has(hostId)) store.set(hostId, mode === 'none' ? [] : mode === 'route' ? routes() : hostId === K.WEB01 ? [...web01(), RETIRED()] : hostId === K.DB01 ? db01() : [])
     return store.get(hostId)!
   }
   const fail = (code: string, data?: Record<string, unknown>): never => {
@@ -435,7 +453,9 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       }
       case 'kb_access_confirm': {
         const e = entriesOf(hostId).find((x) => x.protocol === args.protocol && x.id === args.id) ?? fail('kb_access_unknown_entry')
-        Object.assign(e, { needs_confirmation: false, winner: 'person', sources: e.sources.map((s) => ({ ...s, kind: 'person' as const, author: undefined })) })
+        const mine = e.sources.filter((s) => (args.factIds as string[]).includes(s.fact_id)).map((s) => src(s.field, 'person', s.value, '2026-12-15', ''))
+        Object.assign(e, { needs_confirmation: false, sources: [...mine, ...e.sources] })
+        e.winner = e.sources.find((s) => s.field === (e.protocol === 'web' ? 'url' : 'port'))?.kind ?? e.winner
         return { value: e }
       }
       case 'kb_access_retire': {

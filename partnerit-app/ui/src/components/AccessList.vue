@@ -31,13 +31,13 @@ import {
   openEntryDialog,
   probeDefaults,
   targetText,
-  toConfirm,
   waysOf,
   hostPart,
   type AccessEntry,
   type ProbeOutcome,
   type ProbeSuggestion,
 } from '../access'
+import { toConfirm } from '../access-confirm'
 import { checkText, day, entrySource, kindWord, protocolName, valueText } from '../access-text'
 import { asApiError, shownCore } from '../api'
 import { activeCore, coreLabel } from '../cores'

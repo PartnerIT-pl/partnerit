@@ -524,6 +524,7 @@ fn an_entry_of_another_core_waits_until_the_person_or_a_connection_of_this_core_
     // What the window offers to confirm can be confirmed: a list of cores cannot, and is not marked.
     let marked: Vec<&str> = e.sources.iter().filter(|s| s.confidence == Some(Confidence::ToConfirm)).map(|s| s.field.as_str()).collect();
     assert_eq!(marked, ["url"], "{e:?}");
+    assert!(e.sources.iter().all(|s| s.elsewhere && !s.by_agent), "{e:?}");
 
     // The person's own connection to the same page is this core's reading of it.
     clock.set("2026-12-15T10:10:00Z");
@@ -531,6 +532,7 @@ fn an_entry_of_another_core_waits_until_the_person_or_a_connection_of_this_core_
     kb.record_connection(HOST_A, &c, None).unwrap();
     let e = &entries(&kb)[0];
     assert_eq!((e.needs_confirmation, e.reached_from.len()), (false, 2), "{e:?}");
+    assert!(e.sources.iter().all(|s| !s.elsewhere && !s.by_agent), "{e:?}");
 
     // An entry that rests on other cores alone is retired by them, as before.
     let other = "access.web[https-9443]";
@@ -594,6 +596,9 @@ fn a_route_an_agent_wrote_or_chose_waits_for_the_person() {
     kb.record_agent_connection(HOST_A, &agents, None).unwrap();
     let e = &entries(&kb)[0];
     assert_eq!((e.via.as_deref(), e.needs_confirmation), (agents.via.as_deref(), true), "{e:?}");
+    // The route is what the agent chose, and says so; the page is one this core reached.
+    let marked: Vec<&str> = e.sources.iter().filter(|s| s.by_agent && !s.elsewhere).map(|s| s.field.as_str()).collect();
+    assert_eq!(marked, ["via"], "{e:?}");
     assert_eq!(kb.record_agent_connection(HOST_A, &agents, None).unwrap().written, 0, "the same again writes nothing");
     assert_eq!(kb.record_connection(HOST_A, &agents, None).unwrap().written, 1, "the person took it");
     assert!(!entries(&kb)[0].needs_confirmation);
