@@ -152,16 +152,37 @@ const PAGE_RECORDS: usize = 60;
 const PAGE_RECORDS_PER: Duration = Duration::from_secs(60);
 /// The questions a page may have open at once besides those about new sites and certificates, which the library limits.
 const MAX_PAGE_QUESTIONS: usize = 20;
+/// The hosts one session may ask the person about in the local-browser mode.
+const MAX_ASKED_HOSTS: usize = 100;
+
+/// One of the questions a page has open.
+struct OpenQuestion(Arc<Session>);
+
+impl OpenQuestion {
+    /// `None` when the page has as many open as it may.
+    fn of(s: &Arc<Session>) -> Option<OpenQuestion> {
+        let open = s.page_questions.fetch_add(1, Ordering::SeqCst);
+        let q = OpenQuestion(s.clone());
+        if open < MAX_PAGE_QUESTIONS {
+            return Some(q);
+        }
+        eprintln!("[PartnerIT] a page asks more questions than may be open: declined");
+        None
+    }
+}
+
+impl Drop for OpenQuestion {
+    fn drop(&mut self) {
+        self.0.page_questions.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// The longest address in a record.
 const MAX_RECORDED_ADDRESS: usize = 1000;
 
 /// An address for a record: origin and path, cut when it is long (a record above the audit log's limit is not written).
 fn recorded_address(url: &str) -> String {
-    let a = origin_and_path(url);
-    match a.char_indices().nth(MAX_RECORDED_ADDRESS) {
-        Some((i, _)) => format!("{}… ({} characters more)", &a[..i], a[i..].chars().count()),
-        None => a,
-    }
+    crate::ctx::cut_text(origin_and_path(url), MAX_RECORDED_ADDRESS)
 }
 
 /// A page's address and title for an agent's result. The address has no query and no fragment: a form or a login that the
@@ -1633,21 +1654,11 @@ impl WebManager {
         Q: std::future::Future<Output = ()> + Send + 'static,
         D: std::future::Future<Output = ()> + Send + 'static,
     {
-        struct Open(Arc<Session>);
-        impl Drop for Open {
-            fn drop(&mut self) {
-                self.0.page_questions.fetch_sub(1, Ordering::SeqCst);
-            }
-        }
         let Some(m) = self.me.upgrade() else { return };
-        let open = s.page_questions.fetch_add(1, Ordering::SeqCst);
-        let guard = Open(s.clone());
-        if open >= MAX_PAGE_QUESTIONS {
-            drop(guard);
-            eprintln!("[PartnerIT] a page asks more questions than may be open: declined");
+        let Some(guard) = OpenQuestion::of(s) else {
             s.spawn(decline(s.clone()));
             return;
-        }
+        };
         let q = ask(m, s.clone());
         s.spawn(async move {
             let _open = guard;
@@ -1953,7 +1964,7 @@ impl WebManager {
                 }
             }
         }
-        record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_download", json!({"origin": origin, "url": url, "outcome": outcome}));
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_download", json!({"origin": origin, "url": recorded_address(&url), "outcome": outcome}));
     }
 
     /// Where a value given to a field goes, for the question to the user and the audit: the origin of the field's own
@@ -3376,7 +3387,13 @@ impl WebManager {
                     self.record_of_page(&s, &s.ctx.user_context(), "web_relay_refused", json!({"host": host, "port": port, "reason": reason}));
                     return Err(RelayRefusal { reason });
                 }
-                crate::relay_rule::Verdict::Ask => self.ask_host(&s, &host, port).await,
+                crate::relay_rule::Verdict::Ask => {
+                    if !self.ask_host(&s, &host, port).await {
+                        let reason = "too_many_questions";
+                        self.record_of_page(&s, &s.ctx.user_context(), "web_relay_refused", json!({"host": host, "port": port, "reason": reason}));
+                        return Err(RelayRefusal { reason });
+                    }
+                }
             }
         }
     }
@@ -3445,14 +3462,25 @@ impl WebManager {
 
     /// The per-host question of the relay rule; a second connection to a host already asked about waits for the same
     /// answer. Every outcome is remembered for the session (a refusal and no answer in time as refused, as for origins).
-    async fn ask_host(&self, s: &Arc<Session>, host: &str, port: u16) {
+    /// False, and nothing is remembered, when the page has too many questions open or the session has asked about too many hosts.
+    async fn ask_host(&self, s: &Arc<Session>, host: &str, port: u16) -> bool {
         let open = s.relay_asks.lock().unwrap_or_else(|p| p.into_inner()).get(host).cloned();
         if let Some(mut rx) = open {
             let _ = rx.wait_for(|v| v.is_some()).await;
-            return;
+            return true;
         }
+        let asked = s.relay_hosts.lock().unwrap_or_else(|p| p.into_inner()).len();
+        let Some(_open) = (asked < MAX_ASKED_HOSTS).then(|| OpenQuestion::of(s)).flatten() else { return false };
         let (tx, rx) = watch::channel(None);
         s.relay_asks.lock().unwrap_or_else(|p| p.into_inner()).insert(host.to_string(), rx);
+        // Also when the connection that asked goes before the answer: the next one asks again.
+        struct Asking<'a>(&'a Session, &'a str);
+        impl Drop for Asking<'_> {
+            fn drop(&mut self) {
+                self.0.relay_asks.lock().unwrap_or_else(|p| p.into_inner()).remove(self.1);
+            }
+        }
+        let _asking = Asking(s, host);
         let q = HostQuestion { session: s.name(), purpose: s.purpose.clone(), host: host.to_string(), port, origin: s.origin_of_tab(&s.current_tab()) };
         let (allow, by) = match self.ask(self.responder.host(q)).await {
             Some(OriginAnswer::Allow) => (true, "user"),
@@ -3461,10 +3489,10 @@ impl WebManager {
             None => (false, "timeout"),
         };
         s.relay_hosts.lock().unwrap_or_else(|p| p.into_inner()).insert(host.to_string(), allow);
-        s.relay_asks.lock().unwrap_or_else(|p| p.into_inner()).remove(host);
         tx.send_replace(Some(allow));
         let kind = if allow { "web_host_allowed" } else { "web_host_refused" };
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), kind, json!({"host": host, "port": port, "by": by}));
+        true
     }
 }
 

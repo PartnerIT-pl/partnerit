@@ -35,6 +35,12 @@ const MAX_INDENT: usize = 100;
 const MAX_REFERENCES: usize = 400_000;
 /// The pairs of a withheld field and an element around it that are kept; past it no name made of content is shown.
 const MAX_AROUND: usize = 2_000_000;
+/// The elements and bytes under withheld fields that are looked at; past it no name made of content is shown. Fields inside
+/// each other each have the text of all below them.
+const MAX_UNDER: usize = 16 * 1024 * 1024;
+/// The longest secret that is looked for past the shown part of a name. A name long enough to have a part of a longer one
+/// at its end is withheld.
+const MAX_SECRET: usize = 10_000;
 
 /// Where a reference points.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -138,10 +144,13 @@ pub(crate) struct Withheld {
     /// The withheld fields inside each element that has some.
     inside: HashMap<i64, Vec<i64>>,
     around: usize,
+    under: usize,
     spent: Cell<usize>,
     /// The characters of a name that are looked at: what is shown and the longest secret of the person, which the search
     /// for those needs whole ([`crate::typed::Secrets::cleaned`]).
     reach: usize,
+    /// The person gave a secret that is longer than what is looked at.
+    past_reach: bool,
 }
 
 fn backend_of(n: &Value) -> Option<i64> {
@@ -172,7 +181,12 @@ fn related_nodes(source: Option<&Value>) -> Vec<i64> {
 
 impl Withheld {
     pub(crate) fn new(longest_secret: usize, filled: HashSet<i64>) -> Withheld {
-        Withheld { reach: MAX_TEXT + longest_secret, filled, ..Withheld::default() }
+        Withheld { reach: MAX_TEXT + longest_secret.min(MAX_SECRET), past_reach: longest_secret > MAX_SECRET, filled, ..Withheld::default() }
+    }
+
+    /// More withheld content than is kept: nothing is known of any name.
+    pub(crate) fn full(&self) -> bool {
+        self.around > MAX_AROUND || self.under > MAX_UNDER
     }
 
     /// Whether a withheld field has content that the tree does not say.
@@ -189,6 +203,9 @@ impl Withheld {
         }
         let parents: HashMap<&str, &str> = nodes.iter().filter_map(|n| Some((n, s(n, &["nodeId"])?))).flat_map(|(n, id)| children_of(n).map(move |c| (c, id))).collect();
         for (n, b) in fields {
+            if w.full() {
+                break;
+            }
             let mut above = Vec::new();
             let mut cur = s(n, &["nodeId"]).unwrap_or_default();
             while let Some(p) = parents.get(cur).filter(|_| above.len() < nodes.len() && w.around + above.len() <= MAX_AROUND) {
@@ -210,10 +227,16 @@ impl Withheld {
 
     fn add(&mut self, field: i64, n: &Value, by_id: &HashMap<&str, &Value>, above: Vec<i64>) {
         let mut texts: Vec<String> = value_of(n).into_iter().collect();
+        self.under += texts.iter().map(String::len).sum::<usize>();
         let mut under: Vec<&str> = children_of(n).collect();
         let mut seen = HashSet::new();
         while let Some(id) = under.pop() {
             let Some(c) = by_id.get(id).filter(|_| seen.insert(id)) else { continue };
+            self.under += 1 + s(c, &["name", "value"]).map_or(0, str::len);
+            if self.full() {
+                self.texts.clear();
+                return;
+            }
             if s(c, &["role", "value"]) == Some("StaticText") {
                 texts.extend(s(c, &["name", "value"]).map(str::to_owned));
             }
@@ -238,10 +261,10 @@ impl Withheld {
     /// The node's name without the texts of the withheld fields it is made of.
     pub(crate) fn name(&self, n: &Value) -> String {
         let name = s(n, &["name", "value"]).unwrap_or_default();
-        if name.is_empty() || (self.texts.is_empty() && self.filled.is_empty()) || !Self::made_of_content(n) {
+        if name.is_empty() || (self.texts.is_empty() && self.filled.is_empty() && !self.full()) || !Self::made_of_content(n) {
             return name.to_owned();
         }
-        if self.around > MAX_AROUND {
+        if self.full() {
             return WITHHELD.into();
         }
         let own = backend_of(n);
@@ -265,6 +288,9 @@ impl Withheld {
             return WITHHELD.into();
         }
         let chars: Vec<char> = name.chars().take(self.reach + 1).collect();
+        if self.past_reach && chars.len() > self.reach {
+            return WITHHELD.into();
+        }
         let mut hidden = vec![false; chars.len()];
         // Its own content is in a name only when the name is made of it; a label around a field leaves the field out.
         for f in own.into_iter().filter(|b| self.texts.contains_key(b)) {
@@ -282,7 +308,7 @@ impl Withheld {
 
     /// Marks the texts of a field in a name; false when none was found, or the work is above the limit.
     fn hide(&self, name: &[char], hidden: &mut [bool], field: i64) -> bool {
-        let Some(texts) = self.texts.get(&field) else { return false };
+        let Some(texts) = self.texts.get(&field).filter(|_| self.spent.get() <= MAX_COMPARISONS) else { return false };
         let mut found = false;
         for (i, t) in texts.iter().enumerate() {
             found |= self.hide_text(name, hidden, t);
@@ -299,6 +325,9 @@ impl Withheld {
         let text: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).take(self.reach + 1).collect();
         let mut found = false;
         for start in (0..name.len()).filter(|i| !name[*i].is_whitespace()) {
+            if self.spent.get() > MAX_COMPARISONS {
+                return false;
+            }
             let (mut i, mut k) = (start, 0);
             while i < name.len() && k < text.len() {
                 if name[i].is_whitespace() {
@@ -702,6 +731,43 @@ mod tests {
             "    - textbox \"\" edited-by-user [ref=e10]",
         ];
         assert_eq!(r.text, want.join("\n"));
+    }
+
+    fn full_of(depth: usize, text: &str) -> Vec<Value> {
+        // Editors inside each other around one text.
+        let mut nodes = vec![node("0", "RootWebArea", "Page", 1, &["b", "1"]), node("b", "button", "Refresh", 2, &["t"]), node("t", "StaticText", "Refresh", 3, &[])];
+        nodes.extend((1..=depth).map(|i| node(&i.to_string(), "textbox", "", 1000 + i as i64, &[&(i + 1).to_string()])));
+        nodes.push(node(&(depth + 1).to_string(), "StaticText", text, 4, &[]));
+        nodes
+    }
+
+    /// What withheld fields repeat of each other is kept up to a limit; past it no name made of content is shown.
+    #[test]
+    fn the_text_of_withheld_fields_is_bounded() {
+        let edited = |_: &str, b: i64| (b > 1000).then_some(FieldMark::EditedByUser);
+        let text = "typed words ".repeat(10_000);
+        for (depth, shown) in [(2, "Refresh"), (1000, "[withheld]")] {
+            let mut nodes = full_of(depth, &text);
+            nodes[1]["name"]["sources"] = json!([{"type": "contents", "value": {}}]);
+            let by_id: HashMap<&str, &Value> = nodes.iter().filter_map(|n| Some((s(n, &["nodeId"])?, n))).collect();
+            let w = Withheld::of_tree(&by_id, &nodes, 0, HashSet::new(), &|b| edited("", b).is_some());
+            assert!(w.texts.values().flatten().map(String::len).sum::<usize>() <= MAX_UNDER, "{depth}");
+            assert_eq!(w.name(&nodes[1]), shown, "{depth}");
+        }
+    }
+
+    /// One comparison ends at the limit of the work too, and a secret of any length the page claims does not raise it.
+    #[test]
+    fn looking_for_a_fields_text_in_a_name_is_bounded() {
+        let nodes = vec![named_by(node("1", "cell", &"a".repeat(3_000_000), 1, &["2"]), &[]), with_value(node("2", "textbox", "", 19, &[]), &format!("{}b", "a".repeat(2_000_000)))];
+        let by_id: HashMap<&str, &Value> = nodes.iter().filter_map(|n| Some((s(n, &["nodeId"])?, n))).collect();
+        let w = Withheld::of_tree(&by_id, &nodes, 2_000_000, HashSet::new(), &|b| b == 19);
+        assert_eq!(w.name(&nodes[0]), WITHHELD);
+        let w = Withheld::of_tree(&by_id, &nodes, MAX_SECRET, HashSet::new(), &|b| b == 19);
+        assert_eq!(w.name(&nodes[0]), WITHHELD);
+        assert!(w.spent.get() <= MAX_COMPARISONS + MAX_TEXT + MAX_SECRET + 2, "{}", w.spent.get());
+        let before = w.spent.get();
+        assert_eq!((w.name(&nodes[0]).as_str(), w.spent.get()), (WITHHELD, before));
     }
 
     /// A withheld field with content that the tree gives no text of, or that is not in the tree, can be in a name.

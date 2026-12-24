@@ -81,6 +81,7 @@ struct Asked {
     origins: Mutex<Vec<OriginQuestion>>,
     certificates: Mutex<Vec<CertificateQuestion>>,
     secrets: Mutex<Vec<SecretQuestion>>,
+    hosts: AtomicUsize,
 }
 
 impl WebResponder for Asked {
@@ -102,6 +103,11 @@ impl WebResponder for Asked {
     }
     fn ask_user(&self, _q: UserRequest) -> Answer<UserAnswer> {
         Box::pin(async { UserAnswer::Declined })
+    }
+    /// Left open.
+    fn host(&self, _q: HostQuestion) -> Answer<OriginAnswer> {
+        self.hosts.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::pending())
     }
 }
 
@@ -412,4 +418,34 @@ async fn the_kept_row_goes_when_a_tunnel_of_any_kind_is_opened_under_its_name() 
         assert!(m.lost().is_empty(), "{through:?}");
         drop((other, retry));
     }
+}
+
+/// The hosts a page asks about in the local-browser mode count as questions of the page, and a session asks about a bounded
+/// number of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pages_questions_about_hosts_are_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = Arc::new(Asked::default());
+    let Some((m, ssh)) = tunnelled_asking(dir.path(), asked.clone()).await else { return };
+    let v = m.open(&ConversationId::external("conversation-a-1111").unwrap(), &format!("http://127.0.0.1:{}/", ssh.port), "read the panel", None).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+    let s = m.session(v["session"].as_str().unwrap()).unwrap();
+    let asks: Vec<_> = (0..30)
+        .map(|i| {
+            let (m, s) = (m.clone(), s.clone());
+            tokio::spawn(async move { m.ask_host(&s, &format!("h{i}.example.test"), 443).await })
+        })
+        .collect();
+    until("the questions were not asked", || asked.hosts.load(Ordering::SeqCst) == MAX_PAGE_QUESTIONS && asks.iter().filter(|a| a.is_finished()).count() == 10).await;
+    for a in asks {
+        if a.is_finished() {
+            assert!(!a.await.unwrap());
+        } else {
+            a.abort();
+        }
+    }
+    until("the questions stayed open", || s.page_questions.load(Ordering::SeqCst) == 0 && s.relay_asks.lock().unwrap().is_empty()).await;
+    s.relay_hosts.lock().unwrap().extend((0..MAX_ASKED_HOSTS).map(|i| (format!("a{i}.example.test"), false)));
+    assert!(!m.ask_host(&s, "one-more.example.test", 443).await);
+    assert_eq!(asked.hosts.load(Ordering::SeqCst), MAX_PAGE_QUESTIONS);
+    m.end_all("test finished").await;
 }

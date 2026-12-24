@@ -10,7 +10,7 @@
 //!
 //! Custom kinds go as `Event::Unknown` (the writer redacts every string in them), as the RDP tools' do. A URL is
 //! always recorded as origin and path ([`partnerit_web::origin_and_path`]): the query and the fragment carry tokens.
-//! Every record carries the acting conversation (when an agent acted), the session key `web-<uid>` and the session's
+//! A text of the page is cut when it is long. Every record carries the acting conversation (when an agent acted), the session key `web-<uid>` and the session's
 //! name in `data.session`.
 //!
 //! | kind | when | data |
@@ -41,10 +41,43 @@
 //! kind (`paused`, `locked`, `held_by_other_conversation`, `person_session_open`, `session_ended`, `element_changed`, ...),
 //! the same word as the `error` field of the tool's result (`partnerit_desktop_tools::tool::done`).
 
-
+use partnerit_audit::{Context, Writer};
 use partnerit_desktop_tools::Transport;
+use serde_json::Value;
 
-pub use partnerit_desktop_tools::ctx::{event, record, record_with};
+pub use partnerit_desktop_tools::ctx::event;
+
+/// The longest text in a record of a web session, in characters. Names, options, addresses and realms are the page's, and
+/// the audit log writes no record above its limit (1 MiB): one cut record is worth more than none.
+const MAX_RECORDED_TEXT: usize = 4000;
+
+/// Writes one custom record for a session ([`partnerit_desktop_tools::ctx::record`]) with its texts cut at
+/// [`MAX_RECORDED_TEXT`].
+pub fn record(audit: &Writer, ctx: &WebCtx, kind: &str, data: Value) {
+    partnerit_desktop_tools::ctx::record(audit, ctx, kind, cut_texts(data))
+}
+
+/// [`record`] with the context to write.
+pub fn record_with(audit: &Writer, context: &Context, session: &str, kind: &str, data: Value) {
+    partnerit_desktop_tools::ctx::record_with(audit, context, session, kind, cut_texts(data))
+}
+
+/// A text of a page for a record: at most `max` characters, with how many are missing.
+pub(crate) fn cut_text(text: String, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((i, _)) => format!("{}… ({} characters more)", &text[..i], text[i..].chars().count()),
+        None => text,
+    }
+}
+
+fn cut_texts(v: Value) -> Value {
+    match v {
+        Value::String(t) => Value::String(cut_text(t, MAX_RECORDED_TEXT)),
+        Value::Array(a) => Value::Array(a.into_iter().map(cut_texts).collect()),
+        Value::Object(m) => Value::Object(m.into_iter().map(|(k, v)| (k, cut_texts(v))).collect()),
+        other => other,
+    }
+}
 
 /// What audit records and incidents of one web session need.
 pub type WebCtx = partnerit_desktop_tools::DesktopCtx;

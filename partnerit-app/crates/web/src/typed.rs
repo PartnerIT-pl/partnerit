@@ -128,6 +128,11 @@ pub(crate) struct Person {
 /// The most addresses and typed values remembered. Past the first limit every page counts as visited.
 const MAX_VISITED: usize = 2000;
 const MAX_TYPED: usize = 20_000;
+/// The withheld fields whose place in the accessibility tree is read for one element's name, and how many of the answers
+/// (each has the way up to the document and what is under the field) are held at once. With more fields a name made of
+/// content is withheld.
+const MAX_NAMED: usize = 1000;
+const NAMED_AT_ONCE: usize = 8;
 /// The calls to the browser in flight at once when many elements are read.
 const AT_ONCE: usize = 64;
 /// When a page that opened while the person has control is read, after its load: again later, for a page that fills its form
@@ -174,6 +179,11 @@ impl Person {
         if !id.is_empty() && self.typed.len() < MAX_TYPED {
             self.typed.insert(id.to_owned());
         }
+    }
+
+    /// Whether a field with content was typed by the person before. Past the limit every one that can be recognised counts.
+    fn typed_before(&self, id: &str) -> bool {
+        !id.is_empty() && (self.typed.len() >= MAX_TYPED || self.typed.contains(id))
     }
 }
 
@@ -437,7 +447,7 @@ impl WebSession {
             let typed = match &s {
                 FieldHash::Unreadable => true,
                 FieldHash::Read { hash, empty, id, restored, .. } => {
-                    ended.as_ref().is_some_and(|c| c.edited(&k, hash, *empty)) || *restored || st.person.typed.contains(id)
+                    ended.as_ref().is_some_and(|c| c.edited(&k, hash, *empty)) || *restored || (!*empty && st.person.typed_before(id))
                 }
             };
             if !typed {
@@ -662,17 +672,25 @@ impl WebSession {
             let filled = nodes.iter().filter(|k| st.filled.contains(k)).map(|k| k.2).collect();
             (nodes.into_iter().map(|k| k.2).collect(), filled, st.secret_values.values().copied().max().unwrap_or(0))
         };
-        let nodes = all(keys.into_iter().map(|b| {
-            let p = json!({"backendNodeId": b, "fetchRelatives": true});
-            async move { (b, self.inner.conn.call("Accessibility.getPartialAXTree", p, Some(&rt.session)).await) }
-        }))
-        .await;
+        if keys.len() > MAX_NAMED {
+            return Ok(WITHHELD.into());
+        }
         let mut w = Withheld::new(longest, filled);
-        for (b, r) in nodes {
-            match r {
-                Ok(ax) => w.add_partial(b, &ax),
-                Err(e) if is_gone(&e) => {}
-                Err(e) => return Err(e),
+        for part in keys.chunks(NAMED_AT_ONCE) {
+            let nodes = all(part.iter().map(|b| {
+                let p = json!({"backendNodeId": b, "fetchRelatives": true});
+                async move { (*b, self.inner.conn.call("Accessibility.getPartialAXTree", p, Some(&rt.session)).await) }
+            }))
+            .await;
+            for (b, r) in nodes {
+                match r {
+                    Ok(ax) => w.add_partial(b, &ax),
+                    Err(e) if is_gone(&e) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            if w.full() {
+                break;
             }
         }
         Ok(w.name(n))
@@ -975,5 +993,14 @@ mod tests {
         assert!(p.was_at("http://a.test/x#g") && !p.was_at("http://a.test/y"));
         (0..MAX_VISITED * 2).for_each(|i| p.at(&format!("http://a.test/{i}")));
         assert!(p.visited.len() == MAX_VISITED && p.was_at("http://b.test/"));
+    }
+
+    #[test]
+    fn fields_past_the_limit_count_as_typed() {
+        let mut p = Person::default();
+        p.remember("a");
+        assert!(p.typed_before("a") && !p.typed_before("b") && !p.typed_before(""));
+        (0..MAX_TYPED * 2).for_each(|i| p.remember(&i.to_string()));
+        assert!(p.typed.len() == MAX_TYPED && p.typed_before("b") && !p.typed_before(""));
     }
 }

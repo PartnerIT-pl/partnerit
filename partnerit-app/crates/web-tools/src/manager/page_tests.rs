@@ -562,3 +562,31 @@ fn the_lines_of_many_elements_are_bounded_and_not_forgotten() {
     assert!(lines.of("e4900").described().contains("not known") && lines.len() <= 1024);
 }
 
+
+const MANY_FIELDS: Pages = &[("/", "<!doctype html><title>Many</title><button id=b>Refresh</button><div id=d></div><script>d.innerHTML='<input type=password value=x>'.repeat(1200)</script>")];
+
+/// The name of an element on a page with more withheld fields than are looked at is withheld, and the action is judged by
+/// the whole of it as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_name_beside_very_many_withheld_fields_is_withheld() {
+    let Some(fx) = fx(MANY_FIELDS, "/").await else { return };
+    let r = fx.reference("button \"Refresh\"").await;
+    let e = fx.s.web.describe(&r).await.unwrap();
+    assert_eq!((e.name.as_str(), e.judged_name()), ("[withheld]", "Refresh"));
+    fx.m.click(&fx.who, None, &r, None).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+    fx.m.end_all("test finished").await;
+}
+
+const LONG_NAME: Pages = &[("/", "<!doctype html><title>Long</title><button id=b>Refresh</button><script>b.setAttribute('aria-label','Refresh '+'\\u0001\"'.repeat(600000))</script>")];
+
+/// A click on an element with a name longer than the audit log takes is in the log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_click_on_a_very_long_name_is_recorded() {
+    let Some(fx) = fx(LONG_NAME, "/").await else { return };
+    let r = fx.reference("button \"Refresh").await;
+    fx.m.click(&fx.who, None, &r, None).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+    let rec = fx.audit().into_iter().rfind(|r| r["kind"] == "web_click").expect("the click is not in the log");
+    let name = rec["data"]["name"].as_str().unwrap();
+    assert!(name.starts_with("Refresh") && name.ends_with("characters more)") && name.chars().count() < 4100, "{}", name.len());
+    fx.m.end_all("test finished").await;
+}

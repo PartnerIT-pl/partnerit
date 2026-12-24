@@ -1189,7 +1189,8 @@ core in Settings) runs a core's browser on your own computer while the core stay
 every connection the page makes, so the page reaches only what the core reaches. Sites approved in the session pass
 (with the rest of the same registrable domain), as long as the name does not move from the internet to a private
 address, or from anywhere to the core's own computer; a host whose resolved address is loopback, private, link-local or
-carrier-grade NAT is refused; every other host waits for your answer. Before the core gets the browser, the window
+carrier-grade NAT is refused; every other host waits for your answer. A page can have 20 questions open at once, a session can
+ask about 100 hosts, and what goes beyond that is refused. Before the core gets the browser, the window
 checks that it really sends its traffic through the core (a managed browser policy can override the switches PartnerIT
 starts it with) and allows no WebRTC over UDP; otherwise the local browser does not start. Its profile lies in a fresh
 directory only you can read. When the window's link breaks, the session's

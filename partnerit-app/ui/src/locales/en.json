@@ -2779,7 +2779,8 @@
         "refused_by_user": "you refused this host earlier in the session",
         "other": "the host is not one of the sites allowed in the session",
         "address_changed": "the approved host's name now leads to a private address or to the core's own computer",
-        "too_many_connections": "this session already has as many connections as the core opens at once"
+        "too_many_connections": "this session already has as many connections as the core opens at once",
+        "too_many_questions": "the page asks about more hosts than you can be asked about"
       }
     },
     "way": {
