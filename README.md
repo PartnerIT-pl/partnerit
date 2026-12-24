@@ -49,7 +49,7 @@ them current. An upgrade of `partnerit-core` restarts the running cores of the m
 stopping a core that a window started), which ends their terminals and agents; the next link starts the new version. The
 restart comes a few seconds after the package manager has ended, so you can run the upgrade in a PartnerIT terminal; it
 waits for at most two hours, and a line in the package manager's output names the cores. A window that is open
-meanwhile links the core again by itself, on this computer and, from the version after v0.2.11 of the core on, on another
+meanwhile links the core again by itself, on this computer and, with a core of v0.3.0 or newer, on another
 one; a core that somebody stopped stays stopped until "Try again".
 
 **Updates from the window.** A released window asks GitHub once per start for the newest release of this repository
@@ -177,7 +177,8 @@ a new file does not overwrite it.
 The server's port is published on `127.0.0.1` only, so it is reachable from the machine itself (a reverse proxy on the
 host, or a browser there). To reach it from other machines, set `PARTNERIT_BIND=0.0.0.0` (or the address of one network
 interface) in the compose file or in a `.env` file next to it, and `PARTNERIT_PORT` to change the port number; a reverse
-proxy in another container of the same compose network reaches the server as `server:3000` and needs neither.
+proxy in another container of the same compose network reaches the server as `server:3000` and needs neither. Windows and
+cores on other machines accept only an `https://` address, so put a reverse proxy with TLS in front of the server for them.
 
 `AUTH_SECRET` must be at least 32 random characters and stay stable: it encrypts the signing keys. Behind a reverse
 proxy set `TRUST_PROXY=true` and make the proxy overwrite `X-Forwarded-For` with the client address, or the rate
@@ -471,8 +472,8 @@ like the core and its terminals. A launch without working guards is visible in t
 | Audit view | what the agents and PartnerIT did on this workstation, with the integrity of the log | works on Linux; the log is a local file and has no export |
 | Sessions panel | who has control of each session (you, an agent by its name, or nobody yet), the last command, background jobs, taking control (the agents wait) and giving it back; what waits for you stands first, with the agent that asks and what it needs, and a button beside the menu in the top bar counts it; the menu counts all sessions when nothing waits. The address stands beside a session's name when it does not plainly belong to it or two sessions have the same name; a display is listed only while a program runs on it; an agent's **Show** goes to its terminal. Closing the tab of an agent whose graphical programs still run asks first whether to leave them running; when the agent ended by itself, the same question waits here, and programs you keep are yours, with **Show** and **Close the programs** | works; lists SSH, RDP, VNC and web sessions |
 | `tmux_rdp_*` | RDP built into PartnerIT: screenshots with a grid, mouse and keyboard, PowerShell with text results | works: sign-in with a local or a domain account through NLA (CredSSP with NTLM) when the server offers it; a server without NLA, such as xrdp, gets the password over TLS after you trust its certificate; Kerberos is not supported |
-| `tmux_vnc_*` | VNC, directly or, on a Linux core, through an SSH tunnel (a Windows core has no SSH layer and refuses `via`) | works with servers that offer VNC authentication, Apple Remote Desktop authentication or none; VeNCrypt and TLS servers are not supported |
-| `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core; a panel reachable only through an SSH host is opened through an SSH tunnel the core opens (`via`), a panel reachable only inside a Kubernetes cluster through a `kubectl port-forward` the core runs (`kubernetes`), a panel on a private AWS host through a Session Manager port forward the core runs (`aws_ssm`), a panel on a private Google Cloud instance through an IAP TCP forward the core runs (`gcp_iap`), and a panel on a private Azure VM through an Azure Bastion tunnel the core runs (`azure_bastion`), all keeping its real address | works with Chrome, Chromium or Edge on a Linux core and Chrome or Edge on a Windows core; the local-browser mode starts the browser on your own computer (Linux or Windows; the window finds Chromium, Chrome or Edge on Linux and Chrome or Edge on Windows); `via` needs the core's SSH layer, which a Windows core does not run, so a Windows core refuses it; `kubernetes` needs `kubectl`, `aws_ssm` needs `aws` with the Session Manager plugin, `gcp_iap` needs `gcloud` and `azure_bastion` needs `az` with its bastion extension on the core (`kubernetes` on Linux or Windows; the other three end their CLI with a termination signal only on a Linux core: on a Windows core closing the session ends only the CLI's own process, so the tunnel's helper processes, and for `aws_ssm` the Session Manager session, can remain); you choose any of these ways for your own panel in the Connect dialogs (“How the panel is reached”), and your session's card, row and tab show the tunnel |
+| `tmux_vnc_*` | VNC, directly or, on a Linux core, through an SSH tunnel (a Windows core opens no SSH tunnels and refuses `via`) | works with servers that offer VNC authentication, Apple Remote Desktop authentication or none; VeNCrypt and TLS servers are not supported |
+| `tmux_web_*` | a browser for a system's web panels, driven by the agents with the same guards; optionally running on your own computer with every connection going through the core; a panel reachable only through an SSH host is opened through an SSH tunnel the core opens (`via`), a panel reachable only inside a Kubernetes cluster through a `kubectl port-forward` the core runs (`kubernetes`), a panel on a private AWS host through a Session Manager port forward the core runs (`aws_ssm`), a panel on a private Google Cloud instance through an IAP TCP forward the core runs (`gcp_iap`), and a panel on a private Azure VM through an Azure Bastion tunnel the core runs (`azure_bastion`), all keeping its real address | works with Chrome, Chromium or Edge on a Linux core and Chrome or Edge on a Windows core; the local-browser mode starts the browser on your own computer (Linux or Windows; the window finds Chromium, Chrome or Edge on Linux and Chrome or Edge on Windows); a Windows core opens no SSH tunnels and refuses `via`; `kubernetes` needs `kubectl`, `aws_ssm` needs `aws` with the Session Manager plugin, `gcp_iap` needs `gcloud` and `azure_bastion` needs `az` with its bastion extension on the core (all four on Linux or Windows; closing the session ends the CLI and everything it started. On a Windows core `aws` and its plugin are ended at once, so the Session Manager session stays open on AWS's side until its idle timeout); you choose any of these ways for your own panel in the Connect dialogs (“How the panel is reached”), and your session's card, row and tab show the tunnel |
 | `tmux_display_*`, display sessions | programs with a graphical interface on a core, in a desktop the core owns (Xvnc on Linux, the account's session on Windows), which agents and you can see and operate | works on Linux (Xvnc) and on Windows (the account's session, for agents only when no PartnerIT window runs in it: they could click its approvals); the programs open in separate windows |
 | Files and clipboard | files to a web page's file chooser and kept downloads back (downloads that wait for your answer may take 256 MiB together in a session; more are cancelled); clipboard text of RDP, VNC and display sessions both ways, checked for secrets | works for web sessions and for RDP, VNC and display sessions |
 | Several cores | the local core and remote cores reached over SSH, WSS or RDP, linked at once; every tab, question and hold stays with its core | works: the local core and remote cores are linked at once, with their own tabs, questions and holds |
@@ -676,7 +677,9 @@ logs in once at the core itself when:
   names it, the list of cores marks it, and both offer **Log out there too**;
 - it names another device than at its last login, for example because it was installed again;
 - it was never logged in, and only the core that would sign it in could say who you are: the window has no core on this
-  computer that you are logged in to, and no second core of yours.
+  computer that you are logged in to, and no second core of yours;
+- it was never logged in and runs v0.2.11 or older, which cannot check whose login another core hands it: update it, or log
+  in to it once.
 
 The window keeps which core has which device in `core-logins.json`, next to `cores.json`, without any token. Two entries
 of the list that lead to the same core count as one device: log in through the entry that had it first, or remove it. The
@@ -798,7 +801,7 @@ for any other file the agent is told to ask you to add it to `KUBECONFIG`. What 
 no link. When the core cannot tell whether a cluster is the recorded one (rebuilt, restored, a reused address), the agent is
 refused and told to ask you.
 
-**Clusters and accounts in the Systems view.** A cluster or an AWS account stands in the list like a host, with its own icon,
+**Clusters and accounts in the Systems view.** A cluster or a cloud account (AWS, Azure, Google Cloud) stands in the list like a host, with its own icon,
 and on the page of every system it belongs to, with the part that belongs there, "Production", and the state of its login.
 "Link a cluster or an account…" at the end of the list offers the contexts and profiles of this core that are not linked
 yet, with a search by name or id, and names the files that could not be read; "Add a cluster or account…" on a system's page also offers what is linked already. The page of
@@ -807,10 +810,11 @@ a cluster or an account has:
 - the contexts or profiles that lead to it, with the state of each login at the last check. An expired login shows the
   command to copy; you run it in a terminal, PartnerIT never does. "Unlink" in a row's menu forgets the way and leaves its
   file alone;
-- its systems, each with its part: namespaces of a cluster; regions and tags of an account. "The whole cluster" is a choice
+- its systems, each with its part: namespaces of a cluster; regions and tags of an AWS account; resource groups and tags of a
+  subscription; regions and labels of a project. "The whole cluster" is a choice
   of its own, never an empty field;
 - the production question: PartnerIT suggests the mark from a name, and it has no effect until you confirm it;
-- "Check now" and "Collect now". These, and linking, are the only actions that contact a cluster or AWS, and each says so.
+- "Check now" and "Collect now". Of what you do here, only these and linking contact the cluster or the cloud, and each says so.
   After a collection the page lists what each collector found and every command that ran;
 - "Delete from PartnerIT…" in its menu, which says what goes, asks for the name, and does not touch the cluster or the account.
 
@@ -1043,7 +1047,7 @@ any address, and says that the desktop and every key cross the network readable;
 SSH tunnel instead (`via`), which the agents are told to prefer. VeNCrypt and TLS servers are not supported.
 On the core's own computer a port on which another person's account listens is refused before a password is asked for
 (on Linux and on a Windows core; on macOS the owner is not known and nothing is refused). On a Linux core `via`, signed
-in as that account, reaches it; a Windows core has no SSH layer and refuses `via` for VNC too.
+in as that account, reaches it; a Windows core opens no SSH tunnels and refuses `via` for VNC too.
 
 In the Sessions panel each desktop has **Show** (a tab where nothing you type is sent while the agents have
 control) and **Take control** (Ctrl+Shift+D; the agents pause and your mouse and keyboard go to the session; Ctrl+Alt+End
@@ -1090,7 +1094,7 @@ or a file, the approvals and the agents' results name the end as well, and a cer
 only for the same end. The tunnel shows under its session in the Sessions panel data, ends with the session, and ends the
 session when it drops; the audit log has its opening and closing (`ssh_forward_opened`, `ssh_forward_closed`) and the
 session's `web_opened` names it. The knowledge base records the way in with `via`. A panel you open yourself from a
-host's web access entry that has `via` goes through the tunnel the same way. The Connect dialogs offer it under “How the panel is reached”, and the session's card, its row and its tab show the tunnel; the local-browser mode routes the tunnelled connection the same way. The core's SSH layer, and so `via`, does not run on a Windows core: it refuses `via` there.
+host's web access entry that has `via` goes through the tunnel the same way. The Connect dialogs offer it under “How the panel is reached”, and the session's card, its row and its tab show the tunnel; the local-browser mode routes the tunnelled connection the same way. A Windows core opens no SSH tunnels and refuses `via`.
 
 **A panel inside a Kubernetes cluster** (what you would reach with `kubectl port-forward`): `tmux_web_open` takes
 `kubernetes`, a kubectl context of the core with the namespace, the service (or a pod) and its port, and the agents are
@@ -1410,7 +1414,7 @@ The status bar says the work mode beside Shortcuts: "Standalone", or "Server" wi
 window narrower than 1120 px the name is only in the tooltip). Its tooltip has the details, and pressing it opens Settings, whose first setting is the work mode.
 
 A terminal keeps its own keys: Tab, Escape, the function keys and every Ctrl or Alt combination go to the program in
-it. The window takes only Ctrl+Shift with a letter, Ctrl+Page Up or Page Down and Ctrl+F6.
+it. The window takes only Ctrl+Shift with a letter or `?`, Ctrl+Page Up or Page Down, Ctrl+F6 and Ctrl+Shift+F6.
 
 On Linux and macOS a new terminal starts your shell as a login shell, as an SSH login does, so your profile files build
 the environment (RVM, nvm, pyenv, conda) and no variable of the core's own `PATH` reaches it half-set. An agent's launch

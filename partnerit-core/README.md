@@ -19,8 +19,7 @@ partnerit-core config show [--on-demand]   # every effective setting and where i
 partnerit-core front     # the jumphost's WSS front listener (Linux; Windows has `front install|uninstall`, see --help)
 ```
 
-Platforms: Linux (all subcommands), Windows (all but `stdio`; see the status below) and macOS (expected to work, not
-verified). `partnerit-core --help` lists every subcommand and flag of the platform it runs on.
+Platforms: Linux (all subcommands) and Windows (all but `stdio`; see the status below). `partnerit-core --help` lists every subcommand and flag of the platform it runs on.
 
 ## Where the window finds the core
 
@@ -221,15 +220,15 @@ why.
 Status: `serve`, `start`, `stop`, `pair`, `windows` and `config show` work on Linux in the standalone mode and in the
 server mode; `stdio` carries a link over SSH (the window runs `ssh -T <account>@<jumphost> partnerit-core stdio`) and a
 window pairs on the local socket, over WSS, over its SSH login and, on Windows, over RDP; with `stdio --x11` the login's
-forwarded X11 display goes to the person's terminals of that link only. macOS is expected to work and is not verified;
-it has no `PR_SET_PDEATHSIG`, so there only the hangup ends a killed core's programs. On Windows `serve`, `start`,
-`stop`, `pair`, `windows` and `config show` work (tested on a Windows 11 virtual machine): the lock and the runtime
+forwarded X11 display goes to the person's terminals of that link only. macOS has no
+`PR_SET_PDEATHSIG`, so there only the hangup ends a killed core's programs. On Windows `serve`, `start`,
+`stop`, `pair`, `windows` and `config show` work: the lock and the runtime
 files under `%LOCALAPPDATA%\PartnerIT\core`, a named pipe with a random name that only the account can open, the
 start detached from the starter's console and job, `stop` through the core's stop event, and a job object that ends
 the core's programs with it. The Windows core serves the RDP link of its session and, with its WSS switch set, the
 connections its front listener hands it. There is no `stdio` (no SSH transport) on Windows. The Windows package carries
-only the core: it has no helper files (askpass and the agents' MCP and hook bridges are its modes and subcommands); the
-pinned `bd` is Unix-only and has no Windows build yet.
+the core and the pinned `bd` (`sidecars\bin\x86_64-pc-windows-msvc\bd.exe`) and no other helper files: askpass and the
+agents' MCP and hook bridges are modes and subcommands of the core.
 
 The terminal protocol of [PROTOCOL.md](PROTOCOL.md) is served inside the program, over an in-memory stream, for the
 services; there is no separate pseudo-terminal process. Windows runs on ConPTY (`partnerit-app/crates/pty/src/pty/windows.rs`);
