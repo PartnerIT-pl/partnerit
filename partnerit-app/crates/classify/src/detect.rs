@@ -618,7 +618,7 @@ impl Ctx<'_> {
         for _ in 0..MAX_DEPTH {
             strip_assignments(words);
             let Some(value) = words.first().filter(|w| !w.q).and_then(|w| scope.get(simple_variable(&w.w)?)).cloned() else { return };
-            let parts: Vec<Word> = value.split([' ', '\t', '\n']).filter(|p| !p.is_empty()).map(Word::plain).collect();
+            let parts: Vec<Word> = fields(&value).iter().map(|p| Word::plain(p)).collect();
             if !self.work(value.len()) || parts.first().is_some_and(|w| assignment(w).is_none()) {
                 return;
             }
@@ -882,7 +882,7 @@ impl Ctx<'_> {
                 match scope.get(name) {
                     Some(value) => {
                         // Word splitting of the unquoted expansion.
-                        let parts: Vec<Word> = value.split([' ', '\t', '\n']).filter(|p| !p.is_empty()).map(Word::plain).collect();
+                        let parts: Vec<Word> = fields(&value).iter().map(|p| Word::plain(p)).collect();
                         words.splice(0..1, parts);
                         continue;
                     }

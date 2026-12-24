@@ -64,8 +64,8 @@ fn assignments_that_hold() {
 fn substitutions_stay_one_word() {
     check(
         posix,
-        &["A=1; A=2 $(which git) push --force", "A=1; A=2 `which git` reset --hard", "A=/usr/bin; A=2 $A$(echo /git) reset --hard", "X=git; X=echo $X reset --hard"],
-        &["A=1; A=2 $(which git) push", "A=1; A=2 echo $(date +%F) reset --hard"],
+        &["A=1; A=2 $(which git) push --force", "A=1; A=2 `which git` reset --hard", "A=/usr/bin; A=2 $A$(echo /git) reset --hard", "X=git; X=echo $X reset --hard", "G=$(which git); $G push --force", "G=`command -v git`; $G reset --hard"],
+        &["A=1; A=2 $(which git) push", "A=1; A=2 echo $(date +%F) reset --hard", "G=$(which git); $G status"],
     );
 }
 
