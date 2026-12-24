@@ -759,6 +759,26 @@ async fn the_check_sees_the_line_that_enter_runs() {
     s.keys(&["Enter"], None).await.unwrap();
     settled().await;
 
+    // Neither is one with a second row that looks like the prompt.
+    s.keys(&["cho three #", "C-v"], None).await.unwrap();
+    s.keys(&["C-j", "$", "Space"], None).await.unwrap();
+    s.keys(&["Home"], None).await.unwrap();
+    s.keys(&["e"], None).await.unwrap();
+    s.keys(&["Enter"], None).await.unwrap();
+    assert!(seen("echo three #"), "{judged:?}", judged = judged.0);
+    settled().await;
+    s.keys(&["C-c"], None).await.unwrap();
+    settled().await;
+
+    // Text at the prompt that no call typed, as zsh brings a line back that was put aside.
+    s.keys(&["Enter"], None).await.unwrap();
+    settled().await;
+    s.attached().send_input(b"echo brought-back").unwrap();
+    assert!(wait_for(Duration::from_secs(5), || s.capture(3, None).unwrap().contains("brought-back").then_some(())).await.is_some());
+    s.keys(&["Enter"], None).await.unwrap();
+    assert!(seen("echo brought-back"), "{judged:?}", judged = judged.0);
+    settled().await;
+
     // Keys that a program without a line editor only echoes: the shell will read them later, so Enter is refused.
     s.send_raw("sleep 2", None).await.unwrap();
     s.keys(&["Up"], None).await.unwrap();
@@ -804,6 +824,19 @@ async fn a_shell_on_the_alternate_screen_is_judged_too() {
     s.keys(&["Home"], None).await.unwrap();
     s.keys(&["e", "Enter"], None).await.unwrap();
     assert!(judged.0.lock().unwrap().iter().any(|r| r == "echo three"), "{:?}", judged.0);
+
+    // The shell's prompt comes back after a program inside took a key that no shell saw.
+    s.keys(&["Enter"], None).await.unwrap();
+    s.send_raw("clear; read -rsn1; PS1='me@web:~$ '", None).await.unwrap();
+    s.keys(&["q"], None).await.unwrap();
+    assert!(wait_for(Duration::from_secs(5), || s.capture(3, None).unwrap().contains("me@web").then_some(())).await.is_some());
+    s.keys(&["cho four"], None).await.unwrap();
+    s.keys(&["Home"], None).await.unwrap();
+    let e = s.keys(&["Home", "e", "Enter"], None).await.unwrap_err();
+    assert!(matches!(e, TermError::LineUnknown { .. }), "{e}");
+    s.keys(&["e"], None).await.unwrap();
+    s.keys(&["Enter"], None).await.unwrap();
+    assert!(judged.0.lock().unwrap().iter().any(|r| r == "echo four"), "{:?}", judged.0);
     drop(s);
     fx.finish().await;
 }

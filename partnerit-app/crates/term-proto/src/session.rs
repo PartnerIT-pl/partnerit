@@ -256,6 +256,8 @@ struct InputGate {
     line: TypedLine,
     /// The prompt that stood on the cursor's line before the first text of `line` was typed.
     prompt: Option<String>,
+    /// The last prompt at which `line` was empty: a line that a shell brings back by itself stands right of it.
+    last_prompt: Option<String>,
     /// Set while `line` is unknown.
     edit: Option<LineEdit>,
     /// When `keys` or `send-raw` last typed.
@@ -982,12 +984,12 @@ impl TermSession {
 
     /// What [`TermSession::keys`] would type now, as the terminal receives it: for checks before the call.
     pub fn typed_keys<S: AsRef<str>>(&self, names: &[S]) -> TypedInput {
-        self.reading(&self.input(), |m| Input::keys(names, m.application_cursor())).0
+        self.reading(&self.line_gate(), |m| Input::keys(names, m.application_cursor())).0
     }
 
     /// What [`TermSession::send_raw`] would type now; see [`TermSession::typed_keys`].
     pub fn typed_raw(&self, text: &str) -> TypedInput {
-        self.reading(&self.input(), |_| Input::raw(text)).0
+        self.reading(&self.line_gate(), |_| Input::raw(text)).0
     }
 
     /// The person typed into the terminal, which this session does not see: the line there may hold their text, so the
@@ -997,6 +999,34 @@ impl TermSession {
         gate.line.unknown = true;
         gate.prompt = None;
         gate.edit = Some(self.with_model(|m| LineEdit { before: Snapshot::of(m), shown: true, generation: m.generation(), line: m.line_now(), echoes: Vec::new() }));
+    }
+
+    /// The input gate, with what the screen says now about the line before the next input.
+    fn line_gate(&self) -> std::sync::MutexGuard<'_, InputGate> {
+        let mut gate = self.input();
+        self.with_model(|m| {
+            let shown = self.prompt_shown(m);
+            let (before, after) = m.cursor_line();
+            if gate.line.is_empty() {
+                // zsh brings a line back that `push-line` put aside: nobody typed it at this prompt.
+                let brought_back = shown.is_none() && !m.alternate_screen() && gate.last_prompt.as_ref().is_some_and(|p| !p.is_empty() && before.strip_prefix(p.as_str()).is_some_and(|rest| !(rest.to_string() + &after).trim().is_empty()));
+                if brought_back {
+                    gate.line.unknown = true;
+                    gate.edit = Some(LineEdit { before: Snapshot::of(m), shown: true, generation: m.generation(), line: m.line_now(), echoes: Vec::new() });
+                }
+                gate.prompt = shown;
+                if gate.prompt.is_some() {
+                    gate.last_prompt = gate.prompt.clone();
+                }
+            } else if m.alternate_screen() {
+                // A program inside took what was typed (`q`), and its shell shows a prompt again. A sign alone may be text.
+                let of_a_shell = |p: &String| p.trim().chars().count() > 1 && !gate.prompt.as_ref().is_some_and(|old| p.starts_with(old.as_str()));
+                if let Some(p) = shown.filter(of_a_shell) {
+                    gate.prompt = Some(p);
+                }
+            }
+        });
+        gate
     }
 
     fn reading(&self, gate: &InputGate, input: impl FnOnce(&ScreenModel) -> Input) -> (TypedInput, TypedLine, Vec<String>, Snapshot) {
@@ -1032,7 +1062,8 @@ impl TermSession {
             return OnScreen::NotShown;
         }
         // The same prompt as before the typing began. A line only shaped like a prompt (`rm -rf x #`) is judged as text.
-        if prompt.is_some() && prompt == gate.prompt {
+        // The cursor stands right of it, and no row above belongs to the same line.
+        if prompt.as_ref().is_some_and(|p| Some(p) == gate.prompt.as_ref() && before.trim_end().ends_with(p.trim_end())) && !gate.line.several_rows {
             return OnScreen::Empty;
         }
         let from = e.line.min(m.line_now());
@@ -1047,12 +1078,9 @@ impl TermSession {
     /// Checks and types one input of `keys` or `send-raw`, in one step: what the pre-send check judges is what the
     /// terminal receives, after whatever another call typed before it. Returns the screen before the input.
     fn type_input(&self, kind: SendKind, input: impl FnOnce(&ScreenModel) -> Input) -> Result<Snapshot, TermError> {
-        let mut gate = self.input();
+        let mut gate = self.line_gate();
         self.refuse_held(&gate)?;
         self.refuse_turn_over(&gate)?;
-        if gate.line.is_empty() {
-            gate.prompt = self.with_model(|m| self.prompt_shown(m));
-        }
         let (typed, left, echoes, before) = self.reading(&gate, input);
         self.refuse_unknown(&typed)?;
         self.check_request(&SendRequest { kind, text: typed.shown(), typed: Some(&typed), force: false })?;

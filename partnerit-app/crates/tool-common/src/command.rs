@@ -205,12 +205,20 @@ pub fn refused<C: CommandCtx + ?Sized>(ctx: &C, sink: &SinkSlot, call: Sent<'_>,
     sink.record(d);
 }
 
-/// Whether a question (a terminal's last line, a web page's dialog) asks for a password, a passphrase or a one-time code.
-pub fn asks_for_password(question: &str) -> bool {
-    static ASKS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(password|passwort|has[łl][oa]|passphrase|passcode|\bpin\b|verification code|one-?time|\botp\b|2fa|\btoken\b)[^$#%>]*[:?]\s*$").expect("password prompts")
-    });
-    ASKS.is_match(question)
+const PASSWORD_WORDS: &str = r"(password|passwort|has[łl][oa]|passphrase|passcode|\bpin\b|verification code|one-?time|\botp\b|2fa|\btoken\b)";
+
+/// Whether the last line of a terminal asks for a password, a passphrase or a one-time code. A shell's prompt with such a word in
+/// its path does not.
+pub fn asks_for_password(line: &str) -> bool {
+    static ASKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(?i){PASSWORD_WORDS}[^$#%>]*[:?]\s*$|^[^$#%>]*{PASSWORD_WORDS}\s*>?\s*$")).expect("password prompts"));
+    ASKS.is_match(line)
+}
+
+/// Whether the question of a web page's script dialog names one of them, wherever it stands: a dialog has no form of its own for
+/// it.
+pub fn names_a_password(question: &str) -> bool {
+    static NAMES: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("(?i){PASSWORD_WORDS}")).expect("password words"));
+    NAMES.is_match(question)
 }
 
 #[cfg(test)]
@@ -294,11 +302,12 @@ mod tests {
 
     #[test]
     fn password_prompts_are_recognised() {
-        for l in ["[sudo] password for fake: ", "Password:", "Enter passphrase for key '/h/k': ", "Hasło: ", "Verification code: ", "? Paste your authentication token:"] {
+        for l in ["[sudo] password for fake: ", "Password:", "Enter passphrase for key '/h/k': ", "Hasło: ", "Verification code: ", "? Paste your authentication token:", "Enter password", "token> "] {
             assert!(asks_for_password(l), "{l}");
         }
-        for l in ["fake@web01:~/password$ ", "fake@web01:/srv/token# ", "Continue? [y/N] ", "passwords changed", ""] {
+        for l in ["fake@web01:~/password$ ", "fake@web01:/srv/token# ", "Continue? [y/N] ", "passwords changed", "me@web:~$ vault login token", ""] {
             assert!(!asks_for_password(l), "{l}");
         }
+        assert!(names_a_password("Your password for #1 (100%)") && !names_a_password("Name of the new folder?"));
     }
 }
