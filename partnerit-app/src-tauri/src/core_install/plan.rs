@@ -834,7 +834,7 @@ fn windows(version: &str, inputs: &Inputs, facts: Option<&WindowsFacts>) -> Step
         if install.system_wide() {
             b.push("check_elevation", Place::RemoteWindows, None, windows_check_elevation());
         }
-        b.push("install_file", Place::RemoteWindows, None, windows_install(&file, &sha, dir, version));
+        b.push("install_file", Place::RemoteWindows, None, windows_install(&file, &sha, install.system_wide(), version));
     }
     b.push("verify", Place::RemoteWindows, None, windows_verify(dir));
     Steps { route, routes, steps: b.steps, file: Some(file), instructions: None, install: Some(install), installs, question: None }
@@ -860,8 +860,8 @@ pub const UAC_DEADLINE_SECS: u64 = 270;
 ///
 /// The elevated script travels as `-EncodedCommand` in the elevated process's command line, so nothing the account
 /// can write (its temporary folder, the connection's drive) is run elevated. It reads the `.zip` from the connection's
-/// drive (`\\tsclient\ai`, which ends with the window's connection), copies it into its own temporary folder and checks
-/// its SHA-256 there, so a file changed on the drive is not installed; after [`UAC_DEADLINE_SECS`] it ends at once.
+/// drive (`\\tsclient\ai`, which ends with the window's connection), copies it into a folder only administrators can
+/// change ([`windows_install`]) and checks its SHA-256 there, so a file changed on the drive is not installed; after [`UAC_DEADLINE_SECS`] it ends at once.
 /// Its output goes to [`UAC_RESULT`] on the drive, and the worker prints it and its own verdict: `uac_declined` (No, or
 /// the prompt closed: Windows error 1223), `uac_unavailable` (Windows did not start it for another reason),
 /// `uac_expired`.
@@ -877,7 +877,7 @@ fn windows_uac_install(file: &ReleaseFile, sha_upper: &str, version: &str) -> Ve
         "if ([DateTime]::UtcNow.Ticks -gt __PIT_DEADLINE__) { exit 3 }".to_string(),
         "$__pitOut = @(& {".to_string(),
     ];
-    v.extend(windows_install(file, sha_upper, WINDOWS_SYSTEM_DIR, version).into_iter().map(|l| format!("  {l}")));
+    v.extend(windows_install(file, sha_upper, true, version).into_iter().map(|l| format!("  {l}")));
     v.extend([
         "})".to_string(),
         format!("$__pitOut | Set-Content -LiteralPath {result} -Encoding utf8"),
@@ -923,6 +923,22 @@ pub const WINDOWS_SYSTEM_DIR: &str = "(Join-Path $env:ProgramFiles 'PartnerIT')"
 /// The PowerShell expression of the session's group SIDs (`whoami /groups`, read by position: its column names and
 /// texts are in the system's language, the SIDs are not).
 const WINDOWS_SIDS: &str = "@(whoami /groups /fo csv /nh | ConvertFrom-Csv -Header n,t,s,a | ForEach-Object { $_.s })";
+
+/// The first lines of what runs with administrator rights: PowerShell's own modules only, and `%ProgramFiles%` as
+/// Windows has it. The elevated process of a UAC prompt gets the account's own variables, `PSModulePath` among them. No
+/// command stands before the first line: PowerShell would look for its module.
+pub const WINDOWS_ELEVATED_ENV: [&str; 2] = ["$env:PSModulePath = \"$PSHOME\\Modules\"", "$env:ProgramFiles = [Environment]::GetFolderPath('ProgramFiles')"];
+
+/// The lines that make the folder `var` that only administrators and the system can enter or change: in
+/// `%ProgramFiles%`, where no other account can make or rename one, with its own access list and nothing inherited. What
+/// is copied into it gets the same list.
+pub fn windows_admin_folder(var: &str, prefix: &str) -> [String; 3] {
+    [
+        "$__pitAcl = New-Object System.Security.AccessControl.DirectorySecurity; $__pitAcl.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)')".into(),
+        format!("{var} = $env:ProgramFiles + '\\{prefix}-' + [guid]::NewGuid()"),
+        format!("[void][IO.Directory]::CreateDirectory({var}, $__pitAcl)"),
+    ]
+}
 
 /// The job that stops a system-wide installation unless the session is elevated (high or system integrity).
 fn windows_check_elevation() -> Vec<String> {
@@ -1029,18 +1045,29 @@ fn ps_word(s: &str) -> String {
     ps_quote(s).unwrap_or_else(|_| "$(throw 'a word of this job cannot be quoted')".into())
 }
 
-/// The PowerShell lines that install the `.zip` from the connection's drive: copied to a temporary folder, checked,
+/// The PowerShell lines that install the `.zip` from the connection's drive: copied to a temporary folder (`system`, for
+/// the whole computer: a folder only administrators can change, so that what was checked is what is installed), checked,
 /// a running core stopped, extracted into `dir` (one of the installation's folders, `packaging/windows/installer.nsi`),
 /// the version recorded there (`version`: every binary up to v0.2.2 reports `0.1.0`, and nothing else on Windows says
 /// which release a `.zip` was), the temporary folder removed. The last line says how it went, marked.
-fn windows_install(file: &ReleaseFile, sha_upper: &str, dir: &str, version: &str) -> Vec<String> {
+fn windows_install(file: &ReleaseFile, sha_upper: &str, system: bool, version: &str) -> Vec<String> {
     let name = ps_word(&file.name);
     let folder = ps_word(&format!("{}\\*", file.zip_folder()));
-    vec![
-        format!("$__pitDir = {dir}"),
-        "$__pitTmp = Join-Path $env:TEMP ('partnerit-install-' + [guid]::NewGuid())".into(),
-        "try {".into(),
-        "  New-Item -ItemType Directory -Path $__pitTmp -ErrorAction Stop | Out-Null".into(),
+    let dir = if system { WINDOWS_SYSTEM_DIR } else { WINDOWS_USER_DIR };
+    let mut v: Vec<String> = Vec::new();
+    if system {
+        v.extend(WINDOWS_ELEVATED_ENV.map(String::from));
+        v.push("try {".into());
+        v.extend(windows_admin_folder("$__pitTmp", "partnerit-install").map(|l| format!("  {l}")));
+    } else {
+        v.extend([
+            "$__pitTmp = Join-Path $env:TEMP ('partnerit-install-' + [guid]::NewGuid())".to_string(),
+            "try {".into(),
+            "  New-Item -ItemType Directory -Path $__pitTmp -ErrorAction Stop | Out-Null".into(),
+        ]);
+    }
+    v.extend([
+        format!("  $__pitDir = {dir}"),
         format!("  Copy-Item -LiteralPath (Join-Path '\\\\tsclient\\ai' {name}) -Destination $__pitTmp -ErrorAction Stop"),
         format!("  $__pitZip = Join-Path $__pitTmp {name}"),
         format!("  if ((Get-FileHash -Algorithm SHA256 -LiteralPath $__pitZip).Hash -ne {}) {{ throw 'the SHA-256 of the file does not match' }}", ps_word(sha_upper)),
@@ -1052,7 +1079,8 @@ fn windows_install(file: &ReleaseFile, sha_upper: &str, dir: &str, version: &str
         format!("  Set-Content -LiteralPath (Join-Path $__pitDir 'version') -Value {} -Encoding ascii -ErrorAction Stop", ps_word(version)),
         "  'partnerit-install: ok'".into(),
         "} catch { 'partnerit-install: failed ' + $_.Exception.Message } finally { Remove-Item -LiteralPath $__pitTmp -Recurse -Force -ErrorAction SilentlyContinue }".into(),
-    ]
+    ]);
+    v
 }
 
 #[cfg(test)]
@@ -1405,6 +1433,8 @@ mod tests {
         assert_eq!(kinds(&login), ["download", "check_elevation", "install_file", "verify"]);
         let c = all(&login);
         assert!(c.contains("$__pitDir = (Join-Path $env:ProgramFiles 'PartnerIT')"), "{c}");
+        assert!(!c.contains("$env:TEMP") && c.contains("$env:PSModulePath = \"$PSHOME\\Modules\""), "an administrator's logon works in the administrators' folder too: {c}");
+        assert!(all(&plan(Target::Windows(Some(&with_user_core)), "0.2.2", &Inputs::default())).contains("$__pitTmp = Join-Path $env:TEMP"), "the account's own installation in its own folder");
         assert!(c.contains("'S-1-16-12288'") && c.contains("whoami /groups /fo csv /nh"), "elevation is read from the SIDs");
         let elevated = WindowsFacts { admin: true, elevated: true, cores: vec![core("system")], ..WindowsFacts::default() };
         let p = plan(Target::Windows(Some(&elevated)), "0.2.2", &Inputs::default());
@@ -1447,6 +1477,13 @@ mod tests {
         assert!(e.starts_with("if ([DateTime]::UtcNow.Ticks -gt __PIT_DEADLINE__) { exit 3 }"), "the deadline comes first: {e}");
         assert!(e.contains("$__pitDir = (Join-Path $env:ProgramFiles 'PartnerIT')"), "for all users");
         assert!(e.contains("Join-Path '\\\\tsclient\\ai' 'partnerit-core-v0.2.2-x86_64-pc-windows-msvc.zip'"), "the file from the window's drive");
+        // Nothing before PowerShell's own module path needs a module, and the file is checked, extracted and installed in
+        // a folder of the administrators, never in the account's.
+        let at = |w: &str| e.find(w).unwrap_or_else(|| panic!("{w}: {e}"));
+        assert!(elevated[2].trim() == "$env:PSModulePath = \"$PSHOME\\Modules\"" && elevated[3].trim() == "$env:ProgramFiles = [Environment]::GetFolderPath('ProgramFiles')", "{e}");
+        assert!(!e.contains("$env:TEMP") && !e.contains("$env:TMP") && !e.contains("GetTempPath"), "{e}");
+        assert!(at("SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)')") < at("[IO.Directory]::CreateDirectory($__pitTmp, $__pitAcl)"));
+        assert!(at("$__pitTmp = $env:ProgramFiles + '\\partnerit-install-'") < at("CreateDirectory($__pitTmp") && at("CreateDirectory($__pitTmp") < at("Copy-Item -LiteralPath"), "{e}");
         assert!(e.contains(&"AB".repeat(32)), "checked in the elevated job's own folder");
         assert!(e.contains("Set-Content -LiteralPath '\\\\tsclient\\ai\\uac-result'"));
         assert!(c.contains(&format!("AddSeconds({UAC_DEADLINE_SECS})")));

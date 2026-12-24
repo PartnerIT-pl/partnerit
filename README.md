@@ -538,7 +538,8 @@ a file, a log, an event or an audit record.
 
 A Windows computer reached over RDP gets the core `.zip` of the window's version, which the RDP session's PowerShell
 worker checks and extracts into `%LOCALAPPDATA%\Programs\PartnerIT`, without administrator's rights. An installation
-for all users goes into `%ProgramFiles%\PartnerIT`, raised through the UAC prompt in your own session: the window shows
+for all users goes into `%ProgramFiles%\PartnerIT` (the file is checked and extracted in a folder only administrators can
+change), raised through the UAC prompt in your own session: the window shows
 you the session and you answer the prompt yourself (Yes, or an administrator's name and password); the window never
 presses a key in it and never sees the password. While the session is shown every key goes to Windows (Enter and
 Escape answer No on the consent prompt); Ctrl+F6 leaves it, and only "Cancel the installation" stops the run. No, or no
