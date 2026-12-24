@@ -159,6 +159,13 @@ fn spawn_here(argv: &[String], cwd: &Path, env: &[(OsString, OsString)], cols: u
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
+            // An ignored signal stays ignored across exec, and a shell cannot undo that: in a core started with `nohup` or in
+            // the background of a script, Ctrl+C would not stop any program in any terminal.
+            for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTERM, libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU] {
+                if libc::signal(signal, libc::SIG_DFL) == libc::SIG_ERR {
+                    return Err(io::Error::last_os_error());
+                }
+            }
             // Standard input is the terminal now; make it the session's controlling terminal.
             #[allow(clippy::useless_conversion)]
             if libc::ioctl(0, libc::TIOCSCTTY.into(), 0) < 0 {
@@ -615,5 +622,20 @@ mod tests {
         kill_session(n, &[leader_ident]);
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(live_members(n), left, "a session without proof was swept");
+    }
+
+    /// A core started with `nohup` or by a script in the background ignores signals; its terminals' programs do not.
+    #[tokio::test]
+    async fn an_interrupt_ends_a_program_also_when_the_core_ignores_it() {
+        use std::os::unix::process::ExitStatusExt;
+        // SAFETY: only the disposition of the signal changes, and it is put back below.
+        let old = unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+        let argv: Vec<String> = ["sh", "-c", "kill -INT $$; sleep 1"].map(String::from).to_vec();
+        let env = [("PATH".into(), std::env::var_os("PATH").unwrap_or_default())];
+        let r = spawn(&argv, Path::new("/"), &env, 80, 24);
+        let status = r.unwrap().child.wait().await.unwrap();
+        // SAFETY: as above.
+        unsafe { libc::signal(libc::SIGINT, old) };
+        assert_eq!(status.signal(), Some(libc::SIGINT), "{status:?}");
     }
 }
