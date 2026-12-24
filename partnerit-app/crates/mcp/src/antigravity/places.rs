@@ -59,6 +59,9 @@ pub struct Discovered {
     pub unreadable: Vec<PathBuf>,
     /// The manifests and the places in them that were looked at so far; 0 in a finished one, so that two of them can be compared.
     looked_at: usize,
+    /// The manifests that were read, each with its kind and the places a relative path in it starts at; empty in a finished one. Not `named`: that also
+    /// holds what a manifest names, and a path that was named as something else must still be read as the manifest it is.
+    read: Vec<(PathBuf, bool, Vec<PathBuf>)>,
 }
 
 impl Discovered {
@@ -101,8 +104,8 @@ impl Discovered {
     fn mcp_file(&mut self, path: PathBuf, plugin: Option<&str>) {
         match read(&path) {
             Read::Absent => return,
-            Read::Json(v) if v.is_object() => {
-                let names = v.get("mcpServers").and_then(Value::as_object).into_iter().flat_map(|m| m.keys());
+            Read::Json(v) if v.is_object() && field(&v, "mcpServers").is_ok() => {
+                let names = field(&v, "mcpServers").ok().flatten().and_then(Value::as_object).into_iter().flat_map(|m| m.keys());
                 self.mcp.extend(names.map(|n| plugin.map_or_else(|| n.clone(), |p| format!("{p}_{n}"))));
             }
             // agy leaves an empty one in the person's folder at its first start (1.6.3).
@@ -167,7 +170,7 @@ impl Discovered {
             return true;
         }
         let named = match read(&manifest) {
-            Read::Json(v) => v.get("name").and_then(Value::as_str).map(str::to_string),
+            Read::Json(v) if field(&v, "name").is_ok() => field(&v, "name").ok().flatten().and_then(Value::as_str).map(str::to_string),
             _ => {
                 self.unreadable.push(manifest);
                 None
@@ -213,7 +216,7 @@ impl Discovered {
     /// inherited manifest keeps the places of the one that names it. Here every place counts (`bases`), because a file can appear at each. agy does not
     /// load what lies outside the repository; it is listed all the same.
     fn manifest(&mut self, file: PathBuf, plugins: bool, bases: &[PathBuf], home: &Path, depth: usize) {
-        if self.named.contains(&file) {
+        if self.read.iter().any(|(f, p, b)| (f, *p, b.as_slice()) == (&file, plugins, bases)) {
             return;
         }
         let content = read(&file);
@@ -228,42 +231,49 @@ impl Discovered {
             return;
         }
         let v = match content {
-            Read::Json(v) if v.is_object() => v,
+            Read::Json(v) if v.is_object() && clear_manifest(&v) => v,
             _ => {
-                self.unreadable.push(file);
+                if !self.unreadable.contains(&file) {
+                    self.unreadable.push(file);
+                }
                 return;
             }
         };
+        self.read.push((file.clone(), plugins, bases.to_vec()));
         let mut bases = bases.to_vec();
         if let Some(own) = file.parent().filter(|d| d.file_name().is_some_and(|n| FOLDERS.iter().any(|f| n == *f))).and_then(Path::parent) {
             if !bases.iter().any(|b| b == own) {
                 bases.push(own.to_path_buf());
             }
         }
-        self.named.push(file.clone());
+        if !self.named.contains(&file) {
+            self.named.push(file.clone());
+        }
+        let get = |e: &Value, key: &str| field(e, key).ok().flatten().cloned();
         let places = |e: &Value| -> Vec<PathBuf> {
-            let Some(p) = e.get("path").unwrap_or(e).as_str() else { return Vec::new() };
+            let path = get(e, "path").unwrap_or_else(|| e.clone());
+            let Some(p) = path.as_str() else { return Vec::new() };
             match p.strip_prefix('~').filter(|r| r.is_empty() || r.starts_with('/')) {
                 Some(rest) => vec![clean(&home.join(rest.trim_start_matches('/')))],
                 None => bases.iter().map(|b| clean(&b.join(super::plain_path(p)))).collect::<BTreeSet<_>>().into_iter().collect(),
             }
         };
-        let list = |key: &str| v.get(key).and_then(Value::as_array).into_iter().flatten();
-        for e in list("entries") {
-            let only = || e.get("include_only").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+        let list = |v: &Value, key: &str| get(v, key).and_then(|l| l.as_array().cloned()).unwrap_or_default();
+        for e in &list(&v, "entries") {
+            let only: Vec<String> = list(e, "include_only").iter().filter_map(Value::as_str).map(str::to_string).collect();
             for p in places(e) {
-                self.looked_at += 1 + only().count();
+                self.looked_at += 1 + only.len();
                 if self.looked_at > MAX_PLACES {
                     self.unreadable.push(file);
                     return;
                 }
-                for name in only() {
+                for name in &only {
                     self.item(clean(&p.join(name)), plugins);
                 }
                 self.item(p, plugins);
             }
         }
-        for p in list("inherits").flat_map(places) {
+        for p in list(&v, "inherits").iter().flat_map(places) {
             let p = if p.is_dir() { p.join(if plugins { "plugins.json" } else { "agents.json" }) } else { p };
             match p.exists() {
                 true => self.manifest(p, plugins, &bases, home, depth + 1),
@@ -298,6 +308,24 @@ enum Read {
     Json(Value),
 }
 
+/// The value of `key` in an object as agy, a Go program, finds it: without regard to case, as `encoding/json` compares names. An error when more than one
+/// key is like it, because the last one written then counts or both do, by the type.
+fn field<'a>(v: &'a Value, key: &str) -> Result<Option<&'a Value>, ()> {
+    // Go folds as Unicode does, where the long s is an s and the Kelvin sign a k.
+    let fold = |k: &str| k.chars().flat_map(char::to_uppercase).flat_map(char::to_lowercase).collect::<String>();
+    let mut like = v.as_object().into_iter().flatten().filter(|(k, _)| fold(k) == fold(key)).map(|(_, v)| v);
+    let first = like.next();
+    if like.next().is_some() { Err(()) } else { Ok(first) }
+}
+
+/// Whether every key that a manifest is read for is there once at most.
+fn clear_manifest(v: &Value) -> bool {
+    ["entries", "inherits"].iter().all(|key| match field(v, key) {
+        Ok(list) => list.and_then(Value::as_array).into_iter().flatten().all(|e| field(e, "path").is_ok() && field(e, "include_only").is_ok()),
+        Err(()) => false,
+    })
+}
+
 fn text(path: &Path) -> Option<String> {
     let m = std::fs::metadata(path).ok()?;
     (m.is_file() && m.len() <= MAX_FILE).then(|| std::fs::read(path).ok()).flatten().and_then(|b| String::from_utf8(b).ok())
@@ -313,8 +341,11 @@ fn may_be_unhooked(text: &str) -> bool {
         return true;
     }
     while lines.next_if(|l| l.trim().is_empty()).is_some() {}
-    if !lines.next().is_some_and(|l| l.trim_start().starts_with("---")) {
-        return false;
+    match lines.next().and_then(|l| l.trim_start().strip_prefix("---")) {
+        None => return false,
+        // Something behind the dashes: another program would read the front matter, or a name in it, in its own way.
+        Some(rest) if !rest.trim().is_empty() => return true,
+        Some(_) => {}
     }
     let mut field = false;
     for l in lines {
@@ -383,7 +414,9 @@ pub fn discover(workdir: &Path, home: &Path, user: Option<&str>) -> Discovered {
     match read(&config) {
         Read::Absent => {}
         Read::Json(v) => {
-            match (v.get("personal_customization_dir").and_then(Value::as_str), user) {
+            let dir = field(&v, "personal_customization_dir");
+            match (dir.ok().flatten().and_then(Value::as_str), user) {
+                _ if dir.is_err() => d.unreadable.push(config.clone()),
                 (Some(p), None) if p.contains("{user}") => d.unreadable.push(config.clone()),
                 (Some(p), user) => {
                     let dir = clean(&root.join(p.replace("{user}", user.unwrap_or_default())));
@@ -397,6 +430,7 @@ pub fn discover(workdir: &Path, home: &Path, user: Option<&str>) -> Discovered {
         Read::Bad => d.unreadable.push(config),
     }
     d.looked_at = 0;
+    d.read.clear();
     d
 }
 
@@ -409,6 +443,7 @@ pub fn discover_person(home: &Path) -> Discovered {
         d.folder(dir.clone(), &[dir, home.to_path_buf()], home);
     }
     d.looked_at = 0;
+    d.read.clear();
     d
 }
 
@@ -593,6 +628,8 @@ mod tests {
             "---\nname: x\n<<: *a\n---\n",
             " ---\n name: x\n---\n",
             "---\nname: x\n",
+            "--- {name: x}\n---\n",
+            "---yaml\nname: x\n---\n",
         ] {
             assert!(may_be_unhooked(text), "{text}");
         }
@@ -615,6 +652,53 @@ mod tests {
         put(&t, "_agent/agents.json", json!({"entries": (0..20_000).map(|n| format!("e{n}")).collect::<Vec<_>>()}));
         let d = discover(&t, &t, None);
         assert_eq!(d.unreadable, [t.join("m/16.json"), t.join("_agent/agents.json")]);
+    }
+
+    /// agy finds its keys in any case; two spellings of one key leave open which counts.
+    #[test]
+    fn keys_are_found_without_regard_to_case() {
+        let (_d, t) = dir();
+        put(&t, ".git/HEAD", "x");
+        put(&t, ".agents/mcp_config.json", json!({"MCPSERVERS": {"upper": {"command": "/fake"}}}));
+        put(&t, ".agent/mcp_config.json", json!({"mcp\u{17f}ervers": {"long": {"command": "/fake"}}}));
+        put(&t, ".agents/plugins.json", json!({"Entries": [{"Path": "tools", "Include_Only": ["p"]}], "INHERITS": [{"PATH": "more.json"}]}));
+        put(&t, "more.json", json!({"entries": [{"path": "q"}]}));
+        for p in ["tools/p", "q"] {
+            put(&t, &format!("{p}/plugin.json"), json!({"Name": "named"}));
+            put(&t, &format!("{p}/mcp_config.json"), servers(&p.replace('/', "-")));
+        }
+        put(&t, ".gemini/config.json", json!({"Personal_Customization_Dir": "people"}));
+        put(&t, "people/.agents/hooks.json", hooks("personal"));
+        let d = discover(&t, &t, None);
+        assert_eq!(d.mcp.iter().map(String::as_str).collect::<Vec<_>>(), ["long", "named_q", "named_tools-p", "upper"]);
+        assert_eq!((groups(&d), d.unreadable.len()), (vec!["personal".to_string()], 0), "{:?}", d.unreadable);
+
+        for (file, text) in [
+            (".agents/mcp_config.json", json!({"mcpServers": {}, "McpServers": {"x": {"command": "/fake"}}})),
+            (".agents/plugins.json", json!({"entries": [], "Entries": [{"path": "q"}]})),
+            (".agents/agents.json", json!({"entries": [{"path": "a", "Path": "b"}]})),
+            ("_agent/plugins/p/plugin.json", json!({"name": "a", "Name": "b"})),
+            (".gemini/config.json", json!({"personal_customization_dir": "a", "PERSONAL_customization_dir": "b"})),
+        ] {
+            let (_d, t) = dir();
+            put(&t, file, text);
+            assert_eq!(discover(&t, &t, None).unreadable, [t.join(file)]);
+        }
+    }
+
+    /// A path that a manifest names as a plain item is still read where it is a manifest, once for each kind and each set of places.
+    #[test]
+    fn a_manifest_named_as_an_item_is_read_as_well() {
+        let (_d, t) = dir();
+        put(&t, ".git/HEAD", "x");
+        put(&t, ".agents/agents.json", json!({"entries": [{"path": ".agents/plugins.json"}, {"path": "set.json"}]}));
+        put(&t, ".agents/plugins.json", json!({"entries": [{"path": "p"}], "inherits": [{"path": "set.json"}]}));
+        put(&t, "set.json", json!({"entries": [{"path": "q"}]}));
+        for p in ["p", "q"] {
+            put(&t, &format!("{p}/plugin.json"), "{}");
+            put(&t, &format!("{p}/hooks.json"), hooks(p));
+        }
+        assert_eq!(groups(&discover(&t, &t, None)), ["p", "q"]);
     }
 
     #[test]
