@@ -451,6 +451,10 @@ async fn a_secret_answer_reaches_the_asker_and_no_log_or_debug_output() {
 #[tokio::test]
 async fn a_dropped_question_is_withdrawn_and_a_lost_link_ends_everything() {
     let (core, mut requests, window, mut questions) = pair().await;
+    // A question that no frame carries is refused at once, and the link goes on.
+    assert!(core.ask("approval", None, None, &raw(&format!("\"{}\"", "x".repeat(frame::MAX_PAYLOAD)))).is_err());
+    assert!(!core.is_closed());
+
     let asked = core.ask("approval", None, None, &raw("{}")).unwrap();
     let id = asked.id().to_string();
     let Some(QuestionEvent::Asked(_)) = questions.recv().await else { panic!() };

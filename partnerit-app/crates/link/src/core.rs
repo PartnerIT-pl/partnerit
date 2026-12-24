@@ -291,7 +291,8 @@ impl CoreEnd {
         let (tx, rx) = oneshot::channel();
         lock(&conn.asked).insert(id.clone(), tx);
         let msg = serde_json::to_vec(&Note { jsonrpc: "2.0", method: "question", params: Params { id: &id, kind, core, session, payload } }).expect("serialises");
-        if conn.is_closed() || !conn.send_control(&msg) {
+        // A question larger than a frame would end the link at the window's side; it counts as one that was never answered.
+        if msg.len() > frame::MAX_PAYLOAD || conn.is_closed() || !conn.send_control(&msg) {
             lock(&conn.asked).remove(&id);
             return Err(Lost);
         }
