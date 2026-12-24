@@ -44,7 +44,7 @@ const READ: usize = 2048;
 /// How far behind that a word is followed that starts inside.
 const LONGEST: usize = 16 << 10;
 /// How many words of a command are looked at to tell what it reads.
-const WORDS: usize = 64;
+const WORDS: usize = 256;
 /// The most bytes of a here-document.
 const BODY: usize = 16 * 1024;
 /// The most bytes a `printf` is followed into.

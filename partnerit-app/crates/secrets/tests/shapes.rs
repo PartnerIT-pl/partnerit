@@ -313,3 +313,11 @@ fn a_value_that_leaves_the_window_is_hidden_whole() {
     finds(&format!("redis-cli {options}-a ⟦Fk9Q7zX3Fk9Q7zX3Fk9Q7zX3⟧ ping\n"));
     finds(&format!("sudo -S id <<< ⟦Fk9Q{}⟧\n", "x9".repeat(1500)));
 }
+
+/// A long command in front of the word that says that it reads a password.
+#[test]
+fn many_options_do_not_hide_what_a_command_reads() {
+    let options = "-e A=1 ".repeat(60);
+    finds(&format!("echo ⟦Fk9Q7zX3⟧ | docker run {options} -i image chpasswd --root /x --password-stdin\n"));
+    finds(&format!("docker run {options} -i image sudo -S id <<< ⟦Fk9Q7zX3⟧\n"));
+}

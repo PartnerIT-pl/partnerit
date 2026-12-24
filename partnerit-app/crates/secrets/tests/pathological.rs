@@ -276,7 +276,7 @@ fn assignments_cost_what_words_cost() {
     let line = |word: &str| repeat_to(&format!("{}<<<x9Q7 ", word.repeat(2000 / word.len())), N);
     let time = |text: &[u8]| (0..ROUNDS).map(|_| cpu_time(1, &mut scan(text))).min().unwrap();
     let words = time(&line("bash "));
-    for word in ["a= ", "sudo "] {
+    for word in ["a= ", "sudo ", "docker "] {
         let took = time(&line(word));
         assert!(took <= words * 5, "{word:?}: {took:?}, plain words {words:?}");
     }
