@@ -65,7 +65,8 @@ export interface AppState {
   screen: Screen
   dev_no_login: boolean
   work_mode: WorkModeState
-  account: { id: string; name?: string | null; roles: string[] } | null
+  /** `id`: the first characters of the user id, as records show it. `user_id`: the whole id, for comparing. */
+  account: { id: string; user_id: string; name?: string | null; roles: string[] } | null
   /** Why the user is on the login screen: `login.notice.<code>`. */
   notice: string | null
   /** A failed renewal: `login.status.<code>`. */
@@ -230,6 +231,8 @@ export interface CoreRow {
    * the window has not tried it on this core. The one place it is read from, for the active core as for any other.
    */
   delegation?: Delegation
+  /** The last logout did not reach this core, which still has its login by the last thing the window knows of it. */
+  logout_left?: boolean
 }
 
 /**

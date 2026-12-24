@@ -854,7 +854,7 @@
       "codexConfigUnread": "Twojego pliku config.toml Codex w {path} nie udało się odczytać jako TOML, więc to uruchomienie działa bez Twoich ustawień Codex.",
       "codexMcpReplaced": "Twój serwer MCP Codex o nazwie {name} jest w tym uruchomieniu zastąpiony własnym serwerem aplikacji o tej nazwie.",
       "codexRulesFileName": "Twój plik reguł Codex {path} ma nazwę pliku reguł aplikacji, więc w tym uruchomieniu nie jest wczytywany.",
-      "codexProjectServers": "Serwery MCP z konfiguracji Codex projektu są w tym uruchomieniu wyłączone: {servers}. Aby korzystać z któregoś, dodaj go do własnej konfiguracji Codex.",
+      "codexProjectServers": "Serwery MCP z konfiguracji Codex projektu są w tym uruchomieniu wyłączone: {servers}. Aby korzystać z któregoś, dodaj go do własnej konfiguracji Codex pod inną nazwą.",
       "codexServerBoth": "Serwer MCP {name} ma w jednej konfiguracji Codex adres URL, a w innej polecenie (w konfiguracji projektu lub Twojej). Codex CLI odrzuca to w projekcie, któremu ufa; zmień nazwę jednego z nich.",
       "codexProjectUnread": "Nie udało się odczytać konfiguracji Codex projektu {path}, więc Codex CLI może uruchomić zapisane w niej serwery MCP. Popraw plik i uruchom agenta ponownie.",
       "opencodeConfigUnread": "Nie udało się odczytać Twojego pliku konfiguracji OpenCode {path} ({why}), więc to uruchomienie działa bez niego.",
@@ -3316,6 +3316,7 @@
         "rdp": "Aby znów się z nim połączyć, wystarczy dodać go ponownie: sparuje się przez logowanie do Windows, bez kodu."
       },
       "twin": {
+        "local": "Rdzeń na tym komputerze to ten sam rdzeń i używa tego samego klucza, więc jego połączenie też się zakończy, a jego karty znikną z tego okna. Naciśnij potem przy nim „Spróbuj ponownie”: sparuje się ponownie bez kodu.",
         "wss": "„{name}” prowadzi do tego samego rdzenia i używa tego samego klucza, więc jego połączenie też się zakończy. Aby je przywrócić, będzie potrzebny nowy kod parowania.",
         "ssh": "„{name}” prowadzi do tego samego rdzenia i używa tego samego klucza, więc jego połączenie też się zakończy. Połącz go potem ponownie: sparuje się przez Twoje logowanie, bez kodu.",
         "rdp": "„{name}” prowadzi do tego samego rdzenia i używa tego samego klucza, więc jego połączenie też się zakończy. Połącz go potem ponownie: sparuje się przez Twoje logowanie, bez kodu."

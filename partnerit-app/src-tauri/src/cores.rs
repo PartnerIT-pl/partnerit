@@ -522,6 +522,9 @@ pub struct Row {
     /// only; absent while the window has not tried it on this core.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delegation: Option<Delegation>,
+    /// The last logout did not reach the core, and the core has its login by the last thing the window knows of it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub logout_left: bool,
 }
 
 /// The view of `cores_list` and the event `cores-changed`.
@@ -557,6 +560,7 @@ pub fn view(file: &CoresFile, local: LocalCore, active: Option<&str>) -> View {
             link: None,
             login: None,
             delegation: None,
+            logout_left: false,
         });
     }
     for e in &file.cores {
@@ -582,6 +586,7 @@ pub fn view(file: &CoresFile, local: LocalCore, active: Option<&str>) -> View {
             link: None,
             login: None,
             delegation: None,
+            logout_left: false,
         };
         match &e.address {
             Address::Wss { host, port, account, behind_proxy, .. } => {

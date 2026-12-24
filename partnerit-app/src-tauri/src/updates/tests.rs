@@ -569,6 +569,7 @@ fn row(id: &str, transport: &'static str, link: Option<LinkState>) -> crate::cor
         link,
         login: None,
         delegation: None,
+        logout_left: false,
     }
 }
 

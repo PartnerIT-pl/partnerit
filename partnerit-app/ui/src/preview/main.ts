@@ -174,6 +174,7 @@
 //                         core found, the WSS step empty, filled, sent empty, refused (wrong code), pairing (no answer
 //                         yet), the SSH step, and the SSH step with both forwardings on (ssh-folded: with its disclosure folded)
 //   cores=twins           the web and the SSH entry lead to one core, the web one in use when active=wss
+//   cores=twins-local     the web entry leads to this computer's own core
 //   cores=left            the logout did not reach the WSS core (with screen=login&notice=logout_incomplete;
 //                         logoutagain=fail: it cannot be linked either)
 //   cores=one|many|remote|none  the list of cores (fixtures.ts `coresView`; default one: the local core)
@@ -618,8 +619,8 @@ const state = (name: AppState['screen'], extra: Partial<AppState> = {}): AppStat
     ...(welcomeLink(name) ? { core: welcomeLink(name)! } : {}),
     active_core: coresList.active,
     work_mode: workMode,
-    ...(accountName && name === 'workspace' ? { account: { id: F.ACCOUNT, name: accountName, roles: ['admin', 'operator'] } } : {}),
-    ...(q.get('roles') && name === 'workspace' ? { account: { id: F.ACCOUNT, roles: q.get('roles')!.split(',') } } : {}),
+    ...(accountName && name === 'workspace' ? { account: { id: F.ACCOUNT, user_id: F.ACCOUNT, name: accountName, roles: ['admin', 'operator'] } } : {}),
+    ...(q.get('roles') && name === 'workspace' ? { account: { id: F.ACCOUNT, user_id: F.ACCOUNT, roles: q.get('roles')!.split(',') } } : {}),
     ...(standalone ? { account: null } : {}),
     ...extra,
   })
@@ -875,9 +876,14 @@ mockIPC(
       case 'core_questions_open':
         return []
       case 'core_link_retry':
-        if (q.get('logoutagain') === 'fail') throw { code: 'core_unreachable', message: 'timed out', data: null }
-        coresList = { ...coresList, cores: coresList.cores.map((c) => (c.id === args.id ? { ...c, link: F.coreWss.link } : c)) }
+        // As the window does it: the command only starts the link, and the core's login is not known until the link is up.
+        coresList = { ...coresList, cores: coresList.cores.map((c) => (c.id === args.id ? { ...c, link: { state: 'connecting' }, login: undefined } : c)) }
         emitCores()
+        setTimeout(() => {
+          const link = q.get('logoutagain') === 'fail' ? { state: 'failed' as const, code: 'core_unreachable', detail: 'timed out' } : F.coreWss.link
+          coresList = { ...coresList, cores: coresList.cores.map((c) => (c.id === args.id ? { ...c, link } : c)) }
+          emitCores()
+        }, 400)
         return coresList
       case 'core_refused_steps_clear':
         return { cleared: 3 }
@@ -1109,9 +1115,9 @@ mockIPC(
       }
       case 'logout':
         // Every core with a link gets the logout.
-        coresList = { ...coresList, cores: coresList.cores.map((c) => (c.link?.state === 'linked' && c.login ? { ...c, login: { state: 'signed_out' } } : c)) }
+        coresList = { ...coresList, cores: coresList.cores.map((c) => (c.link?.state === 'linked' && (c.login || c.logout_left) ? { ...c, login: { state: 'signed_out' }, logout_left: undefined } : c)) }
         emitCores()
-        if (screen === 'login') void emit('app-state', state('login', { notice: coresList.cores.some((c) => c.login?.state === 'signed_in') ? 'logout_incomplete' : 'logout' }))
+        if (screen === 'login') void emit('app-state', state('login', { notice: coresList.cores.some((c) => c.logout_left) ? 'logout_incomplete' : 'logout' }))
         return null
       case 'login_cancel':
       case 'server_url_set':

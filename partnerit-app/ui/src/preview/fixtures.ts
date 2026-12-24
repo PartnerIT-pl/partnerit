@@ -49,7 +49,7 @@ export function appState(screen: AppState['screen'], extra: Partial<AppState> = 
     screen,
     dev_no_login: false,
     work_mode: { value: 'server', source: 'file', editable: true, error: null },
-    account: screen === 'workspace' ? { id: ACCOUNT, roles: ['admin', 'operator'] } : null,
+    account: screen === 'workspace' ? { id: ACCOUNT, user_id: ACCOUNT, roles: ['admin', 'operator'] } : null,
     notice: null,
     status: null,
     work_paused: false,
@@ -1207,8 +1207,10 @@ export function coresView(kind: string | null): CoresView {
       ? [coreLocal, coreWss, coreSsh]
       : kind === 'twins'
         ? [coreLocal, coreWss, { ...coreSsh, name: 'deploy@jump.example.test', destination: 'deploy@jump.example.test', core: { ...coreWss.core! } }]
+      : kind === 'twins-local'
+        ? [coreLocal, { ...coreWss, link: undefined, core: { instance: 'core-demo-0001', host: 'workstation', account: 'fake-user' } }]
       : kind === 'left'
-        ? [{ ...coreLocal, login: { state: 'signed_out' as const } }, { ...coreWss, link: { state: 'failed' as const, code: 'core_unreachable', detail: 'timed out', reconnect: undefined }, login: { state: 'signed_in' as const, name: 'Demo Admin' } }, coreSsh]
+        ? [{ ...coreLocal, login: { state: 'signed_out' as const } }, { ...coreWss, link: { state: 'failed' as const, code: 'core_unreachable', detail: 'timed out', reconnect: undefined }, login: { state: 'signed_in' as const, name: 'Demo Admin' }, logout_left: true }, coreSsh]
       : kind === 'remote'
         ? [{ ...coreWss, active: true }, coreSsh]
         : kind === 'ssh'

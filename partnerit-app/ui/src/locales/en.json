@@ -854,7 +854,7 @@
       "codexConfigUnread": "Your Codex config.toml at {path} could not be read as TOML, so this launch runs without your Codex settings.",
       "codexMcpReplaced": "Your Codex MCP server named {name} is replaced in this launch by the application's own server of that name.",
       "codexRulesFileName": "Your Codex rules file {path} has the name of the application's own rules file, so it is not loaded in this launch.",
-      "codexProjectServers": "The MCP servers from the project's Codex configuration are off in this launch: {servers}. To use one, add it to your own Codex configuration.",
+      "codexProjectServers": "The MCP servers from the project's Codex configuration are off in this launch: {servers}. To use one, add it to your own Codex configuration under a different name.",
       "codexServerBoth": "The MCP server {name} has a URL in one Codex configuration and a command in another (the project's or your own). Codex CLI refuses that in a project it trusts; give one of them another name.",
       "codexProjectUnread": "The project's Codex configuration {path} could not be read, so Codex CLI may start MCP servers from it. Correct the file, then start the agent again.",
       "opencodeConfigUnread": "Your OpenCode configuration file {path} could not be read ({why}), so this launch runs without it.",
@@ -3316,6 +3316,7 @@
         "rdp": "To link it again, add it again: it pairs over your Windows sign-in, without a code."
       },
       "twin": {
+        "local": "This computer's core is that same core and uses the same key, so its link ends too, and its tabs leave this window. Press “Try again” there afterwards: it pairs again without a code.",
         "wss": "“{name}” leads to the same core and uses the same key, so its link ends too. To link it again, you will need a new pairing code.",
         "ssh": "“{name}” leads to the same core and uses the same key, so its link ends too. Link it again afterwards: it pairs over your login, without a code.",
         "rdp": "“{name}” leads to the same core and uses the same key, so its link ends too. Link it again afterwards: it pairs over your login, without a code."

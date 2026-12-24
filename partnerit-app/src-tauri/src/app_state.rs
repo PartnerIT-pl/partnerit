@@ -43,7 +43,7 @@ use crate::mode::{self, Isolation};
 use crate::settings::{self, Resolved, ResolvedWorkMode, SettingsFile, Source, UrlError, WorkMode};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::{AppHandle, State};
@@ -92,6 +92,8 @@ pub enum Screen {
 pub struct Account {
     /// The first characters of the user id: what records and incidents name the user by.
     pub id: String,
+    /// The whole user id: what the records of the knowledge base name their author by (`created_by`).
+    pub user_id: String,
     /// The display name; personal data, not logged.
     pub name: Option<String>,
     pub roles: Vec<String>,
@@ -231,11 +233,41 @@ fn begin_attempt(logins: &Logins, sso: &SsoStates, core: &str, status: &Value, m
     Some(s.attempt)
 }
 
+/// The notice of a logout that did not reach every core.
+const LOGOUT_INCOMPLETE: &str = "logout_incomplete";
+
+/// The cores that have a login by the last thing known of them: what they reported, and the logouts they answered. A core
+/// that is not linked, or is being linked again, keeps its place here although its status is gone from [`Inner::auth`]:
+/// not knowing a login is not a logout.
+#[derive(Clone, Default)]
+struct HeldLogins(BTreeSet<String>);
+
+impl HeldLogins {
+    /// A login that waits for the server (`login_required` without an end) goes on without a password, so it counts.
+    fn on_status(&mut self, core: &str, status: &Value) {
+        let held = status["mode"] == "server" && status["ended"].is_null() && matches!(status["state"].as_str(), Some("valid" | "expired_renewing" | "login_required"));
+        if held {
+            self.0.insert(core.to_string());
+        } else {
+            self.0.remove(core);
+        }
+    }
+
+    fn logged_out(&mut self, core: &str) {
+        self.0.remove(core);
+    }
+
+    fn has(&self, core: &str) -> bool {
+        self.0.contains(core)
+    }
+}
+
 struct Inner {
     file: SettingsFile,
     server: Resolved,
     /// The login status of each linked core (`auth.status`, the `auth` event), by core id.
     auth: BTreeMap<String, Value>,
+    held: HeldLogins,
     last_emitted: Option<String>,
     /// The screen shown while a change of the work mode is under way: the core stops and the link ends on purpose, and
     /// the page keeps its "restarting" state until the window restarts (or, in the self-test, ends).
@@ -379,7 +411,7 @@ impl Controller {
             dev_no_login: cfg!(feature = "dev-no-login"),
             key_store,
             emit_lock: Mutex::new(()),
-            inner: Mutex::new(Inner { file, server, auth: BTreeMap::new(), last_emitted: None, changing: None, notice: None, login_error: None }),
+            inner: Mutex::new(Inner { file, server, auth: BTreeMap::new(), held: HeldLogins::default(), last_emitted: None, changing: None, notice: None, login_error: None }),
             login: LoginView::new(),
             copies,
             logins,
@@ -402,7 +434,11 @@ impl Controller {
                     self.copies.on_status(link, &status);
                 }
                 self.note_login(core, &status);
-                let before = lock(&self.inner).auth.insert(core.to_string(), status.clone());
+                let before = {
+                    let mut inner = lock(&self.inner);
+                    inner.held.on_status(core, &status);
+                    inner.auth.insert(core.to_string(), status.clone())
+                };
                 let became_signed_in = sso::signed_in(&status) && !before.as_ref().is_some_and(sso::signed_in);
                 self.consider_sign_in(core, &status);
                 if became_signed_in {
@@ -599,13 +635,17 @@ impl Controller {
     pub fn cores_view(&self) -> cores::View {
         let mut view = self.cores.view();
         let server_mode = self.mode() == Some(WorkMode::Server);
-        let auth = lock(&self.inner).auth.clone();
+        let (auth, left) = {
+            let inner = lock(&self.inner);
+            (inner.auth.clone(), if inner.notice == Some(LOGOUT_INCOMPLETE) { inner.held.clone() } else { HeldLogins::default() })
+        };
         let sso = lock(&self.sso);
         for row in &mut view.cores {
             row.link = self.links.get(&row.id).map(|l| l.state());
             let delegation = if server_mode { sso.get(&row.id).and_then(|s| s.shown.clone()) } else { None };
             row.login = if server_mode { row_login(auth.get(&row.id), delegation.as_ref(), self.logins.hold(&row.id)) } else { None };
             row.delegation = delegation;
+            row.logout_left = server_mode && left.has(&row.id);
         }
         view
     }
@@ -965,8 +1005,10 @@ impl Controller {
         let on_workspace = screen == Screen::Workspace;
         let server_mode = mode == Some(WorkMode::Server);
         let account = Self::auth_field(&auth, "account").filter(|_| on_workspace && server_mode).and_then(|a| {
+            let user_id = a.get("user_id")?.as_str()?;
             Some(Account {
-                id: a.get("user_id")?.as_str()?.chars().take(8).collect(),
+                id: user_id.chars().take(8).collect(),
+                user_id: user_id.to_string(),
                 name: a.get("name").and_then(Value::as_str).map(str::to_string),
                 roles: a.get("roles").and_then(Value::as_array).map(|r| r.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
             })
@@ -1219,7 +1261,8 @@ impl Controller {
     /// Logs every linked core of the server mode out (`auth.logout`: the server revokes its refresh token and the core
     /// ends everything it runs) and deletes the window's copies of those tokens. From the first of them on the window
     /// signs no core in by itself, until the person logs in again (`logins.rs`). The active core's refusal is the
-    /// command's; when another core could not be logged out, the login screen says so (`logout_incomplete`).
+    /// command's; when another core of the list keeps its login, the login screen says so (`logout_incomplete`) and the
+    /// list marks it (`logout_left`), also a core whose link is gone and whose status the window therefore does not have.
     async fn logout(&self) -> Result<(), ApiErrorOut> {
         if self.mode() != Some(WorkMode::Server) {
             return Err(ApiError::new("login_unavailable").into());
@@ -1227,24 +1270,29 @@ impl Controller {
         self.login.cancel();
         let active = self.links.route(None).map_err(api)?;
         note_logout(self.logins(), &self.sso);
-        let auth = lock(&self.inner).auth.clone();
+        let (auth, held) = {
+            let inner = lock(&self.inner);
+            (inner.auth.clone(), inner.held.clone())
+        };
         let mut refused = None;
-        let mut incomplete = false;
         for link in self.links.all() {
             let core = link.core_id().to_string();
             let is_active = core == active.core_id();
             let status = auth.get(&core);
-            if !is_active && !status.is_some_and(|s| s["mode"] == "server") {
+            if !is_active && !held.has(&core) && !status.is_some_and(|s| s["mode"] == "server") {
                 continue;
             }
             if !is_active {
-                incomplete |= !self.log_out_core(&link).await;
+                if self.log_out_core(&link).await {
+                    lock(&self.inner).held.logged_out(&core);
+                }
                 continue;
             }
             let device = status.and_then(|s| s.get("device_id")).and_then(Value::as_str).map(str::to_string);
             match link.call_json("auth.logout", Value::Null).await {
                 Ok(_) => {
                     self.copies.forget(&core, device.as_deref());
+                    lock(&self.inner).held.logged_out(&core);
                 }
                 Err(e) => refused = Some(e),
             }
@@ -1252,9 +1300,11 @@ impl Controller {
         if let Some(e) = refused {
             return Err(api(e));
         }
+        let listed: Vec<String> = self.cores.view().cores.into_iter().map(|c| c.id).collect();
         {
             let mut inner = lock(&self.inner);
-            inner.notice = Some(if incomplete { "logout_incomplete" } else { "logout" });
+            let incomplete = listed.iter().any(|c| inner.held.has(c));
+            inner.notice = Some(if incomplete { LOGOUT_INCOMPLETE } else { "logout" });
             inner.login_error = None;
         }
         self.emit_if_changed();
@@ -1344,6 +1394,23 @@ mod tests {
         let auth: BTreeMap<String, Value> = [("a", "dev-a"), ("b", "dev-b"), ("old", "dev-old")].map(|(c, d)| (c.to_string(), status(d))).into();
         assert!(auth.values().all(sso::signed_in), "the statuses of this test");
         assert_eq!(devices_in_use(&auth, |core| core != "old"), BTreeMap::from([("a", "dev-a"), ("b", "dev-b")].map(|(c, d)| (c.to_string(), d.to_string()))));
+    }
+
+    #[test]
+    fn a_core_keeps_its_login_until_it_says_otherwise_or_answers_a_logout() {
+        let status = |state: &str, ended: Value| json!({ "mode": "server", "state": state, "ended": ended });
+        let mut held = HeldLogins::default();
+        for state in ["valid", "expired_renewing", "login_required"] {
+            held.on_status("b", &status(state, Value::Null));
+            assert!(held.has("b"), "{state}");
+            held.logged_out("b");
+            assert!(!held.has("b"), "a logout the core answered");
+        }
+        for gone in [status("logged_out", json!("logout")), status("login_required", json!("revoked")), json!({ "mode": "standalone" })] {
+            held.on_status("b", &status("valid", Value::Null));
+            held.on_status("b", &gone);
+            assert!(!held.has("b"), "{gone}");
+        }
     }
 
     #[test]

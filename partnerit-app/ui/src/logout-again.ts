@@ -9,7 +9,7 @@ import { app } from './state'
 export const logoutAgain = reactive({ busy: false, /** The last attempt reached not every core. */ failed: false, /** An error of the logout itself. */ error: null as unknown })
 
 /** The cores that still have the login after an incomplete logout. */
-export const stillLoggedIn = computed(() => (app.state?.screen === 'login' ? leftLoggedIn(app.state.notice, cores.view?.cores ?? []) : []))
+export const stillLoggedIn = computed(() => (app.state?.screen === 'login' ? leftLoggedIn(cores.view?.cores ?? []) : []))
 
 /** Tries again; true when no core is left with the login. */
 export async function tryLogoutAgain(): Promise<boolean> {

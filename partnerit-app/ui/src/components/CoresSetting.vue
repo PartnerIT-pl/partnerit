@@ -152,8 +152,9 @@ const detailsLabel = (row: CoreRow) => t(`cores.list.details.${row.transport ===
 const useTip = (row: CoreRow) => t(rowLink(row).state === 'linked' ? 'cores.list.useTip' : 'cores.list.useTipLink')
 /** The button of the row's menu, where the keyboard goes back after a question the menu opened. */
 const menuButton = (id: string) => document.querySelector<HTMLElement>(`#${id} [data-testid=core-row-menu]`)
-/** The row's core stopped: the window does not link it again by itself. */
-const stopped = (row: CoreRow) => failedOf(row)?.code === 'core_link_stopped'
+/** The window does not link the row's core again by itself, and "Try again" is enough: the core stopped, or it dropped the
+ *  window's key (as when another entry of the same core was removed) and pairs again without a code (a web core needs one). */
+const stopped = (row: CoreRow) => failedOf(row)?.code === 'core_link_stopped' || (row.transport !== 'wss' && failedOf(row)?.code === 'window_key_not_accepted')
 const repairable = (row: CoreRow) => row.transport === 'wss' && REPAIR.includes(failedOf(row)?.code ?? '')
 /** The single sign-on of the row's core: while it runs, when it failed, or when the login line does not already say
  *  through which core it signed in. */
@@ -544,6 +545,6 @@ async function cancelAdd(): Promise<void> {
   </section>
   <CoreForwardingDialog v-if="forwarding" :key="forwarding.id" :core="forwarding" @cancel="cancelForwarding" @saved="forwardingSaved" />
   <CoreStopConfirm v-if="stopping" :key="stopping.id" :core="stopping" @cancel="cancelStop" @stopped="stoppedCore" />
-  <CoreRemoveConfirm v-if="removing" :key="removing.id" :core="removing" :twin="twins(removing)[0] ?? null" @cancel="cancelRemove" @removed="removedCore" />
+  <CoreRemoveConfirm v-if="removing" :key="removing.id" :core="removing" :twins="twins(removing)" @cancel="cancelRemove" @removed="removedCore" />
   <CoreAddDialog v-if="adding" :preset="adding.preset" @close="cancelAdd" @done="addDone" />
 </template>

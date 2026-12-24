@@ -669,7 +669,7 @@ logs in once at the core itself when:
 The window keeps which core has which device in `core-logins.json`, next to `cores.json`, without any token. Two entries
 of the list that lead to the same core count as one device: log in through the entry that had it first, or remove it. The
 list of cores says that both lead to the same core and offers both steps. Removing one entry revokes the window's key on that
-core, so the other entry has to be paired again.
+core, so the other entry has to be paired again; when the other one is this computer's own core, **Try again** on it is enough.
 
 **While you work.** The core renews the ticket in the background, also with no window attached. When the server
 cannot be reached, an expired ticket is retried for ten minutes; after them the window asks you to log in and new work

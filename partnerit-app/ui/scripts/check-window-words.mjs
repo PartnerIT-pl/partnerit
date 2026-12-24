@@ -84,13 +84,16 @@ for (const l of ['en', 'pl']) for (const k of risks) if (!catalogue(l).approvals
 expect('the forms of a counted noun', [1, 2, 4, 5, 11, 12, 14, 21, 22, 101, 102, 112].map(countForm), ['one', 'few', 'few', 'many', 'many', 'many', 'many', 'many', 'few', 'many', 'few', 'many'])
 
 // ---- whose records go with a deleted system (registry.ts of the server, "Who may delete for everybody")
-const me = { id: 'user-a', roles: ['operator'] }
+// Whole ids, as the core names the creator; the application's state also has the first 8 characters, which equal none.
+const [A, B] = ['q7Zk2mVx9RtLw4NcB8sYp1HdE6uJf3Ga', 'q7Zk2mVxT5bWn0KrC2oXs8PvD4iQe7Mh']
+const me = { id: A.slice(0, 8), user_id: A, roles: ['operator'] }
 for (const [what, system, account, want] of [
-  ['a manager deletes for everyone', { created_by: 'user-b' }, { id: 'user-a', roles: ['manager'] }, 'all'],
-  ["another person's system stays for the others", { created_by: 'user-b' }, me, 'mine'],
-  ['a system from the server stays, whoever attached it here', { created_by: 'user-a', adopted: true }, me, 'mine'],
-  ["the person's own system goes for everyone", { created_by: 'user-a', adopted: false }, me, 'all'],
-  ['a core that does not say where the system came from', { created_by: 'user-a' }, me, 'unknown'],
+  ['a manager deletes for everyone', { created_by: B }, { ...me, roles: ['manager'] }, 'all'],
+  ["another person's system stays for the others", { created_by: B }, me, 'mine'],
+  ['a system from the server stays, whoever attached it here', { created_by: A, adopted: true }, me, 'mine'],
+  ["the person's own system goes for everyone", { created_by: A, adopted: false }, me, 'all'],
+  ['a core that does not say where the system came from', { created_by: A }, me, 'unknown'],
+  ['a system from before the person logged in', { created_by: 'user', adopted: false }, me, 'all'],
   ['a system an agent created', { created_by: 'claude:conv-demo', added_by_agent: {} }, me, 'unknown'],
 ]) expect(what, deleteReach(system, account), want)
 
