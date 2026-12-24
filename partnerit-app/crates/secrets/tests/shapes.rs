@@ -342,6 +342,11 @@ fn a_kubernetes_secret_is_read_in_every_notation() {
         r#"{"kind":"Secret","data":{"a":"⟦Zm9v⟧","b":"⟦Zm9vYmFy⟧"#,
         // `jq --tab`
         "{\n\t\"apiVersion\": \"v1\",\n\t\"data\": {\n\t\t\"a\": \"⟦Zm9v⟧\",\n\t\t\"b\": \"⟦YmFy⟧\"\n\t},\n\t\"kind\": \"Secret\",\n\t\"metadata\": {\n\t\t\"name\": \"db\"\n\t}\n}\n",
+        // Whatever is nested is hidden as a whole, and a brace in its quotes does not end it.
+        "kind: Secret\ndata: {a: ⟦{x: '}', y: Zm9v}⟧, b: ⟦YmFy⟧}\nmetadata: {}\n",
+        "kind: Secret\ndata: {a: ⟦['}]', Zm9v]⟧, b: ⟦YmFy⟧}\nmetadata: {}\n",
+        "kind: Secret\ndata: {a: ⟦{'}': 'it''s}', y: Zm9v}⟧, b: ⟦YmFy⟧}\nmetadata: {}\n",
+        "kind: Secret\ndata: {a: ⟦{x: it's, y: Zm9v}⟧, b: ⟦YmFy⟧}\nmetadata: {}\n",
         "apiVersion: v1\nkind: Secret # of the shop\ndata: {a: ⟦Zm9v⟧, \"b\": \"⟦YmFy⟧\"}\nmetadata: {name: db}\n",
         // A doubled quote is a quote of the text.
         "kind: Secret\nstringData: {password: '⟦abc''defgh⟧', user: ⟦x⟧, 'it''s': '⟦''y''⟧', empty: '', z: ⟦w⟧}\n",

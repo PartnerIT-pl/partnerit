@@ -358,8 +358,8 @@ fn contains_kind_secret(s: &[u8]) -> bool {
 }
 
 /// The values of a mapping on one line, from behind its `{` at `i` on: pushes their ranges (offset by `base`) and returns the
-/// position behind its `}`. A brace, a comma or an escaped quote inside a quoted value is part of it. A mapping that does not end
-/// on the line gives `None`; what is there of its last value is pushed too.
+/// position behind its `}`. A brace, a comma or an escaped quote inside a quoted value is part of it, also in a nested one. A
+/// mapping that does not end on the line gives `None`; what is there of its last value is pushed too.
 fn flow_values(s: &[u8], mut i: usize, base: usize, out: &mut Vec<(usize, usize)>) -> Option<usize> {
     // The end of a quoted text that starts at `i`: position of the closing quote.
     let quoted = |i: usize| {
@@ -401,13 +401,18 @@ fn flow_values(s: &[u8], mut i: usize, base: usize, out: &mut Vec<(usize, usize)
             }
             b'{' | b'[' => {
                 // A secret has no nested values; whatever this is, all of it is hidden.
-                let (start, mut depth) = (i, 0usize);
+                let (start, mut depth, mut before) = (i, 0usize, s[i]);
                 while i < s.len() {
                     match s[i] {
                         b'{' | b'[' => depth += 1,
                         b'}' | b']' => depth -= 1,
                         b'"' => i = quoted(i),
+                        // Where a text starts. Inside one without quotes it is an apostrophe.
+                        b'\'' if matches!(before, b'{' | b'[' | b',' | b':') => i = quoted(i),
                         _ => {}
+                    }
+                    if s.get(i).is_some_and(|c| !c.is_ascii_whitespace()) {
+                        before = s[i];
                     }
                     i += 1;
                     if depth == 0 {
