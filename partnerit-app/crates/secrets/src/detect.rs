@@ -18,6 +18,7 @@ use crate::decode::{self, Decoded};
 use crate::format::{self, SecretFormat};
 use crate::placeholder::is_placeholder;
 use crate::rules::{Shape, RULES};
+use crate::template::{self, Template};
 use crate::validate;
 
 /// One detected secret: which rule, where. It never holds the matched text; the text is only reachable through the
@@ -308,8 +309,17 @@ impl Engine {
         if r.trim_comma && e > s && text[e - 1] == b',' {
             e -= 1;
         }
+        // A value that starts with an expression of a shell or a template is judged with what stands behind it on its line.
+        let limit = text.len().min(e + template::WINDOW);
+        let line = memchr::memchr(b'\n', &text[e..limit]).map_or(limit, |i| e + i);
+        match template::read(&text[s..line], e - s) {
+            Template::No if is_placeholder(&text[s..e]) => return,
+            Template::No => {}
+            Template::Whole => return,
+            Template::Literal(len) => e = s + len,
+        }
         let v = &text[s..e];
-        if v.len() < r.min_len || is_placeholder(v) || !validate::passes(r.check, v, key) {
+        if v.len() < r.min_len || !validate::passes(r.check, v, key) {
             return;
         }
         out.push(Hit::new(rule as u16, s..e));

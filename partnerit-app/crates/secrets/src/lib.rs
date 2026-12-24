@@ -153,6 +153,7 @@ mod rules;
 mod sink;
 mod store;
 mod stream;
+mod template;
 mod validate;
 
 pub use command::{command_secret, redact_command, secret_note, CommandMark, CommandSecret, CommandShell, CommandText};

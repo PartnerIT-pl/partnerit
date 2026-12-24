@@ -184,7 +184,8 @@ const fn with_comma(mut r: Rule) -> Rule {
 /// The value part of an assignment, shared by the `config.*` rules. After `=`, `:=` or `=>`: a quoted value or a
 /// bare value up to whitespace, a quote or `;`. After `:` (YAML, JSON, HTTP headers): a quoted value, or a bare value
 /// that is the only word left on the line (an optional `#` comment after it), so that prose such as
-/// `passwd: all authentication tokens updated successfully` is not taken for an assignment. A second `:` right after the
+/// `passwd: all authentication tokens updated successfully` is not taken for an assignment. An expression of a template or a
+/// shell in it is one word with its spaces. A second `:` right after the
 /// first one is a scope of C++, Rust or Perl (`HtmlToken::name`), not a value. A literal inside the constructors of source
 /// code (`password = Some(String::from("…"))`) counts as the quoted value of the assignment.
 ///
@@ -218,7 +219,7 @@ macro_rules! assignment_value {
             double_quoted!(),
             "|",
             single_quoted!(),
-            r#"|`([^`\s]+)`\s*(?:[,})\]]|$))|(?:\s+([^\s"';]+)|([^\s"';:][^\s"';]*))\s*(?:#.*)?$))"#
+            r#"|`([^`\s]+)`\s*(?:[,})\]]|$))|(?:\s+((?:\$?\{\{[^{}]*\}\}|\{%[^{}]*%\}|\$\([^()]*\)|[^\s"';])+)|([^\s"';:][^\s"';]*))\s*(?:#.*)?$))"#
         )
     };
 }

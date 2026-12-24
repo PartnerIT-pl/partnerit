@@ -9,7 +9,9 @@
 //!    or `*`, for the sake of `sed` and `grep` patterns that mask passwords. Here the first character is not enough: this
 //!    list judges the content of files too, where a password may start with any character.
 //! 2. A reference to a variable or a template: `${…}`, `$(…)`, `$NAME`, `$section::name`, `$object->member` (the whole value), `%s`, `%d`, `%v`, `%(name)s`, `%NAME%`,
-//!    `{{ … }}`, `{% … %}`, `{}`, `{name}`, `{one|other}`, `#{…}`, Ansible `!vault`, sops `ENC[…]`.
+//!    `{{ … }}`, `{% … %}`, `{}`, `{name}`, `{one|other}`, `#{…}`, Ansible `!vault`, sops `ENC[…]`. An expression in brackets
+//!    excuses the value only when all of it is made of expressions, paths, separators and names ([`crate::template`]): in
+//!    `${NAME}Fk9Q` the text behind the expression is a literal.
 //! 3. A mask: the same one of `x X * # . - ? •` repeated three or more times (`xxxxx`, `########`), also with the
 //!    padding of base64 (`xxxxx=`); `*` alone, four or more `*` with up to four last characters (`****************AB12`), and
 //!    capitals between `*` (`*SENSITIVE*DATA*DELETED*`, Windows setup logs).
@@ -27,6 +29,8 @@
 //!
 //! Not on the list, so reported: default and weak passwords such as `changeme`, `password`, `admin`, `secret`; they
 //! are real credentials on a real system.
+
+use crate::template::{self, Template};
 
 /// Example credentials that a provider prints as constants in its documentation, read there on 2026-12-16. Compared as
 /// whole values. They are stored without a vendor prefix where the rules capture the value without it.
@@ -247,13 +251,14 @@ fn placeholder(v: &[u8], depth: u8) -> bool {
         return true;
     }
     // 2. Variables and templates.
+    match template::read(v, v.len()) {
+        Template::Whole => return true,
+        Template::Literal(_) => return false,
+        Template::No => {}
+    }
     match first {
         b'$' => {
-            // `${…}`, `$(…)`, or `$NAME` as the whole value. Not a prefix test for `$NAME`: crypt hashes start with
-            // `$y$`, `$apr1$`.
-            if matches!(v.get(1), Some(b'{' | b'(')) {
-                return true;
-            }
+            // `$NAME` as the whole value. Not a prefix test: crypt hashes start with `$y$`, `$apr1$`.
             if v.len() >= 2
                 && (v[1].is_ascii_alphabetic() || v[1] == b'_')
                 && (v[2..].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_') || is_member(&v[1..]))
@@ -262,7 +267,7 @@ fn placeholder(v: &[u8], depth: u8) -> bool {
             }
         }
         b'%' => {
-            if matches!(v.get(1), Some(b's' | b'd' | b'v' | b'(')) && (v.len() == 2 || v[1] == b'(') {
+            if v.len() == 2 && matches!(v[1], b's' | b'd' | b'v') {
                 return true;
             }
             if v.len() >= 3 && v[v.len() - 1] == b'%' && v[1..v.len() - 1].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_') {
@@ -270,16 +275,11 @@ fn placeholder(v: &[u8], depth: u8) -> bool {
             }
         }
         b'{' => {
-            if v.starts_with(b"{{") || v.starts_with(b"{%") {
-                return true;
-            }
             if v[v.len() - 1] == b'}' && v[1..v.len() - 1].iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'|')) {
                 return true;
             }
         }
-        b'#' if v.get(1) == Some(&b'{') => return true,
         b'!' if v.len() >= 6 && v[1..6].eq_ignore_ascii_case(b"vault") => return true,
-        b'E' if v.starts_with(b"ENC[") => return true,
         b'=' => {
             let operand = trim(v, |c| matches!(c, b'=' | b'~' | b'>'));
             return only_closers(operand) || matches!(operand[0], b'"' | b'\'' | b'`') || placeholder(operand, depth);
@@ -437,6 +437,7 @@ mod tests {
             // A password may start with any character, and look like code.
             "[Fk9Q!x", "[Fk9Q7z]", "[a]Fk9Q", "(Fk9Q", "(fk9Q)", "(Summer2024)", ")Fk9Q", "<Fk9Q", "<Fk9Q7z>", "<b>Fk9Q</b>", "<b>Fk9Q7z</b", "*Fk9Q7z", "****Fk9Q7z", "*fake*word", "=Fk9Q7z", "==Fk9Q",
             "<Admin>/Fk9Q7z", "[Shop].Fk9Q7z", "(Shop):Fk9Q7z", "<Shop>@Fk9Q7z", "[REDACTED:a:1]/Fk9Q7z", "[Shop](Fk9Q7z2x)", "[Shop](x)Fk9Q7z", "<Admin>&Fk9Q7z",
+            "${DB_PASS}Fk9Q7z", "$(cat /run/x)Fk9Q7z", "{{ vault_pw }}Fk9Q7z", "{%x%}Fk9Q7z", "#{x}Fk9Q7z", "ENC[AES256_GCM,data:x]Fk9Q7z", "%(pw)sFk9Q7z",
             "<Admin>/gFk9Q", ".*Fk9Q", ".+fake", "[^x]fake", "Zima2026(!x", "Admin[2026]", "correct.horse.battery", "getenv(", "settings.db_password",
         ] {
             assert!(!is_placeholder(s.as_bytes()), "{s} should not be a placeholder");

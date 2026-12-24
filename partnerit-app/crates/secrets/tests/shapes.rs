@@ -66,6 +66,37 @@ fn a_password_may_start_with_any_character() {
     }
 }
 
+/// An expression of a shell or a template excuses a value only when no literal stands beside it.
+#[test]
+fn an_expression_in_front_does_not_excuse_a_literal() {
+    for t in [
+        "DB_PASSWORD=⟦${PREFIX}Fk9Q7zX3⟧",
+        "DB_PASSWORD=⟦$(cat /run/x)Fk9Q7zX3⟧ next",
+        "password: ⟦{{ .Values.x }}Fk9Q7zX3⟧",
+        "password: ⟦${{ secrets.x }}Fk9Q7zX3⟧ # note",
+        "password: ⟦$(cat /run/x)Fk9Q7zX3⟧",
+        r#"password: "⟦{{ vault_pw }}Fk9Q7zX3⟧""#,
+        "password=⟦{%x%}Fk9Q7zX3⟧",
+        "password=⟦#{x}Fk9Q7zX3⟧",
+        "password=⟦ENC[AES256_GCM,data:x]Fk9Q7zX3⟧",
+        "password=⟦${HOME}/Fk9Q7zX3⟧",
+        r#""password": "⟦${A}-${B}-Summer2024⟧""#,
+        "mysql -p⟦${X}Fk9Q7zX3⟧ shop",
+        "curl -u admin:⟦${X}Fk9Q7zX3⟧ https://db.example.test",
+    ] {
+        finds(t);
+    }
+    for t in [
+        "password=${DB_PASS}", "password=$(cat /run/secrets/db)", "password: {{ .Values.db.password }}", "password: \"{{ .Values.db.password | quote }}\"", "password={%if a%}{{ b }}{%endif%}",
+        "password=#{x}", "password: ENC[AES256_GCM,data:Fk9Q7zX3,iv:Zm9v,tag:YmFy,type:str]", "password=${HOME}/x", "password=${USER}-${ENV}", "password: ${{ secrets.DB_PASSWORD }}",
+        "password=$(openssl rand -base64 32)", "password=${DB_PASS:-}", r#"password="$(kubectl get secret db -o jsonpath='{.data.password}' | base64 -d)""#, "password: ${file(config.yml):db.password}",
+        "DB_URL=postgres://app:${DB_PASS}@db.example.test/shop", "secret=${ssm:/shop/db}", "password: '{{ lookup(\"env\", \"DB_PASS\") }}'", "token: $(System.AccessToken)",
+        "password=${dir}/ca.key", "password: %(db_password)s", "password=\"${1}\"; echo done",
+    ] {
+        leaves(t);
+    }
+}
+
 /// `''` in a YAML text is one quote of the text.
 #[test]
 fn a_doubled_quote_does_not_end_a_value() {
