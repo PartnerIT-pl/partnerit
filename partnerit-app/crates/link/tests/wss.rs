@@ -220,6 +220,85 @@ async fn behind_a_proxy_the_binding_is_dropped() {
     assert!(core.bindings.lock().unwrap().iter().all(Vec::is_empty), "no exporter binding behind a proxy");
 }
 
+/// Something between the window and a core behind a proxy ends the window's TLS with a certificate of its own authority and
+/// passes everything on. The core sees in the window's signature which certificate the window was shown: no link, and
+/// the window's key is not added.
+#[tokio::test]
+async fn behind_a_proxy_a_pairing_through_another_certificate_gives_no_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let tls = ServerTls::own_authority(&dir.path().join(wss::AUTHORITY_DIR), "PartnerIT core operator@jumphost.test").unwrap().behind_proxy(true);
+    let core = core_with(tls, dir).await;
+    let elsewhere = tempfile::tempdir().unwrap();
+    let theirs = ServerTls::own_authority(elsewhere.path(), "Another authority").unwrap().behind_proxy(true);
+    let between = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = between.local_addr().unwrap();
+    let to_core = tcp(&core).await;
+    let proxied = Target { behind_proxy: true, ..target() };
+    let onward = proxied.clone();
+    let passing = tokio::spawn(async move {
+        let (window, _) = between.accept().await.unwrap();
+        let (mut window, _) = wss::accept(window, "between".into(), &theirs).await.unwrap();
+        let mut core = wss::open(to_core, &onward, Trust::Pairing).await.unwrap().stream;
+        let _ = tokio::io::copy_bidirectional(&mut window, &mut core).await;
+    });
+    let key = WindowKeyPair::generate().unwrap();
+    let code = core.codes.issue().unwrap();
+    let e = wss::pair_over(TcpStream::connect(addr).await.unwrap(), &proxied, &code, &hello(&key), LIMIT, Options::default()).await.unwrap_err();
+    assert_eq!(e.code(), "untrusted_certificate", "{e}");
+    assert!(matches!(e, HandshakeError::Refused { .. }), "the core refused it: {e:?}");
+    assert!(!core.keys.accepts(&key.public()), "the key is not added");
+    passing.abort();
+}
+
+/// The authority a window pins behind a proxy is the one the core proved with the code: another one in its place, or one
+/// without a proof, ends the pairing.
+#[tokio::test]
+async fn behind_a_proxy_the_authority_is_part_of_the_core_s_proof() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, _, company, leaf) = company_certificate(dir.path());
+    let codes = CodeFile::in_dir(dir.path());
+    let key = WindowKeyPair::generate().unwrap();
+    let chain = [leaf];
+    for (change, want) in [("none", None), ("authority", Some("bad_pairing_proof")), ("no proof", Some("bad_pairing_proof"))] {
+        let public = key.public();
+        let added = Arc::new(Mutex::new(false));
+        let accepts = added.clone();
+        let acceptor = Acceptor::new(config(), Arc::new(move |k: &WindowKey| *k == public && *accepts.lock().unwrap()), Attempts::default()).with_pairing(codes.clone());
+        let incoming = Incoming { stated: Stated::ByCore(Transport::Wss), binding: Vec::new(), source: "192.0.2.7".into(), authority: Some(company.clone()) };
+        let (core_end, core_far) = tokio::io::duplex(1 << 16);
+        let (window_end, window_far) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            let v = acceptor.accept_stream(core_end, incoming).await.expect("the code and the certificates are good");
+            *added.lock().unwrap() = true;
+            if let Ok((_, end, _)) = v.welcome(welcome(), Options::default()).await {
+                end.closed().await;
+            }
+        });
+        tokio::spawn(async move {
+            let (mut from_core, mut to_core) = tokio::io::split(core_far);
+            let (mut from_window, mut to_window) = tokio::io::split(window_far);
+            tokio::spawn(async move { tokio::io::copy(&mut from_window, &mut to_core).await });
+            while let Some(mut m) = recv(&mut from_core).await {
+                if m["type"] == "paired" {
+                    match change {
+                        "authority" => m["authority"] = "AAAA".into(),
+                        "no proof" => drop(m.as_object_mut().unwrap().remove("authority_proof")),
+                        _ => {}
+                    }
+                }
+                send(&mut to_window, m).await;
+            }
+        });
+        let code = codes.issue().unwrap();
+        let meant = Meant::ProxiedPairing(Shown { name: "operator.jumphost.test", chain: &chain });
+        let paired = pair_stream(window_end, &hello(&key), &code, meant, &[], LIMIT, Options::default()).await;
+        assert_eq!(paired.as_ref().err().map(|e| e.code()), want, "{change}");
+        if let Ok((welcomed, _, _)) = paired {
+            assert_eq!(welcomed.authority.as_deref(), Some(company.as_slice()));
+        }
+    }
+}
+
 fn pem(label: &str, der: &[u8]) -> String {
     use base64::Engine;
     let text = base64::engine::general_purpose::STANDARD.encode(der);
@@ -227,8 +306,8 @@ fn pem(label: &str, der: &[u8]) -> String {
     format!("-----BEGIN {label}-----\n{}\n-----END {label}-----\n", lines.join("\n"))
 }
 
-/// A company's authority and a certificate it issued for the core's server name, as PEM files in `dir`.
-fn company_certificate(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf, Vec<u8>) {
+/// A company's authority and a certificate it issued for the core's server name, as PEM files in `dir`; then both, in DER.
+fn company_certificate(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf, Vec<u8>, Vec<u8>) {
     use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
     let ca_key = KeyPair::generate().unwrap();
     let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
@@ -242,13 +321,13 @@ fn company_certificate(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf, V
     let (cert_file, key_file) = (dir.join("core.pem"), dir.join("core.key"));
     std::fs::write(&cert_file, pem("CERTIFICATE", leaf.der()) + &pem("CERTIFICATE", ca_cert.der())).unwrap();
     std::fs::write(&key_file, pem("PRIVATE KEY", &key.serialize_der())).unwrap();
-    (cert_file, key_file, ca_cert.der().to_vec())
+    (cert_file, key_file, ca_cert.der().to_vec(), leaf.der().to_vec())
 }
 
 #[tokio::test]
 async fn a_company_certificate_replaces_the_core_authority() {
     let dir = tempfile::tempdir().unwrap();
-    let (cert, key_file, company) = company_certificate(dir.path());
+    let (cert, key_file, company, _) = company_certificate(dir.path());
     let tls = ServerTls::certificate(&cert, &key_file).unwrap();
     assert_eq!(tls.authority(), company.as_slice(), "the chain's last certificate is the authority windows pin");
     let core = core_with(tls, dir).await;

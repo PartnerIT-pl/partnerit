@@ -13,7 +13,8 @@
 //! Behind a TLS-terminating proxy the exporter values of the two ends differ by design; [`ServerTls::behind_proxy`]
 //! drops the binding (the binding value is empty), which is weaker: a signature is then bound to the core's nonce and
 //! to the authority the window pinned for that core ([`Meant::Proxied`]), not to the connection, and the proxy sees the
-//! link in plaintext.
+//! link in plaintext. A pairing there is bound to the certificates the window was shown, which the core checks against its
+//! own authority ([`Meant::ProxiedPairing`]), and the core proves the authority itself with the code.
 //!
 //! **The window's side** ([`Target`], [`connect`], [`pair`]). The window sets the server name `<account>.<jumphost>`
 //! itself and trusts exactly one authority per core: the one it pinned when it paired, as the only trust anchor of the
@@ -25,7 +26,7 @@
 //! that authority for the server name ([`pair`]).
 
 use crate::conn::Options;
-use crate::handshake::{self, HandshakeError, Incoming, Meant, Stated, Transport, WindowHello, Welcomed, WINDOW_TIME_LIMIT};
+use crate::handshake::{self, HandshakeError, Incoming, Meant, Shown, Stated, Transport, WindowHello, Welcomed, WINDOW_TIME_LIMIT};
 use crate::pairing::{PairingCode, PAIRING_TIME_LIMIT};
 use crate::window::{Questions, WindowEnd};
 use futures_util::{SinkExt, StreamExt};
@@ -441,12 +442,8 @@ impl fmt::Debug for Opened {
     }
 }
 
-/// The certificate chain a core presented.
-#[derive(Clone, Debug)]
-struct Presented {
-    end_entity: CertificateDer<'static>,
-    intermediates: Vec<CertificateDer<'static>>,
-}
+/// The certificate chain (DER) a core presented, its own certificate first.
+type Presented = Vec<Vec<u8>>;
 
 /// The verifier of a pairing: the certificate is recorded and decided after the code proof, and the handshake
 /// signatures (TLS 1.3 CertificateVerify) are verified by the crypto provider with the presented certificate's key, so
@@ -472,7 +469,7 @@ impl PairingVerifier {
 impl ServerCertVerifier for PairingVerifier {
     fn verify_server_cert(&self, end_entity: &CertificateDer<'_>, intermediates: &[CertificateDer<'_>], _: &ServerName<'_>, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
         *self.presented.lock().unwrap_or_else(|p| p.into_inner()) =
-            Some(Presented { end_entity: end_entity.clone().into_owned(), intermediates: intermediates.iter().map(|c| c.clone().into_owned()).collect() });
+            Some(std::iter::once(end_entity).chain(intermediates).map(|c| c.to_vec()).collect());
         Ok(ServerCertVerified::assertion())
     }
 
@@ -580,18 +577,19 @@ where
 }
 
 /// Pairs with a core on `stream` with the code the person typed, and links it. Returns the authority to pin in
-/// [`Welcomed::authority`]: present only when the core proved the code over this connection's exporter value and the
-/// certificate it presented verifies against that authority for the server name.
+/// [`Welcomed::authority`]: present only when the core proved the code over this connection's exporter value (behind a
+/// proxy: over the authority itself) and the certificate it presented verifies against that authority for the server name.
 pub async fn pair_over<S>(stream: S, target: &Target, code: &PairingCode, hello: &WindowHello<'_>, time_limit: Duration, opts: Options) -> Result<(Welcomed, WindowEnd, Questions), HandshakeError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let opened = within(time_limit, async { open(stream, target, Trust::Pairing).await.map_err(open_error) }).await?;
     let presented = opened.presented.clone().ok_or(HandshakeError::UntrustedCertificate)?;
-    let meant = if target.behind_proxy { Meant::ProxiedPairing } else { Meant::Over(Transport::Wss) };
+    let name = target.server_name();
+    let meant = if target.behind_proxy { Meant::ProxiedPairing(Shown { name: &name, chain: &presented }) } else { Meant::Over(Transport::Wss) };
     let (welcomed, end, questions) = handshake::pair_stream(opened.stream, hello, code, meant, &opened.binding, time_limit, opts).await?;
     let checked = match (&welcomed.paired, &welcomed.authority) {
-        (true, Some(authority)) => chain_checks(authority, &presented, target),
+        (true, Some(authority)) => chain_checks(authority, &presented, &name),
         _ => false,
     };
     if !checked {
@@ -601,10 +599,13 @@ where
     Ok((welcomed, end, questions))
 }
 
-/// Whether the presented chain verifies against `authority` for the target's server name with the standard verifier.
-fn chain_checks(authority: &[u8], presented: &Presented, target: &Target) -> bool {
-    let (Ok(verifier), Ok(name)) = (pinned_verifier(provider(), authority), server_name(target)) else { return false };
-    verifier.verify_server_cert(&presented.end_entity, &presented.intermediates, &name, &[], UnixTime::now()).is_ok()
+/// Whether the chain (DER, the server's own certificate first) verifies against `authority` for the server name with
+/// the standard verifier.
+pub(crate) fn chain_checks(authority: &[u8], chain: &[Vec<u8>], name: &str) -> bool {
+    let (Ok(verifier), Ok(name)) = (pinned_verifier(provider(), authority), ServerName::try_from(name.to_string())) else { return false };
+    let certificates: Vec<CertificateDer<'_>> = chain.iter().map(|c| CertificateDer::from(c.as_slice())).collect();
+    let Some((end_entity, intermediates)) = certificates.split_first() else { return false };
+    verifier.verify_server_cert(end_entity, intermediates, &name, &[], UnixTime::now()).is_ok()
 }
 
 async fn tcp(target: &Target) -> Result<tokio::net::TcpStream, HandshakeError> {

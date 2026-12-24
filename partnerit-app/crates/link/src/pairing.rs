@@ -113,6 +113,9 @@ impl fmt::Debug for PairingCode {
     }
 }
 
+/// What the core's proof of the authority it gives starts with.
+const AUTHORITY_CONTEXT: &[u8] = b"PartnerIT link: pairing authority proof\0";
+
 /// Who makes a code proof. The two roles give different values, so the core cannot answer with the window's proof.
 #[derive(Clone, Copy)]
 pub(crate) enum Role {
@@ -148,6 +151,25 @@ fn mac(code: &PairingCode, role: Role, input: &ProofInput<'_>) -> Hmac<Sha256> {
 /// length (u32 little-endian).
 pub(crate) fn prove(code: &PairingCode, role: Role, input: &ProofInput<'_>) -> [u8; 32] {
     mac(code, role, input).finalize().into_bytes().into()
+}
+
+fn authority_mac(code: &PairingCode, input: &ProofInput<'_>, authority: &[u8]) -> Hmac<Sha256> {
+    let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(code.as_str().as_bytes()).expect("HMAC takes a key of any length");
+    m.update(AUTHORITY_CONTEXT);
+    m.update(&prove(code, Role::Core, input));
+    m.update(authority);
+    m
+}
+
+/// The core's proof that `authority` is the one it gives in this pairing: HMAC-SHA256 keyed with the canonical code over
+/// a context of its own, the core's code proof (32 bytes, which names this handshake) and the authority's certificate.
+pub(crate) fn prove_authority(code: &PairingCode, input: &ProofInput<'_>, authority: &[u8]) -> [u8; 32] {
+    authority_mac(code, input, authority).finalize().into_bytes().into()
+}
+
+/// Checks [`prove_authority`] in constant time.
+pub(crate) fn authority_checks(code: &PairingCode, input: &ProofInput<'_>, authority: &[u8], proof: &[u8]) -> bool {
+    authority_mac(code, input, authority).verify_slice(proof).is_ok()
 }
 
 /// Checks a code proof in constant time.

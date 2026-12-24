@@ -203,7 +203,8 @@ A core whose `wss` switch is set serves what it is handed (`src/wss.rs`,
 `partnerit_link::wss`): TLS 1.3 with its own certificate authority (made at its first start with the switch set, in
 `<data>/wss/authority.pem` and `authority.key`, 0600) or the `tls_cert`/`tls_key` chain, a WebSocket on
 `/partnerit-link`, and the link's handshake with the window key bound to the TLS exporter value (with `behind_proxy`,
-to the authority the window pinned). A window pairs over it with a code from `partnerit-core pair`, and the core sends
+to the authority the window pinned; pairing there needs a window and a core of v0.3.0 or newer, and a proxy certificate
+of the authority that ends `tls_cert`). A window pairs over it with a code from `partnerit-core pair`, and the core sends
 its authority with its proof of the code. With the switch off the core closes a handed connection before TLS and logs
 why.
 

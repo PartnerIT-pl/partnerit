@@ -425,6 +425,17 @@ struct ProofMsg {
     /// The window's proof of the pairing code, when its hello asked to pair.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pairing_proof: Option<String>,
+    /// What the window was shown on a pairing behind a proxy ([`Shown`]); the signature covers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shown: Option<ShownMsg>,
+}
+
+/// [`Shown`] on the wire.
+#[derive(Serialize, Deserialize)]
+struct ShownMsg {
+    name: String,
+    /// The certificates (DER, URL-safe base64), the server's own first.
+    chain: Vec<String>,
 }
 
 /// The core's side of a pairing, sent before the welcome once the key is added.
@@ -434,11 +445,14 @@ struct PairedMsg {
     kind: String,
     /// The core's proof of the pairing code.
     proof: String,
-    /// On WSS, the certificate (DER) of the authority the window pins. It is not in the proof: it travels inside the TLS
-    /// connection whose exporter value both code proofs cover, so only the endpoint that proved the code can have sent
-    /// it.
+    /// On WSS, the certificate (DER) of the authority the window pins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     authority: Option<String>,
+    /// The core's proof of the code over `proof`'s input and that authority ([`pairing::prove_authority`]). `proof` does
+    /// not cover the authority (the windows before v0.3.0 check it as it is). A window needs this one behind a proxy;
+    /// elsewhere the exporter value in `proof` ties the whole TLS connection, and the authority with it, to the code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authority_proof: Option<String>,
 }
 
 /// A pairing or a revocation of a window key on a core, as the welcome lists them for the windows that did not see
@@ -629,9 +643,32 @@ pub enum Meant<'a> {
     Over(Transport),
     /// WSS behind a proxy, to the core whose authority (DER) the window pinned.
     Proxied(&'a [u8]),
-    /// WSS behind a proxy, to pair: no authority is pinned yet. A core accepts it only from a window that asks to pair,
-    /// and links that window only after the proof of the code.
-    ProxiedPairing,
+    /// WSS behind a proxy, to pair: no authority is pinned yet, so the signature names what the window was shown. A core
+    /// accepts it only from a window that asks to pair, and links that window only after the proof of the code and when
+    /// what the window was shown is of its own authority: a window that ended its TLS anywhere else gets no link.
+    ProxiedPairing(Shown<'a>),
+}
+
+/// The certificates the other end of a window's TLS connection showed, and the server name the window asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown<'a> {
+    pub name: &'a str,
+    /// DER, the server's own certificate first.
+    pub chain: &'a [Vec<u8>],
+}
+
+impl Shown<'_> {
+    /// Whether the certificates verify against `authority` for the name.
+    fn of_authority(&self, authority: &[u8]) -> bool {
+        #[cfg(feature = "wss")]
+        return crate::wss::chain_checks(authority, self.chain, self.name);
+        // Without the WSS transport no link has certificates.
+        #[cfg(not(feature = "wss"))]
+        {
+            let _ = authority;
+            false
+        }
+    }
 }
 
 impl Meant<'_> {
@@ -641,24 +678,38 @@ impl Meant<'_> {
             Meant::Unstated => String::new(),
             Meant::Over(t) => t.as_str().to_string(),
             Meant::Proxied(authority) => format!("wss authority={}", key::encode(&<[u8; 32]>::from(Sha256::digest(authority)))),
-            Meant::ProxiedPairing => "wss pairing".to_string(),
+            Meant::ProxiedPairing(shown) => {
+                let chain: Vec<&[u8]> = shown.chain.iter().map(Vec::as_slice).collect();
+                let digest = Sha256::digest(parts(shown.name.as_bytes(), &chain));
+                format!("wss pairing shown={}", key::encode(&<[u8; 32]>::from(digest)))
+            }
         }
     }
 }
 
-/// Whether `signature` is the window key's over this challenge for a link of this kind: the message that names its use,
-/// or the message of a window that does not know the mark of the nonce (before v0.3.0).
-fn signature_checks(key: &WindowKey, nonce: &[u8; 32], instance: &str, incoming: &Incoming, transport: Transport, pairing: bool, signature: &[u8; 64]) -> bool {
+/// Checks that `signature` is the window key's over this challenge for a link of this kind: the message that names its
+/// use, or the message of a window that does not know the mark of the nonce (before v0.3.0). Such a window links as
+/// before, but does not pair behind a proxy: its signature does not say where its TLS ended.
+fn check_signature(key: &WindowKey, nonce: &[u8; 32], instance: &str, incoming: &Incoming, transport: Transport, pairing: Option<Option<Shown<'_>>>, signature: &[u8; 64]) -> Result<bool, NoUse> {
     let uses: Vec<Meant<'_>> = match transport {
         Transport::Wss if !incoming.binding.is_empty() => vec![Meant::Over(Transport::Wss)],
-        Transport::Wss if pairing => vec![Meant::ProxiedPairing],
+        Transport::Wss if pairing.is_some() => pairing.flatten().map(Meant::ProxiedPairing).into_iter().collect(),
         Transport::Wss => vec![Meant::Proxied(incoming.authority.as_deref().unwrap_or_default())],
         // Whoever holds one of these streams runs as the core's account already.
         t => vec![Meant::Over(t), Meant::Unstated],
     };
-    uses.iter().any(|m| key.verify(&meant_message(key, nonce, instance, &incoming.binding, &m.text()), signature))
-        || key.verify(&proof_message(key, nonce, instance, &incoming.binding), signature)
+    if uses.iter().any(|m| key.verify(&meant_message(key, nonce, instance, &incoming.binding, &m.text()), signature)) {
+        return Ok(true);
+    }
+    let earlier = key.verify(&proof_message(key, nonce, instance, &incoming.binding), signature);
+    if earlier && transport == Transport::Wss && incoming.binding.is_empty() && pairing.is_some() {
+        return Err(NoUse);
+    }
+    Ok(earlier)
 }
+
+/// The signature is good, but of a window that does not say what it is for where that is needed.
+struct NoUse;
 
 fn label_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= MAX_LABEL && !s.chars().any(char::is_control)
@@ -1156,8 +1207,20 @@ impl Acceptor {
             return Err(HandshakeError::Malformed("expected the proof"));
         }
         let signature: [u8; 64] = key::decode(&p.signature).ok_or(HandshakeError::BadSignature)?;
-        if !signature_checks(&key, &nonce, &self.config.instance, incoming, transport, window_nonce.is_some(), &signature) {
-            return Err(HandshakeError::BadSignature);
+        let chain: Option<(String, Vec<Vec<u8>>)> = match p.shown {
+            Some(s) => {
+                let chain: Option<Vec<Vec<u8>>> = s.chain.iter().map(|c| key::decode_vec(c)).collect();
+                Some((s.name, chain.ok_or(HandshakeError::Malformed("the certificates in the proof are not base64"))?))
+            }
+            None => None,
+        };
+        let shown = chain.as_ref().map(|(name, chain)| Shown { name, chain });
+        match check_signature(&key, &nonce, &self.config.instance, incoming, transport, window_nonce.map(|_| shown), &signature) {
+            Ok(true) => {}
+            Ok(false) => return Err(HandshakeError::BadSignature),
+            Err(NoUse) => {
+                return Err(HandshakeError::VersionMismatch { core: VERSION.into(), window: v.version, core_protocol: PROTOCOL, window_protocol: v.protocol, update: Side::Window })
+            }
         }
         let zstd = h.compression.iter().any(|c| c == "zstd");
         let hello = Hello { window_id: h.window.id, key, resume, desktop: h.desktop, x11, zstd, window_version: v.version, protocols: window_protocols };
@@ -1187,6 +1250,10 @@ impl Acceptor {
         match check {
             Ok(CodeCheck::Matched) => {
                 let code = matched.expect("set by the match");
+                // Behind a proxy no binding value says that this connection is the window's own: its certificates do.
+                if transport == Transport::Wss && incoming.binding.is_empty() && !shown.is_some_and(|s| s.of_authority(incoming.authority.as_deref().unwrap_or_default())) {
+                    return Err(HandshakeError::UntrustedCertificate);
+                }
                 Ok((transport, hello, Some(PairingState { code, core_nonce: nonce, window_nonce, binding: incoming.binding.clone(), authority: incoming.authority.clone() })))
             }
             Ok(CodeCheck::Wrong) => Err(HandshakeError::WrongPairingCode),
@@ -1277,7 +1344,8 @@ where
             let input = ProofInput { key: &self.hello.key, core_nonce: &p.core_nonce, window_nonce: &p.window_nonce, instance: &self.config.instance, binding: &p.binding };
             let proof = pairing::prove(&p.code, Role::Core, &input);
             let authority = p.authority.as_deref().map(key::encode);
-            write_message(&mut self.write, &PairedMsg { kind: "paired".into(), proof: key::encode(&proof), authority }).await?;
+            let authority_proof = p.authority.as_deref().map(|a| key::encode(&pairing::prove_authority(&p.code, &input, a)));
+            write_message(&mut self.write, &PairedMsg { kind: "paired".into(), proof: key::encode(&proof), authority, authority_proof }).await?;
         }
         // Compression when the window offered it and this end does too.
         let zstd = self.hello.zstd && opts.compression;
@@ -1427,6 +1495,13 @@ where
         return Err(HandshakeError::Malformed("expected the challenge"));
     }
     let nonce: [u8; 32] = key::decode(&c.nonce).ok_or(HandshakeError::Malformed("the nonce is not 32 bytes"))?;
+    let too_old = || HandshakeError::VersionMismatch { core: "before 0.3.0".into(), window: VERSION.into(), core_protocol: PROTOCOL, window_protocol: PROTOCOL, update: Side::Core };
+    let shown = match meant {
+        // A core without the mark (before v0.3.0) does not check where the window's TLS ended.
+        Meant::ProxiedPairing(_) if !nonce.ends_with(&MEANT_MARK) => return Err(too_old()),
+        Meant::ProxiedPairing(s) => Some(ShownMsg { name: s.name.into(), chain: s.chain.iter().map(|c| key::encode(c)).collect() }),
+        _ => None,
+    };
     // A core without the mark (before v0.3.0) checks the message without the use.
     let signed = if nonce.ends_with(&MEANT_MARK) { meant_message(&key, &nonce, &c.instance, binding, &meant.text()) } else { proof_message(&key, &nonce, &c.instance, binding) };
     let signature = hello.key.sign(&signed);
@@ -1435,7 +1510,7 @@ where
         _ => None,
     };
     let pairing_proof = pairing.as_ref().map(|(code, input)| key::encode(&pairing::prove(code, Role::Window, input)));
-    write_message(write, &ProofMsg { kind: "proof".into(), signature: key::encode(&signature), pairing_proof }).await?;
+    write_message(write, &ProofMsg { kind: "proof".into(), signature: key::encode(&signature), pairing_proof, shown }).await?;
 
     let mut m = read_message(read).await?;
     if let Some(e) = refusal_of(&m) {
@@ -1454,6 +1529,17 @@ where
             Some(text) => Some(key::decode_vec(&text).ok_or(HandshakeError::Malformed("the authority in `paired` is not base64"))?),
             None => None,
         };
+        // The authority is what this window will trust for this core from now on. Where no binding value ties it to the
+        // code, only a proof of its own does.
+        if let Some(a) = &authority {
+            let proved = match &p.authority_proof {
+                Some(t) => pairing::authority_checks(code, input, a, &key::decode::<32>(t).ok_or(HandshakeError::BadPairingProof)?),
+                None => !matches!(meant, Meant::ProxiedPairing(_)),
+            };
+            if !proved {
+                return Err(HandshakeError::BadPairingProof);
+            }
+        }
         paired = true;
         m = read_message(read).await?;
         if let Some(e) = refusal_of(&m) {

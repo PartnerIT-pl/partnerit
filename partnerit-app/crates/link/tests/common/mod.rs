@@ -3,8 +3,11 @@
 #![allow(dead_code)]
 
 use partnerit_link::*;
+use serde_json::Value;
 use std::sync::Arc;
-use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadHalf, WriteHalf};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
+use tokio::time::timeout;
 
 pub const INSTANCE: &str = "core-test-instance";
 pub const TOKEN: &str = "visibly-fake-resume-token";
@@ -67,4 +70,16 @@ pub async fn raw_window(core: Options) -> (CoreEnd, Requests, ReadHalf<DuplexStr
     window_handshake(&mut r, &mut w, &hello(&key), Meant::Over(Transport::Local), &[], WINDOW_TIME_LIMIT).await.unwrap();
     let (_, c, requests) = core_side.await.unwrap();
     (c, requests, r, w)
+}
+
+/// Writes one handshake message.
+pub async fn send(w: &mut (impl AsyncWriteExt + Unpin), v: Value) {
+    w.write_all(&frame::encode(0, frame::DATA, v.to_string().as_bytes())).await.unwrap();
+}
+
+/// The next handshake message, or `None` when the stream has ended.
+pub async fn recv(r: &mut (impl AsyncReadExt + Unpin)) -> Option<Value> {
+    let f = timeout(Duration::from_secs(5), frame::read_frame(r)).await.expect("a message in time").ok()??;
+    assert_eq!((f.channel, f.kind), (0, frame::DATA));
+    Some(serde_json::from_slice(&f.payload).unwrap())
 }

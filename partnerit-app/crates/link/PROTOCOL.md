@@ -160,9 +160,9 @@ half of its window key:
 
 The use is what the window itself knows it is linking, never what the other end says: `local`, `ssh`, `rdp`, `wss`
 (a connection with a binding value), `wss authority=<SHA-256 of the pinned authority's DER, base64url>` (behind a
-proxy), `wss pairing` (behind a proxy, to pair), or empty when the window's code does not name the stream. The core
+proxy), `wss pairing shown=<digest>` (behind a proxy, to pair; "Pairing" below), or empty when the window's code does not name the stream. The core
 builds the same text from its own side: the transport it knows and the authority it gives a pairing window to pin. It
-accepts the empty use on `local`, `ssh` and `rdp`, never on `wss`; `wss pairing` only from a hello that pairs, whose
+accepts the empty use on `local`, `ssh` and `rdp`, never on `wss`; `wss pairing …` only from a hello that pairs, whose
 code it then checks even for a key it accepts.
 
 **Ends before v0.3.0** speak the same protocol 1 and do not know the use. Their nonce is 32 random bytes, and the
@@ -289,11 +289,24 @@ proof leaves the decision to the core's program: while a paired window is attach
 `pairing_declined` unless the answer is `confirm`. It then adds the key to `authorized_windows`, writes the audit
 record `window_key_paired`, and sends `paired` with its own proof before the welcome; the window checks it
 (`bad_pairing_proof` otherwise) and so knows the core holds the code. On WSS `paired` also carries `authority`, the
-certificate (DER, URL-safe base64) of the authority the window pins for this core (section 1, "WSS"); it is not in the
-proof, because it travels inside the TLS connection whose exporter value both proofs cover. On WSS a pairing hello is
+certificate (DER, URL-safe base64) of the authority the window pins for this core (section 1, "WSS"); `proof` does
+not cover it, `authority_proof` does: HMAC-SHA256 keyed with the code over the context
+`PartnerIT link: pairing authority proof\0`, the 32 bytes of `proof` and the certificate. The window checks it when it is
+there, and behind a proxy it must be there (`bad_pairing_proof` otherwise). A core before v0.3.0 does not send it; without
+a proxy the authority travels inside the TLS connection whose exporter value `proof` covers. On WSS a pairing hello is
 checked against the code even when the core already accepts the key, so a window that lost its pinned authority can pin
 it again; elsewhere such a window is simply welcomed and its code is not spent. A pairing window waits up to 150
 seconds for the welcome (`PAIRING_TIME_LIMIT`).
+
+**Pairing behind a proxy.** The binding value is empty there, so the window also says where its TLS ended: its `proof`
+message carries `shown {name, chain}`, the server name it asked for and the certificates (DER, URL-safe base64, the
+server's own first) it was shown. The digest in the use it signs is SHA-256 (URL-safe base64) over the name, then each
+certificate preceded by its length (u32 LE). Once the code matched, the core verifies that chain for that name against
+its own authority and refuses with `untrusted_certificate` when it does not verify: the key is not added and no link
+opens. The proxy's certificate must therefore be of the authority the core gives (the last certificate of `tls_cert`), as
+the window has always required. An end before v0.3.0 does not do this, so a pairing behind a proxy needs both ends at
+v0.3.0 and is refused with `version_mismatch` and the end to update otherwise. A window that paired earlier keeps its
+link and the authority it pinned.
 
 Who carries the code: on the local transport the window reads it from the code file (or issues one there, as `pair`
 does) after the socket's owner checked out, and the person types nothing (`link_local`); over SSH `partnerit-core stdio

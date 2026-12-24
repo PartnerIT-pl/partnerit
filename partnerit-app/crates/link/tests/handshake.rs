@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
+use tokio::io::{AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
@@ -21,17 +21,6 @@ fn accepting(acceptor: &Acceptor, incoming: Incoming) -> (Accepting, DuplexStrea
     let (a, b) = tokio::io::duplex(64 * 1024);
     let acceptor = acceptor.clone();
     (tokio::spawn(async move { acceptor.accept_stream(a, incoming).await }), b)
-}
-
-async fn send(w: &mut (impl AsyncWriteExt + Unpin), v: Value) {
-    w.write_all(&frame::encode(0, frame::DATA, v.to_string().as_bytes())).await.unwrap();
-}
-
-/// The next handshake message, or `None` when the stream has ended.
-async fn recv(r: &mut (impl AsyncReadExt + Unpin)) -> Option<Value> {
-    let f = timeout(Duration::from_secs(5), frame::read_frame(r)).await.expect("a message in time").ok()??;
-    assert_eq!((f.channel, f.kind), (0, frame::DATA));
-    Some(serde_json::from_slice(&f.payload).unwrap())
 }
 
 fn raw_hello(key: &WindowKeyPair) -> Value {
@@ -683,7 +672,11 @@ async fn passed_on(acceptor: &Acceptor, incoming: Incoming, key: &WindowKeyPair,
     send(&mut w, hello).await;
     let challenge = recv(&mut r).await.unwrap();
     let signature = signature_from_window(key, &challenge, meant, &[]).await;
-    send(&mut w, json!({"type": "proof", "signature": signature})).await;
+    let mut proof = json!({"type": "proof", "signature": signature});
+    if let Meant::ProxiedPairing(shown) = meant {
+        proof["shown"] = json!({"name": shown.name, "chain": shown.chain.iter().map(|c| encoded(c)).collect::<Vec<_>>()});
+    }
+    send(&mut w, proof).await;
     match core_side.await.unwrap() {
         Ok(_) => "welcome".into(),
         Err(e) => {
@@ -702,8 +695,10 @@ async fn a_signature_made_for_one_core_opens_no_link_to_another() {
     config.transports = vec![Transport::Wss, Transport::Ssh];
     let acceptor = acceptor_for(&key.public(), config, Attempts::new(AttemptLimits { max_failures: 100, ..AttemptLimits::default() }));
     let ours = b"the authority of this core";
+    let chain = [b"a certificate".to_vec()];
+    let pair_here = Meant::ProxiedPairing(Shown { name: "op.jumphost.test", chain: &chain });
     // The window's links to another core: over SSH, on this computer, over RDP, over WSS with or without a proxy.
-    for meant in [Meant::Over(Transport::Ssh), Meant::Over(Transport::Local), Meant::Unstated, Meant::Over(Transport::Rdp), Meant::Over(Transport::Wss), Meant::Proxied(b"the authority of another core"), Meant::ProxiedPairing] {
+    for meant in [Meant::Over(Transport::Ssh), Meant::Over(Transport::Local), Meant::Unstated, Meant::Over(Transport::Rdp), Meant::Over(Transport::Wss), Meant::Proxied(b"the authority of another core"), pair_here] {
         assert_eq!(passed_on(&acceptor, proxied(ours), &key, raw_hello(&key), meant).await, "bad_signature", "{meant:?}");
     }
     // The window that links this core gets in.
@@ -712,7 +707,36 @@ async fn a_signature_made_for_one_core_opens_no_link_to_another() {
     // the key is known already.
     let mut pairing = raw_hello(&key);
     pairing["pair"] = json!({"nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"});
-    assert_eq!(passed_on(&acceptor, proxied(ours), &key, pairing, Meant::ProxiedPairing).await, "malformed_handshake");
+    assert_eq!(passed_on(&acceptor, proxied(ours), &key, pairing.clone(), pair_here).await, "malformed_handshake");
+    // The signature says what the window was shown: with other certificates, or without them, it is no signature.
+    for shown in [json!({"name": "op.jumphost.test", "chain": [encoded(b"another certificate")]}), json!({"name": "other.jumphost.test", "chain": [encoded(&chain[0])]}), Value::Null] {
+        let (core_side, b) = accepting(&acceptor, proxied(ours));
+        let (mut r, mut w) = tokio::io::split(b);
+        send(&mut w, pairing.clone()).await;
+        let challenge = recv(&mut r).await.unwrap();
+        let signature = signature_from_window(&key, &challenge, pair_here, &[]).await;
+        send(&mut w, json!({"type": "proof", "signature": signature, "shown": shown})).await;
+        assert_eq!(core_side.await.unwrap().unwrap_err().code(), "bad_signature", "{shown}");
+    }
+}
+
+/// A window before v0.3.0 keeps its links behind a proxy (the test below), but it cannot say where its TLS ended, so it
+/// does not pair there: it is told that the window is the end to update.
+#[tokio::test]
+async fn an_earlier_window_does_not_pair_behind_a_proxy() {
+    let key = WindowKeyPair::generate().unwrap();
+    let acceptor = acceptor_for(&key.public(), config(), Attempts::default());
+    let mut hello = raw_hello(&key);
+    hello["pair"] = json!({"nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"});
+    let (core_side, b) = accepting(&acceptor, proxied(b"authority"));
+    let (mut r, mut w) = tokio::io::split(b);
+    send(&mut w, hello).await;
+    let challenge = recv(&mut r).await.unwrap();
+    let signature = encoded(&SigningKey::from_bytes(&key.secret_bytes()).sign(&earlier_message(&key.public(), &challenge, &[])).to_bytes());
+    send(&mut w, json!({"type": "proof", "signature": signature})).await;
+    let refusal = recv(&mut r).await.unwrap();
+    assert_eq!((refusal["code"].as_str(), refusal["versions"]["update"].as_str()), (Some("version_mismatch"), Some("window")), "{refusal}");
+    assert!(core_side.await.unwrap().is_err());
 }
 
 /// A window before v0.3.0 does not know the mark in the nonce: it signs the earlier message, and the core lets it in on
