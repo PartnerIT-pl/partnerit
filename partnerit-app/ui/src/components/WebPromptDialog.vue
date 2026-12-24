@@ -52,14 +52,17 @@ import { declined } from '../connect-attempt'
 import { services } from '../services'
 import { SETTLE_MS } from '../question-rules'
 import { justShown, shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
+import { plain } from '../excerpt-lines'
 import { errorText, formatSize } from '../text'
 import { openDesktopTab } from '../workspace'
 import ApproveButton from './ui/ApproveButton.vue'
+import AgentText from './ui/AgentText.vue'
 import FormField from './ui/FormField.vue'
 import OutsideHosts from './OutsideHosts.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import { coreTag, itemKey } from '../cores'
 import ModalDialog from './ui/ModalDialog.vue'
+import PlainText from './ui/PlainText.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
 const { t, te } = useI18n()
@@ -111,8 +114,8 @@ const hostPort = (q: WebQuestion) => {
   return q.port ? `${shown}:${q.port}` : shown
 }
 
-/** The field's name as the page gives it, else its role, else a word for it. */
-const fieldName = (q: WebQuestion) => q.field_name || q.field_role || t('web.prompt.secret.unnamed')
+/** The field's name as the page gives it (as plain text), else its role, else a word for it. */
+const fieldName = (q: WebQuestion) => plain(q.field_name || q.field_role || '') || t('web.prompt.secret.unnamed')
 /**
  * Where the field, or the file chooser, is: in the page itself (null), in a frame of another site (`frame`), or in a
  * sandboxed frame (`isolated`), whose `origin` only says where its document came from. Then the page around it is named
@@ -380,12 +383,12 @@ async function doInPage(q: WebQuestion): Promise<void> {
 
       <!-- What the question is about, in one sentence; a changed certificate is said first and plainly. -->
       <p v-if="changed" id="web-prompt-changed" class="message" data-tone="danger" data-testid="web-prompt-changed">
-        <Icon name="alert" /><span>{{ t('web.prompt.certificate.changed', { origin: current.origin }) }}</span>
+        <Icon name="alert" /><span><PlainText :text="t('web.prompt.certificate.changed', { origin: current.origin })" /></span>
       </p>
       <p v-else-if="differs" id="web-prompt-differs" class="message" data-tone="danger" data-testid="web-prompt-differs">
-        <Icon name="alert" /><span>{{ t('web.prompt.certificate.differs', { origin: current.origin }) }}</span>
+        <Icon name="alert" /><span><PlainText :text="t('web.prompt.certificate.differs', { origin: current.origin })" /></span>
       </p>
-      <p v-else-if="current.kind === 'origin'" id="web-prompt-text" class="field-hint" data-testid="web-prompt-cause" :data-cause="current.cause ?? ''">{{ causeText(current) }}</p>
+      <p v-else-if="current.kind === 'origin'" id="web-prompt-text" class="field-hint" data-testid="web-prompt-cause" :data-cause="current.cause ?? ''"><PlainText :text="causeText(current)" /></p>
       <p v-else-if="current.kind === 'host'" id="web-prompt-text" class="field-hint" data-testid="web-prompt-asked-by" :data-origin="current.origin">{{ t('web.prompt.host.text', { origin: current.origin }) }}</p>
       <p v-else-if="current.kind === 'certificate'" id="web-prompt-text" class="field-hint">{{ t('web.prompt.certificate.text', { origin: current.origin }) }}</p>
       <p v-else-if="current.kind === 'secret'" id="web-prompt-text" class="field-hint">
@@ -411,12 +414,12 @@ async function doInPage(q: WebQuestion): Promise<void> {
       </p>
 
       <!-- The site of a new-origin question: the largest text of the dialog, since the decision is about it. -->
-      <p v-if="current.kind === 'origin'" class="web-prompt-origin" data-testid="web-prompt-origin">{{ current.origin }}</p>
+      <p v-if="current.kind === 'origin'" class="web-prompt-origin" data-testid="web-prompt-origin"><PlainText :text="current.origin" /></p>
       <!-- The host of a local browser's connection: the largest text, since the decision is about it. -->
-      <p v-if="current.kind === 'host'" class="web-prompt-origin" data-testid="web-prompt-host" :data-host="current.host" :data-port="current.port">{{ hostPort(current) }}</p>
+      <p v-if="current.kind === 'host'" class="web-prompt-origin" data-testid="web-prompt-host" :data-host="current.host" :data-port="current.port"><PlainText :text="hostPort(current)" /></p>
       <!-- The file of a download: the largest text, since the decision is about it. -->
       <template v-if="current.kind === 'download'">
-        <p class="web-prompt-origin" data-testid="web-prompt-download-name">{{ current.suggested_name || t('web.prompt.download.unnamed') }}</p>
+        <p class="web-prompt-origin" data-testid="web-prompt-download-name"><PlainText :text="current.suggested_name || t('web.prompt.download.unnamed')" /></p>
         <p class="field-hint">{{ t('web.prompt.download.help') }}</p>
       </template>
       <!-- The page's file chooser: the files named so far, then the field that names one more. -->
@@ -464,7 +467,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
       <!-- The agent's words, quoted as the agent's. -->
       <blockquote v-if="current.kind === 'ask_user'" class="quoted web-prompt-message" data-testid="web-prompt-message">
         <p class="quoted-label">{{ t('web.prompt.ask.label') }}</p>
-        <p>{{ current.message }}</p>
+        <AgentText :text="current.message ?? ''" :label="t('web.prompt.ask.label')" />
       </blockquote>
       <!-- Where a typed value goes: said before the field. -->
       <p v-if="current.kind === 'secret' || current.kind === 'auth'" class="message" data-tone="info" data-testid="web-prompt-destination">
@@ -510,37 +513,37 @@ async function doInPage(q: WebQuestion): Promise<void> {
           </template>
           <template v-if="current.kind !== 'origin'">
             <dt>{{ t(`web.prompt.label.${current.kind === 'host' ? 'askedBy' : place === 'isolatedPage' ? 'pageLoadedFrom' : place === 'isolated' ? 'loadedFrom' : place ? 'frame' : 'site'}`) }}</dt>
-            <dd data-testid="web-prompt-site">{{ current.origin }}</dd>
+            <dd data-testid="web-prompt-site"><PlainText :text="current.origin" /></dd>
           </template>
           <template v-if="place && place !== 'isolatedPage'">
             <dt>{{ t('web.prompt.label.page') }}</dt>
-            <dd data-testid="web-prompt-page">{{ sites(current).page }}</dd>
+            <dd data-testid="web-prompt-page"><PlainText :text="sites(current).page" /></dd>
           </template>
           <template v-if="current.url && current.kind !== 'certificate'">
             <dt>{{ t('web.prompt.label.address') }}</dt>
-            <dd class="web-prompt-url" data-testid="web-prompt-url">{{ current.url }}</dd>
+            <dd class="web-prompt-url" data-testid="web-prompt-url"><PlainText :text="current.url" /></dd>
           </template>
           <template v-if="current.kind === 'certificate' && current.error">
             <dt>{{ t('web.prompt.label.error') }}</dt>
-            <dd data-testid="web-prompt-error"><code>{{ current.error }}</code></dd>
+            <dd data-testid="web-prompt-error"><code><PlainText :text="current.error" /></code></dd>
           </template>
           <template v-if="current.kind === 'secret'">
             <dt>{{ t('web.prompt.label.field') }}</dt>
-            <dd data-testid="web-prompt-field-name">{{ fieldName(current) }}</dd>
+            <dd data-testid="web-prompt-field-name"><PlainText :text="fieldName(current)" /></dd>
           </template>
           <template v-if="current.kind === 'auth'">
             <template v-if="current.realm">
               <dt>{{ t('web.prompt.label.realm') }}</dt>
-              <dd data-testid="web-prompt-realm">{{ current.realm }}</dd>
+              <dd data-testid="web-prompt-realm"><PlainText :text="current.realm" /></dd>
             </template>
             <dt>{{ t('web.prompt.label.scheme') }}</dt>
-            <dd data-testid="web-prompt-scheme">{{ current.scheme }}</dd>
+            <dd data-testid="web-prompt-scheme"><PlainText :text="current.scheme" /></dd>
           </template>
           <dt>{{ t('prompt.label.session') }}</dt>
-          <dd data-testid="web-prompt-session">{{ current.session }}</dd>
+          <dd data-testid="web-prompt-session"><PlainText :text="current.session" /></dd>
           <template v-if="current.purpose">
             <dt>{{ t('prompt.label.purpose') }}</dt>
-            <dd data-testid="web-prompt-purpose">{{ current.purpose }}</dd>
+            <dd data-testid="web-prompt-purpose"><PlainText :text="current.purpose" /></dd>
           </template>
         </dl>
       </ScrollArea>

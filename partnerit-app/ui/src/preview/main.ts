@@ -106,6 +106,8 @@
 //                         control, the user has control, or the session has just ended
 //   holds=cluster|clusters   a kubectl command on a production cluster whose context may have moved; a line that deletes on
 //                         a cluster PartnerIT does not know and on an AWS account
+//   unseen=1              with a held command, handover= or dialog=web-ask: the agent's texts have characters that are not
+//                         seen or turn the direction of the text, and are long
 //   holds=rdp             one command held from an RDP session
 //   holds=secret          a held command with a secret in it (its original: incevidence=); inccommands=1: the incidents of
 //                         commands with a secret, one for each thing that became of them

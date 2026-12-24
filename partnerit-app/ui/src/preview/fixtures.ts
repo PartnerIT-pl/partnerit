@@ -1448,3 +1448,12 @@ export const hostQuestions = [
     candidates: [knownWeb, { host_id: 'demo-host-clone', short_id: 'demo-hos', name: 'Shop web, second', machine_name: 'web01.example.test', addresses: ['192.0.2.11'], systems: [] }],
   },
 ]
+
+// unseen=1: texts of agents and machines with characters that are not seen or turn the direction of the text, and long
+// ones: everything that stands beside a decision shows them as codes and keeps the window's own words in view.
+if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('unseen') === '1') {
+  hold.command = 'cp /srv/demo-app/release\u202E/gpj.yad\u202C /srv/demo\u200B-app/\nsystemctl restart demo-app'
+  hold.sections[0]!.title = 'cp /srv/demo-app/release\u202E/gpj.yad\u202C'
+  hold.sections[0]!.items = ['/srv/demo\u200B-app/release']
+  webQuestions.ask!.message = `Please confirm the sign-in.\u202E ${'A long explanation of the agent. '.repeat(60)}`
+}

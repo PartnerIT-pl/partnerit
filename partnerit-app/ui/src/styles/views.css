@@ -4394,6 +4394,15 @@
   margin: 0;
 }
 
+/* What an agent wrote about its request (ui/AgentText.vue): a long text scrolls in its own box. */
+.agent-text {
+  max-block-size: 7.5rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* The two answers stay in view while the question scrolls under them, so it is read from its start (the same as the
    approval panel and the questions on a tab). */
 .handover-card > .actions {

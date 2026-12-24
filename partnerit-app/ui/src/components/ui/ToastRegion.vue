@@ -15,6 +15,7 @@ import { showView } from '../../panels'
 import { askerName, lookedAt, tabOfAsker } from '../../ssh-questions'
 import { activate, type Tab } from '../../workspace'
 import Icon from './Icon.vue'
+import PlainText from './PlainText.vue'
 
 const { t } = useI18n()
 const empty = computed(() => !toasts.length && !services.prompts.notices.length)
@@ -92,10 +93,10 @@ function onFocusOut(e: FocusEvent): void {
         <Icon name="key" />
         <div>
           <p class="toast-title">{{ t('prompt.notice') }}</p>
-          <p class="prompt-text">{{ n.text }}</p>
+          <p class="prompt-text"><PlainText :text="n.text" lines /></p>
           <!-- Who waits for the key: the tab of the session that caused it, when one is open (ssh-questions.ts). -->
           <p class="muted" data-testid="prompt-notice-from">
-            {{ tabOfAsker(n) ? t('prompt.noticeFrom', { who: askerName(t, tabOfAsker(n)!), session: n.session }) : t('prompt.session', { session: n.session }) }} · {{ n.purpose }}
+            {{ tabOfAsker(n) ? t('prompt.noticeFrom', { who: askerName(t, tabOfAsker(n)!), session: n.session }) : t('prompt.session', { session: n.session }) }} · <PlainText :text="n.purpose" />
           </p>
           <div v-if="tabOfAsker(n) && !lookedAt(tabOfAsker(n)!)" class="actions">
             <button type="button" class="btn btn-sm" data-testid="prompt-notice-show" @click="showTab(tabOfAsker(n)!)">{{ t('prompt.toast.showTab') }}</button>
@@ -108,16 +109,16 @@ function onFocusOut(e: FocusEvent): void {
     </div>
     <div v-for="toast in toasts" :key="toast.id" class="toast" :data-tone="toast.tone" :data-testid="toast.testid">
       <Icon :name="toast.icon" />
-      <p class="toast-title">{{ toast.title }}</p>
+      <p class="toast-title"><PlainText :text="toast.title" /></p>
       <button type="button" class="btn btn-quiet btn-sm btn-icon" :aria-label="t('toast.close')" @click="dismiss(toast.id)">
         <Icon name="x" />
       </button>
-      <p v-if="toast.text" class="toast-text"><code v-if="toast.code">{{ toast.text }}</code><template v-else>{{ toast.text }}</template></p>
-      <p v-if="toast.from" class="toast-from" data-testid="toast-from">{{ toast.from }}</p>
+      <p v-if="toast.text" class="toast-text"><code v-if="toast.code"><PlainText :text="toast.text" /></code><PlainText v-else :text="toast.text" /></p>
+      <p v-if="toast.from" class="toast-from" data-testid="toast-from"><PlainText :text="toast.from" /></p>
       <ul v-if="toast.items?.length" class="toast-items" role="list">
         <li v-for="(item, i) in toast.items" :key="i">
-          <span v-if="item.text">{{ item.text }}</span>
-          <code>{{ item.code }}</code>
+          <span v-if="item.text"><PlainText :text="item.text" /></span>
+          <code><PlainText :text="item.code" /></code>
         </li>
         <li v-if="toast.more">{{ toast.more }}</li>
       </ul>

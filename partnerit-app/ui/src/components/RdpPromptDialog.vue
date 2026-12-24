@@ -39,6 +39,7 @@ import Icon, { type IconName } from './ui/Icon.vue'
 import { coreLabel, coreRow, coreTag, itemKey } from '../cores'
 import ModalDialog from './ui/ModalDialog.vue'
 import { windowsSession, windowsSessionOffered } from '../windows-session'
+import PlainText from './ui/PlainText.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
 const { t, te } = useI18n()
@@ -120,7 +121,7 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
       </div>
       <!-- A changed certificate is said first and plainly, before anything else. -->
       <p v-if="current.kind === 'certificate_changed'" id="rdp-prompt-changed" class="message" data-tone="danger" data-testid="rdp-prompt-changed">
-        <Icon name="alert" /><span>{{ t('rdp.prompt.changed', { target: current.target }) }}</span>
+        <Icon name="alert" /><span><PlainText :text="t('rdp.prompt.changed', { target: current.target })" /></span>
       </p>
       <!-- A fact about the certificate, not advice: the help and the main button stay as they are. It is read with the
            sentence above it, so it stays in view with it and does not scroll away with the fingerprints (job-2lid). -->
@@ -168,10 +169,10 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
             <dd data-testid="question-core" :data-core="current.core">{{ coreTag(t, current.core) }}</dd>
           </template>
           <dt>{{ t('rdp.prompt.label.server') }}</dt>
-          <dd data-testid="rdp-prompt-target">{{ current.target }}</dd>
+          <dd data-testid="rdp-prompt-target"><PlainText :text="current.target" /></dd>
           <template v-if="current.server_name">
             <dt>{{ t('rdp.prompt.label.computer') }}</dt>
-            <dd data-testid="rdp-prompt-computer">{{ current.server_name }}</dd>
+            <dd data-testid="rdp-prompt-computer"><PlainText :text="current.server_name" /></dd>
           </template>
           <template v-if="current.kind === 'password'">
             <dt>{{ t('rdp.prompt.label.account') }}</dt>
@@ -179,10 +180,10 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
           </template>
           <template v-if="!linkCore">
             <dt>{{ t('prompt.label.session') }}</dt>
-            <dd data-testid="rdp-prompt-session">{{ current.session }}</dd>
+            <dd data-testid="rdp-prompt-session"><PlainText :text="current.session" /></dd>
           </template>
           <dt>{{ t('prompt.label.purpose') }}</dt>
-          <dd data-testid="rdp-prompt-purpose">{{ installAsk ? t('rdp.prompt.installPurpose') : current.purpose }}</dd>
+          <dd data-testid="rdp-prompt-purpose"><PlainText :text="installAsk ? t('rdp.prompt.installPurpose') : current.purpose" /></dd>
           <template v-if="current.kind === 'password'">
             <dt>{{ t('rdp.prompt.label.certificate') }}</dt>
             <dd><code class="fingerprint-inline" data-testid="rdp-prompt-fingerprint">{{ current.fingerprint }}</code></dd>

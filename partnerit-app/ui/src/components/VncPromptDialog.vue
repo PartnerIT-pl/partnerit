@@ -27,6 +27,7 @@ import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import { coreTag, itemKey } from '../cores'
 import ModalDialog from './ui/ModalDialog.vue'
+import PlainText from './ui/PlainText.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
 const { t, te } = useI18n()
@@ -116,19 +117,19 @@ async function send(key: string, choice: VncChoice): Promise<void> {
             <dd data-testid="question-core" :data-core="current.core">{{ coreTag(t, current.core) }}</dd>
           </template>
           <dt>{{ t('vnc.prompt.label.server') }}</dt>
-          <dd data-testid="vnc-prompt-target">{{ current.target }}</dd>
+          <dd data-testid="vnc-prompt-target"><PlainText :text="current.target" /></dd>
           <template v-if="current.via">
             <dt>{{ t('vnc.prompt.label.via') }}</dt>
-            <dd data-testid="vnc-prompt-via">{{ current.via }}</dd>
+            <dd data-testid="vnc-prompt-via"><PlainText :text="current.via" /></dd>
           </template>
           <template v-if="apple && current.account">
             <dt>{{ t('vnc.prompt.label.account') }}</dt>
-            <dd data-testid="vnc-prompt-account"><strong>{{ current.account }}</strong></dd>
+            <dd data-testid="vnc-prompt-account"><strong><PlainText :text="current.account" /></strong></dd>
           </template>
           <dt>{{ t('prompt.label.session') }}</dt>
-          <dd data-testid="vnc-prompt-session">{{ current.session }}</dd>
+          <dd data-testid="vnc-prompt-session"><PlainText :text="current.session" /></dd>
           <dt>{{ t('prompt.label.purpose') }}</dt>
-          <dd data-testid="vnc-prompt-purpose">{{ current.purpose }}</dd>
+          <dd data-testid="vnc-prompt-purpose"><PlainText :text="current.purpose" /></dd>
         </dl>
       </ScrollArea>
       <form class="prompt-form" @submit.prevent="send(currentKey!, 'text')">

@@ -10,6 +10,7 @@ import { shownCore, type HoldOrigin, type SessionHolder } from './api'
 import { coreTag, itemKey } from './cores'
 import { notify, toasts } from './notify'
 import { showView } from './panels'
+import { plain } from './excerpt-lines'
 import { holderWords } from './person-text'
 import { cameTooLate, services, type EndedHold } from './services'
 import { holdEndText, originLine } from './text'
@@ -21,7 +22,9 @@ const KEY = 'hold-ends'
 /** The commands listed in one notification; the rest is a number. */
 const LISTED = 3
 
-export const shortCommand = (command: string): string => (command.length > 160 ? `${command.slice(0, 160)}…` : command)
+/** The start of a command on one line, its characters that are not seen as their codes. */
+export const shortCommand = (command: string): string =>
+  (command.length > 160 ? `${command.slice(0, 160)}…` : command).split(/\r?\n/).map(plain).join(' ⏎ ')
 
 const agentOf = (t: T, h: { asker: SessionHolder | null; core?: string }): string => (h.asker ? holderWords(t, h.asker, h.core) : t('approvals.agentUnknown'))
 

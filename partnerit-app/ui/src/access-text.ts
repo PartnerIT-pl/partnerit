@@ -1,5 +1,6 @@
 // The ways into a host in words (access.ts): where an entry comes from, its marks, the result of its last check, and the
 // cores, as the person knows them (by their names on this window's list of cores where they are on it).
+import { plain } from './excerpt-lines'
 import type { AccessEntry, AccessSource, LastCheck } from './access'
 import { winnerSource } from './access'
 import { coreLabel, cores } from './cores'
@@ -63,4 +64,4 @@ export function checkText(t: T, c: LastCheck): string {
 }
 
 /** A value of a fact as shown in a sentence. */
-export const valueText = (v: unknown) => (Array.isArray(v) ? v.join(', ') : String(v))
+export const valueText = (v: unknown) => plain(Array.isArray(v) ? v.join(', ') : String(v))

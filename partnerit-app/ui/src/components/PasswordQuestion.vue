@@ -43,6 +43,7 @@ import { actOn } from '../typing'
 import ApproveButton from './ui/ApproveButton.vue'
 import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
+import PlainText from './ui/PlainText.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
 /** A question that follows an answer this soon is `ssh` asking again. */
@@ -171,7 +172,7 @@ defineExpose({ cancel: () => send('cancel'), first })
       <div class="prompt-heading">
         <h2 :id="`${idBase}-title`" data-testid="prompt-title">{{ title }}</h2>
         <!-- On the session's tab: whose ssh asks, in the tab's own words. -->
-        <p v-if="asker" class="prompt-asker" data-testid="prompt-asker">{{ asker }}</p>
+        <p v-if="asker" class="prompt-asker" data-testid="prompt-asker"><PlainText :text="asker" /></p>
         <p v-if="calm" class="prompt-calm" data-testid="prompt-calm"><Icon name="keyboard" />{{ t('prompt.calm.tab') }}</p>
       </div>
     </div>
@@ -182,7 +183,7 @@ defineExpose({ cancel: () => send('cancel'), first })
       <dl v-if="facts" class="facts">
         <template v-for="f in facts" :key="f.label">
           <dt>{{ f.label }}</dt>
-          <dd :data-testid="f.testid">{{ f.value }}</dd>
+          <dd :data-testid="f.testid"><PlainText :text="f.value" /></dd>
         </template>
       </dl>
       <dl v-else class="facts">
@@ -191,7 +192,7 @@ defineExpose({ cancel: () => send('cancel'), first })
           <dd data-testid="question-core" :data-core="question.core">{{ coreTag(t, question.core) }}</dd>
         </template>
         <dt>{{ t('prompt.label.session') }}</dt>
-        <dd data-testid="prompt-session">{{ question.session }}</dd>
+        <dd data-testid="prompt-session"><PlainText :text="question.session" /></dd>
         <!-- In the workspace dialog: the agent conversation that caused it, when its tab is not open. -->
         <template v-if="!asker && question.conversation">
           <dt>{{ t('prompt.label.conversation') }}</dt>
@@ -199,14 +200,14 @@ defineExpose({ cancel: () => send('cancel'), first })
         </template>
         <template v-if="where">
           <dt>{{ t('prompt.label.account') }}</dt>
-          <dd data-testid="prompt-target">{{ account }}</dd>
+          <dd data-testid="prompt-target"><PlainText :text="account" /></dd>
         </template>
         <dt>{{ t('prompt.label.purpose') }}</dt>
-        <dd data-testid="prompt-purpose">{{ question.purpose }}</dd>
+        <dd data-testid="prompt-purpose"><PlainText :text="question.purpose" /></dd>
       </dl>
       <div v-if="question.text" class="quoted">
         <p class="quoted-label">{{ asks }}</p>
-        <p :id="`${idBase}-text`" class="prompt-text" data-testid="prompt-text">{{ question.text }}</p>
+        <p :id="`${idBase}-text`" class="prompt-text" data-testid="prompt-text"><PlainText :text="question.text" lines /></p>
       </div>
       <p v-if="question.fingerprint" class="prompt-fingerprint" data-testid="prompt-fingerprint">
         <span class="quoted-label">{{ t('prompt.fingerprint') }}</span>

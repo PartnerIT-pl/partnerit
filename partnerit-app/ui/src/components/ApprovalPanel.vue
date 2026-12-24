@@ -8,6 +8,7 @@
 import { nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, type HoldView } from '../api'
+import { plain } from '../excerpt-lines'
 import { closeSide, showView } from '../panels'
 import { withKeys } from '../keyboard'
 import { decideHold, heldUntil, services } from '../services'
@@ -21,6 +22,7 @@ import HoldSecret from './HoldSecret.vue'
 import ApproveButton from './ui/ApproveButton.vue'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
+import PlainText from './ui/PlainText.vue'
 import SidePanel from './ui/SidePanel.vue'
 import StatusBadge from './ui/StatusBadge.vue'
 import TimeLeft from './ui/TimeLeft.vue'
@@ -195,13 +197,13 @@ function showTab(tab: Tab): void {
            and are in view when the panel opens, also at 800 x 600 and 200 % text. -->
       <div class="hold-where hold-agent-line">
         <Icon name="agent" />
-        <span class="hold-agent" data-testid="hold-agent">{{ h.view.asker ? holderWords(t, h.view.asker, h.view.core) : t('approvals.agentUnknown') }}</span>
+        <span class="hold-agent" data-testid="hold-agent"><PlainText :text="h.view.asker ? holderWords(t, h.view.asker, h.view.core) : t('approvals.agentUnknown')" /></span>
         <button v-if="tabToShow(h.view)" type="button" class="btn btn-sm" data-testid="hold-agent-show" @click="showTab(tabToShow(h.view)!)">{{ t('prompt.toast.showTab') }}</button>
       </div>
       <p class="hold-where hold-from">
         <Icon :name="ORIGIN_ICON[h.view.origin.kind]" />
         <span class="hold-origin" data-testid="hold-origin">
-          <span>{{ originParts(t, h.view.origin).label }}</span>{{ ' ' }}<code v-if="originParts(t, h.view.origin).detail">{{ originParts(t, h.view.origin).detail }}</code>
+          <span>{{ originParts(t, h.view.origin).label }}</span>{{ ' ' }}<code v-if="originParts(t, h.view.origin).detail"><PlainText :text="originParts(t, h.view.origin).detail" /></code>
         </span>
       </p>
       <!-- The cluster or the cloud account it acts on (job-iwj4.5): the name, its systems, production and any doubt about the
@@ -209,38 +211,38 @@ function showTab(tab: Tab): void {
       <div v-for="(c, j) in clusters(h.view)" :key="`c${j}`" class="hold-cluster" data-testid="hold-cluster" :data-known="c.known" :data-production="c.production || undefined">
         <p class="hold-where">
           <Icon :name="c.account ? 'cloud' : 'cluster'" />
-          <span class="hold-cluster-name"><StatusBadge v-if="c.production" tone="warning" icon="alert" data-testid="hold-production">{{ t('targets.production.badge') }}</StatusBadge> {{ c.what }}</span>
+          <span class="hold-cluster-name"><StatusBadge v-if="c.production" tone="warning" icon="alert" data-testid="hold-production">{{ t('targets.production.badge') }}</StatusBadge> <PlainText :text="c.what" /></span>
         </p>
-        <p v-if="c.doubt || !c.known" class="hold-doubt" data-testid="hold-cluster-doubt"><Icon name="alert" /><span>{{ c.doubt || t('approvals.cluster.unknownDo') }}</span></p>
+        <p v-if="c.doubt || !c.known" class="hold-doubt" data-testid="hold-cluster-doubt"><Icon name="alert" /><span><PlainText :text="c.doubt || t('approvals.cluster.unknownDo')" /></span></p>
       </div>
       <!-- The core that holds the command, when holds name their core (cores.ts `coreTag`): the decision goes there. -->
       <p v-if="coreTag(t, h.view.core)" class="hold-where" data-testid="hold-core" :data-core="h.view.core">
         <Icon name="server" /><span>{{ t('cores.tag.line', { core: coreTag(t, h.view.core) }) }}</span>
       </p>
       <p class="hold-label hold-what" :id="`${domId(h.view)}-what`">{{ t('approvals.what') }}</p>
-      <pre class="command" data-testid="hold-command" tabindex="0">{{ h.view.command }}</pre>
+      <pre class="command" data-testid="hold-command" tabindex="0"><PlainText :text="h.view.command" lines /></pre>
       <HoldSecret v-if="h.view.incident" :incident="h.view.incident" :core="h.view.core" />
       <template v-if="isWeb(h.view)">
         <p class="hold-label">{{ t('approvals.element') }}</p>
-        <HoldPicture :id="h.view.id" :core="h.view.core" :label="elementLabel(h.view)" />
+        <HoldPicture :id="h.view.id" :core="h.view.core" :label="plain(elementLabel(h.view))" />
       </template>
       <p class="hold-label">{{ t('approvals.impact') }}</p>
       <p v-if="h.view.forced" class="muted">{{ t('approvals.forced') }}</p>
       <p v-if="h.view.measuring" class="muted" data-testid="hold-measuring">{{ t('approvals.measuring') }}</p>
       <section v-for="(s, j) in h.view.sections" :key="j" class="hold-section">
         <!-- The part of the command a section measures is named only when the command has several parts. -->
-        <p v-if="h.view.sections.length > 1 || s.title.trim() !== h.view.command.trim()" class="hold-title" data-testid="hold-title">{{ s.title }}<span v-if="s.server" class="muted"> · {{ t('approvals.server', { server: s.server }) }}</span></p>
-        <p class="hold-outcome" data-testid="hold-outcome" :data-kind="s.outcome.kind">{{ outcomeText(t, s, isWeb(h.view)) }}</p>
+        <p v-if="h.view.sections.length > 1 || s.title.trim() !== h.view.command.trim()" class="hold-title" data-testid="hold-title"><PlainText :text="s.title" /><span v-if="s.server" class="muted"> · {{ t('approvals.server', { server: plain(s.server) }) }}</span></p>
+        <p class="hold-outcome" data-testid="hold-outcome" :data-kind="s.outcome.kind"><PlainText :text="outcomeText(t, s, isWeb(h.view))" /></p>
         <ul v-if="s.items.length" class="hold-items">
-          <li v-for="item in s.items" :key="item" class="mono">{{ item }}</li>
+          <li v-for="item in s.items" :key="item" class="mono"><PlainText :text="item" /></li>
           <li v-if="s.more" class="muted">{{ t('approvals.more', { n: s.more }) }}</li>
         </ul>
-        <p v-for="(n, k) in notesOf(h.view, s.notes)" :key="k" class="muted" data-testid="hold-note">{{ noteText(t, n, isWeb(h.view)) }}</p>
+        <p v-for="(n, k) in notesOf(h.view, s.notes)" :key="k" class="muted" data-testid="hold-note"><PlainText :text="noteText(t, n, isWeb(h.view))" /></p>
       </section>
       <!-- In a short panel the impact is below the fold while these buttons are not: its line then stands above them
            too (views.css), so nobody approves without seeing it. The whole of it is read above, once. -->
       <div class="hold-decision">
-      <p class="hold-summary" aria-hidden="true" data-testid="hold-summary">{{ summary(h.view) }}</p>
+      <p class="hold-summary" aria-hidden="true" data-testid="hold-summary"><PlainText :text="summary(h.view)" /></p>
       <div class="actions hold-actions">
         <button type="button" class="btn" data-testid="hold-cancel" @click="decide(h.view.id, 'cancel', h.view.core)">
           <Icon name="x" />{{ t('approvals.cancel') }}

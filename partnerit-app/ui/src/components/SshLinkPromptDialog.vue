@@ -37,6 +37,7 @@ import ApproveButton from './ui/ApproveButton.vue'
 import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
+import PlainText from './ui/PlainText.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
 /** A question that follows an answer this soon is ssh asking again (a wrong password). */
@@ -166,7 +167,7 @@ async function send(id: number, choice: SshLinkChoice): Promise<void> {
         </dl>
         <div class="quoted">
           <p class="quoted-label">{{ asks(current) }}</p>
-          <p class="prompt-text" data-testid="ssh-link-prompt-text">{{ current.text }}</p>
+          <p class="prompt-text" data-testid="ssh-link-prompt-text"><PlainText :text="current.text" lines /></p>
         </div>
       </ScrollArea>
       <!-- Yes or no: exactly two buttons. The refusing one has the keyboard; neither looks like the primary action. -->

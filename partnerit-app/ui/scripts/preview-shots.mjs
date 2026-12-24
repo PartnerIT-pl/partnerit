@@ -2958,6 +2958,101 @@ async function keyChecks(mode, extra) {
     ok((await count('web_prompt_answer')) === sent + 1, 'a second press sends it', `${(await count('web_prompt_answer')) - sent} answers`)
   })
 
+  // What a person confirms is what they see: every value of a way in is named beside Confirm, and the note of the Connect
+  // dialog has been in view before the button confirms, also at 800 x 600 with 200 % text (reached.ts).
+  await group(mode, 'what a person confirms is in view', async (ok) => {
+    const note = () =>
+      evaluate(`(() => {
+        const d = document.querySelector('[data-testid=connect-dialog]'); if (!d) return null
+        const v = { top: d.getBoundingClientRect().top, bottom: d.querySelector(':scope > .actions').getBoundingClientRect().top }
+        const head = d.querySelector('.modal-head'); if (getComputedStyle(head).position === 'sticky') v.top = head.getBoundingClientRect().bottom
+        const last = [...d.querySelectorAll('[data-testid=connect-confirm-item]')].at(-1).getBoundingClientRect()
+        const box = d.closest('dialog').getBoundingClientRect(), title = d.querySelector('h2').getBoundingClientRect()
+        const b = d.querySelector('[data-testid=connect-ok]')
+        return { seen: last.bottom <= v.bottom + 1 && last.bottom > v.top, step: b.dataset.step ?? 'confirm', waits: b.getAttribute('aria-disabled') === 'true', title: title.top - box.top }
+      })()`)
+    const confirms = () => count('kb_access_confirm')
+    for (const [name, size, lang] of [['800 x 600, 200 % text', { width: 800, height: 600, scale: 2 }, '&lang=pl'], ['800 x 600', { width: 800, height: 600 }, '&lang=pl'], ['1280 x 800', {}, '']]) {
+      await setup(size)
+      for (const query of ['connect=web01&connectway=web:proxmox', 'connect=web01&access=route&connectway=web:https-443']) {
+        await open(`${query}${lang}${extra}`)
+        await waitFor(`document.querySelector('[data-testid=connect-confirm-item]')`)
+        await sleep(900)
+        let presses = 0
+        let early = false
+        while ((await shown('connect-confirm-note')) && presses < 8) {
+          const n = await note()
+          if (n.step === 'show') early ||= n.seen
+          const had = await confirms()
+          await evaluate(`document.querySelector('[data-testid=connect-ok]').click()`)
+          presses++
+          await sleep(60)
+          if ((await confirms()) > had && !n.seen) ok(false, `${name}: nothing is confirmed before its values were in view`, `${query}, press ${presses}`)
+          await sleep(850)
+        }
+        ok((await confirms()) === 1, `${name}: the button confirms once the values were in view`, `${query}: ${await confirms()} confirmations, ${presses} presses`)
+        if (name === '1280 x 800') ok(presses === 1, `${name}: in an ordinary window one press connects`, `${presses} presses`)
+        ok(!early, `${name}: the button does not ask to show what is in view`, query)
+      }
+      await open(`connect=web01&connectway=web:proxmox${lang}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=connect-confirm-item]')`)
+      ok((await note()).title >= 8, `${name}: the title stands clear of the dialog's edge`, `${(await note()).title} px`)
+    }
+    await setup({})
+    await open(`view=kb&kbsel=web01&access=route${extra}`)
+    await waitFor(`document.querySelector('[data-testid=access-confirm]')`)
+    const rows = await evaluate(`[...document.querySelectorAll('[data-testid=access-entry][data-confirm]')].map((r) => ({ values: [...r.querySelectorAll('[data-testid=connect-confirm-item]')].map((i) => i.dataset.field + '=' + i.querySelector('code').textContent), described: document.getElementById(r.querySelector('[data-testid=access-confirm]').getAttribute('aria-describedby'))?.dataset.testid }))`)
+    ok(rows.length > 0 && rows.every((r) => r.values.length > 0 && r.values.every((v) => !v.endsWith('=')) && r.described === 'access-values'), 'the list of the ways in names every value beside Confirm', JSON.stringify(rows))
+    await settled('access-confirm')
+    await evaluate(`document.querySelector('[data-testid=access-confirm]').click()`)
+    await sleep(200)
+    const sent = await evaluate(`window.__preview.calls.find((c) => c.cmd === 'kb_access_confirm')?.args.factIds.length ?? 0`)
+    ok(sent === rows[0].values.length, 'and confirms those and no others', `${sent} sent, ${rows[0].values.length} named`)
+    // A pairing names the key the core has checked beside the name the other window gives itself.
+    await open(`tab=1&dialog=core-question${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-question]')`)
+    ok(await evaluate(`(document.querySelector('[data-testid=core-question-key]')?.textContent.trim().length ?? 0) > 20`), 'a pairing shows the key of the window that asks', 'no key')
+    // The person's desktop on a machine whose certificate is not the recorded one says so above the desktop.
+    await open(`person=1&persontab=rdp&hostdiffers=1${extra}`)
+    await waitFor(`document.querySelector('.desktop-canvas')`)
+    ok(await evaluate(`document.querySelector('[data-testid=desktop-host-differs]')?.getAttribute('role') === 'alert'`), 'a desktop on a machine that is not the recorded one carries the warning', 'none')
+  })
+
+  // A text of an agent or a machine beside a decision shows characters that are not seen as codes, and a long one stays in
+  // a box of its own under what the window says about the decision.
+  await group(mode, 'texts of others beside a decision', async (ok) => {
+    const unseen = String.raw`/[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/`
+    const text = (sel) => evaluate(`document.querySelector(${JSON.stringify(sel)})?.textContent ?? null`)
+    const clean = (sel) => evaluate(`!${unseen}.test(document.querySelector(${JSON.stringify(sel)})?.textContent ?? '\u202E')`)
+    await open(`tab=1&panel=approvals&holds=1&unseen=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=hold]')`)
+    ok((await clean('[data-testid=hold]')) && (await text('[data-testid=hold-command]')).includes('U+202E') && (await text('[data-testid=hold-command]')).includes('U+200B'), 'a held command shows them as codes, and so do its parts and files', await text('[data-testid=hold-command]'))
+    ok((await text('[data-testid=hold-command]')).split('\n').length === 2, 'its lines stay lines', await text('[data-testid=hold-command]'))
+    await open(`tab=1&unseen=1${extra}`)
+    await evaluate(`window.__preview.hold()`)
+    await waitFor(`document.querySelector('[data-testid=toast-hold]')`)
+    await evaluate(`window.__preview.endHold()`)
+    await waitFor(`document.querySelector('[data-testid=toast-hold-ended]')`)
+    ok((await clean('[data-testid=toast-hold-ended]')) && (await text('[data-testid=toast-hold-ended]')).includes('U+202E') && (await clean('[data-testid=live-polite]')), 'the notification of its end as well', await text('[data-testid=toast-hold-ended]'))
+    await open(`tab=1&unseen=1${extra}`)
+    await evaluate(`window.__preview.askWeb('ask')`)
+    await waitFor(`document.querySelector('[data-testid=web-prompt-message]')`)
+    ok((await clean('[data-testid=web-prompt]')) && (await evaluate(`(() => { const b = document.querySelector('[data-testid=web-prompt-message] .agent-text'); return b.scrollHeight > b.clientHeight && b.tabIndex === 0 })()`)), "a long request of an agent scrolls in its own box, which the keyboard reaches", 'no box')
+    for (const [name, size] of [['1280 x 800', {}], ['800 x 600, 200 % text', { width: 800, height: 600, scale: 2 }]]) {
+      await setup(size)
+      await open(`person=1&handover=1&persontab=ssh&unseen=1${extra}`)
+      await waitFor(`document.querySelector('[data-testid=handover]')`)
+      const h = await evaluate(`(() => { const c = [...document.querySelectorAll('.handover-card')].find((x) => x.getClientRects().length); const b = (s) => c.querySelector(s).getBoundingClientRect(); return { order: b('[data-testid=handover-gets]').bottom <= b('[data-testid=handover-purpose]').top, seen: b('[data-testid=handover-gets]').bottom <= b('.actions').top + 1, box: b('[data-testid=handover-purpose]').height } })()`)
+      ok(h.order && (h.seen || size.scale === 2) && h.box < 300, `${name}: what the agent gets stands before the agent's words, whose box does not grow`, JSON.stringify(h))
+      ok(await clean('[data-testid=handover]'), `${name}: and they show no unseen character`, 'one is there')
+    }
+    await setup({})
+    // The task for an agent names the host by its id; its name goes as a short label in quotes.
+    await open(`ask=web01${extra}`)
+    await waitFor(`document.querySelector('[data-testid=ask-task]')`)
+    ok(await evaluate(`/with the id [0-9a-f-]{36} \\(its recorded name, only a label: "[\\p{L}\\p{N}._ -]{0,63}"\\)/u.test(document.querySelector('[data-testid=ask-task]').value)`), 'the task for an agent names the host by its id and its name as a label', await evaluate(`document.querySelector('[data-testid=ask-task]').value`))
+  })
+
   await group(mode, 'the host-key question', async (ok) => {
     await open(`tab=1${extra}`)
     await evaluate(`window.__preview.ask('hostkey')`)

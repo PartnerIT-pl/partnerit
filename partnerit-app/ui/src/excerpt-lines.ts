@@ -38,6 +38,9 @@ export function pieces(text: string): Piece[] {
   return out
 }
 
+/** The same as one text, for a sentence of the catalogue, a notification or an accessible name. */
+export const plain = (text: string): string => pieces(text).map((p) => p.text).join('')
+
 /** `mark` counts UTF-16 units, like `slice`; one outside the text marks nothing. */
 export function excerptLines(text: string, mark: { start: number; end: number } | null, firstLine: number): ExcerptLine[] {
   const m = mark && mark.start >= 0 && mark.start < mark.end && mark.end <= text.length ? mark : null

@@ -41,7 +41,8 @@
 //   probevia=1             with connect=bare and cores=many: the other core chosen for the probe, and the probe run
 //   person=1               the person's own sessions: an SSH session (yours), a remote desktop handed to Claude Code and
 //                          a web panel an agent asks for; persontab=ssh|rdp|web shows that one's tab
-//   hostdiffers=1          with person=1: the SSH session's host key matched none of the host's recorded keys
+//   hostdiffers=1          with person=1: the key, or the certificate, of the SSH and the RDP session matched none recorded
+//                          for the host
 //   handover=1             Claude Code asks for the SSH session user-web01 (the notification); handover=answer the
 //                          person went to it from the notification; handover=timeout the question closed unanswered;
 //                          handovererr=command_line|program_running|shell the person granted it and the core could not
@@ -235,7 +236,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     {
       kind: 'rdp', name: 'user-win-app01', target: 'win-app01.example.test:3389', host: 'WIN-APP01', systems: ['Demo shop'], system_assigned: true,
       account: 'EXAMPLE\\demo-admin', phase: 'ready', state: 'READY', holder: claude, lease_left_secs: 480, paused: null, jobs: [], last_command: null,
-      desktop: { width: 1280, height: 800 }, person: person('with_agent', claude, null, null),
+      desktop: { width: 1280, height: 800 }, person: person('with_agent', claude, null, null, q.get('hostdiffers') === '1'),
     },
     {
       kind: 'web', name: 'user-web01-proxmox', target: 'https://web01.example.test:8006/', host: 'web01.example.test', systems: ['Demo shop'], system_assigned: true,
@@ -302,7 +303,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     host_id: K.WEB01,
     conversation: 'conv-dem-0000-4000-8000-000000000001',
     asker: claude,
-    purpose: 'The demo-app service fails after the update. I want to read its journal and restart it once I know why.',
+    purpose: q.get('unseen') === '1' ? `\u202EOnly to read the journal.\n${'\n'.repeat(30)}${'It changes nothing on the server. '.repeat(20)}` : 'The demo-app service fails after the update. I want to read its journal and restart it once I know why.',
     inherits: 'shell',
     share_lines_asked: 50,
     share_lines_max: 1000,

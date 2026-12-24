@@ -26,9 +26,13 @@ const { t } = useI18n()
 const host = computed(() => hostRow(props.hostId))
 const name = computed(() => (host.value ? hostName(host.value) : props.hostId.slice(0, 8)))
 
+/** The host's name for the task. A name can come from an agent or from the machine, and the task goes out as the person's
+ *  own words: it names the host by its id, and the name only as data, in quotes and with the letters of a name. */
+const taskName = computed(() => name.value.normalize('NFKC').replace(/[^\p{L}\p{N}._ -]+/gu, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 63))
+
 /** The design's task (3.6), for the agent: English. */
 const task = ref(
-  `Find how host ${name.value} (${props.hostId}) is administered: the web administration panels and the SSH, RDP and VNC endpoints with their ports. ` +
+  `Find how the host with the id ${props.hostId} (its recorded name, only a label: "${taskName.value}") is administered: the web administration panels and the SSH, RDP and VNC endpoints with their ports. ` +
     'Look at its configuration and documentation, not by scanning ports. Record each with kb_fact under access.<protocol>[<id>].',
 )
 const taskField = ref<HTMLTextAreaElement | null>(null)

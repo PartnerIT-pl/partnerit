@@ -17,6 +17,7 @@ import { focusActiveTerminal, workspace } from '../workspace'
 import { answerConnectAsk, connectAsks, connectKey, withdrawConnectAsk, type ConnectQuestion } from '../workspace-questions'
 import ApproveButton from './ui/ApproveButton.vue'
 import Icon from './ui/Icon.vue'
+import PlainText from './ui/PlainText.vue'
 import TimeLeft from './ui/TimeLeft.vue'
 import OutsideHosts from './OutsideHosts.vue'
 
@@ -93,7 +94,7 @@ watch(() => [side(), view(), workspace.activeKey], () => requestAnimationFrame(o
 <template>
   <section ref="box" class="handover" :class="`handover-${place}`" :aria-labelledby="`${id}-title`" :aria-describedby="`${id}-means`" data-testid="connect-ask" :data-place="place" :data-stage="q.stage" :data-protocol="q.protocol">
     <div class="handover-card">
-      <component :is="place === 'panel' ? 'h5' : 'h3'" :id="`${id}-title`" class="handover-title"><Icon name="workspace" /><span>{{ t('workspaces.ask.title', { agent: holderWords(t, { ...q.agent, workspace: null }, q.core) }) }}</span></component>
+      <component :is="place === 'panel' ? 'h5' : 'h3'" :id="`${id}-title`" class="handover-title"><Icon name="workspace" /><span><PlainText :text="t('workspaces.ask.title', { agent: holderWords(t, { ...q.agent, workspace: null }, q.core) })" /></span></component>
       <p class="muted handover-where" data-testid="connect-ask-where">{{ where }}</p>
       <OutsideHosts :of="q" />
       <p v-if="q.stage === 'identity'" class="handover-gets" data-testid="connect-ask-identity">{{ t('workspaces.ask.identity') }}</p>

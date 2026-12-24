@@ -27,8 +27,10 @@ import { errorText } from '../text'
 import { focusActiveTerminal, workspace } from '../workspace'
 import { holderWords } from '../person-text'
 import ApproveButton from './ui/ApproveButton.vue'
+import AgentText from './ui/AgentText.vue'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
+import PlainText from './ui/PlainText.vue'
 import TimeLeft from './ui/TimeLeft.vue'
 import OutsideHosts from './OutsideHosts.vue'
 
@@ -127,18 +129,19 @@ const answer = (choice: 'grant' | 'refuse') => void answerQuestion(props.q, choi
 <template>
   <section ref="box" class="handover" :class="`handover-${place}`" :aria-labelledby="`${id}-title`" :aria-describedby="`${id}-gets`" data-testid="handover" :data-place="place" :data-protocol="q.protocol" :data-session="q.session">
     <div class="handover-card">
-      <component :is="place === 'panel' ? 'h5' : 'h3'" :id="`${id}-title`" class="handover-title"><Icon name="agent" /><span>{{ t('person.question.title', { agent, session }) }}</span></component>
+      <component :is="place === 'panel' ? 'h5' : 'h3'" :id="`${id}-title`" class="handover-title"><Icon name="agent" /><span><PlainText :text="t('person.question.title', { agent, session })" /></span></component>
       <p class="muted handover-where" data-testid="handover-where">{{ where }}</p>
-      <div v-if="q.purpose" class="handover-purpose">
-        <p class="handover-label">{{ t('person.question.purpose') }}</p>
-        <blockquote class="handover-quote" data-testid="handover-purpose"><p>{{ q.purpose }}</p></blockquote>
-      </div>
       <p :id="`${id}-gets`" class="handover-gets" data-testid="handover-gets">{{ gets }}</p>
       <!-- The host is outside the agent's workspace: the same answer allows the host as well, and the person reads that. -->
       <template v-if="q.outside">
         <OutsideHosts :of="q.outside" />
         <p class="handover-gets" data-testid="handover-outside">{{ t('workspaces.ask.handover') }}</p>
       </template>
+      <!-- The agent's own words come after what the window says about the answer, in a box of their own height. -->
+      <div v-if="q.purpose" class="handover-purpose">
+        <p class="handover-label">{{ t('person.question.purpose') }}</p>
+        <blockquote class="handover-quote" data-testid="handover-purpose"><AgentText :text="q.purpose" :label="t('person.question.purpose')" /></blockquote>
+      </div>
       <FormField
         v-if="q.share_lines_max > 0"
         :id="`${id}-share`"

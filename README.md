@@ -1401,7 +1401,9 @@ keeps the core's `PATH`.
 | Ctrl+Shift+? | The list of shortcuts |
 | Escape | Close the panel, view, menu or dialog that has the keyboard |
 
-No key decides an approval from outside the panel: Approve has to be reached and pressed on purpose.
+No key decides an approval from outside the panel: Approve has to be reached and pressed on purpose. A character that cannot be seen,
+or that turns the direction of the text, stands as its code (U+202E) in a command and in every text of an agent, a host or a page beside a
+decision.
 </details>
 
 ## Architecture
