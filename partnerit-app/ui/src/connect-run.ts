@@ -9,10 +9,11 @@ import { nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError } from './api'
 import { isStaleEntry } from './access-confirm'
-import { attemptEnded, cancelAttempt, endAttempt, followAttempt, startAttempt, type ConnectAttempt } from './connect-attempt'
+import { attemptEnded, cancelAttempt, connectPressed, endAttempt, followAttempt, startAttempt, type ConnectAttempt } from './connect-attempt'
 import { connectError } from './connect-errors'
 import { announce, notify } from './notify'
 import { showView } from './panels'
+import { whenUncovered } from './question-turn'
 import { personApi, type RdpOpen, type SshOpen, type VncOpen, type WebOpen } from './person-sessions'
 import { errorText } from './text'
 import { wayProblem, type RowTunnel } from './web-ways'
@@ -76,6 +77,7 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
   }
 
   async function run(r: ConnectRequest): Promise<void> {
+    connectPressed()
     problem.value = null
     problemCommand.value = null
     needsEdit.value = false
@@ -123,7 +125,7 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
     }
     if (!problem.value) announce(t('connect.run.stopped', { target: r.target }))
     attempt.value = null
-    dialog.returned()
+    whenUncovered(dialog.returned)
   }
 
   /** Stops the attempt; `run` then brings the form back, or opens the tab when it had connected just before. */

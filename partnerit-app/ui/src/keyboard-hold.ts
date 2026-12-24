@@ -6,7 +6,7 @@
 // (Escape or the button). A pause says little then: people stop in the middle of a password to look it up. When nothing
 // had been typed and no key comes, it ends by itself after a short pause, so a question that nobody was answering costs
 // nothing. A question the person answered or refused gives the keyboard back at once, as before.
-import { reactive } from 'vue'
+import { nextTick, reactive } from 'vue'
 import { HOLD_PAUSE_MS } from './question-rules'
 import { modalClosed } from './notify'
 import { focusActiveTerminal } from './workspace'
@@ -16,6 +16,8 @@ export const hold = reactive({
   /** Something was typed: only the person's act ends it. */
   typed: false,
   what: 'question' as 'question' | 'form',
+  /** It ends: a dialog that stepped aside is drawn again, so it can take the keyboard back. */
+  ending: false,
 })
 
 let dialog: HTMLDialogElement | null = null
@@ -54,15 +56,18 @@ export function heldKey(): void {
 }
 
 /** Gives the keyboard back to where it was before the question, or to the terminal. */
-export function endHold(): void {
-  if (!hold.active) return
+export async function endHold(): Promise<void> {
+  if (!hold.active || hold.ending) return
   window.clearTimeout(timer)
+  hold.ending = true
   if (dialog?.open) dialog.close()
+  await nextTick()
   giveBack(back)
   back = null
   modalClosed()
   // Last: a question that waited opens now, over where the keyboard was.
   hold.active = false
+  hold.ending = false
 }
 
 /** To the element the keyboard came from, when it can still take it; else to the terminal that is shown. The page's body is

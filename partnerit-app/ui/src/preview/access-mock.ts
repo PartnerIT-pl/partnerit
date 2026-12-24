@@ -12,7 +12,7 @@
 //   connect=<host>         the connection dialog of the host (web01, db01, bare, mail01); connectway=<protocol>:<id> an
 //                          entry chosen (web:proxmox, vnc:console, rdp:main); connectcore=wss another core chosen (with
 //                          cores=many); connecterr=1 the connection is refused (person_session_open)
-//   connectwait=ask|slow   an open command with an `attempt` (connect-attempt.ts) asks a question and waits for its
+//   connectwait=ask|late|slow  an open command with an `attempt` (connect-attempt.ts) asks a question and waits for its
 //                          answer, or waits until it is cancelled
 //   connectaddr=<text>     the connection dialog of that typed address; connectproto=rdp|vnc|web the protocol chosen
 //   webway=ssh|kubernetes|aws_ssm|gcp_iap|azure_bastion   with connectproto=web (or a web entry): that way of reaching the
@@ -413,6 +413,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     }
     const w = waiting! as Waiting
     if (q.get('connectwait') === 'ask') ask(w, true)
+    else if (q.get('connectwait') === 'late') setTimeout(() => waiting === w && ask(w, true), 900)
     else if (!q.get('connectwait'))
       setTimeout(() => {
         if (waiting !== w) return
@@ -420,6 +421,15 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
         w.done()
       }, 300)
     return { value: early ? value : later }
+  }
+
+  /** The attempt ends by itself while its question is open: the question goes, and the command answers (connectfail=1: fails). */
+  function endAttemptNow(): void {
+    const w = waiting
+    if (!w) return
+    waiting = null
+    ask(w, false)
+    w.done()
   }
 
   function handle(cmd: string, args: Record<string, unknown>): { value: unknown } | undefined {
@@ -797,5 +807,5 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     }
   }
 
-  return { handle, scenario, terminalText }
+  return { handle, scenario, terminalText, endAttemptNow }
 }

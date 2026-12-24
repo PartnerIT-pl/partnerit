@@ -26,30 +26,42 @@ export interface Asked {
  * The question to show next, when none is shown: the Connect dialog's own, then by kind, on the tab being looked at before
  * a dialog, then the one that has waited longest. This order never replaces a question that is shown: that one keeps its
  * place until it is answered, is gone, or the person leaves its tab.
+ * `busy`: the person types or connects, so a question they did not cause would only wait: theirs go first, then one on the
+ * shown tab, which is seen there without the keyboard.
  */
-export function nextQuestion(asked: readonly Asked[]): Asked | null {
-  const rank = (a: Asked) => (a.first ? -1 : QUEUES.indexOf(a.queue) * 2 + (a.place === 'modal' ? 1 : 0))
+export function nextQuestion(asked: readonly Asked[], busy = false): Asked | null {
+  const waits = (a: Asked) => (!busy || a.own ? 0 : a.place === 'modal' ? 200 : 100)
+  const rank = (a: Asked) => (a.first ? -1 : waits(a) + QUEUES.indexOf(a.queue) * 2 + (a.place === 'modal' ? 1 : 0))
   return [...asked].filter((a) => a.place !== 'away').sort((a, b) => rank(a) - rank(b) || a.seq - b.seq)[0] ?? null
 }
 
-/** A person who pressed a key this recently in a terminal, a desktop or a field is typing there. */
+/** Whether `next` takes the turn from `waiting`, which waits for the person to stop typing: a question of the person's own, and
+ *  one on the shown tab when `waiting` is a dialog that nobody sees yet. */
+export const takesTurn = (waiting: Asked, next: Asked): boolean => next.key !== waiting.key && (next.own || (typeof next.place === 'number' && waiting.place === 'modal'))
+
+/** While the person's own connection is being made, and this long at most, a dialog they did not cause waits: a password asked
+ *  for then would be taken for the one of their connection. */
+export const CONNECTING_MS = 30_000
+
+/** A person who pressed a key, or clicked, this recently in a terminal, a desktop or a field is typing there. */
 export const TYPING_MS = 10_000
-/** After Enter in an agent's tab the person waits for the agent: its question may take the keyboard after this pause. */
+/** After Enter in an agent's tab the person waits for the agent, and after a button in a form they may be done with it: a question
+ *  may take the keyboard after this pause. */
 export const AFTER_ENTER_MS = 1500
 
 export interface LastKey {
-  /** Milliseconds since the last key. */
+  /** Milliseconds since the last key or click. */
   idle: number
   enter: boolean
-  where: 'agent' | 'terminal' | 'field'
+  /** `button`: a button in the form they were typing in. */
+  where: 'agent' | 'terminal' | 'field' | 'button'
 }
 
-/** Whether the person is typing: a question they did not cause does not take the keyboard meanwhile. */
+/** Whether the person is typing: a question they did not cause does not take the keyboard meanwhile. Enter in a field may begin a
+ *  new line, so it says nothing; a form that is sent does (typing.ts). */
 export function stillTyping(k: LastKey | null): boolean {
   if (!k) return false
-  // Enter sends a form: what comes next is the answer to it.
-  if (k.enter && k.where === 'field') return false
-  return k.idle < (k.enter && k.where === 'agent' ? AFTER_ENTER_MS : TYPING_MS)
+  return k.idle < (k.where === 'button' || (k.enter && k.where === 'agent') ? AFTER_ENTER_MS : TYPING_MS)
 }
 
 /** How long the keyboard rests after a question that is gone when nothing had been typed: the pause without keys. */

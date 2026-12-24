@@ -46,6 +46,7 @@ import {
 import { confirmKey, isStaleEntry, shownEntry, toConfirm } from '../access-confirm'
 import { day, entrySource, protocolName } from '../access-text'
 import { asApiError, shownCore, type CoreRow } from '../api'
+import { connectPressed } from '../connect-attempt'
 import { focusWithProblem, useConnectRun } from '../connect-run'
 import { isTarget, targetRow } from '../targets'
 import { argsTunnel, BINDING, emptyWay, entryTunnel, readWay, sameWay, tunnelLine, wayOfEntry, type WayDraft, type WayField } from '../web-ways'
@@ -195,9 +196,13 @@ function mayConfirm(): boolean {
   if (!confirming.value) return true
   if (noteSeen.value) return settled()
   bring()
-  announce(t('connect.dialog.confirmShown'))
+  // Said again for every press: the text goes first, so the same words are a change.
+  spoken.value = ''
+  window.setTimeout(() => (spoken.value = t('connect.dialog.confirmShown')), 60)
   return false
 }
+/** Said to a screen reader from this dialog: the page's own regions are inert under it (notify.ts). */
+const spoken = ref('')
 const unencrypted = computed(() => entry.value?.protocol === 'vnc' && !entry.value.via)
 const portLabel = computed(() => (entry.value?.protocol === 'vnc' && entry.value.display !== null && entry.value.port === null ? t('connect.field.display') : t('connect.field.port')))
 
@@ -243,6 +248,7 @@ async function connect(external = false): Promise<void> {
   const binding = way.value.way === 'direct' || way.value.way === 'ssh' ? null : way.value[BINDING[way.value.way].field]
   const named = hostId ? { hostId, entry: e.id, shown: shownEntry(e, binding), label: e.label ?? undefined } : { label: e.label ?? undefined }
   busy.value = true
+  connectPressed()
   try {
     if (needsConfirm.value) await accessApi.confirm(props.hostId, e.protocol, e.id, toConfirm(e), shown)
     if (via) void rememberCore(props.hostId, via)
@@ -479,6 +485,7 @@ function ask(): void {
       <p v-else-if="entry && choices.length === 1" class="connect-core-line muted" data-testid="connect-core-line"><Icon name="server" /><span>{{ t('connect.dialog.coreOnly', { core: choices[0].label }) }}</span></p>
 
       <p id="connect-hint" class="field-hint">{{ t('connect.dialog.hint') }}</p>
+      <span class="visually-hidden" role="status" data-testid="connect-spoken">{{ spoken }}</span>
       <div class="actions">
         <button type="button" class="btn" data-testid="connect-cancel" @click="close()">{{ t('connect.dialog.cancel') }}</button>
         <button v-if="entry?.protocol === 'web' && isLocal" type="button" class="btn" :aria-disabled="busy || !core" data-testid="connect-external" @click="connect(true)">

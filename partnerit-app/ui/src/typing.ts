@@ -27,8 +27,9 @@ const acts = new WeakMap<Element, Acts>()
 
 /** When the person pressed a key last. */
 let keyAt = -Infinity
-/** The last key that belongs to something the person types or works on with the keyboard; none after a click. */
-let last: { enter: boolean; remote: boolean; terminal: boolean } | null = null
+/** The last key or click in something the person types or works on: a terminal, a desktop, a field. None once they have sent a
+ *  form or pressed a button elsewhere: what comes next may take the keyboard. */
+let last: { at: number; enter: boolean; on: 'field' | 'button' | 'terminal' | 'desktop' } | null = null
 let held: { code: string; part: Element } | null = null
 
 const elementOf = (e: Event): Element | null => (e.target instanceof Element ? e.target : null)
@@ -53,8 +54,28 @@ export const sinceKey = (): number => performance.now() - keyAt
 /** The person works with the keys now, in a terminal, a remote desktop, a form. `agent`: the shown tab is an agent's. */
 export function typingElsewhere(agent: boolean): boolean {
   if (!last) return false
-  const k: LastKey = { idle: sinceKey(), enter: last.enter, where: !last.remote ? 'field' : agent && last.terminal ? 'agent' : 'terminal' }
+  const where = last.on === 'desktop' ? 'terminal' : last.on === 'terminal' && agent ? 'agent' : last.on
+  const k: LastKey = { idle: performance.now() - last.at, enter: last.enter, where }
   return stillTyping(k)
+}
+
+const remoteOf = (el: Element) => (el.closest('.xterm') ? 'terminal' : el.closest(REMOTE) ? 'desktop' : null)
+
+/** A button was pressed. In a form it may only add a row or show a value, and the person types on after it: the keyboard is
+ *  theirs for a short pause more. Whether it sends the form, the form says itself (`submit`). */
+function pressed(button: Element): void {
+  last = last && button.closest('form') ? { at: performance.now(), enter: false, on: 'button' } : null
+}
+
+/** A click: into a terminal, a desktop or a field it is work there, as a key is; beside them it says nothing. */
+function onPointerDown(e: PointerEvent): void {
+  const el = elementOf(e)
+  const button = el?.closest(PRESSES)
+  if (el?.closest('[data-question], [data-hold]')) last = null
+  else if (el && (remoteOf(el) || isTextField(el))) last = { at: performance.now(), enter: false, on: remoteOf(el) ?? 'field' }
+  else if (button) pressed(button)
+  // The button that is clicked may leave with its dialog before the click event arrives elsewhere.
+  onClick(e)
 }
 
 /** The place a key press belongs to: a dialog, a terminal, a desktop, or the rest of the page. */
@@ -77,8 +98,11 @@ function onKeyDown(e: KeyboardEvent): void {
   keyAt = performance.now()
   // Keys in a question are the person's answer, not work a question could interrupt.
   const answering = el?.closest('[data-question], [data-hold]')
-  const pressed = e.key === 'Enter' || (e.key === ' ' && Boolean(el?.closest(PRESSES)))
-  last = el && !answering ? { enter: pressed, remote: Boolean(el.closest(REMOTE)), terminal: Boolean(el.closest('.xterm')) } : null
+  const button = e.key === 'Enter' || e.key === ' ' ? el?.closest(PRESSES) : null
+  if (!el || answering) last = null
+  else if (button) pressed(button)
+  // Enter in a field is a key like any other: it may begin a new line. When it sends the form, `submit` follows at once.
+  else last = { at: keyAt, enter: e.key === 'Enter', on: remoteOf(el) ?? 'field' }
   // Enter answers, Escape gives up, and a shortcut of the window (Ctrl+Shift+a letter, Ctrl+Page) leaves for elsewhere.
   const leaves = e.key === 'Enter' || e.key === 'Escape' || (e.ctrlKey && ((e.shiftKey && !e.altKey) || e.key.startsWith('Page')))
   if (leaves) for (const p of partsOf(el)) note(p, { acted: true })
@@ -106,12 +130,12 @@ export function trackTyping(): void {
   const how = { capture: true, passive: true }
   window.addEventListener('keydown', onKeyDown, true)
   window.addEventListener('input', onInput, how)
-  window.addEventListener('pointerdown', (e) => {
-    last = null
-    // The button that is clicked may leave with its dialog before the click event arrives elsewhere.
-    onClick(e)
-  }, how)
+  window.addEventListener('pointerdown', onPointerDown, how)
   window.addEventListener('click', onClick, how)
-  window.addEventListener('submit', onAct, how)
+  window.addEventListener('submit', (e) => {
+    // The form is sent: what comes next is the answer to it.
+    last = null
+    onAct(e)
+  }, how)
   window.addEventListener('cancel', onAct, how)
 }

@@ -17,11 +17,14 @@
 // (`questionCovers` in question-turn.ts).
 import { computed, reactive, watch } from 'vue'
 import { listenCore, type Question, type RdpQuestion, type VncQuestion, type WebQuestion } from './api'
+import { CONNECTING_MS } from './question-rules'
 import { personApi, personRow, type PersonKind } from './person-sessions'
 import { services } from './services'
 
 export interface ConnectAttempt {
   id: string
+  /** When it began (performance.now()). */
+  at: number
   kind: PersonKind
   core: string | null
   /** What the person connects to, as they typed or chose it (shown, never parsed). */
@@ -50,8 +53,17 @@ export type AttemptPhase = 'connecting' | 'asking' | 'cancelling'
 
 export const connecting = reactive({ attempts: [] as ConnectAttempt[] })
 
+/** When the person pressed Connect: the attempt itself begins a moment later (the way in is confirmed, the tab starts). */
+let pressedAt = -Infinity
+export function connectPressed(): void {
+  pressedAt = performance.now()
+}
+
+/** A connection of the person's own is being made now, and its question may come next (question-turn.ts). */
+export const personConnects = (): boolean => performance.now() - pressedAt < 1500 || connecting.attempts.some((a) => performance.now() - a.at < CONNECTING_MS)
+
 export function startAttempt(kind: PersonKind, core: string | null, target: string): ConnectAttempt {
-  connecting.attempts.push({ id: crypto.randomUUID(), kind, core, target, session: null, cancelling: false, following: false, outcome: null, declined: false, typed: false })
+  connecting.attempts.push({ id: crypto.randomUUID(), at: performance.now(), kind, core, target, session: null, cancelling: false, following: false, outcome: null, declined: false, typed: false })
   // The reactive one, so the caller sees the session's name arrive.
   return connecting.attempts[connecting.attempts.length - 1]
 }

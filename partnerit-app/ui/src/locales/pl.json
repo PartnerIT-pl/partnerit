@@ -455,7 +455,7 @@
     "noticeFrom": "{who}, sesja {session}",
     "calm": {
       "title": "Czeka na Ciebie pytanie: {kind}",
-      "how": "Otworzy się, gdy przestaniesz pisać. Ctrl+F6 otwiera je od razu.",
+      "how": "Czeka, dopóki piszesz lub się łączysz. Ctrl+F6 otwiera je od razu.",
       "open": "Otwórz pytanie",
       "tab": "Nadal piszesz w terminalu. Ctrl+F6 przenosi klawiaturę tutaj."
     }

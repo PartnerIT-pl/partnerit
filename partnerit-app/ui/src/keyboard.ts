@@ -6,14 +6,15 @@
 // toolbar, side panel, main area, status bar), as in other desktop applications; a question that waits for the
 // person to stop typing (question-turn.ts) comes first. Escape closes the overlay
 // that has the keyboard and gives it back to where it came from (or to the terminal). No shortcut decides an approval.
-// While a modal dialog is open, no shortcut runs: the dialog has the keyboard.
+// While a modal dialog is open, no shortcut runs: the dialog has the keyboard. Only Ctrl+F6 opens the question that the dialog
+// says waits (ModalDialog.vue).
 import { closeTabByPerson } from './agent-programs'
 import { activateNeighbour, desktopControllable, focusActiveTerminal, openTab, toggleDesktopControl, workspace } from './workspace'
 import { side, toggleSide, toggleView, ui, view } from './panels'
 import { syncShown } from './services'
 import { connectFromHere } from './access'
 import { heldShortcut } from './held-shortcut'
-import { openQuestion, turn } from './question-turn'
+import { openQuestion, turn, waitsCalmly } from './question-turn'
 
 export interface Shortcut {
   id: string
@@ -139,7 +140,12 @@ const shortcut = heldShortcut()
 function onKey(e: KeyboardEvent): void {
   if (e.isComposing) return
   if (shortcut.repeated(e)) return
-  if (modalOpen()) return
+  if (modalOpen()) {
+    if (!waitsCalmly.value || !SHORTCUTS.find((s) => s.id === 'nextRegion')?.match(e)) return
+    shortcut.ran(e)
+    openQuestion()
+    return
+  }
   for (const s of SHORTCUTS) {
     if (!s.match(e) || s.available?.() === false) continue
     shortcut.ran(e)

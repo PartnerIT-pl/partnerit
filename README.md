@@ -1346,7 +1346,8 @@ server; a question about a host key or a certificate has the keyboard on Refuse,
 many. When a question closes by itself while you answer it, what you typed is cleared and your keys go nowhere until you press Escape or
 Continue. If you had typed nothing, they work again after a moment. A question that you did not cause, for example an agent's connection asking
 for a password, does not take the keyboard while you type: a notification, or a line in the dialog you type in, offers it, Ctrl+F6
-opens it, and it opens by itself 10 seconds after your last key. The window runs in the system's WebView: WebKitGTK on Linux and
+opens it, and it opens by itself 10 seconds after your last key or click in a terminal, a desktop or a field, or once you send the
+form. While a connection of your own is being made it waits too, for at most 30 seconds, and the question of your connection comes first. The window runs in the system's WebView: WebKitGTK on Linux and
 WebView2 on Windows.
 
 Terminals, commands and paths use one monospace font: Cascadia Mono on Windows, DejaVu Sans Mono or Liberation Mono on

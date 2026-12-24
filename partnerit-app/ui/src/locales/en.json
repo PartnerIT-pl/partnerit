@@ -455,7 +455,7 @@
     "noticeFrom": "{who}, session {session}",
     "calm": {
       "title": "A question waits for you: {kind}",
-      "how": "It opens when you stop typing. Ctrl+F6 opens it now.",
+      "how": "It waits while you type or connect. Ctrl+F6 opens it now.",
       "open": "Open the question",
       "tab": "You are still typing in the terminal. Ctrl+F6 moves the keyboard here."
     }

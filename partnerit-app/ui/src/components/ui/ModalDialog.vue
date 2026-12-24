@@ -14,6 +14,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { has } from '../../features'
 import { giveBack, hold, startHold } from '../../keyboard-hold'
+import { withKeys } from '../../keyboard'
 import { modalClosed } from '../../notify'
 import { calmWords, openers, openQuestion, waitsCalmly } from '../../question-turn'
 import { watchScrollEnds } from '../../scroll-ends'
@@ -135,7 +136,7 @@ onBeforeUnmount(() => {
     <div v-if="calm" class="modal-notice" role="alert" data-testid="question-notice">
       <Icon name="question" />
       <p><strong>{{ t('prompt.calm.title', { kind: calm.title }) }}</strong><span v-if="calm.about"> {{ calm.about }}</span></p>
-      <button type="button" class="btn btn-sm" data-testid="question-notice-open" @click="openQuestion()">{{ t('prompt.calm.open') }}</button>
+      <button v-tip="withKeys(t('prompt.calm.open'), 'nextRegion')" type="button" class="btn btn-sm" data-testid="question-notice-open" aria-keyshortcuts="Control+F6" @click="openQuestion()">{{ t('prompt.calm.open') }}</button>
     </div>
     <slot />
   </dialog>

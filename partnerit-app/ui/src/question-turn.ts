@@ -9,15 +9,17 @@
 //   - a question the person did not cause (an agent's connection, a web page) does not take the keyboard while the person
 //     is typing somewhere else (`calm`). On the session's tab it is shown without the keyboard; a dialog is offered in a
 //     notification, or in the dialog the person is typing in (ModalDialog.vue). Both are announced. A click, or
-//     Ctrl+F6, opens it; it also opens by itself once the person has stopped typing.
-import { computed, reactive, watch } from 'vue'
+//     Ctrl+F6, opens it; it also opens by itself once the person has stopped typing. While a connection of the person's own
+//     is being made, a dialog waits as well, so that the next password question is the one they expect;
+//   - a question that only waits does not hold the turn: the person's own takes it, and the waiting one goes back in line.
+import { computed, nextTick, reactive, watch } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
 import type { Question } from './api'
-import { attemptOf, dialogAttempt } from './connect-attempt'
+import { attemptOf, dialogAttempt, personConnects } from './connect-attempt'
 import { cores, itemKey } from './cores'
 import { hold, startHold } from './keyboard-hold'
 import { notify, withdraw } from './notify'
-import { nextQuestion, SETTLE_MS, type Asked, type Place, type Queue } from './question-rules'
+import { nextQuestion, SETTLE_MS, takesTurn, type Asked, type Place, type Queue } from './question-rules'
 import { services } from './services'
 import { lookedAt, tabOfAsker } from './ssh-questions'
 import { sshLink } from './ssh-link'
@@ -72,6 +74,8 @@ const asked = computed<Asked[]>(() => {
 const partOf = (key: string): Element | null => [...document.querySelectorAll<HTMLElement>('[data-question]')].find((e) => e.dataset.question === key) ?? null
 
 const typing = () => typingElsewhere(Boolean(activeTab()?.agent))
+/** A question at `place` that the person did not cause waits now. */
+const waitsAt = (place: Place) => typing() || (place === 'modal' && personConnects())
 
 /** When the shown question took the keyboard, or would have. */
 let shownAt = 0
@@ -83,7 +87,7 @@ function setCalm(calm: boolean): void {
   if (turn.calm) shownAt = performance.now()
   turn.calm = calm
   window.clearInterval(watching)
-  if (calm) watching = window.setInterval(() => typing() || setCalm(false), 250)
+  if (calm) watching = window.setInterval(() => waitsAt(turn.place) || setCalm(false), 250)
 }
 
 /** Where a dialog's keyboard came from, so it goes back there also when the dialog is gone (ModalDialog.vue). */
@@ -93,9 +97,14 @@ function settle(): void {
   const list = asked.value
   for (const a of list) if (!arrived.has(a.key)) arrived.set(a.key, ++arrivals)
   for (const key of arrived.keys()) if (!list.some((a) => a.key === key)) arrived.delete(key)
+  const inOrder = (busy: boolean) => nextQuestion(list.map((a) => ({ ...a, seq: arrived.get(a.key)! })), busy)
+  const waited = turn.calm
   if (turn.key !== null) {
     const now = list.find((a) => a.key === turn.key)
-    if (now?.place === turn.place) return
+    if (now?.place === turn.place) {
+      const other = turn.calm ? inOrder(true) : null
+      if (!other || !takesTurn(now, other)) return
+    }
     const part = partOf(turn.key)
     const act = actOn(part)
     // The session's tab opened meanwhile: a question the person has begun to answer stays where it is.
@@ -107,13 +116,13 @@ function settle(): void {
     turn.key = null
     turn.queue = null
   }
-  const next = hold.active ? null : nextQuestion(list.map((a) => ({ ...a, seq: arrived.get(a.key)! })))
+  const next = hold.active ? null : inOrder(waited || waitsAt('modal'))
   if (!next) return setCalm(false)
   turn.key = next.key
   turn.queue = next.queue
   turn.place = next.place
   shownAt = performance.now()
-  setCalm(!next.own && typing())
+  setCalm(!next.own && waitsAt(next.place))
 }
 
 // At once and before the page is drawn again: the question that goes is still there with its keyboard.
@@ -153,7 +162,22 @@ export const calmOn = (tab: Tab): boolean => turn.calm && turn.place === tab.key
  * A question is shown as a dialog of its own. The Connect dialog and the host picker step aside meanwhile (`modal-under`),
  * so there is one dialog at a time, and come back with what was typed.
  */
-export const questionCovers = computed(() => (turn.key !== null && turn.place === 'modal' && !turn.calm) || (hold.active && hold.what === 'question'))
+export const questionCovers = computed(() => (turn.key !== null && turn.place === 'modal' && !turn.calm) || (hold.active && !hold.ending && hold.what === 'question'))
+
+/** Runs `then` once no question, and no rest of the keyboard after one, covers the dialog that stepped aside: until then nothing
+ *  in it can take the keyboard. */
+export function whenUncovered(then: () => void): void {
+  if (!questionCovers.value) return then()
+  const stop = watch(
+    questionCovers,
+    (covers) => {
+      if (covers) return
+      void nextTick(stop)
+      then()
+    },
+    { flush: 'post' },
+  )
+}
 
 /** How many questions wait after the shown one; those on other tabs are marked there. */
 export const waitingQuestions = computed(() => {

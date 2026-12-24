@@ -2305,6 +2305,8 @@ async function scenario(): Promise<void> {
       linkPrompts = [...linkPrompts, question]
       void emit('ssh-link-prompt', question)
     },
+    /** The person's attempt to connect ends by itself while it asks. */
+    endAttemptNow: () => accessMock.endAttemptNow(),
     /** ssh stopped asking: every open question of the link is withdrawn. */
     withdrawLink: () => {
       for (const x of linkPrompts) void emit('ssh-link-prompt-withdrawn', { id: x.id })

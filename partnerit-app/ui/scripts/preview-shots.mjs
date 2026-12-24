@@ -2994,12 +2994,14 @@ async function keyChecks(mode, extra) {
         while ((await shown('connect-confirm-note')) && presses < 8) {
           const n = await note()
           if (n.step === 'show') early ||= n.seen
+          const step = n.step
           const had = await confirms()
           await evaluate(`document.querySelector('[data-testid=connect-ok]').click()`)
           presses++
           await sleep(60)
           if ((await confirms()) > had && !n.seen) ok(false, `${name}: nothing is confirmed before its values were in view`, `${query}, press ${presses}`)
           await sleep(850)
+          if (step === 'show') ok(/\S/.test(await evaluate(`document.querySelector('dialog:modal [data-testid=connect-spoken]')?.textContent ?? ''`)), `${name}: and what is shown is said in the dialog`, 'nothing')
         }
         ok((await confirms()) === 1, `${name}: the button confirms once the values were in view`, `${query}: ${await confirms()} confirmations, ${presses} presses`)
         if (name === '1280 x 800') ok(presses === 1, `${name}: in an ordinary window one press connects`, `${presses} presses`)
@@ -3286,6 +3288,10 @@ async function keyChecks(mode, extra) {
   })
 
   await group(mode, 'a question while the person types elsewhere', async (ok) => {
+    const clickAt = async (sel) => {
+      const [x, y] = await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.left + 30, r.top + 12] })()`)
+      for (const type of ['mousePressed', 'mouseReleased']) await page('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
+    }
     const inTerminal = () => evaluate(`Boolean(document.activeElement?.closest('.xterm'))`)
     const focusTerminal = (n) => evaluate(`document.querySelector('[data-testid=panel-${n}] .xterm-helper-textarea')?.focus()`)
     for (const [name, ask, prompt, focused] of [
@@ -3346,6 +3352,100 @@ async function keyChecks(mode, extra) {
     await key('Escape')
     await sleep(300)
     ok((await evaluate(`document.activeElement?.value`)) === 'as', 'in a dialog: and then the form is back as it was', await active())
+    await key('A')
+    await evaluate(`window.__preview.askRdp('password')`)
+    await sleep(300)
+    await key('F6', CTRL)
+    await waitFor(`document.activeElement?.dataset.testid === 'rdp-prompt-field'`, 3000).catch(() => {})
+    ok((await active()) === 'rdp-prompt-field', 'in a dialog: Ctrl+F6 opens it as well', await active())
+    // A click is work where it lands: in a terminal, and in the field of a form. So is Enter that begins a new line.
+    await open(`tab=1${extra}`)
+    await focusTerminal(1)
+    await key('A')
+    await evaluate(`window.__preview.askRdp('password')`)
+    await clickAt(`[data-testid=panel-1] .xterm-screen`)
+    await sleep(700)
+    ok((await inTerminal()) && !(await shown('rdp-prompt')) && (await shown('toast-question')), 'a click in the terminal leaves the keyboard to the person', await active())
+    await open(`tab=1${extra}`)
+    await clickAt(`[data-testid=panel-1] .xterm-screen`)
+    await evaluate(`window.__preview.askRdp('password')`)
+    await sleep(700)
+    ok((await inTerminal()) && !(await shown('rdp-prompt')), 'also when the question comes right after the click, before a key', await active())
+    await open(`ask=web01${extra}`)
+    const task = `document.querySelector('dialog textarea')`
+    await waitFor(task)
+    await evaluate(`${task}.focus()`)
+    await key('A')
+    await evaluate(`window.__preview.askRdp('password')`)
+    await sleep(300)
+    await key('Enter')
+    await sleep(700)
+    await key('S')
+    ok((await evaluate(`${task} === document.activeElement && ${task}.value.includes('a\\ns')`)) && !(await shown('rdp-prompt')), 'Enter for a new line does not open the question over the text', await active())
+    await clickAt(`dialog textarea`)
+    await sleep(700)
+    ok((await evaluate(`${task} === document.activeElement`)) && !(await shown('rdp-prompt')), 'nor does a click in the text', await active())
+  })
+
+  // An agent's question waits unseen while the person makes a connection of their own (question-turn.ts).
+  await group(mode, "the person's own connection asks before a waiting question", async (ok) => {
+    const about = (id) => evaluate(`document.querySelector('[data-testid=${id}]')?.textContent ?? ''`)
+    for (const wait of ['ask', 'late']) {
+      await open(`connectaddr=192.0.2.60&connectproto=vnc&connectwait=${wait}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=connect-port]')`)
+      await evaluate(`document.querySelector('[data-testid=connect-port]').focus()`)
+      await key('A')
+      await key('Backspace')
+      await evaluate(`window.__preview.askRdp('password')`)
+      await sleep(300)
+      ok((await shown('question-notice')) && !(await shown('rdp-prompt')), `${wait}: the agent's question waits`, await active())
+      await key('Enter')
+      let early = false
+      for (let i = 0; i < 12; i++) {
+        early ||= await shown('rdp-prompt')
+        await sleep(100)
+      }
+      ok(!early, `${wait}: it does not open while the person's connection is being made`, 'it did')
+      ok((await active()) === 'vnc-prompt-field' && (await about('vnc-prompt')).includes('192.0.2.60'), `${wait}: the question of the person's connection is the one that opens`, await active())
+      await key('A')
+      await key('Enter')
+      await waitFor(`document.activeElement?.dataset.testid === 'rdp-prompt-field'`, 4000).catch(() => {})
+      ok((await active()) === 'rdp-prompt-field', `${wait}: then the agent's question has its turn`, await active())
+    }
+    // SSH goes on in its tab: its question is on the tab with the keyboard, although the person still types there.
+    await open(`connectaddr=demo@192.0.2.60&connectwait=late${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-port]')`)
+    await evaluate(`document.querySelector('[data-testid=connect-port]').focus()`)
+    await key('A')
+    await key('Backspace')
+    await evaluate(`window.__preview.askRdp('password')`)
+    await sleep(300)
+    await key('Enter')
+    await waitFor(`document.activeElement?.closest('.xterm')`, 3000).catch(() => {})
+    await key('S')
+    await waitFor(`document.querySelector('[data-testid=tab-question]')`, 3000).catch(() => {})
+    await sleep(200)
+    ok((await shown('tab-question')) && (await active()) === 'prompt-field' && !(await shown('rdp-prompt')), 'ssh: the question of the person\'s own login is on its tab, before the waiting one', await active())
+    // Its question goes by itself, with the connection: the form comes back with the keyboard, now or after Escape.
+    for (const [name, typed] of [['nothing typed', false], ['something typed', true]]) {
+      for (const query of ['connectaddr=192.0.2.60&connectproto=vnc', 'connect=db01&connectway=rdp:main']) {
+        await open(`${query}&connectwait=ask&connectfail=1${query.includes('addr') ? '&connectgo=1' : ''}${extra}`)
+        if (!query.includes('addr')) {
+          await waitFor(`document.querySelector('[data-testid=connect-ok]:not([aria-disabled=true])')`)
+          await evaluate(`document.querySelector('[data-testid=connect-ok]').click()`)
+        }
+        await waitFor(`/^(vnc|rdp)-prompt-field$/.test(document.activeElement?.dataset.testid)`)
+        if (typed) await key('A')
+        await sleep(200)
+        await evaluate(`window.__preview.endAttemptNow()`)
+        await sleep(200)
+        ok(await shown('keyboard-hold'), `${name}, ${query}: the keyboard rests first`, await active())
+        if (typed) await key('Escape')
+        await waitFor(`!document.querySelector('[data-testid=keyboard-hold][open]')`, 4000).catch(() => {})
+        await sleep(200)
+        ok(await evaluate(`Boolean(document.activeElement?.closest('[data-testid=connect-dialog]')) && Boolean(document.querySelector('[data-testid=connect-problem]'))`), `${name}, ${query}: then the form has it, with what went wrong`, await active())
+      }
+    }
   })
 
   // RDP (work package 2.3): the questions of a connection. A certificate has exactly two buttons and Refuse has the

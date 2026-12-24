@@ -3,7 +3,7 @@
 // with these rules is checked with real keys by scripts/preview-shots.mjs ("a question that goes away while its answer is
 // typed", "the questions take turns", "a question while the person types elsewhere").
 import { readdirSync, readFileSync } from 'node:fs'
-import { AFTER_ENTER_MS, nextQuestion, QUEUES, stillTyping, TYPING_MS } from '../src/question-rules.ts'
+import { AFTER_ENTER_MS, nextQuestion, QUEUES, stillTyping, takesTurn, TYPING_MS } from '../src/question-rules.ts'
 
 let failed = 0
 const check = (what, got, wanted) => {
@@ -24,6 +24,17 @@ check('a question on another tab waits there', next(q('a', 'ssh', 1, { place: 'a
 check('and does not hold back the next one', next(q('a', 'ssh', 1, { place: 'away' }), q('b', 'web', 2)), 'b')
 check("the Connect dialog's own question first", next(q('a', 'link', 1), q('b', 'web', 2, { first: true })), 'b')
 
+// While the person types or connects, a question they did not cause would only wait: it does not go before theirs.
+const busy = (...asked) => nextQuestion(asked, true)?.key ?? null
+const [agents, own, onTab] = [q('a', 'rdp', 1), q('b', 'vnc', 2, { own: true }), q('c', 'ssh', 3, { place: 3 })]
+check('the kinds in their order while the person is at rest', next(agents, own), 'a')
+check("the person's own first while they type or connect", busy(agents, own), 'b')
+check('then the one that is seen on the shown tab', busy(agents, onTab), 'c')
+check("a waiting question gives its turn to the person's own", takesTurn(agents, own), true)
+check('and to one on the shown tab', takesTurn(agents, onTab), true)
+check('not to another that would wait as well', takesTurn(agents, q('d', 'link', 4)), false)
+check('one on the shown tab keeps it before a dialog that would wait', takesTurn(onTab, agents), false)
+
 const key = (idle, where, enter = false) => stillTyping({ idle, where, enter })
 check('nothing pressed yet', stillTyping(null), false)
 for (const where of ['agent', 'terminal', 'field']) {
@@ -31,7 +42,9 @@ for (const where of ['agent', 'terminal', 'field']) {
   check(`a short pause, in a ${where}`, key(TYPING_MS - 1, where), true)
   check(`a long pause, in a ${where}`, key(TYPING_MS, where), false)
 }
-check('Enter in a form: the question is its answer', key(0, 'field', true), false)
+check('Enter in a field may begin a new line', key(TYPING_MS - 1, 'field', true), true)
+check('a button in the form, just now', key(0, 'button'), true)
+check('a button in the form, a moment later', key(AFTER_ENTER_MS, 'button'), false)
 check('Enter in a terminal: the next command may follow', key(AFTER_ENTER_MS, 'terminal', true), true)
 check("Enter in an agent's tab, just now", key(0, 'agent', true), true)
 check("Enter in an agent's tab, a moment later", key(AFTER_ENTER_MS, 'agent', true), false)
