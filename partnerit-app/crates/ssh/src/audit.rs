@@ -32,6 +32,7 @@ use crate::guard::GUARD_PREFIX;
 use partnerit_audit::{Context, Event, Writer};
 use partnerit_classify::{secret_output, Dialect, SecretOutput};
 use partnerit_identity::ConversationId;
+use partnerit_tool_common::recent::Recent;
 use partnerit_term_proto::{Observer, SendKind, SessionEvent, TypedInput};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -109,8 +110,8 @@ pub struct SessionCtx {
     screen: OnceLock<ScreenSource>,
     /// The secrets (rule, correlation key) for which an incident of this session was already recorded, by a tool
     /// result ([`crate::shield::Shield`]) or by a cut of the terminal ([`crate::shield::cut_tail`]): one detected
-    /// secret is one incident for the session's life, whichever path sees it first (job-5d5.8).
-    reported: Mutex<Vec<(String, partnerit_secrets::CorrelationKey)>>,
+    /// secret is one incident for the session's life, whichever path sees it first (job-5d5.8). Bounded ([`Recent`]).
+    reported: Mutex<Recent<(String, partnerit_secrets::CorrelationKey)>>,
     /// The commands with a secret that this session reported.
     commands: partnerit_tool_common::command::CommandLog,
     /// The calls that are about to send a secret: the send kind, the text and the flag the observer sets when it goes out.
@@ -226,7 +227,7 @@ impl SessionCtx {
             label: Mutex::new(None),
             pending_result_label: Mutex::new(None),
             screen: OnceLock::new(),
-            reported: Mutex::new(Vec::new()),
+            reported: Mutex::default(),
             commands: Default::default(),
             awaited: Mutex::new(Vec::new()),
             prints: Mutex::new(None),
@@ -251,12 +252,7 @@ impl SessionCtx {
         if self.commands.known(key) {
             return false;
         }
-        let mut seen = self.reported.lock().unwrap_or_else(|p| p.into_inner());
-        if seen.iter().any(|(r, k)| r == rule && k == key) {
-            return false;
-        }
-        seen.push((rule.to_string(), key.clone()));
-        true
+        self.reported.lock().unwrap_or_else(|p| p.into_inner()).insert((rule.to_string(), key.clone()))
     }
 
     /// Sets `flag` when `text` is sent.
@@ -602,6 +598,25 @@ impl partnerit_tool_common::lease::LeaseCtx for SessionCtx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session that prints new values without an end keeps the newest of them; one seen again after so many others is one
+    /// more incident.
+    #[test]
+    fn what_a_session_reported_is_bounded() {
+        use partnerit_tool_common::recent::MAX_REMEMBERED;
+        let ctx = SessionCtx::with_uid(1, "uid-fake".into(), "ai-fake", None, "a.example.test");
+        let key = |n: usize| {
+            let t = format!("Fk9Q-EXAMPLE-{n}");
+            ctx.redaction.lock().unwrap().correlation_of(&t, 0..t.len()).unwrap()
+        };
+        let first = key(0);
+        assert!(ctx.first_report("rule.a", &first) && !ctx.first_report("rule.a", &first) && ctx.first_report("rule.b", &first));
+        for n in 1..MAX_REMEMBERED + 10 {
+            assert!(ctx.first_report("rule.a", &key(n)));
+        }
+        assert_eq!(ctx.reported.lock().unwrap().len(), MAX_REMEMBERED);
+        assert!(!ctx.first_report("rule.a", &key(MAX_REMEMBERED + 9)) && ctx.first_report("rule.a", &first));
+    }
 
     #[test]
     fn a_job_s_log_is_known_by_its_name_or_a_pattern_that_means_it() {

@@ -18,16 +18,17 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use crate::recent::Recent;
 use crate::shield::{origin, subject, ShieldCtx, SinkSlot, ToolFail};
 
 /// What a session remembers about the commands with a secret: keyed digests only.
 #[derive(Default)]
 pub struct CommandLog {
     /// Held commands.
-    held: Mutex<Vec<CorrelationKey>>,
+    held: Mutex<Recent<CorrelationKey>>,
     /// The values that a command of the session reported already. Without their rules: another rule can find a value in a
     /// terminal's screen than the one that found it in the command.
-    known: Mutex<Vec<CorrelationKey>>,
+    known: Mutex<Recent<CorrelationKey>>,
 }
 
 impl CommandLog {
@@ -37,9 +38,7 @@ impl CommandLog {
     }
 
     fn knows(&self, key: CorrelationKey) {
-        if !self.known(&key) {
-            self.known.lock().unwrap_or_else(|p| p.into_inner()).push(key);
-        }
+        self.known.lock().unwrap_or_else(|p| p.into_inner()).insert(key);
     }
 
     fn was_held(&self, key: &CorrelationKey) -> bool {
@@ -126,8 +125,8 @@ impl<C: CommandCtx> SecretCommand<C> {
             let log = self.ctx.command_log();
             if again && log.was_held(&k) {
                 *self.incident.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            } else if !log.was_held(&k) {
-                log.held.lock().unwrap_or_else(|p| p.into_inner()).push(k);
+            } else {
+                log.held.lock().unwrap_or_else(|p| p.into_inner()).insert(k);
             }
         }
     }
