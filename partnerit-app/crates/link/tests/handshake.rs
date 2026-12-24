@@ -773,3 +773,18 @@ async fn a_window_signs_the_earlier_message_for_an_earlier_core() {
         public.verify(&earlier_message(&key.public(), &challenge, &[]), &Signature::from_slice(&signature).unwrap()).expect("the earlier message");
     }
 }
+
+#[tokio::test]
+async fn a_refusal_before_the_hello_reaches_the_window() {
+    let key = WindowKeyPair::generate().unwrap();
+    let (mut core, b) = tokio::io::duplex(64 * 1024);
+    // A core whose transport is off refuses and is gone before the window has written anything.
+    send(&mut core, json!({"type": "refused", "code": "transport_off", "message": "the SSH switch is off"})).await;
+    drop(core);
+    let (r, w) = tokio::io::split(b);
+    match connect(r, w, &hello(&key), &[], WINDOW_TIME_LIMIT, Options::default()).await {
+        Err(HandshakeError::Refused { code, .. }) => assert_eq!(code, "transport_off"),
+        Err(e) => panic!("{e:?}"),
+        Ok(_) => panic!("the link opened"),
+    }
+}

@@ -1462,6 +1462,22 @@ where
     }
 }
 
+/// Writes a message of the window. A core that refuses early (its transport is switched off) may have closed the stream
+/// before it reads this one: the write fails then, and the reason of the refusal is what waits to be read.
+async fn write_or_refusal<R, W, T>(read: &mut R, write: &mut W, msg: &T) -> Result<(), HandshakeError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    T: Serialize,
+{
+    let Err(e) = write_message(write, msg).await else { return Ok(()) };
+    let refused = match timeout(REFUSAL_WRITE_LIMIT, read_message(read)).await {
+        Ok(Ok(m)) => refusal_of(&m),
+        _ => None,
+    };
+    Err(refused.unwrap_or(e))
+}
+
 /// `zstd`: offer compression (only a handshake that opens the link's end offers it).
 async fn window_steps<R, W>(read: &mut R, write: &mut W, hello: &WindowHello<'_>, code: Option<&PairingCode>, meant: Meant<'_>, binding: &[u8], zstd: bool) -> Result<Welcomed, HandshakeError>
 where
@@ -1484,7 +1500,7 @@ where
         pair: window_nonce.map(|n| PairOut { nonce: key::encode(&n) }),
         compression: if zstd { &["zstd"] } else { &[] },
     };
-    write_message(write, &msg).await?;
+    write_or_refusal(read, write, &msg).await?;
 
     let m = read_message(read).await?;
     if let Some(e) = refusal_of(&m) {
@@ -1510,7 +1526,7 @@ where
         _ => None,
     };
     let pairing_proof = pairing.as_ref().map(|(code, input)| key::encode(&pairing::prove(code, Role::Window, input)));
-    write_message(write, &ProofMsg { kind: "proof".into(), signature: key::encode(&signature), pairing_proof, shown }).await?;
+    write_or_refusal(read, write, &ProofMsg { kind: "proof".into(), signature: key::encode(&signature), pairing_proof, shown }).await?;
 
     let mut m = read_message(read).await?;
     if let Some(e) = refusal_of(&m) {
