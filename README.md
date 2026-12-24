@@ -1028,7 +1028,7 @@ SSO login is refused with the command you run (`aws sso login --profile <name>`)
 core without `session-manager-plugin` refuses with where to get it. The core picks a free port on 127.0.0.1, waits
 until the plugin is listening, starts the session again on the same port when it ends on its own (at most three times
 in two minutes), and otherwise ends the web session. On a Linux core, closing the session first asks the plugin to end its Session
-Manager session, so it does not stay open on AWS's side; on a Windows core `aws` and the plugin are ended at once, so nothing listens on the port any more, but the Session Manager session stays open on AWS's side until AWS ends it at its idle timeout. The browser keeps the panel's real name; only that host and
+Manager session and gives it up to three seconds for that, so it does not stay open on AWS's side; on a Windows core `aws` and the plugin are ended at once, so nothing listens on the port any more, but the Session Manager session stays open on AWS's side until AWS ends it at its idle timeout. The browser keeps the panel's real name; only that host and
 port go to the forward. The forward shows under its session in the Sessions panel data (a `tunnel` row of kind
 `aws_ssm`) and ends with the session; the audit log has its command, its opening, restarts and closing
 (`ssm_forward_opened`, `ssm_forward_restarted`, `ssm_forward_closed`, `ssm_forward_failed`), never the output of the

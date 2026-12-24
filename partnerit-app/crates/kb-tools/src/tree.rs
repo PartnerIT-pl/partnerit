@@ -62,6 +62,13 @@ impl Group {
         }
     }
 
+    /// Whether a process of the group is still there.
+    #[cfg(unix)]
+    fn runs(&self) -> bool {
+        // SAFETY: the signal 0 only asks; an error says that no process of the group is left (they all run as this account).
+        self.pid().is_some_and(|pid| unsafe { libc::kill(-pid, 0) } == 0)
+    }
+
     #[cfg(unix)]
     fn pid(&self) -> Option<i32> {
         self.0.and_then(|p| i32::try_from(p).ok()).filter(|p| *p > 1)
@@ -89,16 +96,27 @@ impl Drop for Group {
     }
 }
 
-/// Ends a CLI: a termination signal, then a kill after [`TERM_GRACE`].
+/// Ends a CLI with everything it started: a termination signal to all of it, then a kill of what is left after
+/// [`TERM_GRACE`]. It waits for the whole group, not only for the program itself: `aws` can end before
+/// `session-manager-plugin` has told AWS that the session is closed. Returns as soon as nothing of it runs.
 #[cfg(unix)]
 pub(crate) async fn end(child: &mut Child, group: &mut Group) {
     group.terminate();
-    if tokio::time::timeout(TERM_GRACE, child.wait()).await.is_err() {
-        group.kill();
-        let _ = child.start_kill();
-        let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+    let gone = async {
+        // First the child: until it is waited for, its number stays in the group.
+        let _ = child.wait().await;
+        while group.runs() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    if tokio::time::timeout(TERM_GRACE, gone).await.is_ok() {
+        // The number of an empty group may be given to another one.
+        group.0 = None;
+        return;
     }
     group.kill();
+    let _ = child.start_kill();
+    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
 }
 
 /// Ends a CLI with everything it started, and waits until all of it is gone.
@@ -268,5 +286,53 @@ mod windows_tests {
         core.kill().unwrap();
         core.wait().unwrap();
         cli.assert_gone(Duration::from_secs(5), "after the end of the core").await;
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::*;
+    use std::process::Stdio;
+    use std::time::Instant;
+
+    /// `aws` and its plugin: a program that ends at once on the signal, and one that it started, which does `on_signal` first.
+    /// Runs until both are ready, and returns how long [`end`] took and whether the second one still runs.
+    async fn ended(on_signal: &str, dir: &std::path::Path) -> (Duration, bool) {
+        let plugin = format!("trap '{on_signal}' TERM; echo $$ > plugin; while :; do sleep 0.02; done");
+        let script = "trap 'exit 0' TERM\nsh -c \"$PLUGIN\" &\nwhile [ ! -s plugin ]; do sleep 0.02; done\necho > ready\nwait\n";
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]).env("PLUGIN", plugin).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let (mut child, mut group) = spawn(&mut cmd).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while !dir.join("ready").exists() {
+            assert!(Instant::now() < until, "the stand-in did not start");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let t = Instant::now();
+        end(&mut child, &mut group).await;
+        let took = t.elapsed();
+        // A killed process may still be on its way out.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let plugin: i32 = std::fs::read_to_string(dir.join("plugin")).unwrap().trim().parse().unwrap();
+        // SAFETY: only asks whether the process is there.
+        (took, unsafe { libc::kill(plugin, 0) } == 0)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_the_program_started_gets_its_time_to_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let (took, runs) = ended("sleep 0.7; echo closed > closed; exit 0", dir.path()).await;
+        assert_eq!(std::fs::read_to_string(dir.path().join("closed")).unwrap_or_default().trim(), "closed", "it was ended before it had closed its session");
+        assert!(!runs && took < TERM_GRACE, "{took:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn programs_that_end_at_once_are_not_waited_for_and_the_others_are_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (took, runs) = ended("exit 0", dir.path()).await;
+        assert!(!runs && took < Duration::from_millis(700), "{took:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let (took, runs) = ended("", dir.path()).await;
+        assert!(!runs && took >= TERM_GRACE && took < TERM_GRACE + Duration::from_secs(2), "{took:?}");
     }
 }
