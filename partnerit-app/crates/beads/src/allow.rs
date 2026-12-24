@@ -85,6 +85,14 @@ const COUNT_FLAGS: &[&str] = &[
     "title", "title-contains", "type", "t", "updated-after", "updated-before",
 ];
 
+/// The allowed flags that take no value in any subcommand (`bd --help` of 1.3.4; `-r` is `--reverse` in one and `--reason` in
+/// another, so it is not here).
+const SWITCHES: &[&str] = &[
+    "all", "assigned", "brief", "brief-deps", "by-assignee", "by-label", "by-priority", "by-status", "by-type", "children", "claim", "dry-run", "empty-description", "explain", "f", "flat", "force",
+    "include-comments", "include-deferred", "include-dependents", "local-time", "long", "no-activity", "no-assignee", "no-blocked", "no-inherit-labels", "no-labels", "no-parent", "no-pinned", "overdue", "pinned", "plain",
+    "pretty", "ready", "refs", "reverse", "sections", "short", "silent", "suggest-next", "thread", "tree", "u", "unassigned",
+];
+
 /// The allow list. Order matters only for the message that lists it.
 pub const RULES: &[Rule] = &[
     Rule { path: &["show"], write: false, flags: flags!["brief-deps", "children", "id", "include-comments", "include-dependents", "local-time", "long", "refs", "short", "thread"] },
@@ -201,8 +209,12 @@ pub fn check(argv: &[String]) -> Result<Checked> {
             ))
         })?;
     let rest: Vec<String> = argv[rule.path.len()..].to_vec();
-    for token in &rest {
+    for (i, token) in rest.iter().enumerate() {
         if token == "--" {
+            // `bd` takes the word after a flag as its value, also this one, and goes on reading flags after it (checked on 1.3.4).
+            if let Some(flag) = i.checked_sub(1).map(|b| &rest[b]).filter(|f| f.len() > 1 && f.starts_with('-') && !f.contains('=') && !SWITCHES.contains(&f.trim_start_matches('-'))) {
+                return Err(Error::NotAllowed(format!("\"--\" directly after the flag {flag:?} is not accepted: `bd` would read it as the value of the flag. Write the value as {flag}=value.")));
+            }
             break;
         }
         if token.len() < 2 || !token.starts_with('-') {
@@ -280,6 +292,18 @@ mod tests {
             let mut argv = v(&flags);
             argv.push("list".into());
             assert!(check(&argv).is_err(), "{flags:?} first");
+        }
+    }
+
+    /// The end of the flags is the end for `bd` too: after a flag that takes a value, `--` would be that value.
+    #[test]
+    fn the_end_of_the_flags_is_not_the_value_of_a_flag() {
+        for argv in [&["list", "--assignee", "--", "--db=/x"][..], &["list", "-a", "--", "--db=/x"], &["create", "--title=x", "--assignee", "--", "--body-file=/x"], &["close", "-r", "--", "--db=/x"]] {
+            let e = check(&v(argv)).unwrap_err().to_string();
+            assert!(e.contains("directly after the flag"), "{argv:?}: {e}");
+        }
+        for argv in [&["create", "--type=task", "--", "--title-like"][..], &["note", "a-1", "--", "--db is a flag"], &["list", "--assignee", "alice", "--"], &["show", "--include-comments", "--include-dependents", "--", "a-1"], &["update", "--claim", "--", "a-1"]] {
+            assert!(check(&v(argv)).is_ok(), "{argv:?}");
         }
     }
 

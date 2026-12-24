@@ -65,6 +65,10 @@ fn evidence(host: &str, name: &str, key: &str) -> Evidence {
     Evidence::new(host, 22, Some(name), vec![Fingerprint::new(FingerprintKind::SshHostKey, "ED25519", &format!("SHA256:{key}")).unwrap()])
 }
 
+fn evidence_at(host: &str, port: u16, name: Option<&str>, key: &str) -> Evidence {
+    Evidence::new(host, port, name, vec![Fingerprint::new(FingerprintKind::SshHostKey, "ED25519", &format!("SHA256:{key}")).unwrap()])
+}
+
 fn key(n: u8) -> String {
     format!("{:A<42}{}", "fake", (b'a' + n) as char)
 }
@@ -406,6 +410,23 @@ fn an_address_is_outside_when_only_hosts_outside_have_it() {
     assert!(w.agents.view(Some(&w.here), std::slice::from_ref(&w.other)).outside("192.0.2.3").is_empty());
 }
 
+/// A record an agent added is what the agent thinks is there: it does not answer for the machine that was reached.
+#[test]
+fn a_record_an_agent_added_does_not_bring_an_address_into_the_workspace() {
+    let w = world();
+    let v = w.agents.view(Some(&w.here), &[]);
+    let outside = |address: &str| w.agents.view(Some(&w.here), &[]).outside(address).iter().map(|h| h.id.clone()).collect::<Vec<_>>();
+    let HostAddition::Created(added) = v.add_host("192.0.2.3", 8443, None, "claude:c1", "found it", false).unwrap() else { panic!() };
+    assert_eq!(outside("https://192.0.2.3:8443"), [w.other.clone()], "still the machine of the other workspace");
+    // The person allowed that machine; an address that only added records have is nobody else's; a connection confirms a record.
+    assert!(w.agents.view(Some(&w.here), std::slice::from_ref(&w.other)).outside("192.0.2.3").is_empty());
+    v.add_host("192.0.2.90", 443, None, "claude:c1", "found it", false).unwrap();
+    assert!(outside("192.0.2.90").is_empty());
+    let Observation::Known { host, .. } = v.observe(&evidence_at("192.0.2.3", 8443, None, &key(6))).unwrap() else { panic!() };
+    assert_eq!(host.id, added.id);
+    assert!(outside("192.0.2.3").is_empty());
+}
+
 #[test]
 fn a_session_with_a_machine_outside_is_recognised_and_records_nothing() {
     let w = world();
@@ -514,7 +535,20 @@ fn clones_that_cannot_be_told_apart_are_outside_and_a_clone_that_was_confirmed_i
     assert!(matches!(v.recognise(&evidence("192.0.2.20", "shared-dev", &key(1))).unwrap(), Recognised::Visible(_)));
     // A third machine with the key that reports no name fits neither record by name or address.
     let nameless = Evidence::new("192.0.2.30", 22, None, vec![Fingerprint::new(FingerprintKind::SshHostKey, "ED25519", &format!("SHA256:{}", key(1))).unwrap()]);
-    assert!(matches!(v.recognise(&nameless).unwrap(), Recognised::Outside(_)));
+    let Recognised::Outside(asked) = v.recognise(&nameless).unwrap() else { panic!() };
+    // The person allows the machine: that is no answer to which record it is, so nothing is written to any of them, and only
+    // the records of the workspace are named.
+    let allowed = w.agents.view(Some(&w.here), &[asked[0].id.clone()]);
+    let before = (r.hosts(), r.changes_since(0).len());
+    let Observation::Ambiguous { hosts } = allowed.observe(&nameless).unwrap() else { panic!("the oldest record is a guess") };
+    assert_eq!(hosts.iter().map(|h| h.id.clone()).collect::<Vec<_>>(), [w.shared.clone(), own.id.clone()]);
+    assert_eq!((r.hosts(), r.changes_since(0).len()), before);
+    // From a workspace that sees neither of the records nothing is named.
+    let empty = space(r, "Client Z", None);
+    let beside = w.agents.view(Some(&empty), &[]);
+    let Recognised::Outside(asked) = beside.recognise(&nameless).unwrap() else { panic!() };
+    assert!(matches!(w.agents.view(Some(&empty), &[asked[0].id.clone()]).observe(&nameless), Err(Error::OutsideWorkspace)));
+    assert_eq!(r.changes_since(0).len(), before.1 + 1, "only the new workspace");
 }
 
 // ---- one prefix per workspace

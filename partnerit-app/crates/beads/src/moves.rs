@@ -484,8 +484,10 @@ impl Beads {
         if let Err(e) = verify(&b, &lines) {
             return Err(undo(e));
         }
-        for (new, on) in &outcome.lost_links {
-            let text = format!("Linked to {on} in the system this issue was moved from; the link was not carried over.");
+        for (new, _) in &outcome.lost_links {
+            // Without the identifier of the other issue: who reads this database may not see the system it stayed in. The
+            // person gets both identifiers in the outcome.
+            let text = "Linked to an issue that stayed in the system this issue was moved from; the link was not carried over.".to_string();
             if let Err(e) = b.exec(&["comments".to_string(), "add".into(), new.clone(), text], false).and_then(|raw| ok_or_failed("comments add", raw)) {
                 return Err(undo(e));
             }

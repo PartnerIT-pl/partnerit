@@ -296,17 +296,19 @@ impl View {
     // ---- the questions of the connect gate
 
     /// The machines outside the view that were reached at `address` (`host:port`, a bare host or an origin; the port does not
-    /// count). Empty when nothing has to be asked: a machine in view has the address, or none has it. Whole records, for the
-    /// person.
+    /// count). Empty when nothing has to be asked: a machine in view has the address, or none has it. A record that an agent
+    /// added and that no connection has confirmed says only what the agent thinks is there, so it answers nothing for the
+    /// machine that was reached at the address. Whole records, for the person.
     pub fn outside(&self, address: &str) -> Vec<Host> {
         let Some(wanted) = host_part(address) else { return Vec::new() };
         self.read(|st, sight| {
             // A cluster is never the far end of a session: its record has the address of its API server.
             let there: Vec<&Host> = st.hosts.iter().filter(|h| h.is_host() && h.addresses.iter().any(|a| host_part(&a.address).as_deref() == Some(wanted.as_str()))).collect();
-            if there.iter().any(|h| sight.standing(st, h).is_some()) {
+            let (seen, outside): (Vec<&Host>, Vec<&Host>) = there.into_iter().partition(|h| sight.standing(st, h).is_some());
+            if seen.iter().any(|h| h.added_by_agent.is_none() || !h.awaits_identity()) {
                 return Vec::new();
             }
-            there.into_iter().cloned().collect()
+            outside.into_iter().cloned().collect()
         })
     }
 
@@ -331,7 +333,9 @@ impl View {
     // ---- what an agent adds
 
     /// [`Registry::observe`] for a session of the agent: a new host starts in the workspace. A machine that is a record
-    /// outside is [`Error::OutsideWorkspace`], and nothing is recorded.
+    /// outside is [`Error::OutsideWorkspace`], and nothing is recorded. When the person allowed exactly this machine and the
+    /// registry cannot tell which record it is, the records in view that it may be are [`Observation::Ambiguous`]: the
+    /// permission is for the machine, not for a record.
     pub fn observe(&self, evidence: &Evidence) -> Result<Observation> {
         let evidence = &evidence.without_secret_name();
         check_evidence(evidence)?;
@@ -339,14 +343,22 @@ impl View {
             match sight.machine(before, evidence) {
                 Recognised::Unidentified => return Ok(Observation::Unidentified),
                 Recognised::Outside(_) => return Err(Error::OutsideWorkspace),
+                // The machine itself was allowed (see `Sight::machine`), and which record it is stays open.
+                Recognised::Visible(records) if records.is_empty() => {
+                    if let MachineMatch::Fingerprint { hosts, settled: false, .. } = match_machine(before, evidence, &|h| sight.standing(before, h).is_some()) {
+                        let hosts = sight.show_all(before, hosts.into_iter().map(|i| before.hosts[i].clone()).collect());
+                        return if hosts.is_empty() { Err(Error::OutsideWorkspace) } else { Ok(Observation::Ambiguous { hosts }) };
+                    }
+                }
                 Recognised::Unknown | Recognised::Visible(_) => {}
             }
             let observed = observe_in(st, now, evidence, &|h| sight.standing(before, h).is_some(), self.workspace());
-            let show = |h: Host| sight.show(st, &h).unwrap_or(h);
+            // An error leaves the registry as it was.
+            let show = |h: Host| sight.show(st, &h).ok_or(Error::OutsideWorkspace);
             Ok(match observed {
-                Observation::Known { host, name_changed, address_added, fingerprints_added } => Observation::Known { host: show(host), name_changed, address_added, fingerprints_added },
-                Observation::KeyChanged { host } => Observation::KeyChanged { host: show(host) },
-                Observation::Ambiguous { hosts } => Observation::Ambiguous { hosts: hosts.into_iter().map(show).collect() },
+                Observation::Known { host, name_changed, address_added, fingerprints_added } => Observation::Known { host: show(host)?, name_changed, address_added, fingerprints_added },
+                Observation::KeyChanged { host } => Observation::KeyChanged { host: show(host)? },
+                Observation::Ambiguous { hosts } => Observation::Ambiguous { hosts: sight.show_all(st, hosts) },
                 other => other,
             })
         })

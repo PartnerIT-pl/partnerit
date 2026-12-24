@@ -833,6 +833,21 @@ fn a_move_leaves_what_it_was_not_given_and_says_what_was_linked() {
     assert!(out.lost_links.is_empty(), "the link was removed with the first move: {out:?}");
 }
 
+/// The other database may be read by who does not see the one the issue left.
+#[test]
+fn a_moved_issue_does_not_name_the_issue_that_stayed() {
+    let Some(fx) = Fixture::new() else { return };
+    let (a, _, [one, two, three]) = moved_pair(&fx);
+    // `two` depends on `one`, which stays, and on `three`, which moves with it.
+    a.dep_add(&two, &three, None).unwrap();
+    let out = fx.beads.move_issues(&plan(&[&two, &three], None), &Steps::default()).unwrap();
+    let new = out.pairs.iter().find(|(old, _)| *old == two).unwrap().1.clone();
+    assert_eq!(out.lost_links, vec![(new.clone(), one.clone())], "the person is told both");
+    let b = fx.beads.existing(Target::system(SYSTEM_B).unwrap()).unwrap().unwrap();
+    let line = b.issue_lines().unwrap().into_iter().find(|v| v["id"] == new.as_str()).unwrap().to_string();
+    assert!(line.contains("the link was not carried over") && !line.contains(&one), "{line}");
+}
+
 #[test]
 fn an_interrupted_move_is_finished_or_undone_by_the_next_start_at_every_step() {
     for step in [MoveStep::Journal, MoveStep::Copied, MoveStep::Verified, MoveStep::Aliased, MoveStep::Switched, MoveStep::CarriedOver] {

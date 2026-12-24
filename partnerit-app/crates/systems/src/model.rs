@@ -361,10 +361,11 @@ impl Evidence {
     /// observation (a collected hostname, the name of an SSH target) is not a person's input, and refusing the
     /// observation would lose the rest of it (address, fingerprints), which is what identifies the machine. So the
     /// host is recorded or matched without a name, as if the machine had not reported one; the secret is never stored,
-    /// never compared, and never echoed in [`NameChange`] or a change record.
+    /// never compared, and never echoed in [`NameChange`] or a change record. The same goes for a name that a person could not
+    /// give a machine either (longer than 100 characters, or with line breaks or other control characters).
     pub fn without_secret_name(&self) -> Evidence {
         let mut ev = self.clone();
-        if ev.machine_name.as_deref().is_some_and(looks_like_secret) {
+        if ev.machine_name.as_deref().is_some_and(|n| looks_like_secret(n) || validate_text("machine name", n).is_err()) {
             ev.machine_name = None;
         }
         ev

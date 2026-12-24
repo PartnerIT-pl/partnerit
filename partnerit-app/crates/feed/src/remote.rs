@@ -394,15 +394,28 @@ pub fn refresh_system(client: &RegistryClient, tokens: &dyn TokenSource, registr
     let hosts = placed(registry.hosts());
     let mut report = RefreshReport { hosts: 0, added: 0 };
     for host in &hosts {
-        let attached = attach_described(registry, kb, host, &system_id, by, &description)?;
+        let Some(attached) = refresh_described(registry, kb, &host.id, &system_id, by, &description)? else { continue };
         report.hosts += 1;
         report.added += attached.import.facts_added + attached.import.notes_added + attached.import.notes_updated + attached.import.agent_facts_added;
     }
     Ok(report)
 }
 
+/// The refresh of one host of the pass. `None` when the host has left the system since the pass began: the person decides
+/// where a host belongs, and a refresh never places one.
+fn refresh_described(registry: &Registry, kb: &Kb, host: &str, system_id: &str, by: &str, d: &SystemDescription) -> Result<Option<AttachReport>, AttachError> {
+    // Read again for every host: the imports of the ones before it take their time.
+    let Some(host) = registry.host(host).filter(|h| h.systems.iter().any(|s| s.eq_ignore_ascii_case(system_id))) else { return Ok(None) };
+    bring(registry, kb, &host, system_id, by, d, false).map(Some)
+}
+
 /// [`attach_host`] with the description already downloaded (tests and callers that show it first).
 pub fn attach_described(registry: &Registry, kb: &Kb, host: &Host, system_id: &str, by: &str, d: &SystemDescription) -> Result<AttachReport, AttachError> {
+    bring(registry, kb, host, system_id, by, d, true)
+}
+
+/// `place`: the person attached the host now, so it is placed in the system.
+fn bring(registry: &Registry, kb: &Kb, host: &Host, system_id: &str, by: &str, d: &SystemDescription, place: bool) -> Result<AttachReport, AttachError> {
     only_hosts(host)?;
     let header = &d.system;
     if header.system_id.to_ascii_lowercase() != system_id {
@@ -419,10 +432,12 @@ pub fn attach_described(registry: &Registry, kb: &Kb, host: &Host, system_id: &s
     };
     // Whether this is the host's first placement is read before it is added: only then do its unplaced notes (written
     // while it had no system) move into the system.
-    let first_placement = registry.systems_of(&host.id)?.is_empty();
-    registry.assign(&host.id, &system.id)?;
-    if first_placement {
-        kb.assign_host(&host.id, &system.id)?;
+    if place {
+        let first_placement = registry.systems_of(&host.id)?.is_empty();
+        registry.assign(&host.id, &system.id)?;
+        if first_placement {
+            kb.assign_host(&host.id, &system.id)?;
+        }
     }
 
     // The remote hosts that are this machine: they share a fingerprint with it.
@@ -538,4 +553,35 @@ pub fn attach_described(registry: &Registry, kb: &Kb, host: &Host, system_id: &s
     let system_document = kb.write_document(&Target::system(&system.id)?, &catalog)?;
     let host_document = kb.write_document(&Target::host(&host.id)?, &catalog)?;
     Ok(AttachReport { system, created, differs, matched_hosts: matched, unreadable_values, import, system_document, host_document })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use partnerit_systems::{Evidence, FingerprintKind};
+
+    /// The person takes a host out of the system while a pass brings the hosts before it up to date.
+    #[test]
+    fn a_refresh_never_places_a_host() {
+        const SYS: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+        let dir = tempfile::tempdir().unwrap();
+        let r = Registry::open(&dir.path().join("systems")).unwrap();
+        let kb = Kb::open(&dir.path().join("kb")).unwrap();
+        let key = partnerit_systems::Fingerprint::new(FingerprintKind::SshHostKey, "ED25519", "SHA256:ZmFrZS1rZXktZm9yLWEtdGVzdA").unwrap();
+        let host = r.create_host(&Evidence::new("web.example.test", 22, Some("web"), vec![key])).unwrap();
+        let d: SystemDescription = serde_json::from_value(serde_json::json!({
+            "v": 1, "system": {"system_id": SYS, "name": "Billing", "prefix": "bil"}, "hosts": [], "facts": {"items": [], "total": 0, "page": 1, "limit": 100}, "notes": []
+        }))
+        .unwrap();
+        attach_described(&r, &kb, &host, SYS, "user-b", &d).unwrap();
+        assert!(refresh_described(&r, &kb, &host.id, SYS, "user-b", &d).unwrap().is_some());
+        r.unassign(&host.id, SYS).unwrap();
+        let (registry_seq, kb_seq) = (r.last_change(), kb.last_change());
+        assert!(refresh_described(&r, &kb, &host.id, SYS, "user-b", &d).unwrap().is_none());
+        assert!(r.host(&host.id).unwrap().systems.is_empty());
+        assert_eq!((r.last_change(), kb.last_change()), (registry_seq, kb_seq), "nothing was written");
+        // An attach is the person's own action.
+        attach_described(&r, &kb, &r.host(&host.id).unwrap(), SYS, "user-b", &d).unwrap();
+        assert_eq!(r.host(&host.id).unwrap().systems, [SYS]);
+    }
 }

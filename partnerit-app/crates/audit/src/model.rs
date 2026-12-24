@@ -425,6 +425,8 @@ impl Event {
                 apply("reason", reason);
             }
             Event::AgentStopped { reason: Some(reason), .. } => apply("reason", reason),
+            // The key of a tool's result, which the tool chose.
+            Event::SecretDetected { field: Some(field), .. } => apply("field", field),
             Event::AgentLaunchWarnings { warnings, .. } => warnings.iter_mut().for_each(|w| apply("warning", w)),
             Event::AgentDirectoryChanged { directory, previous, .. } => {
                 apply("directory", directory);

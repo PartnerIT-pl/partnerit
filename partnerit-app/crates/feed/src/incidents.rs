@@ -14,9 +14,11 @@
 //!   on a server of an earlier version.
 //!
 //! There is no cursor: the sink is called once per incident, and a repeated state item says the same again.
-//! An incident holds no detected secret by construction. Its free text (`agent_tool`, `subject`, `excerpt`) is scanned all the
+//! An incident holds no detected secret by construction. Its free text (`agent_tool`, `subject`, `excerpt`) and the names that a
+//! tool chose (`location.field`, `location.origin.tool`) are scanned all the
 //! same: where something is found, that text is left out of the item, and the incident goes. The server's own check still looks
-//! at every item.
+//! at every item. The names are cut at [`NAME_LIMIT`] characters, and the free text is left out of an item that would be too
+//! large with it.
 //!
 //! If the queue refuses the item (disk full, an oversized record), the incident is **still handed on** and the failure
 //! is kept for [`QueueSink::take_failures`]; nothing is lost silently on the application's side.
@@ -34,6 +36,9 @@ use crate::{
     error::{Error, Result},
     guard::{admit, size_of, ITEM_LIMIT},
 };
+
+/// Characters kept of a name that a tool chose (the key of its result can be as long as the result).
+const NAME_LIMIT: usize = 200;
 
 /// Failures kept at most; the counter goes on.
 const KEPT_FAILURES: usize = 100;
@@ -67,6 +72,25 @@ impl QueueSink {
                 m.remove("excerpt");
                 m.insert("excerpt_missing".into(), json!(Missing::Unreliable));
             }
+        }
+        // `null` is a field that is not known; the name of a tool has no such value.
+        let name = |v: &mut Value, instead: Value| {
+            if let Some(t) = v.as_str() {
+                *v = if has_secret(Some(t)) { instead } else { json!(t.chars().take(NAME_LIMIT).collect::<String>()) };
+            }
+        };
+        if let Some(field) = payload.pointer_mut("/location/field") {
+            name(field, Value::Null);
+        }
+        if let Some(tool) = payload.pointer_mut("/location/origin/tool") {
+            name(tool, json!("unknown"));
+        }
+        if let Some(m) = payload.as_object_mut().filter(|m| m.values().map(size_of).sum::<usize>() > ITEM_LIMIT) {
+            if m.remove("excerpt").is_some() {
+                m.insert("excerpt_missing".into(), json!(Missing::Unreliable));
+            }
+            m.remove("subject");
+            m.remove("agent_tool");
         }
         if let Some(m) = payload.as_object_mut() {
             m.insert("v".into(), json!(1));

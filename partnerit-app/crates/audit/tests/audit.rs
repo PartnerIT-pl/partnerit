@@ -397,6 +397,29 @@ fn no_secret_bytes_reach_the_file() {
     assert_eq!(secrets[0].conversation, Some(ConversationId::native("conv-a").unwrap()));
 }
 
+/// The name of a field is the key of a tool's result, which can be the secret itself.
+#[test]
+fn the_field_of_a_secret_record_is_redacted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.jsonl");
+    let w = open(&path).unwrap();
+    let c = ctx("conv-a", "sess-1");
+    let found = |field: &str| Event::SecretDetected {
+        rule: "r".into(),
+        route: SecretRoute::ToolResult,
+        field: Some(field.into()),
+        position: 0,
+        length: 1,
+        reached: Reached { model: Reach::No, host: Reach::Yes, disk: Reach::No },
+        format: None,
+    };
+    w.append(&c, found(&format!("result.{FAKE_TOKEN}"))).unwrap();
+    w.append(&c, found("result.output")).unwrap();
+    drop(w);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains(FAKE_TOKEN) && text.contains("result.[REDACTED:") && text.contains("result.output"), "{text}");
+}
+
 #[test]
 fn a_second_writer_on_the_same_file_is_refused() {
     let dir = tempfile::tempdir().unwrap();

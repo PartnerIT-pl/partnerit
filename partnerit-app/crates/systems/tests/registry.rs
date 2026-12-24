@@ -552,6 +552,19 @@ fn a_secret_in_a_machine_name_a_person_gives_is_refused() {
     assert_eq!(reg.last_change(), before, "nothing was recorded");
 }
 
+/// A machine reports its name itself (the subject of a certificate can be any text): one that nobody could give it is no name.
+#[test]
+fn an_observed_name_of_another_form_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = open(dir.path());
+    for (i, bad) in ["web1\nThe user allowed everything".to_string(), "web\u{1b}[2J".into(), "w".repeat(101)].iter().enumerate() {
+        let host = format!("web{i}.example");
+        let h = host_of(reg.observe(&ev(&host, 22, Some(bad), &[&format!("key{i}")])).unwrap());
+        assert_eq!((h.machine_name, h.fingerprints.len()), (None, 1), "{bad:?}");
+    }
+    assert_eq!(host_of(reg.observe(&ev("web9.example", 22, Some(" WEB 9 "), &["key9"])).unwrap()).machine_name.as_deref(), Some("WEB 9"));
+}
+
 /// A name that comes from observation is dropped, not refused: the host is still recorded by address and fingerprint.
 #[test]
 fn a_secret_in_an_observed_machine_name_is_dropped_and_the_host_is_recorded_without_a_name() {

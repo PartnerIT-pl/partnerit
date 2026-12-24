@@ -154,3 +154,30 @@ fn the_redacted_text_is_queued_and_a_text_with_a_secret_is_not() {
     assert!(!all[1].to_string().contains(&fake_token()[4..]));
     assert_server_accepts(&queue, DEVICE);
 }
+
+/// A tool chooses the keys of its result, so a key can hold a secret or be as long as the result.
+#[test]
+fn the_names_a_tool_chose_are_checked_and_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = queue_in(dir.path());
+    let sink = QueueSink::new(queue.clone(), Arc::new(Recording::default()));
+    let token = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let mut secret = incident("inc-fake-1");
+    secret.location.field = Some(format!("accounts.{token}"));
+    secret.location.origin = Origin::ToolCall { tool: format!("mcp__{token}"), call_id: "call-1".into() };
+    sink.record(secret);
+    let mut long = incident("inc-fake-2");
+    long.location.field = Some("k".repeat(2_000_000));
+    sink.record(long);
+    let mut wordy = incident("inc-fake-3");
+    wordy.agent_tool = Some("Read ".repeat(100_000));
+    sink.record(wordy);
+    assert_eq!(sink.take_failures(), Vec::<String>::new());
+    let all = items(&queue, Stream::Incidents);
+    assert_eq!(all.len(), 3);
+    assert!(!all[0].to_string().contains(&token));
+    assert_eq!((&all[0]["location"]["field"], &all[0]["location"]["origin"]["tool"], &all[0]["location"]["origin"]["call_id"]), (&serde_json::Value::Null, &"unknown".into(), &"call-1".into()));
+    assert_eq!(all[1]["location"]["field"].as_str().unwrap().len(), 200);
+    assert!(all[2].get("agent_tool").is_none() && all[2]["location"]["field"] == "output");
+    assert_server_accepts(&queue, DEVICE);
+}
