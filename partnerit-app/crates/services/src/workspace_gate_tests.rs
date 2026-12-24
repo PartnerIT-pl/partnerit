@@ -441,6 +441,19 @@ async fn a_tunnelled_page_through_a_host_nobody_knows_or_without_a_key() {
     assert!(f.gate.usable(&a, "web", "ai-panel") && !f.gate.usable(&b, "web", "ai-panel"), "unknown: only who opened it");
 }
 
+/// The machine a tunnel leads to is taken from the tunnel; `localhost` there is the SSH host, which is judged anyway.
+#[test]
+fn the_machine_a_tunnel_leads_to() {
+    let to = |kind: &'static str, remote: &str| {
+        let t = partnerit_web_tools::TunnelView { kind, through: "admin@192.0.2.7:22".into(), remote: remote.into(), host_fingerprints: Vec::new(), record: None };
+        through(&t).map(|t| t.to)
+    };
+    assert_eq!(to("ssh", "db01.example.test:8443"), Some(Some("db01.example.test:8443".into())));
+    assert_eq!(to("ssh", "192.0.2.9:8443"), Some(Some("192.0.2.9:8443".into())));
+    assert_eq!((to("ssh", "localhost:8443"), to("ssh", "127.0.0.1:8443"), to("ssh", "[::1]:8443")), (Some(None), Some(None), Some(None)));
+    assert_eq!(to("kubernetes", "default/service/web:80"), None);
+}
+
 /// The page's address and the SSH host say nothing about the machine the tunnel leads to (`via.to`).
 #[tokio::test]
 async fn a_tunnelled_page_is_judged_by_the_machine_behind_the_ssh_host_too() {
