@@ -376,7 +376,7 @@ async fn which_sessions_an_agent_may_use() {
 fn tunnelled(who: &ConversationId, page: &str, ssh: &str, key: Option<Evidence>) -> Facts {
     let mut f = own(who, page, None, false);
     f.standing.account = None;
-    f.through = Some(Through { address: ssh.into(), evidence: key });
+    f.through = Some(Through { address: ssh.into(), evidence: key, to: None });
     f
 }
 
@@ -436,9 +436,38 @@ async fn a_tunnelled_page_through_a_host_nobody_knows_or_without_a_key() {
     facts.standing.passed = true;
     f.session("web", "ai-panel", facts.clone());
     assert!(!f.gate.usable(&a, "web", "ai-panel"));
-    facts.through = Some(Through { address: "admin@192.0.2.7:22".into(), evidence: None });
+    facts.through = Some(Through { address: "admin@192.0.2.7:22".into(), evidence: None, to: None });
     f.session("web", "ai-panel", facts);
     assert!(f.gate.usable(&a, "web", "ai-panel") && !f.gate.usable(&b, "web", "ai-panel"), "unknown: only who opened it");
+}
+
+/// The page's address and the SSH host say nothing about the machine the tunnel leads to (`via.to`).
+#[tokio::test]
+async fn a_tunnelled_page_is_judged_by_the_machine_behind_the_ssh_host_too() {
+    let f = fx();
+    let (a, b) = (f.agent("a"), f.agent("b"));
+    let to = |who: &ConversationId, page: &str, to: Option<&str>| {
+        let mut facts = tunnelled(who, page, "admin@192.0.2.7:22", None);
+        facts.through.as_mut().unwrap().to = to.map(str::to_string);
+        facts
+    };
+    f.session("web", "ai-panel", to(&a, "https://localhost:8443", Some("db01.example.test:8443")));
+    let (gate, who) = (f.gate.clone(), a.clone());
+    let call = tokio::spawn(async move { gate.identified(&who, "web", "ai-panel").await });
+    let q = f.question().await;
+    assert_eq!((q.stage, q.hosts[0].name.as_str()), ("identity", "db01"));
+    f.handover.answer(q.id, HandoverChoice::Refuse, None).unwrap();
+    says_nothing(&call.await.unwrap().unwrap_err());
+    // Another agent's session on a page this one may see.
+    let Observation::New { host } = f.registry.observe(&evidence("web01.example.test", "web01", 2)).unwrap() else { panic!() };
+    f.registry.set_host_workspace(&host.id, Some(&f.mine)).unwrap();
+    for (behind, usable) in [(None, true), (Some("db01.example.test:8443"), false)] {
+        let mut facts = to(&b, "https://web01.example.test", behind);
+        facts.through.as_mut().unwrap().address = "admin@web01.example.test:22".into();
+        facts.standing.passed = true;
+        f.session("web", "ai-panel", facts);
+        assert_eq!(f.gate.usable(&a, "web", "ai-panel"), usable, "{behind:?}");
+    }
 }
 
 #[tokio::test]

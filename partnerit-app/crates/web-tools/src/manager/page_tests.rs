@@ -330,3 +330,20 @@ async fn a_pages_open_questions_are_bounded() {
     assert_eq!(fx.s.page_questions.load(Ordering::SeqCst), 0);
     fx.m.end_all("test finished").await;
 }
+
+/// A certificate the person replaces in one session is accepted in no other one any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_certificate_is_withdrawn_from_every_session() {
+    let Some(fx) = fx(&[("/", "<!doctype html><title>One</title><p>x</p>")], "/").await else { return };
+    let origin = "https://panel.example.test";
+    let (old, new) = (vec!["AB"; 32].join(":"), vec!["CD"; 32].join(":"));
+    fx.m.known.set(origin, &old).unwrap();
+    fx.m.open(&fx.who, &format!("http://127.0.0.1:{}/", fx.port), "look at it again", Some("ai-second")).await.unwrap_or_else(|f| panic!("open: {}", f.message));
+    let second = fx.m.by_name("ai-second").unwrap();
+    assert_eq!(second.web.certificate_decision(origin, &old), Some(true));
+    let q = partnerit_web::CertificateQuestion { id: 9_999, url: format!("{origin}/"), origin: origin.into(), error: "ERR_CERT_AUTHORITY_INVALID".into(), fingerprint: Some(new.clone()) };
+    fx.m.ask_certificate(&fx.s, q).await;
+    assert_eq!(fx.m.known.get(origin).unwrap(), Some(new));
+    assert_eq!(second.web.certificate_decision(origin, &old), None);
+    fx.m.end_all("test finished").await;
+}

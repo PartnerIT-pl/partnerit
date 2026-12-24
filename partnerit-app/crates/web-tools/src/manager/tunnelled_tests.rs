@@ -150,6 +150,62 @@ async fn a_session_that_is_still_closing_does_not_come_back_over_the_retry() {
     drop(retry);
 }
 
+/// A server that counts its connections and answers each with a page.
+async fn counting() -> (u16, Arc<AtomicUsize>) {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (port, n) = (l.local_addr().unwrap().port(), Arc::new(AtomicUsize::new(0)));
+    let seen = n.clone();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            seen.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let _ = s.read(&mut [0u8; 4096]).await;
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 11\r\nConnection: close\r\n\r\n<p>panel</p").await;
+            });
+        }
+    });
+    (port, n)
+}
+
+/// The proxy of a tunnelled session's browser is no way to this computer's services; one the person opens is reached.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tunnelled_page_does_not_reach_this_computers_services() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some((m, _ssh)) = tunnelled(dir.path()).await else { return };
+    let who = ConversationId::external("conversation-tunnel-web").unwrap();
+    m.open_through(&who, "http://localhost/", "read the panel", Some("ai-panel"), None, Some(WebThrough::Ssh(via()))).await.unwrap_or_else(|f| panic!("open: {} {}", f.kind, f.message));
+    let s = m.by_name("ai-panel").unwrap();
+    let (port, n) = counting().await;
+    let port_of_proxy = |s: &Session| s.tunnel.as_ref().unwrap().credential.get().is_some();
+    assert!(port_of_proxy(&s));
+    let slot: SessionSlot = s.tunnel.as_ref().unwrap().session.clone();
+    let open = proxy_opener(s.tunnel.as_ref().unwrap().routes.clone(), Arc::downgrade(&m), slot);
+    // Also under the name of the far side's machine, at another port than the tunnelled one.
+    for host in ["127.0.0.1", "localhost", "[::1]", "0.0.0.0"] {
+        assert!(matches!(open(host.into(), port).await, Err(OpenError::Refused(r)) if r == "not_public"), "{host}");
+    }
+    assert!(open("localhost".into(), 80).await.is_ok(), "the tunnelled panel");
+    assert_eq!(n.load(Ordering::SeqCst), 0);
+    // The person's answer to a navigation there opens it.
+    s.web.decide_origin(&format!("http://127.0.0.1:{port}"), true);
+    m.navigate(&who, Some("ai-panel"), &format!("http://127.0.0.1:{port}/")).await.unwrap_or_else(|f| panic!("navigate: {} {}", f.kind, f.message));
+    assert!(n.load(Ordering::SeqCst) > 0);
+    // What it reached first stays the limit.
+    s.relay_first.lock().unwrap().insert("127.0.0.1".into(), vec![crate::relay_rule::Reach::Public]);
+    assert!(matches!(open("127.0.0.1".into(), port).await, Err(OpenError::Refused(r)) if r == "address_changed"));
+}
+
+#[test]
+fn the_machine_behind_the_ssh_host_is_named_to_the_workspace_gate() {
+    let far = |to: Option<&str>| far_address(&WebVia { target: "a@bastion".into(), port: None, to: to.map(str::to_string) }).map(|a| a.target);
+    for own in [None, Some("localhost:8443"), Some("127.0.0.1"), Some("[::1]:80")] {
+        assert_eq!(far(own), None, "{own:?}");
+    }
+    assert_eq!(far(Some("db01.example.test:8443")).as_deref(), Some("db01.example.test:8443"));
+    assert_eq!(far(Some("10.0.0.7")).as_deref(), Some("10.0.0.7"));
+}
+
 #[tokio::test]
 async fn the_kept_row_goes_when_a_tunnel_of_any_kind_is_opened_under_its_name() {
     let dir = tempfile::tempdir().unwrap();

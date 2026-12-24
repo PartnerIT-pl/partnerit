@@ -134,6 +134,8 @@ pub struct Through {
     pub address: String,
     /// Its host key; `None`: `ssh` printed none that could be read.
     pub evidence: Option<Evidence>,
+    /// The machine the tunnel leads to, when it is not the SSH host itself: the page's own address may not name it.
+    pub to: Option<String>,
 }
 
 /// The open sessions as the gate reads them.
@@ -193,7 +195,8 @@ fn through(t: &partnerit_web_tools::TunnelView) -> Option<Through> {
         FarEnd::Evidence { evidence, .. } => Some(evidence),
         _ => None,
     };
-    Some(Through { address: t.through.clone(), evidence })
+    let to = Some(t.remote.clone()).filter(|r| partnerit_systems::host_part(r).is_some_and(|h| !partnerit_kb_tools::sources::is_loopback(&h)));
+    Some(Through { address: t.through.clone(), evidence, to })
 }
 
 /// Told when the gate recorded a machine that nobody knew.
@@ -376,7 +379,7 @@ impl WindowGate {
             Some(Ok(Recognised::Visible(_) | Recognised::Unknown)) => Vec::new(),
             Some(Ok(Recognised::Unidentified) | Err(_)) | None => view.outside(&f.standing.address),
         };
-        add_hosts(&mut hosts, f.also.iter().flat_map(|a| view.outside(a)));
+        add_hosts(&mut hosts, f.also.iter().chain(f.through.iter().filter_map(|t| t.to.as_ref())).flat_map(|a| view.outside(a)));
         hosts
     }
 
@@ -435,6 +438,9 @@ impl WindowGate {
             Some(Ok(Recognised::Unidentified) | Err(_)) | None => by_address(address),
         };
         if !f.through.as_ref().is_none_or(|t| known(t.evidence.as_ref(), &t.address).unwrap_or(own)) {
+            return false;
+        }
+        if !own && f.through.iter().flat_map(|t| &t.to).any(|a| !view.outside(a).is_empty()) {
             return false;
         }
         let known = known(f.evidence.as_ref(), &f.standing.address);

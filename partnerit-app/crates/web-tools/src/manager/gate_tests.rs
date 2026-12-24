@@ -26,7 +26,7 @@ impl WebResponder for Allow {
         Box::pin(async { OriginAnswer::Allow })
     }
     fn certificate(&self, _q: CertificateQuestion) -> Answer<CertificateAnswer> {
-        Box::pin(async { CertificateAnswer::Refuse })
+        Box::pin(async { CertificateAnswer::Accept })
     }
     fn secret(&self, _q: SecretQuestion) -> Answer<SecretAnswer> {
         Box::pin(async { SecretAnswer::Cancel })

@@ -40,9 +40,17 @@ pub(crate) struct SessionTunnel {
     /// The session proxy of the core's browser, while the session runs (core placement only).
     proxy: Mutex<Option<LocalProxy>>,
     credential: OnceLock<Arc<Credential>>,
+    /// The session, once it runs: its approved origins decide what else the proxy opens.
+    session: SessionSlot,
 }
 
+type SessionSlot = Arc<OnceLock<std::sync::Weak<Session>>>;
+
 impl SessionTunnel {
+    pub(crate) fn set_session(&self, s: &Arc<Session>) {
+        let _ = self.session.set(Arc::downgrade(s));
+    }
+
     /// Ends the proxy and the tunnel (safe to call twice: the tunnel records its end once).
     pub(crate) async fn close(&self, reason: &str) {
         drop(self.proxy.lock().unwrap_or_else(|p| p.into_inner()).take());
@@ -184,6 +192,14 @@ pub(crate) fn ssh_address(via: &WebVia) -> Address {
     Address::new(via.ssh_host(), via.account())
 }
 
+/// The machine `via.to` names, unless it is the SSH host itself or the URL's own.
+pub(crate) fn far_address(via: &WebVia) -> Option<Address> {
+    let to = via.to.as_deref()?.trim();
+    let host = partnerit_web::route::url_authority(&format!("http://{to}")).map_or_else(|| partnerit_web::route::normal_host(to), |(h, _)| h);
+    let own = host.is_empty() || host == "localhost" || host.ends_with(".localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|a| crate::relay_rule::reach(a) == crate::relay_rule::Reach::Loopback);
+    (!own).then(|| Address::new(to, None))
+}
+
 /// Connects to a local end.
 async fn connect_end(end: &LocalEnd) -> std::io::Result<Box<dyn Upstream>> {
     match end {
@@ -199,19 +215,25 @@ async fn connect_end(end: &LocalEnd) -> std::io::Result<Box<dyn Upstream>> {
     }
 }
 
-/// The core proxy's opener: the tunnelled `host:port` to the tunnel's local end, any other straight to its host.
-fn proxy_opener(routes: Routes) -> ProxyOpener {
+/// The core proxy's opener: the tunnelled `host:port` to the tunnel's local end, any other straight to its host, when the
+/// relay rule allows it: the browser's own protection of this computer and the local network does not see behind a proxy.
+fn proxy_opener(routes: Routes, manager: std::sync::Weak<WebManager>, session: SessionSlot) -> ProxyOpener {
     Arc::new(move |host: String, port: u16| {
-        let routes = routes.clone();
+        let (routes, manager, session) = (routes.clone(), manager.clone(), session.clone());
         Box::pin(async move {
             let opened = match routes.find(&host, port).cloned() {
                 Some(end) => tokio::time::timeout(CONNECT_LIMIT, connect_end(&end)).await,
-                None => tokio::time::timeout(CONNECT_LIMIT, async {
-                    let s = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
-                    let _ = s.set_nodelay(true);
-                    Ok(Box::new(s) as Box<dyn Upstream>)
-                })
-                .await,
+                None => {
+                    let m = manager.upgrade().ok_or_else(|| OpenError::Failed("the application is closing".into()))?;
+                    let to = m.proxy_decide(session.get().and_then(|s| s.upgrade()), &host, port).await.map_err(|r| OpenError::Refused(r.reason.into()))?;
+                    drop(m);
+                    tokio::time::timeout(CONNECT_LIMIT, async {
+                        let s = tokio::net::TcpStream::connect(to.as_slice()).await?;
+                        let _ = s.set_nodelay(true);
+                        Ok(Box::new(s) as Box<dyn Upstream>)
+                    })
+                    .await
+                }
             };
             match opened {
                 Ok(Ok(u)) => Ok(u),
@@ -434,7 +456,7 @@ impl WebManager {
             }
         };
         let routes = Routes::new(vec![Route { host: url_host, port: url_port, end: t.local_end() }]);
-        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new() }))
+        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new(), session: Arc::default() }))
     }
 
     /// The IAP TCP forward of `gcp_iap` for the page `url` (job-3ie8): only the URL's own `host:port` goes to it, so the
@@ -456,7 +478,7 @@ impl WebManager {
             }
         };
         let routes = Routes::new(vec![Route { host: url_host, port: url_port, end: t.local_end() }]);
-        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new() }))
+        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new(), session: Arc::default() }))
     }
 
     /// The Session Manager port forward of `aws_ssm` for the page `url` (job-m9st): only the URL's own `host:port` goes to
@@ -479,7 +501,7 @@ impl WebManager {
             }
         };
         let routes = Routes::new(vec![Route { host: url_host, port: url_port, end: t.local_end() }]);
-        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new() }))
+        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new(), session: Arc::default() }))
     }
 
     /// The `kubectl port-forward` of `kubernetes` for the page `url`: only the URL's own `host:port` goes to it, so the
@@ -501,7 +523,7 @@ impl WebManager {
             }
         };
         let routes = Routes::new(vec![Route { host: url_host, port: url_port, end: t.local_end() }]);
-        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new() }))
+        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new(), session: Arc::default() }))
     }
 
     /// Opens the SSH tunnel of `via` for the page `url` of the session `name`: to `via.to`, or the URL's own host and port,
@@ -530,14 +552,14 @@ impl WebManager {
             }
         };
         let routes = Routes::new(vec![Route { host: url_host, port: url_port, end: t.local_end() }]);
-        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new() }))
+        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new(), session: Arc::default() }))
     }
 
     /// Starts the core's session proxy of a tunnelled session and returns the browser's switches for it.
     pub(crate) async fn core_proxy(&self, t: &SessionTunnel) -> Result<Vec<String>, Fail> {
         let fail = |e: std::io::Error| Fail::new(code::BUSY, "launch_failed", format!("The browser's proxy for the tunnel could not be started: {e}. Tell the user what failed."));
         let credential = Arc::new(Credential::random().map_err(fail)?);
-        let proxy = LocalProxy::start(credential.clone(), proxy_opener(t.routes.clone())).await.map_err(fail)?;
+        let proxy = LocalProxy::start(credential.clone(), proxy_opener(t.routes.clone(), self.me.clone(), t.session.clone())).await.map_err(fail)?;
         let port = proxy.port();
         let _ = t.credential.set(credential);
         *t.proxy.lock().unwrap_or_else(|p| p.into_inner()) = Some(proxy);

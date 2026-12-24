@@ -84,6 +84,8 @@ pub(crate) struct Tab {
     /// The loader of the document the tab's root frame committed last (`Page.frameNavigated`): a navigation of this
     /// library waits for the commit of its own loader before it looks for the load (job-ling, job-lho6).
     pub loader: String,
+    /// The `https` origins of the documents the tab committed lately, at most [`MAX_DOCUMENTS`].
+    documents: std::collections::VecDeque<(String, Instant)>,
     /// The address of the tab's last top-level document request that the session refused (job-4wo).
     pub refused: Option<String>,
 }
@@ -102,6 +104,8 @@ pub(crate) struct TargetSession {
     /// The document came back from the back-forward cache, as it was left.
     pub from_cache: bool,
 }
+
+const MAX_DOCUMENTS: usize = 16;
 
 /// A document request held at the request stage: its protocol session and request id, and for a tab's own document
 /// the tab and the address (a refusal is recorded on the tab, job-4wo).
@@ -155,6 +159,11 @@ pub(crate) struct State {
     certs: HashMap<(String, String), bool>,
     cert_questions: HashMap<u64, CertQuestion>,
     cert_by_key: HashMap<(String, Option<String>), u64>,
+    /// The origins whose certificate errors were passed lately.
+    cert_passed: HashMap<String, Instant>,
+    /// The certificate accepted because the browser received it when this library's connection got another one: it is
+    /// accepted beside the other, or the page would never load.
+    cert_browser: HashMap<String, String>,
     /// The certificate errors by the origin whose certificate is being read for them: one reading answers them all.
     cert_reading: HashMap<String, Vec<i64>>,
     /// Origins whose page came with another certificate than the one decided on (job-ppmv): their certificate errors
@@ -759,11 +768,11 @@ impl WebSession {
         self.inner.st().origins.get(origin).copied()
     }
 
-    /// The hosts of the origins allowed in the session (the relay rule of the local-browser mode), lower case, an
-    /// IPv6 literal without brackets.
-    pub fn allowed_hosts(&self) -> Vec<String> {
+    /// The hosts and ports of the origins allowed in the session (the relay rule), lower case, an IPv6 literal without
+    /// brackets.
+    pub fn allowed_authorities(&self) -> Vec<(String, u16)> {
         let st = self.inner.st();
-        let mut v: Vec<String> = st.origins.iter().filter(|(_, ok)| **ok).filter_map(|(o, _)| crate::origin::origin_host(o)).collect();
+        let mut v: Vec<(String, u16)> = st.origins.iter().filter(|(_, ok)| **ok).filter_map(|(o, _)| crate::route::url_authority(o)).collect();
         v.sort();
         v.dedup();
         v
@@ -830,7 +839,17 @@ impl WebSession {
             let q = st.cert_questions.remove(&id).ok_or(WebError::NoSuchQuestion(id))?;
             st.cert_by_key.remove(&(q.origin.clone(), q.fingerprint.clone()));
             if let Some(fp) = &q.fingerprint {
+                if accept {
+                    if q.mismatch {
+                        st.cert_browser.insert(q.origin.clone(), fp.clone());
+                    }
+                    let st = &mut *st;
+                    keep_only(&mut st.certs, &q.origin, &[Some(fp), st.cert_browser.get(&q.origin)]);
+                }
                 st.certs.insert((q.origin.clone(), fp.clone()), accept);
+            }
+            if accept {
+                st.passed(&q.origin);
             }
             if q.mismatch && accept {
                 st.cert_blocked.remove(&q.origin);
@@ -846,6 +865,19 @@ impl WebSession {
     /// Records a decision about a certificate ahead of time (the application's known certificates).
     pub fn decide_certificate(&self, origin: &str, fingerprint: &str, accept: bool) {
         self.inner.st().certs.insert((origin.to_owned(), fingerprint.to_owned()), accept);
+    }
+
+    /// The session's decision about a certificate of an origin, if any.
+    pub fn certificate_decision(&self, origin: &str, fingerprint: &str) -> Option<bool> {
+        self.inner.st().certs.get(&(origin.to_owned(), fingerprint.to_owned())).copied()
+    }
+
+    /// The person accepted `fingerprint` for the origin in another session: every other certificate accepted for it
+    /// before is asked about again.
+    pub fn withdraw_certificates(&self, origin: &str, fingerprint: &str) {
+        let mut st = self.inner.st();
+        st.cert_browser.remove(origin);
+        keep_only(&mut st.certs, origin, &[Some(&fingerprint.to_owned())]);
     }
 
     fn answer_cert_event(&self, event: i64, accept: bool) {
@@ -959,6 +991,13 @@ fn handle(ws: &WebSession, ev: Event) {
                     t.url = url;
                     t.loader = str_of(frame, "loaderId").to_owned();
                     st.person.at(&t.url);
+                    if let Some(o) = origin_of(&t.url).filter(|o| o.starts_with("https://")) {
+                        t.documents.retain(|(d, _)| *d != o);
+                        t.documents.push_back((o, Instant::now()));
+                        if t.documents.len() > MAX_DOCUMENTS {
+                            t.documents.pop_front();
+                        }
+                    }
                     Inner::bump(&t.nav_seq);
                     // Said here too: `Target.targetInfoChanged` that comes later finds this address already recorded, so
                     // with an unchanged title it would report nothing and the window would keep the old address.
@@ -1228,6 +1267,7 @@ fn attached(ws: &WebSession, parent: Option<String>, p: &Value) {
                         control,
                         api_nav: None,
                         loader: String::new(),
+                        documents: Default::default(),
                         refused: None,
                     },
                 );
@@ -1250,12 +1290,12 @@ fn attached(ws: &WebSession, parent: Option<String>, p: &Value) {
     }
 }
 
-/// Runs setup calls in order; false when the target or the browser is gone.
-async fn run_steps(c: &Connection, s: &str, what: &str, steps: Vec<(&str, Value)>) -> bool {
+/// Runs setup calls in order; false when the target or the browser is gone, and with `needed` when one of them failed.
+async fn run_steps(c: &Connection, s: &str, what: &str, steps: Vec<(&str, Value)>, needed: bool) -> bool {
     for (m, params) in steps {
         if let Err(e) = c.call(m, params, Some(s)).await {
             tracing::warn!("setting up {what}: {m}: {e}");
-            if matches!(e, WebError::TargetGone(_) | WebError::BrowserEnded) {
+            if needed || matches!(e, WebError::TargetGone(_) | WebError::BrowserEnded) {
                 return false;
             }
         }
@@ -1290,7 +1330,9 @@ async fn setup_page(ws: WebSession, target: String, s: String, waiting: bool) {
     let (w, h) = ws.inner.viewport;
     let what = format!("tab {target}");
     override_user_agent(&ws, &s);
-    if !run_steps(&c, &s, &what, before_resume()).await {
+    if !run_steps(&c, &s, &what, before_resume(), true).await {
+        // Its requests would not be held: it does not run.
+        let _ = c.call("Target.closeTarget", json!({"targetId": target}), None).await;
         return;
     }
     if waiting {
@@ -1316,7 +1358,7 @@ async fn setup_page(ws: WebSession, target: String, s: String, waiting: bool) {
         // A headless page has no window focus; with this it behaves as the focused page (focus events, `:focus`).
         ("Emulation.setFocusEmulationEnabled", json!({"enabled": true})),
     ];
-    if !run_steps(&c, &s, &what, after).await {
+    if !run_steps(&c, &s, &what, after, false).await {
         return;
     }
     if let Some(t) = ws.inner.st().tabs.get_mut(&target) {
@@ -1328,13 +1370,14 @@ async fn setup_page(ws: WebSession, target: String, s: String, waiting: bool) {
 async fn setup_frame(ws: WebSession, s: String, waiting: bool) {
     let c = ws.inner.conn.clone();
     override_user_agent(&ws, &s);
-    if !run_steps(&c, &s, "a frame", before_resume()).await {
+    if !run_steps(&c, &s, "a frame", before_resume(), true).await {
+        // Its requests would not be held: it stays paused.
         return;
     }
     if waiting {
         let _ = c.call("Runtime.runIfWaitingForDebugger", json!({}), Some(&s)).await;
     }
-    run_steps(&c, &s, "a frame", vec![("Page.enable", json!({})), ("Page.setInterceptFileChooserDialog", json!({"enabled": true}))]).await;
+    run_steps(&c, &s, "a frame", vec![("Page.enable", json!({})), ("Page.setInterceptFileChooserDialog", json!({"enabled": true}))], false).await;
 }
 
 /// A document request held at the request stage.
@@ -1485,6 +1528,9 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
         }
         if let Some(fp) = &fingerprint {
             if let Some(accept) = st.certs.get(&(origin.clone(), fp.clone())).copied() {
+                if accept {
+                    st.passed(&origin);
+                }
                 drop(st);
                 events.iter().for_each(|e| ws.answer_cert_event(*e, accept));
                 return;
@@ -1526,6 +1572,44 @@ fn received_certificate(p: &Value) -> Option<String> {
     Some(crate::tls::fingerprint_der(&der))
 }
 
+/// Leaves only these accepted certificates of an origin; the refused ones stay refused.
+fn keep_only(certs: &mut HashMap<(String, String), bool>, origin: &str, fingerprints: &[Option<&String>]) {
+    certs.retain(|(o, fp), accept| o != origin || !*accept || fingerprints.contains(&Some(fp)));
+}
+
+/// How long an origin whose certificate error was passed, and a document a tab committed, may be the one a certificate
+/// came with.
+const CERTIFICATE_OF: Duration = Duration::from_secs(30);
+
+impl State {
+    /// A certificate error of the origin was passed.
+    fn passed(&mut self, origin: &str) {
+        self.cert_passed.retain(|_, at| at.elapsed() < CERTIFICATE_OF);
+        self.cert_passed.insert(origin.to_owned(), Instant::now());
+    }
+}
+
+/// The origins an unknown certificate may have come with: `now` is the document the tab shows, `before` the ones it
+/// committed lately, `passed` the origins whose certificate errors were passed lately. A page can leave its address at
+/// once, so the address the tab shows when it is looked up may not be the one the certificate belongs to. Empty when the
+/// certificate is accepted for one of those documents.
+fn certificate_suspects(certs: &HashMap<(String, String), bool>, received: &str, now: Option<&str>, before: &[String], passed: &[String]) -> Vec<String> {
+    let mut documents: Vec<String> = now.into_iter().map(str::to_owned).chain(before.iter().cloned()).filter(|o| o.starts_with("https://")).collect();
+    if documents.iter().any(|o| received_was_accepted(certs, o, received)) {
+        return Vec::new();
+    }
+    // Only an origin whose error was passed shows a page with one; with none on record, every document may be it.
+    let of_passed: Vec<String> = documents.iter().filter(|o| passed.contains(o)).cloned().collect();
+    if !of_passed.is_empty() {
+        documents = of_passed;
+    } else if documents.is_empty() {
+        documents = passed.to_vec();
+    }
+    documents.sort();
+    documents.dedup();
+    documents
+}
+
 /// Whether the certificate the browser received for `origin` is one accepted for it.
 fn received_was_accepted(certs: &HashMap<(String, String), bool>, origin: &str, received: &str) -> bool {
     certs.get(&(origin.to_owned(), received.to_owned())).copied() == Some(true)
@@ -1553,36 +1637,55 @@ fn page_security_state(ws: &WebSession, s: String, p: &Value) {
             return;
         }
         // The committed entry's address (the tab's own record may not have the new address yet).
-        let Ok(h) = ws.inner.conn.call("Page.getNavigationHistory", json!({}), Some(&s)).await else { return };
-        let url = h["currentIndex"].as_u64().and_then(|i| h["entries"].get(i as usize)).map(|e| str_of(e, "url").to_owned()).unwrap_or_default();
-        let Some(origin) = origin_of(&url).filter(|o| o.starts_with("https://")) else { return };
+        let url = match ws.inner.conn.call("Page.getNavigationHistory", json!({}), Some(&s)).await {
+            Ok(h) => h["currentIndex"].as_u64().and_then(|i| h["entries"].get(i as usize)).map(|e| str_of(e, "url").to_owned()).unwrap_or_default(),
+            Err(_) => String::new(),
+        };
+        let suspects = {
+            let st = ws.inner.st();
+            let Some(t) = st.sessions.get(&s).and_then(|ts| st.tabs.get(&ts.tab)) else { return };
+            let recent = |at: &Instant| at.elapsed() < CERTIFICATE_OF;
+            let last = t.documents.back().map(|(o, _)| o.clone());
+            let before: Vec<String> = t.documents.iter().filter(|(_, at)| recent(at)).map(|(o, _)| o.clone()).chain(last).collect();
+            let passed: Vec<String> = st.cert_passed.iter().filter(|(_, at)| recent(at)).map(|(o, _)| o.clone()).collect();
+            certificate_suspects(&st.certs, &received, origin_of(&url).as_deref(), &before, &passed)
+        };
+        if suspects.is_empty() {
+            return;
+        }
+        ws.inner.conn.post("Page.navigate", json!({"url": "about:blank"}), Some(&s));
+        for origin in suspects {
+            block_certificate(&ws, origin, &received);
+        }
+    });
+}
+
+/// Refuses an origin's certificate errors from now on and asks the person about the certificate the browser received.
+fn block_certificate(ws: &WebSession, origin: String, received: &str) {
+    {
         let inner = &ws.inner;
         let id = inner.id();
         let q = {
             let mut st = inner.st();
-            if received_was_accepted(&st.certs, &origin, &received) {
-                return;
-            }
             st.cert_blocked.insert(origin.clone());
             // The accepted certificates of the origin were decided on this library's connection, which no longer
             // speaks for the browser's.
             st.certs.retain(|(o, _), accept| o != &origin || !*accept);
-            let key = (origin.clone(), Some(received.clone()));
+            let key = (origin.clone(), Some(received.to_owned()));
             let asked = st.cert_by_key.get(&key).is_some_and(|q| st.cert_questions.contains_key(q));
             if !asked {
                 st.cert_by_key.insert(key, id);
-                st.cert_questions.insert(id, CertQuestion { origin: origin.clone(), fingerprint: Some(received.clone()), events: Vec::new(), mismatch: true });
+                st.cert_questions.insert(id, CertQuestion { origin: origin.clone(), fingerprint: Some(received.to_owned()), events: Vec::new(), mismatch: true });
             }
-            (!asked).then(|| CertificateQuestion { id, url: cut_address(&origin_and_path(&url)), origin: origin.clone(), error: CERT_DIFFERS_FROM_CHECK.into(), fingerprint: Some(received.clone()) })
+            (!asked).then(|| CertificateQuestion { id, url: format!("{origin}/"), origin: origin.clone(), error: CERT_DIFFERS_FROM_CHECK.into(), fingerprint: Some(received.to_owned()) })
         };
         tracing::warn!("the page of {origin} came with another certificate than the one checked; the tab is emptied and the origin's certificate errors refused");
-        inner.conn.post("Page.navigate", json!({"url": "about:blank"}), Some(&s));
         if let Some(q) = q {
             if !inner.emit(SessionEvent::Certificate(q)) {
                 let _ = ws.answer_certificate(id, false);
             }
         }
-    });
+    }
 }
 
 /// Moves a finished download (saved under its id) to its suggested name, made safe and unique.
@@ -1635,6 +1738,58 @@ mod tests {
         assert_eq!(received_certificate(&state(Value::Null)), None);
         assert_eq!(received_certificate(&state(json!(""))), None);
         assert_eq!(received_certificate(&json!({"visibleSecurityState": {"securityState": "neutral"}})), None);
+    }
+
+    #[test]
+    fn a_new_certificate_withdraws_the_one_before() {
+        let entry = |o: &str, fp: &str| (o.to_owned(), fp.to_owned());
+        let mut certs = HashMap::from([(entry("https://a.test", "OLD"), true), (entry("https://a.test", "BAD"), false), (entry("https://a.test", "NEW"), true), (entry("https://b.test", "OLD"), true)]);
+        keep_only(&mut certs, "https://a.test", &[Some(&"NEW".to_owned()), None]);
+        assert!(!received_was_accepted(&certs, "https://a.test", "OLD") && received_was_accepted(&certs, "https://a.test", "NEW"));
+        assert!(received_was_accepted(&certs, "https://b.test", "OLD") && certs.contains_key(&entry("https://a.test", "BAD")));
+    }
+
+    #[test]
+    fn a_page_that_leaves_at_once_does_not_take_its_certificate_along() {
+        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let certs = HashMap::from([(("https://a.test".to_owned(), "AA".to_owned()), true), (("https://b.test".to_owned(), "BB".to_owned()), true)]);
+        let suspects = |received: &str, now: Option<&str>, before: &[&str], passed: &[&str]| certificate_suspects(&certs, received, now, &v(before), &v(passed));
+        assert_eq!(suspects("XX", Some("https://a.test"), &["https://a.test"], &["https://a.test"]), v(&["https://a.test"]));
+        // The tab is somewhere else when the address is looked up.
+        for now in [None, Some("about:"), Some("https://b.test"), Some("http://c.test")] {
+            assert_eq!(suspects("XX", now, &["https://a.test"], &["https://a.test"]), v(&["https://a.test"]), "{now:?}");
+            assert_eq!(suspects("XX", now.filter(|n| !n.starts_with("https")), &[], &["https://a.test"]), v(&["https://a.test"]), "{now:?}");
+        }
+        // The accepted certificate of the page before is nothing about the one shown now.
+        assert!(suspects("AA", Some("https://b.test"), &["https://a.test"], &["https://a.test"]).is_empty());
+        assert!(suspects("BB", Some("https://b.test"), &[], &[]).is_empty());
+    }
+
+    /// The hold of document requests is no step to go on without: the target is not resumed.
+    #[tokio::test]
+    async fn a_target_whose_requests_cannot_be_held_does_not_run() {
+        use std::io::{Read, Write};
+        let pipe = || {
+            let (r, w) = std::io::pipe().unwrap();
+            (std::fs::File::from(std::os::fd::OwnedFd::from(r)), std::fs::File::from(std::os::fd::OwnedFd::from(w)))
+        };
+        let ((mut commands, cmd_w), (ev_r, mut answers)) = (pipe(), pipe());
+        std::thread::spawn(move || {
+            let (mut framer, mut buf) = (crate::framing::Framer::default(), [0u8; 4096]);
+            while let Ok(n @ 1..) = commands.read(&mut buf) {
+                for r in framer.push(&buf[..n]) {
+                    let v: Value = serde_json::from_slice(&r).unwrap();
+                    let answer = match v["method"] == "Fetch.enable" {
+                        true => json!({"id": v["id"], "error": {"code": -32000, "message": "not now"}}),
+                        false => json!({"id": v["id"], "result": {}}),
+                    };
+                    let _ = answers.write_all(&crate::framing::encode(&answer));
+                }
+            }
+        });
+        let (c, _events) = Connection::new(cmd_w, ev_r, Duration::from_secs(5));
+        assert!(!run_steps(&c, "S", "a tab", before_resume(), true).await);
+        assert!(run_steps(&c, "S", "a tab", before_resume(), false).await);
     }
 
     #[test]

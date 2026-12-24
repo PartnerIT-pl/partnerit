@@ -994,7 +994,8 @@ control is not shown to the agents: a field you edited, a rich-text editor inclu
 after going back to the page, its text is left out of the names of other elements, and screenshots cover it. A page that
 draws the text itself, as a terminal or a code editor in the page does, still shows what you typed there. An accepted certificate is checked again against the certificate the
 browser itself received once the page loads; when they differ, the tab is emptied and you are asked about the
-browser's certificate. A page that navigates by itself all the time gets at most 60 audit records a minute, and one
+browser's certificate. When you accept a changed certificate, the earlier one is no longer accepted in any open
+session. A page that navigates by itself all the time gets at most 60 audit records a minute, and one
 more says how many were left out. "Show" opens the page in a tab where you can take control. On a Windows
 core the browser starts too (Chrome or Edge); the browser and its helpers end with the session or with the core.
 
@@ -1003,7 +1004,8 @@ host, and the agents are told to use it instead of a tunnel of their own. The co
 VNC: its host-key and password questions are yours, in the window, and the agent never sees them. The browser keeps the
 panel's real address, so its certificate is checked (and asked about) for that name, and virtual hosts and cookies work
 as they do on the panel's own network; only that host and port go through the tunnel, every other site the page uses is
-reached from the core directly. With `to` the SSH host connects to another name or port (for example its own
+reached from the core directly, but a private or local address only when that site is itself approved in the session.
+With `to` the SSH host connects to another name or port (for example its own
 `localhost:8443`). The tunnel shows under its session in the Sessions panel data, ends with the session, and ends the
 session when it drops; the audit log has its opening and closing (`ssh_forward_opened`, `ssh_forward_closed`) and the
 session's `web_opened` names it. The knowledge base records the way in with `via`. A panel you open yourself from a
@@ -1112,7 +1114,8 @@ Bastion is billed by the hour from the moment it is deployed. The Connect dialog
 **The local-browser mode** (off by default; "Open web pages on this computer", unfolded under each remote
 core in Settings) runs a core's browser on your own computer while the core stays in charge: the core drives it and opens
 every connection the page makes, so the page reaches only what the core reaches. Sites approved in the session pass
-(with the rest of the same registrable domain); a host whose resolved address is loopback, private, link-local or
+(with the rest of the same registrable domain), as long as the name does not move from the internet to a private
+address, or from anywhere to the core's own computer; a host whose resolved address is loopback, private, link-local or
 carrier-grade NAT is refused; every other host waits for your answer. Before the core gets the browser, the window
 checks that it really sends its traffic through the core (a managed browser policy can override the switches PartnerIT
 starts it with) and allows no WebRTC over UDP; otherwise the local browser does not start. Its profile lies in a fresh

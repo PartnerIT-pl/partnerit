@@ -215,6 +215,8 @@ pub struct Session {
     local_token: Option<String>,
     /// The person's answers about hosts of the relay rule (local placement), and the questions open now.
     relay_hosts: Mutex<HashMap<String, bool>>,
+    /// What each host reached when the session's browser connected to it first (the relay rule).
+    relay_first: Mutex<HashMap<String, Vec<crate::relay_rule::Reach>>>,
     relay_asks: Mutex<HashMap<String, watch::Receiver<Option<bool>>>>,
     /// The suggested name of each download, for a kept download of a local session (its file is the window's).
     download_names: Mutex<HashMap<String, (String, u64)>>,
@@ -1204,6 +1206,8 @@ impl WebManager {
             // subscription of a Bastion tunnel (job-jh8v).
             let mut ends = vec![Address::new(origin.as_str(), None)];
             if let Some(crate::tunnel::WebThrough::Ssh(v)) = &through {
+                // `via.to` names the machine behind the SSH host when the URL does not.
+                ends.extend(tunnelled::far_address(v));
                 ends.insert(0, tunnelled::ssh_address(v));
             }
             gate.before_connect(who, &ends, PROTOCOL).await?;
@@ -1420,6 +1424,7 @@ impl WebManager {
             placement,
             local_token,
             relay_hosts: Mutex::new(HashMap::new()),
+            relay_first: Mutex::new(HashMap::new()),
             relay_asks: Mutex::new(HashMap::new()),
             download_names: Mutex::new(HashMap::new()),
             person: match &opener {
@@ -1472,8 +1477,12 @@ impl WebManager {
         }
         record_with(&self.audit, &ctx.audit_context(), name, "web_opened", opened);
         // The application's known certificates, decided ahead (a changed one is asked again).
-        for (o, fp) in self.known.all() {
-            web.decide_certificate(&o, &fp, true);
+        match self.known.all() {
+            Ok(known) => known.iter().for_each(|(o, fp)| web.decide_certificate(o, fp, true)),
+            Err(e) => eprintln!("[PartnerIT] the known certificates of web pages could not be read, so each is asked about: {e}"),
+        }
+        if let Some(t) = &s.tunnel {
+            t.set_session(&s);
         }
         // The starting origin: the agent named it, or the person chose the panel (the chosen panel counts as an address
         // the person typed, design 4.2).
@@ -1748,13 +1757,17 @@ impl WebManager {
             record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_certificate", json!({"origin": c.origin, "error": c.error, "outcome": "refused", "by": "application", "reason": "no_fingerprint"}));
             return;
         };
-        let known = self.known.get(&c.origin);
+        let (known, unread) = match self.known.get(&c.origin) {
+            Ok(k) => (k, ""),
+            // Said in the question: it cannot say that the certificate changed.
+            Err(_) => (None, " (the certificates accepted before could not be read, so a changed certificate cannot be told from a new one)"),
+        };
         if known.as_deref() == Some(fp.as_str()) {
             let _ = s.web.answer_certificate(c.id, true);
             record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_certificate", json!({"origin": c.origin, "fingerprint": fp, "changed": false, "outcome": "accepted", "by": "known_certificates"}));
             return;
         }
-        let q = CertificateQuestion { session: s.name(), purpose: s.purpose.clone(), origin: c.origin.clone(), url: c.url.clone(), error: c.error.clone(), fingerprint: fp.clone(), known: known.clone() };
+        let q = CertificateQuestion { session: s.name(), purpose: s.purpose.clone(), origin: c.origin.clone(), url: c.url.clone(), error: format!("{}{unread}", c.error), fingerprint: fp.clone(), known: known.clone() };
         let (accept, by) = match self.ask(self.responder.certificate(q)).await {
             Some(CertificateAnswer::Accept) => (true, "user"),
             Some(CertificateAnswer::Refuse) if self.no_operator() => (false, NO_OPERATOR_WINDOW),
@@ -1765,6 +1778,10 @@ impl WebManager {
         let mut remembered = false;
         if accept {
             remembered = self.known.set(&c.origin, &fp).is_ok();
+            // The certificate it replaces is no longer accepted in the other sessions either.
+            for other in self.all().into_iter().filter(|x| !Arc::ptr_eq(x, s)) {
+                other.web.withdraw_certificates(&c.origin, &fp);
+            }
         }
         record_with(
             &self.audit,
@@ -3065,6 +3082,10 @@ impl WebManager {
     /// An address the user typed is the user's approval of its origin: no question for it (redirects to other new
     /// origins are still asked).
     fn allow_typed_origin(&self, s: &Session, origin: &str) {
+        // An address the person types is meant as it is now.
+        if let Some((host, _)) = partnerit_web::route::url_authority(origin) {
+            s.relay_first.lock().unwrap_or_else(|p| p.into_inner()).remove(&host);
+        }
         if s.web.origin_decision(origin) == Some(true) {
             return;
         }
@@ -3210,27 +3231,68 @@ impl WebManager {
         if let Some(t) = Self::tunnel_route(&s, &host, port) {
             return Ok(t);
         }
-        let addrs: Vec<std::net::SocketAddr> = match host.parse::<std::net::IpAddr>() {
-            Ok(ip) => vec![std::net::SocketAddr::new(ip, port)],
-            Err(_) => match tokio::time::timeout(RESOLVE_LIMIT, tokio::net::lookup_host((host.as_str(), port))).await {
-                Ok(Ok(a)) => a.collect(),
-                _ => Vec::new(),
-            },
-        };
+        let addrs = Self::resolve_host(&host, port).await;
         let ips: Vec<std::net::IpAddr> = addrs.iter().map(|a| a.ip()).collect();
         loop {
-            let approved = s.web.allowed_hosts();
-            let answered = s.relay_hosts.lock().unwrap_or_else(|p| p.into_inner()).get(&host).copied();
-            match crate::relay_rule::decide(&crate::relay_rule::Facts { host: &host, approved_hosts: &approved, answered, addresses: &ips }) {
+            match Self::relay_verdict(&s, &host, &ips) {
                 crate::relay_rule::Verdict::Allow(_) => return Ok(tunnelled::RelayTarget::Addresses(addrs)),
                 crate::relay_rule::Verdict::RefuseQuietly(reason) => return Err(RelayRefusal { reason }),
                 crate::relay_rule::Verdict::Refuse(reason) => {
-                    record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_relay_refused", json!({"host": host, "port": port, "reason": reason}));
+                    self.record_of_page(&s, &s.ctx.user_context(), "web_relay_refused", json!({"host": host, "port": port, "reason": reason}));
                     return Err(RelayRefusal { reason });
                 }
                 crate::relay_rule::Verdict::Ask => self.ask_host(&s, &host, port).await,
             }
         }
+    }
+
+    /// The addresses of a host of the browser's connection; none when it does not resolve in time.
+    async fn resolve_host(host: &str, port: u16) -> Vec<std::net::SocketAddr> {
+        match host.parse::<std::net::IpAddr>() {
+            Ok(ip) => vec![std::net::SocketAddr::new(ip, port)],
+            Err(_) => match tokio::time::timeout(RESOLVE_LIMIT, tokio::net::lookup_host((host, port))).await {
+                Ok(Ok(a)) => a.collect(),
+                _ => Vec::new(),
+            },
+        }
+    }
+
+    /// The relay rule for a host other than the tunnelled `host:port`, with what the session knows about it. What an
+    /// allowed host reached first is remembered.
+    fn relay_verdict(s: &Session, host: &str, ips: &[std::net::IpAddr]) -> crate::relay_rule::Verdict {
+        let approved = s.web.allowed_authorities();
+        let tunnelled = |h: &str, p: u16| s.tunnel.as_ref().is_some_and(|t| t.routes.find(h, p).is_some());
+        let of_host = || approved.iter().filter(|(h, _)| h == host);
+        let only_tunnelled = of_host().next().is_some() && of_host().all(|(h, p)| tunnelled(h, *p));
+        let approved_hosts: Vec<String> = approved.iter().map(|(h, _)| h.clone()).collect();
+        let answered = s.relay_hosts.lock().unwrap_or_else(|p| p.into_inner()).get(host).copied();
+        let mut seen = s.relay_first.lock().unwrap_or_else(|p| p.into_inner());
+        let first = seen.get(host).cloned().unwrap_or_default();
+        let v = crate::relay_rule::decide(&crate::relay_rule::Facts { host, approved_hosts: &approved_hosts, only_tunnelled, first: &first, answered, addresses: ips });
+        if matches!(v, crate::relay_rule::Verdict::Allow(_)) && first.is_empty() && !ips.is_empty() {
+            seen.insert(host.to_string(), ips.iter().map(|a| crate::relay_rule::reach(*a)).collect());
+        }
+        v
+    }
+
+    /// Where the proxy of a tunnelled session's browser on the core connects for a host that is not tunnelled: the relay
+    /// rule, but a public host is not asked about, as for any browser on the core.
+    pub(crate) async fn proxy_decide(&self, s: Option<Arc<Session>>, host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, RelayRefusal> {
+        use crate::relay_rule::{is_public, Verdict};
+        let host = partnerit_web::route::normal_host(host);
+        let addrs = Self::resolve_host(&host, port).await;
+        let ips: Vec<std::net::IpAddr> = addrs.iter().map(|a| a.ip()).collect();
+        let public = !ips.is_empty() && ips.iter().all(|a| is_public(*a));
+        let reason = match s.as_ref().map(|s| Self::relay_verdict(s, &host, &ips)) {
+            Some(Verdict::Allow(_)) => return Ok(addrs),
+            Some(Verdict::Refuse(r)) => r,
+            _ if public => return Ok(addrs),
+            _ => "not_public",
+        };
+        if let Some(s) = s {
+            self.record_of_page(&s, &s.ctx.user_context(), "web_relay_refused", json!({"host": host, "port": port, "reason": reason}));
+        }
+        Err(RelayRefusal { reason })
     }
 
     /// The per-host question of the relay rule; a second connection to a host already asked about waits for the same
