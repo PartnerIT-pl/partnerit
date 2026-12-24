@@ -24,7 +24,7 @@
 //! known host that turns up at an added record's address is the machine the record was about; the caller joins the two
 //! ([`Registry::added_duplicates`], [`Registry::merge_hosts`]). The address is compared as `host:port`, not by the host
 //! part: behind one address two ports can be two machines, and an RDP certificate and an SSH key are told to be one
-//! machine's by [`Registry::identify`], as for every host.
+//! machine's by [`Registry::identify`], which also needs the key in the machine's own report.
 //!
 //! All of this is identity in the registry and never trust: the registry holds no known-hosts data, and whether `ssh` or
 //! the RDP client accepts a key is asked and decided elsewhere, before anything is observed here.
@@ -689,6 +689,14 @@ pub(crate) fn assign_in(st: &mut State, now: &str, host: &str, system: &str) -> 
     Ok(())
 }
 
+/// Whether SSH reached `ssh` where RDP reached `rdp`: one host name or address, each at the standard port of its protocol. A
+/// loopback address is another machine's end of a tunnel.
+fn at_one_address(rdp: &Host, ssh: &Host) -> bool {
+    let places = |h: &Host, port: &str| h.addresses.iter().filter(|a| !cluster::is_loopback(&a.address)).filter_map(|a| a.address.strip_suffix(port).and_then(host_part)).collect::<Vec<_>>();
+    let known = places(ssh, ":22");
+    places(rdp, ":3389").iter().any(|p| known.contains(p))
+}
+
 /// For the calls that are not limited to a workspace.
 pub(crate) fn everything(_: &Host) -> bool {
     true
@@ -885,11 +893,12 @@ impl Registry {
 
     // ---- one machine over several channels
 
-    /// What the registry makes of `fingerprints` that were read from `host` over its own channel (not matched at a
-    /// connect). The evidence is the machine's own: a key read from the machine's file system is the key its SSH
-    /// server presents, so another record that holds it is the same machine, unless the two names differ (a clone of
-    /// the image, see [`Registry::clones`]). Records without a name count as the same machine: they may only not be
-    /// named yet. A machine is never joined by its name and address alone. Changes nothing.
+    /// What the registry makes of `fingerprints` that `host` reported over its own channel (not matched at a connect).
+    /// A public key is known to everybody who connects to its machine, so a report is no proof by itself. Another record that
+    /// holds the key is the same machine when a connection has also seen the key where this host is reached: at the same
+    /// address, each service at its standard port (behind forwarded ports one address can be several machines). Different names
+    /// are a clone of the image (see [`Registry::clones`]); records without a name count as the same machine: they may only
+    /// not be named yet. A machine is never joined by its name and address alone. Changes nothing.
     pub fn identify(&self, host: &str, fingerprints: &[Fingerprint]) -> Result<Identification> {
         self.read(|st| {
             let i = index_of_kind(st, host, RecordKind::Host)?;
@@ -902,6 +911,7 @@ impl Registry {
             let (clones, same): (Vec<usize>, Vec<usize>) = others.into_iter().partition(|&j| is_clone(j));
             Ok(match same.as_slice() {
                 [] => Identification::Clones { hosts: clones.into_iter().map(|j| st.hosts[j].clone()).collect() },
+                [j] if !at_one_address(mine, &st.hosts[*j]) => Identification::Unproven { host: st.hosts[*j].clone() },
                 [j] => {
                     // Hosts are kept in the order they were created: the older record keeps its identifier.
                     let (keep, absorb) = if *j < i { (*j, i) } else { (i, *j) };

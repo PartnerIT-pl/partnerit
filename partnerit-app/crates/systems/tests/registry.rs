@@ -746,8 +746,27 @@ fn keys_read_over_the_second_channel_identify_the_same_machine() {
         partnerit_systems::Identification::SameMachine { keep, absorb } => assert_eq!((keep, absorb), (a.id.clone(), b.id.clone()), "the older record stays"),
         o => panic!("{o:?}"),
     }
-    // Nothing else holds a key that was not seen: the keys are simply added.
     assert_eq!(r.identify(&b.id, &[fp("other_key")]).unwrap(), partnerit_systems::Identification::Unclaimed);
+}
+
+/// A public host key is known to everybody who connects, so a machine can report any: only a connection that saw the key at
+/// the machine's own address makes the two records one.
+#[test]
+fn a_reported_key_is_no_proof_without_a_connection_to_the_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    let rdp = |host: &str, port, cert: &str| host_of(r.observe(&Evidence::new(host, port, Some("win11"), vec![rdp_fp(cert)])).unwrap());
+    let known = host_of(r.observe(&ev("db.example.test", 22, Some("win11"), &["ssh_key"])).unwrap());
+    let unproven = |h: &partnerit_systems::Host| matches!(r.identify(&h.id, &[fp("ssh_key")]).unwrap(), partnerit_systems::Identification::Unproven { host } if host.id == known.id);
+    // Another address; a forwarded port, behind which one address can be several machines; two ends of tunnels.
+    let other = rdp("win11.example.test", 3389, "c1");
+    assert!(unproven(&other));
+    assert!(unproven(&rdp("db.example.test", 33890, "c2")));
+    r.observe(&ev("127.0.0.1", 22, Some("win11"), &["ssh_key"])).unwrap();
+    assert!(unproven(&rdp("127.0.0.1", 3389, "c3")));
+    // SSH saw the key at the address of the RDP session.
+    r.observe(&ev("win11.example.test", 22, Some("win11"), &["ssh_key"])).unwrap();
+    assert!(matches!(r.identify(&other.id, &[fp("ssh_key")]).unwrap(), partnerit_systems::Identification::SameMachine { keep, absorb } if keep == known.id && absorb == other.id));
 }
 
 #[test]

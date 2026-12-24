@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 
 use partnerit_audit::{Context, Event, Reach, Reached};
 use partnerit_identity::ConversationId;
-use partnerit_kb::{collectors, plan, CollectorCommand, CollectorRun, Confidence, Platform, PlanOptions, Target, Value as FactValue, SSH_HOST_KEYS_COLLECTOR, SSH_HOST_KEYS_KEY};
+use partnerit_kb::{collectors, plan, CollectorCommand, CollectorRun, Confidence, Platform, PlanOptions, Target, Value as FactValue, SSH_HOST_KEYS_KEY};
 use partnerit_secrets::{incident_id, Detected, Incident, Location, Origin, Route, State, Where, Who};
 use partnerit_systems::{Host, Identification, System};
 use serde::Serialize;
@@ -362,7 +362,6 @@ impl KnowledgeLayer {
 
         let catalog_needed = !to_run.is_empty();
         let mut stopped: Option<String> = None;
-        let mut keys_read = false;
         for c in &to_run {
             if let Some(why) = &stopped {
                 report.collectors.push(CollectorReport::new(&c.collector, Status::NotRun, Some(why.clone())));
@@ -415,7 +414,6 @@ impl KnowledgeLayer {
             };
             match self.kb.record_run(&host.id, &CollectorRun { collector: c.collector.clone(), output, exit_code }, None) {
                 Ok(outcome) => {
-                    keys_read |= c.collector == SSH_HOST_KEYS_COLLECTOR;
                     entry.complete = Some(outcome.complete);
                     entry.added = outcome.added;
                     entry.superseded = outcome.superseded;
@@ -452,9 +450,9 @@ impl KnowledgeLayer {
             }
         }
 
-        // The SSH host keys of the machine, read through this session, may be the other half of a host the registry
+        // The SSH host keys of the machine, read through this session now or earlier, may be the other half of a host the registry
         // knows from SSH: the records are joined before the documents are written.
-        let systems = if keys_read {
+        let systems = if matches!(channel, Channel::PowerShell(_)) {
             let mut systems = systems;
             self.identify_machine(caller, &session, session_key.as_deref(), &mut host, &mut systems, &mut report);
             systems
@@ -542,17 +540,19 @@ impl KnowledgeLayer {
         Detected { incident, evidence: shown.and_then(|s| s.evidence) }
     }
 
-    /// The SSH host keys of a machine were read over its RDP session ([`SSH_HOST_KEYS_COLLECTOR`]). They are the
-    /// machine's own evidence for the host record of its SSH connection, which has no RDP certificate, so one machine
-    /// reached over both channels would be two hosts. The registry decides ([`partnerit_systems::Registry::identify`]):
-    /// - no other host has the keys: they are added to this host, and a later SSH connection is this host;
-    /// - one other host of the same machine (the names agree, or one is unknown) has them: the two records are joined,
-    ///   the knowledge base first ([`partnerit_kb::Kb::merge_host`], repeatable), then the registry; the older record
-    ///   stays and `host` and `systems` become the joined host's;
+    /// The SSH host keys a machine reported over its RDP session ([`partnerit_kb::SSH_HOST_KEYS_COLLECTOR`]). The host record of its SSH
+    /// connection has no RDP certificate, so one machine reached over both channels would be two hosts. The keys are public
+    /// and the machine can report any, so alone they are a hint. The registry decides
+    /// ([`partnerit_systems::Registry::identify`]):
+    /// - one other host of the same machine (the names agree, or one is unknown) has them, and SSH saw the key at the
+    ///   address of this host: the two records are joined, the knowledge base first ([`partnerit_kb::Kb::merge_host`],
+    ///   repeatable), then the registry; the older record stays and `host` and `systems` become the joined host's;
+    /// - one other host has them, but was reached somewhere else: nothing changes, the report says what would prove it;
+    /// - no other host has the keys: nothing changes; the first SSH connection makes the record that the next collection joins;
     /// - the other hosts have another name (clones of an image) or are several: nothing changes, the report says so.
     ///
     /// Never by name and address alone. Without the keys (no OpenSSH server, unreadable files, the collector switched
-    /// off) nothing here runs and the machine stays two hosts until a connection or a later collection supplies them.
+    /// off) nothing here runs and the machine stays two hosts until a later collection supplies them.
     ///
     /// Two records are one only when the agent has both in its workspace: joining one of another workspace would put the machine
     /// into two, which only the person decides. The report then says no more than that nothing was joined.
@@ -572,16 +572,12 @@ impl KnowledgeLayer {
             return;
         }
         let note = match registry.identify(&host.id, &keys) {
-            Ok(Identification::Unclaimed) => match registry.add_fingerprints(&host.id, &keys) {
-                Ok(0) => None,
-                Ok(n) => {
-                    if let Some(h) = view.host(&host.id) {
-                        *host = h;
-                    }
-                    Some(format!("{n} SSH host key(s) of this machine were added to its host record, so a connection over SSH is this host."))
-                }
-                Err(e) => Some(format!("The SSH host keys could not be added to the host record: {e}.")),
-            },
+            Ok(Identification::Unclaimed) => None,
+            Ok(Identification::Unproven { host: other }) if !own(&other.id) => Some(NOT_JOINED.to_string()),
+            Ok(Identification::Unproven { host: other }) => Some(format!(
+                "This machine reports an SSH host key of the host {}. A report alone does not make them one machine, so nothing was joined. When they are one, an SSH connection to the address of this RDP session (port 22) shows the key there, and the next kb_collect of this session joins them.",
+                host_label(&other)
+            )),
             Ok(Identification::SameMachine { keep, absorb }) if !own(&keep) || !own(&absorb) => Some(NOT_JOINED.to_string()),
             Ok(Identification::SameMachine { keep, absorb }) => match registry.check_merge(&keep, &absorb).map_err(|e| e.to_string()).and_then(|()| self.kb.merge_host(&keep, &absorb).map_err(|e| e.to_string())).and_then(|moved| registry.merge_hosts(&keep, &absorb).map(|h| (moved, h)).map_err(|e| e.to_string())) {
                 Ok((moved, joined)) => {

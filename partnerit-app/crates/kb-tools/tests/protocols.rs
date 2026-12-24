@@ -471,6 +471,46 @@ async fn a_machine_reached_over_ssh_and_rdp_becomes_one_host() {
     fx.finish().await;
 }
 
+/// The keys a machine reports are public: a report alone neither joins two records nor gives the machine the key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reported_host_key_joins_and_adds_nothing_by_itself() {
+    let script = Script::new();
+    let fx = Fx::new(script, |_| {}).await;
+    let data = tempfile::tempdir().unwrap();
+    let kb = Arc::new(Kb::open(&data.path().join("kb")).unwrap());
+    std::fs::create_dir_all(data.path().join("registry")).unwrap();
+    let systems = Arc::new(partnerit_systems::Registry::open(&data.path().join("registry")).unwrap());
+    let host = Host::new(HostConfig { app_version: "test".into(), user_id: Some("partnerit-test-user".into()) }, fx.audit.clone());
+    let settings = Settings::new(kb.root().join(partnerit_kb_tools::SETTINGS_FILE));
+    let layer = register_tools_with(host.registry(), kb.clone(), fx.mgr(), partnerit_systems::AgentRegistry::new(systems.clone()), None, fx.audit.clone(), Arc::new(Recorded::default()), settings, Options::default()).unwrap();
+    layer.add_session_source(Fake::new("rdp", vec![("ai-win-example", rdp_far_end("win-example.example.test", 3389, Some("WIN-EXAMPLE"), &"ab".repeat(32)))]));
+    // The fixture of `windows.ssh_host_keys` carries two keys: the first is the one the SSH connection saw.
+    let seen_over_ssh = ssh_fp("Zm9yLXRlc3RzLW9ubHktZmFrZS1maW5nZXJwcmludA");
+    let caller = partnerit_kb_tools::Caller { conversation: conv(75), cli: "claude".into(), call_id: "call-75".into(), scope: Default::default() };
+    let collect = || async { layer.collect(&caller, &CollectRequest { session: Some("ai-win-example".into()), ..CollectRequest::default() }).await.unwrap_or_else(|r| panic!("{}: {}", r.code, r.message)) };
+    // Nobody holds the reported keys: they do not become this host's either.
+    let report = collect().await;
+    assert_eq!(report.machine, None);
+    let win = systems.host(&report.host).unwrap();
+    assert!(win.fingerprints.iter().all(|f| f.kind == partnerit_systems::FingerprintKind::RdpCertificate), "{win:?}");
+    assert!(kb.facts(&win.id).iter().any(|f| f.key == partnerit_kb::SSH_HOST_KEYS_KEY), "the report stays a fact");
+    // Another server, reached over SSH somewhere else, has the key, and even the name agrees.
+    let evidence = |host: &str| partnerit_systems::Evidence::new(host, 22, Some("win-example"), vec![seen_over_ssh.clone()]);
+    let server = systems.create_host(&evidence("server.example.test")).unwrap();
+    let report = collect().await;
+    let said = report.machine.clone().unwrap_or_default();
+    assert!(said.contains("nothing was joined") && said.contains("SSH connection"), "{said}");
+    assert_eq!((report.host.as_str(), systems.hosts().len()), (win.id.as_str(), 2));
+    assert!(fx.audit_records("kb_host_merged").is_empty());
+    // SSH sees the key at the address of the RDP session: one machine, and the next collection joins the records.
+    systems.observe(&evidence("win-example.example.test")).unwrap();
+    let report = collect().await;
+    assert!(report.machine.clone().unwrap_or_default().contains("were one machine and are joined"), "{report:?}");
+    assert_eq!(systems.hosts().iter().map(|h| h.id.clone()).collect::<Vec<_>>(), [win.id.clone()]);
+    assert!(systems.host(&server.id).is_none());
+    fx.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_agents_access_entry_is_checked_and_a_login_through_a_source_becomes_an_entry() {
     let script = Script::new();

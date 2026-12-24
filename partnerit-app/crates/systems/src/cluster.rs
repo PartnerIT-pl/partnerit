@@ -275,7 +275,7 @@ pub fn cluster_address(server: &str) -> Result<String> {
     Ok(out)
 }
 
-fn is_loopback(address: &str) -> bool {
+pub(crate) fn is_loopback(address: &str) -> bool {
     let host = address_host(address).trim_start_matches('[').trim_end_matches(']');
     host == "localhost" || host.ends_with(".localhost") || host == "::1" || host == "0.0.0.0" || (host.starts_with("127.") && host.parse::<std::net::Ipv4Addr>().is_ok())
 }

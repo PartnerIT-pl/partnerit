@@ -447,14 +447,17 @@ impl Lookup {
     }
 }
 
-/// What [`crate::Registry::identify`] found for fingerprints another channel read from a host (for example the SSH host
+/// What [`crate::Registry::identify`] found for fingerprints that a host reported about itself (for example the SSH host
 /// keys of a Windows machine, read through its RDP session).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Identification {
-    /// No other host has them: they belong to the host (add them with [`crate::Registry::add_fingerprints`]), so the
-    /// machine's next connection over the other channel is this host.
+    /// No other host has them. They are not added to the host: a key becomes a host's when a connection has seen it.
     Unclaimed,
-    /// Exactly one other record of the same machine holds them: the two records are one machine. `keep` is the older
+    /// Exactly one other record holds them, and nothing but the report says that it is this machine: the two were not
+    /// reached at one address. They stay two records.
+    Unproven { host: Host },
+    /// Exactly one other record of the same machine holds them, and a connection saw the key at the address this host is
+    /// reached at: the two records are one machine. `keep` is the older
     /// record (its identifier stays), `absorb` is the other one; merge them with [`crate::Registry::merge_hosts`].
     SameMachine { keep: String, absorb: String },
     /// Other hosts hold them but under another machine name: clones of one image, which stay separate hosts.
