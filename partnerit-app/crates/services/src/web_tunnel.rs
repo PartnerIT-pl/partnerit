@@ -168,13 +168,14 @@ mod tests {
         let mut st = crate::web::settings(&tmp.path().join("run"), &tmp.path().join("data"), Some("user-test".into()));
         st.question_timeout = Duration::from_secs(30);
         let asked = Arc::new(Mutex::new(Vec::<(String, String, Option<String>)>::new()));
+        let ends = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<WebPromptsView>();
         let layer = Arc::new(WebLayer::new(audit.clone(), st, move |v| {
             let _ = tx.send(v);
         })
         .unwrap());
         let page = {
-            let (layer, asked) = (Arc::downgrade(&layer), asked.clone());
+            let (layer, asked, ends) = (Arc::downgrade(&layer), asked.clone(), ends.clone());
             tokio::spawn(async move {
                 let mut answered = Vec::new();
                 while let Some(v) = rx.recv().await {
@@ -185,7 +186,15 @@ mod tests {
                         answered.push(q.id);
                         asked.lock().unwrap().push((q.kind.to_string(), q.origin.clone(), q.fingerprint.clone()));
                         let Some(layer) = layer.upgrade() else { return };
-                        let choice = if q.kind == "certificate" { WebChoice::Accept } else { WebChoice::Refuse };
+                        // An address that does not say where its tunnel ends is allowed here.
+                        let choice = match (q.kind, q.tunnel) {
+                            ("certificate", _) => WebChoice::Accept,
+                            ("origin", Some(t)) => {
+                                ends.lock().unwrap().push((q.origin, t.remote));
+                                WebChoice::Allow
+                            }
+                            _ => WebChoice::Refuse,
+                        };
                         let _ = layer.prompts.answer(q.id, choice, None, None);
                     }
                 }
@@ -250,6 +259,7 @@ mod tests {
         let (text, is_error) = call("tmux_web_snapshot", json!({"session": "ai-admin"})).await;
         assert!(!is_error && text.contains("Host: admin.internal.example.test:9999"), "{text}");
         assert_eq!(tunnel_rows(&ssh.mgr).len(), 2);
+        assert_eq!(*ends.lock().unwrap(), [("http://admin.internal.example.test:9999".to_string(), "127.0.0.1:8080".to_string())], "asked where the tunnel of the second one ends");
 
         // 3b. The person's own session through a tunnel (`user_web_open`'s `via`): the tunnel is the person's, the page
         //     loads, and Disconnect ends both.

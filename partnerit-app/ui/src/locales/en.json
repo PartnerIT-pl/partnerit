@@ -2641,6 +2641,10 @@
         "differsHelp": "Trust it only if you know why the server shows the browser another certificate, for example a load balancer with several certificates. Otherwise another machine may be answering in its place.",
         "unread": "PartnerIT could not read the certificates accepted before, so it cannot tell whether this one has changed. Compare its fingerprint before you trust it."
       },
+      "tunnel": {
+        "origin": "This address is reached through a tunnel, and the address does not say where the tunnel ends. {tunnel}. Allow it only if the panel you know under this address runs there.",
+        "value": "What you enter goes to the machine at the end of the tunnel. {tunnel}."
+      },
       "secret": {
         "text": "The agent wants to fill the password field “{field}” on {origin}. Agents never type passwords: you do.",
         "textCode": "The agent wants to fill the one-time code field “{field}” on {origin}. Agents never type codes: you do.",

@@ -55,7 +55,32 @@ impl fmt::Debug for Secret {
     }
 }
 
-/// An origin new to the session: the request is held until the answer.
+/// The tunnel a site is reached through, so that a question also says which machine answers under the site's name. The
+/// address is whoever opened the session's own words; this is what the tunnel was opened with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReachedThrough {
+    /// As [`crate::TunnelInfo::kind`], [`crate::TunnelInfo::via`] and [`crate::TunnelInfo::remote`].
+    pub kind: &'static str,
+    pub through: String,
+    pub remote: String,
+}
+
+impl ReachedThrough {
+    /// As a sentence for the agent, an approval or a record names it.
+    pub fn label(&self) -> String {
+        let (through, remote) = (&self.through, &self.remote);
+        match self.kind {
+            "kubernetes" => format!("the kubectl port-forward to {remote} with the context {through:?}, run by the core"),
+            "aws_ssm" => format!("the Session Manager port forward to {remote} with the AWS profile {through:?}, run by the core"),
+            "gcp_iap" => format!("the IAP TCP forward to {remote} in the Google Cloud project {through:?}, run by the core"),
+            "azure_bastion" => format!("the Azure Bastion tunnel to {remote} in the subscription {through:?}, run by the core"),
+            _ => format!("the SSH tunnel through {through} to {remote}"),
+        }
+    }
+}
+
+/// An origin new to the session: the request is held until the answer. With a `tunnel` it is asked before the session opens:
+/// the agent wants a tunnel that ends elsewhere than the address says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OriginQuestion {
     pub session: String,
@@ -74,6 +99,7 @@ pub struct OriginQuestion {
     /// `api` (an agent's tool), `redirect`, or the browser's reason (`anchorClick`, `scriptInitiated`, ...).
     pub cause: Option<String>,
     pub redirect: bool,
+    pub tunnel: Option<ReachedThrough>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,8 +120,11 @@ pub struct CertificateQuestion {
     pub error: String,
     /// SHA-256 of the certificate the server presented (`AA:BB:…`).
     pub fingerprint: String,
-    /// The fingerprint accepted earlier for this origin, when the certificate has changed.
+    /// The fingerprint accepted earlier for this origin and the same `tunnel`, when the certificate has changed.
     pub known: Option<String>,
+    /// The certificates accepted before could not be read, so a changed certificate cannot be told from a new one.
+    pub unread: bool,
+    pub tunnel: Option<ReachedThrough>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +154,8 @@ pub struct SecretQuestion {
     pub name: String,
     /// The field's reference, so the window can mark it in the picture.
     pub reference: String,
+    /// What the origin is reached through: the value goes to that end.
+    pub tunnel: Option<ReachedThrough>,
 }
 
 #[derive(Debug)]
@@ -146,6 +177,8 @@ pub struct AuthQuestion {
     /// `basic`, `digest`, `ntlm`, `negotiate`.
     pub scheme: String,
     pub proxy: bool,
+    /// As [`SecretQuestion::tunnel`].
+    pub tunnel: Option<ReachedThrough>,
 }
 
 #[derive(Debug)]
@@ -164,6 +197,8 @@ pub struct FileQuestion {
     /// As [`SecretQuestion::sandboxed`].
     pub sandboxed: bool,
     pub multiple: bool,
+    /// As [`SecretQuestion::tunnel`].
+    pub tunnel: Option<ReachedThrough>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

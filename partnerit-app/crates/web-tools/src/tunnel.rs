@@ -12,6 +12,7 @@
 use partnerit_desktop_tools::Fail;
 use partnerit_identity::ConversationId;
 use partnerit_tool_common::attempt::Attempt;
+use crate::responder::ReachedThrough;
 use partnerit_web::route::LocalEnd;
 use std::future::Future;
 use std::pin::Pin;
@@ -329,6 +330,38 @@ impl WebThrough {
         }
     }
 
+    /// Where it will lead for a page at `host` (as [`partnerit_web::route::url_authority`] gives it) and `port`, as [`Tunnel`]
+    /// names it once it is open; `None` when `to` of an SSH tunnel is no destination, which its opener refuses.
+    pub(crate) fn end(&self, host: &str, port: u16) -> Option<ReachedThrough> {
+        let (kind, through, remote) = match self {
+            WebThrough::Ssh(v) => {
+                let (h, p) = forward_destination(v.to.as_deref(), host, port).ok()?;
+                ("ssh", v.label(), if h.contains(':') { format!("[{h}]:{p}") } else { format!("{h}:{p}") })
+            }
+            _ => self.core_forward().map(|(kind, through, remote)| (kind, through.to_string(), remote))?,
+        };
+        Some(ReachedThrough { kind, through, remote })
+    }
+
+    /// Whether the address of the page names the end of the tunnel: the same host and port, or a name the cloud or the cluster
+    /// itself gives to the machine or the service at that port. Everything else is the opener's claim, which nothing proves.
+    pub(crate) fn named_by(&self, host: &str, port: u16) -> bool {
+        let same = |h: &str, p: u16| p == port && partnerit_web::route::normal_host(h) == host;
+        match self {
+            WebThrough::Ssh(v) => forward_destination(v.to.as_deref(), host, port).is_ok_and(|(h, p)| same(&h, p)),
+            WebThrough::AwsSsm(s) => s.remote_host.as_deref().is_some_and(|h| same(h, s.port)),
+            WebThrough::Kubernetes(k) => {
+                let inside = |name: &str| host.strip_prefix(&format!("{name}.{}", k.namespace)).is_some_and(|rest| rest.is_empty() || rest == ".svc" || rest.starts_with(".svc."));
+                k.port == port && k.service.as_deref().is_some_and(inside)
+            }
+            WebThrough::GcpIap(i) => i.port == port && [String::new(), format!(".c.{}.internal", i.project), format!(".{}.c.{}.internal", i.zone, i.project)].iter().any(|d| host == format!("{}{d}", i.instance)),
+            WebThrough::AzureBastion(b) => {
+                let vm = b.target.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
+                b.port == port && (host == vm || host.strip_prefix(&vm).is_some_and(|d| d.starts_with('.') && d.ends_with(".internal.cloudapp.net")))
+            }
+        }
+    }
+
     /// As the agent's results and the messages name it.
     pub fn label(&self) -> String {
         match self {
@@ -463,6 +496,30 @@ mod tests {
         let s = WebSsm::from_entry("p", "i-0123456789abcdef0/internal-lb.example.test:443").unwrap();
         assert_eq!((s.remote_host.as_deref(), s.port), (Some("internal-lb.example.test"), 443));
         assert!(WebSsm::from_entry("p", "i-01/:80").is_none() && WebSsm::from_entry("p", "host:80").is_none() && WebSsm::from_entry("p", "i-01:0").is_none() && WebSsm::from_entry("p", "i-01").is_none());
+    }
+
+    /// Only a name that says which machine or service answers there is taken without the person.
+    #[test]
+    fn the_names_that_say_where_a_tunnel_ends() {
+        let ssh = |to: Option<&str>| WebThrough::Ssh(WebVia { target: "tester@bastion".into(), port: None, to: to.map(str::to_string) });
+        assert!(ssh(None).named_by("panel.example.test", 443) && ssh(Some("Panel.example.test")).named_by("panel.example.test", 443));
+        for to in ["localhost:443", "other.example.test:443", "panel.example.test:8443", "a b"] {
+            assert!(!ssh(Some(to)).named_by("panel.example.test", 443), "{to}");
+        }
+        assert_eq!(ssh(Some("localhost:8443")).end("panel.example.test", 443).unwrap().remote, "localhost:8443");
+        assert_eq!(ssh(Some("a b")).end("panel.example.test", 443), None);
+        let kube = WebThrough::Kubernetes(WebKube { context: "demo".into(), namespace: "shop".into(), service: Some("grafana".into()), port: 3000, ..Default::default() });
+        for (host, port, named) in [("grafana.shop", 3000, true), ("grafana.shop.svc", 3000, true), ("grafana.shop.svc.cluster.local", 3000, true), ("grafana.shop.svc", 80, false), ("grafana.shopping", 3000, false), ("grafana.example.test", 3000, false)] {
+            assert_eq!(kube.named_by(host, port), named, "{host}:{port}");
+        }
+        let ssm = |remote: Option<&str>| WebThrough::AwsSsm(WebSsm { profile: "p".into(), target: "i-0123456789abcdef0".into(), port: 443, remote_host: remote.map(str::to_string) });
+        assert!(ssm(Some("lb.example.test")).named_by("lb.example.test", 443));
+        assert!(!ssm(Some("db.example.test")).named_by("lb.example.test", 443) && !ssm(None).named_by("lb.example.test", 443));
+        let iap = WebThrough::GcpIap(WebIap::from_entry("shop-prod", "europe-west1-b/grafana-1:3000").unwrap());
+        assert!(iap.named_by("grafana-1.europe-west1-b.c.shop-prod.internal", 3000) && iap.named_by("grafana-1", 3000));
+        assert!(!iap.named_by("grafana-1.example.test", 3000) && !iap.named_by("grafana-1.c.other.internal", 3000));
+        let bastion = WebThrough::AzureBastion(WebBastion::from_entry("11111111-2222-4333-8444-555555555555", "rg-net/bastion-1/rg-apps/Grafana-1:3000").unwrap());
+        assert!(bastion.named_by("grafana-1.abc.bx.internal.cloudapp.net", 3000) && !bastion.named_by("grafana-1.example.test", 3000));
     }
 
     #[test]

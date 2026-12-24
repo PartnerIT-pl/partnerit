@@ -26,6 +26,7 @@
 //! - The certificate the person is asked about is read through the same tunnel (`partnerit_web::tls`).
 
 use super::*;
+use crate::responder::ReachedThrough;
 use crate::tunnel::{forward_destination, BastionTunnels, IapTunnels, KubeTunnels, SsmTunnels, Tunnel, Tunnels, WebBastion, WebIap, TunnelEnd, TunnelRestarts, WebKube, WebSsm, WebThrough, WebVia, FAILURE_CODE};
 use partnerit_web::proxy::{Credential, LocalProxy, OpenError, Opener as ProxyOpener, Upstream};
 use partnerit_web::route::{url_authority, LocalEnd, Route, Routes};
@@ -42,17 +43,40 @@ pub(crate) struct SessionTunnel {
     credential: OnceLock<Arc<Credential>>,
     /// The session, once it runs: its approved origins decide what else the proxy opens.
     session: SessionSlot,
+    /// [`SessionTunnel::close`] was called.
+    closed: AtomicBool,
+}
+
+/// An open that is given up on the way (the login ended, the agent's call was cancelled) has no session yet that would close
+/// the tunnel. Its program would run on, with a local end that other accounts of this computer may reach.
+impl Drop for SessionTunnel {
+    fn drop(&mut self) {
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let tunnel = self.tunnel.clone();
+            rt.spawn(async move { tunnel.close("the web session was not opened").await });
+        }
+    }
 }
 
 type SessionSlot = Arc<OnceLock<std::sync::Weak<Session>>>;
 
 impl SessionTunnel {
+    /// The page's own `host:port` goes to the tunnel, everything else past it.
+    fn new(tunnel: Arc<dyn Tunnel>, host: String, port: u16) -> Arc<SessionTunnel> {
+        let routes = Routes::new(vec![Route { host, port, end: tunnel.local_end() }]);
+        Arc::new(SessionTunnel { tunnel, routes, proxy: Mutex::new(None), credential: OnceLock::new(), session: Arc::default(), closed: AtomicBool::new(false) })
+    }
+
     pub(crate) fn set_session(&self, s: &Arc<Session>) {
         let _ = self.session.set(Arc::downgrade(s));
     }
 
     /// Ends the proxy and the tunnel (safe to call twice: the tunnel records its end once).
     pub(crate) async fn close(&self, reason: &str) {
+        self.closed.store(true, Ordering::SeqCst);
         drop(self.proxy.lock().unwrap_or_else(|p| p.into_inner()).take());
         self.tunnel.close(reason).await;
     }
@@ -69,15 +93,9 @@ impl SessionTunnel {
         }
     }
 
-    /// As a sentence names it.
-    pub(crate) fn label(&self) -> String {
-        match self.tunnel.kind() {
-            "kubernetes" => format!("the kubectl port-forward to {} with the context {:?}, run by the core", self.tunnel.remote(), self.tunnel.through()),
-            "aws_ssm" => format!("the Session Manager port forward to {} with the AWS profile {:?}, run by the core", self.tunnel.remote(), self.tunnel.through()),
-            "gcp_iap" => format!("the IAP TCP forward to {} in the Google Cloud project {:?}, run by the core", self.tunnel.remote(), self.tunnel.through()),
-            "azure_bastion" => format!("the Azure Bastion tunnel to {} in the subscription {:?}, run by the core", self.tunnel.remote(), self.tunnel.through()),
-            _ => format!("the SSH tunnel through {}", self.tunnel.through()),
-        }
+    /// What it was opened with: the end that answers under the page's name.
+    pub(crate) fn end(&self) -> ReachedThrough {
+        ReachedThrough { kind: self.tunnel.kind(), through: self.tunnel.through(), remote: self.tunnel.remote() }
     }
 
     /// The local end as a person reads it.
@@ -140,6 +158,13 @@ pub struct OpeningTunnel {
 pub(crate) struct Opening {
     view: OpeningTunnel,
     stop: watch::Sender<bool>,
+}
+
+impl Opening {
+    /// Stops it, without a record of its own: the login ends.
+    pub(crate) fn cancel(&self) {
+        self.stop.send_replace(true);
+    }
 }
 
 /// Keeps an [`Opening`] listed until the session is, or the open fails or is dropped.
@@ -263,6 +288,18 @@ impl Session {
     /// The ends of the session's tunnel; `None` for a session without one.
     pub fn tunnel_view(&self) -> Option<TunnelView> {
         self.tunnel.as_ref().map(|t| TunnelView { kind: t.tunnel.kind(), through: t.tunnel.through(), remote: t.tunnel.remote(), host_fingerprints: t.tunnel.host_fingerprints(), record: t.tunnel.record() })
+    }
+
+    /// The tunnel an origin is reached through in this session; `None` for a site that is reached directly.
+    pub(crate) fn reached_through(&self, origin: &str) -> Option<ReachedThrough> {
+        let t = self.tunnel.as_ref()?;
+        let (host, port) = url_authority(origin)?;
+        t.routes.find(&host, port).map(|_| t.end())
+    }
+
+    /// What a certificate of the origin is remembered under in this session.
+    pub(crate) fn certificate_key(&self, origin: &str) -> String {
+        crate::certs::key(origin, self.reached_through(origin).as_ref())
     }
 
     pub(crate) fn tunnel_info(&self) -> Option<TunnelInfo> {
@@ -432,6 +469,65 @@ impl WebManager {
         Ok(())
     }
 
+    /// Asks the person about an agent's tunnel that ends elsewhere than the address says: from then on the address stands for
+    /// that end, in the questions for a password too. No page is opened before the yes, which counts for this address and this
+    /// end until the core ends.
+    ///
+    /// Not asked: the person's own session, and a tunnel to the address's own host and port or to the machine or service whose
+    /// internal name the address is ([`WebThrough::named_by`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn confirm_end(&self, who: &ConversationId, url: &str, origin: &str, name: &str, purpose: &str, through: &WebThrough, opening: Option<&OpeningGuard>) -> Result<(), Fail> {
+        // An address or a destination that cannot be read is refused by the opener.
+        let Some((host, port)) = url_authority(url) else { return Ok(()) };
+        let Some(end) = through.end(&host, port) else { return Ok(()) };
+        let pair = crate::certs::key(origin, Some(&end));
+        if through.named_by(&host, port) || self.confirmed_ends.lock().unwrap_or_else(|p| p.into_inner()).contains(&pair) {
+            return Ok(());
+        }
+        let label = end.label();
+        let q = OriginQuestion {
+            session: name.to_string(),
+            conversation: Some(who.clone()),
+            purpose: purpose.to_string(),
+            url: origin_and_path(url),
+            origin: origin.to_string(),
+            top_level: true,
+            frame: String::new(),
+            cause: Some("api".into()),
+            redirect: false,
+            tunnel: Some(end),
+        };
+        let mut stop = opening.map(|g| g.opening.stop.subscribe());
+        let stops = async {
+            match &mut stop {
+                Some(s) => drop(s.wait_for(|s| *s).await),
+                None => std::future::pending().await,
+            }
+        };
+        let answer = tokio::select! {
+            a = self.ask(self.responder.origin(q)) => a,
+            _ = stops => return Err(stopped(&Opener::Agent(who))),
+        };
+        let (allow, by) = match answer {
+            Some(OriginAnswer::Allow) => (true, "user"),
+            Some(OriginAnswer::Refuse) if self.no_operator() => (false, NO_OPERATOR_WINDOW),
+            Some(OriginAnswer::Refuse) => (false, "user"),
+            None => (false, "timeout"),
+        };
+        let ctx = partnerit_audit::Context { user_id: self.settings.user_id.clone(), conversation: Some(who.clone()), ..Default::default() };
+        let kind = if allow { "web_origin_allowed" } else { "web_origin_refused" };
+        record_with(&self.audit, &ctx, name, kind, json!({"origin": origin, "by": by, "cause": "tunnel", "top_level": true, "tunnel": label}));
+        if allow {
+            self.confirmed_ends.lock().unwrap_or_else(|p| p.into_inner()).insert(pair);
+            return Ok(());
+        }
+        Err(match by {
+            NO_OPERATOR_WINDOW => Fail::new(code::BLOCKED, NO_OPERATOR_WINDOW, refusal_text(&format!("{origin} through {label} needs the user's permission, because the address does not say where the tunnel ends. The page was not opened."))).with(operator::FIELD, json!("none")),
+            "timeout" => Fail::new(code::TIMEOUT, "timed_out", format!("The page was not opened: the address does not say where the tunnel ends, so the user was asked whether {origin} may be opened through {label}, and did not answer in time. Ask the user when they are there.")),
+            _ => Fail::new(code::BLOCKED, "origin_refused", format!("The page was not opened: the user refused to open {origin} through {label}. Do not try to reach it another way; tell the user what you need.")),
+        })
+    }
+
     /// Opens the tunnel of `through` for the page `url` of the session `name`. The person's Disconnect of `opening` ends the
     /// wait; the forward's program ends with the dropped call.
     pub(crate) async fn open_tunnel(&self, opener: &Opener<'_>, url: &str, name: &str, through: &WebThrough, opening: Option<&OpeningGuard>) -> Result<Arc<SessionTunnel>, Fail> {
@@ -470,8 +566,7 @@ impl WebManager {
                 return Err(Fail { message, ..f });
             }
         };
-        let routes = Routes::new(vec![Route { host: url_host, port: url_port, end: t.local_end() }]);
-        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new(), session: Arc::default() }))
+        Ok(SessionTunnel::new(t, url_host, url_port))
     }
 
     /// The IAP TCP forward of `gcp_iap` for the page `url` (job-3ie8): only the URL's own `host:port` goes to it, so the
@@ -492,8 +587,7 @@ impl WebManager {
                 return Err(Fail { message, ..f });
             }
         };
-        let routes = Routes::new(vec![Route { host: url_host, port: url_port, end: t.local_end() }]);
-        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new(), session: Arc::default() }))
+        Ok(SessionTunnel::new(t, url_host, url_port))
     }
 
     /// The Session Manager port forward of `aws_ssm` for the page `url` (job-m9st): only the URL's own `host:port` goes to
@@ -515,8 +609,7 @@ impl WebManager {
                 return Err(Fail { message, ..f });
             }
         };
-        let routes = Routes::new(vec![Route { host: url_host, port: url_port, end: t.local_end() }]);
-        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new(), session: Arc::default() }))
+        Ok(SessionTunnel::new(t, url_host, url_port))
     }
 
     /// The `kubectl port-forward` of `kubernetes` for the page `url`: only the URL's own `host:port` goes to it, so the
@@ -537,8 +630,7 @@ impl WebManager {
                 return Err(Fail { message, ..f });
             }
         };
-        let routes = Routes::new(vec![Route { host: url_host, port: url_port, end: t.local_end() }]);
-        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new(), session: Arc::default() }))
+        Ok(SessionTunnel::new(t, url_host, url_port))
     }
 
     /// Opens the SSH tunnel of `via` for the page `url` of the session `name`: to `via.to`, or the URL's own host and port,
@@ -566,8 +658,7 @@ impl WebManager {
                 return Err(Fail { message, ..f });
             }
         };
-        let routes = Routes::new(vec![Route { host: url_host, port: url_port, end: t.local_end() }]);
-        Ok(Arc::new(SessionTunnel { tunnel: t, routes, proxy: Mutex::new(None), credential: OnceLock::new(), session: Arc::default() }))
+        Ok(SessionTunnel::new(t, url_host, url_port))
     }
 
     /// Starts the core's session proxy of a tunnelled session and returns the browser's switches for it.

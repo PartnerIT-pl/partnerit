@@ -2,7 +2,8 @@
 //! used again. The SSH layer is a stand-in whose tunnel leads straight to a page server of the test and ends when the test
 //! says so. The tests with a session skip without a Chromium-family browser.
 
-use super::super::gate_tests::{page_server, Allow};
+use super::super::gate_tests::Allow;
+use super::super::page_tests::serve;
 use super::*;
 use partnerit_audit::{SystemClock, WriterConfig};
 use partnerit_tool_common::attempt::Attempt;
@@ -73,22 +74,61 @@ impl Tunnel for SshEnd {
     }
 }
 
+/// Keeps the questions; the answer to a new address is the test's, a certificate is accepted, a password cancelled.
+#[derive(Default)]
+struct Asked {
+    refuse: AtomicBool,
+    origins: Mutex<Vec<OriginQuestion>>,
+    certificates: Mutex<Vec<CertificateQuestion>>,
+    secrets: Mutex<Vec<SecretQuestion>>,
+}
+
+impl WebResponder for Asked {
+    fn origin(&self, q: OriginQuestion) -> Answer<OriginAnswer> {
+        self.origins.lock().unwrap().push(q);
+        let a = if self.refuse.load(Ordering::SeqCst) { OriginAnswer::Refuse } else { OriginAnswer::Allow };
+        Box::pin(async move { a })
+    }
+    fn certificate(&self, q: CertificateQuestion) -> Answer<CertificateAnswer> {
+        self.certificates.lock().unwrap().push(q);
+        Box::pin(async { CertificateAnswer::Accept })
+    }
+    fn secret(&self, q: SecretQuestion) -> Answer<SecretAnswer> {
+        self.secrets.lock().unwrap().push(q);
+        Box::pin(async { SecretAnswer::Cancel })
+    }
+    fn auth(&self, _q: AuthQuestion) -> Answer<AuthAnswer> {
+        Box::pin(async { AuthAnswer::Cancel })
+    }
+    fn ask_user(&self, _q: UserRequest) -> Answer<UserAnswer> {
+        Box::pin(async { UserAnswer::Declined })
+    }
+}
+
 fn manager(dir: &std::path::Path) -> Arc<WebManager> {
+    manager_asking(dir, Arc::new(Allow))
+}
+
+fn manager_asking(dir: &std::path::Path, responder: Arc<dyn WebResponder>) -> Arc<WebManager> {
     let audit = Arc::new(Writer::open(dir.join("audit.jsonl"), WriterConfig { device_id: "device-test".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
     let mut settings = WebSettings::new(dir.join("runtime"), dir.join("known-web-certificates"));
     settings.user_id = Some("user-test".into());
-    WebManager::new(audit, Arc::new(Allow), settings)
+    WebManager::new(audit, responder, settings)
 }
 
 /// A manager with the stand-in SSH layer; `None` without a browser.
 async fn tunnelled(dir: &std::path::Path) -> Option<(Arc<WebManager>, Arc<Ssh>)> {
+    tunnelled_asking(dir, Arc::new(Allow)).await
+}
+
+async fn tunnelled_asking(dir: &std::path::Path, responder: Arc<dyn WebResponder>) -> Option<(Arc<WebManager>, Arc<Ssh>)> {
     if let Err(e) = partnerit_web::find_browser(None) {
         eprintln!("SKIPPED: no Chromium-family browser: {e}");
         return None;
     }
-    let port = page_server().await.trim_end_matches('/').rsplit(':').next().unwrap().parse().unwrap();
+    let port = serve(&[("/", "<!doctype html><title>Panel</title><label>Password <input type=password></label>")]).await;
     let ssh = Arc::new(Ssh { port, end: watch::channel(false).0, may_close: watch::channel(true).0 });
-    let m = manager(dir);
+    let m = manager_asking(dir, responder);
     assert!(m.set_tunnels(ssh.clone()));
     Some((m, ssh))
 }
@@ -148,6 +188,142 @@ async fn a_session_that_is_still_closing_does_not_come_back_over_the_retry() {
     until("the session did not leave the list", || m.list().is_empty()).await;
     assert_eq!((m.lost(), m.opening_tunnels().len()), (Vec::new(), 1));
     drop(retry);
+}
+
+fn end() -> Option<crate::responder::ReachedThrough> {
+    Some(crate::responder::ReachedThrough { kind: "ssh", through: "tester@bastion.example.test:22".into(), remote: "panel.example.test:80".into() })
+}
+
+/// The address an agent gives does not say where a tunnel to another host or port ends, so the person is asked before
+/// anything is opened, once for the pair.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_tunnel_that_ends_elsewhere_than_the_address_says_waits_for_the_person() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = Arc::new(Asked::default());
+    let Some((m, _ssh)) = tunnelled_asking(dir.path(), asked.clone()).await else { return };
+    let who = ConversationId::external("conversation-end-web").unwrap();
+    let to = |to: &str| Some(WebThrough::Ssh(WebVia { to: Some(to.into()), ..via() }));
+    asked.refuse.store(true, Ordering::SeqCst);
+    let f = m.open_through(&who, URL, "read the panel", Some("ai-panel"), None, to("localhost:8443")).await.unwrap_err();
+    assert_eq!((f.code, f.kind), (code::BLOCKED, "origin_refused"), "{}", f.message);
+    assert!(f.message.contains("localhost:8443") && m.list().is_empty());
+    let q = asked.origins.lock().unwrap().pop().expect("asked");
+    let t = q.tunnel.expect("the end of the tunnel");
+    assert_eq!((q.origin.as_str(), q.cause.as_deref(), t.through.as_str(), t.remote.as_str()), ("http://panel.example.test", Some("api"), "tester@bastion.example.test", "localhost:8443"));
+    asked.refuse.store(false, Ordering::SeqCst);
+    for (name, destination, questions) in [("ai-one", "localhost:8443", 1), ("ai-two", "localhost:8443", 1), ("ai-three", "localhost:8444", 2), ("ai-four", "panel.example.test:80", 2)] {
+        m.open_through(&who, URL, "read the panel", Some(name), None, to(destination)).await.unwrap_or_else(|f| panic!("open {name}: {} {}", f.kind, f.message));
+        assert_eq!(asked.origins.lock().unwrap().len(), questions, "{name}");
+    }
+    let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
+    assert!(log.lines().any(|l| l.contains("web_origin_refused") && l.contains("localhost:8443")) && log.lines().any(|l| l.contains("web_origin_allowed") && l.contains("localhost:8444")));
+    m.end_all("test finished").await;
+}
+
+/// The questions, the approvals and the results of a tunnelled page say where it is; those of another site do not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tunnelled_page_is_named_with_its_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = Arc::new(Asked::default());
+    let Some((m, _ssh)) = tunnelled_asking(dir.path(), asked.clone()).await else { return };
+    let who = ConversationId::external("conversation-end-web").unwrap();
+    let v = m.open_through(&who, URL, "read the panel", Some("ai-panel"), None, Some(WebThrough::Ssh(via()))).await.unwrap_or_else(|f| panic!("open: {} {}", f.kind, f.message));
+    let label = "the SSH tunnel through tester@bastion.example.test:22 to panel.example.test:80";
+    assert_eq!(v["page"]["reached_through"], label);
+    let s = m.by_name("ai-panel").unwrap();
+    assert!(shown_place(&s, &s.current_tab(), &("http://panel.example.test".into(), None, false)).ends_with(&format!("(reached through {label})")));
+    assert!(!shown_place(&s, &s.current_tab(), &("https://sso.example.test".into(), Some("http://panel.example.test".into()), false)).contains("reached through"));
+    let v = m.snapshot(&who, None).await.unwrap();
+    let field = find_element(v["text"].as_str().unwrap(), Some("textbox"), Some("Password")).expect("the field");
+    m.type_text(&who, None, &field.0, "x", false, None).await.expect_err("a password is the person's");
+    let q = asked.secrets.lock().unwrap().pop().expect("asked");
+    assert_eq!((q.origin.as_str(), q.tunnel), ("http://panel.example.test", end()));
+    m.end_all("test finished").await;
+}
+
+/// A certificate accepted behind a tunnel counts for that end only, not for the address as such; one accepted for the address
+/// does not count behind a tunnel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_certificate_is_remembered_with_the_end_that_presented_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = Arc::new(Asked::default());
+    let Some((m, _ssh)) = tunnelled_asking(dir.path(), asked.clone()).await else { return };
+    let who = ConversationId::external("conversation-end-web").unwrap();
+    let (direct, tunnel) = (vec!["AB"; 32].join(":"), vec!["CD"; 32].join(":"));
+    let origin = "http://panel.example.test";
+    m.known.set(origin, &direct).unwrap();
+    m.open_through(&who, URL, "read the panel", Some("ai-panel"), None, Some(WebThrough::Ssh(via()))).await.unwrap_or_else(|f| panic!("open: {} {}", f.kind, f.message));
+    let s = m.by_name("ai-panel").unwrap();
+    assert_eq!(s.web.certificate_decision(origin, &direct), None);
+    let shown = |fp: &str| partnerit_web::CertificateQuestion { id: 9_999, url: URL.into(), origin: origin.into(), error: "ERR_CERT_AUTHORITY_INVALID".into(), fingerprint: Some(fp.into()) };
+    m.ask_certificate(&s, shown(&tunnel)).await;
+    let q = asked.certificates.lock().unwrap().pop().expect("asked");
+    assert_eq!((q.known, q.unread, q.tunnel), (None, false, end()));
+    assert_eq!(m.known.get(origin).unwrap(), Some(direct), "the address itself keeps its own");
+    m.open_through(&who, URL, "read it again", Some("ai-again"), None, Some(WebThrough::Ssh(via()))).await.unwrap_or_else(|f| panic!("open: {} {}", f.kind, f.message));
+    assert_eq!(m.by_name("ai-again").unwrap().web.certificate_decision(origin, &tunnel), Some(true), "the same end");
+    // A list that cannot be read: said in the question, beside the browser's own error.
+    std::fs::write(dir.path().join("known-web-certificates"), [0xff, 0xfe]).unwrap();
+    m.ask_certificate(&s, shown(&tunnel)).await;
+    let q = asked.certificates.lock().unwrap().pop().expect("asked");
+    assert_eq!((q.known, q.unread, q.error.as_str()), (None, true, "ERR_CERT_AUTHORITY_INVALID"));
+    m.end_all("test finished").await;
+}
+
+/// A tunnel whose session never came to be is closed all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tunnel_without_a_session_is_closed() {
+    struct Counted(SshEnd, Arc<AtomicUsize>);
+    impl Tunnel for Counted {
+        fn local_end(&self) -> LocalEnd {
+            self.0.local_end()
+        }
+        fn kind(&self) -> &'static str {
+            "azure_bastion"
+        }
+        fn through(&self) -> String {
+            String::new()
+        }
+        fn remote(&self) -> String {
+            String::new()
+        }
+        fn host_fingerprints(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn ended(&self) -> Option<String> {
+            None
+        }
+        fn wait_ended(&self) -> crate::tunnel::BoxFuture<'_, String> {
+            self.0.wait_ended()
+        }
+        fn close<'a>(&'a self, _: &'a str) -> crate::tunnel::BoxFuture<'a, ()> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {})
+        }
+    }
+    let closed = Arc::new(AtomicUsize::new(0));
+    let tunnel = || {
+        let end = SshEnd { port: 1, end: watch::channel(false).1, may_close: watch::channel(true).1 };
+        SessionTunnel::new(Arc::new(Counted(end, closed.clone())), "panel.example.test".into(), 443)
+    };
+    drop(tunnel());
+    until("the tunnel is still open", || closed.load(Ordering::SeqCst) == 1).await;
+    let t = tunnel();
+    t.close("the web session ended").await;
+    drop(t);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(closed.load(Ordering::SeqCst), 2, "closed once");
+}
+
+/// The end of the login stops an open that still waits for its tunnel.
+#[tokio::test]
+async fn the_end_of_the_login_stops_an_open_on_its_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager(dir.path());
+    let g = m.opening("ai-panel", &kube()).unwrap();
+    assert!(!*g.opening.stop.borrow());
+    m.end_all("logged out").await;
+    assert!(*g.opening.stop.borrow());
 }
 
 /// A server that counts its connections and answers each with a page.

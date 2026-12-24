@@ -17,7 +17,6 @@
 mod common;
 
 use crate::sessions::{kube_tunnel_rows, web_rows_with, HolderView};
-use crate::web::WebLayer;
 use common::*;
 use partnerit_feed::partnerit_kb::{BindingInput, Kb};
 use partnerit_identity::ConversationId;
@@ -251,7 +250,7 @@ async fn run(c: Cluster) {
 
     let tmp = tempfile::tempdir().unwrap();
     let st = crate::web::settings(&tmp.path().join("run"), &tmp.path().join("data"), Some("user-test".into()));
-    let web = Arc::new(WebLayer::new(fx.audit.clone(), st, |_| {}).unwrap());
+    let (web, asked) = crate::web_prompts::allowing_tunnel_ends(fx.audit.clone(), st);
     assert!(web.mgr.set_kube_tunnels(crate::web_kube::forwards(&layer, &crate::tunnel_watch::TunnelWatch::on(&fx.audit))));
     partnerit_web_tools::register_tools(host.registry(), &web.mgr).unwrap();
     let who = ConversationId::native("test-web-kube-a").unwrap();
@@ -276,6 +275,7 @@ async fn run(c: Cluster) {
     assert!(!is_error, "{text}");
     let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({"text": text}));
     assert_eq!((&v["tunnel"]["kind"], &v["tunnel"]["context"], &v["tunnel"]["forward"]), (&json!("kubernetes"), &json!("k3s-demo"), &json!("monitoring/service/grafana:3000")), "{text}");
+    assert_eq!(*asked.lock().unwrap(), [v["tunnel"]["forward"].as_str().unwrap()], "the person was asked where the address leads, once and not for the opens that failed");
     let (text, is_error) = call("tmux_web_snapshot", json!({"session": "ai-grafana"})).await;
     assert!(!is_error && text.contains("Host: grafana.shop.example.test"), "the page saw the name the agent gave: {text}");
 

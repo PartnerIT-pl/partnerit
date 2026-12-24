@@ -472,6 +472,8 @@ pub struct WebManager {
     bastion_tunnels: OnceLock<Arc<dyn crate::tunnel::BastionTunnels>>,
     /// The core's own forwards that are being opened for sessions that are not listed yet (job-r56o).
     openings: Mutex<Vec<Arc<tunnelled::Opening>>>,
+    /// The addresses the person let an agent open through a tunnel that ends elsewhere ([`crate::certs::key`]).
+    confirmed_ends: Mutex<HashSet<String>>,
     /// The sessions whose tunnel failed or ended on its own, for [`tunnelled::LOST_KEPT`] (job-kti1).
     lost: Mutex<Vec<(std::time::Instant, SessionInfo)>>,
 }
@@ -536,12 +538,18 @@ fn dialog_json(s: &Session, d: &partnerit_web::DialogInfo) -> Value {
 /// is a frame of another one, and whether it is sandboxed.
 type Destination = (String, Option<String>, bool);
 
-/// The page for the text of an approval, with the frame's own origin when the element is in a frame of another one.
-fn shown_place(page: &str, (origin, of_page, sandboxed): &Destination) -> String {
-    match (of_page, sandboxed) {
+/// The tab's page for the text of an approval, with the frame's own origin when the element is in a frame of another one, and
+/// the end of the tunnel the input goes to.
+fn shown_place(s: &Session, tab: &str, (origin, of_page, sandboxed): &Destination) -> String {
+    let page = origin_and_path(&s.page(tab).0);
+    let place = match (of_page, sandboxed) {
         (Some(_), true) => format!("{page}, inside a sandboxed frame of {origin}"),
         (Some(_), false) => format!("{page}, inside a frame of {origin}"),
-        (None, _) => page.to_string(),
+        (None, _) => page,
+    };
+    match s.reached_through(origin) {
+        Some(t) => format!("{place} (reached through {})", t.label()),
+        None => place,
     }
 }
 
@@ -629,6 +637,7 @@ impl WebManager {
             iap_tunnels: OnceLock::new(),
             bastion_tunnels: OnceLock::new(),
             openings: Mutex::new(Vec::new()),
+            confirmed_ends: Mutex::default(),
             lost: Mutex::new(Vec::new()),
         })
     }
@@ -1131,6 +1140,9 @@ impl WebManager {
         };
         v["session"] = json!(s.name());
         v["page"] = json!({"url": url, "title": s.web.without_secrets(&title)});
+        if let Some(t) = origin_of(&url).and_then(|o| s.reached_through(&o)) {
+            v["page"]["reached_through"] = json!(t.label());
+        }
         let tabs = s.web.tabs().len();
         if tabs > 1 {
             v["tabs"] = json!(tabs);
@@ -1235,7 +1247,13 @@ impl WebManager {
                     return Err(f);
                 }
                 opening = self.opening(&name, t);
-                Some(self.open_tunnel(&Opener::Agent(who), url, &name, t, opening.as_ref()).await.map_err(|f| self.tunnel_failed(&name, url, purpose, placement, t, f))?)
+                let open = self.open_tunnel(&Opener::Agent(who), url, &name, t, opening.as_ref()).await.map_err(|f| self.tunnel_failed(&name, url, purpose, placement, t, f))?;
+                // Once the tunnel is there, so that nobody is asked about one that cannot be opened. Nothing goes through it yet.
+                if let Err(f) = self.confirm_end(who, url, &origin, &name, purpose, t, opening.as_ref()).await {
+                    open.close("the address was not allowed for this tunnel").await;
+                    return Err(f);
+                }
+                Some(open)
             }
             None => None,
         };
@@ -1285,7 +1303,7 @@ impl WebManager {
             v["tunnel"] = tun.json();
             notes.push(format!(
                 "The page keeps its own name ({origin}); its connections go through {}, every other site's directly from the core. The tunnel closes with the session.",
-                tun.label()
+                tun.end().label()
             ));
         }
         self.after(&s, &mut v, None, None, &notes).await;
@@ -1493,7 +1511,14 @@ impl WebManager {
         record_with(&self.audit, &ctx.audit_context(), name, "web_opened", opened);
         // The application's known certificates, decided ahead (a changed one is asked again).
         match self.known.all() {
-            Ok(known) => known.iter().for_each(|(o, fp)| web.decide_certificate(o, fp, true)),
+            Ok(known) => {
+                for (k, fp) in &known {
+                    let of = crate::certs::origin_of_key(k);
+                    if s.certificate_key(of) == *k {
+                        web.decide_certificate(of, fp, true);
+                    }
+                }
+            }
             Err(e) => eprintln!("[PartnerIT] the known certificates of web pages could not be read, so each is asked about: {e}"),
         }
         if let Some(t) = &s.tunnel {
@@ -1747,6 +1772,7 @@ impl WebManager {
             frame: n.frame_id.clone(),
             cause: n.cause.clone(),
             redirect: n.redirect,
+            tunnel: s.reached_through(&n.origin),
         };
         let (allow, by) = match self.ask(self.responder.origin(q)).await {
             Some(OriginAnswer::Allow) => (true, "user"),
@@ -1772,17 +1798,18 @@ impl WebManager {
             record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_certificate", json!({"origin": c.origin, "error": c.error, "outcome": "refused", "by": "application", "reason": "no_fingerprint"}));
             return;
         };
-        let (known, unread) = match self.known.get(&c.origin) {
-            Ok(k) => (k, ""),
+        let key = s.certificate_key(&c.origin);
+        let (known, unread) = match self.known.get(&key) {
+            Ok(k) => (k, false),
             // Said in the question: it cannot say that the certificate changed.
-            Err(_) => (None, " (the certificates accepted before could not be read, so a changed certificate cannot be told from a new one)"),
+            Err(_) => (None, true),
         };
         if known.as_deref() == Some(fp.as_str()) {
             let _ = s.web.answer_certificate(c.id, true);
             record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_certificate", json!({"origin": c.origin, "fingerprint": fp, "changed": false, "outcome": "accepted", "by": "known_certificates"}));
             return;
         }
-        let q = CertificateQuestion { session: s.name(), purpose: s.purpose.clone(), origin: c.origin.clone(), url: c.url.clone(), error: format!("{}{unread}", c.error), fingerprint: fp.clone(), known: known.clone() };
+        let q = CertificateQuestion { session: s.name(), purpose: s.purpose.clone(), origin: c.origin.clone(), url: c.url.clone(), error: c.error.clone(), fingerprint: fp.clone(), known: known.clone(), unread, tunnel: s.reached_through(&c.origin) };
         let (accept, by) = match self.ask(self.responder.certificate(q)).await {
             Some(CertificateAnswer::Accept) => (true, "user"),
             Some(CertificateAnswer::Refuse) if self.no_operator() => (false, NO_OPERATOR_WINDOW),
@@ -1792,9 +1819,9 @@ impl WebManager {
         let _ = s.web.answer_certificate(c.id, accept);
         let mut remembered = false;
         if accept {
-            remembered = self.known.set(&c.origin, &fp).is_ok();
-            // The certificate it replaces is no longer accepted in the other sessions either.
-            for other in self.all().into_iter().filter(|x| !Arc::ptr_eq(x, s)) {
+            remembered = self.known.set(&key, &fp).is_ok();
+            // The certificate it replaces is no longer accepted in the other sessions either, where the same end answers.
+            for other in self.all().into_iter().filter(|x| !Arc::ptr_eq(x, s) && x.certificate_key(&c.origin) == key) {
                 other.web.withdraw_certificates(&c.origin, &fp);
             }
         }
@@ -1813,7 +1840,7 @@ impl WebManager {
             return;
         }
         let _open = person::QuestionOpen::new(s);
-        let q = AuthQuestion { session: s.name(), purpose: s.purpose.clone(), origin: a.origin.clone(), url: a.url.clone(), realm: a.realm.clone(), scheme: a.scheme.clone(), proxy: a.proxy };
+        let q = AuthQuestion { session: s.name(), purpose: s.purpose.clone(), origin: a.origin.clone(), url: a.url.clone(), realm: a.realm.clone(), scheme: a.scheme.clone(), proxy: a.proxy, tunnel: if a.proxy { None } else { s.reached_through(&a.origin) } };
         let outcome = match self.ask(self.responder.auth(q)).await {
             Some(AuthAnswer::Provide { username, password }) => {
                 s.ctx.note_send();
@@ -1846,7 +1873,8 @@ impl WebManager {
         };
         let to = field.map(|x| Self::destination(s, &f.tab, &x)).unwrap_or_else(|| (s.origin_of_tab(&f.tab), None, false));
         let (origin, page_origin, sandboxed) = to.clone();
-        let q = FileQuestion { session: s.name(), origin, page_origin, sandboxed, multiple: f.multiple };
+        let tunnel = s.reached_through(&origin);
+        let q = FileQuestion { session: s.name(), origin, page_origin, sandboxed, multiple: f.multiple, tunnel };
         let (files, outcome) = match self.ask(self.responder.file_chooser(q)).await {
             Some(FileAnswer::Files(v)) if !v.is_empty() => (v, "allowed"),
             Some(_) => (Vec::new(), "refused"),
@@ -1940,7 +1968,7 @@ impl WebManager {
         let field = s.web.field_state(&el.reference).await;
         let to = field.as_ref().ok().map(|f| Self::destination(s, &el.tab, f));
         let asked = field.is_ok();
-        let question = |(origin, page_origin, sandboxed)| SecretQuestion { session: s.name(), purpose: s.purpose.clone(), origin, page_origin, sandboxed, kind, role: el.role.clone(), name: el.name.clone(), reference: el.reference.clone() };
+        let question = |(origin, page_origin, sandboxed): Destination| SecretQuestion { session: s.name(), purpose: s.purpose.clone(), tunnel: s.reached_through(&origin), origin, page_origin, sandboxed, kind, role: el.role.clone(), name: el.name.clone(), reference: el.reference.clone() };
         let outcome = match field {
             // The field is gone already: nothing to ask for.
             Err(_) => "failed",
@@ -2405,7 +2433,7 @@ impl WebManager {
                 return Err(Self::changed(&s, &format!("the element {reference} was {} and is now {}", describe_el(&el), describe_el(now))));
             }
             let to = self.place(&s, &el).await?;
-            let page = shown_place(&origin_and_path(&s.page(&el.tab).0), &to);
+            let page = shown_place(&s, &el.tab, &to);
             let risky = guard::decide_activation(&act).map(|(_, e)| e.clone());
             let about = risky.unwrap_or_else(|| act.also.first().unwrap_or(&el).clone());
             let call = GateCall {
@@ -2455,7 +2483,7 @@ impl WebManager {
                 return Err(self.secret_field(&s, who, &el, "type").await);
             }
             let to = self.place(&s, &el).await?;
-            let page = shown_place(&origin_and_path(&s.page(&el.tab).0), &to);
+            let page = shown_place(&s, &el.tab, &to);
             let n = text.chars().count();
             let input = s.typing(&el, text, clear);
             let block = self.judge_line(&s, &el, &input).await.block;
@@ -2530,7 +2558,7 @@ impl WebManager {
                 return Err(Fail::new(code::USAGE, "no_such_option", format!("The list has no such option, so nothing was selected. The options are: {}. Call again with one of them.", serde_json::to_string(&labels).unwrap_or_default())).with("session", json!(s.name())));
             };
             let to = self.place(&s, &el).await?;
-            let page = shown_place(&origin_and_path(&s.page(&el.tab).0), &to);
+            let page = shown_place(&s, &el.tab, &to);
             let label = s.web.without_secrets(&opt.label);
             let call = GateCall {
                 tool: "select",
@@ -2597,7 +2625,7 @@ impl WebManager {
                 Some(el) => self.place(&s, el).await?,
                 None => (s.origin_of_tab(&tab), None, false),
             };
-            let page = shown_place(&origin_and_path(&s.page(&tab).0), &to);
+            let page = shown_place(&s, &tab, &to);
             let name_of_key = guard::key_name(&kp);
             // A control character is shown as the key it is.
             let key = if key.chars().any(char::is_control) { name_of_key.as_str() } else { key };
@@ -2698,7 +2726,7 @@ impl WebManager {
             let of_page = s.origin_of_tab(&tab);
             let origin = origin_of(&d.url).unwrap_or_else(|| of_page.clone());
             let to: Destination = (origin.clone(), (origin != of_page).then_some(of_page), false);
-            let page = shown_place(&origin_and_path(&s.page(&tab).0), &to);
+            let page = shown_place(&s, &tab, &to);
             let text = if d.kind == "prompt" && accept { text } else { None };
             let mut block = None;
             if accept {
@@ -3040,6 +3068,8 @@ impl WebManager {
     /// Ends every session (logout, window close): browsers closed, profiles removed, `web_ended` with `reason`.
     /// Returns how many were open.
     pub async fn end_all(&self, reason: &str) -> usize {
+        // First the opens that still wait for their tunnel: one that lists its session after this ends it itself.
+        self.openings.lock().unwrap_or_else(|p| p.into_inner()).iter().for_each(|o| o.cancel());
         let all = self.all();
         for s in &all {
             self.end_session(s, reason).await;

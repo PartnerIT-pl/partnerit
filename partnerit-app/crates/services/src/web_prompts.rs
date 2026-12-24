@@ -42,7 +42,7 @@
 //!   (the name or address the page asked for), `port`; `origin` is the tab's current site;
 //! - `certificate`: `url`, `error` (the browser's error name such as `ERR_CERT_AUTHORITY_INVALID`), `fingerprint`
 //!   (SHA-256 the server presented, `AA:BB:..`), `known_fingerprint` (the one accepted before for this origin: the
-//!   certificate changed);
+//!   certificate changed), `known_unread` (what was accepted before could not be read);
 //! - `secret`: `secret_kind` (`password` or `one-time-code`), `field_role`, `field_name` (the field's accessible role
 //!   and name; the page's own text), `reference`;
 //! - `auth`: `url`, `realm`, `scheme` (`basic`, `digest`, `ntlm`, `negotiate`), `proxy` (the challenge came from a
@@ -72,7 +72,7 @@
 use partnerit_web::SecretKind;
 use partnerit_web_tools::{
     Answer, AuthAnswer, AuthQuestion, CertificateAnswer, CertificateQuestion, DownloadAnswer, DownloadQuestion, FileAnswer, FileQuestion, HostQuestion, OriginAnswer,
-    OriginQuestion, Secret, SecretAnswer, SecretQuestion, UserAnswer, UserRequest, WebResponder,
+    OriginQuestion, ReachedThrough, Secret, SecretAnswer, SecretQuestion, UserAnswer, UserRequest, WebResponder,
 };
 use std::path::PathBuf;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -119,6 +119,12 @@ pub struct WebQuestionView {
     pub fingerprint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub known_fingerprint: Option<String>,
+    /// `certificate`: the certificates accepted before could not be read, so a changed one cannot be told from a new one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub known_unread: Option<bool>,
+    /// `origin`, `certificate`, `secret`, `auth`, `file_chooser`: the tunnel `origin` is reached through, and where it ends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tunnel: Option<TunnelEndView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret_kind: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -156,6 +162,20 @@ pub struct WebQuestionView {
     /// the call's own wait); the window counts down from its receipt.
     #[serde(rename = "answerWithinMs")]
     pub answer_within_ms: Option<u64>,
+}
+
+/// The tunnel a site is reached through, in the shape of a session row's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TunnelEndView {
+    pub kind: &'static str,
+    pub through: String,
+    pub remote: String,
+}
+
+impl From<ReachedThrough> for TunnelEndView {
+    fn from(t: ReachedThrough) -> TunnelEndView {
+        TunnelEndView { kind: t.kind, through: t.through, remote: t.remote }
+    }
 }
 
 /// The whole queue, as the page gets it.
@@ -512,6 +532,7 @@ impl WebResponder for WindowWebPrompts {
             top_level: Some(q.top_level),
             redirect: Some(q.redirect),
             frame: Some(q.frame),
+            tunnel: q.tunnel.map(Into::into),
             ..WebQuestionView::default()
         };
         self.ask(view, Reply::Origin, OriginAnswer::Refuse)
@@ -527,6 +548,8 @@ impl WebResponder for WindowWebPrompts {
             error: Some(q.error),
             fingerprint: Some(q.fingerprint),
             known_fingerprint: q.known,
+            known_unread: q.unread.then_some(true),
+            tunnel: q.tunnel.map(Into::into),
             ..WebQuestionView::default()
         };
         self.ask(view, Reply::Certificate, CertificateAnswer::Refuse)
@@ -547,6 +570,7 @@ impl WebResponder for WindowWebPrompts {
             field_role: Some(q.role),
             field_name: Some(q.name),
             reference: Some(q.reference),
+            tunnel: q.tunnel.map(Into::into),
             ..WebQuestionView::default()
         };
         self.ask(view, Reply::Secret, SecretAnswer::Cancel)
@@ -562,6 +586,7 @@ impl WebResponder for WindowWebPrompts {
             realm: Some(q.realm),
             scheme: Some(q.scheme),
             proxy: Some(q.proxy),
+            tunnel: q.tunnel.map(Into::into),
             ..WebQuestionView::default()
         };
         self.ask(view, Reply::Auth, AuthAnswer::Cancel)
@@ -588,6 +613,7 @@ impl WebResponder for WindowWebPrompts {
             page_origin: q.page_origin,
             sandboxed: q.sandboxed.then_some(true),
             multiple: Some(q.multiple),
+            tunnel: q.tunnel.map(Into::into),
             ..WebQuestionView::default()
         };
         self.ask(view, Reply::Files, FileAnswer::Refuse)
@@ -604,6 +630,34 @@ impl WebResponder for WindowWebPrompts {
         };
         self.ask(view, Reply::Download, DownloadAnswer::Refuse)
     }
+}
+
+/// A web layer for a test whose window allows an address that does not say where its tunnel ends, refuses every other
+/// question, and keeps the ends it was asked about.
+#[cfg(test)]
+pub(crate) fn allowing_tunnel_ends(audit: Arc<partnerit_audit::Writer>, settings: partnerit_web_tools::WebSettings) -> (Arc<crate::web::WebLayer>, Arc<Mutex<Vec<String>>>) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<WebPromptsView>();
+    let layer = Arc::new(crate::web::WebLayer::new(audit, settings, move |v| drop(tx.send(v))).unwrap());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (window, ends) = (Arc::downgrade(&layer), asked.clone());
+    tokio::spawn(async move {
+        let mut answered = Vec::new();
+        while let Some(v) = rx.recv().await {
+            for q in v.questions {
+                let Some(layer) = window.upgrade().filter(|_| !answered.contains(&q.id)) else { continue };
+                answered.push(q.id);
+                let choice = match q.tunnel.filter(|_| q.kind == "origin") {
+                    Some(t) => {
+                        ends.lock().unwrap().push(t.remote);
+                        WebChoice::Allow
+                    }
+                    None => WebChoice::Refuse,
+                };
+                let _ = layer.prompts.answer(q.id, choice, None, None);
+            }
+        }
+    });
+    (layer, asked)
 }
 
 #[cfg(test)]
@@ -632,7 +686,12 @@ mod tests {
             frame: "F1".into(),
             cause: Some("anchorClick".into()),
             redirect: false,
+            tunnel: None,
         }
+    }
+
+    fn tunnel() -> Option<ReachedThrough> {
+        Some(ReachedThrough { kind: "ssh", through: "tester@bastion.example.test:22".into(), remote: "localhost:8443".into() })
     }
 
     fn secret() -> SecretQuestion {
@@ -646,6 +705,7 @@ mod tests {
             role: "textbox".into(),
             name: "Password".into(),
             reference: "e7".into(),
+            tunnel: tunnel(),
         }
     }
 
@@ -658,6 +718,7 @@ mod tests {
             realm: "partnerit-test".into(),
             scheme: "basic".into(),
             proxy: false,
+            tunnel: None,
         }
     }
 
@@ -688,7 +749,7 @@ mod tests {
         let _b = p.secret(SecretQuestion { origin: "https://login.example.test".into(), page_origin: Some("https://panel.example.test".into()), sandboxed: true, ..secret() });
         let v = serde_json::to_value(p.view()).unwrap();
         assert!(v["questions"][0].get("page_origin").is_none() && v["questions"][0].get("sandboxed").is_none(), "{v}");
-        let _c = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://login.example.test".into(), page_origin: Some("https://panel.example.test".into()), sandboxed: true, multiple: false });
+        let _c = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://login.example.test".into(), page_origin: Some("https://panel.example.test".into()), sandboxed: true, multiple: false, tunnel: None });
         let v2 = serde_json::to_value(p.view()).unwrap();
         assert_eq!((v2["questions"][2]["page_origin"].as_str(), v2["questions"][2]["sandboxed"].as_bool()), (Some("https://panel.example.test"), Some(true)));
         let q = &v["questions"][1];
@@ -727,15 +788,19 @@ mod tests {
             error: "ERR_CERT_AUTHORITY_INVALID".into(),
             fingerprint: "AA:BB".into(),
             known: Some("CC:DD".into()),
+            unread: false,
+            tunnel: tunnel(),
         });
         let q = p.view().questions[0].clone();
         assert_eq!((q.kind, q.fingerprint.as_deref(), q.known_fingerprint.as_deref(), q.error.as_deref()), ("certificate", Some("AA:BB"), Some("CC:DD"), Some("ERR_CERT_AUTHORITY_INVALID")));
+        assert_eq!((q.known_unread, q.tunnel), (None, tunnel().map(Into::into)));
         p.answer(q.id, WebChoice::Reject, None, None).unwrap();
         assert_eq!(c.await, CertificateAnswer::Refuse);
 
         let s = p.secret(secret());
         let q = p.view().questions[0].clone();
         assert_eq!((q.kind, q.secret_kind, q.field_name.as_deref(), q.reference.as_deref()), ("secret", Some("password"), Some("Password"), Some("e7")));
+        assert_eq!(serde_json::to_value(&q).unwrap()["tunnel"], serde_json::json!({"kind": "ssh", "through": "tester@bastion.example.test:22", "remote": "localhost:8443"}));
         assert_eq!(p.answer(q.id, WebChoice::Text, None, None).unwrap_err(), AnswerError::WrongKind, "text needs a value");
         assert_eq!(p.answer(q.id, WebChoice::Text, typed("x"), Some("admin".into())).unwrap_err(), AnswerError::WrongKind, "a secret has no account");
         p.answer(q.id, WebChoice::Text, typed("fake-web-password-0001"), None).unwrap();
@@ -800,7 +865,7 @@ mod tests {
     #[tokio::test]
     async fn a_file_chooser_and_a_download_are_questions_with_their_own_answers() {
         let (p, _) = prompts();
-        let f = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://panel.example.test".into(), page_origin: None, sandboxed: false, multiple: true });
+        let f = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://panel.example.test".into(), page_origin: None, sandboxed: false, multiple: true, tunnel: None });
         let q = p.view().questions[0].clone();
         assert_eq!((q.kind, q.session.as_str(), q.multiple), ("file_chooser", "ai-web-panel", Some(true)));
         assert_eq!(p.file_question(q.id), Some(("ai-web-panel".to_string(), true)));
@@ -810,7 +875,7 @@ mod tests {
         assert_eq!(f.await, FileAnswer::Files(vec![PathBuf::from("/run/uploads/u1/report.txt")]));
         assert_eq!(p.file_question(q.id), None, "answered once");
 
-        let f = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://panel.example.test".into(), page_origin: None, sandboxed: false, multiple: false });
+        let f = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://panel.example.test".into(), page_origin: None, sandboxed: false, multiple: false, tunnel: None });
         let id = p.view().questions[0].id;
         p.answer(id, WebChoice::Refuse, None, None).unwrap();
         assert_eq!(f.await, FileAnswer::Refuse);
@@ -874,6 +939,8 @@ mod tests {
             error: "ERR_CERT_AUTHORITY_INVALID".into(),
             fingerprint: "AA:BB".into(),
             known: None,
+            unread: true,
+            tunnel: None,
         };
 
         let o = p.origin(origin());

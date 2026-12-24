@@ -265,7 +265,6 @@ import type { AgentCli, AgentEnded, AgentView, AppState, AuditFilter, CoreRow, E
 import { services } from '../services'
 import { setShownCore, shownCore } from '../api'
 import { itemKey } from '../cores'
-import { CERTIFICATES_UNREAD } from '../core-sentences'
 import { forceFallback, forceMissing, type Feature } from '../features'
 import { setupI18n } from '../i18n'
 import { trackInputModality } from '../input-modality'
@@ -449,7 +448,9 @@ let webPrompts: WebQuestion[] =
 if (userControl)
   sessions = sessions.map((s) => (s.kind === shownDesktop.kind && s.name === shownDesktop.name ? { ...s, state: 'PAUSED', paused: { by: F.ACCOUNT, since_ms: Date.now() - 45_000 } } : s))
 // unread=1 with a certificate's question: the core could not read the certificates accepted before.
-if (q.get('unread') === '1') webPrompts = webPrompts.map((x) => ({ ...x, error: `${x.error}${CERTIFICATES_UNREAD}` }))
+if (q.get('unread') === '1') webPrompts = webPrompts.map((x) => ({ ...x, known_unread: true }))
+// tunnel=1: the site of the question is reached through a tunnel that ends elsewhere than its address says.
+if (q.get('tunnel') === '1') webPrompts = webPrompts.map((x) => ({ ...x, tunnel: { kind: 'ssh', through: 'ops@bastion.example.test:22', remote: 'localhost:8443' } }))
 let rdpPrompts: RdpQuestion[] = dialog?.startsWith('rdp-') && F.rdpQuestions[dialog.slice(4)] ? [F.rdpQuestions[dialog.slice(4)]] : []
 let linkPrompts: SshLinkQuestion[] = dialog?.startsWith('link-') && F.linkQuestions[dialog.slice(5)] ? [F.linkQuestions[dialog.slice(5)]] : []
 let vncPrompts: VncQuestion[] =dialog?.startsWith('vnc-') && F.vncQuestions[dialog.slice(4)] ? [F.vncQuestions[dialog.slice(4)]] : []

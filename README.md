@@ -1072,7 +1072,12 @@ panel's real address, so its certificate is checked (and asked about) for that n
 as they do on the panel's own network; only that host and port go through the tunnel, every other site the page uses is
 reached from the core directly, but a private or local address only when that site is itself approved in the session.
 With `to` the SSH host connects to another name or port (for example its own
-`localhost:8443`). The tunnel shows under its session in the Sessions panel data, ends with the session, and ends the
+`localhost:8443`). When an agent asks for a tunnel, of this kind or one of those below, that ends elsewhere than the address
+says, you are asked before the page opens: the question names the tunnel and its end, and your yes counts for that address
+and that end until the core stops. A tunnel to the address's own host and port, and one to a service, an instance or a
+virtual machine by its internal name in the cluster or the cloud, needs no question. The questions for a password, a login
+or a file, the approvals and the agents' results name the end as well, and a certificate you accept behind a tunnel counts
+only for the same end. The tunnel shows under its session in the Sessions panel data, ends with the session, and ends the
 session when it drops; the audit log has its opening and closing (`ssh_forward_opened`, `ssh_forward_closed`) and the
 session's `web_opened` names it. The knowledge base records the way in with `via`. A panel you open yourself from a
 host's web access entry that has `via` goes through the tunnel the same way. The Connect dialogs offer it under “How the panel is reached”, and the session's card, its row and its tab show the tunnel; the local-browser mode routes the tunnelled connection the same way. The core's SSH layer, and so `via`, does not run on a Windows core: it refuses `via` there.

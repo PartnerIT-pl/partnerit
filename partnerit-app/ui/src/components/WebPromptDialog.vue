@@ -49,7 +49,7 @@ import { api, asApiError, type ApiError, type WebChoice, type WebQuestion } from
 import { pickFiles } from '../dialogs'
 import { cancelTransfer, doneShare, newTransfer, putFile, transferOf } from '../files'
 import { declined } from '../connect-attempt'
-import { certificateError } from '../core-sentences'
+import { tunnelLine } from '../web-ways'
 import { services } from '../services'
 import { SETTLE_MS } from '../question-rules'
 import { justShown, shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
@@ -83,8 +83,20 @@ const changed = computed(() => current.value?.kind === 'certificate' && Boolean(
 /** The browser's own certificate was another than the one checked for the site (`CERT_DIFFERS_FROM_CHECK` of
  *  crates/web/src/session.rs): the tab was emptied and the site is blocked in the session until the person trusts it.
  *  Said plainly, as a changed certificate is, with Refuse as the primary button. */
-/** The certificate's error by its name, and whether the core could not read what was accepted before (core-sentences.ts). */
-const certificate = computed(() => certificateError(current.value?.kind === 'certificate' ? current.value.error : null))
+/** The certificate's error by its name, and whether the core could not read what was accepted before. */
+const certificate = computed(() => {
+  const q = current.value?.kind === 'certificate' ? current.value : null
+  return { name: q?.error ?? '', unread: Boolean(q?.known_unread) }
+})
+/** The tunnel the site is reached through, in one line: it says which machine answers under the site's name. */
+const tunnel = computed(() => (current.value?.tunnel ? tunnelLine(t, current.value.tunnel) : null))
+/** Said as a warning where the answer goes to that machine; the other questions with a tunnel have it among the facts. */
+const tunnelWarning = computed(() => {
+  const q = current.value
+  if (!q || !tunnel.value) return null
+  if (q.kind === 'origin') return t('web.prompt.tunnel.origin', { tunnel: tunnel.value })
+  return q.kind === 'secret' || q.kind === 'auth' || q.kind === 'file_chooser' ? t('web.prompt.tunnel.value', { tunnel: tunnel.value }) : null
+})
 const differs = computed(() => current.value?.kind === 'certificate' && !changed.value && certificate.value.name === 'ERR_CERT_DIFFERS_FROM_CHECK')
 /** A certificate question whose safe answer is the only one: a changed certificate, or one that differs from the check. */
 const alarming = computed(() => changed.value || differs.value)
@@ -374,7 +386,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
     :key="currentKey!"
     :question="turnKey('web', current)"
     labelledby="web-prompt-title"
-    :describedby="`${changed ? 'web-prompt-changed' : differs ? 'web-prompt-differs' : isolated ? 'web-prompt-text web-prompt-isolated' : 'web-prompt-text'}${certificate.unread ? ' web-prompt-unread' : ''}`"
+    :describedby="`${changed ? 'web-prompt-changed' : differs ? 'web-prompt-differs' : isolated ? 'web-prompt-text web-prompt-isolated' : 'web-prompt-text'}${certificate.unread ? ' web-prompt-unread' : ''}${tunnelWarning ? ' web-prompt-tunnel' : ''}`"
     @cancel="dismiss()"
     @dismissed="dismiss()"
   >
@@ -481,6 +493,10 @@ async function doInPage(q: WebQuestion): Promise<void> {
       <p v-if="current.kind === 'secret' || current.kind === 'auth'" class="message" data-tone="info" data-testid="web-prompt-destination">
         <Icon name="lock" /><span>{{ current.kind === 'auth' ? t('web.prompt.auth.destination', { origin: current.origin }) : t(`web.prompt.secret.destination${place === 'isolatedPage' ? '' : placeKey}`, sites(current)) }}</span>
       </p>
+      <!-- The address does not say which machine answers behind a tunnel, so the machine is named. -->
+      <p v-if="tunnelWarning" id="web-prompt-tunnel" class="message" data-tone="warning" data-testid="web-prompt-tunnel">
+        <Icon name="alert" /><span><PlainText :text="tunnelWarning" /></span>
+      </p>
       <p v-if="current.kind === 'auth' && plainBasic(current)" class="message" data-tone="warning" data-testid="web-prompt-plain">
         <Icon name="alert" /><span>{{ t('web.prompt.auth.plain') }}</span>
       </p>
@@ -530,6 +546,10 @@ async function doInPage(q: WebQuestion): Promise<void> {
           <template v-if="current.url && current.kind !== 'certificate'">
             <dt>{{ t('web.prompt.label.address') }}</dt>
             <dd class="web-prompt-url" data-testid="web-prompt-url"><PlainText :text="current.url" /></dd>
+          </template>
+          <template v-if="tunnel">
+            <dt>{{ t('web.tunnel.title') }}</dt>
+            <dd data-testid="web-prompt-through"><PlainText :text="tunnel" /></dd>
           </template>
           <template v-if="current.kind === 'certificate' && certificate.name">
             <dt>{{ t('web.prompt.label.error') }}</dt>

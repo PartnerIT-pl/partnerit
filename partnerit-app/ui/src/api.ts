@@ -1172,6 +1172,10 @@ export interface WebQuestion {
   fingerprint?: string
   /** `certificate`: the fingerprint accepted before for this origin; set when the certificate changed. */
   known_fingerprint?: string
+  /** `certificate`: the core could not read the certificates accepted before, so it cannot tell whether this one changed. */
+  known_unread?: boolean
+  /** `origin`, `certificate`, `secret`, `auth`, `file_chooser`: the tunnel `origin` is reached through, and where it ends. */
+  tunnel?: import('./web-ways').RowTunnel
   /** `secret`, `file_chooser`: the field is in a frame of `origin` inside a page of this origin. */
   page_origin?: string
   /** `secret`, `file_chooser`: that frame, or without `page_origin` the page itself, is sandboxed; `origin` only says where its document was loaded from (`about:srcdoc`: nowhere). */

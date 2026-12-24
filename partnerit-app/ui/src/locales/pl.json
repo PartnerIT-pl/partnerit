@@ -2641,6 +2641,10 @@
         "differsHelp": "Zaufaj mu tylko wtedy, gdy wiesz, dlaczego serwer pokazuje przeglądarce inny certyfikat, na przykład gdy stoi za modułem równoważenia obciążenia z kilkoma certyfikatami. W przeciwnym razie zamiast serwera może odpowiadać inna maszyna.",
         "unread": "PartnerIT nie mógł odczytać wcześniej zaakceptowanych certyfikatów, więc nie wie, czy ten się nie zmienił. Zanim mu zaufasz, porównaj odcisk."
       },
+      "tunnel": {
+        "origin": "Ten adres jest osiągany przez tunel, a sam adres nie mówi, dokąd tunel prowadzi. {tunnel}. Zezwól tylko wtedy, gdy panel znany Ci pod tym adresem działa właśnie tam.",
+        "value": "To, co podasz, trafi do komputera na końcu tunelu. {tunnel}."
+      },
       "secret": {
         "text": "Agent chce wypełnić pole hasła „{field}” na {origin}. Agenci nigdy nie wpisują haseł: robisz to Ty.",
         "textCode": "Agent chce wypełnić pole kodu jednorazowego „{field}” na {origin}. Agenci nigdy nie wpisują kodów: robisz to Ty.",
