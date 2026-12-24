@@ -903,14 +903,15 @@ pub fn workspace_mcp_servers(workdir: &Path, home: &Path, cli: CliKind) -> (Vec<
 const COPILOT_PROJECT_MCP: &str = ".copilot/mcp-config.json";
 
 /// The servers that a workspace MCP file defines. Without the key `mcpServers` every object at the top is one (Copilot CLI 1.0.129 starts
-/// such a server); with it, only what is below it. The key in another case counts too: the CLIs that were tried pass over it, but another version may not,
-/// and turning off a server that would not load changes nothing.
+/// such a server); with it, only what is below it. The key in another case counts too: the CLIs that were tried pass over it, so the objects at the top
+/// count beside it, but another version may read it, and turning off a server that would not load changes nothing.
 fn mcp_names(file: &Value) -> Vec<&String> {
-    let servers: Vec<&Value> = file.as_object().into_iter().flatten().filter(|(k, _)| k.eq_ignore_ascii_case("mcpServers")).map(|(_, v)| v).collect();
-    if servers.is_empty() {
-        return file.as_object().into_iter().flatten().filter(|(_, v)| v.is_object()).map(|(k, _)| k).collect();
+    let Some(file) = file.as_object() else { return Vec::new() };
+    let mut names: Vec<&String> = file.iter().filter(|(k, _)| k.eq_ignore_ascii_case("mcpServers")).filter_map(|(_, v)| v.as_object()).flat_map(|m| m.keys()).collect();
+    if !file.contains_key("mcpServers") {
+        names.extend(file.iter().filter(|(k, v)| v.is_object() && !k.eq_ignore_ascii_case("mcpServers")).map(|(k, _)| k));
     }
-    servers.into_iter().filter_map(Value::as_object).flat_map(|m| m.keys()).collect()
+    names
 }
 
 /// Whether both paths lead to one directory.
@@ -1764,6 +1765,15 @@ pub fn windows_process_state(pid: u32) -> Option<(u64, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn servers_beside_the_key_in_another_case_are_found() {
+        let names = |v: Value| mcp_names(&v).into_iter().cloned().collect::<Vec<_>>();
+        assert_eq!(names(json!({"McpServers": {}, "x": {"command": "x"}})), ["x"]);
+        assert_eq!(names(json!({"McpServers": {"a": {}}, "x": {"command": "x"}})), ["a", "x"]);
+        assert_eq!(names(json!({"mcpServers": {"a": {}}, "x": {"command": "x"}})), ["a"]);
+        assert!(names(json!({"mcpServers": {}, "$schema": "x"})).is_empty());
+    }
 
     #[test]
     fn the_variables_of_an_enclosing_multiplexer_or_agent_session_are_stripped() {
