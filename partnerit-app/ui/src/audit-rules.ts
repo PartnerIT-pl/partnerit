@@ -71,8 +71,9 @@ export function outcomeOf(r: Derivable): 'ok' | 'failed' | 'refused' | 'held' | 
       // One call writes two records: `started`, which has no outcome yet, and then how it ended. Everything that is
       // not `ok` means the account was not switched (no password question, no answer in time, cancelled, wrong
       // password, no login shell), as a cancelled or timed-out question does for `ssh_connect_failed`.
+      // `user_took_over`: the password was typed, and nobody looked what came of it.
       const o = str(d.outcome)
-      if (!o || o === 'started') return null
+      if (!o || o === 'started' || o === 'user_took_over') return null
       return o === 'ok' ? 'ok' : 'failed'
     }
     case 'ssh_command_blocked':

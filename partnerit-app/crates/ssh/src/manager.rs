@@ -356,6 +356,11 @@ impl SshSession {
         self.ctx.name()
     }
 
+    /// Host and port, the same for every session on the server.
+    pub(crate) fn server(&self) -> String {
+        format!("{}:{}", self.target.host, self.target.port)
+    }
+
     /// Whether the person has typed into the terminal since they paused the agents.
     fn typed_in_pause(&self) -> bool {
         self.paused().is_some() && self.person_inputs.load(Ordering::SeqCst) != self.inputs_at_pause.load(Ordering::SeqCst)
@@ -1411,6 +1416,7 @@ impl SshManager {
             sink: self.incidents.clone(),
             page: page_lines(&s),
             jobs: self.job_outputs.clone(),
+            server: s.server(),
         });
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).push(s.clone());
         self.ended.lock().unwrap_or_else(|p| p.into_inner()).remove(&name);
@@ -2433,7 +2439,7 @@ impl SshManager {
         self.approval_gate(&s, who, SendKind::Start, Proposed::Command(command), approval, sh, watch).await?;
         // Before the job runs: a start that ends with an error may have started it, and its log is then read by its id.
         let job = partnerit_term_proto::new_job_id();
-        self.job_outputs.add(&job, command);
+        self.job_outputs.add(&job, &s.server(), command);
         let r = s.term.job_start_as(who, &job, command, false).await;
         s.ctx.set_permit(None);
         drop(op);
@@ -2950,6 +2956,19 @@ impl SshManager {
         s.ctx.set_internal(false);
         let o = match r {
             Ok(o) => o,
+            // The person paused while the question was open and typed the password after that, as they may (see `_hold`): su
+            // ran. `user_took_over` would tell the agent that nothing was sent.
+            Err(TermError::TurnOver) => {
+                su_record("user_took_over");
+                return Err(Fail::new(
+                    code::NOT_OWNER,
+                    "su_not_checked",
+                    format!(
+                        "The person typed the password of {account}, and su returned to a shell prompt; then the session was not yours any more (the person paused it or took it over), so the account of the shell was not checked. Expect the shell to be {account}'s. Do not repeat su: when the person has handed the session back, read the account with tmux_ssh_run and `id`."
+                    ),
+                )
+                .with("session", json!(s.name())));
+            }
             Err(e) => return Err(self.term_fail(&s, e).await),
         };
         s.note_identity(&o.identity);

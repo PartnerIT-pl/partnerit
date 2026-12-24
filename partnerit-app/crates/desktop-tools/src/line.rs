@@ -7,9 +7,13 @@
 //! - key names that type a character are text, Return ends the line;
 //! - the pieces typed since the last Return are kept, and new input is judged alone and after every tail of them: where the
 //!   focus was for the earlier pieces is not known, so a click does not make them go away;
-//! - Backspace, Delete and the keys that move in a line are applied, and the line is judged without them too, because the
-//!   window may take them for something else;
-//! - what the person approved is not asked about again when only Return follows.
+//! - Backspace, Delete and the keys that move in a line are applied, also the control keys of a shell's line editor
+//!   (`ctrl+a`, `ctrl+w`, ...), and the line is judged without them too, because the window may take them for something else;
+//! - after a selection or a move or deletion by words the text is not known any more: when it changes after that, the Return
+//!   that ends the line waits for the person ([`LINE_UNKNOWN`]);
+//! - what the person approved is not asked about again when only Return follows, and a click after it ends that line: the text
+//!   was approved to be there, and what comes next goes where the click went. A click into the same field and more text there
+//!   are therefore judged without it.
 //!
 //! Not seen: what a paste, a completion or the history of a shell puts on the line. The guard is against mistakes.
 
@@ -22,6 +26,9 @@ use partnerit_secrets::CommandShell;
 const MAX_PIECES: usize = 32;
 /// Strokes kept of one line; the oldest pieces go first.
 const MAX_STROKES: usize = 4096;
+
+/// The risk of a line that ends after an editing key whose effect on it is not known.
+pub const LINE_UNKNOWN: &str = "line-not-known";
 
 /// One key as the window gets it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +83,7 @@ impl Strokes {
 
     /// The text of the call on its own.
     pub fn text(&self) -> String {
-        read(self.iter(), true)
+        read(self.iter(), Editing::Line)
     }
 }
 
@@ -100,12 +107,83 @@ fn stroke(k: &KeyCombo) -> Stroke {
         KeyName::Enter if !k.modifiers.contains(&Mod::Alt) && !k.modifiers.contains(&Mod::Win) => Stroke::Enter,
         KeyName::Char('m' | 'j') if k.modifiers == [Mod::Ctrl] => Stroke::Enter,
         KeyName::Char('h') if k.modifiers == [Mod::Ctrl] => Stroke::Key(KeyCombo { modifiers: Vec::new(), key: KeyName::Backspace }),
+        KeyName::Backspace | KeyName::Delete if shift => Stroke::Key(KeyCombo { modifiers: Vec::new(), key: k.key }),
         _ => Stroke::Key(k.clone()),
     }
 }
 
-/// The text the strokes write, lines ended by `\n`. `edited`: with the editing keys applied.
-fn read<'a>(strokes: impl Iterator<Item = &'a Stroke>, edited: bool) -> String {
+/// Which keys a window takes for the editing of a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Editing {
+    /// The keys without a modifier and the control keys of a shell's line editor.
+    Line,
+    /// The keys without a modifier.
+    Plain,
+    None,
+}
+
+/// The key without a modifier that does the same in a shell's line editor.
+fn line_editor(k: &KeyCombo) -> Option<KeyName> {
+    match k.key {
+        KeyName::Char(c) if k.modifiers == [Mod::Ctrl] => Some(match c {
+            'a' => KeyName::Home,
+            'e' => KeyName::End,
+            'b' => KeyName::Left,
+            'f' => KeyName::Right,
+            'd' => KeyName::Delete,
+            _ => return None,
+        }),
+        _ => None,
+    }
+}
+
+/// Whether `k` selects text, or moves or deletes by words: what is a word differs between windows. Not the keys with Alt and a
+/// letter, which open a menu in most windows.
+fn effect_unknown(k: &KeyCombo) -> bool {
+    use KeyName::*;
+    let has = |m| k.modifiers.contains(&m);
+    match k.key {
+        Left | Right | Up | Down | Home | End | PageUp | PageDown if has(Mod::Shift) => true,
+        Left | Right => has(Mod::Ctrl),
+        Backspace | Delete => has(Mod::Ctrl) != has(Mod::Alt),
+        _ => false,
+    }
+}
+
+/// Whether a line of the strokes ends after its text was changed in a way that is not known.
+fn ends_unknown<'a>(strokes: impl Iterator<Item = &'a Stroke>) -> bool {
+    let (mut text, mut unknown, mut changed) = (false, false, false);
+    for s in strokes {
+        match s {
+            Stroke::Text(_) => {
+                text = true;
+                changed |= unknown;
+            }
+            Stroke::Enter if changed => return true,
+            Stroke::Enter => (text, unknown) = (false, false),
+            Stroke::Key(k) => {
+                let deletes = matches!(k.key, KeyName::Backspace | KeyName::Delete);
+                unknown |= text && effect_unknown(k);
+                changed |= unknown && deletes;
+            }
+        }
+    }
+    false
+}
+
+/// The strokes for a person when the text alone does not say what is on the line: editing keys by name.
+fn with_keys<'a>(strokes: impl Iterator<Item = &'a Stroke>) -> String {
+    strokes
+        .map(|s| match s {
+            Stroke::Text(c) => c.to_string(),
+            Stroke::Enter => "\n".into(),
+            Stroke::Key(k) => format!(" <{}> ", k.name()),
+        })
+        .collect()
+}
+
+/// The text the strokes write, lines ended by `\n`, with the keys of `editing` applied.
+fn read<'a>(strokes: impl Iterator<Item = &'a Stroke>, editing: Editing) -> String {
     let mut done = String::new();
     let mut line: Vec<char> = Vec::new();
     let mut at = 0;
@@ -120,7 +198,25 @@ fn read<'a>(strokes: impl Iterator<Item = &'a Stroke>, edited: bool) -> String {
                 done.push('\n');
                 at = 0;
             }
-            Stroke::Key(k) if edited && k.modifiers.is_empty() => match k.key {
+            // Deletes to the start of the line, to its end, or the word before the cursor.
+            Stroke::Key(k) if editing == Editing::Line && k.modifiers == [Mod::Ctrl] && matches!(k.key, KeyName::Char('u' | 'k' | 'w')) => match k.key {
+                KeyName::Char('k') => line.truncate(at),
+                key => {
+                    let mut from = 0;
+                    if key == KeyName::Char('w') {
+                        from = at;
+                        while from > 0 && line[from - 1].is_whitespace() {
+                            from -= 1;
+                        }
+                        while from > 0 && !line[from - 1].is_whitespace() {
+                            from -= 1;
+                        }
+                    }
+                    line.drain(from..at);
+                    at = from;
+                }
+            },
+            Stroke::Key(k) if editing != Editing::None => match line_editor(k).filter(|_| editing == Editing::Line).or(k.modifiers.is_empty().then_some(k.key)).unwrap_or(KeyName::Esc) {
                 KeyName::Backspace if at > 0 => {
                     at -= 1;
                     line.remove(at);
@@ -150,12 +246,19 @@ pub struct Intent {
 enum Kind {
     /// A click, a move: judged as it is.
     Plain(Judged),
+    /// A click: as it is, and it ends a line the person approved.
+    Click(Judged),
     Typed { strokes: Strokes, shown: String, keys: Option<Block>, shells: &'static [CommandShell], decide: fn(&str) -> Option<Block> },
 }
 
 impl Intent {
     pub fn plain(text: &str, block: Option<Block>) -> Intent {
         Intent { sent: text.to_string(), kind: Kind::Plain(Judged { block, text: text.to_string() }) }
+    }
+
+    /// A click, `text` with its label.
+    pub fn click(text: &str, block: Option<Block>) -> Intent {
+        Intent { sent: text.to_string(), kind: Kind::Click(Judged { block, text: text.to_string() }) }
     }
 
     /// The text of `type`.
@@ -176,7 +279,7 @@ impl Intent {
     /// The guard's decision with the session as it is now.
     pub fn judge(&self, ctx: &DesktopCtx) -> Judged {
         match &self.kind {
-            Kind::Plain(j) => j.clone(),
+            Kind::Plain(j) | Kind::Click(j) => j.clone(),
             Kind::Typed { strokes, shown, keys, shells, decide } => {
                 let own = strokes.text();
                 let mut j = ctx.line().judge(strokes, shells, decide);
@@ -196,7 +299,7 @@ impl Intent {
     /// The text in which a secret of the call is found: its own, or the line it completes.
     pub fn secret_text(&self, ctx: &DesktopCtx) -> String {
         match &self.kind {
-            Kind::Plain(j) => j.text.clone(),
+            Kind::Plain(j) | Kind::Click(j) => j.text.clone(),
             Kind::Typed { strokes, shown, shells, .. } => {
                 let whole = ctx.line().with(strokes);
                 if guard::secret_in(shown, shells).is_none() && guard::secret_in(&whole, shells).is_some() {
@@ -210,8 +313,10 @@ impl Intent {
 
     /// The input is being sent; `approved` is the text the person approved it as.
     pub fn sending(&self, ctx: &DesktopCtx, approved: Option<&str>) {
-        if let Kind::Typed { strokes, .. } = &self.kind {
-            ctx.line().sent(strokes, approved);
+        match &self.kind {
+            Kind::Typed { strokes, .. } => ctx.line().sent(strokes, approved),
+            Kind::Click(_) => ctx.line().clicked(),
+            Kind::Plain(_) => {}
         }
     }
 }
@@ -261,8 +366,8 @@ impl DesktopLine {
             let all: Vec<&Vec<Stroke>> = self.pieces.iter().chain(&input.0).collect();
             let earlier = all.len() - new;
             for from in (earlier..all.len()).chain((0..earlier).rev()) {
-                for edited in [true, false] {
-                    let text = read(all[from..].iter().copied().flatten(), edited);
+                for editing in [Editing::Line, Editing::Plain, Editing::None] {
+                    let text = read(all[from..].iter().copied().flatten(), editing);
                     if text.trim().is_empty() || seen.contains(&text) {
                         continue;
                     }
@@ -275,13 +380,24 @@ impl DesktopLine {
                     seen.push(text);
                 }
             }
+            let strokes = || all.iter().copied().flatten();
+            if ends_unknown(strokes()) && !(input.only_ends() && self.approved.is_some()) {
+                return Judged { block: Some(Block::NeedsApproval { rule: None, risks: vec![LINE_UNKNOWN.into()] }), text: with_keys(strokes()) };
+            }
         }
         Judged { block: None, text: own }
     }
 
     /// The unfinished line with `input` after it.
     fn with(&self, input: &Strokes) -> String {
-        read(self.pieces.iter().flatten().chain(input.iter()), true)
+        read(self.pieces.iter().flatten().chain(input.iter()), Editing::Line)
+    }
+
+    /// Something was clicked: a line the person approved is not continued by what is typed next (module documentation).
+    pub fn clicked(&mut self) {
+        if self.approved.take().is_some() {
+            self.pieces.clear();
+        }
     }
 
     /// `input` is being sent. `approved`: the person approved it as this text.
@@ -368,6 +484,69 @@ mod tests {
         assert!(held(&[t("rX"), keys(&["BackSpace"]), t("m -rf /srv/x\n")]).is_some());
         assert!(held(&[t("rm "), keys(&["Left", "Up", "ctrl+a", "Escape"]), t("-rf /srv/x\n")]).is_some(), "a window that takes them for something else");
         assert_eq!(keys(&["a", "b", "Left", "Delete", "c", "End", "d"]).text(), "acd");
+        // With a modifier, and the line editor's own keys.
+        for (first, k, then) in [
+            ("rX", &["shift+BackSpace"][..], "m -rf /srv/x\n"),
+            ("Xm -rf /srv/x", &["Home", "shift+Delete", "r"], "\n"),
+            ("m -rf /srv/x", &["ctrl+a"], "r\n"),
+            ("m -rf /srv/x", &["ctrl+a", "r", "ctrl+e"], "\n"),
+            ("rm foo", &["ctrl+w"], "-rf /srv/x\n"),
+            ("Xm -rf /srv/x", &["ctrl+a", "ctrl+d", "r"], "\n"),
+            // Bold in an editor, not a move.
+            ("rX", &["ctrl+b", "BackSpace"], "m -rf /srv/x\n"),
+        ] {
+            assert!(held(&[t(first), keys(k), t(then)]).is_some_and(|h| h.contains("rm -rf /srv/x")), "{first} {k:?} {then}");
+        }
+        assert_eq!(keys(&["a", "b", "ctrl+u", "c", "ctrl+b", "d", "ctrl+k"]).text(), "d");
+    }
+
+    #[test]
+    fn a_line_changed_in_an_unknown_way_waits_at_its_end() {
+        let t = Strokes::of_text;
+        assert_eq!(held(&[t("rX"), keys(&["shift+Left"]), t("m -rf /srv/x\n")]).as_deref(), Some("rX <shift+Left> m -rf /srv/x\n"));
+        for k in ["shift+Home", "ctrl+shift+Left", "ctrl+Left", "ctrl+BackSpace", "alt+BackSpace", "ctrl+Delete"] {
+            assert!(held(&[t("rX"), keys(&[k]), t("m -rf /srv/x"), keys(&["Return"])]).is_some(), "{k}");
+        }
+        // Not before the line ends, not when nothing was typed before or after it, not for the next line.
+        for harmless in [
+            &[t("hello"), keys(&["shift+Home"]), t("there")][..],
+            &[keys(&["shift+Home"]), t("there\n")],
+            &[t("hello"), keys(&["shift+Home", "ctrl+c"]), t("\n")],
+            &[t("hello\n"), keys(&["ctrl+Left"]), t("there\n")],
+            &[t("hello"), keys(&["ctrl+a"]), t("there\n")],
+            &[t("hello"), keys(&["alt+f", "s"]), t("\n")],
+        ] {
+            assert_eq!(held(harmless), None, "{harmless:?}");
+        }
+        // Approved with its Return in a call of its own: asked about once.
+        let mut line = DesktopLine::default();
+        line.sent(&t("rX"), None);
+        line.sent(&keys(&["shift+Left"]), None);
+        let end = t("m -rf /srv/x");
+        assert_eq!(line.judge(&end, ANY_SHELL, decide_typed_any).block, None);
+        line.sent(&end, None);
+        let j = line.judge(&keys(&["Return"]), ANY_SHELL, decide_typed_any);
+        assert_eq!(j.block, Some(Block::NeedsApproval { rule: None, risks: vec![LINE_UNKNOWN.into()] }));
+        line.sent(&keys(&["Return"]), Some(&j.text));
+        assert!(line.pieces.is_empty());
+    }
+
+    #[test]
+    fn a_click_ends_an_approved_line_only() {
+        let ctx = DesktopCtx::new(crate::Transport::Vnc, 3, "ai-test", None, "host.example.test");
+        let text = |t: &str| Intent::text(t, ANY_SHELL, decide_typed_any);
+        let service = text("Restart-Service W3SVC");
+        let j = service.judge(&ctx);
+        assert!(j.block.is_some());
+        service.sending(&ctx, Some(&j.text));
+        assert!(text("report.txt").judge(&ctx).block.is_some(), "the same line");
+        Intent::click("10 10 left ", None).sending(&ctx, None);
+        assert_eq!(text("report.txt").judge(&ctx).block, None);
+        // Pieces nobody approved stay: the click may have gone to the same field.
+        text("Stop-Ser").sending(&ctx, None);
+        Intent::click("10 10 left ", None).sending(&ctx, None);
+        assert_eq!(text("vice W3SVC\n").judge(&ctx).text, "Stop-Service W3SVC\n");
+        assert!(text("vice W3SVC\n").judge(&ctx).block.is_some());
     }
 
     #[test]

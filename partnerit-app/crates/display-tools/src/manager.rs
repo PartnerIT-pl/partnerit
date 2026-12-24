@@ -79,6 +79,8 @@ struct ToolSession {
     programs: AtomicUsize,
     /// The count of the person's inputs that the session's own count already covers.
     person_inputs: AtomicU64,
+    /// Where the pointer was when a call was held, by the approval's id.
+    held_at: Mutex<HashMap<String, (u16, u16)>>,
     /// The conversation's agent has ended: the display may go on for the person, the tools do not reach it.
     released: AtomicBool,
     /// The reason the tools give before they end the session themselves (`tmux_display_close`).
@@ -289,6 +291,7 @@ impl DisplayManager {
             last_screenshot: Mutex::new(None),
             programs: AtomicUsize::new(0),
             person_inputs: AtomicU64::new(d.vnc.person_inputs()),
+            held_at: Mutex::default(),
             released: AtomicBool::new(false),
             end_note: Mutex::new(None),
             cleanup: tokio::sync::watch::channel(Cleanup::Idle).0,
@@ -567,7 +570,8 @@ impl DisplayManager {
         let secret = partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, &format!("tmux_display_{tool}"), field, &intent.secret_text(&s.ctx), approval, ANY_SHELL);
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(30))?;
-            self.connected(&s)?;
+            // Also for a call that is only held: the approval's marker covers what the person did before it.
+            self.still(&s, who)?;
             let mut judged = intent.judge(&s.ctx);
             let holds = |j: &Judged| approval.is_none() && matches!(j.block, Some(Block::NeedsApproval { .. }));
             // The lock before the gate, so that its check and the input are one step (the VNC tools' `action_for_gate`); a
@@ -586,7 +590,13 @@ impl DisplayManager {
             let call = GateCall { transport: transport(), ctx: &s.ctx, who, tool, field, text: &text, sent: Some(intent.sent()), approval, what, shells: ANY_SHELL, secret: secret.as_ref() };
             let age = s.last_screenshot.lock().unwrap_or_else(|p| p.into_inner()).map(|t| t.elapsed().as_secs());
             let server = format!("display session {} ({})", s.name(), s.desktop.label);
-            self.gate.gui(&self.audit, &call, block, || false, Some(server), age, &mut sh).await?;
+            let at = s.desktop.vnc.pointer();
+            if let Err(f) = self.gate.gui(&self.audit, &call, block, || false, Some(server), age, &mut sh).await {
+                if let Some(id) = f.data.get("approval").and_then(Value::as_str) {
+                    s.held_at.lock().unwrap_or_else(|p| p.into_inner()).entry(id.to_string()).or_insert((at.x, at.y));
+                }
+                return Err(f);
+            }
             let _g = match lock {
                 Some(g) => g,
                 None => self.action(&s).await?,
@@ -596,6 +606,16 @@ impl DisplayManager {
             s.ctx.note_send();
             if let Some(w) = &secret {
                 w.ran();
+            }
+            let held_at = approval.and_then(|id| s.held_at.lock().unwrap_or_else(|p| p.into_inner()).remove(id));
+            if let (Some((x, y)), "type" | "key") = (held_at, tool) {
+                // A display has no window manager, so the keys go to the window under the pointer. The person's moves do not
+                // withdraw an approval (the pointer crosses the display on its way to the approvals), so they are undone.
+                let at = s.desktop.vnc.pointer();
+                if (at.x, at.y) != (x, y) {
+                    let (w, h) = s.desktop.vnc.size();
+                    s.desktop.vnc.mouse_move(x.min(w.saturating_sub(1)), y.min(h.saturating_sub(1))).await.map_err(|e| self.input_fail(&s, e))?;
+                }
             }
             let mut v = send(s.clone()).await?;
             v["session"] = json!(s.name());
@@ -671,7 +691,7 @@ impl DisplayManager {
         let block = guard::decide_label(&label);
         let text = format!("{x} {y} {button} {label}");
         let button = button.to_string();
-        self.input(who, "click", "label", Intent::plain(&text, block), approval, "typed or clicked", move |s| async move {
+        self.input(who, "click", "label", Intent::click(&text, block), approval, "typed or clicked", move |s| async move {
             let (x, y) = Self::check_xy(&s, x, y)?;
             let fail = |e| self.input_fail(&s, e);
             s.desktop.vnc.mouse_move(x, y).await.map_err(fail)?;

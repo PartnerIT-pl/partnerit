@@ -16,6 +16,7 @@
   {"name": "su without an outcome", "kind": "ssh_su", "data": {}, "outcome": null, "summary": ""},
   {"name": "su with an empty outcome", "kind": "ssh_su", "data": {"outcome": ""}, "outcome": null, "summary": ""},
   {"name": "su that succeeded", "kind": "ssh_su", "data": {"outcome": "ok"}, "outcome": "ok", "summary": ""},
+  {"name": "su that the person paused and answered", "kind": "ssh_su", "data": {"outcome": "user_took_over"}, "outcome": null, "summary": ""},
   {"name": "su without a login shell", "kind": "ssh_su", "data": {"outcome": "no_shell"}, "outcome": "failed", "summary": ""},
   {"name": "su that was cancelled", "kind": "ssh_su", "data": {"outcome": "cancelled"}, "outcome": "failed", "summary": ""},
   {"name": "a blocked command", "kind": "ssh_command_blocked", "data": {"rule": "fake-rule", "send": "run"}, "outcome": "refused", "summary": "fake-rule"},

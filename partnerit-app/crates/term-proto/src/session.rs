@@ -908,7 +908,7 @@ impl TermSession {
         self.require_free_prompt().await?;
         let mut notes = self.require_shell(&lock).await?;
         self.refuse_after_turn()?;
-        self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Run, text: cmd, line: None });
+        self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Run, text: cmd, line: None, typed: None });
         let p = self.exec_checked(&lock, cmd, opts.timeout.unwrap_or(self.cfg.default_timeout)).await?;
         notes.extend(self.note_shell_change(&p.shell));
         self.cfg.observer.event(&SessionEvent::Result { exit_code: p.exit_code, lines: p.lines });
@@ -1028,7 +1028,7 @@ impl TermSession {
         let (typed, left, echoes, before) = self.reading(&gate, input);
         self.refuse_unknown(&typed)?;
         self.check_request(&SendRequest { kind, text: typed.shown(), typed: Some(&typed), force: false })?;
-        self.cfg.observer.event(&SessionEvent::Sent { kind, text: typed.shown(), line: typed.continued().as_deref() });
+        self.cfg.observer.event(&SessionEvent::Sent { kind, text: typed.shown(), line: typed.continued().as_deref(), typed: Some(&typed) });
         if kind == SendKind::Raw {
             self.state.lock().unwrap().pending_raw = Some(before.clone());
         }

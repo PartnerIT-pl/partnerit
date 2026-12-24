@@ -114,6 +114,11 @@ impl TypedInput {
         &self.readings
     }
 
+    /// Whether the input ends a line anywhere: Enter, `C-m`, `C-j`, `C-o`.
+    pub fn ends_a_line(&self) -> bool {
+        self.bytes.iter().any(|b| matches!(b, b'\r' | b'\n' | 0x0f))
+    }
+
     /// Why this input may not be typed now, whatever it says.
     pub fn unknown(&self) -> Option<LineUnknown> {
         self.unknown

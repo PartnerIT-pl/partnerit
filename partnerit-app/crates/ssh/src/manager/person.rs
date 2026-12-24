@@ -278,7 +278,7 @@ impl SshManager {
             asking: Default::default(),
         });
         let weak = Arc::downgrade(&s);
-        s.ctx.set_screen(crate::audit::ScreenSource { read: Box::new(move || weak.upgrade().map(|s| s.screen_lines())), sink: self.incidents.clone(), page: super::page_lines(&s), jobs: self.job_outputs.clone() });
+        s.ctx.set_screen(crate::audit::ScreenSource { read: Box::new(move || weak.upgrade().map(|s| s.screen_lines())), sink: self.incidents.clone(), page: super::page_lines(&s), jobs: self.job_outputs.clone(), server: s.server() });
         // A new key: no lease exists for it, so the hold cannot be refused.
         let _ = self.book.leases().hold_for_person(&s.id(), &o.by);
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).push(s.clone());

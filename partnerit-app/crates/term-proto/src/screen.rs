@@ -31,8 +31,8 @@
 //! history. A repaint ([`ScreenModel::repaint`]) starts a new numbering; [`ScreenModel::generation`] tells callers
 //! that a baseline taken earlier no longer applies.
 //!
-//! Known limits: `vt100` treats only mode 1049 as the alternate screen (not the older 47 and 1047), and `CSI 2 J`
-//! clears the screen without pushing it into history (tmux pushes it). Programs started with `TERM=xterm-256color`
+//! Known limits: `vt100` knows the alternate screen by mode 1049 and by the older 47 (which shows what the last program left
+//! there, see [`ScreenModel::forget_before`]), not by 1047, and `CSI 2 J` clears the screen without pushing it into history (tmux pushes it). Programs started with `TERM=xterm-256color`
 //! use 1049.
 //!
 //! # Tabs
@@ -647,8 +647,9 @@ impl ScreenModel {
         self.lines_with(from, self.visible_with(&pending[..cut]))
     }
 
-    /// Takes everything above line `line` out of the model: the log, and the text on the screen, which becomes blank
-    /// rows. Returns the line's number after that (a wrapped line above it is now several blank ones). For what the person did before an agent got the terminal: the lines are
+    /// Takes everything above line `line` out of the model: the log, the text on the screen, which becomes blank rows, and the
+    /// screen that is not shown (the page a pager left; under a full-screen program the main screen), which a later program
+    /// can show again with mode 47. Returns the line's number after that (a wrapped line above it is now several blank ones). For what the person did before an agent got the terminal: the lines are
     /// known by their place on the screen, and a program can move rows down past any line. The terminal itself keeps them,
     /// and a repaint brings them back ([`ScreenModel::first_line_after_repaint`] says where the later ones begin).
     pub fn forget_before(&mut self, line: u64) -> u64 {
@@ -656,12 +657,22 @@ impl ScreenModel {
             let Some(old) = self.log.pop_front() else { break };
             self.log_bytes -= old.len();
         }
-        // On the alternate screen the rows are a program's, and the ones below it cannot be reached.
-        if line <= self.log_total || self.alternate_screen() {
+        // The rows are reached by their number whatever scroll region and origin mode a program left: the mode is off while they
+        // are cleared, and `ESC 8` brings it back with the cursor.
+        let clear = |rows: u16| -> String { (1..=rows).map(|r| format!("\x1b[{r};1H\x1b[2K")).collect() };
+        if self.alternate_screen() {
+            // The rows shown are a program's. Mode 47 changes the screen and nothing else.
+            let out = format!("\x1b[?47l\x1b7\x1b[?6l{}\x1b8\x1b[?47h", clear(self.rows));
+            self.parser.process(out.as_bytes());
+            self.parser.callbacks_mut().pending.clear();
+            return line;
+        }
+        // Entering it by mode 1049 empties the alternate screen; leaving it puts the cursor back.
+        self.parser.process(b"\x1b[?1049h\x1b[?1049l");
+        if line <= self.log_total {
             return line;
         }
         let now = self.line_now();
-        let (row, col) = self.parser.screen().cursor_position();
         let above = {
             let screen = self.parser.screen();
             let mut at = self.log_total;
@@ -673,9 +684,7 @@ impl ScreenModel {
                 })
                 .count()
         };
-        let mut out: String = (1..=above).map(|r| format!("\x1b[{r};1H\x1b[2K")).collect();
-        out.push_str(&format!("\x1b[{};{}H", row + 1, col + 1));
-        self.parser.process(out.as_bytes());
+        self.parser.process(format!("\x1b7\x1b[?6l{}\x1b8", clear(above as u16)).as_bytes());
         self.parser.callbacks_mut().pending.clear();
         line + (self.line_now() - now)
     }
@@ -884,6 +893,29 @@ mod tests {
             let (all, _) = m.lines_from(0);
             assert!(!all.concat().contains("secret") && all.concat().contains("$ "), "{all:?}");
         }
+        // Shown again: the page of a program that ended, and the main screen under one that runs.
+        for back in ["\x1b[?47h", "\x1b[?47h\x1b[H\x1b[3L"] {
+            let mut m = model(20, 6, b"\x1b[?1049h\x1b[Hsecret-1\r\nsecret-2\r\nsecret-3\r\nsecret-4\x1b[?1049l$ ");
+            m.forget_before(m.line_now());
+            assert_eq!((m.alternate_screen(), m.cursor_line().0.as_str()), (false, "$ "));
+            m.feed(back.as_bytes());
+            assert!(m.alternate_screen() && !m.visible_lines().concat().contains("secret"), "{:?}", m.visible_lines());
+        }
+        let mut m = model(20, 6, b"secret-1\r\nsecret-2\r\n$ less\r\n\x1b[?1049h\x1b[Hpage\r\n:");
+        m.forget_before(m.line_now());
+        assert!(m.alternate_screen() && m.visible_lines()[..2] == ["page", ":"], "{:?}", m.visible_lines());
+        m.feed(b"\x1b[?1049l$ ");
+        assert!(!m.alternate_screen() && !m.visible_lines().concat().contains("secret"), "{:?}", m.visible_lines());
+        assert_eq!(m.cursor(), (3, 2), "the program's end finds the cursor where it was");
+        // A scroll region below the person's lines, with origin mode; both are as they were afterwards.
+        let mut m = model(20, 8, b"secret-1\r\nsecret-2\r\nsecret-3\r\nsecret-4\x1b[5;8r\x1b[?6h$ ");
+        assert_eq!(m.cursor(), (4, 2));
+        m.forget_before(m.line_now());
+        assert_eq!(m.cursor(), (4, 2));
+        m.feed(b"\x1b[1;1H");
+        assert_eq!(m.cursor(), (4, 0));
+        m.feed(b"\x1b[?6l\x1b[r\x1b[H\x1b[4L");
+        assert!(!m.lines_from(0).0.concat().contains("secret"), "{:?}", m.visible_lines());
         // Lines the person shares stay.
         let mut m = model(20, 6, b"secret\r\nshared\r\n$ ");
         let from = m.forget_before(1);

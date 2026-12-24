@@ -203,7 +203,8 @@ impl PreSendCheck for AllowAll {
 pub enum SessionEvent<'a> {
     /// About to type: a command, keys or raw text (`RUN`, `KEYS`, `RAW`, `JOB-START`, ...).
     /// `line`: the whole unfinished line, when `keys` or raw text continue one ([`TypedInput::continued`]).
-    Sent { kind: SendKind, text: &'a str, line: Option<&'a str> },
+    /// `typed`: `keys` and raw text as the terminal receives them.
+    Sent { kind: SendKind, text: &'a str, line: Option<&'a str>, typed: Option<&'a TypedInput> },
     /// A command finished (`RESULT rc=<n> lines=<n>`).
     Result { exit_code: i32, lines: usize },
     /// Refused before sending (`REFUSED`).

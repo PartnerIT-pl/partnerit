@@ -160,5 +160,23 @@ async fn jobs_and_keys_are_known_by_their_command_too() {
     let v = m.capture(&c, None, 20).await.unwrap();
     assert_eq!(v["alternate_screen"], true, "{v}");
     assert!(!v.to_string().contains(VALUE) && v.to_string().contains("[REDACTED:kubernetes-secret:"), "{v}");
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    // The same in any place of the call, and with any key that ends a line.
+    let page = "kubectl get secret db -o jsonpath={.data.p} | base64 -d | (printf '\\033[?1049h\\033[H'; cat; sleep 4; printf '\\033[?1049l')";
+    for keys in [&["cd /tmp", "Enter", page, "Enter"][..], &["C-u", page, "Enter"], &[page, "C-m"], &[page, "C-j"]] {
+        let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+        let v = m.keys(&c, None, &keys, None).await.unwrap();
+        assert!(!v.to_string().contains(VALUE), "{keys:?}: {v}");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let v = m.capture(&c, None, 20).await.unwrap();
+        assert_eq!(v["alternate_screen"], true, "{keys:?}: {v}");
+        assert!(!v.to_string().contains(VALUE) && v.to_string().contains("[REDACTED:kubernetes-secret:"), "{keys:?}: {v}");
+        tokio::time::sleep(Duration::from_secs(4)).await;
+    }
+
+    // A `*` in another command is no log of the job.
+    let v = m.run(&c, None, "cd /tmp; echo 'select count(*)' harmless words", None, None).await.unwrap();
+    assert_eq!(v["output"].as_str().unwrap().trim(), "select count(*) harmless words", "{v}");
     fx.finish().await;
 }

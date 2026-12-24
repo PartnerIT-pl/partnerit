@@ -1274,7 +1274,7 @@ impl VncManager {
         let label = label.unwrap_or_default().to_string();
         let block = guard::decide_label(&label);
         let text = format!("{x} {y} {button} {label}");
-        self.input(who, Some(&s.name()), "click", "label", Intent::plain(&text, block), approval, move |s, turn| async move {
+        self.input(who, Some(&s.name()), "click", "label", Intent::click(&text, block), approval, move |s, turn| async move {
             let hand = s.vnc.hand(turn);
             hand.mouse_move(x, y).await?;
             tokio::time::sleep(Duration::from_millis(150)).await;

@@ -1081,6 +1081,7 @@
       "ssh_session_resumed": "Handed back to the agents",
       "ssh_session_disconnected_by_user": "Disconnected by the user",
       "ssh_paused_refused": "Refused: session paused",
+      "ssh_result_withheld": "Result not shown: the session was taken over",
       "ssh_session_renamed": "Session renamed",
       "ssh_job_result": "Background job result",
       "incident_confirmed": "Incident decided: real secret",
@@ -1108,6 +1109,7 @@
       "rdp_exec_sent": "PowerShell command sent",
       "rdp_exec_result": "PowerShell command result",
       "rdp_exec_timeout": "PowerShell command timed out",
+      "rdp_exec_abandoned": "PowerShell command given up",
       "rdp_worker": "PowerShell worker",
       "rdp_put": "File put on the shared drive",
       "rdp_paused": "RDP: agents paused by the user",
@@ -1340,6 +1342,7 @@
       "prompt_gone": "the question was withdrawn",
       "authentication_failed": "wrong password",
       "no_shell": "the account has no login shell",
+      "user_took_over": "password typed, the account was not checked: you took the session over",
       "su_not_trusted": "su could not be confirmed as the system’s own; no password was asked for",
       "ok": "succeeded"
     },

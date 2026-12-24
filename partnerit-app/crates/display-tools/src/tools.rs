@@ -309,10 +309,11 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let keys: scripted_rfb::Keys = Arc::default();
-        let k = keys.clone();
+        let pointer: scripted_rfb::Pointer = Arc::default();
+        let (k, p) = (keys.clone(), pointer.clone());
         tokio::spawn(async move {
             let (s, _) = listener.accept().await.unwrap();
-            let _ = scripted_rfb::serve(s, Arc::default(), k).await;
+            let _ = scripted_rfb::serve(s, p, k).await;
         });
         let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         let target = partnerit_vnc::Target::new("127.0.0.1", addr.port()).unwrap();
@@ -336,10 +337,26 @@ mod tests {
         let id = f.data["approval"].as_str().or_else(|| f.data["id"].as_str()).unwrap().to_string();
         assert!(format!("{:?}", panel.pending()).contains("rm -rf /srv/fake"));
         panel.decide(&ApprovalId::from(id.as_str()), PanelDecision::Approve).unwrap();
-        vnc.input_from_user(&[partnerit_vnc::InputEvent::MouseMove { x: 3, y: 3 }]).await.unwrap();
+        use partnerit_vnc::InputEvent::{MouseButton, MouseMove};
+        let click = [true, false].map(|down| MouseButton { button: partnerit_vnc::MouseButton::Left, down });
+        vnc.input_from_user(&click).await.unwrap();
         let f = mgr.type_text(&who, &end(), Some(&id)).await.unwrap_err();
         assert_eq!(f.kind, "session_changed", "{}", f.message);
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert_eq!(keys.lock().unwrap().len(), 3, "only the first piece was typed");
+
+        // What the person did before the hold is part of what is approved. The pointer's way to the approvals does not withdraw
+        // it, and the text goes to the window that had the keys at the hold: the one under the pointer.
+        vnc.input_from_user(&[MouseMove { x: 9, y: 8 }]).await.unwrap();
+        vnc.input_from_user(&click).await.unwrap();
+        let f = mgr.type_text(&who, "rm -rf /srv/other\n", None).await.unwrap_err();
+        assert_eq!(f.kind, "held_for_approval", "{}", f.message);
+        let id = f.data["approval"].as_str().unwrap().to_string();
+        panel.decide(&ApprovalId::from(id.as_str()), PanelDecision::Approve).unwrap();
+        vnc.input_from_user(&[MouseMove { x: 40, y: 30 }]).await.unwrap();
+        mgr.type_text(&who, "rm -rf /srv/other\n", Some(&id)).await.unwrap_or_else(|f| panic!("{}", f.message));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(keys.lock().unwrap().len() > 3);
+        assert_eq!(pointer.lock().unwrap().last(), Some(&(0, 9, 8)));
     }
 }

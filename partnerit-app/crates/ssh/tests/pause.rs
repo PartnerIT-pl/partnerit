@@ -236,3 +236,34 @@ async fn a_call_at_work_ends_with_the_pause_and_the_users_typing_stays_theirs() 
     m.stop(&c1, None, &job).await.unwrap();
     fx.finish().await;
 }
+
+/// The person may pause to look at the terminal while `su` asks, and type the password then: what the agent gets says that su
+/// ran, not that nothing was sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn su_that_the_person_paused_and_answered_is_not_reported_as_unsent() {
+    let Some(sshd) = Sshd::start("su_that_the_person_paused") else { return };
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |_| {}).await;
+    let m = fx.mgr().clone();
+    let c = conv(55);
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    let name = s(&m.connect(&c, Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap(), None, false, None).await.unwrap(), "session");
+    script.push(PromptKind::SuPassword, Answer::Late(Duration::from_secs(3), ROOT_PASSWORD));
+    let asked = script.kinds().len();
+    let su = tokio::spawn({
+        let (m, c) = (m.clone(), c.clone());
+        async move { m.su(&c, None, "root", Some("test"), None).await }
+    });
+    while script.kinds().len() == asked {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    m.pause(&name, "partnerit-test-user").unwrap();
+    let f = err_of(su.await.unwrap(), "su_not_checked");
+    assert!(!f.message.contains("NOTHING") && f.message.contains("Do not repeat su"), "{}", f.message);
+    let outcomes: Vec<String> = fx.audit_records("ssh_su").iter().map(|r| r.to_string()).collect();
+    assert!(outcomes.len() == 2 && outcomes[1].contains("user_took_over"), "{outcomes:?}");
+    m.resume(&name, "partnerit-test-user").unwrap();
+    assert_eq!(s(&m.run(&c, None, "id -un", None, None).await.unwrap(), "output").trim(), "root");
+    fx.finish().await;
+}

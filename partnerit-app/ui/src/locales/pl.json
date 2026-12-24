@@ -1081,6 +1081,7 @@
       "ssh_session_resumed": "Oddane agentom",
       "ssh_session_disconnected_by_user": "Rozłączone przez użytkownika",
       "ssh_paused_refused": "Odmowa: sesja wstrzymana",
+      "ssh_result_withheld": "Wynik nie został pokazany: sesja została przejęta",
       "ssh_session_renamed": "Zmieniona nazwa sesji",
       "ssh_job_result": "Wynik zadania w tle",
       "incident_confirmed": "Decyzja o incydencie: prawdziwy sekret",
@@ -1108,6 +1109,7 @@
       "rdp_exec_sent": "Wysłane polecenie PowerShell",
       "rdp_exec_result": "Wynik polecenia PowerShell",
       "rdp_exec_timeout": "Przekroczony czas polecenia PowerShell",
+      "rdp_exec_abandoned": "Porzucone polecenie PowerShell",
       "rdp_worker": "Proces roboczy PowerShell",
       "rdp_put": "Plik zapisany na dysku współdzielonym",
       "rdp_paused": "RDP: agenci wstrzymani przez użytkownika",
@@ -1340,6 +1342,7 @@
       "prompt_gone": "pytanie zostało wycofane",
       "authentication_failed": "błędne hasło",
       "no_shell": "konto nie ma powłoki logowania",
+      "user_took_over": "hasło wpisane, konta nie sprawdzono: przejęto sesję",
       "su_not_trusted": "nie potwierdzono, że su jest programem systemowym; nie zapytano o hasło",
       "ok": "udane"
     },

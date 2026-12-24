@@ -261,7 +261,7 @@ impl TermSession {
         }
         let lock = self.lock().await?;
         self.refuse_after_turn()?;
-        self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Start, text: cmd, line: None });
+        self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Start, text: cmd, line: None, typed: None });
         let tpl = fill(START_TPL, &self.cfg.jobs_dir, &[("@B64@", &b64), ("@WL@", owner.as_str()), ("@ID@", id)]);
         let p = self.exec_internal(&lock, &tpl).await?;
         if p.exit_code != 0 {
@@ -410,7 +410,7 @@ impl TermSession {
     pub async fn job_stop(&self, owner: &ConversationId, id: &str) -> Result<String, TermError> {
         let lock = self.lock().await?;
         self.require_job_owned(&lock, owner, id).await?;
-        self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Start, text: &format!("stop {id}"), line: None });
+        self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Start, text: &format!("stop {id}"), line: None, typed: None });
         let p = self.exec_internal(&lock, &fill(STOP_TPL, &self.cfg.jobs_dir, &[("@ID@", id)])).await?;
         Ok(p.output)
     }

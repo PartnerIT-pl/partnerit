@@ -32,7 +32,7 @@ use crate::guard::GUARD_PREFIX;
 use partnerit_audit::{Context, Event, Writer};
 use partnerit_classify::{secret_output, Dialect, SecretOutput};
 use partnerit_identity::ConversationId;
-use partnerit_term_proto::{Observer, SendKind, SessionEvent};
+use partnerit_term_proto::{Observer, SendKind, SessionEvent, TypedInput};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -127,43 +127,65 @@ pub(crate) struct ScreenSource {
     /// While a full-screen program shows (a pager, `watch`): how many lines its page has, without empty ones at the end.
     pub(crate) page: Box<dyn Fn() -> Option<usize> + Send + Sync>,
     pub(crate) jobs: Arc<JobOutputs>,
+    /// The session's server ([`JobOutputs::add`]).
+    pub(crate) server: String,
+}
+
+impl ScreenSource {
+    fn read_by(&self, command: &str) -> Option<SecretOutput> {
+        self.jobs.read_by(&self.server, command)
+    }
 }
 
 /// The background jobs whose command prints a secret, by their id (job-cdhm): the command that reads their log does not say so.
 /// In memory only, so a job started before a restart of the core is not known here.
 #[derive(Default)]
-pub(crate) struct JobOutputs(Mutex<Vec<(String, SecretOutput)>>);
+pub(crate) struct JobOutputs(Mutex<Vec<JobOutput>>);
+
+struct JobOutput {
+    job: String,
+    server: String,
+    of: SecretOutput,
+}
 
 impl JobOutputs {
-    pub(crate) fn add(&self, job: &str, command: &str) {
+    /// `server`: host and port, for every session on it.
+    pub(crate) fn add(&self, job: &str, server: &str, command: &str) {
         if let Some(of) = secret_output(command, Dialect::Posix) {
-            self.0.lock().unwrap_or_else(|p| p.into_inner()).push((job.to_string(), of));
+            self.0.lock().unwrap_or_else(|p| p.into_inner()).push(JobOutput { job: job.to_string(), server: server.to_string(), of });
         }
     }
 
     /// What the log of `job` holds.
     pub(crate) fn of(&self, job: &str) -> Option<SecretOutput> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(j, _)| j == job).map(|(_, o)| o.clone())
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|o| o.job == job).map(|o| o.of.clone())
     }
 
-    /// What a command prints that names the log of such a job, also by a pattern. Not the application's own line that starts
+    /// What a command on `server` prints that names the log of such a job, there also by a pattern. Not the application's own line that starts
     /// the job: it writes the log.
-    pub(crate) fn read_by(&self, command: &str) -> Option<SecretOutput> {
-        let named = |j: &String| (command.contains(&format!("{j}.log")) || names_by_pattern(command, j)) && !partnerit_term_proto::starts_job(command, j);
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(j, _)| named(j)).map(|(_, o)| o.clone())
+    pub(crate) fn read_by(&self, server: &str, command: &str) -> Option<SecretOutput> {
+        let named = |o: &JobOutput| {
+            (command.contains(&format!("{}.log", o.job)) || (o.server == server && names_by_pattern(command, &o.job))) && !partnerit_term_proto::starts_job(command, &o.job)
+        };
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|o| named(o)).map(|o| o.of.clone())
     }
 }
 
 /// Whether a word of `command` is a pattern of file names that the log of `job` may match: its fixed start is a start of the
-/// name (`*.log`, `job-1*`). In another directory it matches other files, so a pattern with a path counts only when the path
-/// ends in a directory of jobs; more than needed may be withheld then, never less.
+/// name (`*.log`, `job-1*`). In another directory it matches other files, so one that says nothing of a job (`*`, `*.txt`)
+/// counts only when the command names a directory of jobs, in the pattern's path or before it (`cd ~/.ai-jobs && cat *`).
+///
+/// Not seen: such a pattern after a `cd` of an earlier command. To count every `*` would hide the whole output of
+/// `grep -n error *` or `select count(*)` for the rest of the session.
 fn names_by_pattern(command: &str, job: &str) -> bool {
     let log = format!("{job}.log");
-    command.split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '"' | '\'')).any(|w| {
+    let words = || command.split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '"' | '\''));
+    let in_jobs = words().any(|w| w.trim_end_matches('/').ends_with("jobs"));
+    words().any(|w| {
         let (dir, name) = w.rsplit_once('/').map_or(("", w), |(d, n)| (d, n));
         let Some(fixed) = name.find(['*', '?', '[']) else { return false };
         let end = name.rsplit(['*', '?', ']']).next().unwrap_or("");
-        log.starts_with(&name[..fixed]) && log.ends_with(end) && (dir.is_empty() || dir.ends_with("jobs") || fixed > 3)
+        log.starts_with(&name[..fixed]) && log.ends_with(end) && (fixed > 3 || dir.ends_with("jobs") || (dir.is_empty() && (in_jobs || end.ends_with(".log"))))
     })
 }
 
@@ -301,7 +323,7 @@ impl SessionCtx {
 
     /// Redacts the output of `command`: also the values that only the command tells (job-cdhm).
     pub(crate) fn redact_output(&self, command: &str, output: &str) -> partnerit_secrets::Redaction {
-        let known = || self.screen.get().and_then(|s| s.jobs.read_by(command));
+        let known = || self.screen.get().and_then(|s| s.read_by(command));
         match secret_output(command, Dialect::Posix).or_else(known) {
             Some(of) => self.redact_as(&of, output),
             None => self.redact(output),
@@ -324,20 +346,27 @@ impl SessionCtx {
             let lines: Vec<&str> = text.trim_end().split_inclusive('\n').collect();
             Some((lines[..lines.len().saturating_sub(shown)].iter().map(|l| l.len()).sum::<usize>(), of))
         });
-        let known = |command: &str| source.and_then(|s| s.jobs.read_by(command));
+        let known = |command: &str| source.and_then(|s| s.read_by(command));
         self.redaction.lock().unwrap_or_else(|p| p.into_inner()).redact_screen(text, &known, page)
     }
 
-    /// Keeps what a typed command prints ([`SessionCtx::prints`]). Text sent to a full-screen program is no command, and
-    /// neither are keys without a line end after text.
-    fn note_prints(&self, kind: SendKind, text: &str) {
-        let answer = matches!(kind, SendKind::Raw | SendKind::Keys) && self.screen.get().is_some_and(|s| (s.page)().is_some());
-        let line = match kind {
-            SendKind::Keys => text.split("<Enter>").next().map(str::trim).filter(|l| !l.is_empty() && text.contains("<Enter>")),
-            _ => Some(text),
+    /// Keeps what a typed command prints ([`SessionCtx::prints`]). `keys` and raw text are read as the terminal receives them
+    /// ([`TypedInput::readings`]): every line they run, whichever key ends it, also the end of one that earlier calls typed.
+    /// Keys that end no line run nothing. What is sent to a full-screen program may be its keys or, once they closed it, a
+    /// command: it adds a finding and does not take one away.
+    fn note_prints(&self, kind: SendKind, text: &str, typed: Option<&TypedInput>) {
+        let screen = self.screen.get();
+        let printed = |t: &str| secret_output(t, Dialect::Posix).or_else(|| screen.and_then(|s| s.read_by(t)));
+        let prints = match typed {
+            Some(t) if !t.ends_a_line() => return,
+            Some(t) => t.readings().iter().find_map(|r| printed(&r.text)),
+            // The output of a job goes to its log.
+            None if kind == SendKind::Start => None,
+            None => printed(text),
         };
-        let Some(text) = line.filter(|_| !answer) else { return };
-        let prints = if kind == SendKind::Start { None } else { secret_output(text, Dialect::Posix).or_else(|| self.screen.get().and_then(|s| s.jobs.read_by(text))) };
+        if prints.is_none() && typed.is_some() && screen.is_some_and(|s| (s.page)().is_some()) {
+            return;
+        }
         *self.prints.lock().unwrap_or_else(|p| p.into_inner()) = prints;
     }
 
@@ -464,7 +493,7 @@ impl Observer for AuditObserver {
     fn event(&self, ev: &SessionEvent<'_>) {
         let internal = self.ctx.internal.load(Ordering::SeqCst);
         match ev {
-            SessionEvent::Sent { kind, text, line } => {
+            SessionEvent::Sent { kind, text, line, typed } => {
                 // The application's own lines (and the uncounted reads of `run_labelled`) are always `run`s, typed
                 // under the session's operation lock that also covers the marks (job-4lj.137). `keys` and `send_raw`
                 // may be typed without that lock (the rescue tools), so a mark set by another call's helper must not
@@ -476,7 +505,7 @@ impl Observer for AuditObserver {
                         self.ctx.note_send();
                     }
                     self.ctx.note_last(crate::guard::kind_name(*kind), &crate::guard::written_input(text, *line));
-                    self.ctx.note_prints(*kind, line.unwrap_or(text));
+                    self.ctx.note_prints(*kind, text, *typed);
                 }
                 self.ctx.note_awaited(*kind, text);
                 let mut data = json!({"send": crate::guard::kind_name(*kind), "text": crate::guard::written_input(text, *line), "internal": internal});
@@ -567,5 +596,25 @@ impl partnerit_tool_common::lease::LeaseCtx for SessionCtx {
 
     fn audit_context(&self) -> Context {
         SessionCtx::audit_context(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_s_log_is_known_by_its_name_or_a_pattern_that_means_it() {
+        let jobs = JobOutputs::default();
+        jobs.add("job-1a2b", "a.example.test:22", "kubectl get secret db -o jsonpath={.data.p} | base64 -d");
+        let reads = |c: &str| jobs.read_by("a.example.test:22", c).is_some();
+        for c in ["cat *.log", "tail job-1*", "cat ~/.ai-jobs/*", "cat /home/x/.ai-jobs/*.log", "cd ~/.ai-jobs && cat *", "(cd ~/.ai-jobs/; tail -n 5 j*)", "cat job-1a2b.log", "cat /srv/copy/job-1*"] {
+            assert!(reads(c), "{c}");
+        }
+        for c in ["mysql -e \"select count(*) from users\"", "grep -n error *", "wc -l *", "ls -d *", "cat *g", "cat /var/log/*.log", "cat *.txt", "ls ?*", "cat ~/.ai-jobs/x.txt"] {
+            assert!(!reads(c), "{c}");
+        }
+        // The pattern matches files of its own server; a name is the job's anywhere.
+        assert!(jobs.read_by("b.example.test:22", "cat *.log").is_none() && jobs.read_by("b.example.test:22", "cat job-1a2b.log").is_some());
     }
 }

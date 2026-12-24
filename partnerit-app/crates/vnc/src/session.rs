@@ -633,11 +633,15 @@ impl Session {
     /// input is paused: [`Session::pause_input`] stops the agents' input so that the human can take the desktop (the
     /// counterpart of `partnerit_rdp::Session::input_from_user`). Who may call it, and when, is the caller's decision.
     pub async fn input_from_user(&self, events: &[InputEvent]) -> Result<(), SessionError> {
-        self.shared.person_inputs.fetch_add(1, Ordering::SeqCst);
+        if events.iter().any(|e| !matches!(e, InputEvent::MouseMove { .. })) {
+            self.shared.person_inputs.fetch_add(1, Ordering::SeqCst);
+        }
         self.send_input(events, None).await
     }
 
     /// How many times the person's input was sent: whoever measured or was allowed something before the last one looks again.
+    /// The pointer's moves alone are not counted: it crosses the desktop on its way elsewhere. Where the last one left it is in
+    /// [`Session::pointer`].
     pub fn person_inputs(&self) -> u64 {
         self.shared.person_inputs.load(Ordering::SeqCst)
     }

@@ -207,7 +207,8 @@ pub fn outcome_of(kind: &str, data: &Value) -> Option<&'static str> {
         // One `su` writes two records: `started`, which has no outcome yet, and then how it ended. Everything that is
         // not `ok` means the account was not switched. The page shows the same badge (`ui/src/audit.ts`, `outcomeOf`).
         "ssh_su" => match str_field(data, "outcome") {
-            None | Some("") | Some("started") => None,
+            // `user_took_over`: the password was typed, and nobody looked what came of it.
+            None | Some("" | "started" | "user_took_over") => None,
             Some("ok") => Some("ok"),
             Some(_) => Some("failed"),
         },
