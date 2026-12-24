@@ -490,6 +490,20 @@ impl SecretHooks {
     }
 }
 
+/// Refuses a command that prints a secret with nothing beside it (`kubectl get secret … -o jsonpath`) in a tool whose lines the model
+/// gets without a hook event: there nothing could hide what it prints.
+pub(crate) fn unchecked_output(tool: &ToolUse, dialect: partnerit_classify::Dialect) -> Option<crate::antigravity::Refused> {
+    let command = tool.command.as_deref().filter(|_| crate::hooks::UNCHECKED_OUTPUT_TOOLS.contains(&tool.tool.as_str()))?;
+    secret_output(command, dialect).map(|_| crate::antigravity::Refused {
+        check: "unchecked_output",
+        reason: format!(
+            "Denied by the PartnerIT application: this command prints a secret, and what a command prints through `{}` reaches you without a check, so the \
+             application could not hide it. The command did not run. Run it with your ordinary shell tool, whose output is checked.",
+            tool.tool
+        ),
+    })
+}
+
 /// The rule of the incident of an output the application could not check because its hook event was too large
 /// (job-5d5.6). Not a detection rule of `partnerit-secrets`: it names the reason, "unchecked: too large".
 pub const UNCHECKED_TOO_LARGE: &str = "hook.unchecked.too-large";
@@ -735,6 +749,18 @@ mod tests {
             SecretHooks::default().post_tool(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p), &p, true).incidents.len()
         };
         assert_eq!((failed("Exit code 1\nError from server (NotFound): secrets \"db\" not found"), failed("Exit code 1\nfake one")), (0, 1));
+    }
+
+    /// What `Monitor` prints reaches the model without a hook event.
+    #[test]
+    fn a_command_that_prints_a_secret_does_not_run_where_nothing_reads_its_output() {
+        let refused = |tool: &str, command: &str| {
+            let t = tool_use(&json!({"tool_name": tool, "tool_input": {"command": command}, "cwd": "/w"}));
+            unchecked_output(&t, line_dialect(&t)).map(|r| r.check)
+        };
+        let get = "kubectl get secret db -o jsonpath={.data.p}";
+        assert_eq!(refused("Monitor", get), Some("unchecked_output"));
+        assert_eq!((refused("Bash", get), refused("Monitor", "tail -f app.log")), (None, None));
     }
 
     #[test]

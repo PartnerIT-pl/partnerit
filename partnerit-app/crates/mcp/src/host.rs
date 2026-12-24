@@ -696,6 +696,7 @@ impl Host {
                 // What only this CLI's tools can do, whatever the command says.
                 let rule = match (&memory, &denied, &pd.decision) {
                     (Some(m), None, Decision::Allow) => antigravity::tool_rule(p, launch_dir, m),
+                    (None, None, Decision::Allow) => crate::secret_hooks::unchecked_output(&tool, dialect),
                     _ => None,
                 };
                 // A secret on the line decides nothing; what becomes of the command is known below.

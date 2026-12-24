@@ -186,32 +186,41 @@ pub fn tool_use(payload: &Value) -> ToolUse {
         }
     }
     let field = |k: &str| input.get(k).and_then(Value::as_str).map(str::to_string);
-    let command = match tool.as_str() {
-        // Claude Code `Bash`; Copilot `bash` (Linux, macOS) and `powershell` (Windows).
-        "Bash" | "bash" | "powershell" => field("command"),
-        // Claude Code on Windows runs commands with its `PowerShell` tool (input `command`, as `Bash`). The original
-        // guard knows only `Bash`; the port adds it because a real run on the Windows 11 test VM showed `ssh -V` sent
-        // through this tool and allowed as not a shell tool (job-ymbt).
-        "PowerShell" => field("command"),
-        // Copilot sends input to a running asynchronous shell with `write_bash`: the input is a command line too.
-        "write_bash" | "write_powershell" => field("input"),
-        // OpenCode's shell tool (`shell`, input `command`, `workdir`); neither Claude Code nor Copilot CLI has a tool of
-        // that name.
-        "shell" => field("command"),
-        // Grok Build's shell tool: the model calls it `Shell`, its hook events name it so, on every system.
-        "run_terminal_command" => field("command"),
-        // Its other tool that takes a shell command: it reports each line of a script's output (guide of grok 2.0.25; the unified build
-        // that was tested has no such tool). No hook sees that output, so a launch also takes the tool away where it exists.
-        "monitor" => field("command"),
-        // Antigravity CLI's shell tool, and the tool that types into a command it started.
-        "run_command" => field("CommandLine"),
-        "manage_task" if field("Action").as_deref() == Some("send_input") => field("Input"),
+    // A command line in `k`: a text, or a list of words (joined as a POSIX shell reads them).
+    let line = |k: &str| match input.get(k) {
+        Some(Value::String(t)) => Some(t.clone()),
+        Some(Value::Array(words)) => words.iter().map(|w| w.as_str().map(quoted)).collect::<Option<Vec<_>>>().map(|w| w.join(" ")),
         _ => None,
     };
-    // OpenCode's plugin fills `cwd` from the shell's `workdir`; an absolute `workdir` still tells where the command
-    // runs when a payload has no `cwd`.
-    let cwd = s("cwd").or_else(|| (tool == "shell").then(|| field("workdir")).flatten().filter(|w| std::path::Path::new(w).is_absolute()));
+    let command = match tool.as_str() {
+        // Copilot sends input to a running asynchronous shell with `write_bash`: the input is a command line too.
+        "write_bash" | "write_powershell" => field("input"),
+        // Antigravity CLI's shell tool, and the tool that types into a command it started.
+        "run_command" => line("CommandLine"),
+        "manage_task" => field("Input").filter(|_| field("Action").as_deref() == Some("send_input")),
+        // Codex CLI's file tool: its hooks carry the patch in `command`.
+        "apply_patch" => None,
+        // PartnerIT's own tools: their `command` runs in a session, behind the tool's own gate.
+        t if OWN_TOOLS.iter().any(|p| t.starts_with(p)) => None,
+        // The shell tools and, unlike the original, which knows only `Bash`, every other tool that has a
+        // `command`: a tool that a newer CLI or an MCP server brings is read as a shell and not let through unread.
+        _ => line("command"),
+    };
+    let cwd = s("cwd");
     ToolUse { tool, call_id, command, cwd }
+}
+
+/// The names of PartnerIT's own tools begin so, by CLI: Claude Code, Codex CLI and Pi; Copilot CLI; OpenCode and Grok Build; Antigravity
+/// CLI.
+const OWN_TOOLS: &[&str] = &["mcp__partnerit__", "partnerit-", "partnerit_", "mcp_partnerit_"];
+
+/// The tools whose output reaches the model line by line without a hook event, so that nothing can check or replace it.
+pub(crate) const UNCHECKED_OUTPUT_TOOLS: &[&str] = &["Monitor", "monitor"];
+
+/// `w` as one word of a POSIX shell.
+fn quoted(w: &str) -> String {
+    let plain = !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:=,+@%".contains(&b));
+    if plain { w.to_string() } else { format!("'{}'", w.replace('\'', r"'\''")) }
 }
 
 /// On what grounds the pre-tool policy decided.
@@ -968,16 +977,30 @@ mod tests {
             (u.tool.as_str(), u.call_id.as_deref(), u.command.as_deref(), u.cwd.as_deref()),
             ("shell", Some("call_1"), Some("ls"), Some("/srv/w"))
         );
-        // Without `cwd`, an absolute `workdir` says where the command runs; a relative one does not.
-        let u = tool_use(&json!({"tool_name":"shell","tool_input":{"command":"ls","workdir":"/srv/x"}}));
-        assert_eq!(u.cwd.as_deref(), Some("/srv/x"));
-        let u = tool_use(&json!({"tool_name":"shell","tool_input":{"command":"ls","workdir":"sub"}}));
-        assert_eq!(u.cwd, None);
         // OpenCode's MCP tools (`<server>_<tool>`) and its file tools are not shell tools.
         for (tool, input) in [("partnerit_partnerit_status", json!({})), ("read", json!({"path":"/x/ssh"}))] {
             let d = decide(CliKind::OpenCode, json!({"tool_name":tool,"tool_input":input}));
             assert_eq!((d.decision, d.basis), (Decision::Allow, Basis::NotShell), "{tool}");
         }
+    }
+
+    /// Claude Code's `Monitor`, and any tool that this version does not know and that has a `command`: read as a shell. PartnerIT's own
+    /// tools have a gate of their own, and Codex CLI's file tool has a patch there.
+    #[test]
+    fn every_tool_with_a_command_is_read_as_a_shell() {
+        let call = |tool: &str, input: Value| json!({"tool_name": tool, "tool_input": input, "cwd": "/srv/w"});
+        for (cli, tool) in [(CliKind::Claude, "Monitor"), (CliKind::Claude, "NextYearsShell"), (CliKind::OpenCode, "other_run"), (CliKind::Claude, "mcp__mine__exec")] {
+            let d = decide(cli, call(tool, json!({"command": "ssh -V"})));
+            assert!(matches!(d.decision, Decision::Deny { .. }), "{tool}: {d:?}");
+            assert_eq!(decide(cli, call(tool, json!({"command": "ls"}))).basis, Basis::No, "{tool}");
+        }
+        assert!(matches!(decide(CliKind::Codex, call("shell", json!({"command": ["bash", "-lc", "ssh -V"]}))).basis, Basis::Runs(_)), "a list of words");
+        assert_eq!(tool_use(&call("shell", json!({"command": ["echo", "it's $x"]}))).command.as_deref(), Some(r"echo 'it'\''s $x'"));
+        for tool in ["mcp__partnerit__tmux_ssh_run", "partnerit-tmux_ssh_run", "partnerit_tmux_ssh_run", "partnerit__tmux_ssh_run", "apply_patch"] {
+            assert_eq!(decide(CliKind::Claude, call(tool, json!({"command": "ssh -V"}))).basis, Basis::NotShell, "{tool}");
+        }
+        // A WebSocket that `Monitor` watches is no command.
+        assert_eq!(decide(CliKind::Claude, call("Monitor", json!({"ws": {"url": "wss://example.test"}}))).basis, Basis::NotShell);
     }
 
     /// Grok Build names its shell tool `run_terminal_command` in hook events, whatever the model calls; an MCP tool is
