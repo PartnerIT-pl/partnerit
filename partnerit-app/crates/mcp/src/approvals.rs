@@ -124,9 +124,10 @@ pub enum LocalGate {
     Failed { message: String },
 }
 
-/// The text the approval is bound to: what runs, where. Without a directory it is bound to the command alone, and the hold says so.
+/// The text the approval is bound to: what runs, where. Without a directory it is bound to the command alone, and the hold says so. As JSON, so that no other
+/// pair of a directory and a command gives the same text.
 fn local_exact(command: &str, cwd: Option<&str>) -> String {
-    format!("local shell\n{}\n{command}", cwd.unwrap_or(""))
+    json!(["local shell", cwd, command]).to_string()
 }
 
 /// The local gate for a shell command of the agent (`cwd`: the directory it runs in, when that is known,
@@ -213,6 +214,15 @@ mod tests {
         fn redact(&self, text: &str) -> Redacted {
             Redacted { text: text.to_string(), hits: Vec::new() }
         }
+    }
+
+    /// A line break in a directory's name does not move the border to the command, and an unknown directory is not an empty one.
+    #[test]
+    fn an_approval_names_one_directory_and_one_command() {
+        assert_ne!(local_exact("b\nrm -rf x", Some("/w/a")), local_exact("rm -rf x", Some("/w/a\nb")));
+        assert_ne!(local_exact("rm -rf x", None), local_exact("rm -rf x", Some("")));
+        assert_ne!(local_exact("/w\nrm -rf x", None), local_exact("rm -rf x", Some("/w")));
+        assert_eq!(local_exact("rm -rf x", Some("/w")), local_exact("rm -rf x", Some("/w")));
     }
 
     #[test]

@@ -230,9 +230,18 @@ const SHELL_TOOLS: &[&str] = &["Bash", "bash", "PowerShell", "powershell", "Moni
 /// The tools whose output reaches the model line by line without a hook event, so that nothing can check or replace it.
 pub(crate) const UNCHECKED_OUTPUT_TOOLS: &[&str] = &["Monitor", "monitor"];
 
-/// The input fields that name the directory of a command: OpenCode's `workdir`, Antigravity CLI's `Cwd`, and the usual names for a tool
-/// that this version does not know.
+/// The input fields that can name the directory of a command.
 const DIRECTORY_FIELDS: &[&str] = &["workdir", "Cwd", "cwd", "working_directory"];
+
+/// The one of [`DIRECTORY_FIELDS`] in which a shell tool really starts its command: OpenCode's `workdir`, Antigravity CLI's `Cwd`. The others have none; their
+/// event names the directory.
+fn directory_field(tool: &str) -> Option<&'static str> {
+    match tool {
+        "shell" => Some("workdir"),
+        "run_command" => Some("Cwd"),
+        _ => None,
+    }
+}
 
 /// `w` as one word of a POSIX shell.
 fn quoted(w: &str) -> String {
@@ -240,23 +249,32 @@ fn quoted(w: &str) -> String {
     if plain { w.to_string() } else { format!("'{}'", w.replace('\'', r"'\''")) }
 }
 
-/// The directory in which a call's command runs: the one its input names, else the CLI's own (`cwd`). `None` when the event does not
-/// tell it: a directory on another machine or in the home directory (OpenCode's `gpu:/srv`, `~/x`), input typed into a shell
-/// that runs already, and a tool that this version does not know and that names none.
+/// The directory in which a call's command runs: the one that the tool takes from its input ([`directory_field`]), else the CLI's own (`cwd`). `None` when
+/// the event does not tell it:
+/// - a directory on another machine or in the home directory (OpenCode's `gpu:/srv`, `~/x`), or one with a control character in its name, which the person
+///   could not read;
+/// - an input that names a directory in a field which the tool does not take it from: the model meant another place than the one where the command runs;
+/// - input typed into a shell that runs already, and a call of Copilot CLI that names a shell to use again (`shellId`): "a reused shellId keeps the directory its
+///   shell was created in" (the tool's description, 1.0.129), and the event does not say which that is;
+/// - a tool that this version does not know.
 fn run_directory(tool: &str, input: &Value, cwd: Option<&str>) -> Option<String> {
-    let absolute = |p: &str| p.starts_with('/') || is_windows_path(p);
-    let cwd = cwd.filter(|c| absolute(c));
-    if let Some(named) = DIRECTORY_FIELDS.iter().find_map(|f| input.get(*f)) {
-        let named = named.as_str()?;
-        if absolute(named) {
-            return Some(named.to_string());
-        }
-        if named.is_empty() || named.starts_with('~') || named.contains(':') {
-            return None;
-        }
-        return Some(joined(cwd?, named));
+    let absolute = |p: &str| (p.starts_with('/') || is_windows_path(p)) && !p.contains(char::is_control);
+    let own = directory_field(tool);
+    let given = |f: &str| input.get(f).filter(|v| !v.is_null());
+    let reused = matches!(tool, "bash" | "powershell") && given("shellId").is_some();
+    if !SHELL_TOOLS.contains(&tool) || reused || DIRECTORY_FIELDS.iter().any(|f| Some(*f) != own && given(f).is_some()) {
+        return None;
     }
-    SHELL_TOOLS.contains(&tool).then(|| cwd.map(str::to_string)).flatten()
+    let cwd = cwd.filter(|c| absolute(c));
+    let Some(named) = own.and_then(given) else { return cwd.map(str::to_string) };
+    let named = named.as_str()?;
+    if absolute(named) {
+        return Some(named.to_string());
+    }
+    if named.is_empty() || named.starts_with('~') || named.contains(':') || named.contains(char::is_control) {
+        return None;
+    }
+    Some(joined(cwd?, named))
 }
 
 /// `relative` seen from `base`, without a look at the file system; the core may run on another system than this program.
@@ -1103,6 +1121,23 @@ mod tests {
         // Typed into a shell that runs already, and a tool that says nothing about it.
         assert_eq!(of("write_bash", json!({"input": "x"}), Some("/srv/w")), None);
         assert_eq!(of("NextYearsShell", json!({"command": "x"}), Some("/srv/w")), None);
+        assert_eq!(of("NextYearsShell", json!({"command": "x", "cwd": "/srv/a"}), Some("/srv/w")), None);
+        // A field that the tool does not read says that the model meant another place.
+        for (tool, input) in [
+            ("bash", json!({"command": "x", "workdir": "/srv/a"})),
+            ("Bash", json!({"command": "x", "cwd": "/srv/w"})),
+            ("run_command", json!({"CommandLine": "x", "Cwd": "/srv/a", "workdir": "/srv/b"})),
+            ("shell", json!({"command": "x", "cwd": "/srv/a"})),
+        ] {
+            assert_eq!(of(tool, input.clone(), Some("/srv/w")), None, "{input}");
+        }
+        assert_eq!(of("shell", json!({"command": "x", "workdir": null}), Some("/srv/w")).as_deref(), Some("/srv/w"));
+        assert_eq!(of("run_command", json!({"CommandLine": "x"}), Some("/srv/w")).as_deref(), Some("/srv/w"));
+        // Copilot CLI: a shell that is used again may have been made elsewhere.
+        assert_eq!(of("bash", json!({"command": "x", "shellId": "build"}), Some("/srv/w")), None);
+        assert_eq!(of("powershell", json!({"command": "x", "shellId": "1"}), Some(r"C:\w")), None);
+        // A name that the person could not read as it is.
+        assert_eq!((shell("/srv/a\nb"), shell("a\u{1b}[2K"), of("Bash", json!({"command": "x"}), Some("/srv/a\nb"))), (None, None, None));
     }
 
     #[test]

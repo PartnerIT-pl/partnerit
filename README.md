@@ -395,7 +395,7 @@ like the core and its terminals. A launch without working guards is visible in t
   held only if its arguments give it away (`$X reset --hard`, `$X -rf build`). They do not know a function or an alias
   defined elsewhere, a script file, text that another command than `echo` or `printf` pipes into a shell, code for
   another interpreter (`python -c`), or a command that another program starts (`make`, `docker exec`). When the line does
-  not tell the paths or the directory, the command is held without a measured impact, and so is a line nested too deep to
+  not tell the paths or the directory (also when Copilot CLI uses a shell again by its `shellId`), the command is held without a measured impact, and so is a line nested too deep to
   read.
 - **A secret with nothing beside it is recognised by the command that printed it.** `kubectl get secret … -o
   jsonpath`, `aws secretsmanager get-secret-value` and similar commands (list under "Secrets" below) can print a bare
