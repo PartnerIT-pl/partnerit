@@ -205,6 +205,9 @@ pub struct Controller {
     sso: Mutex<BTreeMap<String, SsoState>>,
 }
 
+/// The core's code for a server address it does not talk to (`partnerit_auth::AuthError::InsecureServer`).
+const CORE_SERVER_INSECURE: &str = "server_url_insecure";
+
 /// The page's code (`login.error.<code>`) of the core's error at the end of a login.
 fn login_error_code(core: &str) -> &'static str {
     match core {
@@ -812,6 +815,7 @@ impl Controller {
             "network" => Some("network"),
             "server_status" => Some("server_status"),
             "storage" => Some("storage"),
+            CORE_SERVER_INSECURE => Some(CORE_SERVER_INSECURE),
             _ => Some("failed"),
         }
     }
@@ -862,7 +866,7 @@ impl Controller {
             work_paused: on_workspace && server_mode && refusal,
             login_waiting: server_mode && self.login.is_open(),
             login_error: if screen == Screen::Login { inner.login_error } else { None },
-            server: self.server_state(&inner, pinned.as_ref()),
+            server: Self::with_core_refusal(self.server_state(&inner, pinned.as_ref()), &auth),
             persistent_store: !server_mode || Self::auth_field(&auth, "refresh_token").and_then(|t| t.get("place")).and_then(Value::as_str) != Some("window"),
             core,
             active_core: active,
@@ -894,6 +898,14 @@ impl Controller {
             },
             editable: inner.server.source != Source::Environment,
         }
+    }
+
+    /// The core itself does not talk to its server because of its address: the login screen says so and what to do.
+    fn with_core_refusal(mut server: ServerState, auth: &Option<Value>) -> ServerState {
+        if server.error.is_none() && Self::renewal_status(auth) == Some(CORE_SERVER_INSECURE) {
+            server.error = Some("core_server_url_insecure");
+        }
+        server
     }
 
     /// Sends the state and the list of cores to the page when they differ from the last ones sent.
@@ -951,7 +963,8 @@ impl Controller {
         let link = self.links.route(None).map_err(api)?;
         let begun = self.login.begin(&self.app, &link, &server, on_end).await;
         self.emit_if_changed();
-        begun.map_err(api)
+        // The window's own address passed its check; this is the address in the core's configuration.
+        begun.map_err(|e| if e.code == CORE_SERVER_INSECURE { ApiError::new("core_server_url_insecure").into() } else { api(e) })
     }
 
     /// Closes the login view.
@@ -1221,6 +1234,11 @@ mod tests {
         assert_eq!(Controller::renewal_status(&status(json!("server_status"))), Some("server_status"));
         assert_eq!(Controller::renewal_status(&status(json!("storage"))), Some("storage"));
         assert_eq!(Controller::renewal_status(&status(json!("certificate"))), Some("failed"));
+        assert_eq!(Controller::renewal_status(&status(json!("server_url_insecure"))), Some("server_url_insecure"));
+        let shown = |renewal: Value, error| Controller::with_core_refusal(ServerState { url: None, source: Source::Core, error, editable: false }, &status(renewal)).error;
+        assert_eq!(shown(json!("server_url_insecure"), None), Some("core_server_url_insecure"));
+        assert_eq!(shown(json!("server_url_insecure"), Some("server_url_empty")), Some("server_url_empty"), "the window's own address first");
+        assert_eq!(shown(json!("network"), None), None);
         assert_eq!(Controller::renewal_status(&status(Value::Null)), None);
         assert_eq!(Controller::renewal_status(&None), None);
     }

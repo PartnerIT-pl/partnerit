@@ -626,6 +626,9 @@ fn config_main() -> i32 {
             }
         }
         print!("{}", config.show());
+        if let Some(warning) = config.insecure_server() {
+            eprintln!("{warning}");
+        }
         Ok(())
     })())
 }

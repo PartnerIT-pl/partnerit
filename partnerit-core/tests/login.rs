@@ -122,6 +122,44 @@ fn a_server_core_relays_only_to_its_server_and_refuses_work_before_a_login() {
     core.stop();
 }
 
+/// A core that was configured with a plain http address of another computer, and logged in there, before the rule: it
+/// starts, the work goes on with its ticket, and nothing goes to the server.
+#[test]
+fn a_core_with_a_stored_http_server_works_on_without_the_server() {
+    use partnerit_auth::{Clock, SystemClock};
+    // Nothing answers under this name; a request would fail as `network`, not as the refusal asserted here.
+    let server = "http://server.example.test:3000";
+    let dir = fresh_dir();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let mint = fake::Mint::good(server, "partnerit_dev_old", SystemClock.now());
+    std::fs::write(data.join("device.json"), json!({ "device_id": "partnerit_dev_old", "server": server, "owner": "user-1" }).to_string()).unwrap();
+    std::fs::write(data.join("jwks.json"), fake::jwks_json(&[("k1".into(), fake::signing_key(1))])).unwrap();
+    std::fs::write(data.join("ticket.json"), json!({ "access_token": mint.token() }).to_string()).unwrap();
+    let mut settings = LoginSettings::new(server, RefreshTokenPlace::Window);
+    settings.tick = Duration::from_millis(50);
+    let core = Core::start_in(dir, Default::default(), Some(settings));
+    let key = WindowKeyPair::generate().unwrap();
+    core.list(&key.public());
+    let socket = core.socket();
+    rt::block_on(async {
+        let (_, window, _questions) = link(&socket, &key).await.unwrap();
+        let status = call(&window, "auth.status", json!({})).await;
+        assert_eq!((&status["state"], &status["refusal"], &status["renewal_failed"]), (&json!("valid"), &Value::Null, &json!("server_url_insecure")), "{status}");
+        call(&window, "terminal_open", json!({"request": {"argv": ["cat"], "cols": 80, "rows": 24}})).await;
+        assert_eq!(core.program().services().server_url(), None, "no synchronisation and no registry requests");
+        assert_eq!(relay_code(&window, json!({"target": "server"})).await, "relay_refused");
+        for command in ["auth.begin", "auth.challenge"] {
+            let e = window.call(command, &raw("{}")).await.unwrap_err();
+            assert_eq!(api_code(&e), "server_url_insecure", "{command}");
+        }
+        // A window cannot write such an address either.
+        let e = window.call("core_work_mode_set", &raw(r#"{"mode":"server","server":"http://other.example.test"}"#)).await.unwrap_err();
+        assert_eq!(api_code(&e), "work_mode_invalid");
+    });
+    core.stop();
+}
+
 #[test]
 fn a_relay_to_a_server_that_does_not_answer_fails_without_a_connection_elsewhere() {
     // A port nobody listens on (bound, then released).

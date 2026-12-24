@@ -274,7 +274,7 @@ async fn relay(server: Option<Option<(String, u16)>>, open: OpenStream) {
     }
     let (host, port) = match server {
         Some(Some(address)) => address,
-        Some(None) => return refuse(open, "the server's address has no host"),
+        Some(None) => return refuse(open, "the server's address has no host or needs https"),
         None => return refuse(open, "this core works in the standalone mode: it has no server"),
     };
     let tcp = match tokio::time::timeout(RELAY_CONNECT_LIMIT, TcpStream::connect((host.as_str(), port))).await {

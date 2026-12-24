@@ -24,6 +24,7 @@ mod error;
 mod files;
 mod jwt;
 mod login;
+mod server_address;
 mod session;
 mod store;
 
@@ -33,5 +34,6 @@ pub use error::{AuthError, FlowError, DELEGATION_REFUSALS};
 pub use jwt::{verify_ticket, Expect, KeySet, Ticket, VerifyError};
 pub use login::code_challenge;
 pub use partnerit_credentials::Secret;
+pub use server_address::server_address_allowed;
 pub use session::{AuthConfig, AuthEvent, AuthManager, Challenge, Delegated, DelegationRequest, EndReason, EventSink, LogoutOutcome, Refusal, SessionState};
 pub use store::{KeyringTokenStore, MemoryTokenStore, TokenStore, WindowKeyEntry, WINDOW_KEY_ACCOUNT};

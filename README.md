@@ -619,8 +619,10 @@ Settings. A change ends every terminal, session and agent of the local core, whi
 Standalone keeps its data (audit log, incidents, knowledge base, registry, Beads databases) apart and never uploads it.
 `PARTNERIT_WORK_MODE` pins the window's mode, and `lock = true` in `/etc/partnerit-core/core.toml` pins the core's.
 
-**Server address.** The login screen has a field for it: `https://…`, or `http://` only for loopback addresses.
-`PARTNERIT_SERVER_URL` overrides it.
+**Server address.** The login screen has a field for it. The address starts with `https://`; `http://` is accepted only for
+this computer (`localhost`, `127.0.0.0/8`, `::1`), in the window as in a core's configuration.
+`PARTNERIT_SERVER_URL` overrides it. A core configured earlier with another `http://` address keeps running with its
+local work, but does not talk to the server; the window and the core's log say so until the address is changed.
 
 **Cores.** The window carries no core: it looks for `partnerit-core` next to its executable, at the
 installed places (`/usr/bin`, `/usr/local/bin` on macOS, `%LOCALAPPDATA%\Programs\PartnerIT` and then

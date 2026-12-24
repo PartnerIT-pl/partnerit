@@ -621,6 +621,9 @@ everything (`revoked`: the server refused the device or the user; `logout`), unt
 is null otherwise; the window's login screen says why from it. `renewal_failed` is the error code of the last failed
 renewal of the ticket (`network`, `server_status`, `storage`, or another code of the login) while the core retries it,
 and null once a renewal or a login succeeds and after a logout or a revocation; the window's status bar says it quietly.
+It is `server_url_insecure` for as long as the core runs with a configured server address that starts with `http://`
+and is not a loopback address: the core then sends nothing to the server, and `auth.begin`, `auth.challenge` and the
+relay are refused.
 
 **The refresh token's place** is the core's setting (`partnerit-core serve --refresh-token`), not the transport of a
 link: a transport label is claimed by the accepting side and says nothing about where the core runs. `key_store` (the

@@ -548,6 +548,7 @@ impl AuthManager {
     /// completed is replaced. The person completes the server's page in the window's login view, which catches the
     /// redirect and hands it to [`AuthManager::complete`] within `login_timeout`.
     pub fn begin(&self) -> Result<String, FlowError> {
+        self.api.check_address()?;
         let device_id = self.ensure_device()?;
         let verifier = random_urlsafe(32)?;
         let state = random_urlsafe(16)?;
@@ -641,6 +642,7 @@ impl AuthManager {
     /// and the challenge. The verifier stays in this process until [`AuthManager::complete_delegated`] uses it (within
     /// `login_timeout`); a later `challenge` replaces it. Blocks on the registration; call it from a worker thread.
     pub fn challenge(&self) -> Result<Challenge, FlowError> {
+        self.api.check_address()?;
         let device_id = self.ensure_device()?;
         let verifier = random_urlsafe(32)?;
         let challenge = Challenge { device_id: device_id.clone(), code_challenge: code_challenge(&verifier) };

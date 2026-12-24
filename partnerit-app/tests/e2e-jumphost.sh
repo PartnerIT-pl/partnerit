@@ -1352,10 +1352,13 @@ sys.exit(0 if {"tmux_ssh_connect", "tmux_ssh_run"} <= done else 1)' "$finished"
 # the interactive login (the server's two HTTP steps) is `tests/auth/helper.mjs login-view`, run in a container on the
 # front network, the one place besides the cores where the server's name resolves. The server joins the front network
 # for this case only and leaves it again, so the other cases keep their picture of the bed.
+#
+# The cores talk only to an https server (http is for loopback addresses): the server serves TLS itself, with a certificate
+# of an authority made for the run, which both cores' computers trust while the case runs.
 SSO_SERVER=partnerit-jh-$RUN-sso-server
 SSO_IMAGE=partnerit-jh-sso-server:run-$RUN
 SSO_DB_NAME=partnerit_sso
-SSO_URL="http://$SSO_SERVER:3000"
+SSO_URL="https://$SSO_SERVER:3000"
 SSO_EMAIL=alice@example.invalid
 # The visibly fake password of the test account (partnerit-server/tests/lib/fake.mjs, USER_PASSWORD).
 SSO_USER_PASSWORD=test-only-fake-user-password-9
@@ -1364,8 +1367,22 @@ SSO_USER_PASSWORD=test-only-fake-user-password-9
 # read-only, $WORK/sso as its work directory).
 sso_helper() {
   docker run --rm --network "$NET_FRONT" --user "$(id -u):$(id -g)" -v "$ROOT:/repo:ro" -v "$WORK/sso:/work" \
-    -e E2E_BASE_URL="$SSO_URL" -e E2E_WORK=/work -e E2E_ADMIN_TOTP_FILE=/work/admin-totp \
+    -e NODE_EXTRA_CA_CERTS=/work/ca.pem -e E2E_BASE_URL="$SSO_URL" -e E2E_WORK=/work -e E2E_ADMIN_TOTP_FILE=/work/admin-totp \
     --entrypoint node "$SSO_IMAGE" /repo/partnerit-app/tests/auth/helper.mjs "$@"
+}
+
+# sso_certificates: the run's authority and the server's certificate, and the authority in the trust stores of the client and
+# the jumphost.
+sso_certificates() {
+  local d=$WORK/sso c
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=PartnerIT test authority" \
+    -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" -keyout "$d/ca.key" -out "$d/ca.pem" 2>/dev/null || return 1
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=$SSO_SERVER" -keyout "$d/server.key" -out "$d/server.csr" 2>/dev/null || return 1
+  openssl x509 -req -in "$d/server.csr" -CA "$d/ca.pem" -CAkey "$d/ca.key" -CAcreateserial -days 2 -out "$d/server.pem" \
+    -extfile <(printf 'subjectAltName=DNS:%s\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' "$SSO_SERVER") 2>/dev/null || return 1
+  for c in "$C_CLIENT" "$C_CORE"; do
+    docker cp "$d/ca.pem" "$c:/usr/local/share/ca-certificates/partnerit-test.crt" >/dev/null && docker exec "$c" update-ca-certificates >/dev/null 2>&1 || return 1
+  done
 }
 
 # sso_up: the server, its account and the cores' configuration; leaves SSO_AUTH_SECRET set for the seeder only.
@@ -1373,6 +1390,7 @@ sso_up() {
   local secret db_ip waited
   mkdir -p "$WORK/sso" && chmod 777 "$WORK/sso" || return 1
   [ -d "$ROOT/partnerit-server/node_modules" ] || { echo "FAIL: sso: $ROOT/partnerit-server/node_modules is missing (npm ci there, or link it from the main checkout in a worktree)"; return 1; }
+  sso_certificates || { echo "FAIL: sso: the test certificates"; return 1; }
   echo "# sso: building the server image from the working tree"
   fg_run "${LIM[@]}" docker build -q -t "$SSO_IMAGE" "$ROOT/partnerit-server" >/dev/null || { echo "FAIL: sso: docker build of the server"; return 1; }
   docker exec "$C_DB" psql -h 127.0.0.1 -U partnerit -d partnerit -qc "create database $SSO_DB_NAME" || return 1
@@ -1385,7 +1403,8 @@ sso_up() {
     "${LIM[@]}" npx tsx tests/seed.ts "$WORK/sso/admin-totp" >"$WORK/sso-seed.log" 2>&1 || { echo "FAIL: sso: seeding the administrator"; tail -5 "$WORK/sso-seed.log"; return 1; }
   # TRUST_PROXY: the helper plays several browsers with their own addresses, as tests/fixture.sh does.
   docker run -d --name "$SSO_SERVER" --network "$NET_TARGETS" -e DATABASE_URL="postgres://partnerit:test-only-fake-pg-password@$C_DB:5432/$SSO_DB_NAME" \
-    -e AUTH_SECRET="$secret" -e BASE_URL="$SSO_URL" -e TRUST_PROXY=true "$SSO_IMAGE" >/dev/null || return 1
+    -e AUTH_SECRET="$secret" -e BASE_URL="$SSO_URL" -e TRUST_PROXY=true \
+    -e NITRO_SSL_CERT="$(cat "$WORK/sso/server.pem")" -e NITRO_SSL_KEY="$(cat "$WORK/sso/server.key")" "$SSO_IMAGE" >/dev/null || return 1
   docker network connect "$NET_FRONT" "$SSO_SERVER" || return 1
   waited=0
   until client_exec curl -s "$SSO_URL/api/health" 2>/dev/null | grep -q '"status":"ok"'; do
@@ -1415,6 +1434,10 @@ sso_down() {
     jh_as operator sh -c 'rm -rf ~/.local/share/partnerit-core ~/.local/state/partnerit-core'
   fi
   unset SSO_OPERATOR_TOML
+  local c
+  for c in "$C_CLIENT" "$C_CORE"; do
+    docker exec "$c" sh -c 'rm -f /usr/local/share/ca-certificates/partnerit-test.crt && update-ca-certificates --fresh' >/dev/null 2>&1
+  done
   docker rm -fv "$SSO_SERVER" >/dev/null 2>&1
   docker exec "$C_DB" psql -h 127.0.0.1 -U partnerit -d partnerit -qc "drop database if exists $SSO_DB_NAME" >/dev/null 2>&1
   [ "${PARTNERIT_E2E_KEEP:-0}" = 1 ] || docker rmi "$SSO_IMAGE" >/dev/null 2>&1

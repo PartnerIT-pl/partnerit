@@ -642,3 +642,28 @@ fn without_a_token_of_its_own_only_the_copies_end() {
     assert_eq!(restarted.state(), SessionState::LoginRequired);
     assert!(ended(&rig.take_events()).is_empty());
 }
+
+// ---- the server address ----
+
+#[test]
+fn a_server_over_http_on_another_computer_is_never_contacted() {
+    let rig = Rig::new();
+    let mut config = rig.config();
+    // The fake's own address under a name that is not this computer's: the refusal comes before any lookup.
+    config.server_url = rig.fake.url.replace("127.0.0.1", "server.example.test");
+    let manager = rig.manager_with(config);
+    assert_eq!(manager.begin().unwrap_err(), FlowError::Auth(AuthError::InsecureServer));
+    assert_eq!(manager.challenge().unwrap_err().code(), "server_url_insecure");
+    // With a device and a token from the time before the rule, the renewal says the same and keeps both.
+    let record = format!(r#"{{"device_id":"partnerit_dev_test-device","server":"{}","owner":"user-1"}}"#, rig.fake.url.replace("127.0.0.1", "server.example.test"));
+    std::fs::write(rig.dir.path().join("data/device.json"), record).unwrap();
+    rig.store.save(&Secret::new("fake-refresh-old")).unwrap();
+    let mut config = rig.config();
+    config.server_url = rig.fake.url.replace("127.0.0.1", "server.example.test");
+    let manager = rig.manager_with(config);
+    assert_eq!(manager.begin().unwrap_err().code(), "server_url_insecure", "also when no request is needed for the login page's address");
+    manager.tick();
+    assert!(matches!(rig.take_events().last(), Some(AuthEvent::RenewalFailed { will_retry: true, code: "server_url_insecure" })));
+    assert!(rig.store.load().unwrap().is_some());
+    assert!(rig.fake.state.lock().unwrap().requests.is_empty());
+}

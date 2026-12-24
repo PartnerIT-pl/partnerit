@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use url::{Host, Url};
+use url::Url;
 
 /// Environment variable that overrides the stored address.
 pub const ENV_VAR: &str = "PARTNERIT_SERVER_URL";
@@ -48,10 +48,10 @@ pub fn validate_server_url(input: &str) -> Result<String, UrlError> {
         return Err(UrlError::Empty);
     }
     let url = Url::parse(text).map_err(|_| UrlError::Invalid)?;
-    let host = url.host().ok_or(UrlError::Invalid)?;
+    url.host().ok_or(UrlError::Invalid)?;
     match url.scheme() {
-        "https" => {}
-        "http" if is_loopback(&host) => {}
+        // The rule the core's login keeps too.
+        "https" | "http" if partnerit_auth::server_address_allowed(text) => {}
         "http" => return Err(UrlError::InsecureScheme),
         _ => return Err(UrlError::UnsupportedScheme),
     }
@@ -59,14 +59,6 @@ pub fn validate_server_url(input: &str) -> Result<String, UrlError> {
         return Err(UrlError::ExtraParts);
     }
     Ok(url.as_str().trim_end_matches('/').to_string())
-}
-
-fn is_loopback(host: &Host<&str>) -> bool {
-    match host {
-        Host::Domain(name) => name.eq_ignore_ascii_case("localhost"),
-        Host::Ipv4(ip) => ip.is_loopback(),
-        Host::Ipv6(ip) => ip.is_loopback(),
-    }
 }
 
 /// What the settings file holds. Unknown members are ignored.

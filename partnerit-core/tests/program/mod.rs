@@ -19,7 +19,7 @@ pub struct Core {
 
 /// A fresh directory for a core: in `/tmp` on Unix (short enough for the socket's path), in the system's temporary
 /// directory on Windows, where the core listens on a named pipe.
-fn fresh_dir() -> tempfile::TempDir {
+pub fn fresh_dir() -> tempfile::TempDir {
     let b = tempfile::Builder::new().prefix("pc-").to_owned();
     #[cfg(unix)]
     return b.tempdir_in("/tmp").unwrap();

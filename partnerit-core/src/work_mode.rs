@@ -20,7 +20,8 @@
 //!   `work_mode_changed {from, to}` in the audit log of the mode it leaves (when the mode changes), answers
 //!   `{changed: true}` and then stops, ending everything it runs; the window starts it again in the new mode. Refused
 //!   with `work_mode_locked` (`{source}`) when the setting is not the user file's to change, `work_mode_invalid` for an
-//!   unknown mode or an address that is not http or https, and `settings_not_saved` (`{detail}`) when the file cannot
+//!   unknown mode or an address the core would not talk to (`partnerit_auth::server_address_allowed`: https, or http on
+//!   this computer alone), and `settings_not_saved` (`{detail}`) when the file cannot
 //!   be written (nothing else has happened then).
 
 use crate::config::Source;
@@ -124,7 +125,7 @@ pub fn apply(config: &WorkModeConfig, services: &Services, change: Change) -> Re
     let new_server: Option<String> = match change.mode.as_str() {
         "standalone" => None,
         "server" => match change.server {
-            Some(s) if s.starts_with("https://") || s.starts_with("http://") => Some(s),
+            Some(s) if partnerit_auth::server_address_allowed(&s) => Some(s),
             Some(_) => return Err(invalid()),
             // No address yet: the setting stays; only the mode the person works in changes.
             None => config.server.clone(),

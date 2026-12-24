@@ -34,6 +34,11 @@
 //!   A core that has just restarted waits a while for the attached window's copy ([`COPY_WAIT`]), so that the login
 //!   can go on; without one its ticket stays valid until it runs out, and then a login is needed.
 //!
+//! **A server address that starts with http** on another computer (`partnerit_auth::server_address_allowed`) is one a core was
+//! configured with before the rule: the core starts and keeps its data and its work, sends nothing to the server (no
+//! login, no renewal, no relay, no synchronisation), and says why in its log and in `renewal_failed`
+//! (`server_url_insecure`).
+//!
 //! Every change of the login state is the event `auth` with the [`Status`].
 
 use crate::key_changes::KeyChanges;
@@ -127,7 +132,7 @@ pub struct Status {
     /// `logout`), until the next `auth.begin` or login; null otherwise. The window's login screen says why from it.
     pub ended: Option<&'static str>,
     /// Why the last renewal of the ticket failed (`network`, `server_status`, `storage`, or another code of
-    /// `partnerit_auth`), while it is retried; null once a renewal or a login succeeds and after a logout or a revocation. The window's
+    /// `partnerit_auth`), while it is retried; `server_url_insecure` for as long as the core runs with such an address; null once a renewal or a login succeeds and after a logout or a revocation. The window's
     /// status bar says it quietly: the work goes on.
     pub renewal_failed: Option<&'static str>,
     pub refresh_token: TokenStatus,
@@ -212,7 +217,12 @@ impl Login {
             })
         };
         let auth = Arc::new(AuthManager::new(config, Arc::new(SystemClock), store, sink).map_err(|e| format!("the login could not be opened: {e}"))?);
-        gate.set_server_url(Some(server.clone()));
+        if partnerit_auth::server_address_allowed(&server) {
+            gate.set_server_url(Some(server.clone()));
+        } else {
+            // Without an address the services start no synchronisation.
+            eprintln!("[PartnerIT] {server}: {}", crate::config::INSECURE_SERVER);
+        }
         gate.set_auth(Some(auth.clone()));
         let stop = Arc::new(AtomicBool::new(false));
         let login = Arc::new(Login {
@@ -305,8 +315,17 @@ impl Login {
         self.place
     }
 
-    /// The server's host and port, the only destination of `relay.open`; `None` when the address has no host.
+    /// The core does not talk to its server (see the module).
+    fn insecure(&self) -> bool {
+        !partnerit_auth::server_address_allowed(&self.server)
+    }
+
+    /// The server's host and port, the only destination of `relay.open`; `None` when the address has no host, or the
+    /// core does not talk to it.
     pub fn server_address(&self) -> Option<(String, u16)> {
+        if self.insecure() {
+            return None;
+        }
         let url = url::Url::parse(&self.server).ok()?;
         let host = match url.host()? {
             url::Host::Domain(d) => d.to_string(),
@@ -356,7 +375,7 @@ impl Login {
             account,
             login_waiting: self.login_waiting.load(Ordering::SeqCst),
             ended: *self.ended.lock().unwrap_or_else(|e| e.into_inner()),
-            renewal_failed: *self.renewal_failed.lock().unwrap_or_else(|e| e.into_inner()),
+            renewal_failed: if self.insecure() { Some(partnerit_auth::AuthError::InsecureServer.code()) } else { *self.renewal_failed.lock().unwrap_or_else(|e| e.into_inner()) },
             refresh_token: TokenStatus { place: self.place, held: auth.refresh_token().ok().flatten().is_some(), rotation: self.rotation.load(Ordering::SeqCst) },
         }
     }
@@ -368,7 +387,7 @@ impl Login {
     /// A window's link was attached: a core that keeps its refresh token in memory and has none (it restarted) asks the
     /// window for its copy.
     pub fn on_attach(&self) {
-        if self.place != RefreshTokenPlace::Window || self.auth.device_id().is_none() || self.auth.owner().is_none() {
+        if self.insecure() || self.place != RefreshTokenPlace::Window || self.auth.device_id().is_none() || self.auth.owner().is_none() {
             return;
         }
         if self.auth.refresh_token().ok().flatten().is_some() || self.asking.swap(true, Ordering::SeqCst) {

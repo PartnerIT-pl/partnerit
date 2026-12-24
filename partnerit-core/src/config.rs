@@ -232,7 +232,13 @@ impl Layer {
                     FlagKind::Off => Value::Bool(false),
                     FlagKind::Text => {
                         let text = it.next().ok_or(format!("{a} needs a value"))?;
-                        key.parse(&text).map_err(|e| format!("{a}: {e}"))?
+                        let value = key.parse(&text).map_err(|e| format!("{a}: {e}"))?;
+                        // A new address must be a good one. One that is configured already (the environment, a file) is
+                        // [`Effective::insecure_server`]'s: that core starts, and does not talk to the server.
+                        if key == Key::Server && !partnerit_auth::server_address_allowed(&text) {
+                            return Err(format!("{a}: {HTTPS_NEEDED}"));
+                        }
+                        value
                     }
                 };
                 layer.set(key, value);
@@ -254,6 +260,12 @@ impl Layer {
         Ok(layer)
     }
 }
+
+/// What is wrong with a server address that starts with http.
+const HTTPS_NEEDED: &str = "the server address must start with https:// (http:// is allowed only for localhost, 127.0.0.0/8 and ::1)";
+
+/// What a core that is configured with such an address says.
+pub const INSECURE_SERVER: &str = "the server address must start with https:// (http:// is allowed only for localhost, 127.0.0.0/8 and ::1); the core does not talk to the server until `server` in its configuration is changed and the core is started again";
 
 /// The system file's `[front]` section: only parsed here, the front listener reads it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -530,6 +542,11 @@ impl Effective {
         self.text(Key::Server)
     }
 
+    /// The warning about a configured server address the core does not talk to: plain http to another computer.
+    pub fn insecure_server(&self) -> Option<&'static str> {
+        self.server().filter(|s| !partnerit_auth::server_address_allowed(s)).map(|_| INSECURE_SERVER)
+    }
+
     /// `key-store` or `window`; `None` when not set (the server mode then keeps the token in the window).
     pub fn refresh_token(&self) -> Option<&str> {
         self.text(Key::RefreshToken)
@@ -655,6 +672,20 @@ mod tests {
         assert_eq!((e.wss(), e.server(), e.source(Key::Wss), e.source(Key::Server)), (true, Some("https://flag.example"), Source::CommandLine, Source::CommandLine));
     }
 
+    #[test]
+    fn a_configured_http_server_is_kept_with_a_warning() {
+        let e = |server: &str| Effective::resolve(&Layer::default(), None, &file(&format!("server = {server:?}\n"), false), &File::default()).unwrap();
+        let old = e("http://login.example.test:3000");
+        assert_eq!(old.server(), Some("http://login.example.test:3000"), "the core starts in the server mode, on its data");
+        assert!(old.insecure_server().unwrap().contains("https://"));
+        let vars = env(&[("PARTNERIT_CORE_SERVER", "http://login.example.test")]);
+        assert!(Effective::resolve(&Layer::default(), Some(&vars), &File::default(), &File::default()).unwrap().insecure_server().is_some());
+        for good in ["https://login.example.test", "http://localhost:3000", "http://[::1]:3000"] {
+            assert_eq!(e(good).insecure_server(), None, "{good}");
+        }
+        assert_eq!(Effective::resolve(&Layer::default(), None, &File::default(), &File::default()).unwrap().insecure_server(), None);
+    }
+
     // Unix absolute paths (`/d`, `/`); the settings' parsing is the same on Windows.
     #[cfg(unix)]
     #[test]
@@ -699,6 +730,9 @@ mod tests {
         assert_eq!(l.get(Key::TlsCert), Some(&Value::Text("/c".into())));
         assert!(Layer::from_flags(vec!["--server".into()]).is_err());
         assert!(Layer::from_flags(vec!["--server".into(), "ftp://x".into()]).is_err());
+        let e = Layer::from_flags(vec!["--server".into(), "http://10.0.5.7:3000".into()]).unwrap_err();
+        assert!(e.starts_with("--server: ") && e.contains("https://"), "{e}");
+        assert!(Layer::from_flags(vec!["--server".into(), "http://127.0.0.1:3000".into()]).is_ok());
         assert!(Layer::from_flags(vec!["--data-dir".into(), "relative".into()]).is_err());
         assert!(Layer::from_flags(vec!["--refresh-token".into(), "elsewhere".into()]).is_err());
         // `--no-` alone is not a flag.

@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::error::AuthError;
 use crate::jwt::KeySet;
+use crate::server_address::server_address_allowed;
 use partnerit_credentials::Secret;
 
 /// The protected resource: must be named in every authorization and token request, otherwise the server issues an
@@ -43,6 +44,8 @@ struct RawTokenResponse {
 pub(crate) struct Api {
     client: reqwest::blocking::Client,
     base: String,
+    /// [`server_address_allowed`]: without it no request leaves this process.
+    allowed: bool,
 }
 
 /// True when the TLS handshake failed because the server's certificate was not accepted (an unknown issuer, an expired
@@ -98,7 +101,17 @@ impl Api {
             .user_agent("partnerit-app")
             .build()
             .map_err(|_| AuthError::Network("the HTTP client could not be created".into()))?;
-        Ok(Api { client, base: base.trim_end_matches('/').to_string() })
+        Ok(Api { client, base: base.trim_end_matches('/').to_string(), allowed: server_address_allowed(base) })
+    }
+
+    /// Refuses a server the login must not talk to; every request asks it, and so does a login before its page is shown.
+    pub fn check_address(&self) -> Result<(), AuthError> {
+        if self.allowed { Ok(()) } else { Err(AuthError::InsecureServer) }
+    }
+
+    fn send(&self, request: reqwest::blocking::RequestBuilder) -> Result<reqwest::blocking::Response, AuthError> {
+        self.check_address()?;
+        request.send().map_err(network)
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -115,7 +128,7 @@ impl Api {
         if let Some(account) = account {
             body["account"] = Value::from(account);
         }
-        let response = self.client.post(self.url("/api/auth/device/register")).json(&body).send().map_err(network)?;
+        let response = self.send(self.client.post(self.url("/api/auth/device/register")).json(&body))?;
         if !response.status().is_success() {
             return Err(error_from(response));
         }
@@ -125,7 +138,7 @@ impl Api {
 
     /// Returns the raw document (cached as it is) and the parsed keys.
     pub fn fetch_keys(&self) -> Result<(String, KeySet), AuthError> {
-        let response = self.client.get(self.url("/api/auth/jwks")).send().map_err(network)?;
+        let response = self.send(self.client.get(self.url("/api/auth/jwks")))?;
         if !response.status().is_success() {
             return Err(error_from(response));
         }
@@ -138,7 +151,7 @@ impl Api {
     }
 
     fn token(&self, form: &[(&str, &str)]) -> Result<TokenResponse, AuthError> {
-        let response = self.client.post(self.url("/api/auth/oauth2/token")).form(form).send().map_err(network)?;
+        let response = self.send(self.client.post(self.url("/api/auth/oauth2/token")).form(form))?;
         if !response.status().is_success() {
             return Err(error_from(response));
         }
@@ -169,7 +182,7 @@ impl Api {
     /// Asks the server for a one-time code for another core of the same user (`POST /api/auth/device/delegate`), with
     /// this core's ticket as the bearer and the window's signature in the body. Answers the code and its lifetime.
     pub fn delegate(&self, access_token: &str, request: &crate::session::DelegationRequest) -> Result<(Secret, u64), AuthError> {
-        let response = self.client.post(self.url("/api/auth/device/delegate")).bearer_auth(access_token).json(request).send().map_err(network)?;
+        let response = self.send(self.client.post(self.url("/api/auth/device/delegate")).bearer_auth(access_token).json(request))?;
         if !response.status().is_success() {
             return Err(error_from(response));
         }
@@ -193,7 +206,7 @@ impl Api {
             Some((held, replacement)) => serde_json::json!({ "refresh_token": held.expose(), "replacement": replacement.expose() }),
             None => serde_json::json!({}),
         };
-        let response = self.client.post(self.url("/api/auth/device/retire-tokens")).bearer_auth(access_token).json(&body).send().map_err(network)?;
+        let response = self.send(self.client.post(self.url("/api/auth/device/retire-tokens")).bearer_auth(access_token).json(&body))?;
         if !response.status().is_success() {
             return Err(error_from(response));
         }
@@ -207,7 +220,7 @@ impl Api {
 
     /// The revocation endpoint of the server's metadata (RFC 8414), when it has one on its own origin.
     pub fn revocation_endpoint(&self) -> Result<Option<String>, AuthError> {
-        let response = self.client.get(self.url("/.well-known/oauth-authorization-server")).send().map_err(network)?;
+        let response = self.send(self.client.get(self.url("/.well-known/oauth-authorization-server")))?;
         if !response.status().is_success() {
             return Err(error_from(response));
         }
@@ -218,7 +231,7 @@ impl Api {
     }
 
     pub fn revoke(&self, endpoint: &str, device_id: &str, refresh_token: &str) -> Result<(), AuthError> {
-        let response = self.client.post(endpoint).form(&[("token", refresh_token), ("token_type_hint", "refresh_token"), ("client_id", device_id)]).send().map_err(network)?;
+        let response = self.send(self.client.post(endpoint).form(&[("token", refresh_token), ("token_type_hint", "refresh_token"), ("client_id", device_id)]))?;
         if response.status().is_success() {
             Ok(())
         } else {

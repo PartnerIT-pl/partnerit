@@ -13,6 +13,9 @@ pub enum AuthError {
     /// the kind is kept: the texts of the chain may name the host. Never clears stored tokens.
     #[error("the TLS certificate of the server was not accepted")]
     Certificate,
+    /// The server's address is plain `http` to another computer ([`crate::server_address_allowed`]): nothing was sent.
+    #[error("the server address must start with https:// (http is allowed only for this computer)")]
+    InsecureServer,
     /// The server answered with a status that is not an OAuth error (5xx, 429, ...). Transient.
     #[error("the server answered with HTTP {0}")]
     ServerStatus(u16),
@@ -44,6 +47,7 @@ impl AuthError {
         match self {
             AuthError::Network(_) => "network",
             AuthError::Certificate => "certificate",
+            AuthError::InsecureServer => "server_url_insecure",
             AuthError::ServerStatus(_) => "server_status",
             // The server no longer knows the device (revoked or deleted): the window tells it apart from other refusals.
             AuthError::Rejected { error, .. } if error == "invalid_client" => "device_refused",
