@@ -115,8 +115,12 @@ interface Ask {
   sent: boolean
 }
 
-/** Types the task into the tab's terminal and presses Enter: the same input path as the person's keys. */
-function type(tab: Tab, ask: Ask): void {
+/**
+ * Types the task into the tab's terminal and presses Enter: the same input path as the person's keys. `asked`: the person
+ * has just pressed a button for it, so the agent's tab is shown and gets the keyboard. A task that was ready only later
+ * goes to the agent where it is: the shown tab, and the keyboard, stay the person's.
+ */
+function type(tab: Tab, ask: Ask, asked: boolean): void {
   const { t, text, agent, host } = ask
   if (ask.sent) return
   if (!open(tab) || tab.session.state.status !== 'running') {
@@ -124,7 +128,7 @@ function type(tab: Tab, ask: Ask): void {
     return
   }
   ask.sent = true
-  activate(tab.key)
+  if (asked) activate(tab.key)
   tab.session.term.paste(text)
   window.setTimeout(() => {
     if (!open(tab) || tab.session.state.status !== 'running') {
@@ -132,9 +136,21 @@ function type(tab: Tab, ask: Ask): void {
       return
     }
     tab.session.term.input('\r', true)
-    withdraw(`ask-${host}`)
-    announce(t('connect.ask.sent', { agent }))
-    if (workspace.activeKey === tab.key) tab.session.focus()
+    if (workspace.activeKey === tab.key) {
+      withdraw(`ask-${host}`)
+      announce(t('connect.ask.sent', { agent }))
+      if (asked) tab.session.focus()
+      return
+    }
+    notify({
+      key: `ask-${host}`,
+      tone: 'info',
+      icon: 'check',
+      title: t('connect.ask.sent', { agent }),
+      text: t('connect.ask.sentAbout', { host }),
+      testid: 'toast-ask-sent',
+      action: { label: t('connect.ask.show'), testid: 'toast-ask-show', run: () => open(tab) && activate(tab.key) },
+    })
   }, ENTER_DELAY_MS)
 }
 
@@ -151,7 +167,7 @@ function offerSend(tab: Tab, ask: Ask, kind: 'question' | 'slow'): void {
     title: t(kind === 'question' ? 'connect.ask.question.title' : 'connect.ask.slow.title', { agent }),
     text: t(kind === 'question' ? 'connect.ask.question.text' : 'connect.ask.slow.text', { host }),
     testid: kind === 'question' ? 'toast-ask-question' : 'toast-ask-slow',
-    action: { label: t('connect.ask.sendNow'), run: () => type(tab, ask), testid: 'toast-ask-send' },
+    action: { label: t('connect.ask.sendNow'), run: () => type(tab, ask, true), testid: 'toast-ask-send' },
   })
 }
 
@@ -165,7 +181,7 @@ export function sendToAgent(t: T, target: AskTarget, task: string, hostName: str
   if (!open(target.tab) || target.tab.session.state.status !== 'running') return notSent(t, hostName, t('connect.ask.failed.closed', { agent: ask.agent }))
   activate(target.tab.key)
   if (asksQuestion(target.tab)) return offerSend(target.tab, ask, 'question')
-  type(target.tab, ask)
+  type(target.tab, ask, true)
 }
 
 /** Starts a new agent as the Start agent dialog would, and sends it the task once its prompt is ready. */
@@ -223,7 +239,7 @@ export function startAndSend(t: T, task: string, hostName: string, inWorkspace =
     const sign = tab.session.term.modes.bracketedPasteMode || view?.waiting_for_prompt || view?.tools || now - runningSince > NO_SIGN_MS
     if (!sign) return
     stop()
-    type(tab, ask)
+    type(tab, ask, false)
   }
   return tab
 }
