@@ -90,6 +90,23 @@ pub fn route(cli: CliKind) -> Route {
 /// CLI's `Path` arrives as `file_path` (as written) and `path` (where it leads).
 const READ_TOOLS: &[&str] = &["Read", "Grep", "NotebookRead", "view", "grep", "rg", "read", "read_file"];
 const PATH_FIELDS: &[&str] = &["file_path", "path", "notebook_path", "target_file"];
+/// The search tools among them, and the fields with a pattern for the names of the files that they read.
+const SEARCH_TOOLS: &[&str] = &["Grep", "grep", "rg"];
+const GLOB_FIELDS: &[&str] = &["glob", "include"];
+
+/// The credential file that a search with this pattern for file names (`.env*`, `**/*.key`, `{.env,.npmrc}`) in `folder` is about.
+fn credential_glob(pattern: &str, folder: &str) -> Option<CredentialFile> {
+    // Names that are left out are not read.
+    if pattern.starts_with('!') {
+        return None;
+    }
+    let (before, rest) = pattern.split_once('{').unwrap_or((pattern, ""));
+    let (inner, after) = rest.split_once('}').unwrap_or((rest, ""));
+    inner.split(',').find_map(|i| {
+        let one = format!("{before}{i}{after}");
+        [one.replace(['*', '?'], ""), one].iter().find_map(|p| credential_file(p).or_else(|| credential_file(&format!("{folder}/{p}"))))
+    })
+}
 
 /// The tool's input object, from either CLI's payload (`tool_input`, `toolArgs` as an object or a JSON string).
 fn tool_input(payload: &Value) -> Value {
@@ -165,7 +182,14 @@ impl Conversation {
     fn prints(&mut self, tool: &ToolUse, input: &Value, output: &Value) -> Option<SecretOutput> {
         let mut names = Vec::new();
         task_names(input, &mut names);
-        let Some(command) = tool.command.as_deref().filter(|_| !tool.tool.starts_with("write_") && tool.tool != "manage_task") else {
+        // Typed into a shell that runs already: that shell prints the secret, now or when it is read next.
+        let typed = tool.tool.starts_with("write_") || tool.tool == "manage_task";
+        if let Some(of) = tool.command.as_deref().filter(|_| typed).and_then(|c| secret_output(c, line_dialect(tool))) {
+            task_names(output, &mut names);
+            self.remember(names, &of);
+            return Some(of);
+        }
+        let Some(command) = tool.command.as_deref().filter(|_| !typed) else {
             // Ending a shell prints a message, not its output.
             let ends = ["kill", "stop"].iter().any(|w| tool.tool.to_ascii_lowercase().contains(w));
             let of = self.tasks.iter().find(|(n, _)| !ends && (names.contains(n) || mentions(input, n))).map(|(_, of)| of.clone())?;
@@ -268,6 +292,10 @@ impl SecretHooks {
                 }
             }
         }
+        if found.is_none() && SEARCH_TOOLS.contains(&tool.tool.as_str()) {
+            let folder = input.get("path").and_then(Value::as_str).unwrap_or_default();
+            found = GLOB_FIELDS.iter().find_map(|f| credential_glob(input.get(*f)?.as_str()?, folder).map(|c| (c, *f)));
+        }
         if found.is_none() {
             if let Some(c) = tool.command.as_deref().and_then(credential_file_in_command) {
                 found = Some((c, "command"));
@@ -336,13 +364,15 @@ impl SecretHooks {
         let Some(out) = tool_output(payload).or_else(|| payload.get("error")) else { return Outcome::default() };
         let readable = (cli == CliKind::Grok).then(|| crate::grok::readable(out));
         let out = readable.as_ref().unwrap_or(out);
-        let mut groups = HitGroups::new();
+        let mut found = Found::default();
         let mut red = out.clone();
         let of = {
             let mut map = self.contexts.lock().unwrap_or_else(|p| p.into_inner());
             map.entry(conversation.as_str().to_string()).or_default().prints(tool, &tool_input(payload), out)
         };
-        self.redact_value(conversation, "tool_output", &mut red, of.as_ref(), &mut groups);
+        self.redact_value(conversation, "tool_output", &mut red, of.as_ref(), &mut found);
+        found.hide_again(&mut red);
+        let groups = found.groups;
         if groups.is_empty() {
             return Outcome::default();
         }
@@ -478,29 +508,29 @@ impl SecretHooks {
         o
     }
 
-    fn redact_value(&self, conversation: &ConversationId, field: &str, v: &mut Value, of: Option<&SecretOutput>, groups: &mut HitGroups<String>) {
+    fn redact_value(&self, conversation: &ConversationId, field: &str, v: &mut Value, of: Option<&SecretOutput>, found: &mut Found) {
         match v {
             Value::String(s) => {
                 let r = match of {
                     Some(of) => self.redact_told(conversation, field, s, of),
                     None => self.redact(conversation, s),
                 };
-                for h in r.hits {
-                    groups.add(field.to_string(), h);
-                }
+                found.add(field, s, r.hits);
                 *s = r.text;
             }
-            Value::Array(a) => a.iter_mut().for_each(|x| self.redact_value(conversation, field, x, of, groups)),
+            Value::Array(a) => {
+                self.redact_lines(conversation, field, a, found);
+                a.iter_mut().for_each(|x| self.redact_value(conversation, field, x, of, found));
+            }
             Value::Object(m) => {
                 for (k, mut x) in std::mem::take(m) {
-                    if !self.redact_pair(conversation, &k, &mut x, groups) {
-                        self.redact_value(conversation, &k, &mut x, of, groups);
-                    }
-                    // A name can be data too: a map of tokens, a key's identifier.
+                    // A name can be data too: a map of tokens, a key's identifier. The incidents of what is below it name it without the secret.
                     let r = self.redact(conversation, &k);
-                    for h in r.hits {
-                        groups.add(field.to_string(), h);
+                    let label: String = r.text.chars().take(MAX_LABEL).collect();
+                    if !self.redact_pair(conversation, &k, &label, &mut x, found) {
+                        self.redact_value(conversation, &label, &mut x, of, found);
                     }
+                    found.add(field, &k, r.hits);
                     // Two names may be the same with a marker in them; neither value is lost.
                     let mut name = r.text.clone();
                     let mut n = 2;
@@ -515,22 +545,112 @@ impl SecretHooks {
         }
     }
 
-    /// Reads a short text together with its name, as in a JSON text (`"password": "…"`): the value alone does not tell what it is.
-    fn redact_pair(&self, conversation: &ConversationId, name: &str, v: &mut Value, groups: &mut HitGroups<String>) -> bool {
+    /// Reads a list of texts as the lines of one text and hides a secret that goes over several of them (a private key).
+    fn redact_lines(&self, conversation: &ConversationId, field: &str, a: &mut [Value], found: &mut Found) {
+        let Some(lines) = a.iter().map(Value::as_str).collect::<Option<Vec<&str>>>().filter(|l| l.len() > 1) else { return };
+        let text = lines.join("\n");
+        let mut starts = Vec::with_capacity(lines.len());
+        let mut at = 0;
+        for l in &lines {
+            starts.push((at, at + l.len()));
+            at += l.len() + 1;
+        }
+        let whole = self.redact(conversation, &text).hits;
+        let over: Vec<_> = whole.into_iter().filter(|h| !starts.iter().any(|(from, to)| *from <= h.original.start && h.original.end <= *to)).collect();
+        for (x, (from, to)) in a.iter_mut().zip(starts) {
+            // From the end, so that the places before stay right.
+            for h in over.iter().rev().filter(|h| h.original.start < to.max(from + 1) && h.original.end > from) {
+                let Value::String(s) = x else { continue };
+                let (start, end) = (h.original.start.saturating_sub(from), h.original.end.min(to) - from);
+                s.replace_range(start.min(end)..end, &h.marker());
+            }
+        }
+        found.add(field, &text, over);
+    }
+
+    /// Reads a short text together with its name, as in a JSON text (`"password": "…"`): the value alone does not tell what it is. `label`: the name as
+    /// an incident says it.
+    fn redact_pair(&self, conversation: &ConversationId, name: &str, label: &str, v: &mut Value, found: &mut Found) -> bool {
         const SHORT: usize = 4096;
         let Some(value) = v.as_str().filter(|s| s.len() <= SHORT && !TASK_FIELDS.contains(&name) && !ABOUT_FIELDS.contains(&name)) else { return false };
         // What is a secret by itself is found in the value, where its marker belongs.
         if !self.redact(conversation, value).hits.is_empty() {
             return false;
         }
-        let r = self.redact(conversation, &json!({name: value}).to_string());
+        let pair = json!({name: value}).to_string();
+        let r = self.redact(conversation, &pair);
         let Some(value) = serde_json::from_str::<Map<String, Value>>(&r.text).ok().and_then(|m| m.get(name).cloned()).filter(|_| !r.hits.is_empty()) else { return false };
-        for h in r.hits {
-            groups.add(name.to_string(), h);
-        }
+        found.add(label, &pair, r.hits);
         *v = value;
         true
     }
+}
+
+/// Longest name of a field in an incident.
+const MAX_LABEL: usize = 120;
+
+/// What was found in one result: the incidents by field, and the values with their markers, only while the result is checked.
+#[derive(Default)]
+struct Found {
+    groups: HitGroups<String>,
+    values: Vec<(String, String)>,
+}
+
+impl Found {
+    fn add(&mut self, field: &str, text: &str, hits: Vec<partnerit_secrets::RedactedHit>) {
+        for h in hits {
+            let value = text.get(h.original.clone()).filter(|v| says_itself(v) && !self.values.iter().any(|(x, _)| x == v));
+            self.values.extend(value.map(|v| (v.to_string(), h.marker())));
+            self.groups.add(field.to_string(), h);
+        }
+    }
+
+    /// Hides a value that one field told in every other field, where nothing beside it says what it is.
+    fn hide_again(&self, v: &mut Value) {
+        let hidden = |s: &str| self.values.iter().fold(s.to_string(), |s, (value, marker)| without(&s, value, marker));
+        match v {
+            Value::String(s) => *s = hidden(s),
+            Value::Array(a) => a.iter_mut().for_each(|x| self.hide_again(x)),
+            Value::Object(m) if !self.values.is_empty() => {
+                for (k, mut x) in std::mem::take(m) {
+                    self.hide_again(&mut x);
+                    let mut name = hidden(&k);
+                    while m.contains_key(&name) {
+                        name.push('\'');
+                    }
+                    m.insert(name, x);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether a value can be looked for elsewhere: a short one, a word, a host name or a path stands for something else too, and would hide ordinary text (the rule
+/// of `partnerit-secrets` for a value that only its command told).
+fn says_itself(v: &str) -> bool {
+    let has = |f: fn(char) -> bool| v.contains(f);
+    let mixed = has(|c| c.is_ascii_lowercase()) && v.chars().skip(1).any(|c| c.is_ascii_uppercase());
+    let host = v.contains('.') && v.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || ".-:".contains(c));
+    let path = v.starts_with('/') && v[1..].contains('/') && !v.contains(['+', '=']);
+    (8..=8192).contains(&v.len()) && !has(char::is_whitespace) && has(|c| c.is_ascii_alphabetic()) && (has(|c| c.is_ascii_digit()) || mixed) && !host && !path && !v.contains("://") && !v.contains('\\')
+}
+
+/// `text` with `marker` in every place where `value` stands as a whole word.
+fn without(text: &str, value: &str, marker: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    let part = |c: char| c.is_alphanumeric();
+    for (i, _) in text.match_indices(value) {
+        if i < from || text[..i].ends_with(part) && value.starts_with(part) || value.ends_with(part) && text[i + value.len()..].starts_with(part) {
+            continue;
+        }
+        out.push_str(&text[from..i]);
+        out.push_str(marker);
+        from = i + value.len();
+    }
+    out.push_str(&text[from..]);
+    out
 }
 
 /// Refuses a command that prints a secret with nothing beside it (`kubectl get secret … -o jsonpath`) in a tool whose lines the model
@@ -712,6 +832,67 @@ mod tests {
         assert!(h.pre_tool(&Who::default(), CliKind::Claude, &tool_use(&p), &p).decision.is_none());
     }
 
+    /// A search is a read of the files that its pattern names.
+    #[test]
+    fn a_search_for_credential_files_by_their_names_is_denied() {
+        let h = SecretHooks::default();
+        let denied = |cli: CliKind, p: Value| matches!(h.pre_tool(&Who::default(), cli, &tool_use(&p), &p).decision, Some(Decision::Deny { .. }));
+        for glob in [".env", "**/.env", ".env*", "{*.ts,.env.local}", "*.key", "config/id_ed25519"] {
+            assert!(denied(CliKind::Claude, json!({"tool_name": "Grep", "tool_input": {"pattern": ".", "path": "/srv/app", "glob": glob}})), "{glob}");
+        }
+        assert!(denied(CliKind::Copilot, json!({"toolName": "rg", "toolArgs": {"pattern": ".", "path": "/home/u/.kube", "glob": "conf*ig"}})));
+        assert!(denied(CliKind::OpenCode, json!({"tool_name": "grep", "tool_input": {"pattern": ".", "include": ".env"}})));
+        for glob in ["*.ts", "!.env", "**/*", ".env.example", "{a,b}/*.md"] {
+            assert!(!denied(CliKind::Claude, json!({"tool_name": "Grep", "tool_input": {"pattern": ".env", "path": "/srv/app", "glob": glob}})), "{glob}");
+        }
+    }
+
+    /// The name of a field reaches the incident, its file and the window: never with a secret in it, and not longer than a name.
+    #[test]
+    fn a_secret_in_the_name_of_a_field_is_not_in_the_incident() {
+        let (h, t) = (SecretHooks::default(), token());
+        let other = t.replace("FaKe0", "FaKe9");
+        let out = json!({"keys": {t.clone(): {"value": other}, (t.clone() + "x y"): {"password": "Fk9Q-EXAMPLE-ST"}, "n".repeat(500): other}});
+        let p = json!({"tool_name": "mcp__x__y", "tool_input": {}, "tool_response": out});
+        let o = h.post_tool(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p), &p, false);
+        assert!(o.incidents.len() >= 3, "{o:?}");
+        for d in &o.incidents {
+            let text = serde_json::to_string(&d.incident).unwrap();
+            assert!(!text.contains(&t[8..]) && !text.contains(&other[8..]) && !text.contains(&"n".repeat(200)), "{text}");
+        }
+        // One level below the name.
+        let p = json!({"tool_name": "mcp__x__y", "tool_input": {}, "tool_response": {t.clone(): [other]}});
+        let o = h.post_tool(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p), &p, false);
+        assert!(!serde_json::to_string(&o.incidents.iter().map(|d| &d.incident).collect::<Vec<_>>()).unwrap().contains(&t[8..]));
+    }
+
+    /// What one field tells is hidden in the others, and a key in lines is one key.
+    #[test]
+    fn a_secret_told_by_one_field_is_hidden_in_the_whole_result() {
+        let h = SecretHooks::default();
+        let result = |out: Value| {
+            let p = json!({"tool_name": "mcp__x__y", "tool_input": {}, "tool_response": out});
+            match h.post_tool(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p), &p, false) {
+                Outcome { decision: Some(Decision::Replace { output }), incidents, .. } => (output, incidents.len()),
+                o => panic!("{o:?}"),
+            }
+        };
+        let value = "Fk9Q-EXAMPLE-ST";
+        let (out, n) = result(json!({"note": format!("log in with {value}, then"), "db": {"password": value}, "lines": [value], value: 1, "longer": format!("{value}x")}));
+        assert_eq!(n, 1, "one secret, one incident");
+        assert_eq!(out.to_string().matches(value).count(), 1, "only where it is a part of another word: {out}");
+        assert!(out["note"].as_str().unwrap().starts_with("log in with [REDACTED:"), "{out}");
+        // A value that is an ordinary word hides nothing else.
+        let (out, _) = result(json!({"note": "the production host", "password": "production"}));
+        assert_eq!(out["note"], "the production host");
+
+        let line = |n: usize| "FaKe".repeat(16)[..63 - n].to_string() + &"x".repeat(n);
+        let key = json!(["-----BEGIN OPENSSH PRIVATE KEY-----", line(1), line(2), line(3), "-----END OPENSSH PRIVATE KEY-----", "after"]);
+        let (out, n) = result(json!({"lines": key}));
+        assert!((1..=3).all(|n| !out.to_string().contains(&line(n)[..40])) && out["lines"][5] == "after" && out["lines"].as_array().unwrap().len() == 6, "{out}");
+        assert_eq!(n, 1);
+    }
+
     #[test]
     fn an_incident_names_the_tool_what_it_worked_on_and_what_can_be_shown() {
         let (h, t) = (SecretHooks::default(), token());
@@ -854,6 +1035,11 @@ mod tests {
         assert_eq!(post(CliKind::Copilot, read()).incidents.len(), 1);
         post(CliKind::Copilot, bash("date"));
         assert_eq!(post(CliKind::Copilot, read()).incidents.len(), 0);
+        // A command typed into the open shell, also one that prints when it is read next.
+        let write = |input: &str, result: &str| json!({"toolName": "write_bash", "toolArgs": {"shellId": "1", "input": input}, "toolResult": {"resultType": "success", "textResultForLlm": result}});
+        assert_eq!(post(CliKind::Copilot, write("date", "fake one")).incidents.len(), 0);
+        assert_eq!(post(CliKind::Copilot, write("kubectl create token app\n", "fake one")).incidents.len(), 1);
+        assert_eq!(post(CliKind::Copilot, read()).incidents.len(), 1);
         // Nothing is left of an ended conversation.
         h.forget(&conv());
         let p = json!({"tool_name": "TaskOutput", "tool_input": {"task_id": "bfake123x"}, "tool_response": {"output": "fake one"}});

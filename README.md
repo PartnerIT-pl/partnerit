@@ -945,7 +945,7 @@ server's incident pages say it in words, for example "Very probably a real secre
 nothing. Example credentials from the
 providers' own documentation (AWS `…EXAMPLE`, the Azure emulators' keys) are not reported. Everything the SSH tools
 return is redacted; the agents' reads of credential files (private keys, `.env`, cloud credentials, `.netrc`, `.pgpass`, kube
-configs) are denied; their own tools' output is redacted (for Copilot CLI only the output of `view` and of MCP tools;
+configs) are denied, also a search that names them in its file pattern; their own tools' output is redacted (for Copilot CLI only the output of `view` and of MCP tools;
 its other tools are only detected). A Claude Code prompt with a secret is blocked, a Copilot CLI one only
 detected. A tool output over 4 MiB is withheld from the model. The visible terminal shows output unredacted.
 
