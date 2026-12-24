@@ -52,6 +52,43 @@ impl Transport {
     }
 }
 
+/// How many records of its own events a server may cause at once, and how often one more. A record is written to the disk before
+/// the next one, in the one log of the core, so a server that changes its desktop without end must not set the pace. Honest
+/// sessions stay below: a person who drags the window's edge resizes the desktop some tens of times.
+const SERVER_RECORDS: u32 = 100;
+const SERVER_RECORD_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The room for such records ([`record_from_server`]).
+#[derive(Debug)]
+struct ServerRecords {
+    left: u32,
+    refilled: std::time::Instant,
+    left_out: u64,
+}
+
+impl Default for ServerRecords {
+    fn default() -> Self {
+        ServerRecords { left: SERVER_RECORDS, refilled: std::time::Instant::now(), left_out: 0 }
+    }
+}
+
+impl ServerRecords {
+    /// Whether one more is written now, and how many were left out before it.
+    fn next(&mut self, now: std::time::Instant) -> Option<u64> {
+        let more = u32::try_from(now.saturating_duration_since(self.refilled).as_secs() / SERVER_RECORD_EVERY.as_secs()).unwrap_or(u32::MAX);
+        if more > 0 {
+            self.left = self.left.saturating_add(more).min(SERVER_RECORDS);
+            self.refilled = now;
+        }
+        if self.left == 0 {
+            self.left_out += 1;
+            return None;
+        }
+        self.left -= 1;
+        Some(std::mem::take(&mut self.left_out))
+    }
+}
+
 /// What audit records and incidents of one session need.
 pub struct DesktopCtx {
     pub id: u64,
@@ -68,6 +105,7 @@ pub struct DesktopCtx {
     sends: AtomicU64,
     /// What was typed since the last Return ([`crate::line`]).
     line: Mutex<DesktopLine>,
+    server_records: Mutex<ServerRecords>,
     /// Numbers the secrets redacted from this session's tool results.
     redaction: Mutex<partnerit_secrets::RedactionContext>,
     /// The commands with a secret that this session reported.
@@ -92,6 +130,7 @@ impl DesktopCtx {
             host: Mutex::new(host.to_string()),
             sends: AtomicU64::new(0),
             line: Mutex::default(),
+            server_records: Mutex::default(),
             redaction: Mutex::new(partnerit_secrets::RedactionContext::new()),
             commands: Default::default(),
         }
@@ -208,6 +247,17 @@ pub fn event(audit: &Writer, ctx: &DesktopCtx, e: Event) {
     let _ = audit.append(&ctx.audit_context(), e);
 }
 
+/// [`record`] for what the server does by itself (a new desktop size, an answer about the drive): at most [`SERVER_RECORDS`] at
+/// once and one each [`SERVER_RECORD_EVERY`] after that. The next record says how many were left out.
+pub fn record_from_server(audit: &Writer, ctx: &DesktopCtx, kind: &str, mut data: Value) {
+    let next = ctx.server_records.lock().unwrap_or_else(|p| p.into_inner()).next(std::time::Instant::now());
+    let Some(left_out) = next else { return };
+    if left_out > 0 {
+        data["left_out"] = left_out.into();
+    }
+    record(audit, ctx, kind, data);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,5 +277,15 @@ mod tests {
 
         let display = DesktopCtx::new(Transport::Display, 3, "ai-display", None, "display");
         assert_eq!(server_of(&display.session_key()), None, "a display session of the core belongs to no server");
+    }
+
+    #[test]
+    fn a_server_does_not_set_the_pace_of_the_audit_log() {
+        let start = std::time::Instant::now();
+        let mut r = ServerRecords { refilled: start, ..ServerRecords::default() };
+        let written = (0..10_000).filter(|_| r.next(start).is_some()).count();
+        assert_eq!(written, SERVER_RECORDS as usize);
+        assert_eq!(r.next(start + SERVER_RECORD_EVERY), Some(10_000 - u64::from(SERVER_RECORDS)), "the next one says what is missing");
+        assert_eq!(r.next(start + SERVER_RECORD_EVERY), None);
     }
 }

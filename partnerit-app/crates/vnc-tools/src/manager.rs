@@ -24,7 +24,7 @@ use crate::tunnel::{Tunnel, TunnelEnd, Tunnels};
 use partnerit_approvals::operator::{self, refusal_text, NO_OPERATOR_WINDOW};
 use partnerit_approvals::Approvals;
 use partnerit_audit::{Event, Writer};
-use partnerit_desktop_tools::ctx::{event, record, record_with};
+use partnerit_desktop_tools::ctx::{event, record, record_from_server, record_with};
 use partnerit_desktop_tools::gate::{Gate, GateCall, SecretCall};
 use partnerit_desktop_tools::grid::{self, Region};
 use partnerit_desktop_tools::guard::{self, Block, ANY_SHELL};
@@ -1608,7 +1608,7 @@ impl partnerit_vnc::SessionObserver for Observer {
         if let partnerit_vnc::Event::Resized { width, height } = e {
             let ctx = self.bound.lock().unwrap_or_else(|p| p.into_inner()).get(&session).cloned();
             if let Some(c) = ctx {
-                record(&self.audit, &c, "vnc_resized", json!({"desktop": format!("{width}x{height}")}));
+                record_from_server(&self.audit, &c, "vnc_resized", json!({"desktop": format!("{width}x{height}")}));
             }
         }
     }

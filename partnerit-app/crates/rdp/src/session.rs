@@ -550,6 +550,7 @@ impl Session {
             started: Instant::now(),
             coverage: Coverage::new(parts.desktop.0, parts.desktop.1),
             status: Status::default(),
+            told_drive: None,
             activated_at: Instant::now(),
             pending_resize: None,
             suppress_graphics: parts.suppress_graphics,
@@ -1015,6 +1016,8 @@ struct Runner {
     started: Instant,
     coverage: Coverage,
     status: Status,
+    /// The drive's answer the observer was told last: the server can give the same one again and again.
+    told_drive: Option<DriveStatus>,
     /// When the last (re)activation finished.
     activated_at: Instant,
     /// A resize held until [`RESIZE_SETTLE`] after the activation (the latest request wins), with the callers waiting
@@ -1523,7 +1526,9 @@ impl Runner {
             if drive_changed
                 && matches!(drive, DriveStatus::Accepted | DriveStatus::Refused(_))
                 && self.shared.reported.load(Ordering::SeqCst)
+                && self.told_drive.as_ref() != Some(&drive)
             {
+                self.told_drive = Some(drive.clone());
                 self.shared.observer.event(self.shared.id, &Event::Drive(drive));
             }
             self.shared.bump();
