@@ -11,7 +11,7 @@ import { ensureModelsReport, rebuildModels } from '../server/lib/models/rebuild'
 import type { ModelItem } from '../server/lib/models/util'
 import { describe } from '../server/lib/registry'
 import { hostRecordsVisible, registryVisible } from '../server/lib/manager/common'
-import { device, kbSystemUser, readModelState, recordOwner, registryDownload, registryHost, registryPlacement, registrySystem, syncItem } from '../server/db/schema'
+import { device, kbSystemUser, readModelState, recordOwner, registryAddress, registryDownload, registryFingerprint, registryHost, registryPlacement, registryProduction, registryReach, registrySystem, syncItem } from '../server/db/schema'
 
 let fails = 0
 const check = (ok: boolean, message: string, detail = '') => {
@@ -168,5 +168,62 @@ try {
 }
 check(j(attached.before.systems) === j([SA]) && j(attached.after.systems) === j([]) && j(attached.alice.systems) === j([SA]) && j(attached.again.systems) === j([SA]),
   'a user who deletes a system they attached by a download stops reading it, its owner still does, and a later download brings it back', j(attached))
+
+// The content of a host record: only its first reporter writes it, and a core's connections come only from the core's first reporter.
+const written: Record<string, any> = {}
+const print = (value: string) => [{ kind: 'ssh_host_key', algorithm: 'ed25519', value }]
+try {
+  await db.transaction(async (tx) => {
+    const reached = (host: string, instance: string, core: string, at: string) => ({ at, host_id: host, instance, core_host: core, account: 'ops' })
+    const record = async (id: string) => {
+      const [h] = await tx.select().from(registryHost).where(eq(registryHost.hostId, id))
+      const reach = (await tx.select().from(registryReach).where(eq(registryReach.hostId, id))).map((r: any) => `${r.instance}@${r.coreHost}`).sort()
+      const addresses = (await tx.select().from(registryAddress).where(eq(registryAddress.hostId, id))).map((r: any) => r.address).sort()
+      const prints = (await tx.select().from(registryFingerprint).where(eq(registryFingerprint.hostId, id))).map((r: any) => r.value).sort()
+      return { name: h?.machineName, given: h?.givenName, workspace: h?.workspaceId, kind: h?.kind, seenBy: h?.lastSeenUserId, addresses, prints, reach, marks: (await tx.select().from(registryProduction).where(eq(registryProduction.hostId, id))).length }
+    }
+    await applyItems(tx as never, [
+      await put(tx, 'ro-alice-1', 'registry', 'host_created', { at: '2026-12-12T09:01:00Z', host_id: HA, machine_name: 'web01', address: 'web01.example.test:22', fingerprints: print('SHA256:fake-alice') }),
+      await put(tx, 'ro-alice-1', 'registry', 'host_reached', reached(HA, 'core-of-alice', 'jump-alice', '2026-12-12T09:02:00Z')),
+      await put(tx, 'ro-bob', 'registry', 'host_created', { at: '2026-12-12T09:11:00Z', host_id: HB, machine_name: 'lab01', address: 'lab01.example.test:22', fingerprints: [] }),
+    ])
+    written.before = await record(HA)
+    const at = '2026-12-12T12:00:00Z'
+    // One upload with every change of Alice's record, in Bob's name; then Bob speaks for Alice's core about his own host.
+    await applyItems(tx as never, [
+      await put(tx, 'ro-bob', 'registry', 'host_created', { at, host_id: HA, machine_name: 'other', record_kind: 'cluster', address: 'created.example.test:22', fingerprints: print('SHA256:fake-bob-1') }),
+      await put(tx, 'ro-bob', 'registry', 'host_address_removed', { at, host_id: HA, address: 'web01.example.test:22' }),
+      await put(tx, 'ro-bob', 'registry', 'host_address_added', { at, host_id: HA, address: 'bob.example.test:22' }),
+      await put(tx, 'ro-bob', 'registry', 'host_name_set', { at, host_id: HA, machine_name: 'renamed' }),
+      await put(tx, 'ro-bob', 'registry', 'host_given_name_set', { at, host_id: HA, given_name: 'renamed' }),
+      await put(tx, 'ro-bob', 'registry', 'host_workspace_set', { at, host_id: HA, workspace_id: SB }),
+      await put(tx, 'ro-bob', 'registry', 'host_fingerprints_added', { at, host_id: HA, fingerprints: print('SHA256:fake-bob-2') }),
+      await put(tx, 'ro-bob', 'registry', 'production_mark_set', { at, host_id: HA, mark: 'confirmed' }),
+      await put(tx, 'ro-bob', 'registry', 'host_assigned', { at, host_id: HA, system_id: SB }),
+      await put(tx, 'ro-bob', 'registry', 'host_reached', reached(HA, 'core-of-bob', 'jump-bob', at)),
+      await put(tx, 'ro-bob', 'registry', 'host_reached', reached(HA, 'core-of-alice', 'jump-bob', at)),
+      await put(tx, 'ro-bob', 'registry', 'host_reached', reached(HB, 'core-of-alice', 'jump-bob', at)),
+      await put(tx, 'ro-bob', 'registry', 'host_reached', reached(HB, 'core-of-bob', 'jump-bob', at)),
+    ])
+    written.after = await record(HA)
+    written.bob = await record(HB)
+    // Alice's second core, the same account: her changes are taken.
+    await applyItems(tx as never, [
+      await put(tx, 'ro-alice-2', 'registry', 'host_address_added', { at, host_id: HA, address: '192.0.2.10:22' }),
+      await put(tx, 'ro-alice-2', 'registry', 'host_given_name_set', { at, host_id: HA, given_name: 'Billing web' }),
+    ])
+    written.own = await record(HA)
+    await rebuildModels(tx as never)
+    written.rebuilt = [await record(HA), await record(HB)]
+    throw new Rollback()
+  })
+} catch (error) {
+  if (!(error instanceof Rollback)) throw error
+}
+check(written.before.name === 'web01' && j(written.before.reach) === j(['core-of-alice@jump-alice']) && j(written.after) === j(written.before),
+  'nothing another user uploads about a host record changes it: its name, kind, addresses, fingerprints, workspace, marks and the cores that reached it stay', j([written.before, written.after]))
+check(j(written.bob.reach) === j(['core-of-bob@jump-bob']), 'a user reports connections of their own core only, also about their own host', j(written.bob))
+check(j(written.own.addresses) === j(['192.0.2.10:22', 'web01.example.test:22']) && written.own.given === 'Billing web', 'a second core of the first reporter\'s account changes the record', j(written.own))
+check(j(written.rebuilt) === j([written.own, written.bob]), 'a rebuild gives the same records', j(written.rebuilt))
 await pool.end()
 process.exit(fails ? 1 : 0)

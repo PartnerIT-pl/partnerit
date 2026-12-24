@@ -183,7 +183,8 @@ export const kbSystemUser = pgTable('kb_system_user', { systemId: text('system_i
  * `registry` stream that names a system (`kind` `system`) or a host record (`host`). The smallest id wins whichever item is
  * folded first, so a rebuild gives the same row. An item names a record by its fields only; naming one does not give the
  * sender a right to read it (the reading rules are in server/lib/manager/common.ts): the first reporter has it. A host is
- * placed in a system, or taken out, only by the user who reported it first (see `upsertPlacements`).
+ * placed in a system, or taken out, and its record is written, only by the user who reported it first (`upsertPlacements`,
+ * `applyRegistry`). `core` is a core by the `instance` of its `host_reached` items: only its first reporter speaks for it.
  */
 export const recordOwner = pgTable(
   'record_owner',

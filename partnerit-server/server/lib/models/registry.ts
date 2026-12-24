@@ -342,6 +342,22 @@ export interface PlacementWrite {
 /** The row of a write: an unassignment also records when the placement ended (the latest one counts). */
 type Reduced = PlacementWrite & { endedAt: Date | null; endedItem: number | null }
 
+/** The user who reported each of the records first (`record_owner`): a host record, or a core by its `instance`. */
+async function firstReporters(conn: Conn, kind: 'host' | 'core', ids: string[]): Promise<Map<string, string>> {
+  const owners = new Map<string, string>()
+  const all = [...new Set(ids)]
+  for (let i = 0; i < all.length; i += 400) {
+    for (const o of await conn.select({ id: recordOwner.recordId, userId: recordOwner.userId }).from(recordOwner).where(and(eq(recordOwner.kind, kind), inArray(recordOwner.recordId, all.slice(i, i + 400))))) owners.set(o.id, o.userId)
+  }
+  return owners
+}
+
+/** The changes that write a host record itself. A deletion and a placement have their own rules (`deletionScopes`, `upsertPlacements`). */
+const HOST_CHANGES = new Set([
+  'host_created', 'host_workspace_set', 'host_given_name_set', 'host_address_added', 'host_address_removed', 'host_fingerprints_added', 'host_name_set', 'host_reached',
+  'cluster_authority_added', 'placement_scope_set', 'production_mark_set',
+])
+
 /**
  * Writes placements; per (host, system) the later (`at`, `item`) wins, so the rows do not depend on the order of
  * arrival. Several writes of one pair in `rows` are reduced to the latest first (an upsert may not touch a row twice).
@@ -350,11 +366,7 @@ type Reduced = PlacementWrite & { endedAt: Date | null; endedItem: number | null
 export async function upsertPlacements(conn: Conn, writes: PlacementWrite[]): Promise<void> {
   // Only the user who reported a host first places it in a system or takes it out: an item of anybody else about a record
   // they only name (their own system, or somebody else's) does not move it. The first reporter is the same at intake and in a rebuild.
-  const owners = new Map<string, string>()
-  const hostIds = [...new Set(writes.map((w) => w.hostId))]
-  for (let i = 0; i < hostIds.length; i += 400) {
-    for (const o of await conn.select({ id: recordOwner.recordId, userId: recordOwner.userId }).from(recordOwner).where(and(eq(recordOwner.kind, 'host'), inArray(recordOwner.recordId, hostIds.slice(i, i + 400))))) owners.set(o.id, o.userId)
-  }
+  const owners = await firstReporters(conn, 'host', writes.map((w) => w.hostId))
   const rows = writes.filter((w) => owners.get(w.hostId) === w.userId)
   const latest = new Map<string, Reduced>()
   const after = (a: { at: Date; item: number }, b: { at: Date; item: number }) => a.at > b.at || (a.at.getTime() === b.at.getTime() && a.item > b.item)
@@ -392,6 +404,11 @@ const systemSeen = (systemId: string, seen: Date): typeof registrySystem.$inferI
 })
 
 export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<void> {
+  // A host record is written only by the user who reported it first. Every station names a machine by an identifier of its
+  // own (two records of one machine meet by their fingerprints), so nobody has a reason to write another user's record.
+  const accepted = items.filter((item) => !item.rejectedRule).map(payloadOf)
+  const hostOwners = await firstReporters(conn, 'host', accepted.map((p) => clip(p.host_id)).filter((id) => id !== null))
+  const coreOwners = await firstReporters(conn, 'core', accepted.map((p) => instanceOf(p)).filter((id) => id !== null))
   for (const item of items) {
     if (item.rejectedRule) continue
     const p = payloadOf(item)
@@ -399,6 +416,8 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
     const at = whenBy(p.at, item) ?? item.receivedAt
     const systemId = clip(p.system_id)
     const hostId = clip(p.host_id)
+    const ownHost = hostId !== null && hostOwners.get(hostId) === item.userId
+    if (!ownHost && HOST_CHANGES.has(item.kind ?? '')) continue
     const hostRow = (extra: Partial<typeof registryHost.$inferInsert>): typeof registryHost.$inferInsert => ({
       hostId: hostId!, machineName: null, nameAt: EPOCH, nameItem: 0, firstSeenAt: at,
       lastSeenAt: at, lastSeenItem: item.id, lastSeenUserId: item.userId, lastSeenDeviceId: item.deviceId, ...extra,
@@ -575,8 +594,8 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
         await upsertHost(conn, hostRow({ givenName: clip(p.given_name, 200), givenNameAt: at, givenNameItem: item.id }))
         break
       case 'host_address_removed': {
-        // A person corrected the address of a host nobody had connected to. Only the station that made the record writes its
-        // addresses, and its items arrive in their order, so a plain delete does not depend on other devices.
+        // A person corrected the address of a host nobody had connected to. Only the user who made the record writes its
+        // addresses (`HOST_CHANGES`), and the items of a station arrive in their order, so a plain delete is enough.
         const address = clip(p.address, 300)
         if (!hostId) break
         await upsertHost(conn, hostRow({}))
@@ -605,7 +624,8 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
         // would be refused as a device label is not stored (the item still counts as a sighting of the host).
         if (!hostId) break
         await upsertHost(conn, hostRow({}))
-        await addReach(conn, hostId, p, at, item.id)
+        // A core speaks for itself: a connection is taken only from the user who reported that core first.
+        if (coreOwners.get(instanceOf(p) ?? '') === item.userId) await addReach(conn, hostId, p, at, item.id)
         break
       }
       case 'host_assigned':
@@ -614,7 +634,7 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
         // Only this pair changes: a placement in another system, and a stale item about this one, are not touched. An item
         // emptied by `purgeHosts` has no host any more; what it says about the system is the same as at intake.
         if (hostId) {
-          await upsertHost(conn, hostRow({}))
+          if (ownHost) await upsertHost(conn, hostRow({}))
           await upsertPlacements(conn, [{ hostId, systemId, assigned: item.kind === 'host_assigned', at, item: item.id, userId: item.userId }])
         }
         await upsertSystem(conn, systemSeen(systemId, at))
@@ -650,10 +670,12 @@ export async function applyLaunchWorkspaces(conn: Conn, items: ModelItem[]): Pro
 }
 
 const INSTANCE = /^[A-Za-z0-9-]{1,64}$/
+/** The core that a `host_reached` item speaks for. */
+export const instanceOf = (p: Record<string, unknown>): string | null => (typeof p.instance === 'string' && INSTANCE.test(p.instance) ? p.instance : null)
 
 /** One core's connection to a host; the later (`at`, `item`) of the same core wins. */
 async function addReach(conn: Conn, hostId: string, p: Record<string, unknown>, at: Date, itemId: number): Promise<void> {
-  const instance = typeof p.instance === 'string' && INSTANCE.test(p.instance) ? p.instance : null
+  const instance = instanceOf(p)
   if (!instance) return
   let coreHost: string | null
   let account: string | null

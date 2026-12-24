@@ -19,7 +19,7 @@ import { applyEvent, applyExport, completeExport, eventOf, newIssue, systemOf, t
 import { foldIncident, type IncidentRow } from './incidents'
 import { authorOf, checkAccessFact, isAccessKey, isConnectionCollector } from './access'
 import { agentFactRow, upsertAgentFacts } from './agent-facts'
-import { applyLaunchWorkspaces, applyRegistry, deletedAmong, deletedHostsAmong, EPOCH, hostOf, purgeHosts, purgeSystems, upsertPlacements, type PlacementWrite } from './registry'
+import { applyLaunchWorkspaces, applyRegistry, deletedAmong, deletedHostsAmong, EPOCH, hostOf, instanceOf, purgeHosts, purgeSystems, upsertPlacements, type PlacementWrite } from './registry'
 import { clip, factValue, int, int4, isRecord, payloadOf, whenBy, type ModelItem } from './util'
 
 /** The database or a transaction of it. */
@@ -86,6 +86,7 @@ export async function applyOwners(conn: Conn, items: ModelItem[]): Promise<void>
     // A workspace item names its workspace in `system_id` (for an older server), which is no system.
     if (!(item.stream === 'registry' && item.kind?.startsWith('workspace_'))) offer('system', clip(p.system_id), item)
     offer('host', hostOf(p), item)
+    if (item.stream === 'registry' && item.kind === 'host_reached') offer('core', instanceOf(p), item)
   }
   const o = recordOwner
   for (const part of chunks([...first.values()])) {
