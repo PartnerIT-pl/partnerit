@@ -158,8 +158,9 @@ fn our_rule_wins_an_overlap() {
     assert!(r.text.starts_with("ghp_[REDACTED:"));
 }
 
-/// A catalog finding that overlaps ours is dropped, so ours must reach at least as far, or the end of a secret stays
-/// readable (as the checksum of GitLab's routable tokens did). Checked on every rule's own text and with its value where
+/// Our rules reach at least as far as a catalog finding that overlaps them. A whole text is safe without it (the hit becomes as
+/// long as the finding), but a stream runs our rules alone, and there the end of the secret would stay readable (as the checksum
+/// of GitLab's routable tokens did). Checked on every rule's own text and with its value where
 /// administrators see tokens. What our hit leaves out in front is the readable prefix of a vendor.
 #[test]
 fn no_catalog_finding_reaches_past_our_overlapping_hit() {

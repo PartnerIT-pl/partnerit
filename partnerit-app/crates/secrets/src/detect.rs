@@ -316,12 +316,41 @@ impl Engine {
     }
 }
 
-/// Removes hits that overlap a marker `[REDACTED:<type>:<n>]` already in the text, so that redacting a redacted
-/// text changes nothing (a marker's `:<type>:` would otherwise read as `key: value` to the assignment rules).
+/// Takes the markers `[REDACTED:<type>:<n>]` already in the text out of the hits, so that redacting a redacted text changes
+/// nothing (a marker's `:<type>:` would otherwise read as `key: value` to the assignment rules). What a hit holds besides a
+/// marker stays hidden: a text of this form in a value or beside it says nothing about the rest.
 pub(crate) fn drop_marker_overlaps(text: &[u8], hits: &mut Vec<Hit>) {
     if !hits.is_empty() {
-        drop_overlaps(hits, &markers(text));
+        cut_markers(text, hits, &markers(text));
     }
+}
+
+fn cut_markers(text: &[u8], hits: &mut Vec<Hit>, markers: &[Range<usize>]) {
+    if markers.is_empty() {
+        return;
+    }
+    let mut out = Vec::with_capacity(hits.len());
+    for h in hits.drain(..) {
+        let first = markers.partition_point(|m| m.end <= h.range.start);
+        let inside = &markers[first..first + markers[first..].partition_point(|m| m.start < h.range.end)];
+        // A hit that starts inside a marker read the marker's own words.
+        if inside.first().is_some_and(|m| m.start < h.range.start) {
+            continue;
+        }
+        if inside.is_empty() {
+            out.push(h);
+            continue;
+        }
+        let mut from = h.range.start;
+        for end in inside.iter().map(|m| m.start).chain([h.range.end]) {
+            // Only separators beside a marker are no value.
+            if from < end && text[from..end].iter().any(|c| c.is_ascii_alphanumeric() || *c >= 0x80) {
+                out.push(Hit { range: from..end, ..h.clone() });
+            }
+            from = inside.iter().find(|m| m.start == end).map_or(end, |m| m.end);
+        }
+    }
+    *hits = out;
 }
 
 /// The markers in `text`, in order.
@@ -351,6 +380,41 @@ fn drop_overlaps(hits: &mut Vec<Hit>, ranges: &[Range<usize>]) {
         let before_end = ranges.partition_point(|r| r.start < h.range.end);
         ranges[..before_end].last().is_none_or(|r| r.end <= h.range.start)
     });
+}
+
+/// Puts the catalog's `found` (sorted, apart from each other) and our `own` hits together.
+///
+/// Where they overlap, our rule names the hit: our rules know placeholders and the text around a value, and the identifiers and
+/// markers people know do not change. A finding that reaches past ours makes it longer, so that no part of a secret stays
+/// readable, except where the rest is known to be none: what stands around the value in a finding of a whole object or address
+/// ([`crate::catalog::holds_more`], and an address whose password `url.password` found), and what stands in front of the value
+/// when that is the prefix of a vendor (`ghp_`) or an address without credentials (`https://hooks.slack.com/services/`).
+fn add_catalog(text: &[u8], mut own: Vec<Hit>, found: Vec<Hit>) -> Vec<Hit> {
+    let url = RULES.iter().position(|r| r.id == "text.secret.url.password");
+    let count = own.len();
+    let mut longer = false;
+    for f in found {
+        let first = own[..count].partition_point(|h| h.range.end <= f.range.start);
+        let last = first + own[first..count].partition_point(|h| h.range.start < f.range.end);
+        if first == last {
+            own.push(f);
+            continue;
+        }
+        if crate::catalog::holds_more(f.rule().id()) || own[first..last].iter().any(|h| Some(usize::from(h.rule)) == url) {
+            continue;
+        }
+        let front = &text[f.range.start.min(own[first].range.start)..own[first].range.start];
+        let prefix = front.len() <= 16 && front.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'));
+        let address = memchr::memmem::find(front, b"://").is_some() && !front.contains(&b'@');
+        if !prefix && !address {
+            own[first].range.start = f.range.start;
+        }
+        let end = own[last - 1].range.end.max(f.range.end);
+        longer |= last - first > 1;
+        own[first].range.end = end;
+    }
+    own.sort_by_key(|h| h.range.start);
+    if longer { merge(own) } else { own }
 }
 
 /// `<type>:<n>` with a lower-case type and a decimal number.
@@ -422,7 +486,10 @@ fn through(text: &[u8], copy: &Decoded, hits: Vec<Hit>) -> Vec<Hit> {
     // The format is checked here, where the value stands decoded.
     let back = |h: Hit| Hit { decoded: h.format(&copy.text), range: whole_characters(text, copy.original(&h.range)), rule: h.rule };
     let mut hits: Vec<Hit> = hits.into_iter().map(back).collect();
-    drop_marker_overlaps(text, &mut hits);
+    // Whole: a marker in a value of the copy is one there too, and was taken out of the hit already.
+    if !hits.is_empty() {
+        drop_overlaps(&mut hits, &markers(text));
+    }
     hits
 }
 
@@ -451,9 +518,8 @@ pub(crate) fn join(own: Vec<Hit>, decoded: Vec<Hit>) -> Vec<Hit> {
 
 /// Our own rules and the Kingfisher catalog on a text as it stands. Appends to `contexts` as `Engine::scan_with_contexts`.
 ///
-/// Where a catalog finding overlaps one of ours, ours stays as it is and the catalog's is dropped: our rules know
-/// placeholders and the text around a value, and the identifiers and markers people know do not change. Overlapping
-/// catalog findings become one hit, named by the rule the catalog ranks first.
+/// Where a catalog finding overlaps one of ours, ours names the hit ([`add_catalog`]). Overlapping catalog findings become one
+/// hit, named by the rule the catalog ranks first.
 fn plain(text: &[u8], contexts: &mut Vec<(usize, usize)>) -> Vec<Hit> {
     let mut own = engine().scan_with_contexts(text, true, contexts);
     let across = engine().across(text);
@@ -464,10 +530,14 @@ fn plain(text: &[u8], contexts: &mut Vec<(usize, usize)>) -> Vec<Hit> {
     let markers = markers(text);
     let mut found = crate::catalog::catalog().hits(text, &markers);
     if !found.is_empty() {
-        drop_overlaps(&mut found, &markers);
-        drop_overlaps(&mut found, &own.iter().map(Hit::range).collect::<Vec<_>>());
-        own.extend(merge(found));
-        own.sort_by_key(|h| h.range.start);
+        // A finding of a whole object or address holds more than the secret, which one of the markers in it already stands for.
+        let whole = |h: &Hit| crate::catalog::holds_more(h.rule().id()) || memchr::memmem::find(&text[h.range.clone()], b"://").is_some();
+        let (mut wide, narrow) = found.into_iter().partition::<Vec<Hit>, _>(whole);
+        drop_overlaps(&mut wide, &markers);
+        found = narrow;
+        cut_markers(text, &mut found, &markers);
+        found.extend(wide);
+        own = add_catalog(text, own, merge(found));
     }
     own
 }

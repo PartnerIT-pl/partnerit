@@ -59,6 +59,37 @@ const CONTEXT: usize = 4096;
 /// Shortest derived literal that counts as a filter.
 const MIN_LITERAL: usize = 3;
 
+/// Rules that need another rule's finding nearby in Kingfisher (`needs`), where the neighbour (an account's name, an address)
+/// serves to validate the key online and not to recognise it: the value names its vendor itself, by a prefix or a shape of its
+/// own. [`Catalog::hits`] reports them without the neighbour, because a key alone is as much a secret; [`Catalog::raw`] keeps
+/// the original engine's condition.
+const NEED_NO_NEIGHBOUR: &[&str] = &[
+    "betterleaks.aikido-client-secret",
+    "betterleaks.artifactory-api-key",
+    "betterleaks.artifactory-reference-token",
+    "betterleaks.azure-ad-client-secret",
+    "betterleaks.canva-client-secret",
+    "betterleaks.langfuse-secret-key.1",
+    "betterleaks.mongodb-atlas-service-account-secret",
+    "betterleaks.planetscale-api-token",
+    "betterleaks.ramp-client-secret",
+    "betterleaks.salesforce-access-token.1",
+    "betterleaks.supabase-project-api-key",
+];
+
+/// Whether a finding of this rule holds more than the secret, so that what stands around the value inside it may stay readable:
+/// a connection string with the name of its queue, a JSON object with the names and addresses of an account, an address and the
+/// key behind it.
+pub(crate) fn holds_more(id: &str) -> bool {
+    const RULES: &[&str] = &[
+        "betterleaks.azure-servicebus-connection-string",
+        "betterleaks.gcp-application-default-credentials",
+        "betterleaks.gcp-service-account",
+        "betterleaks.upstash-developer-api-key.1",
+    ];
+    id.strip_prefix(CATALOG_PREFIX).is_some_and(|id| RULES.contains(&id))
+}
+
 #[derive(Deserialize)]
 struct File {
     format: u32,
@@ -219,15 +250,14 @@ struct Expressed {
 }
 
 impl Expressed {
-    /// Calls `take` with every match in `range`, which sees the text around it.
-    fn each(&mut self, text: &[u8], range: Range<usize>, mut take: impl FnMut(&Captures)) {
+    /// Calls `take` with every match in `range`, which sees the text around it, and goes on where `take` says.
+    fn each(&mut self, text: &[u8], range: Range<usize>, mut take: impl FnMut(&Captures) -> usize) {
         let mut at = range.start;
         while at < range.end {
             let input = Input::new(text).span(at..range.end);
             self.regex.search_captures_with(&mut self.cache, &input, &mut self.groups);
             let Some(m) = self.groups.get_match() else { break };
-            take(&self.groups);
-            at = m.end().max(at + 1);
+            at = take(&self.groups).min(m.end()).max(at + 1);
         }
     }
 }
@@ -432,7 +462,10 @@ impl Catalog {
 
     /// Every finding, also of helper rules, after the rules' own tests and the tests between
     /// rules. Ordered by place. `run` says which rules take part.
-    fn findings(&self, text: &[u8], skip: &[Range<usize>], run: impl Fn(usize) -> bool) -> Vec<Finding> {
+    ///
+    /// `adjacent`: the character that ends a match may also be the one that the next match needs in front of it (`token\ntoken`).
+    /// The original engine goes on behind it and misses the second of two tokens.
+    fn findings(&self, text: &[u8], skip: &[Range<usize>], adjacent: bool, run: impl Fn(usize) -> bool) -> Vec<Finding> {
         let mut found = Vec::new();
         let fragment = OnceCell::new();
         for (i, places) in self.candidates(text, skip) {
@@ -450,6 +483,9 @@ impl Catalog {
                 if let Some(range) = self.accept(i, text, groups, several_groups, &fragment) {
                     found.push(Finding { rule: i as u16, range });
                 }
+                let end = groups.get_group(0).map_or(0, |m| m.end);
+                let secret = self.secret(i, groups).map_or(end, |s| s.end);
+                if adjacent && secret < end { end - 1 } else { end }
             };
             match places {
                 Places::Everywhere => expressed.each(text, 0..text.len(), take),
@@ -457,20 +493,27 @@ impl Catalog {
                 Places::Around(list) => list.into_iter().for_each(|range| expressed.each(text, range, &mut take)),
             }
         }
-        self.drop_unaccompanied(text, &mut found);
+        self.drop_unaccompanied(text, &mut found, |i| adjacent && NEED_NO_NEIGHBOUR.contains(&self.definitions[i].id.as_str()));
         found.sort_by_key(|f| (f.range.start, f.range.end, f.rule));
         found
+    }
+
+    /// Where the secret stands in a match.
+    fn secret(&self, i: usize, groups: &Captures) -> Option<Range<usize>> {
+        let whole = groups.get_group(0)?;
+        let secret = match self.definitions[i].group {
+            0 => (1..groups.group_len()).filter_map(|g| groups.get_group(g)).find(|c| !c.is_empty()).unwrap_or(whole),
+            g => groups.get_group(g).unwrap_or(whole),
+        };
+        Some(secret.range())
     }
 
     /// The bytes of the secret, when the match passes the rule's own tests.
     fn accept<'t>(&self, i: usize, text: &'t [u8], groups: &Captures, several_groups: bool, fragment: &OnceCell<Cow<'t, str>>) -> Option<Range<usize>> {
         let d = &self.definitions[i];
         let whole = groups.get_group(0)?;
-        let secret = match d.group {
-            0 => (1..groups.group_len()).filter_map(|g| groups.get_group(g)).find(|c| !c.is_empty()).unwrap_or(whole),
-            g => groups.get_group(g).unwrap_or(whole),
-        };
-        let value = &text[secret.range()];
+        let secret = self.secret(i, groups)?;
+        let value = &text[secret.clone()];
         if validate::entropy(value) <= d.min_entropy {
             return None;
         }
@@ -502,7 +545,7 @@ impl Catalog {
                 return None;
             }
         }
-        Some(secret.range())
+        Some(secret)
     }
 
     /// [`Self::findings`] as the original engine reports them, under Kingfisher's identifiers: without helper rules, without a
@@ -510,7 +553,7 @@ impl Catalog {
     /// `hits` does not need the last two: overlapping findings become one hit there.
     pub(crate) fn raw(&self, text: &[u8]) -> Vec<(&str, Range<usize>)> {
         let definition = |f: &Finding| &self.definitions[usize::from(f.rule)];
-        let mut found = self.findings(text, &[], |i| self.definitions[i].path.is_none());
+        let mut found = self.findings(text, &[], false, |i| self.definitions[i].path.is_none());
         found.retain(|f| !definition(f).helper);
         let inside = |f: &Finding, o: &Finding| o.range.start <= f.range.start && f.range.end <= o.range.end;
         let less_specific = |f: &Finding| found.iter().any(|o| definition(o).specificity > definition(f).specificity && inside(f, o));
@@ -525,8 +568,9 @@ impl Catalog {
         kept.map(|f| (definition(f).id.as_str(), f.range.clone())).collect()
     }
 
-    /// Drops the findings of rules that need another rule's finding nearby when there is none.
-    fn drop_unaccompanied(&self, text: &[u8], found: &mut Vec<Finding>) {
+    /// Drops the findings of rules that need another rule's finding nearby when there is none, except those of rules that `alone`
+    /// accepts.
+    fn drop_unaccompanied(&self, text: &[u8], found: &mut Vec<Finding>, alone: impl Fn(usize) -> bool) {
         if found.iter().all(|f| self.needs[usize::from(f.rule)].is_empty()) {
             return;
         }
@@ -544,7 +588,7 @@ impl Catalog {
         }
         lines.values_mut().for_each(|v| v.sort_unstable());
         found.retain(|f| {
-            self.needs[usize::from(f.rule)].iter().all(|(rule, within)| {
+            alone(usize::from(f.rule)) || self.needs[usize::from(f.rule)].iter().all(|(rule, within)| {
                 let others = &lines[rule];
                 let Some(n) = within else { return !others.is_empty() };
                 let (first, last) = (line(f.range.start), line(f.range.end.saturating_sub(1).max(f.range.start)));
@@ -558,7 +602,7 @@ impl Catalog {
     /// character boundaries, numbered as [`crate::Hit`]s. They may overlap. `markers`: our own markers in `text`.
     pub(crate) fn hits(&self, text: &[u8], markers: &[Range<usize>]) -> Vec<crate::Hit> {
         let mut out = Vec::new();
-        for f in self.findings(text, markers, |i| self.active[i]) {
+        for f in self.findings(text, markers, true, |i| self.active[i]) {
             if !self.reported[usize::from(f.rule)] {
                 continue;
             }
@@ -683,8 +727,14 @@ mod tests {
             let Places::Around(list) = places else { continue };
             let mut e = c.compile(i).unwrap();
             let (mut everywhere, mut around) = (Vec::new(), Vec::new());
-            e.each(text, 0..text.len(), |g| everywhere.push(g.get_match()));
-            list.into_iter().for_each(|r| e.each(text, r, |g| around.push(g.get_match())));
+            e.each(text, 0..text.len(), |g| {
+                everywhere.push(g.get_match());
+                g.get_match().map_or(0, |m| m.end())
+            });
+            list.into_iter().for_each(|r| e.each(text, r, |g| {
+                around.push(g.get_match());
+                g.get_match().map_or(0, |m| m.end())
+            }));
             assert_eq!(everywhere, around, "{}", c.definitions[i].id);
             bounded += usize::from(!around.is_empty());
         }
@@ -696,7 +746,7 @@ mod tests {
         let token = format!("do{}_v1_{}", "o", "3f2a9c1b7d4e5c06".repeat(4));
         let mut c = Catalog::load();
         c.filters = c.filters.iter().map(|_| Expression::Unsupported("new".into())).collect();
-        let found = c.findings(token.as_bytes(), &[], |_| true);
+        let found = c.findings(token.as_bytes(), &[], false, |_| true);
         assert!(found.iter().any(|f| c.definitions[usize::from(f.rule)].filter.is_some()), "{found:?}");
     }
 
@@ -706,7 +756,7 @@ mod tests {
         let text = |value: &str| format!("Server=db.example.test;Database=main;User Id=sa;Password=\"{value}\";\n");
         for (value, hits) in [("q7Zx1Vb9Kp3Rt8Lw", 1), ("*SENSITIVE*DATA*DELETED*", 0), ("[HIDDEN-by-policy-7]", 0)] {
             let text = text(value);
-            assert_eq!(c.findings(text.as_bytes(), &[], |i| c.active[i]).len(), 1, "{value}");
+            assert_eq!(c.findings(text.as_bytes(), &[], true, |i| c.active[i]).len(), 1, "{value}");
             assert_eq!(c.hits(text.as_bytes(), &[]).len(), hits, "{value}");
         }
     }
@@ -724,6 +774,15 @@ mod tests {
     }
 
     #[test]
+    fn rules_without_a_neighbour_exist_and_name_their_vendor() {
+        let c = catalog();
+        for id in NEED_NO_NEIGHBOUR {
+            let i = c.definitions.iter().position(|d| d.id == *id).unwrap_or_else(|| panic!("{id}"));
+            assert!(!c.needs[i].is_empty() && c.reported[i] && c.definitions[i].confidence == Confidence::High, "{id}");
+        }
+    }
+
+    #[test]
     fn neighbours_are_counted_in_lines() {
         let c = catalog();
         let place = |id: &str| c.definitions.iter().position(|d| d.id == id).unwrap();
@@ -734,7 +793,7 @@ mod tests {
             let at = text.find("secret").unwrap();
             let id = if before { 0 } else { text.len() - 2 };
             let mut found = vec![Finding { rule: split as u16, range: at..at + 6 }, Finding { rule: key_id as u16, range: id..id + 2 }];
-            c.drop_unaccompanied(text.as_bytes(), &mut found);
+            c.drop_unaccompanied(text.as_bytes(), &mut found, |_| false);
             found.len() == 2
         };
         assert!(kept(1, true) && kept(1, false));

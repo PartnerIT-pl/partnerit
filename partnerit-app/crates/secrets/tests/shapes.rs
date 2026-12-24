@@ -210,3 +210,64 @@ fn a_password_is_found_under_every_form_of_its_name() {
         leaves(t);
     }
 }
+
+fn alnum(n: usize) -> String {
+    "FaKe0ExAmPlE1q7W9z2X".chars().cycle().take(n).collect()
+}
+
+/// A key that names its vendor needs no account name or address beside it.
+#[test]
+fn a_key_with_its_vendors_prefix_is_found_alone() {
+    let hex = |n: usize| "f4ce0e1a9b3d7c25".chars().cycle().take(n).collect::<String>();
+    for (prefix, rest) in [
+        (["AK", "Cp"], alnum(69)),
+        (["cm", "Vmd"], alnum(59)),
+        (["ab~8", "Q~"], alnum(32)),
+        (["sk", "-lf-"], format!("{}-{}-{}-{}-{}", hex(8), hex(4), hex(4), hex(4), hex(12))),
+        (["mdb", "_sa_sk_"], alnum(40)),
+        (["pscale", "_tkn_"], alnum(43)),
+        (["ramp", "_sec_"], alnum(48)),
+        (["sb", "_secret_"], alnum(31)),
+    ] {
+        finds(&format!("  value: \"⟦{}{rest}⟧\"\n", prefix.concat()));
+    }
+}
+
+/// One character between two tokens belongs to both.
+#[test]
+fn tokens_beside_each_other_are_all_found() {
+    // Not `alnum`: the rule excuses a value that says "example".
+    let token = |c: char| format!("⟦{}_{}{c}⟧", ["rl", "wy_acct"].concat(), "FaKe0Q7w9z2XkT4b".repeat(3));
+    for between in [" ", "\n", ",", "\""] {
+        finds(&["a", "b", "c", "d"].map(|c| token(c.chars().next().unwrap())).join(between));
+    }
+}
+
+/// A finding of the catalog that reaches past ours is hidden whole.
+#[test]
+fn the_longer_of_two_findings_counts() {
+    finds("uri ⟦mongodb://app:Zk7/q9Lm@db1.example.test/admin?tls=true&tlsCertificateKeyFilePassword=Q7w9Xk2Lp4Rt8Vb1Nm3Z⟧\n");
+    // Not the address around a password that is found.
+    finds("uri mongodb://app:⟦Zk7q9Lm⟧@db1.example.test/admin\n");
+}
+
+/// A text with the form of our marker hides nothing but itself.
+#[test]
+fn a_marker_covers_no_value_beside_it() {
+    for t in [
+        "password=⟦Fk9Q-EXAMPLE⟧[REDACTED:a:1]",
+        "password=[REDACTED:a:1]⟦Fk9Q-EXAMPLE⟧",
+        "password=⟦Fk9Q⟧[REDACTED:a:1]⟦EXAMPLE⟧",
+        "{{PEM-BEGIN:PRIVATE KEY}}\nQUJDREVG[REDACTED:a:1]\nQUJDREVGR0hJ\n{{PEM-END:PRIVATE KEY}}\n",
+    ] {
+        if t.contains("PEM") {
+            let r = partnerit_secrets::redact(&common::expand(t));
+            assert!(!r.text.contains("QUJD"), "{}", r.text);
+            continue;
+        }
+        finds(t);
+    }
+    for t in ["password=[REDACTED:password:1]", "password=[REDACTED:password:1],", "token: [REDACTED:token:2]", "[REDACTED:token:1] is used"] {
+        leaves(t);
+    }
+}
