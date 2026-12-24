@@ -32,6 +32,7 @@ function measure(): void {
   const below = (edge: 'top' | 'bottom') => focus!.getBoundingClientRect()[edge] > panel!.getBoundingClientRect().bottom
   const seen = panel && !below('top')
   shell.style.setProperty('--toasts-size', `${region.value!.offsetHeight}px`)
+  shell.dataset.toasts = String(region.value!.offsetHeight > 0)
   if (seen && below('bottom')) focus!.scrollIntoView({ block: 'nearest' })
 }
 

@@ -221,7 +221,8 @@ export function useReached(region: () => HTMLElement | null, key: () => string):
       if (!now) break
       const v = viewsOf(of).within(box, now.el)
       const room = v.bottom - v.top
-      const lap = Math.min(overlap(), room / 4)
+      // In a low view the overlap is most of it: with a longer step a line could come only in halves.
+      const lap = Math.min(overlap(), room * 0.6)
       const below = boxes[i + 1]
       let by: number
       if (below) {

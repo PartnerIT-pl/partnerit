@@ -3712,16 +3712,17 @@
   }
 
   /* A summary of three lines and more over the buttons took half of the panel from what is decided about: then only the
-     buttons stay in view, and the impact is read above, before Approve works (reached.ts). */
-  .hold > .hold-decision[data-long='true'] {
+     buttons stay in view, and the impact is read above, before Approve works (reached.ts). So it is with every summary while
+     notifications take their height from the panel. */
+  :is(.hold > .hold-decision[data-long='true'], .shell[data-toasts='true'] .hold > .hold-decision) {
     display: contents;
   }
 
-  .hold > .hold-decision[data-long='true'] > .hold-summary {
+  :is(.hold > .hold-decision[data-long='true'], .shell[data-toasts='true'] .hold > .hold-decision) > .hold-summary {
     order: 1;
   }
 
-  .hold > .hold-decision[data-long='true'] > .actions {
+  :is(.hold > .hold-decision[data-long='true'], .shell[data-toasts='true'] .hold > .hold-decision) > .actions {
     position: sticky;
     inset-block-end: 0;
     z-index: 1;
