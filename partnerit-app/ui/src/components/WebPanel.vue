@@ -33,7 +33,7 @@ import CoreElsewhere from './CoreElsewhere.vue'
 import HandoverQuestion from './HandoverQuestion.vue'
 import { isKept } from '../session-control'
 import { delegated, heldByPerson, personApi, questionFor } from '../person-sessions'
-import { askerWords, holderWords } from '../person-text'
+import { holderWords } from '../person-text'
 import DesktopEnd from './ui/DesktopEnd.vue'
 import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
@@ -70,7 +70,7 @@ const byAgent = computed(() => row.value?.paused?.by === 'agent')
 // back to; once handed over, like an agent's page, plus Take back. An agent's question for it waits under the bar.
 const personHeld = computed(() => heldByPerson(row.value))
 const personDelegated = computed(() => delegated(row.value))
-const personAgent = computed(() => personDelegated.value ? holderWords(t, row.value?.person?.delegate, desktop.core) : askerWords(t, row.value?.person?.request, desktop.core))
+const personAgent = computed(() => holderWords(t, personDelegated.value ? row.value?.person?.delegate : row.value?.person?.request, desktop.core))
 const personAsked = computed(() => questionFor('web', props.tab.name, desktop.core))
 /** Amber only while agents wait for the person; the person's own session is an ordinary state (PersonBar.vue). */
 const barTone = computed(() => (control.value !== 'user' ? 'neutral' : !personHeld.value ? 'warning' : row.value?.person?.request ? 'info' : 'neutral'))
