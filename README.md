@@ -951,6 +951,8 @@ one. You decide "Real secret" or "Not a leak"; each button says what follows. Th
 memory and only while the incident is open: they are written nowhere, the server never gets them, and the audit log
 records once per incident that you looked. After the decision, after you sign out, after the core restarts and for the
 incidents before the 200 newest, the same place shows the redacted lines and says why the value is missing.
+A tool result with more than 100 different secrets gives 100 incidents and one more for all the others. The core keeps the
+2000 newest incidents; when it needs room, the oldest decided ones go first, and the audit log still has a record of each.
 The incident then leaves the open list, and in its place the view says what to do next (change the secret) and offers Undo.
 Under "All" every decided incident has Undo. A decision and its undoing are both in the audit log. Details shows the rule,
 the route and the rest of the record, and "Show in the audit" opens the audit on the minutes around it.

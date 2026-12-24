@@ -542,6 +542,12 @@ impl Holder {
         }
     }
 
+    /// The incident left the store.
+    pub(crate) fn forget(&mut self, id: &str) {
+        self.held.retain(|(h, ..)| h != id);
+        self.gone.remove(id);
+    }
+
     pub(crate) fn close(&mut self) {
         self.closed = true;
         for (id, ..) in std::mem::take(&mut self.held) {

@@ -165,6 +165,6 @@ pub use incident::{CommandOutcome, Incident, Location, Occurrence, Origin, Route
 pub use output::output_rule;
 pub use placeholder::documented_example;
 pub use rules::Rule;
-pub use sink::{incident_id, AuditSink, HitGroups, IncidentSink};
-pub use store::{DecideError, Decision, IncidentStore, StateKind, StoreError};
+pub use sink::{incident_id, AuditSink, HitGroups, IncidentSink, MAX_GROUPS};
+pub use store::{DecideError, Decision, IncidentStore, StateKind, StoreError, MAX_STORED};
 pub use stream::{StreamOutput, StreamRedactor, FORCED_TAIL, MAX_HOLD};

@@ -21,6 +21,10 @@
 //! not guess, and does not overwrite it.
 
 //!
+//! The incidents of one carrier are written together ([`IncidentSink::record_all`]). The store keeps the newest [`MAX_STORED`]:
+//! every change writes the whole file, so it must not grow without an end. A new incident then takes the place of the oldest one
+//! that is decided, and of the oldest open one only when none is. The audit log keeps the record of each.
+//!
 //! # The original text
 //!
 //! The store also holds the [`Evidence`] of the open incidents, in memory and apart from what is written: the newest
@@ -44,6 +48,9 @@ use crate::incident::{Incident, State, StateError};
 use crate::sink::{AuditSink, IncidentSink};
 
 const VERSION: u32 = 1;
+
+/// Incidents kept in the file.
+pub const MAX_STORED: usize = 2000;
 
 /// The kind of an incident's state, to filter by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,10 +115,17 @@ impl std::fmt::Display for DecideError {
 
 impl std::error::Error for DecideError {}
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct FileBody {
     v: u32,
     incidents: Vec<Incident>,
+}
+
+/// [`FileBody`] as it is written, without a copy of the incidents.
+#[derive(Serialize)]
+struct FileOf<'a> {
+    v: u32,
+    incidents: &'a [Incident],
 }
 
 struct Inner {
@@ -291,7 +305,7 @@ impl IncidentStore {
         // directory).
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-        let body = serde_json::to_vec_pretty(&FileBody { v: VERSION, incidents: inner.incidents.clone() }).expect("incidents serialise");
+        let body = serde_json::to_vec_pretty(&FileOf { v: VERSION, incidents: &inner.incidents }).expect("incidents serialise");
         let result = (|| {
             let mut file = opts.open(&tmp)?;
             file.write_all(&body)?;
@@ -318,25 +332,45 @@ impl IncidentSink for IncidentStore {
         self.record_detected(incident.into());
     }
 
-    fn record_detected(&self, Detected { incident, evidence }: Detected) {
-        let new = {
+    fn record_detected(&self, detected: Detected) {
+        self.record_all(vec![detected]);
+    }
+
+    fn record_all(&self, detected: Vec<Detected>) {
+        if detected.is_empty() {
+            return;
+        }
+        let mut new = Vec::new();
+        {
             let mut inner = self.lock();
-            match inner.incidents.iter_mut().find(|i| i.id == incident.id) {
-                Some(stored) => {
-                    stored.occurrences = stored.occurrences.saturating_add(incident.occurrences);
-                    self.persist(&inner);
-                    None
-                }
-                None => {
-                    inner.incidents.push(incident.clone());
-                    self.holder().put(&incident.id, evidence);
-                    self.persist(&inner);
-                    Some(incident)
+            for Detected { incident, evidence } in detected {
+                match inner.incidents.iter_mut().find(|i| i.id == incident.id) {
+                    Some(stored) => stored.occurrences = stored.occurrences.saturating_add(incident.occurrences),
+                    None => {
+                        self.holder().put(&incident.id, evidence);
+                        inner.incidents.push(incident.clone());
+                        new.push(incident);
+                    }
                 }
             }
-        };
-        if let (Some(incident), Some(audit)) = (new, &self.audit) {
-            audit.record(incident);
+            let over = inner.incidents.len().saturating_sub(MAX_STORED);
+            if over > 0 {
+                let decided = inner.incidents.iter().filter(|i| i.state != State::Open).count();
+                let (mut decided, mut open) = (over.min(decided), over.saturating_sub(decided));
+                inner.incidents.retain(|i| {
+                    let left = if i.state == State::Open { &mut open } else { &mut decided };
+                    let goes = *left > 0;
+                    if goes {
+                        *left -= 1;
+                        self.holder().forget(&i.id);
+                    }
+                    !goes
+                });
+            }
+            self.persist(&inner);
+        }
+        if let Some(audit) = &self.audit {
+            new.into_iter().for_each(|i| audit.record(i));
         }
         self.notify();
     }
@@ -499,5 +533,42 @@ mod tests {
         let lines = fs::read_to_string(&log).unwrap();
         assert_eq!(lines.lines().filter(|l| l.contains("\"kind\":\"secret_detected\"")).count(), 1, "{lines}");
         assert!(!lines.contains(&fake_token()));
+    }
+
+    #[test]
+    fn the_incidents_of_one_result_are_one_write_and_one_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_in(dir.path());
+        let changes = Arc::new(AtomicU64::new(0));
+        let seen = changes.clone();
+        store.set_listener(move || {
+            seen.fetch_add(1, Ordering::Relaxed);
+        });
+        let of = |ids: std::ops::Range<usize>| ids.map(|n| incident(&format!("inc-{n}")).0.into()).collect::<Vec<Detected>>();
+        store.record_all(of(0..100));
+        // One of the same result again under its identifier adds its count.
+        store.record_all(of(99..101));
+        store.record_all(Vec::new());
+        assert_eq!((store.len(), changes.load(Ordering::Relaxed)), (101, 2));
+        let again = store_in(dir.path());
+        assert_eq!((again.len(), again.get("inc-99").unwrap().occurrences), (101, 2));
+    }
+
+    #[test]
+    fn the_store_keeps_a_bounded_number_the_decided_ones_go_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_in(dir.path());
+        let one = incident("x").0;
+        let of = |ids: std::ops::Range<usize>| ids.map(|n| Incident { id: format!("inc-{n}"), ..one.clone() }.into()).collect::<Vec<Detected>>();
+        store.record_all(of(0..MAX_STORED));
+        for id in ["inc-5", "inc-7"] {
+            store.decide(id, Decision::Dismiss, "alice", OffsetDateTime::now_utc()).unwrap();
+        }
+        let has = |n: usize| store.get(&format!("inc-{n}")).is_some();
+        store.record_all(of(MAX_STORED..MAX_STORED + 1));
+        assert_eq!((store.len(), has(0), has(5), has(7)), (MAX_STORED, true, false, true));
+        store.record_all(of(MAX_STORED + 1..MAX_STORED + 3));
+        assert_eq!((store.len(), has(0), has(1), has(7), has(MAX_STORED + 2)), (MAX_STORED, false, true, false, true));
+        assert_eq!(store_in(dir.path()).len(), MAX_STORED);
     }
 }

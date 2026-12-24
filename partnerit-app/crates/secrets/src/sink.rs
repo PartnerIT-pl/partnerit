@@ -7,13 +7,14 @@
 //! The audit writer's own redaction of free-text fields (route `audit_field`) does not go through a sink: the writer
 //! records those hits itself, and a sink that appends to the same writer would re-enter it.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use partnerit_audit::{Context, Writer};
 
-use crate::context::RedactedHit;
-use crate::evidence::Detected;
+use crate::context::{CorrelationKey, RedactedHit};
+use crate::evidence::{Detected, Missing};
 use crate::incident::Incident;
 
 /// Receives every incident of every route. Implementations must not block for long: they are called on the path of
@@ -26,6 +27,14 @@ pub trait IncidentSink: Send + Sync {
     /// the default does; one that wraps another hands it on.
     fn record_detected(&self, detected: Detected) {
         self.record(detected.incident);
+    }
+
+    /// Records the incidents of one carrier (one tool result, one hook payload). A sink for which one write for all of them is
+    /// cheaper than one for each does that here, and one that wraps another hands them on together.
+    fn record_all(&self, detected: Vec<Detected>) {
+        for d in detected {
+            self.record_detected(d);
+        }
     }
 }
 
@@ -71,18 +80,30 @@ pub fn incident_id() -> String {
     format!("inc-{prefix}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
+/// Distinct secrets of one carrier that become incidents of their own. A person decides about each, and each is written to the
+/// store, the audit log and the queue, so a file full of them (or an output made to look like one) must not make thousands.
+pub const MAX_GROUPS: usize = 100;
+
 /// Groups the hits of one carrier (one tool result, one hook payload) so that the same secret repeated in it is one
 /// incident with a count: hits with the same rule and the same correlation key (the same value, within the
 /// redaction context that numbered them) form one group, kept at its first hit. `T` tags each hit with where it was
 /// (the field name).
+///
+/// Behind [`MAX_GROUPS`] secrets the others are one more group together: the first of them, with the number of hits of all of
+/// them, no excerpt ([`crate::Missing::TooMany`]) and a correlation key made of all their keys, so the same carrier read again
+/// has the same one, and another set of secrets another.
 #[derive(Debug, Clone)]
 pub struct HitGroups<T> {
     groups: Vec<(T, RedactedHit, u32)>,
+    /// Where the group of a secret is, by its rule and correlation key; behind [`MAX_GROUPS`] the group of the others.
+    index: HashMap<(&'static str, CorrelationKey), usize>,
+    /// The correlation key of the group of the others.
+    others: Option<CorrelationKey>,
 }
 
 impl<T> Default for HitGroups<T> {
     fn default() -> Self {
-        HitGroups { groups: Vec::new() }
+        HitGroups { groups: Vec::new(), index: HashMap::new(), others: None }
     }
 }
 
@@ -93,7 +114,15 @@ impl<T> HitGroups<T> {
 
     /// Adds one hit.
     pub fn add(&mut self, tag: T, hit: RedactedHit) {
-        match self.groups.iter_mut().find(|(_, h, _)| h.rule.id() == hit.rule.id() && h.correlation == hit.correlation) {
+        let new = self.index.len();
+        let at = *self.index.entry((hit.rule.id(), hit.correlation.clone())).or_insert_with(|| new.min(MAX_GROUPS));
+        if self.index.len() > new && new >= MAX_GROUPS {
+            self.others = Some(match self.others.take() {
+                None => hit.correlation.clone(),
+                Some(k) => combined(&k, &hit.correlation),
+            });
+        }
+        match self.groups.get_mut(at) {
             Some(g) => g.2 = g.2.saturating_add(1),
             None => self.groups.push((tag, hit, 1)),
         }
@@ -105,14 +134,27 @@ impl<T> HitGroups<T> {
 
     /// Number of distinct secrets.
     pub fn len(&self) -> usize {
-        self.groups.len()
+        self.index.len()
     }
 
     /// The groups: the tag and hit of the first occurrence, and how many hits the group has.
     pub fn into_vec(mut self) -> Vec<(T, RedactedHit, u32)> {
         crate::evidence::compare(&mut self.groups);
+        if let (true, Some(key), Some((_, hit, _))) = (self.index.len() > MAX_GROUPS + 1, self.others, self.groups.get_mut(MAX_GROUPS)) {
+            hit.correlation = key;
+            if let Some(shown) = &mut hit.shown {
+                shown.excerpt = Err(Missing::TooMany);
+            }
+        }
         self.groups
     }
+}
+
+/// Two correlation keys as one of the same form, the same in either order. Both are digests with the key of the context, so this
+/// tells of the values no more than they do.
+fn combined(a: &CorrelationKey, b: &CorrelationKey) -> CorrelationKey {
+    let digit = |c: u8| char::from(c).to_digit(16).unwrap_or(0);
+    CorrelationKey(a.0.bytes().zip(b.0.bytes()).filter_map(|(a, b)| char::from_digit(digit(a) ^ digit(b), 16)).collect())
 }
 
 #[cfg(test)]
@@ -143,5 +185,32 @@ mod tests {
         assert_eq!(v.len(), 2);
         assert_eq!((v[0].2, v[1].2), (3, 1));
         assert_eq!(v[0].1.line, 1);
+    }
+
+    /// A result with very many secrets: a bounded number of incidents, one of them for the rest, and no search through all the
+    /// groups for each hit.
+    #[test]
+    fn many_secrets_of_one_carrier_are_a_bounded_number_of_groups() {
+        let mut ctx = RedactionContext::with_key([3; 32]);
+        let text = |n: usize| (0..n).map(|i| format!("password=Fk9Q-EXAMPLE-ST{i}\n")).collect::<String>();
+        let mut grouped = |n: usize| {
+            let mut g = HitGroups::new();
+            for h in ctx.redact(&text(n)).hits {
+                g.add("output", h);
+            }
+            assert_eq!(g.len(), n);
+            g.into_vec()
+        };
+        let all = grouped(40_000);
+        assert_eq!(all.len(), MAX_GROUPS + 1);
+        assert!(all[..MAX_GROUPS].iter().all(|g| g.2 == 1));
+        let rest = &all[MAX_GROUPS];
+        assert_eq!((rest.2 as usize, rest.1.line as usize), (40_000 - MAX_GROUPS, MAX_GROUPS + 1));
+        // The same again is the same incident, a different rest another one; one alone is itself.
+        assert_eq!(grouped(40_000)[MAX_GROUPS].1.correlation, rest.1.correlation);
+        assert_ne!(grouped(39_999)[MAX_GROUPS].1.correlation, rest.1.correlation);
+        assert_eq!(rest.1.correlation.0.len(), 32);
+        assert!(grouped(MAX_GROUPS + 1)[MAX_GROUPS].1.correlation != rest.1.correlation);
+        assert_eq!(grouped(MAX_GROUPS + 2)[MAX_GROUPS].1.shown.as_ref().unwrap().excerpt, Err(Missing::TooMany));
     }
 }
