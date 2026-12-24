@@ -3069,6 +3069,7 @@
       "rdp_nla_unavailable": "Komputer z Windows nie oferuje uwierzytelniania na poziomie sieci (NLA), którego wymaga okno.",
       "rdp_failed": "Połączenie RDP z komputerem z Windows nie powiodło się.",
       "rdp_worker_unavailable": "Okno nie zdołało uruchomić rdzenia PartnerIT w sesji Windows tego konta.",
+      "output_too_large": "Sesja Windows odpowiedziała większą ilością danych, niż okno przyjmuje, więc połączenie zakończono.",
       "rdp_logon_ended": "Windows zakończył nową sesję zaraz po zalogowaniu. Zdarza się to tuż po tym, jak na komputerze skończyła się sesja innego konta.",
       "ssh_client_missing": "Okno nie znalazło na tym komputerze klienta OpenSSH (ssh), więc nie mogło połączyć się z rdzeniem przez SSH.",
       "ssh_client_unsupported": "ssh na tym komputerze nie jest klientem OpenSSH w wersji 8.4 lub nowszej, którego okno potrzebuje, żeby pytać Cię o hasła, więc nie połączyło się z rdzeniem przez SSH."
@@ -3501,6 +3502,7 @@
         "rdpHint": "Pulpit zdalny na {host} odpowiada. Komputer z Windows dodaje się opcją „Na komputerze z Windows, przez RDP”.",
         "code": {
           "probe_timed_out": "{host} nie odpowiedział na sprawdzenie w wyznaczonym czasie.",
+          "output_too_large": "{host} odpowiedział na sprawdzenie większą ilością danych, niż okno przyjmuje, więc sprawdzenie zakończono.",
           "ssh_failed": "ssh nie zalogował się do {host}."
         },
         "checked": {
@@ -3765,6 +3767,7 @@
           "root_program_untrusted": "PartnerIT nie mógł potwierdzić, że program dający uprawnienia roota na {host} jest programem systemowym. Nie zapytał o hasło i nic nie zostało zainstalowane.",
           "step_failed": "Krok „{step}” się nie powiódł.",
           "run_interrupted": "Połączenie zerwało się w trakcie kroku „{step}”.",
+          "output_too_large": "Sesja Windows odpowiedziała większą ilością danych, niż okno przyjmuje, więc instalację zakończono.",
           "version_mismatch": "Po instalacji rdzeń na {host} nie podaje wersji {version}.",
           "core_not_found": "Po instalacji nie znaleziono partnerit-core na {host}.",
           "core_shadowed": "partnerit-core {version} jest zainstalowany, ale połączenie z {host} uruchomiłoby najpierw inny rdzeń: {path}.",

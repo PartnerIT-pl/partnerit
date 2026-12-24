@@ -3069,6 +3069,7 @@
       "rdp_nla_unavailable": "The Windows computer does not offer Network Level Authentication, which the window requires.",
       "rdp_failed": "The RDP connection to the Windows computer failed.",
       "rdp_worker_unavailable": "The window could not start the PartnerIT core in the account's Windows session.",
+      "output_too_large": "The Windows session answered with more data than the window accepts, so the connection was ended.",
       "rdp_logon_ended": "Windows ended the new session right after the sign-in. This happens just after another account's session on the computer has ended.",
       "ssh_client_missing": "The window did not find the OpenSSH client (ssh) on this computer, so it could not link the core over SSH.",
       "ssh_client_unsupported": "The ssh on this computer is not an OpenSSH client 8.4 or later, which the window needs to ask you for passwords, so it did not link the core over SSH."
@@ -3501,6 +3502,7 @@
         "rdpHint": "Remote Desktop answers on {host}. A Windows computer is added with “On a Windows computer, over RDP”.",
         "code": {
           "probe_timed_out": "{host} did not answer the check in time.",
+          "output_too_large": "{host} answered the check with more data than the window accepts, so the check was ended.",
           "ssh_failed": "ssh could not log in to {host}."
         },
         "checked": {
@@ -3765,6 +3767,7 @@
           "root_program_untrusted": "PartnerIT could not confirm that the program that gives root rights on {host} is the system’s own. It did not ask for a password, and nothing was installed.",
           "step_failed": "The step “{step}” failed.",
           "run_interrupted": "The connection ended during the step “{step}”.",
+          "output_too_large": "The Windows session answered with more data than the window accepts, so the installation was ended.",
           "version_mismatch": "After the installation, the core on {host} does not report version {version}.",
           "core_not_found": "After the installation, no partnerit-core was found on {host}.",
           "core_shadowed": "partnerit-core {version} is installed, but a link to {host} would run another core first: {path}.",

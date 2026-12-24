@@ -524,7 +524,7 @@ stops the installation before anything is copied, so releases before v0.2.10, wh
 from a release file. A system with no published build gets
 instructions only.
 
-The steps run with their output shown as it comes, and a Cancel button. When `sudo` or `su` asks for a password, the
+The steps run with their output shown as it comes, and a Cancel button; of a line longer than 64 KiB only the start is shown. When `sudo` or `su` asks for a password, the
 question appears in the run's own view. `sudo` and `su` are taken only from the system's folders, and only when the
 account that logged in cannot change them; otherwise the run stops before anything is asked:
 

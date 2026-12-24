@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::process::Stdio;
 use std::time::Duration;
+use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpStream;
 use tokio::process::Command;
 
@@ -17,6 +18,8 @@ const PORT_WAIT: Duration = Duration::from_secs(3);
 const QUIET_LIMIT: Duration = Duration::from_secs(30);
 /// How long a login that may ask the person may take (`ssh`'s questions have their own limit of 2 minutes each).
 const ASKING_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// The most a computer may answer to the probe, each of its two streams; the script prints about thirty short lines.
+const ANSWER_MAX: usize = 1024 * 1024;
 /// The default ports.
 pub const SSH_PORT: u16 = 22;
 pub const RDP_PORT: u16 = 3389;
@@ -350,7 +353,7 @@ pub struct SshProbe {
     /// Why the login failed: `ssh_auth_failed` (keys and agent were not enough: a password is needed),
     /// `ssh_host_key_failed` (the host key is unknown or changed: asked only by a login that asks),
     /// `ssh_unreachable`, `remote_shell_unsupported` (the login works, the script did not run: not a POSIX shell),
-    /// `probe_timed_out`, `ssh_failed`.
+    /// `probe_timed_out`, `output_too_large`, `ssh_failed`.
     pub code: Option<String>,
     /// The last line of `ssh`'s error output (no answer is ever in it).
     pub detail: Option<String>,
@@ -384,6 +387,38 @@ pub async fn resolve(program: &OsStr, target: &SshTarget) -> Resolved {
     }
 }
 
+/// How a program that was read with a limit ended.
+#[derive(Debug)]
+enum Answer {
+    Whole(std::process::Output),
+    /// One of its streams was longer than the limit; the program was ended.
+    TooLarge,
+}
+
+/// Runs `c` and reads at most `max` bytes of each of its two streams.
+async fn output_within(c: &mut Command, max: usize) -> std::io::Result<Answer> {
+    async fn read(stream: Option<impl tokio::io::AsyncRead + Unpin>, max: usize) -> std::io::Result<Option<Vec<u8>>> {
+        let Some(stream) = stream else { return Ok(Some(Vec::new())) };
+        let mut b = Vec::new();
+        stream.take(max as u64 + 1).read_to_end(&mut b).await?;
+        Ok(Some(b).filter(|b| b.len() <= max))
+    }
+    /// `Err(None)` ends both reads as soon as one stream is too long.
+    async fn whole(r: impl std::future::Future<Output = std::io::Result<Option<Vec<u8>>>>) -> Result<Vec<u8>, Option<std::io::Error>> {
+        r.await.map_err(Some)?.ok_or(None)
+    }
+    let mut child = c.spawn()?;
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    match tokio::try_join!(whole(read(out, max)), whole(read(err, max))) {
+        Ok((stdout, stderr)) => Ok(Answer::Whole(std::process::Output { status: child.wait().await?, stdout, stderr })),
+        Err(None) => {
+            let _ = child.kill().await;
+            Ok(Answer::TooLarge)
+        }
+        Err(Some(e)) => Err(e),
+    }
+}
+
 /// The login and the script. `env`: the askpass variables of a login that may ask the person; without them the login
 /// is `BatchMode` and asks nothing (the person's keys, agent and `~/.ssh/config` only).
 pub async fn login(program: &OsStr, target: &SshTarget, env: Option<&BTreeMap<String, String>>) -> SshProbe {
@@ -395,8 +430,13 @@ pub async fn login(program: &OsStr, target: &SshTarget, env: Option<&BTreeMap<St
     }
     let limit = if env.is_some() { ASKING_LIMIT } else { QUIET_LIMIT };
     let mut p = SshProbe { login: "failed", ..SshProbe::default() };
-    let out = match tokio::time::timeout(limit, c.output()).await {
-        Ok(Ok(o)) => o,
+    let out = match tokio::time::timeout(limit, output_within(&mut c, ANSWER_MAX)).await {
+        Ok(Ok(Answer::Whole(o))) => o,
+        Ok(Ok(Answer::TooLarge)) => {
+            p.code = Some("output_too_large".into());
+            p.detail = Some(format!("the computer answered with more than {} KiB", ANSWER_MAX / 1024));
+            return p;
+        }
         Ok(Err(e)) => {
             p.code = Some("ssh_failed".into());
             p.detail = Some(format!("ssh could not be started: {e}"));
@@ -431,6 +471,33 @@ pub async fn login(program: &OsStr, target: &SshTarget, env: Option<&BTreeMap<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A computer that answers without an end does not fill the window's memory, on either stream, and `ssh` is ended.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_answer_that_is_too_large_is_not_read_to_its_end() {
+        let sh = |script: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+            c
+        };
+        for endless in ["while :; do echo xxxxxxxxxxxxxxxx; done", "while :; do echo xxxxxxxxxxxxxxxx >&2; done"] {
+            let r = tokio::time::timeout(Duration::from_secs(20), output_within(&mut sh(endless), 4096)).await.expect("it ends").unwrap();
+            assert!(matches!(r, Answer::TooLarge), "{r:?}");
+        }
+        match output_within(&mut sh("echo out; echo err >&2; exit 3"), 4096).await.unwrap() {
+            Answer::Whole(o) => assert_eq!((o.stdout.as_slice(), o.stderr.as_slice(), o.status.code()), (&b"out\n"[..], &b"err\n"[..], Some(3))),
+            r => panic!("{r:?}"),
+        }
+        // The probe says so.
+        let dir = tempfile::tempdir().unwrap();
+        let ssh = dir.path().join("ssh");
+        std::fs::write(&ssh, "#!/bin/sh\nwhile :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done\n").unwrap();
+        std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let target = SshTarget { host: "db1".into(), user: None, port: None, options: vec![] };
+        let p = login(ssh.as_os_str(), &target, None).await;
+        assert_eq!((p.login, p.code.as_deref()), ("failed", Some("output_too_large")));
+    }
 
     #[test]
     fn the_person_s_config_decides_the_host_port_and_user() {

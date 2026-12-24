@@ -422,10 +422,11 @@ impl CredentialSource<CredentialRequest, CredentialAnswer> for AskPassword {
 // ---- the worker's files
 
 /// The worker's file protocol on the connection's drive: a trimmed copy of `crates/rdp-tools/src/worker.rs` (same
-/// names, the same `agent.ps1`), without the audit and the leases.
+/// names, the same `agent.ps1`), without the audit and the leases. The session writes these files, that is the server
+/// does, so none is read whole on trust.
 mod share {
     use std::fs;
-    use std::io::{self, Write as _};
+    use std::io::{self, Read as _, Write as _};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -442,6 +443,25 @@ mod share {
     const BOM: &str = "\u{feff}";
     const JOB_PREAMBLE: [&str; 2] = ["$ErrorActionPreference = \"Continue\"", "$ProgressPreference = \"SilentlyContinue\""];
     const JOB_EPILOGUE: &str = "$global:__airc = if ($?) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }";
+
+    /// The largest generation, heartbeat or end file that is read (as in `rdp-tools`); the real ones are one short line.
+    const SMALL_FILE_MAX: u64 = 4096;
+    /// The most a job of the window may print. Its jobs print a few lines; those of an installation some tens.
+    pub const OUTPUT_MAX: u64 = 1024 * 1024;
+
+    /// The file `path` when it has at most `max` bytes; `FileTooLarge` otherwise.
+    fn read_within(path: &Path, max: u64) -> io::Result<Vec<u8>> {
+        let mut b = Vec::new();
+        io::Read::take(fs::File::open(path)?, max + 1).read_to_end(&mut b)?;
+        if b.len() as u64 > max {
+            return Err(io::Error::new(io::ErrorKind::FileTooLarge, format!("larger than {max} bytes")));
+        }
+        Ok(b)
+    }
+
+    fn read_small(path: &Path) -> io::Result<String> {
+        String::from_utf8(read_within(path, SMALL_FILE_MAX)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
 
     static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
 
@@ -464,8 +484,8 @@ mod share {
 
         /// A fresh heartbeat of the current generation.
         pub fn alive(&self) -> bool {
-            let Ok(gen) = fs::read_to_string(self.path(GEN_FILE)) else { return false };
-            let Ok(beat) = fs::read_to_string(self.path(ALIVE_FILE)) else { return false };
+            let Ok(gen) = read_small(&self.path(GEN_FILE)) else { return false };
+            let Ok(beat) = read_small(&self.path(ALIVE_FILE)) else { return false };
             let mut it = beat.split_whitespace();
             let epoch: u64 = it.next().and_then(|e| e.parse().ok()).unwrap_or(0);
             let fresh = fs::metadata(self.path(ALIVE_FILE))
@@ -518,19 +538,28 @@ mod share {
         }
 
         /// The job's exit code and output once `<id>.done` has content (on Windows the file exists before its
-        /// content); its files are removed as they are read.
-        pub fn take_result(&self, id: &str) -> Option<(i32, String)> {
-            let done = fs::read_to_string(self.path(&format!("{id}.done"))).ok()?;
+        /// content); its files are removed as they are read. An end or an output that is too large is an error.
+        pub fn take_result(&self, id: &str) -> io::Result<Option<(i32, String)>> {
+            let done = match read_small(&self.path(&format!("{id}.done"))) {
+                Ok(done) => done,
+                Err(e) if e.kind() == io::ErrorKind::FileTooLarge => return Err(e),
+                Err(_) => return Ok(None),
+            };
             let digits: String = done.trim_start_matches(BOM).chars().filter(|c| c.is_ascii_digit() || *c == '-').collect();
             if digits.is_empty() {
-                return None;
+                return Ok(None);
             }
-            let out = fs::read(self.path(&format!("{id}.out"))).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            let out = read_within(&self.path(&format!("{id}.out")), OUTPUT_MAX);
             for f in [format!("{id}.out"), format!("{id}.done")] {
                 let _ = fs::remove_file(self.path(&f));
             }
             let _ = fs::remove_file(self.path(QUEUE_DIR).join(format!("{id}.ps1")));
-            Some((digits.parse().unwrap_or(1), out.trim_start_matches(BOM).replace("\r\n", "\n")))
+            let out = match out {
+                Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+                Err(e) if e.kind() == io::ErrorKind::FileTooLarge => return Err(e),
+                Err(_) => String::new(),
+            };
+            Ok(Some((digits.parse().unwrap_or(1), out.trim_start_matches(BOM).replace("\r\n", "\n"))))
         }
     }
 }
@@ -772,7 +801,8 @@ impl Connection {
         let id = self.share.submit(command).map_err(io)?;
         let deadline = Instant::now() + wait;
         loop {
-            if let Some((rc, output)) = self.share.take_result(&id) {
+            let result = self.share.take_result(&id).map_err(|e| refused("output_too_large", format!("the Windows session answered with a file that is too large: {e}")))?;
+            if let Some((rc, output)) = result {
                 return Ok((rc, Secret::new(output)));
             }
             if Instant::now() >= deadline {
@@ -1279,9 +1309,9 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("queue.txt")).unwrap(), format!("{id}\n"));
         std::fs::write(dir.join(format!("{id}.out")), "\u{feff}partnerit-link: accepted\r\n").unwrap();
         std::fs::write(dir.join(format!("{id}.done")), "\u{feff}").unwrap();
-        assert!(share.take_result(&id).is_none(), "a .done without its code is not finished");
+        assert!(share.take_result(&id).unwrap().is_none(), "a .done without its code is not finished");
         std::fs::write(dir.join(format!("{id}.done")), "\u{feff}0\r\n").unwrap();
-        assert_eq!(share.take_result(&id), Some((0, "partnerit-link: accepted\n".to_string())));
+        assert_eq!(share.take_result(&id).unwrap(), Some((0, "partnerit-link: accepted\n".to_string())));
         assert!(!dir.join(format!("{id}.out")).exists(), "the output is removed once read");
         share.stop().unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("agent.gen")).unwrap(), "stop\n");
@@ -1290,6 +1320,32 @@ pub(crate) mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The session writes the worker's files: one that is larger than the worker's is refused, not read whole.
+    #[test]
+    fn a_worker_file_that_is_too_large_ends_the_job() {
+        let dir = private_dir().unwrap();
+        let share = share::Share::new(&dir);
+        share.prepare_start().unwrap();
+        let gen = std::fs::read_to_string(dir.join("agent.gen")).unwrap();
+        let beat = format!("1 {} 7 idle\n", gen.trim());
+        std::fs::write(dir.join("agent.alive"), &beat).unwrap();
+        assert!(share.alive(), "a heartbeat of the worker");
+        std::fs::write(dir.join("agent.alive"), format!("{beat}{}", " ".repeat(5000))).unwrap();
+        assert!(!share.alive(), "not a heartbeat of the worker");
+        let id = share.submit("'x'").unwrap();
+        // Sparse files: their size is what counts.
+        let sized = |name: String, size: u64| std::fs::OpenOptions::new().create(true).append(true).open(dir.join(name)).unwrap().set_len(size).unwrap();
+        std::fs::write(dir.join(format!("{id}.done")), "0\r\n").unwrap();
+        sized(format!("{id}.out"), share::OUTPUT_MAX + 1);
+        assert_eq!(share.take_result(&id).unwrap_err().kind(), std::io::ErrorKind::FileTooLarge);
+        assert!(!dir.join(format!("{id}.out")).exists(), "the file is removed");
+        let id = share.submit("'y'").unwrap();
+        std::fs::write(dir.join(format!("{id}.done")), "0").unwrap();
+        sized(format!("{id}.done"), 1 << 33);
+        assert_eq!(share.take_result(&id).unwrap_err().kind(), std::io::ErrorKind::FileTooLarge);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -25,6 +25,13 @@ use tokio::sync::watch;
 const STDERR_KEEP: usize = 8192;
 /// The longest output line passed on.
 const LINE_MAX: usize = 4096;
+/// The longest line that is waited for: the other computer decides when a line ends, and the window keeps the line until
+/// then. What a longer line still says is not shown.
+const LINE_WAIT_MAX: usize = 64 * 1024;
+/// The line that stands for the rest of such a line.
+const LINE_CUT: &str = "[PartnerIT] the computer sent a line longer than 64 KiB; the rest of it is not shown";
+/// How many lines of the check after the installation are kept (it prints six): the last ones.
+const VERIFY_LINES: usize = 200;
 /// What stands for the password if a line ever carried it.
 const HIDDEN: &str = "********";
 
@@ -110,6 +117,38 @@ fn scrub(line: &str, password: Option<&Secret>) -> String {
         l = l.replace(p, HIDDEN);
     }
     l
+}
+
+/// The unfinished line of a stream, at most [`LINE_WAIT_MAX`] bytes of it.
+#[derive(Default)]
+struct Pending {
+    bytes: Vec<u8>,
+    /// The line was longer: its rest is dropped up to its end.
+    cut: bool,
+}
+
+impl Pending {
+    /// Takes what arrived and hands every line that is complete, or too long, to `line` (the bytes, and whether the line
+    /// is cut there).
+    fn take(&mut self, mut chunk: &[u8], mut line: impl FnMut(&[u8], bool)) {
+        while let Some(end) = chunk.iter().position(|b| *b == b'\n') {
+            let (this, rest) = chunk.split_at(end + 1);
+            chunk = rest;
+            if !std::mem::take(&mut self.cut) {
+                self.bytes.extend_from_slice(this);
+                line(&self.bytes, false);
+            }
+            self.bytes.clear();
+        }
+        if !self.cut {
+            self.bytes.extend_from_slice(chunk);
+            if self.bytes.len() > LINE_WAIT_MAX {
+                line(&self.bytes, true);
+                self.bytes = Vec::new();
+                self.cut = true;
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -261,7 +300,11 @@ pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receive
                         let l = scrub(line, lock(&password).as_ref());
                         if let Some(n) = current {
                             if kinds.get(&n) == Some(&"verify") {
-                                lock(&state).verify.push(l.clone());
+                                let mut s = lock(&state);
+                                if s.verify.len() >= VERIFY_LINES {
+                                    s.verify.remove(0);
+                                }
+                                s.verify.push(l.clone());
                             }
                         }
                         {
@@ -276,18 +319,19 @@ pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receive
                 }
             };
             let mut r = stdout;
-            let mut pending: Vec<u8> = Vec::new();
+            let mut pending = Pending::default();
             let mut chunk = [0u8; 8192];
             loop {
                 let n = match r.read(&mut chunk).await {
                     Ok(0) | Err(_) => break,
                     Ok(n) => n,
                 };
-                pending.extend_from_slice(&chunk[..n]);
-                while let Some(end) = pending.iter().position(|b| *b == b'\n') {
-                    let line: Vec<u8> = pending.drain(..=end).collect();
-                    handle(&line);
-                }
+                pending.take(&chunk[..n], |line, cut| {
+                    handle(line);
+                    if cut {
+                        sink.output(lock(&state).current.unwrap_or(0), LINE_CUT);
+                    }
+                });
                 // `su`'s prompt has no line end: an unfinished line that asks for a password, between the `su` and the
                 // `root` markers, answered once. A later prompt (in a package's output, or `su` asking again) gets
                 // nothing.
@@ -295,8 +339,8 @@ pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receive
                     let s = lock(&state);
                     s.su && !s.root && !s.su_answered
                 };
-                if let Some(end) = asks.then(|| su_prompt_end(&pending)).flatten() {
-                    pending.drain(..end);
+                if let Some(end) = asks.then(|| su_prompt_end(&pending.bytes)).flatten() {
+                    pending.bytes.drain(..end);
                     lock(&state).su_answered = true;
                     match sink.ask_root("su").await {
                         Some(p) => {
@@ -315,8 +359,8 @@ pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receive
                     }
                 }
             }
-            if !pending.is_empty() {
-                handle(&pending);
+            if !pending.bytes.is_empty() {
+                handle(&pending.bytes);
             }
         })
     };
@@ -368,6 +412,11 @@ pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receive
                     match pending.iter().rposition(|b| *b == b'\n') {
                         Some(end) => {
                             let lines: Vec<u8> = pending.drain(..=end).collect();
+                            emit_lines(&lines, &state, &*sink, &password, true);
+                        }
+                        // Too long for sudo's prompt or a message of `ssh`: passed on (cut there), not kept.
+                        None if pending.len() > LINE_WAIT_MAX => {
+                            let lines = std::mem::take(&mut pending);
                             emit_lines(&lines, &state, &*sink, &password, true);
                         }
                         None => {}
@@ -487,6 +536,25 @@ pub fn outcome_value(o: &Outcome) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_without_an_end_is_not_kept_whole() {
+        let mut p = Pending::default();
+        let mut lines: Vec<(usize, bool)> = Vec::new();
+        p.take(b"one\ntw", |l, cut| lines.push((l.len(), cut)));
+        p.take(b"o\n", |l, cut| lines.push((l.len(), cut)));
+        assert_eq!(lines, [(4, false), (4, false)]);
+        for _ in 0..100 {
+            p.take(&[b'x'; 8192], |l, cut| lines.push((l.len(), cut)));
+            assert!(p.bytes.capacity() <= 2 * (LINE_WAIT_MAX + 8192), "{}", p.bytes.capacity());
+        }
+        assert_eq!(lines.len(), 3, "one line for the start of it");
+        assert!(lines[2].0 > LINE_WAIT_MAX && lines[2].1);
+        lines.clear();
+        p.take(b"still the long line\nnext\nlast", |l, cut| lines.push((l.len(), cut)));
+        assert_eq!(lines, [(5, false)]);
+        assert_eq!(p.bytes, b"last");
+    }
 
     #[test]
     fn a_line_never_carries_the_password() {
