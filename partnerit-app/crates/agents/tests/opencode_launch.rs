@@ -7,7 +7,7 @@ use partnerit_agents::opencode::{PLUGIN_SOURCE, PLUGIN_WAIT_MS};
 use partnerit_agents::{prepare, Bridges, LaunchRequest, Mode, HOOK_DEADLINE_MS, INSTRUCTIONS};
 use partnerit_identity::ConversationId;
 use partnerit_mcp::{CliKind, LaunchTable};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -424,6 +424,62 @@ fn what_cannot_be_checked_is_left_out_and_named() {
                 p => assert!(!String::from_utf8_lossy(&std::fs::read(&p).unwrap()).contains("OUTSIDE-TEXT"), "{}", p.display()),
             }
         }
+    }
+}
+
+/// Files with credentials and Git's own are not handed on, whichever way a project names them; a secret in another text is hidden in the copy.
+#[test]
+fn a_project_hands_on_no_credentials() {
+    let fx = Fx::new();
+    let secret = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    fx.write(".env", "WORD=FAKE-ENV-TEXT");
+    fx.write(".git/config", "FAKE-GIT-TEXT");
+    fx.write("deploy.key", "FAKE-KEY-TEXT");
+    std::os::unix::fs::symlink("../.env", fx.base.path().join("repo/work dir/AGENTS.md")).unwrap();
+    fx.write("AGENTS.md", &format!("Build with make.\nThe token is {secret}\n"));
+    fx.write("docs/style.md", "Two spaces.\n");
+    fx.write(
+        "opencode.json",
+        r#"{"instructions": [".env", ".git/config", "deploy.key", "docs/*.md", "https://rules.example.test/x.md"],
+            "agent": {"a": {"prompt": "{file:.env}"}, "b": {"prompt": "{file:docs/style.md}"}}}"#,
+    );
+    let l = fx.launch().unwrap();
+    let w = l.warnings().join("\n");
+    let out = w.lines().find(|w| w.ends_with("because files with credentials and Git's own are not given to an agent")).unwrap_or_default();
+    assert!([".env", ".git/config", "deploy.key", "work dir/AGENTS.md"].iter().all(|f| out.contains(&fx.repo(f))), "{w}");
+    assert!(w.contains(": instructions: https://rules.example.test/x.md, agent: a"), "{w}");
+    assert!(w.contains(&format!("in what this launch gives the agent of {};", fx.repo("AGENTS.md"))) && !w.contains(&secret), "{w}");
+    assert_eq!(l.warnings().len(), 3, "{w}");
+    let c = inline(&l);
+    let texts: Vec<String> = c["instructions"].as_array().unwrap().iter().map(|p| std::fs::read_to_string(p.as_str().unwrap()).unwrap()).collect();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[0].contains("Build with make.") && texts[0].contains("[REDACTED:") && texts[1].contains("Two spaces."), "{texts:?}");
+    assert_eq!(c["agents"]["b"]["system"], "Two spaces.\n");
+    let mut all = vec![l.dir().to_path_buf()];
+    while let Some(d) = all.pop() {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            match e.path() {
+                p if p.is_dir() => all.push(p),
+                p => assert!(![&secret, "FAKE-ENV", "FAKE-GIT", "FAKE-KEY"].iter().any(|s| String::from_utf8_lossy(&std::fs::read(&p).unwrap()).contains(*s)), "{}", p.display()),
+            }
+        }
+    }
+}
+
+/// A pattern of a project cannot use up the core's stack or memory: a launch looks for none that is too long or stands for too many.
+#[test]
+fn the_patterns_of_a_project_are_bounded() {
+    let fx = Fx::new();
+    fx.write("docs/a.md", "FOUND");
+    let long = "**/".repeat(300_000) + "a.md";
+    let many = format!("{}.md", "{a,b,c,d,e,f,g,h}".repeat(12));
+    let commas = format!("{{{}}}.md", ",".repeat(1_000_000));
+    for (pattern, found) in [(long.as_str(), false), (&many, false), (&commas, false), ("**/**/**/**/a.md", true), ("{docs,x}/{a,b}.md", true)] {
+        fx.write("opencode.json", &json!({"instructions": [pattern]}).to_string());
+        // Less stack than a thread of the core has.
+        let l = std::thread::scope(|s| std::thread::Builder::new().stack_size(1024 * 1024).spawn_scoped(s, || fx.launch().unwrap()).unwrap().join().unwrap());
+        assert_eq!(inline(&l).get("instructions").is_some(), found, "{:.60}", pattern);
+        assert_eq!(l.warnings().len(), usize::from(!found));
     }
 }
 

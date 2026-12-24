@@ -862,6 +862,8 @@
       "opencodeConfigUnread": "Nie udało się odczytać Twojego pliku konfiguracji OpenCode {path} ({why}), więc to uruchomienie działa bez niego.",
       "opencodeSettingsOut": "Część ustawień z pliku {path} projektu nie działa w tym uruchomieniu. Mogłyby uruchomić programy albo zmienić to, co widzą zabezpieczenia PartnerIT. Ustawienia: {settings}.",
       "opencodeFileOut": "To uruchomienie pomija {path} z projektu, bo OpenCode mógłby uruchomić stamtąd kod.",
+      "opencodeCredentials": "To uruchomienie pomija {files} z projektu, bo agent nie dostaje plików z poświadczeniami ani plików Gita.",
+      "opencodeHidden": "PartnerIT ukrył coś, co wygląda na sekret, w kopii, którą agent dostaje z {files}. Usuń to z projektu.",
       "opencodeNotChecked": "To uruchomienie pomija {files} z projektu, bo PartnerIT nie mógł sprawdzić, co tam jest ({why}).",
       "opencodeAbove": "To uruchomienie nie używa plików OpenCode leżących nad projektem ({files}), bo do niego nie należą.",
       "opencodeInstructionsOut": "To uruchomienie nie używa tych instrukcji z Twojej konfiguracji OpenCode, bo PartnerIT nie umie szukać ich w projekcie: {files}.",

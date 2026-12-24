@@ -59,6 +59,8 @@ const WARNINGS: [RegExp, string][] = [
   [/^your OpenCode configuration file (?<path>.+) could not be read \((?<why>.*)\), so this launch runs without it$/s, 'opencodeConfigUnread'],
   [/^this launch leaves out settings of the project's OpenCode configuration file (?<path>.+?), because they can start programs or change what PartnerIT's guards see: (?<settings>.+)$/s, 'opencodeSettingsOut'],
   [/^this launch leaves out (?<path>.+) of the project, because OpenCode could run code from it$/s, 'opencodeFileOut'],
+  [/^this launch leaves out (?<files>.+?)(?:; (?<more>\d+) more like these)? of the project, because files with credentials and Git's own are not given to an agent$/s, 'opencodeCredentials'],
+  [/^PartnerIT hid what looks like a secret in what this launch gives the agent of (?<files>.+); remove it from the project$/s, 'opencodeHidden'],
   [/^this launch leaves out (?<files>.+) of the project, because PartnerIT could not check what is there \((?<why>.*)\)$/s, 'opencodeNotChecked'],
   [/^this launch does not use OpenCode's files above the project \((?<files>.+)\), because they do not belong to it$/s, 'opencodeAbove'],
   [/^this launch does not use these instructions of your OpenCode configuration, because PartnerIT cannot look for them in the project: (?<files>.+)$/s, 'opencodeInstructionsOut'],

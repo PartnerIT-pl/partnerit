@@ -16,6 +16,8 @@ test-driver = []
 serde_json = { version = "1", features = ["preserve_order"] }
 partnerit-identity = { path = "../identity" }
 partnerit-mcp = { path = "../mcp" }
+# What the project's texts for OpenCode must not give the agent: files with credentials, and secrets in the others.
+partnerit-secrets = { path = "../secrets" }
 # The conventions for issues are included in the instructions from one source.
 partnerit-beads = { path = "../beads" }
 # Whether the process that left a launch directory still runs (remove_stale_launch_dirs).

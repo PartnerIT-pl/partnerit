@@ -862,6 +862,8 @@
       "opencodeConfigUnread": "Your OpenCode configuration file {path} could not be read ({why}), so this launch runs without it.",
       "opencodeSettingsOut": "Some settings from the project's {path} do not apply in this launch. They could start programs or change what PartnerIT's guards see. The settings: {settings}.",
       "opencodeFileOut": "The project's {path} is left out of this launch, because OpenCode could run code from it.",
+      "opencodeCredentials": "This launch leaves out {files} of the project, because files with credentials and Git's own files are not given to an agent.",
+      "opencodeHidden": "PartnerIT hid what looks like a secret in the copy that the agent gets of {files}. Remove it from the project.",
       "opencodeNotChecked": "This launch leaves out {files} of the project, because PartnerIT could not check what is there ({why}).",
       "opencodeAbove": "This launch does not use OpenCode's files above the project ({files}), because they do not belong to it.",
       "opencodeInstructionsOut": "This launch does not use these instructions of your OpenCode configuration, because PartnerIT cannot look for them in the project: {files}.",

@@ -12,7 +12,10 @@
 //!
 //! OpenCode gets no path in the project: it reads its files again during the session, so what was checked here would not be what it uses
 //! then. Agents, commands, skills and instructions are copies in the launch directory, made from the text that was checked, as they were at the start of the
-//! session. A file that leads out of the project, is no plain file or is too large is not checked and therefore not copied; a warning names it.
+//! session. A file that leads out of the project, is no plain file or is too large is not checked and therefore not copied; a warning names it. The same goes for
+//! a file with credentials and what lies in `.git`: OpenCode would give their text to the model without a tool call, which is where PartnerIT checks what an agent
+//! reads. For that reason a secret in any other of these texts is hidden in the copy, as in the result of a tool, and a web address among the project's
+//! instructions is left out: its text is not known here.
 //!
 //! The project is the folder in which the agent starts and those above it up to the root of its repository, and up to the home directory when the
 //! project lies in it. Folders above that belong to somebody else (OpenCode itself walks to the root of the file system).
@@ -56,6 +59,13 @@ const OUTSIDE: &str = "it leads out of the project";
 const UNREAD: &str = "it could not be read";
 const ANOTHERS: &str = "it belongs to another account";
 const TOO_MANY: &str = "there are too many files or folders in it";
+/// Not "not checked": it is known what is there.
+const CREDENTIALS: &str = "credentials";
+/// An entry of `instructions` that is longer, or has more parts, is not looked for. Each part is one more call of [`matching`] in itself.
+const MAX_PATTERN: usize = 4096;
+const MAX_PARTS: usize = 64;
+/// One entry stands for so many patterns (`{a,b}`) at most.
+const MAX_ALTERNATIVES: usize = 100;
 /// Files named in one warning at most.
 const MAX_NAMED: usize = 10;
 /// More than this is not put into the environment.
@@ -110,6 +120,8 @@ struct Reader<'a> {
     out: Project,
     /// What could not be checked, by the reason.
     unchecked: Vec<(&'static str, Vec<PathBuf>)>,
+    /// The files in whose copy a secret is hidden.
+    hidden: Vec<PathBuf>,
     /// The instructions and folders of skills that were looked at, without links.
     seen: Vec<PathBuf>,
     permissions: Vec<Value>,
@@ -136,6 +148,7 @@ pub fn read(input: &Input) -> io::Result<Project> {
         shared: Some(start.clone()).filter(|s| shared(s)),
         out: Project::default(),
         unchecked: Vec::new(),
+        hidden: Vec::new(),
         seen: Vec::new(),
         permissions: Vec::new(),
         instructions: Vec::new(),
@@ -155,7 +168,7 @@ pub fn read(input: &Input) -> io::Result<Project> {
     for own in input.user_instructions {
         // An absolute path, one in the home directory and one with a placeholder are OpenCode's to find: the user's configuration is in the launch.
         let opencodes = own.starts_with("~/") || own.starts_with('/') || Path::new(own).is_absolute() || placeholder(own);
-        if !opencodes && !r.instruction(own)? && !lost.contains(&own.as_str()) {
+        if !opencodes && !r.instruction(own, true)? && !lost.contains(&own.as_str()) {
             lost.push(own);
         }
     }
@@ -214,7 +227,15 @@ impl Reader<'_> {
             let more = files.len().saturating_sub(MAX_NAMED);
             let more = if more > 0 { format!("; {more} more like these") } else { String::new() };
             let files = files.iter().take(MAX_NAMED).map(|p| path_text(p)).collect::<Vec<_>>().join(", ");
+            if why == CREDENTIALS {
+                self.out.warnings.push(format!("this launch leaves out {files}{more} of the project, because files with credentials and Git's own are not given to an agent"));
+                continue;
+            }
             self.out.warnings.push(format!("this launch leaves out {files} of the project, because PartnerIT could not check what is there ({why}{more})"));
+        }
+        if !self.hidden.is_empty() {
+            let files = self.hidden.iter().map(|p| path_text(p)).collect::<Vec<_>>().join(", ");
+            self.out.warnings.push(format!("PartnerIT hid what looks like a secret in what this launch gives the agent of {files}; remove it from the project"));
         }
         for (key, value) in [
             ("permissions", Value::from(self.permissions)),
@@ -274,8 +295,13 @@ impl Reader<'_> {
             if self.anothers(file) {
                 return Err(ANOTHERS);
             }
-            if !real.starts_with(self.limit(dir)) {
-                return Err(OUTSIDE);
+            let limit = self.limit(dir);
+            let Ok(below) = real.strip_prefix(&limit) else { return Err(OUTSIDE) };
+            if below.components().any(|c| c.as_os_str() == ".git") {
+                return Err(CREDENTIALS);
+            }
+            if partnerit_secrets::credential_file(&path_text(below)).is_some() {
+                return Err(CREDENTIALS);
             }
             let kind = std::fs::metadata(&real).map_err(|_| UNREAD)?;
             if !kind.is_file() {
@@ -286,7 +312,12 @@ impl Reader<'_> {
             }
             std::fs::read(&real).ok().and_then(|t| String::from_utf8(t).ok()).ok_or(UNREAD)
         };
-        read().map_err(|why| self.not_checked(file, why)).ok()
+        let text = read().map_err(|why| self.not_checked(file, why)).ok()?;
+        let clean = partnerit_secrets::redact(&text);
+        if !clean.hits.is_empty() && !self.hidden.iter().any(|f| f == file) {
+            self.hidden.push(file.to_path_buf());
+        }
+        Some(clean.text)
     }
 
     /// A folder of the project in `dir` with its entries, sorted: for a folder that does not lead out of the project and can be listed.
@@ -379,7 +410,7 @@ impl Reader<'_> {
                 "share" if value == "manual" => {}
                 "instructions" => {
                     for i in value.as_array().into_iter().flatten().filter_map(Value::as_str) {
-                        if !self.instruction(i)? {
+                        if !self.instruction(i, false)? {
                             out.push(format!("instructions: {i}"));
                         }
                     }
@@ -426,7 +457,7 @@ impl Reader<'_> {
             self.out.warnings.push(format!(
                 "this launch leaves out settings of the project's OpenCode configuration file {}, because they can start programs or change what PartnerIT's guards see: {}",
                 file.display(),
-                out.join(", ")
+                out.iter().map(|o| shown(o)).collect::<Vec<_>>().join(", ")
             ));
         }
         Ok(())
@@ -454,12 +485,15 @@ impl Reader<'_> {
     }
 
     /// An entry of `instructions`. A relative one is looked for in every folder from the start up to the project's root, as a pattern. `false` for one
-    /// that is not handed on.
-    fn instruction(&mut self, entry: &str) -> io::Result<bool> {
+    /// that is not handed on. `users`: it is from the user's own configuration.
+    fn instruction(&mut self, entry: &str, users: bool) -> io::Result<bool> {
         if placeholder(entry) {
             return Ok(false);
         }
         if entry.starts_with("https://") || entry.starts_with("http://") {
+            if !users {
+                return Ok(false);
+            }
             if !self.instructions.iter().any(|i| i == entry) {
                 self.instructions.push(entry.to_string());
             }
@@ -470,7 +504,9 @@ impl Reader<'_> {
             let mut found = Vec::new();
             let mut left = MAX_ENTRIES;
             for p in &patterns {
-                let parts: Vec<&str> = p.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+                let mut parts: Vec<&str> = p.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+                // One after another they mean the same as one.
+                parts.dedup_by(|a, b| *a == "**" && *b == "**");
                 matching(dir, &parts, &mut left, &mut found);
             }
             if left == 0 || found.len() > MAX_FILES {
@@ -727,11 +763,10 @@ impl Reader<'_> {
     }
 
     /// The text of a prompt: as written, or that of the one file in `base` that it names.
-    fn content(&self, text: &str, file: &Path, base: &Path) -> Option<String> {
+    fn content(&mut self, text: &str, file: &Path, base: &Path) -> Option<String> {
         if let Some(path) = text.trim().strip_prefix("{file:").and_then(|p| p.strip_suffix('}')).filter(|p| !p.contains('}')) {
-            let at = std::fs::canonicalize(file.parent()?.join(path)).ok()?;
-            let plain = std::fs::metadata(&at).is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE);
-            return (plain && at.starts_with(std::fs::canonicalize(base).ok()?)).then(|| std::fs::read_to_string(at).ok()).flatten();
+            let at = canonical(&file.parent()?.join(path)).ok()?;
+            return if at.starts_with(canonical(base).ok()?) { self.checked(&at, base) } else { None };
         }
         (!placeholder(text)).then(|| text.to_string())
     }
@@ -929,14 +964,23 @@ fn runs_shell(template: &str) -> bool {
     })
 }
 
+/// A setting as a warning names it: not longer than a line.
+fn shown(setting: &str) -> String {
+    match setting.char_indices().nth(200) {
+        Some((end, _)) => format!("{}…", &setting[..end]),
+        None => setting.to_string(),
+    }
+}
+
 /// A name that begins with a dot.
 fn hidden(p: &Path) -> bool {
     p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
 }
 
-/// The patterns that a pattern with `{a,b}` stands for. `None` for one with signs that this program does not read (`[…]`, `!(…)`, `{1..3}`, nested ones).
+/// The patterns that a pattern with `{a,b}` stands for. `None` for one with signs that this program does not read (`[…]`, `!(…)`, `{1..3}`, nested ones), and
+/// for one that is too long or stands for too many.
 fn alternatives(pattern: &str) -> Option<Vec<String>> {
-    if pattern.contains(['[', ']', '(', ')', '!', '\\']) {
+    if pattern.len() > MAX_PATTERN || pattern.split('/').count() > MAX_PARTS || pattern.contains(['[', ']', '(', ')', '!', '\\']) {
         return None;
     }
     let mut out = vec![String::new()];
@@ -946,10 +990,10 @@ fn alternatives(pattern: &str) -> Option<Vec<String>> {
         if before.contains('}') || inner.contains('{') || !inner.contains(',') {
             return None;
         }
-        out = out.iter().flat_map(|o| inner.split(',').map(move |i| format!("{o}{before}{i}"))).collect();
-        if out.len() > 100 {
+        if out.len() * inner.split(',').count() > MAX_ALTERNATIVES {
             return None;
         }
+        out = out.iter().flat_map(|o| inner.split(',').map(move |i| format!("{o}{before}{i}"))).collect();
         rest = after;
     }
     if rest.contains('}') {

@@ -307,7 +307,8 @@ What a project folder brings for the agent's CLI does not run just because you s
   custom tools, providers, policies, formatters, commands with a shell line of their own and the like. A warning names what was left out. The
   skills and instructions are copies that PartnerIT checked and made when the session started, so a later change in the project counts from the next session on.
   In a pattern of `instructions`, `**` does not search `node_modules` and `.git`, and a pattern of your own configuration that PartnerIT cannot look for in the project is named in a warning.
-  Links that lead out of the project, files that cannot be read and OpenCode's files above the project are left out too, with a warning. An
+  Links that lead out of the project, files that cannot be read and OpenCode's files above the project are left out too, with a warning. So are files with credentials (`.env`,
+  private keys), what lies in `.git`, web addresses among the instructions and, in a folder that other accounts can write to, their files. A secret in any other of these texts is hidden in the copy. An
   `opencode.json` that cannot be read, or has a placeholder (`{env:…}`, `{file:…}`) in a place where PartnerIT cannot decide what it becomes, ends in a refusal that names the file.
 - Copilot CLI asks you whether to trust the folder when the project brings hooks, plugins, extensions, language or MCP servers, skills,
   commands or agents that allow themselves tools (`allowed-tools`), or settings for Copilot that PartnerIT does not know to be harmless; a warning names the files. In any other project PartnerIT answers that question for you.

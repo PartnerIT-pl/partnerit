@@ -4347,6 +4347,7 @@ dependencies = [
  "partnerit-identity",
  "partnerit-mcp",
  "partnerit-pipe",
+ "partnerit-secrets",
  "partnerit-web-tools",
  "serde_json",
  "sha2 0.10.9",
