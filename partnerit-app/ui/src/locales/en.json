@@ -1264,7 +1264,7 @@
       "badge": "Secret",
       "summary": "Rule {rule}, found in: {route}. Reached: model {model}, host {host}, disk {disk}. The text is not recorded.",
       "unchecked": "Not checked",
-      "uncheckedSummary": "Not checked: the output was too large ({rule}), route: {route}. Reached: model {model}, host {host}, disk {disk}."
+      "uncheckedSummary": "Not checked: the output was too large or unreadable ({rule}), route: {route}. Reached: model {model}, host {host}, disk {disk}."
     },
     "summary": {
       "exitCode": "exit code {code}",
@@ -1461,7 +1461,7 @@
   "incidents": {
     "entry": "Incidents",
     "title": "Incidents",
-    "intro": "Secrets that an agent or a log could see, also in commands an agent ran, and outputs too large to check. The original lines of an open incident are only in the core's memory and never go to the server; the audit records that you looked. Every decision can be undone.",
+    "intro": "Secrets that an agent or a log could see, also in commands an agent ran, and outputs that could not be checked. The original lines of an open incident are only in the core's memory and never go to the server; the audit records that you looked. Every decision can be undone.",
     "filter": {
       "label": "Show",
       "open": "Open",
@@ -1524,8 +1524,8 @@
       "onHost": "{what} {place} on {host}",
       "found": "{what} {place}",
       "secret": "Secret",
-      "unchecked": "An output was too large to check for secrets",
-      "uncheckedOf": "An output of a {cli} tool was too large to check for secrets"
+      "unchecked": "An output could not be checked for secrets: it was too large or unreadable",
+      "uncheckedOf": "An output of a {cli} tool could not be checked for secrets: it was too large or unreadable"
     },
     "in": {
       "command": "in a command",
@@ -1592,7 +1592,7 @@
     },
     "missing": {
       "no_range": "There is no text to show: the rule does not say which part of the command is the secret.",
-      "not_checked": "There is no text to show: the output was too large to check.",
+      "not_checked": "There is no text to show: the output was too large or unreadable, so it was not checked.",
       "nothing_read": "There is no text to show: the file was not read, because PartnerIT refused it.",
       "unreliable": "There is no text to show: PartnerIT could not make sure that it is free of the secret.",
       "too_many": "There is no text to show: it held too many secrets.",

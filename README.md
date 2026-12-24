@@ -334,6 +334,10 @@ like the core and its terminals. A launch without working guards is visible in t
   that brought the page was already sent, and only the tab's own page is compared, not its frames, scripts or
   background requests. The local-browser mode's start check catches a browser policy that sends everything or loopback
   past the core, or that allows WebRTC over UDP, but not a proxy script that sends only some names directly.
+- **What a CLI does not let PartnerIT take back.** The error text of a failed call is checked for secrets, and one that is found is
+  recorded as an incident, but Claude Code, Copilot CLI, Grok Build and Antigravity CLI take no replacement for that text, so the model
+  has seen it. What Claude Code's `Monitor` tool prints reaches the model line by line without a check; its command is judged like any shell command, and one that prints a
+  secret (for example `kubectl get secret`) is refused there.
 - **Grok Build.** Its shell stays open between commands, but its hooks report the directory in which the conversation began.
   After a command that may have changed the directory (`cd`, `source` and similar), a held command is shown without a directory and
   without a measured impact. You can turn a hook off in grok's own `/hooks` view, also PartnerIT's. The output of a command that

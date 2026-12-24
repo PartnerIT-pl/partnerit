@@ -25,7 +25,7 @@ case "$FAKE_MODE" in
   allow)
     case "$event" in
       PreToolUse|UserPromptSubmit) echo '{"decision":"allow"}' ;;
-      PostToolUse) [ -n "$FAKE_REPLACE" ] && echo "{\\"decision\\":\\"replace\\",\\"output\\":$FAKE_REPLACE}" ;;
+      PostToolUse|PostToolUseFailure) [ -n "$FAKE_REPLACE" ] && echo "{\\"decision\\":\\"replace\\",\\"output\\":$FAKE_REPLACE}" ;;
     esac ;;
   deny)
     case "$event" in
@@ -242,7 +242,13 @@ test("a replacement sets the result; a failed post-tool call leaves it", async (
   process.env.FAKE_MODE = "allow"
   await f.hooks["tool.execute.after"]({ ...preTool(), status: "error", error: { message: "exit 1" } })
   const failure = entries().find((e) => e.args[4] === "PostToolUseFailure")
-  assert.equal(failure.payload.error, "exit 1")
+  assert.deepEqual(failure.payload.error, { message: "exit 1" })
+
+  // The error text is what the model gets, so it can be replaced too.
+  process.env.FAKE_REPLACE = '{"message":"exit 1 [HIDDEN]"}'
+  const failed = { ...preTool(), status: "error", error: { message: "exit 1 FAKE-SECRET-12345", metadata: { n: 1 } } }
+  await f.hooks["tool.execute.after"](failed)
+  assert.equal(failed.error.message, "exit 1 [HIDDEN]")
   await f.cleanup()
 })
 

@@ -8,7 +8,7 @@
 //! |---|---|---|---|---|
 //! | pre-tool | a file tool (`Read`, `Grep`, `NotebookRead`) or a shell command reading a credential file is denied | the same (`view`, `grep`, `rg`, shell) | the same (its shell, `Bash`; it has no file-reading tool of its own) | the same (`read`, shell) |
 //! | post-tool | a hit replaces the output through `updatedToolOutput`, in the tool's own shape (every tool) | a hit replaces the output through `modifiedResult` for `view` and MCP tools (the shapes spike 0.4 verified); other tools: detected only | a hit replaces the output through a post-tool `block` whose reason the model reads instead (every tool; the bridge prints the redacted output as text, `bridge::hook::CODEX_REPLACED`) | a hit replaces the content array (every tool, error results included) |
-//! | post-tool failure | detected only | detected only | (Codex has no such event) | not sent (the extension sends error results as post-tool) |
+//! | post-tool failure | detected only (OpenCode: replaced, its plugin sets the error that the model gets) | detected only | (Codex has no such event) | not sent (the extension sends error results as post-tool) |
 //! | prompt | blocked with a request to rephrase | detected only (the plan: Copilot's command hooks cannot change prompts by their documentation) | blocked, as Claude Code (design `agent-clis-codex.md` E6) | blocked (the extension answers `input` with `handled`) |
 //!
 //! Grok Build (job-zbln) is handled like Claude Code, except that its results are first made plain text ([`crate::grok`]) and
@@ -347,6 +347,8 @@ impl SecretHooks {
             return Outcome::default();
         }
         let (replacement, model) = match (cli, failed) {
+            // OpenCode gives the model the error that its plugin leaves behind, so the redacted one takes its place.
+            (CliKind::OpenCode, true) => (Some(red.clone()), Reach::No),
             (_, true) => (None, Reach::Yes),
             // The whole `tool_response` with its strings redacted, every field kept. This is the form spike 0.4 echoed
             // (its document abbreviates it to `{"type":"text","file":{"content":…}}`). Claude Code 2.1.339 silently
@@ -408,13 +410,22 @@ impl SecretHooks {
     /// printed no replacement (a failure event, which cannot be replaced). The disk is unknown: the CLI may keep the
     /// original in its own session files.
     pub fn unchecked(&self, who: &Who, cli: CliKind, event: &str, notice: &OversizedNotice) -> Incident {
+        self.not_checked(UNCHECKED_TOO_LARGE, who, cli, event, notice)
+    }
+
+    /// [`SecretHooks::unchecked`] for an event that could not be read as JSON.
+    pub fn unread(&self, who: &Who, cli: CliKind, event: &str, notice: &OversizedNotice) -> Incident {
+        self.not_checked(UNCHECKED_UNREADABLE, who, cli, event, notice)
+    }
+
+    fn not_checked(&self, rule: &str, who: &Who, cli: CliKind, event: &str, notice: &OversizedNotice) -> Incident {
         let model = match (notice.withheld, notice.replacement.as_str()) {
             (false, _) => Reach::Yes,
             (true, "structure") if replacement_verified(cli, &notice.tool) => Reach::No,
             (true, _) => Reach::Unknown,
         };
         let reached = Reached { model, host: Reach::No, disk: Reach::Unknown };
-        let secret = CommandSecret { rule: UNCHECKED_TOO_LARGE.to_string(), kind: UNCHECKED_KIND.to_string(), range: None, format: SecretFormat::Unknown };
+        let secret = CommandSecret { rule: rule.to_string(), kind: UNCHECKED_KIND.to_string(), range: None, format: SecretFormat::Unknown };
         let mut i = Incident::from_command(&secret, None, occurrence(who, cli, event, Some("tool_output"), reached));
         i.agent_tool = tool_name(&notice.tool);
         i.excerpt_missing = Some(Missing::NotChecked);
@@ -481,12 +492,44 @@ impl SecretHooks {
             }
             Value::Array(a) => a.iter_mut().for_each(|x| self.redact_value(conversation, field, x, of, groups)),
             Value::Object(m) => {
-                for (k, x) in m.iter_mut() {
-                    self.redact_value(conversation, k, x, of, groups);
+                for (k, mut x) in std::mem::take(m) {
+                    if !self.redact_pair(conversation, &k, &mut x, groups) {
+                        self.redact_value(conversation, &k, &mut x, of, groups);
+                    }
+                    // A name can be data too: a map of tokens, a key's identifier.
+                    let r = self.redact(conversation, &k);
+                    for h in r.hits {
+                        groups.add(field.to_string(), h);
+                    }
+                    // Two names may be the same with a marker in them; neither value is lost.
+                    let mut name = r.text.clone();
+                    let mut n = 2;
+                    while m.contains_key(&name) {
+                        name = format!("{} ({n})", r.text);
+                        n += 1;
+                    }
+                    m.insert(name, x);
                 }
             }
             _ => {}
         }
+    }
+
+    /// Reads a short text together with its name, as in a JSON text (`"password": "…"`): the value alone does not tell what it is.
+    fn redact_pair(&self, conversation: &ConversationId, name: &str, v: &mut Value, groups: &mut HitGroups<String>) -> bool {
+        const SHORT: usize = 4096;
+        let Some(value) = v.as_str().filter(|s| s.len() <= SHORT && !TASK_FIELDS.contains(&name) && !ABOUT_FIELDS.contains(&name)) else { return false };
+        // What is a secret by itself is found in the value, where its marker belongs.
+        if !self.redact(conversation, value).hits.is_empty() {
+            return false;
+        }
+        let r = self.redact(conversation, &json!({name: value}).to_string());
+        let Some(value) = serde_json::from_str::<Map<String, Value>>(&r.text).ok().and_then(|m| m.get(name).cloned()).filter(|_| !r.hits.is_empty()) else { return false };
+        for h in r.hits {
+            groups.add(name.to_string(), h);
+        }
+        *v = value;
+        true
     }
 }
 
@@ -507,7 +550,9 @@ pub(crate) fn unchecked_output(tool: &ToolUse, dialect: partnerit_classify::Dial
 /// The rule of the incident of an output the application could not check because its hook event was too large
 /// (job-5d5.6). Not a detection rule of `partnerit-secrets`: it names the reason, "unchecked: too large".
 pub const UNCHECKED_TOO_LARGE: &str = "hook.unchecked.too-large";
-/// The incident's secret type for [`UNCHECKED_TOO_LARGE`].
+/// The same for an output that no one could read: its hook event was no JSON, or nested too deep.
+pub const UNCHECKED_UNREADABLE: &str = "hook.unchecked.unreadable";
+/// The incident's secret type for [`UNCHECKED_TOO_LARGE`] and [`UNCHECKED_UNREADABLE`].
 pub const UNCHECKED_KIND: &str = "unchecked";
 
 /// What `partnerit-core hook-bridge` reports about a post-tool event it did not forward (hook protocol 3). None of the output.
@@ -751,6 +796,27 @@ mod tests {
         assert_eq!((failed("Exit code 1\nError from server (NotFound): secrets \"db\" not found"), failed("Exit code 1\nfake one")), (0, 1));
     }
 
+    /// A name in an object can be the secret, and it can say that its value is one.
+    #[test]
+    fn the_names_in_an_object_are_read_too() {
+        let t = token();
+        let h = SecretHooks::default();
+        let read = |out: Value| {
+            let p = json!({"tool_name": "mcp__mine__list", "tool_response": out});
+            let o = h.post_tool(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p), &p, false);
+            (o.decision, o.incidents.len())
+        };
+        let (d, n) = read(json!([{"by_token": {&t: {"uses": 3}, format!("{t} old"): 4}}]));
+        let r = "ghp_[REDACTED:github-token:1]";
+        assert_eq!(d, Some(Decision::Replace { output: json!([{"by_token": {r: {"uses": 3}, format!("{r} old"): 4}}]) }));
+        assert!(n > 0);
+        // The value says nothing by itself; as in a JSON text, its name does.
+        let (d, n) = read(json!({"db": {"password": "fake-Zx81-not-secret", "user": "app"}}));
+        let Some(Decision::Replace { output }) = d else { panic!("not replaced") };
+        assert!(output["db"]["password"].as_str().unwrap().contains("[REDACTED:") && output["db"]["user"] == "app" && n == 1, "{output}");
+        assert_eq!(read(json!({"stdout": "ok", "count": 2, "path": "/srv/password"})), (None, 0));
+    }
+
     /// What `Monitor` prints reaches the model without a hook event.
     #[test]
     fn a_command_that_prints_a_secret_does_not_run_where_nothing_reads_its_output() {
@@ -888,9 +954,12 @@ mod tests {
         assert_eq!(output["output"]["output"], json!("x ghp_[REDACTED:github-token:1]\n"));
         assert_eq!(o.incidents[0].incident.reached.model, Reach::No);
 
-        // A failed call is only detected.
-        let p = json!({"tool_name": "shell", "error": format!("failed {t}")});
+        // The error of a failed call is replaced like a result, with OpenCode only.
+        let p = json!({"tool_name": "shell", "error": {"message": format!("failed {t}"), "metadata": {"n": 1}}});
         let o = h.post_tool(&conv(), &Who::default(), CliKind::OpenCode, &tool_use(&p), &p, true);
+        assert_eq!(o.decision, Some(Decision::Replace { output: json!({"message": "failed ghp_[REDACTED:github-token:1]", "metadata": {"n": 1}}) }));
+        assert_eq!(o.incidents[0].incident.reached.model, Reach::No);
+        let o = h.post_tool(&conv(), &Who::default(), CliKind::Claude, &tool_use(&p), &p, true);
         assert!(o.decision.is_none() && o.incidents[0].incident.reached.model == Reach::Yes);
 
         // A prompt with a secret is blocked.

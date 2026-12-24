@@ -1264,7 +1264,7 @@
       "badge": "Sekret",
       "summary": "Reguła {rule}, znaleziono w: {route}. Dotarł do: model {model}, host {host}, dysk {disk}. Tekst nie jest zapisywany.",
       "unchecked": "Niesprawdzone",
-      "uncheckedSummary": "Niesprawdzone: wynik był za duży ({rule}), droga: {route}. Dotarł do: model {model}, host {host}, dysk {disk}."
+      "uncheckedSummary": "Niesprawdzone: wynik był za duży albo nieczytelny ({rule}), droga: {route}. Dotarł do: model {model}, host {host}, dysk {disk}."
     },
     "summary": {
       "exitCode": "kod wyjścia {code}",
@@ -1461,7 +1461,7 @@
   "incidents": {
     "entry": "Incydenty",
     "title": "Incydenty",
-    "intro": "Sekrety, które mógł zobaczyć agent lub dziennik, także w poleceniach wykonanych przez agenta, oraz wyniki zbyt duże, żeby je sprawdzić. Oryginalny fragment otwartego incydentu jest tylko w pamięci rdzenia i nigdy nie trafia na serwer, a audyt zapisuje, że go obejrzano. Każdą decyzję można cofnąć.",
+    "intro": "Sekrety, które mógł zobaczyć agent lub dziennik, także w poleceniach wykonanych przez agenta, oraz wyniki, których nie udało się sprawdzić. Oryginalny fragment otwartego incydentu jest tylko w pamięci rdzenia i nigdy nie trafia na serwer, a audyt zapisuje, że go obejrzano. Każdą decyzję można cofnąć.",
     "filter": {
       "label": "Pokaż",
       "open": "Otwarte",
@@ -1524,8 +1524,8 @@
       "onHost": "{what} {place} na {host}",
       "found": "{what} {place}",
       "secret": "Sekret",
-      "unchecked": "Wynik był zbyt duży, żeby sprawdzić, czy zawiera sekrety",
-      "uncheckedOf": "Wynik narzędzia {cli} był zbyt duży, żeby sprawdzić, czy zawiera sekrety"
+      "unchecked": "Nie sprawdzono, czy wynik zawiera sekrety: był zbyt duży albo nieczytelny",
+      "uncheckedOf": "Nie sprawdzono, czy wynik narzędzia {cli} zawiera sekrety: był zbyt duży albo nieczytelny"
     },
     "in": {
       "command": "w poleceniu",
@@ -1592,7 +1592,7 @@
     },
     "missing": {
       "no_range": "Nie ma fragmentu: reguła nie wskazuje, która część polecenia jest sekretem.",
-      "not_checked": "Nie ma fragmentu: wynik był zbyt duży, żeby go sprawdzić.",
+      "not_checked": "Nie ma fragmentu: wynik był zbyt duży albo nieczytelny, więc go nie sprawdzono.",
       "nothing_read": "Nie ma fragmentu: PartnerIT nie pozwolił odczytać pliku, więc nic nie odczytano.",
       "unreliable": "Nie ma fragmentu: PartnerIT nie mógł się upewnić, że nie zawiera sekretu.",
       "too_many": "Nie ma fragmentu: tekst zawierał zbyt wiele sekretów.",

@@ -39,7 +39,7 @@ export default {
     const tmpdir = typeof o.tmpdir === "string" && o.tmpdir !== "" ? o.tmpdir : null
     // The session's location directory. Deliberately not a shell call's `workdir`: the application records a change of
     // directory whenever `cwd` changes, and a per-command directory would give spurious records; `workdir` stays in
-    // `tool_input`.
+    // `tool_input`, where the application reads the directory that an approval is bound to.
     const cwd = ctx.location?.directory ?? process.cwd()
 
     // One bridge run: the payload on stdin, one line of JSON on stdout. Resolves the parsed line, or null when the
@@ -163,10 +163,18 @@ export default {
         }
         if (a && a.decision === "replace" && Object.prototype.hasOwnProperty.call(a, "output")) e.result = a.output
       } else if (e.status === "error") {
-        // Announced only: a failed call has no result to replace.
+        // OpenCode gives the model the error that this hook leaves behind (`packages/core/src/tool.ts`, `fail`), so a
+        // redacted one takes its place. Its other fields (`error`, the cause) are not checked and are then left out.
         const err = e.error
-        const text = typeof err?.message === "string" ? err.message : String(err)
-        await send("PostToolUseFailure", { ...base, error: text }).catch(() => {})
+        const error = { message: typeof err?.message === "string" ? err.message : String(err) }
+        if (err?.metadata !== null && typeof err?.metadata === "object") error.metadata = err.metadata
+        let a
+        try {
+          a = await send("PostToolUseFailure", { ...base, error })
+        } catch {
+          return
+        }
+        if (a && a.decision === "replace" && typeof a.output?.message === "string") e.error = a.output
       }
     })
 

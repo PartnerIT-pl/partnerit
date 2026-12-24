@@ -635,7 +635,9 @@ impl Host {
             data.insert("launch_cli".into(), json!(launch_cli.as_str()));
         }
 
-        let mut parsed: Option<Value> = serde_json::from_slice(payload).ok().filter(Value::is_object);
+        // An event that is refused when it cannot be read must be read as it is; in any other a broken character is no reason to
+        // leave the output of a tool unchecked.
+        let mut parsed: Option<Value> = if kind.fails_closed() { serde_json::from_slice(payload).ok() } else { crate::hooks::lenient_json(payload) }.filter(Value::is_object);
         // Antigravity CLI: one event of a launch after the other, because each needs what the earlier ones left.
         let memory = (cli == CliKind::Antigravity).then(|| self.antigravity.lock().unwrap_or_else(|p| p.into_inner()).entry(conversation.clone()).or_default().clone());
         let mut memory = memory.as_ref().map(|m| m.lock().unwrap_or_else(|p| p.into_inner()));
@@ -663,6 +665,8 @@ impl Host {
                 data.insert("basis".into(), json!("unreadable"));
                 if k.fails_closed() {
                     Decision::refuse(k, "Denied by the PartnerIT application: the event the agent program sent could not be read, so the application cannot judge what the action would do, and what cannot be judged is refused. The action did not run. Try again once; if it repeats, tell the user.")
+                } else if matches!(k, HookEventKind::PostTool | HookEventKind::PostToolFailure) {
+                    self.unread_output(&conversation, cli, k, payload, &mut data)
                 } else {
                     Decision::Allow
                 }
@@ -920,6 +924,31 @@ fn may_change_directory(command: &str) -> bool {
 }
 
 impl Host {
+    /// A post-tool event that cannot be read: its output is withheld where the CLI takes a replacement, and the incident says that nobody
+    /// checked it, as for one too large ([`Host::handle_oversized`]).
+    fn unread_output(&self, conversation: &ConversationId, cli: CliKind, kind: HookEventKind, payload: &[u8], data: &mut Map<String, Value>) -> Decision {
+        let failed = kind == HookEventKind::PostToolFailure;
+        let (tool, call_id) = crate::bridge::hook::names_in(payload);
+        let output = crate::bridge::hook::withheld_unread(cli, &tool, failed);
+        let notice = crate::secret_hooks::OversizedNotice {
+            tool,
+            call_id,
+            event_bytes: payload.len() as u64,
+            event_bytes_exact: true,
+            withheld: output.is_some(),
+            replacement: if output.is_some() { "best_effort" } else { "none" }.into(),
+            ..Default::default()
+        };
+        data.insert("tool".into(), json!(notice.tool));
+        data.insert("event_bytes".into(), json!(notice.event_bytes));
+        data.insert("output_withheld".into(), json!(notice.withheld));
+        let incident = self.secrets.unread(&self.who(conversation), cli, kind.as_str(), &notice);
+        data.insert("secrets".into(), json!(1));
+        data.insert("secret_rules".into(), json!([incident.rule.clone()]));
+        self.record_incidents(vec![incident.into()]);
+        output.map_or(Decision::Allow, |output| Decision::Replace { output })
+    }
+
     /// [`ClusterKnowledge::for_agent`], when there is a knowledge layer.
     fn for_agent(&self, text: String, scope: &crate::launch::LaunchScope) -> String {
         match self.clusters.get() {
@@ -1074,6 +1103,40 @@ mod tests {
         let host = host(dir);
         let key = host.launches().register(&ConversationId::native("conv-fake-hooks").unwrap(), cli).unwrap().hook_key().to_string();
         (host, key)
+    }
+
+    /// A result that cannot be read is not handed on unread; one with a broken character is read.
+    #[test]
+    fn an_unreadable_result_is_withheld_and_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = format!("ghp_{}", "Ab1".repeat(12));
+        let deep = format!(r#"{{"tool_name":"Bash","tool_use_id":"t1","tool_response":{}"{secret}"{}}}"#, "[".repeat(200), "]".repeat(200));
+        for (cli, event, withheld) in [
+            (CliKind::Claude, "PostToolUse", true),
+            (CliKind::Codex, "PostToolUse", true),
+            (CliKind::OpenCode, "PostToolUse", true),
+            (CliKind::OpenCode, "PostToolUseFailure", true),
+            (CliKind::Claude, "PostToolUseFailure", false),
+        ] {
+            let at = dir.path().join(format!("{cli:?}{event}"));
+            std::fs::create_dir(&at).unwrap();
+            let (host, key) = launched(&at, cli);
+            match host.handle_hook(&key, cli, event, deep.as_bytes()) {
+                Decision::Replace { output } => assert!(withheld && output.to_string().contains("Output withheld") && !output.to_string().contains(&secret), "{cli:?} {output}"),
+                d => assert!(!withheld && d == Decision::Allow, "{cli:?} {event}: {d:?}"),
+            }
+            let log = std::fs::read_to_string(at.join("audit.jsonl")).unwrap();
+            assert!(log.contains(crate::secret_hooks::UNCHECKED_UNREADABLE) && log.contains("\"tool\":\"Bash\"") && !log.contains(&secret), "{log}");
+            // Half of a character beside the secret: read, and only the secret goes.
+            let half = format!(r#"{{"tool_name":"Bash","tool_response":{{"stdout":"cut \ud83d {secret}","stderr":""}}}}"#);
+            if event == "PostToolUse" {
+                let Decision::Replace { output } = host.handle_hook(&key, cli, event, half.as_bytes()) else { panic!("{cli:?}: not replaced") };
+                assert!(output["stdout"].as_str().unwrap().starts_with("cut \u{fffd} ghp_[REDACTED:"), "{output}");
+            }
+            // What a call would do is not guessed.
+            let call = r#"{"tool_name":"Bash","tool_input":{"command":"echo \ud83d"}}"#;
+            assert!(matches!(host.handle_hook(&key, cli, "PreToolUse", call.as_bytes()), Decision::Deny { .. }));
+        }
     }
 
     /// The approval of a held command names the directory in which it runs, or says that nobody knows it.

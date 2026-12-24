@@ -1179,6 +1179,11 @@ async fn opencode_decisions_through_the_bridge() {
     let (out, _, _) = hook("opencode", "PostToolUse", &s, &key, &shell, 3000).await;
     assert_eq!(out, "");
 
+    // The error of a failed call, in its own structure.
+    let failed = json!({"hook_event_name":"PostToolUseFailure","tool_name":"shell","tool_use_id":"call_6","error":{"message":format!("no {token}")}});
+    let (out, _, _) = hook("opencode", "PostToolUseFailure", &s, &key, &failed, 3000).await;
+    assert_eq!(opencode_line(&out), json!({"decision":"replace","output":{"message":"no ghp_[REDACTED:github-token:1]"}}));
+
     let hooks: Vec<Value> = app
         .records()
         .iter()
@@ -1188,7 +1193,7 @@ async fn opencode_decisions_through_the_bridge() {
             _ => None,
         })
         .collect();
-    assert_eq!(hooks.len(), 9, "{hooks:?}");
+    assert_eq!(hooks.len(), 10, "{hooks:?}");
     assert!(hooks.iter().all(|h| h["cli"] == json!("opencode")), "{hooks:?}");
     assert_eq!((&hooks[1]["tool"], &hooks[1]["programs"], &hooks[1]["decision"]), (&json!("shell"), &json!(["ssh"]), &json!("deny")));
     assert_eq!((&hooks[2]["basis"], &hooks[2]["decision"]), (&json!("no"), &json!("allow")));
@@ -1247,6 +1252,10 @@ async fn opencode_oversized_results_are_withheld_in_its_frame() {
     let (out, _, _) = hook("opencode", "PostToolUse", &s, &key, &mcp, 5000).await;
     let o = opencode_line(&out)["output"].clone();
     assert!(withheld(o["output"].as_str().unwrap_or_default()) && withheld(o["content"][0]["text"].as_str().unwrap_or_default()), "{o}");
+    let failed = json!({"tool_name":"shell","tool_use_id":"call_big_3","error":{"message":big}});
+    let (out, _, _) = hook("opencode", "PostToolUseFailure", &s, &key, &failed, 5000).await;
+    let o = opencode_line(&out)["output"].clone();
+    assert!(withheld(o["message"].as_str().unwrap_or_default()) && o.as_object().is_some_and(|m| m.len() == 1), "{o}");
     // The incidents: unchecked, and replaced in the structure OpenCode honours for every tool.
     let reach: Vec<String> = app
         .records()
@@ -1254,7 +1263,7 @@ async fn opencode_oversized_results_are_withheld_in_its_frame() {
         .filter(|r| matches!(r.event, Event::SecretDetected { .. }))
         .map(|r| serde_json::to_value(&r.event).unwrap()["data"]["reached"]["model"].as_str().unwrap_or("").to_string())
         .collect();
-    assert_eq!(reach, ["no", "no"]);
+    assert_eq!(reach, ["no", "no", "no"]);
 }
 
 /// job-gpf: the launch's current directory follows the `cwd` its CLI reports with any hook event (Copilot CLI's `/cd`),

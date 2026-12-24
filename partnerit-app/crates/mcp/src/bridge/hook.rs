@@ -46,7 +46,7 @@
 //! also when the application is unreachable or the deadline passes. Up to [`HARD_CAP`] the event is read whole and
 //! parsed, so the replacement keeps the tool's structure (Claude Code drops a replacement in a wrong structure
 //! silently); beyond it the rest is only counted and the replacement is a best-effort form. A post-tool failure
-//! event cannot be replaced: it is only announced. Oversized pre-tool and prompt events are refused, as before.
+//! event cannot be replaced, except OpenCode's (`{"message":…}`): it is only announced. Oversized pre-tool and prompt events are refused, as before.
 //!
 //! OpenCode (hook protocol 4): its guard plugin runs this bridge for each event and reads one line of JSON:
 //! `{"decision":"deny","reason":…}` for a refused tool call, `{"decision":"block","reason":…}` for a blocked prompt,
@@ -591,6 +591,38 @@ fn scan_string(head: &[u8], keys: &[&str]) -> Option<String> {
     None
 }
 
+/// The tool's name and the call's identifier in an event that could not be parsed (best effort).
+pub(crate) fn names_in(payload: &[u8]) -> (String, Option<String>) {
+    let head = &payload[..payload.len().min(64 * 1024)];
+    (scan_string(head, &["tool_name", "toolName", "name"]).unwrap_or_default(), scan_string(head, &["tool_use_id", "toolCallId", "id"]))
+}
+
+/// What the model reads in place of an output whose event the application could not read; `None` where the CLI takes no
+/// replacement (the error text of a failed call, except OpenCode's).
+pub(crate) fn withheld_unread(cli: crate::CliKind, tool: &str, failed: bool) -> Option<Value> {
+    use crate::CliKind as K;
+    const TEXT: &str = "[Output withheld by the PartnerIT application: the agent program sent this tool call's result in a form that could not be read, so it was \
+                        not checked for secrets and not given to you. The call itself ran: do not repeat one that changes something. Read what you need in \
+                        another way, for example a smaller part or as plain text.]";
+    let cli = match cli {
+        K::OpenCode if failed => return Some(json!({"message": TEXT})),
+        _ if failed => return None,
+        K::Claude => Cli::Claude,
+        K::Copilot => Cli::Copilot,
+        K::Codex => Cli::Codex,
+        K::OpenCode => Cli::OpenCode,
+        K::Pi => Cli::Pi,
+        K::Grok => Cli::Grok,
+        K::Antigravity => Cli::Antigravity,
+    };
+    Some(best_effort(cli, tool, TEXT))
+}
+
+/// Whether the application's `replace` for this event can be printed: every tool result, and OpenCode's error of a failed call.
+fn replaceable(cli: Cli, kind: Kind) -> bool {
+    kind == Kind::PostTool || (kind == Kind::PostToolFailure && cli == Cli::OpenCode)
+}
+
 /// Counts the bytes a value serialises to, without building the text.
 fn json_len(v: &Value) -> u64 {
     struct Count(u64);
@@ -614,9 +646,10 @@ fn oversized(args: &Args, started: Instant, mut payload: Vec<u8>, kind: Kind) ->
     let cli = args.cli;
     let head = &payload[..payload.len().min(64 * 1024)];
     let head_tool = scan_string(head, &["tool_name", "toolName"]).unwrap_or_default();
+    let form = |tool: &str, text: &str| if kind == Kind::PostTool { best_effort(cli, tool, text) } else { json!({"message": text}) };
     // From here on the withholding answer is printed whatever happens.
-    if kind == Kind::PostTool {
-        let provisional = best_effort(cli, &head_tool, &notice(payload.len() as u64, false));
+    if replaceable(cli, kind) {
+        let provisional = form(&head_tool, &notice(payload.len() as u64, false));
         *WITHHELD.lock().unwrap_or_else(|p| p.into_inner()) = Some(replacement(cli, provisional));
     }
     let (event_bytes, exact) = if payload.len() > HARD_CAP {
@@ -653,11 +686,14 @@ fn oversized(args: &Args, started: Instant, mut payload: Vec<u8>, kind: Kind) ->
         structure = kept.is_some() || matches!(cli, Cli::Codex | Cli::Grok | Cli::Antigravity);
         let out = kept.unwrap_or_else(|| best_effort(cli, &tool, &text));
         *WITHHELD.lock().unwrap_or_else(|p| p.into_inner()) = Some(replacement(cli, out));
+    } else if replaceable(cli, kind) {
+        structure = true;
+        *WITHHELD.lock().unwrap_or_else(|p| p.into_inner()) = Some(replacement(cli, form(&tool, &text)));
     }
     drop(parsed);
     payload.clear();
     payload.shrink_to_fit();
-    let replaced = kind == Kind::PostTool;
+    let replaced = replaceable(cli, kind);
     let notice_msg = json!({
         "tool": tool,
         "call_id": call_id,
@@ -725,7 +761,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ! {
             let reason = if reason.is_empty() { "Denied by the PartnerIT application: a guard refused this call and gave no further reason. The call did not run. Do not retry it in another form; ask the user.".to_string() } else { reason };
             finish(refusal(cli, kind, &reason), None)
         }
-        ("replace", Kind::PostTool) => match answer.output {
+        ("replace", k) if replaceable(cli, k) => match answer.output {
             Some(o) => finish(Some(replacement(cli, o)), None),
             None => fail_closed(cli, kind, "the application's answer has no replacement output"),
         },

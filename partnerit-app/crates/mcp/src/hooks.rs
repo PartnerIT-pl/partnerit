@@ -278,6 +278,32 @@ fn joined(base: &str, relative: &str) -> String {
     if path.is_empty() { "/".to_string() } else { path }
 }
 
+/// A JSON text in which a half of a UTF-16 pair stands alone (`"\\ud83d"`, as `JSON.stringify` writes a text cut inside a character) or
+/// bytes are no UTF-8, with the replacement character in their places. `None` when it is no JSON even so.
+pub fn lenient_json(bytes: &[u8]) -> Option<Value> {
+    if let Ok(v) = serde_json::from_slice(bytes) {
+        return Some(v);
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let unit = |at: usize| text.get(at..at + 6).and_then(|e| e.strip_prefix("\\u")).and_then(|h| u16::from_str_radix(h, 16).ok());
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(i) = text[at..].find('\\').map(|i| at + i) {
+        out.push_str(&text[at..i]);
+        let (len, alone) = match (unit(i), unit(i + 6)) {
+            (Some(0xD800..=0xDBFF), Some(0xDC00..=0xDFFF)) => (12, false),
+            (Some(0xD800..=0xDFFF), _) => (6, true),
+            (Some(_), _) => (6, false),
+            // An escape of one character, or a broken one that the parser refuses.
+            (None, _) => (1 + text[i + 1..].chars().next().map_or(0, char::len_utf8), false),
+        };
+        out.push_str(if alone { "\\ufffd" } else { &text[i..i + len] });
+        at = i + len;
+    }
+    out.push_str(&text[at..]);
+    serde_json::from_str(&out).ok()
+}
+
 /// On what grounds the pre-tool policy decided.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Basis {
@@ -1077,6 +1103,17 @@ mod tests {
         // Typed into a shell that runs already, and a tool that says nothing about it.
         assert_eq!(of("write_bash", json!({"input": "x"}), Some("/srv/w")), None);
         assert_eq!(of("NextYearsShell", json!({"command": "x"}), Some("/srv/w")), None);
+    }
+
+    #[test]
+    fn json_with_a_broken_character_is_still_read() {
+        let read = |t: &str| lenient_json(t.as_bytes());
+        assert_eq!(read(r#"{"a":"x\ud83d y"}"#), Some(json!({"a": "x\u{fffd} y"})));
+        assert_eq!(read(r#"{"a":"\udc00\ud83d\ude00\\ud83d\ud83d"}"#), Some(json!({"a": "\u{fffd}\u{1f600}\\ud83d\u{fffd}"})));
+        assert_eq!(lenient_json(b"{\"a\":\"x\xff\"}"), Some(json!({"a": "x\u{fffd}"})));
+        for broken in [r#"{"a":"#, r#"{"a":"\"#, "\\", r#"{"a":"\u12"}"#, r#"{"a":"\é"}"#] {
+            assert_eq!(read(broken), None, "{broken}");
+        }
     }
 
     /// Grok Build names its shell tool `run_terminal_command` in hook events, whatever the model calls; an MCP tool is
