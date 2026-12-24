@@ -17,8 +17,8 @@
 //!   account or the number (`partnerit-core/src/link_ui.rs`).
 //! - `approval_picture` answers the page with the picture's bytes (the core answers `{png: <base64>}`).
 //! - The window's own RDP questions (the logon of an RDP link, `rdp_link.rs`) use the commands of a core's RDP
-//!   questions: `rdp_prompt_answer` for one of their ids is answered in the window, and the window adds them to the
-//!   core's answer to `rdp_prompts_pending` (the page keeps one list per core).
+//!   questions: `rdp_prompt_answer` for one of their ids is answered in the window, for a question of the named core
+//!   only, and the window adds them to the core's answer to `rdp_prompts_pending` (the page keeps one list per core).
 
 use crate::core_link::{CoreLink, PageError};
 use crate::links::Links;
@@ -60,7 +60,8 @@ pub fn invoke<R: Runtime>(invoke: Invoke<R>) {
         }
     };
     let core = take_core(&mut args);
-    if let Some(answer) = crate::rdp_link::window_command(links.shared().rdp().prompts(), &command, &mut args) {
+    let named = links.core_or_active(core.as_deref());
+    if let Some(answer) = crate::rdp_link::window_command(links.shared().rdp().prompts(), named.as_deref(), &command, &mut args) {
         match answer {
             Ok(v) => invoke.resolver.resolve(v),
             Err(e) => invoke.resolver.reject(e),

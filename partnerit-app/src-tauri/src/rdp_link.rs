@@ -80,8 +80,8 @@ const WORKER_WAIT: Duration = Duration::from_secs(20);
 const WORKER_RETRY_PAUSE: Duration = Duration::from_secs(5);
 /// The worker's job: the core's start and the pairing code.
 const JOB_WAIT: Duration = Duration::from_secs(60);
-/// The first id of the window's own RDP questions: far above the ids of a core's question queue, so the page's answer
-/// is told apart by its id alone.
+/// The first id of the window's own RDP questions: far above the ids of a core's question queue. A core's question
+/// with an id from here on is not kept ([`RdpPrompts::keep_core_questions`]), so the range is the window's alone.
 const FIRST_PROMPT_ID: u64 = 1 << 40;
 /// The page's event of a core's RDP questions (`partnerit_services::rdp_prompts::EVENT`; the window does not link the
 /// services).
@@ -207,8 +207,9 @@ struct Open {
 /// Two askers share a core's id: the core's own RDP tools (its agents' `tmux_rdp_*` sessions, the core's
 /// `rdp-prompts` event) and the window's logon of an RDP link or of the Windows session beside a WSS link. So the
 /// window keeps the core's latest list too ([`RdpPrompts::core_event`]) and sends every list of a core as both
-/// together, the core's first. The ids tell the askers apart: the window's start at [`FIRST_PROMPT_ID`], so an answer
-/// to one of them stays in the window and every other id goes to the core ([`window_command`]).
+/// together, the core's first. The ids tell the askers apart: the window's start at [`FIRST_PROMPT_ID`] and no core has
+/// one of them, so an answer to one of them stays in the window and every other id goes to the core
+/// ([`window_command`]). An answer counts only for a question of the core it names.
 pub struct RdpPrompts {
     emit: Emit,
     open: Mutex<BTreeMap<u64, Open>>,
@@ -235,11 +236,6 @@ impl Drop for Asked {
 impl RdpPrompts {
     pub fn new(emit: Emit) -> Arc<RdpPrompts> {
         Arc::new(RdpPrompts { emit, open: Mutex::new(BTreeMap::new()), from_cores: Mutex::new(BTreeMap::new()), next: AtomicU64::new(FIRST_PROMPT_ID) })
-    }
-
-    /// Whether `id` names one of the window's questions (not one of a core's).
-    pub fn owns(&self, id: u64) -> bool {
-        lock(&self.open).contains_key(&id)
     }
 
     /// The open RDP questions of the core `core` as the page gets them: the core's own, then the window's.
@@ -285,7 +281,9 @@ impl RdpPrompts {
 
     /// Keeps the core's own list of a core's `rdp-prompts` event or `rdp_prompts_pending` answer (`{questions}`).
     fn keep_core_questions(&self, core: &str, payload: &Value) {
-        let questions = payload.get("questions").and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut questions = payload.get("questions").and_then(Value::as_array).cloned().unwrap_or_default();
+        // The numbers of the window's questions are the window's.
+        questions.retain(|q| q["id"].as_u64().is_some_and(|id| id < FIRST_PROMPT_ID));
         let mut from_cores = lock(&self.from_cores);
         if questions.is_empty() {
             from_cores.remove(core);
@@ -336,11 +334,12 @@ impl RdpPrompts {
         (Asked { prompts: self.clone(), id, core: core.to_string() }, wait)
     }
 
-    /// The person's answer to question `id` (`accept` or `reject` for a certificate, `text` with the password for the
-    /// password, `cancel` for either). The errors are those of a core's RDP questions.
-    pub fn answer(&self, id: u64, choice: &str, value: Option<Secret>) -> Result<(), PageError> {
+    /// The person's answer to question `id` of the core `core` (`accept` or `reject` for a certificate, `text` with the
+    /// password for the password, `cancel` for either). The errors are those of a core's RDP questions; a question of
+    /// another core is `prompt_not_found`.
+    pub fn answer(&self, core: &str, id: u64, choice: &str, value: Option<Secret>) -> Result<(), PageError> {
         let mut open = lock(&self.open);
-        let kind = open.get(&id).ok_or_else(|| PageError::new("prompt_not_found"))?.view["kind"].as_str().unwrap_or_default().to_string();
+        let kind = open.get(&id).filter(|o| o.core == core).ok_or_else(|| PageError::new("prompt_not_found"))?.view["kind"].as_str().unwrap_or_default().to_string();
         let password = kind == "password";
         let answer = match (choice, value) {
             ("accept", _) if !password => Answer::Accept,
@@ -1038,19 +1037,20 @@ impl RdpLinks {
 }
 
 /// The window's answer to a page's `rdp_prompt_answer` that concerns one of its own RDP questions (`forward.rs`):
-/// `None` when the command is a core's. (`rdp_prompts_pending` goes to the core, and [`RdpPrompts::pending`] adds the
-/// window's questions to its answer.)
-pub fn window_command(prompts: &RdpPrompts, command: &str, args: &mut Value) -> Option<Result<Value, PageError>> {
+/// `None` when the command is a core's. `core`: the core the page names (or the active one), whose question it must be.
+/// An answer to one of the window's numbers never goes to a core, also when its question is gone: it may hold a password.
+/// (`rdp_prompts_pending` goes to the core, and [`RdpPrompts::pending`] adds the window's questions to its answer.)
+pub fn window_command(prompts: &RdpPrompts, core: Option<&str>, command: &str, args: &mut Value) -> Option<Result<Value, PageError>> {
     match command {
         "rdp_prompt_answer" => {
-            let id = args.get("id").and_then(Value::as_u64).filter(|id| prompts.owns(*id))?;
+            let id = args.get("id").and_then(Value::as_u64).filter(|id| *id >= FIRST_PROMPT_ID)?;
             let choice = args.get("choice").and_then(Value::as_str).unwrap_or_default().to_string();
             // The typed value leaves the page's arguments before anything else sees them.
             let value = args.as_object_mut().and_then(|a| a.remove("value")).and_then(|v| match v {
                 Value::String(s) => Some(Secret::new(s)),
                 _ => None,
             });
-            Some(prompts.answer(id, &choice, value).map(|_| Value::Null))
+            Some(prompts.answer(core.unwrap_or_default(), id, &choice, value).map(|_| Value::Null))
         }
         _ => None,
     }
@@ -1141,9 +1141,9 @@ pub(crate) mod tests {
         let q = &shown.1["payload"]["questions"][0];
         assert_eq!((q["kind"].as_str(), q["account"].as_str(), q["domain"].as_str(), q["target"].as_str()), (Some("password"), Some("tester"), Some("LAB"), Some("192.0.2.10:3389")));
         let id = q["id"].as_u64().unwrap();
-        assert!(id >= FIRST_PROMPT_ID && prompts.owns(id));
-        assert_eq!(prompts.answer(id, "accept", None).unwrap_err().code, "prompt_answer_kind");
-        prompts.answer(id, "text", Some(Secret::new("fake-rdp-password-0001"))).unwrap();
+        assert!(id >= FIRST_PROMPT_ID);
+        assert_eq!(prompts.answer("rdp:LAB\\tester@192.0.2.10:3389", id, "accept", None).unwrap_err().code, "prompt_answer_kind");
+        prompts.answer("rdp:LAB\\tester@192.0.2.10:3389", id, "text", Some(Secret::new("fake-rdp-password-0001"))).unwrap();
         match answer.await {
             CredentialAnswer::Provided(c) => assert_eq!((c.username.as_str(), c.domain.as_deref(), c.password.expose()), ("tester", Some("LAB"), "fake-rdp-password-0001")),
             CredentialAnswer::Cancel => panic!("provided"),
@@ -1151,7 +1151,7 @@ pub(crate) mod tests {
         let events = lock(&sink).clone();
         assert!(events.iter().all(|(_, p)| !p.to_string().contains("fake-rdp-password")), "the password is in no event");
         assert_eq!(events.last().unwrap().1["payload"]["questions"], json!([]), "the answered question leaves the page");
-        assert_eq!(prompts.answer(id, "cancel", None).unwrap_err().code, "prompt_not_found");
+        assert_eq!(prompts.answer("rdp:LAB\\tester@192.0.2.10:3389", id, "cancel", None).unwrap_err().code, "prompt_not_found");
     }
 
     #[tokio::test]
@@ -1180,8 +1180,8 @@ pub(crate) mod tests {
         assert_eq!(shown["kind"], "certificate_changed");
         assert!(shown["known_fingerprint"].as_str().unwrap().starts_with("SHA256:"));
         let id = shown["id"].as_u64().unwrap();
-        assert_eq!(prompts.answer(id, "text", Some(Secret::new("x"))).unwrap_err().code, "prompt_answer_kind");
-        prompts.answer(id, "reject", None).unwrap();
+        assert_eq!(prompts.answer("rdp:c", id, "text", Some(Secret::new("x"))).unwrap_err().code, "prompt_answer_kind");
+        prompts.answer("rdp:c", id, "reject", None).unwrap();
         assert_eq!(answer.await, TrustAnswer::Reject);
     }
 
@@ -1201,15 +1201,40 @@ pub(crate) mod tests {
             let ask = AskPassword { prompts: prompts.clone(), core: "rdp:c".into(), target: target(), purpose: target().purpose() };
             let answer = ask.credentials(request());
             let id = prompts.view("rdp:c")["questions"][0]["id"].as_u64().unwrap();
-            assert!(window_command(&prompts, "rdp_prompt_answer", &mut json!({ "id": 7, "choice": "cancel" })).is_none(), "a core's question id goes to the core");
-            assert!(window_command(&prompts, "rdp_prompts_pending", &mut json!({})).is_none(), "the pending list goes to the core");
+            assert!(window_command(&prompts, Some("rdp:c"), "rdp_prompt_answer", &mut json!({ "id": 7, "choice": "cancel" })).is_none(), "a core's question id goes to the core");
+            assert!(window_command(&prompts, Some("rdp:c"), "rdp_prompts_pending", &mut json!({})).is_none(), "the pending list goes to the core");
             assert_eq!(prompts.pending("rdp:c", Err(PageError::new("core_not_linked"))).unwrap()["questions"][0]["id"], id, "a core not linked yet: the window's alone");
             assert_eq!(prompts.pending("ssh:x", Err(PageError::new("core_not_linked"))).unwrap_err().code, "core_not_linked");
             let mut args = json!({ "id": id, "choice": "text", "value": "fake-rdp-password-0002" });
-            window_command(&prompts, "rdp_prompt_answer", &mut args).unwrap().unwrap();
+            window_command(&prompts, Some("rdp:c"), "rdp_prompt_answer", &mut args).unwrap().unwrap();
             assert!(args.get("value").is_none(), "the value left the arguments");
             assert!(matches!(answer.await, CredentialAnswer::Provided(_)));
+            let mut args = json!({ "id": id, "choice": "text", "value": "fake-rdp-password-0003" });
+            let late = window_command(&prompts, Some("rdp:c"), "rdp_prompt_answer", &mut args).expect("a late answer stays in the window too");
+            assert_eq!(late.unwrap_err().code, "prompt_not_found");
+            assert!(args.get("value").is_none());
         });
+    }
+
+    /// An answer counts for a question of the core it was given for, and a core cannot list a question under one of the
+    /// window's numbers.
+    #[tokio::test]
+    async fn a_core_s_question_cannot_take_the_number_of_a_window_s() {
+        let (prompts, _sink) = prompts();
+        let answer = ask_password(&prompts, "rdp:c");
+        let id = prompts.view("rdp:c")["questions"][0]["id"].as_u64().unwrap();
+        let list = json!({ "questions": [{ "id": id, "kind": "certificate_unknown" }, { "id": 3, "kind": "password" }, { "kind": "password" }] });
+        prompts.core_event("rdp:other", &list);
+        let shown: Vec<_> = prompts.view("rdp:other")["questions"].as_array().unwrap().iter().map(|q| q["id"].clone()).collect();
+        assert_eq!(shown, [json!(3)], "the event's list");
+        let shown: Vec<_> = prompts.pending("rdp:other", Ok(list)).unwrap()["questions"].as_array().unwrap().iter().map(|q| q["id"].clone()).collect();
+        assert_eq!(shown, [json!(3)], "the answer's list");
+        for other in [Some("rdp:other"), None] {
+            let mut args = json!({ "id": id, "choice": "text", "value": "fake-rdp-password-0004" });
+            assert_eq!(window_command(&prompts, other, "rdp_prompt_answer", &mut args).unwrap().unwrap_err().code, "prompt_not_found");
+        }
+        assert!(prompts.has("rdp:c"), "the question still waits for its own core's answer");
+        drop(answer);
     }
 
     #[test]
@@ -1340,6 +1365,7 @@ pub(crate) mod tests {
             let mut answered = std::collections::BTreeSet::new();
             while let Some((event, payload)) = rx.recv().await {
                 assert_eq!(event, "rdp-prompts");
+                let core = payload["core"].as_str().unwrap().to_string();
                 for q in payload["payload"]["questions"].as_array().cloned().unwrap_or_default() {
                     let id = q["id"].as_u64().unwrap();
                     if !answered.insert(id) {
@@ -1347,12 +1373,12 @@ pub(crate) mod tests {
                     }
                     let kind = q["kind"].as_str().unwrap_or_default().to_string();
                     let r = match kind.as_str() {
-                        "certificate_unknown" => prompts.answer(id, "accept", None),
+                        "certificate_unknown" => prompts.answer(&core, id, "accept", None),
                         "password" => {
                             counted.fetch_add(1, Ordering::SeqCst);
-                            prompts.answer(id, "text", Some(Secret::new("testtest")))
+                            prompts.answer(&core, id, "text", Some(Secret::new("testtest")))
                         }
-                        _ => prompts.answer(id, "cancel", None),
+                        _ => prompts.answer(&core, id, "cancel", None),
                     };
                     println!("[win11] window question {kind} ({}) answered: {:?}", q["fingerprint"], r.map_err(|e| e.code));
                 }
