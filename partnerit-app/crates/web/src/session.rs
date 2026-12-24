@@ -1885,6 +1885,7 @@ mod tests {
     }
 
     /// The hold of document requests is no step to go on without: the target is not resumed.
+    #[cfg(unix)] // A pipe becomes a file through its descriptor.
     #[tokio::test]
     async fn a_target_whose_requests_cannot_be_held_does_not_run() {
         use std::io::{Read, Write};
