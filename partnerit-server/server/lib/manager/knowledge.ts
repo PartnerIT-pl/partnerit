@@ -11,13 +11,13 @@
 import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNull, like, not, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import type { PgColumn } from 'drizzle-orm/pg-core'
 import type { Db } from '../db'
-import { kbAgentFact, kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, kbSystemUser, registryHost, registryPlacement, registrySystem } from '../../db/schema'
+import { kbAgentFact, kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, registryHost, registryPlacement, registrySystem } from '../../db/schema'
 import { ACCESS_PREFIX, groupAccess, isConnectionCollector, type AccessEntry, type AccessFactInput } from '../models/access'
 import { isRecord } from '../models/util'
 import { systemIn, workspaceParam } from '../workspaces'
 import { collisionsOf, duplicateOf, hostInSystem, hostsOf, placedAnywhere, placedIn, registryOf } from '../registry'
 import { isProduction, outsideScope, placementsOf, recordMarks, scopesIn, valueInScope } from '../clusters'
-import { namesOf, NotFound, own, refNamesOf, type Scope } from './common'
+import { namesOf, NotFound, own, readableSystemIds, refNamesOf, type Scope } from './common'
 import { contains, flag, iso, known, listParams, pageOf, text, type Query } from './params'
 
 /** The system id the application uses for hosts that belong to no system and for areas. */
@@ -85,7 +85,7 @@ function documentsOf(db: Db, column: PgColumn, systemId: string): SQL {
 }
 
 const systemVisible = (scope: Scope, systemId: string) =>
-  scope.all ? sql`true` : sql`${systemId} in (select ${kbSystemUser.systemId} from ${kbSystemUser} where ${kbSystemUser.userId} = ${scope.userId})`
+  scope.all ? sql`true` : sql`${systemId} in ${readableSystemIds(scope.userId)}`
 
 const SYSTEM_SORTS = ['last_seen_at', 'first_seen_at', 'system_id'] as const
 
@@ -96,7 +96,7 @@ export async function listSystems(scope: Scope, query: Query) {
   const workspace = await workspaceParam(scope.db, query)
   const where = and(
     workspace ? systemIn(workspace, kbSystem.systemId) : undefined,
-    scope.all ? undefined : inArray(kbSystem.systemId, scope.db.select({ id: kbSystemUser.systemId }).from(kbSystemUser).where(eq(kbSystemUser.userId, scope.userId))),
+    scope.all ? undefined : inArray(kbSystem.systemId, readableSystemIds(scope.userId)),
     q
       ? or(
         ilike(kbSystem.systemId, contains(q)),

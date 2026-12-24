@@ -21,12 +21,12 @@
 import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNotNull, isNull, ne, not, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import type { Db } from './db'
-import { kbAgentFact, kbFact, kbNote, kbSystem, kbSystemUser, registryAddress, registryAuthority, registryDownload, registryFingerprint, registryHost, registryPlacement, registryReach, registrySystem } from '../db/schema'
+import { kbAgentFact, kbFact, kbNote, kbSystem, registryAddress, registryAuthority, registryDownload, registryFingerprint, registryHost, registryPlacement, registryReach, registrySystem } from '../db/schema'
 import { FINGERPRINT_KINDS, FINGERPRINT_RECORD_KIND, authorityOf, type RecordKind } from './models/registry'
 import { identityOf, isProduction, outsideScope, placementsOf, recordMarks, scopesIn, valueInScope, type Placed } from './clusters'
 import { isRecord } from './models/util'
 import { effectiveOf, systemIn, workspaceParam } from './workspaces'
-import { namesOf, NotFound, refNamesOf, registryVisible, type Scope } from './manager/common'
+import { namesOf, NotFound, readableSystemIds, refNamesOf, registryVisible, type Scope } from './manager/common'
 import { contains, iso, known, listParams, pageOf, ParamError, text, type Query } from './manager/params'
 import type { PgColumn } from 'drizzle-orm/pg-core'
 
@@ -588,7 +588,7 @@ export async function listRegistry(scope: Scope, query: Query) {
   // (the same rule as GET /api/manager/knowledge/systems/<id>: an operator reads the systems they uploaded knowledge about).
   const withKnowledge = ids.length
     ? new Set((await scope.db.select({ id: kbSystem.systemId }).from(kbSystem)
-      .where(and(inArray(kbSystem.systemId, ids), scope.all ? undefined : inArray(kbSystem.systemId, scope.db.select({ id: kbSystemUser.systemId }).from(kbSystemUser).where(eq(kbSystemUser.userId, scope.userId)))))).map((r) => r.id))
+      .where(and(inArray(kbSystem.systemId, ids), scope.all ? undefined : inArray(kbSystem.systemId, readableSystemIds(scope.userId))))).map((r) => r.id))
     : new Set<string>()
   return pageOf(
     rows.map((r) => {

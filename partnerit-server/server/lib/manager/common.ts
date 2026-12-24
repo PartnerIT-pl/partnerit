@@ -2,7 +2,7 @@
 import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm'
 import type { PgColumn } from 'drizzle-orm/pg-core'
 import type { Db } from '../db'
-import { device, kbSystemUser, recordOwner, registryHost, registryPlacement, registrySystem, user } from '../../db/schema'
+import { device, recordOwner, registryHost, registryPlacement, registrySystem, user } from '../../db/schema'
 
 /** Managers and administrators see everything; an operator sees what they uploaded themselves. */
 export interface Scope {
@@ -44,12 +44,17 @@ export async function namesOf(db: Db, userIds: Iterable<string | null>, deviceId
 }
 
 /**
- * The systems of the registry the caller may read: all for a manager; for an operator those whose first reporter they are
- * (`kb_system_user` is filled only for it, see `applyOwners` in server/lib/models/apply.ts). An item names a system by its
- * fields alone, so naming one, or placing a host in it, gives its sender no right to read it.
+ * The identifiers of the systems a user may read in the manager's views, as a subquery: those the user reported first
+ * (`kb_system_user`, filled only for the first reporter, see `applyOwners` in server/lib/models/apply.ts) and those whose
+ * description the user's devices downloaded (`registry_download`: the description is open to every device by design, and a
+ * download is logged and listed for the managers, so it is the way another person's system is attached). An item that only
+ * names a system, or places a host in it, gives its sender no right to read it.
  */
-export const registryVisible = (scope: Scope): SQL | undefined =>
-  scope.all ? undefined : inArray(registrySystem.systemId, scope.db.select({ id: kbSystemUser.systemId }).from(kbSystemUser).where(eq(kbSystemUser.userId, scope.userId)))
+export const readableSystemIds = (userId: string): SQL =>
+  sql`(select system_id from kb_system_user where user_id = ${userId} union select system_id from registry_download where user_id = ${userId})`
+
+/** The systems of the registry the caller may read: all for a manager; for an operator see `readableSystemIds`. */
+export const registryVisible = (scope: Scope): SQL | undefined => (scope.all ? undefined : inArray(registrySystem.systemId, readableSystemIds(scope.userId)))
 
 /**
  * The host records the caller may read the name of: all for a manager; for an operator the records they reported first
@@ -64,7 +69,7 @@ export const hostRecordsVisible = (scope: Scope): SQL | undefined =>
       inArray(
         registryHost.hostId,
         scope.db.select({ id: registryPlacement.hostId }).from(registryPlacement)
-          .where(and(eq(registryPlacement.assigned, true), inArray(registryPlacement.systemId, scope.db.select({ id: kbSystemUser.systemId }).from(kbSystemUser).where(eq(kbSystemUser.userId, scope.userId))))),
+          .where(and(eq(registryPlacement.assigned, true), inArray(registryPlacement.systemId, readableSystemIds(scope.userId)))),
       ),
     )
 

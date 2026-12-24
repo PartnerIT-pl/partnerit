@@ -76,6 +76,9 @@ try {
     await applyItems(tx as never, items)
     seen.alice = await readable(tx, ALICE)
     seen.bob = await readable(tx, BOB)
+    // Bob attaches Alice's system the way a core does: it downloads the description (open to every device, and logged).
+    await describe(tx as never, { userId: BOB, deviceId: 'ro-bob' }, SA, {})
+    seen.bobAfter = await readable(tx, BOB)
     seen.pairs = (await tx.select().from(kbSystemUser).where(inArray(kbSystemUser.systemId, [SA, SB]))).map((r: any) => `${r.systemId.slice(-1)}:${r.userId}`).sort()
     seen.owners = (await tx.select().from(recordOwner).where(inArray(recordOwner.recordId, [SA, SB, HA, HB]))).map((r: any) => `${r.kind}:${r.recordId.slice(-2)}:${r.userId}`).sort()
     seen.placements = (await tx.select().from(registryPlacement).where(inArray(registryPlacement.hostId, [HA, HB]))).map((r: any) => `${r.hostId.slice(-2)}>${r.systemId.slice(-1)}:${r.assigned}`).sort()
@@ -95,6 +98,7 @@ try {
     seen.rebuiltPairs = (await tx.select().from(kbSystemUser).where(inArray(kbSystemUser.systemId, [SA, SB]))).map((r: any) => `${r.systemId.slice(-1)}:${r.userId}`).sort()
     seen.rebuiltPlacements = (await tx.select().from(registryPlacement).where(inArray(registryPlacement.hostId, [HA, HB]))).map((r: any) => `${r.hostId.slice(-2)}>${r.systemId.slice(-1)}:${r.assigned}`).sort()
     seen.rebuiltBob = await readable(tx, BOB)
+    seen.rebuiltPairsBob = (await tx.select().from(kbSystemUser).where(eq(kbSystemUser.userId, BOB))).map((r: any) => r.systemId.slice(-1)).sort()
     throw new Rollback()
   })
 } catch (error) {
@@ -107,7 +111,8 @@ check(j(seen.pairs) === j([`1:${ALICE}`, `2:${BOB}`]), 'the right to read a syst
 check(j(seen.placements) === j([`a1>1:true`, `b1>2:true`]), 'another user\'s placement of a host into their system, and their unassignment of it, change nothing', j(seen.placements))
 check(j(seen.downHosts) === j([HA]) && j(seen.downBHosts) === j([HB]), 'the download of a system lists the hosts its first reporter placed, so another user\'s system does not list a host that is not theirs', j([seen.downHosts, seen.downBHosts]))
 check(j(seen.downValues) === j(['alice-2.example.test']), 'the current fact of the host in the download is the latest of its first reporter\'s account, not a later one another user stated', j(seen.downValues))
+check(j(seen.bobAfter) === j({ systems: [SA, SB], hosts: [HA, HB] }), 'a user whose device downloaded the description of a system (the way an adopted system is attached) reads it, and the hosts its first reporter placed in it', j(seen.bobAfter))
 check(seen.report !== null && seen.report.skipped === 0, 'models of version 29 are rebuilt without skipping an item', j(seen.report))
-check(j(seen.rebuiltPairs) === j(seen.pairs) && j(seen.rebuiltPlacements) === j(seen.placements) && j(seen.rebuiltBob) === j(seen.bob), 'the rebuild of the models of version 29 gives the rows the intake gives, and takes the right Bob had back', j([seen.rebuiltPairs, seen.rebuiltPlacements, seen.rebuiltBob]))
+check(j(seen.rebuiltPairs) === j(seen.pairs) && j(seen.rebuiltPlacements) === j(seen.placements) && j(seen.rebuiltBob) === j(seen.bobAfter) && j(seen.rebuiltPairsBob) === j(['2']), 'the rebuild of the models of version 29 gives the rows the intake gives, and takes the stored right Bob had to the system he only named back (his download stays)', j([seen.rebuiltPairs, seen.rebuiltPlacements, seen.rebuiltBob, seen.rebuiltPairsBob]))
 await pool.end()
 process.exit(fails ? 1 : 0)

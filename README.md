@@ -188,7 +188,7 @@ expires, which is at most the offline ticket's lifetime (24 hours by default).
 The pages are in English or Polish (by the browser, or by the user's choice in the account panel), light or dark, and
 usable with the keyboard alone. `admin` manages users, roles, devices and settings and reads everything the devices uploaded;
 `manager` reads everything the devices uploaded, revokes devices and sets how long a device may work offline; `operator`
-reads what their own devices uploaded; a system or a host record counts as theirs when their account reported it first, so an item that only names another account's system or host gives no right to read it.
+reads what their own devices uploaded; a system counts as theirs when their account reported it first or their device downloaded its description (the way an adopted system is attached), a host record when their account reported it first or its first reporter placed it in a system they may read, so an item that only names another account's system or host gives no right to read it.
 
 | Address | What it shows |
 |---|---|
