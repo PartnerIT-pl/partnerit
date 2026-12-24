@@ -3,7 +3,7 @@
 //! its output, so that they are replaced and numbered like every other hit.
 //!
 //! What stays readable, because the agent needs it and it is no secret:
-//! - messages of the tools ([`is_message`]): an agent that cannot read `Error from server (NotFound)` cannot correct its
+//! - messages of the tools ([`is_message`], by their text and not by their first word alone): an agent that cannot read `Error from server (NotFound)` cannot correct its
 //!   command. A message that quotes data is not kept: `kubectl` prints the whole object when a template fails;
 //! - the names in an answer: the keys of JSON and YAML, ARNs, versions, dates; for `key: value` and `NAME=value` lines the key;
 //! - lines that the command prints itself ([`SecretOutput::literals`]), the lines an agent's CLI adds (`Exit code 1`), certificates,
@@ -130,9 +130,11 @@ fn prompt(line: &str) -> Option<usize> {
 }
 
 /// Whether `line` starts with the prompt `shown` again, perhaps in another directory. The continuation prompt alone (its
-/// first line has left the screen) is not recognised again: the end marker or the end of the text ends the output.
+/// first line has left the screen) is not recognised again: the end marker or the end of the text ends the output. Nor is a
+/// prompt of `#` and nothing else, the one of a root shell without settings: a line of a secret that starts with it is more often
+/// a comment in a file. `$` and `%` start no line of the usual files.
 fn same_prompt(shown: &str, line: &str) -> bool {
-    if shown == "> " {
+    if matches!(shown, "> " | "# ") {
         return false;
     }
     let head = shown.split([':', ' ']).next().unwrap_or("");
@@ -184,20 +186,19 @@ struct Reader<'a> {
 impl Reader<'_> {
     fn read(mut self) -> Vec<Hit> {
         let (documents, rest) = self.documents();
+        let rest: Vec<(usize, Range<usize>)> = rest.into_iter().filter(|(_, l)| !self.is_kept(&self.text[l.clone()])).collect();
+        let named = self.shows_names(&documents, &rest);
         for d in &documents {
             match &self.of.form {
                 OutputForm::Bare => self.scalars(d, true),
-                OutputForm::Fields { .. } => self.fields(d),
+                OutputForm::Fields { .. } if named => self.fields(d),
+                OutputForm::Fields { .. } => self.scalars(d, false),
                 OutputForm::KubernetesFragment => self.object_data(d),
             }
         }
-        let rest: Vec<(usize, Range<usize>)> = rest.into_iter().filter(|(_, l)| !self.is_kept(&self.text[l.clone()])).collect();
         match &self.of.form {
             OutputForm::Bare => rest.into_iter().for_each(|l| self.bare(l)),
-            OutputForm::Fields { only, .. } => {
-                let names = !documents.is_empty() || rest.iter().any(|(_, l)| is_bracket(&self.text[l.clone()]) || key(&self.text[l.clone()]).is_some());
-                self.named(rest, !only && !names);
-            }
+            OutputForm::Fields { .. } => self.named(rest, !named),
             OutputForm::KubernetesFragment => self.fragment(rest),
         }
         let many = self.lines.len() > LINES;
@@ -214,21 +215,63 @@ impl Reader<'_> {
         self.found.into_iter().filter(|r| !r.is_empty()).map(|r| Hit::new(rule, r)).collect()
     }
 
-    /// The JSON documents that start a line, and the other lines with their numbers.
+    /// Whether the text shows the names of an answer's fields, so that what is no field with a value may stay. A field of the
+    /// answer must be there: names alone prove nothing, because a secret may hold lines such as `NAME=value` itself. The text
+    /// format of the AWS CLI puts the fields between tabs on the first line and names none.
+    fn shows_names(&self, documents: &[Node], rest: &[(usize, Range<usize>)]) -> bool {
+        if matches!(self.of.form, OutputForm::Fields { only: true, .. }) {
+            return true;
+        }
+        let first = rest.first().map_or("", |(_, l)| self.text[l.clone()].trim());
+        if first.contains('\t') && !first.starts_with(['{', '[', '"', '|']) && key(first).is_none() {
+            return false;
+        }
+        documents.iter().any(|d| self.has_field(d))
+            || rest.iter().any(|(_, l)| {
+                let line = &self.text[l.clone()];
+                self.held_field(line).is_some() || is_answer_field(line)
+            })
+    }
+
+    /// Whether a field of an answer stands in `d`.
+    fn has_field(&self, d: &Node) -> bool {
+        match d {
+            Node::Object(fields) => fields.iter().any(|(k, v)| {
+                let k = &self.text[k.clone()];
+                self.of.form.holds(k) || ANSWER_FIELDS.contains(&k) || self.has_field(v)
+            }),
+            Node::Array(items) => items.iter().any(|i| self.has_field(i)),
+            _ => false,
+        }
+    }
+
+    /// The JSON documents that start a line, and the other lines with their numbers. Certificates are left out: the armour and
+    /// the lines of base64 between it, no other text.
     fn documents(&self) -> (Vec<Node>, Vec<(usize, Range<usize>)>) {
         let (mut documents, mut rest) = (Vec::new(), Vec::new());
         let (mut behind, mut failed) = (0, 0);
-        const CERTIFICATE: &str = "-----END CERTIFICATE-----";
-        for (n, l) in lines(self.text).enumerate() {
+        let all: Vec<Range<usize>> = lines(self.text).collect();
+        for (n, l) in all.iter().cloned().enumerate() {
             if l.start < behind {
                 continue;
             }
             let t = trimmed(self.text, l.clone());
-            if is_certificate(&self.text[t.clone()]) {
-                if let Some(end) = self.text[l.start..].find(CERTIFICATE) {
-                    behind = l.start + end + CERTIFICATE.len();
-                    continue;
+            if &self.text[t.clone()] == BEGIN_CERTIFICATE {
+                // Up to the first line that is no base64, so the next armour ends the search of this one.
+                let body = |r: &&Range<usize>| {
+                    let line = self.text[(*r).clone()].trim();
+                    !line.is_empty() && line.bytes().all(is_base64)
+                };
+                let end = n + 1 + all[n + 1..].iter().take_while(body).count();
+                let closed = all.get(end).map(|r| trimmed(self.text, r.clone())).filter(|r| self.text[r.clone()].starts_with(END_CERTIFICATE));
+                if let Some(r) = closed {
+                    behind = all[end].end + 1;
+                    let more = trimmed(self.text, r.start + END_CERTIFICATE.len()..r.end);
+                    if !more.is_empty() {
+                        rest.push((end, more));
+                    }
                 }
+                continue;
             }
             if failed < 32 && self.text[t.clone()].starts_with(['{', '[']) {
                 let mut json = Json { text: self.text.as_bytes(), at: t.start };
@@ -346,9 +389,9 @@ impl Reader<'_> {
             below = None;
             if let Some(at) = self.held_field(line) {
                 let r = unquoted(self.text, l.start + at..l.end);
-                if matches!(&self.text[r.clone()], "" | "|" | "|-" | "|+" | ">" | ">-") {
-                    below = Some(indent);
-                } else {
+                // A block, or a quoted or plain text, goes on in the deeper lines below.
+                below = Some(indent);
+                if !matches!(&self.text[r.clone()], "" | "|" | "|-" | "|+" | ">" | ">-") {
                     self.value(r);
                 }
             } else if unnamed {
@@ -437,11 +480,49 @@ fn is_nothing(v: &str) -> bool {
     matches!(v, "<none>" | "<no value>" | "<nil>" | "<unknown>" | "null" | "None" | "REDACTED" | "DATA+OMITTED") || v.chars().all(|c| c == '*')
 }
 
-/// A certificate, which is public, as PEM or as base64 of it. Not one with a key behind it.
+const BEGIN_CERTIFICATE: &str = "-----BEGIN CERTIFICATE-----";
+const END_CERTIFICATE: &str = "-----END CERTIFICATE-----";
+
+fn is_base64(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'=')
+}
+
+/// Certificates, which are public, as PEM or as base64 of it, and nothing else beside them: not a key behind one, no other text.
 fn is_certificate(v: &str) -> bool {
-    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
-    let public = |t: &[u8]| t.starts_with(BEGIN.as_bytes()) && memchr::memmem::find(t, b"PRIVATE").is_none();
-    public(v.as_bytes()) || (v.starts_with("LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0") && base64url_decode(v.trim_end_matches('=').as_bytes()).is_some_and(|t| public(&t)))
+    // The line ends of PEM, also as JSON writes them.
+    fn line_ends(mut t: &str) -> &str {
+        while let Some(r) = t.strip_prefix(['\n', '\r', ' ']).or_else(|| t.strip_prefix("\\n")).or_else(|| t.strip_prefix("\\r")) {
+            t = r;
+        }
+        t
+    }
+    fn public(t: &str) -> bool {
+        let mut rest = t;
+        while let Some(body) = rest.strip_prefix(BEGIN_CERTIFICATE) {
+            let Some((body, behind)) = body.split_once(END_CERTIFICATE) else { return false };
+            if !body.bytes().all(|c| is_base64(c) || matches!(c, b'\n' | b'\r' | b' ' | b'\\')) {
+                return false;
+            }
+            rest = line_ends(behind);
+        }
+        rest.is_empty() && !t.is_empty()
+    }
+    public(v)
+        || (v.starts_with("LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0")
+            && base64url_decode(v.trim_end_matches('=').as_bytes()).is_some_and(|t| std::str::from_utf8(&t).is_ok_and(public)))
+}
+
+/// Fields that the answers of these commands hold beside the value, as the tools write them ([`Reader::shows_names`]).
+const ANSWER_FIELDS: [&str; 28] = [
+    "ARN", "Arn", "Name", "VersionId", "VersionStages", "CreatedDate", "LastModifiedDate", "DataType", "Expiration", "AccessKeyId", "KeyId", "Selector", "Parameters",
+    "Parameter", "Credentials", "AssumedRoleUser", "SecretValues", "apiVersion", "clusters", "contexts", "users", "current-context", "creationTime", "keyName", "permissions",
+    "contentType", "createTime", "expirationTimestamp",
+];
+
+/// A line that starts with the name of one of those fields: `ARN: …`, `"ARN": "…"`, `|  ARN  |  … |`.
+fn is_answer_field(line: &str) -> bool {
+    let t = line.trim_start().trim_start_matches(['|', '-', ' ', '"']);
+    ANSWER_FIELDS.iter().any(|f| t.strip_prefix(f).is_some_and(|r| r.trim_start_matches(['"', ' ']).starts_with([':', '|'])))
 }
 
 /// Fields that say what a secret is, not what it holds.
@@ -474,15 +555,18 @@ fn quotes_object(line: &str) -> bool {
 }
 
 /// A message of the command or of the shell, not a value. One that quotes a value (`jq: error: string ("…") cannot be …`) is
-/// none of these.
+/// none of these. Some start with a word that a name or a label may be too (`error: `, `base64: `): behind it the text must read
+/// like a message ([`reads_like_a_message`]).
 fn is_message(line: &str) -> bool {
-    const STARTS: [&str; 45] = [
-        "error from server", "error:", "error ", "error executing", "fatal error:", "fatal:", "warning:", "warning ", "unable to connect to the server", "unable to locate credentials",
-        "the connection to the server", "you must be logged in to the server", "no resources found", "no context exists", "usage:", "aws: ", "aws:error", "aws <command>", "aws help",
+    const STARTS: [&str; 34] = [
+        "error from server", "error executing", "fatal error:", "unable to connect to the server", "unable to locate credentials",
+        "the connection to the server", "you must be logged in to the server", "no resources found", "no context exists", "usage: ", "aws <command>", "aws help",
         "to see help text", "invalid choice", "unknown options", "the following arguments are required", "see 'kubectl", "use \"kubectl", "run 'kubectl", "template was:", "raw data was:",
         "object given to", "an error occurred (", "could not connect to the endpoint", "the config profile (", "you must specify a region", "partial credentials found",
-        "jq: error", "jq: parse error", "parse error:", "yq: error", "base64: ", "bash: ", "sh: ", "zsh: ", "-bash: ", "please run 'az login'", "kubectl: ",
+        "jq: error", "jq: parse error", "parse error: ", "yq: error", "please run 'az login'", "error: error executing", "warning: skipping",
     ];
+    const LABELS: [&str; 14] =
+        ["error:", "error ", "fatal:", "warning:", "warning ", "aws: ", "aws:error", "base64: ", "bash: ", "sh: ", "zsh: ", "-bash: ", "kubectl: ", "/bin/sh: "];
     const CONTAINS: [&str; 4] = ["command not found", "no such file or directory", "permission denied", "token has expired"];
     let t = line.trim().to_ascii_lowercase();
     if t.contains("(\"") || t.contains("map[") || t.contains("\"data\":") {
@@ -491,7 +575,22 @@ fn is_message(line: &str) -> bool {
     // klog: `E1216 10:00:00.000000    1234 memcache.go:265] couldn't get …`.
     let b = t.as_bytes();
     let klog = b.len() > 10 && matches!(b[0], b'i' | b'w' | b'e' | b'f') && b[1..5].iter().all(u8::is_ascii_digit) && b[5] == b' ' && t.contains(".go:");
-    klog || STARTS.iter().any(|s| t.starts_with(s)) || CONTAINS.iter().any(|s| t.contains(s))
+    klog || STARTS.iter().any(|s| t.starts_with(s))
+        || CONTAINS.iter().any(|s| t.contains(s)) && reads_like_a_message(line)
+        || LABELS.iter().any(|s| t.starts_with(s)) && reads_like_a_message(line)
+}
+
+/// Two words or more, one of them such as programs use to say what went wrong, and none that looks random.
+fn reads_like_a_message(line: &str) -> bool {
+    const WORDS: [&str; 45] = [
+        "not", "no", "invalid", "unknown", "cannot", "can't", "couldn't", "could", "failed", "failure", "unable", "must", "required", "requires", "unexpected", "denied",
+        "missing", "expected", "unrecognized", "illegal", "found", "exist", "exists", "deprecated", "ignored", "ignoring", "unsupported", "refused", "timeout", "timed", "expired",
+        "syntax", "argument", "arguments", "option", "flag", "unauthorized", "forbidden", "executing", "specified", "unset", "status", "signal", "server", "extra",
+    ];
+    let words: Vec<&str> = line.split_whitespace().skip(1).collect();
+    words.len() >= 2
+        && words.iter().any(|w| WORDS.contains(&w.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase().as_str()))
+        && !words.iter().any(|w| crate::validate::random_word(w.trim_matches(['"', '\'', ',', '.', '(', ')', ':']).as_bytes()))
 }
 
 /// A line that the CLI of an agent or the terminal protocol puts around an output.

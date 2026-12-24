@@ -145,6 +145,50 @@ fn messages_and_public_values_stay_readable() {
     assert!(!text.contains("fake one"), "{text}");
 }
 
+/// What is in the secret does not decide what is hidden: names, comments, armour and labels in it are part of the value.
+#[test]
+fn the_content_of_a_value_does_not_end_it() {
+    // The text format: the fields of the answer are not named, the lines of the secret may be.
+    let (text, _) = run(GET_VALUE, "arn:aws:x\t1.7\tdb\tDB_HOST=db1\nfake one\nName: x\n{\nfake two\nVERSIONSTAGES\tAWSCURRENT\n");
+    assert!(!text.contains("fake") && !text.contains("db1"), "{text}");
+    let (text, _) = run(GET_VALUE, "APP_MODE=fast\nfake one\n{\"colour\":\"fake two\"}\n");
+    assert!(!text.contains("fake") && !text.contains("fast"), "{text}");
+    // A quoted text of YAML over several lines, and a plain one.
+    becomes(
+        GET_VALUE,
+        "ARN: arn:aws:x\nSecretString: 'DB_HOST=x\n\n  fake one\n\n  fake two'\nVersionId: v1\n",
+        "ARN: arn:aws:x\nSecretString: [REDACTED:secret:1]\n\n  [REDACTED:secret:2]\n\n  [REDACTED:secret:3]\nVersionId: v1\n",
+    );
+    // A label is no message.
+    let k = "[REDACTED:kubernetes-secret:1]";
+    for label in ["base64", "error", "sh", "warning"] {
+        becomes(JSONPATH, &format!("{label}: Fake9Pass-not-real\n"), &format!("{label}: {k}\n"));
+    }
+    becomes(JSONPATH, "error: use Fake9Pass77 when the server is not there\n", &format!("error: {k}\n"));
+    for message in [
+        "error: You must be logged in to the server (Unauthorized)", "error: unknown flag: --jsonpath", "error: template format specified but no template given", "sh: 1: kubectl: not found",
+        "base64: invalid input", "warning: ignored null byte in input", "bash: line 1: kubectl: command not found", "Warning: v1 Endpoints is deprecated in v1.33+",
+    ] {
+        stays(JSONPATH, &format!("{message}\n"));
+    }
+    // Only certificates are public, not what stands in or behind their armour.
+    let (begin, end) = (format!("{0}BEGIN CERTIFICATE{0}", "-".repeat(5)), format!("{0}END CERTIFICATE{0}", "-".repeat(5)));
+    let tls = "kubectl get secret tls -o go-template='{{.data}}'";
+    becomes(tls, &format!("{begin}\nRmFrZQ==\n{end}fake one\n"), &format!("{begin}\nRmFrZQ==\n{end}{k}\n"));
+    for text in [
+        format!("{begin}\nRmFrZQ==\nfake one!\n{begin}\nRmFrZQ==\n{end}\n"),
+        format!("{begin}\nRmFrZQ==\n"),
+        format!("{{\"a\":\"{begin}\\nRmFrZQ==\\n{end}\\nfake one\"}}\n"),
+    ] {
+        let (shown, hits) = run(tls, &text);
+        assert!(!shown.contains("fake one") && !hits.is_empty(), "{shown}");
+    }
+    stays(tls, &format!("{{\"a\":\"{begin}\\nRmFrZQ==\\n{end}\\n\"}}\n"));
+    // A prompt that a comment looks like.
+    let r = RedactionContext::with_key([9; 32]).redact_screen(&format!("# {JSONPATH} | base64 -d\nfake one\n# for the shop\nfake two\n"), &|_| None, None);
+    assert!(!r.text.contains("fake") && !r.text.contains("shop"), "{}", r.text);
+}
+
 #[test]
 fn metadata_commands_stay_untouched() {
     stays("kubectl get secret", "NAME   TYPE     DATA   AGE\ndb     Opaque   2      3d\n");
@@ -260,7 +304,7 @@ fn large_outputs() {
     let start = std::time::Instant::now();
     RedactionContext::new().redact(&text);
     println!("{} bytes: {:?} with a known value, {:?} without", text.len(), known, start.elapsed());
-    for (command, unit) in [(GET_VALUE, "[\n"), (JSONPATH, "[[[[[[[\n"), (JSONPATH, "$ kubectl\n"), ("kubectl get secret -o yaml | head", "  a: b\n")] {
+    for (command, unit) in [(GET_VALUE, "[\n"), (JSONPATH, "[[[[[[[\n"), (JSONPATH, "$ kubectl\n"), (JSONPATH, "-----BEGIN CERTIFICATE-----\n"), (JSONPATH, "-----BEGIN CERTIFICATE-----\nAAAA\n"), ("kubectl get secret -o yaml | head", "  a: b\n")] {
         let of = secret_output(command, Dialect::Posix).unwrap();
         let start = std::time::Instant::now();
         c.redact_output(&unit.repeat(100_000), &of);

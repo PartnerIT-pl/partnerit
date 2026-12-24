@@ -522,7 +522,7 @@ fn spaced_literal(v: &[u8], declared: bool) -> bool {
 /// Eight or more characters of a token's alphabet with capitals, small letters and digits, which are neither an option, an
 /// assignment (the rules look at it by itself: `curl -d password=…`), a URL nor a path or name as people write them
 /// (`Fk9Q7zX3`, not `--region=Eu1`, `Prod/DbPassword1` or `sha256sum`).
-fn random_word(w: &[u8]) -> bool {
+pub(crate) fn random_word(w: &[u8]) -> bool {
     w.len() >= 8
         && w[0] != b'-'
         && mixed_case(w)
