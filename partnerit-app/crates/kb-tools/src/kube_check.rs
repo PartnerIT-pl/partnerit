@@ -516,6 +516,10 @@ impl KnowledgeLayer {
         if let Recognised::Outside(hosts) = view.recognise_cluster(&evidence) {
             view = self.ask_to_link(by, &mut scope, KUBERNETES, &hosts).await?;
         }
+        // Another context of a cluster whose collection is off.
+        if let Recognised::Visible(hosts) = view.recognise_cluster(&evidence) {
+            hosts.iter().try_for_each(|h| self.may_contact(by, &h.id))?;
+        }
         let registry = |e: partnerit_systems::Error| Refusal::new("registry_error", crate::tools::registry_failure(&e));
         let name = req.name.unwrap_or(&named.context.name);
         let provider = req.provider.or_else(|| provider_of(p.versions.distribution));

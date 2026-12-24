@@ -377,9 +377,14 @@ async fn an_agent_does_not_link_what_the_person_switched_off() {
     w.start();
     let a = w.link("prod").await.unwrap().record;
     w.layer.settings().set(&SettingsTarget::Host(a.id.clone()), Switches { disabled: vec![], collection_disabled: true }).unwrap();
+    let c = caller();
+    // Another context leads to the same cluster at a new address: that is known only once it has answered.
+    w.config(FILE, &[("prod", A), ("second", B)]);
+    w.cluster("b", Some(UID_A), Some("ZmFrZS1h"));
+    let r = w.layer.link_context(Asker::Agent(&c), &LinkRequest { context: "second", ..Default::default() }).await.unwrap_err();
+    assert_eq!((r.code.as_str(), w.systems.host(&a.id).unwrap().addresses.len()), ("disabled", 1), "{r:?}");
     w.config(FILE, &[("prod", B)]);
     w.commands();
-    let c = caller();
     let r = w.layer.link_context(Asker::Agent(&c), &LinkRequest { context: "prod", ..Default::default() }).await.unwrap_err();
     assert_eq!(r.code, "disabled", "{r:?}");
     assert!(w.commands().iter().all(|c| c.starts_with("config view")));
