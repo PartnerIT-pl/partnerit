@@ -24,7 +24,8 @@
 //!
 //! # Limits
 //!
-//! - Two levels of quotes are read (`ssh h 'bash -c …'` with a third level may be missed), and [`READ`] bytes of a command.
+//! - Two levels of quotes are read (`ssh h 'bash -c …'` with a third level may be missed), and [`READ`] bytes of a command (a value that
+//!   starts there is followed to its end).
 //! - A line alone is read by the stream; a here-document and a command continued on the next line only in whole texts
 //!   ([`across`]).
 //! - Not followed: a password that a function, a file, a variable or `expect` over several lines carries, and
@@ -40,6 +41,10 @@ use crate::placeholder::{is_placeholder, is_word};
 
 /// The most bytes read of one command, from the program's name on. With it, a line full of names costs linear time.
 const READ: usize = 2048;
+/// How far behind that a word is followed that starts inside.
+const LONGEST: usize = 16 << 10;
+/// How many words of a command are looked at to tell what it reads.
+const WORDS: usize = 64;
 /// The most bytes of a here-document.
 const BODY: usize = 16 * 1024;
 /// The most bytes a `printf` is followed into.
@@ -263,9 +268,23 @@ impl<'t> Reader<'t> {
                 }
             }
         }
+        if self.at >= self.end {
+            let more = self.text[self.end..].iter().take(LONGEST);
+            let more = more.take_while(|c| !(c.is_ascii_whitespace() || matches!(c, b';' | b'|' | b'&' | b'(' | b')' | b'<' | b'>' | b'\'' | b'"'))).count();
+            self.beyond(self.end + more, &mut w.chars);
+        }
         w.raw.end = self.at;
         w.quoted = first_open == Some(start) && closed_at == Some(self.at);
         Token::Word(w)
+    }
+
+    /// A word that goes on behind the window ends at `end`: its last character stands for the ones between, so that a value found
+    /// in it reaches to its real end.
+    fn beyond(&self, end: usize, out: &mut Vec<Ch>) {
+        let end = end + self.text[end..].iter().take(3).take_while(|c| **c & 0xc0 == 0x80).count();
+        if end > self.end && !out.is_empty() {
+            out.push(Ch { b: self.text[end - 1], at: end - 1, live: false });
+        }
     }
 
     /// The text between quotes, behind the opening one. `false` when they are not closed.
@@ -289,6 +308,15 @@ impl<'t> Reader<'t> {
                     out.push(Ch { b, at: c.at, live: false });
                     self.at = c.next;
                 }
+            }
+        }
+        // The window ends inside the quotes: they count when they are closed soon behind it, before the ones around the command.
+        if self.at >= self.end && self.end < self.text.len() {
+            let more = &self.text[self.end..self.text.len().min(self.end + LONGEST)];
+            let close = memchr::memchr2(q, self.outer.unwrap_or(q), more).filter(|i| more[*i] == q && self.outer != Some(q));
+            if let Some(i) = close {
+                self.beyond(self.end + i, out);
+                return true;
             }
         }
         false
@@ -453,10 +481,17 @@ const NO_WRAPPER: &[&str] = &[
 
 /// What the command `words` reads. Every word is one argument, or a part of one that holds a command.
 fn reads(words: &[String]) -> Option<Reads> {
-    if let Some(r) = reads_by_option(words) {
-        return Some(r);
-    }
+    // No command is that long in front of the option or the name that says it.
+    let words = &words[..words.len().min(WORDS)];
+    reads_by_option(words).or_else(|| reads_by_name(words))
+}
+
+/// [`reads`] without the options, which were looked for in all the words already. `sudo` and `su` go on here, so that no word
+/// is read again for each of them.
+fn reads_by_name(words: &[String]) -> Option<Reads> {
     let mut i = 0;
+    // Where the command word stands, behind `LC_ALL=C`.
+    let mut first = 0;
     while let Some(w) = words.get(i) {
         let rest = &words[i + 1..];
         let name = program(w.as_bytes()).unwrap_or_default();
@@ -484,10 +519,10 @@ fn reads(words: &[String]) -> Option<Reads> {
             "gh" | "wrangler" if has("secret") && (has("set") || has("put")) => return Some(Reads::First),
             "docker" | "podman" if has("secret") && has("create") && has("-") => return Some(Reads::First),
             n if NO_WRAPPER.contains(&n) => return None,
-            n if WRAPPERS.contains(&n) || i > 0 => {}
+            n if WRAPPERS.contains(&n) || i > first => {}
             _ if w.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')) => {
                 // `LC_ALL=C sudo …`
-                return reads(rest);
+                first = i + 1;
             }
             _ => return None,
         }
@@ -544,7 +579,7 @@ fn sudo(rest: &[String]) -> Option<Reads> {
         }
     }
     let command = rest.get(i..).unwrap_or_default();
-    let then = reads(command);
+    let then = reads_by_name(command);
     if !asks {
         return then;
     }
@@ -564,7 +599,7 @@ fn su(rest: &[String]) -> Option<Reads> {
         return Some(Reads::Shell(false));
     };
     let command = &rest[c + 1..];
-    if let Some(r) = reads(command) {
+    if let Some(r) = reads_by_name(command) {
         return Some(r);
     }
     let reader = command.iter().any(|w| program(w.as_bytes()).is_some_and(|n| READERS.contains(&n.as_str())));

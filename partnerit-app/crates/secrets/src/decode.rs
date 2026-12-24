@@ -173,14 +173,19 @@ pub(crate) fn base64(text: &[u8], contexts: &[(usize, usize)]) -> Vec<Base64> {
         let behind = at + word.len();
         let range = match word {
             "base64 -" => decoded_by_command(text, at),
-            "frombase64string" => string_at(text, skip(text, behind, b" (\\\"'")),
+            "frombase64string" => {
+                let value = skip(text, behind, b" (\\\"'");
+                (value > behind).then(|| string_at(text, value)).flatten()
+            }
             _ if powershell => encoded_command(text, at),
             _ => {
                 let value = skip(text, behind, b" :=\\\"'");
                 text[behind..value].iter().any(|c| matches!(c, b':' | b'=')).then(|| string_at(text, value)).flatten()
             }
         };
-        let Some(range) = range.filter(|r| BASE64.contains(&r.len())) else { continue };
+        // Each byte is decoded once: a word that stands inside a string is part of it.
+        let taken = out.last().map_or(0, |b| b.range.end);
+        let Some(range) = range.filter(|r| BASE64.contains(&r.len()) && r.start >= taken) else { continue };
         if let Some(content) = base64url_decode(&text[range.clone()]) {
             let content = Zeroizing::new(content);
             let content = utf16(&content).map_or(content, |copy| copy.text);
@@ -533,5 +538,17 @@ mod tests {
         assert_eq!(back(4..6), "d&lt;");
         assert_eq!(back(6..9), r"ż\/");
         assert_eq!(back(0..9), text);
+    }
+
+    /// A string that holds the word for the next one again and again is decoded once, not from each of them on.
+    #[test]
+    fn every_byte_is_decoded_once() {
+        let word = "FromBase64String";
+        let text = format!("[Convert]::{word}('{}')", word.repeat(1000));
+        let strings = crate::detect::decoded_arguments(&text);
+        assert_eq!(strings.iter().map(|s| s.range.clone()).collect::<Vec<_>>(), [text.find('\'').unwrap() + 1..text.len() - 2]);
+        // Two strings beside each other stay two.
+        let two = format!("{word}('UFdEPXg5UTc=')+{word}('UFdEPXg5UTc=')");
+        assert_eq!(crate::detect::decoded_arguments(&two).len(), 2);
     }
 }

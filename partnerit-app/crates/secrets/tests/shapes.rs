@@ -299,3 +299,17 @@ fn a_kubernetes_secret_is_read_in_every_notation() {
         leaves(t);
     }
 }
+
+/// A value that starts within the part of a command that is read is hidden to its end.
+#[test]
+fn a_value_that_leaves_the_window_is_hidden_whole() {
+    for (front, back) in [("redis-cli -a ", " ping"), ("redis-cli -a '", "' ping")] {
+        for padding in [0, 1990, 2020] {
+            let command = format!("{}{front}", "redis-cli -h db ".repeat(padding / 16));
+            finds(&format!("{command}⟦Fk9Q{}żółć⟧{back}\n", "x9".repeat(1500)));
+        }
+    }
+    let options = "-h db.example.test ".repeat(107);
+    finds(&format!("redis-cli {options}-a ⟦Fk9Q7zX3Fk9Q7zX3Fk9Q7zX3⟧ ping\n"));
+    finds(&format!("sudo -S id <<< ⟦Fk9Q{}⟧\n", "x9".repeat(1500)));
+}

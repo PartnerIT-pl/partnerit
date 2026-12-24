@@ -116,6 +116,9 @@ fn inputs(n: usize) -> Vec<(&'static str, Vec<u8>)> {
         ("pipes and quotes", repeat_to("|\"'\"", n)),
         ("substitutions", repeat_to("echo $(", n)),
         ("here-strings", repeat_to("sudo -S id <<< x9Q7 ", n)),
+        ("assignments before here-strings", repeat_to(&format!("{}<<<x9Q7 ", "a= ".repeat(600)), n)),
+        ("sudo before here-strings", repeat_to(&format!("{}<<<x9Q7 ", "sudo ".repeat(400)), n)),
+        ("options before a long word", [repeat_to("redis-cli -a ", 2048), vec![b'a'; n]].concat()),
         ("here-documents", repeat_to("chpasswd <<E\na:x9Q7\nE\n", n)),
         ("here-documents open", repeat_to("chpasswd <<E\n", n)),
         ("here-documents on one line", repeat_to("chpasswd <<E ", n)),
@@ -145,6 +148,7 @@ fn inputs(n: usize) -> Vec<(&'static str, Vec<u8>)> {
         ("base64 options in base64", repeat_to("-ec=", n)),
         ("base64 encoded commands", repeat_to("pwsh -e UABXAEQAPQB4ADkAUQA3AA== ", n)),
         ("base64 calls", repeat_to("FromBase64String('UFdEPXg5UTc=')", n)),
+        ("base64 calls in one string", [b"FromBase64String('".to_vec(), repeat_to("FromBase64String", n)].concat()),
         ("base64 fields", repeat_to("tls.key:UFdEPXg5UTc=,", n)),
         ("zeros", vec![0; n]),
         ("utf-16", repeat_to("a\x00", n)),
@@ -262,6 +266,19 @@ fn pathological_inputs_stay_linear() {
             Ok((t1, t2)) => eprintln!("scan   {name:32} {N:>7} B {t1:>10.2?}  {:>7} B {t2:>10.2?}", 2 * N),
             Err(e) => panic!("scan {name}: {N} and {} bytes, more than {RATIO} times: {e}", 2 * N),
         }
+    }
+}
+
+/// The words in front of a here-string are read once each, however many assignments or wrappers they are. The window that is read
+/// is bounded, so the growth with the text above does not show it: compared with plain words of the same length.
+#[test]
+fn assignments_cost_what_words_cost() {
+    let line = |word: &str| repeat_to(&format!("{}<<<x9Q7 ", word.repeat(2000 / word.len())), N);
+    let time = |text: &[u8]| (0..ROUNDS).map(|_| cpu_time(1, &mut scan(text))).min().unwrap();
+    let words = time(&line("bash "));
+    for word in ["a= ", "sudo "] {
+        let took = time(&line(word));
+        assert!(took <= words * 5, "{word:?}: {took:?}, plain words {words:?}");
     }
 }
 
