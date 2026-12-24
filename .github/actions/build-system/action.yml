@@ -1,13 +1,17 @@
-# The steps every system's build job of release.yml shares (job "build <os>"): the toolchains, the Tauri CLI, the build by
-# scripts/release.sh, the signatures and the upload to the release. The jobs differ only in their runner and in what they
-# pass here, so the steps are written once. The caller checks the repository out first (this action lives in it).
+# The steps every system's build job of release.yml shares (job "build <os>"): the toolchains, the Tauri CLI and the build by
+# scripts/release.sh. The jobs differ only in their runner and in what they pass here, so the steps are written once. The
+# caller checks the repository out first (this action lives in it).
+#
+# A build runs the code of its dependencies (build scripts, procedural macros, npm packages), so this job has a token that
+# can only read and never sees the signing key: this action takes neither. It leaves the files as an artifact of the run
+# and their checksums as its output; .github/actions/publish-system, in a job of its own, signs and uploads them.
 #
 # Actions from outside this repository are named by the full id of a commit, with its version in the comment, here and in
 # the workflows. To renew one, read the id of the new version's tag from the official repository
 # (git ls-remote https://github.com/<owner>/<name> 'refs/tags/<version>*'; for an annotated tag the line ending in ^{}),
 # read what changed between the two commits, and replace id and comment together everywhere the action is used.
 name: Build a system
-description: Builds the window and the terminal core of one system with scripts/release.sh and uploads the files
+description: Builds the window and the terminal core of one system with scripts/release.sh and keeps the files as a run artifact
 
 inputs:
   os:
@@ -20,23 +24,17 @@ inputs:
     description: "Components requested for the release, comma separated (app, core, server)"
     required: true
   publish:
-    description: "true: attach the files to the GitHub release; otherwise keep them as run artifacts"
+    description: "true: the files go on to the job that signs and publishes them; otherwise they stay as run artifacts"
     required: true
   components:
     description: "Components this system can build, comma separated"
     required: false
     default: "app,core"
-  gpg-private-key:
-    description: "Armored private signing key of the project (secret PARTNERIT_GPG_PRIVATE_KEY); empty publishes unsigned files"
-    required: false
-    default: ""
-  gpg-passphrase:
-    description: "Passphrase of the signing key (secret PARTNERIT_GPG_PASSPHRASE)"
-    required: false
-    default: ""
-  github-token:
-    description: "Token for gh (the release)"
-    required: true
+
+outputs:
+  sums:
+    description: "The checksums of the built files (sha256sum's format); empty when nothing was built"
+    value: ${{ steps.sums.outputs.sums }}
 
 runs:
   using: composite
@@ -161,73 +159,27 @@ runs:
         echo "built=true" >> "$GITHUB_OUTPUT"
         scripts/release.sh "$VERSION" --only "$only" --os "$OS"
 
+    # release.sh wrote SHA256SUMS over every file it made. As an output of the job the list reaches the next job apart from
+    # the files, so that job can tell whether it got exactly them.
+    - name: Checksums of the built files
+      id: sums
+      if: ${{ steps.build.outputs.built == 'true' }}
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -eu
+        cat "dist/release/$VERSION/SHA256SUMS"
+        { echo 'sums<<PARTNERIT_SUMS'; cat "dist/release/$VERSION/SHA256SUMS"; echo PARTNERIT_SUMS; } >> "$GITHUB_OUTPUT"
+
+    # The files are packages and archives already, so compressing them again would only cost time. A run that publishes needs
+    # them until its last job (and a re-run of one) is done; a development build is downloaded from here.
     - name: Keep the files as run artifacts
-      if: ${{ steps.build.outputs.built == 'true' && inputs.publish != 'true' }}
+      if: ${{ steps.build.outputs.built == 'true' }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: partnerit-${{ inputs.os }}
         path: dist/release/${{ inputs.version }}/*
         if-no-files-found: error
-
-    # The signature changes the rpm file, so it is made before the checksums and the upload. Without the secret the files
-    # go out unsigned (a warning), and the job "repositories" fails with a message that names the secret.
-    - name: Sign the rpm files
-      if: ${{ startsWith(inputs.os, 'linux') && inputs.publish == 'true' }}
-      shell: bash
-      env:
-        VERSION: ${{ inputs.version }}
-        OS: ${{ inputs.os }}
-        PARTNERIT_GPG_PRIVATE_KEY: ${{ inputs.gpg-private-key }}
-        PARTNERIT_GPG_PASSPHRASE: ${{ inputs.gpg-passphrase }}
-      run: |
-        set -eu
-        if [ -z "$PARTNERIT_GPG_PRIVATE_KEY" ]; then
-          echo "::warning::PARTNERIT_GPG_PRIVATE_KEY is not set: the rpm files of $OS are published unsigned and cannot enter the DNF repository"
-          exit 0
-        fi
-        scripts/repos.sh sign-rpms "$PWD/dist/release/$VERSION"
-
-    # The Arch packages of this system (x86_64: release.sh repackaged the .deb files in an archlinux container) get a
-    # detached .sig each. The aarch64 ones are made and signed by the job arch-aarch64.
-    - name: Sign the Arch packages
-      if: ${{ inputs.os == 'linux' && inputs.publish == 'true' }}
-      shell: bash
-      env:
-        VERSION: ${{ inputs.version }}
-        PARTNERIT_GPG_PRIVATE_KEY: ${{ inputs.gpg-private-key }}
-        PARTNERIT_GPG_PASSPHRASE: ${{ inputs.gpg-passphrase }}
-      run: |
-        set -eu
-        if [ -z "$PARTNERIT_GPG_PRIVATE_KEY" ]; then
-          echo "::warning::PARTNERIT_GPG_PRIVATE_KEY is not set: the Arch packages are published unsigned and cannot enter the pacman repository"
-          exit 0
-        fi
-        scripts/arch.sh sign "$PWD/dist/release/$VERSION"
-
-    - name: Attach the files to the release
-      if: ${{ steps.build.outputs.built == 'true' && inputs.publish == 'true' }}
-      shell: bash
-      env:
-        VERSION: ${{ inputs.version }}
-        GH_TOKEN: ${{ inputs.github-token }}
-        OS: ${{ inputs.os }}
-        EVENT: ${{ github.event_name }}
-      run: |
-        set -eu
-        cd "dist/release/$VERSION"
-        # The checksum file of this system, from the final bytes (the signatures are done). The aarch64 Arch packages are
-        # made later by the job arch-aarch64, which adds them to SHA256SUMS-linux-arm64.
-        # release.sh on the runner also writes SHA256SUMS for what it built; SHA256SUMS-<os> is the one the release carries.
-        rm -f SHA256SUMS
-        "$GITHUB_WORKSPACE/scripts/checksums.sh" write . "SHA256SUMS-$OS"
-        # The release is made by scripts/release.sh, or here when it is still missing (a tag pushed by hand); wait for it for up to an hour.
-        if [ "$EVENT" = push ]; then
-          pre=""; case "$VERSION" in *-*) pre="--prerelease" ;; esac
-          gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --verify-tag --title "PartnerIT $VERSION" --generate-notes $pre \
-            || echo "gh release create failed (another job or scripts/release.sh may have made the release first); waiting for it below"
-        fi
-        for _ in $(seq 1 120); do
-          gh release view "$VERSION" >/dev/null 2>&1 && break
-          sleep 30
-        done
-        gh release upload "$VERSION" --clobber -- *
+        compression-level: 0
+        retention-days: ${{ inputs.publish == 'true' && 14 || 90 }}

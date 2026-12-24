@@ -4,9 +4,12 @@
 # compiled into it before it trusts a line of the file (partnerit-app/src-tauri/src/updates/signature.rs); people verify
 # by hand with `gpg --verify SHA256SUMS-linux.asc SHA256SUMS-linux`.
 #
-# Usage: scripts/sign-sums.sh <file>...
+# Usage: scripts/sign-sums.sh [--same-as <dir>] <file>...
 #   Signs every <file> (replacing an older <file>.asc) and checks each new signature with the committed public key.
 #   Run it on the final bytes of a checksum file: a file rewritten later (scripts/checksums.sh merge) is signed again.
+#   --same-as <dir>  first compares every <file> with the one of the same name in <dir>, and signs none when one is missing
+#                    there or differs. The release workflow signs the lists its own jobs made and compares them with what
+#                    the release carries, so a signature never covers a list the run did not make.
 #
 # Environment (the same as scripts/repos.sh and scripts/arch.sh):
 #   PARTNERIT_GPG_PRIVATE_KEY      the armored private signing key (a GitHub Actions secret); required
@@ -20,9 +23,19 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PUBKEY_FILE="${PARTNERIT_GPG_PUBLIC_KEY_FILE:-$ROOT/packaging/partnerit.gpg.asc}"
 
 die() { echo "sign-sums.sh: $*" >&2; exit 1; }
-[ $# -ge 1 ] || { echo "usage: scripts/sign-sums.sh <file>..." >&2; exit 2; }
+[ $# -ge 1 ] || { echo "usage: scripts/sign-sums.sh [--same-as <dir>] <file>..." >&2; exit 2; }
 case "$1" in -h|--help) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;; esac
-for f in "$@"; do [ -f "$f" ] || die "no such file: $f"; done
+same_as=""
+if [ "$1" = --same-as ]; then
+  [ $# -ge 3 ] && [ -d "$2" ] || { echo "usage: scripts/sign-sums.sh [--same-as <dir>] <file>..." >&2; exit 2; }
+  same_as="$2"; shift 2
+fi
+for f in "$@"; do
+  [ -f "$f" ] || die "no such file: $f"
+  [ -s "$f" ] || die "${f##*/} is empty: there is nothing to sign"
+  [ -z "$same_as" ] || [ -f "$same_as/${f##*/}" ] || die "${f##*/} is not in $same_as: nothing is signed"
+  [ -z "$same_as" ] || cmp -s "$f" "$same_as/${f##*/}" || die "${f##*/} in $same_as is not the file that was made here: nothing is signed"
+done
 command -v gpg >/dev/null || die "gpg is missing"
 
 TMP="$(mktemp -d)"

@@ -5,12 +5,15 @@
 #   scripts/checksums.sh write <dir> <name>
 #       Writes <dir>/<name> with one line per file under <dir> (recursively, names relative to <dir>, sorted), leaving out
 #       every file called SHA256SUMS*. Run it when the files have their final bytes (after the rpm and Arch signatures).
+#       The workflow also uses it to hand the files of a build job to the job that signs them: the build job writes the
+#       list, passes it on as its output, and the next job checks what it downloaded against it (verify).
 #   scripts/checksums.sh merge <sums-file> <file>...
 #       For files that reach the release after <sums-file> was uploaded (the aarch64 Arch packages): run in the directory
 #       of the files; adds their lines to <sums-file> (created when missing), replacing a line of the same name.
 #   scripts/checksums.sh verify <dir> <name>...
 #       Checks that the checksum files <name>... in <dir> verify (sha256sum -c) and that every file in <dir> except the
-#       checksum files is named in exactly one of them, once. Used by scripts/e2e-checksums.sh; usable on a downloaded release.
+#       checksum files is named in exactly one of them, once: a changed, a missing and an added file all fail. Tested by
+#       scripts/test-checksums.sh; usable on a downloaded release.
 #
 # Which file covers which asset (the format is the one of sha256sum, so users run sha256sum -c SHA256SUMS-<os>):
 #   SHA256SUMS            the files built on the machine that runs scripts/release.sh --local (none in a release made by the workflow)
@@ -34,7 +37,8 @@ case "$cmd" in
     dir="$1"; name="$2"
     [ -d "$dir" ] || die "no such directory: $dir"
     tmp="$(mktemp "${TMPDIR:-/tmp}/partnerit-sums.XXXXXX")"
-    ( cd "$dir" && find . -type f ! -name 'SHA256SUMS*' | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do sha "$f"; done ) >"$tmp"
+    ( cd "$dir" && find . -type f ! -name 'SHA256SUMS*' | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do sha "$f"; done ) \
+      | sed 's/^\([0-9a-f]\{64\}\) \*/\1  /' >"$tmp" # Git Bash on Windows marks every file as binary ("*"); the list is the same everywhere
     mv -f "$tmp" "$dir/$name"
     ;;
   merge)
@@ -60,7 +64,7 @@ case "$cmd" in
     for n in "$@"; do
       [ -f "$n" ] || die "missing checksum file: $n"
       sha_check "$n" || die "$n does not verify"
-      sed 's/^[0-9a-f]*  //' "$n" >>"$covered"
+      sed 's/^[0-9a-f]* [ *]//' "$n" >>"$covered" # " *": SHA256SUMS-windows of the releases up to v0.2.11
     done
     find . -type f ! -name 'SHA256SUMS*' | sed 's|^\./||' | LC_ALL=C sort >"$all"
     LC_ALL=C sort "$covered" -o "$covered"

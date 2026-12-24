@@ -1,0 +1,115 @@
+# The steps every system's publish job of release.yml shares (job "publish <os>"): takes the files that the job "build <os>" of
+# the same run made, checks that they are exactly those, signs them and attaches them to the release. Nothing of a dependency
+# runs here: only this repository's scripts, the tools of the container images scripts/repos and scripts/arch, and gh. The
+# signing key goes to the two steps that sign, not to the job. The caller checks the repository out first.
+name: Publish a system
+description: Checks, signs and uploads the files that a build job made
+
+inputs:
+  os:
+    description: "System: linux, linux-arm64, windows or macos"
+    required: true
+  version:
+    description: "Release version, vMAJOR.MINOR.PATCH"
+    required: true
+  sums:
+    description: "The checksums of the files, the output of the build job"
+    required: true
+  gpg-private-key:
+    description: "Armored private signing key of the project (secret PARTNERIT_GPG_PRIVATE_KEY); empty publishes unsigned files. Only the Linux systems have files that are signed one by one"
+    required: false
+    default: ""
+  gpg-passphrase:
+    description: "Passphrase of the signing key (secret PARTNERIT_GPG_PASSPHRASE)"
+    required: false
+    default: ""
+  github-token:
+    description: "Token for gh (the release)"
+    required: true
+
+outputs:
+  sums:
+    description: "The checksum file SHA256SUMS-<os> as it was published"
+    value: ${{ steps.publish.outputs.sums }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: partnerit-${{ inputs.os }}
+        path: files
+
+    - name: Check that these are the files the build job made
+      shell: bash
+      env:
+        OS: ${{ inputs.os }}
+        SUMS: ${{ inputs.sums }}
+      run: |
+        set -eu
+        printf '%s\n' "$SUMS" > "files/SHA256SUMS-$OS"
+        scripts/checksums.sh verify files "SHA256SUMS-$OS"
+        # The lists of the files as built are done with (verify leaves files of that name out): SHA256SUMS-<os> is written
+        # again below, from the final bytes.
+        rm -f files/SHA256SUMS*
+
+    # The signature changes the rpm file, so it is made before the checksums and the upload. Without the secret the files
+    # go out unsigned (a warning), and the job "repositories" fails with a message that names the secret.
+    - name: Sign the rpm files
+      if: ${{ startsWith(inputs.os, 'linux') }}
+      shell: bash
+      env:
+        OS: ${{ inputs.os }}
+        PARTNERIT_GPG_PRIVATE_KEY: ${{ inputs.gpg-private-key }}
+        PARTNERIT_GPG_PASSPHRASE: ${{ inputs.gpg-passphrase }}
+      run: |
+        set -eu
+        if [ -z "$PARTNERIT_GPG_PRIVATE_KEY" ]; then
+          echo "::warning::PARTNERIT_GPG_PRIVATE_KEY is not set: the rpm files of $OS are published unsigned and cannot enter the DNF repository"
+          exit 0
+        fi
+        scripts/repos.sh sign-rpms "$PWD/files"
+
+    # The Arch packages of this system (x86_64: release.sh repackaged the .deb files in an archlinux container) get a
+    # detached .sig each. The aarch64 ones are made and signed by the job arch-aarch64.
+    - name: Sign the Arch packages
+      if: ${{ inputs.os == 'linux' }}
+      shell: bash
+      env:
+        PARTNERIT_GPG_PRIVATE_KEY: ${{ inputs.gpg-private-key }}
+        PARTNERIT_GPG_PASSPHRASE: ${{ inputs.gpg-passphrase }}
+      run: |
+        set -eu
+        if [ -z "$PARTNERIT_GPG_PRIVATE_KEY" ]; then
+          echo "::warning::PARTNERIT_GPG_PRIVATE_KEY is not set: the Arch packages are published unsigned and cannot enter the pacman repository"
+          exit 0
+        fi
+        scripts/arch.sh sign "$PWD/files"
+
+    - name: Attach the files to the release
+      id: publish
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        OS: ${{ inputs.os }}
+        EVENT: ${{ github.event_name }}
+      run: |
+        set -eu
+        cd files
+        # The checksum file of this system, from the final bytes (the signatures are done). The aarch64 Arch packages are
+        # made later by the job arch-aarch64, which adds them to SHA256SUMS-linux-arm64. The job "sign checksums" signs the
+        # list it gets from this output, not the one it finds on the release.
+        "$GITHUB_WORKSPACE/scripts/checksums.sh" write . "SHA256SUMS-$OS"
+        { echo 'sums<<PARTNERIT_SUMS'; cat "SHA256SUMS-$OS"; echo PARTNERIT_SUMS; } >> "$GITHUB_OUTPUT"
+        # The release is made by scripts/release.sh, or here when it is still missing (a tag pushed by hand); wait for it for up to an hour.
+        if [ "$EVENT" = push ]; then
+          pre=""; case "$VERSION" in *-*) pre="--prerelease" ;; esac
+          gh release view "$VERSION" >/dev/null 2>&1 || gh release create "$VERSION" --verify-tag --title "PartnerIT $VERSION" --generate-notes $pre \
+            || echo "gh release create failed (another job or scripts/release.sh may have made the release first); waiting for it below"
+        fi
+        for _ in $(seq 1 120); do
+          gh release view "$VERSION" >/dev/null 2>&1 && break
+          sleep 30
+        done
+        gh release upload "$VERSION" --clobber -- *

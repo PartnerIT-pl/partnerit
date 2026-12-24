@@ -63,4 +63,25 @@ expect_fail "a file that changed after its checksum is refused" "$SUMS" verify "
 fake "stray-asset.txt" "$rel"
 expect_fail "an uncovered asset is refused" "$SUMS" verify "$rel" SHA256SUMS SHA256SUMS-linux-arm64 SHA256SUMS-macos
 
+echo "== files handed from a build job to the job that signs them: the list travels apart from the files"
+h="$W/handed"
+hand() { rm -rf "$h"; cp -r "$mac" "$h"; cp "$h/SHA256SUMS-macos" "$W/list"; rm "$h"/SHA256SUMS*; "$@"; cp "$W/list" "$h/SHA256SUMS-macos"; }
+hand true
+check "the files of the build are accepted" "$SUMS" verify "$h" SHA256SUMS-macos
+hand sh -c "echo x >>'$h/partnerit-core-0.2.0.tar.gz'"
+expect_fail "a changed file is refused" "$SUMS" verify "$h" SHA256SUMS-macos
+hand rm "$h/partnerit-core-0.2.0.tar.gz"
+expect_fail "a missing file is refused" "$SUMS" verify "$h" SHA256SUMS-macos
+hand sh -c "echo x >'$h/added.dmg'"
+expect_fail "an added file is refused" "$SUMS" verify "$h" SHA256SUMS-macos
+hand sh -c ": >'$W/list'"
+expect_fail "an empty list is refused" "$SUMS" verify "$h" SHA256SUMS-macos
+
+echo "== a list made on Windows (Git Bash marks every file as binary)"
+mkdir "$W/bin"; printf '#!/bin/sh\ncase "$1" in -c) exec %s "$@" ;; esac\n%s "$@" | sed "s/  / */"\n' "$(command -v sha256sum)" "$(command -v sha256sum)" >"$W/bin/sha256sum"; chmod +x "$W/bin/sha256sum"
+hand true
+check "is written like everywhere else" env PATH="$W/bin:$PATH" sh -c "'$SUMS' write '$h' SHA256SUMS-windows && ! grep -F ' *' '$h/SHA256SUMS-windows' && grep -q '^[0-9a-f]*  partnerit' '$h/SHA256SUMS-windows'"
+rm "$h/SHA256SUMS-macos"; sed -i 's/  / */' "$h/SHA256SUMS-windows"
+check "a list with the mark (releases up to v0.2.11) verifies" "$SUMS" verify "$h" SHA256SUMS-windows
+
 [ "$fail" = 0 ] && echo "ALL PASS" || { echo "FAILED"; exit 1; }

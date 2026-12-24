@@ -12,9 +12,17 @@
 #     release-only and release-repos that the script writes; a tag pushed by hand without them builds every system and the
 #     image. The files go to the release, which the run creates when it is missing.
 #
-# Package repositories (DNF on GitHub Pages, APT as the release "apt"; repos.yml): the rpm files of the Linux jobs are signed
-# with the project key (secret PARTNERIT_GPG_PRIVATE_KEY, PARTNERIT_GPG_PASSPHRASE) before they are uploaded, and the job
-# "repositories" adds the version to both indexes once every build job is done, in the same run, so it does not depend on the
+# Who may do what: a build runs the code of the dependencies, so the jobs "build <os>" and "image <platform>" have a token that
+# can only read, keep no credentials in the checkout and never get the signing key. They leave their files as artifacts of
+# the run and the files' checksums as job outputs. The jobs "publish <os>", arch-aarch64, "image publish", "sign checksums"
+# and "repositories" take the files from there, compare them with the checksums, sign and upload; they run nothing of a
+# dependency, and the key goes only to the steps that sign. What a job signs is what a job of this run made: a file that
+# was changed on the release in the meantime is not signed, and the run fails.
+#
+# Package repositories (DNF on GitHub Pages, APT as the release "apt"; repos.yml): the rpm files are signed in the jobs
+# "publish linux" and "publish linux-arm64" with the project key (secret PARTNERIT_GPG_PRIVATE_KEY, PARTNERIT_GPG_PASSPHRASE)
+# before they are uploaded, and the job "repositories" adds the version to both indexes once the checksum files are signed
+# (the APT index takes only .deb files that a signed checksum file names), in the same run, so it does not depend on the
 # maintainer's workstation staying on. A tag run does so when its annotation says release-repos: true (scripts/release.sh --publish), a dispatched one with the input repos=true;
 # with --local the script passes repos=false and starts repos.yml after the files of its own machine are uploaded too.
 #
@@ -22,17 +30,18 @@
 # both free for public repositories; the old Ubuntu keeps the glibc requirement of the packages and of the AppImage low
 # (22.04 has glibc 2.35, Debian 12 and Raspberry Pi OS Bookworm 2.36: a binary built on 24.04 would need 2.39).
 #
-# Server image: the jobs "image linux/amd64" and "image linux/arm64" build it natively (no emulation) and push it by digest
-# with the workflow's GITHUB_TOKEN (packages: write); "image publish" joins the digests into one multi-platform manifest
+# Server image: the jobs "image linux/amd64" and "image linux/arm64" build it natively (no emulation) and keep it as an artifact
+# (an OCI archive); "image publish" pushes both by digest with the workflow's GITHUB_TOKEN (packages: write) and joins the
+# digests into one multi-platform manifest
 # ghcr.io/partnerit-pl/partnerit-server:<version> (and :latest for a version without a pre-release part) and attaches the compose
 # file with the tag pinned to the release. With publish=false the image is built but not pushed and the compose file is
 # kept as a run artifact.
 #
 # Arch Linux packages: release.sh repackages the .deb files into .pkg.tar.zst in an archlinux container (x86_64, in the job
-# "build linux", signed there like the rpm files); the job "arch-aarch64" does the same for the arm64 .deb files, because the archlinux image has no arm64 build.
+# "build linux", signed in "publish linux" like the rpm files); the job "arch-aarch64" does the same for the arm64 .deb files, because the archlinux image has no arm64 build.
 # The pacman repositories are added by repos.yml (the release assets arch-x86_64 and arch-aarch64).
 #
-# Checksum files: each system's job writes SHA256SUMS-<os> (scripts/checksums.sh), arch-aarch64 adds its packages to
+# Checksum files: each system's publish job writes SHA256SUMS-<os> (scripts/checksums.sh), arch-aarch64 adds its packages to
 # SHA256SUMS-linux-arm64 and "image publish" writes SHA256SUMS-server; the job "sign checksums" then signs every one with the
 # project key (SHA256SUMS-<x>.asc, scripts/sign-sums.sh), which the window checks before it trusts an update's download.
 #
@@ -83,8 +92,9 @@ on:
         default: false
         type: boolean
 
+# The jobs that publish ask for more.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ inputs.version || github.ref_name }}-${{ github.event_name }}
@@ -155,25 +165,52 @@ jobs:
             echo "image=$image"; echo "systems=$systems"
           } >> "$GITHUB_OUTPUT"
 
-  # One job per system (named "build <os>", which scripts/release.sh reads), so that a job can wait for the one system it
-  # needs: arch-aarch64 only for linux-arm64, "repositories" only for the Linux systems. The steps are in the composite
-  # action .github/actions/build-system. A system not in the run's list (the plan's "oses") is skipped.
+  # Two jobs per system, "build <os>" and "publish <os>" (scripts/release.sh reads these names), so that a job can wait for the
+  # one system it needs: arch-aarch64 only for linux-arm64. The steps are in the composite actions
+  # .github/actions/build-system and .github/actions/publish-system. A system not in the run's list (the plan's "oses") is
+  # skipped, and so is its publish job; with publish=false the files stay as run artifacts.
   build-linux:
     name: build linux
     needs: plan
     if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.systems == 'true' && contains(format(',{0},', needs.plan.outputs.oses), ',linux,') }}
     runs-on: ubuntu-22.04
+    outputs:
+      sums: ${{ steps.build.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
 
-      - uses: ./.github/actions/build-system
+      - id: build
+        uses: ./.github/actions/build-system
         with:
           os: linux
           version: ${{ needs.plan.outputs.version }}
           only: ${{ needs.plan.outputs.only }}
           publish: ${{ needs.plan.outputs.publish }}
+
+  publish-linux:
+    name: publish linux
+    needs: [plan, build-linux]
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && needs.build-linux.result == 'success' && needs.build-linux.outputs.sums != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      sums: ${{ steps.publish.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - id: publish
+        uses: ./.github/actions/publish-system
+        with:
+          os: linux
+          version: ${{ needs.plan.outputs.version }}
+          sums: ${{ needs.build-linux.outputs.sums }}
           gpg-private-key: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
           gpg-passphrase: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
           github-token: ${{ github.token }}
@@ -183,17 +220,43 @@ jobs:
     needs: plan
     if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.systems == 'true' && contains(format(',{0},', needs.plan.outputs.oses), ',linux-arm64,') }}
     runs-on: ubuntu-22.04-arm
+    outputs:
+      sums: ${{ steps.build.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
 
-      - uses: ./.github/actions/build-system
+      - id: build
+        uses: ./.github/actions/build-system
         with:
           os: linux-arm64
           version: ${{ needs.plan.outputs.version }}
           only: ${{ needs.plan.outputs.only }}
           publish: ${{ needs.plan.outputs.publish }}
+
+  publish-linux-arm64:
+    name: publish linux-arm64
+    needs: [plan, build-linux-arm64]
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && needs.build-linux-arm64.result == 'success' && needs.build-linux-arm64.outputs.sums != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      sums: ${{ steps.publish.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - id: publish
+        uses: ./.github/actions/publish-system
+        with:
+          os: linux-arm64
+          version: ${{ needs.plan.outputs.version }}
+          sums: ${{ needs.build-linux-arm64.outputs.sums }}
           gpg-private-key: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
           gpg-passphrase: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
           github-token: ${{ github.token }}
@@ -203,19 +266,43 @@ jobs:
     needs: plan
     if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.systems == 'true' && contains(format(',{0},', needs.plan.outputs.oses), ',windows,') }}
     runs-on: windows-latest
+    outputs:
+      sums: ${{ steps.build.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
 
-      - uses: ./.github/actions/build-system
+      - id: build
+        uses: ./.github/actions/build-system
         with:
           os: windows
           version: ${{ needs.plan.outputs.version }}
           only: ${{ needs.plan.outputs.only }}
           publish: ${{ needs.plan.outputs.publish }}
-          gpg-private-key: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
-          gpg-passphrase: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
+
+  publish-windows:
+    name: publish windows
+    needs: [plan, build-windows]
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && needs.build-windows.result == 'success' && needs.build-windows.outputs.sums != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      sums: ${{ steps.publish.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - id: publish
+        uses: ./.github/actions/publish-system
+        with:
+          os: windows
+          version: ${{ needs.plan.outputs.version }}
+          sums: ${{ needs.build-windows.outputs.sums }}
           github-token: ${{ github.token }}
 
   build-macos:
@@ -223,43 +310,78 @@ jobs:
     needs: plan
     if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.systems == 'true' && contains(format(',{0},', needs.plan.outputs.oses), ',macos,') }}
     runs-on: macos-latest
+    outputs:
+      sums: ${{ steps.build.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
 
-      - uses: ./.github/actions/build-system
+      - id: build
+        uses: ./.github/actions/build-system
         with:
           os: macos
           version: ${{ needs.plan.outputs.version }}
           only: ${{ needs.plan.outputs.only }}
           publish: ${{ needs.plan.outputs.publish }}
-          gpg-private-key: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
-          gpg-passphrase: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
-          github-token: ${{ github.token }}
 
-  # The official archlinux image exists for x86_64 only, so the aarch64 Arch packages (for Arch Linux ARM) are repackaged
-  # here, on an x86_64 runner, from the arm64 .deb files the job "build linux-arm64" uploaded (scripts/arch.sh builds them
-  # with CARCH=aarch64: nothing is executed for the target). Skipped when that system was not built or nothing is published.
-  arch-aarch64:
-    needs: [plan, build-linux-arm64]
-    if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && needs.plan.outputs.systems == 'true' && needs.build-linux-arm64.result == 'success' }}
+  publish-macos:
+    name: publish macos
+    needs: [plan, build-macos]
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && needs.build-macos.result == 'success' && needs.build-macos.outputs.sums != '' }}
     runs-on: ubuntu-24.04
-    env:
-      VERSION: ${{ needs.plan.outputs.version }}
-      GH_TOKEN: ${{ github.token }}
-      PARTNERIT_GPG_PRIVATE_KEY: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
-      PARTNERIT_GPG_PASSPHRASE: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
+    permissions:
+      contents: write
+    outputs:
+      sums: ${{ steps.publish.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
 
-      - name: Fetch the arm64 packages of the release
+      - id: publish
+        uses: ./.github/actions/publish-system
+        with:
+          os: macos
+          version: ${{ needs.plan.outputs.version }}
+          sums: ${{ needs.build-macos.outputs.sums }}
+          github-token: ${{ github.token }}
+
+  # The official archlinux image exists for x86_64 only, so the aarch64 Arch packages (for Arch Linux ARM) are repackaged
+  # here, on an x86_64 runner, from the arm64 .deb files the job "build linux-arm64" made (scripts/arch.sh builds them
+  # with CARCH=aarch64: nothing is executed for the target). Skipped when that system was not built or nothing is published.
+  arch-aarch64:
+    needs: [plan, build-linux-arm64, publish-linux-arm64]
+    if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && needs.plan.outputs.systems == 'true' && needs.publish-linux-arm64.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      sums: ${{ steps.publish.outputs.sums }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: partnerit-linux-arm64
+          path: built
+
+      - name: Take the arm64 packages the build job made
+        env:
+          SUMS: ${{ needs.build-linux-arm64.outputs.sums }}
         run: |
           set -eu
+          printf '%s\n' "$SUMS" > built/SHA256SUMS-linux-arm64
+          scripts/checksums.sh verify built SHA256SUMS-linux-arm64
           mkdir assets
-          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir assets --pattern '*_arm64.deb'
+          cp built/*_arm64.deb assets/
           ls -l assets
 
       - name: Build the aarch64 Arch packages
@@ -269,34 +391,53 @@ jobs:
       - name: Check that the packages carry THIRD_PARTY_NOTICES
         run: scripts/check-notices.sh assets/*.pkg.tar.zst
 
-      # Every asset of a release is named in exactly one checksum file (scripts/checksums.sh). These files exist only now, after
-      # the job "build linux-arm64" uploaded SHA256SUMS-linux-arm64, so their lines are added to it here, once the signatures
-      # are made (the .sig files are checksummed too). The job "build" has finished, so nothing else touches that file.
-      - name: Sign, upload and add to SHA256SUMS-linux-arm64
+      - name: Sign the Arch packages
+        id: sign
+        env:
+          PARTNERIT_GPG_PRIVATE_KEY: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
+          PARTNERIT_GPG_PASSPHRASE: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
         run: |
           set -eu
           if [ -z "$PARTNERIT_GPG_PRIVATE_KEY" ]; then
             echo "::warning::PARTNERIT_GPG_PRIVATE_KEY is not set: the aarch64 Arch packages are not uploaded (they cannot enter the pacman repository unsigned)"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           scripts/arch.sh sign "$PWD/assets"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      # Every asset of a release is named in exactly one checksum file (scripts/checksums.sh). These files exist only now, after
+      # the job "publish linux-arm64" uploaded SHA256SUMS-linux-arm64, so their lines are added to it here, once the signatures
+      # are made (the .sig files are checksummed too). The list it starts from is that job's output, not the copy on the release.
+      # That job has finished, so nothing else touches the file.
+      - name: Upload and add to SHA256SUMS-linux-arm64
+        id: publish
+        if: ${{ steps.sign.outputs.signed == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUMS: ${{ needs.publish-linux-arm64.outputs.sums }}
+        run: |
+          set -eu
+          mkdir sums
+          printf '%s\n' "$SUMS" > sums/SHA256SUMS-linux-arm64
           cd assets
-          gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber -- *.pkg.tar.zst *.pkg.tar.zst.sig
-          mkdir ../sums
-          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir ../sums --pattern SHA256SUMS-linux-arm64 || echo "No SHA256SUMS-linux-arm64 on the release yet: a new one is made."
           "$GITHUB_WORKSPACE/scripts/checksums.sh" merge ../sums/SHA256SUMS-linux-arm64 *.pkg.tar.zst *.pkg.tar.zst.sig
+          { echo 'sums<<PARTNERIT_SUMS'; cat ../sums/SHA256SUMS-linux-arm64; echo PARTNERIT_SUMS; } >> "$GITHUB_OUTPUT"
+          gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber -- *.pkg.tar.zst *.pkg.tar.zst.sig
           gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber -- ../sums/SHA256SUMS-linux-arm64
 
   # The server's container image, one job per platform on a native runner (the Nuxt build under emulation would take much
-  # longer). A platform is pushed by digest only; "image publish" gives the digests their tags.
+  # longer). The build runs npm packages, so it cannot push: the image leaves the job as an OCI archive, with its digest as
+  # the job's output, and "image publish" pushes it.
   image-build:
     name: image ${{ matrix.platform }}
     needs: plan
     if: needs.plan.outputs.skip != 'true' && needs.plan.outputs.image == 'true'
     runs-on: ${{ matrix.runner }}
-    permissions:
-      contents: read
-      packages: write
+    outputs:
+      # One output per platform: each job of the matrix sets its own.
+      digest-amd64: ${{ steps.keep.outputs.digest-amd64 }}
+      digest-arm64: ${{ steps.keep.outputs.digest-arm64 }}
     strategy:
       fail-fast: false
       matrix:
@@ -304,71 +445,51 @@ jobs:
           - { platform: linux/amd64, slug: amd64, runner: ubuntu-24.04 }
           - { platform: linux/arm64, slug: arm64, runner: ubuntu-24.04-arm }
     env:
-      IMAGE: ghcr.io/partnerit-pl/partnerit-server
+      LOCAL_IMAGE: partnerit-server:built
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Log in to ghcr.io
-        if: ${{ needs.plan.outputs.publish == 'true' }}
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
+      # Two copies of one build: the archive that is published, and the image in this runner's Docker for the check below.
       # No attestations (provenance: false): the digests are joined into a manifest list afterwards, which wants plain images.
-      - name: Build and push by digest
-        id: push
-        if: ${{ needs.plan.outputs.publish == 'true' }}
+      - name: Build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: partnerit-server
           platforms: ${{ matrix.platform }}
           build-args: VERSION=${{ needs.plan.outputs.version }}
           provenance: false
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          outputs: |
+            type=oci,dest=${{ runner.temp }}/image-${{ matrix.slug }}.tar
+            type=docker,name=${{ env.LOCAL_IMAGE }}
 
-      - name: Build only (publish is off, nothing is pushed)
-        if: ${{ needs.plan.outputs.publish != 'true' }}
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: partnerit-server
-          platforms: ${{ matrix.platform }}
-          build-args: VERSION=${{ needs.plan.outputs.version }}
-          provenance: false
-          push: false
-
-      # The image was pushed by digest only; "image publish" gives the digests their tags, and it needs this job to succeed, so
-      # an image without the notices is never tagged (job-zcgr).
-      - name: Check that the pushed image carries THIRD_PARTY_NOTICES
-        if: ${{ needs.plan.outputs.publish == 'true' }}
-        env:
-          DIGEST: ${{ steps.push.outputs.digest }}
-        run: |
-          set -eu
-          docker pull "$IMAGE@$DIGEST"
-          scripts/check-notices.sh --image "$IMAGE@$DIGEST"
+      # "image publish" needs this job to succeed, so an image without the notices is never pushed (job-zcgr).
+      - name: Check that the image carries THIRD_PARTY_NOTICES
+        run: scripts/check-notices.sh --image "$LOCAL_IMAGE"
 
       - name: Keep the digest
-        if: ${{ needs.plan.outputs.publish == 'true' }}
+        id: keep
         env:
-          DIGEST: ${{ steps.push.outputs.digest }}
+          SLUG: ${{ matrix.slug }}
         run: |
           set -eu
-          mkdir -p "$RUNNER_TEMP/digests"
-          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+          digest="$(scripts/oci-image.sh digest "$RUNNER_TEMP/image-$SLUG.tar")"
+          echo "$SLUG: $digest"
+          echo "digest-$SLUG=$digest" >> "$GITHUB_OUTPUT"
 
-      - name: Upload the digest
+      - name: Upload the image archive
         if: ${{ needs.plan.outputs.publish == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: digests-${{ matrix.slug }}
-          path: ${{ runner.temp }}/digests/*
+          name: image-${{ matrix.slug }}
+          path: ${{ runner.temp }}/image-${{ matrix.slug }}.tar
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
 
   image-publish:
     name: image publish
@@ -378,6 +499,8 @@ jobs:
     permissions:
       contents: write
       packages: write
+    outputs:
+      sums: ${{ steps.compose.outputs.sums }}
     env:
       IMAGE: ghcr.io/partnerit-pl/partnerit-server
       VERSION: ${{ needs.plan.outputs.version }}
@@ -389,13 +512,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
 
-      - name: Download the digests
+      - name: Download the image archives
         if: ${{ needs.plan.outputs.publish == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: ${{ runner.temp }}/digests
-          pattern: digests-*
+          path: ${{ runner.temp }}/images
+          pattern: image-*
           merge-multiple: true
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -413,18 +537,22 @@ jobs:
       - name: Create the multi-platform manifest
         if: ${{ needs.plan.outputs.publish == 'true' }}
         shell: bash
+        env:
+          DIGEST_AMD64: ${{ needs.image-build.outputs.digest-amd64 }}
+          DIGEST_ARM64: ${{ needs.image-build.outputs.digest-arm64 }}
         run: |
           set -eu
           tags=(-t "$IMAGE:$VERSION")
           case "$VERSION" in *-*) ;; *) tags+=(-t "$IMAGE:latest") ;; esac
-          refs=()
-          for d in "$RUNNER_TEMP"/digests/*; do refs+=("$IMAGE@sha256:$(basename "$d")"); done
-          [ "${#refs[@]}" -ge 2 ] || { echo "::error::expected a digest of each platform, found ${#refs[@]}"; exit 1; }
-          docker buildx imagetools create "${tags[@]}" "${refs[@]}"
+          # Each archive is pushed by the digest the build job gave, and only when it has that digest.
+          scripts/oci-image.sh push "$RUNNER_TEMP/images/image-amd64.tar" "$IMAGE@$DIGEST_AMD64"
+          scripts/oci-image.sh push "$RUNNER_TEMP/images/image-arm64.tar" "$IMAGE@$DIGEST_ARM64"
+          docker buildx imagetools create "${tags[@]}" "$IMAGE@$DIGEST_AMD64" "$IMAGE@$DIGEST_ARM64"
           docker buildx imagetools inspect "$IMAGE:$VERSION"
 
       # The compose file carries the whole configuration; only the default of the image tag changes.
       - name: Compose file with the image tag pinned
+        id: compose
         shell: bash
         run: |
           set -eu
@@ -433,6 +561,7 @@ jobs:
           sed "s|\${PARTNERIT_VERSION:-latest}|\${PARTNERIT_VERSION:-$VERSION}|" partnerit-server/docker-compose.release.yml > "$out"
           grep -qF "PARTNERIT_VERSION:-$VERSION}" "$out" || { echo "::error::the image tag was not pinned in the compose file"; exit 1; }
           scripts/checksums.sh write "$RUNNER_TEMP/compose" SHA256SUMS-server
+          { echo 'sums<<PARTNERIT_SUMS'; cat "$RUNNER_TEMP/compose/SHA256SUMS-server"; echo PARTNERIT_SUMS; } >> "$GITHUB_OUTPUT"
 
       - name: Keep the compose file as a run artifact
         if: ${{ needs.plan.outputs.publish != 'true' }}
@@ -461,14 +590,16 @@ jobs:
 
   # Every checksum file of the release gets a detached signature with the project key, SHA256SUMS-<x>.asc (job-s3lf): the
   # window verifies SHA256SUMS-<system> with the public key compiled into it before it trusts a line (src/updates/signature.rs).
-  # Signed here, once, after every job that writes or rewrites a checksum file has finished (the build jobs write
+  # What is signed are the lists this run's jobs made, taken from their outputs; the copies on the release must be the same,
+  # otherwise nothing is signed. A checksum file on the release that this run did not make keeps the signature it has.
+  # Signed here, once, after every job that writes or rewrites a checksum file has finished (the publish jobs write
   # SHA256SUMS-<os>, arch-aarch64 rewrites SHA256SUMS-linux-arm64, image publish writes SHA256SUMS-server), so no file
   # changes after its signature; a re-run of one of those jobs re-runs this one too (it depends on them). Runs whatever
   # they concluded (!cancelled()): what a failed system left out has no checksum file to sign. On an ubuntu runner, so
   # only gpg is needed (scripts/sign-sums.sh). The job's name starts with "sign ", which scripts/release.sh reports.
   sign-checksums:
     name: sign checksums
-    needs: [plan, build-linux, build-linux-arm64, build-windows, build-macos, arch-aarch64, image-publish]
+    needs: [plan, publish-linux, publish-linux-arm64, publish-windows, publish-macos, arch-aarch64, image-publish]
     if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -476,36 +607,59 @@ jobs:
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       GH_TOKEN: ${{ github.token }}
-      PARTNERIT_GPG_PRIVATE_KEY: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
-      PARTNERIT_GPG_PASSPHRASE: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
 
       # The file SHA256SUMS (no suffix) is written and signed by scripts/release.sh --local on the release machine, not here.
-      - name: Sign and upload the signatures
+      - name: Collect the checksum files this run made
+        id: collect
+        env:
+          LINUX: ${{ needs.publish-linux.outputs.sums }}
+          # With the aarch64 Arch packages when they were made, otherwise as the build left it.
+          LINUX_ARM64: ${{ needs.arch-aarch64.outputs.sums || needs.publish-linux-arm64.outputs.sums }}
+          WINDOWS: ${{ needs.publish-windows.outputs.sums }}
+          MACOS: ${{ needs.publish-macos.outputs.sums }}
+          SERVER: ${{ needs.image-publish.outputs.sums }}
+        run: |
+          set -eu
+          mkdir sums release
+          keep() { [ -z "$2" ] || printf '%s\n' "$2" > "sums/SHA256SUMS-$1"; }
+          keep linux "$LINUX"; keep linux-arm64 "$LINUX_ARM64"; keep windows "$WINDOWS"; keep macos "$MACOS"; keep server "$SERVER"
+          if [ -z "$(ls sums)" ]; then
+            echo "::warning::this run made no checksum file for the release $VERSION: nothing to sign"
+            echo "any=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir release --pattern 'SHA256SUMS-*'
+          echo "any=true" >> "$GITHUB_OUTPUT"
+
+      - name: Sign
+        if: ${{ steps.collect.outputs.any == 'true' }}
+        env:
+          PARTNERIT_GPG_PRIVATE_KEY: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
+          PARTNERIT_GPG_PASSPHRASE: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
         run: |
           set -eu
           if [ -z "$PARTNERIT_GPG_PRIVATE_KEY" ]; then
             echo "::error::PARTNERIT_GPG_PRIVATE_KEY is not set: the checksum files are not signed, and the window refuses to update to this release (update_signature_missing)"
             exit 1
           fi
-          mkdir sums
-          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir sums --pattern 'SHA256SUMS-*' || true
-          rm -f sums/*.asc
-          files=(sums/SHA256SUMS-*)
-          [ -e "${files[0]}" ] || { echo "::warning::no checksum file on the release $VERSION: nothing to sign"; exit 0; }
-          scripts/sign-sums.sh "${files[@]}"
-          gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber -- sums/*.asc
+          scripts/sign-sums.sh --same-as release sums/SHA256SUMS-*
 
-  # The DNF and APT indexes need the rpm and deb files and the Arch packages, so this waits for the two Linux build jobs and
-  # arch-aarch64, not for Windows and macOS (!cancelled(): one system's failure must not leave the Linux packages out of
-  # them, but a cancelled run publishes nothing). A pre-release does not
+      - name: Upload the signatures
+        if: ${{ steps.collect.outputs.any == 'true' }}
+        run: gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber -- sums/*.asc
+
+  # The DNF and APT indexes need the rpm and deb files, the signed checksum files that vouch for the deb files, and the Arch
+  # packages, so this waits for "sign checksums", the last job that touches the release (!cancelled(): one system's failure
+  # must not leave the Linux packages out of them, but a cancelled run publishes nothing). A pre-release does not
   # enter the repositories (scripts/repos.sh would only report it), so the job is not started for one. A run with repositories off (scripts/release.sh --local, which starts repos.yml itself after its
   # own machine's files are uploaded as well) does not do this.
   repositories:
-    needs: [plan, build-linux, build-linux-arm64, arch-aarch64]
+    needs: [plan, publish-linux, publish-linux-arm64, arch-aarch64, sign-checksums]
     if: ${{ !cancelled() && needs.plan.outputs.systems == 'true' && needs.plan.outputs.skip != 'true' && needs.plan.outputs.publish == 'true' && needs.plan.outputs.repos == 'true' && !contains(needs.plan.outputs.version, '-') }}
     permissions:
       contents: write

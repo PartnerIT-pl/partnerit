@@ -1527,7 +1527,12 @@ files, `tauri.conf.json`, the `package.json` files and the lock files, offline) 
 says which systems and components to build); the script creates the GitHub release and waits for that run, which builds the
 window and the core for Linux x86_64 and arm64, Windows and the Arch packages, pushes the server's image, signs the
 `.rpm` and Arch packages with the project key, signs every checksum file (`SHA256SUMS-<system>.asc`, `scripts/sign-sums.sh`; without the key the script reports "checksum signature" as a known blocker), and adds the version to the APT, DNF and pacman repositories in the same
-run. Every binary carries the release version (`--version`; the window and the core of one release share the number,
+run.
+
+The jobs that build run the code of the dependencies, so they have a read-only token and never see the signing key; separate
+jobs check the built files against the checksums of the build, sign them and upload them.
+
+Every binary carries the release version (`--version`; the window and the core of one release share the number,
 but a link only needs compatible protocols, see "Window and core versions"). The notes of a release made by the script
 name its link protocol (`Link protocol: <n> (oldest accepted: <m>)`); the window reads that line before it updates
 itself, to list the linked cores that would stop linking.
