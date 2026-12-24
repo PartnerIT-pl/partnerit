@@ -1167,8 +1167,10 @@ mod tests {
         let at = |part: &str| r.iter().position(|c| c.contains(part)).unwrap_or_else(|| panic!("{part}: {r:?}"));
         assert!(!r.concat().contains("partnerit-release.deb"), "never the bare file: {r:?}");
         assert!(r[at("printf 'deb ")].contains("[signed-by=%s] %s apt/") && r[at("printf 'deb ")].contains("\"$PWD/partnerit.gpg.asc\" 'https://github.com/PartnerIT-pl/partnerit/releases/download/'"), "{r:?}");
-        for c in r.iter().filter(|c| c.contains("$PWD/lists")) {
-            assert!(["Dir::Etc::SourceParts=/dev/null", "$PWD/partnerit.list", "-o APT::Default-Release= ", "Dir::Etc::Preferences=/dev/null", "Dir::Etc::PreferencesParts=/dev/null"].iter().all(|o| c.contains(o)), "{c}");
+        let own: Vec<_> = r.iter().filter(|c| c.contains("$pit_apt/lists")).collect();
+        assert!(own.len() == 2 && own[0].ends_with(" update") && own[1].ends_with(" download partnerit-release"), "{r:?}");
+        for c in own {
+            assert!(["Dir::Etc::SourceParts=/dev/null", "Dir::Etc::SourceList=\"$pit_apt/partnerit.list\"", "-o APT::Default-Release= ", "Dir::Etc::Preferences=/dev/null", "Dir::Etc::PreferencesParts=/dev/null"].iter().all(|o| c.contains(o)), "{c}");
         }
         // The package's name is a pattern: the folder holds only what apt downloaded.
         assert!(at("pit_apt=$PWD") < at("mkdir release && cd release || exit 1") && at("mkdir release && cd release || exit 1") < at(" download partnerit-release"), "{r:?}");
