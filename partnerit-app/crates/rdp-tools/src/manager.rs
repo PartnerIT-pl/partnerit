@@ -38,7 +38,9 @@ use partnerit_approvals::operator::{self, refusal_text, NO_OPERATOR_WINDOW};
 use partnerit_approvals::Approvals;
 use partnerit_audit::{Event, Writer};
 use partnerit_desktop_tools::gate::{Gate, GateCall, SecretCall};
+use partnerit_desktop_tools::guard::POWERSHELL;
 use partnerit_desktop_tools::lease::{LeaseBook, Ticket};
+use partnerit_desktop_tools::line::{Intent, Judged};
 use partnerit_desktop_tools::shield::{cut_redacted, Shield, SinkSlot};
 use partnerit_desktop_tools::{shown, valid_session_name, Transport};
 use partnerit_gate::exec::BoxFuture;
@@ -453,6 +455,7 @@ impl RdpManager {
     pub fn takeover(&self, name: &str, who: &ConversationId, consent: Consent) -> Result<Option<ConversationId>, LeaseError> {
         let Some(s) = self.by_name(name) else { return Ok(None) };
         let acq = self.book.leases().takeover(&s.id(), who, consent, 0)?;
+        s.rdp.end_turn();
         s.ctx.set_actor(who);
         if acq.forced || acq.previous_holder.is_some() {
             event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.clone() });
@@ -539,6 +542,13 @@ impl RdpManager {
             .pending(format!("NOT DONE — the user has control of session '{}'.", s.name()), None));
         }
         Ok(())
+    }
+
+    /// What a call checked before it waited (for the lock, for a job), once more: the desktop may have gone to another
+    /// conversation or to the person meanwhile. Before anything is sent and before anything read is returned.
+    fn still(&self, s: &RdpSession, who: &ConversationId) -> Result<(), Fail> {
+        self.book.leases().check(&s.id(), who).map_err(|e| self.busy(s, who, e))?;
+        self.connected(s)
     }
 
     /// One action at a time per session (the original's `flock` with `LOCK_WAIT`).
@@ -715,10 +725,10 @@ impl RdpManager {
         let worker_state = if matches!(drive, DriveStatus::Accepted) && self.settings.worker != WorkerStart::Disabled {
             // The worker right after login (the desktop needs a moment before Win+R works).
             tokio::time::sleep(self.settings.worker_settle).await;
-            let mut st = self.start_worker(&s, self.settings.worker_wait).await;
+            let mut st = self.start_worker(&s, who, self.settings.worker_wait).await;
             if !st.running() && !s.ended() {
                 tokio::time::sleep(self.settings.worker_settle).await;
-                st = self.start_worker(&s, self.settings.worker_wait).await;
+                st = self.start_worker(&s, who, self.settings.worker_wait).await;
             }
             if !st.running() {
                 notes.push("The PowerShell worker did not start. When the desktop is ready: tmux_rdp_worker with action start (take a screenshot first).".into());
@@ -963,7 +973,7 @@ impl RdpManager {
 
     /// `worker_start`: the script on the share, a new generation, the start steps under the action lock, then up to
     /// `wait` for the first heartbeat.
-    async fn start_worker(&self, s: &RdpSession, wait: Duration) -> WorkerState {
+    async fn start_worker(&self, s: &RdpSession, who: &ConversationId, wait: Duration) -> WorkerState {
         let Some((script_name, script)) = self.settings.worker.script() else { return WorkerState::NotStarted };
         let gen = match s.share.prepare_start(script_name, script) {
             Ok(g) => g,
@@ -975,20 +985,21 @@ impl RdpManager {
         record(&self.audit, &s.ctx, "rdp_worker", json!({"what": "start", "generation": gen, "how": self.settings.worker.label()}));
         {
             let Ok(_g) = self.action(s).await else { return WorkerState::NotRunning };
-            if s.paused() {
+            if s.paused() || self.still(s, who).is_err() {
                 return WorkerState::NotRunning;
             }
+            let hand = s.rdp.hand(s.rdp.turn());
             // Keys typed into the session like any other input: an approval measured before them no longer matches
             // it (job-75pj).
             s.ctx.note_send();
             for step in self.settings.worker.steps() {
                 let r = match step {
                     StartStep::Keys(k) => match keys::parse(&k) {
-                        Ok(c) => s.rdp.key_combo(&c).await,
+                        Ok(c) => hand.key_combo(&c).await,
                         Err(_) => Ok(()),
                     },
-                    StartStep::Text(t) => s.rdp.type_text(&t, TextMode::Unicode).await,
-                    StartStep::Click(x, y) => s.rdp.click(MouseButton::Left, x, y).await,
+                    StartStep::Text(t) => hand.type_text(&t, TextMode::Unicode).await,
+                    StartStep::Click(x, y) => hand.click(MouseButton::Left, x, y).await,
                     StartStep::Wait(d) => {
                         tokio::time::sleep(d).await;
                         Ok(())
@@ -1031,7 +1042,7 @@ impl RdpManager {
                 if self.settings.worker == WorkerStart::Disabled {
                     return Err(Fail::new(code::NOT_AVAILABLE, "no_worker", "The PowerShell worker is disabled in this application."));
                 }
-                let st = self.start_worker(s, self.settings.worker_wait.max(Duration::from_secs(25))).await;
+                let st = self.start_worker(s, who, self.settings.worker_wait.max(Duration::from_secs(25))).await;
                 if st.running() {
                     let mut v = json!({"session": s.name(), "worker": st.describe(), "message": "The PowerShell worker is running: tmux_rdp_exec is ready, without a console window."});
                     if !t.notes.is_empty() {
@@ -1085,6 +1096,7 @@ impl RdpManager {
         tool: &'static str,
         field: &str,
         text: &str,
+        sent: Option<&str>,
         block: Option<Block>,
         approval: Option<&str>,
         secret: Option<&SecretCall>,
@@ -1093,7 +1105,7 @@ impl RdpManager {
         // The parts are `partnerit_desktop_tools::gate` since work package 3.2; the order and the texts are unchanged. RDP
         // keeps its own measurement (the worker for `exec`), so it does not use the shared `Gate::gui`.
         let what = if tool == "exec" { "sent" } else { "typed or clicked" };
-        let call = GateCall { transport: Transport::Rdp, ctx: &s.ctx, who, tool, field, text, approval, what, shells: partnerit_desktop_tools::guard::POWERSHELL, secret };
+        let call = GateCall { transport: Transport::Rdp, ctx: &s.ctx, who, tool, field, text, sent, approval, what, shells: partnerit_desktop_tools::guard::POWERSHELL, secret };
         if let Some(Block::Secret(rule)) = &block {
             return Err(self.gate.refuse_secret(&self.audit, &call, rule));
         }
@@ -1313,6 +1325,7 @@ impl RdpManager {
             let t = self.lease(&s, who, Duration::from_secs(30))?;
             self.connected(&s)?;
             let _g = self.action(&s).await?;
+            self.still(&s, who)?;
             let f = s.rdp.frame();
             let (w, h) = (u32::from(f.width), u32::from(f.height));
             let (bytes, r) = grid::screenshot(w, h, f.rgba, region, grid).map_err(Fail::usage)?;
@@ -1348,9 +1361,9 @@ impl RdpManager {
     /// The common path of every input tool: lease, connected, not paused, the guard and the approval gate, one action
     /// at a time, then the input. Counts the input for the approvals' marker.
     #[allow(clippy::too_many_arguments)]
-    async fn input<F, Fut>(&self, who: &ConversationId, name: Option<&str>, tool: &'static str, field: &str, text: &str, block: Option<Block>, approval: Option<&str>, send: F) -> Result<Value, Fail>
+    async fn input<F, Fut>(&self, who: &ConversationId, name: Option<&str>, tool: &'static str, field: &str, intent: Intent, approval: Option<&str>, send: F) -> Result<Value, Fail>
     where
-        F: FnOnce(Arc<RdpSession>) -> Fut,
+        F: FnOnce(Arc<RdpSession>, u64) -> Fut,
         Fut: Future<Output = Result<Value, SessionError>>,
     {
         let s = self.resolve(who, name)?;
@@ -1361,29 +1374,41 @@ impl RdpManager {
             "type" => "tmux_rdp_type",
             _ => "tmux_rdp_key",
         });
-        let secret = partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, &format!("tmux_rdp_{tool}"), field, text, approval, partnerit_desktop_tools::guard::POWERSHELL);
+        let secret = partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, &format!("tmux_rdp_{tool}"), field, &intent.secret_text(&s.ctx), approval, partnerit_desktop_tools::guard::POWERSHELL);
         let r = async {
             // Typed text goes one character at a time (`partnerit_rdp::TYPE_DELAY`, job-yd4.3): the reservation covers it.
-            let typing = if tool == "type" { partnerit_rdp::TYPE_DELAY.checked_mul(u32::try_from(text.chars().count()).unwrap_or(u32::MAX)).unwrap_or(Duration::MAX) } else { Duration::ZERO };
+            let typing = if tool == "type" { partnerit_rdp::TYPE_DELAY.checked_mul(u32::try_from(intent.sent().chars().count()).unwrap_or(u32::MAX)).unwrap_or(Duration::MAX) } else { Duration::ZERO };
             let t = self.lease(&s, who, Duration::from_secs(30).saturating_add(typing))?;
             self.connected(&s)?;
             self.not_paused(&s)?;
             // The lock before the gate, so that its check and the input are one step (job-jxay).
-            let g = self.action_for_gate(&s, &block, approval).await?;
-            // The human may have taken control while this call waited.
+            let mut judged = intent.judge(&s.ctx);
+            let mut g = self.action_for_gate(&s, &judged.block, approval).await?;
+            // The human or another conversation may have the desktop now, and the call before this one may have left a line
+            // this one completes.
+            self.still(&s, who)?;
             self.not_paused(&s)?;
-            self.gate(&s, who, tool, field, text, block, approval, secret.as_ref(), &mut sh).await?;
+            if g.is_some() {
+                judged = intent.judge(&s.ctx);
+                if approval.is_none() && matches!(judged.block, Some(Block::NeedsApproval { .. })) {
+                    g = None;
+                }
+            }
+            let turn = s.rdp.turn();
+            let Judged { block, text } = judged;
+            self.gate(&s, who, tool, field, &text, Some(intent.sent()), block, approval, secret.as_ref(), &mut sh).await?;
             // Only reached without a lock when the gate let a call through that `action_for_gate` expected it to hold,
             // which it does not do; taken here then, as before.
             let _g = match g {
                 Some(g) => g,
                 None => self.action(&s).await?,
             };
+            intent.sending(&s.ctx, approval.map(|_| text.as_str()));
             s.ctx.note_send();
             if let Some(w) = &secret {
                 w.ran();
             }
-            let mut v = send(s.clone()).await.map_err(|e| self.input_fail(&s, e))?;
+            let mut v = send(s.clone(), turn).await.map_err(|e| self.input_fail(&s, e))?;
             v["session"] = json!(s.name());
             if let Some(id) = approval {
                 v["approval"] = json!(id);
@@ -1402,8 +1427,9 @@ impl RdpManager {
     pub async fn move_to(&self, who: &ConversationId, name: Option<&str>, x: i64, y: i64) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
         let (x, y) = Self::check_xy(&s, x, y)?;
-        self.input(who, Some(&s.name()), "move", "coordinates", "", None, None, move |s| async move {
-            s.rdp.mouse_move(x, y).await?;
+        self.input(who, Some(&s.name()), "move", "coordinates", Intent::plain("", None), None, move |s, turn| async move {
+            let hand = s.rdp.hand(turn);
+            hand.mouse_move(x, y).await?;
             Ok(json!({"moved_to": [x, y]}))
         })
         .await
@@ -1424,12 +1450,13 @@ impl RdpManager {
         let label = label.unwrap_or_default().to_string();
         let block = guard::decide_label(&label);
         let text = format!("{x} {y} {button} {label}");
-        self.input(who, Some(&s.name()), "click", "label", &text, block, approval, move |s| async move {
-            s.rdp.mouse_move(x, y).await?;
+        self.input(who, Some(&s.name()), "click", "label", Intent::plain(&text, block), approval, move |s, turn| async move {
+            let hand = s.rdp.hand(turn);
+            hand.mouse_move(x, y).await?;
             tokio::time::sleep(Duration::from_millis(150)).await;
-            s.rdp.click(btn, x, y).await?;
+            hand.click(btn, x, y).await?;
             if double {
-                s.rdp.click(btn, x, y).await?;
+                hand.click(btn, x, y).await?;
             }
             Ok(json!({"clicked": [x, y], "button": if double { "double" } else { button }}))
         })
@@ -1445,18 +1472,19 @@ impl RdpManager {
             return Err(partnerit_desktop_tools::tool::bad_clicks(clicks));
         }
         let (w, h) = s.rdp.size();
-        self.input(who, Some(&s.name()), "scroll", "coordinates", "", None, None, move |s| async move {
-            s.rdp.mouse_move(x, y).await?;
+        self.input(who, Some(&s.name()), "scroll", "coordinates", Intent::plain("", None), None, move |s, turn| async move {
+            let hand = s.rdp.hand(turn);
+            hand.mouse_move(x, y).await?;
             tokio::time::sleep(Duration::from_millis(300)).await;
-            s.rdp.mouse_move((x + 1).min(w - 1), (y + 1).min(h - 1)).await?;
+            hand.mouse_move((x + 1).min(w - 1), (y + 1).min(h - 1)).await?;
             tokio::time::sleep(Duration::from_millis(100)).await;
-            s.rdp.mouse_move(x, y).await?;
+            hand.mouse_move(x, y).await?;
             tokio::time::sleep(Duration::from_millis(300)).await;
             for i in 0..clicks {
                 if i > 0 {
                     tokio::time::sleep(Duration::from_millis(60)).await;
                 }
-                s.rdp.wheel(if up { 120 } else { -120 }).await?;
+                hand.wheel(if up { 120 } else { -120 }).await?;
             }
             Ok(json!({"scrolled": if up { "up" } else { "down" }, "at": [x, y], "clicks": clicks}))
         })
@@ -1469,11 +1497,10 @@ impl RdpManager {
         if text.is_empty() {
             return Err(partnerit_desktop_tools::tool::missing_text());
         }
-        let block = guard::decide_typed(text);
         let owned = text.to_string();
         let n = text.chars().count();
-        self.input(who, name, "type", "text", text, block, approval, move |s| async move {
-            s.rdp.type_text(&owned, TextMode::Unicode).await?;
+        self.input(who, name, "type", "text", Intent::text(text, POWERSHELL, guard::decide_powershell), approval, move |s, turn| async move {
+            s.rdp.hand(turn).type_text(&owned, TextMode::Unicode).await?;
             Ok(json!({"typed_characters": n}))
         })
         .await
@@ -1486,12 +1513,12 @@ impl RdpManager {
             return Err(partnerit_desktop_tools::tool::missing_keys(&keys::accepted()));
         }
         let combos = names.iter().map(|k| keys::parse(k)).collect::<Result<Vec<_>, _>>().map_err(Fail::usage)?;
-        let block = guard::decide_keys(names);
-        let joined = names.join(" ");
+        let intent = Intent::keys(names, &names.iter().map(|k| keys::read(k)).collect::<Result<Vec<_>, _>>().map_err(Fail::usage)?, POWERSHELL, guard::decide_powershell);
         let list = names.to_vec();
-        self.input(who, name, "key", "keys", &joined, block, approval, move |s| async move {
+        self.input(who, name, "key", "keys", intent, approval, move |s, turn| async move {
+            let hand = s.rdp.hand(turn);
             for c in &combos {
-                s.rdp.key_combo(c).await?;
+                hand.key_combo(c).await?;
             }
             Ok(json!({"keys": list}))
         })
@@ -1659,8 +1686,9 @@ impl RdpManager {
         // The lock before the gate (job-jxay, see `action_for_gate`); the worker's state is then read under it, which
         // is a read of its heartbeat file.
         let g = self.action_for_gate(s, &block, approval).await?;
+        self.still(s, who)?;
         self.not_paused(s)?;
-        self.gate(s, who, "exec", "command", command, block, approval, secret, sh).await?;
+        self.gate(s, who, "exec", "command", command, None, block, approval, secret, sh).await?;
         let st = s.share.alive().await;
         let WorkerState::Running(beat) = st else {
             return Err(Fail::new(
@@ -1674,6 +1702,7 @@ impl RdpManager {
             Some(g) => g,
             None => self.action(s).await?,
         };
+        self.still(s, who)?;
         self.not_paused(s)?;
         let mut notes = t.notes.clone();
         if let Some(b) = beat.busy_with() {
@@ -1762,6 +1791,7 @@ impl RdpManager {
             .with("session", json!(s.name())));
         };
         let _g = self.action(&s).await?;
+        self.still(&s, who)?;
         self.not_paused(&s)?;
         s.ctx.note_send();
         let id = worker::new_job_id();
@@ -1800,6 +1830,20 @@ impl RdpManager {
         record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_exec_sent", labelled(json!({"job": id, "command": shown_cmd, "internal": internal})));
         let start = Instant::now();
         loop {
+            // The session went to somebody else: a job that still waits must not run in their hands, and what a running one
+            // prints is not for this conversation any more. A job already taken ends by itself.
+            if let Err(gone) = self.book.leases().check(&s.id(), who) {
+                let ran = !s.share.withdraw(id);
+                record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_exec_abandoned", labelled(json!({"job": id, "ran": ran, "internal": internal})));
+                let what = if ran { "The command had been started and may have run to its end; its result is not returned." } else { "The command was still waiting and was removed from the queue; it will not run." };
+                return Err(self.busy(s, who, gone).with("job", json!(id)).with("note", json!(what)));
+            }
+            if !internal && s.paused() && s.share.withdraw(id) {
+                record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_exec_abandoned", labelled(json!({"job": id, "ran": false, "internal": internal})));
+                return Err(Fail::new(code::BUSY, "paused", "The user took control while the command waited for the worker. The command was removed from the queue; it did not run. Wait for the user.")
+                    .with("session", json!(s.name()))
+                    .pending(format!("NOT DONE — the user has control of session '{}'.", s.name()), None));
+            }
             if s.share.done_exists(id) {
                 // On Windows the file exists before its content (spike pitfall 14).
                 let seen = Instant::now();
@@ -1922,6 +1966,7 @@ impl RdpManager {
             // could land between the gate's check of an approved `exec` and that job, which may run the file. As the
             // original, whose `lease_acquire` took the `flock` for every command, `cmd_put` included.
             let _g = self.action(&s).await?;
+            self.still(&s, who)?;
             let p = s.share.path(file);
             if p.symlink_metadata().is_ok_and(|m| !m.is_file()) {
                 return Err(Fail::usage(format!("'{}' exists on the share and is not a file", shown(file))));

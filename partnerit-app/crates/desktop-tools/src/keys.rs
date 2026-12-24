@@ -62,6 +62,32 @@ pub struct KeyCombo {
     pub key: KeyName,
 }
 
+impl KeyCombo {
+    /// The one name of the combination, whatever alias, order or case it was given in: the modifiers in the order ctrl, alt,
+    /// shift, super, then the key.
+    pub fn name(&self) -> String {
+        let mut parts: Vec<String> = [(Mod::Ctrl, "ctrl"), (Mod::Alt, "alt"), (Mod::Shift, "shift"), (Mod::Win, "super")]
+            .into_iter()
+            .filter(|(m, _)| self.modifiers.contains(m))
+            .map(|(_, n)| n.to_string())
+            .collect();
+        parts.push(match self.key {
+            KeyName::Enter => "Return".into(),
+            KeyName::Esc => "Escape".into(),
+            KeyName::Backspace => "BackSpace".into(),
+            KeyName::Space => "space".into(),
+            KeyName::PageUp => "Page_Up".into(),
+            KeyName::PageDown => "Page_Down".into(),
+            KeyName::PrintScreen => "Print".into(),
+            KeyName::F(n) => format!("F{n}"),
+            KeyName::Char('+') => "plus".into(),
+            KeyName::Char(c) => c.to_string(),
+            k @ (KeyName::Tab | KeyName::Delete | KeyName::Insert | KeyName::Home | KeyName::End | KeyName::Up | KeyName::Down | KeyName::Left | KeyName::Right | KeyName::Menu) => format!("{k:?}"),
+        });
+        parts.join("+")
+    }
+}
+
 fn named(k: &str, char_ok: &dyn Fn(char) -> bool) -> Option<KeyName> {
     let l = k.to_ascii_lowercase();
     Some(match l.as_str() {
@@ -145,6 +171,15 @@ mod tests {
 
     fn ascii(c: char) -> bool {
         c.is_ascii_graphic()
+    }
+
+    #[test]
+    fn a_combination_has_one_name() {
+        for (given, name) in [("control+alt+del", "ctrl+alt+Delete"), ("alt+ctrl+Delete", "ctrl+alt+Delete"), ("win+L", "super+l"), ("alt+F04", "alt+F4"), ("enter", "Return"), ("ctrl+plus", "ctrl+plus")] {
+            let k = parse(given, ascii).unwrap();
+            assert_eq!(k.name(), name);
+            assert_eq!(parse(name, ascii).unwrap().name(), name);
+        }
     }
 
     #[test]

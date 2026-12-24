@@ -3,6 +3,7 @@
 //! since job-jmb (their `WebCtx` was a copy): for a web session the host is the current page's origin, which changes
 //! with a navigation ([`DesktopCtx::set_host`]).
 
+use crate::line::DesktopLine;
 use partnerit_audit::{Context, Event, Writer};
 use partnerit_identity::ConversationId;
 use serde_json::{json, Value};
@@ -65,6 +66,8 @@ pub struct DesktopCtx {
     /// Counts the input and the jobs sent to the session that are not the application's own (the approval of a held
     /// call is valid only while this is unchanged).
     sends: AtomicU64,
+    /// What was typed since the last Return ([`crate::line`]).
+    line: Mutex<DesktopLine>,
     /// Numbers the secrets redacted from this session's tool results.
     redaction: Mutex<partnerit_secrets::RedactionContext>,
     /// The commands with a secret that this session reported.
@@ -88,9 +91,14 @@ impl DesktopCtx {
             user_id,
             host: Mutex::new(host.to_string()),
             sends: AtomicU64::new(0),
+            line: Mutex::default(),
             redaction: Mutex::new(partnerit_secrets::RedactionContext::new()),
             commands: Default::default(),
         }
+    }
+
+    pub(crate) fn line(&self) -> std::sync::MutexGuard<'_, DesktopLine> {
+        self.line.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub fn redact(&self, text: &str) -> partnerit_secrets::Redaction {

@@ -29,6 +29,7 @@ use partnerit_desktop_tools::gate::{Gate, GateCall, SecretCall};
 use partnerit_desktop_tools::grid::{self, Region};
 use partnerit_desktop_tools::guard::{self, Block, ANY_SHELL};
 use partnerit_desktop_tools::lease::{LeaseBook, Ticket};
+use partnerit_desktop_tools::line::{Intent, Judged};
 use partnerit_desktop_tools::shield::{Shield, SinkSlot};
 use partnerit_desktop_tools::{code, now_ms, shown, valid_session_name, DesktopCtx, Fail, Transport};
 use partnerit_identity::ConversationId;
@@ -407,6 +408,7 @@ impl VncManager {
     pub fn takeover(&self, name: &str, who: &ConversationId, consent: Consent) -> Result<Option<ConversationId>, LeaseError> {
         let Some(s) = self.by_name(name) else { return Ok(None) };
         let acq = self.book.leases().takeover(&s.id(), who, consent, 0)?;
+        s.vnc.end_turn();
         s.ctx.set_actor(who);
         if acq.forced || acq.previous_holder.is_some() {
             event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.clone() });
@@ -486,6 +488,13 @@ impl VncManager {
             .pending(format!("NOT DONE — the user has control of session '{}'.", s.name()), None));
         }
         Ok(())
+    }
+
+    /// What a call checked before it waited (for the lock, for a job), once more: the desktop may have gone to another
+    /// conversation or to the person meanwhile. Before anything is sent and before anything read is returned.
+    fn still(&self, s: &VncSession, who: &ConversationId) -> Result<(), Fail> {
+        self.book.leases().check(&s.id(), who).map_err(|e| self.busy(s, who, e))?;
+        self.connected(s)
     }
 
     async fn action<'a>(&self, s: &'a VncSession) -> Result<tokio::sync::MutexGuard<'a, ()>, Fail> {
@@ -1141,6 +1150,7 @@ impl VncManager {
             let t = self.lease(&s, who, Duration::from_secs(30))?;
             self.connected(&s)?;
             let _g = self.action(&s).await?;
+            self.still(&s, who)?;
             let f = s.vnc.frame();
             let (w, h) = (u32::from(f.width), u32::from(f.height));
             let (bytes, r) = grid::screenshot(w, h, f.rgba, region, grid).map_err(Fail::usage)?;
@@ -1175,9 +1185,9 @@ impl VncManager {
     /// The common path of every input tool: lease, connected, not paused, the guard and the approval gate, one action
     /// at a time, then the input. Counts the input for the approvals' marker.
     #[allow(clippy::too_many_arguments)]
-    async fn input<F, Fut>(&self, who: &ConversationId, name: Option<&str>, tool: &'static str, field: &str, text: &str, block: Option<Block>, approval: Option<&str>, send: F) -> Result<Value, Fail>
+    async fn input<F, Fut>(&self, who: &ConversationId, name: Option<&str>, tool: &'static str, field: &str, intent: Intent, approval: Option<&str>, send: F) -> Result<Value, Fail>
     where
-        F: FnOnce(Arc<VncSession>) -> Fut,
+        F: FnOnce(Arc<VncSession>, u64) -> Fut,
         Fut: Future<Output = Result<Value, SessionError>>,
     {
         let s = self.resolve(who, name)?;
@@ -1188,16 +1198,27 @@ impl VncManager {
             "type" => "tmux_vnc_type",
             _ => "tmux_vnc_key",
         });
-        let secret = partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, &format!("tmux_vnc_{tool}"), field, text, approval, ANY_SHELL);
+        let secret = partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, &format!("tmux_vnc_{tool}"), field, &intent.secret_text(&s.ctx), approval, ANY_SHELL);
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(30))?;
             self.connected(&s)?;
             self.not_paused(&s)?;
             // The lock before the gate, so that its check and the input are one step (job-jxay).
-            let g = self.action_for_gate(&s, &block, approval).await?;
-            // The human may have taken control while this call waited.
+            let mut judged = intent.judge(&s.ctx);
+            let mut g = self.action_for_gate(&s, &judged.block, approval).await?;
+            // The human or another conversation may have the desktop now, and the call before this one may have left a line
+            // this one completes.
+            self.still(&s, who)?;
             self.not_paused(&s)?;
-            let call = GateCall { transport: transport(), ctx: &s.ctx, who, tool, field, text, approval, what: "typed or clicked", shells: ANY_SHELL, secret: secret.as_ref() };
+            if g.is_some() {
+                judged = intent.judge(&s.ctx);
+                if approval.is_none() && matches!(judged.block, Some(Block::NeedsApproval { .. })) {
+                    g = None;
+                }
+            }
+            let turn = s.vnc.turn();
+            let Judged { block, text } = judged;
+            let call = GateCall { transport: transport(), ctx: &s.ctx, who, tool, field, text: &text, sent: Some(intent.sent()), approval, what: "typed or clicked", shells: ANY_SHELL, secret: secret.as_ref() };
             let age = s.last_screenshot.lock().unwrap_or_else(|p| p.into_inner()).map(|t| t.elapsed().as_secs());
             self.gate.gui(&self.audit, &call, block, || s.paused(), Some(s.server()), age, &mut sh).await?;
             // Only reached without a lock when the gate let a call through that `action_for_gate` expected it to hold,
@@ -1206,11 +1227,12 @@ impl VncManager {
                 Some(g) => g,
                 None => self.action(&s).await?,
             };
+            intent.sending(&s.ctx, approval.map(|_| text.as_str()));
             s.ctx.note_send();
             if let Some(w) = &secret {
                 w.ran();
             }
-            let mut v = send(s.clone()).await.map_err(|e| self.input_fail(&s, e))?;
+            let mut v = send(s.clone(), turn).await.map_err(|e| self.input_fail(&s, e))?;
             v["session"] = json!(s.name());
             if let Some(id) = approval {
                 v["approval"] = json!(id);
@@ -1228,8 +1250,9 @@ impl VncManager {
     pub async fn move_to(&self, who: &ConversationId, name: Option<&str>, x: i64, y: i64) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
         let (x, y) = Self::check_xy(&s, x, y)?;
-        self.input(who, Some(&s.name()), "move", "coordinates", "", None, None, move |s| async move {
-            s.vnc.mouse_move(x, y).await?;
+        self.input(who, Some(&s.name()), "move", "coordinates", Intent::plain("", None), None, move |s, turn| async move {
+            let hand = s.vnc.hand(turn);
+            hand.mouse_move(x, y).await?;
             Ok(json!({"moved_to": [x, y]}))
         })
         .await
@@ -1250,12 +1273,13 @@ impl VncManager {
         let label = label.unwrap_or_default().to_string();
         let block = guard::decide_label(&label);
         let text = format!("{x} {y} {button} {label}");
-        self.input(who, Some(&s.name()), "click", "label", &text, block, approval, move |s| async move {
-            s.vnc.mouse_move(x, y).await?;
+        self.input(who, Some(&s.name()), "click", "label", Intent::plain(&text, block), approval, move |s, turn| async move {
+            let hand = s.vnc.hand(turn);
+            hand.mouse_move(x, y).await?;
             tokio::time::sleep(Duration::from_millis(150)).await;
-            s.vnc.click(btn, x, y).await?;
+            hand.click(btn, x, y).await?;
             if double {
-                s.vnc.click(btn, x, y).await?;
+                hand.click(btn, x, y).await?;
             }
             Ok(json!({"clicked": [x, y], "button": if double { "double" } else { button }}))
         })
@@ -1270,18 +1294,19 @@ impl VncManager {
             return Err(partnerit_desktop_tools::tool::bad_clicks(clicks));
         }
         let (w, h) = s.vnc.size();
-        self.input(who, Some(&s.name()), "scroll", "coordinates", "", None, None, move |s| async move {
-            s.vnc.mouse_move(x, y).await?;
+        self.input(who, Some(&s.name()), "scroll", "coordinates", Intent::plain("", None), None, move |s, turn| async move {
+            let hand = s.vnc.hand(turn);
+            hand.mouse_move(x, y).await?;
             tokio::time::sleep(Duration::from_millis(300)).await;
-            s.vnc.mouse_move((x + 1).min(w - 1), (y + 1).min(h - 1)).await?;
+            hand.mouse_move((x + 1).min(w - 1), (y + 1).min(h - 1)).await?;
             tokio::time::sleep(Duration::from_millis(100)).await;
-            s.vnc.mouse_move(x, y).await?;
+            hand.mouse_move(x, y).await?;
             tokio::time::sleep(Duration::from_millis(300)).await;
             for i in 0..clicks {
                 if i > 0 {
                     tokio::time::sleep(Duration::from_millis(60)).await;
                 }
-                s.vnc.wheel(if up { 120 } else { -120 }).await?;
+                hand.wheel(if up { 120 } else { -120 }).await?;
             }
             Ok(json!({"scrolled": if up { "up" } else { "down" }, "at": [x, y], "clicks": clicks}))
         })
@@ -1301,11 +1326,10 @@ impl VncManager {
                 c as u32
             )));
         }
-        let block = guard::bare_secret(text, ANY_SHELL).or_else(|| guard::decide_typed_any(text));
         let owned = text.to_string();
         let n = text.chars().count();
-        self.input(who, name, "type", "text", text, block, approval, move |s| async move {
-            s.vnc.type_text(&owned).await?;
+        self.input(who, name, "type", "text", Intent::text(text, ANY_SHELL, guard::decide_typed_any), approval, move |s, turn| async move {
+            s.vnc.hand(turn).type_text(&owned).await?;
             Ok(json!({"typed_characters": n}))
         })
         .await
@@ -1318,12 +1342,12 @@ impl VncManager {
             return Err(partnerit_desktop_tools::tool::missing_keys(&partnerit_desktop_tools::keys::accepted()));
         }
         let combos = names.iter().map(|k| keys::parse(k)).collect::<Result<Vec<_>, _>>().map_err(Fail::usage)?;
-        let block = guard::decide_keys(names);
-        let joined = names.join(" ");
+        let intent = Intent::keys(names, &names.iter().map(|k| keys::read(k)).collect::<Result<Vec<_>, _>>().map_err(Fail::usage)?, ANY_SHELL, guard::decide_typed_any);
         let list = names.to_vec();
-        self.input(who, name, "key", "keys", &joined, block, approval, move |s| async move {
+        self.input(who, name, "key", "keys", intent, approval, move |s, turn| async move {
+            let hand = s.vnc.hand(turn);
             for c in &combos {
-                s.vnc.key_combo(c).await?;
+                hand.key_combo(c).await?;
             }
             Ok(json!({"keys": list}))
         })

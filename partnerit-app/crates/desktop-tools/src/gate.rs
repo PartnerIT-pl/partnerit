@@ -44,6 +44,8 @@ pub struct GateCall<'a> {
     /// The argument the text came from, for an incident: `text`, `label`, `keys`, `command`.
     pub field: &'a str,
     pub text: &'a str,
+    /// What is sent, when `text` is not that: the keys behind a text, or the end of the line it shows.
+    pub sent: Option<&'a str>,
     pub approval: Option<&'a str>,
     /// `typed or clicked`, `sent`: for the refusal texts.
     pub what: &'a str,
@@ -54,9 +56,12 @@ pub struct GateCall<'a> {
 }
 
 impl GateCall<'_> {
-    /// The exact text an approval is bound to: `rdp type\n<text>`.
+    /// The exact text an approval is bound to: `rdp type\n<text>`, with what is sent before it when that is another text.
     pub fn exact(&self) -> String {
-        format!("{} {}\n{}", self.transport.prefix(), self.tool, self.text)
+        match self.sent.filter(|s| *s != self.text) {
+            Some(sent) => format!("{} {}\n{sent:?}\n{}", self.transport.prefix(), self.tool, self.text),
+            None => format!("{} {}\n{}", self.transport.prefix(), self.tool, self.text),
+        }
     }
 
     /// The hold's origin: `rdp type`.

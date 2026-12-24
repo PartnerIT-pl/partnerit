@@ -3,7 +3,7 @@
 //! The task is the only caller of the client: `VncClient::recv_event` holds the client's lock while it waits, and
 //! `input` and `close` need the same lock, so the task resolves its `select!` to a value first and acts afterwards.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -353,6 +353,10 @@ pub(crate) struct Shared {
     clip: Mutex<ClipState>,
     clip_limit: usize,
     input_paused: AtomicBool,
+    /// Counts who has the desktop: see [`Session::turn`].
+    turn: AtomicU64,
+    /// The person's inputs so far.
+    person_inputs: AtomicU64,
     /// The connection was reported to the observer; the end is reported only then.
     reported: AtomicBool,
     /// Bumped whenever something a waiter looks at changes.
@@ -362,6 +366,11 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    /// Whether input of an agent's turn may still be sent.
+    fn may_send(&self, turn: u64) -> bool {
+        !self.input_paused.load(Ordering::SeqCst) && self.turn.load(Ordering::SeqCst) == turn
+    }
+
     fn bump(&self) {
         self.changes.send_modify(|v| *v += 1);
     }
@@ -386,7 +395,8 @@ impl Shared {
 type Reply<T> = oneshot::Sender<Result<T, SessionError>>;
 
 enum Command {
-    Input(Vec<InputEvent>, Reply<()>),
+    /// The turn is that of an agent's input; `None` for the person's.
+    Input(Vec<InputEvent>, Option<u64>, Reply<()>),
     ReleaseAll(Reply<()>),
     SetClipboard(String, Reply<()>),
     Redraw(Reply<()>),
@@ -409,6 +419,69 @@ pub struct Session {
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
+/// The agents' input for one turn ([`Session::turn`]).
+#[derive(Clone, Copy)]
+pub struct Hand<'a> {
+    session: &'a Session,
+    turn: u64,
+}
+
+impl Hand<'_> {
+    /// Sends input events in order, unless the turn is over.
+    pub async fn input(&self, events: &[InputEvent]) -> Result<(), SessionError> {
+        if !self.session.shared.may_send(self.turn) {
+            return Err(SessionError::InputPaused);
+        }
+        self.session.send_input(events, Some(self.turn)).await
+    }
+
+    pub async fn mouse_move(&self, x: u16, y: u16) -> Result<(), SessionError> {
+        self.input(&[InputEvent::MouseMove { x, y }]).await
+    }
+
+    pub async fn mouse_button(&self, button: MouseButton, down: bool) -> Result<(), SessionError> {
+        self.input(&[InputEvent::MouseButton { button, down }]).await
+    }
+
+    /// Moves to (x, y), presses and releases the button.
+    pub async fn click(&self, button: MouseButton, x: u16, y: u16) -> Result<(), SessionError> {
+        self.input(&[
+            InputEvent::MouseMove { x, y },
+            InputEvent::MouseButton { button, down: true },
+            InputEvent::MouseButton { button, down: false },
+        ])
+        .await
+    }
+
+    /// Vertical wheel: positive scrolls up. One notch is 120 units.
+    pub async fn wheel(&self, units: i16) -> Result<(), SessionError> {
+        self.input(&[InputEvent::Wheel { units }]).await
+    }
+
+    /// A key by X11 keysym.
+    pub async fn key(&self, keysym: u32, down: bool) -> Result<(), SessionError> {
+        self.input(&[InputEvent::Key { keysym, down }]).await
+    }
+
+    /// Presses and releases one named key.
+    pub async fn key_press(&self, key: Key) -> Result<(), SessionError> {
+        let keysym = key.keysym().ok_or_else(|| SessionError::InvalidInput(format!("no keysym for {key:?}")))?;
+        self.input(&[InputEvent::Key { keysym, down: true }, InputEvent::Key { keysym, down: false }]).await
+    }
+
+    /// A key combination such as [`Combo::ctrl_alt_del`] or [`Combo::super_r`].
+    pub async fn key_combo(&self, combo: &Combo) -> Result<(), SessionError> {
+        let ev = combo.events().map_err(SessionError::InvalidInput)?;
+        self.input(&ev).await
+    }
+
+    /// Types text: one key press and release per character, by keysym (see the [`crate::keys`] rule).
+    pub async fn type_text(&self, text: &str) -> Result<(), SessionError> {
+        let ev = text_events(text).map_err(SessionError::InvalidInput)?;
+        self.input(&ev).await
+    }
+}
+
 impl std::fmt::Debug for Session {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Session").field("id", &self.shared.id).field("target", &self.shared.info.target).finish()
@@ -429,6 +502,8 @@ impl Session {
             clip: Mutex::new(ClipState::default()),
             clip_limit: p.clipboard_limit,
             input_paused: AtomicBool::new(false),
+            turn: AtomicU64::new(0),
+            person_inputs: AtomicU64::new(0),
             reported: AtomicBool::new(true),
             changes,
             ended,
@@ -534,20 +609,40 @@ impl Session {
 
     /// Sends input events in order.
     pub async fn input(&self, events: &[InputEvent]) -> Result<(), SessionError> {
-        if self.shared.input_paused.load(Ordering::SeqCst) {
-            return Err(SessionError::InputPaused);
-        }
-        self.send_input(events).await
+        self.hand(self.turn()).input(events).await
+    }
+
+    /// The agents' turn at the input. A call takes it once and sends through [`Session::hand`]; when the desktop goes to
+    /// somebody else meanwhile (a pause, [`Session::end_turn`]), nothing more of that call is sent, also after the input
+    /// is let in again.
+    pub fn turn(&self) -> u64 {
+        self.shared.turn.load(Ordering::SeqCst)
+    }
+
+    /// Ends the turn: input that is still being sent for the agents stops where it is.
+    pub fn end_turn(&self) {
+        self.shared.turn.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The input of one turn.
+    pub fn hand(&self, turn: u64) -> Hand<'_> {
+        Hand { session: self, turn }
     }
 
     /// Sends the human's input from the application's view. Unlike [`Session::input`] it is not refused while the
     /// input is paused: [`Session::pause_input`] stops the agents' input so that the human can take the desktop (the
     /// counterpart of `partnerit_rdp::Session::input_from_user`). Who may call it, and when, is the caller's decision.
     pub async fn input_from_user(&self, events: &[InputEvent]) -> Result<(), SessionError> {
-        self.send_input(events).await
+        self.shared.person_inputs.fetch_add(1, Ordering::SeqCst);
+        self.send_input(events, None).await
     }
 
-    async fn send_input(&self, events: &[InputEvent]) -> Result<(), SessionError> {
+    /// How many times the person's input was sent: whoever measured or was allowed something before the last one looks again.
+    pub fn person_inputs(&self) -> u64 {
+        self.shared.person_inputs.load(Ordering::SeqCst)
+    }
+
+    async fn send_input(&self, events: &[InputEvent], turn: Option<u64>) -> Result<(), SessionError> {
         let (w, h) = self.size();
         for e in events {
             if let InputEvent::MouseMove { x, y } = e {
@@ -557,53 +652,47 @@ impl Session {
             }
         }
         let events = events.to_vec();
-        self.call(|tx| Command::Input(events, tx)).await
+        self.call(|tx| Command::Input(events, turn, tx)).await
     }
 
+    /// [`Hand::mouse_move`] of the current turn, as the methods below.
     pub async fn mouse_move(&self, x: u16, y: u16) -> Result<(), SessionError> {
-        self.input(&[InputEvent::MouseMove { x, y }]).await
+        self.hand(self.turn()).mouse_move(x, y).await
     }
 
+    /// [`Hand::mouse_button`].
     pub async fn mouse_button(&self, button: MouseButton, down: bool) -> Result<(), SessionError> {
-        self.input(&[InputEvent::MouseButton { button, down }]).await
+        self.hand(self.turn()).mouse_button(button, down).await
     }
 
-    /// Moves to (x, y), presses and releases the button.
+    /// [`Hand::click`].
     pub async fn click(&self, button: MouseButton, x: u16, y: u16) -> Result<(), SessionError> {
-        self.input(&[
-            InputEvent::MouseMove { x, y },
-            InputEvent::MouseButton { button, down: true },
-            InputEvent::MouseButton { button, down: false },
-        ])
-        .await
+        self.hand(self.turn()).click(button, x, y).await
     }
 
-    /// Vertical wheel: positive scrolls up. One notch is 120 units.
+    /// [`Hand::wheel`].
     pub async fn wheel(&self, units: i16) -> Result<(), SessionError> {
-        self.input(&[InputEvent::Wheel { units }]).await
+        self.hand(self.turn()).wheel(units).await
     }
 
-    /// A key by X11 keysym.
+    /// [`Hand::key`].
     pub async fn key(&self, keysym: u32, down: bool) -> Result<(), SessionError> {
-        self.input(&[InputEvent::Key { keysym, down }]).await
+        self.hand(self.turn()).key(keysym, down).await
     }
 
-    /// Presses and releases one named key.
+    /// [`Hand::key_press`].
     pub async fn key_press(&self, key: Key) -> Result<(), SessionError> {
-        let keysym = key.keysym().ok_or_else(|| SessionError::InvalidInput(format!("no keysym for {key:?}")))?;
-        self.input(&[InputEvent::Key { keysym, down: true }, InputEvent::Key { keysym, down: false }]).await
+        self.hand(self.turn()).key_press(key).await
     }
 
-    /// A key combination such as [`Combo::ctrl_alt_del`] or [`Combo::super_r`].
+    /// [`Hand::key_combo`].
     pub async fn key_combo(&self, combo: &Combo) -> Result<(), SessionError> {
-        let ev = combo.events().map_err(SessionError::InvalidInput)?;
-        self.input(&ev).await
+        self.hand(self.turn()).key_combo(combo).await
     }
 
-    /// Types text: one key press and release per character, by keysym (see the [`crate::keys`] rule).
+    /// [`Hand::type_text`].
     pub async fn type_text(&self, text: &str) -> Result<(), SessionError> {
-        let ev = text_events(text).map_err(SessionError::InvalidInput)?;
-        self.input(&ev).await
+        self.hand(self.turn()).type_text(text).await
     }
 
     /// Releases every key and button the client believes is down, so no modifier stays stuck.
@@ -614,6 +703,7 @@ impl Session {
     /// Releases every key and button and refuses input until [`Session::resume_input`].
     pub async fn pause_input(&self) -> Result<(), SessionError> {
         self.shared.input_paused.store(true, Ordering::SeqCst);
+        self.end_turn();
         self.release_all().await
     }
 
@@ -952,9 +1042,18 @@ impl Runner {
 
     async fn command(&mut self, c: Command) -> Result<(), EndReason> {
         match c {
-            Command::Input(events, tx) => {
+            Command::Input(events, turn, tx) => {
                 let mut r = Ok(());
                 for e in events {
+                    // A long text is one command: it stops where the person takes the desktop.
+                    if turn.is_some_and(|t| !self.shared.may_send(t)) {
+                        r = self.release_all().await;
+                        if r.is_ok() {
+                            let _ = tx.send(Err(SessionError::InputPaused));
+                            return Ok(());
+                        }
+                        break;
+                    }
                     r = self.apply(e).await;
                     if r.is_err() {
                         break;

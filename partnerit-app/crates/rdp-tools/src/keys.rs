@@ -1,15 +1,20 @@
 //! Key names of `tmux_rdp_key`: the closed list of `partnerit-desktop-tools` (`partnerit_desktop_tools::keys`, moved there in work
 //! package 3.2), mapped to combinations of `partnerit-rdp`. A single character must have a scan code.
 
-use partnerit_desktop_tools::keys::{KeyName, Mod};
+use partnerit_desktop_tools::keys::{KeyCombo, KeyName, Mod};
 use partnerit_rdp::{Combo, Key, Modifier};
 
 pub use partnerit_desktop_tools::keys::{accepted, MODIFIERS};
 
+/// Reads one key name, for the guard ([`partnerit_desktop_tools::line::Intent::keys`]).
+pub fn read(name: &str) -> Result<KeyCombo, String> {
+    partnerit_desktop_tools::keys::parse(name, |c| Key::Char(c).scancode().is_some())
+}
+
 /// One `xdotool`-style key name: `ctrl+alt+Delete`, `Return`, `a`. A `+` key itself is written `plus` (Shift+`=` on
 /// the US layout).
 pub fn parse(name: &str) -> Result<Combo, String> {
-    let c = partnerit_desktop_tools::keys::parse(name, |c| Key::Char(c).scancode().is_some())?;
+    let c = read(name)?;
     let mut ms: Vec<Modifier> = c
         .modifiers
         .iter()

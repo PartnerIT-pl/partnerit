@@ -7,7 +7,7 @@
 //! reports damaged rectangles to subscribers, keeps the pointer's shape and position, runs the
 //! Deactivation-Reactivation Sequence (after a resize, or when the server asks), and ends with a reason.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -331,6 +331,8 @@ pub(crate) struct Shared {
     painted: AtomicUsize,
     display_control: AtomicBool,
     input_paused: AtomicBool,
+    /// Counts who has the desktop: see [`Session::turn`].
+    turn: AtomicU64,
     /// Set by `connect` when the connection was reported to the observer; the end is reported only then.
     pub reported: AtomicBool,
     pub changes: watch::Sender<u64>,
@@ -365,6 +367,7 @@ impl Shared {
             painted: AtomicUsize::new(0),
             display_control: AtomicBool::new(false),
             input_paused: AtomicBool::new(false),
+            turn: AtomicU64::new(0),
             reported: AtomicBool::new(false),
             changes: watch::channel(0).0,
             ended: watch::channel(None).0,
@@ -431,6 +434,86 @@ pub struct Session {
     task: Mutex<Option<JoinHandle<()>>>,
     /// The link channel's events while no stream of [`Session::link_stream`] holds them.
     link_events: Arc<Mutex<Option<crate::link::LinkEvents>>>,
+}
+
+/// The agents' input for one turn ([`Session::turn`]).
+#[derive(Clone, Copy)]
+pub struct Hand<'a> {
+    session: &'a Session,
+    turn: u64,
+}
+
+impl Hand<'_> {
+    /// Sends input events in order, unless the turn is over.
+    pub async fn input(&self, events: &[InputEvent]) -> Result<(), SessionError> {
+        self.send_ops(events.iter().map(|e| e.operation()).collect()).await
+    }
+
+    async fn send_ops(&self, ops: Vec<Operation>) -> Result<(), SessionError> {
+        let shared = &self.session.shared;
+        if shared.input_paused.load(Ordering::SeqCst) || shared.turn.load(Ordering::SeqCst) != self.turn {
+            return Err(SessionError::InputPaused);
+        }
+        self.session.call(|tx| Command::Input(ops, tx)).await
+    }
+
+    pub async fn mouse_move(&self, x: u16, y: u16) -> Result<(), SessionError> {
+        self.input(&[InputEvent::MouseMove { x, y }]).await
+    }
+
+    pub async fn mouse_button(&self, button: MouseButton, down: bool) -> Result<(), SessionError> {
+        self.input(&[InputEvent::MouseButton { button, down }]).await
+    }
+
+    /// Moves to (x, y), presses and releases the button.
+    pub async fn click(&self, button: MouseButton, x: u16, y: u16) -> Result<(), SessionError> {
+        self.input(&[
+            InputEvent::MouseMove { x, y },
+            InputEvent::MouseButton { button, down: true },
+            InputEvent::MouseButton { button, down: false },
+        ])
+        .await
+    }
+
+    /// Vertical wheel: positive scrolls up (away from the user). One notch is 120 units.
+    pub async fn wheel(&self, units: i16) -> Result<(), SessionError> {
+        self.input(&[InputEvent::Wheel { vertical: true, units }]).await
+    }
+
+    pub async fn key(&self, scancode: Scancode, down: bool) -> Result<(), SessionError> {
+        self.input(&[InputEvent::Key { scancode, down }]).await
+    }
+
+    /// Presses and releases one named key.
+    pub async fn key_press(&self, key: Key) -> Result<(), SessionError> {
+        let s = key.scancode().ok_or_else(|| SessionError::InvalidInput(format!("no scan code for {key:?}")))?;
+        self.input(&[InputEvent::Key { scancode: s, down: true }, InputEvent::Key { scancode: s, down: false }]).await
+    }
+
+    /// A key combination such as [`Combo::ctrl_alt_del`] or [`Combo::win_r`].
+    pub async fn key_combo(&self, combo: &Combo) -> Result<(), SessionError> {
+        let ops = combo.operations().map_err(SessionError::InvalidInput)?;
+        self.send_ops(ops).await
+    }
+
+    /// Types text (see [`TextMode`]), one character at a time with [`TYPE_DELAY`] between characters, as the
+    /// original typed with `xdotool type` (12 ms between keystrokes by default).
+    ///
+    /// Until job-yd4.3 the whole text went in one input message. On Windows 11 (2026-12-11) the worker's Run line
+    /// typed that way into Win+R arrived garbled (`powershellile`, parts of the line missing), both as Unicode events
+    /// and as scan codes: the Run box's inline completion cannot keep up with a burst. Typed one character at a time
+    /// with 15 ms pauses, the same line arrived intact. A pause of the input between characters stops the typing
+    /// there ([`SessionError::InputPaused`]); the characters before it were sent.
+    pub async fn type_text(&self, text: &str, mode: TextMode) -> Result<(), SessionError> {
+        let keystrokes = text_keystrokes(text, mode).map_err(SessionError::InvalidInput)?;
+        for (i, ops) in keystrokes.into_iter().enumerate() {
+            if i > 0 {
+                tokio::time::sleep(TYPE_DELAY).await;
+            }
+            self.send_ops(ops).await?;
+        }
+        Ok(())
+    }
 }
 
 impl std::fmt::Debug for Session {
@@ -635,15 +718,24 @@ impl Session {
 
     /// Sends input events in order.
     pub async fn input(&self, events: &[InputEvent]) -> Result<(), SessionError> {
-        let ops = events.iter().map(|e| e.operation()).collect();
-        self.send_ops(ops).await
+        self.hand(self.turn()).input(events).await
     }
 
-    async fn send_ops(&self, ops: Vec<Operation>) -> Result<(), SessionError> {
-        if self.shared.input_paused.load(Ordering::SeqCst) {
-            return Err(SessionError::InputPaused);
-        }
-        self.call(|tx| Command::Input(ops, tx)).await
+    /// The agents' turn at the input. A call takes it once and sends through [`Session::hand`]; when the desktop goes to
+    /// somebody else meanwhile (a pause, [`Session::end_turn`]), nothing more of that call is sent, also after the input
+    /// is let in again.
+    pub fn turn(&self) -> u64 {
+        self.shared.turn.load(Ordering::SeqCst)
+    }
+
+    /// Ends the turn: input that is still being sent for the agents stops where it is.
+    pub fn end_turn(&self) {
+        self.shared.turn.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The input of one turn.
+    pub fn hand(&self, turn: u64) -> Hand<'_> {
+        Hand { session: self, turn }
     }
 
     /// Sends the human's input from the application's view. Unlike [`Session::input`] it is not refused while the
@@ -655,62 +747,44 @@ impl Session {
         self.call(|tx| Command::Input(ops, tx)).await
     }
 
+    /// [`Hand::mouse_move`] of the current turn, as the methods below.
     pub async fn mouse_move(&self, x: u16, y: u16) -> Result<(), SessionError> {
-        self.input(&[InputEvent::MouseMove { x, y }]).await
+        self.hand(self.turn()).mouse_move(x, y).await
     }
 
+    /// [`Hand::mouse_button`].
     pub async fn mouse_button(&self, button: MouseButton, down: bool) -> Result<(), SessionError> {
-        self.input(&[InputEvent::MouseButton { button, down }]).await
+        self.hand(self.turn()).mouse_button(button, down).await
     }
 
-    /// Moves to (x, y), presses and releases the button.
+    /// [`Hand::click`].
     pub async fn click(&self, button: MouseButton, x: u16, y: u16) -> Result<(), SessionError> {
-        self.input(&[
-            InputEvent::MouseMove { x, y },
-            InputEvent::MouseButton { button, down: true },
-            InputEvent::MouseButton { button, down: false },
-        ])
-        .await
+        self.hand(self.turn()).click(button, x, y).await
     }
 
-    /// Vertical wheel: positive scrolls up (away from the user). One notch is 120 units.
+    /// [`Hand::wheel`].
     pub async fn wheel(&self, units: i16) -> Result<(), SessionError> {
-        self.input(&[InputEvent::Wheel { vertical: true, units }]).await
+        self.hand(self.turn()).wheel(units).await
     }
 
+    /// [`Hand::key`].
     pub async fn key(&self, scancode: Scancode, down: bool) -> Result<(), SessionError> {
-        self.input(&[InputEvent::Key { scancode, down }]).await
+        self.hand(self.turn()).key(scancode, down).await
     }
 
-    /// Presses and releases one named key.
+    /// [`Hand::key_press`].
     pub async fn key_press(&self, key: Key) -> Result<(), SessionError> {
-        let s = key.scancode().ok_or_else(|| SessionError::InvalidInput(format!("no scan code for {key:?}")))?;
-        self.input(&[InputEvent::Key { scancode: s, down: true }, InputEvent::Key { scancode: s, down: false }]).await
+        self.hand(self.turn()).key_press(key).await
     }
 
-    /// A key combination such as [`Combo::ctrl_alt_del`] or [`Combo::win_r`].
+    /// [`Hand::key_combo`].
     pub async fn key_combo(&self, combo: &Combo) -> Result<(), SessionError> {
-        let ops = combo.operations().map_err(SessionError::InvalidInput)?;
-        self.send_ops(ops).await
+        self.hand(self.turn()).key_combo(combo).await
     }
 
-    /// Types text (see [`TextMode`]), one character at a time with [`TYPE_DELAY`] between characters, as the
-    /// original typed with `xdotool type` (12 ms between keystrokes by default).
-    ///
-    /// Until job-yd4.3 the whole text went in one input message. On Windows 11 (2026-12-11) the worker's Run line
-    /// typed that way into Win+R arrived garbled (`powershellile`, parts of the line missing), both as Unicode events
-    /// and as scan codes: the Run box's inline completion cannot keep up with a burst. Typed one character at a time
-    /// with 15 ms pauses, the same line arrived intact. A pause of the input between characters stops the typing
-    /// there ([`SessionError::InputPaused`]); the characters before it were sent.
+    /// [`Hand::type_text`].
     pub async fn type_text(&self, text: &str, mode: TextMode) -> Result<(), SessionError> {
-        let keystrokes = text_keystrokes(text, mode).map_err(SessionError::InvalidInput)?;
-        for (i, ops) in keystrokes.into_iter().enumerate() {
-            if i > 0 {
-                tokio::time::sleep(TYPE_DELAY).await;
-            }
-            self.send_ops(ops).await?;
-        }
-        Ok(())
+        self.hand(self.turn()).type_text(text, mode).await
     }
 
     /// Releases every key and button the client believes is down, so no modifier stays stuck.
@@ -721,6 +795,7 @@ impl Session {
     /// Releases every key and button and refuses input until [`Session::resume_input`].
     pub async fn pause_input(&self) -> Result<(), SessionError> {
         self.shared.input_paused.store(true, Ordering::SeqCst);
+        self.end_turn();
         self.release_all().await
     }
 

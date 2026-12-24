@@ -197,10 +197,42 @@ async fn approved_input_is_checked_and_sent_with_no_other_input_between() {
     .await;
     assert!(at.is_some(), "the move did not come after the click: {}", c.pointer());
 
+    // job-6gq4: a line in two calls is judged as one; a call that lost the session while it waited does nothing in it, and its job
+    // does not run in the other's hands.
+    let other = ConversationId::external("conversation-other-rdp").unwrap();
+    m.type_text(&who, None, "Stop-Serv", None).await.unwrap_or_else(|f| panic!("{}", f.message));
+    let f = m.type_text(&who, None, "ice W3SVC\n", None).await.expect_err("the end of a held line");
+    assert_eq!(f.kind, "held_for_approval", "{}", f.message);
+    let long_action = s.action.lock().await;
+    let (m2, w) = (m.clone(), who.clone());
+    let typing = tokio::spawn(async move { m2.type_text(&w, None, "x", None).await.map(|_| ()) });
+    let (m2, w) = (m.clone(), who.clone());
+    let looking = tokio::spawn(async move { m2.screenshot(&w, None, None, false).await.map(|_| ()) });
+    let (m2, w) = (m.clone(), who.clone());
+    let writing = tokio::spawn(async move { m2.put(&w, None, "lost.txt", "x").await.map(|_| ()) });
+    let (m2, w, s2) = (m.clone(), who.clone(), s.clone());
+    let job = tokio::spawn(async move { m2.run_job(&s2, &w, "job-lost-1", "Get-Date", Duration::from_secs(60), false, None).await.map(|_| ()) });
+    settle().await;
+    let queued = || std::fs::read_dir(s.share.queue()).unwrap().count();
+    assert_eq!(queued(), 1);
+    m.takeover("ai-jxay", &other, Consent::Granted).unwrap();
+    drop(long_action);
+    for (what, call) in [("type", typing), ("screenshot", looking), ("put", writing), ("exec", job)] {
+        assert_eq!(call.await.unwrap().expect_err(what).kind, "held_by_other_conversation", "{what}");
+    }
+    assert!(queued() == 0 && !s.share.path("lost.txt").exists());
+    m.takeover("ai-jxay", &who, Consent::Granted).unwrap();
+    // While it types: 200 characters take 3 s.
+    let (m2, w) = (m.clone(), who.clone());
+    let typing = tokio::spawn(async move { m2.type_text(&w, None, &"y".repeat(200), None).await.map(|_| ()) });
+    settle().await;
+    assert!(m.pause_by_user("ai-jxay", "user-test").await && m.resume_by_user("ai-jxay"));
+    assert_eq!(typing.await.unwrap().expect_err("typed on").kind, "paused");
+
     // A worker start types into the session: an approval given before it is withdrawn (job-75pj).
     let id = approved_click(&m, &panel, &who, 120, 120).await;
     let before = c.presses();
-    m.start_worker(&s, Duration::ZERO).await;
+    m.start_worker(&s, &who, Duration::ZERO).await;
     assert!(poll(Duration::from_secs(10), || (c.presses() == before + 1).then_some(())).await.is_some(), "the start's click was not seen");
     let f = m.click(&who, None, 120, 120, "left", Some("Delete"), Some(&id)).await.expect_err("the approved click was sent after a worker start");
     assert_eq!(f.kind, "session_changed", "{}", f.message);

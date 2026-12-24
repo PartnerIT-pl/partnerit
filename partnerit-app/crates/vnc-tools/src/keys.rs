@@ -2,14 +2,19 @@
 //! `partnerit-vnc`'s keysym combinations. VNC sends keysyms, so `plus` is the `+` keysym itself (the RDP tools, which send
 //! scan codes, add Shift to `=`).
 
-use partnerit_desktop_tools::keys::{self as shared, KeyName, Mod};
+use partnerit_desktop_tools::keys::{self as shared, KeyCombo, KeyName, Mod};
 use partnerit_vnc::{char_keysym, Combo, Key, Modifier};
 
 pub use shared::{accepted, MODIFIERS};
 
+/// Reads one key name, for the guard ([`partnerit_desktop_tools::line::Intent::keys`]).
+pub fn read(name: &str) -> Result<KeyCombo, String> {
+    shared::parse(name, |ch| char_keysym(ch).is_some())
+}
+
 /// Parses one key name into a combination.
 pub fn parse(name: &str) -> Result<Combo, String> {
-    let c = shared::parse(name, |ch| char_keysym(ch).is_some())?;
+    let c = read(name)?;
     let mods: Vec<Modifier> = c
         .modifiers
         .iter()

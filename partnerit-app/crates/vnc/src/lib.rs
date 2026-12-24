@@ -85,7 +85,7 @@ pub use keys::{char_keysym, text_events, Combo, InputEvent, Key, Modifier, Mouse
 pub use manager::{Event, Manager, NoObserver, SessionObserver};
 pub use partnerit_credentials::Secret;
 pub use session::{
-    live_session_tasks, ClipboardSent, ClipboardText, CursorShape, DamageStream, Frame, FrameUpdate, PointerState, Region,
+    live_session_tasks, ClipboardSent, ClipboardText, CursorShape, DamageStream, Frame, FrameUpdate, Hand, PointerState, Region,
     Session, DEFAULT_CLIPBOARD_LIMIT,
 };
 pub use target::{InvalidTarget, Target, DEFAULT_PORT};

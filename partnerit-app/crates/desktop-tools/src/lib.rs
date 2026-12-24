@@ -7,6 +7,7 @@
 //! - [`keys`]: the closed list of key names (`xdotool` style), parsed into a neutral [`keys::KeyCombo`] that each
 //!   family maps to its client's key type.
 //! - [`guard`]: the secret check and the hold of risky typed text, keys and click labels ([`guard::Block`]).
+//! - [`line`]: the line an agent types over several calls, judged as one.
 //! - [`gate`]: the approval hold of GUI input (type, click, key) through `partnerit-approvals`, and the redemption of an
 //!   approval.
 //! - [`shield`]: secret redaction of tool results and the incidents of the desktop routes.
@@ -24,6 +25,7 @@ pub mod grid;
 pub mod guard;
 pub mod keys;
 pub mod lease;
+pub mod line;
 pub mod responder;
 pub mod shield;
 pub mod tool;

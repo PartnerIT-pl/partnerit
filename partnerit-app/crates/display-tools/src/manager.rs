@@ -25,6 +25,7 @@ use partnerit_desktop_tools::gate::{Gate, GateCall, SecretCall};
 use partnerit_desktop_tools::grid::{self, Region};
 use partnerit_desktop_tools::guard::{self, Block, ANY_SHELL};
 use partnerit_desktop_tools::lease::{LeaseBook, Ticket};
+use partnerit_desktop_tools::line::{Intent, Judged};
 use partnerit_desktop_tools::shield::{Shield, SinkSlot};
 use partnerit_desktop_tools::{code, now_ms, DesktopCtx, Fail, Transport};
 use partnerit_identity::ConversationId;
@@ -76,6 +77,8 @@ struct ToolSession {
     last_screenshot: Mutex<Option<Instant>>,
     /// How many programs `tmux_display_run` started.
     programs: AtomicUsize,
+    /// The count of the person's inputs that the session's own count already covers.
+    person_inputs: AtomicU64,
     /// The conversation's agent has ended: the display may go on for the person, the tools do not reach it.
     released: AtomicBool,
     /// The reason the tools give before they end the session themselves (`tmux_display_close`).
@@ -285,6 +288,7 @@ impl DisplayManager {
             created_ms: now_ms(),
             last_screenshot: Mutex::new(None),
             programs: AtomicUsize::new(0),
+            person_inputs: AtomicU64::new(d.vnc.person_inputs()),
             released: AtomicBool::new(false),
             end_note: Mutex::new(None),
             cleanup: tokio::sync::watch::channel(Cleanup::Idle).0,
@@ -324,6 +328,18 @@ impl DisplayManager {
             return Err(Fail::new(code::NOT_AVAILABLE, "session_ended", format!("Display session '{}' has ended ({}). Nothing was sent. Call tmux_display_open.", s.name(), r.message())));
         }
         self.backend.shown(&s.desktop).map_err(|r| self.refused(r).with("session", json!(s.name())))
+    }
+
+    /// What a call checked before it waited for the lock, once more. The person types into the same display without a pause
+    /// (the view of the window), so their input counts like any other: an approval given before it does not cover the
+    /// desktop after it.
+    fn still(&self, s: &ToolSession, who: &ConversationId) -> Result<(), Fail> {
+        drop(self.lease(s, who, Duration::ZERO)?);
+        let now = s.desktop.vnc.person_inputs();
+        if s.person_inputs.swap(now, Ordering::SeqCst) != now {
+            s.ctx.note_send();
+        }
+        self.connected(s)
     }
 
     async fn action<'a>(&self, s: &'a ToolSession) -> Result<tokio::sync::MutexGuard<'a, ()>, Fail> {
@@ -504,6 +520,7 @@ impl DisplayManager {
             let t = self.lease(&s, who, Duration::from_secs(30))?;
             self.connected(&s)?;
             let _g = self.action(&s).await?;
+            self.still(&s, who)?;
             let f = s.desktop.vnc.frame();
             let (w, h) = (u32::from(f.width), u32::from(f.height));
             let (bytes, r) = grid::screenshot(w, h, f.rgba, region, grid).map_err(Fail::usage)?;
@@ -537,7 +554,7 @@ impl DisplayManager {
     /// The common path of every input tool: the conversation's session, the lease, the desktop shown, the guard and the
     /// approval gate, one action at a time, then the input. Counts the input for the approvals' marker.
     #[allow(clippy::too_many_arguments)]
-    async fn input<F, Fut>(&self, who: &ConversationId, tool: &'static str, field: &str, text: &str, block: Option<Block>, approval: Option<&str>, what: &str, send: F) -> Result<Value, Fail>
+    async fn input<F, Fut>(&self, who: &ConversationId, tool: &'static str, field: &str, intent: Intent, approval: Option<&str>, what: &str, send: F) -> Result<Value, Fail>
     where
         F: FnOnce(Arc<ToolSession>) -> Fut,
         Fut: Future<Output = Result<Value, Fail>>,
@@ -547,16 +564,35 @@ impl DisplayManager {
             Err(f) => return self.done(self.bare_shield(who, tool_name(tool)), Err(f)),
         };
         let mut sh = self.shield(&s, who, tool_name(tool));
-        let secret = partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, &format!("tmux_display_{tool}"), field, text, approval, ANY_SHELL);
+        let secret = partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, &format!("tmux_display_{tool}"), field, &intent.secret_text(&s.ctx), approval, ANY_SHELL);
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(30))?;
             self.connected(&s)?;
-            let call = GateCall { transport: transport(), ctx: &s.ctx, who, tool, field, text, approval, what, shells: ANY_SHELL, secret: secret.as_ref() };
+            let mut judged = intent.judge(&s.ctx);
+            let holds = |j: &Judged| approval.is_none() && matches!(j.block, Some(Block::NeedsApproval { .. }));
+            // The lock before the gate, so that its check and the input are one step (the VNC tools' `action_for_gate`); a
+            // call that is only held needs none.
+            let mut lock = None;
+            if !holds(&judged) {
+                lock = Some(self.action(&s).await?);
+                self.still(&s, who)?;
+                // The call before this one may have left a line this one completes.
+                judged = intent.judge(&s.ctx);
+                if holds(&judged) {
+                    lock = None;
+                }
+            }
+            let Judged { block, text } = judged;
+            let call = GateCall { transport: transport(), ctx: &s.ctx, who, tool, field, text: &text, sent: Some(intent.sent()), approval, what, shells: ANY_SHELL, secret: secret.as_ref() };
             let age = s.last_screenshot.lock().unwrap_or_else(|p| p.into_inner()).map(|t| t.elapsed().as_secs());
             let server = format!("display session {} ({})", s.name(), s.desktop.label);
             self.gate.gui(&self.audit, &call, block, || false, Some(server), age, &mut sh).await?;
-            let _g = self.action(&s).await?;
-            self.connected(&s)?;
+            let _g = match lock {
+                Some(g) => g,
+                None => self.action(&s).await?,
+            };
+            self.still(&s, who)?;
+            intent.sending(&s.ctx, approval.map(|_| text.as_str()));
             s.ctx.note_send();
             if let Some(w) = &secret {
                 w.ran();
@@ -600,7 +636,7 @@ impl DisplayManager {
         }
         let block = guard::decide_typed_any(command);
         let owned = command.to_string();
-        self.input(who, "run", "command", command, block, approval, "started", move |s| async move {
+        self.input(who, "run", "command", Intent::plain(command, block), approval, "started", move |s| async move {
             let program = self.backend.run(&s.desktop, &owned).await.map_err(|r| self.refused(r).with("session", json!(s.name())))?;
             s.programs.fetch_add(1, Ordering::Relaxed);
             record(
@@ -635,7 +671,7 @@ impl DisplayManager {
         let block = guard::decide_label(&label);
         let text = format!("{x} {y} {button} {label}");
         let button = button.to_string();
-        self.input(who, "click", "label", &text, block, approval, "typed or clicked", move |s| async move {
+        self.input(who, "click", "label", Intent::plain(&text, block), approval, "typed or clicked", move |s| async move {
             let (x, y) = Self::check_xy(&s, x, y)?;
             let fail = |e| self.input_fail(&s, e);
             s.desktop.vnc.mouse_move(x, y).await.map_err(fail)?;
@@ -662,10 +698,9 @@ impl DisplayManager {
                 c as u32
             )));
         }
-        let block = guard::bare_secret(text, ANY_SHELL).or_else(|| guard::decide_typed_any(text));
         let owned = text.to_string();
         let n = text.chars().count();
-        self.input(who, "type", "text", text, block, approval, "typed or clicked", move |s| async move {
+        self.input(who, "type", "text", Intent::text(text, ANY_SHELL, guard::decide_typed_any), approval, "typed or clicked", move |s| async move {
             s.desktop.vnc.type_text(&owned).await.map_err(|e| self.input_fail(&s, e))?;
             Ok(json!({"typed_characters": n}))
         })
@@ -679,10 +714,9 @@ impl DisplayManager {
             return Err(partnerit_desktop_tools::tool::missing_keys(&partnerit_desktop_tools::keys::accepted()));
         }
         let combos = names.iter().map(|k| partnerit_vnc_tools::keys::parse(k)).collect::<Result<Vec<_>, _>>().map_err(Fail::usage)?;
-        let block = guard::decide_keys(names);
-        let joined = names.join(" ");
+        let intent = Intent::keys(names, &names.iter().map(|k| partnerit_vnc_tools::keys::read(k)).collect::<Result<Vec<_>, _>>().map_err(Fail::usage)?, ANY_SHELL, guard::decide_typed_any);
         let list = names.to_vec();
-        self.input(who, "key", "keys", &joined, block, approval, "typed or clicked", move |s| async move {
+        self.input(who, "key", "keys", intent, approval, "typed or clicked", move |s| async move {
             for c in &combos {
                 s.desktop.vnc.key_combo(c).await.map_err(|e| self.input_fail(&s, e))?;
             }

@@ -7,14 +7,11 @@
 use super::*;
 use partnerit_approvals::{ApprovalId, Config, Panel, PanelDecision};
 use partnerit_audit::{SystemClock, WriterConfig};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 
-const W: u16 = 64;
-const H: u16 = 48;
-
-/// Pointer events as the server received them: (button mask, x, y).
-type Pointer = Arc<Mutex<Vec<(u8, u16, u16)>>>;
+#[path = "../../../tool-common/test-support/scripted_rfb.rs"]
+mod scripted_rfb;
+use scripted_rfb::{serve, Keys, Pointer};
 
 struct NoPassword;
 
@@ -24,78 +21,12 @@ impl VncResponder for NoPassword {
     }
 }
 
-async fn frame(s: &mut TcpStream) -> std::io::Result<()> {
-    let mut m = vec![0u8, 0, 0, 1];
-    for v in [0, 0, W, H] {
-        m.extend(v.to_be_bytes());
-    }
-    m.extend(0i32.to_be_bytes());
-    m.extend(std::iter::repeat_n(0x80u8, usize::from(W) * usize::from(H) * 4));
-    s.write_all(&m).await
-}
-
-/// RFB 3.8 without authentication; a whole raw frame for the first and every non-incremental update request, nothing
-/// for an incremental one (the session asks again only after an update).
-async fn serve(mut s: TcpStream, pointer: Pointer) -> std::io::Result<()> {
-    s.write_all(b"RFB 003.008\n").await?;
-    s.read_exact(&mut [0u8; 12]).await?;
-    s.write_all(&[1, 1]).await?;
-    s.read_exact(&mut [0u8; 1]).await?;
-    s.write_all(&0u32.to_be_bytes()).await?;
-    s.read_exact(&mut [0u8; 1]).await?;
-    let mut init = Vec::new();
-    init.extend(W.to_be_bytes());
-    init.extend(H.to_be_bytes());
-    // 32 bits per pixel, depth 24, little endian, true colour, 255 per channel, shifts 0/8/16.
-    init.extend([32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0]);
-    init.extend(4u32.to_be_bytes());
-    init.extend(b"test");
-    s.write_all(&init).await?;
-    let mut first = true;
-    loop {
-        match s.read_u8().await? {
-            0 => {
-                s.read_exact(&mut [0u8; 19]).await?;
-            }
-            2 => {
-                s.read_u8().await?;
-                let n = s.read_u16().await?;
-                let mut e = vec![0u8; usize::from(n) * 4];
-                s.read_exact(&mut e).await?;
-            }
-            3 => {
-                let incremental = s.read_u8().await? != 0;
-                s.read_exact(&mut [0u8; 8]).await?;
-                if first || !incremental {
-                    first = false;
-                    frame(&mut s).await?;
-                }
-            }
-            4 => {
-                s.read_exact(&mut [0u8; 7]).await?;
-            }
-            5 => {
-                let mask = s.read_u8().await?;
-                let x = s.read_u16().await?;
-                let y = s.read_u16().await?;
-                pointer.lock().unwrap().push((mask, x, y));
-            }
-            6 => {
-                s.read_exact(&mut [0u8; 3]).await?;
-                let n = s.read_u32().await?;
-                let mut t = vec![0u8; n as usize];
-                s.read_exact(&mut t).await?;
-            }
-            other => return Err(std::io::Error::other(format!("unexpected client message {other}"))),
-        }
-    }
-}
-
 struct Fx {
     _dir: tempfile::TempDir,
     m: Arc<VncManager>,
     panel: Panel,
     pointer: Pointer,
+    keys: Keys,
     who: ConversationId,
     name: String,
 }
@@ -105,9 +36,11 @@ async fn fx() -> Fx {
     let port = listener.local_addr().unwrap().port();
     let pointer: Pointer = Arc::default();
     let p = pointer.clone();
+    let keys: Keys = Arc::default();
+    let k = keys.clone();
     tokio::spawn(async move {
         let (s, _) = listener.accept().await.unwrap();
-        let _ = serve(s, p).await;
+        let _ = serve(s, p, k).await;
     });
     let dir = tempfile::tempdir().unwrap();
     let audit = Arc::new(Writer::open(dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
@@ -117,7 +50,7 @@ async fn fx() -> Fx {
     let who = ConversationId::external("conversation-jxay-vnc").unwrap();
     let v = m.connect(&who, Some("127.0.0.1"), Some(i64::from(port)), None, None, None, None).await.unwrap_or_else(|f| panic!("connect: {} {}", f.kind, f.message));
     let name = v["session"].as_str().unwrap().to_string();
-    Fx { _dir: dir, m, panel, pointer, who, name }
+    Fx { _dir: dir, m, panel, pointer, keys, who, name }
 }
 
 impl Fx {
@@ -128,6 +61,19 @@ impl Fx {
         let id = f.data["approval"].as_str().or_else(|| f.data["id"].as_str()).unwrap_or_else(|| panic!("no approval id: {}", f.data)).to_string();
         self.panel.decide(&ApprovalId::from(id.as_str()), PanelDecision::Approve).unwrap();
         id
+    }
+
+    /// What the server got typed so far, Return as a line end.
+    fn typed(&self) -> String {
+        self.keys.lock().unwrap().iter().map(|k| if *k == 0xff0d { '\n' } else { char::from_u32(*k).unwrap_or('?') }).collect()
+    }
+
+    async fn typed_at_last(&self, want: &str) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while self.typed() != want && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(self.typed(), want);
     }
 
     /// The pointer events at (x, y), waiting a little for those still on their way.
@@ -199,6 +145,133 @@ async fn an_approved_click_queued_first_is_sent_with_nothing_between() {
     fx.m.end_all("test finished").await;
 }
 
+/// The person's own session is theirs from the moment it can be found (`add_session` asserts the hold), and typing for an
+/// agent stops when they take it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_persons_session_is_held_from_the_start_and_taken_back_at_once() {
+    use partnerit_tool_common::person::PersonSessions;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let keys: Keys = Arc::default();
+    let k = keys.clone();
+    tokio::spawn(async move {
+        let (s, _) = listener.accept().await.unwrap();
+        let _ = serve(s, Arc::default(), k).await;
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let audit = Arc::new(Writer::open(dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
+    let m = VncManager::new(audit, Arc::new(NoPassword), VncSettings::default());
+    let o = m.open_person(PersonOpen { host: Some("127.0.0.1".into()), port: Some(i64::from(port)), by: "user-test".into(), ..Default::default() }).await.unwrap_or_else(|f| panic!("{}", f.message));
+    let who = ConversationId::external("conversation-delegate-vnc").unwrap();
+    m.request(&o.session, &who).unwrap();
+    m.hand_over(&o.session, &who, 0).await.unwrap_or_else(|e| panic!("{e:?}"));
+    let long = "word ".repeat(60_000);
+    let (m2, w, n, text) = (m.clone(), who.clone(), o.session.clone(), long.clone());
+    let typing = tokio::spawn(async move { m2.type_text(&w, Some(&n), &text, None).await });
+    while keys.lock().unwrap().len() < 10 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    m.take_back(&o.session, "user-test").unwrap();
+    assert_eq!(typing.await.unwrap().expect_err("typed on").kind, "paused");
+    settle().await;
+    let n = keys.lock().unwrap().len();
+    assert!(n < long.len() / 2, "{n} of {} characters", long.len());
+    m.end_all("test finished").await;
+}
+
+/// job-6gq4: the window gets one line, so the guard sees one line, however it was cut into calls and keys; the person reads
+/// all of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_line_typed_in_several_calls_is_judged_as_one() {
+    let fx = fx().await;
+    let (m, who) = (&fx.m, &fx.who);
+    let keys = |k: &[&str]| k.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+    m.type_text(who, None, "rm ", None).await.unwrap_or_else(|f| panic!("{}", f.message));
+    m.click(who, None, 5, 5, "left", None, None).await.unwrap_or_else(|f| panic!("{}", f.message));
+    let f = m.type_text(who, None, "-rf /srv/fake\n", None).await.expect_err("the second half of a destructive line");
+    assert_eq!(f.kind, "held_for_approval", "{}", f.message);
+    let id = f.data["approval"].as_str().or_else(|| f.data["id"].as_str()).unwrap().to_string();
+    let shown = fx.panel.pending();
+    assert!(format!("{shown:?}").contains("rm -rf /srv/fake"), "{shown:?}");
+    // The approval is for this text in this place, and for nothing else.
+    let f = m.type_text(who, None, "-rf /srv/other\n", Some(&id)).await.expect_err("another text");
+    assert_ne!(f.kind, "held_for_approval", "{}", f.message);
+    fx.panel.decide(&ApprovalId::from(id.as_str()), PanelDecision::Approve).unwrap();
+    m.type_text(who, None, "-rf /srv/fake\n", Some(&id)).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+    fx.typed_at_last("rm -rf /srv/fake\n").await;
+
+    // One key at a time.
+    fx.keys.lock().unwrap().clear();
+    m.key(who, None, &keys(&["r", "m", "space", "-", "r"]), None).await.expect_err("held already: `rm -r`");
+    m.key(who, None, &keys(&["r", "m", "space"]), None).await.unwrap_or_else(|f| panic!("{}", f.message));
+    let f = m.key(who, None, &keys(&["-", "r", "f", "space", "x", "Return"]), None).await.expect_err("the line of keys");
+    assert_eq!(f.kind, "held_for_approval", "{}", f.message);
+    // Another name of a combination that closes a window.
+    assert_eq!(m.key(who, None, &keys(&["shift+alt+f4"]), None).await.unwrap_err().kind, "held_for_approval");
+    // Harmless lines in pieces pass.
+    m.key(who, None, &keys(&["Return"]), None).await.unwrap_or_else(|f| panic!("{}", f.message));
+    m.type_text(who, None, "ls", None).await.unwrap();
+    m.type_text(who, None, " -la\n", None).await.unwrap();
+    fx.typed_at_last("rm \nls -la\n").await;
+    m.end_all("test finished").await;
+}
+
+/// Two calls at once: the second is judged with what the first typed, not with the line as it was when it came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_line_completed_by_a_waiting_call_is_judged_when_its_turn_comes() {
+    let fx = fx().await;
+    let s = fx.m.resolve(&fx.who, Some(&fx.name)).unwrap();
+    let long_action = s.action.lock().await;
+    let (m, who) = (fx.m.clone(), fx.who.clone());
+    let first = tokio::spawn(async move { m.type_text(&who, None, "rm ", None).await });
+    settle().await;
+    let (m, who) = (fx.m.clone(), fx.who.clone());
+    let second = tokio::spawn(async move { m.type_text(&who, None, "-rf /srv/fake\n", None).await });
+    settle().await;
+    drop(long_action);
+    first.await.unwrap().unwrap_or_else(|f| panic!("{}", f.message));
+    assert_eq!(second.await.unwrap().expect_err("held").kind, "held_for_approval");
+    fx.typed_at_last("rm ").await;
+    fx.m.end_all("test finished").await;
+}
+
+/// The session went to another conversation while a call waited, or while it was typing: nothing more of it is sent, and it
+/// gets no picture of the other's work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_that_lost_the_session_sends_and_sees_nothing() {
+    let fx = fx().await;
+    let other = ConversationId::external("conversation-other-vnc").unwrap();
+    let s = fx.m.resolve(&fx.who, Some(&fx.name)).unwrap();
+    fx.m.type_text(&fx.who, None, "a", None).await.unwrap();
+    let long_action = s.action.lock().await;
+    let (m, who) = (fx.m.clone(), fx.who.clone());
+    let typing = tokio::spawn(async move { m.type_text(&who, None, "b", None).await });
+    let (m, who) = (fx.m.clone(), fx.who.clone());
+    let looking = tokio::spawn(async move { m.screenshot(&who, None, None, false).await.map(|_| ()) });
+    settle().await;
+    fx.m.takeover(&fx.name, &other, Consent::Granted).unwrap();
+    drop(long_action);
+    assert_eq!(typing.await.unwrap().expect_err("typed into the other's session").kind, "held_by_other_conversation");
+    assert_eq!(looking.await.unwrap().expect_err("saw the other's session").kind, "held_by_other_conversation");
+    fx.m.type_text(&other, None, "c", None).await.unwrap_or_else(|f| panic!("{}", f.message));
+    fx.typed_at_last("ac").await;
+
+    // While it types.
+    let long = "word ".repeat(60_000);
+    let (m, text) = (fx.m.clone(), long.clone());
+    let typing = tokio::spawn(async move { m.type_text(&other, None, &text, None).await });
+    while fx.keys.lock().unwrap().len() < 10 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    // Paused and let go again at once: the call does not go on.
+    assert!(fx.m.pause_by_user(&fx.name, "user-test").await && fx.m.resume_by_user(&fx.name));
+    assert_eq!(typing.await.unwrap().expect_err("typed on").kind, "paused");
+    settle().await;
+    let n = fx.keys.lock().unwrap().len();
+    assert!(n < long.len() / 2, "{n} of {} characters", long.len());
+    fx.m.end_all("test finished").await;
+}
+
 #[path = "../../../tool-common/test-support/scripted_gate.rs"]
 mod scripted_gate;
 
@@ -214,7 +287,7 @@ async fn the_two_workspace_questions_of_a_connect() {
         loop {
             let (s, _) = listener.accept().await.unwrap();
             count.fetch_add(1, Ordering::SeqCst);
-            tokio::spawn(serve(s, Arc::default()));
+            tokio::spawn(serve(s, Arc::default(), Arc::default()));
         }
     });
     let dir = tempfile::tempdir().unwrap();

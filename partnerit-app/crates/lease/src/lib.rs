@@ -489,6 +489,20 @@ impl<K: Eq + Hash + Clone, C: Clock> Leases<K, C> {
         }
     }
 
+    /// One of `who`'s commands has ended while others still reserve the session: the lease lasts as long as they do. Only
+    /// for a lease `who` still has: the end of a command never takes a session that was released, taken over or taken back
+    /// in the meantime.
+    pub fn shorten(&self, key: &K, who: &ConversationId, reservation: Duration) {
+        let mut t = self.lock();
+        let now = self.clock.now();
+        if Self::person_refusal(&t, key, who, now).is_some() {
+            return;
+        }
+        if let Some(e) = t.leases.get_mut(key).filter(|e| e.owner == *who && Self::is_active(e, now)) {
+            e.until = now + reservation.max(self.ttl);
+        }
+    }
+
     /// The command that reserved the session has ended: idle time counts from now (`lease_on_exit`). Does
     /// nothing unless `who` is the recorded holder (and, for a person session, its delegate).
     pub fn end_reservation(&self, key: &K, who: &ConversationId) {
@@ -789,6 +803,28 @@ mod tests {
         leases.acquire(&Key::Terminal("one"), &a, NONE, 0).unwrap();
         assert!(leases.acquire(&Key::Terminal("two"), &b, NONE, 0).is_ok());
         assert!(leases.acquire(&Key::Rdp("one"), &b, NONE, 0).is_ok());
+    }
+
+    #[test]
+    fn the_end_of_a_command_takes_nothing() {
+        let (leases, clock) = setup();
+        let key = Key::Terminal("s");
+        let (a, b) = (id("conversation-a"), id("conversation-b"));
+        let long = Duration::from_secs(600);
+        leases.acquire(&key, &a, long, 0).unwrap();
+        leases.shorten(&key, &a, NONE);
+        clock.advance(Duration::from_secs(121));
+        assert_eq!(leases.describe(&key, &a), LeaseState::Free, "shorter than it was");
+        leases.shorten(&key, &a, long);
+        assert_eq!(leases.describe(&key, &a), LeaseState::Free, "expired");
+        leases.acquire(&key, &a, NONE, 0).unwrap();
+        leases.release(&key, &a);
+        leases.shorten(&key, &a, long);
+        assert_eq!(leases.describe(&key, &a), LeaseState::Free, "released");
+        leases.takeover(&key, &b, Consent::Granted, 0).unwrap();
+        clock.advance(Duration::from_secs(121));
+        leases.shorten(&key, &a, long);
+        assert_eq!(leases.describe(&key, &b), LeaseState::Free, "the other's lease ran out: the session is nobody's");
     }
 
     #[test]

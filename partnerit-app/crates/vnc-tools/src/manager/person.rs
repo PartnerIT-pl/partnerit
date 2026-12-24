@@ -273,8 +273,9 @@ impl VncManager {
     }
 
     /// The session came back to the person (take back, release, the conversation's end): a pause of the delegate ends,
-    /// and the count of inputs moves (an approval measured for the delegate is withdrawn).
+    /// what is still being typed for it stops, and the count of inputs moves (an approval measured for the delegate is withdrawn).
     pub(crate) fn back_with_person(&self, s: &VncSession) {
+        s.vnc.end_turn();
         if s.paused.swap(false, Ordering::SeqCst) {
             s.vnc.resume_input();
         }

@@ -11,6 +11,8 @@
 //! (`&[CommandShell]`): RDP passes PowerShell only (as before the move), VNC passes both.
 
 use crate::ctx::Transport;
+use crate::keys::{self, KeyCombo, Mod};
+use crate::line;
 use partnerit_classify::guard::{assess_powershell, assess_typed_text, keys_guard, label_guard, Assessment};
 use partnerit_secrets::{command_secret, redact_command, CommandSecret, CommandShell};
 use serde_json::{json, Map, Value};
@@ -146,9 +148,14 @@ pub fn bare_secret(text: &str, shells: &[CommandShell]) -> Option<Block> {
     bare.then_some(Block::Secret(secret.rule))
 }
 
-/// The key check of `cmd_key` (`alt+F4`, `ctrl+alt+Delete`, `super+l`).
-pub fn decide_keys(keys: &[String]) -> Option<Block> {
-    let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+/// The key check of `cmd_key` (`alt+F4`, `ctrl+alt+Delete`, `super+l`). Deliberate difference: the original matched the names as
+/// they were given; here the combination that is sent is checked, whatever alias or order it was written in, and also with
+/// more modifiers held than the rule names.
+pub fn decide_keys(keys: &[KeyCombo]) -> Option<Block> {
+    let without = |k: &KeyCombo, off: &[Mod]| KeyCombo { modifiers: k.modifiers.iter().copied().filter(|m| !off.contains(m)).collect(), key: k.key }.name();
+    let forms = |k: &KeyCombo| [without(k, &[Mod::Shift]), without(k, &[Mod::Shift, Mod::Win])];
+    let names: Vec<String> = keys.iter().flat_map(forms).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     keys_guard(&refs, false).err().map(|r| Block::NeedsApproval { rule: Some(r.rule().as_str().to_string()), risks: Vec::new() })
 }
 
@@ -182,7 +189,9 @@ pub fn summarise_args(args: &Map<String, Value>, shells: &[CommandShell]) -> Str
     }
     if let Some(keys) = a.get("keys").and_then(Value::as_array) {
         let ks: Vec<&str> = keys.iter().filter_map(Value::as_str).collect();
-        if let Some(w) = withheld(&ks.join(" ")) {
+        // Also as the text the keys type together.
+        let typed = line::shown(&ks.iter().filter_map(|k| keys::parse(k, |c| !c.is_control()).ok()).collect::<Vec<_>>());
+        if let Some(w) = withheld(&ks.join(" ")).or_else(|| withheld(&typed)) {
             a.insert("keys".into(), json!(w));
         }
     }
@@ -240,8 +249,13 @@ mod tests {
 
     #[test]
     fn keys_and_labels() {
-        assert_eq!(decide_keys(&["ctrl+c".into()]), None);
-        assert!(matches!(decide_keys(&["alt+F4".into()]), Some(Block::NeedsApproval { .. })));
+        let decide = |names: &[&str]| decide_keys(&names.iter().map(|n| keys::parse(n, |c| c.is_ascii_graphic()).unwrap()).collect::<Vec<_>>());
+        for ordinary in ["ctrl+c", "alt+Tab", "super+r", "F4", "ctrl+Delete", "l"] {
+            assert_eq!(decide(&[ordinary]), None, "{ordinary}");
+        }
+        for risky in ["alt+F4", "alt+F04", "alt+shift+F4", "shift+alt+f4", "super+alt+F4", "ctrl+alt+Delete", "control+alt+del", "alt+ctrl+Delete", "ctrl+shift+alt+del", "super+l", "win+l", "win+L"] {
+            assert!(matches!(decide(&["Return", risky]), Some(Block::NeedsApproval { .. })), "{risky}");
+        }
         assert_eq!(decide_label("OK"), None);
         assert!(matches!(decide_label("Delete all"), Some(Block::NeedsApproval { .. })));
         let mut a = Map::new();

@@ -173,6 +173,10 @@ pub fn register_tools(registry: &Registry, mgr: &Arc<DisplayManager>) -> Result<
 }
 
 #[cfg(test)]
+#[path = "../../tool-common/test-support/scripted_rfb.rs"]
+mod scripted_rfb;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{BackendFuture, Desktop, DisplayBackend, DisplaySettings, Program, Refusal};
@@ -266,5 +270,76 @@ mod tests {
         let f = mgr.screenshot(&who, None, true).await.map(|_| ()).unwrap_err();
         assert_eq!(f.kind, "no_session");
         assert_eq!(mgr.run(&who, "  ", None).await.unwrap_err().kind, "usage");
+    }
+
+    /// A running display on a scripted server.
+    struct Running(Desktop);
+
+    impl DisplayBackend for Running {
+        fn open<'a>(&'a self, _who: &'a ConversationId) -> BackendFuture<'a, Desktop> {
+            Box::pin(async { Ok(self.0.clone()) })
+        }
+        fn current(&self, _who: &ConversationId) -> Option<Desktop> {
+            Some(self.0.clone())
+        }
+        fn shown(&self, _desktop: &Desktop) -> Result<(), Refusal> {
+            Ok(())
+        }
+        fn run<'a>(&'a self, _desktop: &'a Desktop, _command: &'a str) -> BackendFuture<'a, Program> {
+            Box::pin(async { Err(Refusal::new("no_session", "none")) })
+        }
+        fn close<'a>(&'a self, _who: &'a ConversationId) -> BackendFuture<'a, usize> {
+            Box::pin(async { Ok(0) })
+        }
+    }
+
+    struct NoPassword;
+
+    impl partnerit_vnc::CredentialSource<partnerit_vnc::CredentialRequest, partnerit_vnc::CredentialAnswer> for NoPassword {
+        fn credentials(&self, _r: partnerit_vnc::CredentialRequest) -> partnerit_vnc::CredentialFuture {
+            Box::pin(async { partnerit_vnc::CredentialAnswer::Cancel })
+        }
+    }
+
+    /// job-6gq4: a display has the same guard as the other desktops, for a line in pieces and for an input that waits, and an
+    /// approval does not outlive what the person types into the same display.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_line_is_judged_whole_and_the_persons_input_ends_an_approval() {
+        use partnerit_approvals::{ApprovalId, Approvals, Config, PanelDecision};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let keys: scripted_rfb::Keys = Arc::default();
+        let k = keys.clone();
+        tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let _ = scripted_rfb::serve(s, Arc::default(), k).await;
+        });
+        let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let target = partnerit_vnc::Target::new("127.0.0.1", addr.port()).unwrap();
+        let vnc = Arc::new(partnerit_vnc::connect_stream(stream, &target, &partnerit_vnc::ConnectOptions::default(), &NoPassword).await.unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let audit =
+            Arc::new(Writer::open(&dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test-display-tools".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
+        let (approvals, panel) = Approvals::new(audit.clone(), Config::new(Arc::new(partnerit_secrets::AuditRedactor), Some("user-test".into())));
+        let mgr = DisplayManager::new(audit, Arc::new(Running(Desktop { name: "display-test".into(), vnc: vnc.clone(), label: ":0".into() })), DisplaySettings::default());
+        mgr.set_approvals(approvals);
+        let who = ConversationId::native("conversation-display-line").unwrap();
+        let end = || format!("-rf /srv/{}\n", "fake");
+
+        let (first, second) = tokio::join!(mgr.type_text(&who, "rm ", None), async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            mgr.type_text(&who, &end(), None).await
+        });
+        first.unwrap_or_else(|f| panic!("{}", f.message));
+        let f = second.unwrap_err();
+        assert_eq!(f.kind, "held_for_approval", "{}", f.message);
+        let id = f.data["approval"].as_str().or_else(|| f.data["id"].as_str()).unwrap().to_string();
+        assert!(format!("{:?}", panel.pending()).contains("rm -rf /srv/fake"));
+        panel.decide(&ApprovalId::from(id.as_str()), PanelDecision::Approve).unwrap();
+        vnc.input_from_user(&[partnerit_vnc::InputEvent::MouseMove { x: 3, y: 3 }]).await.unwrap();
+        let f = mgr.type_text(&who, &end(), Some(&id)).await.unwrap_err();
+        assert_eq!(f.kind, "session_changed", "{}", f.message);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(keys.lock().unwrap().len(), 3, "only the first piece was typed");
     }
 }

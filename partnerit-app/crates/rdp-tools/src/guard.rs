@@ -127,10 +127,11 @@ mod tests {
 
     #[test]
     fn keys_and_labels() {
-        assert_eq!(decide_keys(&["ctrl+c".into()]), None);
-        assert!(matches!(decide_keys(&["alt+F4".into()]), Some(Block::NeedsApproval { .. })));
-        assert!(matches!(decide_keys(&["ctrl+alt+Delete".into()]), Some(Block::NeedsApproval { .. })));
-        assert!(matches!(decide_keys(&["super+l".into()]), Some(Block::NeedsApproval { .. })));
+        let decide = |name: &str| decide_keys(&[crate::keys::read(name).unwrap()]);
+        assert_eq!(decide("ctrl+c"), None);
+        for risky in ["alt+F4", "ctrl+alt+Delete", "super+l"] {
+            assert!(matches!(decide(risky), Some(Block::NeedsApproval { .. })));
+        }
         assert_eq!(decide_label("OK"), None);
         assert_eq!(decide_label(""), None);
         assert!(matches!(decide_label("Delete all"), Some(Block::NeedsApproval { .. })));

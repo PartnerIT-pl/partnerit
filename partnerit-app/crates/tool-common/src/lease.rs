@@ -143,7 +143,7 @@ impl LeaseBook {
         };
         match longest {
             Some(rest) => {
-                let _ = self.leases.acquire(&id, who, rest, 0);
+                self.leases.shorten(&id, who, rest);
             }
             None => {
                 inflight.remove(&key);

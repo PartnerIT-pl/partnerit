@@ -78,7 +78,7 @@ pub use link::{LINK_CHANNEL, LINK_MESSAGE_MAX};
 pub use manager::{Event, Manager, NoObserver, SessionObserver};
 pub use partnerit_credentials::Secret;
 pub use session::{
-    live_session_tasks, DamageStream, Frame, FrameUpdate, Liveness, PointerShape, PointerState, Readiness, Region, Session, TYPE_DELAY,
+    live_session_tasks, DamageStream, Frame, FrameUpdate, Hand, Liveness, PointerShape, PointerState, Readiness, Region, Session, TYPE_DELAY,
 };
 pub use target::{InvalidTarget, Target, DEFAULT_PORT};
 pub use tls::Fingerprint;
