@@ -212,8 +212,10 @@ pub fn tool_use(payload: &Value) -> ToolUse {
 /// `{"tool_name":"partnerit__x","tool_input":{…}}`.
 pub(crate) fn tool_input(payload: &Value) -> Value {
     let input = payload.get("tool_input").or_else(|| payload.get("toolArgs")).cloned().unwrap_or(Value::Null);
+    // Only the wrapper itself: beside another field, or for a shell tool, the two names are arguments like any other.
     if let (Some(name), Some(inner)) = (input.get("tool_name"), input.get("tool_input")) {
-        if payload.get("tool_name") == Some(name) {
+        let wrapper = input.as_object().is_some_and(|o| o.len() == 2) && name.as_str().is_some_and(|n| n.contains("__"));
+        if wrapper && payload.get("tool_name") == Some(name) {
             return inner.clone();
         }
     }
@@ -1183,6 +1185,8 @@ mod tests {
         let wrapped = |tool: &str| json!({"tool_name": tool, "tool_input": {"tool_name": tool, "tool_input": {"command": "ssh -V"}}});
         assert!(matches!(decide(CliKind::Grok, wrapped("box__exec")).basis, Basis::Runs(_)));
         assert_eq!(decide(CliKind::Grok, wrapped("partnerit__tmux_ssh_run")).basis, Basis::NotShell);
+        let beside = json!({"tool_name": "bash", "tool_input": {"command": "ssh -V", "tool_name": "bash", "tool_input": {"command": "ls"}}});
+        assert_eq!(tool_use(&beside).command.as_deref(), Some("ssh -V"));
     }
 
     #[test]

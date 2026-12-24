@@ -968,6 +968,24 @@ async fn a_withheld_output_is_small_whatever_its_shape() {
     assert_eq!(reach, vec![json!("unknown"), json!("unknown")]);
 }
 
+/// Claude Code takes a replacement only in the structure of the tool's own output, so a tool without a list keeps the fields of
+/// its output that look like a program's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withheld_output_of_another_tool_keeps_the_structure_of_its_fields() {
+    let app = App::start(PeerCheck::default());
+    let (_, _, ck) = app.launch("conv-fake-other-tool", CliKind::Claude);
+    let s = app.socket();
+    let big = "FAKE-OVERSIZED-CONTENT line\n".repeat(160_000);
+    for (key, kept) in [("exitCode", true), ("/home/fake/file", false)] {
+        let event = json!({"tool_name":"TaskOutput","tool_use_id":"t-other","tool_input":{},"tool_response":{"retrieval_status":"success","task":{"output":big,key:0}}});
+        let (out, code, _) = hook("claude", "PostToolUse", &s, &ck, &event, 5000).await;
+        assert_eq!(code, Some(0));
+        assert!(!out.contains("FAKE-OVERSIZED") && !out.contains("/home/fake"), "{out}");
+        let u = serde_json::from_str::<Value>(&out).unwrap()["hookSpecificOutput"]["updatedToolOutput"].clone();
+        assert_eq!(u["task"]["output"].as_str().is_some_and(|t| t.contains("Output withheld")), kept, "{u}");
+    }
+}
+
 /// job-5d5.8 item 4: the structure of a withheld output is kept only when every key is a schema field of the built-in
 /// tool that produced it. A key outside the tool's list (a map keyed by data, here a fake access key id) or a tool
 /// without a list gives the best-effort form, so the key is not printed.

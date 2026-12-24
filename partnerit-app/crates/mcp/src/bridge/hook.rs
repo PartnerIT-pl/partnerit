@@ -571,20 +571,30 @@ fn schema_keys(tool: &str) -> Option<&'static [&'static str]> {
 const MAX_SCHEMA_KEYS: usize = 24;
 
 /// Whether `v` is only the tool's own structure: every object in it (a list is looked at through its first element,
-/// the only one [`replace_strings`] keeps) has few keys and each key is in `allowed`.
-fn only_schema_keys(v: &Value, allowed: &[&str]) -> bool {
+/// the only one [`replace_strings`] keeps) has few keys and each key is `allowed`.
+fn only_schema_keys(v: &Value, allowed: &dyn Fn(&str) -> bool) -> bool {
     match v {
-        Value::Object(m) => m.len() <= MAX_SCHEMA_KEYS && m.iter().all(|(k, x)| allowed.contains(&k.as_str()) && only_schema_keys(x, allowed)),
+        Value::Object(m) => m.len() <= MAX_SCHEMA_KEYS && m.iter().all(|(k, x)| allowed(k) && only_schema_keys(x, allowed)),
         Value::Array(a) => a.first().is_none_or(|x| only_schema_keys(x, allowed)),
         _ => true,
     }
+}
+
+/// Whether a key looks like a field of a program's own structure (`exitCode`, `retrieval_status`): letters and `_` only, the first a small one. A path,
+/// a name of the environment, an address or an identifier with digits does not. For the tools without an entry in [`schema_keys`]: a replacement in another structure
+/// would be ignored by Claude Code, and the output that nobody checked would reach the model.
+fn field_name(key: &str) -> bool {
+    key.len() <= 32 && key.starts_with(|c: char| c.is_ascii_lowercase()) && key.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')
 }
 
 /// Whether the structure of a withheld output of `tool` may be printed (see [`schema_keys`]). Only Claude Code's
 /// replacement prints keys; Copilot's is a fixed pair.
 fn structure_is_schema(tool: &str, output: &Value) -> bool {
     match output {
-        Value::Object(_) | Value::Array(_) => schema_keys(tool).is_some_and(|allowed| only_schema_keys(output, allowed)),
+        Value::Object(_) | Value::Array(_) => match schema_keys(tool) {
+            Some(allowed) => only_schema_keys(output, &|k| allowed.contains(&k)),
+            None => only_schema_keys(output, &field_name),
+        },
         _ => true,
     }
 }
