@@ -154,6 +154,9 @@ fg_run "${LIM[@]}" npx tsx tests/limits-check.ts
 # How the pages read the facts of clusters and accounts (keys into tables), without a server.
 fg_run "${LIM[@]}" npx tsx tests/target-facts-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
+# The pages' components: invisible characters, a sign-out that failed, the query of the sign-in page, the texts of incidents.
+fg_run "${LIM[@]}" npx tsx tests/pages-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 # Agents' facts: the fold and the fact list over them, also in rolled-back transactions.
 fg_run "${LIM[@]}" npx tsx tests/agent-facts-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))

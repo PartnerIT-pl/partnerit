@@ -7,19 +7,20 @@ const props = defineProps<{ incident: IncidentRow; brief?: boolean }>()
 const { t } = useI18n()
 const tool = computed(() => props.incident.agent_tool ?? props.incident.origin?.tool ?? null)
 const subject = computed(() => props.incident.subject ?? null)
+/** The catalogue key of the sentence; the tool's name goes into it as PlainText, for it is a text the agent's CLI gave. */
 const said = computed(() => {
   const kind = subject.value?.kind
-  if (!tool.value) return kind ? t(`incidents.did.${kind}`) : ''
+  if (!tool.value) return kind ? `incidents.did.${kind}` : ''
   // What became of a command with a secret; an older record, or a later word, says only that the tool was given it.
   const became = props.incident.command
   if (kind !== 'file' && (became === 'ran' || became === 'held' || became === 'refused')) {
     const how = became === 'ran' && /hook/.test(props.incident.origin?.kind ?? '') ? 'allowed' : became
-    return t(`incidents.did.${how}.${kind ?? 'text'}`, { tool: tool.value })
+    return `incidents.did.${how}.${kind ?? 'text'}`
   }
-  if (!kind) return t('incidents.did.tool', { tool: tool.value })
-  if (props.incident.route === 'command') return t(`incidents.did.before.${kind}`, { tool: tool.value })
+  if (!kind) return 'incidents.did.tool'
+  if (props.incident.route === 'command') return `incidents.did.before.${kind}`
   const reads = kind === 'file' && /^(read|view|grep|read_file|notebookread)$/i.test(tool.value)
-  return t(`incidents.did.after.${reads ? 'read' : kind}`, { tool: tool.value })
+  return `incidents.did.after.${reads ? 'read' : kind}`
 })
 /** Not when the excerpt under the sentence is the command itself. */
 const repeated = computed(() => props.incident.route === 'command' && subject.value?.kind === 'command' && Boolean(props.incident.excerpt))
@@ -27,9 +28,9 @@ const repeated = computed(() => props.incident.route === 'command' && subject.va
 
 <template>
   <span v-if="brief && (tool || subject)" class="cell-lines incident-subject">
-    <span v-if="tool"><code>{{ tool }}</code></span>
+    <span v-if="tool"><code dir="ltr"><PlainText :text="tool" /></code></span>
     <span v-if="subject"><span class="visually-hidden">{{ `${t(`incidents.did.${subject.kind}`)}: ` }}</span><code dir="ltr"><PlainText :text="subject.text" /></code></span>
   </span>
-  <template v-else-if="!brief && said">{{ said }}<template v-if="subject && !repeated">{{ ' ' }}<code dir="ltr"><PlainText :text="subject.text" /></code></template></template>
+  <template v-else-if="!brief && said"><i18n-t :keypath="said" scope="global"><template #tool><bdi><PlainText :text="tool ?? ''" /></bdi></template></i18n-t><template v-if="subject && !repeated">{{ ' ' }}<code dir="ltr"><PlainText :text="subject.text" /></code></template></template>
   <NoValue v-else-if="brief" />
 </template>

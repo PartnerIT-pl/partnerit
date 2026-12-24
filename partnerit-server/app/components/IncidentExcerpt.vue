@@ -6,7 +6,7 @@ import type { IncidentRow } from '~/utils/api-types'
 import { excerptLines } from '~/utils/excerpt-lines'
 
 const props = defineProps<{ incident: IncidentRow }>()
-const { t, te } = useI18n()
+const { t, te, n } = useI18n()
 const excerpt = computed(() => props.incident.excerpt ?? null)
 // The line's number is unknown for some: then the lines have none, rather than wrong ones.
 const lines = computed(() => (excerpt.value ? excerptLines(excerpt.value.text, excerpt.value.marker, excerpt.value.first_line ?? 1) : []))
@@ -19,6 +19,7 @@ const label = computed(() => {
 })
 const missing = computed(() => {
   const why = props.incident.excerpt_missing
+  if (mayBeTheRest(props.incident)) return t('incidents.tooManyRest', { count: n(props.incident.occurrences ?? 0) })
   return t(`incidents.missing.${!why ? 'old' : te(`incidents.missing.${why}`) ? why : 'other'}`)
 })
 </script>
@@ -33,6 +34,6 @@ const missing = computed(() => {
       </div>
     </div>
     <p v-else>{{ missing }}</p>
-    <p class="muted">{{ t('incidents.neverSecret') }}</p>
+    <p v-if="!isUnchecked(incident)" class="muted">{{ t('incidents.neverSecret') }}</p>
   </div>
 </template>

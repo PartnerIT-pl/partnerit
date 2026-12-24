@@ -11,6 +11,8 @@ const device = computed(() => param(route.params.device))
 const id = computed(() => param(route.params.id))
 const { data, state, reload } = useApi<IncidentDetail>(() => ({ path: `/api/manager/incidents/${segment(device.value)}/${segment(id.value)}` }))
 const incident = computed(() => data.value?.incident ?? null)
+const tool = computed(() => incident.value?.agent_tool ?? incident.value?.origin?.tool ?? null)
+const unchecked = computed(() => (incident.value && isUnchecked(incident.value) ? uncheckedTexts(incident.value.rule) : null))
 const refused = computed(() => incident.value?.state === 'rejected')
 const places = ['model', 'host', 'disk'] as const
 const crumbs = computed(() => [{ to: '/incidents', label: t('incidents.title') }])
@@ -29,20 +31,21 @@ const crumbs = computed(() => [{ to: '/incidents', label: t('incidents.title') }
         <p class="notice-title">{{ t('incidents.refusedTitle') }}</p>
         <p>{{ t('incidents.refusedText') }} <code v-if="incident.rejected_rule">{{ incident.rejected_rule }}</code></p>
       </div>
-      <div v-else-if="isUnchecked(incident)" class="notice notice-info">
+      <div v-else-if="unchecked" class="notice notice-info">
         <AppIcon name="info" />
-        <p class="notice-title">{{ t('incidents.unchecked') }}</p>
-        <p>{{ t('incidents.uncheckedText') }}</p>
+        <p class="notice-title">{{ t(unchecked.title) }}</p>
+        <p>{{ t(unchecked.text) }}</p>
+        <p>{{ t('incidents.uncheckedNext') }}</p>
       </div>
 
       <section v-if="!refused" class="panel" aria-labelledby="incident-found">
-        <h2 id="incident-found"><template v-if="incident.secret_type && !isUnchecked(incident)">{{ t('incidents.foundKind', { kind: label('secretType', incident.secret_type) }) }}</template><template v-else>{{ t('incidents.foundTitle') }}</template></h2>
+        <h2 id="incident-found"><template v-if="unchecked">{{ t('incidents.uncheckedFound') }}</template><template v-else-if="incident.secret_type">{{ t('incidents.foundKind', { kind: label('secretType', incident.secret_type) }) }}</template><template v-else>{{ t('incidents.foundTitle') }}</template></h2>
         <IncidentExcerpt :incident="incident" />
       </section>
 
       <div v-if="!refused" class="columns">
         <section class="panel facts" aria-labelledby="incident-reached">
-          <h2 id="incident-reached">{{ t('incidents.reachedTitle') }}</h2>
+          <h2 id="incident-reached">{{ unchecked ? t('incidents.uncheckedReached') : t('incidents.reachedTitle') }}</h2>
           <dl>
             <template v-for="place in places" :key="place">
               <dt>{{ t(`incidents.reachedPlace.${place}`) }}</dt>
@@ -100,7 +103,7 @@ const crumbs = computed(() => [{ to: '/incidents', label: t('incidents.title') }
             <dt>{{ t('incidents.route') }}</dt>
             <dd><template v-if="incident.route">{{ label('route', incident.route) }}</template><NoValue v-else /></dd>
             <dt>{{ t('incidents.tool') }}</dt>
-            <dd><code v-if="incident.agent_tool ?? incident.origin?.tool">{{ incident.agent_tool ?? incident.origin?.tool }}</code><NoValue v-else /></dd>
+            <dd><code v-if="tool" dir="ltr"><PlainText :text="tool" /></code><NoValue v-else /></dd>
             <dt>{{ t('incidents.occurrences') }}</dt>
             <dd><template v-if="incident.occurrences !== null">{{ n(incident.occurrences) }}</template><NoValue v-else /></dd>
             <dt>{{ t('incidents.detectedLong') }}</dt>

@@ -204,9 +204,9 @@ function incidentsOf(prefix, user, count, { undecided = 3 } = {}) {
   return out
 }
 // An output too large to check: not a detection. The rule names the reason and the secret type is `unchecked`.
-const unchecked = (id, user, at, model) => incident(id, {
+const unchecked = (id, user, at, model, rule = 'hook.unchecked.too-large') => incident(id, {
   user, conversation: 'conv-a-03', system: S1, host: H(1), session: 'sess-a-02', at, route: 'claude_code_tool', origin: { kind: 'agent_hook', tool: 'Bash' },
-  rule: 'hook.unchecked.too-large', type: 'unchecked', model, reachedHost: 'no', disk: 'unknown', occurrences: 1,
+  rule, type: 'unchecked', model, reachedHost: 'no', disk: 'unknown', occurrences: 1,
 })
 const incidentsA = [
   ...incidentsOf('inc-a', 'operator-a', 34),
@@ -257,6 +257,13 @@ const incidentsA = [
     rule: 'text.secret.token', type: 'token', model: 'unknown', reachedHost: 'no', disk: 'unknown', occurrences: 1,
     context: { agent_tool: 'Bash', subject: { kind: 'command', text: 'env' }, excerpt_missing: 'too_many' },
   }),
+  // The incident for all secrets of an output behind the first 100 (crates/secrets/src/sink.rs, HitGroups): no excerpt, no subject. The
+  // name of its tool carries a direction mark, as a tool of somebody else's MCP server could.
+  incident('inc-a-ctx-rest', {
+    user: 'operator-a', conversation: 'conv-a-05', system: S1, host: H(1), session: 'sess-a-03', at: '2026-12-07T16:15:00.000Z', route: 'tool_result', origin: { kind: 'tool_call', tool: 'read\u202Eelif_' },
+    rule: 'text.secret.token', type: 'token', model: 'no', reachedHost: 'no', disk: 'unknown', occurrences: 1284, context: { excerpt_missing: 'too_many' },
+  }),
+  unchecked('inc-a-unreadable', 'operator-a', '2026-12-07T15:41:00.000Z', 'yes', 'hook.unchecked.unreadable'),
   { v: 1, kind: 'incident', incident_id: 'inc-a-refused', id: 'inc-a-refused', access_token: TOKEN_VALUE },
 ]
 const incidentsA2 = incidentsOf('inc-w', 'operator-a', 12, { undecided: 1 })
@@ -304,7 +311,8 @@ function workingDays(user, prefix, days, callsPerDay) {
 // Device A: one record whose `prev` is wrong (number 4) and one record the intake refuses (the last one).
 const auditA = auditChain(devA, [
   ...workingDays('operator-a', 'a', 1, 6),
-  { ts: '2026-11-25T08:30:00.000Z', user: 'operator-a', conversation: 'conv-a-02', system: S1, host: H(1), session: 'sess-a-01', kind: 'tool_call_started', data: { tool: 'tmux_ssh_run', call_id: 'call-a-x', arguments_summary: `curl -H "Authorization: ${BEARER}" https://svc.example.test` } },
+  { ts: '2026-11-25T08:31:00.000Z', user: 'operator-a', conversation: 'conv-a-02', system: S1, host: H(1), session: 'sess-a-01', kind: 'tool_call_started', data: { tool: 'tmux_ssh_run', call_id: 'call-a-y', arguments_summary: 'rm -rf /srv/old \u202E# tset yrd\u200B', 'שם': 'ערך' } },
+  { ts: '2026-11-25T08:32:00.000Z', user: 'operator-a', conversation: 'conv-a-02', system: S1, host: H(1), session: 'sess-a-01', kind: 'tool_call_started', data: { tool: 'tmux_ssh_run', call_id: 'call-a-x', arguments_summary: `curl -H "Authorization: ${BEARER}" https://svc.example.test` } },
 ], { breakAt: 4 })
 // A record the application withheld itself (crates/feed/src/audit.rs): a stub with the reason and no data.
 // Its last records are of an agent started in a workspace: the call names no system and is found through the conversation.
@@ -605,6 +613,8 @@ const state = {
   workspaces: { client: WS_CLIENT, production: WS_PRODUCTION },
   database: DB1,
   brokenRecord: 4,
+  /** Its text holds a direction mark and a zero-width character. */
+  hiddenRecord: auditA.length - 1,
   refusedRecord: auditA.length,
   withheldRecord: 21,
 }

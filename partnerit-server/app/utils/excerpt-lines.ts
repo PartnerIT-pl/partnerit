@@ -39,6 +39,9 @@ export function pieces(text: string): Piece[] {
   return out
 }
 
+/** The same for a text of several lines that keeps its line ends (a value shown with `white-space: pre-wrap`). */
+export const blockPieces = (text: string): Piece[] => text.split('\n').flatMap((line, i) => (i ? [{ text: '\n' }, ...pieces(line)] : pieces(line)))
+
 /** `mark` counts UTF-16 units, like `slice`; one outside the text marks nothing. */
 export function excerptLines(text: string, mark: { start: number; end: number } | null, firstLine: number): ExcerptLine[] {
   const m = mark && mark.start >= 0 && mark.start < mark.end && mark.end <= text.length ? mark : null

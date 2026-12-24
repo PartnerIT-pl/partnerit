@@ -68,11 +68,17 @@ export function useSession() {
     return ensure()
   }
 
-  async function signOut() {
-    await fetch('/api/auth/sign-out', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => null)
+  /**
+   * Ends the session. False when the server did not confirm it: the session is still valid, so the visitor stays signed in on
+   * the page they are on, and the caller says so. A 401 means there is no session any more.
+   */
+  async function signOut(): Promise<boolean> {
+    const answer = await fetch('/api/auth/sign-out', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => null)
+    if (!answer || (!answer.ok && answer.status !== 401)) return false
     me.value = null
     state.value = 'leaving'
     window.location.href = '/login'
+    return true
   }
 
   /** A page that needs no session (sign-in, setup) was opened: forget what an earlier view learned. */
@@ -83,7 +89,10 @@ export function useSession() {
 
   const hasRole = (...roles: string[]) => Boolean(me.value && roles.some((role) => me.value!.roles.includes(role)))
 
-  return { me, state, ensure, expired, retry, signOut, forget, hasRole }
+  /** Whether the lists hold what everybody uploaded (an administrator, a manager), or the visitor's own part. */
+  const everybody = computed(() => !me.value || hasRole('admin', 'manager'))
+
+  return { me, state, everybody, ensure, expired, retry, signOut, forget, hasRole }
 }
 
 /** The HTTP status of a failed `$fetch`, or 0 when the server did not answer. */

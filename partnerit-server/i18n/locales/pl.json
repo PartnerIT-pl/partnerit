@@ -47,7 +47,8 @@
     "signedInAs": "Zalogowano jako",
     "roles": "Role",
     "noRole": "brak",
-    "signOut": "Wyloguj"
+    "signOut": "Wyloguj",
+    "signOutFailed": "Wylogowanie nie powiodło się i sesja nadal trwa: serwer nie odpowiedział albo zgłosił błąd. Spróbuj ponownie."
   },
   "language": {
     "legend": "Język tych stron",
@@ -152,7 +153,11 @@
     "deviceNew": "To urządzenie jeszcze się nie logowało; zalogowanie teraz doda je do Twojego konta.",
     "tooManyCodes": "Zbyt wiele błędnych kodów. Zacznij od nowa, od hasła.",
     "locked": "Zbyt wiele nieudanych prób: konto jest na jakiś czas zablokowane. Spróbuj ponownie później.",
-    "invalidEmail": "To nie jest poprawny adres e-mail."
+    "invalidEmail": "To nie jest poprawny adres e-mail.",
+    "linkTitle": "Ten link do logowania nie działa",
+    "linkText": "Link wygasł albo jest niepełny. Wróć do aplikacji i zacznij logowanie od nowa.",
+    "askFailed": "Nie udało się sprawdzić, które urządzenie prosi o zalogowanie. Sprawdź połączenie i spróbuj ponownie.",
+    "toPages": "Zaloguj się do stron tego serwera"
   },
   "setup": {
     "title": "Konfiguracja konta",
@@ -412,7 +417,15 @@
     "reachedNowhere": "Nigdzie",
     "neverSecret": "Sam sekret nigdy nie trafia na serwer: w jego miejscu stoi znacznik. Osoba przy stacji widzi go do czasu decyzji.",
     "unchecked": "Nie sprawdzono: wynik był za duży albo nieczytelny",
-    "uncheckedText": "To nie jest wykrycie. Wynik narzędzia był za duży albo nieczytelny, więc aplikacja go nie sprawdziła i nie wiadomo, czy zawierał sekret. Tam, gdzie mogła, aplikacja zatrzymała ten wynik; pole „dotarł do” mówi, co wiadomo.",
+    "uncheckedText": "Wynik narzędzia był za duży albo nie dało się go odczytać, więc nie sprawdzono, czy zawiera sekrety. Nie wiadomo, czy jakiś w nim był.",
+    "uncheckedLarge": "Nie sprawdzono: wynik był za duży",
+    "uncheckedLargeText": "Wynik narzędzia był za duży, żeby sprawdzić, czy zawiera sekrety. Nie wiadomo, czy jakiś w nim był.",
+    "uncheckedUnread": "Nie sprawdzono: wyniku nie dało się odczytać",
+    "uncheckedUnreadText": "PartnerIT nie mógł odczytać wyniku narzędzia, więc nie sprawdzono, czy zawiera sekrety. Nie wiadomo, czy jakiś w nim był.",
+    "uncheckedNext": "Tam, gdzie się dało, PartnerIT nie przekazał wyniku modelowi; co o tym wiadomo, jest w części „Dokąd dotarł wynik”. Sprawdź polecenie lub plik, z którego pochodzi wynik. Jeśli jest tam sekret, a wynik mógł dotrzeć do modelu, zmień ten sekret.",
+    "uncheckedFound": "Wynik, którego nie sprawdzono",
+    "uncheckedReached": "Dokąd dotarł wynik",
+    "tooManyRest": "Nie ma fragmentu: tekst zawierał zbyt wiele sekretów. PartnerIT zapisuje osobno 100 pierwszych różnych sekretów z jednego tekstu, a wszystkie pozostałe jako jeden incydent. To może być właśnie on, więc liczba wystąpień ({count}) może obejmować kilka sekretów. Sprawdź cały tekst, a nie jedną wartość.",
     "refusedBy": "reguła",
     "refusedTitle": "Serwer odrzucił to przesłanie",
     "refusedText": "W samym przesłanym incydencie było coś, co wygląda jak sekret, dlatego serwer nie zapisał z niego nic poza identyfikatorem. Złamana reguła:",
@@ -491,7 +504,7 @@
     },
     "missing": {
       "no_range": "Nie ma fragmentu: reguła nie wskazuje, która część polecenia jest sekretem.",
-      "not_checked": "Nie ma fragmentu: wynik był zbyt duży, żeby go sprawdzić.",
+      "not_checked": "Nie ma fragmentu: wynik był zbyt duży albo nieczytelny, więc go nie sprawdzono.",
       "nothing_read": "Nie ma fragmentu: PartnerIT nie pozwolił odczytać pliku, więc nic nie odczytano.",
       "unreliable": "Nie ma fragmentu: PartnerIT nie mógł się upewnić, że nie zawiera sekretu.",
       "too_many": "Nie ma fragmentu: tekst zawierał zbyt wiele sekretów.",
@@ -947,6 +960,9 @@
     "found": "Znalezione systemy: {count}",
     "caption": "Systemy: {count}",
     "empty": "Nie przesłano żadnej wiedzy",
+    "valueOdd": "Nieoczekiwany rodzaj wartości, pokazany tak, jak go zapisano.",
+    "emptyOwn": "Nie masz tu jeszcze żadnych systemów",
+    "scopeOwn": "Widzisz systemy, które Twoje stacje zgłosiły jako pierwsze, oraz te, których opis pobrały. Aby dodać inny, dołącz do niego w aplikacji hosta, klaster lub konto. Kierownicy widzą wszystkie systemy.",
     "emptyHint": "Stacje przesyłają to, co odczytały o zarządzanych systemach: fakty z poleceniem źródłowym, notatki i wersje dokumentów.",
     "system": "System",
     "prefix": "Prefiks",
@@ -1212,7 +1228,9 @@
         "address": "adres",
         "authority": "urząd certyfikacji"
       },
-      "hiddenRelated": "Inne powiązane rekordy, których nie możesz odczytać: {n}"
+      "hiddenRelated": "Inne powiązane rekordy, których nie możesz odczytać: {n}",
+      "emptyOwn": "Nie masz tu jeszcze żadnych klastrów ani kont w chmurze",
+      "scopeOwn": "Widzisz klastry i konta, które Twoje stacje zgłosiły jako pierwsze, oraz te z systemów, które możesz czytać. Kierownicy widzą wszystkie."
     },
     "ways": {
       "title": "Rdzenie, które mają dostęp",

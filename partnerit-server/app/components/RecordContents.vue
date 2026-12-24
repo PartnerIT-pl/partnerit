@@ -79,7 +79,7 @@ const aboutLabel = (key: string) => t(`knowledge.factName.${key.replace(/\./g, '
         <dl>
           <template v-for="fact in contents.about" :key="fact.fact_id">
             <dt>{{ aboutLabel(fact.key) }}</dt>
-            <dd><HostRef v-if="fact.key === 'k8s.cloud.record'" :id="factText(fact.value)" :with-id="false" /><ContentValue v-else :fact="fact" /></dd>
+            <dd><HostRef v-if="fact.key === 'k8s.cloud.record' && typeof fact.value === 'string'" :id="fact.value" :with-id="false" /><ContentValue v-else :fact="fact" /></dd>
           </template>
         </dl>
       </div>
@@ -104,7 +104,8 @@ const aboutLabel = (key: string) => t(`knowledge.factName.${key.replace(/\./g, '
                 <template v-if="column === 'sync'"><template v-if="syncOf(row.facts)">{{ t(`knowledge.sync.${syncOf(row.facts)}`) }}</template><NoValue v-else /></template>
                 <template v-else-if="column === 'exists'">
                   <span v-if="row.facts.exists?.value === false" class="badge badge-warning"><AppIcon name="alert" /><span>{{ t('knowledge.contents.missing') }}</span></span>
-                  <template v-else>{{ t('common.yes') }}</template>
+                  <template v-else-if="[true, null, undefined].includes(row.facts.exists?.value as boolean)">{{ t('common.yes') }}</template>
+                  <ContentValue v-else :fact="row.facts.exists!" />
                 </template>
                 <template v-else-if="column === 'properties'">
                   <span class="cell-lines">

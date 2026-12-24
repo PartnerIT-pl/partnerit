@@ -6,3 +6,7 @@ export function factText(value: unknown): string {
   if (Array.isArray(value)) return value.filter((v) => typeof v === 'string').join(',')
   return ''
 }
+
+/** Whether the value has a shape the server stores, or is none. The pages show any other as it is (components/FactValue.vue). */
+export const isFactValue = (value: unknown): boolean =>
+  value === null || value === undefined || ['string', 'number', 'boolean'].includes(typeof value) || (Array.isArray(value) && value.every((v) => typeof v === 'string'))

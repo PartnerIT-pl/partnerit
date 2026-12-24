@@ -21,26 +21,27 @@ const shown = ref(false)
 const passwordField = ref<HTMLInputElement | null>(null)
 const codeField = ref<HTMLInputElement | null>(null)
 const againButton = ref<HTMLButtonElement | null>(null)
-const oauthQuery = () => (import.meta.client ? window.location.search.slice(1) : '')
+const emailField = ref<HTMLInputElement | null>(null)
 
 // While the desktop application waits for an authorization, show which device asks (taken from the signed query, so
-// the page cannot be asked about arbitrary devices). The server renders it, so it is in the page as delivered.
-const route = useRoute()
-const pending = String(route.fullPath.split('?')[1] ?? '')
-const { data: asking } = pending
-  ? await useFetch<{ name: string; registeredAt: string; enrolled: boolean }>('/api/device-info', { query: { oauth_query: pending }, key: 'device-info' })
-  : { data: ref(null) }
+// the page cannot be asked about arbitrary devices). The server renders it, so it is in the page as delivered. The query is
+// read once, here: what the notice names is what the form sends, and without a named device the form is not there.
+const oauthQuery = queryOf(useRoute().fullPath)
+const { data: asking, error: unnamed, refresh } = oauthQuery
+  ? await useFetch<{ name: string; registeredAt: string; enrolled: boolean }>('/api/device-info', { query: { oauth_query: oauthQuery }, key: 'device-info' })
+  : { data: ref(null), error: ref(null), refresh: async () => {} }
+/** The query names no device: `link` when the server refused it, `server` when the server did not say. */
+const blocked = computed(() => (!oauthQuery || asking.value ? null : [400, 404].includes(statusOf(unnamed.value)) ? 'link' : 'server'))
 const registeredAt = computed(() => (asking.value ? asking.value.registeredAt.slice(0, 16).replace('T', ' ') + ' UTC' : ''))
 
 // A view of the signed-in area may have left what it knew about the session in memory; this page starts without it.
 onMounted(() => useSession().forget())
 
 async function post(path: string, body: Record<string, unknown>) {
-  const query = oauthQuery()
   const res = await fetch(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(query ? { ...body, oauth_query: query } : body),
+    body: JSON.stringify(oauthQuery ? { ...body, oauth_query: oauthQuery } : body),
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
@@ -55,8 +56,18 @@ function next(data: { url?: string; twoFactorRedirect?: boolean }) {
   else window.location.href = '/admin'
 }
 
-async function submitPassword() {
+/** Asks again which device waits; the form comes back with the answer. */
+async function askAgain() {
   if (busy.value) return
+  busy.value = true
+  await refresh()
+  busy.value = false
+  await nextTick()
+  emailField.value?.focus()
+}
+
+async function submitPassword() {
+  if (busy.value || blocked.value) return
   error.value = ''
   busy.value = true
   try {
@@ -67,7 +78,7 @@ async function submitPassword() {
       stage.value = 'totp'
       await nextTick()
       codeField.value?.focus()
-    } else if (oauthQuery()) next(data)
+    } else if (oauthQuery) next(data)
     else window.location.href = '/setup'
   } catch (e) {
     error.value = (e as Error).message
@@ -79,7 +90,7 @@ async function submitPassword() {
 }
 
 async function submitCode() {
-  if (busy.value) return
+  if (busy.value || blocked.value) return
   error.value = ''
   busy.value = true
   try {
@@ -119,42 +130,52 @@ async function startAgain() {
     <p>{{ t('login.deviceAsks', { name: asking.name, when: registeredAt }) }}</p>
     <p>{{ asking.enrolled ? t('login.deviceKnown') : t('login.deviceNew') }}</p>
   </section>
+  <section v-else-if="blocked" class="notice notice-danger" aria-labelledby="login-blocked" :data-blocked="blocked">
+    <AppIcon name="alert" />
+    <h2 id="login-blocked" class="notice-title">{{ blocked === 'link' ? t('login.linkTitle') : t('state.error.title') }}</h2>
+    <p>{{ blocked === 'link' ? t('login.linkText') : t('login.askFailed') }}</p>
+    <p v-if="blocked === 'server'"><button type="button" class="button" :aria-disabled="busy" @click="askAgain">{{ t('common.retry') }}</button></p>
+    <!-- A new page load: the query of this one stays with it. -->
+    <p v-else><a href="/login">{{ t('login.toPages') }}</a></p>
+  </section>
   <p v-else class="muted">{{ t('login.forBrowser') }}</p>
 
-  <p class="step" data-step>{{ stage === 'password' ? t('login.stepPassword') : t('login.stepCode') }}</p>
+  <template v-if="!blocked">
+    <p class="step" data-step>{{ stage === 'password' ? t('login.stepPassword') : t('login.stepCode') }}</p>
 
-  <!-- Always in the page, so that a message put into it is announced. -->
-  <div class="form-alert" role="alert">
-    <p v-if="error" class="notice notice-danger" data-error><AppIcon name="alert" /><span>{{ error }}</span></p>
-  </div>
-
-  <form v-if="stage === 'password'" class="form form-large" method="post" data-form="password" @submit.prevent="submitPassword">
-    <div class="field">
-      <label for="login-email">{{ t('login.email') }}</label>
-      <input id="login-email" v-model="email" class="input" name="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+    <!-- Always in the page, so that a message put into it is announced. -->
+    <div class="form-alert" role="alert">
+      <p v-if="error" class="notice notice-danger" data-error><AppIcon name="alert" /><span>{{ error }}</span></p>
     </div>
-    <div class="field">
-      <label for="login-password">{{ t('login.password') }}</label>
-      <div class="input-row">
-        <input id="login-password" ref="passwordField" v-model="password" class="input" name="password" :type="shown ? 'text' : 'password'" autocomplete="current-password" autocapitalize="none" spellcheck="false" required />
-        <button type="button" class="button button-icon" :aria-pressed="shown" :aria-label="t('login.showPassword')" :title="t('login.showPassword')" @click="shown = !shown"><AppIcon :name="shown ? 'eye-off' : 'eye'" /></button>
+
+    <form v-if="stage === 'password'" class="form form-large" method="post" data-form="password" @submit.prevent="submitPassword">
+      <div class="field">
+        <label for="login-email">{{ t('login.email') }}</label>
+        <input id="login-email" ref="emailField" v-model="email" class="input" name="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required />
       </div>
-    </div>
-    <div class="button-row">
-      <button type="submit" class="button button-primary" :aria-disabled="busy">{{ t('login.next') }}</button>
-    </div>
-  </form>
+      <div class="field">
+        <label for="login-password">{{ t('login.password') }}</label>
+        <div class="input-row">
+          <input id="login-password" ref="passwordField" v-model="password" class="input" name="password" :type="shown ? 'text' : 'password'" autocomplete="current-password" autocapitalize="none" spellcheck="false" required />
+          <button type="button" class="button button-icon" :aria-pressed="shown" :aria-label="t('login.showPassword')" :title="t('login.showPassword')" @click="shown = !shown"><AppIcon :name="shown ? 'eye-off' : 'eye'" /></button>
+        </div>
+      </div>
+      <div class="button-row">
+        <button type="submit" class="button button-primary" :aria-disabled="busy">{{ t('login.next') }}</button>
+      </div>
+    </form>
 
-  <form v-else class="form form-large" method="post" data-form="code" @submit.prevent="submitCode">
-    <!-- Once the step has expired a code cannot be accepted any more: the only way on is to start again. -->
-    <div v-if="!expired" class="field">
-      <label for="login-code">{{ t('login.code') }}</label>
-      <input id="login-code" ref="codeField" v-model="code" class="input code-input" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" aria-describedby="login-code-hint" required />
-      <span id="login-code-hint" class="field-hint">{{ t('login.codeHint') }}</span>
-    </div>
-    <div class="button-row">
-      <button v-if="!expired" type="submit" class="button button-primary" :aria-disabled="busy">{{ t('login.signIn') }}</button>
-      <button ref="againButton" type="button" class="button" :class="{ 'button-primary': expired }" data-action="start-again" @click="startAgain">{{ t('login.startAgain') }}</button>
-    </div>
-  </form>
+    <form v-else class="form form-large" method="post" data-form="code" @submit.prevent="submitCode">
+      <!-- Once the step has expired a code cannot be accepted any more: the only way on is to start again. -->
+      <div v-if="!expired" class="field">
+        <label for="login-code">{{ t('login.code') }}</label>
+        <input id="login-code" ref="codeField" v-model="code" class="input code-input" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" aria-describedby="login-code-hint" required />
+        <span id="login-code-hint" class="field-hint">{{ t('login.codeHint') }}</span>
+      </div>
+      <div class="button-row">
+        <button v-if="!expired" type="submit" class="button button-primary" :aria-disabled="busy">{{ t('login.signIn') }}</button>
+        <button ref="againButton" type="button" class="button" :class="{ 'button-primary': expired }" data-action="start-again" @click="startAgain">{{ t('login.startAgain') }}</button>
+      </div>
+    </form>
+  </template>
 </template>

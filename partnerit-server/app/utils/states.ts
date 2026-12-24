@@ -93,6 +93,21 @@ export function lookOf(group: string, value: string | null | undefined): Look {
 export const UNCHECKED_RULES: readonly string[] = ['hook.unchecked.too-large', 'hook.unchecked.unreadable']
 export const isUnchecked = (row: { rule?: string | null; secret_type?: string | null }): boolean => UNCHECKED_RULES.includes(row.rule ?? '') || row.secret_type === 'unchecked'
 
+/** The catalogue keys that say why the output was not checked, by the rule; a rule of a later version gets the general words. */
+export const uncheckedTexts = (rule: string | null | undefined): { title: string; text: string } =>
+  rule === 'hook.unchecked.too-large' ? { title: 'incidents.uncheckedLarge', text: 'incidents.uncheckedLargeText' }
+  : rule === 'hook.unchecked.unreadable' ? { title: 'incidents.uncheckedUnread', text: 'incidents.uncheckedUnreadText' }
+  : { title: 'incidents.unchecked', text: 'incidents.uncheckedText' }
+
+/**
+ * An incident that may stand for several secrets. The application records 100 different secrets of one text one by one and all
+ * the others as one incident (partnerit-app/crates/secrets/src/sink.rs, `HitGroups`). The record has no mark of its own: it has no
+ * excerpt for `too_many`, no subject, and at least two occurrences. One of the first 100 that was found twice looks the same,
+ * so the page says "may".
+ */
+export const mayBeTheRest = (row: { excerpt_missing?: string | null; subject?: unknown; occurrences?: number | null }): boolean =>
+  row.excerpt_missing === 'too_many' && !row.subject && (row.occurrences ?? 1) > 1
+
 /** What an incident's `format` tells a person: null for `unknown` and for incidents without the check, which say nothing. */
 export const formatHint = (format: string | null | undefined): 'valid' | 'invalid' | 'expired' | null =>
   format === 'valid' || format === 'invalid' || format === 'expired' ? format : null

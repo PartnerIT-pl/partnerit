@@ -97,6 +97,7 @@ export const shots = [
       await page.waitFor(`document.querySelector('[data-error]')`, 'the refusal')
     },
   },
+  { name: 'login-link-refused', path: '/login?client_id=partnerit_dev_x&sig=wrong', role: null, variants: ['light', 'dark', 'small', 'scale', 'pl'] },
   { name: 'login-code', path: '/login', role: null, variants: MAIN, steps: (page, context) => toCodeStep(page, context) },
   {
     name: 'login-wrong-code',
@@ -212,6 +213,29 @@ export const shots = [
       if (where !== 'ok') throw new Error(where)
     },
   },
+  // The server does not confirm the sign-out: the panel says so and the button is still there.
+  {
+    name: 'shell-sign-out-failed',
+    path: '/incidents',
+    role: 'lead',
+    variants: ['light', 'dark', 'small', 'scale', 'pl', 'pl-dark'],
+    full: false,
+    keyboard: false,
+    block: ['*/api/auth/sign-out'],
+    allow: ['Failed to load resource', 'net::ERR'],
+    async steps(page) {
+      await page.click('.account-toggle')
+      await page.focus('[data-action="sign-out"]')
+      await page.press('Enter')
+      await page.waitFor(`document.querySelector('[data-sign-out-failed]')`, 'the notice')
+      await page.sleep(150)
+      const where = await page.evaluate(`(() => {
+        const b = document.activeElement, r = b.getBoundingClientRect()
+        return b.dataset.action === 'sign-out' && location.pathname === '/incidents' && r.bottom <= innerHeight + 0.5 ? 'ok' : 'Sign out is not in view, or has lost the focus'
+      })()`)
+      if (where !== 'ok') throw new Error(where)
+    },
+  },
   { name: 'home-operator', path: '/', role: 'operatorA', variants: ONE, ready: `location.pathname === '/incidents'` },
   { name: 'home-admin', path: '/admin', role: 'admin', variants: ONE, ready: `location.pathname === '/admin/users'` },
   { name: 'home-signed-out', path: '/', role: null, variants: ONE, ready: `location.pathname === '/login'` },
@@ -232,6 +256,8 @@ export const shots = [
   { name: 'incident-confirmed', path: incident('state=confirmed', (row) => row.reached?.model === 'yes'), role: 'manager', variants: MAIN },
   { name: 'incident-open', path: incident('state=open', (row) => row.secret_type !== 'unchecked'), role: 'manager', variants: STATE },
   { name: 'incident-unchecked', path: incident('rule=hook.unchecked.too-large'), role: 'manager', variants: MAIN },
+  { name: 'incident-unreadable', path: incident('rule=hook.unchecked.unreadable'), role: 'manager', variants: ['light', 'dark', 'small', 'scale', 'pl'] },
+  { name: 'incident-rest', path: incident('conversation=conv-a-05', (row) => row.incident_id === 'inc-a-ctx-rest'), role: 'manager', variants: ['light', 'dark', 'small', 'scale', 'pl'] },
   { name: 'incident-refused', path: incident('state=rejected'), role: 'manager', variants: STATE },
   { name: 'incident-format-valid', path: incident('rule=text.secret.token', (row) => row.format === 'valid'), role: 'manager', variants: [...STATE, 'pl', 'pl-dark'] },
   { name: 'incident-format-invalid', path: incident('rule=text.secret.token', (row) => row.format === 'invalid'), role: 'manager', variants: ['light', 'pl'] },
@@ -265,6 +291,7 @@ export const shots = [
   { name: 'delegations-operator', path: '/audit/delegations', role: 'operatorA', variants: ['light', 'small'] },
   { name: 'delegations-empty', path: '/audit/delegations', role: 'newcomer', variants: ONE },
   { name: 'audit-record', path: record(2), role: 'manager', variants: MAIN },
+  { name: 'audit-record-hidden', path: record('hiddenRecord'), role: 'manager', variants: ['light', 'dark', 'small', 'scale'] },
   { name: 'audit-record-break', path: record('brokenRecord'), role: 'manager', variants: MAIN },
   { name: 'audit-record-refused', path: record('refusedRecord'), role: 'manager', variants: STATE },
   { name: 'audit-record-withheld', path: record('withheldRecord', 'a2'), role: 'manager', variants: STATE },
@@ -286,7 +313,8 @@ export const shots = [
   // ---- knowledge base ----
   { name: 'knowledge', path: '/knowledge', role: 'manager', variants: MAIN },
   { name: 'knowledge-operator', path: '/knowledge', role: 'operatorB', variants: ONE },
-  { name: 'knowledge-empty', path: '/knowledge', role: 'newcomer', variants: ONE },
+  { name: 'knowledge-empty', path: '/knowledge', role: 'newcomer', variants: ['light', 'dark', 'small', 'scale', 'pl'] },
+  { name: 'registry-empty-search', path: '/knowledge/registry?q=shop', role: 'newcomer', variants: ['light', 'small', 'pl'] },
   { name: 'registry', path: '/knowledge/registry', role: 'manager', variants: MAIN },
   { name: 'registry-collisions', path: '/knowledge/registry?collisions=1', role: 'manager', variants: STATE },
   // An operator sees a clone they may not read only counted (job-7t6): mail1 shares its key with build7 of station A.

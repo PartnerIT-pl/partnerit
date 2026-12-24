@@ -47,7 +47,8 @@
     "signedInAs": "Signed in as",
     "roles": "Roles",
     "noRole": "none",
-    "signOut": "Sign out"
+    "signOut": "Sign out",
+    "signOutFailed": "You are still signed in: the server did not answer or reported an error. Try again."
   },
   "language": {
     "legend": "Language of these pages",
@@ -152,7 +153,11 @@
     "deviceNew": "This device has not signed in before; signing in now adds it to your account.",
     "tooManyCodes": "Too many wrong codes. Start again with your password.",
     "locked": "Too many failed attempts: the account is locked for a while. Try again later.",
-    "invalidEmail": "This is not a valid e-mail address."
+    "invalidEmail": "This is not a valid e-mail address.",
+    "linkTitle": "This sign-in link does not work",
+    "linkText": "It has expired or is incomplete. Go back to the application and start signing in again.",
+    "askFailed": "The page could not check which device asks to sign you in. Check the connection and try again.",
+    "toPages": "Sign in to the pages of this server"
   },
   "setup": {
     "title": "Set up your account",
@@ -412,7 +417,15 @@
     "reachedNowhere": "Nowhere",
     "neverSecret": "The secret itself is never sent to the server: a mark stands in its place. The person at the workstation sees it until the decision.",
     "unchecked": "Not checked: the output was too large or unreadable",
-    "uncheckedText": "This is not a detection. The output of a tool was too large or could not be read, so the application did not check it and nobody knows whether it held a secret. The application withheld the output where it could; \"reached\" says what is known.",
+    "uncheckedText": "The output of a tool was too large or could not be read, so it was not checked for secrets. Nobody knows whether it held one.",
+    "uncheckedLarge": "Not checked: the output was too large",
+    "uncheckedLargeText": "The output of a tool was too large to be checked for secrets. Nobody knows whether it held one.",
+    "uncheckedUnread": "Not checked: the output could not be read",
+    "uncheckedUnreadText": "PartnerIT could not read the output of a tool, so it was not checked for secrets. Nobody knows whether it held one.",
+    "uncheckedNext": "PartnerIT withheld the output from the model where it could; what is known stands under \"What the output reached\". Check the command or file it came from. If it holds a secret and the output may have reached the model, change that secret.",
+    "uncheckedFound": "The output that was not checked",
+    "uncheckedReached": "What the output reached",
+    "tooManyRest": "There is no text to show: it held too many secrets. PartnerIT records the first 100 different secrets of a text one by one and all the others as one incident. This may be that one, so its number of finds ({count}) can cover several secrets. Check the whole text, not one value.",
     "refusedBy": "rule",
     "refusedTitle": "The server refused this upload",
     "refusedText": "The uploaded incident itself held something shaped like a secret, so the server stored nothing of it but its identifier. The rule it broke:",
@@ -491,7 +504,7 @@
     },
     "missing": {
       "no_range": "There is no text to show: the rule does not say which part of the command is the secret.",
-      "not_checked": "There is no text to show: the output was too large to check.",
+      "not_checked": "There is no text to show: the output was too large or unreadable, so it was not checked.",
       "nothing_read": "There is no text to show: the file was not read, because PartnerIT refused it.",
       "unreliable": "There is no text to show: PartnerIT could not make sure that it is free of the secret.",
       "too_many": "There is no text to show: it held too many secrets.",
@@ -947,6 +960,9 @@
     "found": "Systems found: {count}",
     "caption": "Systems: {count}",
     "empty": "No knowledge was uploaded",
+    "valueOdd": "Unexpected kind of value, shown as it was stored.",
+    "emptyOwn": "You have no systems here yet",
+    "scopeOwn": "You see the systems that your stations reported first and those whose description they downloaded. To add another one, attach a host, a cluster or an account to it in the application. Managers see every system.",
     "emptyHint": "The stations upload what they read about the managed systems: facts with their source command, notes and document versions.",
     "system": "System",
     "prefix": "Prefix",
@@ -1212,7 +1228,9 @@
         "address": "address",
         "authority": "certificate authority"
       },
-      "hiddenRelated": "More related records that you may not read: {n}"
+      "hiddenRelated": "More related records that you may not read: {n}",
+      "emptyOwn": "You have no clusters or cloud accounts here yet",
+      "scopeOwn": "You see the clusters and accounts that your stations reported first and those in the systems you may read. Managers see all of them."
     },
     "ways": {
       "title": "Cores that reach it",

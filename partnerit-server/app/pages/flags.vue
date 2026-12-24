@@ -16,7 +16,7 @@ const { data, state, detail, busy, reload } = useApi<Page<Flag>>(() => ({ path: 
 
 const kinds = computed(() => FLAG_KINDS.map((value) => ({ value, label: label('flagKind', value) })))
 /** Whose uploads the list holds: everybody's for an administrator or a manager, the visitor's own otherwise. */
-const everybody = computed(() => !session.me.value || session.hasRole('admin', 'manager'))
+const { everybody } = session
 const text = (value: unknown): string | null => (typeof value === 'string' && value ? value : null)
 /** The record a flag is about, where a page shows it: an audit record by its number; the refused incidents of the device. */
 function target(flag: Flag) {

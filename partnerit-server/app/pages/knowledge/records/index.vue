@@ -6,9 +6,12 @@ import type { Page, RecordRow } from '~/utils/api-types'
 
 const { t, n } = useI18n()
 const { systemWords, systemOptions } = useDirectory()
+const { everybody } = useSession()
+/** An operator's list holds a part of what was uploaded, so an empty one says nothing about the others. */
+const empty = computed(() => (everybody.value ? t('knowledge.records.empty') : t('knowledge.records.emptyOwn')))
 const list = useListQuery({ filters: ['q', 'kind', 'provider', 'system'], sorts: ['last_seen_at', 'first_seen_at', 'name'], defaultSort: 'last_seen_at', defaultOrder: 'desc', descendingFirst: ['last_seen_at', 'first_seen_at'] })
 const { data, state, detail, busy, reload } = useApi<Page<RecordRow>>(() => ({ path: '/api/manager/knowledge/records', query: list.apiQuery.value }), {
-  announce: (page) => (page.total ? t('knowledge.records.found', { count: n(page.total) }) : t('knowledge.records.empty')),
+  announce: (page) => (page.total ? t('knowledge.records.found', { count: n(page.total) }) : empty.value),
 })
 const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VIEWS.map((view) => ({ to: view.to, label: t(view.label) })) }))
 const kinds = computed(() => RECORD_KINDS.map((value) => ({ value, label: t(`knowledge.kind.${value}`) })))
@@ -76,7 +79,7 @@ const providers = computed(() => PROVIDERS.map((value) => ({ value, label: t(`kn
           </tbody>
         </table>
       </div>
-      <ListEmpty v-else-if="data.total === 0" :list="list" :empty="t('knowledge.records.empty')" :hint="t('knowledge.records.emptyHint')" />
+      <ListEmpty v-else-if="data.total === 0" :list="list" :empty="empty" :scope="everybody ? undefined : t('knowledge.records.scopeOwn')" :hint="t('knowledge.records.emptyHint')" />
       <ListPagination :list="list" :total="data.total" :page="data.page" :limit="data.limit" :shown="data.items.length" />
       <p class="muted">{{ t('common.timesUtc') }}</p>
     </template>

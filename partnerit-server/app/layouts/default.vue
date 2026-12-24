@@ -9,6 +9,23 @@ const label = useLabel()
 const items = computed(() => navFor(session.me.value?.roles ?? []))
 const menu = ref<HTMLElement | null>(null)
 const account = ref<HTMLElement | null>(null)
+const signOutButton = ref<HTMLButtonElement | null>(null)
+const leaving = ref(false)
+const stayed = ref(false)
+const { alert } = useAnnounce()
+
+async function signOut() {
+  if (leaving.value) return
+  leaving.value = true
+  stayed.value = false
+  if (await session.signOut()) return
+  leaving.value = false
+  stayed.value = true
+  alert(t('shell.signOutFailed'))
+  // The notice pushes the button down; at a large text size it would leave the panel's view.
+  await nextTick()
+  signOutButton.value?.scrollIntoView({ block: 'nearest' })
+}
 
 onMounted(() => void session.ensure())
 
@@ -70,7 +87,11 @@ watch(() => route.fullPath, closePanels)
             <dd>{{ session.me.value.roles.map((role) => label('role', role)).join(', ') || t('shell.noRole') }}</dd>
           </dl>
           <LanguageForm />
-          <button type="button" class="button account-sign-out" data-action="sign-out" @click="session.signOut()">{{ t('shell.signOut') }}</button>
+          <div v-if="stayed" class="notice notice-danger account-sign-out" data-sign-out-failed>
+            <AppIcon name="alert" />
+            <p>{{ t('shell.signOutFailed') }}</p>
+          </div>
+          <button ref="signOutButton" type="button" class="button account-sign-out" data-action="sign-out" :aria-disabled="leaving" @click="signOut">{{ t('shell.signOut') }}</button>
         </div>
       </div>
     </header>

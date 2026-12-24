@@ -51,3 +51,9 @@ export class AuthError extends Error {
     this.code = code
   }
 }
+
+/**
+ * The query of an address: everything between the first `?` and the fragment, as it was written. The signature of the
+ * authorization covers the text, and a signed value may hold a `?` of its own.
+ */
+export const queryOf = (fullPath: string): string => /^[^?#]*\?([^#]*)/.exec(fullPath)?.[1] ?? ''

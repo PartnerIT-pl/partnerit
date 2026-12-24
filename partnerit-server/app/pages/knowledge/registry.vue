@@ -10,6 +10,9 @@ import type { Page, RegistryRow } from '~/utils/api-types'
 
 const { t, n } = useI18n()
 const { hostName, systemWords } = useDirectory()
+const { everybody } = useSession()
+/** An operator's list holds a part of what was uploaded, so an empty one says nothing about the others. */
+const empty = computed(() => (everybody.value ? t('knowledge.registryEmpty') : t('knowledge.emptyOwn')))
 const list = useListQuery({
   filters: ['q', 'workspace', 'collisions'],
   sorts: ['last_seen_at', 'first_seen_at', 'name', 'prefix'],
@@ -19,7 +22,7 @@ const list = useListQuery({
 })
 const workspaces = useWorkspaces()
 const { data, state, detail, busy, reload } = useApi<Page<RegistryRow>>(() => ({ path: '/api/manager/knowledge/registry', query: list.apiQuery.value }), {
-  announce: (page) => (page.total ? t('knowledge.registryFound', { count: n(page.total) }) : t('knowledge.registryEmpty')),
+  announce: (page) => (page.total ? t('knowledge.registryFound', { count: n(page.total) }) : empty.value),
 })
 const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VIEWS.map((view) => ({ to: view.to, label: t(view.label) })) }))
 
@@ -130,7 +133,7 @@ const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: i
           </tbody>
         </table>
       </div>
-      <ListEmpty v-else-if="data.total === 0" :list="list" :empty="t('knowledge.registryEmpty')" :hint="t('knowledge.registryEmptyHint')" />
+      <ListEmpty v-else-if="data.total === 0" :list="list" :empty="empty" :scope="everybody ? undefined : t('knowledge.scopeOwn')" :hint="t('knowledge.registryEmptyHint')" />
       <ListPagination :list="list" :total="data.total" :page="data.page" :limit="data.limit" :shown="data.items.length" />
       <p class="muted">{{ t('common.timesUtc') }}</p>
     </template>

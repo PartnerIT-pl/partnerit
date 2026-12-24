@@ -8,7 +8,7 @@ const parts = computed(() => (props.rule ?? '').split('.'))
 </script>
 
 <template>
-  <span v-if="isUnchecked({ rule, secret_type: secretType })" class="state-text tone-warning"><AppIcon name="question" /><span>{{ t('incidents.unchecked') }}</span></span>
+  <span v-if="isUnchecked({ rule, secret_type: secretType })" class="state-text tone-warning"><AppIcon name="question" /><span>{{ t(uncheckedTexts(rule).title) }}</span></span>
   <code v-if="rule" class="dotted" :class="{ 'cell-sub': isUnchecked({ rule, secret_type: secretType }) }"><template v-for="(part, index) in parts" :key="index"><span class="whole">{{ part }}{{ index < parts.length - 1 ? '.' : '' }}</span><wbr v-if="index < parts.length - 1" /></template></code>
   <NoValue v-else-if="!isUnchecked({ rule, secret_type: secretType })" />
 </template>
