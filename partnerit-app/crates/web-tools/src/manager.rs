@@ -3328,10 +3328,10 @@ impl WebManager {
             return Ok(t);
         }
         let addrs = Self::resolve_host(&host, port).await;
-        let ips: Vec<std::net::IpAddr> = addrs.iter().map(|a| a.ip()).collect();
         loop {
-            match Self::relay_verdict(&s, &host, &ips) {
-                crate::relay_rule::Verdict::Allow(_) => return Ok(tunnelled::RelayTarget::Addresses(addrs)),
+            let (verdict, to) = Self::relay_verdict(&s, &host, &addrs, false);
+            match verdict {
+                crate::relay_rule::Verdict::Allow(_) => return Ok(tunnelled::RelayTarget::Addresses(to)),
                 crate::relay_rule::Verdict::RefuseQuietly(reason) => return Err(RelayRefusal { reason }),
                 crate::relay_rule::Verdict::Refuse(reason) => {
                     self.record_of_page(&s, &s.ctx.user_context(), "web_relay_refused", json!({"host": host, "port": port, "reason": reason}));
@@ -3353,9 +3353,12 @@ impl WebManager {
         }
     }
 
-    /// The relay rule for a host other than the tunnelled `host:port`, with what the session knows about it. What an
-    /// allowed host reached first is remembered.
-    fn relay_verdict(s: &Session, host: &str, ips: &[std::net::IpAddr]) -> crate::relay_rule::Verdict {
+    /// The relay rule for a host other than the tunnelled `host:port`, with what the session knows about it, and the addresses
+    /// of `addrs` a connection may go to. `unasked`: a public host that the rule would ask about is allowed. What an allowed
+    /// host reached first is remembered; one that became public is public from then on.
+    fn relay_verdict(s: &Session, host: &str, addrs: &[std::net::SocketAddr], unasked: bool) -> (crate::relay_rule::Verdict, Vec<std::net::SocketAddr>) {
+        use crate::relay_rule::{connects_to, decide, reach, Facts, Reach, Verdict};
+        let ips: Vec<std::net::IpAddr> = addrs.iter().map(|a| a.ip()).collect();
         let approved = s.web.allowed_authorities();
         let tunnelled = |h: &str, p: u16| s.tunnel.as_ref().is_some_and(|t| t.routes.find(h, p).is_some());
         let of_host = || approved.iter().filter(|(h, _)| h == host);
@@ -3364,11 +3367,21 @@ impl WebManager {
         let answered = s.relay_hosts.lock().unwrap_or_else(|p| p.into_inner()).get(host).copied();
         let mut seen = s.relay_first.lock().unwrap_or_else(|p| p.into_inner());
         let first = seen.get(host).cloned().unwrap_or_default();
-        let v = crate::relay_rule::decide(&crate::relay_rule::Facts { host, approved_hosts: &approved_hosts, only_tunnelled, first: &first, answered, addresses: ips });
-        if matches!(v, crate::relay_rule::Verdict::Allow(_)) && first.is_empty() && !ips.is_empty() {
-            seen.insert(host.to_string(), ips.iter().map(|a| crate::relay_rule::reach(*a)).collect());
+        let mut v = decide(&Facts { host, approved_hosts: &approved_hosts, only_tunnelled, first: &first, answered, addresses: &ips });
+        let public = !ips.is_empty() && ips.iter().all(|a| reach(*a) == Reach::Public);
+        // Chromium's own hosts too: a browser on the core reaches them without this rule.
+        if unasked && public && matches!(v, Verdict::Ask | Verdict::RefuseQuietly(_)) {
+            v = Verdict::Allow("public");
         }
-        v
+        if !matches!(v, Verdict::Allow(_)) {
+            return (v, Vec::new());
+        }
+        let to = connects_to(&first, &ips);
+        let reached: Vec<Reach> = to.iter().map(|a| reach(*a)).collect();
+        if first.is_empty() && !reached.is_empty() || reached.contains(&Reach::Public) {
+            seen.insert(host.to_string(), reached);
+        }
+        (v, addrs.iter().filter(|a| to.contains(&a.ip())).copied().collect())
     }
 
     /// Where the proxy of a tunnelled session's browser on the core connects for a host that is not tunnelled: the relay
@@ -3377,12 +3390,12 @@ impl WebManager {
         use crate::relay_rule::{is_public, Verdict};
         let host = partnerit_web::route::normal_host(host);
         let addrs = Self::resolve_host(&host, port).await;
-        let ips: Vec<std::net::IpAddr> = addrs.iter().map(|a| a.ip()).collect();
-        let public = !ips.is_empty() && ips.iter().all(|a| is_public(*a));
-        let reason = match s.as_ref().map(|s| Self::relay_verdict(s, &host, &ips)) {
-            Some(Verdict::Allow(_)) => return Ok(addrs),
-            Some(Verdict::Refuse(r)) => r,
-            _ if public => return Ok(addrs),
+        let public = !addrs.is_empty() && addrs.iter().all(|a| is_public(a.ip()));
+        let reason = match s.as_ref().map(|s| Self::relay_verdict(s, &host, &addrs, true)) {
+            Some((Verdict::Allow(_), to)) => return Ok(to),
+            Some((Verdict::Refuse(r), _)) => r,
+            // Before the session is listed.
+            None if public => return Ok(addrs),
             _ => "not_public",
         };
         if let Some(s) = s {

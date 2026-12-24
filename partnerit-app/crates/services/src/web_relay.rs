@@ -9,20 +9,23 @@
 //! - `relay.open {target: "web", session, token, host, port}`: one connection of the browser's proxy. The relay rule
 //!   (`relay_rule.rs`) decides; the core connects only to an address the rule saw. A refusal is `relay_refused` with
 //!   the rule's `reason`. The tunnelled `host:port` of a session opened with `via` (job-vygv) goes to its tunnel's
-//!   local end instead (a Unix socket in the private directory, or a port on 127.0.0.1), without a lookup.
+//!   local end instead (a Unix socket in the private directory, or a port on 127.0.0.1), without a lookup. The link has no
+//!   half-closed streams, so the end of either side ends the connection: the core keeps no socket the window has closed. A
+//!   session has at most [`MAX_CONNECTIONS`] of them.
 //!
 //! Every other relay target is refused by the core program as before.
 
 use crate::services::Services;
 pub use partnerit_web_tools::local::BROWSER_QUESTION;
 pub use partnerit_web_tools::WindowLink;
-use partnerit_link::{OpenStream, StreamItem};
+use partnerit_link::{ByteReceiver, ByteSender, ByteStream, OpenStream, StreamItem};
 use partnerit_web::framing::Framer;
 use partnerit_web::route::LocalEnd;
 use partnerit_web_tools::RelayTarget;
 use serde::Deserialize;
 use serde_json::json;
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -32,8 +35,99 @@ impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Conn for T 
 
 /// The longest wait for a connection of a local session to open.
 const CONNECT_LIMIT: Duration = Duration::from_secs(15);
+/// The connections of one session at once. A browser opens 32 through one proxy.
+const MAX_CONNECTIONS: usize = 256;
+/// How long the target may take nothing of what the window sends before the connection ends.
+const STALLED: Duration = Duration::from_secs(60);
 /// The size of one read from the target.
 const CHUNK: usize = 16 * 1024;
+
+/// The open connections by session.
+static CONNECTIONS: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+/// One of the [`MAX_CONNECTIONS`] of a session, given back when it is dropped.
+struct Slot(String);
+
+impl Slot {
+    fn take(session: &str) -> Option<Slot> {
+        let mut all = CONNECTIONS.lock().unwrap_or_else(|p| p.into_inner());
+        let n = all.entry(session.to_string()).or_default();
+        if *n >= MAX_CONNECTIONS {
+            return None;
+        }
+        *n += 1;
+        Some(Slot(session.to_string()))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut all = CONNECTIONS.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(n) = all.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                all.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// What the window sends on a connection.
+trait FromWindow {
+    /// The next bytes; `None` at the end.
+    async fn next(&mut self) -> Option<Vec<u8>>;
+}
+
+/// Where the target's bytes go.
+trait ToWindow {
+    /// False when the window takes no more.
+    async fn give(&self, bytes: &[u8]) -> bool;
+}
+
+impl FromWindow for ByteReceiver {
+    async fn next(&mut self) -> Option<Vec<u8>> {
+        loop {
+            match self.recv().await? {
+                StreamItem::Data(b) => return Some(b),
+                StreamItem::Closed(_) => return None,
+                _ => {}
+            }
+        }
+    }
+}
+
+impl ToWindow for ByteSender {
+    async fn give(&self, bytes: &[u8]) -> bool {
+        self.write(bytes).await.is_ok()
+    }
+}
+
+/// Carries both directions until one side ends, or the target takes nothing for `stalled`; then the socket is closed, whatever
+/// the target does with it.
+async fn carry(conn: Box<dyn Conn>, mut window: impl FromWindow, out: &impl ToWindow, stalled: Duration) {
+    let (mut from, mut to) = tokio::io::split(conn);
+    let inward = async {
+        while let Some(b) = window.next().await {
+            if !matches!(tokio::time::timeout(stalled, to.write_all(&b)).await, Ok(Ok(()))) {
+                break;
+            }
+        }
+        // Before the socket goes: what a TLS connection still has to send.
+        let _ = tokio::time::timeout(Duration::from_secs(1), to.shutdown()).await;
+    };
+    let outward = async {
+        let mut buf = vec![0u8; CHUNK];
+        while let Ok(n @ 1..) = from.read(&mut buf).await {
+            if !out.give(&buf[..n]).await {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        _ = inward => {}
+        _ = outward => {}
+    }
+}
 
 fn refuse(open: OpenStream, reason: &str) {
     open.refuse("relay_refused", json!({ "reason": reason }));
@@ -152,6 +246,7 @@ pub async fn web(services: &Arc<Services>, open: OpenStream) {
         Ok(a) => a,
         Err(e) => return refuse_recorded(services, open, &p.session, e.reason),
     };
+    let Some(_slot) = Slot::take(&p.session) else { return refuse(open, "too_many_connections") };
     let connected = tokio::time::timeout(CONNECT_LIMIT, async {
         match target {
             RelayTarget::Addresses(addrs) => {
@@ -177,40 +272,58 @@ pub async fn web(services: &Arc<Services>, open: OpenStream) {
         Err(_) => return open.refuse("relay_failed", json!({ "detail": "the host did not answer in time" })),
     };
     let stream = open.accept(&raw(json!({ "target": "web" })));
-    let (sender, mut receiver) = (stream.sender, stream.receiver);
-    let (mut from, mut to) = tokio::io::split(conn);
-    let writing = crate::rt::spawn(async move {
-        while let Some(item) = receiver.recv().await {
-            match item {
-                StreamItem::Data(b) => {
-                    if to.write_all(&b).await.is_err() {
-                        break;
-                    }
-                }
-                StreamItem::Closed(_) => break,
-                _ => {}
-            }
-        }
-        let _ = to.shutdown().await;
-    });
-    let mut buf = vec![0u8; CHUNK];
-    loop {
-        match from.read(&mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                if sender.write(&buf[..n]).await.is_err() {
-                    break;
-                }
-            }
-        }
-    }
+    let ByteStream { sender, receiver } = stream;
+    carry(conn, receiver, &sender, STALLED).await;
     sender.close(None);
-    let _ = writing.await;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::sync::mpsc;
+
+    impl FromWindow for mpsc::UnboundedReceiver<Vec<u8>> {
+        async fn next(&mut self) -> Option<Vec<u8>> {
+            self.recv().await
+        }
+    }
+
+    impl ToWindow for mpsc::UnboundedSender<Vec<u8>> {
+        async fn give(&self, bytes: &[u8]) -> bool {
+            self.send(bytes.to_vec()).is_ok()
+        }
+    }
+
+    /// The socket of a connection goes with the window's side of it, also when the server neither answers nor closes.
+    #[tokio::test]
+    async fn the_end_of_the_windows_side_closes_the_targets_socket() {
+        let (conn, mut server) = tokio::io::duplex(1024);
+        let (window, from_window) = mpsc::unbounded_channel();
+        let (out, mut to_window) = mpsc::unbounded_channel();
+        let carried = tokio::spawn(async move { carry(Box::new(conn), from_window, &out, STALLED).await });
+        window.send(b"GET /".to_vec()).unwrap();
+        let mut got = [0u8; 5];
+        server.read_exact(&mut got).await.unwrap();
+        server.write_all(b"200").await.unwrap();
+        assert_eq!((&got, to_window.recv().await.unwrap().as_slice()), (b"GET /", b"200".as_slice()));
+        drop(window);
+        tokio::time::timeout(Duration::from_secs(5), carried).await.expect("the server's silence holds the connection").unwrap();
+        assert!(server.write_all(b"late").await.is_err(), "the socket is still open");
+        // A server that takes nothing.
+        let (conn, _server) = tokio::io::duplex(4);
+        let (window, from_window) = mpsc::unbounded_channel();
+        let (out, _to_window) = mpsc::unbounded_channel();
+        window.send(vec![0; 64]).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), carry(Box::new(conn), from_window, &out, Duration::from_millis(100))).await.expect("a stalled server holds the connection");
+    }
+
+    #[test]
+    fn a_session_has_a_limit_of_connections() {
+        let held: Vec<Slot> = (0..MAX_CONNECTIONS).map(|_| Slot::take("ai-limit-test").unwrap()).collect();
+        assert!(Slot::take("ai-limit-test").is_none() && Slot::take("ai-limit-other").is_some());
+        drop(held);
+        assert!(Slot::take("ai-limit-test").is_some());
+    }
 
     #[test]
     fn only_the_local_targets_come_here() {

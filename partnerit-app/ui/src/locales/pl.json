@@ -2778,7 +2778,8 @@
         "not_resolved": "nazwy hosta nie udało się rozwiązać na komputerze rdzenia",
         "refused_by_user": "wcześniej w tej sesji padła odmowa dla tego hosta",
         "other": "host nie należy do witryn dozwolonych w tej sesji",
-        "address_changed": "nazwa dozwolonego hosta prowadzi teraz do adresu prywatnego albo do komputera rdzenia"
+        "address_changed": "nazwa dozwolonego hosta prowadzi teraz do adresu prywatnego albo do komputera rdzenia",
+        "too_many_connections": "ta sesja ma już tyle połączeń, ile rdzeń otwiera naraz"
       }
     },
     "way": {

@@ -3,14 +3,17 @@
 //! `host:port` itself is not judged here, and a public host is not asked about there, as for any browser on the core).
 //! The local mode's (plan: "Where the browser of a web session runs"; spike 9.19a, "The relay rule"). One function,
 //! [`decide`], so the rule can change in one place; the caller resolves the name first and connects only to an address
-//! this function saw ([`Facts::addresses`]), so a name that resolves differently later cannot change the decision.
+//! that [`connects_to`] leaves of those this function saw ([`Facts::addresses`]), so a name that resolves differently later
+//! cannot change the decision.
 //!
 //! In this order:
 //! 1. A host of an origin approved in the session (the agent's starting origin, an origin the person allowed in a
 //!    navigation question) passes, a private address included: the managed network's own panels are the point. What it
 //!    reached first in the session stays the limit: a host first seen on the public internet does not become a way to the
 //!    local network or to this computer, nor a panel of the local network one to this computer ([`Reach`]). An address
-//!    that changes within the same reach, and one that becomes public, passes. An origin reached through the session's
+//!    that changes within the same reach passes. A name with public and other addresses at once counts as public, and one
+//!    whose address becomes public passes and is public from then on: the page of a server on the internet may be open under
+//!    it. An origin reached through the session's
 //!    tunnel is approved at its own port only: its name means the far side's machine, not one the core reaches.
 //! 2. Chromium's own background hosts ([`BACKGROUND_HOSTS`]) are refused quietly, without a question. This is a safety
 //!    net: the browser is started with its automatic connections switched off (`partnerit_web::browser::SWITCHES`),
@@ -82,16 +85,39 @@ pub fn reach(a: IpAddr) -> Reach {
         IpAddr::V6(v6) => match embedded_v4(v6) {
             Some(v4) => reach(IpAddr::V4(v4)),
             None if v6.is_loopback() || v6.is_unspecified() => Reach::Loopback,
-            None if (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80 => Reach::Local,
-            None => Reach::Other,
+            // The last one is site-local, deprecated but still a local network's.
+            None if (v6.segments()[0] & 0xfe00) == 0xfc00 || matches!(v6.segments()[0] & 0xffc0, 0xfe80 | 0xfec0) => Reach::Local,
+            // The translators and tunnels of a network's own lead to what the IPv4 address they carry reaches; a public one is
+            // reached through that network all the same.
+            None => match carried_v4(v6).map(|v4| reach(IpAddr::V4(v4))) {
+                Some(Reach::Public) => Reach::Local,
+                Some(r) => r,
+                None => Reach::Other,
+            },
         },
     }
+}
+
+/// The IPv4 address of two segments.
+fn v4_of(high: u16, low: u16) -> std::net::Ipv4Addr {
+    std::net::Ipv4Addr::from((u32::from(high) << 16) | u32::from(low))
 }
 
 /// The IPv4 address an IPv6 one stands for: IPv4-mapped, or NAT64 (64:ff9b::/96).
 fn embedded_v4(v6: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
     let s = v6.segments();
-    v6.to_ipv4_mapped().or_else(|| (s[0] == 0x64 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0]).then(|| std::net::Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8)))
+    v6.to_ipv4_mapped().or_else(|| (s[0..6] == [0x64, 0xff9b, 0, 0, 0, 0]).then(|| v4_of(s[6], s[7])))
+}
+
+/// The IPv4 address in the forms that are never an address of the public internet: a network's own NAT64 (64:ff9b:1::/48),
+/// 6to4 (2002::/16), translated (::ffff:0:0:0/96) and IPv4-compatible (::/96).
+fn carried_v4(v6: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    let s = v6.segments();
+    match s {
+        [0x2002, high, low, ..] => Some(v4_of(high, low)),
+        [0x64, 0xff9b, 1, ..] | [0, 0, 0, 0, 0xffff, 0, ..] | [0, 0, 0, 0, 0, 0, ..] => Some(v4_of(s[6], s[7])),
+        _ => None,
+    }
 }
 
 /// What the rule looks at for one connection.
@@ -128,8 +154,10 @@ pub enum Verdict {
 pub fn decide(f: &Facts<'_>) -> Verdict {
     let host = f.host.trim_end_matches('.');
     if !f.only_tunnelled && f.approved_hosts.iter().any(|h| h.trim_end_matches('.').eq_ignore_ascii_case(host)) {
-        let moved = |a: &IpAddr| !matches!(reach(*a), Reach::Public) && !f.first.contains(&reach(*a));
-        if !f.first.is_empty() && f.addresses.iter().any(moved) {
+        // A set that holds [`Reach::Public`] beside another counts as public, whoever remembered it.
+        let first: &[Reach] = if f.first.contains(&Reach::Public) { &[Reach::Public] } else { f.first };
+        let moved = |a: &IpAddr| !matches!(reach(*a), Reach::Public) && !first.contains(&reach(*a));
+        if !first.is_empty() && f.addresses.iter().any(moved) {
             return Verdict::Refuse("address_changed");
         }
         return Verdict::Allow("approved_origin");
@@ -155,6 +183,19 @@ pub fn decide(f: &Facts<'_>) -> Verdict {
     }
 }
 
+/// The addresses an allowed connection may go to; `first` as [`Facts::first`]. All of one kind: with public ones among them
+/// only those, unless the host is known as a local one, which stays at its local addresses while it has any.
+pub fn connects_to(first: &[Reach], addresses: &[IpAddr]) -> Vec<IpAddr> {
+    let public = |a: &IpAddr| reach(*a) == Reach::Public;
+    let known_local = !first.is_empty() && !first.contains(&Reach::Public);
+    let (outside, inside): (Vec<IpAddr>, Vec<IpAddr>) = addresses.iter().copied().partition(public);
+    if outside.is_empty() || known_local && !inside.is_empty() {
+        inside
+    } else {
+        outside
+    }
+}
+
 /// The registrable domain of a host name by the public-suffix list; `None` for an address literal or a name that is
 /// itself a public suffix.
 pub fn site_of(host: &str) -> Option<String> {
@@ -167,7 +208,7 @@ pub fn site_of(host: &str) -> Option<String> {
 
 /// Whether an address is on the public internet: not loopback, private, link-local, unique-local, CGNAT, unspecified,
 /// multicast, broadcast, reserved, benchmarking or documentation. IPv4-mapped and NAT64 IPv6 addresses are judged by
-/// their IPv4 address.
+/// their IPv4 address. Of IPv6 only 2000::/3 is assigned to the public internet, and not all of it.
 pub fn is_public(a: IpAddr) -> bool {
     match a {
         IpAddr::V4(v4) => {
@@ -179,6 +220,8 @@ pub fn is_public(a: IpAddr) -> bool {
                 || v4.is_link_local()
                 || (o[0] == 100 && (o[1] & 0xc0) == 64)
                 || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                // The relays of 6to4, given up.
+                || (o[0] == 192 && o[1] == 88 && o[2] == 99)
                 || v4.is_documentation()
                 || (o[0] == 198 && (o[1] & 0xfe) == 18)
                 || v4.is_multicast()
@@ -189,15 +232,11 @@ pub fn is_public(a: IpAddr) -> bool {
                 return is_public(IpAddr::V4(v4));
             }
             let s = v6.segments();
-            !(v6.is_unspecified()
-                || v6.is_loopback()
-                || v6.is_multicast()
-                || (s[0] & 0xfe00) == 0xfc00
-                || (s[0] & 0xffc0) == 0xfe80
-                || (s[0] == 0x2001 && s[1] == 0x0db8)
-                // The IPv4-compatible range ::/96 (deprecated) and the discard prefix 100::/64.
-                || s[0..6] == [0, 0, 0, 0, 0, 0]
-                || (s[0] == 0x100 && s[1..4] == [0, 0, 0]))
+            (s[0] & 0xe000) == 0x2000
+                // Protocol assignments (2001::/23, with the tunnels of Teredo), 6to4, and the two ranges of documentation.
+                && !(s[0] == 0x2001 && (s[1] < 0x0200 || s[1] == 0x0db8))
+                && s[0] != 0x2002
+                && !(s[0] == 0x3fff && s[1] < 0x1000)
         }
     }
 }
@@ -238,6 +277,20 @@ mod tests {
             assert_eq!(v(&[Reach::Local], a), Verdict::Refuse("address_changed"), "{a}");
         }
         assert_eq!(v(&[Reach::Loopback], "::1"), Verdict::Allow("approved_origin"));
+        // Remembered with a public address among others: public.
+        assert_eq!(v(&[Reach::Public, Reach::Loopback], "127.0.0.1"), Verdict::Refuse("address_changed"));
+    }
+
+    /// One answer with public and other addresses does not make the name a way to the others.
+    #[test]
+    fn a_connection_goes_to_addresses_of_one_kind() {
+        let to = |first: &[Reach], a: &[&str]| connects_to(first, &a.iter().map(|a| ip(a)).collect::<Vec<_>>()).iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert_eq!(to(&[], &["127.0.0.2", "93.184.216.34", "10.0.0.5", "2606:4700::1"]), ["93.184.216.34", "2606:4700::1"]);
+        assert_eq!(to(&[], &["10.0.0.5", "fd00::5"]), ["10.0.0.5", "fd00::5"]);
+        assert_eq!(to(&[Reach::Local], &["93.184.216.34", "10.0.0.5"]), ["10.0.0.5"], "a panel with both stays the panel");
+        assert_eq!(to(&[Reach::Local], &["93.184.216.34"]), ["93.184.216.34"]);
+        assert_eq!(to(&[Reach::Public, Reach::Loopback], &["127.0.0.1", "93.184.216.34"]), ["93.184.216.34"]);
+        assert!(to(&[], &[]).is_empty());
     }
 
     #[test]
@@ -294,11 +347,15 @@ mod tests {
 
     #[test]
     fn public_and_not_public_addresses() {
-        for a in ["8.8.8.8", "93.184.216.34", "2606:4700::1111", "::ffff:8.8.8.8", "64:ff9b::808:808"] {
+        for a in ["8.8.8.8", "93.184.216.34", "2606:4700::1111", "::ffff:8.8.8.8", "64:ff9b::808:808", "2a00:1450::5", "2620:fe::fe", "2001:4860:4860::8888", "3ffe::1"] {
             assert!(is_public(ip(a)), "{a}");
         }
-        for a in ["255.255.255.255", "224.0.0.251", "192.0.2.1", "198.18.0.1", "240.0.0.1", "2001:db8::1", "ff02::fb", "::", "::a00:1"] {
+        for a in ["255.255.255.255", "224.0.0.251", "192.0.2.1", "198.18.0.1", "240.0.0.1", "2001:db8::1", "ff02::fb", "::", "::a00:1", "192.88.99.1", "64:ff9b::a00:5", "64:ff9b:1::808:808", "2002:808:808::1", "2001::1", "2001:2::1", "::ffff:0:808:808", "fec0::5", "3fff::1", "5f00::1", "100::1", "4000::1"] {
             assert!(!is_public(ip(a)), "{a}");
+        }
+        // What the address inside leads to.
+        for (a, r) in [("64:ff9b:1::a00:5", Reach::Local), ("64:ff9b:1::7f00:1", Reach::Loopback), ("2002:a00:5::1", Reach::Local), ("2002:7f00:1::1", Reach::Loopback), ("::ffff:0:a9fe:a9fe", Reach::Other), ("fec0::5", Reach::Local), ("2002:808:808::1", Reach::Local), ("::a00:1", Reach::Local), ("2001:db8::1", Reach::Other)] {
+            assert_eq!(reach(ip(a)), r, "{a}");
         }
     }
 }

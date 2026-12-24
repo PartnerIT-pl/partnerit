@@ -367,6 +367,16 @@ async fn a_tunnelled_page_does_not_reach_this_computers_services() {
     s.web.decide_origin(&format!("http://127.0.0.1:{port}"), true);
     m.navigate(&who, Some("ai-panel"), &format!("http://127.0.0.1:{port}/")).await.unwrap_or_else(|f| panic!("navigate: {} {}", f.kind, f.message));
     assert!(n.load(Ordering::SeqCst) > 0);
+    // An answer with public and other addresses, or a public one in between, does not lead back to this computer.
+    let at = |a: &[&str]| a.iter().map(|a| std::net::SocketAddr::new(a.parse().unwrap(), port)).collect::<Vec<_>>();
+    s.web.decide_origin(&format!("http://rebind.example.test:{port}"), true);
+    let verdict = |a: &[&str]| WebManager::relay_verdict(&s, "rebind.example.test", &at(a), true);
+    assert_eq!(verdict(&["127.0.0.2", "93.184.216.34"]).1, at(&["93.184.216.34"]));
+    assert_eq!(verdict(&["127.0.0.1"]).0, crate::relay_rule::Verdict::Refuse("address_changed"));
+    s.relay_first.lock().unwrap().remove("rebind.example.test");
+    assert_eq!(verdict(&["127.0.0.1"]).1, at(&["127.0.0.1"]));
+    assert_eq!(verdict(&["93.184.216.34"]).1, at(&["93.184.216.34"]));
+    assert_eq!(verdict(&["127.0.0.1"]).0, crate::relay_rule::Verdict::Refuse("address_changed"));
     // What it reached first stays the limit.
     s.relay_first.lock().unwrap().insert("127.0.0.1".into(), vec![crate::relay_rule::Reach::Public]);
     assert!(matches!(open("127.0.0.1".into(), port).await, Err(OpenError::Refused(r)) if r == "address_changed"));
