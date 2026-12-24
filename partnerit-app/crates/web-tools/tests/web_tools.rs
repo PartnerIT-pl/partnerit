@@ -722,7 +722,9 @@ async fn a_question_in_one_open_does_not_hold_up_another_open() {
     let second = tokio::time::timeout(Duration::from_secs(15), fx.m.open(&b, &fx.c.url("/login"), "sign in to the test panel", Some("ai-web-plain"))).await.expect("the second open waited for the first one's question");
     let v = fx.ok(second);
     assert_eq!(v["page"]["title"], "Login", "{v}");
-    assert!(!first.is_finished(), "the first open ended before its question was answered");
+    if first.is_finished() {
+        panic!("the first open ended before its question was answered, {:?} after the second one began: {:?}", started.elapsed(), first.await);
+    }
     eprintln!("the second open took {:?} while the first one's question was open", started.elapsed());
     // A third open of the first one's name is still refused while that session loads.
     let f = fx.err(fx.m.open(&b, &format!("{https}/login"), "check the TLS panel", Some("ai-web-tls")).await);
