@@ -200,9 +200,9 @@ async fn all<T>(mut futures: impl Iterator<Item = impl Future<Output = T>>) -> V
 }
 
 /// A group of script objects for one reading: readings run beside each other, and a release takes the objects of its group.
-fn own_group() -> String {
+pub(crate) fn own_group() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    format!("partnerit-hash-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+    format!("partnerit-{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 fn is_gone(e: &WebError) -> bool {

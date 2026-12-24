@@ -189,6 +189,12 @@ impl DesktopCtx {
         self.sends.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// Input of the person: as [`DesktopCtx::note_send`], and what the agent left on the line is not known any more.
+    pub fn note_person_input(&self) {
+        self.line().person_acted();
+        self.note_send();
+    }
+
     pub fn sends(&self) -> u64 {
         self.sends.load(Ordering::SeqCst)
     }

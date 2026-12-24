@@ -1,14 +1,14 @@
 //! What the tools do on a page: the snapshot with references, the password-field detection, the element's role and
 //! name for the gate, the actions by reference, the screenshot and the `<select>` options.
 
-use crate::activation::shown_at_own_size;
+use crate::activation::{shown_at_own_size, Object};
 use crate::dom;
 use crate::error::{Result, SecretKind, WebError};
 use crate::events::*;
 use crate::input::{key_events, KeyPress};
 use crate::session::{NodeKey, WebSession};
 use crate::snapshot::{render, FieldMark, Hidden, RefTarget, Tree};
-use crate::typed::{picture, secret_mark, Secrets};
+use crate::typed::{own_group, picture, secret_mark, Secrets};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -46,9 +46,10 @@ impl WebSession {
         }
     }
 
-    async fn object_of(&self, reference: &str, rt: &RefTarget) -> Result<String> {
-        let r = self.node_call(reference, rt, "DOM.resolveNode", json!({"backendNodeId": rt.backend, "objectGroup": "partnerit"})).await?;
-        r["object"]["objectId"].as_str().map(str::to_owned).ok_or_else(|| WebError::StaleReference(reference.to_owned()))
+    async fn object_of(&self, reference: &str, rt: &RefTarget) -> Result<Object<'_>> {
+        let group = own_group();
+        let r = self.node_call(reference, rt, "DOM.resolveNode", json!({"backendNodeId": rt.backend, "objectGroup": group})).await?;
+        r["object"]["objectId"].as_str().map(|id| Object::new(self, &rt.session, &group, id, false)).ok_or_else(|| WebError::StaleReference(reference.to_owned()))
     }
 
     /// The element as an object of a script world of our own in the element's frame, and whether it is one. There the
@@ -58,7 +59,8 @@ impl WebSession {
     ///
     /// A window of an older version, which hosts the browser of a local session, refuses `Page.createIsolatedWorld`: the
     /// element is then an object of the page's own world, as it was before (`false`).
-    pub(crate) async fn isolated_object_of(&self, reference: &str, rt: &RefTarget) -> Result<(String, bool)> {
+    pub(crate) async fn isolated_object_of(&self, reference: &str, rt: &RefTarget) -> Result<Object<'_>> {
+        let group = own_group();
         let tree = self.node_call(reference, rt, "Page.getFrameTree", json!({})).await?;
         let mut frames = Vec::new();
         let mut next = vec![&tree["frameTree"]];
@@ -69,16 +71,16 @@ impl WebSession {
         for frame in frames {
             let world = match self.world(&rt.session, frame).await {
                 Ok(Some(w)) => w,
-                Ok(None) => return Ok((self.object_of(reference, rt).await?, false)),
+                Ok(None) => return self.object_of(reference, rt).await,
                 // The frame is gone meanwhile.
                 Err(WebError::Protocol(..)) => continue,
                 Err(e) => return Err(e),
             };
-            let node = json!({"backendNodeId": rt.backend, "objectGroup": "partnerit", "executionContextId": world});
+            let node = json!({"backendNodeId": rt.backend, "objectGroup": group, "executionContextId": world});
             match self.inner.conn.call("DOM.resolveNode", node, Some(&rt.session)).await {
                 Ok(r) => {
                     if let Some(id) = r["object"]["objectId"].as_str() {
-                        return Ok((id.to_owned(), true));
+                        return Ok(Object::new(self, &rt.session, &group, id, true));
                     }
                 }
                 Err(WebError::Protocol(..)) => {}
@@ -93,17 +95,15 @@ impl WebSession {
         self.call_object(reference, rt, object, function, args).await
     }
 
-    pub(crate) async fn call_object(&self, reference: &str, rt: &RefTarget, object: String, function: &str, args: Vec<Value>) -> Result<Value> {
+    pub(crate) async fn call_object(&self, reference: &str, rt: &RefTarget, object: Object<'_>, function: &str, args: Vec<Value>) -> Result<Value> {
         let r = self
             .node_call(
                 reference,
                 rt,
                 "Runtime.callFunctionOn",
-                json!({"objectId": object, "functionDeclaration": function, "arguments": args.into_iter().map(|a| json!({"value": a})).collect::<Vec<_>>(), "returnByValue": true, "awaitPromise": true}),
+                json!({"objectId": object.id, "functionDeclaration": function, "arguments": args.into_iter().map(|a| json!({"value": a})).collect::<Vec<_>>(), "returnByValue": true, "awaitPromise": true}),
             )
-            .await;
-        self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit"}), Some(&rt.session));
-        let r = r?;
+            .await?;
         if let Some(e) = r.get("exceptionDetails") {
             return Err(WebError::Protocol("Runtime.callFunctionOn".into(), e["text"].as_str().unwrap_or("exception").to_owned()));
         }
@@ -495,11 +495,25 @@ impl WebSession {
         Ok(())
     }
 
+    /// The value of an `<input>`, for the gate's decision about a key that submits it: never to be shown to an agent or recorded.
+    /// `None` when it is the person's, or a secret one.
+    pub async fn input_value(&self, reference: &str) -> Result<Option<String>> {
+        let e = self.describe(reference).await?;
+        if e.tag != "input" || e.secret.is_some() || e.edited_by_user {
+            return Ok(None);
+        }
+        let rt = self.resolve(reference)?;
+        let object = self.isolated_object_of(reference, &rt).await?;
+        let v = self.call_object(reference, &rt, object, "function(){return String(this.value)}", vec![]).await?;
+        Ok(v.as_str().map(str::to_owned))
+    }
+
     /// What the field is now, read before the user is asked for its value (see [`WebSession::fill_secret`]).
     pub async fn field_state(&self, reference: &str) -> Result<FieldState> {
         let rt = self.resolve(reference)?;
         self.refuse_if_dialog(&rt.tab)?;
-        let (object, isolated) = self.isolated_object_of(reference, &rt).await?;
+        let object = self.isolated_object_of(reference, &rt).await?;
+        let isolated = object.isolated;
         let v = self.call_object(reference, &rt, object, dom::FIELD_STATE_JS, vec![json!(isolated)]).await?;
         serde_json::from_value(v).map_err(|e| WebError::Protocol("field state".into(), e.to_string()))
     }
@@ -526,8 +540,8 @@ impl WebSession {
                 st.secret_values.insert(hash, length);
             }
         }
-        let (object, isolated) = self.isolated_object_of(reference, &rt).await?;
-        if isolated != expected.isolated {
+        let object = self.isolated_object_of(reference, &rt).await?;
+        if object.isolated != expected.isolated {
             return Err(WebError::WrongElement("the field changed after the user was asked".into()));
         }
         // The browser lets no script of a sandboxed frame take the focus without the user's click; this is not a script's.
@@ -540,9 +554,9 @@ impl WebSession {
             Err(e) => return Err(e),
         }
         self.refuse_if_dialog(&rt.tab)?;
-        let call = json!({"objectId": object, "functionDeclaration": dom::FILL_JS, "arguments": [{"value": secret}, {"value": expected}], "returnByValue": true});
+        let call = json!({"objectId": object.id, "functionDeclaration": dom::FILL_JS, "arguments": [{"value": secret}, {"value": expected}], "returnByValue": true});
         let r = self.call_or_dialog(&rt.tab, "Runtime.callFunctionOn", call, &rt.session, INPUT_TIMEOUT).await;
-        self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit"}), Some(&rt.session));
+        drop(object);
         // (`None`: a handler of the page opened a dialog. The script goes on when it is closed, with its own checks.)
         if let (Some(r), _) = r? {
             let why = match r["result"]["value"].as_str() {

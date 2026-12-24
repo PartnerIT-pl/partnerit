@@ -21,6 +21,7 @@ use crate::events::{Activation, ElementInfo};
 use crate::input::KeyPress;
 use crate::session::WebSession;
 use crate::snapshot::RefTarget;
+use crate::typed::own_group;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -50,6 +51,28 @@ struct Hit {
     y: f64,
 }
 
+/// The script object of an element, with the group that everything made from it goes into. The group goes with it.
+pub(crate) struct Object<'a> {
+    web: &'a WebSession,
+    session: String,
+    pub id: String,
+    pub group: String,
+    /// An object of a script world of our own.
+    pub isolated: bool,
+}
+
+impl<'a> Object<'a> {
+    pub fn new(web: &'a WebSession, session: &str, group: &str, id: &str, isolated: bool) -> Object<'a> {
+        Object { web, session: session.into(), id: id.into(), group: group.into(), isolated }
+    }
+}
+
+impl Drop for Object<'_> {
+    fn drop(&mut self) {
+        self.web.release_group(&self.session, &self.group);
+    }
+}
+
 fn undetermined(why: impl Into<String>) -> WebError {
     WebError::Undetermined(why.into())
 }
@@ -65,12 +88,8 @@ impl WebSession {
         }
     }
 
-    fn release(&self, session: &str) {
-        self.release_group(session, "partnerit");
-    }
-
-    /// Lets the script objects of a group go. What runs beside other calls has a group of its own: a release takes the objects
-    /// of every call of the group.
+    /// Lets the script objects of a group go. Every reading has a group of its own ([`own_group`]): they run beside each other,
+    /// and a release takes the objects of every call of the group.
     pub(crate) fn release_group(&self, session: &str, group: &str) {
         self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": group}), Some(session));
     }
@@ -85,7 +104,7 @@ impl WebSession {
 
     /// The node a key pressed in the tab goes to, as (session, backend id); `None` when only a document has the focus.
     pub(crate) async fn focused_node(&self, tab: &str) -> Result<Option<(String, i64)>> {
-        self.focused_node_in(tab, "partnerit").await
+        self.focused_node_in(tab, &own_group()).await
     }
 
     /// [`WebSession::focused_node`] with the script objects in a group.
@@ -184,7 +203,6 @@ impl WebSession {
         if key.activates() {
             let rt = self.resolve(&element.reference)?;
             let r = self.activated_by_key(&element.reference, &rt, &key.key).await;
-            self.release(&rt.session);
             for backend in r? {
                 also.push(self.describe(&self.reference_of(&rt.tab, &rt.session, backend)?).await?);
             }
@@ -193,11 +211,11 @@ impl WebSession {
     }
 
     async fn activated_by_key(&self, reference: &str, rt: &RefTarget, key: &str) -> Result<Vec<i64>> {
-        let (object, _) = self.isolated_object_of(reference, rt).await?;
+        let object = self.isolated_object_of(reference, rt).await?;
         let mut out = Vec::new();
         // One object an answer: a list of elements would need another protocol method.
         for i in 0..4 {
-            let call = json!({"objectId": object, "functionDeclaration": dom::KEY_ACTIVATES_JS, "arguments": [{"value": key}, {"value": i}], "objectGroup": "partnerit"});
+            let call = json!({"objectId": object.id, "functionDeclaration": dom::KEY_ACTIVATES_JS, "arguments": [{"value": key}, {"value": i}], "objectGroup": object.group});
             let r = self.node_call(reference, rt, "Runtime.callFunctionOn", call).await?;
             if r.get("exceptionDetails").is_some() {
                 return Err(undetermined("the page does not say what the key does"));
@@ -222,9 +240,7 @@ impl WebSession {
     /// The activation of a click on the element and the point to click, in the tab's viewport.
     pub(crate) async fn aim(&self, reference: &str, rt: &RefTarget) -> Result<(Activation, f64, f64)> {
         let element = self.describe(reference).await?;
-        let hit = self.hit(reference, rt).await;
-        self.release(&rt.session);
-        let hit = hit?;
+        let hit = self.hit(reference, rt).await?;
         let mut also = Vec::new();
         if let Some(b) = hit.activates.filter(|b| *b != rt.backend) {
             also.push(self.describe(&self.reference_of(&rt.tab, &rt.session, b)?).await?);
@@ -241,7 +257,6 @@ impl WebSession {
             let (name, judged) = self.name_and_judged(whole, shown);
             also.push(ElementInfo { name, judged, ..self.describe(&r).await? });
         }
-        self.release(&rt.session);
         Ok((Activation { element: Some(element), also }, hit.x, hit.y))
     }
 
@@ -323,8 +338,8 @@ impl WebSession {
     }
 
     async fn control_of_label(&self, reference: &str, rt: &RefTarget, label: i64) -> Result<Option<i64>> {
-        let (object, _) = self.isolated_object_of(reference, &RefTarget { backend: label, ..rt.clone() }).await?;
-        let call = json!({"objectId": object, "functionDeclaration": "function(){return this.control||null}", "objectGroup": "partnerit"});
+        let object = self.isolated_object_of(reference, &RefTarget { backend: label, ..rt.clone() }).await?;
+        let call = json!({"objectId": object.id, "functionDeclaration": "function(){return this.control||null}", "objectGroup": object.group});
         let r = self.node_call(reference, rt, "Runtime.callFunctionOn", call).await?;
         match r["result"]["objectId"].as_str() {
             Some(o) => self.node_of(&rt.session, o).await.map(|n| Some(n.0)),
@@ -366,7 +381,7 @@ impl WebSession {
     /// What a person would read on an element: the whole for the gate, and the part to show, without the content of editable
     /// elements ([`dom::SHOWN_TEXT_JS`]). `all`: its label, its text and its title, not only the first of them.
     pub(crate) async fn shown_text(&self, reference: &str, rt: &RefTarget, all: bool) -> Result<(String, String)> {
-        let (object, _) = self.isolated_object_of(reference, rt).await?;
+        let object = self.isolated_object_of(reference, rt).await?;
         let v = self.call_object(reference, rt, object, dom::SHOWN_TEXT_JS, vec![json!(all)]).await?;
         match (v[0].as_str(), v[1].as_str()) {
             (Some(whole), Some(shown)) => Ok((whole.to_owned(), shown.to_owned())),

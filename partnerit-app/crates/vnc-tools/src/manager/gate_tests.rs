@@ -192,7 +192,7 @@ async fn a_line_typed_in_several_calls_is_judged_as_one() {
     assert_eq!(f.kind, "held_for_approval", "{}", f.message);
     let id = f.data["approval"].as_str().or_else(|| f.data["id"].as_str()).unwrap().to_string();
     let shown = fx.panel.pending();
-    assert!(format!("{shown:?}").contains("rm -rf /srv/fake"), "{shown:?}");
+    assert!(format!("{shown:?}").contains("rm  <click> -rf /srv/fake"), "{shown:?}");
     // The approval is for this text in this place, and for nothing else.
     let f = m.type_text(who, None, "-rf /srv/other\n", Some(&id)).await.expect_err("another text");
     assert_ne!(f.kind, "held_for_approval", "{}", f.message);
@@ -346,5 +346,55 @@ async fn the_two_workspace_questions_of_a_connect() {
     let n = gate.calls().len();
     connect(&free).await.unwrap().unwrap_or_else(|f| panic!("connect: {} {}", f.kind, f.message));
     assert_eq!(gate.calls().len(), n);
+    m.end_all("test finished").await;
+}
+
+/// What the agent left on a line is not known after the person used the keyboard or the mouse, or after an input that stopped
+/// on its way: the end of such a line waits. A pointer that only passes over the desktop changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_persons_input_and_an_interruption_make_the_line_unknown() {
+    use partnerit_vnc::InputEvent;
+    let fx = fx().await;
+    let (m, who) = (&fx.m, &fx.who);
+    let enter = || async { m.key(who, None, &["Return".to_string()], None).await };
+    let text = |t: &'static str| async move { m.type_text(who, None, t, None).await.unwrap_or_else(|f| panic!("{}", f.message)) };
+    let name = fx.name.as_str();
+    let person = |events: Vec<InputEvent>| async move {
+        assert!(m.pause_by_user(name, "user-test").await);
+        m.user_input(name, &events).await.unwrap_or_else(|f| panic!("{}", f.message));
+        assert!(m.resume_by_user(name));
+    };
+    text("ls").await;
+    person(vec![InputEvent::MouseMove { x: 30, y: 30 }]).await;
+    enter().await.unwrap_or_else(|f| panic!("only a move: {}", f.message));
+    // On an empty line the person's input is theirs.
+    person(vec![InputEvent::Key { keysym: 0x78, down: true }, InputEvent::Key { keysym: 0x78, down: false }]).await;
+    text("ls\n").await;
+    text("ls").await;
+    person(vec![InputEvent::Key { keysym: 0x78, down: true }, InputEvent::Key { keysym: 0x78, down: false }]).await;
+    let held = |r: Result<Value, Fail>| {
+        let f = r.expect_err("not held");
+        assert_eq!(f.kind, "held_for_approval", "{}", f.message);
+        let id = f.data["approval"].as_str().or_else(|| f.data["id"].as_str()).unwrap().to_string();
+        let shown = fx.panel.pending().into_iter().find(|p| p.id.as_str() == id).unwrap().command;
+        (id, shown)
+    };
+    let (id, shown) = held(enter().await);
+    assert!(shown.starts_with("ls") && shown.contains("input of the person"), "{shown}");
+    // Approved, it ends the line, and the next one is known.
+    fx.panel.decide(&ApprovalId::from(id.as_str()), PanelDecision::Approve).unwrap();
+    m.key(who, None, &["Return".to_string()], Some(&id)).await.unwrap_or_else(|f| panic!("{}", f.message));
+    text("ls\n").await;
+    // A long text that the person's taking of the control cuts.
+    let long = "word ".repeat(60_000);
+    let before = fx.keys.lock().unwrap().len();
+    let (m2, w) = (fx.m.clone(), fx.who.clone());
+    let typing = tokio::spawn(async move { m2.type_text(&w, None, &long, None).await });
+    while fx.keys.lock().unwrap().len() < before + 10 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    person(vec![InputEvent::MouseMove { x: 31, y: 31 }]).await;
+    assert_eq!(typing.await.unwrap().expect_err("typed on").kind, "paused");
+    held(enter().await);
     m.end_all("test finished").await;
 }

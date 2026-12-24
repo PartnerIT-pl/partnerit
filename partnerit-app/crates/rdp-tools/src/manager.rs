@@ -1404,12 +1404,13 @@ impl RdpManager {
                 Some(g) => g,
                 None => self.action(&s).await?,
             };
-            intent.sending(&s.ctx, approval.map(|_| text.as_str()));
+            let sending = intent.sending_all(&s.ctx, approval.map(|_| text.as_str()));
             s.ctx.note_send();
             if let Some(w) = &secret {
                 w.ran();
             }
             let mut v = send(s.clone(), turn).await.map_err(|e| self.input_fail(&s, e))?;
+            sending.done();
             v["session"] = json!(s.name());
             if let Some(id) = approval {
                 v["approval"] = json!(id);
@@ -1606,7 +1607,12 @@ impl RdpManager {
         if events.is_empty() {
             return Ok(());
         }
-        s.ctx.note_send();
+        // A pointer that only passes over the desktop changes no line.
+        if events.iter().all(|e| matches!(e, partnerit_rdp::InputEvent::MouseMove { .. })) {
+            s.ctx.note_send();
+        } else {
+            s.ctx.note_person_input();
+        }
         s.rdp.input_from_user(events).await.map_err(|e| Fail::new(code::NOT_AVAILABLE, "input_failed", e.message()).with("session", json!(s.name())))
     }
 

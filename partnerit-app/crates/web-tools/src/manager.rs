@@ -164,11 +164,6 @@ fn recorded_address(url: &str) -> String {
     }
 }
 
-/// The most text of an unfinished line kept ([`Session::line_in`]).
-const MAX_LINE: usize = 8 * 1024;
-/// The elements whose unfinished lines are kept.
-const MAX_LINES: usize = 32;
-
 /// The records a page caused lately.
 struct PageRecords {
     since: Instant,
@@ -232,10 +227,8 @@ pub struct Session {
     /// The origin it was opened with: what the gate judges. The person answers for every other one.
     opened_origin: String,
     page_records: Mutex<PageRecords>,
-    /// What the agent typed into each element since its last Enter there, by reference, the latest last and at most
-    /// [`MAX_LINES`]: a terminal in a page runs the pieces as one line, also with calls to other elements between them. (A
-    /// reference is never used again for another element, so the lines of a replaced document only take room.)
-    lines: Mutex<VecDeque<(String, String)>>,
+    /// What the agent typed into each element since its last Enter there (`lines.rs`).
+    lines: Mutex<lines::Lines>,
     /// Downloads, HTTP logins and file questions of the page open now.
     page_questions: AtomicUsize,
     /// Questions about the page open now (a new origin, a certificate, an HTTP login): a hand-over waits for none.
@@ -245,26 +238,6 @@ pub struct Session {
 }
 
 impl Session {
-    /// What the agent typed into the element since its last Enter there.
-    fn line_in(&self, reference: &str) -> String {
-        self.lines.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(r, _)| r == reference).map(|(_, t)| t.clone()).unwrap_or_default()
-    }
-
-    /// Keeps the end of the line typed into the element: `before` and `text`, from the last line break on.
-    fn typed_in(&self, reference: &str, before: &str, text: &str) {
-        let whole = format!("{before}{text}");
-        let line = whole.rsplit(['\n', '\r']).next().unwrap_or_default();
-        let from = (line.len().saturating_sub(MAX_LINE)..=line.len()).find(|i| line.is_char_boundary(*i)).unwrap_or(0);
-        let mut lines = self.lines.lock().unwrap_or_else(|p| p.into_inner());
-        lines.retain(|(r, _)| r != reference);
-        if !line.is_empty() {
-            lines.push_back((reference.to_string(), line[from..].to_string()));
-        }
-        if lines.len() > MAX_LINES {
-            lines.pop_front();
-        }
-    }
-
     /// Where the session's browser runs.
     pub fn placement(&self) -> Placement {
         self.placement
@@ -413,6 +386,8 @@ struct Recheck<'a> {
     option: Option<(usize, &'a str)>,
     /// The open dialog of a tab: its kind and message.
     dialog: Option<(&'a str, &'a str, &'a str)>,
+    /// The unfinished line an input continues, in the element of a reference.
+    line: Option<(&'a str, &'a lines::LineInput)>,
     /// Whether an element that became a password or one-time-code field counts as the same (`type` asks the user then).
     secret_may_change: bool,
 }
@@ -1018,6 +993,11 @@ impl WebManager {
     /// Reads again under the action lock what a gated call read before it (job-4edi); see [`WebManager::gated`].
     async fn recheck(&self, s: &Session, r: &Recheck<'_>) -> Result<(), Fail> {
         let changed = |what: String| Self::changed(s, &what);
+        if let Some((reference, input)) = r.line {
+            if !s.same_line(reference, input) {
+                return Err(changed(format!("another call typed into the element {reference}")));
+            }
+        }
         let same = |a: &ElementInfo, b: &ElementInfo| same_element(a, b) && (r.secret_may_change || a.secret == b.secret);
         if let Some((reference, seen)) = r.element {
             let now = s.web.describe(reference).await.map_err(|e| self.fail(s, e))?;
@@ -1470,7 +1450,7 @@ impl WebManager {
                 Opener::Person(_) => Passage::of_person(),
             },
             opened_origin: origin.to_string(),
-            lines: Mutex::new(VecDeque::new()),
+            lines: Mutex::default(),
             page_records: Mutex::new(PageRecords { since: Instant::now(), written: 0, left_out: 0 }),
             page_questions: AtomicUsize::new(0),
             questions_open: AtomicUsize::new(0),
@@ -1580,18 +1560,6 @@ impl WebManager {
     fn record_actor(&self, s: &Session, kind: &str, data: Value) {
         let ctx = if s.paused() { s.ctx.user_context() } else { s.ctx.audit_context() };
         record_with(&self.audit, &ctx, &s.name(), kind, data);
-    }
-
-    /// The gate's decision about text that continues `before`, the line typed so far: about the text itself, else about the
-    /// whole. True with a block when only the whole is held.
-    fn decide_line(before: &str, text: &str) -> (Option<Block>, bool) {
-        match guard::decide_text(text) {
-            None if !before.is_empty() => match guard::decide_text(&format!("{before}{text}")) {
-                None => (None, false),
-                b => (b, true),
-            },
-            b => (b, false),
-        }
     }
 
     /// A record the page caused by itself, at most [`PAGE_RECORDS`] in a [`PAGE_RECORDS_PER`].
@@ -2461,6 +2429,7 @@ impl WebManager {
             let _g = self.gated(&s, who, &call, guard::decide_activation(&act).map(|(b, _)| b), approval, &recheck).await?;
             self.still(&s, who)?;
             s.ctx.note_send();
+            s.line_clicked(reference);
             let out = s.web.click_expecting(reference, &act).await.map_err(|e| self.fail(&s, e))?;
             record(&self.audit, &s.ctx, "web_click", with_also(with_destination(json!({"role": el.role, "name": el.name}), &to), &act));
             let mut v = with_also(json!({"clicked": element_json(&el)}), &act);
@@ -2488,15 +2457,15 @@ impl WebManager {
             let to = self.place(&s, &el).await?;
             let page = shown_place(&origin_and_path(&s.page(&el.tab).0), &to);
             let n = text.chars().count();
-            let before = if clear { String::new() } else { s.line_in(reference) };
-            let (block, continues) = Self::decide_line(&before, text);
-            let after = if continues { format!(" after {}", serde_json::to_string(&written(&before, ANY_SHELL)).unwrap_or_default()) } else { String::new() };
+            let input = s.typing(&el, text, clear);
+            let block = self.judge_line(&s, &el, &input).await.block;
+            let after = input.after();
             let call = GateCall {
                 tool: "type",
                 field: "text",
                 text,
-                exact: exact("type", &bound_origin(&to), Some(&el), &if continues { format!("{clear}\n{before}\n{text}") } else { format!("{clear}\n{text}") }),
-                display: format!("type {}{after} into {} on {page}", serde_json::to_string(&written(text, ANY_SHELL)).unwrap_or_default(), describe_el(&el)),
+                exact: exact("type", &bound_origin(&to), Some(&el), &format!("{clear}{after}\n{text}")),
+                display: format!("type {}{after}{} into {} on {page}", serde_json::to_string(&written(text, ANY_SHELL)).unwrap_or_default(), lines::not_known(&block), describe_el(&el)),
                 picture: Some(reference.to_string()),
                 action: UnmeasuredAction::TypeIntoWebPage,
                 label: el.name.clone(),
@@ -2507,11 +2476,16 @@ impl WebManager {
             };
             // A field that became a password field meanwhile is not a change here: the library refuses to type into it, and
             // the user is asked below.
-            let recheck = Recheck { element: Some((reference, &el)), secret_may_change: true, ..Recheck::default() };
+            let recheck = Recheck { element: Some((reference, &el)), line: Some((reference, &input)), secret_may_change: true, ..Recheck::default() };
             let _g = self.gated(&s, who, &call, block, approval, &recheck).await?;
             self.still(&s, who)?;
             s.ctx.note_send();
+            // Before it is sent: a call that is given up on the way may have typed it.
+            s.line_sent(&el, &input, approval.is_some());
             let typed = s.web.type_text(reference, text, clear).await;
+            if let Err(e) = &typed {
+                s.line_failed(&el, input, lines::nothing_sent(e));
+            }
             if let (Some(w), false) = (&secret, matches!(typed, Err(WebError::RefusedField(_)))) {
                 w.ran();
             }
@@ -2523,7 +2497,6 @@ impl WebManager {
                 }
                 r => r.map_err(|e| self.fail(&s, e))?,
             };
-            s.typed_in(reference, &before, text);
             record(&self.audit, &s.ctx, "web_text", with_destination(json!({"role": el.role, "name": el.name, "length": n, "clear": clear}), &to));
             let mut v = json!({"typed_characters": n, "into": element_json(&el)});
             self.after(&s, &mut v, out.dialog, approval, &t.notes).await;
@@ -2645,12 +2618,23 @@ impl WebManager {
                     action = UnmeasuredAction::ClickWebElement;
                 }
             }
-            let before = target.as_ref().map(|el| s.line_in(&el.reference)).unwrap_or_default();
-            if let (None, true, Some(el)) = (&block, guard::types_character(&kp), &target) {
-                block = Self::decide_line(&before, &kp.key).0;
-                if block.is_some() {
-                    display = format!("press {key} after {} in {} on {page}", serde_json::to_string(&written(&before, ANY_SHELL)).unwrap_or_default(), describe_el(el));
-                }
+            let input = target.as_ref().map(|el| s.pressing(el, &kp));
+            let before = input.as_ref().map(lines::LineInput::after).unwrap_or_default();
+            if let (Some(el), Some(input)) = (&target, &input) {
+                let line = self.judge_line(&s, el, input).await.block;
+                let unknown = lines::not_known(&line);
+                block = match (block, line) {
+                    (None, Some(b)) => {
+                        display = format!("press {key}{before}{unknown} in {} on {page}", describe_el(el));
+                        Some(b)
+                    }
+                    // The person decides about both at once, so both are said.
+                    (Some(b), Some(_)) => {
+                        display = format!("{display}, and ends a line{before}{unknown}");
+                        Some(b)
+                    }
+                    (b, None) => b,
+                };
             }
             let call = GateCall {
                 tool: "key",
@@ -2666,7 +2650,8 @@ impl WebManager {
                 element: target.as_ref().map(|e| (e.role.clone(), e.name.clone())),
                 secret: None,
             };
-            let recheck = Recheck { key: Some((tab.as_str(), reference, &kp, &act)), ..Recheck::default() };
+            let line = target.as_ref().zip(input.as_ref()).map(|(el, i)| (el.reference.as_str(), i));
+            let recheck = Recheck { key: Some((tab.as_str(), reference, &kp, &act)), line, ..Recheck::default() };
             let _g = self.gated(&s, who, &call, block, approval, &recheck).await?;
             self.still(&s, who)?;
             s.ctx.note_send();
@@ -2676,14 +2661,14 @@ impl WebManager {
                 let now = self.key_activation(&s, &tab, None, &kp).await?;
                 Self::same_activation(&s, &act, &now)?;
             }
-            let out = s.web.key(&tab, &kp).await.map_err(|e| self.fail(&s, e))?;
-            if let Some(el) = &target {
-                match kp.key.as_str() {
-                    "Enter" => s.typed_in(&el.reference, "", ""),
-                    k if guard::types_character(&kp) => s.typed_in(&el.reference, &before, k),
-                    _ => {}
-                }
+            if let (Some(el), Some(input)) = (&target, &input) {
+                s.line_sent(el, input, approval.is_some());
             }
+            let pressed = s.web.key(&tab, &kp).await;
+            if let (Err(e), Some(el), Some(input)) = (&pressed, &target, input) {
+                s.line_failed(el, input, lines::nothing_sent(e));
+            }
+            let out = pressed.map_err(|e| self.fail(&s, e))?;
             let (role, ename) = target.as_ref().map(|e| (e.role.clone(), e.name.clone())).unwrap_or_default();
             record(&self.audit, &s.ctx, "web_key", with_also(with_destination(json!({"key": name_of_key, "role": role, "name": ename}), &to), &act));
             let mut v = with_also(json!({"pressed": key}), &act);
@@ -3133,6 +3118,9 @@ impl WebManager {
             return Err(Fail::new(code::BUSY, "control_changes", "The control of the page is just changing hands: nothing was sent. Try again in a moment.").with("session", json!(s.name())));
         }
         s.ctx.note_send();
+        if events.iter().any(|e| !matches!(e, UserInput::Move { .. } | UserInput::Wheel { .. })) {
+            s.person_used_the_page();
+        }
         let tab = s.current_tab();
         s.web.input_from_user(&tab, events).map_err(|e| self.fail(&s, e))
     }
@@ -3444,6 +3432,7 @@ pub fn find_element(snapshot: &str, role: Option<&str>, name: Option<&str>) -> O
     None
 }
 
+mod lines;
 mod person;
 mod tunnelled;
 pub use tunnelled::{OpeningTunnel, RelayTarget, TunnelInfo, TunnelView};

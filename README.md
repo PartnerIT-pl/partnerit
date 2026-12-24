@@ -1020,6 +1020,12 @@ and PowerShell through a worker with text results. Sign-in is with a local or a 
 with NTLM) when the server offers it; a server without NLA, such as xrdp, gets the password over TLS after you trust its
 certificate. Kerberos is not supported.
 
+Text that an agent types on a desktop, over RDP or VNC, is judged as the whole line when the agent presses Return, and the
+question shows that whole line. After a key, a click or an interruption that may have changed the line in a way PartnerIT cannot
+follow (the shell's history, a paste, a completion, your own typing), what is on it is not known, and Return waits for your
+approval and says so. Plain typing and Return are not held for that. A line typed into a terminal or an editor drawn in a
+web page is judged the same way; filling in the fields of a form is not.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="branding/screenshot-rdp-dark.png">
   <img alt="The window with the Windows desktop of the RDP session ai-win-app01 in a tab, view only: the bar says the agents have control, with the button Take control. The Sessions panel lists the sessions, each with its host, its account and who has control; Claude Code is in control of WIN-APP01, whose card has the buttons Show and Take control, and db-01.example.test, which you control, has Show and Give back control" src="branding/screenshot-rdp-light.png" width="720">

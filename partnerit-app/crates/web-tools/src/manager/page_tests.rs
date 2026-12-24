@@ -456,3 +456,109 @@ async fn a_command_typed_in_pieces_is_judged_as_a_whole() {
     assert!(held);
     fx.m.end_all("test finished").await;
 }
+
+fn done(r: Result<Value, Fail>) -> Value {
+    r.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message))
+}
+
+const LINES: Pages = &[("/", "<!doctype html><title>Terminal</title><textarea aria-label=Terminal></textarea>\
+    <form onsubmit='return false'><input aria-label=Name><input aria-label=City list=cities><datalist id=cities><option>Bern<option>Basel</datalist><button id=save>Save</button></form>\
+    <div role=textbox contenteditable aria-label=Editor></div><ul role=listbox tabindex=0 aria-label=Hosts><li role=option>web01</ul>{log}")];
+
+/// A terminal of a page is judged as one on a desktop: the editing keys are applied, a line whose text is not known asks at
+/// its end, and an approval ends with the line it was given for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_line_edited_with_keys_is_judged_at_its_end() {
+    let Some(fx) = fx(LINES, "/").await else { return };
+    for name in ["Terminal", "Editor"] {
+        let t = fx.reference(&format!("textbox \"{name}\"")).await;
+        let text = |t: &str, text: &'static str, clear: bool| { let (m, who, t) = (fx.m.clone(), fx.who.clone(), t.to_string()); async move { m.type_text(&who, None, &t, text, clear, None).await } };
+        let key = |t: &str, k: &'static str| { let (m, who, t) = (fx.m.clone(), fx.who.clone(), t.to_string()); async move { m.key(&who, None, k, Some(&t), None).await } };
+        done(text(&t, "m -rf /srv/x", false).await);
+        done(key(&t, "Home").await);
+        let shown = fx.held(key(&t, "r").await);
+        assert!(shown.contains("after \"m -rf /srv/x <Home> \""), "{shown}");
+        // Not known, so Enter waits, and it says so.
+        done(key(&t, "Control+ArrowRight").await);
+        done(key(&t, "x").await);
+        let shown = fx.held(key(&t, "Enter").await);
+        assert!(shown.contains("is not known") && shown.contains("<ctrl+Right>"), "{shown}");
+        // Approved, it goes, and the next line is a new one.
+        let id = fx.panel.pending().last().unwrap().id.clone();
+        fx.panel.decide(&id, partnerit_approvals::PanelDecision::Approve).unwrap();
+        done(fx.m.key(&fx.who, None, "Enter", Some(&t), Some(id.as_str())).await);
+        done(text(&t, "ls", false).await);
+        done(key(&t, "Enter").await);
+        // The history of a shell.
+        done(key(&t, "ArrowUp").await);
+        assert!(fx.held(key(&t, "Enter").await).contains("<Up>"));
+    }
+    fx.m.end_all("test finished").await;
+}
+
+/// `clear` empties a field, but a terminal keeps its line, so the text is judged with it too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cleared_text_of_a_terminal_still_counts() {
+    let Some(fx) = fx(LINES, "/").await else { return };
+    let t = fx.reference("textbox \"Terminal\"").await;
+    done(fx.m.type_text(&fx.who, None, &t, "rm", false, None).await);
+    let shown = fx.held(fx.m.type_text(&fx.who, None, &t, " -rf /srv/data", true, None).await);
+    assert!(shown.contains("after \"rm"), "{shown}");
+    let n = fx.reference("textbox \"Name\"").await;
+    done(fx.m.type_text(&fx.who, None, &n, "rm", false, None).await);
+    done(fx.m.type_text(&fx.who, None, &n, " -rf /srv/data", true, None).await);
+    fx.m.end_all("test finished").await;
+}
+
+/// Filling in a form asks nothing: typing, replacing, the editing keys, a choice from a list, and Enter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn filling_in_a_form_asks_nothing() {
+    let Some(fx) = fx(LINES, "/").await else { return };
+    let (name, city) = (fx.reference("textbox \"Name\"").await, fx.reference("combobox \"City\"").await);
+    for (r, text) in [(&name, "Alex Example"), (&city, "Be")] {
+        done(fx.m.click(&fx.who, None, r, None).await);
+        done(fx.m.type_text(&fx.who, None, r, text, false, None).await);
+        done(fx.m.click(&fx.who, None, r, None).await);
+        done(fx.m.type_text(&fx.who, None, r, text, true, None).await);
+        for k in ["Control+Backspace", "Control+a", "x", "ArrowDown", "ArrowUp", "Shift+Home", "y", "Enter", "Tab"] {
+            done(fx.m.key(&fx.who, None, k, Some(r), None).await);
+        }
+    }
+    // Several lines of text, one after the other, and a list.
+    let t = fx.reference("textbox \"Terminal\"").await;
+    done(fx.m.click(&fx.who, None, &t, None).await);
+    done(fx.m.type_text(&fx.who, None, &t, "first line\n\tsecond line\n", true, None).await);
+    done(fx.m.type_text(&fx.who, None, &t, "third line", false, None).await);
+    done(fx.m.key(&fx.who, None, "Enter", Some(&t), None).await);
+    let hosts = fx.reference("listbox \"Hosts\"").await;
+    for k in ["ArrowDown", "Enter"] {
+        done(fx.m.key(&fx.who, None, k, Some(&hosts), None).await);
+    }
+    fx.m.end_all("test finished").await;
+}
+
+/// The value of a field decides when its line is not known, and its line ends are not part of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_input_is_judged_by_its_value() {
+    let Some(fx) = fx(LINES, "/").await else { return };
+    let n = fx.reference("textbox \"Name\"").await;
+    fx.held(fx.m.type_text(&fx.who, None, &n, "r\nm -rf /srv/x", false, None).await);
+    done(fx.m.type_text(&fx.who, None, &n, "m -rf /srv/x", false, None).await);
+    done(fx.m.key(&fx.who, None, "Control+ArrowLeft", Some(&n), None).await);
+    done(fx.m.key(&fx.who, None, "Home", Some(&n), None).await);
+    fx.held(fx.m.key(&fx.who, None, "r", Some(&n), None).await);
+    fx.m.end_all("test finished").await;
+}
+
+#[test]
+fn the_lines_of_many_elements_are_bounded_and_not_forgotten() {
+    let mut lines = lines::Lines::default();
+    let mut line = partnerit_desktop_tools::line::DesktopLine::default();
+    line.sent(&partnerit_desktop_tools::line::Strokes::of_text("rm"), ANY_SHELL, false);
+    for i in 0..5000 {
+        lines.set(&format!("e{i}"), line.clone());
+    }
+    assert_eq!(lines.of("e4999").described(), "rm");
+    assert!(lines.of("e4900").described().contains("not known") && lines.len() <= 1024);
+}
+
