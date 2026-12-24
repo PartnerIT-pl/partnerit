@@ -28,6 +28,8 @@ const facts = useApi<Page<Fact>>(() => ({ path: `${api.value}/facts`, query: lis
   announce: (page) => (page.total ? t('knowledge.factsFound', { count: n(page.total) }) : t('knowledge.factsEmpty')),
 })
 
+provide('sender-said', computed(() => oneSender(facts.data.value?.items ?? []) !== null))
+
 const access = useApi<{ v: number; hosts: HostAccess[] }>(() => ({ path: `${api.value}/access` }))
 
 const system = computed(() => data.value?.system ?? null)
@@ -242,6 +244,7 @@ function otherSystems(hostId: string): AlsoIn[] {
 
         <ViewState v-if="facts.state.value !== 'ready'" :state="facts.state.value" :detail="facts.detail.value" :cleared="list.cleared.value" @retry="facts.reload" />
         <template v-else-if="facts.data.value">
+          <SenderHint :facts="facts.data.value.items" />
           <div v-if="facts.data.value.items.length" class="table-wrap">
             <table class="data-table wide" :aria-busy="facts.busy.value">
               <caption>{{ t('knowledge.factsCaption', { count: n(facts.data.value.total) }) }}</caption>
@@ -267,12 +270,12 @@ function otherSystems(hostId: string): AlsoIn[] {
                       <span class="badge badge-warning"><AppIcon name="conflict" /><span>{{ t('knowledge.conflict') }}</span></span>
                       <dl class="fact-sides">
                         <dt>{{ t('knowledge.collectorSays') }}</dt>
-                        <dd><FactValue :value="fact.collected_value ?? fact.value" /></dd>
+                        <dd><FactValue :value="fact.collected_value ?? fact.value" /><FactSender :facts="[fact]" /></dd>
                         <dt>{{ t('knowledge.agentSays') }}</dt>
                         <dd><FactValue :value="fact.agent.value" /></dd>
                       </dl>
                     </div>
-                    <FactValue v-else :value="fact.value" />
+                    <template v-else><FactValue :value="fact.value" /><FactSender :facts="[fact]" /></template>
                   </td>
                   <td :data-label="whereLabel"><HostRef :id="fact.host_id" :name="fact.host_name ?? nameOf(fact.host_id)" :kind="recordOf(fact.host_id)?.kind" :with-id="false" /></td>
                   <td :data-label="t('knowledge.source')" :data-source="fact.source ?? 'collected'">

@@ -1,6 +1,6 @@
 // The views of the knowledge-base section, and the addresses of its records. The identifier of a document holds a
 // colon (`system:<uuid>`, `host:<uuid>`, `area:<id>`): it travels percent-encoded, in the page's address and in the API's.
-import type { AccessEntry, RegistryHost, RegistryRow } from './api-types'
+import type { AccessEntry, Fact, Named, RegistryHost, RegistryRow } from './api-types'
 
 /** Where an access entry leads, as one line: a panel's address; otherwise `address:port`, or `address display :N` for a VNC display. Null when the entry names none (the host's recorded address is used). */
 export function accessTarget(entry: Pick<AccessEntry, 'address' | 'port' | 'display' | 'url'>): string | null {
@@ -26,6 +26,12 @@ export function documentSubject(id: string): { kind: 'system' | 'host' | 'area' 
   const at = id.indexOf(':')
   const kind = at === -1 ? '' : id.slice(0, at)
   return kind === 'system' || kind === 'host' || kind === 'area' ? { kind, id: id.slice(at + 1) } : { kind: 'other', id }
+}
+
+/** The one person who sent all of these values when that is not the first reporter of any, so that a list says it once; null otherwise. */
+export function oneSender(facts: readonly Pick<Fact, 'other_reporter' | 'uploaded_by'>[]): Named | null {
+  const who = facts[0]?.uploaded_by ?? null
+  return facts.length > 1 && facts.every((fact) => fact.other_reporter && fact.uploaded_by?.id === who?.id) ? who : null
 }
 
 /** A size in bytes as people read it; the exact number of bytes stays next to it where it matters. */

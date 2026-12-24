@@ -15,6 +15,8 @@
 //    `Registry::clones`): an unnamed record may only not be named yet. The registry has no revoked or expired
 //    fingerprints, so every stored fingerprint counts. A record the caller may not read (`refNamesOf`) is counted but
 //    named only as `{hidden: true}`.
+// The list for the pages (`listRegistry`) names another system, and a record in it, only to a caller who may read that system;
+// the others are counted (`hidden_systems` of a host, `hidden` of a collision), so an operator learns that there is one and not which.
 //
 // Device answers (lookup, download) are versioned (`v: 1`) and bounded. Stored payloads passed the intake's secret
 // check; nothing here adds text a client did not upload.
@@ -27,7 +29,7 @@ import { identityOf, isProduction, outsideScope, placementsOf, recordMarks, scop
 import { isRecord } from './models/util'
 import { statedBy } from './stated-by'
 import { effectiveOf, systemIn, workspaceParam } from './workspaces'
-import { namesOf, NotFound, readableSystemIds, refNamesOf, registryVisible, type Scope } from './manager/common'
+import { namesOf, NotFound, readableAmong, readableSystemIds, refNamesOf, registryVisible, type Scope } from './manager/common'
 import { contains, iso, known, listParams, pageOf, ParamError, text, type Query } from './manager/params'
 import type { PgColumn } from 'drizzle-orm/pg-core'
 
@@ -585,6 +587,7 @@ export async function listRegistry(scope: Scope, query: Query) {
   const placementRows = hostIds.length
     ? await scope.db.select().from(registryPlacement).where(and(eq(registryPlacement.assigned, true), inArray(registryPlacement.hostId, hostIds))).orderBy(asc(registryPlacement.at), asc(registryPlacement.item), asc(registryPlacement.systemId))
     : []
+  const mayRead = await readableAmong(scope, [...placementRows.map((p) => p.systemId), ...[...collisions.values()].flatMap((c) => [...c.prefix, ...c.shared.map((x) => x.other_system_id)])])
   const systemsOf = (hostId: string) => placementRows.filter((p) => p.hostId === hostId).map((p) => p.systemId)
   const who = await namesOf(scope.db, rows.map((r) => r.createdUserId), rows.map((r) => r.createdDeviceId))
   const workspaceOf = await effectiveOf(scope.db, rows.map((r) => r.workspaceId))
@@ -613,7 +616,10 @@ export async function listRegistry(scope: Scope, query: Query) {
           const x = info(h.hostId)
           const here = placements.get(h.hostId)?.find((q) => q.systemId === r.systemId)
           return {
-            host_id: h.hostId, machine_name: x.machine_name, given_name: x.given_name, addresses: x.addresses, fingerprints: x.fingerprints, reachable_from: x.reachable_from, last_seen_at: iso(h.lastSeenAt), system_ids: systemsOf(h.hostId), duplicate_of: clones(h.hostId),
+            host_id: h.hostId, machine_name: x.machine_name, given_name: x.given_name, addresses: x.addresses, fingerprints: x.fingerprints, reachable_from: x.reachable_from, last_seen_at: iso(h.lastSeenAt), system_ids: systemsOf(h.hostId).filter((id) => mayRead.has(id)),
+            // The other systems of this machine that the caller may not read, each counted once: no id and no record in them.
+            hidden_systems: new Set([...systemsOf(h.hostId), ...c.shared.filter((y) => y.host_id === h.hostId).map((y) => y.other_system_id)].filter((id) => !mayRead.has(id))).size,
+            duplicate_of: clones(h.hostId),
             // A cluster or an account (`host` for a machine): its part of this system and the mark "production".
             kind: x.kind, provider: x.provider, identity: x.identity, authorities: x.authorities,
             scope: x.kind === 'host' ? null : (here?.scope ?? { namespaces: [], regions: [], tags: {}, resource_groups: [] }),
@@ -621,8 +627,8 @@ export async function listRegistry(scope: Scope, query: Query) {
           }
         }),
         // `hosts` stays in the answer, always empty, for the pages that read it until package 1tm.5.
-        collision: collided(c) ? { hosts: [], prefix: c.prefix } : null,
-        shared: c.shared,
+        collision: collided(c) ? { hosts: [], prefix: c.prefix.filter((id) => mayRead.has(id)), hidden: c.prefix.filter((id) => !mayRead.has(id)).length } : null,
+        shared: c.shared.filter((x) => mayRead.has(x.other_system_id)),
       }
     }),
     total,

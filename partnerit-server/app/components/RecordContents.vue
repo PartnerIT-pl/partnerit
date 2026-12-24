@@ -57,6 +57,11 @@ const subOf = (family: Family, name: string) =>
   family === 'workload' ? workloadOf(name).kind : family === 'gitops' ? managerOf(name).tool : family === 'resource' ? resourceOf(name).service : null
 /** The collectors write these words where a thing has no value that could be kept. */
 const unknown = (value: unknown) => value === 'unknown' || value === 'unknown image' || value === 'no service'
+/** The facts behind the columns that are drawn from more than one property. */
+const SYNC = ['suspended', 'automated', 'self_heal'] as const
+/** The access entries among the facts have a table of their own. */
+const listed = computed(() => facts.value.filter((fact) => !fact.key.startsWith('access.')))
+provide('sender-said', computed(() => oneSender(listed.value) !== null))
 const aboutLabel = (key: string) => t(`knowledge.factName.${key.replace(/\./g, '_')}`)
 </script>
 
@@ -75,11 +80,12 @@ const aboutLabel = (key: string) => t(`knowledge.factName.${key.replace(/\./g, '
         {{ t('knowledge.contents.read') }} <TimeUtc :value="newest" minutes zone />
         <template v-if="total > facts.length">{{ t('knowledge.contents.cut', { shown: n(facts.length), total: n(total) }) }}</template>
       </p>
+      <SenderHint :facts="listed" />
       <div v-if="contents.about.length" class="facts">
         <dl>
           <template v-for="fact in contents.about" :key="fact.fact_id">
             <dt>{{ aboutLabel(fact.key) }}</dt>
-            <dd><HostRef v-if="fact.key === 'k8s.cloud.record' && typeof fact.value === 'string'" :id="fact.value" :with-id="false" /><ContentValue v-else :fact="fact" /></dd>
+            <dd><template v-if="fact.key === 'k8s.cloud.record' && typeof fact.value === 'string'"><HostRef :id="fact.value" :with-id="false" /><FactSender :facts="[fact]" /></template><ContentValue v-else :fact="fact" /></dd>
           </template>
         </dl>
       </div>
@@ -101,20 +107,22 @@ const aboutLabel = (key: string) => t(`knowledge.factName.${key.replace(/\./g, '
                 <span v-if="subOf(group.family, row.name)" class="cell-sub">{{ subOf(group.family, row.name) }}</span>
               </th>
               <td v-for="column in group.columns" :key="column" :data-label="columnLabel(group.family, column)">
-                <template v-if="column === 'sync'"><template v-if="syncOf(row.facts)">{{ t(`knowledge.sync.${syncOf(row.facts)}`) }}</template><NoValue v-else /></template>
+                <template v-if="column === 'sync'"><template v-if="syncOf(row.facts)">{{ t(`knowledge.sync.${syncOf(row.facts)}`) }}<FactSender :facts="SYNC.map((field) => row.facts[field])" /></template><NoValue v-else /></template>
                 <template v-else-if="column === 'exists'">
                   <span v-if="row.facts.exists?.value === false" class="badge badge-warning"><AppIcon name="alert" /><span>{{ t('knowledge.contents.missing') }}</span></span>
                   <template v-else-if="[true, null, undefined].includes(row.facts.exists?.value as boolean)">{{ t('common.yes') }}</template>
                   <ContentValue v-else :fact="row.facts.exists!" />
+                  <FactSender v-if="typeof (row.facts.exists?.value ?? true) === 'boolean'" :facts="[row.facts.exists]" />
                 </template>
                 <template v-else-if="column === 'properties'">
                   <span class="cell-lines">
                     <span v-if="storageClassOf(factText(row.facts['']?.value)).isDefault">{{ t('knowledge.contents.isDefault') }}</span>
                     <span v-if="storageClassOf(factText(row.facts['']?.value)).expandable">{{ t('knowledge.contents.expandable') }}</span>
+                    <FactSender v-if="has('storageclass', row, 'properties')" :facts="[row.facts['']]" />
                   </span>
                   <NoValue v-if="!has('storageclass', row, 'properties')" />
                 </template>
-                <NoValue v-else-if="!row.facts[column] || unknown(row.facts[column]!.value)" :text="t('knowledge.contents.unknown')" />
+                <template v-else-if="!row.facts[column] || unknown(row.facts[column]!.value)"><NoValue :text="t('knowledge.contents.unknown')" /><FactSender :facts="[row.facts[column]]" /></template>
                 <ContentValue v-else :fact="row.facts[column]!" :as="column === 'owner' ? 'manager' : group.family === 'storageclass' ? 'driver' : undefined" />
               </td>
             </tr>

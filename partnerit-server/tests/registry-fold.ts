@@ -369,6 +369,33 @@ const readers: Draft[] = [
 ]
 const takeOut: Draft[] = [regItem('dev-fold-x', 'host_unassigned', '2026-12-09T10:00:00Z', { host_id: HK7, system_id: S3 })]
 const bringBack: Draft[] = [regItem('dev-fold-x', 'host_assigned', '2026-12-09T11:00:00Z', { host_id: HK7, system_id: S3 })]
+// An operator reads the systems they reported first; of the others they learn that there are some, and no identifier.
+await inRollback(async (tx) => {
+  const dbx = tx as unknown as Db
+  const scope = { db: dbx, userId: 'user-of-manager', all: true }
+  const rowOf = async (system: string) => (await listRegistry(scope, { q: system, limit: '200' })).items.find((x: any) => x.system_id === system) as any
+  const [SX, SY] = ['f01d0000-0000-4000-8000-0000000006c1', 'f01d0000-0000-4000-8000-0000000006c2']
+  await applyItems(tx, await store(tx, readers))
+  await applyItems(tx, await store(tx, [
+    regItem('dev-fold-y', 'system_created', '2026-12-09T09:20:00Z', { system_id: SX, name: 'Fold ops of bob', prefix: 'fz3', area: null, created_by: 'bob' }),
+    regItem('dev-fold-x', 'host_assigned', '2026-12-09T09:21:00Z', { host_id: HK7, system_id: SY }),
+  ]))
+  const bob = { db: dbx, userId: personOf('dev-fold-y'), all: false }
+  const ann = { db: dbx, userId: personOf('dev-fold-x'), all: false }
+  const seen = async (who: typeof scope) => (await listRegistry(who, { limit: '200' })).items as any[]
+  const his = await seen(bob)
+  const text = JSON.stringify(his)
+  check(his.map((x) => x.system_id).sort().join() === [S2, SX].sort().join() && ![S1, S3, SY, HK7].some((id) => text.includes(id)), 'an operator\'s registry holds no identifier of a system or a host they may not read', text)
+  const [mine, twin] = [S2, SX].map((id) => his.find((x) => x.system_id === id))
+  check(mine?.hosts[0]?.hidden_systems === 3 && mine.shared.length === 0 && mine.hosts[0].system_ids.join() === S2, 'the systems that hold the same machine are counted, each once', JSON.stringify(mine))
+  check(twin?.collision?.hidden === 1 && twin.collision.prefix.length === 0, 'a prefix that a hidden system uses too is a collision with a number in place of the identifier', JSON.stringify(twin?.collision))
+  check(((await listRegistry(bob, { collisions: '1' })).items as any[]).map((x) => x.system_id).join() === SX, 'and the filter "only collisions" finds it')
+  const hers = (await seen(ann)).find((x) => x.system_id === S1)
+  check(hers?.hosts[0]?.system_ids.join() === [S1, S3, SY].join() && hers.hosts[0].hidden_systems === 1 && !JSON.stringify(hers).includes(HK8), 'her own systems stay named beside the hidden one, also one the registry has no name for', JSON.stringify(hers))
+  const [m2, mx] = [await rowOf(S2), await rowOf(SX)]
+  check(m2?.shared.map((x: any) => x.other_system_id).sort().join() === [S1, S3, SY].sort().join() && m2.shared.every((x: any) => x.other_host_id === HK7) && m2.hosts[0].hidden_systems === 0 && mx?.collision?.prefix.join() === S3 && mx.collision.hidden === 0,
+    'a manager reads every identifier', JSON.stringify([m2, mx?.collision]))
+})
 await inRollback(async (tx) => {
   const dbx = tx as unknown as Db
   const scope = { db: dbx, userId: 'user-of-manager', all: true }

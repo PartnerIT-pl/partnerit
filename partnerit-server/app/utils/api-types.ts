@@ -408,6 +408,8 @@ export interface Fact {
   gone_at: string | null
   device: Named | null
   uploaded_by: Named | null
+  /** The sender (`uploaded_by`) reported neither the host nor the system first; absent from an older server. */
+  other_reporter?: boolean
 }
 
 export interface DocumentRow {
@@ -511,8 +513,10 @@ export interface RegistryHost extends TargetFields {
   addresses: string[]
   fingerprints: Fingerprint[]
   last_seen_at: string | null
-  /** Every system this host record is placed in, in the order they were added (this one included). */
+  /** The systems this host record is placed in that the reader may read, in the order they were added (this one included). */
   system_ids: string[]
+  /** How many other systems hold the machine that the reader may not read; absent from an older server. */
+  hidden_systems?: number
   /** Clones: records with the same SSH host key or RDP certificate under another machine name; absent from an older server. */
   duplicate_of?: DuplicateOf[]
 }
@@ -541,7 +545,7 @@ export interface RegistryRow {
   last_seen_at: string | null
   hosts: RegistryHost[]
   /** Only a prefix used by another system (`hosts` is always empty since a machine may be in several systems). */
-  collision: { hosts: RegistryShared[]; prefix: string[] } | null
+  collision: { hosts: RegistryShared[]; prefix: string[]; /** How many more systems with the prefix there are that the reader may not read. */ hidden?: number } | null
   /** The same machine in other systems ("also in"); absent from an older server. */
   shared?: RegistryShared[]
 }

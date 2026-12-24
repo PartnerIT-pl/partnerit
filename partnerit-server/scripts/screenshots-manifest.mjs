@@ -373,11 +373,12 @@ export const shots = [
   { name: 'registry-empty-search', path: '/knowledge/registry?q=shop', role: 'newcomer', variants: ['light', 'small', 'pl'] },
   { name: 'registry', path: '/knowledge/registry', role: 'manager', variants: MAIN },
   { name: 'registry-collisions', path: '/knowledge/registry?collisions=1', role: 'manager', variants: STATE },
-  // An operator sees a clone they may not read only counted (job-7t6): mail1 shares its key with build7 of station A.
-  { name: 'registry-operator', path: '/knowledge/registry', role: 'operatorB', variants: ONE },
+  // An operator sees a clone they may not read only counted (job-7t6): mail1 shares its key with build7 of station A. A system
+  // with the prefix of theirs, and one that holds the same cluster, are said to exist and not named.
+  { name: 'registry-operator', path: '/knowledge/registry', role: 'operatorB', variants: ['light', 'small', 'pl', 'pl-dark'] },
   { name: 'downloads', path: '/knowledge/downloads', role: 'manager', variants: MAIN },
-  { name: 'system', path: system('s1'), role: 'manager', variants: MAIN },
   { name: 'downloads-operator', path: '/knowledge/downloads', role: 'operatorB', variants: ['light', 'small', 'pl'] },
+  { name: 'system', path: system('s1'), role: 'manager', variants: MAIN },
   // The agents' facts beside the collected ones (job-4lj.79): the first "Basis and author" is opened from the keyboard
   // (focus, Enter), with the conflict mark of the backup schedule in view.
   {
@@ -401,6 +402,8 @@ export const shots = [
     keyboard: false,
     steps: (page) => page.evaluate("document.querySelector('[data-fact-conflict]').closest('tr').scrollIntoView({ block: 'start' })"),
   },
+  // A value that somebody other than the first reporter sent, with its sender.
+  { name: 'system-other-sender', path: (context) => `${system('s1')(context)}?host=${context.state.hosts.h1}`, role: 'manager', variants: ['light', 'dark', 'small', 'scale', 'pl', 'forced'], ready: "document.querySelector('[data-sender]')" },
   { name: 'system-history', path: (context) => `${system('s1')(context)}?history=1&include_gone=1`, role: 'manager', variants: STATE },
   { name: 'system-unnamed', path: system('s3'), role: 'manager', variants: STATE },
   { name: 'system-unassigned', path: system('unassigned'), role: 'manager', variants: ONE },
@@ -429,7 +432,7 @@ export const shots = [
   { name: 'record-missing', path: '/knowledge/records/11111111-2222-4333-8444-555555555555', role: 'manager', variants: ONE },
   { name: 'system-targets', path: (context) => `${system('shop')(context)}?record=${context.state.records.cluster}`, role: 'manager', variants: TARGETS, ready: "document.querySelector('[data-family]')", steps: toTop },
   { name: 'system-account', path: (context) => `${system('shop')(context)}?record=${context.state.records.account}`, role: 'manager', variants: STATE, ready: "document.querySelector('[data-family]')", steps: toTop },
-  { name: 'system-targets-operator', path: system('billing'), role: 'operatorB', variants: STATE, ready: "document.querySelector('[data-family]')", steps: toTop },
+  { name: 'system-targets-operator', path: system('billing'), role: 'operatorB', variants: [...STATE, 'pl'], ready: "document.querySelector('[data-family]')", steps: toTop },
   { name: 'document', path: documentOf('s1'), role: 'manager', variants: MAIN },
   { name: 'document-version', path: documentOf('s1', '/versions/2'), role: 'manager', variants: MAIN },
   { name: 'document-version-first', path: documentOf('s1', '/versions/1'), role: 'manager', variants: ONE },

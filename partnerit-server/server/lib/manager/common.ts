@@ -56,6 +56,14 @@ export const readableSystemIds = (userId: string): SQL =>
     and not exists (select 1 from sync_item i where i.user_id = ${userId} and i.stream = 'registry' and i.kind = 'system_deleted' and lower(i.subject) = lower(d.system_id)
       and i.received_at >= (select max(x.at) from registry_download x where x.user_id = ${userId} and x.system_id = d.system_id)))`
 
+/** Which of the systems the caller may read (see `readableSystemIds`): all of them for a manager. */
+export async function readableAmong(scope: Scope, systemIds: Iterable<string>): Promise<Set<string>> {
+  const ids = [...new Set(systemIds)]
+  if (scope.all || ids.length === 0) return new Set(ids)
+  const { rows } = await scope.db.execute<{ id: string }>(sql`select r.system_id as id from ${readableSystemIds(scope.userId)} r where ${inArray(sql`r.system_id`, ids)}`)
+  return new Set(rows.map((r) => r.id))
+}
+
 /** The systems of the registry the caller may read: all for a manager; for an operator see `readableSystemIds`. */
 export const registryVisible = (scope: Scope): SQL | undefined => (scope.all ? undefined : inArray(registrySystem.systemId, readableSystemIds(scope.userId)))
 

@@ -6,7 +6,8 @@
 // systems; this view names both sides of it, so that a person can decide what to do on the stations. A host that is a
 // clone (same SSH host key or RDP certificate as a host of another name, job-7t6) is marked after its name and says
 // which hosts share its keys (HostClones.vue).
-import type { Page, RegistryRow } from '~/utils/api-types'
+// Systems the reader may not read come as a number: the page says that there are such systems, and never which.
+import type { Page, RegistryHost, RegistryRow } from '~/utils/api-types'
 
 const { t, n } = useI18n()
 const { hostName, systemWords } = useDirectory()
@@ -30,6 +31,8 @@ const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VI
 const nameOf = (id: string) => systemWords(id, data.value?.items.find((row) => row.system_id === id)?.name)
 /** The machines of a system, then its clusters and accounts. */
 const membersOf = (row: RegistryRow) => [...row.hosts.filter((host) => !isTarget(host)), ...row.hosts.filter(isTarget)]
+const othersOf = (row: RegistryRow, host: RegistryHost) => alsoIn(row, host).length + (host.hidden_systems ?? 0)
+const collides = (row: RegistryRow) => Boolean(row.collision && (row.collision.prefix.length || row.collision.hidden))
 const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: id } })
 </script>
 
@@ -63,7 +66,7 @@ const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: i
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in data.items" :key="row.system_id" :data-collision="row.collision?.prefix.length ? 'yes' : 'no'" :data-shared="row.hosts.filter((host) => alsoIn(row, host).length).length">
+            <tr v-for="row in data.items" :key="row.system_id" :data-collision="collides(row) ? 'yes' : 'no'" :data-shared="row.hosts.filter((host) => othersOf(row, host)).length">
               <th scope="row" :data-label="t('knowledge.system')">
                 <span class="cell-lines">
                   <span v-if="row.name">{{ row.name }}</span>
@@ -100,7 +103,7 @@ const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: i
                       <HostIdentity :addresses="host.addresses" :fingerprints="host.fingerprints" />
                       <HostClones :of="host.duplicate_of" />
                     </template>
-                    <p v-if="alsoIn(row, host).length" class="also-in" data-also-in>
+                    <p v-if="othersOf(row, host)" class="also-in" data-also-in>
                       <span class="muted">{{ t('knowledge.alsoIn') }}</span>
                       <span v-for="other in alsoIn(row, host)" :key="`${other.system_id}/${other.other_host_id ?? ''}`" class="also-in-item">
                         <NuxtLink :to="inRegistry(other.system_id)">{{ nameOf(other.system_id) ?? t('knowledge.otherSystem') }}</NuxtLink>
@@ -108,13 +111,14 @@ const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: i
                         <span v-if="other.other_host_id && !isTarget(host)" class="muted">{{ t('knowledge.asHost') }}</span>
                         <CopyValue v-if="other.other_host_id && !isTarget(host)" :value="other.other_host_id" :what="t('common.hostId')" short width="8rem" />
                       </span>
+                      <span v-if="host.hidden_systems" class="also-in-item" data-hidden>{{ t('knowledge.alsoInHidden', { n: n(host.hidden_systems) }) }}</span>
                     </p>
                   </li>
                 </ul>
                 <span v-else class="muted">{{ t('knowledge.noHosts') }}</span>
               </td>
               <td :data-label="t('knowledge.collision')">
-                <div v-if="row.collision?.prefix.length" class="collision">
+                <div v-if="row.collision && collides(row)" class="collision">
                   <span class="badge badge-warning"><AppIcon name="conflict" /><span>{{ t('knowledge.collision') }}</span></span>
                   <div>
                     <p>{{ t('knowledge.samePrefix', { prefix: row.prefix ?? '' }) }}</p>
@@ -123,6 +127,7 @@ const inRegistry = (id: string) => ({ path: '/knowledge/registry', query: { q: i
                         <NuxtLink :to="inRegistry(other)">{{ nameOf(other) ?? t('knowledge.otherSystem') }}</NuxtLink>
                         <CopyValue :value="other" :what="t('common.systemId')" short width="10rem" />
                       </li>
+                      <li v-if="row.collision.hidden" data-hidden>{{ t('knowledge.collisionHidden', { n: n(row.collision.hidden) }) }}</li>
                     </ul>
                   </div>
                 </div>

@@ -305,6 +305,43 @@ for (const locale of ['en', 'pl'] as const) {
   check(background.includes(incidents.notSeen) && !background.includes(incidents.missing.not_checked), `a command in the background whose output nobody saw is not called too large or unreadable (${locale})`, background)
 }
 
+// ---- a value sent by somebody other than the first reporter ----
+for (const [locale, words] of [['en', 'Sent by Bob, not by the first reporter'], ['pl', 'Przesłane przez: Bob, nie przez pierwszego zgłaszającego']] as const) {
+  const fact = (more: Record<string, unknown>) => ({ key: 'k', value: 'v', source: 'collected', uploaded_by: { id: 'b', name: 'Bob' }, ...more })
+  const said = textOf(await render('ContentValue', { fact: fact({ other_reporter: true }) }, locale))
+  check(said.includes(words), `such a value names its sender in words (${locale})`, said)
+  check(textOf(await render('ContentValue', { fact: fact({ other_reporter: false }) }, locale)) === 'v' && textOf(await render('ContentValue', { fact: fact({}) }, locale)) === 'v', `a value of the first reporter, or of an older server, does not (${locale})`)
+  const both = textOf(await render('FactSender', { facts: [fact({ other_reporter: true }), undefined, fact({ other_reporter: true })] }, locale))
+  check(both.split('Bob').length === 2, `a cell of two facts names one sender once (${locale})`, both)
+  const [his, hers] = [fact({ other_reporter: true }), fact({ other_reporter: false, uploaded_by: { id: 'a', name: 'Ann' } })]
+  const all = messages[locale].knowledge.sentByAll.replace('{who}', 'Bob')
+  const above = async (facts: unknown[]) => textOf(await render('SenderHint', { facts }, locale))
+  check((await above([his, his])).includes(all) && !(await above([his, hers])).includes(all) && (await above([his, hers])).includes(messages[locale].knowledge.sentByHint) && (await above([hers])) === '', `a list of one other sender's values says it once, a mixed one explains the notes, the usual one says nothing (${locale})`)
+}
+
+// ---- the registry and the downloads of an operator ----
+{
+  const list = { apiQuery: ref({}), values: ref({}), cleared: ref(null), active: ref([]) }
+  const none = { template: '', render: () => null }
+  const lead = { props: ['lead'], inheritAttrs: false, render(this: any) { return this.lead } }
+  provide({ useListQuery: () => list, useWorkspaces: () => ({ any: ref(false), path: () => null }), useDirectory: () => ({ systemOptions: ref([]), systemWords: () => null, hostName: () => null }), useDevices: () => ref([]), KNOWLEDGE_VIEWS: [] })
+  const page = async (file: string, items: unknown[], everybody: boolean, locale: 'en' | 'pl') => {
+    provide({ useSession: () => ({ me: ref({}), everybody: ref(everybody) }), useApi: () => ({ data: ref({ items, total: items.length, page: 1, limit: 50 }), state: ref('ready'), detail: ref(null), busy: ref(false), reload: () => {} }) })
+    return textOf(await render(file, {}, locale, { FilterForm: none, SortHeader: none, ListPagination: none, PageHead: lead }))
+  }
+  const host = (more: object) => ({ host_id: 'h', kind: 'host', machine_name: 'web1', addresses: [], fingerprints: [], last_seen_at: null, system_ids: ['s'], ...more })
+  const system = (more: object, of: object) => ({ system_id: 's', name: 'S', prefix: 'ml', areas: [], adopted: false, created: { by: null, user: null, device: null, at: null }, first_seen_at: null, last_seen_at: null, shared: [], collision: null, hosts: [host(of)], ...more })
+  for (const locale of ['en', 'pl'] as const) {
+    const { knowledge } = messages[locale]
+    const hidden = await page('pages/knowledge/registry.vue', [system({ collision: { hosts: [], prefix: [], hidden: 1 } }, { hidden_systems: 2 })], false, locale)
+    check(hidden.includes(knowledge.collisionHidden.replace('{n}', '1')) && !hidden.includes(knowledge.noCollision) && hidden.includes(knowledge.alsoIn) && hidden.includes(knowledge.alsoInHidden.replace('{n}', '2')), `the registry says that there are systems the reader may not read, in place of no collision (${locale})`, hidden)
+    const plain = await page('pages/knowledge/registry.vue', [system({}, { hidden_systems: 0 })], true, locale)
+    check(plain.includes(knowledge.noCollision) && !plain.includes(knowledge.alsoIn), `and nothing of the kind where there are none (${locale})`, plain)
+    const [own, all] = [await page('pages/knowledge/downloads.vue', [], false, locale), await page('pages/knowledge/downloads.vue', [], true, locale)]
+    check(own.includes(knowledge.downloadsOwn) && own.includes(knowledge.downloadsEmptyOwn) && !own.includes(knowledge.downloadsAll) && all.includes(knowledge.downloadsAll) && !all.includes(knowledge.downloadsOwn), `the downloads say whose they are, by the reader's role (${locale})`, own)
+  }
+}
+
 // ---- an empty list ----
 for (const active of [[], ['q']]) {
   const said = textOf(await render('ListEmpty', { list: { active: ref(active), cleared: ref('/') }, empty: 'none', scope: 'only yours' }))

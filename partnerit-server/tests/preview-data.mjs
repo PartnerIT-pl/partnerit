@@ -423,6 +423,8 @@ const kbB = knowledge([
   added(S2, 22, H(3), 'os.release.version_id', '9.5', '2026-11-24T12:01:00Z', { command: 'cat /etc/os-release' }),
   // An agent on station B's core records a fact of mail1 in system 1 (mail1 is placed there too): a fact of another core.
   agentAdded(S1, 44, H(3), 'svc.postfix.relayhost', '[smtp.example.test]:587', '2026-12-06T08:30:00Z', { basis: 'postconf relayhost', session: 'ai-mail1', author: 'claude:91aa07d2-preview' }),
+  // The same agent about web1, which station A reported first, as it did the system: the value names its sender.
+  agentAdded(S1, 45, H(1), 'svc.nginx.upstream', 'mail1.example.test:8025', '2026-12-06T08:40:00Z', { basis: 'the relay of station B answers for web1', session: 'ai-mail1', author: 'claude:91aa07d2-preview' }),
   added(S3, 30, H(4), 'net.hostname', 'files1.example.test', '2026-11-26T12:01:00Z', { command: 'hostname', collector: 'windows.identity' }),
   added(S3, 31, H(4), 'os.caption', 'Windows Server 2025 Standard', '2026-11-26T12:01:00Z', { command: 'Get-CimInstance Win32_OperatingSystem', collector: 'windows.identity' }),
   added(S3, 32, H(5), 'net.hostname', 'files2.example.test', '2026-11-26T12:05:00Z', { command: 'hostname', collector: 'windows.identity' }),
@@ -436,10 +438,12 @@ const kbB = knowledge([
 // the mail host a second time in it (another record of the same machine: "also in", information).
 // Clones (job-7t6): station A records web2, a copy of web1's disk image (web1's SSH host key) that also carries db1's
 // RDP certificate, and in a system of its own that operator B cannot read, build7 with mail1's SSH host key. The
-// manager sees every clone by name; operator B sees build7 only counted ("1 other host").
+// manager sees every clone by name; operator B sees build7 only counted ("1 other host"). The mail archive of station A has the
+// prefix of operator B's mail relay, and operator B cannot read it: the registry says that there is such a system, not which.
 const S5 = '55555555-5555-4555-8555-555555555555'
 const S6 = '66666666-6666-4666-8666-666666666666'
 const S7 = '77777777-7777-4777-8777-777777777777'
+const S8 = '88888888-8888-4888-8888-888888888888'
 const fingerprint = (label) => ({ kind: 'ssh-host-key', algorithm: 'ED25519', value: `SHA256:${Buffer.from(`preview-fake-fingerprint-${label}`).toString('base64').replace(/=+$/, '')}` })
 const certificate = (label) => ({ kind: 'rdp-certificate', algorithm: null, value: `SHA256:${Buffer.from(`preview-fake-certificate-${label}`).toString('base64').replace(/=+$/, '')}` })
 function registry(entries) {
@@ -458,6 +462,7 @@ const registryA = registry([
   ['system_created', { system_id: S6, name: 'Build farm', prefix: 'bld', areas: ['engineering', 'ci', 'eu-west'], created_by: 'operator-a' }, '2026-11-23T11:00:00.000Z'],
   ['host_created', { host_id: H(7), machine_name: 'build7', address: 'build7.example.test:22', fingerprints: [fingerprint('mail1')] }, '2026-11-23T11:01:00.000Z'],
   ['host_assigned', { host_id: H(7), system_id: S6 }, '2026-11-23T11:02:00.000Z'],
+  ['system_created', { system_id: S8, name: 'Mail archive', prefix: 'ml', areas: ['infrastructure'], created_by: 'operator-a' }, '2026-11-24T11:30:00.000Z'],
 ])
 const registryRefused = [{ seq: registryA.length + 1, at: '2026-12-04T10:00:00.000Z', kind: 'system_renamed', system_id: S1, name: `Billing ${BEARER}` }]
 const registryB = registry([
@@ -516,13 +521,13 @@ await send(devA, 'registry', again(devA, 'registry', [...recorded.registry, ...r
   ['production_mark_set', { host_id: R(4), system_id: S1, mark: 'suggested' }, '2026-12-10T10:00:03.000Z'],
 ])]))
 await send(devB, 'registry', again(devB, 'registry', registry([['system_adopted', { system_id: BILLING, name: 'Example billing', prefix: 'bil2', area: null, created_by: 'operator-b' }, '2026-12-16T10:20:00.000Z']])))
+// Attaching to the system downloads its description, and with that operator B may read it.
+await download(devB, BILLING)
 
 let factNumber = 0
 const seen = (system, host, collector, command, at, values) => Object.entries(values).map(([key, value]) => {
   const id = `f01d0000-0000-4000-8000-00000001${pad(++factNumber, 4)}`
   return [system, 'fact_added', { fact_id: id, host_id: host, fact: { id, host_id: host, key, value, collector, command, collected_at: at, confidence: 'read' } }, at]
-// Attaching to the system downloads its description, and with that operator B may read it.
-await download(devB, BILLING)
 })
 const way = (protocol, id, host, at, values) => seen(NIL, host, protocol === 'k8s' ? 'connection.k8s' : 'connection.cloud', protocol === 'k8s' ? 'kubectl config view' : 'aws sts get-caller-identity', at, Object.fromEntries(Object.entries(values).map(([field, value]) => [`access.${protocol}[${id}].${field}`, value])))
 const K1 = '2026-12-16T09:40:00.000Z'
