@@ -97,6 +97,15 @@ async fn the_window_refuses_what_the_core_would_before_it_asks() {
     assert_eq!((e.code.as_str(), &e.data["limit"]), ("file_too_large", &json!(MAX_FILE_BYTES)));
 }
 
+/// The saved file carries the system's mark of a download (Linux has none).
+fn assert_marked(file: &std::path::Path) {
+    #[cfg(windows)]
+    assert!(std::fs::read_to_string(format!("{}:Zone.Identifier", file.display())).unwrap().contains("ZoneId=3"));
+    #[cfg(target_os = "macos")]
+    assert!(std::process::Command::new("/usr/bin/xattr").args(["-p", "com.apple.quarantine"]).arg(file).status().unwrap().success());
+    let _ = file;
+}
+
 #[tokio::test]
 async fn the_window_fetches_a_download_and_confirms_a_replacement() {
     let (_core, requests, window, _q) = pair().await;
@@ -109,6 +118,7 @@ async fn the_window_fetches_a_download_and_confirms_a_replacement() {
     let got = timeout(Duration::from_secs(10), files::get_file(&window, "ai-web-x", "d1", &dest, false, &mut |n| last = n)).await.unwrap().unwrap();
     assert_eq!((got.name.as_str(), got.size, last), ("report.pdf", 300_000, 300_000));
     assert!(std::fs::read(&dest).unwrap() == data);
+    assert_marked(&dest);
     // Onto the same name again: refused unless the person confirmed the replacement.
     let e = files::get_file(&window, "ai-web-x", "d1", &dest, false, &mut |_| {}).await.unwrap_err();
     assert_eq!(e.code, "destination_exists");

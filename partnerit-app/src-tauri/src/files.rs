@@ -209,6 +209,7 @@ pub async fn files_get(
                     return Err(FileError { code: "destination_exists".into(), data: Value::Null });
                 }
                 let size = tokio::fs::copy(&src, &dest).await.map_err(|_| local_error())?;
+                partnerit_link::files::mark_downloaded(&dest);
                 Ok(Got { name, size })
             })
         })

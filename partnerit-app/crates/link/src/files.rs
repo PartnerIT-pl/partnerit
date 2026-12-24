@@ -11,6 +11,9 @@
 //! than stated, a disk error) removes the `.part` file. A process that died in the middle of a transfer (a crash of the
 //! window) cannot remove it: the next transfer to the same destination removes that stale `.part` file before it starts
 //! (a `.part` file that no transfer of this process is writing is stale).
+//!
+//! What [`get_file`] saves on the workstation came from a web page: it is marked as a download ([`mark_downloaded`]), as a
+//! browser marks one, so that Windows and macOS warn before they open it.
 
 use crate::msg::{CallError, CloseReason, StreamItem};
 use crate::stream::{ByteReceiver, ByteSender, ByteStream};
@@ -138,6 +141,11 @@ impl Drop for Part {
 /// as the last byte has arrived; the caller waits for the stream's CLOSE when it needs the other end's verdict.
 /// `progress` is told the bytes received so far after each piece.
 pub async fn receive_file(receiver: &mut ByteReceiver, dest: &Path, size: u64, progress: &mut (dyn FnMut(u64) + Send)) -> Result<(), TransferError> {
+    receive(receiver, dest, size, progress, |_| {}).await
+}
+
+/// [`receive_file`]; `finish` gets the whole `.part` file before it is renamed.
+async fn receive(receiver: &mut ByteReceiver, dest: &Path, size: u64, progress: &mut (dyn FnMut(u64) + Send), finish: impl FnOnce(&Path)) -> Result<(), TransferError> {
     let part_path = part_path(dest);
     let mut part = Part::claim(part_path.clone()).ok_or(TransferError::Local(ErrorKind::AlreadyExists))?;
     let mut options = tokio::fs::OpenOptions::new();
@@ -162,6 +170,7 @@ pub async fn receive_file(receiver: &mut ByteReceiver, dest: &Path, size: u64, p
     }
     file.flush().await.map_err(|e| TransferError::Local(e.kind()))?;
     drop(file);
+    finish(&part.path);
     // Windows does not rename onto a file that exists: the person has confirmed the replacement by then.
     #[cfg(windows)]
     if dest.exists() {
@@ -170,6 +179,31 @@ pub async fn receive_file(receiver: &mut ByteReceiver, dest: &Path, size: u64, p
     tokio::fs::rename(&part.path, dest).await.map_err(|e| TransferError::Local(e.kind()))?;
     part.keep = true;
     Ok(())
+}
+
+/// Marks a file as downloaded from the internet: the stream `Zone.Identifier` on Windows (SmartScreen, Protected View),
+/// the attribute `com.apple.quarantine` on macOS (Gatekeeper); Linux has no such mark. A file system that cannot hold the
+/// mark (FAT, a network share) keeps the file without it, as with a browser's download.
+pub fn mark_downloaded(path: &Path) {
+    #[cfg(windows)]
+    {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        let _ = std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        // Flags (a download that nobody has approved yet), the time in hexadecimal, the program, no event id.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let value = format!("0081;{now:08x};PartnerIT;");
+        if let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) {
+            // SAFETY: both names end with a zero byte and the value's length is its own.
+            unsafe { libc::setxattr(path.as_ptr(), c"com.apple.quarantine".as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) };
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = path;
 }
 
 /// Writes the first `size` bytes of the file `source` to `sender`, in pieces of [`CHUNK`], each after the receiver's
@@ -313,7 +347,7 @@ pub async fn get_file(end: &WindowEnd, session: &str, id: &str, dest: &Path, ove
     let ByteStream { sender, mut receiver } = stream;
     let _leave = CloseOnDrop(sender);
     match check_size(opened.size) {
-        Ok(()) => receive_file(&mut receiver, dest, opened.size, progress).await?,
+        Ok(()) => receive(&mut receiver, dest, opened.size, progress, mark_downloaded).await?,
         Err(r) => return Err(FileError { code: r.code().to_string(), data: json!({ "limit": MAX_FILE_BYTES, "size": opened.size }) }),
     }
     Ok(Got { name: opened.name, size: opened.size })

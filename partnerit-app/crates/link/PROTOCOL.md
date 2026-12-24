@@ -701,7 +701,9 @@ interrupted transfer (the window sends CLOSE, the link ends, more bytes arrive t
 **`files.get {session, id}`**: the window fetches a download the person kept in the web session (`web_downloads` lists
 them; the event `web-download` announces a finished one). The core answers `{"channel":N,"result":{"name","size"}}`,
 sends exactly `size` bytes as DATA and ends the stream with CLOSE `{"ok":true}`, or `{"ok":false,"error":"<code>"}` when
-the file could not be read to its end. The window writes `<destination>.part` and renames it when the file is whole.
+the file could not be read to its end. The window writes `<destination>.part` and renames it when the file is whole,
+marked as a download from the internet where the system has such a mark (`Zone.Identifier` on Windows,
+`com.apple.quarantine` on macOS).
 
 **Refusals.** A refused request is answered with an `api` error (section 4) and opens no channel: `file_too_large`
 (`data.limit` 268435456 bytes, 256 MiB, and `data.size`), `file_name_invalid`, `too_many_uploads` (16 at once for one
