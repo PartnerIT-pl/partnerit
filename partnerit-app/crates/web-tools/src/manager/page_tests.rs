@@ -283,6 +283,8 @@ const PLAIN: Pages = &[("/", "<!doctype html><title>Plain</title><style>.p{width
     <div class=p role=group aria-label=web03><span id=calm onclick=\"log('ran')\">Refresh</span></div>\
     <div class=p role=group aria-label=web04 id=box><b style='display:none'>Delete</b></div>\
     <button class=p id=go><span>Go on</span></button>\
+    <ul><li class=p id=li onclick=\"log('ran')\">Delete</li></ul><div class=p role=group id=bare onclick=\"log('ran')\">Remove host</div>\
+    <div class=p role=group aria-label=web05 id=card style='height:60px'>Disk<button style='width:40px;height:16px'>Delete</button></div>\
     <div class=p role=textbox contenteditable aria-label=Notes id=notes><p>delete the old notes</p></div>{log}")];
 
 /// A control drawn without a role (a `span` with a click handler, or one of a framework further up) is judged by what it
@@ -291,7 +293,7 @@ const PLAIN: Pages = &[("/", "<!doctype html><title>Plain</title><style>.p{width
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_click_on_a_control_without_a_role_is_judged_by_its_text() {
     let Some(fx) = fx(PLAIN, "/").await else { return };
-    for (target, hits) in [("group \"web01\"", "span \"Delete\""), ("group \"web02\"", "div \"x Remove host\"")] {
+    for (target, hits) in [("group \"web01\"", "span \"Delete\""), ("group \"web02\"", "div \"x Remove host\""), ("listitem \"\"", "listitem \"Delete\""), ("group \"\"", "group \"Remove host\"")] {
         let r = fx.reference(target).await;
         let shown = fx.held(fx.m.click(&fx.who, None, &r, None).await);
         assert!(shown.contains("acts on") && shown.contains(hits), "{target}: {shown}");
@@ -302,12 +304,16 @@ async fn a_click_on_a_control_without_a_role_is_judged_by_its_text() {
     assert_eq!(v["activates"][0]["name"], "Refresh", "{v}");
     let rec = fx.audit().into_iter().rfind(|r| r["kind"] == "web_click").unwrap();
     assert_eq!(rec["data"]["activates"][0]["name"], "Refresh", "{rec}");
+    // A button beside the point is not what is pressed.
+    let r = fx.reference("group \"web05\"").await;
+    let v = fx.m.click(&fx.who, None, &r, None).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+    assert_eq!(v["activates"][0]["name"], "web05 Disk", "{v}");
     for target in ["group \"web04\"", "button \"Go on\"", "textbox \"Notes\""] {
         let r = fx.reference(target).await;
         let v = fx.m.click(&fx.who, None, &r, None).await.unwrap_or_else(|f| panic!("{target}: {} {}", f.kind, f.message));
         assert!(v.get("activates").is_none(), "{target}: {v}");
     }
-    assert_eq!(fx.logged().await, "click:calm ran click:box click:go click:notes");
+    assert_eq!(fx.logged().await, "click:calm ran click:card click:box click:go click:notes");
     fx.m.end_all("test finished").await;
 }
 
@@ -588,5 +594,72 @@ async fn a_click_on_a_very_long_name_is_recorded() {
     let rec = fx.audit().into_iter().rfind(|r| r["kind"] == "web_click").expect("the click is not in the log");
     let name = rec["data"]["name"].as_str().unwrap();
     assert!(name.starts_with("Refresh") && name.ends_with("characters more)") && name.chars().count() < 4100, "{}", name.len());
+    fx.m.end_all("test finished").await;
+}
+
+const TWO_DIALOGS: Pages = &[
+    ("/", "<!doctype html><title>Old</title><script>setTimeout(()=>alert('from the old tab'),4000)</script>"),
+    ("/new", "<!doctype html><title>New</title><script>setTimeout(()=>prompt('from the new tab'),200)</script>"),
+];
+
+/// The dialog a person is asked to answer stays the same one when an older tab opens another meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_dialog_opened_first_is_answered_first() {
+    let Some(fx) = fx(TWO_DIALOGS, "/").await else { return };
+    let name = fx.s.name();
+    assert!(fx.m.pause_by_user(&name, "user-test").await);
+    let m = fx.m.clone();
+    let (n, url) = (name.clone(), format!("http://127.0.0.1:{}/new", fx.port));
+    let open = tokio::spawn(async move { m.user_tab_new(&n, Some(&url)).await });
+    let dialogs = || fx.s.web.tabs().iter().filter(|t| fx.s.web.dialog(&t.tab).is_some()).count();
+    for want in [1, 2] {
+        let end = Instant::now() + Duration::from_secs(20);
+        while dialogs() < want {
+            assert!(Instant::now() < end, "{want} dialogs");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(fx.s.web.first_dialog().unwrap().message, "from the new tab", "{want}");
+    }
+    let first = fx.s.web.first_dialog().unwrap();
+    fx.s.web.answer_dialog(&first.tab, true, Some("answer")).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while fx.s.web.first_dialog().is_none_or(|d| d.number == first.number) {
+        assert!(Instant::now() < end, "the other dialog");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(fx.s.web.first_dialog().unwrap().message, "from the old tab");
+    open.abort();
+    fx.m.end_all("test finished").await;
+}
+
+/// Control that changes while a call waits for another action decides: nothing is done with the tabs of a person who took
+/// control, nor for one who gave it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_that_waited_asks_again_who_has_control() {
+    let Some(fx) = fx(&[("/", "<!doctype html><title>One</title><p>x</p>")], "/").await else { return };
+    let name = fx.s.name();
+    assert!(fx.m.pause_by_user(&name, "user-test").await);
+    fx.m.user_tab_new(&name, None).await.unwrap();
+    fx.m.resume_by_user(&name).await.unwrap();
+    let before = (fx.s.current_tab(), fx.s.web.tabs().len());
+    assert_eq!(before.1, 2);
+    for action in ["switch", "close"] {
+        let held = fx.s.action.lock().await;
+        let (m, who) = (fx.m.clone(), fx.who.clone());
+        let call = tokio::spawn(async move { m.tabs(&who, None, action, Some("1")).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(fx.m.pause_by_user(&name, "user-test").await);
+        drop(held);
+        assert_eq!(call.await.unwrap().unwrap_err().kind, "paused", "{action}");
+        assert_eq!((fx.s.current_tab(), fx.s.web.tabs().len()), before, "{action}");
+        let held = fx.s.action.lock().await;
+        let (m, n) = (fx.m.clone(), name.clone());
+        let call = tokio::spawn(async move { m.user_tab_new(&n, None).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        fx.m.resume_by_user(&name).await.unwrap();
+        drop(held);
+        assert_eq!(call.await.unwrap().unwrap_err().kind, "not_in_control", "{action}");
+        assert_eq!(fx.s.web.tabs().len(), 2, "{action}");
+    }
     fx.m.end_all("test finished").await;
 }

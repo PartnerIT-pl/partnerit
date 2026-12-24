@@ -255,13 +255,17 @@ pub const KEY_ACTIVATES_JS: &str = "function(key,i){const el=this,out=[],t=el.lo
 /// Run on a node with (whether all of it is wanted): what a person would read on it, as `[whole, shown]`; `shown` leaves out
 /// the content of editable elements, which may be the person's. The label, the text (as laid out, so hidden parts are not in
 /// it), the title: the first there is, or all of them. Both are empty for a text node (its element has the text) and for an
-/// editable element (a click there only puts the caret), and for the whole page.
-pub const SHOWN_TEXT_JS: &str = "function(all){const el=this;if(el.nodeType!==1||el.isContentEditable||el===el.ownerDocument.body||el===el.ownerDocument.documentElement)return ['',''];\
+/// editable element (a click there only puts the caret), and for the whole page. `apart`: without what the controls inside it
+/// say; a click on the element beside them does not press them.
+pub const SHOWN_TEXT_JS: &str = "function(all,apart){const el=this;if(el.nodeType!==1||el.isContentEditable||el===el.ownerDocument.body||el===el.ownerDocument.documentElement)return ['',''];\
     const t=el.localName,at=n=>el.getAttribute(n)||'',field=['input','textarea','select'].includes(t),flat=s=>String(s).replace(/\\s+/g,' ').trim();\
     const button=t==='input'&&['button','submit','reset'].includes(el.type);\
-    const text=button?el.value:field?'':(el.innerText??el.textContent??'');let own=text;\
-    if(!field&&el.querySelector('[contenteditable]')){own='';const w=document.createTreeWalker(el,4);\
-    for(let n;n=w.nextNode();){const p=n.parentElement;if(!p.isContentEditable&&!p.closest('script,style,noscript')&&p.checkVisibility())own+=' '+n.data}}\
+    const inner='a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=menuitem],[role=tab],[role=checkbox],[role=radio],[role=switch],[role=option]';\
+    const walk=skip=>{let r='';const w=document.createTreeWalker(el,4);\
+    for(let n;n=w.nextNode();){const p=n.parentElement;if(!skip(p)&&!p.closest('script,style,noscript')&&p.checkVisibility())r+=' '+n.data}return r};\
+    const within=p=>{const c=apart?p.closest(inner):null;return !!c&&c!==el&&el.contains(c)};\
+    const text=button?el.value:field?'':apart&&el.querySelector(inner)?walk(within):(el.innerText??el.textContent??'');let own=text;\
+    if(!field&&el.querySelector('[contenteditable]'))own=walk(p=>p.isContentEditable||within(p));\
     const say=s=>{const parts=[at('aria-label'),s,at('title'),at('alt')].map(flat).filter(Boolean);return all?[...new Set(parts)].join(' '):parts[0]||''};\
     return [say(text).slice(0,20000),say(own).slice(0,500)]}";
 

@@ -210,6 +210,8 @@ pub(crate) struct State {
     /// accessibility tree cannot be told from an empty one there.
     pub filled: HashSet<NodeKey>,
     pub person: crate::typed::Person,
+    /// The dialogs opened in the session.
+    pub dialogs: u64,
 }
 
 pub(crate) struct Inner {
@@ -490,6 +492,11 @@ impl WebSession {
 
     // ----------------------------------------------------------------------------------------------------------------
     // Dialogs and the wait for the page
+
+    /// The dialog that is open the longest, in any tab. One that opens while the person answers it comes after it.
+    pub fn first_dialog(&self) -> Option<DialogInfo> {
+        self.inner.st().tabs.values().filter(|t| t.ready).filter_map(|t| t.dialog.as_ref()).map(|d| &d.0).min_by_key(|d| d.number).cloned()
+    }
 
     /// The script dialog open on a tab.
     pub fn dialog(&self, tab: &str) -> Option<DialogInfo> {
@@ -1077,9 +1084,12 @@ fn handle(ws: &WebSession, ev: Event) {
             let info = {
                 let mut st = inner.st();
                 let Some(tab) = st.sessions.get(&s).map(|t| t.tab.clone()) else { return };
+                st.dialogs += 1;
+                let number = st.dialogs;
                 let Some(t) = st.tabs.get_mut(&tab) else { return };
                 let info = DialogInfo {
                     tab: tab.clone(),
+                    number,
                     kind: str_of(p, "type").to_owned(),
                     message: str_of(p, "message").to_owned(),
                     default_prompt: str_of(p, "defaultPrompt").to_owned(),

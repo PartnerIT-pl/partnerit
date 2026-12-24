@@ -43,7 +43,8 @@ const COVERED: &str = "another element covers it";
 /// The element a click at a point activates.
 #[derive(Debug, Clone)]
 struct Hit {
-    /// The elements without an interactive role from the hit node up to the one that acts, or to the element clicked.
+    /// The elements without an interactive role from the hit node up to the one that acts, or up to and with the element
+    /// clicked.
     between: Vec<i64>,
     /// `None`: nothing under the point acts by itself; the click is only the element's own.
     activates: Option<i64>,
@@ -248,7 +249,7 @@ impl WebSession {
         let mut said: Vec<String> = also.iter().chain([&element]).map(|e| words(e.judged_name())).collect();
         for b in hit.between {
             let r = self.reference_of(&rt.tab, &rt.session, b)?;
-            let (whole, shown) = self.shown_text(&r, &RefTarget { backend: b, ..rt.clone() }, true).await?;
+            let (whole, shown) = self.shown_text(&r, &RefTarget { backend: b, ..rt.clone() }, true, b == rt.backend).await?;
             let text = words(&whole);
             if text.is_empty() || said.iter().any(|s| s.contains(&text)) {
                 continue;
@@ -281,7 +282,7 @@ impl WebSession {
         let (mut between, mut below) = (Vec::new(), true);
         for n in &path {
             let Some(b) = n["backendDOMNodeId"].as_i64() else { continue };
-            below &= b != rt.backend;
+            let own = b == rt.backend;
             let role = n["role"]["value"].as_str().unwrap_or_default();
             let ignored = n["ignored"].as_bool().unwrap_or(false);
             let tag = if ignored { self.tag_and_role(reference, rt, b).await? } else { (String::new(), String::new()) };
@@ -295,6 +296,7 @@ impl WebSession {
                 if below {
                     between.push(b);
                 }
+                below &= !own;
                 continue;
             }
             if INTERACTIVE_ROLES.contains(&role) || INTERACTIVE_TAGS.contains(&tag.0.as_str()) || INTERACTIVE_ROLES.contains(&tag.1.as_str()) {
@@ -304,6 +306,7 @@ impl WebSession {
             if below && role != "RootWebArea" {
                 between.push(b);
             }
+            below &= !own;
         }
         if !within {
             return Err(covered());
@@ -379,10 +382,11 @@ impl WebSession {
     }
 
     /// What a person would read on an element: the whole for the gate, and the part to show, without the content of editable
-    /// elements ([`dom::SHOWN_TEXT_JS`]). `all`: its label, its text and its title, not only the first of them.
-    pub(crate) async fn shown_text(&self, reference: &str, rt: &RefTarget, all: bool) -> Result<(String, String)> {
+    /// elements ([`dom::SHOWN_TEXT_JS`]). `all`: its label, its text and its title, not only the first of them. `apart`: without
+    /// the controls inside it.
+    pub(crate) async fn shown_text(&self, reference: &str, rt: &RefTarget, all: bool, apart: bool) -> Result<(String, String)> {
         let object = self.isolated_object_of(reference, rt).await?;
-        let v = self.call_object(reference, rt, object, dom::SHOWN_TEXT_JS, vec![json!(all)]).await?;
+        let v = self.call_object(reference, rt, object, dom::SHOWN_TEXT_JS, vec![json!(all), json!(apart)]).await?;
         match (v[0].as_str(), v[1].as_str()) {
             (Some(whole), Some(shown)) => Ok((whole.to_owned(), shown.to_owned())),
             _ => Err(undetermined("the page does not say what the element shows")),

@@ -74,6 +74,8 @@ pub struct NavigationRequest {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DialogInfo {
     pub tab: TabId,
+    /// One more for each dialog of the session.
+    pub number: u64,
     /// `alert`, `confirm`, `prompt`, `beforeunload`.
     pub kind: String,
     pub message: String,

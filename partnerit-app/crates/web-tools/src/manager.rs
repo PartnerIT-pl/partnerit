@@ -2470,7 +2470,7 @@ impl WebManager {
                 field: "reference",
                 text: "",
                 exact: exact("click", &bound_origin(&to), Some(&el), &also_text(&act)),
-                display: match about.reference == el.reference {
+                display: match about.reference == el.reference && about.name == el.name {
                     true => format!("click {} on {page}", describe_el(&el)),
                     false => format!("click {} (acts on {}) on {page}", describe_el(&el), describe_el(&about)),
                 },
@@ -2835,6 +2835,7 @@ impl WebManager {
                     // Counted as an action, so under the lock (job-jxay): it must not fall between the gate's check of
                     // an approved action and that action.
                     let _g = self.action(&s).await?;
+                    self.still(&s, who)?;
                     s.ctx.note_send();
                     s.set_tab(&id);
                     s.ctx.set_host(&s.origin_of_tab(&id));
@@ -2849,6 +2850,7 @@ impl WebManager {
                         return Err(Fail::usage("This is the session's only tab: closing it would leave the browser without a page, which the application does not allow. Nothing was closed. End the session with tmux_web_close instead."));
                     }
                     let _g = self.action(&s).await?;
+                    self.still(&s, who)?;
                     s.ctx.note_send();
                     s.web.close_tab(&id).await.map_err(|e| self.fail(&s, e))?;
                     record(&self.audit, &s.ctx, "web_tab", json!({"action": "close", "by": "agent"}));
@@ -3213,10 +3215,16 @@ impl WebManager {
             return Err(Fail::new(code::NOT_AVAILABLE, "no_session", format!("There is no web session '{}'.", shown(name))));
         };
         self.alive(&s, None)?;
+        Self::user_in_control(&s)?;
+        Ok(s)
+    }
+
+    /// Asked again after a wait for the action lock: the person may have given control back meanwhile.
+    fn user_in_control(s: &Session) -> Result<(), Fail> {
         if !s.paused() {
             return Err(Fail::new(code::BUSY, "not_in_control", "The agents control this session: take control (pause) before navigating.").with("session", json!(s.name())));
         }
-        Ok(s)
+        Ok(())
     }
 
     /// The origin of an address the user typed: only http and https are opened (not file:, javascript:, data: or chrome:).
@@ -3255,6 +3263,7 @@ impl WebManager {
         self.allow_typed_origin(&s, &origin);
         let wait = self.settings.question_timeout + self.settings.load_wait;
         let _g = self.action(&s).await?;
+        Self::user_in_control(&s)?;
         s.ctx.note_send();
         let n = s.web.navigate(&s.current_tab(), url, wait).await.map_err(|e| self.fail(&s, e))?;
         s.ctx.set_host(&s.origin_of_tab(&n.tab));
@@ -3267,6 +3276,7 @@ impl WebManager {
         let s = self.user_session(name)?;
         let wait = self.settings.question_timeout + self.settings.load_wait;
         let _g = self.action(&s).await?;
+        Self::user_in_control(&s)?;
         s.ctx.note_send();
         let n = s.web.back(&s.current_tab(), wait).await.map_err(|e| self.fail(&s, e))?;
         s.ctx.set_host(&s.origin_of_tab(&n.tab));
@@ -3301,6 +3311,7 @@ impl WebManager {
             return Err(Fail::new(code::USAGE, "last_tab", "This is the session's only tab; end the session with Disconnect."));
         }
         let _g = self.action(&s).await?;
+        Self::user_in_control(&s)?;
         s.ctx.note_send();
         s.web.close_tab(tab).await.map_err(|e| self.fail(&s, e))?;
         // The browser reports the close as an event: wait for it, so the list the window reads next no longer has the tab.
@@ -3319,6 +3330,7 @@ impl WebManager {
         let s = self.user_session(name)?;
         let origin = url.map(Self::user_url).transpose()?;
         let _g = self.action(&s).await?;
+        Self::user_in_control(&s)?;
         s.ctx.note_send();
         let tab = s.web.new_tab().await.map_err(|e| self.fail(&s, e))?;
         s.set_tab(&tab);

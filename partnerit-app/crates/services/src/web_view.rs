@@ -348,9 +348,10 @@ pub async fn select_choose(mgr: &WebManager, name: &str, reference: &str, index:
     s.web().choose_option(reference, index).await.map_err(web_error)
 }
 
-/// The script dialog open in a tab of the session, if any: its tab and what it says.
+/// The script dialog the person is shown: the first one opened of those open in the session's tabs, with its tab. The
+/// answer goes to the same one; a page that opens another dialog meanwhile does not get it.
 pub fn open_dialog(s: &Session) -> Option<(String, partnerit_web::DialogInfo)> {
-    s.web().tabs().into_iter().find_map(|t| s.web().dialog(&t.tab).map(|d| (t.tab, d)))
+    s.web().first_dialog().map(|d| (d.tab.clone(), d))
 }
 
 /// The user's answer to a script dialog (the user has control). The text of a prompt is not kept.

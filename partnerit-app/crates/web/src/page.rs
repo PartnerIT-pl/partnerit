@@ -154,7 +154,7 @@ impl WebSession {
         let mut shown = self.name_without_typed(&rt, &n).await?;
         if whole.is_empty() && !edited && secret.is_none() && n["ignored"].as_bool() == Some(true) {
             // An element hidden from the tree (`aria-hidden`) still gets a click.
-            (whole, shown) = self.shown_text(reference, &rt, false).await?;
+            (whole, shown) = self.shown_text(reference, &rt, false, false).await?;
         }
         let (name, judged) = self.name_and_judged(whole, shown);
         Ok(ElementInfo {
