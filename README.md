@@ -20,6 +20,9 @@ where the team signs in and a manager reads the audit, the incidents, the issues
   <img alt="The window with a Claude Code tab and the Approvals panel: a held rm -rf of Claude Code on web-01.example.test, with the time left until it is refused, its measured impact, 1284 files to delete, and the buttons Refuse and Approve" src="branding/screenshot-agent-approval-light.png" width="720">
 </picture>
 
+**[▶ Watch the demo on YouTube](https://youtu.be/sGCza0n9Ak8)** (about 5 minutes): Claude Code works on a Linux server, a
+Windows desktop over RDP and a Kubernetes cluster, in sessions you can see.
+
 ## Install
 
 PartnerIT has two parts. The *window* (package `partnerit`) is the interface. The *core* (`partnerit-core`) is the
