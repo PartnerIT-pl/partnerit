@@ -380,7 +380,8 @@ fn only_a_listed_window_key_gets_a_link() {
         let (welcomed, window, _questions) = link(&socket, &listed).await.expect("a listed key is welcomed");
         let id = core.program().core();
         assert_eq!((welcomed.core.instance.as_str(), welcomed.core.host.as_str(), welcomed.core.account.as_str()), (id.instance.as_str(), id.host.as_str(), id.account.as_str()));
-        assert!(core.program().window_attached());
+        // (The welcome can arrive before the core notes the window.)
+        until("the core sees the window", || core.program().window_attached()).await;
         let status = call(&window, "tools_status", json!(null)).await;
         assert_eq!(status["state"], "ready", "{status}");
         let e = window.call("no_such_command", &raw("{}")).await.err().unwrap();

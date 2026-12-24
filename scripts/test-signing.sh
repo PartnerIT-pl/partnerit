@@ -179,6 +179,7 @@ if part repos; then
   try "a kept unsigned rpm whose name reads like a result" "unexpected file" 'f="$(ls "$p"/rpm/noarch/*.rpm)"; cp "$f" "$p/rpm/noarch/x digests signatures OK.rpm"'
   try "a hidden rpm next to the kept one" "unexpected file" 'cp "$(ls "$p"/rpm/noarch/*.rpm)" "$p/rpm/noarch/.x.rpm"'
   try "an rpm in a folder next to the kept one" "unexpected file" 'mkdir "$p/rpm/noarch/sub"; cp "$(ls "$p"/rpm/noarch/*.rpm)" "$p/rpm/noarch/sub/"'
+  try "a kept folder that is a symbolic link" "holds a symbolic link" 'mv "$p/rpm/noarch" "$p/other"; ln -s ../other "$p/rpm/noarch"'
   try "a changed repomd.xml" "repomd.xml of the earlier state has no valid signature" 'echo >>"$p/rpm/x86_64/repodata/repomd.xml"'
   try "a repomd.xml without its signature" "repomd.xml of the earlier state has no valid signature" 'rm "$p/rpm/x86_64/repodata/repomd.xml.asc"'
   try "a changed list of the DNF index" "not the file its signed repomd.xml names" 'echo x >>"$(ls "$p"/rpm/x86_64/repodata/*primary.xml.gz)"'

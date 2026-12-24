@@ -219,6 +219,9 @@ check_debs_signed() { # <assets>
 # after a change of the signing key the state of the old key is refused: sign it again with the new key first.
 check_state() { # <pages>
   local pages="$1" apt="$1/apt-index" text="$TMP/InRelease.text" out want f arch repo name sum n
+  # A link would stand for files that the checks below do not see. This script makes none there.
+  f="$(find "$pages" -name .git -prune -o -type l -print -quit)"
+  [ -z "$f" ] || die "the earlier state holds a symbolic link: $(printf '%q' "${f#"$pages/"}")"
   if [ -n "$(ls -A "$apt" 2>/dev/null)" ]; then
     rm -f "$text"
     # --decrypt writes the signed text only: lines outside the signature are not part of it.
