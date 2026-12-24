@@ -23,7 +23,7 @@
 //! and checks the window key bound to the TLS exporter value. A core whose WSS switch is off refuses what it is handed.
 
 use super::directory::{self, Directory, Served};
-use super::handoff::{self, CoreLink, NotTaken};
+use super::handoff::{self, CoreLink, Ended, NotTaken};
 use super::hello;
 use super::limits::{Counters, Exceeded, Limits};
 use std::collections::HashMap;
@@ -69,6 +69,9 @@ pub struct Config {
     pub login_time_limit: Duration,
     /// How long such an answer is used for the account's next connections.
     pub login_answer_lasts: Duration,
+    /// Whether the kernel is asked to refuse descriptors sent to the hand-off socket ([`handoff`]); `false` only in the
+    /// tests of the way of older kernels.
+    pub kernel_refuses_descriptors: bool,
 }
 
 impl Config {
@@ -82,6 +85,7 @@ impl Config {
             hand_time_limit: Duration::from_secs(3),
             login_time_limit: Duration::from_secs(15),
             login_answer_lasts: Duration::from_secs(10),
+            kernel_refuses_descriptors: true,
         }
     }
 }
@@ -209,7 +213,7 @@ impl Front {
     /// Binds the WSS port and the hand-off socket.
     pub async fn bind(config: Config, directory: Arc<dyn Directory>, starter: Arc<dyn Starter>) -> io::Result<Front> {
         let tcp = TcpListener::bind(config.listen).await?;
-        let handoff = handoff::Listener::bind(&config.handoff)?;
+        let handoff = handoff::Listener::bind(&config.handoff, config.kernel_refuses_descriptors)?;
         let shared = Arc::new(Shared {
             counters: Counters::new(config.limits),
             config,
@@ -257,6 +261,7 @@ impl Front {
 }
 
 async fn accept_cores(shared: Arc<Shared>, listener: handoff::Listener) {
+    let listener = Arc::new(listener);
     loop {
         let (link, uid) = match listener.accept().await {
             Ok(x) => x,
@@ -270,11 +275,13 @@ async fn accept_cores(shared: Arc<Shared>, listener: handoff::Listener) {
             partnerit_pty::debug(&format!("uid {uid} holds too many links to the front; another one is closed"));
             continue;
         };
-        let shared = shared.clone();
+        let (shared, listener) = (shared.clone(), listener.clone());
         tokio::spawn(async move {
             let _place = place;
-            if tokio::time::timeout(Duration::from_secs(5), link.hello()).await.map_or(true, |r| r.is_err()) {
-                return;
+            match tokio::time::timeout(Duration::from_secs(5), link.hello()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(Ended::Descriptor)) => return listener.bar(uid),
+                _ => return,
             }
             let directory = shared.directory.clone();
             if !tokio::task::spawn_blocking(move || directory.serves_uid(uid)).await.unwrap_or(false) {
@@ -296,8 +303,11 @@ async fn accept_cores(shared: Arc<Shared>, listener: handoff::Listener) {
             }
             partnerit_pty::debug(&format!("the core of uid {uid} linked to the front"));
             shared.registered.send_modify(|n| *n += 1);
-            link.closed().await;
+            let ended = link.listen().await;
             shared.forget(uid, id);
+            if matches!(ended, Ended::Descriptor) {
+                listener.bar(uid);
+            }
         });
     }
 }
@@ -449,7 +459,10 @@ async fn connection(shared: Arc<Shared>, stream: TcpStream, source: IpAddr) {
         if let Some((id, core)) = shared.core(uid) {
             match core.hand(stream.as_fd(), shared.config.hand_time_limit).await {
                 // The core has its own copy; this one closes without touching the connection.
-                Ok(()) => return shared.outcome(Outcome::Handed { source, account }),
+                Ok(()) => {
+                    handoff::close_handed(stream);
+                    return shared.outcome(Outcome::Handed { source, account });
+                }
                 // The link stays: the core may be slow, or the system out of room, and neither ends a working core.
                 Err(NotTaken::Busy(e)) => {
                     partnerit_pty::debug(&format!("the core of {account} did not take a connection: {e}"));

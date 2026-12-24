@@ -477,6 +477,126 @@ async fn one_account_holds_only_so_many_links_to_the_front() {
     assert_eq!(open, 4);
 }
 
+/// A connection whose last `close` waits a minute: what it still has to send is never read, and it was told to wait.
+fn slow_to_close() -> (std::net::TcpStream, std::net::TcpStream) {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (peer, _) = listener.accept().unwrap();
+    ours.set_nonblocking(true).unwrap();
+    while ours.write(&[0u8; 65536]).is_ok() {}
+    let linger = libc::linger { l_onoff: 1, l_linger: 60 };
+    // SAFETY: the option's value is a whole `linger`.
+    let r = unsafe { libc::setsockopt(ours.as_raw_fd(), libc::SOL_SOCKET, libc::SO_LINGER, (&linger as *const libc::linger).cast(), std::mem::size_of_val(&linger) as _) };
+    assert_eq!(r, 0);
+    (ours, peer)
+}
+
+/// Sends one message with a descriptor attached.
+fn send_with(sock: &std::os::fd::OwnedFd, data: &[u8], fd: i32) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let mut iov = libc::iovec { iov_base: data.as_ptr() as *mut _, iov_len: data.len() };
+    let mut control = [0u64; 4];
+    // SAFETY: plain data and size computations; the control buffer is aligned and holds one header and one descriptor.
+    let n = unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen = libc::CMSG_SPACE(4) as _;
+        let c = libc::CMSG_FIRSTHDR(&msg);
+        (*c).cmsg_level = libc::SOL_SOCKET;
+        (*c).cmsg_type = libc::SCM_RIGHTS;
+        (*c).cmsg_len = libc::CMSG_LEN(4) as _;
+        std::ptr::write_unaligned(libc::CMSG_DATA(c).cast::<i32>(), fd);
+        libc::sendmsg(sock.as_raw_fd(), &msg, libc::MSG_NOSIGNAL)
+    };
+    if n < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// Descriptors sent to the front, in the hello, after it and on links the front has no place for, hold up nobody. With the
+/// kernel's refusal the sender gets an error (Linux 6.16); without it the front leaves them where they are.
+async fn descriptors_hold_up_nobody(kernel_refuses: bool) {
+    use std::os::fd::AsRawFd;
+    let mut bed = bed(|c| c.kernel_refuses_descriptors = kernel_refuses).await;
+    let core = bed.core().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut peers = Vec::new();
+    let mut links = Vec::new();
+    let mut taken = 0;
+    for i in 0..8 {
+        let link = silent_link(&bed.handoff);
+        let (connection, peer) = slow_to_close();
+        let sent = if i % 2 == 0 {
+            send_with(&link, handoff::HELLO, connection.as_raw_fd())
+        } else {
+            // SAFETY: the data is valid for its length.
+            unsafe { libc::send(link.as_raw_fd(), handoff::HELLO.as_ptr().cast(), handoff::HELLO.len(), 0) };
+            send_with(&link, b"K", connection.as_raw_fd())
+        };
+        match sent {
+            Ok(()) => taken += 1,
+            Err(e) => assert!(matches!(e.raw_os_error(), Some(libc::EPERM | libc::EPIPE | libc::ECONNRESET)), "{e}"),
+        }
+        peers.push(peer);
+        links.push(link);
+        // The test's own copy closes elsewhere: when nothing was sent it is the last one.
+        std::thread::spawn(move || drop(connection));
+    }
+    if !kernel_refuses {
+        assert!(taken > 0);
+    }
+    drop(links);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = std::time::Instant::now();
+    let _client = from("127.0.0.1", &bed, "second").await;
+    assert!(matches!(bed.outcome().await, Outcome::Refused { why: Refusal::NoCore(_), .. }));
+    assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+    drop((core, peers));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn descriptors_sent_to_the_front_hold_up_nobody() {
+    descriptors_hold_up_nobody(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn descriptors_sent_to_the_front_of_an_older_kernel_hold_up_nobody() {
+    descriptors_hold_up_nobody(false).await;
+}
+
+/// The access list of the hand-off socket after an account was barred, as the kernel takes and gives it.
+#[tokio::test]
+async fn an_account_that_sent_a_descriptor_may_not_connect_again() {
+    use std::os::fd::AsRawFd;
+    let bed = bed(|c| c.kernel_refuses_descriptors = false).await;
+    let link = silent_link(&bed.handoff);
+    let file = tempfile::tempfile().unwrap();
+    send_with(&link, handoff::HELLO, file.as_raw_fd()).unwrap();
+    let path = std::ffi::CString::new(bed.handoff.to_str().unwrap()).unwrap();
+    let mut list = [0u8; 256];
+    let mut n = -1;
+    for _ in 0..50 {
+        // SAFETY: NUL-terminated names and a buffer valid for its length.
+        n = unsafe { libc::getxattr(path.as_ptr(), c"system.posix_acl_access".as_ptr(), list.as_mut_ptr().cast(), list.len()) };
+        if n > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if n < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EOPNOTSUPP) {
+        return; // a file system without access lists; the accounts already linked are still turned away
+    }
+    let entries: Vec<(u16, u16, u32)> = list[4..n as usize].chunks(8).map(|e| (u16::from_le_bytes([e[0], e[1]]), u16::from_le_bytes([e[2], e[3]]), u32::from_le_bytes(e[4..8].try_into().unwrap()))).collect();
+    assert!(entries.contains(&(2, 0, uid())), "{entries:?}");
+    assert!(entries.iter().any(|(tag, perm, _)| (*tag, *perm) == (0x20, 6)), "everybody else connects as before: {entries:?}");
+    // The test's account owns the file, so the access list does not hold it; the front turns it away itself.
+    let again = silent_link(&bed.handoff);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(at_end(&again));
+}
+
 fn silent_link(path: &std::path::Path) -> std::os::fd::OwnedFd {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;

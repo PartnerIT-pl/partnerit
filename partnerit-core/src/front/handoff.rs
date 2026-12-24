@@ -11,6 +11,11 @@
 //! link per account and only of accounts it serves, and gives each hand-over a time limit
 //! ([`CoreLink::hand`]): a core that takes nothing costs only its own account the connection.
 //!
+//! In the other direction only the hello goes, without descriptors. Closing a descriptor somebody else opened can take as long as they
+//! like, so the front never takes one: the kernel refuses to pass it (`SO_PASSRIGHTS`, Linux 6.16), and on an older
+//! kernel the front looks at each message before it receives it, leaves one with a descriptor where it is, closes that
+//! link on a thread of its own ([`Closer`]) and does not let the account connect again ([`Listener::bar`]).
+//!
 //! The core checks the other end too: the front's uid must own the socket file, and the socket's directory must belong
 //! to that uid or to root and be writable by its owner alone, so no other account can put a socket there in the front's
 //! place. A core keeps reconnecting while the front is not running ([`serve_handed`]).
@@ -19,7 +24,9 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 use tokio::io::unix::AsyncFd;
 use tokio::io::Interest;
@@ -174,14 +181,141 @@ fn recv(sock: RawFd, buf: &mut [u8]) -> io::Result<(usize, Option<OwnedFd>)> {
     Ok((n, first))
 }
 
+/// Why the front ends a link to a core.
+#[derive(Debug)]
+pub enum Ended {
+    /// A message carried a descriptor.
+    Descriptor,
+    /// The core closed its end, or the link failed.
+    Closed,
+    /// A message that is not of the protocol.
+    Unknown,
+}
+
+/// The length of the next message, without taking it (0 at the end of the link). The kernel says that the message
+/// carries something beside its bytes by `MSG_CTRUNC`, as there is no place for it here.
+fn peek(sock: RawFd, buf: &mut [u8]) -> io::Result<Result<usize, Ended>> {
+    let mut iov = libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: buf.len() };
+    // SAFETY: plain data.
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    // SAFETY: every pointer in `msg` is valid for the call.
+    let n = cvt(unsafe { libc::recvmsg(sock, &mut msg, libc::MSG_PEEK | libc::MSG_DONTWAIT) } as libc::c_int)?;
+    if msg.msg_flags & libc::MSG_CTRUNC != 0 {
+        return Ok(Err(Ended::Descriptor));
+    }
+    if msg.msg_flags & libc::MSG_TRUNC != 0 {
+        return Ok(Err(Ended::Unknown));
+    }
+    Ok(Ok(n as usize))
+}
+
+/// Receives one message that carries no descriptor; one that does stays in the socket.
+fn recv_plain(sock: RawFd, buf: &mut [u8]) -> io::Result<Result<usize, Ended>> {
+    match peek(sock, buf)? {
+        // This process is the only reader, so the message taken is the one looked at.
+        // SAFETY: `buf` is valid for its length.
+        Ok(n) => cvt(unsafe { libc::recv(sock, buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT) } as libc::c_int).map(|_| Ok(n)),
+        end => Ok(end),
+    }
+}
+
+/// Closes descriptors whose closing may wait for somebody else, each on a small thread of its own. Beyond
+/// [`Closer::THREADS`] at once they wait for a thread to become free; nobody waits for them.
+struct Closer {
+    waiting: Mutex<(usize, Vec<OwnedFd>)>,
+}
+
+impl Closer {
+    const THREADS: usize = 64;
+
+    const fn new() -> Closer {
+        Closer { waiting: Mutex::new((0, Vec::new())) }
+    }
+
+    fn close(&'static self, fd: OwnedFd) {
+        let lock = || self.waiting.lock().unwrap_or_else(|p| p.into_inner());
+        {
+            let mut w = lock();
+            w.1.push(fd);
+            if w.0 >= Closer::THREADS {
+                return;
+            }
+            w.0 += 1;
+        }
+        let work = move || loop {
+            let next = {
+                let mut w = lock();
+                let next = w.1.pop();
+                if next.is_none() {
+                    w.0 -= 1;
+                }
+                next
+            };
+            let Some(fd) = next else { return };
+            drop(fd);
+        };
+        if std::thread::Builder::new().name("partnerit-close".into()).stack_size(64 * 1024).spawn(work).is_err() {
+            // The descriptor stays in the list for the next thread.
+            lock().0 -= 1;
+        }
+    }
+}
+
+/// Closes the front's copy of a connection it handed over. The core shares the socket's settings and may have asked for a
+/// close that waits until everything is sent; the last copy to go waits.
+pub fn close_handed(stream: tokio::net::TcpStream) {
+    static HANDED: Closer = Closer::new();
+    if let Ok(stream) = stream.into_std() {
+        HANDED.close(stream.into());
+    }
+}
+
+/// `SO_PASSRIGHTS` (Linux 6.16) in the numbering x86-64 and AArch64 share; the libc crate does not have it yet.
+const SO_PASSRIGHTS: libc::c_int = 83;
+
+/// Tells the kernel to refuse descriptors sent to this socket, or to the ones accepted from it. An older kernel does not know
+/// the option.
+fn refuse_descriptors(fd: BorrowedFd<'_>) {
+    if cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+        let off: libc::c_int = 0;
+        // SAFETY: the option's value is an int, valid for the call.
+        unsafe { libc::setsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, SO_PASSRIGHTS, (&off as *const libc::c_int).cast(), std::mem::size_of::<libc::c_int>() as libc::socklen_t) };
+    }
+}
+
+/// The access list (`system.posix_acl_access`) of the hand-off socket's file: everybody may connect but the accounts in
+/// `barred`.
+fn access_list(barred: &BTreeSet<u32>) -> Vec<u8> {
+    const NOBODY: u32 = u32::MAX;
+    let mut list = 2u32.to_le_bytes().to_vec();
+    let mut entry = |tag: u16, perm: u16, id: u32| {
+        list.extend(tag.to_le_bytes());
+        list.extend(perm.to_le_bytes());
+        list.extend(id.to_le_bytes());
+    };
+    entry(0x01, 6, NOBODY); // the owner: the front
+    barred.iter().for_each(|uid| entry(0x02, 0, *uid));
+    entry(0x04, 6, NOBODY); // the group
+    entry(0x10, 6, NOBODY); // the mask
+    entry(0x20, 6, NOBODY); // everybody else
+    list
+}
+
 /// The front's end: the listening socket.
 pub struct Listener {
     fd: AsyncFd<OwnedFd>,
+    path: PathBuf,
+    kernel_refuses: bool,
+    barred: Mutex<BTreeSet<u32>>,
 }
 
 impl Listener {
     /// Binds `path` (a stale socket there is replaced) and opens it to every local account (see the module).
-    pub fn bind(path: &Path) -> io::Result<Listener> {
+    ///
+    /// `kernel_refuses` is `false` only in the tests of the way of kernels before `SO_PASSRIGHTS`.
+    pub fn bind(path: &Path, kernel_refuses: bool) -> io::Result<Listener> {
         if std::fs::symlink_metadata(path).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_socket(&m.file_type())) {
             std::fs::remove_file(path)?;
         }
@@ -190,9 +324,28 @@ impl Listener {
         // SAFETY: `addr` is a valid sockaddr_un of `len` bytes.
         cvt(unsafe { libc::bind(fd.as_raw_fd(), (&addr as *const libc::sockaddr_un).cast(), len) })?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
+        if kernel_refuses {
+            refuse_descriptors(fd.as_fd());
+        }
         // SAFETY: plain integers.
         cvt(unsafe { libc::listen(fd.as_raw_fd(), 64) })?;
-        Ok(Listener { fd: register(fd)? })
+        Ok(Listener { fd: register(fd)?, path: path.to_path_buf(), kernel_refuses, barred: Mutex::default() })
+    }
+
+    /// The account of `uid` sent a descriptor: until the front starts again it may not connect. The links it has
+    /// opened already are closed as they are accepted.
+    pub fn bar(&self, uid: u32) {
+        let mut barred = self.barred.lock().unwrap_or_else(|p| p.into_inner());
+        if !barred.insert(uid) {
+            return;
+        }
+        partnerit_pty::log(&format!("uid {uid} sent a descriptor to the hand-off socket; it may not connect again until the front starts anew"));
+        let list = access_list(&barred);
+        let Ok(path) = std::ffi::CString::new(self.path.as_os_str().as_bytes()) else { return };
+        // SAFETY: NUL-terminated names and a value valid for its length.
+        if let Err(e) = cvt(unsafe { libc::setxattr(path.as_ptr(), c"system.posix_acl_access".as_ptr(), list.as_ptr().cast(), list.len(), 0) }) {
+            partnerit_pty::log(&format!("the hand-off socket's access list could not be set: {e}"));
+        }
     }
 
     /// The next core: its connection and its uid. The core's hello is read by [`CoreLink::hello`].
@@ -203,11 +356,18 @@ impl Listener {
             match cvt(unsafe { libc::accept4(self.fd.as_raw_fd(), std::ptr::null_mut(), std::ptr::null_mut(), libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC) }) {
                 Ok(fd) => {
                     // SAFETY: just accepted, owned by nobody else.
-                    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+                    let link = CoreLink { fd: Some(register(unsafe { OwnedFd::from_raw_fd(fd) })?) };
+                    let fd = link.fd().get_ref();
                     let uid = peer_uid(fd.as_fd())?;
+                    if self.barred.lock().unwrap_or_else(|p| p.into_inner()).contains(&uid) {
+                        continue;
+                    }
+                    if self.kernel_refuses {
+                        refuse_descriptors(fd.as_fd());
+                    }
                     // SAFETY: the option's value is an int, valid for the call.
                     cvt(unsafe { libc::setsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDBUF, (&SEND_BUFFER as *const libc::c_int).cast(), std::mem::size_of::<libc::c_int>() as libc::socklen_t) })?;
-                    return Ok((CoreLink { fd: register(fd)? }, uid));
+                    return Ok((link, uid));
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => guard.clear_ready(),
                 Err(e) => return Err(e),
@@ -216,28 +376,55 @@ impl Listener {
     }
 }
 
-/// The front's connection to one core.
+/// The front's connection to one core. Dropping it never waits, whatever is still in it.
 pub struct CoreLink {
-    fd: AsyncFd<OwnedFd>,
+    /// Taken by `drop` alone.
+    fd: Option<AsyncFd<OwnedFd>>,
+}
+
+impl Drop for CoreLink {
+    fn drop(&mut self) {
+        static LINKS: Closer = Closer::new();
+        let Some(fd) = self.fd.take().map(AsyncFd::into_inner) else { return };
+        // SAFETY: plain integers. Nothing arrives after it, so the socket holds what is looked at next.
+        unsafe { libc::shutdown(fd.as_raw_fd(), libc::SHUT_RDWR) };
+        let mut buf = [0u8; 64];
+        for _ in 0..64 {
+            match recv_plain(fd.as_raw_fd(), &mut buf) {
+                Ok(Ok(0)) | Err(_) => return,
+                Ok(Ok(_)) => {}
+                Ok(Err(_)) => break,
+            }
+        }
+        LINKS.close(fd);
+    }
 }
 
 impl CoreLink {
-    /// Reads the core's hello; anything else is an error.
-    pub async fn hello(&self) -> io::Result<()> {
-        let mut buf = [0u8; 64];
-        let (n, fd) = self.fd.async_io(Interest::READABLE, |s| recv(s.as_raw_fd(), &mut buf)).await?;
-        drop(fd);
-        if &buf[..n] != HELLO {
-            return Err(io::Error::other("the core did not say the hand-off protocol it speaks"));
+    fn fd(&self) -> &AsyncFd<OwnedFd> {
+        self.fd.as_ref().expect("taken by drop alone")
+    }
+
+    /// The next message, into `buf`: its length.
+    async fn message(&self, buf: &mut [u8]) -> Result<usize, Ended> {
+        match self.fd().async_io(Interest::READABLE, |s| recv_plain(s.as_raw_fd(), buf)).await {
+            Ok(Ok(0)) | Err(_) => Err(Ended::Closed),
+            Ok(r) => r,
         }
-        Ok(())
+    }
+
+    /// Reads the core's hello; anything else ends the link.
+    pub async fn hello(&self) -> Result<(), Ended> {
+        let mut buf = [0u8; 64];
+        let n = self.message(&mut buf).await?;
+        if &buf[..n] == HELLO { Ok(()) } else { Err(Ended::Unknown) }
     }
 
     /// Hands `connection` to the core, within `limit`. The caller closes its own copy afterwards.
     pub async fn hand(&self, connection: BorrowedFd<'_>, limit: Duration) -> Result<(), NotTaken> {
         let deadline = tokio::time::Instant::now() + limit;
         loop {
-            let sent = self.fd.async_io(Interest::WRITABLE, |s| send(s.as_raw_fd(), &[CONNECTION], Some(connection.as_raw_fd())));
+            let sent = self.fd().async_io(Interest::WRITABLE, |s| send(s.as_raw_fd(), &[CONNECTION], Some(connection.as_raw_fd())));
             match tokio::time::timeout_at(deadline, sent).await {
                 Ok(Ok(())) => return Ok(()),
                 Ok(Err(e)) if no_room(&e) => {
@@ -256,18 +443,14 @@ impl CoreLink {
     /// Connections it has not taken yet stay readable for it.
     pub fn close(&self) {
         // SAFETY: plain integers; the descriptor is open for as long as `self` lives.
-        unsafe { libc::shutdown(self.fd.as_raw_fd(), libc::SHUT_RDWR) };
+        unsafe { libc::shutdown(self.fd().as_raw_fd(), libc::SHUT_RDWR) };
     }
 
-    /// Resolves when the core has closed its end (it stopped, or it was killed).
-    pub async fn closed(&self) {
-        let mut buf = [0u8; 64];
-        loop {
-            match self.fd.async_io(Interest::READABLE, |s| recv(s.as_raw_fd(), &mut buf)).await {
-                Ok((0, _)) | Err(_) => return,
-                // A core sends nothing after its hello; whatever it sends is dropped.
-                Ok(_) => {}
-            }
+    /// Resolves when the core has closed its end (it stopped, or it was killed) or sent anything after its hello.
+    pub async fn listen(&self) -> Ended {
+        match self.message(&mut [0u8; 64]).await {
+            Ok(_) => Ended::Unknown,
+            Err(end) => end,
         }
     }
 }
@@ -345,7 +528,7 @@ fn check_owner(path: &Path, front: u32) -> io::Result<()> {
 
 /// The core's side for as long as it runs: connects to the front at `path` (again every `retry` while it is not there,
 /// and after it went away) and passes every connection the front hands over to `handle`.
-pub async fn serve_handed<F>(path: std::path::PathBuf, retry: Duration, handle: F)
+pub async fn serve_handed<F>(path: PathBuf, retry: Duration, handle: F)
 where
     F: Fn(std::net::TcpStream) + Send + Sync + 'static,
 {
