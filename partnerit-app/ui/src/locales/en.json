@@ -80,7 +80,7 @@
     "server_url_invalid": "This is not a valid server address.",
     "server_url_scheme": "The server address must start with https://.",
     "server_url_insecure": "Use https. Plain http is allowed only for localhost.",
-    "core_server_url_insecure": "This PartnerIT core does not talk to the server, because the address in its configuration starts with http://. Its local work goes on. Change \"server\" in the core's configuration to an https:// address and start the core again.",
+    "core_server_url_insecure": "This PartnerIT core does not talk to the server, because the address in its configuration starts with http://. What already runs goes on. New terminals, sessions and agents need a valid login, and logging in works only with an https:// address. Change \"server\" in the core's configuration and start the core again.",
     "server_url_extra": "The server address must not contain a user name, password, query or fragment.",
     "server_url_from_environment": "The address is set by the PARTNERIT_SERVER_URL environment variable and cannot be changed here.",
     "server_url_locked": "The address can be changed only while logged out.",

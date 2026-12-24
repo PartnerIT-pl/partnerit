@@ -222,3 +222,34 @@ fn a_serve_started_directly_reads_the_variables_and_a_core_started_on_demand_doe
     let out = run(&["stop", "--state-dir", state.to_str().unwrap()], &[]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+/// The command line of a `serve` is stored (a unit, a start script): an http address of another computer in it is one the
+/// core was configured with, and the account keeps its core. `start` refuses it, and starts nothing.
+#[test]
+fn a_serve_with_an_http_server_in_its_command_starts_and_start_refuses_it() {
+    let d = dir();
+    let data = d.path().join("d");
+    let (user, system) = (write(d.path(), "user.toml", ""), write(d.path(), "system.toml", ""));
+    let flags = ["--data-dir", data.to_str().unwrap(), "--user-config", user.to_str().unwrap(), "--system-config", system.to_str().unwrap(), "--server", "http://server.example.test"];
+    let key = WindowKeyPair::generate().unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join(partnerit_core::authorized::FILE), format!("{} test\n", key.public().to_text())).unwrap();
+
+    let state = d.path().join("s1");
+    let mut args = vec!["start", "--state-dir", state.to_str().unwrap()];
+    args.extend(flags);
+    let out = run(&args, &[("PATH", "/usr/bin:/bin")]);
+    let error = String::from_utf8_lossy(&out.stderr).into_owned();
+    if out.status.success() {
+        run(&["stop", "--state-dir", state.to_str().unwrap()], &[]);
+    }
+    assert!(!out.status.success() && error.contains("--server: ") && error.contains("https://"), "{error}");
+
+    let serving = Serving::start(&d.path().join("s2"), &flags, &[("PATH", "/usr/bin:/bin")]);
+    let socket = serving.socket();
+    rt::block_on(async {
+        let (_, window, _questions) = link(&socket, &key).await.unwrap();
+        let status = call(&window, "auth.status", serde_json::json!({})).await;
+        assert_eq!((&status["mode"], &status["renewal_failed"]), (&serde_json::json!("server"), &serde_json::json!("server_url_insecure")), "{status}");
+    });
+}

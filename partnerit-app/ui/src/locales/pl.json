@@ -80,7 +80,7 @@
     "server_url_invalid": "To nie jest poprawny adres serwera.",
     "server_url_scheme": "Adres serwera musi zaczynać się od https://.",
     "server_url_insecure": "Użyj https. Zwykłe http jest dozwolone tylko dla localhost.",
-    "core_server_url_insecure": "Ten rdzeń PartnerIT nie łączy się z serwerem, bo adres w jego konfiguracji zaczyna się od http://. Praca lokalna trwa dalej. Zmień „server” w konfiguracji rdzenia na adres https:// i uruchom rdzeń ponownie.",
+    "core_server_url_insecure": "Ten rdzeń PartnerIT nie łączy się z serwerem, bo adres w jego konfiguracji zaczyna się od http://. To, co już działa, działa dalej. Nowe terminale, sesje i agenci wymagają ważnego logowania, a zalogować się można tylko przy adresie https://. Zmień „server” w konfiguracji rdzenia i uruchom rdzeń ponownie.",
     "server_url_extra": "Adres serwera nie może zawierać nazwy użytkownika, hasła, zapytania ani fragmentu.",
     "server_url_from_environment": "Adres ustawia zmienna środowiskowa PARTNERIT_SERVER_URL i nie można go tu zmienić.",
     "server_url_locked": "Adres można zmienić tylko po wylogowaniu.",

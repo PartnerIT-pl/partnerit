@@ -35,9 +35,9 @@
 //!   can go on; without one its ticket stays valid until it runs out, and then a login is needed.
 //!
 //! **A server address that starts with http** on another computer (`partnerit_auth::server_address_allowed`) is one a core was
-//! configured with before the rule: the core starts and keeps its data and its work, sends nothing to the server (no
-//! login, no renewal, no relay, no synchronisation), and says why in its log and in `renewal_failed`
-//! (`server_url_insecure`).
+//! configured with before the rule: the core starts, keeps its data and what runs, and starts new work while its ticket is valid. It
+//! sends nothing to the server (no login, no renewal, no relay, no synchronisation), and says why in its log and in
+//! `renewal_failed` (`server_url_insecure`).
 //!
 //! Every change of the login state is the event `auth` with the [`Status`].
 

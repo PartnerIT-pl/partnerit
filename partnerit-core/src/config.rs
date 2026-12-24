@@ -232,13 +232,7 @@ impl Layer {
                     FlagKind::Off => Value::Bool(false),
                     FlagKind::Text => {
                         let text = it.next().ok_or(format!("{a} needs a value"))?;
-                        let value = key.parse(&text).map_err(|e| format!("{a}: {e}"))?;
-                        // A new address must be a good one. One that is configured already (the environment, a file) is
-                        // [`Effective::insecure_server`]'s: that core starts, and does not talk to the server.
-                        if key == Key::Server && !partnerit_auth::server_address_allowed(&text) {
-                            return Err(format!("{a}: {HTTPS_NEEDED}"));
-                        }
-                        value
+                        key.parse(&text).map_err(|e| format!("{a}: {e}"))?
                     }
                 };
                 layer.set(key, value);
@@ -247,6 +241,16 @@ impl Layer {
             rest.push(a);
         }
         Ok((layer, rest))
+    }
+
+    /// Refuses a server address given by a flag that the core would not talk to: a person who types it is told at once.
+    /// Not for `serve`: its command line is stored (a unit, a start script), so an address there is a configured one,
+    /// like those in the environment and the files, and that core starts ([`Effective::insecure_server`]).
+    pub fn refuse_insecure_server(&self) -> Result<(), String> {
+        match self.get(Key::Server) {
+            Some(Value::Text(url)) if !partnerit_auth::server_address_allowed(url) => Err(format!("--server: {HTTPS_NEEDED}")),
+            _ => Ok(()),
+        }
     }
 
     /// The settings of the `PARTNERIT_CORE_*` variables `var` returns.
@@ -265,7 +269,7 @@ impl Layer {
 const HTTPS_NEEDED: &str = "the server address must start with https:// (http:// is allowed only for localhost, 127.0.0.0/8 and ::1)";
 
 /// What a core that is configured with such an address says.
-pub const INSECURE_SERVER: &str = "the server address must start with https:// (http:// is allowed only for localhost, 127.0.0.0/8 and ::1); the core does not talk to the server until `server` in its configuration is changed and the core is started again";
+pub const INSECURE_SERVER: &str = "the server address must start with https:// (http:// is allowed only for localhost, 127.0.0.0/8 and ::1); the core does not talk to the server until the address (`server` in its configuration, PARTNERIT_CORE_SERVER or --server) is changed and the core is started again";
 
 /// The system file's `[front]` section: only parsed here, the front listener reads it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -730,9 +734,10 @@ mod tests {
         assert_eq!(l.get(Key::TlsCert), Some(&Value::Text("/c".into())));
         assert!(Layer::from_flags(vec!["--server".into()]).is_err());
         assert!(Layer::from_flags(vec!["--server".into(), "ftp://x".into()]).is_err());
-        let e = Layer::from_flags(vec!["--server".into(), "http://10.0.5.7:3000".into()]).unwrap_err();
+        let e = flags(&["--server", "http://10.0.5.7:3000"]).refuse_insecure_server().unwrap_err();
         assert!(e.starts_with("--server: ") && e.contains("https://"), "{e}");
-        assert!(Layer::from_flags(vec!["--server".into(), "http://127.0.0.1:3000".into()]).is_ok());
+        assert!(flags(&["--server", "http://127.0.0.1:3000"]).refuse_insecure_server().is_ok());
+        assert!(flags(&["--wss"]).refuse_insecure_server().is_ok());
         assert!(Layer::from_flags(vec!["--data-dir".into(), "relative".into()]).is_err());
         assert!(Layer::from_flags(vec!["--refresh-token".into(), "elsewhere".into()]).is_err());
         // `--no-` alone is not a flag.

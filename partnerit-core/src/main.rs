@@ -479,6 +479,14 @@ fn serve_args(args: Vec<String>) -> Result<ServeArgs, String> {
     })
 }
 
+/// The arguments of a command that starts a core on demand: [`serve_args`], without a server address the core would not
+/// talk to.
+fn on_demand_args(args: Vec<String>) -> Result<ServeArgs, String> {
+    let args = serve_args(args)?;
+    args.flags.refuse_insecure_server()?;
+    Ok(args)
+}
+
 /// The effective configuration of a core started on demand (the files and the flags) or, with `environment`, of a core
 /// started directly.
 fn effective(args: &ServeArgs, environment: bool) -> Result<partnerit_core::config::Effective, String> {
@@ -541,7 +549,7 @@ fn pair_for_main() -> i32 {
     exit_code((|| {
         let (key, rest) = text_flag(args_after(2)?, "--for")?;
         let key = key.as_deref().and_then(partnerit_link::WindowKey::from_text).ok_or("--for needs a window's public key")?;
-        let args = serve_args(rest)?;
+        let args = on_demand_args(rest)?;
         let config = effective(&args, false).map_err(|e| format!("the configuration is not valid: {e}"))?;
         let places = partnerit_core::places::Places::resolve(args.state_dir.clone(), config.data())?;
         let program = std::env::current_exe().map_err(|e| format!("this program's path could not be read: {e}"))?;
@@ -838,7 +846,7 @@ fn serve_main() -> i32 {
 /// `partnerit-core start`: attaches to the running core or starts it detached, prints its pid and socket, and exits.
 fn start_main() -> i32 {
     exit_code((|| {
-        let args = serve_args(args_after(2)?)?;
+        let args = on_demand_args(args_after(2)?)?;
         // The core it starts reads the files alone; a configuration it would refuse is told here, where the person sees it.
         let config = effective(&args, false).map_err(|e| format!("the configuration is not valid: {e}"))?;
         let places = partnerit_core::places::Places::resolve(args.state_dir.clone(), config.data())?;
@@ -872,7 +880,7 @@ fn stdio_main() -> i32 {
             Some(text) => Some(partnerit_link::WindowKey::from_text(&text).ok_or("--pair-for needs a window's public key")?),
             None => None,
         };
-        let args = serve_args(rest)?;
+        let args = on_demand_args(rest)?;
         let config = effective(&args, false).map_err(|e| format!("the configuration is not valid: {e}"))?;
         let places = partnerit_core::places::Places::resolve(args.state_dir.clone(), config.data())?;
         let program = std::env::current_exe().map_err(|e| format!("this program's path could not be read: {e}"))?;

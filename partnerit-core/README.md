@@ -112,8 +112,9 @@ its ticket in the background, lets work start only with a valid ticket, and rela
 server only (`relay.open {target: "server"}`). `--refresh-token` says where the refresh token is kept: `key-store`
 (the workstation's key store; the window's local core) or `window` (memory, with the copy in the window; the default,
 for a jumphost). The address starts with `https://`; `http://` is accepted only for `localhost`, `127.0.0.0/8` and
-`::1`. `--server` and the window refuse another one; a core that has one in its file or environment starts, logs why and
-sends nothing to the server until it is changed. Without `--server` the core works in the standalone mode, with no server and no login.
+`::1`. `start --server` and the window refuse another one; a `serve` that has one in its file, its environment or its own
+`--server` starts, logs why and sends nothing to the server until it is changed. Without a valid ticket it starts no new
+work, and it cannot get a new one until then. Without `--server` the core works in the standalone mode, with no server and no login.
 
 `start` passes the settings' flags to the `serve` it starts; a core that already runs keeps the configuration it
 was started with (`stop` it first to change it).

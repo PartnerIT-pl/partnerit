@@ -624,8 +624,10 @@ Standalone keeps its data (audit log, incidents, knowledge base, registry, Beads
 
 **Server address.** The login screen has a field for it. The address starts with `https://`; `http://` is accepted only for
 this computer (`localhost`, `127.0.0.0/8`, `::1`), in the window as in a core's configuration.
-`PARTNERIT_SERVER_URL` overrides it. A core configured earlier with another `http://` address keeps running with its
-local work, but does not talk to the server; the window and the core's log say so until the address is changed.
+`PARTNERIT_SERVER_URL` overrides it. A core configured earlier with another `http://` address still starts, but
+does not talk to the server: what already runs goes on, while new terminals, sessions and agents are refused once its login
+runs out, and logging in works only after the address is changed. The window and the core's log say so.
+`partnerit-core start --server` refuses such an address.
 
 **Cores.** The window carries no core: it looks for `partnerit-core` next to its executable, at the
 installed places (`/usr/bin`, `/usr/local/bin` on macOS, `%LOCALAPPDATA%\Programs\PartnerIT` and then
