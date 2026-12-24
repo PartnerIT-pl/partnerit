@@ -11,7 +11,8 @@
 //! When the window signs a core in ([`needs_sign_in`]): after it linked a core of the server mode that is not signed in,
 //! after a core that keeps its refresh token in memory refused the window's copy (it restarted after a rotation the
 //! window had not seen), and again whenever another core becomes signed in. A new interactive login is needed only
-//! when no linked core of the same server is signed in.
+//! when no linked core of the same server is signed in, and when the core's login was ended on purpose (`logins.rs`: a
+//! revocation or a logout, which also say which device and which person a delegation may be for).
 //!
 //! Both cores are reached over the window's own links to them (`links.rs`, `app_state.rs`): the window opens no other
 //! link for a delegation, so it never takes a core over from its own link and raises no `ssh` question of its own.
@@ -61,17 +62,26 @@ fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// What the window knows of the cores of a delegation (`logins::Logins`); each answers a refusal's code.
+pub struct Known<'a> {
+    /// Whether the target may be signed in as the device it names.
+    pub device: &'a (dyn Fn(&str) -> Result<(), &'static str> + Send + Sync),
+    /// The person a target without an owner is signed in as, given the owner the source names.
+    pub user: &'a (dyn Fn(&str) -> Result<String, &'static str> + Send + Sync),
+}
+
 /// Signs the core of `target` in by delegation from the signed-in core of `source`, and answers the target's status.
 /// Refused before anything reaches the server: `sso_source_not_signed_in` (the source is not signed in, or works with
-/// another server), `sso_other_owner` (the target belongs to another user) and `sso_device_of_another_core` (the target
-/// names a device for which `taken` holds). A `stale_signature` is signed again
+/// another server), `sso_other_owner` (the target belongs to another user), `sso_device_of_another_core` (the target
+/// names the source's device) and the refusals of `known`. A `stale_signature` is signed again
 /// once; every other refusal is the core's or the server's code (`PROTOCOL.md` section 5.6).
 ///
-/// `taken`: whether a device is that of another signed-in core of the window (job-eqdi). The server issues the code to
-/// whoever holds the target's verifier, for any device of the same user, so a target that names another core's device
-/// would get that device's tokens. A core that is reached through two entries of the list is not refused by this: as
-/// long as the one is signed in, so is the other, and neither needs a delegation.
-pub async fn sign_in(target: &WindowEnd, source: &WindowEnd, key: &WindowKeyPair, taken: impl Fn(&str) -> bool) -> Result<Value, PageError> {
+/// The server issues the code to whoever holds the target's verifier, for any device of the same user, so the device
+/// the target names is checked against what the window knows of its cores (job-eqdi, job-f7e2). A target without an owner
+/// belongs to the person whose code it redeems, so the window names that person, and the target refuses a code for
+/// another one (`owner_mismatch`); a core up to v0.2.11 does not know the name and is not given the code
+/// (`sso_core_too_old`).
+pub async fn sign_in(target: &WindowEnd, source: &WindowEnd, key: &WindowKeyPair, known: &Known<'_>) -> Result<Value, PageError> {
     let source_status = call(source, "auth.status", Value::Null).await?;
     let target_status = call(target, "auth.status", Value::Null).await?;
     if !signed_in(&source_status) || !same_server(&source_status, &target_status) {
@@ -80,12 +90,20 @@ pub async fn sign_in(target: &WindowEnd, source: &WindowEnd, key: &WindowKeyPair
     if text(&target_status, "owner").is_some_and(|o| Some(o) != text(&source_status, "owner")) {
         return Err(PageError::new("sso_other_owner"));
     }
+    let user = match (text(&target_status, "owner"), text(&source_status, "owner")) {
+        (None, Some(owner)) => Some((known.user)(owner).map_err(PageError::new)?),
+        _ => None,
+    };
+    if user.as_deref().is_some_and(|u| Some(u) != text(&source_status, "owner")) {
+        return Err(PageError::new("sso_other_owner"));
+    }
     let caller = text(&source_status, "device_id").unwrap_or_default().to_string();
     let challenge = call(target, "auth.challenge", Value::Null).await?;
     let (Some(device), Some(code_challenge)) = (text(&challenge, "device_id"), text(&challenge, "code_challenge")) else { return Err(PageError::new("parse_error")) };
-    if device == caller || taken(device) {
+    if device == caller {
         return Err(PageError::new("sso_device_of_another_core"));
     }
+    (known.device)(device).map_err(PageError::new)?;
     let mut delegated = None;
     for attempt in 0..2 {
         // Signed just before the core sends it: the core renews its ticket first, and the server takes a signature
@@ -102,7 +120,11 @@ pub async fn sign_in(target: &WindowEnd, source: &WindowEnd, key: &WindowKeyPair
         }
     }
     let code = delegated.as_ref().and_then(|d| d.get("code")).filter(|c| c.is_string()).cloned().ok_or_else(|| PageError::new("parse_error"))?;
-    call(target, "auth.complete_delegated", json!({ "code": code })).await
+    match user {
+        // Every version of the core takes the code alone; the core itself keeps to its owner.
+        None => call(target, "auth.complete_delegated", json!({ "code": code })).await,
+        Some(user) => call(target, "auth.complete_delegated", json!({ "code": code, "user": user })).await.map_err(|e| if e.code == "invalid_arguments" { PageError::new("sso_core_too_old") } else { e }),
+    }
 }
 
 /// The in-process fake of the server's OAuth endpoints, shared with the tests of `partnerit-auth`.
@@ -157,6 +179,9 @@ mod tests {
 
         use super::super::fake;
 
+        /// What a window that knows both cores answers: any device, the source's owner.
+        const KNOWN: Known<'static> = Known { device: &|_| Ok(()), user: &|owner| Ok(owner.to_string()) };
+
         async fn linked(core: &TestCore, hello: &WindowHello<'_>) -> WindowEnd {
             let target = Target::new("jump.test", "operator");
             let paired = pair_wss(&core.dialer(), &target, &core.code(), hello).await.expect("paired");
@@ -179,7 +204,7 @@ mod tests {
             rt::block_on(async {
                 let (a_end, b_end) = (linked(&a, &hello).await, linked(&b, &hello).await);
                 // Nothing to delegate from yet.
-                assert_eq!(sign_in(&b_end, &a_end, &key, |_| false).await.unwrap_err().code, "sso_source_not_signed_in");
+                assert_eq!(sign_in(&b_end, &a_end, &key, &KNOWN).await.unwrap_err().code, "sso_source_not_signed_in");
 
                 // A: the interactive login; the authorization request carries the window's key, as the login view adds it.
                 fake.state.lock().unwrap().device_id = "dev-a".into();
@@ -192,12 +217,29 @@ mod tests {
                 // B, signed in by delegation from A: its own device, the same user, its own refresh family.
                 fake.state.lock().unwrap().device_id = "dev-b".into();
                 // B names a device another signed-in core of the window has: no code is asked for.
-                let e = sign_in(&b_end, &a_end, &key, |d| d == "dev-b").await.unwrap_err();
+                let of_another = Known { device: &|d| if d == "dev-b" { Err("sso_device_of_another_core") } else { Ok(()) }, ..KNOWN };
+                let e = sign_in(&b_end, &a_end, &key, &of_another).await.unwrap_err();
                 assert_eq!(e.code, "sso_device_of_another_core");
+                // Nobody but A says who the person is, or A says it is another person than the window knows.
+                let unknown = Known { user: &|_| Err("sso_user_unconfirmed"), ..KNOWN };
+                assert_eq!(sign_in(&b_end, &a_end, &key, &unknown).await.unwrap_err().code, "sso_user_unconfirmed");
+                let another = Known { user: &|_| Ok("user-9".into()), ..KNOWN };
+                assert_eq!(sign_in(&b_end, &a_end, &key, &another).await.unwrap_err().code, "sso_other_owner");
                 assert!(fake.state.lock().unwrap().delegations.is_empty());
+                // The person the window names reaches B: a code that is another person's leaves B without an owner.
+                fake.state.lock().unwrap().sub = "user-9".into();
+                let e = sign_in(&b_end, &a_end, &key, &KNOWN).await.unwrap_err();
+                assert_eq!(e.code, "owner_mismatch");
+                let b_status = call(&b_end, "auth.status", Value::Null).await.unwrap();
+                assert!(b_status["owner"].is_null() && b_status["device_id"].is_null(), "{b_status}");
+                {
+                    let mut state = fake.state.lock().unwrap();
+                    state.sub = "user-1".into();
+                    state.delegations.clear();
+                }
                 let before = call(&b_end, "auth.status", Value::Null).await.unwrap();
                 assert!(needs_sign_in(&before, false));
-                let after = sign_in(&b_end, &a_end, &key, |_| false).await.expect("signed in by delegation");
+                let after = sign_in(&b_end, &a_end, &key, &KNOWN).await.expect("signed in by delegation");
                 assert!(signed_in(&after), "{after}");
                 let a_status = call(&a_end, "auth.status", Value::Null).await.unwrap();
                 assert_eq!((after["device_id"].as_str(), after["owner"].clone()), (Some("dev-b"), a_status["owner"].clone()));
@@ -209,7 +251,7 @@ mod tests {
                 let other = WindowKeyPair::generate().unwrap();
                 fake.state.lock().unwrap().device_id = "dev-c".into();
                 let c_end = linked(&c, &hello).await;
-                let e = sign_in(&c_end, &a_end, &other, |_| false).await.unwrap_err();
+                let e = sign_in(&c_end, &a_end, &other, &KNOWN).await.unwrap_err();
                 assert!(KEY_REFUSALS.contains(&e.code.as_str()), "{e:?}");
                 assert_eq!(fake.state.lock().unwrap().delegations.len(), 1, "no code was issued");
             });
@@ -264,7 +306,7 @@ mod tests {
 
                 // B, signed in by delegation from A over the two links the window holds.
                 fake.state.lock().unwrap().device_id = "dev-b".into();
-                let after = sign_in(&b_link.link_end().unwrap(), &a_link.link_end().unwrap(), links.shared().key(), |_| false).await.expect("signed in by delegation");
+                let after = sign_in(&b_link.link_end().unwrap(), &a_link.link_end().unwrap(), links.shared().key(), &KNOWN).await.expect("signed in by delegation");
                 assert!(signed_in(&after), "{after}");
                 assert!(a_link.is_linked() && b_link.is_linked(), "no other link took either core over");
 

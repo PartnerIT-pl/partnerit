@@ -50,8 +50,8 @@ pub const LABEL: &str = "login";
 /// How a login in the view ended.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
-    /// The core completed the login (its status).
-    Completed(Value),
+    /// The core completed the login: its status, and the device the login page was opened for.
+    Completed { status: Value, device: String },
     /// The core refused the callback or could not complete the login: the core's error code.
     Failed(String),
     /// The person closed the view or pressed Cancel.
@@ -174,6 +174,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Called once per login with how it ended.
 pub type OnEnd = Arc<dyn Fn(Outcome) + Send + Sync>;
 
+/// Whether the login page may be opened for the device a core names (`logins::Logins::login_allowed`).
+pub type DeviceCheck<'a> = &'a (dyn Fn(&str) -> Result<(), PageError> + Send + Sync);
+
 impl LoginView {
     pub fn new() -> Arc<LoginView> {
         Arc::new(LoginView { open: Mutex::new(None), generation: AtomicU64::new(0) })
@@ -185,8 +188,8 @@ impl LoginView {
     }
 
     /// Begins a login with the core and shows it in a new login view; `on_end` hears how it ended. An open view is
-    /// brought to the front instead.
-    pub async fn begin(self: &Arc<Self>, app: &AppHandle, link: &Arc<CoreLink>, server: &str, on_end: OnEnd) -> Result<(), PageError> {
+    /// brought to the front instead. `device`: refuses the login of a device that is not this core's.
+    pub async fn begin(self: &Arc<Self>, app: &AppHandle, link: &Arc<CoreLink>, server: &str, device: DeviceCheck<'_>, on_end: OnEnd) -> Result<(), PageError> {
         if let Some(open) = lock(&self.open).as_ref() {
             let _ = open.window.set_focus();
             return Ok(());
@@ -195,6 +198,7 @@ impl LoginView {
         let begun = link.call_json("auth.begin", Value::Null).await?;
         let core_url = begun.get("url").and_then(Value::as_str).ok_or_else(|| PageError::new("login_request_invalid"))?;
         let (shown, target) = prepare(core_url, &server, &link.shared().window_key_text())?;
+        device(&target.device)?;
 
         let log: ProxyLog = Arc::new(|d: &ProxyDecision| match d {
             ProxyDecision::Allowed { method, authority } => eprintln!("[PartnerIT] login view proxy: {method} {authority} relayed through the core"),
@@ -287,7 +291,7 @@ impl LoginView {
                 let outcome = link.call_json("auth.complete", json!({ "callback": callback })).await;
                 let Some(me) = me.upgrade() else { return };
                 let outcome = match outcome {
-                    Ok(status) => Outcome::Completed(status),
+                    Ok(status) => Outcome::Completed { status, device: target.device.clone() },
                     Err(e) if e.code == "not_this_login" => continue,
                     Err(e) => Outcome::Failed(e.code),
                 };

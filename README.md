@@ -432,7 +432,8 @@ like the core and its terminals. A launch without working guards is visible in t
   it once it is reconnected there.
 - Single sign-on lets a signed-in core of the user ask the server for a code for another core of the same user. The
   request needs the window's signature, and the window key never leaves the workstation, so a ticket read from a core
-  is not enough and an agent on a core cannot sign in another core. The server records every delegation.
+  is not enough and an agent on a core cannot sign in another core. The window signs only for the device it knows the core
+  by, and it names the person a new core is signed in as. The server records every delegation.
 - Trusted X11 forwarding (`ssh -Y`) lets programs on the jumphost read your keyboard and screen; agent launches never
   get the display. Agent forwarding (`-A`) lets the tools use your keys for as long as the link lasts. Both are off
   unless you switch them on for a core.
@@ -648,7 +649,17 @@ For a core that only keeps the token in memory the window holds a copy there, an
 
 **Single sign-on.** When the window links a core that is not signed in, it asks another linked core of the same server
 and user for a one-time code, signed with the window's key, and hands it to the new core. The server records every
-delegation (`/audit/delegations`).
+delegation (`/audit/delegations`). A core that restarted, or whose ticket ran out, is signed in the same way. The person
+logs in once at the core itself when:
+- its device was revoked on the server; it then waits for that login, whichever core is signed in;
+- you logged out. "Log out" ends the login of every linked core, and no core is signed in again until you log in to one of
+  them; that login signs in the others. When a core could not be reached to be logged out, the login screen says so;
+- it names another device than at its last login, for example because it was installed again;
+- it was never logged in, and only the core that would sign it in could say who you are: the window has no core on this
+  computer that you are logged in to, and no second core of yours.
+
+The window keeps which core has which device in `core-logins.json`, next to `cores.json`, without any token. Two entries
+of the list that lead to the same core count as one device: log in through the entry that had it first, or remove it.
 
 **While you work.** The core renews the ticket in the background, also with no window attached. When the server
 cannot be reached, an expired ticket is retried for ten minutes; after them the window asks you to log in and new work

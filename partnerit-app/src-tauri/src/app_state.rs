@@ -37,6 +37,7 @@ use crate::links::Links;
 use crate::sso;
 use crate::error::ApiError;
 use crate::login_view::{LoginView, Outcome};
+use crate::logins::{DeviceOf, Hold, Logins};
 use crate::token_copy::{Place, TokenCopies};
 use crate::mode::{self, Isolation};
 use crate::settings::{self, Resolved, ResolvedWorkMode, SettingsFile, Source, UrlError, WorkMode};
@@ -198,6 +199,8 @@ pub struct Controller {
     inner: Mutex<Inner>,
     login: Arc<LoginView>,
     copies: Arc<TokenCopies>,
+    /// Which core has which device, and which core waits for the person's login (`logins.rs`).
+    logins: Logins,
     cores: Arc<Cores>,
     /// The last list of cores sent to the page (`cores-changed`).
     cores_emitted: Mutex<Option<String>>,
@@ -246,6 +249,15 @@ fn api(e: PageError) -> ApiErrorOut {
     ApiErrorOut(e)
 }
 
+/// The error of a login of a device another core of the list has (`errors.<code>`): the page names that core.
+fn device_of_another(other: DeviceOf, name: impl Fn(&str) -> Option<String>) -> PageError {
+    if other.0 == cores::LOCAL {
+        return PageError::new("login_device_of_local_core");
+    }
+    let core = name(&other.0).unwrap_or(other.0);
+    PageError { code: "login_device_of_another_core".into(), data: json!({ "core": core }) }
+}
+
 /// The error of the window's own commands: a code of the window or one the core answered.
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
@@ -266,8 +278,9 @@ impl ApiErrorOut {
 }
 
 /// A core's login as a row of the list of cores shows it (`cores.rs`): from its status and the window's single sign-on
-/// of it. `None` outside the server mode or before the core reported a status.
-fn row_login(status: Option<&Value>, delegation: Option<&Delegation>) -> Option<Value> {
+/// of it. `None` outside the server mode or before the core reported a status. A core whose device was revoked waits for
+/// the person's login (`hold`).
+fn row_login(status: Option<&Value>, delegation: Option<&Delegation>, hold: Option<Hold>) -> Option<Value> {
     let status = status.filter(|s| s["mode"] == "server")?;
     if sso::signed_in(status) {
         let account = &status["account"];
@@ -275,7 +288,11 @@ fn row_login(status: Option<&Value>, delegation: Option<&Delegation>) -> Option<
         let through = delegation.filter(|d| d.state == "signed_in").and_then(|d| d.through.clone());
         return Some(json!({ "state": "signed_in", "name": name, "through": through }));
     }
-    let needs = delegation.is_some_and(|d| d.state == "failed");
+    let needs = match hold {
+        Some(Hold::Revoked) => true,
+        Some(Hold::Logout) => false,
+        None => delegation.is_some_and(|d| d.state == "failed"),
+    };
     Some(json!({ "state": if needs { "needs_login" } else { "signed_out" } }))
 }
 
@@ -289,6 +306,7 @@ impl Controller {
             links.shared().set_web_local(&id, on);
         }
         let copies = TokenCopies::new(copies_place(key_store), cores.recorded_devices());
+        let logins = Logins::load(&config_dir, cores.recorded_devices());
         let this = Arc::new(Controller {
             app,
             links: links.clone(),
@@ -303,6 +321,7 @@ impl Controller {
             inner: Mutex::new(Inner { file, server, auth: BTreeMap::new(), last_emitted: None, changing: None, notice: None, login_error: None }),
             login: LoginView::new(),
             copies,
+            logins,
             sso: Mutex::default(),
         });
         let weak = Arc::downgrade(&this);
@@ -321,6 +340,7 @@ impl Controller {
                 if let Some(link) = &link {
                     self.copies.on_status(link, &status);
                 }
+                self.note_login(core, &status);
                 let before = lock(&self.inner).auth.insert(core.to_string(), status.clone());
                 let became_signed_in = sso::signed_in(&status) && !before.as_ref().is_some_and(sso::signed_in);
                 self.consider_sign_in(core, &status);
@@ -347,7 +367,13 @@ impl Controller {
             },
             Change::RefreshTokenAsked { id, payload } => {
                 let Some(link) = link else { return };
-                let provided = self.copies.on_question(&link, &id, &payload);
+                // A copy handed back signs the core in: not one whose login was ended on purpose.
+                let provided = if self.held(core).is_some() {
+                    let _ = link.answer_question_with(&id, "none", None);
+                    false
+                } else {
+                    self.copies.on_question(&link, &id, &payload)
+                };
                 lock(&self.sso).entry(core.to_string()).or_default().copy_answered = Some(link.current_mark());
                 // A copy handed back is judged by the core's next status; without one the core stays as it is.
                 let status = lock(&self.inner).auth.get(core).cloned();
@@ -360,10 +386,39 @@ impl Controller {
         self.emit_if_changed();
     }
 
+    /// The records of the logins (`logins.rs`) for the server the window works with now.
+    fn logins(&self) -> &Logins {
+        if let Ok(server) = self.server_url() {
+            self.logins.use_server(&server);
+        }
+        &self.logins
+    }
+
+    /// Why the window does not sign `core` in by itself, if it does not.
+    fn held(&self, core: &str) -> Option<Hold> {
+        self.logins().hold(core)
+    }
+
+    /// Keeps what a login status of `core` tells: its device, and the end of its login.
+    fn note_login(&self, core: &str, status: &Value) {
+        self.logins().on_status(core, status);
+        if self.held(core).is_some() {
+            if let Some(s) = lock(&self.sso).get_mut(core) {
+                // A single sign-on from before the login ended says nothing now.
+                s.shown = None;
+            }
+        }
+    }
+
+    /// The device each linked and signed-in core names now, by core.
+    fn devices_now(&self) -> BTreeMap<String, String> {
+        devices_in_use(&lock(&self.inner).auth, |core| self.links.get(core).is_some_and(|l| l.is_linked()))
+    }
+
     /// Signs the core `core` in by delegation when its status says it needs it (`sso::needs_sign_in`): once per link
-    /// and reason, never while the login view is open.
+    /// and reason, never while the login view is open, and never when its login was ended on purpose (`logins.rs`).
     fn consider_sign_in(self: &Arc<Self>, core: &str, status: &Value) {
-        if self.mode() != Some(WorkMode::Server) || self.login.is_open() {
+        if self.mode() != Some(WorkMode::Server) || self.login.is_open() || self.held(core).is_some() {
             return;
         }
         let Some(link) = self.links.get(core) else { return };
@@ -384,6 +439,17 @@ impl Controller {
         let (me, core) = (self.clone(), core.to_string());
         tauri::async_runtime::spawn(async move {
             let outcome = me.sign_in_by_delegation(&link, mark).await;
+            if me.held(&core).is_some() {
+                // The person logged out, or the device was revoked, while the core was being signed in: that stands.
+                if outcome.is_ok() {
+                    me.log_out_core(&link).await;
+                }
+                if let Some(s) = lock(&me.sso).get_mut(&core) {
+                    s.shown = None;
+                }
+                me.emit_if_changed();
+                return;
+            }
             if link.current_mark() != mark {
                 return; // another link of the core: its own attempt decides
             }
@@ -435,12 +501,11 @@ impl Controller {
     /// of the core that did; else the last core tried and the reason.
     async fn sign_in_by_delegation(&self, target: &Arc<CoreLink>, mark: LinkMark) -> Result<String, (Option<String>, PageError)> {
         let target_end = target.link_end().map_err(|e| (None, e))?;
-        let auth = lock(&self.inner).auth.clone();
-        let taken = devices_in_use(&auth, target.core_id(), |core| self.links.get(core).is_some_and(|l| l.is_linked()));
+        let now = self.devices_now();
         let mut last = (None, PageError::new("sso_no_signed_in_core"));
         for source in self.delegation_sources(target.core_id()) {
             let id = source.core_id().to_string();
-            if target.current_mark() != mark || self.login.is_open() {
+            if target.current_mark() != mark || self.login.is_open() || self.held(target.core_id()).is_some() {
                 return Err((None, PageError::new("sso_cancelled")));
             }
             lock(&self.sso).entry(target.core_id().to_string()).or_default().shown = Some(Delegation { state: "signing_in", through: Some(id.clone()), code: None });
@@ -454,7 +519,11 @@ impl Controller {
             };
             // The delegating core renews its ticket first; its new refresh token comes as its own `auth` event, and the
             // window copies it from there (`token_copy.rs`).
-            match sso::sign_in(&target_end, &source_end, self.links.shared().key(), |d| taken.iter().any(|t| t == d)).await {
+            let known = sso::Known {
+                device: &|device| self.logins().delegation_allowed(target.core_id(), device, &now),
+                user: &|owner| self.logins().user_for(target.core_id(), &id, owner),
+            };
+            match sso::sign_in(&target_end, &source_end, self.links.shared().key(), &known).await {
                 Ok(_) => return Ok(id),
                 // The window's key is not accepted for delegations: no other core can help.
                 Err(e) if sso::KEY_REFUSALS.contains(&e.code.as_str()) => return Err((Some(id), e)),
@@ -491,7 +560,7 @@ impl Controller {
         for row in &mut view.cores {
             row.link = self.links.get(&row.id).map(|l| l.state());
             let delegation = if server_mode { sso.get(&row.id).and_then(|s| s.shown.clone()) } else { None };
-            row.login = if server_mode { row_login(auth.get(&row.id), delegation.as_ref()) } else { None };
+            row.login = if server_mode { row_login(auth.get(&row.id), delegation.as_ref(), self.logins.hold(&row.id)) } else { None };
             row.delegation = delegation;
         }
         view
@@ -748,6 +817,7 @@ impl Controller {
         };
         self.copies.forget(id, None);
         self.links.end(id);
+        self.logins.forget(id);
         let was_active = self.links.active_id().as_deref() == Some(id);
         let next = self.cores.remove(id).map_err(api)?;
         self.forget_agent_choice(id);
@@ -826,6 +896,8 @@ impl Controller {
 
     pub fn snapshot(&self) -> AppState {
         let active = self.links.active_id();
+        // A core whose device was revoked says why only until it restarts; the window keeps the reason.
+        let revoked = active.as_deref().and_then(|a| self.logins.hold(a)).filter(|h| *h == Hold::Revoked).map(|_| "revoked");
         let core = self.links.active().map(|l| l.state()).unwrap_or(LinkState::None);
         let mode = self.mode();
         let pinned = self.core_pins();
@@ -861,7 +933,7 @@ impl Controller {
             dev_no_login: self.dev_no_login,
             work_mode: self.work_mode_state(pinned.as_ref()),
             account,
-            notice: if screen == Screen::Login { inner.notice.or_else(|| Self::ended_notice(&auth)) } else { None },
+            notice: if screen == Screen::Login { inner.notice.or_else(|| Self::ended_notice(&auth)).or(revoked) } else { None },
             status: if on_workspace && server_mode { Self::renewal_status(&auth) } else { None },
             work_paused: on_workspace && server_mode && refusal,
             login_waiting: server_mode && self.login.is_open(),
@@ -947,21 +1019,31 @@ impl Controller {
             inner.notice = None;
             inner.login_error = None;
         }
+        let link = self.links.route(None).map_err(api)?;
         let me = Arc::downgrade(self);
+        let core = link.core_id().to_string();
         let on_end = Arc::new(move |outcome: Outcome| {
             let Some(me) = me.upgrade() else { return };
-            lock(&me.inner).login_error = match outcome {
-                Outcome::Completed(_) => None,
+            let login_error = match outcome {
+                Outcome::Completed { status, device } => {
+                    me.logins().logged_in(&core, &device, &status);
+                    // One login signs every core of the window in, also those that waited for it.
+                    me.reconsider_others(&core);
+                    None
+                }
                 Outcome::Cancelled => Some("cancelled"),
                 Outcome::Failed(code) => {
                     eprintln!("[PartnerIT] the core did not complete the login: {code}");
                     Some(login_error_code(&code))
                 }
             };
+            lock(&me.inner).login_error = login_error;
             me.emit_if_changed();
         });
-        let link = self.links.route(None).map_err(api)?;
-        let begun = self.login.begin(&self.app, &link, &server, on_end).await;
+        let now = self.devices_now();
+        let core = link.core_id();
+        let allowed = |device: &str| self.logins().login_allowed(core, device, &now).map_err(|other| device_of_another(other, |id| self.core_name(id)));
+        let begun = self.login.begin(&self.app, &link, &server, &allowed, on_end).await;
         self.emit_if_changed();
         // The window's own address passed its check; this is the address in the core's configuration.
         begun.map_err(|e| if e.code == CORE_SERVER_INSECURE { ApiError::new("core_server_url_insecure").into() } else { api(e) })
@@ -1074,17 +1156,37 @@ impl Controller {
         self.app.restart()
     }
 
+    /// Logs the core of `link` out (`auth.logout`) and deletes the window's copy of its refresh token.
+    async fn log_out_core(&self, link: &CoreLink) -> bool {
+        let core = link.core_id().to_string();
+        let device = lock(&self.inner).auth.get(&core).and_then(|s| s["device_id"].as_str()).map(str::to_string);
+        match link.call_json("auth.logout", Value::Null).await {
+            Ok(_) => {
+                self.copies.forget(&core, device.as_deref());
+                true
+            }
+            Err(e) => {
+                eprintln!("[PartnerIT] the core {core} was not logged out: {}", e.code);
+                false
+            }
+        }
+    }
+
     /// Logs every linked core of the server mode out (`auth.logout`: the server revokes its refresh token and the core
-    /// ends everything it runs) and deletes the window's copies of those tokens. The active core's refusal is the
-    /// command's; another core's is logged.
+    /// ends everything it runs) and deletes the window's copies of those tokens. From the first of them on the window
+    /// signs no core in by itself, until the person logs in again (`logins.rs`). The active core's refusal is the
+    /// command's; when another core could not be logged out, the login screen says so (`logout_incomplete`).
     async fn logout(&self) -> Result<(), ApiErrorOut> {
         if self.mode() != Some(WorkMode::Server) {
             return Err(ApiError::new("login_unavailable").into());
         }
         self.login.cancel();
         let active = self.links.route(None).map_err(api)?;
+        self.logins().logged_out();
+        lock(&self.sso).values_mut().for_each(|s| s.shown = None);
         let auth = lock(&self.inner).auth.clone();
         let mut refused = None;
+        let mut incomplete = false;
         for link in self.links.all() {
             let core = link.core_id().to_string();
             let is_active = core == active.core_id();
@@ -1092,13 +1194,16 @@ impl Controller {
             if !is_active && !status.is_some_and(|s| s["mode"] == "server") {
                 continue;
             }
+            if !is_active {
+                incomplete |= !self.log_out_core(&link).await;
+                continue;
+            }
             let device = status.and_then(|s| s.get("device_id")).and_then(Value::as_str).map(str::to_string);
             match link.call_json("auth.logout", Value::Null).await {
                 Ok(_) => {
                     self.copies.forget(&core, device.as_deref());
                 }
-                Err(e) if is_active => refused = Some(e),
-                Err(e) => eprintln!("[PartnerIT] the core {core} was not logged out: {}", e.code),
+                Err(e) => refused = Some(e),
             }
         }
         if let Some(e) = refused {
@@ -1106,7 +1211,7 @@ impl Controller {
         }
         {
             let mut inner = lock(&self.inner);
-            inner.notice = Some("logout");
+            inner.notice = Some(if incomplete { "logout_incomplete" } else { "logout" });
             inner.login_error = None;
         }
         self.emit_if_changed();
@@ -1177,12 +1282,12 @@ pub async fn server_url_set(controller: State<'_, Arc<Controller>>, url: String)
     controller.inner().clone().set_server_url(&url).await
 }
 
-/// The devices of the signed-in cores other than `target`, by their last login status. Only of cores
-/// that are linked: nothing renews the status of another one, and it can be an earlier list entry of `target` itself.
-fn devices_in_use(auth: &BTreeMap<String, Value>, target: &str, linked: impl Fn(&str) -> bool) -> Vec<String> {
+/// The devices of the signed-in cores by their last login status, by core. Only of cores that are linked: nothing renews
+/// the status of another one (`logins.rs` keeps the device of every core of the list).
+fn devices_in_use(auth: &BTreeMap<String, Value>, linked: impl Fn(&str) -> bool) -> BTreeMap<String, String> {
     auth.iter()
-        .filter(|(core, status)| core.as_str() != target && sso::signed_in(status) && linked(core))
-        .filter_map(|(_, status)| status["device_id"].as_str().map(str::to_string))
+        .filter(|(core, status)| sso::signed_in(status) && linked(core))
+        .filter_map(|(core, status)| status["device_id"].as_str().map(|d| (core.clone(), d.to_string())))
         .collect()
 }
 
@@ -1195,7 +1300,25 @@ mod tests {
         let status = |device: &str| json!({ "mode": "server", "state": "valid", "owner": "u-1", "device_id": device });
         let auth: BTreeMap<String, Value> = [("a", "dev-a"), ("b", "dev-b"), ("old", "dev-old")].map(|(c, d)| (c.to_string(), status(d))).into();
         assert!(auth.values().all(sso::signed_in), "the statuses of this test");
-        assert_eq!(devices_in_use(&auth, "a", |core| core != "old"), ["dev-b"]);
+        assert_eq!(devices_in_use(&auth, |core| core != "old"), BTreeMap::from([("a", "dev-a"), ("b", "dev-b")].map(|(c, d)| (c.to_string(), d.to_string()))));
+    }
+
+    #[test]
+    fn a_core_whose_device_was_revoked_shows_that_it_needs_a_login() {
+        let out = json!({ "mode": "server", "state": "login_required" });
+        let shown = |hold| row_login(Some(&out), None, hold).unwrap()["state"].as_str().unwrap().to_string();
+        assert_eq!((shown(Some(Hold::Revoked)).as_str(), shown(Some(Hold::Logout)).as_str(), shown(None).as_str()), ("needs_login", "signed_out", "signed_out"));
+        let failed = Delegation { state: "failed", through: None, code: None };
+        assert_eq!(row_login(Some(&out), Some(&failed), Some(Hold::Logout)).unwrap()["state"], "signed_out", "the person logged out: nothing failed");
+        assert_eq!(row_login(Some(&out), Some(&failed), None).unwrap()["state"], "needs_login");
+    }
+
+    #[test]
+    fn a_login_of_another_core_s_device_names_that_core() {
+        let name = |id: &str| (id == "ssh:x").then(|| "Files".to_string());
+        assert_eq!(device_of_another(DeviceOf(cores::LOCAL.into()), name).code, "login_device_of_local_core");
+        let e = device_of_another(DeviceOf("ssh:x".into()), name);
+        assert_eq!((e.code.as_str(), &e.data["core"]), ("login_device_of_another_core", &json!("Files")));
     }
 
     #[test]

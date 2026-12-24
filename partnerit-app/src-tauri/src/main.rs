@@ -21,6 +21,7 @@ mod files;
 mod forward;
 mod links;
 mod login_view;
+mod logins;
 mod mode;
 mod page;
 mod rdp_link;
