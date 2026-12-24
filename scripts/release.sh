@@ -42,6 +42,10 @@
 #               when the workflow cannot (the files built here are signed here and uploaded with the release).
 #   --dry-run   print the plan and the commands, run nothing
 #
+# Before anything is built, committed, tagged or pushed, a release with the window or the core is checked for test programs
+# and test features (partnerit-app/scripts/check-release-has-no-test-driver.sh, both programs whatever --only says; it needs
+# cargo). A failure ends the script.
+#
 # Package repositories (job-g6d, job-075): the workflow signs the rpm files it builds with the project key (repository secrets
 # PARTNERIT_GPG_PRIVATE_KEY and PARTNERIT_GPG_PASSPHRASE; scripts/repos.sh); with --publish --local this script signs the ones it
 # built here the same way (the key in its environment) before they are uploaded. Once the release is complete the workflow
@@ -104,6 +108,11 @@ semver_re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+(\.[
 # version, including a pre-release part). Exported here, it reaches every build below (build-core.sh, the helpers,
 # the window through the Tauri CLI) without rewriting a tracked file. No leading "v".
 export PARTNERIT_VERSION="${version#v}"
+
+# The signing key (needed here for --publish --local only) stays out of the environment of the builds, which run the code
+# of the dependencies; with_key gives it to the one command that signs.
+export -n PARTNERIT_GPG_PRIVATE_KEY PARTNERIT_GPG_PASSPHRASE
+with_key() { PARTNERIT_GPG_PRIVATE_KEY="${PARTNERIT_GPG_PRIVATE_KEY:-}" PARTNERIT_GPG_PASSPHRASE="${PARTNERIT_GPG_PASSPHRASE:-}" "$@"; }
 
 # Checks a comma separated list against the allowed words and prints it without duplicates.
 normalise_list() { # <what> <allowed words> <list>
@@ -240,6 +249,15 @@ for o in ${oses//,/ }; do
 done
 echo
 
+# ---------------------------------------------------------------- no test functions in a release
+# Once for the whole release, before its first step: a release of the core alone is checked too, and nothing is committed,
+# tagged or built when it fails.
+if has "$only" app || has "$only" core; then
+  echo "== no test program and no test feature in the released programs"
+  step "$PA/scripts/check-release-has-no-test-driver.sh" || die "the released programs would contain test functions, or the check could not run (see above): nothing was built or published"
+  echo
+fi
+
 # ---------------------------------------------------------------- checks before publishing
 publish_commit=""
 if [ "$publish" = 1 ]; then
@@ -344,7 +362,6 @@ build_app() { # <os>
   else
     TAURI=(${PARTNERIT_TAURI_CLI:-cargo tauri})
   fi
-  step "$PA/scripts/check-release-has-no-test-driver.sh" || return 1
   # npm ci when the dependencies are not installed or the lockfile changed since npm last wrote node_modules (npm records
   # the installed tree in node_modules/.package-lock.json, which is newer than package-lock.json after an install).
   if [ ! -f "$PA/ui/node_modules/.package-lock.json" ] || [ "$PA/ui/package-lock.json" -nt "$PA/ui/node_modules/.package-lock.json" ]; then
@@ -626,7 +643,10 @@ watch_remote() {
     case "$name" in
       build\ *) what="window+core ${name#build }" ;;
       image\ *) what="server image (${name#image })" ;;
+      publish\ *) what="signed files (${name#publish })" ;;
       sign\ *) what="checksum signatures (${name#sign })" ;;
+      arch-aarch64) what="arch packages aarch64" ;;
+      repositories*) what="repositories" ;;
       *) continue ;;
     esac
     case "$conclusion" in
@@ -634,7 +654,7 @@ watch_remote() {
       skipped) ;;
       *) record "$what (workflow)" FAILED "$conclusion; see gh run view $RUN_ID --log-failed" ;;
     esac
-  done < <(gh run view "$RUN_ID" --repo "$REPO" --json jobs --jq '.jobs[] | select(.name | startswith("build ") or startswith("image ") or startswith("sign ")) | [.name, .conclusion] | @tsv')
+  done < <(gh run view "$RUN_ID" --repo "$REPO" --json jobs --jq '.jobs[] | select(.name | test("^(build |image |publish |sign |arch-aarch64|repositories)")) | [.name, .conclusion] | @tsv')
   if [ "$publish" = 0 ]; then
     gh run download "$RUN_ID" --repo "$REPO" --dir "$OUT" >/dev/null 2>&1 && echo "  workflow artifacts downloaded to ${OUT#"$ROOT"/}/"
   fi
@@ -750,9 +770,9 @@ builds_linux_packages_here() {
 sign_local_rpms() {
   builds_linux_packages_here || return 0
   have_signing_key || { echo "  PARTNERIT_GPG_PRIVATE_KEY is not set: the rpm files are published unsigned" >&2; return 0; }
-  step "$ROOT/scripts/repos.sh" sign-rpms "$OUT"
+  step with_key "$ROOT/scripts/repos.sh" sign-rpms "$OUT"
   # The Arch packages get a detached .sig each; the signature does not change the package file.
-  if [ "$dry" = 1 ] || compgen -G "$OUT/*.pkg.tar.zst" >/dev/null; then step "$ROOT/scripts/arch.sh" sign "$OUT"; fi
+  if [ "$dry" = 1 ] || compgen -G "$OUT/*.pkg.tar.zst" >/dev/null; then step with_key "$ROOT/scripts/arch.sh" sign "$OUT"; fi
 }
 
 # SHA256SUMS of the files built here gets its detached signature SHA256SUMS.asc with the project key (job-s3lf), after it is
@@ -769,7 +789,7 @@ sign_checksums() {
     echo "  PARTNERIT_GPG_PRIVATE_KEY is not set: SHA256SUMS is published unsigned" >&2
     return 0
   fi
-  if step "$ROOT/scripts/sign-sums.sh" "$OUT/SHA256SUMS"; then record "checksum signature" OK "SHA256SUMS.asc"; else record "checksum signature" FAILED "scripts/sign-sums.sh failed; see the output above"; fi
+  if step with_key "$ROOT/scripts/sign-sums.sh" "$OUT/SHA256SUMS"; then record "checksum signature" OK "SHA256SUMS.asc"; else record "checksum signature" FAILED "scripts/sign-sums.sh failed; see the output above"; fi
 }
 
 # Adds the version to the DNF and APT repositories: the workflow repos.yml downloads the release's rpm and deb files, signs
