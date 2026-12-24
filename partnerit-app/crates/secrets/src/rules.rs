@@ -333,10 +333,10 @@ macro_rules! grep_prefix {
     };
 }
 
-/// What stands in front of a line of a key in the output of `git diff`, `grep`, `cat -n`, or in an indented block.
+/// What stands in front of a line of a key in the output of `git diff`, `grep`, `cat -n` or a reading tool (`1. text`, `1→text`), or in an indented block.
 macro_rules! key_line_prefix {
     () => {
-        concat!(grep_prefix!(), r"(?:[ \t]*[0-9]+\t)?[+-]?[ \t]*")
+        concat!(grep_prefix!(), r"(?:[ \t]*[0-9]+(?:\t|→|\. ))?[+-]?[ \t]*")
     };
 }
 

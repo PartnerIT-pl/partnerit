@@ -508,7 +508,7 @@ fn behind_a_marker() {
 #[test]
 fn keys_with_something_in_front_of_each_line() {
     let body = "MIIEvFakeFakeFakeFakeFakeFake0000";
-    for prefix in ["-", "+", "    ", "deploy/key.pem-", "40-", "    12\t"] {
+    for prefix in ["-", "+", "    ", "deploy/key.pem-", "40-", "    12\t", "12. ", "  12→"] {
         for (end, tail) in [(format!("\n{prefix}{{{{PEM-END:PRIVATE KEY}}}}"), "FakeTail"), (String::new(), "FakeTailFa==")] {
             let text = common::expand(&format!("{prefix}{{{{PEM-BEGIN:PRIVATE KEY}}}}\n{prefix}{body}\n{prefix}{tail}{end}\nafter the key\n"));
             let r = partnerit_secrets::redact(&text);
@@ -585,6 +585,8 @@ fn kubernetes_objects_as_other_programs_print_them() {
         "+apiVersion: v1\n+kind: Secret\n+data:\n+  cert: VALUE\n",
         "@@ -1,4 +1,4 @@\n apiVersion: v1\n kind: Secret\n data:\n-  cert: VALUE\n+  cert: VALUE\n",
         "     1\tapiVersion: v1\n     2\tkind: Secret\n     3\tdata:\n     4\t  cert: VALUE\n",
+        "1. apiVersion: v1\n2. kind: Secret\n3.\n4. data:\n5.   cert: VALUE\n",
+        "  1→kind: Secret\n  2→data:\n  3→  cert: VALUE\n",
         "db.yaml:1:kind: Secret\ndb.yaml-2-data:\ndb.yaml-3-  cert: VALUE\n",
         "{\"apiVersion\": \"v1\", \"kind\": \"Secret\",\n \"data\": {\"cert\": \"VALUE\"}}\n",
         "{apiVersion: v1,\n  kind: Secret, metadata: {name: db},\n  data: {cert: VALUE,\n    more: VALUE}}\n",

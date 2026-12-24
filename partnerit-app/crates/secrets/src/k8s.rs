@@ -169,10 +169,10 @@ fn diff_sign(line: &[u8]) -> usize {
     usize::from(matches!(line.first(), Some(b'+' | b'-' | b' ')))
 }
 
-/// The number of `cat -n`, or the file and the number of `grep -n`.
+/// The number of `cat -n` or of a reading tool of an agent program (`1. text`, `1→text`), or the file and the number of `grep -n`.
 fn line_number(line: &[u8]) -> usize {
     static RE: std::sync::OnceLock<regex::bytes::Regex> = std::sync::OnceLock::new();
-    let re = RE.get_or_init(|| regex::bytes::Regex::new(r"^(?:[ \t]*[0-9]+\t|(?:[^\s:]*[:-])?[0-9]+[:-])").expect("line number"));
+    let re = RE.get_or_init(|| regex::bytes::Regex::new(r"^(?:[ \t]*[0-9]+(?:\t|→|\.(?: |$))|(?:[^\s:]*[:-])?[0-9]+[:-])").expect("line number"));
     re.find(line).map_or(0, |m| m.end())
 }
 
