@@ -228,7 +228,7 @@ fn assess_powershell_for(text: &str, force: bool, reader: Reader) -> Assessment<
         unread |= more;
         // Deliberate difference: a part that is not read is held, as on a POSIX line.
         if unread {
-            risks.push(PsRisk::Unread);
+            risks.push(PsRisk::unread());
         }
         risks
     };

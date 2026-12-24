@@ -5,7 +5,7 @@
 
 use partnerit_patterns::powershell::{destructive_pattern_any, is_cmdlet, DestructiveKind};
 use partnerit_patterns::ps_lex::{braced_variable_at, comment_at, continuation_at, doubtful, groups, is_dash, is_space, literal_at, other_reading, outer_commands, plain_dashes, without_blocks, without_groups, words_before_command};
-use partnerit_patterns::RuleId;
+use partnerit_patterns::{RuleId, PS_UNREAD_RULE};
 
 use crate::cloud::CloudRisk;
 use crate::shell::is_js_line_terminator;
@@ -354,11 +354,14 @@ pub enum PsRisk {
     /// A dangerous command of a cluster or cloud client ([`crate::cloud`]). Not in the original and never produced by
     /// [`ps_classify`]: [`crate::guard::assess_powershell`] adds it.
     Cloud(CloudRisk),
-    /// A part of the text cannot be read. Like `Cloud`, never produced by [`ps_classify`].
-    Unread,
 }
 
 impl PsRisk {
+    /// A part of the text cannot be read, so what it does is not known. Like `Cloud`, never produced by [`ps_classify`].
+    pub(crate) fn unread() -> PsRisk {
+        PsRisk::Destructive { kind: DestructiveKind::Other, rule: PS_UNREAD_RULE, label: crate::posix::PosixRisk::Unread.label(), stage: Vec::new(), left: None }
+    }
+
     /// The original's `kind`: `ps-remove` or `ps-<kind>`.
     pub fn kind(&self) -> String {
         self.kind_name().into()
@@ -376,7 +379,6 @@ impl PsRisk {
                 DestructiveKind::Other => "ps-other",
             },
             PsRisk::Cloud(risk) => risk.effect.kind(),
-            PsRisk::Unread => "unread",
         }
     }
 
@@ -397,14 +399,13 @@ impl PsRisk {
             PsRisk::Remove { command, flagged, .. } => format!("{command}{}", if *flagged { " -Recurse/-Force" } else { "" }),
             PsRisk::Destructive { label, .. } => label.clone(),
             PsRisk::Cloud(risk) => risk.label(),
-            PsRisk::Unread => crate::posix::PosixRisk::Unread.label(),
         }
     }
 
     pub fn stage(&self) -> &[PsToken] {
         match self {
             PsRisk::Remove { stage, .. } | PsRisk::Destructive { stage, .. } => stage,
-            PsRisk::Cloud(_) | PsRisk::Unread => &[],
+            PsRisk::Cloud(_) => &[],
         }
     }
 
@@ -412,7 +413,7 @@ impl PsRisk {
     pub fn left(&self) -> Option<&[PsToken]> {
         match self {
             PsRisk::Remove { left, .. } | PsRisk::Destructive { left, .. } => left.as_deref(),
-            PsRisk::Cloud(_) | PsRisk::Unread => None,
+            PsRisk::Cloud(_) => None,
         }
     }
 }
