@@ -17,6 +17,7 @@ const MANAGERS: [&str; 21] = [
     "pacman", "yay", "paru", "pamac", "pikaur", "aura", "trizen", "dnf", "dnf-3", "dnf4", "dnf5", "yum", "microdnf", "dnf-automatic", "rpm", "rpm-ostree", "zypper", "apt", "apt-get", "dpkg", "nala",
 ];
 /// The files whose locks say that a transaction runs, whoever runs it (packagekitd and its like stay afterwards).
+#[cfg_attr(not(unix), allow(dead_code))]
 const LOCKED: [&str; 5] = ["/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock", "/var/lib/rpm/.rpm.lock", "/usr/lib/sysimage/rpm/.rpm.lock", "/usr/share/rpm/.rpm.lock"];
 /// pacman's lock is a file that exists; one left by a killed pacman stays, so only its process counts ([`MANAGERS`]).
 const PROC: &str = "/proc";
@@ -35,6 +36,7 @@ fn manager_runs(proc: &Path) -> bool {
 
 /// The inodes locked for writing now (a query of the rpm database locks it for reading), from the text of `/proc/locks` (`1: POSIX  ADVISORY  WRITE 812 fe:01:131104 0 EOF`). A line
 /// with `->` is a process that waits for the lock above it.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn locked_inodes(locks: &str) -> Vec<u64> {
     let inode = |l: &str| {
         let f: Vec<&str> = l.split_whitespace().collect();

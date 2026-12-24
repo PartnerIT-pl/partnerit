@@ -436,6 +436,7 @@ mod tests {
 
     /// The programs that get a password come from the fixed paths and are checked, whatever `PATH` says: here with folders
     /// of the test's own account, which it can change, and with this system's own programs, which it cannot.
+    #[cfg(unix)]
     #[test]
     fn a_program_that_gets_a_password_is_the_system_s_or_none() {
         use std::os::unix::fs::PermissionsExt as _;

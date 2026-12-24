@@ -202,7 +202,7 @@ impl DriveBackend {
         Ok(DriveBackend { drive, shared })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     fn with_inner(root: PathBuf, read_only: bool, inner: Box<dyn RdpdrBackend>) -> DriveBackend {
         DriveBackend {
             drive: Some(Drive { name: DEFAULT_DRIVE_NAME.into(), root, read_only, room: Room::default(), inner }),
