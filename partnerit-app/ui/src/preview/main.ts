@@ -642,8 +642,9 @@ const workspacesMock = workspacesPreview(q, standalone)
 const issuesMock = issuesPreview(q)
 const updatesMock = updatesPreview(q, () => shownCore())
 agents = workspacesMock.markAgents(agents)
-/** hostq=name_differs|ambiguous|key_changed  whether the machine of ssh-1 is a known host; hostqerr=<code> refuses the answer */
-let hostQuestions = F.hostQuestions.filter((x) => x.kind === q.get('hostq'))
+/** hostq=name_differs|ambiguous|key_changed|both_key|both_certificate|first_key  whether the machine of ssh-1 is a known host; hostqerr=<code> refuses the answer */
+const ofKind = F.hostQuestionsByKind[q.get('hostq') ?? '']
+let hostQuestions = ofKind ? [ofKind] : F.hostQuestions.filter((x) => x.kind === q.get('hostq'))
 if (q.get('clones')) sessions = [...F.clones, ...sessions]
 sessions = workspacesMock.markSessions(sessions)
 if (q.get('outside') === '1') webPrompts = webPrompts.map((x) => ({ ...x, outside: outsideView }))

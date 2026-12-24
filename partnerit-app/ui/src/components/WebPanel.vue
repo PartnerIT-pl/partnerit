@@ -626,8 +626,8 @@ async function giveBack(): Promise<void> {
           :data-control="control"
           data-testid="desktop-canvas"
         ></canvas>
-        <!-- The window's own list of the page's drop-down. -->
-        <div v-if="select" class="web-select" :style="listStyle">
+        <!-- The window's own list of the page's drop-down. A press on its edge or on the note leaves the keyboard in the list. -->
+        <div v-if="select" class="web-select" :style="listStyle" @mousedown.self.prevent>
           <div
             ref="list"
             class="web-select-list"
@@ -658,7 +658,7 @@ async function giveBack(): Promise<void> {
             </div>
           </div>
           <!-- The core cuts a very long list: under what can be chosen, always in view. -->
-          <p v-if="select.more" :id="`web-select-more-${tab.key}`" class="web-select-more" data-testid="web-select-more"><Icon name="info" /><span>{{ t('web.select.more', { n: select.more }) }}</span></p>
+          <p v-if="select.more" :id="`web-select-more-${tab.key}`" class="web-select-more" data-testid="web-select-more" @mousedown.prevent><Icon name="info" /><span>{{ t('web.select.more', { n: select.more }) }}</span></p>
         </div>
       </div>
       <LinkState v-if="!ended" variant="mark" :core="desktop.core" />

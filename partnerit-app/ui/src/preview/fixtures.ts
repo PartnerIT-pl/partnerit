@@ -1496,6 +1496,18 @@ export const hostQuestions = [
     candidates: [knownWeb, { host_id: 'demo-host-clone', short_id: 'demo-hos', name: 'Shop web, second', machine_name: 'web01.example.test', addresses: ['192.0.2.11'], systems: [], fingerprints: knownWeb.fingerprints }],
   },
 ]
+/** `hostq=both_key|both_certificate|first_key`: the changed key of a host with an SSH key and an RDP certificate, its changed
+ *  certificate, and the first key of a host known only by its certificate. */
+const fakeCertificate = (end: string) => ({ kind: 'rdp-certificate', algorithm: 'x509', value: `SHA256:${end}` })
+const KNOWN_CERTIFICATE = fakeCertificate('fakeknownCERTfakeknownCERTfakeknownCERTfake')
+const changed = (protocol: string, shown: ReturnType<typeof fakeKey>, known: ReturnType<typeof fakeKey>[]) => ({
+  protocol, session: 'ssh-1', target: 'demo-admin@192.0.2.10:22', kind: 'key_changed', reported: { machine_name: 'web01.example.test', address: '192.0.2.10', fingerprints: [shown] }, candidates: [{ ...knownWeb, fingerprints: known }],
+})
+export const hostQuestionsByKind: Record<string, ReturnType<typeof changed>> = {
+  both_key: changed('ssh', NEW_KEY, [...knownWeb.fingerprints, KNOWN_CERTIFICATE]),
+  both_certificate: changed('ssh', fakeCertificate('fakenewCERTfakenewCERTfakenewCERTfakenewCER'), [...knownWeb.fingerprints, KNOWN_CERTIFICATE]),
+  first_key: changed('ssh', NEW_KEY, [KNOWN_CERTIFICATE]),
+}
 
 // unseen=1: texts of agents and machines with characters that are not seen or turn the direction of the text, and long
 // ones: everything that stands beside a decision shows them as codes and keeps the window's own words in view.

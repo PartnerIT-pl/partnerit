@@ -5260,9 +5260,17 @@
     "why": {
       "name_differs": "Maszyna ma klucz znanego hosta, ale podaje inną nazwę. To może być klon tego hosta albo ten sam host pod nową nazwą.",
       "ambiguous": "Kilka znanych hostów ma klucz tej maszyny, a jej nazwa i adres nie mówią, który to z nich.",
-      "key_changed": "Maszyna ma adres i nazwę znanego hosta, ale inny klucz. Być może hosta zainstalowano od nowa."
+      "key_changed": "Maszyna ma adres i nazwę znanego hosta, ale inny klucz. Być może hosta zainstalowano od nowa.",
+      "certificate_changed": "Maszyna ma adres i nazwę znanego hosta, ale inny certyfikat. Być może certyfikat odnowiono albo hosta zainstalowano od nowa.",
+      "key_first": "Maszyna ma adres i nazwę znanego hosta. Nie zapisano jeszcze żadnego klucza SSH tego hosta, więc nie ma z czym porównać tego klucza.",
+      "certificate_first": "Maszyna ma adres i nazwę znanego hosta. Nie zapisano jeszcze żadnego certyfikatu RDP tego hosta, więc nie ma z czym porównać tego certyfikatu."
     },
-    "other": "Zmieniony klucz może też znaczyć, że pod tym adresem odpowiada inna maszyna. Jeśli nikt nie instalował hosta od nowa, najpierw to sprawdź.",
+    "other": {
+      "key_changed": "Zmieniony klucz może też znaczyć, że pod tym adresem odpowiada inna maszyna. Jeśli nikt nie instalował hosta od nowa, najpierw to sprawdź.",
+      "certificate_changed": "Zmieniony certyfikat może też znaczyć, że pod tym adresem odpowiada inna maszyna. Jeśli nikt go nie odnawiał ani nie instalował hosta od nowa, najpierw to sprawdź.",
+      "key_first": "Pod tym adresem może też odpowiadać inna maszyna o tej samej nazwie. Jeśli nie masz pewności, najpierw to sprawdź.",
+      "certificate_first": "Pod tym adresem może też odpowiadać inna maszyna o tej samej nazwie. Jeśli nie masz pewności, najpierw to sprawdź."
+    },
     "now": "Ta sesja",
     "known": "Znany host",
     "name": "Nazwa",
@@ -5271,6 +5279,7 @@
     "keyKnown": "Znany klucz",
     "certificateNew": "Nowy certyfikat",
     "certificateKnown": "Znany certyfikat",
+    "noneKnown": "brak w zapisie",
     "systems": "Systemy",
     "noName": "nie podaje nazwy",
     "noSystem": "bez systemu",
@@ -5285,6 +5294,9 @@
     "means": {
       "name_differs": "Znany host przejmie nową nazwę.",
       "key_changed": "Znany host przejmie nowy klucz.",
+      "certificate_changed": "Znany host przejmie nowy certyfikat.",
+      "key_first": "Znany host przejmie ten klucz.",
+      "certificate_first": "Znany host przejmie ten certyfikat.",
       "ambiguous": "Przejmie ten adres, a pozostałe go stracą.",
       "another": "Powstanie dla niej osobny, nowy host."
     },

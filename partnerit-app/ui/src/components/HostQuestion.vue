@@ -28,18 +28,26 @@ const nameOf = (c: HostCandidate) => c.name ?? c.machine_name ?? c.addresses[0] 
 const namesOf = (c: HostCandidate) => (c.machine_name && c.name && c.name !== c.machine_name ? t('hostQuestion.named', { name: c.name, machine: c.machine_name }) : nameOf(c))
 const list = (items: string[]) => items.join(', ')
 /** A changed key: the machine has the name and the address of the host, so each is said once; the keys are what differs. The new
- *  ones are those "the same machine" adds to the host. */
+ *  ones are those "the same machine" adds to the host. A host may be known by an SSH key and by an RDP certificate: only the
+ *  kind the session showed is compared, and the record may have none of it yet (`first`). */
 const keys = computed(() => {
   if (props.q.kind !== 'key_changed') return null
   const shown = props.q.reported.fingerprints ?? []
-  const had = known.value?.fingerprints ?? []
-  const all = [...shown, ...had]
-  const what = all.length && all.every((f) => f.kind === 'rdp-certificate') ? 'certificate' : 'key'
-  return [
-    { id: 'new', label: `${what}New`, list: shown },
-    { id: 'known', label: `${what}Known`, list: had },
-  ]
+  const all = known.value?.fingerprints ?? []
+  const kind = shown[0]?.kind
+  const had = kind ? all.filter((f) => f.kind === kind) : all
+  const what = kind === 'rdp-certificate' ? 'certificate' : 'key'
+  return {
+    what,
+    first: all.length > 0 && !had.length,
+    rows: [
+      { id: 'new', label: `${what}New`, list: shown },
+      { id: 'known', label: `${what}Known`, list: had },
+    ],
+  }
 })
+/** Which sentences say it: `key_changed`, `certificate_changed`, `key_first`, `certificate_first`, or the kind of the question. */
+const wording = computed(() => (keys.value ? `${keys.value.what}_${keys.value.first ? 'first' : 'changed'}` : props.q.kind))
 const sameName = computed(() => Boolean(keys.value && known.value?.machine_name && known.value.machine_name === props.q.reported.machine_name))
 const sameAddress = computed(() => Boolean(keys.value && known.value?.addresses.includes(props.q.reported.address)))
 /** What the answer is about: when a reading brings other facts, the buttons wait again. */
@@ -75,8 +83,8 @@ async function answer(how: HostAnswer): Promise<void> {
     <div class="handover-card">
       <component :is="place === 'panel' ? 'h5' : 'h4'" :id="`${id}-title`" class="handover-title"><Icon name="question" /><span>{{ t('hostQuestion.title') }}</span></component>
       <p v-if="place === 'page'" class="muted handover-where"><PlainText :text="t('hostQuestion.session', { session: q.session, target: q.target })" /><template v-if="coreTag(t, q.core)">{{ ' ' }}<span data-testid="host-question-core">{{ t('cores.tag.line', { core: coreTag(t, q.core) }) }}</span></template></p>
-      <p>{{ t(`hostQuestion.why.${q.kind}`) }}</p>
-      <p v-if="q.kind === 'key_changed'" class="message" data-tone="warning" data-testid="host-question-warning"><Icon name="alert" /><span>{{ t('hostQuestion.other') }}</span></p>
+      <p>{{ t(`hostQuestion.why.${wording}`) }}</p>
+      <p v-if="q.kind === 'key_changed'" class="message" data-tone="warning" data-testid="host-question-warning"><Icon name="alert" /><span>{{ t(`hostQuestion.other.${wording}`) }}</span></p>
       <!-- The two values of a fact stand under each other from the same edge: one differing letter is seen at once. -->
       <table v-if="!several && known" class="host-question-facts">
         <tbody v-if="sameName">
@@ -113,10 +121,10 @@ async function answer(how: HostAnswer): Promise<void> {
             <td><span v-for="a in known.addresses" :key="a" class="host-question-address"><PlainText :text="a" /></span><template v-if="!known.addresses.length">–</template></td>
           </tr>
         </tbody>
-        <tbody v-for="k in keys ?? []" :key="k.id">
+        <tbody v-for="k in keys?.rows ?? []" :key="k.id">
           <tr>
             <th scope="row" colspan="2">{{ t(`hostQuestion.${k.label}`) }}</th>
-            <td :data-testid="`host-question-key-${k.id}`"><span v-for="f in k.list" :key="f.value" class="host-question-key"><code><PlainText :text="f.value" /></code> <PlainText :text="`(${f.algorithm})`" /></span><template v-if="!k.list.length">–</template></td>
+            <td :data-testid="`host-question-key-${k.id}`"><span v-for="f in k.list" :key="f.value" class="host-question-key"><code><PlainText :text="f.value" /></code> <PlainText :text="`(${f.algorithm})`" /></span><template v-if="!k.list.length">{{ k.id === 'known' && keys?.first ? t('hostQuestion.noneKnown') : '–' }}</template></td>
           </tr>
         </tbody>
         <tbody>
@@ -146,7 +154,7 @@ async function answer(how: HostAnswer): Promise<void> {
       <div class="host-question-answers">
         <div>
           <ApproveButton class="btn" :busy="busy" :aria-describedby="`${id}-same`" :after="facts" data-testid="host-question-same" @approve="answer(several ? 'this_one' : 'same_machine')">{{ t(several ? 'hostQuestion.thisOne' : 'hostQuestion.same') }}</ApproveButton>
-          <span :id="`${id}-same`" class="muted">{{ t(`hostQuestion.means.${q.kind}`) }}</span>
+          <span :id="`${id}-same`" class="muted">{{ t(`hostQuestion.means.${wording}`) }}</span>
         </div>
         <div>
           <ApproveButton class="btn" :busy="busy" :aria-describedby="`${id}-another`" :after="facts" data-testid="host-question-another" @approve="answer('another_machine')">{{ t('hostQuestion.another') }}</ApproveButton>

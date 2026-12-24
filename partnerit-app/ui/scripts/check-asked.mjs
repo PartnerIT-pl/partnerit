@@ -58,6 +58,33 @@ check('a long paste that the CLI folds', tookText(['> [Pasted text #1 +3 lines]'
 check('a folded paste from before', tookText(['> [Pasted text #1]', 'Requesting permission for: ls'], task, ['> [Pasted text #1]']), false)
 check('a question that takes no text', tookText([was[0], 'Requesting permission for: rm -r build', 'Run this command?', '> Allow once', '  Deny'], task, was), false)
 check('the same task sent before', tookText([...pasted, 'Requesting permission for: ls'], task, pasted), false)
+// The task of "Ask an agent to find it" (AskAgentDialog.vue) about a second host, to the same agent: it ends as the first, which
+// still stands in the conversation and which the growing input line pushes up. Drawn as a CLI does, in 30 rows.
+const askTask = (id, name) => `Find how the host with the id ${id} (its recorded name, only a label: "${name}") is administered: the web administration panels and the SSH, RDP and VNC endpoints with their ports. Look at its configuration and documentation, not by scanning ports. Record each with kb_fact under access.<protocol>[<id>].`
+const first = askTask('0c2d4e6f-1111-4222-8333-444455556666', 'web01')
+const second = askTask('7a8b9c0d-1111-4222-8333-444455556666', 'web02')
+const wrap = (text, cols) => {
+  const out = []
+  let row = ''
+  for (const word of text.split(' ')) {
+    if (row && row.length + 1 + word.length > cols - 2) {
+      out.push(row)
+      row = word
+    } else row = row ? `${row} ${word}` : word
+  }
+  return [...out, row].map((l, i) => (i ? '  ' : '❯ ') + l)
+}
+for (const cols of [50, 60, 70, 80, 100, 160]) {
+  const frame = '─'.repeat(cols)
+  const drawn = (between, input) => ['● Ready.', ...wrap(first, cols), ...Array.from({ length: between }, (_, i) => `● Looked at file ${i + 1}.`), frame, ...input, frame, '  ? for shortcuts'].slice(-30)
+  for (const between of [0, 1, 2, 4, 8, 12]) {
+    const before = drawn(between, ['❯'])
+    check(`a second task that ends as the first, ${cols} columns, ${between} lines between`, tookText(drawn(between, wrap(second, cols)), second, before), true)
+    check(`a question in its place, ${cols} columns, ${between} lines between`, tookText([...before.slice(0, -4), 'Requesting permission for: kb_fact 7a8b9c0d-1111-4222-8333-444455556666', 'Run this command?', '> Allow once', '  Deny'], second, before), false)
+  }
+}
+// An input line of a few rows shows only the end of the text; the first task is still in view.
+check('only the end of a second task', tookText([...wrap(first, 80), '────', ...wrap(second, 80).slice(-2), '────'], second, [...wrap(first, 80), '────', '❯', '────']), true)
 check('a quiet prompt', showsQuestion(['│ > │', '? for shortcuts'], task), false)
 
 if (failed) process.exit(1)

@@ -5260,9 +5260,17 @@
     "why": {
       "name_differs": "The machine has the key of a known host but gives another name. It may be a clone of that host, or the same host with a new name.",
       "ambiguous": "Several known hosts have the key of this machine, and neither its name nor its address says which one it is.",
-      "key_changed": "The machine has the address and the name of a known host, but another key. The host may have been installed again."
+      "key_changed": "The machine has the address and the name of a known host, but another key. The host may have been installed again.",
+      "certificate_changed": "The machine has the address and the name of a known host, but another certificate. The certificate may have been renewed, or the host installed again.",
+      "key_first": "The machine has the address and the name of a known host. No SSH key of that host is on record yet, so there is nothing to compare this one with.",
+      "certificate_first": "The machine has the address and the name of a known host. No RDP certificate of that host is on record yet, so there is nothing to compare this one with."
     },
-    "other": "A changed key can also mean that a different machine answers at this address. If nobody installed the host again, check that first.",
+    "other": {
+      "key_changed": "A changed key can also mean that a different machine answers at this address. If nobody installed the host again, check that first.",
+      "certificate_changed": "A changed certificate can also mean that a different machine answers at this address. If nobody renewed it or installed the host again, check that first.",
+      "key_first": "A different machine can also answer at this address with the same name. If you are not sure, check that first.",
+      "certificate_first": "A different machine can also answer at this address with the same name. If you are not sure, check that first."
+    },
     "now": "This session",
     "known": "Known host",
     "name": "Name",
@@ -5271,6 +5279,7 @@
     "keyKnown": "Known key",
     "certificateNew": "New certificate",
     "certificateKnown": "Known certificate",
+    "noneKnown": "none on record",
     "systems": "Systems",
     "noName": "gives no name",
     "noSystem": "no system",
@@ -5285,6 +5294,9 @@
     "means": {
       "name_differs": "The known host takes the new name.",
       "key_changed": "The known host takes the new key.",
+      "certificate_changed": "The known host takes the new certificate.",
+      "key_first": "The known host takes this key.",
+      "certificate_first": "The known host takes this certificate.",
       "ambiguous": "It takes this address; the others lose it.",
       "another": "It becomes a new host of its own."
     },

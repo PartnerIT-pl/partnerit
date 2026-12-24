@@ -32,18 +32,25 @@ const times = (text: string, part: string): number => (part ? text.split(part).l
 /** What some CLIs draw in place of a long paste: "[Pasted text #1 +3 lines]". */
 const FOLDED = /\[\s*past(?:e|ed)\b[^\]]*\]/gi
 
+/** So many letters of a text in a row are the text itself: longer than a host's id, which an agent's question may name. */
+const PIECE = 48
+
 /**
- * The program has taken the text just pasted into its input line: the end of the text, or the sign of a folded paste, is
- * near the end of the screen now, and was not there (or not as often) before. A question with a choice shows no typed text, so
+ * The program has taken the text just pasted into its input line: the end of the text, a longer piece of it, or the sign of a
+ * folded paste is on the screen now, and was not there (or not as often) before. The whole screen counts, since the growing
+ * input line moves an earlier task up; the pieces tell apart two tasks that end the same, when the first has left the screen. A question with a choice shows no typed text, so
  * without this an Enter could answer a question whose words the patterns do not know. Frames, line ends and signs around the
  * text do not count.
  */
 export function tookText(lines: string[], typed: string, before: string[]): boolean {
-  const now = lines.slice(-TAIL)
-  const then = before.slice(-TAIL)
   const own = letters(typed)
-  const more = (part: string) => times(letters(now.join('')), part) > times(letters(then.join('')), part)
-  return more(own.slice(-16)) || more(own.slice(-32, -16)) || times(now.join('\n').replace(FOLDED, '\0'), '\0') > times(then.join('\n').replace(FOLDED, '\0'), '\0')
+  const now = letters(lines.join(''))
+  const then = letters(before.join(''))
+  const more = (part: string) => times(now, part) > times(then, part)
+  if (more(own.slice(-16)) || more(own.slice(-32, -16))) return true
+  for (let i = 0; i + PIECE <= own.length; i += 16) if (more(own.slice(i, i + PIECE))) return true
+  const folded = (screen: string[]) => times(screen.join('\n').replace(FOLDED, '\0'), '\0')
+  return folded(lines) > folded(before)
 }
 
 /** The line was on the screen before, in the same place of the text: every line that is still above it was above it then. The
