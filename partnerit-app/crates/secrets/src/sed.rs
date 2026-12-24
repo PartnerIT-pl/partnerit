@@ -35,7 +35,12 @@ pub(crate) fn parts(line: &[u8]) -> Vec<Part> {
         let word = i > 0 && (line[i - 1].is_ascii_alphabetic() || matches!(line[i - 1], b'_' | b'-' | b'.' | b'\\'));
         // "the shop's, …" is prose.
         let owner = i > 1 && line[i - 1] == b'\'' && line[i - 2].is_ascii_alphabetic() && matches!(d, b',' | b':' | b'!');
-        if word || owner || !matches!(d, b'/' | b'|' | b'#' | b',' | b'@' | b'!' | b'%' | b'~' | b'+' | b':') {
+        // "took 2s, token: valid" is a duration. An address in front of `s` with one of these delimiters is given up for it.
+        let duration = i > 0 && line[i - 1].is_ascii_digit() && matches!(d, b',' | b':' | b'!' | b'%' | b'+');
+        // "h, m, s, …" is a list; in quotes a command may go on with a space.
+        let quoted = i > 0 && matches!(line[i - 1], b'"' | b'\'');
+        let list = !quoted && matches!(d, b',' | b':') && line.get(i + 2).is_some_and(u8::is_ascii_whitespace);
+        if word || owner || duration || list || !matches!(d, b'/' | b'|' | b'#' | b',' | b'@' | b'!' | b'%' | b'~' | b'+' | b':') {
             continue;
         }
         let mut start = i + 2;
@@ -117,10 +122,10 @@ fn group() -> &'static Regex {
     )
 }
 
-/// A reference to a group at the start of a replacement, with what joins it to the value and the quote behind it.
+/// A reference to a group at the start of a replacement, perhaps behind a comment character, with what joins it to the value and the quote behind it.
 fn reference() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    compiled(&R, r#"^(?:\\[1-9]|\$[1-9]|\$\{[1-9]\}|\\g<[0-9]>|\\g\{[0-9]\})["']?\s*([:=])?\s*["']?"#)
+    compiled(&R, r#"^[#;\s]*(?:\\[1-9]|\$[1-9]|\$\{[1-9]\}|\\g<[0-9]>|\\g\{[0-9]\})["']?\s*([:=])?\s*["']?"#)
 }
 
 #[cfg(test)]
@@ -149,7 +154,7 @@ mod tests {
         assert_eq!(of(r"3s/a/b/;/x/s|c|d|"), ["a", "b", ";", "x", "s|c|d|", "c", "d", ""]);
         assert_eq!(of(r#"s/("token": *")[^"]*"/\1Fk9Q"/"#), [r#"("token": *")[^"]*""#, r#"\1Fk9Q""#, "=Fk9Q", ""]);
         // Not closed, no substitution.
-        for line in ["", "s", "s/", "ls /etc/apps/x", "s/a", "it's|x|", "the shop's, a, b, c", "yes/no/x", "a_s/b/c/"] {
+        for line in ["", "s", "s/", "ls /etc/apps/x", "s/a", "it's|x|", "the shop's, a, b, c", "yes/no/x", "a_s/b/c/", "took 2s, a, b", "2s: a: b", "5s! a! b", "h, m, s, a, b"] {
             assert_eq!(of(line).len(), if line.starts_with("it") { 2 } else { 0 }, "{line}");
         }
     }

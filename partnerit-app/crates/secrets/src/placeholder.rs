@@ -241,11 +241,14 @@ fn pattern(v: &[u8], depth: u8) -> bool {
 
 /// What stands behind the pattern of a `sed` command, the replacement and perhaps its flags: nothing, a placeholder, or words. A
 /// value may stand behind the name of a setting or behind a reference to the group that matched the name: `password=<HIDDEN>/`,
-/// `\1****/g`, but not `\1Fk9Q/`.
+/// `\1****/g`, but not `\1Fk9Q/`. A comment character in front of the reference changes nothing.
 fn no_value_put_in(v: &[u8], depth: u8) -> bool {
     // The last delimiter, when only flags stand behind it.
     let end = v.iter().rposition(|c| *c == b'/').filter(|e| v.len() - e <= 5 && v[e + 1..].iter().all(|c| matches!(c, b'g' | b'i' | b'I' | b'p' | b'm' | b'M') || only_closers(&[*c]))).unwrap_or(v.len());
     let text = &v[..end];
+    // The line is only commented out: `#\1`, `# &`, and `#` alone where the value ends at the space.
+    let behind = trim(text, |c| matches!(c, b'#' | b';' | b'/' | b' '));
+    let text = if matches!(behind, [] | [b'&', ..] | [b'\\' | b'$', b'0'..=b'9', ..]) { behind } else { text };
     let digits = usize::from(text.get(1).is_some_and(u8::is_ascii_digit));
     let rest = match text {
         [b'\\' | b'$', ..] if digits == 1 => &text[2..],

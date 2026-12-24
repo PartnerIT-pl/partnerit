@@ -85,11 +85,13 @@ fn both_sides_of_a_substitution_are_read() {
         "sed '/^password=/s/password=.*/password=⟦Fk9Q7zX3⟧/' app.conf",
         "sed '3s/password=.*/password=⟦Fk9Q7zX3⟧/' app.conf",
         "sed 's/password=.*/password=⟦${X}Fk9Q7zX3⟧/' app.conf",
+        "sed 's, password=.*, password=⟦Fk9Q7zX3⟧,' app.conf",
+        r"sed -E 's/^(DB_PASSWORD=).*/# \1⟦Fk9Q7zX3⟧/' .env",
     ] {
         finds(t);
     }
     // The value of the rule starts at the pattern here.
-    for t in [r"sed -E 's/(password=).*/\1Fk9Q7zX3/' app.conf", r"sed 's/\(password=\).*/\1Fk9Q7zX3/' app.conf", r#"password=".*/Fk9Q7zX3""#, r"perl -pi -e 's/(?<=password=)\S+/Fk9Q7zX3/' app.conf", r#"x "password=.*/password=Fk9Q7zX3/""#] {
+    for t in [r"sed -E 's/(password=).*/\1Fk9Q7zX3/' app.conf", r"sed 's/\(password=\).*/\1Fk9Q7zX3/' app.conf", r#"password=".*/Fk9Q7zX3""#, r"perl -pi -e 's/(?<=password=)\S+/Fk9Q7zX3/' app.conf", r"sed -E 's/(password=.*)/#\1Fk9Q7zX3/' x", "sed 's,password=.*,password=Fk9Q7zX3,' x", "sed -e s,password=.*,password=Fk9Q7zX3, x", r#"x "password=.*/password=Fk9Q7zX3/""#] {
         let shown = partnerit_secrets::redact(t);
         assert!(!shown.text.contains("Fk9Q"), "{t}: {}", shown.text);
     }
@@ -98,6 +100,10 @@ fn both_sides_of_a_substitution_are_read() {
         r"sed -E 's/(password: ).*/\1REDACTED/' x", "sed 's/password=.*/password=${DB_PASS}/' x", r#"sed "s|password=.*|password=$DB_PASS|" x"#, r#"sed -E "s/(token=).*/\1$TOKEN/" x"#,
         r"sed -E 's/(password=)[^&]*(&.*)/\1xxx\2/' x", r"sed 's/(password).*/\1 is set/' x", "sed 's/password=//' x", "sed '/password=/d' x", "sed -n 's/^password=//p' x",
         r"perl -pe 's/token=\K\S+/hidden/' x", r"grep -oP 'password=\K\S+' x", r"sed -E 's/password=\S+/password=/' x", r"sed 's/password=\([^ ]*\)/\1/' x", "grep -E 'password=.*/var/lib' x", r#"grep "token=[^ ]*/api/v1" x"#, "ls /etc/apps/x/password/s/y",
+        // The line is commented out.
+        r"sed -E -i 's/^(password=.*)/#\1/' app.conf", r"sed -i 's/^\(password=.*\)/#\1/' app.conf", r"sed -E 's/^(password=.*)/# \1/' x", "sed 's/^password=.*/#&/' x", "sed 's/^password=.*/# &/' x", r"sed -E 's/^(token=.*)/;\1/' x",
+        // A duration is no `s` command.
+        "login took 2s, token: valid, user: bob", "retry after 30s, token: expired, retrying", "took 2s: token: valid: ok", "waited 5s! token: valid! ok", "units: h, m, s, token: valid, user: bob",
     ] {
         leaves(t);
     }
@@ -120,6 +126,12 @@ fn an_expression_in_front_does_not_excuse_a_literal() {
         r#""password": "⟦${A}-${B}-Summer2024⟧""#,
         "mysql -p⟦${X}Fk9Q7zX3⟧ shop",
         "curl -u admin:⟦${X}Fk9Q7zX3⟧ https://db.example.test",
+        "password=⟦${A},Fk9Q7zX3⟧",
+        "password=⟦${A},Fk9Q7zX3=⟧",
+        "password=⟦${A}Fk9Q7zX3,uid=1000⟧",
+        "password=⟦${A},uid=1000,db_password=Fk9Q7zX3⟧",
+        "password=⟦${A},host={{ .x }},password2=Fk9Q7zX3⟧",
+        r#"{"password":"⟦${Fk9Q7zX3⟧","b":{"c":1}}"#,
     ] {
         finds(t);
     }
@@ -129,6 +141,12 @@ fn an_expression_in_front_does_not_excuse_a_literal() {
         "password=$(openssl rand -base64 32)", "password=${DB_PASS:-}", r#"password="$(kubectl get secret db -o jsonpath='{.data.password}' | base64 -d)""#, "password: ${file(config.yml):db.password}",
         "DB_URL=postgres://app:${DB_PASS}@db.example.test/shop", "secret=${ssm:/shop/db}", "password: '{{ lookup(\"env\", \"DB_PASS\") }}'", "token: $(System.AccessToken)",
         "password=${dir}/ca.key", "password: %(db_password)s", "password=\"${1}\"; echo done",
+        // Options behind the value.
+        "mount -t cifs //srv/x /mnt -o username=app,password=${PW},uid=1000,gid=1000", "helm upgrade shop ./chart --set auth.password=${DB_PASS},service.port=8080",
+        "helm upgrade shop ./chart --set auth.password=${DB_PASS},image.tag=v2.10.15,image.digest=sha256:0f3a9c71", "body: password=${PW}&expires=86400",
+        // Names with a digit in the command or the variable.
+        "K3S_TOKEN=$(k3s token create)", "TOKEN=$(k3s kubectl -n kube-system get secret x -o jsonpath='{.data.token}' | base64 -d)", "TOKEN=$(k8s-token db)", "TOKEN=${K3S_TOKEN:-\"\"}", "TOKEN=$(k3s \\",
+        "TOKEN=$(Get-X9q2Zk7 db)", "token: {{ k3s_token | trim }}",
     ] {
         leaves(t);
     }
@@ -171,7 +189,7 @@ fn a_line_of_context_of_grep_is_read_as_the_line_itself() {
             finds(&format!("{front}{t}"));
         }
     }
-    for t in ["/etc/nsswitch.conf-passwd: files", "/etc/nsswitch.conf-12-passwd: files", "nsswitch.conf:passwd: files", "passwd: files", "user/pass => external user & password", "sw1.cfg-enable secret is set"] {
+    for t in ["/etc/nsswitch.conf-passwd: files", "/etc/nsswitch.conf-12-passwd: files", "nsswitch.conf:passwd: files", "passwd: files", "user/pass => external user & password", "sw1.cfg-enable secret is set", "- enable password login", "- enable password auth", "re-enable password login", "- re-enable password caching"] {
         leaves(t);
     }
 }

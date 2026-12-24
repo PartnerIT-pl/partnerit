@@ -324,10 +324,11 @@ macro_rules! authorization {
 }
 
 /// What `grep` puts in front of a line: the file, the number of the line, or both, with `:` behind them where the line matched and
-/// `-` where it is one of the context (`-A`, `-B`, `-C`).
+/// `-` where it is one of the context (`-A`, `-B`, `-C`). In front of a `-` only a name with a `.` or a directory counts as a file:
+/// `- enable password login` is an item of a list, and `re-enable password login` is prose.
 macro_rules! grep_prefix {
     () => {
-        r"(?:[^\s:]*[:-])?(?:[0-9]+[:-])?"
+        r"(?:[^\s:]+:|[^\s:]*[./][^\s:]*-)?(?:[0-9]+[:-])?"
     };
 }
 
