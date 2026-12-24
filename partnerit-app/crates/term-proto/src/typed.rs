@@ -202,6 +202,11 @@ impl TypedLine {
     pub(crate) fn is_empty(&self) -> bool {
         !self.unknown && !self.quoted && self.raw.0.iter().all(String::is_empty)
     }
+
+    /// Whether `text` ends with something that was typed into the line.
+    pub(crate) fn ends(&self, text: &str) -> bool {
+        self.raw.0.iter().map(|t| t.trim()).any(|t| !t.is_empty() && text.trim_end().ends_with(t))
+    }
 }
 
 /// What the screen says about the line, for [`read`].

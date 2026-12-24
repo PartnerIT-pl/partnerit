@@ -837,6 +837,16 @@ async fn a_shell_on_the_alternate_screen_is_judged_too() {
     s.keys(&["e"], None).await.unwrap();
     s.keys(&["Enter"], None).await.unwrap();
     assert!(judged.0.lock().unwrap().iter().any(|r| r == "echo four"), "{:?}", judged.0);
+
+    // Typed text that ends like a prompt is not taken for one.
+    s.send_raw("clear; read -rsn1; PS1='you@web:~$ '", None).await.unwrap();
+    s.keys(&["cho five # "], None).await.unwrap();
+    assert!(wait_for(Duration::from_secs(5), || s.capture(3, None).unwrap().contains("ho five #").then_some(())).await.is_some());
+    for key in ["Home", "e", "End", "Enter"] {
+        s.keys(&[key], None).await.unwrap();
+    }
+    let seen = judged.0.lock().unwrap().clone();
+    assert!(seen.iter().any(|r| r.contains("eho five #") || r.contains("echo five #")), "{seen:?}");
     drop(s);
     fx.finish().await;
 }

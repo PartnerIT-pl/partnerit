@@ -1019,8 +1019,9 @@ impl TermSession {
                     gate.last_prompt = gate.prompt.clone();
                 }
             } else if m.alternate_screen() {
-                // A program inside took what was typed (`q`), and its shell shows a prompt again. A sign alone may be text.
-                let of_a_shell = |p: &String| p.trim().chars().count() > 1 && !gate.prompt.as_ref().is_some_and(|old| p.starts_with(old.as_str()));
+                // A program inside took what was typed (`q`), and its shell shows a prompt again. A sign alone may be text, and so
+                // may what ends with the typed text (`…$ ls #`).
+                let of_a_shell = |p: &String| !gate.line.unknown && !gate.line.ends(p) && p.trim().chars().count() > 1 && !gate.prompt.as_ref().is_some_and(|old| p.starts_with(old.as_str()));
                 if let Some(p) = shown.filter(of_a_shell) {
                     gate.prompt = Some(p);
                 }
