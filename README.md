@@ -295,6 +295,12 @@ a plugin or agents, agy asks you whether to trust the folder before anything of 
 your settings apply in the launch; a mode that lets agy ask less (`auto`, `accept-edits`, `always-proceed`) does not, and a warning says so.
 Codex CLI, OpenCode and Pi get the same MCP server, hooks and instructions, and "Start agent" lists them with their login state.
 
+What a project folder brings for the agent's CLI does not run just because you start an agent there:
+- OpenCode does not read the project's configuration itself. PartnerIT hands on the models, permissions, instructions (`AGENTS.md`,
+  `CLAUDE.md`), skills, agents and commands, and leaves out what can start a program or change the guards: MCP servers, plugins,
+  custom tools, providers, policies, formatters, commands with a shell line of their own and the like. A warning names what was left out. An
+  `opencode.json` that cannot be read ends in a refusal that names the file.
+
 ## Protection limits
 
 The guards protect against a mistake of a cooperating agent, against typing a command into the wrong prompt, against

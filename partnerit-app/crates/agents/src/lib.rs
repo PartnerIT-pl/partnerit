@@ -72,6 +72,7 @@ pub mod codex;
 pub mod grok;
 pub mod launcher;
 pub mod opencode;
+pub mod opencode_project;
 pub mod pi;
 #[cfg(windows)]
 mod win;

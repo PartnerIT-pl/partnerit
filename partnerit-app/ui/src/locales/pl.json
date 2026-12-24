@@ -724,6 +724,10 @@
       "codexSaid": "Komunikat Codex: {notes}",
       "codexHookCheck": "PartnerIT nie mógł sprawdzić, czy Codex uruchomi hooki ochronne ({why}), więc agenta nie uruchomiono.",
       "codexHookCheckFix": "Sprawdź, czy Codex CLI działa na komputerze rdzenia ({command}), i uruchom agenta ponownie.",
+      "opencodeProjectUnread": "Nie udało się odczytać konfiguracji OpenCode projektu ({why}), więc PartnerIT nie wie, co by włączyła, i nie uruchomił agenta.",
+      "opencodeProjectUnreadFix": "Popraw albo usuń plik {path}, a potem uruchom agenta ponownie.",
+      "opencodeProjectTooLarge": "Konfiguracja OpenCode projektu jest za duża, żeby uruchomić z nią agenta z PartnerIT, więc agenta nie uruchomiono.",
+      "opencodeProjectTooLargeFix": "Przenieś agentów i polecenia do plików Markdown w {directory}, a potem uruchom agenta ponownie.",
       "grokPolicy": "Reguła Twojej organizacji pozwala Grok Build uruchamiać tylko hooki organizacji. Hooki ochronne aplikacji by nie działały, więc agent nie byłby chroniony i nie został uruchomiony.",
       "grokPolicyFix": "To reguła {setting} w {file}. Zapytaj administratora, który ją ustawił, albo uruchom innego agenta.",
       "grokPolicyFixAnywhere": "To reguła {setting} w ustawieniach zarządzanych Grok Build. Zapytaj administratora, który ją ustawił, albo uruchom innego agenta.",
@@ -789,9 +793,8 @@
       "codexMcpReplaced": "Twój serwer MCP Codex o nazwie {name} jest w tym uruchomieniu zastąpiony własnym serwerem aplikacji o tej nazwie.",
       "codexRulesFileName": "Twój plik reguł Codex {path} ma nazwę pliku reguł aplikacji, więc w tym uruchomieniu nie jest wczytywany.",
       "opencodeConfigUnread": "Nie udało się odczytać Twojego pliku konfiguracji OpenCode {path} ({why}), więc to uruchomienie działa bez niego.",
-      "opencodeMcpClash": "Projekt definiuje serwer MCP o tej samej nazwie co Twój serwer OpenCode {name}; w tym uruchomieniu oba są wyłączone.",
-      "opencodeProjectConfigUnread": "Nie udało się odczytać pliku konfiguracji OpenCode projektu {path}, więc jego serwery MCP i wtyczki nie są wyłączone; OpenCode może je wczytać.",
-      "opencodeAllowPolicy": "Plik konfiguracji OpenCode projektu {path} ma regułę, która zezwala na {action} dla {resource}. W OpenCode reguły projektu mają pierwszeństwo przed regułami uruchomienia, więc mogą przywrócić wtyczkę lub serwer MCP, które uruchomienie wyłącza.",
+      "opencodeSettingsOut": "To uruchomienie pomija ustawienia z pliku konfiguracji OpenCode projektu {path}, bo mogą uruchamiać programy albo zmieniać to, co widzą zabezpieczenia PartnerIT: {settings}.",
+      "opencodeFileOut": "To uruchomienie pomija {path} z projektu, bo OpenCode mógłby uruchomić stamtąd kod.",
       "piSettingsUnread": "Nie udało się odczytać Twojego pliku ustawień Pi {path} ({why}), więc to uruchomienie działa bez Twoich ustawień Pi.",
       "piMcpReplaced": "Twój plik MCP Pi {path} definiuje serwer o nazwie {name}, który zastąpiłby własny serwer aplikacji, więc w tym uruchomieniu go pominięto.",
       "piMcpUnread": "Nie udało się odczytać Twojego pliku MCP Pi {path} ({why}), więc Twoje własne serwery MCP nie są w tym uruchomieniu wczytywane.",
@@ -814,8 +817,7 @@
       "antigravityGroupClash": "Projekt definiuje grupę hooków o tej samej nazwie co Twoja grupa {name}; w tym uruchomieniu obie są wyłączone.",
       "antigravityForeignHook": "O wywołaniach narzędzi decyduje też hook spoza PartnerIT: {files}. Gdy zatwierdzi polecenie, Antigravity CLI o nie nie zapyta, a jeśli hook ochronny zawiedzie, nic innego tego polecenia nie zatrzyma.",
       "antigravityRules": "Reguły spoza Twojego pliku ustawień zezwalają w Antigravity CLI na polecenia powłoki (wymienia je {command}), więc jeśli hook ochronny zawiedzie, własne pytanie tego narzędzia nie zatrzyma polecenia.",
-      "noDisplay": "Nie można pokazywać programów z interfejsem graficznym: {detail}",
-      "opencodeDenyPolicy": "Plik konfiguracji OpenCode projektu {path} ma regułę, która zabrania {action} dla {resource}, a to wyłączyłoby strażnika aplikacji. To uruchomienie nie wczytuje konfiguracji OpenCode projektu, więc pomija też jego AGENTS.md, umiejętności, agentów i polecenia."
+      "noDisplay": "Nie można pokazywać programów z interfejsem graficznym: {detail}"
     },
     "tabTitle": "{name} · {cli}",
     "grokBrings": {

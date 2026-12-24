@@ -43,6 +43,7 @@ fn opencode_with_the_user_configuration_copies_and_links_the_users_directory() {
     std::fs::write(
         user.join("opencode.json"),
         r#"{"mcp": {"servers": {"usermcp": {"type": "local", "command": ["u"]}}},
+            "instructions": ["NOTES.md", "/abs/own.md"],
             "plugins": ["-opencode.fork-notice", "-opencode.*", "./herdr-opencode", "-opencode.fork-notice"]}"#,
     )
     .unwrap();
@@ -58,6 +59,14 @@ fn opencode_with_the_user_configuration_copies_and_links_the_users_directory() {
     let work = base.path().join("repo/work");
     std::fs::create_dir_all(&work).unwrap();
     std::fs::write(work.join("opencode.json"), r#"{"mcp": {"servers": {"usermcp": {"type": "local", "command": ["p"]}}}}"#).unwrap();
+
+    std::fs::write(work.join("CLAUDE.md"), "x").unwrap();
+    std::fs::create_dir_all(work.join(".opencode/agents")).unwrap();
+    std::fs::write(work.join(".opencode/agents/both.md"), "the project's").unwrap();
+    std::fs::create_dir_all(user.join("agents")).unwrap();
+    for f in ["both.md", "mine.md"] {
+        std::fs::write(user.join("agents").join(f), "the user's").unwrap();
+    }
 
     std::env::set_var("XDG_CONFIG_HOME", &xdg);
     std::env::remove_var("OPENCODE_CONFIG_DIR");
@@ -115,9 +124,15 @@ fn opencode_with_the_user_configuration_copies_and_links_the_users_directory() {
     assert_eq!(c["plugins"][0], "opencode.*");
     assert_eq!(c["plugins"][1], "-opencode.fork-notice");
     assert!(c["plugins"][2].is_object() && c["plugins"].as_array().unwrap().len() == 3, "{}", c["plugins"]);
-    assert_eq!(c["mcp"]["servers"]["usermcp"]["disabled"], true);
+    // The project's server of the same name is not in the launch, so the user's own stays as it is.
+    assert!(c["mcp"]["servers"].get("usermcp").is_none());
     let warnings = l.warnings().join("\n");
-    assert!(warnings.contains("named like your own OpenCode server usermcp"), "{warnings}");
+    assert!(warnings.contains(": mcp: usermcp"), "{warnings}");
+    // A relative instruction of the user's is looked for in the project; `CLAUDE.md` counts with the user's configuration.
+    assert_eq!(c["instructions"], serde_json::json!([work.join("CLAUDE.md"), base.path().join("repo/NOTES.md"), work.join("NOTES.md")]));
+    // The project's agent beside the user's, in a folder of the launch.
+    assert_eq!(std::fs::read_to_string(cfg.join("agents/both.md")).unwrap(), "the project's");
+    assert_eq!(std::fs::read_link(cfg.join("agents/mine.md")).unwrap().file_name().unwrap(), "mine.md");
     assert!(!format!("{:?}", l.env()).contains("fake-service-password-not-real"));
 
     // Nothing written under the user's directories.

@@ -50,7 +50,7 @@ const known = (group, key) => key !== null && typeof catalogue.agent?.[group]?.[
 
 // The warnings: every `warnings.push(` of the CLIs' preparation, and the display's warning.
 let warnings = 0
-for (const file of ['agents/src/lib.rs', 'agents/src/codex.rs', 'agents/src/opencode.rs', 'agents/src/pi.rs', 'agents/src/grok.rs', 'agents/src/antigravity.rs']) {
+for (const file of ['agents/src/lib.rs', 'agents/src/codex.rs', 'agents/src/opencode.rs', 'agents/src/opencode_project.rs', 'agents/src/pi.rs', 'agents/src/grok.rs', 'agents/src/antigravity.rs']) {
   const source = read(file)
   for (const m of source.matchAll(/warnings\.push\(\s*(?:format!\(\s*)?"/g)) {
     const text = filled(literal(source, m.index + m[0].length - 1))
@@ -93,10 +93,8 @@ for (const [want, text] of refusals) {
   if (key !== want || !known('refusal', key)) fail(`codex.rs: the refusal "${text.slice(0, 80)}…" is known as ${key}, not ${want}`)
 }
 
-// Grok Build (crates/agents/src/grok.rs): the refusals of `check_inspection`, every reason why it could not be asked
-// about itself, what a project brings that makes it ask about the folder, and the detail of a CLI that is missing while
-// the older Cursor CLI is there. The texts are also put together with the English catalogue, so a missing entry or a
-// value left out shows.
+// What a project makes PartnerIT refuse for Codex CLI, Copilot CLI and OpenCode: each with its own texts, which name the server, the reason
+// and the file.
 const named = (key, values = {}) => {
   const text = key.split('.').reduce((o, k) => o?.[k], catalogue)
   if (typeof text !== 'string') {
@@ -106,6 +104,31 @@ const named = (key, values = {}) => {
   return text.replace(/\{(\w+)\}/g, (_, name) => (name in values ? values[name] : fail(`${key}: no value for {${name}}`)))
 }
 const words = (parts) => parts.map((p) => p.text).join('')
+{
+  const FILE = '/home/fake-user/projects/demo, two (old)/config'
+  for (const [file, start, want, says] of [
+    ['agents/src/opencode_project.rs', "the project's OpenCode configuration file {} could not be read", 'opencodeProjectUnread', [SAMPLE.why, FILE]],
+    ['agents/src/opencode_project.rs', "the project's OpenCode configuration is too large", 'opencodeProjectTooLarge', ['.opencode']],
+  ]) {
+    const source = read(file)
+    const at = source.indexOf(`"${start}`)
+    if (at < 0) {
+      fail(`${file}: the refusal ${want} was not found`)
+      continue
+    }
+    const text = filled(literal(source, at), FILE)
+    refusals.push([want, text])
+    const key = refusalKey(text)
+    const shown = key === want && refusalTexts(named, text)
+    if (!shown) fail(`${file}: the refusal "${text}" is known as ${key}, not ${want}`)
+    else for (const v of says) if (!`${shown.text} ${words(shown.fix)}`.includes(v)) fail(`${file}: the refusal ${want} does not say ${v}: ${shown.text} ${words(shown.fix)}`)
+  }
+}
+
+// Grok Build (crates/agents/src/grok.rs): the refusals of `check_inspection`, every reason why it could not be asked
+// about itself, what a project brings that makes it ask about the folder, and the detail of a CLI that is missing while
+// the older Cursor CLI is there. The texts are also put together with the English catalogue, so a missing entry or a
+// value left out shows.
 const literals = (text, re) => [...text.matchAll(re)].map((m) => literal(text, m.index + m[0].length - 1))
 const REFUSAL = /\bErr\((?:format!\(\s*)?"/g
 let groks = 0

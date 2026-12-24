@@ -10,7 +10,7 @@ import { codeParts, type CodePart } from './code-parts.ts'
 type T = (key: string, named?: Record<string, unknown>) => string
 
 /** The captured parts shown as code; every other capture is put in as words. */
-const LITERALS = new Set(['path', 'name', 'action', 'resource', 'view', 'command', 'mark'])
+const LITERALS = new Set(['path', 'name', 'action', 'resource', 'view', 'command', 'mark', 'settings'])
 
 /** Files one after another in a text, "/a/b.json, /c/d.json": each is shown as code of its own. */
 const FILES_BETWEEN = /, (?=\/)/
@@ -44,12 +44,10 @@ const WARNINGS: [RegExp, string][] = [
   [/^your Codex config\.toml at (?<path>.+) could not be read as TOML, so this launch runs without your Codex settings$/s, 'codexConfigUnread'],
   [/^your Codex MCP server named (?<name>.+) is replaced in this launch by the application's own server of that name$/s, 'codexMcpReplaced'],
   [/^your Codex rules file (?<path>.+) has the name of the application's own rules file and is not loaded in this launch$/s, 'codexRulesFileName'],
-  // OpenCode (crates/agents/src/opencode.rs)
+  // OpenCode (crates/agents/src/opencode.rs and opencode_project.rs)
   [/^your OpenCode configuration file (?<path>.+) could not be read \((?<why>.*)\), so this launch runs without it$/s, 'opencodeConfigUnread'],
-  [/^the project defines an MCP server named like your own OpenCode server (?<name>.+); both are turned off in this launch$/s, 'opencodeMcpClash'],
-  [/^the project's OpenCode configuration file (?<path>.+) could not be read, so its MCP servers and plugins are not turned off; OpenCode may load them$/s, 'opencodeProjectConfigUnread'],
-  [/^the project's OpenCode configuration file (?<path>.+) has a policy that allows (?<action>.+) for (?<resource>.+); in OpenCode a project's policies outrank the launch's, so it can bring back a plugin or MCP server the launch turns off$/s, 'opencodeAllowPolicy'],
-  [/^the project's OpenCode configuration file (?<path>.+) has a policy that denies (?<action>.+) for (?<resource>.+), which would switch off the application's guard; this launch does not load the project's OpenCode configuration \(its AGENTS\.md, skills, agents and commands included\)$/s, 'opencodeDenyPolicy'],
+  [/^this launch leaves out settings of the project's OpenCode configuration file (?<path>.+?), because they can start programs or change what PartnerIT's guards see: (?<settings>.+)$/s, 'opencodeSettingsOut'],
+  [/^this launch leaves out (?<path>.+) of the project, because OpenCode could run code from it$/s, 'opencodeFileOut'],
   // Pi (crates/agents/src/pi.rs)
   [/^your Pi settings file (?<path>.+) could not be read \((?<why>.*)\), so this launch runs without your Pi settings$/s, 'piSettingsUnread'],
   [/^your Pi MCP file (?<path>.+) defines a server named (?<name>.+), which would replace the application's own server; it is left out of this launch$/s, 'piMcpReplaced'],
@@ -79,11 +77,13 @@ const WARNINGS: [RegExp, string][] = [
   [/^programs with a graphical interface cannot be shown: (?<detail>.*)$/s, 'noDisplay'],
 ]
 
-/** The refusals of a launch (`agent_start_failed`'s `detail`), crates/agents/src/codex.rs, grok.rs and antigravity.rs. */
+/** The refusals of a launch (`agent_start_failed`'s `detail`), crates/agents/src/lib.rs, codex.rs, opencode_project.rs, grok.rs and antigravity.rs. */
 const REFUSALS: [RegExp, string][] = [
   [/^your Codex login is kept in the system keyring \(cli_auth_credentials_store\), which a launch cannot reach/s, 'codexKeyring'],
   [/^Codex would not run the application's guard hooks \((?<problems>.*?)\), and it skips such hooks without a word.*?\(Codex CLI (?<version>[^)]+)\);.*?turns it off\.(?: Codex said: (?<notes>.*))?$/s, 'codexHooks'],
   [/^the launch was refused because PartnerIT could not check that Codex will run its guard hooks: (?<why>.*)\. Check that Codex CLI is installed and works/s, 'codexHookCheck'],
+  [/^the project's OpenCode configuration file (?<path>.+) could not be read \((?<why>.*?)\), so PartnerIT cannot tell what it would turn on/s, 'opencodeProjectUnread'],
+  [/^the project's OpenCode configuration is too large for a launch from PartnerIT.* in (?<directory>\S+)$/s, 'opencodeProjectTooLarge'],
   [/^a policy of your organisation \((?<setting>allow_managed_hooks_only), in (?<place>.+?)\) lets Grok Build run only the organisation's own hooks/s, 'grokPolicy'],
   [/^(?<place>.+) defines an MCP server named (?<name>\S+), which Grok Build would use instead of the application's own server/s, 'grokMcpTaken'],
   [/^Grok Build does not list the application's MCP server/s, 'grokNoTools'],
@@ -217,6 +217,10 @@ export function refusalTexts(t: T, detail: string): { text: string; fix: CodePar
       if (g.notes) fix.push({ text: ` ${t('agent.refusal.codexSaid', { notes: g.notes })}` })
       return { text: t('agent.refusal.codexHooks', { problems: g.problems ?? '' }), fix }
     }
+    case 'opencodeProjectUnread':
+      return { text: t('agent.refusal.opencodeProjectUnread', { why: g.why }), fix: codeParts(t, 'agent.refusal.opencodeProjectUnreadFix', { path: g.path }) }
+    case 'opencodeProjectTooLarge':
+      return { text: t('agent.refusal.opencodeProjectTooLarge'), fix: codeParts(t, 'agent.refusal.opencodeProjectTooLargeFix', { directory: g.directory }) }
     case 'grokPolicy': {
       const known = isPath(g.place)
       return { text: t('agent.refusal.grokPolicy'), fix: codeParts(t, `agent.refusal.grokPolicyFix${known ? '' : 'Anywhere'}`, { setting: g.setting, file: g.place }) }

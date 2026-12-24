@@ -724,6 +724,10 @@
       "codexSaid": "Codex said: {notes}",
       "codexHookCheck": "PartnerIT could not check that Codex will run its guard hooks ({why}), so the agent was not started.",
       "codexHookCheckFix": "Check that Codex CLI works on the core's computer ({command}), then start the agent again.",
+      "opencodeProjectUnread": "The project's OpenCode configuration could not be read ({why}), so PartnerIT cannot tell what it would turn on, and the agent was not started.",
+      "opencodeProjectUnreadFix": "Correct or remove the file {path}, then start the agent again.",
+      "opencodeProjectTooLarge": "The project's OpenCode configuration is too large for a launch from PartnerIT, so the agent was not started.",
+      "opencodeProjectTooLargeFix": "Move agents and commands into Markdown files in {directory}, then start the agent again.",
       "grokPolicy": "A policy of your organisation lets Grok Build run only the organisation's own hooks. The application's guard hooks would not run, so the agent would not be guarded and was not started.",
       "grokPolicyFix": "The policy is {setting} in {file}. Ask the administrator who set it, or start another agent.",
       "grokPolicyFixAnywhere": "The policy is {setting} in Grok Build's managed settings. Ask the administrator who set it, or start another agent.",
@@ -789,9 +793,8 @@
       "codexMcpReplaced": "Your Codex MCP server named {name} is replaced in this launch by the application's own server of that name.",
       "codexRulesFileName": "Your Codex rules file {path} has the name of the application's own rules file, so it is not loaded in this launch.",
       "opencodeConfigUnread": "Your OpenCode configuration file {path} could not be read ({why}), so this launch runs without it.",
-      "opencodeMcpClash": "The project defines an MCP server with the name of your own OpenCode server {name}; both are turned off in this launch.",
-      "opencodeProjectConfigUnread": "The project's OpenCode configuration file {path} could not be read, so its MCP servers and plugins are not turned off; OpenCode may load them.",
-      "opencodeAllowPolicy": "The project's OpenCode configuration file {path} has a policy that allows {action} for {resource}. In OpenCode a project's policies outrank the launch's, so it can bring back a plugin or MCP server the launch turns off.",
+      "opencodeSettingsOut": "This launch leaves out settings of the project's OpenCode configuration file {path}, because they can start programs or change what PartnerIT's guards see: {settings}.",
+      "opencodeFileOut": "This launch leaves out {path} of the project, because OpenCode could run code from it.",
       "piSettingsUnread": "Your Pi settings file {path} could not be read ({why}), so this launch runs without your Pi settings.",
       "piMcpReplaced": "Your Pi MCP file {path} defines a server named {name}, which would replace the application's own server, so it is left out of this launch.",
       "piMcpUnread": "Your Pi MCP file {path} could not be read ({why}), so your own MCP servers are not loaded in this launch.",
@@ -814,8 +817,7 @@
       "antigravityGroupClash": "The project defines a hook group with the name of your own group {name}; both are turned off in this launch.",
       "antigravityForeignHook": "A hook that is not PartnerIT's also decides about tool calls: {files}. When it approves a command, Antigravity CLI does not ask you about it, and nothing else stops the command if a guard hook fails.",
       "antigravityRules": "Rules outside your settings file allow shell commands in Antigravity CLI ({command} lists them), so its own question does not stop a command if a guard hook fails.",
-      "noDisplay": "Programs with a graphical interface cannot be shown: {detail}",
-      "opencodeDenyPolicy": "The project's OpenCode configuration file {path} has a policy that denies {action} for {resource}, which would switch off the application's guard. This launch does not load the project's OpenCode configuration, so its AGENTS.md, skills, agents and commands are left out too."
+      "noDisplay": "Programs with a graphical interface cannot be shown: {detail}"
     },
     "tabTitle": "{name} · {cli}",
     "grokBrings": {

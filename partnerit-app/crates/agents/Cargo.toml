@@ -12,7 +12,8 @@ description = "Per-launch directory, command line and environment for the agent 
 test-driver = []
 
 [dependencies]
-serde_json = "1"
+# The order of the keys is that of the rules in a project's OpenCode permissions; the workspace has it on already.
+serde_json = { version = "1", features = ["preserve_order"] }
 partnerit-identity = { path = "../identity" }
 partnerit-mcp = { path = "../mcp" }
 # The conventions for issues are included in the instructions from one source.

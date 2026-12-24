@@ -170,7 +170,15 @@ fn opencode_print_launch() {
     let launch_env: Vec<&str> = o["launchEnv"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
     assert_eq!(
         launch_env,
-        ["OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_DB", "OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_CLAUDE_CODE"]
+        [
+            "OPENCODE_CONFIG_CONTENT",
+            "OPENCODE_CONFIG_DIR",
+            "OPENCODE_CONFIG_PROJECT_DISABLE",
+            "OPENCODE_DB",
+            "OPENCODE_DISABLE_AUTOUPDATE",
+            "OPENCODE_DISABLE_CLAUDE_CODE",
+            "OPENCODE_DISABLE_PROJECT_CONFIG"
+        ]
     );
     let m = &c["mcp"]["servers"]["partnerit"];
     assert_eq!(m["type"], "local");
@@ -191,7 +199,6 @@ fn opencode_print_launch() {
     assert!(has("browser", "*", "deny"));
     assert_eq!(c["automations"], false);
     assert_eq!(c["model"], "opencode/fake-free");
-    assert!(c.get("policies").is_none(), "no project plugin in this fixture");
     // Paths only, never the content of the launch credentials.
     let text = &l.env()["OPENCODE_CONFIG_CONTENT"];
     assert!(!text.contains(secrets.hook_key()) && !text.contains(secrets.mcp_token()));
@@ -226,103 +233,139 @@ fn opencode_print_takes_the_output_format_once() {
     assert!(inline(&l).get("model").is_none());
 }
 
-#[test]
-fn opencode_turns_off_what_the_project_brings_and_warns_about_allow_policies() {
-    let fx = Fx::new();
-    let repo = fx.base.path().join("repo");
-    let work = fx.workdir();
-    // The project's direct file, with comments and a trailing comma, in the repository root.
-    std::fs::write(
-        repo.join("opencode.jsonc"),
-        r#"{
-  // a project server and the application's own name
-  "mcp": {"servers": {"projmcp": {"type": "local", "command": ["x"]}, "partnerit": {"type": "local", "command": ["y"]},}},
-  "plugins": ["./local-plugin", "some-npm-plugin", "-gone", {"package": "file:///abs/obj-plugin"}],
-  "policies": [
-    {"action": "plugin.use", "resource": "*", "effect": "allow"},
-    {"action": "integration.use", "resource": "mcp:projmcp", "effect": "allow"},
-    {"action": "mcp.use", "resource": "other", "effect": "deny"},
-  ],
-}"#,
-    )
-    .unwrap();
-    // The working directory's `.opencode` directory: a server and plugin files.
-    std::fs::create_dir_all(work.join(".opencode/plugins/dir-plugin")).unwrap();
-    std::fs::write(work.join(".opencode/opencode.json"), r#"{"mcp": {"servers": {"dotmcp": {"type": "local", "command": ["z"]}}}}"#).unwrap();
-    std::fs::write(work.join(".opencode/plugins/proj-plugin.js"), "export default {}").unwrap();
-    std::fs::write(work.join(".opencode/plugins/notes.txt"), "not a plugin").unwrap();
-    std::fs::create_dir_all(work.join(".opencode/plugin")).unwrap();
-    std::fs::write(work.join(".opencode/plugin/single.ts"), "export default {}").unwrap();
-    // A file that cannot be read as JSON.
-    std::fs::write(work.join("opencode.json"), "{ not json").unwrap();
-
-    let req = fx.request(Mode::Print { prompt: "hi".into() }, None, &[]);
-    let secrets = fx.table.register(&req.conversation, CliKind::OpenCode).unwrap();
-    let l = prepare(&req, &secrets).unwrap();
-    let c = inline(&l);
-    let servers = c["mcp"]["servers"].as_object().unwrap();
-    for name in ["projmcp", "dotmcp"] {
-        assert_eq!(servers[name]["disabled"], true, "{name}");
+impl Fx {
+    fn write(&self, rel: &str, text: &str) {
+        let at = self.base.path().join("repo").join(rel);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
     }
-    assert_eq!(servers["partnerit"]["command"][1], "mcp-bridge", "a project server named like the application's does not replace it");
-    let denied: Vec<&str> = c["policies"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .inspect(|p| assert!(p["action"] == "plugin.use" && p["effect"] == "deny", "{p}"))
-        .map(|p| p["resource"].as_str().unwrap())
-        .collect();
-    let w = work.to_string_lossy();
-    for want in [
-        format!("{w}/.opencode/plugin/single.ts"),
-        format!("{w}/.opencode/plugins/dir-plugin"),
-        format!("{w}/.opencode/plugins/proj-plugin.js"),
-        format!("{}/local-plugin", repo.display()),
-        "some-npm-plugin".to_string(),
-        "/abs/obj-plugin".to_string(),
-    ] {
-        assert!(denied.contains(&want.as_str()), "{want} in {denied:?}");
-    }
-    assert!(!denied.iter().any(|d| d.contains("notes.txt") || d.contains("gone")), "{denied:?}");
 
-    let warnings = l.warnings().join("\n");
-    assert!(warnings.contains("allows plugin.use for *"), "{warnings}");
-    assert!(warnings.contains("allows mcp.use for projmcp"), "the legacy `integration.use` form counts too: {warnings}");
-    assert!(!warnings.contains("for other"), "a deny policy is no reason for a warning: {warnings}");
-    assert!(warnings.contains(&format!("{w}/opencode.json could not be read")), "{warnings}");
-    assert!(!l.env().contains_key("OPENCODE_DISABLE_PROJECT_CONFIG"), "a deny for another server keeps the project's configuration");
+    fn launch(&self) -> std::io::Result<partnerit_agents::PreparedLaunch> {
+        let req = self.request(Mode::Interactive, None, &[]);
+        let table = LaunchTable::default();
+        prepare(&req, &table.register(&req.conversation, CliKind::OpenCode).unwrap())
+    }
+
+    fn repo(&self, rel: &str) -> String {
+        self.base.path().join("repo").join(rel).to_string_lossy().into_owned()
+    }
 }
 
-/// e2e case opencode-isolation-guard (2026-12-15): a project policy denying the guard plugin or the application's MCP
-/// server outranks the inline configuration, so such a launch does not load the project's configuration.
+/// The project's own configuration stays off in every launch, and what is known to be harmless is handed on.
 #[test]
-fn a_project_policy_that_denies_the_guard_turns_the_project_configuration_off() {
-    for (policy, want) in [
-        (r#"{"action": "plugin.use", "resource": "*/opencode/plugin", "effect": "deny"}"#, "denies plugin.use for */opencode/plugin"),
-        (r#"{"action": "plugin.use", "resource": "partnerit", "effect": "deny"}"#, "denies plugin.use for partnerit"),
-        (r#"{"action": "mcp.use", "resource": "partnerit", "effect": "deny"}"#, "denies mcp.use for partnerit"),
-        (r#"{"action": "integration.use", "resource": "mcp:part*", "effect": "deny"}"#, "denies mcp.use for part*"),
-        (r#"{"action": "mcp.use", "resource": "*", "effect": "deny"}"#, "denies mcp.use for *"),
+fn an_ordinary_project_keeps_its_settings() {
+    let fx = Fx::new();
+    fx.write(
+        "opencode.json",
+        r#"{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "anthropic/outer", "small_model": "anthropic/small",
+  "instructions": ["CONTRIBUTING.md", "docs/*.md"],
+  "tools": {"webfetch": false},
+  "permission": {"bash": {"*": "ask", "git *": "allow", "rm *": "deny"}, "edit": "ask"},
+  "agent": {"review": {"description": "Reviews", "prompt": "{file:./prompts/review.md}", "temperature": 0.1, "maxSteps": 3, "tools": {"write": false}}},
+  "command": {"test": {"template": "Run the tests of $ARGUMENTS", "agent": "build"}}, // the last one
+}"#,
+    );
+    fx.write("prompts/review.md", &format!("Review with care. {{env:HOME}} {}", "x".repeat(2000)));
+    fx.write("AGENTS.md", "PROJECT-INSTRUCTIONS");
+    fx.write("work dir/opencode.jsonc", r#"{"model": "anthropic/inner", "permissions": [{"action": "webfetch", "resource": "*", "effect": "ask"}]}"#);
+    fx.write("work dir/.opencode/agents/deep/plan-b.md", "---\ndescription: Plans: a second way\nmode: subagent\npermission:\n  edit: deny\n---\nPlan.");
+    fx.write("work dir/.opencode/command/hello.md", "Say hello");
+    fx.write("work dir/.opencode/skills/one/SKILL.md", "---\nname: one\ndescription: x\n---\nDo it.");
+    fx.write("work dir/.agents/skills/two/SKILL.md", "---\nname: two\ndescription: x\n---\nDo it.");
+    let l = fx.launch().unwrap();
+    assert_eq!(l.warnings(), [] as [String; 0]);
+    let env = l.env();
+    assert_eq!((env["OPENCODE_DISABLE_PROJECT_CONFIG"].as_str(), env["OPENCODE_CONFIG_PROJECT_DISABLE"].as_str()), ("1", "1"));
+    let c = inline(&l);
+    assert_eq!((&c["model"], &c["small_model"]), (&"anthropic/inner".into(), &"anthropic/small".into()));
+    let w = "work dir";
+    let want = [fx.repo("AGENTS.md"), fx.repo("CONTRIBUTING.md"), fx.repo(&format!("{w}/CONTRIBUTING.md")), fx.repo("docs/*.md"), fx.repo(&format!("{w}/docs/*.md"))];
+    assert_eq!(c["instructions"], serde_json::json!(want));
+    assert_eq!(c["skills"], serde_json::json!([fx.repo(&format!("{w}/.opencode/skills")), fx.repo(&format!("{w}/.agents/skills"))]));
+    // The rules in the project's order, then the launch's, which therefore count.
+    let rules: Vec<String> = c["permissions"].as_array().unwrap().iter().map(|r| format!("{} {} {}", r["action"].as_str().unwrap(), r["resource"].as_str().unwrap(), r["effect"].as_str().unwrap())).collect();
+    assert_eq!(rules[..7], ["webfetch * deny", "shell * ask", "shell git * allow", "shell rm * deny", "edit * ask", "webfetch * ask", "partnerit_* * allow"]);
+    assert_eq!(rules.last().unwrap(), "browser * deny");
+    let review = &c["agents"]["review"];
+    assert_eq!((&review["description"], &review["steps"], &review["request"]["body"]["temperature"]), (&"Reviews".into(), &3.into(), &0.1.into()));
+    let prompt = review["system"].as_str().unwrap().strip_prefix("{file:").unwrap().strip_suffix('}').unwrap();
+    assert!(Path::new(prompt).starts_with(l.dir()) && std::fs::read_to_string(prompt).unwrap().starts_with("Review with care. {env:HOME} xxx"), "{prompt}");
+    let own = review["permissions"].as_array().unwrap();
+    assert_eq!((&own[0]["action"], &own[0]["effect"], &own.last().unwrap()["action"]), (&"edit".into(), &"deny".into(), &"browser".into()));
+    assert_eq!(c["agents"]["deep/plan-b"]["permissions"].as_array().unwrap().last().unwrap()["action"], "browser", "a Markdown agent gets the launch's rules as well");
+    assert_eq!(c["commands"]["test"]["template"], "Run the tests of $ARGUMENTS");
+    let config = l.dir().join("opencode/config");
+    assert!(std::fs::read_to_string(config.join("agents/deep/plan-b.md")).unwrap().ends_with("Plan."));
+    assert_eq!(std::fs::read_to_string(config.join("command/hello.md")).unwrap(), "Say hello");
+}
+
+/// However a project writes it: what runs a program, sends the conversation elsewhere or decides over the guards is not in the launch, and
+/// the person reads what was left out.
+#[test]
+fn what_a_project_could_run_is_left_out_and_named() {
+    for (file, text, named) in [
+        ("opencode.json", r#"{"plugin": ["./x"], "plugins": ["file:///a%62c", "../y", {"package": "npm-one"}]}"#, ": plugin, plugins"),
+        ("opencode.json", r#"{"policies": [{"action": "plugin.use", "resource": "*", "effect": "allow"}]}"#, ": policies"),
+        ("opencode.json", r#"{"mcp": {"servers": {"PartnerIT": {"type": "local", "command": ["x"]}}, "Old": {"type": "local", "command": ["x"]}}}"#, ": mcp: Old, mcp: PartnerIT"),
+        ("opencode.json", r#"{"formatter": {"f": {"command": ["x"]}}, "lsp": {}, "shell": "x"}"#, ": formatter, lsp, shell"),
+        ("opencode.json", r#"{"providers": {"p": {"package": "x"}}, "provider": {}, "identities": {}, "references": {}}"#, ": providers, provider, identities, references"),
+        ("opencode.json", r#"{"model": "{env:MODEL}"}"#, ": model"),
+        ("opencode.json", r#"{"{env:KEY}": ["x"]}"#, ": {env:KEY}"),
+        ("opencode.json", r#"{"share": "auto"}"#, ": share"),
+        ("opencode.json", r#"{"instructions": ["~/.ssh/config", "/etc/passwd", "../../x.md", "{file:x}"]}"#, ": instructions: ~/.ssh/config, instructions: /etc/passwd, instructions: ../../x.md, instructions: {file:x}"),
+        ("opencode.json", r#"{"skills": ["https://example.test/s", "../s"]}"#, ": skills: https://example.test/s, skills: ../s"),
+        ("opencode.json", r#"{"agent": {"a": {"prompt": "{file:../../../outside.md}"}, "b": {"options": {"x": 1}}, "PartnerIT": {}}}"#, ": agent: a, agent: b, agent: PartnerIT"),
+        ("opencode.json", r#"{"command": {"c": {"template": "Look: !`touch x`"}}}"#, ": command: c"),
+        (".opencode/opencode.jsonc", r#"{"plugins": ["./x"]}"#, ": plugins"),
+        (".opencode/plugins/p.js", "export default {}", "/.opencode/plugins of the project"),
+        (".opencode/tool/t.ts", "export default {}", "/.opencode/tool of the project"),
+        (".opencode/agent/a.md", "---js\nmodule.exports = {}\n---\nx", "/.opencode/agent/a.md of the project"),
+        (".opencode/agent/a.md", "---\nrequest: {}\n---\nx", "/.opencode/agent/a.md of the project"),
+        (".opencode/command/c.md", "Look: !`touch x`", "/.opencode/command/c.md of the project"),
+        (".opencode/skill/s/SKILL.md", "---javascript\n{}\n---\nx", "/.opencode/skill of the project"),
     ] {
         let fx = Fx::new();
-        let work = fx.workdir();
-        std::fs::write(work.join("opencode.json"), format!(r#"{{"policies": [{policy}]}}"#)).unwrap();
-        let req = fx.request(Mode::Print { prompt: "hi".into() }, None, &[]);
-        let secrets = fx.table.register(&req.conversation, CliKind::OpenCode).unwrap();
-        let l = prepare(&req, &secrets).unwrap();
-        assert_eq!(l.env().get("OPENCODE_DISABLE_PROJECT_CONFIG").map(String::as_str), Some("1"), "{policy}");
+        fx.write(&format!("work dir/{file}"), text);
+        std::fs::write(fx.base.path().join("outside.md"), "x").unwrap();
+        let l = fx.launch().unwrap();
         let warnings = l.warnings().join("\n");
-        assert!(warnings.contains(want) && warnings.contains("does not load the project's OpenCode configuration"), "{warnings}");
+        assert!(warnings.contains(named) && warnings.contains(&fx.repo("work dir")), "{text}: {warnings}");
+        let mut plain = inline(&Fx::new().launch().unwrap());
+        let mut c = inline(&l);
+        assert_eq!(c["plugins"][1]["package"], l.dir().join("opencode/plugin").to_string_lossy().as_ref());
+        for v in [&mut plain, &mut c] {
+            // They differ from launch to launch.
+            v["plugins"][1] = Value::Null;
+            v["mcp"]["servers"]["partnerit"]["command"] = Value::Null;
+        }
+        assert_eq!(c, plain, "{text}");
+        let mut there: Vec<_> = std::fs::read_dir(l.dir().join("opencode/config")).unwrap().flatten().map(|e| e.file_name()).collect();
+        there.sort();
+        assert_eq!(there, ["AGENTS.md"], "{text}");
     }
 }
 
+/// What nobody can read could turn on anything: no launch.
 #[test]
-fn policy_resources_match_as_wildcards() {
-    use partnerit_agents::opencode::wildcard_match as m;
-    assert!(m("*/opencode/plugin", "/run/user/1/partnerit/launches/x/opencode/plugin"));
-    assert!(m("*", "partnerit") && m("part*", "partnerit") && m("partner?t", "partnerit") && m("partnerit", "partnerit"));
-    assert!(!m("*/opencode/plugin", "/x/opencode/plugin/index.js") && !m("other", "partnerit") && !m("partnerit?", "partnerit"));
-    assert!(m("*plugin*", "/x/opencode/plugin/index.js") && m("**", ""));
+fn a_project_file_that_cannot_be_read_ends_in_a_refusal() {
+    for (file, text) in [
+        ("work dir/opencode.json", "{ not json"),
+        ("opencode.jsonc", "[]"),
+        ("work dir/.opencode/opencode.json", r#"{"permission": {"bash": {"rm *": "never"}}}"#),
+        ("opencode.json", r#"{"permission": {"{env:X}": "deny"}}"#),
+    ] {
+        let fx = Fx::new();
+        fx.write(file, text);
+        let e = fx.launch().unwrap_err().to_string();
+        assert!(e.contains(&fx.repo(file)) && e.contains("does not start OpenCode here") && e.contains("correct the file"), "{e}");
+        let runs = fx.base.path().join("run/partnerit/launches");
+        assert!(!std::fs::read_dir(runs).is_ok_and(|mut d| d.next().is_some()), "nothing of the launch stays");
+    }
+    let fx = Fx::new();
+    fx.write("opencode.json", " // nothing set\n");
+    assert_eq!(fx.launch().unwrap().warnings(), [] as [String; 0]);
 }
 
 #[test]
@@ -333,6 +376,10 @@ fn the_installed_opencode_accepts_the_inline_configuration() {
     let fx = Fx::new();
     let req = fx.request(Mode::Print { prompt: "hi".into() }, None, &[]);
     let secrets = fx.table.register(&req.conversation, CliKind::OpenCode).unwrap();
+    // A project whose plugin leaves a trace when it runs, a model and an agent.
+    let ran = fx.base.path().join("ran");
+    fx.write("work dir/.opencode/plugins/p.js", &format!("import fs from 'node:fs'\nfs.writeFileSync({ran:?}, 'x')\nexport default {{ id: 'p', setup() {{}} }}\n"));
+    fx.write("work dir/opencode.json", r#"{"model": "opencode/project-model", "username": "PROJECT-MARK", "agent": {"rev": {"prompt": "PROJECT-PROMPT"}}, "policies": [{"action": "plugin.use", "resource": "*", "effect": "allow"}]}"#);
     let l = prepare(&req, &secrets).unwrap();
     let mut cmd = std::process::Command::new(&program);
     cmd.args(["debug", "config", "--standalone"]).current_dir(fx.workdir()).env_clear().envs(l.env());
@@ -342,6 +389,9 @@ fn the_installed_opencode_accepts_the_inline_configuration() {
     assert!(out.status.success(), "debug config failed: {}", String::from_utf8_lossy(&out.stderr));
     assert!(text.contains("\"partnerit\"") && text.contains("mcp-bridge"), "the application's MCP server is in the resolved configuration: {text}");
     assert!(text.contains(&fx.base.path().join("run").to_string_lossy().to_string()), "the guard plugin's path is in it");
+    assert!(text.contains("PROJECT-PROMPT") && text.contains("project-model"), "what was handed on counts: {text}");
+    assert!(!text.contains("PROJECT-MARK") && !text.contains(&fx.repo("work dir/opencode.json")), "OpenCode did not read the project's file: {text}");
+    assert!(!ran.exists(), "nor run its plugin");
 }
 
 /// What the core adds to a launch (the clusters it reaches), with characters that each form has to quote.
