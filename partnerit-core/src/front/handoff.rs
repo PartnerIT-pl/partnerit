@@ -11,7 +11,8 @@
 //! link per account and only of accounts it serves, and gives each hand-over a time limit
 //! ([`CoreLink::hand`]): a core that takes nothing costs only its own account the connection.
 //!
-//! In the other direction only the hello goes, without descriptors. Closing a descriptor somebody else opened can take as long as they
+//! In the other direction only small messages without descriptors go: the hello, and the sources the core's links
+//! authenticated from ([`super::limits::known_message`]). Closing a descriptor somebody else opened can take as long as they
 //! like, so the front never takes one: the kernel refuses to pass it (`SO_PASSRIGHTS`, Linux 6.16), and on an older
 //! kernel the front looks at each message before it receives it, leaves one with a descriptor where it is, closes that
 //! link on a thread of its own ([`Closer`]) and does not let the account connect again ([`Listener::bar`]).
@@ -24,9 +25,11 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use super::limits::{known_message, parse_known, KnownSources, KNOWN_PER_MESSAGE};
 use std::collections::BTreeSet;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::unix::AsyncFd;
 use tokio::io::Interest;
@@ -446,11 +449,18 @@ impl CoreLink {
         unsafe { libc::shutdown(self.fd().as_raw_fd(), libc::SHUT_RDWR) };
     }
 
-    /// Resolves when the core has closed its end (it stopped, or it was killed) or sent anything after its hello.
-    pub async fn listen(&self) -> Ended {
-        match self.message(&mut [0u8; 64]).await {
-            Ok(_) => Ended::Unknown,
-            Err(end) => end,
+    /// Reads what the core says for as long as it is linked, the sources its links authenticated from; resolves when the core
+    /// has closed its end (it stopped, or it was killed) or sent anything else.
+    pub async fn listen(&self, known: impl Fn(&[IpAddr])) -> Ended {
+        let mut buf = [0u8; 64];
+        loop {
+            match self.message(&mut buf).await {
+                Ok(n) => match parse_known(&buf[..n]) {
+                    Some(sources) => known(&sources),
+                    None => return Ended::Unknown,
+                },
+                Err(end) => return end,
+            }
         }
     }
 }
@@ -473,6 +483,18 @@ impl FrontLink {
         let link = FrontLink { fd: register(fd)? };
         link.fd.async_io(Interest::WRITABLE, |s| send(s.as_raw_fd(), HELLO, None)).await?;
         Ok(link)
+    }
+
+    /// Tells the front the sources this core's links authenticated from. A front that does not read costs nothing: what
+    /// does not fit is not sent.
+    pub fn tell_known(&self, sources: &[IpAddr]) -> io::Result<()> {
+        for some in sources.chunks(KNOWN_PER_MESSAGE) {
+            match send(self.fd.as_raw_fd(), &known_message(some), None) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                r => r?,
+            }
+        }
+        Ok(())
     }
 
     /// The next connection the front hands over; `None` when the front closed the link.
@@ -527,8 +549,8 @@ fn check_owner(path: &Path, front: u32) -> io::Result<()> {
 }
 
 /// The core's side for as long as it runs: connects to the front at `path` (again every `retry` while it is not there,
-/// and after it went away) and passes every connection the front hands over to `handle`.
-pub async fn serve_handed<F>(path: PathBuf, retry: Duration, handle: F)
+/// and after it went away), tells it the sources `known` and passes every connection the front hands over to `handle`.
+pub async fn serve_handed<F>(path: PathBuf, retry: Duration, known: Arc<KnownSources>, handle: F)
 where
     F: Fn(std::net::TcpStream) + Send + Sync + 'static,
 {
@@ -538,8 +560,21 @@ where
             Ok(link) => {
                 partnerit_pty::debug(&format!("linked to the front listener at {}", path.display()));
                 said = false;
+                let mut added = known.subscribe();
+                added.mark_changed();
+                let mut told = BTreeSet::new();
                 loop {
-                    match link.next().await {
+                    let next = tokio::select! {
+                        next = link.next() => next,
+                        Ok(()) = added.changed() => {
+                            let new: Vec<IpAddr> = known.all().into_iter().filter(|s| told.insert(*s)).collect();
+                            match link.tell_known(&new) {
+                                Ok(()) => continue,
+                                Err(e) => Err(e),
+                            }
+                        }
+                    };
+                    match next {
                         Ok(Some(stream)) => handle(stream),
                         Ok(None) => break,
                         Err(e) => {

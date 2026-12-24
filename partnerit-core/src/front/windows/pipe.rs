@@ -22,9 +22,11 @@
 //! account that created the name before the front started does not receive the cores' registrations.
 
 use super::sys::{self, Descriptor, Owned};
+use crate::front::limits::{known_message, parse_known, KnownSources};
 use crate::front::rules::{self, HELLO, PIPE, PROTOCOL_INFO_LEN};
 use std::collections::HashMap;
 use std::io;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -155,6 +157,8 @@ pub struct CoreLink {
     pid: u32,
     /// One hand-off at a time: a message and its answer belong together. Awaited without a thread.
     busy: tokio::sync::Mutex<()>,
+    /// Told the sources the core's links authenticated from.
+    known: Box<dyn Fn(&[IpAddr]) + Send + Sync>,
 }
 
 impl CoreLink {
@@ -199,6 +203,10 @@ impl CoreLink {
         write_within(self.pipe.0, &rules::connection_message(id, bytes), left()).map_err(failed)?;
         loop {
             let answer = read_within(self.pipe.0, left()).map_err(failed)?;
+            if let Some(sources) = parse_known(&answer) {
+                (self.known)(&sources);
+                continue;
+            }
             match rules::answered(&answer, id) {
                 Some(true) => return Ok(()),
                 Some(false) => return Err(HandError::NotTaken),
@@ -235,10 +243,14 @@ impl std::fmt::Display for HandError {
 /// Whether the front serves the account with a SID (blocking).
 pub type Serves = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
+/// Takes the sources the core of the account with a SID says its links authenticated from.
+pub type Known = Arc<dyn Fn(&str, &[IpAddr]) + Send + Sync>;
+
 /// The cores connected to the front's pipe, by the SID of their account.
 #[derive(Clone)]
 pub struct Cores {
     serves: Serves,
+    known: Known,
     /// Links whose hello is awaited, by the logon session of their process.
     pending: Arc<Mutex<HashMap<u32, usize>>>,
     by_sid: Arc<Mutex<HashMap<String, Arc<CoreLink>>>>,
@@ -315,11 +327,11 @@ fn instance(descriptor: &Descriptor, first: bool) -> io::Result<Owned> {
 
 /// The front's pipe: binds its first instance (failing when another process serves the name already) and accepts the
 /// cores on a thread of its own from then on. Only the cores of accounts that `serves` names are registered.
-pub fn listen(serves: Serves) -> io::Result<Cores> {
+pub fn listen(serves: Serves, known: Known) -> io::Result<Cores> {
     winsock();
     let descriptor = Descriptor::from_sddl(&rules::pipe_sddl(&sys::own_sid()?))?;
     let first = instance(&descriptor, true)?;
-    let cores = Cores { serves, pending: Arc::default(), by_sid: Arc::default(), registered: Arc::new(watch::channel(0).0) };
+    let cores = Cores { serves, known, pending: Arc::default(), by_sid: Arc::default(), registered: Arc::new(watch::channel(0).0) };
     let accepting = cores.clone();
     std::thread::Builder::new().name("partnerit-front-pipe".into()).spawn(move || accept(accepting, descriptor, first))?;
     Ok(cores)
@@ -379,7 +391,8 @@ fn register(cores: Cores, pipe: Owned) {
         partnerit_pty::debug(&format!("the front does not serve {sid}; its core's link is closed"));
         return;
     }
-    let link = Arc::new(CoreLink { pipe, pid, busy: tokio::sync::Mutex::new(()) });
+    let (known, account) = (cores.known.clone(), sid.clone());
+    let link = Arc::new(CoreLink { pipe, pid, busy: tokio::sync::Mutex::new(()), known: Box::new(move |sources| known(&account, sources)) });
     // A newer core of the same account replaces the older link (the older core has stopped, or is about to).
     cores.by_sid.lock().unwrap_or_else(|p| p.into_inner()).insert(sid.clone(), link);
     partnerit_pty::debug(&format!("the core of {sid} (pid {pid}) linked to the front"));
@@ -447,8 +460,10 @@ fn connect() -> io::Result<Owned> {
 
 /// The core's side for as long as it runs, on a thread of its own: connects to the front's pipe (again every
 /// [`RETRY`] while it is not there, and after it went away) and passes every connection the front hands over to
-/// `handle` (non-blocking is not set; its ClientHello unread).
-pub fn serve_handed<F>(handle: F)
+/// `handle` (non-blocking is not set; its ClientHello unread). The sources `known` go to the front before the core's next
+/// answer: the handle is synchronous, so nothing can be written while the thread waits for the front, and the front
+/// reads nothing while it hands nothing over.
+pub fn serve_handed<F>(known: Arc<KnownSources>, handle: F)
 where
     F: Fn(std::net::TcpStream) + Send + 'static,
 {
@@ -460,7 +475,7 @@ where
                 Ok(pipe) => {
                     partnerit_pty::debug(&format!("linked to the front listener at {PIPE}"));
                     said = false;
-                    if let Err(e) = take(&pipe, &handle) {
+                    if let Err(e) = take(&pipe, &known, &handle) {
                         if e.raw_os_error() != Some(ERROR_BROKEN_PIPE as i32) {
                             partnerit_pty::log(&format!("the front listener's link failed: {e}"));
                         }
@@ -488,11 +503,20 @@ where
 }
 
 /// Takes connections from the front until it closes the pipe.
-fn take<F: Fn(std::net::TcpStream)>(pipe: &Owned, handle: &F) -> io::Result<()> {
+fn take<F: Fn(std::net::TcpStream)>(pipe: &Owned, known: &KnownSources, handle: &F) -> io::Result<()> {
     use std::os::windows::io::FromRawSocket;
+    let mut added = known.subscribe();
+    added.mark_changed();
     loop {
         let m = read_message(pipe.0)?;
         let Some((id, info)) = rules::parse_connection(&m) else { continue };
+        if added.has_changed().unwrap_or(false) {
+            added.mark_unchanged();
+            let all = known.all();
+            if !all.is_empty() {
+                write_message(pipe.0, &known_message(&all))?;
+            }
+        }
         // SAFETY: the bytes are a WSAPROTOCOL_INFOW the front wrote for this process.
         let info: WSAPROTOCOL_INFOW = unsafe { std::ptr::read_unaligned(info.as_ptr() as *const WSAPROTOCOL_INFOW) };
         // SAFETY: `info` describes a socket duplicated into this process.
@@ -551,8 +575,10 @@ mod tests {
     async fn a_core_that_does_not_answer_keeps_its_link_and_holds_up_nobody() {
         winsock();
         let (server, client) = pair("busy");
-        let link = Arc::new(CoreLink { pipe: server, pid: std::process::id(), busy: tokio::sync::Mutex::new(()) });
-        let cores = Cores { serves: Arc::new(|_| true), pending: Arc::default(), by_sid: Arc::default(), registered: Arc::new(watch::channel(0).0) };
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let to = told.clone();
+        let link = Arc::new(CoreLink { pipe: server, pid: std::process::id(), busy: tokio::sync::Mutex::new(()), known: Box::new(move |s| to.lock().unwrap().extend_from_slice(s)) });
+        let cores = Cores { serves: Arc::new(|_| true), known: Arc::new(|_, _| {}), pending: Arc::default(), by_sid: Arc::default(), registered: Arc::new(watch::channel(0).0) };
         cores.by_sid.lock().unwrap().insert("S-1-5-21-1".into(), link.clone());
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let socket = std::os::windows::io::AsRawSocket::as_raw_socket(&listener) as usize;
@@ -569,18 +595,20 @@ mod tests {
         let core = std::thread::spawn(move || {
             for _ in 0..2 {
                 let (id, _) = rules::parse_connection(&read_message(client.0).unwrap()).unwrap();
+                write_message(client.0, &known_message(&["192.0.2.7".parse().unwrap()])).unwrap();
                 write_message(client.0, &rules::answer(id, true)).unwrap();
             }
             client
         });
         link.clone().hand(socket, 3, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(*told.lock().unwrap(), ["192.0.2.7".parse::<IpAddr>().unwrap(); 2], "the sources the core knows arrive between its answers");
         drop(core.join().unwrap());
         assert!(cores.get("S-1-5-21-1").is_none(), "a core that is gone is forgotten");
     }
 
     #[test]
     fn links_that_say_nothing_have_a_limit_per_session() {
-        let cores = Cores { serves: Arc::new(|_| true), pending: Arc::default(), by_sid: Arc::default(), registered: Arc::new(watch::channel(0).0) };
+        let cores = Cores { serves: Arc::new(|_| true), known: Arc::new(|_, _| {}), pending: Arc::default(), by_sid: Arc::default(), registered: Arc::new(watch::channel(0).0) };
         let held: Vec<_> = (0..rules::PENDING_PER_SESSION).map(|_| cores.pending(1).unwrap()).collect();
         assert!(cores.pending(1).is_none());
         assert!(cores.pending(2).is_some(), "another session has its own places");

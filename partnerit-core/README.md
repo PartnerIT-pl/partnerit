@@ -186,14 +186,18 @@ hello split into at most four records, 16 KiB at most, within 5 s), routes by th
 passes the connection's descriptor with `SCM_RIGHTS` over its `SOCK_SEQPACKET` socket
 `/run/partnerit-core-front/handoff.sock` to the core whose peer credentials are that account's. The account's core (not
 a core with `--state-dir`) links itself to that socket, again every 5 s while it is not there, after checking that the
-front's user owns the socket and that its directory is writable by its owner alone. Before each hand-over the front
+front's user owns the socket and that its directory is writable by its owner alone. The front takes no descriptor from
+a core: an account that sends one may not connect to the socket again until the front restarts (Linux before 6.16; a
+newer kernel refuses to pass it). Before each hand-over the front
 asks PAM's account phase, through the check unit, whether the account may log in (an answer counts for ten seconds),
 also when its core already runs: an expired account, one without a login shell or one PAM refuses gets no core
 ([`packaging/jumphost.md`](packaging/jumphost.md) has the details). On Windows an account that is disabled or expired
 gets none. A core has 3 s to take a connection; when it does not, that connection is closed, the core keeps its link
 and the other accounts are served meanwhile. The limits: 60 connections per source (an IPv6 source is its /64), 30 per
 source and account and 600 per account a minute; at one time 16 per source, 8 per source and account, 128 per account
-and 1024 in all may wait for their core. A core whose `wss` switch is set serves what it is handed (`src/wss.rs`,
+and 1024 in all may wait for their core. The core tells the front the addresses its links authenticated from (the last
+64, in memory); such an address is held to its own share only, so strangers cannot use up the account's places for it.
+A core whose `wss` switch is set serves what it is handed (`src/wss.rs`,
 `partnerit_link::wss`): TLS 1.3 with its own certificate authority (made at its first start with the switch set, in
 `<data>/wss/authority.pem` and `authority.key`, 0600) or the `tls_cert`/`tls_key` chain, a WebSocket on
 `/partnerit-link`, and the link's handshake with the window key bound to the TLS exporter value (with `behind_proxy`,

@@ -303,7 +303,7 @@ async fn accept_cores(shared: Arc<Shared>, listener: handoff::Listener) {
             }
             partnerit_pty::debug(&format!("the core of uid {uid} linked to the front"));
             shared.registered.send_modify(|n| *n += 1);
-            let ended = link.listen().await;
+            let ended = link.listen(|sources| shared.counters.known(uid, sources)).await;
             shared.forget(uid, id);
             if matches!(ended, Ended::Descriptor) {
                 listener.bar(uid);

@@ -63,6 +63,36 @@ fn a_window_pairs_and_links_over_a_connection_handed_to_the_core() {
     core.stop();
 }
 
+/// Connections of strangers that never finish their TLS leave a place for a source a link authenticated from.
+#[test]
+fn a_source_whose_link_authenticated_keeps_its_place() {
+    let core = Core::start_switched(Switches { ssh: true, wss: true });
+    let known = core.program().wss().known();
+    let ours = "127.0.0.1".parse().unwrap();
+    rt::block_on(async {
+        let key = WindowKeyPair::generate().unwrap();
+        let stranger = wss::connect_over(handed_to(&core).await, &target(), &core.program().wss().authority().unwrap(), &hello(&key), LIMIT, Options::default()).await;
+        assert!(stranger.is_err() && !known.contains(ours), "a key the core does not know");
+        let code = CodeFile::in_dir(&core.dir.path().join("s")).issue().unwrap();
+        let (_, end, _q) = wss::pair_over(handed_to(&core).await, &target(), &code, &hello(&key), LIMIT, Options::default()).await.expect("paired over WSS");
+        end.close();
+        assert_eq!(known.all(), [ours]);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut silent = Vec::new();
+        for i in 0..40 {
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.bind(format!("127.0.2.{i}:0").parse().unwrap()).unwrap();
+            silent.push(socket.connect(listener.local_addr().unwrap()).await.unwrap());
+            core.program().wss().hand(listener.accept().await.unwrap().0.into_std().unwrap());
+        }
+        let authority = core.program().wss().authority().unwrap();
+        let (_, end, _q) = wss::connect_over(handed_to(&core).await, &target(), &authority, &hello(&key), LIMIT, Options::default()).await.expect("linked although strangers hold every shared place");
+        end.close();
+    });
+    core.stop();
+}
+
 #[test]
 fn a_core_whose_wss_switch_is_off_refuses_a_handed_connection() {
     let core = Core::start_switched(Switches { ssh: true, wss: false });

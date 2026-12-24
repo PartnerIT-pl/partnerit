@@ -795,13 +795,13 @@ fn serve_main() -> i32 {
     if places.link == partnerit_link::Places::Account {
         program.serve_rdp_link();
         let wss = program.wss();
-        partnerit_core::front::windows::core_side::prepare_and_link(config.switches().wss, move |s| wss.hand(s));
+        partnerit_core::front::windows::core_side::prepare_and_link(config.switches().wss, wss.known(), move |s| wss.hand(s));
     }
     #[cfg(target_os = "linux")]
     if places.link == partnerit_link::Places::Account {
         use partnerit_core::front::handoff;
         let wss = program.wss();
-        runtime.spawn(handoff::serve_handed(handoff::SOCKET.into(), handoff::RETRY, move |s| handoff::handed(s, &wss)));
+        runtime.spawn(handoff::serve_handed(handoff::SOCKET.into(), handoff::RETRY, wss.known(), move |s| handoff::handed(s, &wss)));
     }
     let why = runtime.block_on(async {
         let signals = async {

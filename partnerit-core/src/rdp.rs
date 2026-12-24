@@ -107,7 +107,7 @@ fn serve_channel(links: &Links, channel: Arc<Channel>) {
                     }
                 };
                 if let Some((links, r, w, incoming)) = serve.take() {
-                    rt::spawn(links.serve(r, w, incoming));
+                    rt::spawn(links.serve(r, w, incoming, || {}));
                 }
                 if rt::block_on(to_link.write_all(&message)).is_err() {
                     break;

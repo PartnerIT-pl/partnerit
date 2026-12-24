@@ -477,7 +477,8 @@ pub(crate) struct Links {
 
 impl Links {
     /// Serves one link on an open connection until it ends.
-    pub(crate) async fn serve<R, W>(self, r: R, w: W, incoming: Incoming)
+    /// `authenticated` is called once the window has proved its key (and a pairing one was admitted).
+    pub(crate) async fn serve<R, W>(self, r: R, w: W, incoming: Incoming, authenticated: impl FnOnce() + Send)
     where
         R: tokio::io::AsyncRead + Unpin + Send + 'static,
         W: tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -505,6 +506,7 @@ impl Links {
                 return;
             }
         }
+        authenticated();
         let shown = keys.changes.to_show();
         let (begun, token) = sessions.begin(&key, verified.hello().resume.as_ref());
         let welcome = Welcome { window_session: begun.session.clone(), resume_token: token, generation: begun.generation, key_changes: shown.clone(), events: begun.events.clone() };
@@ -545,7 +547,7 @@ async fn accept_loop(mut listener: partnerit_pty::socket::Listener, links: Links
         };
         // A local socket: the window itself states the transport on the stream.
         let incoming = Incoming { stated: Stated::OnStream, binding: Vec::new(), source: "local".into(), authority: None };
-        rt::spawn(links.clone().serve(r, w, incoming));
+        rt::spawn(links.clone().serve(r, w, incoming, || {}));
     }
 }
 

@@ -87,8 +87,8 @@ pub fn grant_front() -> io::Result<()> {
 }
 
 /// The account's core prepares for the front and links itself to it (see the module). `wss_on` is the core's WSS
-/// switch; `handle` takes each connection the front hands over.
-pub fn prepare_and_link<F>(wss_on: bool, handle: F)
+/// switch; `known` are the sources its links authenticated from; `handle` takes each connection the front hands over.
+pub fn prepare_and_link<F>(wss_on: bool, known: std::sync::Arc<crate::front::limits::KnownSources>, handle: F)
 where
     F: Fn(std::net::TcpStream) + Send + 'static,
 {
@@ -108,5 +108,5 @@ where
             partnerit_pty::debug("the WSS switch is off: the front listener's task of this account was deleted");
         }
     });
-    super::pipe::serve_handed(handle);
+    super::pipe::serve_handed(known, handle);
 }

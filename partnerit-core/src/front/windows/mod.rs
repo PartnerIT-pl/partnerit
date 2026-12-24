@@ -192,8 +192,10 @@ impl Front {
         let group = Arc::new(group);
         let allowed = group.clone();
         let serves: Serves = Arc::new(move |sid: &str| allowed.serves_sid(sid));
-        let cores = pipe::listen(serves)?;
-        Ok(Front { shared: Arc::new(Shared { counters: Counters::new(config.limits), config, group, cores, next: AtomicU64::new(1) }), tcp })
+        let counters = Counters::new(config.limits);
+        let told = counters.clone();
+        let cores = pipe::listen(serves, Arc::new(move |sid: &str, sources: &[IpAddr]| told.known(limit_key(sid), sources)))?;
+        Ok(Front { shared: Arc::new(Shared { counters, config, group, cores, next: AtomicU64::new(1) }), tcp })
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {

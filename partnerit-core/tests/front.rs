@@ -5,7 +5,7 @@
 
 use partnerit_core::front::directory::{Directory, Served};
 use partnerit_core::front::handoff::{self, FrontLink};
-use partnerit_core::front::limits::{Exceeded, Limits};
+use partnerit_core::front::limits::{Exceeded, KnownSources, Limits};
 use partnerit_core::front::{Config, Front, Outcome, Refusal, Starter};
 use std::io;
 use std::net::SocketAddr;
@@ -285,7 +285,7 @@ async fn the_front_starts_the_accounts_core_and_hands_over_once_it_links() {
     assert_eq!(*bed.asked.0.lock().unwrap(), vec!["operator".to_string()]);
     // The started core links itself, as `serve_handed` does, and gets the waiting connection.
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let core = tokio::spawn(handoff::serve_handed(bed.handoff.clone(), Duration::from_millis(50), move |s| {
+    let core = tokio::spawn(handoff::serve_handed(bed.handoff.clone(), Duration::from_millis(50), Arc::default(), move |s| {
         let _ = tx.send(s);
     }));
     let handed = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
@@ -475,6 +475,33 @@ async fn one_account_holds_only_so_many_links_to_the_front() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let open = silent.iter().filter(|s| !at_end(s)).count();
     assert_eq!(open, 4);
+}
+
+#[tokio::test]
+async fn a_source_the_core_knows_gets_in_while_strangers_use_up_the_account() {
+    let mut bed = bed(|c| c.limits = Limits { per_account: 2, ..Limits::default() }).await;
+    let known = Arc::new(KnownSources::default());
+    let (tx, mut handed) = mpsc::unbounded_channel();
+    let core = tokio::spawn(handoff::serve_handed(bed.handoff.clone(), Duration::from_millis(50), known.clone(), move |s| {
+        let _ = tx.send(s);
+    }));
+    for i in 0..4 {
+        let _stranger = from(&format!("127.0.1.{i}"), &bed, "operator").await;
+        assert_eq!(matches!(bed.outcome().await, Outcome::Handed { .. }), i < 2, "{i}");
+    }
+    let _owner = from("127.0.0.3", &bed, "operator").await;
+    assert!(matches!(bed.outcome().await, Outcome::Refused { why: Refusal::AccountLimit(_), .. }), "its links have not authenticated yet");
+    // The core tells the front over the link it has, and says it again over a new one.
+    known.add("127.0.0.3".parse().unwrap());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let _owner = from("127.0.0.3", &bed, "operator").await;
+    assert!(matches!(bed.outcome().await, Outcome::Handed { .. }));
+    let _stranger = from("127.0.1.9", &bed, "operator").await;
+    assert!(matches!(bed.outcome().await, Outcome::Refused { why: Refusal::AccountLimit(_), .. }));
+    for _ in 0..3 {
+        assert!(handed.recv().await.is_some());
+    }
+    core.abort();
 }
 
 /// A connection whose last `close` waits a minute: what it still has to send is never read, and it was told to wait.

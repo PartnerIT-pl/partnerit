@@ -6,12 +6,93 @@
 //!
 //! The limits of an account count each source on its own first and all sources together much higher: a source that uses
 //! up its own share leaves the account's owner, who comes from another address, a place.
+//!
+//! What the front cannot see, the account's core tells it: the addresses its links authenticated from
+//! ([`KnownSources`]). A known source is held to its own share alone. It does not count towards the limits all sources
+//! share, so however many strangers use those up, the account's owner reaches the core again from an address they used
+//! before. The first link from a new address competes with the strangers.
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
+
+/// Sources remembered of one account; the one that authenticated longest ago gives way.
+pub const KNOWN: usize = 64;
+
+/// Puts `source` at the end of `list` (the most recent), within [`KNOWN`]. Whether it was not in it.
+fn remember(list: &mut VecDeque<IpAddr>, source: IpAddr) -> bool {
+    let before = list.len();
+    list.retain(|s| *s != source);
+    let new = list.len() == before;
+    list.push_back(source);
+    while list.len() > KNOWN {
+        list.pop_front();
+    }
+    new
+}
+
+/// The sources this core's links authenticated from, as the core keeps them (in memory) and tells the front.
+pub struct KnownSources {
+    list: Mutex<VecDeque<IpAddr>>,
+    /// Counts the sources added, for whoever tells the front.
+    added: watch::Sender<u64>,
+}
+
+impl Default for KnownSources {
+    fn default() -> KnownSources {
+        KnownSources { list: Mutex::default(), added: watch::channel(0).0 }
+    }
+}
+
+impl KnownSources {
+    /// A link from `source` has authenticated.
+    pub fn add(&self, source: IpAddr) {
+        if remember(&mut self.list.lock().unwrap_or_else(|p| p.into_inner()), source_key(source)) {
+            self.added.send_modify(|n| *n += 1);
+        }
+    }
+
+    pub fn contains(&self, source: IpAddr) -> bool {
+        self.list.lock().unwrap_or_else(|p| p.into_inner()).contains(&source_key(source))
+    }
+
+    /// Every known source, the most recent last.
+    pub fn all(&self) -> Vec<IpAddr> {
+        self.list.lock().unwrap_or_else(|p| p.into_inner()).iter().copied().collect()
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.added.subscribe()
+    }
+}
+
+/// The first byte of a core's message about its known sources; each source follows as the 16 bytes of its IPv6 (or
+/// mapped IPv4) address.
+const KNOWN_SOURCES: u8 = b'K';
+
+/// Sources in one message on Linux: it fits the 64 bytes in which a front before these messages read what a core sent.
+pub const KNOWN_PER_MESSAGE: usize = 3;
+
+pub fn known_message(sources: &[IpAddr]) -> Vec<u8> {
+    let mut m = vec![KNOWN_SOURCES];
+    for s in sources {
+        m.extend(match s {
+            IpAddr::V4(v4) => v4.to_ipv6_mapped().octets(),
+            IpAddr::V6(v6) => v6.octets(),
+        });
+    }
+    m
+}
+
+/// The sources of a [`known_message`]; `None` for any other message.
+pub fn parse_known(m: &[u8]) -> Option<Vec<IpAddr>> {
+    let (KNOWN_SOURCES, rest) = m.split_first().map(|(b, r)| (*b, r))? else { return None };
+    let (sources, []) = rest.as_chunks::<16>() else { return None };
+    (!sources.is_empty() && sources.len() <= KNOWN).then(|| sources.iter().map(|s| source_key(Ipv6Addr::from(*s).into())).collect())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -30,6 +111,8 @@ pub struct Limits {
     pub waiting_per_account: usize,
     /// Connections the front holds open at once.
     pub open: usize,
+    /// Places beyond [`Limits::open`] that only a source known to some account may take.
+    pub open_known: usize,
 }
 
 impl Default for Limits {
@@ -44,6 +127,7 @@ impl Default for Limits {
             waiting_per_account_source: 8,
             waiting_per_account: 128,
             open: 1024,
+            open_known: 256,
         }
     }
 }
@@ -88,6 +172,8 @@ struct State {
     open: usize,
     /// Connections waiting for the core of an account, by source.
     waiting: HashMap<u32, HashMap<IpAddr, usize>>,
+    /// The known sources of an account ([`KnownSources`]).
+    known: HashMap<u32, VecDeque<IpAddr>>,
 }
 
 /// The counters of one front.
@@ -166,6 +252,7 @@ impl Counters {
                 open_by_source: HashMap::new(),
                 open: 0,
                 waiting: HashMap::new(),
+                known: HashMap::new(),
             })),
         }
     }
@@ -174,7 +261,7 @@ impl Counters {
     pub fn connection(&self, source: IpAddr) -> Result<Open, Exceeded> {
         let source = source_key(source);
         let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if s.open >= self.limits.open {
+        if s.open >= self.limits.open && (s.open >= self.limits.open + self.limits.open_known || !s.known.values().any(|k| k.contains(&source))) {
             return Err(Exceeded::Open);
         }
         if s.open_by_source.get(&source).copied().unwrap_or(0) >= self.limits.open_per_source {
@@ -188,18 +275,32 @@ impl Counters {
         Ok(Open { source, state: self.state.clone() })
     }
 
+    /// The core of `uid` says that links from `sources` authenticated.
+    pub fn known(&self, uid: u32, sources: &[IpAddr]) {
+        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let list = s.known.entry(uid).or_default();
+        for source in sources {
+            remember(list, source_key(*source));
+        }
+    }
+
     /// A connection from `source` for the account of `uid`: counted, and waiting for the account's core until the
-    /// returned guard is dropped. A connection over the source's own share does not count for the account.
+    /// returned guard is dropped. A connection over the source's own share does not count for the account, and one from
+    /// a source the account's core knows counts for its own share alone.
     pub fn account(&self, uid: u32, source: IpAddr) -> Result<Waiting, Exceeded> {
         let source = source_key(source);
         let l = &self.limits;
         let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let (own, all) = s.waiting.get(&uid).map_or((0, 0), |w| (w.get(&source).copied().unwrap_or(0), w.values().sum()));
-        if own >= l.waiting_per_account_source || all >= l.waiting_per_account {
+        let known = s.known.get(&uid);
+        let is_known = |source: &IpAddr| known.is_some_and(|k| k.contains(source));
+        let strangers = s.waiting.get(&uid).map_or(0, |w| w.iter().filter(|(from, _)| !is_known(from)).map(|(_, n)| n).sum::<usize>());
+        let own = s.waiting.get(&uid).and_then(|w| w.get(&source)).copied().unwrap_or(0);
+        let known = is_known(&source);
+        if own >= l.waiting_per_account_source || (!known && strangers >= l.waiting_per_account) {
             return Err(Exceeded::Waiting);
         }
         let now = Instant::now();
-        if !s.account_sources.admit(&(uid, source), l.per_account_source, l.period, now) || !s.accounts.admit(&uid, l.per_account, l.period, now) {
+        if !s.account_sources.admit(&(uid, source), l.per_account_source, l.period, now) || (!known && !s.accounts.admit(&uid, l.per_account, l.period, now)) {
             return Err(Exceeded::Account);
         }
         *s.waiting.entry(uid).or_default().entry(source).or_default() += 1;
@@ -221,6 +322,55 @@ mod tests {
             waiting_per_account_source: 1,
             waiting_per_account: 2,
             open: 3,
+            open_known: 1,
+        }
+    }
+
+    #[test]
+    fn strangers_do_not_use_up_the_places_of_a_source_the_core_knows() {
+        let c = Counters::new(limits());
+        let at = |i: u8| -> IpAddr { format!("192.0.2.{i}").parse().unwrap() };
+        let owner: IpAddr = "::ffff:192.0.2.99".parse().unwrap();
+        c.known(1000, &[owner]);
+        // Every place all sources share is taken: the open ones, the account's in the period and the waiting ones.
+        let open: Vec<_> = (1..=3).map(|i| c.connection(at(i)).unwrap()).collect();
+        let waiting: Vec<_> = (1..=2).map(|i| c.account(1000, at(i)).unwrap()).collect();
+        assert_eq!((c.connection(at(4)).err(), c.account(1000, at(4)).err()), (Some(Exceeded::Open), Some(Exceeded::Waiting)));
+        let place = c.connection(at(99)).expect("a place in the front");
+        let link = c.account(1000, at(99)).expect("and at the core");
+        drop((waiting, link));
+        assert!(c.account(1000, at(5)).is_ok());
+        assert_eq!(c.account(1000, at(6)).err(), Some(Exceeded::Account));
+        // The known source's own share still holds, and it is known to its own account alone.
+        assert!(c.account(1000, at(99)).is_ok());
+        assert_eq!(c.account(1000, at(99)).err(), Some(Exceeded::Account));
+        assert_eq!(c.connection(at(99)).err(), Some(Exceeded::Open), "the places kept for known sources have an end too");
+        drop((open, place));
+        for i in 1..=3 {
+            assert!(c.account(1001, at(i)).is_ok());
+        }
+        assert_eq!(c.account(1001, at(99)).err(), Some(Exceeded::Account));
+    }
+
+    #[test]
+    fn a_core_remembers_the_latest_sources_and_tells_them() {
+        let known = KnownSources::default();
+        let mut added = known.subscribe();
+        let at = |i: usize| -> IpAddr { format!("198.51.{}.{}", i / 200, i % 200).parse().unwrap() };
+        known.add(at(0));
+        assert!(added.has_changed().unwrap());
+        added.mark_unchanged();
+        known.add(at(0));
+        assert!(!added.has_changed().unwrap(), "the front knows it already");
+        (1..=KNOWN).for_each(|i| known.add(at(i)));
+        assert!(!known.contains(at(0)) && known.contains(at(KNOWN)) && known.all().len() == KNOWN);
+        let v6: IpAddr = "2001:db8:1:2::7".parse().unwrap();
+        known.add(v6);
+        assert_eq!(known.all().last(), Some(&source_key(v6)));
+        assert_eq!(parse_known(&known_message(&known.all())), Some(known.all()));
+        assert!(known_message(&known.all()[..KNOWN_PER_MESSAGE]).len() <= 64);
+        for wrong in [&b""[..], b"K", b"K123", b"T12345678", &known_message(&[at(1); KNOWN + 1])] {
+            assert_eq!(parse_known(wrong), None);
         }
     }
 
