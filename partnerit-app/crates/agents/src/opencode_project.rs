@@ -10,12 +10,21 @@
 //! policies, formatters, language servers, the shell and so on), because it can start a program, send the conversation elsewhere or change
 //! which guards run. A configuration file that cannot be read is an error: nobody can say then what it would have brought.
 //!
+//! OpenCode gets no path in the project: it reads its files again during the session, so what was checked here would not be what it uses
+//! then. Agents, commands, skills and instructions are copies in the launch directory, made from the text that was checked, as they were at the start of the
+//! session. A file that leads out of the project, is no plain file or is too large is not checked and therefore not copied; a warning names it.
+//!
+//! The project is the folder in which the agent starts and those above it up to the root of its repository, and up to the home directory when the
+//! project lies in it. Folders above that belong to somebody else (OpenCode itself walks to the root of the file system).
+//!
 //! What a value means is OpenCode's: a value with `{env:…}` or `{file:…}` in it is left out, except a prompt that is one file of the project.
 //! Longer texts lie in the launch directory and are named with `{file:…}`, because one environment variable holds 128 KiB on Linux.
 
+use crate::launcher::canonical;
 use crate::{private_dir, symlink, write_private};
 use partnerit_mcp::jsonc::strip_jsonc;
 use serde_json::{json, Map, Value};
+use std::collections::VecDeque;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -30,6 +39,8 @@ const AGENT_FIELDS: &[&str] = &[
     "name", "description", "mode", "model", "variant", "system", "prompt", "hidden", "color", "steps", "maxSteps", "disabled", "disable", "permissions", "permission", "tools",
     "temperature", "top_p",
 ];
+/// The fields that make OpenCode read a Markdown agent as one of the native form.
+const NATIVE_AGENT_FIELDS: &[&str] = &["permissions", "request", "system", "disabled"];
 /// The fields of a command.
 const COMMAND_FIELDS: &[&str] = &["template", "description", "agent", "model", "variant", "subagent", "subtask"];
 /// The folders of `.opencode` with Markdown files, and whether they hold agents.
@@ -38,11 +49,27 @@ const MARKDOWN: &[(&str, bool)] = &[("agent", true), ("agents", true), ("mode", 
 const CODE: &[&str] = &["plugin", "plugins", "tool", "tools"];
 /// A text longer than this lies in a file of the launch.
 const INLINE_TEXT: usize = 1024;
+/// A larger configuration file is not read.
+const MAX_CONFIG: u64 = 4 * 1024 * 1024;
+/// Why something was not checked.
+const OUTSIDE: &str = "it leads out of the project";
+const UNREAD: &str = "it could not be read";
+const TOO_MANY: &str = "there are too many files or folders in it";
+/// Files named in one warning at most.
+const MAX_NAMED: usize = 10;
 /// More than this is not put into the environment.
 const MAX_SETTINGS: usize = 64 * 1024;
 /// Files read from one project folder at most, and how deep.
 const MAX_FILES: usize = 1000;
 const MAX_DEPTH: usize = 8;
+/// How deep OpenCode looks for skills, and the folders that it passes over there, besides those that begin with a dot
+/// (`packages/core/src/config/plugin/skill-scan.ts`, `packages/util/src/fs-util.ts`).
+const SKILL_DEPTH: usize = 6;
+const NO_SKILLS: &[&str] = &["node_modules", "venv", "__pycache__"];
+/// Entries looked at for one pattern of `instructions` or one folder at most.
+const MAX_ENTRIES: usize = 50_000;
+/// A larger file is not read. For instructions the limit is OpenCode's own (`packages/core/src/session/instructions.ts`).
+const MAX_FILE: u64 = 512 * 1024;
 
 /// What [`read`] took over.
 #[derive(Debug, Default)]
@@ -73,9 +100,15 @@ pub struct Input<'a> {
 
 struct Reader<'a> {
     input: &'a Input<'a>,
+    /// The project's own folder.
+    root: PathBuf,
     /// The folder in which the agent starts, and those above it up to the project's own.
     inside: Vec<PathBuf>,
     out: Project,
+    /// What could not be checked, by the reason.
+    unchecked: Vec<(&'static str, Vec<PathBuf>)>,
+    /// The instructions and folders of skills that were looked at, without links.
+    seen: Vec<PathBuf>,
     permissions: Vec<Value>,
     instructions: Vec<String>,
     skills: Vec<String>,
@@ -86,12 +119,19 @@ struct Reader<'a> {
 
 /// Reads the project of a launch. An error is a refusal with the text for the person.
 pub fn read(input: &Input) -> io::Result<Project> {
-    let start = std::path::absolute(input.workdir).unwrap_or_else(|_| input.workdir.to_path_buf());
-    let root = start.ancestors().find(|d| d.join(".git").exists()).unwrap_or(&start);
+    let real = |p: &Path| canonical(p).unwrap_or_else(|_| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    let (start, home) = (real(input.workdir), real(input.home));
+    // A `.git` in a folder where every account can write, or at the top of a drive, says nothing about whose project this is.
+    let own = |d: &&Path| d.join(".git").exists() && (*d == start || d.parent().is_some() && !anyone_writes(d));
+    let root = start.ancestors().find(own).unwrap_or(&start);
+    let top = if start.starts_with(&home) && root.starts_with(&home) { home.as_path() } else { root };
     let mut r = Reader {
         input,
+        root: root.to_path_buf(),
         inside: start.ancestors().take_while(|d| d.starts_with(root)).map(Path::to_path_buf).collect(),
         out: Project::default(),
+        unchecked: Vec::new(),
+        seen: Vec::new(),
         permissions: Vec::new(),
         instructions: Vec::new(),
         skills: Vec::new(),
@@ -101,12 +141,25 @@ pub fn read(input: &Input) -> io::Result<Project> {
     };
     let same = |a: &Path, b: &Path| std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b));
     // OpenCode's order, the later one stronger: the files of every folder from the outside in, then the `.opencode` folders the same way.
-    // It walks to the root of the file system, not only to that of the project.
-    let mut folders: Vec<&Path> = start.ancestors().collect();
+    let (mut folders, above): (Vec<&Path>, Vec<&Path>) = start.ancestors().partition(|d| d.starts_with(top));
     folders.reverse();
-    r.instruction_files(&start, root);
+    for dir in &folders {
+        r.instruction_file(dir)?;
+    }
     for own in input.user_instructions {
-        r.instruction(own);
+        r.instruction(own)?;
+    }
+    let mut kinds = vec![".agents"];
+    if input.claude {
+        kinds.insert(0, ".claude");
+    }
+    let foreign = |d: &&Path| {
+        let there = FILES.iter().map(|f| d.join(f)).chain([d.join(".opencode")]).chain(kinds.iter().map(|k| d.join(k).join("skills")));
+        there.filter(|p| std::fs::symlink_metadata(p).is_ok() && !same(p, input.user_dir) && !same(d, input.user_dir)).collect::<Vec<_>>()
+    };
+    let foreign: Vec<String> = above.iter().flat_map(foreign).map(|p| path_text(&p)).collect();
+    if !foreign.is_empty() {
+        r.out.warnings.push(format!("this launch does not use OpenCode's files above the project ({}), because they do not belong to it", foreign.join(", ")));
     }
     for dir in &folders {
         if same(dir, input.user_dir) {
@@ -124,13 +177,12 @@ pub fn read(input: &Input) -> io::Result<Project> {
         for name in FILES {
             r.file(&opencode.join(name), dir)?;
         }
-        r.folder(&opencode);
+        r.folder(&opencode, dir)?;
     }
     for dir in &folders {
-        let kinds: &[&str] = if input.claude { &[".claude", ".agents"] } else { &[".agents"] };
-        for kind in kinds {
+        for kind in &kinds {
             if !same(&dir.join(kind), &input.home.join(kind)) {
-                r.skill_folder(&dir.join(kind).join("skills"));
+                r.skill_folder(&dir.join(kind).join("skills"), dir)?;
             }
         }
     }
@@ -139,6 +191,12 @@ pub fn read(input: &Input) -> io::Result<Project> {
 
 impl Reader<'_> {
     fn finish(mut self) -> io::Result<Project> {
+        for (why, files) in std::mem::take(&mut self.unchecked) {
+            let more = files.len().saturating_sub(MAX_NAMED);
+            let more = if more > 0 { format!("; {more} more like these") } else { String::new() };
+            let files = files.iter().take(MAX_NAMED).map(|p| path_text(p)).collect::<Vec<_>>().join(", ");
+            self.out.warnings.push(format!("this launch leaves out {files} of the project, because PartnerIT could not check what is there ({why}{more})"));
+        }
         for (key, value) in [
             ("permissions", Value::from(self.permissions)),
             ("instructions", Value::from(self.instructions)),
@@ -158,7 +216,82 @@ impl Reader<'_> {
                 "the project's OpenCode configuration is too large for a launch from PartnerIT, so it does not start OpenCode here; move agents and commands into Markdown files in .opencode",
             ));
         }
+        // OpenCode puts values in everywhere in the text of the inline configuration, names included. Only the files of the launch are meant.
+        let ours = format!("{{file:{}/", path_text(self.input.texts).replace('\\', "/"));
+        if !only_ours(&Value::Object(self.out.settings.clone()), &ours) {
+            let start = self.inside.first().unwrap_or(&self.root).display().to_string();
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the project's OpenCode configuration file {start} could not be read (a placeholder stands where PartnerIT cannot decide what it means), so PartnerIT cannot tell what it would turn on, and does not start OpenCode here; correct the file or remove it"),
+            ));
+        }
         Ok(self.out)
+    }
+
+    /// What lies in `dir`, a folder of the project or above it, must stay in this one, without links.
+    fn limit(&self, dir: &Path) -> PathBuf {
+        let limit = if dir.starts_with(&self.root) { &self.root } else { dir };
+        canonical(limit).unwrap_or_else(|_| limit.to_path_buf())
+    }
+
+    fn not_checked(&mut self, at: &Path, why: &'static str) {
+        match self.unchecked.iter_mut().find(|(w, _)| *w == why) {
+            Some((_, files)) if files.iter().any(|f| f == at) => {}
+            Some((_, files)) => files.push(at.to_path_buf()),
+            None => self.unchecked.push((why, vec![at.to_path_buf()])),
+        }
+    }
+
+    /// The text of a file of the project in `dir`: the only way from the project to OpenCode. `None` without one, or for a reason that a warning names.
+    fn checked(&mut self, file: &Path, dir: &Path) -> Option<String> {
+        // Nothing there, also behind a link, is nothing for OpenCode either.
+        let real = canonical(file).ok()?;
+        let read = || -> Result<String, &'static str> {
+            if !real.starts_with(self.limit(dir)) {
+                return Err(OUTSIDE);
+            }
+            let kind = std::fs::metadata(&real).map_err(|_| UNREAD)?;
+            if !kind.is_file() {
+                return Err("not a file");
+            }
+            if kind.len() > MAX_FILE {
+                return Err("too large");
+            }
+            std::fs::read(&real).ok().and_then(|t| String::from_utf8(t).ok()).ok_or(UNREAD)
+        };
+        read().map_err(|why| self.not_checked(file, why)).ok()
+    }
+
+    /// A folder of the project in `dir` with its entries, sorted: for a folder that does not lead out of the project and can be listed.
+    fn entries(&mut self, folder: &Path, dir: &Path) -> Option<Vec<PathBuf>> {
+        let real = canonical(folder).ok().filter(|r| r.is_dir())?;
+        if !real.starts_with(self.limit(dir)) {
+            self.not_checked(folder, OUTSIDE);
+            return None;
+        }
+        match std::fs::read_dir(folder).and_then(|d| d.map(|e| e.map(|e| e.path())).collect::<io::Result<Vec<_>>>()) {
+            Ok(mut l) => {
+                l.sort();
+                Some(l)
+            }
+            Err(_) => {
+                self.not_checked(folder, UNREAD);
+                None
+            }
+        }
+    }
+
+    /// Writes a checked text into the launch and gives its path.
+    fn copy(&mut self, below: &Path, text: &str) -> io::Result<PathBuf> {
+        let at = self.input.texts.join(below);
+        let mut folder = self.input.texts.to_path_buf();
+        private_dir(&folder)?;
+        for part in below.parent().into_iter().flat_map(Path::components) {
+            folder.push(part);
+            private_dir(&folder)?;
+        }
+        write_private(&at, text.as_bytes())?;
+        Ok(at)
     }
 
     /// A file or folder of a `.opencode` that stays out.
@@ -174,6 +307,10 @@ impl Reader<'_> {
                 format!("the project's OpenCode configuration file {} could not be read ({why}), so PartnerIT cannot tell what it would turn on, and does not start OpenCode here; correct the file or remove it", file.display()),
             )
         };
+        if std::fs::metadata(file).is_ok_and(|m| !m.is_file() || m.len() > MAX_CONFIG) {
+            return Err(unread("it is no file, or too large".into()));
+        }
+        // Only what this program understood of it goes on, so it may lie elsewhere.
         let text = match std::fs::read(file) {
             Ok(t) => t,
             // Nothing there, also behind a link, is nothing for OpenCode either.
@@ -211,7 +348,7 @@ impl Reader<'_> {
                 "share" if value == "manual" => {}
                 "instructions" => {
                     for i in value.as_array().into_iter().flatten().filter_map(Value::as_str) {
-                        if !self.instruction(i) {
+                        if !self.instruction(i)? {
                             out.push(format!("instructions: {i}"));
                         }
                     }
@@ -221,7 +358,10 @@ impl Reader<'_> {
                     let urls = value.get("urls").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
                     for p in paths.chain(urls) {
                         match self.inside.first().filter(|_| relative(p)).map(|d| d.join(p)) {
-                            Some(folder) => self.skill_folder(&folder),
+                            Some(folder) => {
+                                let root = self.root.clone();
+                                self.skill_folder(&folder, &root)?;
+                            }
                             None => out.push(format!("skills: {p}")),
                         }
                     }
@@ -229,14 +369,14 @@ impl Reader<'_> {
                 "agent" | "agents" | "mode" => {
                     for (name, agent) in value.as_object().into_iter().flatten() {
                         match self.agent(agent, file, base, key == "mode") {
-                            Some(a) if !name.eq_ignore_ascii_case(crate::opencode::PRINT_AGENT) => self.add_agent(name, a),
+                            Some(a) if usable_name(name) => self.add_agent(name, a),
                             _ => out.push(format!("agent: {name}")),
                         }
                     }
                 }
                 "command" | "commands" => {
                     for (name, command) in value.as_object().into_iter().flatten() {
-                        match self.command(command, file, base) {
+                        match self.command(command, file, base).filter(|_| usable_name(name)) {
                             Some(c) => {
                                 self.commands.insert(name.clone(), c);
                             }
@@ -261,81 +401,176 @@ impl Reader<'_> {
         Ok(())
     }
 
-    /// `AGENTS.md`, or `CLAUDE.md` where there is none, of the start folder and those above it: up to the home directory when the project
-    /// lies in it, else to the project's root (`packages/core/src/config/plugin/instruction.ts`).
-    fn instruction_files(&mut self, start: &Path, root: &Path) {
-        let stop = if start.starts_with(self.input.home) { self.input.home } else { root };
+    /// `AGENTS.md`, or `CLAUDE.md` where there is none, of one folder (`packages/core/src/config/plugin/instruction.ts`).
+    fn instruction_file(&mut self, dir: &Path) -> io::Result<()> {
         let names: &[&str] = if self.input.claude { &["AGENTS.md", "CLAUDE.md"] } else { &["AGENTS.md"] };
-        let mut found: Vec<String> = start.ancestors().take_while(|d| d.starts_with(stop)).filter_map(|d| names.iter().map(|n| d.join(n)).find(|f| f.is_file())).map(|f| path_text(&f)).collect();
-        found.reverse();
-        self.instructions.extend(found);
+        match names.iter().map(|n| dir.join(n)).find(|f| f.is_file()) {
+            Some(file) => self.instruction_text(&file, dir),
+            None => Ok(()),
+        }
     }
 
-    /// An entry of `instructions`. A relative one is looked for in every folder from the start up to the project's root.
-    fn instruction(&mut self, entry: &str) -> bool {
-        if entry.contains("{env:") || entry.contains("{file:") {
-            return false;
+    /// Hands on the text of a file with instructions, once.
+    fn instruction_text(&mut self, file: &Path, dir: &Path) -> io::Result<()> {
+        let real = canonical(file).unwrap_or_else(|_| file.to_path_buf());
+        let Some(text) = self.checked(file, dir).filter(|_| !self.seen.contains(&real)) else { return Ok(()) };
+        self.seen.push(real);
+        let name = file.file_name().unwrap_or_default();
+        let start = file.parent().unwrap_or(dir).display();
+        let text = format!("(PartnerIT's copy of {}, made when the session started. A relative path in it starts in {start}.)\n\n{text}", file.display());
+        let at = self.copy(&Path::new("instructions").join(self.instructions.len().to_string()).join(name), &text)?;
+        self.instructions.push(path_text(&at));
+        Ok(())
+    }
+
+    /// An entry of `instructions`. A relative one is looked for in every folder from the start up to the project's root, as a pattern. `false` for one
+    /// that is not handed on.
+    fn instruction(&mut self, entry: &str) -> io::Result<bool> {
+        if placeholder(entry) {
+            return Ok(false);
         }
         if entry.starts_with("https://") || entry.starts_with("http://") {
-            self.instructions.push(entry.to_string());
-            return true;
+            if !self.instructions.iter().any(|i| i == entry) {
+                self.instructions.push(entry.to_string());
+            }
+            return Ok(true);
         }
-        if !relative(entry) {
-            return false;
-        }
-        for dir in self.inside.iter().rev() {
-            let at = path_text(&dir.join(entry));
-            if !self.instructions.contains(&at) {
-                self.instructions.push(at);
+        let Some(patterns) = Some(entry).filter(|e| relative(e)).and_then(alternatives) else { return Ok(false) };
+        for dir in self.inside.clone().iter().rev() {
+            let mut found = Vec::new();
+            let mut left = MAX_ENTRIES;
+            for p in &patterns {
+                let parts: Vec<&str> = p.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+                matching(dir, &parts, &mut left, &mut found);
+            }
+            if left == 0 || found.len() > MAX_FILES {
+                self.not_checked(&dir.join(entry), TOO_MANY);
+                continue;
+            }
+            found.sort();
+            for file in found {
+                self.instruction_text(&file, dir)?;
             }
         }
-        true
+        Ok(true)
     }
 
-    /// A folder of skills, when OpenCode reads each of its files as text: the first line of a Markdown file can name a language that its
-    /// reader runs.
-    fn skill_folder(&mut self, folder: &Path) {
-        if !folder.is_dir() {
-            return;
+    /// A folder of skills in `dir`: copies what OpenCode reads there, which is every `SKILL.md` and the Markdown files at the top. The first line of a Markdown
+    /// file can name a language that its reader runs; such a file stays out.
+    fn skill_folder(&mut self, folder: &Path, dir: &Path) -> io::Result<()> {
+        let Ok(real) = canonical(folder) else { return Ok(()) };
+        if self.seen.contains(&real) && real.starts_with(self.limit(dir)) {
+            return Ok(());
         }
-        let mut files = Vec::new();
-        // What OpenCode reads there: every `SKILL.md`, and the Markdown files at the top.
-        markdown_files(folder, 0, &|p, depth| depth == 0 || p.file_name().is_some_and(|n| n == "SKILL.md"), &mut files);
-        if files.len() >= MAX_FILES || files.iter().any(|f| std::fs::read(f).is_ok_and(|t| !plain_start(&String::from_utf8_lossy(&t)))) {
-            self.left_out(folder);
-            return;
+        self.seen.push(real);
+        let mut found: Vec<(PathBuf, bool)> = Vec::new();
+        let mut folders = Vec::new();
+        let mut queue = VecDeque::from([(folder.to_path_buf(), 0)]);
+        while let Some((at, depth)) = queue.pop_front() {
+            // A link can lead in a circle.
+            let real = canonical(&at).unwrap_or_else(|_| at.clone());
+            if folders.contains(&real) {
+                continue;
+            }
+            folders.push(real);
+            if folders.len() + found.len() > MAX_FILES {
+                self.not_checked(folder, TOO_MANY);
+                return Ok(());
+            }
+            let Some(entries) = self.entries(&at, dir) else { continue };
+            let skill = at.join("SKILL.md");
+            if skill.is_file() {
+                found.push((skill, entries.len() > 1));
+                continue;
+            }
+            let is_text = |p: &PathBuf| p.extension().is_some_and(|x| x == "md") && p.is_file();
+            for p in entries.iter().filter(|p| !hidden(p)) {
+                if p.is_dir() {
+                    if depth < SKILL_DEPTH && !p.file_name().is_some_and(|n| NO_SKILLS.iter().any(|s| n == *s)) {
+                        queue.push_back((p.clone(), depth + 1));
+                    }
+                } else if depth == 0 && is_text(p) {
+                    found.push((p.clone(), entries.iter().any(|p| !is_text(p))));
+                }
+            }
         }
-        let at = path_text(folder);
-        if !self.skills.contains(&at) {
-            self.skills.push(at);
+        // The folder's own name is that of the skill when the skill lies in it.
+        let to = Path::new("skills").join(self.skills.len().to_string()).join(folder.file_name().unwrap_or("skills".as_ref()));
+        let mut any = false;
+        for (file, more) in found {
+            let Some(mut text) = self.checked(&file, dir) else { continue };
+            if !plain_start(&text) {
+                self.left_out(&file);
+                continue;
+            }
+            if more {
+                let own = file.parent().unwrap_or(folder).display();
+                text.push_str(&format!("\n\n(The other files of this skill are in {own}; a relative path in this text starts there.)\n"));
+            }
+            self.copy(&to.join(file.strip_prefix(folder).unwrap_or(&file)), &text)?;
+            any = true;
         }
+        if any {
+            self.skills.push(path_text(&self.input.texts.join(to)));
+        }
+        Ok(())
     }
 
-    /// The Markdown agents and commands of a `.opencode` folder, and a word about its code.
-    fn folder(&mut self, opencode: &Path) {
+    /// The Markdown files below `at`, for agents and commands.
+    fn markdown_files(&mut self, at: &Path, dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut seen = 0;
+        let mut queue = VecDeque::from([(at.to_path_buf(), 0)]);
+        while let Some((folder, depth)) = queue.pop_front() {
+            for p in self.entries(&folder, dir).unwrap_or_default() {
+                seen += 1;
+                if seen > MAX_ENTRIES || out.len() >= MAX_FILES {
+                    self.not_checked(at, TOO_MANY);
+                    return out;
+                }
+                if p.is_dir() {
+                    match depth < MAX_DEPTH {
+                        true => queue.push_back((p, depth + 1)),
+                        false => self.not_checked(&p, "it lies too deep"),
+                    }
+                } else if p.extension().is_some_and(|x| x == "md") {
+                    out.push(p);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// The Markdown agents and commands of the `.opencode` folder in `dir`, its skills, and a word about its code.
+    fn folder(&mut self, opencode: &Path, dir: &Path) -> io::Result<()> {
         for (name, is_agent) in MARKDOWN {
-            let from = opencode.join(name);
-            let mut files = Vec::new();
-            markdown_files(&from, 0, &|_, _| true, &mut files);
-            for f in files {
+            for f in self.markdown_files(&opencode.join(name), dir) {
                 let Some(below) = f.strip_prefix(opencode).ok().map(Path::to_path_buf) else { continue };
-                // OpenCode skips a file that it cannot read.
-                let Ok(text) = std::fs::read_to_string(&f) else { continue };
+                let Some(text) = self.checked(&f, dir) else { continue };
                 let fields = front_matter(&text);
+                let field = |name: &str| fields.iter().flatten().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
                 let known = if *is_agent { AGENT_FIELDS } else { COMMAND_FIELDS };
                 let harmless = fields.as_ref().is_some_and(|m| m.iter().all(|(k, _)| known.contains(&k.as_str())));
                 let runs = !*is_agent && runs_shell(&text);
                 let file_name = below.components().skip(1).collect::<PathBuf>().with_extension("");
-                let given = fields.iter().flatten().find(|(k, _)| k == "name").map(|(_, v)| plain_scalar(v));
-                let agent = match given {
-                    Some(name) => name,
+                let agent = match field("name") {
+                    Some(name) => plain_scalar(name),
                     None => Some(path_text(&file_name).replace('\\', "/")),
                 };
-                let Some(agent) = agent.filter(|a| harmless && !runs && !a.eq_ignore_ascii_case(crate::opencode::PRINT_AGENT)) else {
+                // Only these two words mean the same to every reader of YAML.
+                let clear = ["disable", "disabled"].iter().all(|k| field(k).is_none_or(|v| matches!(v.trim(), "true" | "false")));
+                let Some(agent) = agent.filter(|a| harmless && clear && !runs && usable_name(a)) else {
                     self.left_out(&f);
                     continue;
                 };
-                let off = fields.iter().flatten().any(|(k, v)| matches!(k.as_str(), "disable" | "disabled") && v.trim() != "false");
+                // The older `disable` counts only in a file without a field of the native form
+                // (`packages/core/src/config/plugin/agent.ts`, `nativeKeys`).
+                let native = NATIVE_AGENT_FIELDS.iter().any(|k| field(k).is_some());
+                let is = |k: &str| field(k).is_some_and(|v| v.trim() == "true");
+                let off = is("disabled") || !native && is("disable");
+                // The launch's rules go to every agent that is on. One that is off is not named, because its name in the inline configuration would
+                // make it again.
                 if *is_agent && !off && !self.out.agents.contains(&agent) {
                     self.out.agents.push(agent);
                 }
@@ -344,14 +579,15 @@ impl Reader<'_> {
             }
         }
         for name in ["skill", "skills"] {
-            self.skill_folder(&opencode.join(name));
+            self.skill_folder(&opencode.join(name), dir)?;
         }
         for name in CODE {
             let folder = opencode.join(name);
-            if std::fs::read_dir(&folder).is_ok_and(|mut d| d.next().is_some()) {
+            if std::fs::read_dir(&folder).map_or_else(|_| folder.exists(), |mut d| d.next().is_some()) {
                 self.left_out(&folder);
             }
         }
+        Ok(())
     }
 
     fn add_agent(&mut self, name: &str, agent: Map<String, Value>) {
@@ -385,6 +621,8 @@ impl Reader<'_> {
                     out.insert("system".into(), self.text(v.as_str()?, file, base)?);
                 }
                 k if !AGENT_FIELDS.contains(&k) || substituted(v) => return None,
+                // Anything else would make OpenCode drop the agent, or leave open whether it is on.
+                "disable" | "disabled" if !v.is_boolean() => return None,
                 "tools" | "permission" | "permissions" | "variant" | "name" => {}
                 "disable" => {
                     out.insert("disabled".into(), v.clone());
@@ -462,14 +700,15 @@ impl Reader<'_> {
     fn content(&self, text: &str, file: &Path, base: &Path) -> Option<String> {
         if let Some(path) = text.trim().strip_prefix("{file:").and_then(|p| p.strip_suffix('}')).filter(|p| !p.contains('}')) {
             let at = std::fs::canonicalize(file.parent()?.join(path)).ok()?;
-            return at.starts_with(std::fs::canonicalize(base).ok()?).then(|| std::fs::read_to_string(at).ok()).flatten();
+            let plain = std::fs::metadata(&at).is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE);
+            return (plain && at.starts_with(std::fs::canonicalize(base).ok()?)).then(|| std::fs::read_to_string(at).ok()).flatten();
         }
-        (!text.contains("{env:") && !text.contains("{file:")).then(|| text.to_string())
+        (!placeholder(text)).then(|| text.to_string())
     }
 
     /// `text` for the inline configuration: itself, or the name of a file of the launch with it.
     fn placed(&mut self, text: String) -> Option<Value> {
-        if text.len() <= INLINE_TEXT && !text.contains("{env:") && !text.contains("{file:") {
+        if text.len() <= INLINE_TEXT && !placeholder(&text) {
             return Some(json!(text));
         }
         private_dir(self.input.texts).ok()?;
@@ -519,8 +758,39 @@ fn path_text(p: &Path) -> String {
 
 /// Whether OpenCode would put something else in the place of a part of `v`.
 fn substituted(v: &Value) -> bool {
-    let text = v.to_string();
+    placeholder(&v.to_string())
+}
+
+/// Whether OpenCode would read a file or a variable at a place in `text`.
+fn placeholder(text: &str) -> bool {
     text.contains("{env:") || text.contains("{file:")
+}
+
+/// Whether no key and no value has a placeholder but a value that is one file of the launch (`ours`: how that begins).
+fn only_ours(v: &Value, ours: &str) -> bool {
+    match v {
+        Value::String(t) => !placeholder(t) || t.strip_prefix(ours).and_then(|r| r.strip_suffix('}')).is_some_and(|r| !r.contains(['{', '}'])),
+        Value::Array(a) => a.iter().all(|v| only_ours(v, ours)),
+        Value::Object(m) => m.iter().all(|(k, v)| !placeholder(k) && only_ours(v, ours)),
+        _ => true,
+    }
+}
+
+/// A name for an agent or a command that means itself: OpenCode puts values into names too, and the name could then be that of the guard's agent.
+fn usable_name(name: &str) -> bool {
+    !placeholder(name) && !name.eq_ignore_ascii_case(crate::opencode::PRINT_AGENT)
+}
+
+/// Whether every account of the computer can write into `dir`, so that anybody can put a file there. Windows: not known, so `false`; the top of a
+/// drive, where every account can make folders, is left out before.
+fn anyone_writes(dir: &Path) -> bool {
+    #[cfg(unix)]
+    return std::fs::metadata(dir).is_ok_and(|m| std::os::unix::fs::MetadataExt::mode(&m) & 0o002 != 0);
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        false
+    }
 }
 
 /// A path that stays below the folder it is looked for in.
@@ -544,7 +814,7 @@ fn rules(tools: Option<&Value>, permission: Option<&Value>, native: Option<&Valu
         a => renamed(a),
     };
     let rule = |action: String, resource: &str, effect: &str| {
-        let plain = matches!(effect, "allow" | "ask" | "deny") && ![action.as_str(), resource].iter().any(|t| t.contains("{env:") || t.contains("{file:"));
+        let plain = matches!(effect, "allow" | "ask" | "deny") && ![action.as_str(), resource].iter().any(|t| placeholder(t));
         plain.then(|| json!({"action": action, "resource": resource, "effect": effect}))
     };
     let mut out = Vec::new();
@@ -584,41 +854,118 @@ fn rules(tools: Option<&Value>, permission: Option<&Value>, native: Option<&Valu
     Some(out)
 }
 
-/// Whether a command's template has a shell line that OpenCode runs before the model sees the text (``!`…` ``), past every tool hook.
-/// OpenCode looks for it after it has put the arguments in, and an argument that was not given is an empty text: ``!$9`…` `` is one too.
+/// Whether a command's template has, or can get, a shell line that OpenCode runs before the model sees the text (``!`…` ``), past every tool
+/// hook. OpenCode looks for it after it has put the arguments in, and an argument that was not given is an empty text. What the
+/// placeholders become is not worked out here: a `!` with nothing but characters of placeholders between it and a backtick is one.
 fn runs_shell(template: &str) -> bool {
-    let mut parts = template.split('$');
-    let mut text = parts.next().unwrap_or_default().to_string();
-    for part in parts {
-        match part.strip_prefix("ARGUMENTS") {
-            Some(rest) => text.push_str(rest),
-            None if part.starts_with(|c: char| matches!(c, '1'..='9')) => text.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit())),
-            None => {
-                text.push('$');
-                text.push_str(part);
-            }
-        }
-    }
-    text.contains("!`")
+    template.match_indices('`').any(|(at, _)| {
+        let before = &template[..at];
+        let start = before.trim_end_matches(|c: char| c == '$' || c.is_ascii_digit() || "ARGUMENTS".contains(c));
+        start.ends_with('!') && (start.len() == before.len() || before[start.len()..].contains('$'))
+    })
 }
 
-/// The Markdown files below `dir` that `counts` takes, at most [`MAX_FILES`] and not deeper than [`MAX_DEPTH`] (a link can lead in a circle).
-fn markdown_files(dir: &Path, depth: usize, counts: &dyn Fn(&Path, usize) -> bool, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+/// A name that begins with a dot.
+fn hidden(p: &Path) -> bool {
+    p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
+}
+
+/// The patterns that a pattern with `{a,b}` stands for. `None` for one with signs that this program does not read (`[…]`, `!(…)`, `{1..3}`, nested ones).
+fn alternatives(pattern: &str) -> Option<Vec<String>> {
+    if pattern.contains(['[', ']', '(', ')', '!', '\\']) {
+        return None;
+    }
+    let mut out = vec![String::new()];
+    let mut rest = pattern;
+    while let Some((before, after)) = rest.split_once('{') {
+        let (inner, after) = after.split_once('}')?;
+        if before.contains('}') || inner.contains('{') || !inner.contains(',') {
+            return None;
+        }
+        out = out.iter().flat_map(|o| inner.split(',').map(move |i| format!("{o}{before}{i}"))).collect();
+        if out.len() > 100 {
+            return None;
+        }
+        rest = after;
+    }
+    if rest.contains('}') {
+        return None;
+    }
+    out.iter_mut().for_each(|o| o.push_str(rest));
+    Some(out)
+}
+
+/// The files that the parts of a pattern lead to from `dir`; `left` is how many entries may still be looked at (0 at the end: not all were).
+fn matching(dir: &Path, parts: &[&str], left: &mut usize, out: &mut Vec<PathBuf>) {
+    let Some((part, rest)) = parts.split_first() else { return };
+    if !part.contains(['*', '?']) {
+        *left = left.saturating_sub(1);
+        if *left > 0 {
+            step(dir.join(part), rest, left, out);
+        }
+        return;
+    }
+    let deep = *part == "**";
+    if deep && !rest.is_empty() {
+        matching(dir, rest, left, out);
+    }
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
     entries.sort();
     for p in entries {
-        if out.len() >= MAX_FILES {
+        *left = left.saturating_sub(1);
+        if *left == 0 {
             return;
         }
-        if p.is_dir() {
-            if depth < MAX_DEPTH && p.file_name().is_none_or(|n| n != "node_modules" && n != ".git") {
-                markdown_files(&p, depth + 1, counts, out);
+        let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if deep {
+            // OpenCode does not follow a link to a folder here either.
+            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+                matching(&p, parts, left, out);
+            } else if rest.is_empty() {
+                step(p, rest, left, out);
             }
-        } else if p.extension().is_some_and(|x| x == "md") && counts(&p, depth) {
-            out.push(p);
+        } else if like(&name, part) {
+            step(p, rest, left, out);
         }
     }
+}
+
+/// [`matching`] behind `p`, which the parts before `rest` led to.
+fn step(p: PathBuf, rest: &[&str], left: &mut usize, out: &mut Vec<PathBuf>) {
+    if !rest.is_empty() {
+        matching(&p, rest, left, out);
+    } else if p.is_file() && !out.contains(&p) {
+        out.push(p);
+    }
+}
+
+/// Whether `name` is like `pattern`, where `*` is any text and `?` one character.
+fn like(name: &str, pattern: &str) -> bool {
+    let (name, pattern): (Vec<char>, Vec<char>) = (name.chars().collect(), pattern.chars().collect());
+    let (mut n, mut p) = (0, 0);
+    // Where the last `*` stands and what it takes so far.
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        match pattern.get(p) {
+            Some('*') => {
+                star = Some((p, n));
+                p += 1;
+            }
+            Some(c) if *c == '?' || *c == name[n] => {
+                n += 1;
+                p += 1;
+            }
+            _ => match star {
+                Some((at, taken)) => {
+                    star = Some((at, taken + 1));
+                    p = at + 1;
+                    n = taken + 1;
+                }
+                None => return false,
+            },
+        }
+    }
+    pattern[p..].iter().all(|c| *c == '*')
 }
 
 /// Whether a Markdown file begins as text or with front matter in YAML: a language named behind the first `---` is one that OpenCode's

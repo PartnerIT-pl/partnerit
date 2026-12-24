@@ -300,8 +300,10 @@ Codex CLI, OpenCode and Pi get the same MCP server, hooks and instructions, and 
 What a project folder brings for the agent's CLI does not run just because you start an agent there:
 - OpenCode does not read the project's configuration itself. PartnerIT hands on the models, permissions, instructions (`AGENTS.md`,
   `CLAUDE.md`), skills, agents and commands, and leaves out what can start a program or change the guards: MCP servers, plugins,
-  custom tools, providers, policies, formatters, commands with a shell line of their own and the like. A warning names what was left out. An
-  `opencode.json` that cannot be read ends in a refusal that names the file.
+  custom tools, providers, policies, formatters, commands with a shell line of their own and the like. A warning names what was left out. The
+  skills and instructions are copies that PartnerIT checked and made when the session started, so a later change in the project counts from the next session on.
+  Links that lead out of the project, files that cannot be read and OpenCode's files above the project are left out too, with a warning. An
+  `opencode.json` that cannot be read, or has a placeholder (`{env:…}`, `{file:…}`) in a place where PartnerIT cannot decide what it becomes, ends in a refusal that names the file.
 - Copilot CLI asks you whether to trust the folder when the project brings hooks, plugins, extensions, language or MCP servers, or
   settings for Copilot that PartnerIT does not know to be harmless; a warning names the files. In any other project PartnerIT answers that question for you.
 - The project's MCP servers are off in Claude Code (unless you approved them in your own settings), Copilot CLI, Codex CLI and OpenCode. One that is

@@ -825,6 +825,8 @@
       "opencodeConfigUnread": "Nie udało się odczytać Twojego pliku konfiguracji OpenCode {path} ({why}), więc to uruchomienie działa bez niego.",
       "opencodeSettingsOut": "To uruchomienie pomija ustawienia z pliku konfiguracji OpenCode projektu {path}, bo mogą uruchamiać programy albo zmieniać to, co widzą zabezpieczenia PartnerIT: {settings}.",
       "opencodeFileOut": "To uruchomienie pomija {path} z projektu, bo OpenCode mógłby uruchomić stamtąd kod.",
+      "opencodeNotChecked": "To uruchomienie pomija {files} z projektu, bo PartnerIT nie mógł sprawdzić, co tam jest ({why}).",
+      "opencodeAbove": "To uruchomienie nie używa plików OpenCode leżących nad projektem ({files}), bo do niego nie należą.",
       "piSettingsUnread": "Nie udało się odczytać Twojego pliku ustawień Pi {path} ({why}), więc to uruchomienie działa bez Twoich ustawień Pi.",
       "piMcpReplaced": "Twój plik MCP Pi {path} definiuje serwer o nazwie {name}, który zastąpiłby własny serwer aplikacji, więc w tym uruchomieniu go pominięto.",
       "piMcpUnread": "Nie udało się odczytać Twojego pliku MCP Pi {path} ({why}), więc Twoje własne serwery MCP nie są w tym uruchomieniu wczytywane.",

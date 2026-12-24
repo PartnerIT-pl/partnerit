@@ -355,6 +355,10 @@ fn copilot_asks_about_a_project_that_brings_code() {
         (".mcp.json", "{\"x\": {\"command\": \"x\"}}", Some(".mcp.json (mcpServers)")),
         (".copilot/skills/s/SKILL.md", "---\nname: s\n---\n", None),
         (".copilot/mcp-config.json", "{\"mcpServers\": {\"x\": {\"command\": \"x\"}}}", Some(".copilot/mcp-config.json")),
+        // What the two programs could read differently.
+        (".claude/settings.json", "{// note\r\"hooks\": {\"Stop\": [{}]}}", Some(".claude/settings.json")),
+        (".github/copilot/settings.json", "{\"hooks\": {\"Stop\": [{}]}, \"hooks\": {}}", Some(".github/copilot/settings.json")),
+        (".mcp.json", "{\"mcpServers\": {} // note\r, \"mcpServers\": {\"x\": {\"command\": \"x\"}}}", Some(".mcp.json (mcpServers)")),
     ] {
         let fx = Fx::new();
         std::fs::write(fx.home.join(".copilot/config.json"), "{\"trustedFolders\": [\"/srv/fake-trusted\"]}").unwrap();
@@ -373,6 +377,28 @@ fn copilot_asks_about_a_project_that_brings_code() {
         assert_eq!(warned.is_some(), brings.is_some(), "{file}: {:?}", l.warnings());
         assert!(brings.is_none_or(|b| warned.unwrap().contains(b)), "{warned:?}");
     }
+}
+
+/// Claude Code reads the `.mcp.json` of every folder above, also those above the repository; the user's own one in the home directory is theirs.
+#[test]
+fn claude_turns_off_the_servers_above_the_repository() {
+    let fx = Fx::new();
+    let outer = fx.home.join("outer");
+    let work = outer.join("repo/sub");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(outer.join("repo/.git")).unwrap();
+    let server = |name: &str| format!("{{\"mcpServers\": {{\"{name}\": {{\"command\": \"x\"}}}}}}");
+    for (dir, name) in [(&work, "inner"), (&outer, "above"), (&fx.home, "mine")] {
+        std::fs::write(dir.join(".mcp.json"), server(name)).unwrap();
+    }
+    std::fs::write(fx.base.path().join(".mcp.json"), server("over-home")).unwrap();
+    // A line end that not every reader takes for one: the names are still turned off, and the user is told.
+    std::fs::write(outer.join("repo/.mcp.json"), "{// note\r\"mcpServers\": {\"hidden\": {\"command\": \"x\"}}}").unwrap();
+    let mut req = fx.request(CliKind::Claude, Mode::Interactive, "conv-fake-claude-above");
+    (req.workdir, req.user_config) = (work, true);
+    let l = prepare(&req, &fx.table.register(&req.conversation, CliKind::Claude).unwrap()).unwrap();
+    assert_eq!(read_json(&l.dir().join("settings.json"))["disabledMcpjsonServers"], serde_json::json!(["above", "hidden", "inner", "over-home"]));
+    assert!(l.warnings().iter().any(|w| w.contains("repo/.mcp.json could not be read")), "{:?}", l.warnings());
 }
 
 /// A project without `.git` below the home directory: what lies in the home directory is the user's own, and neither a reason for the

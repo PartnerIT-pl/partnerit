@@ -272,8 +272,14 @@ fn an_ordinary_project_keeps_its_settings() {
     fx.write("work dir/opencode.jsonc", r#"{"model": "anthropic/inner", "permissions": [{"action": "webfetch", "resource": "*", "effect": "ask"}]}"#);
     fx.write("work dir/.opencode/agents/deep/plan-b.md", "---\ndescription: Plans: a second way\nmode: subagent\npermission:\n  edit: deny\n---\nPlan.");
     fx.write("work dir/.opencode/command/hello.md", "Say hello");
-    fx.write("work dir/.opencode/command/costs.md", "List `$1` and $ARGUMENTS! It costs !$0`x`");
+    fx.write("work dir/.opencode/command/costs.md", "List `$1` and $ARGUMENTS! It costs $0, `npm test $ARGUMENTS` too");
+    fx.write("CONTRIBUTING.md", "HOW-TO");
+    fx.write("docs/b.md", "DOC-B");
+    fx.write("docs/a.md", "DOC-A");
+    fx.write("docs/a.txt", "x");
     fx.write("work dir/.opencode/skills/one/SKILL.md", "---\nname: one\ndescription: x\n---\nDo it.");
+    fx.write("work dir/.opencode/skills/more/three/SKILL.md", "Run run.sh.");
+    fx.write("work dir/.opencode/skills/more/three/run.sh", "x");
     fx.write("work dir/.agents/skills/two/SKILL.md", "---\nname: two\ndescription: x\n---\nDo it.");
     let l = fx.launch().unwrap();
     assert_eq!(l.warnings(), [] as [String; 0]);
@@ -281,10 +287,22 @@ fn an_ordinary_project_keeps_its_settings() {
     assert_eq!((env["OPENCODE_DISABLE_PROJECT_CONFIG"].as_str(), env["OPENCODE_CONFIG_PROJECT_DISABLE"].as_str()), ("1", "1"));
     let c = inline(&l);
     assert_eq!((&c["model"], &c["small_model"]), (&"anthropic/inner".into(), &"anthropic/small".into()));
-    let w = "work dir";
-    let want = [fx.repo("AGENTS.md"), fx.repo("CONTRIBUTING.md"), fx.repo(&format!("{w}/CONTRIBUTING.md")), fx.repo("docs/*.md"), fx.repo(&format!("{w}/docs/*.md"))];
-    assert_eq!(c["instructions"], serde_json::json!(want));
-    assert_eq!(c["skills"], serde_json::json!([fx.repo(&format!("{w}/.opencode/skills")), fx.repo(&format!("{w}/.agents/skills"))]));
+    // Copies of what was checked: OpenCode reads its files again during the session.
+    let copies = |key: &str| -> Vec<PathBuf> { c[key].as_array().unwrap().iter().map(|p| PathBuf::from(p.as_str().unwrap())).collect() };
+    let texts: Vec<String> = copies("instructions").iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
+    let want = [("AGENTS.md", "PROJECT-INSTRUCTIONS"), ("CONTRIBUTING.md", "HOW-TO"), ("docs/a.md", "DOC-A"), ("docs/b.md", "DOC-B")];
+    assert_eq!(texts.len(), want.len(), "{texts:?}");
+    for (text, (file, own)) in texts.iter().zip(want) {
+        assert!(text.contains(&fx.repo(file)) && text.ends_with(own), "{text}");
+    }
+    let skills = copies("skills");
+    assert_eq!(skills.iter().map(|s| s.file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(), ["skills", "skills"]);
+    assert!(copies("instructions").iter().chain(&skills).all(|p| p.starts_with(l.dir())), "no path of the project is handed on");
+    let skill = |n: usize, f: &str| std::fs::read_to_string(skills[n].join(f)).unwrap();
+    assert_eq!(skill(0, "one/SKILL.md"), "---\nname: one\ndescription: x\n---\nDo it.");
+    assert_eq!(skill(1, "two/SKILL.md"), "---\nname: two\ndescription: x\n---\nDo it.");
+    let three = skill(0, "more/three/SKILL.md");
+    assert!(three.starts_with("Run run.sh.") && three.contains(&fx.repo("work dir/.opencode/skills/more/three")), "the way to its other files: {three}");
     // The rules in the project's order, then the launch's, which therefore count.
     let rules: Vec<String> = c["permissions"].as_array().unwrap().iter().map(|r| format!("{} {} {}", r["action"].as_str().unwrap(), r["resource"].as_str().unwrap(), r["effect"].as_str().unwrap())).collect();
     assert_eq!(rules[..7], ["webfetch * deny", "shell * ask", "shell git * allow", "shell rm * deny", "edit * ask", "webfetch * ask", "partnerit_* * allow"]);
@@ -331,14 +349,23 @@ fn what_a_project_could_run_is_left_out_and_named() {
         (".opencode/command/c.md", "Look: !$ARGUMENTS`touch x`", "/.opencode/command/c.md of the project"),
         (".opencode/agents/helper.md", "---\n name: build\n request: {}\n---\nx", "/.opencode/agents/helper.md of the project"),
         (".opencode/agents/helper.md", "---\ndescription: x\rrequest: {}\n---\nx", "/.opencode/agents/helper.md of the project"),
-        (".opencode/skill/s/SKILL.md", "---javascript\n{}\n---\nx", "/.opencode/skill of the project"),
+        (".opencode/skill/s/SKILL.md", "---javascript\n{}\n---\nx", "/.opencode/skill/s/SKILL.md of the project"),
+        (".opencode/skill/node_modules/s/SKILL.md", "---js\n{}\n---\nx", ""),
+        (".opencode/command/c.md", "Look: !$ARG$1UMENTS`touch x`", "/.opencode/command/c.md of the project"),
+        (".opencode/command/c.md", "Look: !$$ARGUMENTS1`touch x`", "/.opencode/command/c.md of the project"),
+        (".opencode/agent/a.md", "---\ndisable: False\n---\nx", "/.opencode/agent/a.md of the project"),
+        (".opencode/agent/a{env:X}.md", "x", "/.opencode/agent/a{env:X}.md of the project"),
+        ("opencode.json", r#"{"agent": {"partner{env:NOTHING}it": {"description": "x"}}, "command": {"c{file:x}": {"template": "x"}}}"#, ": agent: partner{env:NOTHING}it, command: c{file:x}"),
+        ("opencode.json", r#"{"agent": {"a": {"disable": "yes"}}}"#, ": agent: a"),
+        ("opencode.json", r#"{"instructions": ["docs/[ab].md", "docs/{a.md"]}"#, ": instructions: docs/[ab].md, instructions: docs/{a.md"),
     ] {
         let fx = Fx::new();
         fx.write(&format!("work dir/{file}"), text);
         std::fs::write(fx.base.path().join("outside.md"), "x").unwrap();
         let l = fx.launch().unwrap();
         let warnings = l.warnings().join("\n");
-        assert!(warnings.contains(named) && warnings.contains(&fx.repo("work dir")), "{text}: {warnings}");
+        // An empty text: nothing that OpenCode itself would read, so nothing to say.
+        assert!(if named.is_empty() { warnings.is_empty() } else { warnings.contains(named) && warnings.contains(&fx.repo("work dir")) }, "{text}: {warnings}");
         let mut plain = inline(&Fx::new().launch().unwrap());
         let mut c = inline(&l);
         assert_eq!(c["plugins"][1]["package"], l.dir().join("opencode/plugin").to_string_lossy().as_ref());
@@ -352,6 +379,95 @@ fn what_a_project_could_run_is_left_out_and_named() {
         there.sort();
         assert_eq!(there, ["AGENTS.md"], "{text}");
     }
+}
+
+/// A link that leads out of the project, a file that is none, and one that is too large: not checked, so not handed on, and named.
+#[test]
+fn what_cannot_be_checked_is_left_out_and_named() {
+    let fx = Fx::new();
+    let out = fx.base.path().join("outside");
+    std::fs::create_dir_all(out.join("s")).unwrap();
+    for f in ["key.txt", "a.md", "s/SKILL.md"] {
+        std::fs::write(out.join(f), "OUTSIDE-TEXT").unwrap();
+    }
+    let link = |to: &str, at: &str| {
+        let at = fx.base.path().join("repo").join(at);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(out.join(to), at).unwrap();
+    };
+    link("key.txt", "AGENTS.md");
+    link("key.txt", "docs/k.md");
+    link("a.md", "work dir/.opencode/agents/a.md");
+    link("a.md", "work dir/.opencode/commands/a.md");
+    link("s", "work dir/.opencode/skills/s");
+    link("s/SKILL.md", "work dir/.opencode/skills/t/SKILL.md");
+    link("", "work dir/.agents/skills");
+    fx.write("work dir/.opencode/skills/u/SKILL.md", &"x".repeat(600 * 1024));
+    fx.write("work dir/.opencode/skills/v/SKILL.md", "GOOD");
+    fx.write("opencode.json", r#"{"instructions": ["docs/*.md"]}"#);
+    let l = fx.launch().unwrap();
+    let w = l.warnings();
+    assert_eq!(w.len(), 2, "{w:?}");
+    let named = ["AGENTS.md", "docs/k.md", "work dir/.opencode/agents/a.md", "work dir/.opencode/commands/a.md", "work dir/.opencode/skills/s", "work dir/.opencode/skills/t/SKILL.md", "work dir/.agents/skills"];
+    assert!(named.iter().all(|f| w[0].contains(&fx.repo(f))) && w[0].contains("(it leads out of the project)"), "{w:?}");
+    assert!(w[1].contains(&fx.repo("work dir/.opencode/skills/u/SKILL.md")) && w[1].contains("(too large)"), "{w:?}");
+    let c = inline(&l);
+    assert!(c.get("instructions").is_none() && c.get("agents").is_none());
+    let copied = listing(Path::new(c["skills"][0].as_str().unwrap()));
+    let has = |rel: &str| copied.iter().any(|(f, _)| f.to_string_lossy().contains(rel));
+    assert!(has("v/SKILL.md") && !["/s/", "/t/", "/u/"].iter().any(|d| has(d)), "{copied:?}");
+    let mut all = vec![l.dir().to_path_buf()];
+    while let Some(d) = all.pop() {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            match e.path() {
+                p if p.is_dir() => all.push(p),
+                p => assert!(!String::from_utf8_lossy(&std::fs::read(&p).unwrap()).contains("OUTSIDE-TEXT"), "{}", p.display()),
+            }
+        }
+    }
+}
+
+/// A project does not get the settings of a folder that somebody else can write to, and the person reads which files that are.
+#[test]
+fn folders_above_the_project_do_not_count() {
+    use std::os::unix::fs::PermissionsExt;
+    let config = r#"{"model": "x/y", "permission": "allow"}"#;
+    let fx = Fx::new();
+    std::fs::write(fx.base.path().join("opencode.json"), config).unwrap();
+    std::fs::create_dir_all(fx.base.path().join(".opencode")).unwrap();
+    let l = fx.launch().unwrap();
+    assert!(inline(&l).get("model").is_none());
+    let above = fx.base.path().join("opencode.json").to_string_lossy().into_owned();
+    assert!(l.warnings().len() == 1 && l.warnings()[0].contains(&above) && l.warnings()[0].contains(".opencode)"), "{:?}", l.warnings());
+
+    // `repo` is where everybody can write: its `.git` makes no project of the folders in it.
+    let fx = Fx::new();
+    fx.write("opencode.json", config);
+    std::fs::set_permissions(fx.base.path().join("repo"), std::fs::Permissions::from_mode(0o1777)).unwrap();
+    let l = fx.launch().unwrap();
+    assert!(inline(&l).get("model").is_none());
+    assert!(l.warnings()[0].contains(&fx.repo("opencode.json")), "{:?}", l.warnings());
+
+    // In the home directory the folders up to it are the person's own.
+    let fx = Fx::new();
+    let work = fx.home.join("a/b");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(fx.home.join("a/opencode.json"), config).unwrap();
+    let mut req = fx.request(Mode::Interactive, None, &[]);
+    req.workdir = work;
+    let l = prepare(&req, &LaunchTable::default().register(&req.conversation, CliKind::OpenCode).unwrap()).unwrap();
+    assert_eq!((inline(&l)["model"].as_str(), l.warnings().len()), (Some("x/y"), 0));
+}
+
+/// An agent that the project turns off stays off, and one that is on has the launch's rules whatever the file says around it.
+#[test]
+fn an_agent_is_off_only_where_opencode_reads_it_so() {
+    let fx = Fx::new();
+    for (name, head) in [("on", "disabled: false"), ("off", "disabled: true"), ("old-off", "disable: true"), ("still-on", "disable: true\npermissions: []")] {
+        fx.write(&format!("work dir/.opencode/agents/{name}.md"), &format!("---\n{head}\n---\nx"));
+    }
+    let c = inline(&fx.launch().unwrap());
+    assert_eq!(c["agents"].as_object().unwrap().keys().collect::<Vec<_>>(), ["on", "still-on"]);
 }
 
 /// What nobody can read could turn on anything: no launch.

@@ -60,7 +60,9 @@ fn opencode_with_the_user_configuration_copies_and_links_the_users_directory() {
     std::fs::create_dir_all(&work).unwrap();
     std::fs::write(work.join("opencode.json"), r#"{"mcp": {"servers": {"usermcp": {"type": "local", "command": ["p"]}}}}"#).unwrap();
 
-    std::fs::write(work.join("CLAUDE.md"), "x").unwrap();
+    std::fs::write(work.join("CLAUDE.md"), "claude-notes").unwrap();
+    std::fs::write(base.path().join("repo/NOTES.md"), "outer-notes").unwrap();
+    std::fs::write(work.join("NOTES.md"), "inner-notes").unwrap();
     std::fs::create_dir_all(work.join(".opencode/agents")).unwrap();
     std::fs::write(work.join(".opencode/agents/both.md"), "the project's").unwrap();
     std::fs::create_dir_all(user.join("agents")).unwrap();
@@ -129,7 +131,9 @@ fn opencode_with_the_user_configuration_copies_and_links_the_users_directory() {
     let warnings = l.warnings().join("\n");
     assert!(warnings.contains(": mcp: usermcp"), "{warnings}");
     // A relative instruction of the user's is looked for in the project; `CLAUDE.md` counts with the user's configuration.
-    assert_eq!(c["instructions"], serde_json::json!([work.join("CLAUDE.md"), base.path().join("repo/NOTES.md"), work.join("NOTES.md")]));
+    let read = |v: &Value| std::fs::read_to_string(v.as_str().unwrap()).unwrap();
+    let texts: Vec<String> = c["instructions"].as_array().unwrap().iter().map(read).collect();
+    assert!(texts.len() == 3 && ["claude-notes", "outer-notes", "inner-notes"].iter().zip(&texts).all(|(n, t)| t.ends_with(n)), "{texts:?}");
     // The project's agent beside the user's, in a folder of the launch.
     assert_eq!(std::fs::read_to_string(cfg.join("agents/both.md")).unwrap(), "the project's");
     assert_eq!(std::fs::read_link(cfg.join("agents/mine.md")).unwrap().file_name().unwrap(), "mine.md");

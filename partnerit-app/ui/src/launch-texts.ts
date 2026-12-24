@@ -53,6 +53,8 @@ const WARNINGS: [RegExp, string][] = [
   [/^your OpenCode configuration file (?<path>.+) could not be read \((?<why>.*)\), so this launch runs without it$/s, 'opencodeConfigUnread'],
   [/^this launch leaves out settings of the project's OpenCode configuration file (?<path>.+?), because they can start programs or change what PartnerIT's guards see: (?<settings>.+)$/s, 'opencodeSettingsOut'],
   [/^this launch leaves out (?<path>.+) of the project, because OpenCode could run code from it$/s, 'opencodeFileOut'],
+  [/^this launch leaves out (?<files>.+) of the project, because PartnerIT could not check what is there \((?<why>.*)\)$/s, 'opencodeNotChecked'],
+  [/^this launch does not use OpenCode's files above the project \((?<files>.+)\), because they do not belong to it$/s, 'opencodeAbove'],
   // Pi (crates/agents/src/pi.rs)
   [/^your Pi settings file (?<path>.+) could not be read \((?<why>.*)\), so this launch runs without your Pi settings$/s, 'piSettingsUnread'],
   [/^your Pi MCP file (?<path>.+) defines a server named (?<name>.+), which would replace the application's own server; it is left out of this launch$/s, 'piMcpReplaced'],

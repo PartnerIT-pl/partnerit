@@ -81,7 +81,7 @@ pub use codex::CODEX_EVENTS;
 
 use partnerit_identity::ConversationId;
 use partnerit_mcp::bridge::{HOOK_SUBCOMMAND, MCP_SUBCOMMAND};
-use partnerit_mcp::jsonc::strip_jsonc;
+use partnerit_mcp::jsonc::{parse_exact, strip_jsonc};
 use partnerit_mcp::{CliKind, LaunchSecrets};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -712,6 +712,20 @@ fn read_settings(file: &Path) -> Result<Option<Value>, UnreadableSettings> {
     }
 }
 
+/// A JSON file of the project that a CLI reads by itself: what this program reads in it, as far as it can, and whether the CLI is sure to read the
+/// same ([`partnerit_mcp::jsonc::parse_exact`]). `None` when the file does not exist.
+fn read_project_json(file: &Path) -> Option<(Option<Value>, bool)> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => {
+            let exact = parse_exact(&text);
+            let sure = exact.is_some();
+            Some((exact.or_else(|| serde_json::from_str(&strip_jsonc(&text)).ok()), sure))
+        }
+        Err(_) if !file.exists() => None,
+        Err(_) => Some((None, false)),
+    }
+}
+
 /// The plugins the project's settings files enable with `true`, and the files that exist but could not be read.
 /// `<workdir>/.claude/settings.json` is always read; `<workdir>/.claude/settings.local.json` when `with_local` (it is a
 /// setting source only in a launch with the user's configuration). The local file is treated like the project's: it
@@ -727,16 +741,14 @@ pub fn workspace_enabled_plugins(workdir: &Path, with_local: bool) -> (Vec<Strin
     let mut names: Vec<String> = Vec::new();
     let mut unread = Vec::new();
     for file in files {
-        match read_settings(&file) {
-            Ok(Some(v)) => {
-                for n in enabled_plugin_names(&v) {
-                    if !names.contains(&n) {
-                        names.push(n);
-                    }
-                }
+        let Some((v, sure)) = read_project_json(&file) else { continue };
+        for n in v.iter().flat_map(enabled_plugin_names) {
+            if !names.contains(&n) {
+                names.push(n);
             }
-            Ok(None) => {}
-            Err(UnreadableSettings) => unread.push(file),
+        }
+        if !sure {
+            unread.push(file);
         }
     }
     (names, unread)
@@ -840,41 +852,48 @@ fn is_stripped(k: &str) -> bool {
     (STRIP_PREFIXES.iter().any(|p| k.starts_with(p)) || STRIP_NAMES.contains(&k)) && !kept.iter().any(|l| l.contains(&k))
 }
 
-/// The MCP server names of Copilot's workspace files (`.mcp.json` and `.github/mcp.json`) from `workdir` up to the
-/// repository root (the first directory with `.git`; without one, up to the file system root, which only turns off
-/// more), and the files that exist but could not be read. Both files of a directory are read, although Copilot ignores
-/// `.github/mcp.json` next to a `.mcp.json`: turning off a server that would not load changes nothing. A server named
-/// exactly like the application's own is skipped: turning it off by name would turn off the application's server, and the
+/// The MCP server names of a project's workspace files, and the files that exist but could not be read or that the CLI may read differently from this
+/// program. A server named exactly like the application's own is skipped: turning it off by name would turn off the application's server, and the
 /// one given on the command line replaces it. A name that differs in case only is in the list ([`other_case`]).
 ///
-/// `copilot_home` is the user's home directory in a launch of Copilot CLI, which also reads a project's `.copilot/mcp-config.json` (its
-/// changelog, 1.0.129); the one in the home directory holds the user's own servers.
-pub fn workspace_mcp_servers(workdir: &Path, copilot_home: Option<&Path>) -> (Vec<String>, Vec<PathBuf>) {
+/// Copilot CLI (`cli`) reads `.mcp.json`, `.github/mcp.json` and `.copilot/mcp-config.json` (its changelog, 1.0.129) from `workdir` up to the repository root, the first
+/// directory with `.git`; without one, up to the file system root, which only turns off more. All files of a directory are read, although Copilot ignores
+/// `.github/mcp.json` next to a `.mcp.json`: turning off a server that would not load changes nothing. The `.copilot` in `home`
+/// holds the user's own servers.
+///
+/// Claude Code reads the `.mcp.json` of every directory up to the file system root, whatever is a repository. Above the repository the one in
+/// `home` is left out: it is the user's own.
+pub fn workspace_mcp_servers(workdir: &Path, home: &Path, cli: CliKind) -> (Vec<String>, Vec<PathBuf>) {
     let mut names: Vec<String> = Vec::new();
     let mut unread = Vec::new();
     let start = std::path::absolute(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+    let mut above = false;
     for dir in start.ancestors() {
-        let copilots = copilot_home.filter(|h| !same_dir(dir, h)).map(|_| dir.join(COPILOT_PROJECT_MCP));
-        for file in [dir.join(".mcp.json"), dir.join(".github/mcp.json")].into_iter().chain(copilots) {
-            let Ok(text) = std::fs::read_to_string(&file) else {
-                if file.exists() {
-                    unread.push(file);
+        let mut files = vec![dir.join(".mcp.json")];
+        if !above {
+            files.push(dir.join(".github/mcp.json"));
+        } else if same_dir(dir, home) {
+            continue;
+        }
+        if cli == CliKind::Copilot && !same_dir(dir, home) {
+            files.push(dir.join(COPILOT_PROJECT_MCP));
+        }
+        for file in files {
+            let Some((v, sure)) = read_project_json(&file) else { continue };
+            for name in v.iter().flat_map(mcp_names) {
+                if name != MCP_SERVER_NAME && !names.contains(name) {
+                    names.push(name.clone());
                 }
-                continue;
-            };
-            match serde_json::from_str::<Value>(&strip_jsonc(&text)) {
-                Ok(v) => {
-                    for name in mcp_names(&v) {
-                        if name != MCP_SERVER_NAME && !names.contains(name) {
-                            names.push(name.clone());
-                        }
-                    }
-                }
-                Err(_) => unread.push(file),
+            }
+            if !sure {
+                unread.push(file);
             }
         }
         if dir.join(".git").exists() {
-            break;
+            if cli == CliKind::Copilot {
+                break;
+            }
+            above = true;
         }
     }
     (names, unread)
@@ -932,26 +951,22 @@ pub fn copilot_project_code(workdir: &Path, home: &Path) -> Vec<String> {
             [(".github/copilot/settings.json", true), (".github/copilot/settings.local.json", true), (".claude/settings.json", false), (".claude/settings.local.json", false)]
         {
             let file = dir.join(rel);
-            match read_settings(&file) {
-                Ok(None) => {}
-                Err(UnreadableSettings) => found.push(file.display().to_string()),
-                Ok(Some(v)) => {
+            match read_project_json(&file) {
+                None => {}
+                Some((Some(v), true)) => {
                     let counts = |k: &str| if copilots { !HARMLESS.contains(&k) } else { CLAUDE_KEYS.contains(&k) };
                     let keys: Vec<&str> = v.as_object().into_iter().flatten().filter(|(k, v)| counts(k) && filled(v)).map(|(k, _)| k.as_str()).collect();
                     if !keys.is_empty() {
                         found.push(format!("{} ({})", file.display(), keys.join(", ")));
                     }
                 }
+                Some(_) => found.push(file.display().to_string()),
             }
         }
         for rel in [".mcp.json", ".github/mcp.json"] {
             let file = dir.join(rel);
-            let servers = std::fs::read_to_string(&file).ok().map(|t| serde_json::from_str::<Value>(&strip_jsonc(&t)).ok());
-            let none = match servers {
-                Some(v) => v.is_some_and(|v| !v.get("mcpServers").is_some_and(filled) && mcp_names(&v).is_empty()),
-                None => !file.exists(),
-            };
-            if !none {
+            let none = |(v, sure): (Option<Value>, bool)| sure && v.is_some_and(|v| !v.get("mcpServers").is_some_and(filled) && mcp_names(&v).is_empty());
+            if !read_project_json(&file).is_none_or(none) {
                 found.push(format!("{} (mcpServers)", file.display()));
             }
         }
@@ -1225,11 +1240,11 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
                 ));
             }
             // Without `--strict-mcp-config` the project's `.mcp.json` servers would load (job-k55); the ones the user
-            // did not approve in their own settings are turned off by name. Reading from the working directory up to
-            // the repository root, and `.github/mcp.json` too, can only turn off more than Claude Code would load.
+            // did not approve in their own settings are turned off by name. Reading `.github/mcp.json` too can only turn off
+            // more than Claude Code would load.
             let mut mcp_off = Vec::new();
             if req.user_config {
-                let (names, unread) = workspace_mcp_servers(&req.workdir, None);
+                let (names, unread) = workspace_mcp_servers(&req.workdir, &req.home, CliKind::Claude);
                 for name in names.iter().filter(|n| other_case(n)) {
                     launch.warnings.push(format!("the project defines an MCP server named {name}, like PartnerIT's own; it is turned off in this launch"));
                 }
@@ -1411,7 +1426,7 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
             // trusted, and the trust list is in the `config.json` the launch copies; checked with Copilot 1.0.124
             // (`copilot mcp list` showed a trusted workspace's server). Each is turned off by name, which keeps the
             // project's other settings as they are, like Claude Code's `--strict-mcp-config` (work package 8.5).
-            let (workspace, unread) = workspace_mcp_servers(&req.workdir, Some(&req.home));
+            let (workspace, unread) = workspace_mcp_servers(&req.workdir, &req.home, CliKind::Copilot);
             // Copilot compares the names of `--disable-mcp-server` without case, so this one cannot be turned off alone.
             if let Some(name) = workspace.iter().find(|n| other_case(n)) {
                 return Err(io::Error::new(

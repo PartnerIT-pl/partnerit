@@ -4,7 +4,7 @@
 //! One reader for every use: the names a print launch switches off, the trust decision, the refusals, the warnings and the files
 //! that an agent's file tools must not write. When in doubt an item is listed: too much costs a question, too little a guard.
 
-use crate::jsonc::strip_jsonc;
+use crate::jsonc::parse_exact;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -19,6 +19,10 @@ const PLUGIN_PARTS: &[&str] = &["plugin.json", ".antigravity-plugin", ".gemini-p
 const GUARDS: [&str; 4] = ["hooks.json", "mcp_config.json", "agents.json", "plugins.json"];
 /// A larger file is not read; it counts as unreadable.
 const MAX_FILE: u64 = 4 * 1024 * 1024;
+/// How many manifests one after another may name each other, and how many manifests and places in them are looked at. A link can make a manifest
+/// name itself by an ever longer path. One behind these limits counts as unreadable.
+const MAX_INHERITED: usize = 16;
+const MAX_PLACES: usize = 10_000;
 
 /// A `hooks.json` with the names of its groups.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +57,8 @@ pub struct Discovered {
     pub mcp_files: Vec<PathBuf>,
     /// Files and folders that could not be read or are not JSON: nobody knows what they bring.
     pub unreadable: Vec<PathBuf>,
+    /// The manifests and the places in them that were looked at so far; 0 in a finished one, so that two of them can be compared.
+    looked_at: usize,
 }
 
 impl Discovered {
@@ -141,11 +147,10 @@ impl Discovered {
             self.unreadable.push(file);
             return true;
         };
-        // The front matter is a few plain lines. The whole text is searched for the key, so that no way of writing the frame hides it.
+        // The front matter is a few plain lines. The whole text is searched for the name, so that no way of writing the frame hides it.
         let value = |key: &str| text.lines().filter_map(|l| l.trim().strip_prefix(key)?.trim_start().strip_prefix(':')).map(|v| v.trim().trim_matches(['"', '\'']).to_string()).next();
         let name = value("name").filter(|n| !n.is_empty()).or_else(|| stem.map(|s| s.to_string_lossy().into_owned())).unwrap_or_default();
-        let unhooked = value("inheritCustomizations").is_some_and(|v| !v.eq_ignore_ascii_case("true"));
-        self.agents.push(AgentFile { path: file, name, unhooked });
+        self.agents.push(AgentFile { path: file, name, unhooked: may_be_unhooked(&text) });
         true
     }
 
@@ -207,12 +212,22 @@ impl Discovered {
     /// relative: agy takes it from the folder that has the manifest's `.agents` folder and, when it is not there, from the root of the repository; an
     /// inherited manifest keeps the places of the one that names it. Here every place counts (`bases`), because a file can appear at each. agy does not
     /// load what lies outside the repository; it is listed all the same.
-    fn manifest(&mut self, file: PathBuf, plugins: bool, bases: &[PathBuf], home: &Path) {
+    fn manifest(&mut self, file: PathBuf, plugins: bool, bases: &[PathBuf], home: &Path, depth: usize) {
         if self.named.contains(&file) {
             return;
         }
-        let v = match read(&file) {
-            Read::Absent => return,
+        let content = read(&file);
+        if matches!(content, Read::Absent) {
+            return;
+        }
+        self.looked_at += 1;
+        if depth > MAX_INHERITED || self.looked_at > MAX_PLACES {
+            if !self.unreadable.contains(&file) {
+                self.unreadable.push(file);
+            }
+            return;
+        }
+        let v = match content {
             Read::Json(v) if v.is_object() => v,
             _ => {
                 self.unreadable.push(file);
@@ -225,7 +240,7 @@ impl Discovered {
                 bases.push(own.to_path_buf());
             }
         }
-        self.named.push(file);
+        self.named.push(file.clone());
         let places = |e: &Value| -> Vec<PathBuf> {
             let Some(p) = e.get("path").unwrap_or(e).as_str() else { return Vec::new() };
             match p.strip_prefix('~').filter(|r| r.is_empty() || r.starts_with('/')) {
@@ -237,6 +252,11 @@ impl Discovered {
         for e in list("entries") {
             let only = || e.get("include_only").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
             for p in places(e) {
+                self.looked_at += 1 + only().count();
+                if self.looked_at > MAX_PLACES {
+                    self.unreadable.push(file);
+                    return;
+                }
                 for name in only() {
                     self.item(clean(&p.join(name)), plugins);
                 }
@@ -246,7 +266,7 @@ impl Discovered {
         for p in list("inherits").flat_map(places) {
             let p = if p.is_dir() { p.join(if plugins { "plugins.json" } else { "agents.json" }) } else { p };
             match p.exists() {
-                true => self.manifest(p, plugins, &bases, home),
+                true => self.manifest(p, plugins, &bases, home, depth + 1),
                 false => self.named.push(p),
             }
         }
@@ -257,8 +277,8 @@ impl Discovered {
         self.mcp_file(dir.join("mcp_config.json"), None);
         self.agents_dir(&dir.join("agents"));
         self.plugins_dir(&dir.join("plugins"));
-        self.manifest(dir.join("agents.json"), false, bases, home);
-        self.manifest(dir.join("plugins.json"), true, bases, home);
+        self.manifest(dir.join("agents.json"), false, bases, home, 0);
+        self.manifest(dir.join("plugins.json"), true, bases, home, 0);
     }
 
     fn level(&mut self, dir: &Path, root: &Path, home: &Path) {
@@ -283,13 +303,43 @@ fn text(path: &Path) -> Option<String> {
     (m.is_file() && m.len() <= MAX_FILE).then(|| std::fs::read(path).ok()).flatten().and_then(|b| String::from_utf8(b).ok())
 }
 
+/// Whether an agent's file can turn `inheritCustomizations` off, which takes the hooks from its commands. YAML has many spellings of a key and its value, so
+/// the file is clear only when each line with this word is exactly `inheritCustomizations: true` (also with quotes around `true`) and the front matter has plain
+/// names alone.
+fn may_be_unhooked(text: &str) -> bool {
+    let mut lines = text.trim_start_matches('\u{feff}').split(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']).peekable();
+    let on = |l: &str| l.strip_prefix("inheritCustomizations: ").is_some_and(|v| ["true", "\"true\"", "'true'"].contains(&v.trim_end()));
+    if lines.clone().any(|l| l.to_lowercase().contains("inheritcustomizations") && !on(l)) {
+        return true;
+    }
+    while lines.next_if(|l| l.trim().is_empty()).is_some() {}
+    if !lines.next().is_some_and(|l| l.trim_start().starts_with("---")) {
+        return false;
+    }
+    let mut field = false;
+    for l in lines {
+        if l.starts_with("---") {
+            return false;
+        }
+        if l.trim().is_empty() || l.starts_with('#') || field && l.starts_with([' ', '\t', '-']) {
+            continue;
+        }
+        field = l.split_once(':').is_some_and(|(k, _)| !k.is_empty() && k.trim_end().chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'));
+        if !field {
+            return true;
+        }
+    }
+    // Without an end nobody can say what belongs to it.
+    true
+}
+
 /// agy takes comments and trailing commas in its manifests and in `mcp_config.json`, and drops a `hooks.json` with one. That one is read
-/// all the same: a name too many does no harm.
+/// all the same: a name too many does no harm. A file that agy may read differently ([`parse_exact`]) counts as unreadable.
 fn read(path: &Path) -> Read {
     if std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         return Read::Absent;
     }
-    let json = text(path).and_then(|t| serde_json::from_str(&strip_jsonc(t.trim_start_matches('\u{feff}'))).ok());
+    let json = text(path).and_then(|t| parse_exact(&t));
     json.map_or(Read::Bad, Read::Json)
 }
 
@@ -346,6 +396,7 @@ pub fn discover(workdir: &Path, home: &Path, user: Option<&str>) -> Discovered {
         }
         Read::Bad => d.unreadable.push(config),
     }
+    d.looked_at = 0;
     d
 }
 
@@ -357,6 +408,7 @@ pub fn discover_person(home: &Path) -> Discovered {
         // A relative path starts at the folder of the manifest itself.
         d.folder(dir.clone(), &[dir, home.to_path_buf()], home);
     }
+    d.looked_at = 0;
     d
 }
 
@@ -524,6 +576,54 @@ mod tests {
         let d = discover(&t, &t, None);
         let got: Vec<(&str, bool)> = d.agents.iter().map(|a| (a.name.as_str(), a.unhooked)).collect();
         assert_eq!(got, [("dir", false), ("other", true), ("plain", false)]);
+    }
+
+    #[test]
+    fn an_agent_is_clear_only_in_the_plain_form() {
+        for text in ["", "x", "---\nname: x\ntools:\n  - a\n- b\n# c\n\n---\nbody: {", "---\ninheritCustomizations: true\n---\n"] {
+            assert!(!may_be_unhooked(text), "{text}");
+        }
+        for text in [
+            "---\n\"inheritCustomizations\": false\n---\n",
+            "---\n{name: x, inheritCustomizations: false}\n---\n",
+            "---\n? inheritCustomizations\n: false\n---\n",
+            "---\ninheritCustomizations: true\rinheritCustomizations: false\n---\n",
+            "---\ninheritCustomizations: true\ninheritCustomizations:\n  false\n---\n",
+            "---\n\"inherit\\x43ustomizations\": false\n---\n",
+            "---\nname: x\n<<: *a\n---\n",
+            " ---\n name: x\n---\n",
+            "---\nname: x\n",
+        ] {
+            assert!(may_be_unhooked(text), "{text}");
+        }
+    }
+
+    /// Manifests that lead to each other without an end, by a link in a folder or by many entries: the reader stops and says so.
+    #[test]
+    fn manifests_without_an_end_count_as_unreadable() {
+        let (_d, t) = dir();
+        put(&t, ".agents/agents.json", json!({"entries": [], "inherits": [{"path": ".agents/again/agents.json"}, {"path": "again/agents.json"}]}));
+        std::os::unix::fs::symlink(".", t.join(".agents/again")).unwrap();
+        put(&t, "again/agents.json", json!({"inherits": [{"path": "again/more/agents.json"}, {"path": "again/more/more/agents.json"}]}));
+        std::os::unix::fs::symlink(".", t.join("again/more")).unwrap();
+        assert!(discover(&t, &t, None).unreadable.is_empty(), "each of these names itself, by one path");
+        put(&t, ".agents/agents.json", json!({"inherits": [{"path": "m/0.json"}]}));
+        for n in 0..40 {
+            put(&t, &format!("m/{n}.json"), json!({"inherits": [{"path": format!("m/{}.json", n + 1)}]}));
+        }
+        put(&t, "m/40.json", json!({"entries": [{"path": "deep.md"}]}));
+        put(&t, "_agent/agents.json", json!({"entries": (0..20_000).map(|n| format!("e{n}")).collect::<Vec<_>>()}));
+        let d = discover(&t, &t, None);
+        assert_eq!(d.unreadable, [t.join("m/16.json"), t.join("_agent/agents.json")]);
+    }
+
+    #[test]
+    fn a_key_twice_or_a_comment_that_readers_end_elsewhere_is_unreadable() {
+        for text in ["{\"a\": {}, \"a\": {}}", "{// x\r\"a\": {}\n}"] {
+            let (_d, t) = dir();
+            put(&t, ".agents/hooks.json", text);
+            assert_eq!(discover(&t, &t, None).unreadable, [t.join(".agents/hooks.json")]);
+        }
     }
 
     /// Manifests: a path from the root, an absolute one, one from the home, another manifest, comments; what they name is a guard file.
