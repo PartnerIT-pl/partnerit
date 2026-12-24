@@ -521,9 +521,10 @@ impl Ctx<'_> {
             nested(text, self.windows);
             return;
         }
+        let given = vars.clone();
         self.scan_posix(text, vars, depth);
         if self.windows {
-            self.scan_powershell(text, &mut BTreeMap::new(), depth);
+            self.scan_powershell(text, &mut { given }, depth);
         }
     }
 
@@ -875,7 +876,7 @@ impl Ctx<'_> {
             }
             peeled = true;
             if windows {
-                match self.windows_wrapper(base, &mut words, depth) {
+                match self.windows_wrapper(base, &mut words, scope, depth) {
                     windows::Wrapped::Done => return,
                     windows::Wrapped::Peeled => continue,
                     windows::Wrapped::No => {}

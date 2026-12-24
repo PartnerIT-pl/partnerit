@@ -61,6 +61,25 @@ fn variables_inside_words() {
     );
 }
 
+#[test]
+fn variables_of_powershell() {
+    check(
+        powershell,
+        &[
+            "$env:V='delete'; kubectl $env:V ns shop",
+            "$c = 'kubectl delete ns shop'; iex $c",
+            "$c = 'kubectl delete ns shop'; $c | iex",
+            "$c = 'kubectl delete ns shop'; cmd /c $c",
+            "$c = 'kubectl delete ns shop'; powershell -Command $c",
+            "$a = 'delete ns shop'; Start-Process kubectl -ArgumentList $a",
+            "$a = 'delete','ns','shop'; kubectl $a",
+            "$a = @('delete','ns','shop'); kubectl @a",
+            "$a = @('delete', 'ns', 'shop'); & kubectl $a",
+        ],
+        &["$c = 'kubectl get ns'; iex $c", "$a = @('get','ns'); kubectl @a", "$names = 'web','api'; $names | ForEach-Object { kubectl get deploy $_ }"],
+    );
+}
+
 /// A word is a redirection when its operator is not quoted, whatever its target is.
 #[test]
 fn quoted_targets_of_redirections() {
@@ -161,6 +180,37 @@ fn options_of_carriers() {
             "fd -e log -x gzip {}",
         ],
     );
+}
+
+/// The programs of Windows that run another one.
+#[test]
+fn windows_carriers() {
+    check(
+        powershell,
+        &[
+            "& (Get-Command kubectl).Source delete ns shop",
+            "& (Get-Command -Name kubectl) delete ns shop",
+            "& (Get-Command kubectl -ErrorAction Stop).Source delete ns shop",
+            "Start-Process kubectl -ArgumentList @('delete','ns','shop')",
+            "Start-Process kubectl -ArgumentList ('delete ns shop')",
+            "Start-Process kubectl -ArgumentList:'delete ns shop'",
+            "iex -Command:'kubectl delete ns shop'",
+            "'kubectl delete ns shop' | powershell -Command -",
+            "cmd /c \"@kubectl delete ns shop\"",
+            "cmd /c bash -lc 'kubectl delete ns \"shop\"'",
+            "wsl ~ kubectl delete ns shop",
+        ],
+        &[
+            "& (Get-Command kubectl).Source get ns",
+            "Start-Process kubectl -ArgumentList @('get','ns')",
+            "Start-Process notepad -ArgumentList 'delete.txt'",
+            "cmd /c \"@echo delete ns shop\"",
+            "wsl ~ ls",
+        ],
+    );
+    // A part that is not read is held.
+    let deep = format!("{}kubectl delete ns shop{}", "echo $(".repeat(13), ")".repeat(13));
+    assert_eq!(powershell(&deep), ["command that cannot be read to its end"]);
 }
 
 /// What the words of a command mean: options of git, a verb in quotes.

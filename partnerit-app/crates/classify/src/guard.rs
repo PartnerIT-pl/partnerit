@@ -16,7 +16,7 @@
 use partnerit_patterns::ps_lex::typed_lines;
 use partnerit_patterns::{gui, posix, powershell, RuleId};
 
-use crate::cloud::{cloud_risks, cloud_risks_read};
+use crate::cloud::cloud_risks_read;
 use crate::detect::{detect_risks, Dialect};
 use crate::indirect::indirect_risks;
 use crate::posix::{classify_line, PosixRisk, READ_ONLY};
@@ -216,13 +216,20 @@ fn assess_powershell_for(text: &str, force: bool, reader: Reader) -> Assessment<
         let mut risks = ps_classify(text);
         // Deliberate difference: the commands inside `powershell -Command …`, `cmd /c …`, `Start-Process …` too, which the
         // original does not read. One that the expressions describe was refused above already.
-        for risk in carried_risks(text, &risks).0 {
+        let (carried, mut unread) = carried_risks(text, &risks);
+        for risk in carried {
             if risks.iter().all(|known| known.kind() != risk.kind()) {
                 risks.push(risk);
             }
         }
         // Deliberate difference: the original knows no cluster or cloud command (`crate::cloud`).
-        risks.extend(cloud_risks(text, Dialect::Windows).into_iter().map(PsRisk::Cloud));
+        let (cloud, more) = cloud_risks_read(text, Dialect::Windows);
+        risks.extend(cloud.into_iter().map(PsRisk::Cloud));
+        unread |= more;
+        // Deliberate difference: a part that is not read is held, as on a POSIX line.
+        if unread {
+            risks.push(PsRisk::Unread);
+        }
         risks
     };
     let mut risks = classify(text);

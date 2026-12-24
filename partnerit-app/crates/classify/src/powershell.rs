@@ -340,6 +340,8 @@ pub enum PsRisk {
     /// A dangerous command of a cluster or cloud client ([`crate::cloud`]). Not in the original and never produced by
     /// [`ps_classify`]: [`crate::guard::assess_powershell`] adds it.
     Cloud(CloudRisk),
+    /// A part of the text cannot be read. Like `Cloud`, never produced by [`ps_classify`].
+    Unread,
 }
 
 impl PsRisk {
@@ -360,6 +362,7 @@ impl PsRisk {
                 DestructiveKind::Other => "ps-other",
             },
             PsRisk::Cloud(risk) => risk.effect.kind(),
+            PsRisk::Unread => "unread",
         }
     }
 
@@ -380,13 +383,14 @@ impl PsRisk {
             PsRisk::Remove { command, flagged, .. } => format!("{command}{}", if *flagged { " -Recurse/-Force" } else { "" }),
             PsRisk::Destructive { label, .. } => label.clone(),
             PsRisk::Cloud(risk) => risk.label(),
+            PsRisk::Unread => crate::posix::PosixRisk::Unread.label(),
         }
     }
 
     pub fn stage(&self) -> &[PsToken] {
         match self {
             PsRisk::Remove { stage, .. } | PsRisk::Destructive { stage, .. } => stage,
-            PsRisk::Cloud(_) => &[],
+            PsRisk::Cloud(_) | PsRisk::Unread => &[],
         }
     }
 
@@ -394,7 +398,7 @@ impl PsRisk {
     pub fn left(&self) -> Option<&[PsToken]> {
         match self {
             PsRisk::Remove { left, .. } | PsRisk::Destructive { left, .. } => left.as_deref(),
-            PsRisk::Cloud(_) => None,
+            PsRisk::Cloud(_) | PsRisk::Unread => None,
         }
     }
 }
