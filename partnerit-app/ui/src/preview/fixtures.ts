@@ -718,8 +718,8 @@ export const webMoreTabs = [
   { tab: 'tab-demo-3', url: 'https://docs.example.test/admin/roles', title: 'Roles and permissions · Demo documentation', current: false },
 ]
 
-/** A page of another site that the shown one opened, and what it asks from behind it (`desktop=web-prompt-other`; without the
- *  tab, as a core before this field sends it: `web-prompt-unknown`). */
+/** A page of another site that the shown one opened, and what it asks from behind it (`desktop=web-prompt-other`; without a
+ *  number and a site, as a core before these fields sends it: `web-prompt-unknown`). */
 export const webOtherTab = { tab: 'tab-demo-4', url: 'https://news.example.net/', title: 'News', current: false }
 /** The script dialogs of the page (`desktop=web-dialog|web-prompt`). */
 export const webDialogs = {

@@ -2646,7 +2646,7 @@
       "stay": "Stay",
       "from": {
         "shown": "Site: {site}",
-        "other": "Asked by a tab you do not see now: {site}",
+        "other": "Not the page you see asks this, but another tab or a frame: {site}",
         "unknown": "Several tabs are open, and any of them can be asking, not only the page you see: {site}"
       }
     },

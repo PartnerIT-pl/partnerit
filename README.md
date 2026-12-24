@@ -1059,8 +1059,8 @@ login are questions in the window, and their answers never reach the agent. The 
 click, type, select and answer dialogs; a click or a key that presses Delete and the like waits for approval with a
 picture of the element. What counts is the button that is really pressed: the one under the click (also one drawn without
 a button's role, by its text) and the one Enter submits a form with. For an element in a frame of another site the
-question names that site. When you have control and a script of the page opens a dialog, its bar names the site that asks, or, with several tabs
-open, every site that can be asking. The approval of a risky answer to a page's dialog shows the text
+question names that site. When you have control and a script of the page opens a dialog, its bar names the site that asks, also when
+that is a page in another tab than the one you see. The approval of a risky answer to a page's dialog shows the text
 the agent would enter. Secrets on a page are redacted. What you type while you have
 control is not shown to the agents: a field you edited, a rich-text editor included, says only that you edited it, also
 after going back to the page, its text is left out of the names of other elements, and screenshots cover it. A password

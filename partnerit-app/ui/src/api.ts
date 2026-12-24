@@ -940,9 +940,10 @@ export interface WebDialog {
   kind: 'alert' | 'confirm' | 'prompt' | 'beforeunload' | string
   message: string
   default_prompt: string
-  /** The tab whose page asks, and that page's address: it can be a tab in the background. Absent from a core that does not say. */
-  tab?: string
-  url?: string
+  /** Names this dialog in the answer, so that it reaches no other one. Absent from a core that does not say who asks. */
+  number?: number
+  /** The site that asks, when it is not the page the person sees: a page in another tab, or a frame. */
+  origin?: string | null
 }
 
 /** The page of a web session. Titles, addresses, purposes and dialog texts are the page's own, redacted for secrets. */
@@ -1686,7 +1687,7 @@ export const api = {
   webSelectOptions: (name: string, core?: string | null) => invoke<WebSelect | null>('web_select_options', { name, ...on(core) }),
   webSelectChoose: (name: string, reference: string, index: number, core?: string | null) => invoke<void>('web_select_choose', { name, reference, index, ...on(core) }),
   /** `text` only for `prompt`; it is not recorded. */
-  webDialogAnswer: (name: string, accept: boolean, text?: string, core?: string | null, tab?: string) => invoke<void>('web_dialog_answer', { name, accept, text, ...(tab ? { tab } : {}), ...on(core) }),
+  webDialogAnswer: (name: string, accept: boolean, text?: string, core?: string | null, number?: number) => invoke<void>('web_dialog_answer', { name, accept, text, ...(number === undefined ? {} : { number }), ...on(core) }),
   webStatus: () => invoke<WebStatus>('web_status'),
   // Files over the link (src-tauri/src/files.rs, work package 9.11): `transfer` is a name the page gives the transfer;
   // its progress is the event `file-transfer`. The dialogs that choose `path` and `dest` are the page's (9.11b).

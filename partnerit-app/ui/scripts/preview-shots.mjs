@@ -3220,8 +3220,8 @@ async function keyChecks(mode, extra) {
       ok(from.which === which && from.text.includes(which === 'shown' ? 'admin.example.test' : 'news.example.net'), `a script dialog names its site (${state})`, JSON.stringify(from))
       await evaluate(`document.querySelector('[data-testid=web-dialog-ok]').click()`)
       await sleep(100)
-      const tab = await evaluate(`window.__preview.calls.filter((c) => c.cmd === 'web_dialog_answer').pop()?.args.tab ?? null`)
-      ok(tab === (which === 'other' ? 'tab-demo-4' : null), 'and the answer names its tab when the core does', String(tab))
+      const number = await evaluate(`window.__preview.calls.filter((c) => c.cmd === 'web_dialog_answer').pop()?.args.number ?? null`)
+      ok(number === (which === 'other' ? 7 : null), 'and the answer names the dialog when the core numbers it', String(number))
     }
     await open(`tab=1${extra}`)
     // Shortcuts do nothing while a modal dialog is open, and a hold that arrives is kept back until it closes.

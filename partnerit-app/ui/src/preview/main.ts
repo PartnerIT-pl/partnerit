@@ -437,7 +437,7 @@ if (shownDesktop.kind === 'web') {
   if (shownDesktop.state === 'prompt') web.dialog = { ...F.webDialogs.prompt }
   if (shownDesktop.state?.startsWith('prompt-')) {
     web.tabs = [...web.tabs, F.webOtherTab]
-    web.dialog = { ...F.webDialogs.other, ...(shownDesktop.state === 'prompt-other' ? { tab: F.webOtherTab.tab, url: F.webOtherTab.url } : {}) }
+    web.dialog = { ...F.webDialogs.other, ...(shownDesktop.state === 'prompt-other' ? { number: 7, origin: 'https://news.example.net' } : {}) }
   }
 }
 /** Whether a Chromium-family browser is found (`browser=missing`: none). */

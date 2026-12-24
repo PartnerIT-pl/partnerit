@@ -2646,7 +2646,7 @@
       "stay": "Zostań",
       "from": {
         "shown": "Witryna: {site}",
-        "other": "Pyta karta, której teraz nie widać: {site}",
+        "other": "Nie pyta widoczna strona, tylko inna karta lub ramka: {site}",
         "unknown": "Otwartych jest kilka kart i pytać może każda z nich, nie tylko widoczna strona: {site}"
       }
     },

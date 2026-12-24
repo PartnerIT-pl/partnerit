@@ -196,19 +196,19 @@ function siteOf(url: string): string {
   const u = URL.canParse(url) ? new URL(url) : null
   return !u || u.origin === 'null' ? url : u.protocol === 'https:' ? u.host : u.origin
 }
-/** Whose question it is: any tab of the session can ask, also one behind the page in the picture. A core that does not say
- *  which leaves it open as soon as there are several. The tabs are those of the same reading as the dialog. */
+/** Whose question it is: any tab of the session can ask, also one behind the page in the picture. The core names a site that is
+ *  not the page's; an older core says nothing, which leaves it open as soon as there are several tabs. The tabs are those of the same reading as the dialog. */
 const dialogFrom = computed(() => {
   const d = dialog.value
   if (!d) return null
   const all = page.value?.tabs ?? []
-  const asks = d.tab ? all.find((x) => x.tab === d.tab) : undefined
-  if (d.tab || all.length < 2) return { which: d.tab && !asks?.current ? 'other' : 'shown', site: siteOf(d.url ?? asks?.url ?? all[0]?.url ?? page.value?.url ?? '') }
+  if (d.origin) return { which: 'other', site: siteOf(d.origin) }
+  if (d.number !== undefined || all.length < 2) return { which: 'shown', site: siteOf(all.find((x) => x.current)?.url || page.value?.origin || '') }
   return { which: 'unknown', site: [...new Set(all.map((x) => siteOf(x.url)))].join(', ') }
 })
 
 watch(
-  () => [dialog.value?.kind, dialog.value?.message, dialog.value?.tab, control.value] as const,
+  () => [dialog.value?.kind, dialog.value?.message, dialog.value?.number, control.value] as const,
   async () => {
     if (dialog.value?.kind !== 'prompt' || control.value !== 'user') return
     await nextTick()
@@ -222,7 +222,7 @@ async function answerDialog(accept: boolean): Promise<void> {
   if (!d || control.value !== 'user') return
   const text = d.kind === 'prompt' && accept ? (prompt.value?.value ?? '') : undefined
   if (prompt.value) prompt.value.value = ''
-  if (await act(() => api.webDialogAnswer(props.tab.name, accept, text, core, d.tab))) desktop.focus()
+  if (await act(() => api.webDialogAnswer(props.tab.name, accept, text, core, d.number))) desktop.focus()
 }
 
 // ---- the agent's request done in the page
