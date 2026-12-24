@@ -737,6 +737,24 @@ fn the_windows_hand_over_runs_the_installer_then_the_window() {
     assert_eq!(e, elevated_installer_script("C:\\s.exe", &sha, "/P /UPDATE /D=C:\\w").unwrap());
 }
 
+/// job-hg7x: the script around the installer may have administrator rights too. No command stands before `PSModulePath` is the
+/// system's own, and the window that starts again has the value that this one has.
+#[test]
+fn the_windows_hand_over_loads_only_the_system_s_modules() {
+    let h = HandoverTo { report: PathBuf::from("C:\\r.json"), from: "0.2.9".into(), to: "0.3.0".into() };
+    for elevate in [true, false] {
+        let s = installer_script(Path::new("C:\\s.exe"), "", Path::new("C:\\d"), Path::new("C:\\w\\w.exe"), elevate, false, &h).unwrap();
+        assert!(s.starts_with("$ErrorActionPreference = 'Stop'; $had = $env:PSModulePath; $env:PSModulePath = \"$PSHOME\\Modules\"; Wait-Process "), "{s}");
+        // The test has no such variable.
+        assert!(std::env::var_os("PSModulePath").is_some() || s.ends_with("; $env:PSModulePath = $null; Start-Process -FilePath 'C:\\w\\w.exe'"), "{s}");
+        assert_eq!(s.matches("$env:PSModulePath").count(), 3, "{s}");
+    }
+    let word = |v: &str| module_path_word(Some(std::ffi::OsStr::new(v)));
+    assert_eq!(module_path_word(None), "$null");
+    assert_eq!(word("C:\\D'Arcy\\Modules;D:\\m"), "'C:\\D''Arcy\\Modules;D:\\m'");
+    assert_eq!([word("a\nb"), word(&"C:\\m;".repeat(4000))], ["$had", "$had"]);
+}
+
 /// Reads a single-quoted PowerShell word back as PowerShell does (its tokenizer: any of the five characters is a quote,
 /// and two of them in a row are the first one): the value and what follows the word.
 fn read_ps_word(s: &str) -> (String, &str) {

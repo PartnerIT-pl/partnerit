@@ -1842,6 +1842,11 @@ fn ps_quote(s: &str) -> Result<String, String> {
 /// code other than 0) leaves `{code, detail, from, to}` in `handover.report`, which the started window reports
 /// ([`Updates::report_handover`]). The original design restarted the old window without a word.
 ///
+/// The hand-over may have administrator rights (a window started with them), so it loads PowerShell's own modules only, like
+/// what starts elevated: the first line sets `PSModulePath` and no command stands before it. The window that is started again
+/// gets the value back that this one has ([`module_path_word`]). The command that starts it needs no search then: it is of the
+/// module that `Wait-Process` loaded.
+///
 /// The paths hold the account's name and the chosen folder; one that [`ps_quote`] refuses is an error.
 pub fn installer_script(setup: &Path, sha256: &str, dir: &Path, window: &Path, elevate: bool, no_core: bool, handover: &HandoverTo) -> Result<String, String> {
     let window_text = window.display().to_string();
@@ -1874,7 +1879,7 @@ pub fn installer_script(setup: &Path, sha256: &str, dir: &Path, window: &Path, e
         )
     };
     Ok(format!(
-        "$ErrorActionPreference = 'Stop'; Wait-Process -Id {pid} -ErrorAction SilentlyContinue; $code = $null; $detail = ''; \
+        "$ErrorActionPreference = 'Stop'; $had = $env:PSModulePath; {modules}; Wait-Process -Id {pid} -ErrorAction SilentlyContinue; $code = $null; $detail = ''; \
          try {{ $si = New-Object System.Diagnostics.ProcessStartInfo; {start}\
          $p = [System.Diagnostics.Process]::Start($si); $p.WaitForExit(); \
          if ($p.ExitCode -eq {ELEVATED_MISMATCH}) {{ $code = 'update_checksum_mismatch'; $detail = 'the SHA-256 of the installer is not the one that was checked after the download' }} \
@@ -1883,7 +1888,9 @@ pub fn installer_script(setup: &Path, sha256: &str, dir: &Path, window: &Path, e
          if ($e.NativeErrorCode -eq 1223) {{ $code = 'update_cancelled'; $detail = 'the UAC prompt was declined' }} else {{ $code = 'update_install_failed'; $detail = $_.Exception.Message }} }}; \
          Remove-Item -LiteralPath {dir} -Recurse -Force -ErrorAction SilentlyContinue; \
          if ($code) {{ try {{ [IO.File]::WriteAllText({report}, (@{{ code = $code; detail = $detail; from = {from}; to = {to} }} | ConvertTo-Json -Compress)) }} catch {{ }} }}; \
-         Start-Process -FilePath {window}",
+         $env:PSModulePath = {had}; Start-Process -FilePath {window}",
+        modules = WINDOWS_ELEVATED_ENV[0],
+        had = module_path_word(std::env::var_os("PSModulePath").as_deref()),
         pid = std::process::id(),
         dir = ps_quote(&dir.display().to_string())?,
         report = ps_quote(&handover.report.display().to_string())?,
@@ -1891,6 +1898,15 @@ pub fn installer_script(setup: &Path, sha256: &str, dir: &Path, window: &Path, e
         to = ps_quote(&handover.to)?,
         window = ps_quote(&window_text)?,
     ))
+}
+
+/// The window's own `PSModulePath` as a PowerShell word: `$null` (which removes the variable) when it has none. Not what the
+/// script finds, because PowerShell adds the account's and the system's folders to it when it starts. Only when the value cannot
+/// be written into the command line, or takes too much of its 32767 characters, the script's own (`$had`) has to do.
+fn module_path_word(value: Option<&std::ffi::OsStr>) -> String {
+    const MAX_CHARS: usize = 8000;
+    let Some(value) = value else { return "$null".into() };
+    value.to_str().filter(|v| v.chars().count() <= MAX_CHARS).and_then(|v| ps_quote(v).ok()).unwrap_or_else(|| "$had".into())
 }
 
 /// The exit code of [`elevated_installer_script`] for an installer whose copy does not have the expected SHA-256 (an NSIS
