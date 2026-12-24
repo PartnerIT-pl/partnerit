@@ -8,7 +8,10 @@
 //!    Tauri command is allowed in it), `incognito` (its own ephemeral web context: no cookie or storage outlives it, and
 //!    the proxy does not touch the main view), and `proxy_url` to a [`RelayProxy`] whose only way out is
 //!    `relay.open {"target":"server"}` on the core's link. TLS runs from the view to the server; the core sees ciphertext.
-//! 3. The navigation handler is the only judge of where the view goes: the server's own pages, `about:`, and the
+//!    The core's request has to be the server's login address in the form a core makes it, for a device that is no other
+//!    core's (`logins.rs`).
+//! 3. The navigation handler is the only judge of where the view goes: the server's own pages (none that names another
+//!    device or another window key than this login's), `about:`, and the
 //!    loopback redirect, which is caught, never loaded, and handed to the core (`auth.complete`). Everything else is
 //!    refused.
 //!
@@ -73,7 +76,16 @@ struct Target {
     /// The redirect's port and path.
     redirect_port: u16,
     redirect_path: String,
+    /// The core's device (`client_id`) and the window's key: what every page of this login is for.
+    device: String,
+    window_key: String,
 }
+
+/// The path of the server's login address, after the server's own.
+const AUTHORIZE: &str = "/api/auth/oauth2/authorize";
+
+/// The parameters of a core's authorization request (`AuthManager::begin`), each exactly once.
+const PARAMETERS: [&str; 8] = ["response_type", "client_id", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method", "resource"];
 
 fn is_loopback(host: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1")
@@ -93,14 +105,20 @@ fn judge(target: &Target, url: &Url) -> Navigation {
     if url.scheme() == "http" && is_loopback(host) && url.port_or_known_default() == Some(target.redirect_port) && url.path() == target.redirect_path {
         return Navigation::Callback;
     }
-    if url.scheme() == target.scheme && authority_of(url).as_deref() == Some(target.authority.as_str()) {
-        return Navigation::Allow;
+    if url.scheme() != target.scheme || authority_of(url).as_deref() != Some(target.authority.as_str()) {
+        return Navigation::Refuse;
     }
-    Navigation::Refuse
+    // Wherever the server's pages lead, the login stays the one that was begun: this device, this window's key.
+    let another = |name: &str, own: &str| url.query_pairs().any(|(k, v)| k == name && v != own);
+    if another("client_id", &target.device) || another("window_key", &target.window_key) {
+        return Navigation::Refuse;
+    }
+    Navigation::Allow
 }
 
 /// The authorization request the view is shown: the core's request with the window's key in place of any `window_key`
-/// the core put there, checked to go to the server the core relays to and to redirect to a loopback address.
+/// the core put there. It is the login address of the server the core relays to and nothing else of that server, with
+/// the parameters of a login once each, and it redirects to a loopback address.
 fn prepare(core_url: &str, server: &Url, window_key: &str) -> Result<(Url, Target), PageError> {
     let mismatch = || PageError::new("login_request_invalid");
     let url = Url::parse(core_url).map_err(|_| mismatch())?;
@@ -108,15 +126,30 @@ fn prepare(core_url: &str, server: &Url, window_key: &str) -> Result<(Url, Targe
     if url.scheme() != server.scheme() || authority_of(&url).as_deref() != Some(authority.as_str()) {
         return Err(mismatch());
     }
-    let redirect = url.query_pairs().find(|(k, _)| k == "redirect_uri").and_then(|(_, v)| Url::parse(&v).ok()).ok_or_else(mismatch)?;
+    if url.path() != format!("{}{AUTHORIZE}", server.path().trim_end_matches('/')) || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        return Err(mismatch());
+    }
+    let kept: Vec<(String, String)> = url.query_pairs().filter(|(k, _)| k != "window_key").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+    let mut names: Vec<&str> = kept.iter().map(|(k, _)| k.as_str()).collect();
+    names.sort_unstable();
+    let mut expected = PARAMETERS;
+    expected.sort_unstable();
+    if names != expected {
+        return Err(mismatch());
+    }
+    let value = |name: &str| kept.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()).unwrap_or_default();
+    let device = value("client_id").to_string();
+    if device.is_empty() || value("response_type") != "code" || value("code_challenge_method") != "S256" {
+        return Err(mismatch());
+    }
+    let redirect = Url::parse(value("redirect_uri")).map_err(|_| mismatch())?;
     if redirect.scheme() != "http" || !redirect.host_str().is_some_and(is_loopback) {
         return Err(mismatch());
     }
     let redirect_port = redirect.port_or_known_default().ok_or_else(mismatch)?;
-    let kept: Vec<(String, String)> = url.query_pairs().filter(|(k, _)| k != "window_key").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
     let mut shown = url.clone();
-    shown.query_pairs_mut().clear().extend_pairs(kept).append_pair("window_key", window_key);
-    Ok((shown, Target { scheme: server.scheme().to_string(), authority, redirect_port, redirect_path: redirect.path().to_string() }))
+    shown.query_pairs_mut().clear().extend_pairs(&kept).append_pair("window_key", window_key);
+    Ok((shown, Target { scheme: server.scheme().to_string(), authority, redirect_port, redirect_path: redirect.path().to_string(), device, window_key: window_key.to_string() }))
 }
 
 struct Open {
@@ -323,7 +356,7 @@ mod tests {
     const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
 
     fn core_url(extra: &str) -> String {
-        format!("https://Server.example:8443/api/auth/oauth2/authorize?response_type=code&client_id=dev1&redirect_uri=http%3A%2F%2F127.0.0.1%3A41234%2Fcallback&state=s1&code_challenge=c1{extra}")
+        format!("https://Server.example:8443/api/auth/oauth2/authorize?response_type=code&client_id=dev1&redirect_uri=http%3A%2F%2F127.0.0.1%3A41234%2Fcallback&scope=openid+offline_access&state=s1&code_challenge=c1&code_challenge_method=S256&resource=urn%3Afake{extra}")
     }
 
     #[test]
@@ -332,10 +365,10 @@ mod tests {
         let (shown, target) = prepare(&core_url("&window_key=core-made&window_key=again"), &server, KEY).unwrap();
         let keys: Vec<String> = shown.query_pairs().filter(|(k, _)| k == "window_key").map(|(_, v)| v.into_owned()).collect();
         assert_eq!(keys, [KEY]);
-        for name in ["response_type", "client_id", "redirect_uri", "state", "code_challenge"] {
+        for name in PARAMETERS {
             assert!(shown.query_pairs().any(|(k, _)| k == name), "{name} kept");
         }
-        assert_eq!(target, Target { scheme: "https".into(), authority: "server.example:8443".into(), redirect_port: 41234, redirect_path: "/callback".into() });
+        assert_eq!(target, Target { scheme: "https".into(), authority: "server.example:8443".into(), redirect_port: 41234, redirect_path: "/callback".into(), device: "dev1".into(), window_key: KEY.into() });
     }
 
     #[test]
@@ -349,9 +382,54 @@ mod tests {
         assert!(prepare("not a url", &server, KEY).is_err());
     }
 
+    /// Only the login address, in the form a core makes it: another page of the server could lead on to a login that is
+    /// not the one the window checked.
+    #[test]
+    fn another_page_of_the_server_or_another_form_of_the_request_is_refused() {
+        let server = Url::parse("https://server.example:8443").unwrap();
+        let ok = core_url("");
+        assert!(prepare(&ok, &server, KEY).is_ok());
+        for (from, to) in [
+            ("/api/auth/oauth2/authorize", "/api/auth/other/x"),
+            ("/api/auth/oauth2/authorize", "/api/auth/oauth2/authorize/"),
+            ("/api/auth/oauth2/authorize", "/x/api/auth/oauth2/authorize"),
+            ("client_id=dev1", "client_id="),
+            ("client_id=dev1", "client_id=dev1&client_id=dev2"),
+            ("client_id=dev1&", ""),
+            ("&state=s1", ""),
+            ("response_type=code", "response_type=token"),
+            ("method=S256", "method=plain"),
+            ("https://", "https://someone@"),
+        ] {
+            assert!(ok.contains(from), "{from}");
+            assert_eq!(prepare(&ok.replacen(from, to, 1), &server, KEY).unwrap_err().code, "login_request_invalid", "{to}");
+        }
+        for extra in ["&callbackURL=%2Fx", "&prompt=none", "#x"] {
+            assert!(prepare(&core_url(extra), &server, KEY).is_err(), "{extra}");
+        }
+        // A server below a path has its login address there.
+        let below = Url::parse("https://server.example:8443/pit/").unwrap();
+        assert!(prepare(&ok, &below, KEY).is_err());
+        assert!(prepare(&ok.replacen("/api/", "/pit/api/", 1), &below, KEY).is_ok());
+    }
+
+    #[test]
+    fn the_view_stays_with_the_device_and_the_key_the_login_began_with() {
+        let server = Url::parse("https://server.example:8443").unwrap();
+        let (shown, t) = prepare(&core_url(""), &server, KEY).unwrap();
+        let j = |u: &str| judge(&t, &Url::parse(u).unwrap());
+        assert_eq!(j(shown.as_str()), Navigation::Allow);
+        assert_eq!(j(&format!("https://server.example:8443/login?client_id=dev1&window_key={KEY}&sig=x")), Navigation::Allow);
+        assert_eq!(j("https://server.example:8443/login"), Navigation::Allow);
+        for other in ["window_key=other", "client_id=dev2", &format!("window_key={KEY}&window_key=other"), "window%5Fkey=other"] {
+            assert_eq!(j(&format!("https://server.example:8443/api/auth/oauth2/authorize?{other}")), Navigation::Refuse, "{other}");
+            assert_eq!(j(&format!("https://server.example:8443/login?{other}")), Navigation::Refuse, "{other}");
+        }
+    }
+
     #[test]
     fn the_view_goes_to_the_server_and_hands_the_redirect_over() {
-        let t = Target { scheme: "https".into(), authority: "server.example:443".into(), redirect_port: 41234, redirect_path: "/callback".into() };
+        let t = Target { scheme: "https".into(), authority: "server.example:443".into(), redirect_port: 41234, redirect_path: "/callback".into(), device: "dev1".into(), window_key: KEY.into() };
         let j = |u: &str| judge(&t, &Url::parse(u).unwrap());
         assert_eq!(j("https://server.example/login?x=1"), Navigation::Allow);
         assert_eq!(j("https://SERVER.example:443/a"), Navigation::Allow);
@@ -366,7 +444,7 @@ mod tests {
 
     #[test]
     fn a_server_on_this_computer_is_told_apart_from_the_redirect_by_its_port() {
-        let t = Target { scheme: "http".into(), authority: "127.0.0.1:3000".into(), redirect_port: 41234, redirect_path: "/callback".into() };
+        let t = Target { scheme: "http".into(), authority: "127.0.0.1:3000".into(), redirect_port: 41234, redirect_path: "/callback".into(), device: "dev1".into(), window_key: KEY.into() };
         let j = |u: &str| judge(&t, &Url::parse(u).unwrap());
         assert_eq!(j("http://127.0.0.1:3000/login"), Navigation::Allow);
         assert_eq!(j("http://127.0.0.1:41234/callback?code=c"), Navigation::Callback);
