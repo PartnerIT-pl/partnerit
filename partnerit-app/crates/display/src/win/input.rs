@@ -163,8 +163,9 @@ pub fn clipboard_sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
-/// The clipboard's text, when it holds text.
-pub fn get_clipboard() -> Result<Option<String>, String> {
+/// The clipboard's text, when it holds text. A text of more than `max` UTF-16 units is an error and is not copied: a program
+/// (a browser, a remote desktop) puts there as much as the other side sent it.
+pub fn get_clipboard(max: usize) -> Result<Option<String>, String> {
     if !open_clipboard() {
         return Err(format!("OpenClipboard: error {}", last_error()));
     }
@@ -177,9 +178,9 @@ pub fn get_clipboard() -> Result<Option<String>, String> {
             if p.is_null() {
                 Err(format!("GlobalLock: error {}", last_error()))
             } else {
-                let s = from_wide(p);
+                let s = text_of_block(p, GlobalSize(h) / 2, max);
                 GlobalUnlock(h);
-                Ok(Some(s))
+                s.map(Some).ok_or_else(|| format!("a text of more than {max} characters is not passed on"))
             }
         }
     };

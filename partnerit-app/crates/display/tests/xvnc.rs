@@ -1,7 +1,7 @@
 //! The Xvnc source against the TigerVNC `Xvnc` of this computer: the display starts on its private socket with no TCP
 //! port, only a client with the cookie gets in, the stop ends the server and removes its directory, and the sweep of a
 //! later run stops a server a killed core left. Without `Xvnc` (or `xsetroot` for the cookie check) the test prints
-//! SKIP and passes. The X server chooses a free display number itself (`-displayfd`): nobody's own display is touched.
+//! SKIP and passes. The core chooses a free display number of 100 and above: nobody's own display is touched.
 #![cfg(target_os = "linux")]
 
 use partnerit_display::{find_xvnc, test_program, Endpoint, Look, RfbSource, RunningDisplay, StartRequest, WindowsLook, XvncSource};
@@ -68,6 +68,35 @@ fn a_display_runs_on_its_private_socket_takes_only_its_cookie_and_stops_cleanly(
     assert!(!display.alive());
     assert!(!dir.exists(), "the stop removes the directory");
     display.stop();
+}
+
+/// A shell keeps `DISPLAY` after its display ended: the number then leads to nobody, and nobody else can take it.
+#[test]
+fn the_number_of_an_ended_display_stays_taken() {
+    let Some(source) = xvnc() else { return };
+    let root = tempfile::tempdir().unwrap();
+    let start = |name: &str| {
+        let dir = root.path().join(name);
+        source.start(&StartRequest { dir: &dir, name: "PartnerIT test", width: 640, height: 480, person: false }).unwrap()
+    };
+    let first = start("one");
+    let number: u16 = first.label()[1..].parse().unwrap();
+    assert!(number >= 100, "not a number of the person's own desktop: {number}");
+    let env = first.child_env();
+    let path = format!("/tmp/.X11-unix/X{number}");
+    first.stop();
+    use std::os::linux::net::SocketAddrExt;
+    let name = std::os::unix::net::SocketAddr::from_abstract_name(&path).unwrap();
+    assert!(std::os::unix::net::UnixListener::bind_addr(&name).is_err(), "the abstract name");
+    assert!(std::os::unix::net::UnixListener::bind(&path).is_err(), "the socket file");
+    assert!(std::net::TcpListener::bind(("127.0.0.1", 6000 + number)).is_err(), "the port libxcb tries last");
+    if which("xsetroot") {
+        assert!(!xsetroot(&env));
+    }
+    assert!(first.resize(800, 600).is_err());
+    let second = start("two");
+    assert_ne!(second.label(), first.label());
+    second.stop();
 }
 
 /// The X program of the tests below: this test binary run again. It does nothing in an ordinary run.

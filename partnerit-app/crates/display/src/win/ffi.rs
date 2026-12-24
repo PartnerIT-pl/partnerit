@@ -44,16 +44,42 @@ pub struct Input {
     pub u: InputUnion,
 }
 
+/// `PROCESSENTRY32W`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ProcessEntry {
+    pub size: u32,
+    pub usage: u32,
+    pub pid: u32,
+    pub heap: usize,
+    pub module: u32,
+    pub threads: u32,
+    pub parent: u32,
+    pub priority: i32,
+    pub flags: u32,
+    /// NUL-terminated.
+    pub exe: [u16; 260],
+}
+
+pub const TH32CS_SNAPPROCESS: u32 = 0x2;
+pub const INVALID_HANDLE: isize = -1;
+
 #[link(name = "kernel32")]
 extern "system" {
     pub fn GetCurrentProcessId() -> u32;
     pub fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> Bool;
     pub fn WTSGetActiveConsoleSessionId() -> u32;
     pub fn GlobalAlloc(flags: u32, bytes: usize) -> Handle;
+    /// The size of the block in bytes, at least what was asked for; 0 on an error.
+    pub fn GlobalSize(h: Handle) -> usize;
     pub fn GlobalLock(h: Handle) -> *mut c_void;
     pub fn GlobalUnlock(h: Handle) -> Bool;
     pub fn GlobalFree(h: Handle) -> Handle;
     pub fn GetLastError() -> u32;
+    pub fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> Handle;
+    pub fn Process32FirstW(snapshot: Handle, entry: *mut ProcessEntry) -> Bool;
+    pub fn Process32NextW(snapshot: Handle, entry: *mut ProcessEntry) -> Bool;
+    pub fn CloseHandle(h: Handle) -> Bool;
 }
 
 #[link(name = "wtsapi32")]
@@ -119,6 +145,31 @@ pub unsafe fn from_wide(p: *const u16) -> String {
     String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) })
 }
 
+/// The text of a block of `units` UTF-16 units, up to its NUL or its end; `None` when it is longer than `max` units.
+///
+/// # Safety
+/// `p` points at `units` readable units.
+pub unsafe fn text_of_block(p: *const u16, units: usize, max: usize) -> Option<String> {
+    let block = unsafe { std::slice::from_raw_parts(p, units.min(max + 1)) };
+    let end = block.iter().position(|u| *u == 0).unwrap_or(block.len());
+    (end <= max).then(|| String::from_utf16_lossy(&block[..end]))
+}
+
 pub fn last_error() -> u32 {
     unsafe { GetLastError() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blocks_text_ends_with_the_block() {
+        let text = |b: &[u16], max| unsafe { text_of_block(b.as_ptr(), b.len(), max) };
+        assert_eq!(text(&[97, 98, 0, 99], 10).as_deref(), Some("ab"));
+        assert_eq!(text(&[97, 98], 10).as_deref(), Some("ab"), "no NUL in the block");
+        assert_eq!(text(&[97, 98, 0], 2).as_deref(), Some("ab"));
+        assert_eq!(text(&[97, 98, 99, 0], 2), None);
+        assert_eq!(text(&[], 2).as_deref(), Some(""));
+    }
 }

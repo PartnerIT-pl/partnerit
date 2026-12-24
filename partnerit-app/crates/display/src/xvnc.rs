@@ -10,7 +10,7 @@
 //! - `xvnc.log`: the server's output;
 //! - `pid`: the server's pid and start time, so a later run of the core can stop a server this one left.
 //!
-//! The server is started with `-displayfd 3` and reports its display number through a pipe as soon as it accepts
+//! The server is started with the display number the core chose (`xnumber.rs`) and with `-displayfd 3`, and reports the number through a pipe as soon as it accepts
 //! clients (46 to 68 ms in the spike); only then do programs get `DISPLAY=:<n>` and `XAUTHORITY=<dir>/xauth`. It runs in
 //! a session of its own, so a signal meant for the core's terminal does not reach it; the core stops it with SIGTERM
 //! (and SIGKILL after a grace time) and removes the directory. It is tied to the core's life as well: on Linux the
@@ -18,7 +18,8 @@
 //! the display does, so a core that is killed or panics does not leave its server running until the next start's sweep.
 //!
 //! The X sockets (`/tmp/.X11-unix/X<n>` and its abstract twin) cannot be moved into the private directory: Xvnc has no
-//! option for it. Other accounts of a shared computer see them by name; only the cookie keeps them out.
+//! option for it. Other accounts of a shared computer see them by name; only the cookie keeps them out. That
+//! the number leads to this server, and to no other after it ended, is the matter of `xnumber.rs`.
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
@@ -32,6 +33,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::xclients::Windows;
+use crate::xnumber;
 use crate::{Endpoint, Look, RfbSource, RunningDisplay, StartError, StartRequest, START_LIMIT};
 
 /// The names the TigerVNC X server is installed under (Debian's `Xvnc` is a link to `Xtigervnc`).
@@ -49,6 +51,11 @@ const PID: &str = "pid";
 const STOP_GRACE: Duration = Duration::from_secs(3);
 /// How long the RFB socket may take to appear after the server reported its number.
 const SOCKET_WAIT: Duration = Duration::from_secs(2);
+
+/// What the X server says when another one has the display number it was given: by its lock file, or by its sockets.
+const NUMBER_TAKEN: [&str; 2] = ["already active for display", "Cannot establish any listening sockets"];
+/// How long one call of `xrandr` may take.
+const XRANDR_LIMIT: Duration = Duration::from_secs(10);
 
 /// The `Xvnc` source.
 #[derive(Debug, Clone, Default)]
@@ -100,8 +107,17 @@ impl RfbSource for XvncSource {
         let program = self.program()?;
         let dir = request.dir;
         let failed = |what: &str, e: std::io::Error| StartError::Failed(format!("{what} {}: {e}", dir.display()));
-        fresh_private_dir(dir).map_err(|e| failed("the directory", e))?;
-        let started = start_in(&program, request);
+        xnumber::directory_is_safe().map_err(StartError::Failed)?;
+        // Another program (a second core of the account) may take the chosen number before the server does.
+        let mut tries = 5;
+        let started = loop {
+            fresh_private_dir(dir).map_err(|e| failed("the directory", e))?;
+            tries -= 1;
+            match start_in(&program, request) {
+                Err(StartError::Failed(why)) if tries > 0 && NUMBER_TAKEN.iter().any(|t| why.contains(t)) => {}
+                r => break r,
+            }
+        };
         if started.is_err() {
             let _ = fs::remove_dir_all(dir);
         }
@@ -192,8 +208,10 @@ fn start_in(program: &Path, request: &StartRequest<'_>) -> Result<Box<dyn Runnin
     let (read, write) = pipe().map_err(io("the pipe of -displayfd"))?;
     let write_fd = write.as_raw_fd();
     let geometry = format!("{}x{}", request.width.max(64), request.height.max(64));
+    let (wanted, choosing) = xnumber::choose().map_err(StartError::Failed)?;
     let mut cmd = Command::new(program);
-    cmd.arg("-displayfd")
+    cmd.arg(format!(":{wanted}"))
+        .arg("-displayfd")
         .arg("3")
         .arg("-auth")
         .arg(&cookie)
@@ -242,7 +260,14 @@ fn start_in(program: &Path, request: &StartRequest<'_>) -> Result<Box<dyn Runnin
     let spawned = spawned_rx.recv().map_err(|_| StartError::Failed("the thread that starts the server ended".into()))?;
     let mut child = spawned.map_err(|e| StartError::Failed(format!("{}: {e}", program.display())))?;
     drop(write);
-    let number = match read_number(&read, START_LIMIT).and_then(|n| wait_for(&socket, SOCKET_WAIT).map(|_| n)) {
+    let server = child.id();
+    let ready = read_number(&read, START_LIMIT).and_then(|n| {
+        wait_for(&socket, SOCKET_WAIT)?;
+        // Programs find the server by its number alone: it must be this one that answers there.
+        xnumber::leads_to(n, server).map(|_| n)
+    });
+    drop(choosing);
+    let number = match ready {
         Ok(n) => n,
         Err(why) => {
             let _ = child.kill();
@@ -415,6 +440,8 @@ impl RunningDisplay for Display {
     }
 
     fn resize(&self, width: u16, height: u16) -> Result<(), String> {
+        // `xrandr` knows the display by its number: only while the number is this server's.
+        self.windows.server_answers().map_err(|e| format!("the display {} does not answer: {e}", self.label()))?;
         resize_with(Path::new(XRANDR), &self.label(), &self.cookie, width, height)
     }
 
@@ -437,10 +464,26 @@ impl RunningDisplay for Display {
                 let mut child = child.into_inner().unwrap_or_else(|p| p.into_inner());
                 let _ = child.wait();
             }
+            xnumber::keep(self.number);
         }
         self._parent.lock().unwrap_or_else(|p| p.into_inner()).take();
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// The exit status and the messages of a program that has `limit` to end; after that it is killed.
+fn output_within(cmd: &mut Command, limit: Duration) -> std::io::Result<std::process::Output> {
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+    let deadline = Instant::now() + limit;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer within {} s", limit.as_secs())));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    child.wait_with_output()
 }
 
 /// The RandR client, found on `PATH` (the package `x11-xserver-utils` on Debian and Ubuntu).
@@ -460,13 +503,9 @@ fn resize_with(xrandr: &Path, display: &str, cookie: &Path, width: u16, height: 
     let (w, h) = (u32::from(width), u32::from(height));
     let mode = format!("pit-{w}x{h}");
     let run = |args: &[String]| -> Result<std::process::Output, String> {
-        Command::new(xrandr)
-            .args(args)
-            .env("DISPLAY", display)
-            .env("XAUTHORITY", cookie)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("{}: {e}", xrandr.display()))
+        let mut cmd = Command::new(xrandr);
+        cmd.args(args).env("DISPLAY", display).env("XAUTHORITY", cookie);
+        output_within(&mut cmd, XRANDR_LIMIT).map_err(|e| format!("{}: {e}", xrandr.display()))
     };
     let text = |o: &std::process::Output| String::from_utf8_lossy(&o.stderr).trim().to_string();
     // The timings only have to be valid: the server has no real scan-out.
@@ -557,6 +596,15 @@ mod tests {
         assert!(read_number(&r, Duration::from_secs(1)).unwrap_err().contains("ended"));
         let (r, _w) = pipe().unwrap();
         assert!(read_number(&r, Duration::from_millis(50)).unwrap_err().contains("within"));
+    }
+
+    #[test]
+    fn a_program_that_does_not_answer_is_ended() {
+        let t = Instant::now();
+        let e = output_within(Command::new("sleep").arg("30"), Duration::from_millis(100)).unwrap_err();
+        assert!(e.kind() == std::io::ErrorKind::TimedOut && t.elapsed() < Duration::from_secs(5), "{e}");
+        let o = output_within(Command::new("sh").args(["-c", "echo no >&2; exit 3"]), Duration::from_secs(10)).unwrap();
+        assert_eq!((o.status.code(), o.stderr.as_slice()), (Some(3), b"no\n".as_slice()));
     }
 
     #[test]

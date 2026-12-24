@@ -31,6 +31,8 @@ mod win;
 #[cfg(target_os = "linux")]
 mod xclients;
 #[cfg(target_os = "linux")]
+mod xnumber;
+#[cfg(target_os = "linux")]
 mod xvnc;
 
 #[cfg(windows)]

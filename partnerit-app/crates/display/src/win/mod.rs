@@ -6,6 +6,10 @@
 //!   person's display session shares it with the display session of one conversation; a second conversation is
 //!   refused ([`StartError::Held`]) until the first closes its display session or ends. The server stops with the
 //!   last handle.
+//! - **Not with the PartnerIT window.** The window shows the approvals, so an agent that sees and clicks the window's
+//!   desktop would answer its own questions. A conversation is refused while the window runs in the same Windows session
+//!   (a core on the person's own computer), and a display session it already has reports its desktop as gone from the
+//!   second the window starts until it is closed. The person's display session is not affected.
 //! - **The pipe** is `\\.\pipe\partnerit-core-display.<session id>-<pid>-<random>`, created by `partnerit-pipe` with
 //!   the owner-only DACL `D:P(A;;GA;;;<the account's SID>)` and `PIPE_REJECT_REMOTE_CLIENTS`; the server also refuses
 //!   a client that is not this process, since only the core's own VNC client reads it. (Spike 9.16b named it by the
@@ -58,6 +62,35 @@ const FIRST_PICTURE_WAIT: Duration = Duration::from_secs(2);
 const STATE_EVERY: Duration = Duration::from_secs(1);
 /// How often the clipboard's sequence number is read.
 const CLIPBOARD_EVERY: Duration = Duration::from_millis(250);
+
+/// The program of the PartnerIT window.
+const WINDOW_PROGRAM: &str = "partnerit-app.exe";
+const WINDOW_HERE: &str = "the PartnerIT window runs on this Windows desktop, and an agent that can see and click it could answer the window's approvals itself. Agents get a display session on Windows only from a core in another Windows session or on another computer";
+
+/// Whether the PartnerIT window runs in the Windows session `session`; also when the programs cannot be listed.
+fn window_runs_in(session: u32) -> bool {
+    // SAFETY: plain system calls on a snapshot this function owns, with an entry of the size it states.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot as isize == INVALID_HANDLE {
+            log(&format!("the programs could not be listed (error {})", last_error()));
+            return true;
+        }
+        let mut e: ProcessEntry = std::mem::zeroed();
+        e.size = std::mem::size_of::<ProcessEntry>() as u32;
+        let mut more = Process32FirstW(snapshot, &mut e) != 0;
+        let mut found = !more;
+        while more && !found {
+            let mut its = 0u32;
+            found = text_of_block(e.exe.as_ptr(), e.exe.len(), e.exe.len()).is_some_and(|n| n.eq_ignore_ascii_case(WINDOW_PROGRAM))
+                && ProcessIdToSessionId(e.pid, &mut its) != 0
+                && its == session;
+            more = Process32NextW(snapshot, &mut e) != 0;
+        }
+        CloseHandle(snapshot);
+        found
+    }
+}
 
 fn log(msg: &str) {
     eprintln!("[PartnerIT] display (Windows): {msg}");
@@ -189,6 +222,8 @@ struct Server {
     pipe: String,
     /// The desktop is disconnected or locked.
     gone: Arc<AtomicBool>,
+    /// The PartnerIT window runs on this desktop.
+    window: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     capture: Mutex<Option<JoinHandle<()>>>,
     listener: Mutex<Option<JoinHandle<()>>>,
@@ -200,13 +235,14 @@ impl Server {
         dpi_aware();
         let hub = Hub::new(&format!("PartnerIT: Windows session {session}"), u32::from(width), u32::from(height));
         let gone = Arc::new(AtomicBool::new(matches!(desktop_state(), Desktop::Disconnected | Desktop::Locked)));
+        let window = Arc::new(AtomicBool::new(window_runs_in(session)));
         let stop = Arc::new(AtomicBool::new(false));
         let own_clipboard = Arc::new(AtomicU32::new(0));
         let failed = |e: std::io::Error| StartError::Failed(format!("a thread of the capture could not start: {e}"));
 
         let capture = {
-            let (hub, gone, stop, own) = (hub.clone(), gone.clone(), stop.clone(), own_clipboard.clone());
-            std::thread::Builder::new().name("partnerit-display-capture".into()).spawn(move || capture_loop(&hub, &gone, &stop, &own)).map_err(failed)?
+            let (hub, gone, window, stop, own) = (hub.clone(), gone.clone(), window.clone(), stop.clone(), own_clipboard.clone());
+            std::thread::Builder::new().name("partnerit-display-capture".into()).spawn(move || capture_loop(&hub, session, (&gone, &window), &stop, &own)).map_err(failed)?
         };
         let pipe = partnerit_pipe::random_name(&format!("partnerit-core-display.{session}"));
         let desk: Arc<dyn Desk> = Arc::new(WinDesk { keyboard: input::Keyboard::new(), pointer: Mutex::new(input::Pointer::new()), own_clipboard });
@@ -220,6 +256,7 @@ impl Server {
             session,
             pipe,
             gone: gone.clone(),
+            window: window.clone(),
             stop,
             capture: Mutex::new(Some(capture)),
             listener: Mutex::new(None),
@@ -355,7 +392,7 @@ fn pause(stop: &AtomicBool, d: Duration) -> bool {
 }
 
 /// The capture thread: the duplication (opened again after every error), the session's state and the clipboard.
-fn capture_loop(hub: &Hub, gone: &AtomicBool, stop: &AtomicBool, own_clipboard: &AtomicU32) {
+fn capture_loop(hub: &Hub, session: u32, (gone, window): (&AtomicBool, &AtomicBool), stop: &AtomicBool, own_clipboard: &AtomicU32) {
     let mut dup: Option<Duplication> = None;
     let mut last_error = String::new();
     let mut seen: Option<Desktop> = None;
@@ -368,6 +405,10 @@ fn capture_loop(hub: &Hub, gone: &AtomicBool, stop: &AtomicBool, own_clipboard: 
         if state_at.elapsed() >= STATE_EVERY {
             state_at = Instant::now();
             update_state(gone, &mut seen, dup.is_some());
+            let here = window_runs_in(session);
+            if window.swap(here, Ordering::SeqCst) != here {
+                log(if here { "the PartnerIT window started on this desktop: agents do not get it" } else { "the PartnerIT window is closed" });
+            }
             let now = input::REFUSED.load(Ordering::Relaxed);
             if now != refused {
                 log(&format!("{} input events refused by the system (last error {})", now - refused, input::LAST_REFUSAL.load(Ordering::Relaxed)));
@@ -417,7 +458,7 @@ fn capture_loop(hub: &Hub, gone: &AtomicBool, stop: &AtomicBool, own_clipboard: 
             if s != clipboard_seq {
                 clipboard_seq = s;
                 if s != own_clipboard.load(Ordering::SeqCst) {
-                    match input::get_clipboard() {
+                    match input::get_clipboard(rfb::CLIPBOARD_OUT_MAX) {
                         Ok(Some(text)) => {
                             if !hub.clipboard_changed(text) {
                                 log("a clipboard text larger than the display passes on was not sent");
@@ -477,6 +518,9 @@ impl RfbSource for WindowsSource {
     fn start(&self, request: &StartRequest<'_>) -> Result<Box<dyn RunningDisplay>, StartError> {
         let session = interactive().map_err(StartError::Unsupported)?;
         let name = request.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| request.name.to_string());
+        if !request.person && window_runs_in(session) {
+            return Err(StartError::Unsupported(WINDOW_HERE.into()));
+        }
         let mut sh = lock(&self.shared);
         if !request.person {
             if let Some(h) = sh.holders.values().find(|h| !h.person && h.name != name) {
@@ -497,7 +541,7 @@ impl RfbSource for WindowsSource {
         let id = sh.next;
         sh.next += 1;
         sh.holders.insert(id, Holder { person: request.person, name });
-        Ok(Box::new(WinDisplay { id, server, shared: self.shared.clone(), stopped: AtomicBool::new(false) }))
+        Ok(Box::new(WinDisplay { id, server, shared: self.shared.clone(), person: AtomicBool::new(request.person), stopped: AtomicBool::new(false) }))
     }
 
     fn sweep(&self, _root: &Path) -> Vec<PathBuf> {
@@ -510,6 +554,8 @@ struct WinDisplay {
     id: u64,
     server: Arc<Server>,
     shared: Arc<Mutex<Shared>>,
+    /// The person's, or left to them by the conversation that ended.
+    person: AtomicBool,
     stopped: AtomicBool,
 }
 
@@ -527,7 +573,8 @@ impl RunningDisplay for WinDisplay {
     }
 
     fn state(&self) -> SourceState {
-        if self.server.gone.load(Ordering::SeqCst) {
+        let window = self.server.window.load(Ordering::SeqCst) && !self.person.load(Ordering::SeqCst);
+        if window || self.server.gone.load(Ordering::SeqCst) {
             SourceState::Disconnected
         } else {
             SourceState::Active
@@ -537,6 +584,7 @@ impl RunningDisplay for WinDisplay {
     /// The programs of a conversation that ended go on on the account's desktop, which the next conversation may then
     /// take: there is only one, so what is open on it is in its picture whoever started it.
     fn leave_conversation(&self) {
+        self.person.store(true, Ordering::SeqCst);
         if let Some(h) = lock(&self.shared).holders.get_mut(&self.id) {
             h.person = true;
         }

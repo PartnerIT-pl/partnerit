@@ -101,7 +101,7 @@ impl Stream for Timed {
 /// not make the file), then the file. Only to the process `server`: once this display's server is gone, its number may
 /// be another X server's, also the person's own desktop.
 fn connect_socket(number: u32, server: u32) -> io::Result<UnixStream> {
-    let path = format!("/tmp/.X11-unix/X{number}");
+    let path = crate::xnumber::socket_file(number);
     let socket = connect_unix(&path, true).or_else(|_| connect_unix(&path, false))?;
     if peer_of(&socket)? != server {
         return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "the display's number belongs to another X server"));
@@ -110,7 +110,7 @@ fn connect_socket(number: u32, server: u32) -> io::Result<UnixStream> {
 }
 
 /// The process that listens on the other end of `socket`.
-fn peer_of(socket: &UnixStream) -> io::Result<u32> {
+pub(crate) fn peer_of(socket: &UnixStream) -> io::Result<u32> {
     // SAFETY: the result goes into a `ucred` of exactly the length given.
     unsafe {
         let mut cred: libc::ucred = std::mem::zeroed();
@@ -122,25 +122,31 @@ fn peer_of(socket: &UnixStream) -> io::Result<u32> {
     }
 }
 
-fn connect_unix(path: &str, abstract_name: bool) -> io::Result<UnixStream> {
-    // SAFETY: the descriptor is owned from the moment it is returned; `addr` is plain data with room for the path (a
-    // short fixed prefix and a number) and is passed with its exact length.
+/// The address of a unix socket, with its length: an abstract name is exactly as long as given; a file's path ends with its
+/// NUL.
+pub(crate) fn unix_address(path: &str, abstract_name: bool) -> (libc::sockaddr_un, libc::socklen_t) {
+    // SAFETY: plain data; every bit pattern is a value.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let at = usize::from(abstract_name);
+    for (to, from) in addr.sun_path[at..].iter_mut().zip(path.bytes()) {
+        *to = from as libc::c_char;
+    }
+    (addr, (std::mem::offset_of!(libc::sockaddr_un, sun_path) + path.len() + 1) as libc::socklen_t)
+}
+
+pub(crate) fn connect_unix(path: &str, abstract_name: bool) -> io::Result<UnixStream> {
+    let (addr, len) = unix_address(path, abstract_name);
+    // SAFETY: the descriptor is owned from the moment it is returned; `addr` has room for the path (a short fixed prefix
+    // and a number) and is passed with its exact length.
     unsafe {
         let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 0);
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
         let fd = OwnedFd::from_raw_fd(fd);
-        let mut addr: libc::sockaddr_un = std::mem::zeroed();
-        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
-        let at = usize::from(abstract_name);
-        for (to, from) in addr.sun_path[at..].iter_mut().zip(path.bytes()) {
-            *to = from as libc::c_char;
-        }
-        // An abstract name is exactly as long as given; a file's path ends with its NUL.
-        let len = std::mem::offset_of!(libc::sockaddr_un, sun_path) + path.len() + 1;
         // With the listen queue full a blocking connect would wait; this one fails.
-        if libc::connect(fd.as_raw_fd(), (&addr as *const libc::sockaddr_un).cast(), len as libc::socklen_t) < 0 {
+        if libc::connect(fd.as_raw_fd(), (&addr as *const libc::sockaddr_un).cast(), len) < 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(UnixStream::from(fd))
@@ -159,6 +165,11 @@ pub(crate) struct Windows {
 impl Windows {
     pub(crate) fn new(number: u32, cookie: &Path, server: u32) -> Windows {
         Windows { number, cookie: cookie.to_path_buf(), server, connection: Mutex::new(None) }
+    }
+
+    /// Whether the display's number still leads to its own server.
+    pub(crate) fn server_answers(&self) -> io::Result<()> {
+        connect_socket(self.number, self.server).map(|_| ())
     }
 
     /// Looks at the display now; at most [`LOOK_LIMIT`] (and that of a look already running).

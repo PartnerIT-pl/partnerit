@@ -77,3 +77,33 @@ async fn the_desktop_comes_through_the_pipe_and_is_shared_by_the_person_and_one_
     let ended = tokio::time::timeout(Duration::from_secs(10), vnc.wait_ended()).await.expect("the client ends with the server");
     println!("client ended: {}", ended.message());
 }
+
+/// The window shows the approvals: while it runs on the desktop, no conversation gets that desktop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_does_not_get_the_desktop_of_the_partnerit_window() {
+    let source = WindowsSource::new();
+    if let Err(e) = source.check() {
+        println!("SKIP: {e}");
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("display-conv0001");
+    let mine = source.start(&request(&dir, false)).expect("no window yet");
+    assert_eq!(mine.state(), SourceState::Active);
+    // Another program under the window's name: a copy of the ping of Windows.
+    let window = root.path().join("partnerit-app.exe");
+    std::fs::copy(r"C:\Windows\System32\PING.EXE", &window).unwrap();
+    let mut running = std::process::Command::new(&window).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    let e = source.start(&request(&root.path().join("display-conv0002"), false)).err().expect("refused");
+    assert!(e.code() == "display_unsupported" && e.to_string().contains("approvals"), "{e}");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(mine.state(), SourceState::Disconnected, "also a display session from before");
+    let person = source.start(&request(&root.path().join("display-person"), true)).expect("the person's display");
+    assert_eq!(person.state(), SourceState::Active);
+    running.kill().unwrap();
+    running.wait().unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(mine.state(), SourceState::Active);
+    mine.stop();
+    person.stop();
+}
