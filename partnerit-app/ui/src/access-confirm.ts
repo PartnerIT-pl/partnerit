@@ -18,6 +18,40 @@ export function unconfirmed(e: AccessEntry): AccessSource[] {
   })
 }
 
+/** The entry as the dialog shows it (`shown` of the person's openings): the core opens the entry only while it is this one
+ *  and nothing in it waits for a confirmation. `binding`: the record's link that the dialog shows for a web panel's forward. */
+export interface ShownEntry {
+  address: string | null
+  port: number | null
+  display: number | null
+  url: string | null
+  account: string | null
+  domain: string | null
+  via: string | null
+  kubernetes: string | null
+  awsSsm: string | null
+  gcpIap: string | null
+  azureBastion: string | null
+  binding: string | null
+}
+export const shownEntry = (e: AccessEntry, binding?: string | null): ShownEntry => ({
+  address: e.address,
+  port: e.port,
+  display: e.display,
+  url: e.url,
+  account: e.account,
+  domain: e.domain,
+  via: e.via,
+  kubernetes: e.kubernetes ?? null,
+  awsSsm: e.aws_ssm ?? null,
+  gcpIap: e.gcp_iap ?? null,
+  azureBastion: e.azure_bastion ?? null,
+  binding: binding || null,
+})
+
+/** The kinds of a refused opening after which the dialog reads the ways in again: the entry is not what it showed. */
+export const isStaleEntry = (kind: unknown): boolean => kind === 'entry_changed' || kind === 'needs_confirmation' || kind === 'no_entry'
+
 /** The ids `kb_access_confirm` takes. */
 export const toConfirm = (e: AccessEntry): string[] => unconfirmed(e).map((s) => s.fact_id)
 

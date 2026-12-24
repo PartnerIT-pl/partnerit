@@ -217,6 +217,8 @@
     "person_session_open": "Masz już przez ten rdzeń otwartą sesję z tym hostem. Przejdź do jej karty albo najpierw ją zamknij.",
     "user_ssh_open_failed": "Sesja się nie otworzyła: {detail}",
     "user_ssh_open_failed_kind": {
+      "entry_changed": "Ta droga dostępu zmieniła się po tym, jak okno ją pokazało, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz i połącz się.",
+      "needs_confirmation": "Wartość tej drogi dostępu czeka na Twoje potwierdzenie, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz, potwierdź i połącz się.",
       "no_address": "Wpisz adres: nie ma go ani w drodze dostępu, ani w zapisie hosta.",
       "no_account": "Wpisz nazwę konta.",
       "bad_target": "Tego adresu, portu albo nazwy konta nie da się użyć do połączenia SSH.",
@@ -229,6 +231,8 @@
     "services_not_running": "Usługi okna jeszcze nie działają. Poczekaj chwilę i odpowiedz ponownie.",
     "user_web_open_failed": "Sesja przeglądarki się nie otworzyła: {detail}",
     "user_web_open_failed_kind": {
+      "entry_changed": "Ta droga dostępu zmieniła się po tym, jak okno ją pokazało, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz i połącz się.",
+      "needs_confirmation": "Wartość tej drogi dostępu czeka na Twoje potwierdzenie, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz, potwierdź i połącz się.",
       "no_url": "Droga dostępu nie ma adresu. Dodaj go do niej.",
       "no_entry": "Ta droga dostępu nie jest już zapisana dla hosta.",
       "bad_url": "Tego adresu nie da się otworzyć jako strony (tylko adresy http i https).",
@@ -240,10 +244,14 @@
     },
     "web_open_external_failed": "Adres dla Twojej przeglądarki został odrzucony: {detail}",
     "web_open_external_failed_kind": {
+      "entry_changed": "Ta droga dostępu zmieniła się po tym, jak okno ją pokazało, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz i połącz się.",
+      "needs_confirmation": "Wartość tej drogi dostępu czeka na Twoje potwierdzenie, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz, potwierdź i połącz się.",
       "not_local_core": "Tylko rdzeń tego komputera może otworzyć stronę w Twojej przeglądarce."
     },
     "user_rdp_open_failed": "Sesja RDP się nie otworzyła: {detail}",
     "user_rdp_open_failed_kind": {
+      "entry_changed": "Ta droga dostępu zmieniła się po tym, jak okno ją pokazało, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz i połącz się.",
+      "needs_confirmation": "Wartość tej drogi dostępu czeka na Twoje potwierdzenie, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz, potwierdź i połącz się.",
       "no_address": "Wpisz adres: nie ma go ani w drodze dostępu, ani w zapisie hosta.",
       "no_account": "Wpisz nazwę konta.",
       "no_entry": "Ta droga dostępu nie jest już zapisana dla hosta.",
@@ -253,6 +261,8 @@
     },
     "user_vnc_open_failed": "Sesja VNC się nie otworzyła: {detail}",
     "user_vnc_open_failed_kind": {
+      "entry_changed": "Ta droga dostępu zmieniła się po tym, jak okno ją pokazało, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz i połącz się.",
+      "needs_confirmation": "Wartość tej drogi dostępu czeka na Twoje potwierdzenie, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz, potwierdź i połącz się.",
       "no_address": "Wpisz adres: nie ma go ani w drodze dostępu, ani w zapisie hosta.",
       "no_entry": "Ta droga dostępu nie jest już zapisana dla hosta.",
       "usage": "Tego adresu, portu lub ekranu nie da się użyć do VNC.",

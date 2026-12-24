@@ -35,6 +35,7 @@ pub mod mode;
 pub mod operator;
 #[cfg(all(test, unix))]
 mod person_connect_tests;
+mod person_entry;
 #[cfg(test)]
 mod person_gate_tests;
 mod person_record;

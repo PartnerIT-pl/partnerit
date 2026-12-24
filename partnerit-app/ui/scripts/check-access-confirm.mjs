@@ -2,7 +2,7 @@
 // shows is confirmed, never one that lost to it, and each origin has its own words in both languages.
 // Needs a Node that runs TypeScript files (22.18 or later).
 import { readFileSync } from 'node:fs'
-import { originText, toConfirm, unconfirmed } from '../src/access-confirm.ts'
+import { isStaleEntry, originText, shownEntry, toConfirm, unconfirmed } from '../src/access-confirm.ts'
 
 let failed = 0
 const same = (got, want, what) => {
@@ -23,6 +23,20 @@ same(toConfirm(entry(theirs, agents, via)), ['theirs', 'via'], 'of two unconfirm
 same(toConfirm(entry(src('mine', 'url', 'person'), agents, via)), ['via'], "the person's own needs no confirmation")
 same(toConfirm({ ...entry(agents), needs_confirmation: false }), [], 'an entry that does not wait')
 same(unconfirmed(entry(read, via)).map((s) => s.field), ['via'], 'the note names the route, not the address')
+
+// What the core compares with its entry before it opens it (`Shown` in crates/services/src/person_entry.rs, which refuses a
+// field it does not know): every value the dialog showed, and null for one the entry does not have.
+const plain = { protocol: 'web', id: 'main', address: null, port: null, display: null, url: 'https://pve.example.test:8006/', account: null, domain: null, via: 'tester@jump.example.test:22', kubernetes: null, gcp_iap: 'zone-a/vm:80', label: 'PVE' }
+same(
+  shownEntry(plain, ''),
+  { address: null, port: null, display: null, url: plain.url, account: null, domain: null, via: plain.via, kubernetes: null, awsSsm: null, gcpIap: plain.gcp_iap, azureBastion: null, binding: null },
+  'the entry as shown',
+)
+same(shownEntry(plain, 'prod').binding, 'prod', 'the link shown for the forward')
+const rust = readFileSync(new URL('../../crates/services/src/person_entry.rs', import.meta.url), 'utf8')
+const fields = [...rust.slice(rust.indexOf('pub struct Shown {'), rust.indexOf('impl Shown')).matchAll(/pub (\w+):/g)].map((m) => m[1].replace(/_(\w)/g, (_, c) => c.toUpperCase()))
+same(Object.keys(shownEntry(plain)), fields, 'the fields the core knows')
+same(['entry_changed', 'needs_confirmation', 'no_entry', 'launch_failed', undefined].map(isStaleEntry), [true, true, true, false, false], 'when the dialog reads the ways in again')
 
 for (const [lang, configuration] of [['en', 'configuration'], ['pl', 'konfiguracji']]) {
   const catalogue = JSON.parse(readFileSync(new URL(`../src/locales/${lang}.json`, import.meta.url), 'utf8'))

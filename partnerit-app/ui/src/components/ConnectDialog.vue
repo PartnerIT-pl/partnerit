@@ -43,7 +43,7 @@ import {
   type AccessEntry,
   type ConnectDraft,
 } from '../access'
-import { originText, toConfirm, unconfirmed } from '../access-confirm'
+import { isStaleEntry, originText, shownEntry, toConfirm, unconfirmed } from '../access-confirm'
 import { day, entrySource, protocolName, valueText } from '../access-text'
 import { asApiError, shownCore, type CoreRow } from '../api'
 import { focusWithProblem, useConnectRun } from '../connect-run'
@@ -85,7 +85,7 @@ const entry = computed(() => entries.value.find((e) => keyOf(e) === chosen.value
 const account = ref('')
 const port = ref('')
 const domain = ref('')
-const { problem, problemCommand, needsEdit, request, attempt, stuck, run, stop, dismiss, dismissed } = useConnectRun({ close, back, returned, recorded: true })
+const { problem, problemCommand, needsEdit, request, attempt, stuck, run, stop, dismiss, dismissed } = useConnectRun({ close, back, returned, recorded: true, reread })
 /** How the web panel is reached, for this connection; `wayErrors` what is wrong with its fields. */
 const way = ref<WayDraft>(emptyWay())
 const wayErrors = ref<Partial<Record<WayField, string>>>({})
@@ -222,7 +222,9 @@ async function connect(external = false): Promise<void> {
   const address = e.address ?? fallback.value ?? ''
   const fingerprints = sameCore ? undefined : (ways.value.data?.fingerprints ?? []).map((f) => f.value)
   const hostId = sameCore ? props.hostId : undefined
-  const named = { hostId, entry: hostId ? e.id : undefined, label: e.label ?? undefined }
+  // What this dialog shows goes with the entry's id: the core refuses an entry that is another one by then (job-wkbx).
+  const binding = way.value.way === 'direct' || way.value.way === 'ssh' ? null : way.value[BINDING[way.value.way].field]
+  const named = hostId ? { hostId, entry: e.id, shown: shownEntry(e, binding), label: e.label ?? undefined } : { label: e.label ?? undefined }
   busy.value = true
   try {
     if (needsConfirm.value) await accessApi.confirm(props.hostId, e.protocol, e.id, toConfirm(e), shown)
@@ -230,14 +232,17 @@ async function connect(external = false): Promise<void> {
     if (external) {
       // The core checks that it is this computer's and records it; the window then hands the address to the person's own
       // browser, outside the application (no gate, no audit of what happens there).
-      const r = await personApi.webOpenExternal(hostId ? { hostId, entry: e.id } : { url: e.url ?? '' }, via)
+      const r = await personApi.webOpenExternal(hostId ? { hostId, entry: e.id, shown: shownEntry(e) } : { url: e.url ?? '' }, via)
       await personApi.openInSystemBrowser(r.url)
       announce(t('connect.dialog.openedExternally', { url: r.url }))
       close()
       return
     }
   } catch (err) {
-    problem.value = errorText(t, te, asApiError(err))
+    const why = asApiError(err)
+    // The confirmation or the address was for values the entry no longer has: the dialog shows it as it is now.
+    if (why.code === 'kb_access_unknown_fact' || isStaleEntry((why.data as { kind?: string } | undefined)?.kind)) await reread()
+    problem.value = kbErrorText(t, te, why)
     return
   } finally {
     busy.value = false
@@ -259,6 +264,12 @@ async function connect(external = false): Promise<void> {
   if (e.protocol === 'ssh') await run({ ...to, kind: 'ssh', target, open: { ...named, address, port: number, account: acc, expectFingerprints: fingerprints } })
   else if (e.protocol === 'rdp') await run({ ...to, kind: 'rdp', target, open: { ...named, address, port: number, account: acc, domain: domain.value.trim() || null, expectFingerprints: fingerprints } })
   else if (e.protocol === 'vnc') await run({ ...to, kind: 'vnc', target, open: { ...named, address, ...(byDisplay ? { display: number } : { port: number }), via: e.via, account: acc } })
+}
+
+/** Reads the ways in again and lets the fields follow the chosen one. */
+async function reread(): Promise<void> {
+  await loadWays(props.hostId, shown)
+  await nextTick()
 }
 
 /** The form is back after an attempt: the keyboard goes to the chosen way, where Enter connects again, or, when only a

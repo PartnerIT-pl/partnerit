@@ -8,6 +8,7 @@
 import { nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError } from './api'
+import { isStaleEntry } from './access-confirm'
 import { attemptEnded, cancelAttempt, endAttempt, followAttempt, startAttempt, type ConnectAttempt } from './connect-attempt'
 import { connectError } from './connect-errors'
 import { announce, notify } from './notify'
@@ -38,9 +39,10 @@ export function focusWithProblem(selector: string): void {
 /**
  * `close`: closes the dialog; `back`: opens it again with its present values; `returned`: the form is shown again after an
  * attempt (the dialog gives it the keyboard). `recorded`: the dialog connects by a way in of the registry, which has no
- * field for the SSH server of a VNC connection: what needs one is done by editing the way in (`needsEdit`).
+ * field for the SSH server of a VNC connection: what needs one is done by editing the way in (`needsEdit`). `reread`: reads
+ * the ways in again when the core says that the one shown changed, so the form shows what it is now.
  */
-export function useConnectRun(dialog: { close: () => void; back: () => () => void; returned: () => void; recorded?: boolean }) {
+export function useConnectRun(dialog: { close: () => void; back: () => () => void; returned: () => void; recorded?: boolean; reread?: () => Promise<void> }) {
   const { t, te } = useI18n()
   const problem = ref<string | null>(null)
   /** A command the person runs in their own terminal to fix the problem (a login that expired), shown to copy. */
@@ -95,6 +97,8 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
       const err = asApiError(e)
       const kind = (err.data as { kind?: string } | undefined)?.kind
       if (kind !== 'cancelled' && !a.cancelling && !a.declined) {
+        // Before the message: the form's fields follow the way in, and a new one clears the message of the old.
+        if (dialog.reread && isStaleEntry(kind)) await dialog.reread()
         // A web panel's tunnel failed: words for the way the person chose (web-ways.ts), else the error's own.
         const way = r.kind === 'web' ? wayProblem(t, te, err, r.tunnel ?? null, r.open) : null
         const known = dialog.recorded && r.kind === 'vnc' ? connectError(String((err.data as { detail?: string } | undefined)?.detail ?? '')) : null

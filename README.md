@@ -1237,6 +1237,8 @@ What another person's core or another of your own cores shared, and a route that
 confirmation on this core; your own entry stays yours when a different one arrives.
 The connection dialog lists each value that waits, with where it came from; connecting confirms the values shown, never one
 that is only listed as different.
+The core opens exactly what the dialog showed: when the way in changed in between, or got a value that waits for your
+confirmation, it opens nothing and the dialog shows it again.
 Check asks the core whether the address answers as that protocol. With more than one core linked, a list chooses the
 core that Check and the probe run through (by default the core that lists the host); a result from another core is
 shown marked "not stored" and is gone at the next reading; the first time a host is shown, the core checks its

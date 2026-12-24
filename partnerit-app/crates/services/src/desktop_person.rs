@@ -10,10 +10,11 @@
 //!
 //! # `user_rdp_open`
 //!
-//! Arguments (camelCase): `{hostId?, entry?, address?, port?, account?, domain?, expectFingerprints?, label?, attempt?}`.
+//! Arguments (camelCase): `{hostId?, entry?, shown?, address?, port?, account?, domain?, expectFingerprints?, label?, attempt?}`.
 //! - `hostId` + `entry`: the target comes from that `rdp` access entry of the host (its address, else the host's
 //!   newest recorded address; its port, else 3389; its account and domain); `address`, `port`, `account` and `domain`
-//!   given as well override the entry's.
+//!   given as well override the entry's. `shown` is the entry as the dialog showed it: another one now is refused
+//!   (`person_entry.rs`), here and in `user_vnc_open`.
 //! - Without `entry`: `address` and `account` are required, `port` defaults to 3389.
 //! - `expectFingerprints` (`SHA256:<lower-case hex>`, the registry's form of a certificate): the certificate the
 //!   server should present; without them a `hostId` of this core's registry gives that host's RDP certificates. Another
@@ -25,12 +26,12 @@
 //! The command returns when the desktop is connected (the person answers the questions meanwhile):
 //! `{session, target, serverName, width, height, certificateFingerprint, hostDiffers, notes}`; then the page opens the
 //! view with `rdp_view_open({name: session})`, which starts with `control: "user"`. Errors: `user_rdp_open_failed`
-//! with `{kind, detail}`; `kind` is `no_address`, `no_account`, `no_entry`, `usage`, or the connection's own kind
+//! with `{kind, detail}`; `kind` is `no_address`, `no_account`, `no_entry`, `entry_changed`, `needs_confirmation`, `usage`, or the connection's own kind
 //! (`connect_failed`, `connect_timed_out`, `cancelled`, `no_operator_window`, `drive_failed`).
 //!
 //! # `user_vnc_open`
 //!
-//! Arguments: `{hostId?, entry?, address?, port?, display?, via?, account?, label?, attempt?}`.
+//! Arguments: `{hostId?, entry?, shown?, address?, port?, display?, via?, account?, label?, attempt?}`.
 //! - `hostId` + `entry`: from that `vnc` access entry (address, else the host's newest recorded address; port or
 //!   display, else 5900; `via`); given fields override the entry's.
 //! - `via`: `account@host[:port]` of an SSH host to tunnel through (the entry's form); the VNC address is then as that
@@ -40,6 +41,7 @@
 //!
 //! Returns when connected: `{session, target, route, encrypted, serverName, width, height, security, notes}`; then
 //! `vnc_view_open({name: session})`. Errors: `user_vnc_open_failed` with `{kind, detail}` (`no_address`, `no_entry`,
+//! `entry_changed`, `needs_confirmation`,
 //! `bad_via`, `usage`, `no_tunnel`, `connect_failed`, `connect_timed_out`, `authentication_failed`, `cancelled`,
 //! `no_operator_window`, or the tunnel's `forward_failed`, `forward_timed_out`).
 //!
@@ -52,6 +54,7 @@
 //! cancelled connection records nothing.
 
 use crate::error::ApiError;
+use crate::person_entry::Shown;
 use crate::services::Services;
 use partnerit_feed::partnerit_systems::{FingerprintKind, Host};
 use partnerit_rdp_tools::PersonOpen as RdpPersonOpen;
@@ -67,6 +70,8 @@ pub struct UserRdpOpen {
     pub host_id: Option<String>,
     /// The id of an `rdp` access entry of `host_id`.
     pub entry: Option<String>,
+    /// The entry as the dialog showed it (`person_entry.rs`).
+    pub shown: Option<Shown>,
     pub address: Option<String>,
     pub port: Option<u16>,
     pub account: Option<String>,
@@ -98,6 +103,8 @@ pub struct UserVncOpen {
     pub host_id: Option<String>,
     /// The id of a `vnc` access entry of `host_id`.
     pub entry: Option<String>,
+    /// The entry as the dialog showed it (`person_entry.rs`).
+    pub shown: Option<Shown>,
     pub address: Option<String>,
     pub port: Option<u16>,
     pub display: Option<u8>,
@@ -148,7 +155,7 @@ fn recorded_address(host: Option<&Host>) -> Option<String> {
 }
 
 /// The registry host of `host_id` and the access entry `entry` of `protocol` on it.
-fn host_and_entry(services: &Arc<Services>, command: &'static str, protocol: &str, host_id: Option<&str>, entry: Option<&str>) -> Result<(Option<Host>, Option<EntryTarget>), ApiError> {
+fn host_and_entry(services: &Arc<Services>, command: &'static str, protocol: &str, host_id: Option<&str>, entry: Option<&str>, shown: Option<&Shown>) -> Result<(Option<Host>, Option<EntryTarget>), ApiError> {
     let r = services.require_login()?;
     let host = match (host_id, &r.systems) {
         (Some(id), Some(reg)) => reg.host(&id.trim().to_ascii_lowercase()),
@@ -158,14 +165,8 @@ fn host_and_entry(services: &Arc<Services>, command: &'static str, protocol: &st
         return Err(failed(command, "not_a_host", format!("{why}: no session is opened to it.")));
     }
     let Some(id) = entry else { return Ok((host, None)) };
-    let (Some(h), Some(kb)) = (&host, &r.kb) else {
-        return Err(failed(command, "no_entry", "The access entry cannot be read: the host or the knowledge base is not known on this core."));
-    };
-    let e = kb
-        .access_entries(&h.id, &h.systems, false)
-        .into_iter()
-        .find(|e| e.protocol == protocol && e.id == id)
-        .ok_or_else(|| failed(command, "no_entry", format!("Host {} has no {} access entry '{id}'.", h.short_id(), protocol.to_ascii_uppercase())))?;
+    let code = if command == "user_rdp_open" { "user_rdp_open_failed" } else { "user_vnc_open_failed" };
+    let e = crate::person_entry::read(code, protocol, host.as_ref(), r.kb.as_deref(), id, shown)?;
     let t = EntryTarget { address: e.address, port: e.port, display: e.display, account: e.account, domain: e.domain, via: e.via };
     Ok((host, Some(t)))
 }
@@ -182,7 +183,8 @@ fn rdp_open(a: &UserRdpOpen, host: Option<&Host>, entry: Option<&EntryTarget>, b
         .or_else(|| recorded_address(host))
         .ok_or_else(|| failed(C, "no_address", "No address: name one, or choose an access entry that has one."))?;
     let account = given(&a.account).or_else(|| entry.and_then(|e| e.account.clone())).ok_or_else(|| failed(C, "no_account", "No account: name the account to sign in with."))?;
-    let domain = given(&a.domain).or_else(|| entry.and_then(|e| e.domain.clone()));
+    // The dialog shows the entry's domain and sends the field as the person left it: empty is no domain.
+    let domain = given(&a.domain).or_else(|| entry.filter(|_| a.shown.is_none()).and_then(|e| e.domain.clone()));
     // The registry's recorded port is SSH's: never a default for RDP.
     let port = a.port.map(i64::from).or_else(|| entry.and_then(|e| e.port));
     let expect = if a.expect_fingerprints.is_empty() {
@@ -259,8 +261,9 @@ fn record_vnc(services: &Arc<Services>, session: &str, typed: Option<String>) {
 
 /// `user_rdp_open`: see the module.
 pub async fn user_rdp_open(services: &Arc<Services>, a: UserRdpOpen) -> Result<UserRdpOpened, ApiError> {
+    // The gate first, as for an agent's connect: without a valid login nothing new starts.
     let r = services.require_login()?;
-    let (host, entry) = host_and_entry(services, "user_rdp_open", "rdp", a.host_id.as_deref(), a.entry.as_deref())?;
+    let (host, entry) = host_and_entry(services, "user_rdp_open", "rdp", a.host_id.as_deref(), a.entry.as_deref(), a.shown.as_ref())?;
     let mut open = rdp_open(&a, host.as_ref(), entry.as_ref(), services.user_label())?;
     let started = crate::attempts::begin(services, a.attempt.as_deref(), "rdp", "user_rdp_open_failed")?;
     open.attempt = started.attempt.clone();
@@ -282,8 +285,9 @@ pub async fn user_rdp_open(services: &Arc<Services>, a: UserRdpOpen) -> Result<U
 
 /// `user_vnc_open`: see the module.
 pub async fn user_vnc_open(services: &Arc<Services>, a: UserVncOpen) -> Result<UserVncOpened, ApiError> {
+    // The gate first, as for an agent's connect: without a valid login nothing new starts.
     let r = services.require_login()?;
-    let (host, entry) = host_and_entry(services, "user_vnc_open", "vnc", a.host_id.as_deref(), a.entry.as_deref())?;
+    let (host, entry) = host_and_entry(services, "user_vnc_open", "vnc", a.host_id.as_deref(), a.entry.as_deref(), a.shown.as_ref())?;
     let mut open = vnc_open(&a, host.as_ref(), entry.as_ref(), services.user_label())?;
     let started = crate::attempts::begin(services, a.attempt.as_deref(), "vnc", "user_vnc_open_failed")?;
     open.attempt = started.attempt.clone();

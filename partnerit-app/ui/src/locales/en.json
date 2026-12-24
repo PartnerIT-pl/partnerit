@@ -217,6 +217,8 @@
     "person_session_open": "You already have a session open to this host through this core. Switch to its tab, or close it first.",
     "user_ssh_open_failed": "The session did not open: {detail}",
     "user_ssh_open_failed_kind": {
+      "entry_changed": "This way in changed after this window showed it, so nothing was opened. Look at it again, then connect.",
+      "needs_confirmation": "A value of this way in waits for your confirmation, so nothing was opened. Look at it again, then confirm and connect.",
       "no_address": "Enter an address: neither the way in nor the host has one recorded.",
       "no_account": "Enter an account name.",
       "bad_target": "The address, port or account name cannot be used for an SSH connection.",
@@ -229,6 +231,8 @@
     "services_not_running": "The window's services are not running yet. Wait a moment and answer again.",
     "user_web_open_failed": "The web session did not open: {detail}",
     "user_web_open_failed_kind": {
+      "entry_changed": "This way in changed after this window showed it, so nothing was opened. Look at it again, then connect.",
+      "needs_confirmation": "A value of this way in waits for your confirmation, so nothing was opened. Look at it again, then confirm and connect.",
       "no_url": "The way in has no address. Add one to the way in.",
       "no_entry": "This way in is no longer recorded for the host.",
       "bad_url": "The address cannot be opened as a web page (only http and https addresses can).",
@@ -240,10 +244,14 @@
     },
     "web_open_external_failed": "The address for your browser was refused: {detail}",
     "web_open_external_failed_kind": {
+      "entry_changed": "This way in changed after this window showed it, so nothing was opened. Look at it again, then connect.",
+      "needs_confirmation": "A value of this way in waits for your confirmation, so nothing was opened. Look at it again, then confirm and connect.",
       "not_local_core": "Only this computer's core can open a page in your own browser."
     },
     "user_rdp_open_failed": "The RDP session did not open: {detail}",
     "user_rdp_open_failed_kind": {
+      "entry_changed": "This way in changed after this window showed it, so nothing was opened. Look at it again, then connect.",
+      "needs_confirmation": "A value of this way in waits for your confirmation, so nothing was opened. Look at it again, then confirm and connect.",
       "no_address": "Enter an address: neither the way in nor the host has one recorded.",
       "no_account": "Enter an account name.",
       "no_entry": "This way in is no longer recorded for the host.",
@@ -253,6 +261,8 @@
     },
     "user_vnc_open_failed": "The VNC session did not open: {detail}",
     "user_vnc_open_failed_kind": {
+      "entry_changed": "This way in changed after this window showed it, so nothing was opened. Look at it again, then connect.",
+      "needs_confirmation": "A value of this way in waits for your confirmation, so nothing was opened. Look at it again, then confirm and connect.",
       "no_address": "Enter an address: neither the way in nor the host has one recorded.",
       "no_entry": "This way in is no longer recorded for the host.",
       "usage": "The address, port or display cannot be used for VNC.",

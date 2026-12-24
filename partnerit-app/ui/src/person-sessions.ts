@@ -1,18 +1,18 @@
 // The person's own sessions (design `direct-connect.md` sections 6 and 7, owner's decisions of 2026-12-15): a terminal,
 // a remote desktop or a web panel the person opens from the window, held by the person, not by a conversation. Every
 // command of these sessions is called from this module, so the window's side of the contract is in one place:
-//   - `user_ssh_open {hostId?, entry?, address?, port?, account?, expectFingerprints?, label?, cols, rows}` →
+//   - `user_ssh_open {hostId?, entry?, shown?, address?, port?, account?, expectFingerprints?, label?, cols, rows}` →
 //     `{session, terminal, cols, rows}` (job-w646.3, landed; unknown fields are refused); the terminal is a window
 //     terminal, refused input while the session is handed over
-//   - `user_rdp_open {hostId?, entry?, address?, port?, account?, domain?, expectFingerprints?, label?}` →
+//   - `user_rdp_open {hostId?, entry?, shown?, address?, port?, account?, domain?, expectFingerprints?, label?}` →
 //     `{session, target, serverName, width, height, certificateFingerprint, hostDiffers, notes}` (job-w646.5, landed),
 //     then the existing desktop view (`rdp_view_open`); the certificate and password questions come as for agents
-//   - `user_vnc_open {hostId?, entry?, address?, port?, display?, via?, account?, label?}` →
+//   - `user_vnc_open {hostId?, entry?, shown?, address?, port?, display?, via?, account?, label?}` →
 //     `{session, target, route, encrypted, serverName, width, height, security, notes}` (job-w646.5), then `vnc_view_open`
-//   - `user_web_open {hostId?, entry?, url?, label?, via?, viaTo?, kubernetes?, awsSsm?, gcpIap?, azureBastion?}` →
+//   - `user_web_open {hostId?, entry?, shown?, url?, label?, via?, viaTo?, kubernetes?, awsSsm?, gcpIap?, azureBastion?}` →
 //     `{session, url, placement, external}` (job-w646.6; the tunnels since job-vygv to job-jh8v, web-ways.ts), then the
 //     existing web view on `session`
-//   - `web_open_external {hostId?, entry?, url?}` → `{url}` (refused by a core that is not this computer's; the core
+//   - `web_open_external {hostId?, entry?, shown?, url?}` → `{url}` (refused by a core that is not this computer's; the core
 //     records it), then the window's own `open_in_system_browser {url}`, which hands the address to the person's browser
 //   - the four open commands also take `attempt`, the page's identifier of the attempt, and `user_open_cancel {attempt}` →
 //     `{state: cancelled|finished|unknown}` stops it (job-7qhx.29); the event `user-open-attempt` `{attempt, protocol,
@@ -33,6 +33,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { reactive, watch } from 'vue'
 import { asApiError, listenCore, shownCore, type ApiError, type SessionHolder, type SessionRow } from './api'
+import type { ShownEntry } from './access-confirm'
 import { cores } from './cores'
 import { notify, withdraw } from './notify'
 import { everyCoreSessions, sessionOf } from './services'
@@ -55,6 +56,8 @@ export interface SshOpen {
   /** The registry host (only through the core whose registry it is), and its ssh access entry. */
   hostId?: string
   entry?: string
+  /** The entry as the dialog showed it (access-confirm.ts); the core refuses another one. */
+  shown?: ShownEntry
   label?: string
 }
 export interface RdpOpen {
@@ -62,6 +65,8 @@ export interface RdpOpen {
   attempt?: string
   hostId?: string
   entry?: string
+  /** The entry as the dialog showed it (access-confirm.ts); the core refuses another one. */
+  shown?: ShownEntry
   address?: string
   port?: number
   account?: string | null
@@ -84,6 +89,8 @@ export interface VncOpen {
   attempt?: string
   hostId?: string
   entry?: string
+  /** The entry as the dialog showed it (access-confirm.ts); the core refuses another one. */
+  shown?: ShownEntry
   address?: string
   port?: number
   display?: number
@@ -110,6 +117,8 @@ export interface WebOpen {
   /** The registry host and its web access entry (only through the core whose registry it is), or a bare address. */
   hostId?: string
   entry?: string
+  /** The entry as the dialog showed it (access-confirm.ts); the core refuses another one. */
+  shown?: ShownEntry
   url?: string
   label?: string
   /** How the panel is reached when not directly (web-ways.ts; job-vygv, job-kps7, job-m9st, job-3ie8, job-jh8v): one of

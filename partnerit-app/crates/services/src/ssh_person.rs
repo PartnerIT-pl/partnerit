@@ -3,12 +3,13 @@
 //!
 //! # `user_ssh_open`
 //!
-//! Arguments (camelCase, as the page writes them): `{hostId?, entry?, address?, port?, account?,
+//! Arguments (camelCase, as the page writes them): `{hostId?, entry?, shown?, address?, port?, account?,
 //! expectFingerprints?, label?, attempt?, cols, rows}`.
 //! - `hostId` + `entry`: the target comes from that access entry of the host (`host_access`; protocol `ssh`): its
 //!   address (else the host's newest recorded address), port (else 22) and account; `address`, `port` and `account`
 //!   given as well override the entry's (the person edited them in the menu). Without an account anywhere the command
-//!   is refused (`user_ssh_open_failed`, kind `no_account`).
+//!   is refused (`user_ssh_open_failed`, kind `no_account`). `shown` is the entry as the dialog showed it: another one now
+//!   is refused (kinds `entry_changed`, `needs_confirmation`; `person_entry.rs`).
 //! - Without `entry`: `address` and `account` are required, `port` defaults to 22.
 //! - `expectFingerprints` (`SHA256:<digest>` each): the keys the host should present. A connect through another core
 //!   than the one whose Systems view the person used carries them instead of the host id (design 5). Without them, a
@@ -42,6 +43,7 @@
 //! session's connection.
 
 use crate::error::ApiError;
+use crate::person_entry::Shown;
 use crate::pty_host::Manager;
 use crate::services::Services;
 use crate::terminals::Term;
@@ -59,6 +61,8 @@ pub struct UserSshOpen {
     pub host_id: Option<String>,
     /// The id of an `ssh` access entry of `host_id`.
     pub entry: Option<String>,
+    /// The entry as the dialog showed it (`person_entry.rs`).
+    pub shown: Option<Shown>,
     pub address: Option<String>,
     pub port: Option<u16>,
     pub account: Option<String>,
@@ -163,6 +167,7 @@ fn new_machine(registry: &Registry, evidence: &Evidence) -> bool {
 
 /// `user_ssh_open`: see the module.
 pub async fn user_ssh_open(services: &Arc<Services>, manager: &Manager, a: UserSshOpen) -> Result<UserSshOpened, ApiError> {
+    // The gate first, as for an agent's connect: without a valid login nothing new starts.
     let r = services.require_login()?;
     let host = match (&a.host_id, &r.systems) {
         (Some(id), Some(reg)) => reg.host(&id.trim().to_ascii_lowercase()),
@@ -173,13 +178,7 @@ pub async fn user_ssh_open(services: &Arc<Services>, manager: &Manager, a: UserS
     }
     let entry = match &a.entry {
         None => None,
-        Some(id) => {
-            let (Some(h), Some(kb)) = (&host, &r.kb) else {
-                return Err(failed("no_entry", "The access entry cannot be read: the host or the knowledge base is not known on this core."));
-            };
-            let found = kb.access_entries(&h.id, &h.systems, false).into_iter().find(|e| e.protocol == "ssh" && e.id == *id);
-            Some(EntryTarget::from(&found.ok_or_else(|| failed("no_entry", format!("Host {} has no SSH access entry '{id}'.", h.short_id())))?))
-        }
+        Some(id) => Some(EntryTarget::from(&crate::person_entry::read("user_ssh_open_failed", "ssh", host.as_ref(), r.kb.as_deref(), id, a.shown.as_ref())?)),
     };
     let (target, expect, label) = resolve(&a, host.as_ref(), entry.as_ref())?;
     let started = crate::attempts::begin(services, a.attempt.as_deref(), "ssh", "user_ssh_open_failed")?;

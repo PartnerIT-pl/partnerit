@@ -3,7 +3,7 @@
 //!
 //! # `user_web_open`
 //!
-//! Arguments (camelCase, as the page writes them): `{hostId?, entry?, url?, label?, attempt?, via?, viaTo?, kubernetes?,
+//! Arguments (camelCase, as the page writes them): `{hostId?, entry?, shown?, url?, label?, attempt?, via?, viaTo?, kubernetes?,
 //! awsSsm?, gcpIap?, azureBastion?}`.
 //! - `hostId` + `entry`: the panel's address comes from that access entry of the host (`host_access`; protocol `web`,
 //!   its `url`). A `url` given as well overrides the entry's (the person edited it in the menu).
@@ -71,12 +71,13 @@
 //! The result is `{session, url, placement, external}`: the session's name (open its view with `web_view_open`; the
 //! row in `sessions` has `kind: "web"` and the `person` object), the page as origin and path, `core` or `local`, and
 //! whether "Open in your browser" may be offered for this core (`web_open_external` would be allowed). Errors are
-//! `ApiError` `user_web_open_failed` with `{kind, detail}`: `kind` is `no_url`, `no_entry`, `bad_url`,
+//! `ApiError` `user_web_open_failed` with `{kind, detail}`: `kind` is `no_url`, `no_entry`, `entry_changed`,
+//! `needs_confirmation` (`person_entry.rs`: the entry is not what `shown` says, or waits for a confirmation), `bad_url`,
 //! `blocked_secret`, `no_browser`, `launch_failed`, `unsupported_platform`, `web_window_detached`.
 //!
 //! # `web_open_external`
 //!
-//! Arguments: `{hostId?, entry?, url?}`, resolved as above. Allowed only when the window that sends it runs on this
+//! Arguments: `{hostId?, entry?, shown?, url?}`, resolved as above. Allowed only when the window that sends it runs on this
 //! core's computer (the local core: the person's system browser then reaches what the core reaches); refused for a
 //! window linked from another computer (a jumphost core), whose network position differs (the owner's decision 4).
 //! Records `web_opened_externally` (`url` as origin and path, `origin`, `host_id`, `entry`, `opened_by: "user"`, `by`)
@@ -86,6 +87,7 @@
 
 use crate::display::LinkPlace;
 use crate::error::ApiError;
+use crate::person_entry::{self, Shown};
 use crate::services::Services;
 use partnerit_web::{origin_and_path, origin_of};
 use partnerit_tool_common::attempt::AttemptState;
@@ -101,6 +103,8 @@ pub struct UserWebOpen {
     pub host_id: Option<String>,
     /// The id of a `web` access entry of `host_id`.
     pub entry: Option<String>,
+    /// The entry as the dialog showed it (`person_entry.rs`).
+    pub shown: Option<Shown>,
     pub url: Option<String>,
     pub label: Option<String>,
     pub attempt: Option<String>,
@@ -182,6 +186,8 @@ pub struct UserWebOpened {
 pub struct WebOpenExternal {
     pub host_id: Option<String>,
     pub entry: Option<String>,
+    /// The entry as the dialog showed it (`person_entry.rs`).
+    pub shown: Option<Shown>,
     pub url: Option<String>,
 }
 
@@ -204,15 +210,15 @@ struct Panel {
     azure_bastion: Option<String>,
 }
 
-/// The first of an account's linked bindings (`(provider, profile)`, in the order to use them) of `provider` (job-ngw7): a
-/// binding of another provider is never the default of a forward, even when it comes first.
-fn first_of<'a>(linked: impl IntoIterator<Item = (&'a str, String)>, provider: &str) -> Option<String> {
-    linked.into_iter().find(|(p, _)| *p == provider).map(|(_, profile)| profile)
+/// An account's linked bindings (`(provider, profile)`, in the order to use them) of `provider` (job-ngw7): a binding of
+/// another provider is never used for a forward, even when it comes first.
+fn of_provider<'a>(linked: impl IntoIterator<Item = (&'a str, String)>, provider: &str) -> Vec<String> {
+    linked.into_iter().filter(|(p, _)| *p == provider).map(|(_, profile)| profile).collect()
 }
 
 /// The Azure Bastion tunnel of `user_web_open` (job-jh8v): the person's `azureBastion` (else the entry's), with the
 /// subscription the person gave or the first linked subscription of the account on this core.
-fn choose_bastion(code: &'static str, given: Option<&UserBastion>, entry: Option<&str>, account_subscription: impl FnOnce() -> Option<String>) -> Result<Option<partnerit_web_tools::WebBastion>, ApiError> {
+fn choose_bastion(code: &'static str, given: Option<&UserBastion>, entry: Option<&str>, account_subscription: impl FnOnce() -> Result<Option<String>, ApiError>) -> Result<Option<partnerit_web_tools::WebBastion>, ApiError> {
     let bad = |d: &str| error(code, "bad_azure_bastion", d.to_string());
     let mut b = match (given, entry) {
         (Some(g), _) => {
@@ -226,7 +232,7 @@ fn choose_bastion(code: &'static str, given: Option<&UserBastion>, entry: Option
         (None, None) => return Ok(None),
     };
     if b.subscription.is_empty() {
-        let s = account_subscription().ok_or_else(|| error(code, "no_subscription", "No Azure subscription of this core is linked to this account: link one in Systems, or name the subscription."))?;
+        let s = account_subscription()?.ok_or_else(|| error(code, "no_subscription", "No Azure subscription of this core is linked to this account: link one in Systems, or name the subscription."))?;
         // An entry names the VM without its subscription: it is the record's.
         if given.is_none() {
             b = partnerit_web_tools::WebBastion::from_entry(&s, entry.unwrap_or_default()).unwrap_or(b);
@@ -238,7 +244,7 @@ fn choose_bastion(code: &'static str, given: Option<&UserBastion>, entry: Option
 
 /// The IAP forward of `user_web_open` (job-3ie8): the person's `gcpIap` (else the entry's), with the project the person
 /// gave or the first linked project of the account on this core.
-fn choose_iap(code: &'static str, given: Option<&UserIap>, entry: Option<&str>, account_project: impl FnOnce() -> Option<String>) -> Result<Option<partnerit_web_tools::WebIap>, ApiError> {
+fn choose_iap(code: &'static str, given: Option<&UserIap>, entry: Option<&str>, account_project: impl FnOnce() -> Result<Option<String>, ApiError>) -> Result<Option<partnerit_web_tools::WebIap>, ApiError> {
     let bad = |d: &str| error(code, "bad_gcp_iap", d.to_string());
     let mut i = match (given, entry) {
         (Some(g), _) => {
@@ -252,14 +258,14 @@ fn choose_iap(code: &'static str, given: Option<&UserIap>, entry: Option<&str>, 
         (None, None) => return Ok(None),
     };
     if i.project.is_empty() {
-        i.project = account_project().ok_or_else(|| error(code, "no_project", "No Google Cloud project of this core is linked to this account: link one in Systems, or name the project."))?;
+        i.project = account_project()?.ok_or_else(|| error(code, "no_project", "No Google Cloud project of this core is linked to this account: link one in Systems, or name the project."))?;
     }
     Ok(Some(i))
 }
 
 /// The Session Manager forward of `user_web_open` (job-m9st): the person's `awsSsm` (else the entry's), with the profile
 /// the person gave or the first linked profile of the account on this core.
-fn choose_ssm(code: &'static str, given: Option<&UserSsm>, entry: Option<&str>, account_profile: impl FnOnce() -> Option<String>) -> Result<Option<partnerit_web_tools::WebSsm>, ApiError> {
+fn choose_ssm(code: &'static str, given: Option<&UserSsm>, entry: Option<&str>, account_profile: impl FnOnce() -> Result<Option<String>, ApiError>) -> Result<Option<partnerit_web_tools::WebSsm>, ApiError> {
     let bad = |d: &str| error(code, "bad_aws_ssm", d.to_string());
     let some = |v: &Option<String>| v.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
     let mut s = match (given, entry) {
@@ -273,14 +279,14 @@ fn choose_ssm(code: &'static str, given: Option<&UserSsm>, entry: Option<&str>, 
         (None, None) => return Ok(None),
     };
     if s.profile.is_empty() {
-        s.profile = account_profile().ok_or_else(|| error(code, "no_profile", "No AWS profile of this core is linked to this account: link one in Systems, or name the profile."))?;
+        s.profile = account_profile()?.ok_or_else(|| error(code, "no_profile", "No AWS profile of this core is linked to this account: link one in Systems, or name the profile."))?;
     }
     Ok(Some(s))
 }
 
 /// The forward of `user_web_open`: the person's `kubernetes` (else the entry's), with the context the person gave or the
 /// first linked context of the cluster `cluster` on this core.
-fn choose_kube(code: &'static str, given: Option<&UserKube>, entry: Option<&str>, cluster_context: impl FnOnce() -> Option<String>) -> Result<Option<partnerit_web_tools::WebKube>, ApiError> {
+fn choose_kube(code: &'static str, given: Option<&UserKube>, entry: Option<&str>, cluster_context: impl FnOnce() -> Result<Option<String>, ApiError>) -> Result<Option<partnerit_web_tools::WebKube>, ApiError> {
     let bad = |d: &str| error(code, "bad_kubernetes", d.to_string());
     let mut k = match (given, entry) {
         (Some(g), _) => {
@@ -295,7 +301,7 @@ fn choose_kube(code: &'static str, given: Option<&UserKube>, entry: Option<&str>
         (None, None) => return Ok(None),
     };
     if k.context.is_empty() {
-        k.context = cluster_context().ok_or_else(|| error(code, "no_context", "No context of this core is linked to this cluster: link one in Systems, or name the context."))?;
+        k.context = cluster_context()?.ok_or_else(|| error(code, "no_context", "No context of this core is linked to this cluster: link one in Systems, or name the context."))?;
     }
     Ok(Some(k))
 }
@@ -332,7 +338,7 @@ fn choose_url(code: &'static str, given: Option<&str>, entry_url: Option<&str>) 
     Ok(url)
 }
 
-fn resolve(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, entry: Option<&str>, url: Option<&str>) -> Result<Panel, ApiError> {
+fn resolve(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, entry: Option<(&str, Option<&Shown>)>, url: Option<&str>) -> Result<Panel, ApiError> {
     resolve_with(services, code, host_id, entry, url, false)
 }
 
@@ -340,7 +346,8 @@ fn resolve(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, 
 /// entry with a forward is allowed too.
 /// A cloud account is allowed the same way with an `awsSsm` forward or an entry that has one (job-m9st), or a `gcpIap` one
 /// (job-3ie8).
-fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, entry: Option<&str>, url: Option<&str>, forward: bool) -> Result<Panel, ApiError> {
+fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&str>, entry: Option<(&str, Option<&Shown>)>, url: Option<&str>, forward: bool) -> Result<Panel, ApiError> {
+    // The gate first, as for an agent's connect: without a valid login nothing new starts.
     let r = services.require_login()?;
     let host = match (host_id, &r.systems) {
         (Some(id), Some(reg)) => reg.host(&id.trim().to_ascii_lowercase()),
@@ -358,12 +365,8 @@ fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&s
     let mut entry_bastion = None;
     let entry_url = match entry {
         None => None,
-        Some(id) => {
-            let (Some(h), Some(kb)) = (&host, &r.kb) else {
-                return Err(error(code, "no_entry", "The access entry cannot be read: the host or the knowledge base is not known on this core."));
-            };
-            let found = kb.access_entries(&h.id, &h.systems, false).into_iter().find(|e| e.protocol == "web" && e.id == id);
-            let found = found.ok_or_else(|| error(code, "no_entry", format!("Host {} has no web access entry '{id}'.", h.short_id())))?;
+        Some((id, shown)) => {
+            let found = person_entry::read(code, "web", host.as_ref(), r.kb.as_deref(), id, shown)?;
             entry_via = found.via.clone();
             entry_kube = found.kubernetes.clone();
             entry_ssm = found.aws_ssm.clone();
@@ -384,7 +387,7 @@ fn resolve_with(services: &Arc<Services>, code: &'static str, host_id: Option<&s
     Ok(Panel {
         url,
         host_id: host.as_ref().map(|h| h.id.clone()).or_else(|| host_id.map(str::to_string)),
-        entry: entry.map(str::to_string),
+        entry: entry.map(|(id, _)| id.to_string()),
         label: host.and_then(|h| h.shown_name().map(str::to_string)),
         via: entry_via,
         kubernetes: entry_kube,
@@ -402,31 +405,23 @@ fn local_window(services: &Services, link: Option<u64>) -> bool {
 /// `user_web_open`: see the module.
 pub async fn user_web_open(services: &Arc<Services>, link: Option<u64>, a: UserWebOpen) -> Result<UserWebOpened, ApiError> {
     const CODE: &str = "user_web_open_failed";
-    let panel = resolve_with(services, CODE, a.host_id.as_deref(), a.entry.as_deref(), a.url.as_deref(), a.kubernetes.is_some() || a.aws_ssm.is_some() || a.gcp_iap.is_some() || a.azure_bastion.is_some())?;
+    let panel = resolve_with(services, CODE, a.host_id.as_deref(), a.entry.as_deref().map(|e| (e, a.shown.as_ref())), a.url.as_deref(), a.kubernetes.is_some() || a.aws_ssm.is_some() || a.gcp_iap.is_some() || a.azure_bastion.is_some())?;
     let r = services.require_login()?;
+    // The links of the record to this core; the first is the default, unless the dialog showed another (`person_entry.rs`).
+    let record = || Some((r.knowledge.clone()?, r.systems.as_ref()?.host(panel.host_id.as_ref()?)?));
     let cluster_context = || {
-        let (layer, id) = (r.knowledge.clone()?, panel.host_id.clone()?);
-        let cluster = r.systems.as_ref()?.host(&id)?;
-        layer.linked_contexts_of(&cluster).into_iter().next().map(|l| l.context)
+        let linked = record().map(|(layer, cluster)| layer.linked_contexts_of(&cluster).into_iter().map(|l| l.context).collect());
+        person_entry::binding(CODE, linked.unwrap_or_default(), a.shown.as_ref())
     };
-    let account_profile = || {
-        let (layer, id) = (r.knowledge.clone()?, panel.host_id.clone()?);
-        let account = r.systems.as_ref()?.host(&id)?;
-        // Only the account's AWS bindings (job-ngw7).
-        first_of(layer.linked_profiles_of(&account).into_iter().map(|l| (l.provider, l.profile)), "aws")
+    // Of an account only the bindings of the forward's own provider (job-ngw7): an AWS profile, a Google Cloud project
+    // (job-ip5j), an Azure subscription (job-n7uc).
+    let account_binding = |provider: &str| {
+        let linked = record().map(|(layer, account)| of_provider(layer.linked_profiles_of(&account).into_iter().map(|l| (l.provider, l.profile)), provider));
+        person_entry::binding(CODE, linked.unwrap_or_default(), a.shown.as_ref())
     };
-    // Only the account's Google Cloud bindings: their profile is the project id (job-ip5j).
-    let account_project = || {
-        let (layer, id) = (r.knowledge.clone()?, panel.host_id.clone()?);
-        let account = r.systems.as_ref()?.host(&id)?;
-        first_of(layer.linked_profiles_of(&account).into_iter().map(|l| (l.provider, l.profile)), "gcp")
-    };
-    // Only the account's Azure bindings: their profile is the subscription id (job-n7uc).
-    let account_subscription = || {
-        let (layer, id) = (r.knowledge.clone()?, panel.host_id.clone()?);
-        let account = r.systems.as_ref()?.host(&id)?;
-        first_of(layer.linked_profiles_of(&account).into_iter().map(|l| (l.provider, l.profile)), "azure")
-    };
+    let account_profile = || account_binding("aws");
+    let account_project = || account_binding("gcp");
+    let account_subscription = || account_binding("azure");
     let via_given = a.via.as_deref().is_some_and(|v| !v.trim().is_empty());
     // The person's own choice of a way wins over the entry's; two ways the person gave are refused.
     const ONE_WAY: &str = "A panel is reached through one way only: an SSH host, a Kubernetes cluster, AWS Session Manager, Google Cloud IAP or Azure Bastion.";
@@ -517,7 +512,7 @@ pub fn web_open_external(services: &Arc<Services>, link: Option<u64>, a: WebOpen
             "This core runs on another computer: its network position is not the window's. Open the panel in a window tab through this core instead.",
         ));
     }
-    let panel = resolve(services, CODE, a.host_id.as_deref(), a.entry.as_deref(), a.url.as_deref())?;
+    let panel = resolve(services, CODE, a.host_id.as_deref(), a.entry.as_deref().map(|e| (e, a.shown.as_ref())), a.url.as_deref())?;
     let r = services.require_login()?;
     let mut data = json!({ "url": origin_and_path(&panel.url), "origin": origin_of(&panel.url), "opened_by": "user", "by": services.user_label() });
     if let Some(h) = &panel.host_id {
@@ -552,27 +547,27 @@ mod tests {
     fn the_forward_is_the_persons_or_the_entrys_with_a_linked_context() {
         let c = "user_web_open_failed";
         let given = UserKube { context: None, kubeconfig: None, namespace: "shop".into(), service: Some("grafana".into()), pod: None, port: 3000 };
-        assert_eq!(choose_kube(c, None, None, || None).unwrap(), None, "no forward without one");
-        let k = choose_kube(c, Some(&given), Some("other/service/x:80"), || Some("k3s-demo".into())).unwrap().unwrap();
+        assert_eq!(choose_kube(c, None, None, || Ok(None)).unwrap(), None, "no forward without one");
+        let k = choose_kube(c, Some(&given), Some("other/service/x:80"), || Ok(Some("k3s-demo".into()))).unwrap().unwrap();
         assert_eq!((k.context.as_str(), k.remote()), ("k3s-demo", "shop/service/grafana:3000".to_string()), "the person's forward, the cluster's context");
-        let k = choose_kube(c, None, Some("shop/pod/web-0:8080"), || Some("k3s-demo".into())).unwrap().unwrap();
+        let k = choose_kube(c, None, Some("shop/pod/web-0:8080"), || Ok(Some("k3s-demo".into()))).unwrap().unwrap();
         assert_eq!(k.remote(), "shop/pod/web-0:8080", "the entry's forward when the person gave none");
         let named = UserKube { context: Some("other".into()), ..given.clone() };
-        assert_eq!(choose_kube(c, Some(&named), None, || None).unwrap().unwrap().context, "other");
-        assert_eq!(choose_kube(c, Some(&given), None, || None).unwrap_err().data["kind"], "no_context");
+        assert_eq!(choose_kube(c, Some(&named), None, || Ok(None)).unwrap().unwrap().context, "other");
+        assert_eq!(choose_kube(c, Some(&given), None, || Ok(None)).unwrap_err().data["kind"], "no_context");
         let both = UserKube { pod: Some("p".into()), ..given.clone() };
-        assert_eq!(choose_kube(c, Some(&both), None, || Some("x".into())).unwrap_err().data["kind"], "bad_kubernetes");
-        assert_eq!(choose_kube(c, None, Some("shop/deployment/x:80"), || Some("x".into())).unwrap_err().data["kind"], "bad_kubernetes");
+        assert_eq!(choose_kube(c, Some(&both), None, || Ok(Some("x".into()))).unwrap_err().data["kind"], "bad_kubernetes");
+        assert_eq!(choose_kube(c, None, Some("shop/deployment/x:80"), || Ok(Some("x".into()))).unwrap_err().data["kind"], "bad_kubernetes");
     }
 
     #[test]
     fn a_default_binding_is_one_of_its_provider() {
         // job-ngw7: a Google Cloud project that comes first is no AWS profile, and the other way round.
         let linked = || vec![("gcp", "shop-example-123".to_string()), ("aws", "shop-sso".to_string()), ("azure", "11111111-2222-4333-8444-555555555555".to_string())];
-        assert_eq!(first_of(linked(), "aws").as_deref(), Some("shop-sso"));
-        assert_eq!(first_of(linked(), "gcp").as_deref(), Some("shop-example-123"));
-        assert_eq!(first_of(linked(), "azure").as_deref(), Some("11111111-2222-4333-8444-555555555555"));
-        assert_eq!(first_of(vec![("gcp", "shop-example-123".to_string())], "aws"), None, "no AWS binding, no profile");
+        assert_eq!(of_provider(linked(), "aws"), ["shop-sso"]);
+        assert_eq!(of_provider(linked(), "gcp"), ["shop-example-123"]);
+        assert_eq!(of_provider(linked(), "azure"), ["11111111-2222-4333-8444-555555555555"]);
+        assert!(of_provider(vec![("gcp", "shop-example-123".to_string())], "aws").is_empty(), "no AWS binding, no profile");
     }
 
     #[test]
@@ -581,52 +576,52 @@ mod tests {
         let sub = "11111111-2222-4333-8444-555555555555";
         let vm = format!("/subscriptions/{sub}/resourceGroups/rg-apps/providers/Microsoft.Compute/virtualMachines/grafana-1");
         let given = UserBastion { subscription: None, bastion: "bastion-1".into(), resource_group: "rg-net".into(), target: vm.clone(), port: 3000 };
-        assert_eq!(choose_bastion(c, None, None, || None).unwrap(), None, "no tunnel without one");
-        let b = choose_bastion(c, Some(&given), Some("rg-x/b-x/rg-y/other:80"), || Some(sub.into())).unwrap().unwrap();
+        assert_eq!(choose_bastion(c, None, None, || Ok(None)).unwrap(), None, "no tunnel without one");
+        let b = choose_bastion(c, Some(&given), Some("rg-x/b-x/rg-y/other:80"), || Ok(Some(sub.into()))).unwrap().unwrap();
         assert_eq!((b.subscription.as_str(), b.remote()), (sub, "rg-net/bastion-1/rg-apps/grafana-1:3000".to_string()), "the person's tunnel, the account's subscription");
-        let b = choose_bastion(c, None, Some("rg-net/bastion-2/rg-apps/panel-2:8443"), || Some(sub.into())).unwrap().unwrap();
+        let b = choose_bastion(c, None, Some("rg-net/bastion-2/rg-apps/panel-2:8443"), || Ok(Some(sub.into()))).unwrap().unwrap();
         assert_eq!((b.bastion.as_str(), b.port, b.subscription.as_str()), ("bastion-2", 8443, sub), "the entry's tunnel when the person gave none");
         assert_eq!(b.target, format!("/subscriptions/{sub}/resourceGroups/rg-apps/providers/Microsoft.Compute/virtualMachines/panel-2"), "the entry's VM in the account's subscription");
         let named = UserBastion { subscription: Some("11111111-2222-4333-8444-666666666666".into()), ..given.clone() };
-        assert_eq!(choose_bastion(c, Some(&named), None, || None).unwrap().unwrap().subscription, "11111111-2222-4333-8444-666666666666");
-        assert_eq!(choose_bastion(c, Some(&given), None, || None).unwrap_err().data["kind"], "no_subscription");
+        assert_eq!(choose_bastion(c, Some(&named), None, || Ok(None)).unwrap().unwrap().subscription, "11111111-2222-4333-8444-666666666666");
+        assert_eq!(choose_bastion(c, Some(&given), None, || Ok(None)).unwrap_err().data["kind"], "no_subscription");
         let zero = UserBastion { port: 0, ..given.clone() };
-        assert_eq!(choose_bastion(c, Some(&zero), None, || Some("x".into())).unwrap_err().data["kind"], "bad_azure_bastion");
-        assert_eq!(choose_bastion(c, None, Some("bastion-1/grafana-1:80"), || Some("x".into())).unwrap_err().data["kind"], "bad_azure_bastion");
+        assert_eq!(choose_bastion(c, Some(&zero), None, || Ok(Some("x".into()))).unwrap_err().data["kind"], "bad_azure_bastion");
+        assert_eq!(choose_bastion(c, None, Some("bastion-1/grafana-1:80"), || Ok(Some("x".into()))).unwrap_err().data["kind"], "bad_azure_bastion");
     }
 
     #[test]
     fn the_iap_forward_is_the_persons_or_the_entrys_with_a_linked_project() {
         let c = "user_web_open_failed";
         let given = UserIap { project: None, zone: "europe-west1-b".into(), instance: "grafana-1".into(), port: 3000 };
-        assert_eq!(choose_iap(c, None, None, || None).unwrap(), None, "no forward without one");
-        let i = choose_iap(c, Some(&given), Some("europe-west1-c/other:80"), || Some("shop-prod-123".into())).unwrap().unwrap();
+        assert_eq!(choose_iap(c, None, None, || Ok(None)).unwrap(), None, "no forward without one");
+        let i = choose_iap(c, Some(&given), Some("europe-west1-c/other:80"), || Ok(Some("shop-prod-123".into()))).unwrap().unwrap();
         assert_eq!((i.project.as_str(), i.remote()), ("shop-prod-123", "europe-west1-b/grafana-1:3000".to_string()), "the person's forward, the account's project");
-        let i = choose_iap(c, None, Some("europe-west1-c/panel-2:8443"), || Some("shop-prod-123".into())).unwrap().unwrap();
+        let i = choose_iap(c, None, Some("europe-west1-c/panel-2:8443"), || Ok(Some("shop-prod-123".into()))).unwrap().unwrap();
         assert_eq!((i.zone.as_str(), i.instance.as_str(), i.port), ("europe-west1-c", "panel-2", 8443), "the entry's forward when the person gave none");
         let named = UserIap { project: Some("other-project".into()), ..given.clone() };
-        assert_eq!(choose_iap(c, Some(&named), None, || None).unwrap().unwrap().project, "other-project");
-        assert_eq!(choose_iap(c, Some(&given), None, || None).unwrap_err().data["kind"], "no_project");
+        assert_eq!(choose_iap(c, Some(&named), None, || Ok(None)).unwrap().unwrap().project, "other-project");
+        assert_eq!(choose_iap(c, Some(&given), None, || Ok(None)).unwrap_err().data["kind"], "no_project");
         let zero = UserIap { port: 0, ..given.clone() };
-        assert_eq!(choose_iap(c, Some(&zero), None, || Some("x".into())).unwrap_err().data["kind"], "bad_gcp_iap");
-        assert_eq!(choose_iap(c, None, Some("grafana-1:80"), || Some("x".into())).unwrap_err().data["kind"], "bad_gcp_iap");
+        assert_eq!(choose_iap(c, Some(&zero), None, || Ok(Some("x".into()))).unwrap_err().data["kind"], "bad_gcp_iap");
+        assert_eq!(choose_iap(c, None, Some("grafana-1:80"), || Ok(Some("x".into()))).unwrap_err().data["kind"], "bad_gcp_iap");
     }
 
     #[test]
     fn the_ssm_forward_is_the_persons_or_the_entrys_with_a_linked_profile() {
         let c = "user_web_open_failed";
         let given = UserSsm { profile: None, target: "i-0123456789abcdef0".into(), port: 8080, remote_host: None };
-        assert_eq!(choose_ssm(c, None, None, || None).unwrap(), None, "no forward without one");
-        let s = choose_ssm(c, Some(&given), Some("i-0123456789abcdef1:80"), || Some("shop-sso".into())).unwrap().unwrap();
+        assert_eq!(choose_ssm(c, None, None, || Ok(None)).unwrap(), None, "no forward without one");
+        let s = choose_ssm(c, Some(&given), Some("i-0123456789abcdef1:80"), || Ok(Some("shop-sso".into()))).unwrap().unwrap();
         assert_eq!((s.profile.as_str(), s.remote()), ("shop-sso", "i-0123456789abcdef0:8080".to_string()), "the person's forward, the account's profile");
-        let s = choose_ssm(c, None, Some("i-0123456789abcdef0/internal-lb.example.test:443"), || Some("shop-sso".into())).unwrap().unwrap();
+        let s = choose_ssm(c, None, Some("i-0123456789abcdef0/internal-lb.example.test:443"), || Ok(Some("shop-sso".into()))).unwrap().unwrap();
         assert_eq!((s.remote_host.as_deref(), s.port), (Some("internal-lb.example.test"), 443), "the entry's forward when the person gave none");
         let named = UserSsm { profile: Some("other".into()), ..given.clone() };
-        assert_eq!(choose_ssm(c, Some(&named), None, || None).unwrap().unwrap().profile, "other");
-        assert_eq!(choose_ssm(c, Some(&given), None, || None).unwrap_err().data["kind"], "no_profile");
+        assert_eq!(choose_ssm(c, Some(&named), None, || Ok(None)).unwrap().unwrap().profile, "other");
+        assert_eq!(choose_ssm(c, Some(&given), None, || Ok(None)).unwrap_err().data["kind"], "no_profile");
         let zero = UserSsm { port: 0, ..given.clone() };
-        assert_eq!(choose_ssm(c, Some(&zero), None, || Some("x".into())).unwrap_err().data["kind"], "bad_aws_ssm");
-        assert_eq!(choose_ssm(c, None, Some("host.example.test:80"), || Some("x".into())).unwrap_err().data["kind"], "bad_aws_ssm");
+        assert_eq!(choose_ssm(c, Some(&zero), None, || Ok(Some("x".into()))).unwrap_err().data["kind"], "bad_aws_ssm");
+        assert_eq!(choose_ssm(c, None, Some("host.example.test:80"), || Ok(Some("x".into()))).unwrap_err().data["kind"], "bad_aws_ssm");
     }
 
     #[test]
