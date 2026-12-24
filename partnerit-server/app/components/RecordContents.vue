@@ -38,7 +38,7 @@ const COLUMNS: Record<Family, readonly string[]> = {
 }
 const has = (family: Family, row: ContentRow, column: string): boolean =>
   column === 'sync' ? syncOf(row.facts) !== null
-  : column === 'properties' ? /, (default|expandable)/.test(String(row.facts['']?.value ?? ''))
+  : column === 'properties' ? /, (default|expandable)/.test(factText(row.facts['']?.value))
   // Only an absence is worth a column: that a namespace exists is what the row says already.
   : column === 'exists' ? row.facts.exists?.value === false
   : row.facts[column] !== undefined
@@ -79,7 +79,7 @@ const aboutLabel = (key: string) => t(`knowledge.factName.${key.replace(/\./g, '
         <dl>
           <template v-for="fact in contents.about" :key="fact.fact_id">
             <dt>{{ aboutLabel(fact.key) }}</dt>
-            <dd><HostRef v-if="fact.key === 'k8s.cloud.record'" :id="String(fact.value)" :with-id="false" /><ContentValue v-else :fact="fact" /></dd>
+            <dd><HostRef v-if="fact.key === 'k8s.cloud.record'" :id="factText(fact.value)" :with-id="false" /><ContentValue v-else :fact="fact" /></dd>
           </template>
         </dl>
       </div>
@@ -108,8 +108,8 @@ const aboutLabel = (key: string) => t(`knowledge.factName.${key.replace(/\./g, '
                 </template>
                 <template v-else-if="column === 'properties'">
                   <span class="cell-lines">
-                    <span v-if="storageClassOf(String(row.facts['']?.value ?? '')).isDefault">{{ t('knowledge.contents.isDefault') }}</span>
-                    <span v-if="storageClassOf(String(row.facts['']?.value ?? '')).expandable">{{ t('knowledge.contents.expandable') }}</span>
+                    <span v-if="storageClassOf(factText(row.facts['']?.value)).isDefault">{{ t('knowledge.contents.isDefault') }}</span>
+                    <span v-if="storageClassOf(factText(row.facts['']?.value)).expandable">{{ t('knowledge.contents.expandable') }}</span>
                   </span>
                   <NoValue v-if="!has('storageclass', row, 'properties')" />
                 </template>

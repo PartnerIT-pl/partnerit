@@ -25,6 +25,19 @@ export function areasOf(p: Record<string, unknown>): string[] | null {
   return kept.slice(0, MAX_AREAS)
 }
 
+/**
+ * The value of a fact as the application writes it (`Value` of crates/kb): text, a number, yes or no, a list of texts, or
+ * nothing (null). Anything else (an object, a list of other things) is no value a collector or an agent states, so the fold
+ * does not store it and the pages never meet one; `undefined` says the value is not one of these.
+ */
+export function factValue(value: unknown): string | number | boolean | string[] | null | undefined {
+  if (value === null || value === undefined) return null
+  if (typeof value === 'string' || typeof value === 'boolean') return value
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
+  if (Array.isArray(value) && value.length <= 1000 && value.every((v) => typeof v === 'string')) return value as string[]
+  return undefined
+}
+
 /** A non-empty string cut to `max` UTF-16 units (`Infinity`: not cut), never inside a surrogate pair, or null. Numbers are written as text. */
 export function clip(value: unknown, max = 200): string | null {
   if (typeof value === 'number' && Number.isFinite(value)) return String(value)

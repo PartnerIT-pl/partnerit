@@ -13,7 +13,7 @@ import { kbAgentFact } from '../../db/schema'
 import type { Conn } from './apply'
 import { authorOf, checkAccessFact, isAccessKey, isPersonAuthor } from './access'
 import { greater, pick } from './registry'
-import { clip, isRecord, whenBy, type ModelItem } from './util'
+import { clip, factValue, isRecord, whenBy, type ModelItem } from './util'
 
 const CHANNEL = /^[a-z][a-z0-9-]{0,31}$/
 const SUBJECT = /^[a-z][a-z_]{0,31}$/
@@ -37,7 +37,8 @@ export function agentFactRow(item: ModelItem, p: Record<string, unknown>, system
   // signed in with), and the server knows the account that sent the item. An author that names another label is the claim of
   // a payload, not of the person, and the fact is kept as an agent's.
   const person = isPersonAuthor(author) && author === `user:${item.userId}`
-  let value = fact.value ?? null
+  let value: unknown = factValue(fact.value)
+  if (value === undefined) return null
   if (isAccessKey(key)) {
     value = checkAccessFact(key, value, person ? 'person' : 'agent')
     if (value === null) return null

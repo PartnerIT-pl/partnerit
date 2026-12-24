@@ -20,7 +20,7 @@ import { foldIncident, type IncidentRow } from './incidents'
 import { authorOf, checkAccessFact, isAccessKey, isConnectionCollector } from './access'
 import { agentFactRow, upsertAgentFacts } from './agent-facts'
 import { applyLaunchWorkspaces, applyRegistry, deletedAmong, deletedHostsAmong, EPOCH, hostOf, purgeHosts, purgeSystems, upsertPlacements, type PlacementWrite } from './registry'
-import { clip, int, int4, isRecord, payloadOf, whenBy, type ModelItem } from './util'
+import { clip, factValue, int, int4, isRecord, payloadOf, whenBy, type ModelItem } from './util'
 
 /** The database or a transaction of it. */
 export type Conn = PgDatabase<NodePgQueryResultHKT, typeof schema>
@@ -310,7 +310,8 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
         if (!fact || !factId || !hostId || !key) break
         // A way into a host is checked as the application checks it (a connection fact or a configuration collector's); an invalid one is ignored.
         const collector = clip(fact.collector, 100)
-        let value: unknown = fact.value ?? null
+        let value: unknown = factValue(fact.value)
+        if (value === undefined) break
         if (isAccessKey(key)) {
           value = checkAccessFact(key, value, isConnectionCollector(collector) ? 'connection' : 'configuration')
           if (value === null) break

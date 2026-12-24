@@ -5,13 +5,13 @@ import type { Fact } from '~/utils/api-types'
 
 const props = defineProps<{ fact: Fact; as?: 'manager' | 'driver' }>()
 const { t } = useI18n()
-const manager = computed(() => (props.as === 'manager' ? managerOf(String(props.fact.value ?? '')) : null))
+const manager = computed(() => (props.as === 'manager' ? managerOf(factText(props.fact.value)) : null))
 </script>
 
 <template>
   <span class="cell-lines">
     <span v-if="manager?.tool">{{ manager.tool }}: <code class="fact-value">{{ manager.name }}</code></span>
-    <code v-else-if="as === 'driver'" class="fact-value">{{ storageClassOf(String(fact.value ?? '')).driver }}</code>
+    <code v-else-if="as === 'driver'" class="fact-value">{{ storageClassOf(factText(fact.value)).driver }}</code>
     <FactValue v-else :value="fact.value" />
     <span v-if="fact.source === 'agent'" class="cell-sub">{{ fact.agent?.author.startsWith('user:') ? t('knowledge.personRecorded') : t('knowledge.agentRecorded') }}</span>
     <span v-if="fact.confidence === 'to_confirm'" class="cell-sub">{{ t('knowledge.access.toConfirm') }}</span>
