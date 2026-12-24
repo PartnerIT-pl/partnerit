@@ -8,12 +8,13 @@
 // the core reports it waiting for its first prompt or connected to the application's tools, and the screen has been
 // quiet for a moment. A question of the CLI itself on its screen (a folder-trust question, a permission choice) holds
 // the task back, because the Enter would answer it: the person answers it and the task follows. One that comes up between
-// the paste and the Enter leaves the Enter to the person. Whatever stops the task
+// the paste and the Enter leaves the Enter to the person; a line that stood on the screen before the paste does not, since the
+// patterns may take an old answer of the agent for a question and "Send the task" is the way past that. Whatever stops the task
 // is said in a notification, with a way to send it anyway where that makes sense.
 import type { IDisposable } from '@xterm/xterm'
 import { AGENT_CLIS, agentChoice, agentClis, cliTone } from './agent-clis'
 import type { AgentCli } from './api'
-import { screenTail, showsQuestion } from './cli-question'
+import { screenLines, showsQuestion } from './cli-question'
 import { announce, notify, withdraw } from './notify'
 import { showView } from './panels'
 import { agentTabWords } from './agent-name'
@@ -87,7 +88,8 @@ export function newAgentWorkspace(ids: string[]): string {
 export const agentName = (t: T, cli: AgentCli, tab: Tab) => agentTabWords(t, tab) || t(`agent.cli.${cli}`)
 
 /** A question of the CLI itself on its screen (cli-question.ts): Enter would answer it, so the task waits. */
-const asksQuestion = (tab: Tab, typed?: string) => showsQuestion(screenTail(tab.session.term.buffer.active, tab.session.term.rows), typed)
+const asksQuestion = (tab: Tab, typed?: string, before?: string[]) => showsQuestion(linesOf(tab), typed, before)
+const linesOf = (tab: Tab) => screenLines(tab.session.term.buffer.active, tab.session.term.rows)
 const open = (tab: Tab) => workspace.tabs.includes(tab)
 
 /** One request: the words it says and whether its task has gone (a toast's button and the wait must not both send it). */
@@ -113,6 +115,7 @@ function type(tab: Tab, ask: Ask, asked: boolean): void {
   }
   ask.sent = true
   if (asked) activate(tab.key)
+  const before = linesOf(tab)
   tab.session.term.paste(text)
   window.setTimeout(() => {
     if (!open(tab) || tab.session.state.status !== 'running') {
@@ -120,7 +123,7 @@ function type(tab: Tab, ask: Ask, asked: boolean): void {
       return
     }
     // The CLI has asked something since the paste: Enter would answer it. The text stays where it was typed.
-    if (asksQuestion(tab, text)) return offerEnter(tab, ask, asked)
+    if (asksQuestion(tab, text, before)) return offerEnter(tab, ask, asked)
     tab.session.term.input('\r', true)
     if (workspace.activeKey === tab.key) {
       withdraw(`ask-${host}`)
@@ -161,6 +164,13 @@ function offerEnter(tab: Tab, ask: Ask, asked: boolean): void {
 
 function offerSend(tab: Tab, ask: Ask, kind: 'question' | 'slow'): void {
   const { t, agent, host } = ask
+  const told = linesOf(tab)
+  /** A question that came up on a tab the person does not see is shown to them first; what is on the shown tab they see. */
+  const send = () => {
+    if (ask.sent || !open(tab) || workspace.activeKey === tab.key || !asksQuestion(tab, '', told)) return type(tab, ask, true)
+    activate(tab.key)
+    offerSend(tab, ask, 'question')
+  }
   notify({
     key: `ask-${host}`,
     tone: kind === 'question' ? 'info' : 'warning',
@@ -168,7 +178,7 @@ function offerSend(tab: Tab, ask: Ask, kind: 'question' | 'slow'): void {
     title: t(kind === 'question' ? 'connect.ask.question.title' : 'connect.ask.slow.title', { agent }),
     text: t(kind === 'question' ? 'connect.ask.question.text' : 'connect.ask.slow.text', { host }),
     testid: kind === 'question' ? 'toast-ask-question' : 'toast-ask-slow',
-    action: { label: t('connect.ask.sendNow'), run: () => type(tab, ask, true), testid: 'toast-ask-send' },
+    action: { label: t('connect.ask.sendNow'), run: send, testid: 'toast-ask-send' },
   })
 }
 

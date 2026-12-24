@@ -1,7 +1,7 @@
 // What the window reads from the words of another program before a person answers it: whose password ssh asks for
 // (src/ssh-asker.ts), and whether an agent's CLI shows a question that an Enter would answer (src/cli-question.ts). Needs a Node that
 // runs TypeScript files (22.18 or later).
-import { screenTail, showsQuestion } from '../src/cli-question.ts'
+import { screenLines, showsQuestion } from '../src/cli-question.ts'
 import { anotherAsker, askerOf, destinationParts } from '../src/ssh-asker.ts'
 
 let failed = 0
@@ -38,11 +38,19 @@ check('an account cut by ssh', anotherAsker({ account: long.slice(0, 30), host: 
 const line = (s) => ({ translateToString: () => s })
 const buffer = (lines, baseY, viewportY) => ({ baseY, viewportY, getLine: (y) => (lines[y] === undefined ? undefined : line(lines[y])) })
 const history = [...Array(50).fill('an old line of the conversation'), 'Do you want to proceed?', '❯ 1. Yes', '  2. No']
-check('a question while the person has scrolled up', showsQuestion(screenTail(buffer(history, 43, 0), 10)), true)
-check('an old question above the screen', showsQuestion(screenTail(buffer(['Do you want to proceed?', ...Array(20).fill('done')], 11, 0), 10)), false)
+check('a question while the person has scrolled up', showsQuestion(screenLines(buffer(history, 43, 0), 10)), true)
+check('an old question above the screen', showsQuestion(screenLines(buffer(['Do you want to proceed?', ...Array(20).fill('done')], 11, 0), 10)), false)
 const task = 'Find the ways into web01. Do you want to know more? Ask me; trust nothing you have not checked.'
 check("the task's own words in the input line", showsQuestion(['│ > Find the ways into web01. Do you want to know more? Ask me;   │', '│   trust nothing you have not checked.                          │'], task), false)
 check('a question that comes up after the paste', showsQuestion(['Do you want to run this command?', '❯ 1. Yes', '  2. No'], task), true)
+// A line that stood there before the paste is no new question, wherever the paste has moved it; the same words again are one.
+const was = ['● web01 answers on port 22.', '● Done. Would you like me to check the other hosts too?', '────', '❯', '────']
+const pasted = ['────', '❯ Find the ways into web01. Do you want to know more? Ask me; trust', '  nothing you have not checked.', '────']
+check('an old line of the conversation, without what was there before', showsQuestion([was[0], was[1], ...pasted], task), true)
+check('an old line of the conversation', showsQuestion([was[0], was[1], ...pasted], task, was), false)
+check('an old line that the paste has moved to the top', showsQuestion([was[1], ...pasted], task, was), false)
+check('a new question under an old line', showsQuestion([was[0], was[1], 'Do you want to run this command?', '❯ 1. Yes', '  2. No'], task, was), true)
+check('the words of an old question asked again', showsQuestion(['Do you want to proceed?', '● Ran ls', 'Do you want to proceed?'], task, ['Do you want to proceed?', '● Ran ls', '❯']), true)
 check('a quiet prompt', showsQuestion(['│ > │', '? for shortcuts'], task), false)
 
 if (failed) process.exit(1)

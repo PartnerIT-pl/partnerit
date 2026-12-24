@@ -19,6 +19,7 @@ import { questionCovers } from '../question-turn'
 import { argsTunnel, emptyWay, readWay, type WayDraft, type WayField } from '../web-ways'
 import ConnectProgress from './ConnectProgress.vue'
 import WebWayFields from './WebWayFields.vue'
+import ApproveButton from './ui/ApproveButton.vue'
 import CopyCommand from './ui/CopyCommand.vue'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
@@ -72,6 +73,9 @@ const known = computed(() => {
   return core.value === shown && at ? hostAt(at) : undefined
 })
 const unencrypted = computed(() => protocol.value === 'vnc' && !via.value.trim())
+/** Nothing later may say it again (a server without a password): it has been in view before the button connects. */
+const warning = ref<HTMLElement | null>(null)
+const warned = () => warning.value
 /** The machine as the fields name it now, else as it was first typed. */
 const machine = computed(() => typedAddress(protocol.value === 'web' ? url.value : address.value)?.address ?? props.typed.address)
 
@@ -189,7 +193,7 @@ function close(): void {
               </template>
             </FormField>
           </div>
-          <p v-if="unencrypted" class="message" data-tone="warning" data-testid="connect-vnc-warning"><Icon name="alert" /><span>{{ t('connect.address.vncUnencrypted') }}</span></p>
+          <p v-if="unencrypted" ref="warning" class="message" data-decided data-tone="warning" data-testid="connect-vnc-warning"><Icon name="alert" /><span>{{ t('connect.address.vncUnencrypted') }}</span></p>
         </div>
         <FormField v-if="choices.length > 1" id="connect-core" :label="t('connect.dialog.core')" :hint="t('connect.address.coreHint')">
           <template #default="{ describedby }">
@@ -204,7 +208,7 @@ function close(): void {
         <p id="connect-hint" class="field-hint">{{ t('connect.dialog.hint') }}</p>
         <div class="actions">
           <button type="button" class="btn" data-testid="connect-cancel" @click="close()">{{ t('connect.dialog.cancel') }}</button>
-          <button type="submit" class="btn btn-primary" data-testid="connect-ok"><Icon name="plug" />{{ t('connect.dialog.connect') }}</button>
+          <ApproveButton own :when="unencrypted" :region="warned" type="submit" class="btn btn-primary" data-testid="connect-ok"><Icon name="plug" />{{ t('connect.dialog.connect') }}</ApproveButton>
         </div>
       </template>
       <!-- Outside the form and the progress, which take turns: a region has to be there before its text. -->

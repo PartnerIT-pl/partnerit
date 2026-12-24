@@ -5,6 +5,8 @@
 //   - it waits for a moment before it takes a click or a key (settle.ts), and a key held down never presses it. The person's
 //     own action (`own`: they opened the question themselves) waits only after it has shown something, so a double click on
 //     "Show the rest" decides nothing.
+// A form the person fills in (`region`) needs only its warning seen, and keeps its place when the warning comes in: it is not
+// put back to its top as a question is (scroll-ends.ts, `data-decides`).
 // `after` names what it approves: when that changes, it waits again. The rest (class, test id, `disabled`, `type`) is the
 // button's own. It emits `approve`, never a bare click; with `type="submit"` the form's own `submit` follows instead, also
 // for Enter in a field.
@@ -23,8 +25,10 @@ const props = withDefaults(
     own?: boolean
     /** The button of several steps: whether it decides anything in this one. */
     when?: boolean
+    /** The part of a longer form that has to be seen (a warning), instead of the whole dialog. */
+    region?: () => HTMLElement | null
   }>(),
-  { after: '', busy: false, own: false, when: true },
+  { after: '', busy: false, own: false, when: true, region: undefined },
 )
 const emit = defineEmits<{ approve: [] }>()
 const { t } = useI18n()
@@ -32,7 +36,7 @@ const attrs = useAttrs()
 const el = ref<HTMLButtonElement | null>(null)
 const { ready, settled, restart } = useSettled(el)
 const { reached, look, bring } = useReached(
-  () => (props.when ? regionOf(el.value) : null),
+  () => (!props.when ? null : props.region ? props.region() : regionOf(el.value)),
   () => props.after,
 )
 /** It has shown a part: from then on also the person's own action waits for the moment. */
@@ -74,7 +78,8 @@ function onKey(e: KeyboardEvent): void {
     ref="el"
     type="button"
     v-bind="attrs"
-    :data-decides="when || undefined"
+    :data-decides="(when && !region) || undefined"
+    :data-decides-part="(when && !!region) || undefined"
     :disabled="!show && attrs.disabled === true"
     :aria-disabled="!show && (waits || busy || off)"
     :data-settling="waits || undefined"

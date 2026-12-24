@@ -3045,6 +3045,47 @@ async function keyChecks(mode, extra) {
     ok((await count('web_prompt_answer')) === sent + 1, 'a second press sends it', `${(await count('web_prompt_answer')) - sent} answers`)
   })
 
+  // A warning of a form the person fills in is seen before its button works, and an ordinary window needs one press.
+  await group(mode, 'a warning is seen before the button connects or moves', async (ok) => {
+    const warned = (id) => evaluate(`(() => { const d = document.querySelector('dialog:modal'), w = d?.querySelector(${JSON.stringify(id)}); if (!w) return null; const r = w.getBoundingClientRect(), a = d.querySelector('.actions').getBoundingClientRect(); return r.bottom <= a.top + 1 })()`)
+    for (const [query, warning, button, cmd] of [
+      ['connect=db01&connectway=vnc:main', '[data-testid=connect-vnc-warning] span', 'connect-ok', 'user_vnc_open'],
+      ['connectaddr=192.0.2.60&connectproto=vnc', '[data-testid=connect-vnc-warning] span', 'connect-ok', 'user_vnc_open'],
+      ['view=kb&ws=tree&kbsel=shop&wsmove=system&wsto=internal', '[data-testid=workspace-move] > .field-hint:last-of-type', 'workspace-move-ok', 'registry_system_workspace_set'],
+    ]) {
+      const press = () => evaluate(`document.querySelector('[data-testid=${button}]')?.click()`)
+      await setup({ width: 800, height: 600, scale: 2 })
+      await open(`${query}&lang=pl${extra}`)
+      await waitFor(`document.querySelector(${JSON.stringify(warning)})`)
+      await sleep(900)
+      ok(!(await warned(warning)), `${query}: in a small window at 200 % text the end of what it says is out of view`, 'it is in view')
+      // Twice, as a double click.
+      await press()
+      await press()
+      await sleep(100)
+      ok((await count(cmd)) === 0 && (await warned(warning)), `${query}: a double click shows it and does nothing else`, `${await count(cmd)} ${cmd}`)
+      await sleep(900)
+      await press()
+      await sleep(300)
+      ok((await count(cmd)) === 1, `${query}: the next press goes on`, `${await count(cmd)} ${cmd}`)
+      await setup({})
+      await open(`${query}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=${button}]:not([aria-disabled=true])')`)
+      await press()
+      await sleep(300)
+      ok((await count(cmd)) === 1, `${query}: in an ordinary window one press is enough`, `${await count(cmd)} ${cmd}`)
+    }
+    // The keyboard goes through the protocols of a new address: the warning that comes in does not move the form.
+    await setup({ width: 800, height: 600, scale: 2 })
+    await open(`connectaddr=192.0.2.60&lang=pl${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-protocol][data-protocol=rdp] input')`)
+    await evaluate(`document.querySelector('[data-testid=connect-protocol][data-protocol=rdp] input').focus()`)
+    await key('ArrowDown')
+    await sleep(600)
+    ok(await evaluate(`(() => { const e = document.activeElement, r = e.getBoundingClientRect(); return e.value === 'vnc' && e.checked && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === e })()`), 'the chosen protocol stays in view when its warning comes in', await active())
+    await setup({})
+  })
+
   // What a person confirms is what they see: every value of a way in is named beside Confirm, and the note of the Connect
   // dialog has been in view before the button confirms, also at 800 x 600 with 200 % text (reached.ts).
   await group(mode, 'what a person confirms is in view', async (ok) => {
@@ -5990,6 +6031,43 @@ async function keyChecks(mode, extra) {
     ok(await shown('toast-ask-typed'), 'a question that comes up after the paste keeps the Enter back, and a notification says so', 'none')
     // The preview keeps no typed text, only the calls: the paste is one, an Enter would be the second.
     ok((await input()) === 1, 'and no Enter is sent', `${await input()} inputs`)
+
+    // A line of the agent's last answer looks like a question: "Send the task" is the way past it, and only a question that
+    // was not there before the paste keeps the Enter back.
+    const oldLine = async (query = '') => {
+      await open(`ask=web01${query}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=ask-agent-dialog]')`)
+      await sleep(200)
+      await evaluate(`window.__preview.agentPrints('\\r\\nDone. Would you like me to check the other hosts too?\\r\\n\\r\\n> ')`)
+      await sleep(100)
+      await evaluate(`document.querySelector('[data-testid=ask-ok]').focus()`)
+      await key('Enter')
+      await waitFor(`document.querySelector('[data-testid=toast-ask-send]')`, 3000).catch(() => {})
+      ok((await shown('toast-ask-question')) && (await input()) === 0, `an old line that looks like a question${query}: the task waits, with a way to send it`, `${await input()} inputs`)
+    }
+    const send = () => evaluate(`document.querySelector('[data-testid=toast-ask-send]')?.click()`)
+    await oldLine()
+    await send()
+    await sleep(700)
+    ok((await input()) === 2 && !(await shown('toast-ask-typed')), '"Send the task" types it and presses Enter', `${await input()} inputs`)
+    await oldLine('&askq=1')
+    await send()
+    await sleep(700)
+    ok((await input()) === 1 && (await shown('toast-ask-typed')), 'a question that comes up after the paste, under the old line, keeps the Enter back', `${await input()} inputs`)
+    // The person is on another tab when the CLI asks: the question is shown to them before anything is typed.
+    await oldLine('&tab=1')
+    const asking = await evaluate(`document.querySelector('[role=tab][aria-selected=true]')?.dataset.key ?? ''`)
+    await key('PageUp', CTRL)
+    await sleep(150)
+    ok((await evaluate(`document.querySelector('[role=tab][aria-selected=true]')?.dataset.key ?? ''`)) !== asking, 'the person is on another tab', 'the same tab')
+    await evaluate(`window.__preview.agentPrints('\\r\\nDo you want to run this command?\\r\\n')`)
+    await sleep(150)
+    await send()
+    await sleep(700)
+    ok((await input()) === 0 && (await shown('toast-ask-question')) && (await evaluate(`document.querySelector('[role=tab][aria-selected=true]')?.dataset.key ?? ''`)) === asking, 'a question they have not seen is shown to them, and nothing is typed', `${await input()} inputs`)
+    await send()
+    await sleep(700)
+    ok((await input()) === 2, 'and pressed again, with the question in view, it sends the task', `${await input()} inputs`)
 
     await open(`ask=web01${extra}`)
     await waitFor(`document.querySelector('[data-testid=ask-agent-dialog]')`)

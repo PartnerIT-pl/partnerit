@@ -130,6 +130,12 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     pressInRowMenu(byId('kb-detail')!.querySelector<HTMLElement>('.kb-detail-head'), 'kb-move-workspace')
     await waitFor('the form that moves it', () => byId('workspace-move'), 5000)
     choose('workspace-move-to', id.wb)
+    // In a small window the same button brings the rest of the form into view first, and then waits for a moment.
+    for (let i = 0; i < 6 && byId('workspace-move-ok')!.dataset.step === 'show'; i++) {
+      byId('workspace-move-ok')!.click()
+      await new Promise((r) => setTimeout(r, 200))
+    }
+    await waitFor('the button that moves', () => byId('workspace-move-ok')!.getAttribute('aria-disabled') !== 'true', 5000)
     byId('workspace-move-ok')!.click()
     await waitFor('the form to close', () => !byId('workspace-move'), 10000)
     if ((await systems()).find((x) => x.id === id.b)?.workspace !== id.wb) throw new Error('the registry did not move the system')

@@ -1378,7 +1378,7 @@ model, a host or a disk. The core in the status bar also says when another core 
 layout from 800 × 600 and at twice the default text size. A question of `ssh` or `su` says what is asked and for which
 server, also when `ssh` asks for a server on the way (`ProxyJump`); a question about a host key or a certificate has the keyboard on Refuse, which is always the first button. When
 a small window or large text leaves a part of what you decide about out of view (a command, a fingerprint, a warning), the button that
-approves or removes says **Show the rest** and brings that part into view first; refusing works at once. One question is open at a time and stays until you answer it; the others wait, and it says how
+approves, removes, moves or connects says **Show the rest** and brings that part into view first; refusing works at once. One question is open at a time and stays until you answer it; the others wait, and it says how
 many. When a question closes by itself while you answer it, what you typed is cleared and your keys go nowhere until you press Escape or
 Continue. If you had typed nothing, they work again after a moment. A question that you did not cause, for example an agent's connection asking
 for a password, does not take the keyboard while you type: a notification, or a line in the dialog you type in, offers it, Ctrl+F6

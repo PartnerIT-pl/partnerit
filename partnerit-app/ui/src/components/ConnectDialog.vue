@@ -182,24 +182,33 @@ const bound = computed(() => (core.value === shown && isTarget(host.value) ? nam
 // ---- what the chosen entry needs
 
 const needsConfirm = computed(() => Boolean(entry.value?.needs_confirmation))
-/** The values the button confirms are named in a note, which has been in view before the button confirms (reached.ts); then
- *  the button waits for a moment as every one that approves does (settle.ts), because its words have changed. */
+/** The values the button confirms are named in a note, and a connection that is not encrypted has its warning. Both have been
+ *  in view before the button connects (reached.ts). It then waits for a moment (settle.ts): always when it confirms, because
+ *  its words have changed, and otherwise only after it has shown something. */
 const confirming = computed(() => Boolean(entry.value && toConfirm(entry.value).length))
+const unencrypted = computed(() => entry.value?.protocol === 'vnc' && !entry.value.via)
+/** Something has to be seen before the button works. */
+const must = computed(() => confirming.value || unencrypted.value)
 const note = ref<HTMLElement | null>(null)
 const { reached: noteSeen, look, bring } = useReached(() => note.value, () => confirmKey(entry.value))
 const okButton = ref<HTMLElement | null>(null)
 const { ready, settled, restart } = useSettled(okButton)
 watch([noteSeen, () => confirmKey(entry.value)], restart, { flush: 'sync' })
-const okText = computed(() => t(!needsConfirm.value ? 'connect.dialog.connect' : confirming.value && !noteSeen.value ? 'connect.dialog.confirmShow' : 'connect.dialog.confirmConnect'))
-/** Whether a press may confirm now; when the note has not been seen, it brings it into view instead. */
+/** The button has shown a part: a double click on it then connects nothing, also where there is nothing to confirm. */
+const held = ref(false)
+const show = computed(() => must.value && !noteSeen.value)
+const waits = computed(() => must.value && noteSeen.value && !ready.value && (confirming.value || held.value))
+const okText = computed(() => t(show.value ? (unencrypted.value ? 'common.showRest' : 'connect.dialog.confirmShow') : needsConfirm.value ? 'connect.dialog.confirmConnect' : 'connect.dialog.connect'))
+/** Whether a press may connect now; when the note has not been seen, it brings it into view instead. */
 function mayConfirm(): boolean {
-  if (!confirming.value) return true
-  if (look()) return settled()
+  if (!must.value) return true
+  if (look()) return !(confirming.value || held.value) || settled()
+  held.value = true
   bring()
-  say(t('connect.dialog.confirmShown'))
+  if (!unencrypted.value) say(t('connect.dialog.confirmShown'))
+  else if (noteSeen.value) say(t('common.allShown'))
   return false
 }
-const unencrypted = computed(() => entry.value?.protocol === 'vnc' && !entry.value.via)
 const portLabel = computed(() => (entry.value?.protocol === 'vnc' && entry.value.display !== null && entry.value.port === null ? t('connect.field.display') : t('connect.field.port')))
 
 function readPort(): number | null {
@@ -431,15 +440,17 @@ function ask(): void {
 
       <!-- The chosen entry's fields, for this connection. -->
       <div v-if="entry" class="connect-fields" data-testid="connect-fields" :data-protocol="entry.protocol">
-        <div v-if="confirming" ref="note" class="message" data-tone="warning" data-testid="connect-confirm-note">
-          <Icon name="question" />
-          <div class="connect-confirm">
-            <p>{{ t('connect.dialog.confirmLead') }}</p>
-            <ConfirmValues :entry="entry" />
+        <div v-if="must" ref="note" class="connect-first" data-decided>
+          <div v-if="confirming" class="message" data-tone="warning" data-testid="connect-confirm-note">
+            <Icon name="question" />
+            <div class="connect-confirm">
+              <p>{{ t('connect.dialog.confirmLead') }}</p>
+              <ConfirmValues :entry="entry" />
+            </div>
           </div>
+          <p v-if="unencrypted" class="message" data-tone="warning" data-testid="connect-vnc-warning"><Icon name="alert" /><span>{{ t('connect.dialog.vncUnencrypted') }}</span></p>
         </div>
-        <p v-if="unencrypted" class="message" data-tone="warning" data-testid="connect-vnc-warning"><Icon name="alert" /><span>{{ t('connect.dialog.vncUnencrypted') }}</span></p>
-        <p v-else-if="entry.protocol === 'vnc' && entry.via" class="session-note"><Icon name="lock" /><span>{{ t('connect.dialog.vncVia', { via: entry.via }) }}</span></p>
+        <p v-if="entry.protocol === 'vnc' && entry.via" class="session-note"><Icon name="lock" /><span>{{ t('connect.dialog.vncVia', { via: entry.via }) }}</span></p>
         <template v-if="entry.protocol === 'web'">
           <p class="connect-url"><span class="muted">{{ t('connect.field.url') }}</span> <code data-testid="connect-url"><PlainText :text="entry.url" /></code></p>
           <p class="field-hint">{{ isLocal ? t('connect.dialog.webLocal') : t('connect.dialog.webCore') }}</p>
@@ -486,8 +497,8 @@ function ask(): void {
         <button v-if="entry?.protocol === 'web' && isLocal" type="button" class="btn" :aria-disabled="busy || !core" data-testid="connect-external" @click="connect(true)">
           <Icon name="appWindow" />{{ t('connect.dialog.external') }}
         </button>
-        <button v-if="entry" ref="okButton" type="submit" class="btn btn-primary" :aria-disabled="busy || !core || (confirming && noteSeen && !ready)" :data-settling="(confirming && noteSeen && !ready) || undefined" :data-step="confirming && !noteSeen ? 'show' : undefined" data-testid="connect-ok">
-          <Icon :name="confirming && !noteSeen ? 'chevronDown' : 'plug'" />{{ okText }}
+        <button v-if="entry" ref="okButton" type="submit" class="btn btn-primary" :aria-disabled="busy || !core || waits" :data-settling="waits || undefined" :data-step="show ? 'show' : undefined" :data-decides-part="must || undefined" data-testid="connect-ok">
+          <Icon :name="show ? 'chevronDown' : 'plug'" />{{ okText }}
         </button>
       </div>
       </template>

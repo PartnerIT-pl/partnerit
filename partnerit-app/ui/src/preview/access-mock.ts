@@ -760,7 +760,14 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     }
     if (q.get('connectgo')) {
       await new Promise((r) => setTimeout(r, 100))
-      el<HTMLElement>('[data-testid=connect-ok]')?.click()
+      // In a small window the button shows a warning that is out of view first, and then waits for a moment.
+      const ok = () => el<HTMLElement>('[data-testid=connect-ok]')
+      for (let i = 0; i < 6 && ok()?.dataset.step === 'show'; i++) {
+        ok()!.click()
+        await new Promise((r) => setTimeout(r, 100))
+      }
+      await until(() => !ok()?.dataset.settling)
+      ok()?.click()
       await new Promise((r) => setTimeout(r, 600))
     }
     const ask = q.get('ask')

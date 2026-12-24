@@ -2357,6 +2357,10 @@ async function scenario(): Promise<void> {
       linkPrompts = [...linkPrompts, question]
       void emit('ssh-link-prompt', question)
     },
+    /** The CLI of every agent in a tab prints this. */
+    agentPrints: (text: string) => {
+      for (const x of workspace.tabs) if (x.agent) x.session.term.write(text)
+    },
     /** The person's attempt to connect ends by itself while it asks. */
     endAttemptNow: () => accessMock.endAttemptNow(),
     /** ssh stopped asking: every open question of the link is withdrawn. */

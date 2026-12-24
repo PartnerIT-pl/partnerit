@@ -10,6 +10,8 @@ import { hostName } from '../registry'
 import { reaches, reloadWorkspaces, rowById, scope, workspacePath, workspacesApi } from '../workspace-scope'
 import { agentInWorkspace, scopedAgents, workspaceErrorText } from '../workspace-text'
 import { showRefusal } from '../scroll-ends'
+import { useShortWindow } from '../short-window'
+import ApproveButton from './ui/ApproveButton.vue'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -29,6 +31,9 @@ const problem = ref<string | null>(null)
 const only = (a: string, b: string) => scopedAgents().filter((x) => reaches(x.workspace!.id, [a]) && !reaches(x.workspace!.id, [b]))
 const lose = computed<AgentView[]>(() => (to.value === was ? [] : only(was, to.value)))
 const gain = computed<AgentView[]>(() => (to.value === was ? [] : only(to.value, was)))
+/** What the move takes away has been in view before the button moves; in a small window all of the form has, as in HostMove.vue. */
+const short = useShortWindow()
+const decides = computed(() => short.value || lose.value.length > 0)
 const names = (list: AgentView[]) => list.map((a) => agentInWorkspace(t, a)).join(', ')
 
 async function save(): Promise<void> {
@@ -75,7 +80,7 @@ async function save(): Promise<void> {
       <p v-if="problem" class="message" data-tone="danger" role="alert" @vue:mounted="showRefusal" data-testid="workspace-move-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       <div class="actions">
         <button type="button" class="btn" data-testid="workspace-move-cancel" @click="emit('cancel')">{{ t('workspaces.form.cancel') }}</button>
-        <button type="submit" class="btn btn-primary" :aria-disabled="busy" data-testid="workspace-move-ok">{{ t('workspaces.move.ok') }}</button>
+        <ApproveButton own :when="decides" type="submit" class="btn btn-primary" :aria-disabled="busy" data-testid="workspace-move-ok">{{ t('workspaces.move.ok') }}</ApproveButton>
       </div>
     </form>
   </ModalDialog>

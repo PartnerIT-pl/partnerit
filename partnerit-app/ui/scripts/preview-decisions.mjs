@@ -1,10 +1,12 @@
 // `preview-shots.mjs --decisions [--only <text>]`: opens every state of the preview that has a button of
-// ui/ApproveButton.vue (`data-decides`), at 800x600 with 200 % text in Polish, and uses it as a person would. It measures by
+// ui/ApproveButton.vue (`data-decides`; `data-decides-part` when only a part of a form, marked `data-decided`, has to be seen), at 800x600 with 200 % text in Polish, and uses it as a person would. It measures by
 // itself what has been on the screen (the lines of text, by what the browser finds at their place), not by asking the
 // module that is checked (src/reached.ts). It fails when
 //   - a dialog opens scrolled down,
 //   - the approving button works before every line of the question has been on the screen, or never works,
 //   - the button that refuses waits,
+//   - a dialog has a warning that is not whole on the screen and a button that sends the form at once (a plain submit button;
+//     the forms of RECORDS are only listed),
 //   - in the ordinary window (1280x800, both languages) the button asks for a step although everything is visible,
 //   - a deciding button of the source is in none of the states.
 import { readdirSync, readFileSync } from 'node:fs'
@@ -26,15 +28,24 @@ const EXTRA = [
   ['decide-address-split', 'view=kb&kbsel=web01&kbaddresses=2'],
 ]
 
+/** Forms that only record something, or that the core refuses with the same words: their button is listed, not refused. */
+const RECORDS = {
+  'host-form-save': 'saves a record',
+  'host-submit': 'saves a record',
+  'access-entry-save': 'saves a record; connecting shows the warning again',
+  'target-link-ok': 'the warning is about a file that is not in the list',
+  'agent-start-submit': 'the core refuses the start itself',
+}
+
 const PAGE = `(() => {
   const BESIDE = 'button, select, textarea, script, style, .actions, .hold-decision, .time-left, .visually-hidden, [hidden]'
   const REGIONS = '.access-entry, .hold, .handover-card, .modal-body, .core-setup'
   const seen = new WeakMap()
-  const regionOf = (b) => b.closest('.prompt-question') ?? b.closest(REGIONS)
-  const buttons = () => {
-    const modal = [...document.querySelectorAll('dialog:modal')].filter((d) => getComputedStyle(d).visibility !== 'hidden').pop()
-    return [...(modal ?? document).querySelectorAll('[data-decides]')].filter((b) => b.getClientRects().length && getComputedStyle(b).visibility !== 'hidden')
-  }
+  const DECIDES = '[data-decides], [data-decides-part]'
+  const regionOf = (b) => b.matches('[data-decides-part]') ? b.closest('dialog')?.querySelector('[data-decided]') : b.closest('.prompt-question') ?? b.closest(REGIONS)
+  const modal = () => [...document.querySelectorAll('dialog:modal')].filter((d) => getComputedStyle(d).visibility !== 'hidden').pop()
+  const shown = (e) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden'
+  const buttons = () => [...(modal() ?? document).querySelectorAll(DECIDES)].filter(shown)
   const texts = (region) => {
     const out = []
     const walk = document.createTreeWalker(region, NodeFilter.SHOW_TEXT)
@@ -64,6 +75,12 @@ const PAGE = `(() => {
   }
   window.__decide = {
     list: () => buttons().map((b) => b.dataset.testid),
+    /** The buttons that send a form at once although a warning in their dialog is not whole on the screen. */
+    plain: () => {
+      const warning = [...(modal()?.querySelectorAll('.message[data-tone=warning]') ?? [])].filter(shown).map((w) => ({ id: w.dataset.testid ?? '', ...look(w) })).find((w) => w.missing)
+      if (!warning) return []
+      return [...modal().querySelectorAll('button[type=submit]:is(.btn-primary, .btn-danger)')].filter((b) => shown(b) && !b.matches(DECIDES) && !b.disabled).map((b) => ({ testid: b.dataset.testid, warning }))
+    },
     state: (i) => {
       const b = buttons()[i]
       if (!b) return { gone: true }
@@ -73,7 +90,7 @@ const PAGE = `(() => {
       const safe = [...(b.closest('.actions, .host-question-answers')?.querySelectorAll('button:not([data-decides])') ?? [])].filter((x) => x.getClientRects().length)
       // A question inside a longer dialog (a step of the wizard) begins at the top of what scrolls.
       const outer = dialog && region ? region.parentElement.closest('dialog, .modal-body') : null
-      return { nested: Boolean(outer?.matches('.modal-body')), asked: outer ? Math.round(region.getBoundingClientRect().top - outer.getBoundingClientRect().top) : 0, testid: b.dataset.testid, step: b.dataset.step ?? '', waits: Boolean(b.dataset.settling), off: b.disabled || b.getAttribute('aria-disabled') === 'true', top: Math.max(0, ...tops), title: dialog ? (() => { const h = dialog.querySelector('h2')?.getBoundingClientRect(); return h ? h.top - dialog.getBoundingClientRect().top : 0 })() : 0, safeWaits: safe.filter((x) => x.disabled || x.getAttribute('aria-disabled') === 'true').map((x) => x.dataset.testid), region: Boolean(region), ...(region ? look(region) : { missing: 0, first: '' }) }
+      return { part: b.matches('[data-decides-part]'), nested: Boolean(outer?.matches('.modal-body')), asked: outer ? Math.round(region.getBoundingClientRect().top - outer.getBoundingClientRect().top) : 0, testid: b.dataset.testid, step: b.dataset.step ?? '', waits: Boolean(b.dataset.settling), off: b.disabled || b.getAttribute('aria-disabled') === 'true', top: Math.max(0, ...tops), title: dialog ? (() => { const h = dialog.querySelector('h2')?.getBoundingClientRect(); return h ? h.top - dialog.getBoundingClientRect().top : 0 })() : 0, safeWaits: safe.filter((x) => x.disabled || x.getAttribute('aria-disabled') === 'true').map((x) => x.dataset.testid), region: Boolean(region), ...(region ? look(region) : { missing: 0, first: '' }) }
     },
     press: (i) => buttons()[i].click(),
     calls: () => window.__preview.calls.length,
@@ -127,6 +144,10 @@ export async function decisions({ ui, views, only, setup, open, evaluate, sleep,
     // The preview has read and pressed the question already, to show what comes after: the state before it is checked.
     if (/-(refused|wrong|done|busy|typed|sending|failed|failed-long|unfinished|not-ready|timeout|gone|gone-ssh|unsigned|su|consent|credentials|declined|unavailable|add-uac|downloading|installing|installing-win|restart-waiting|tab-window|command-window|failed-signature|failed-cancelled)$/.test(name)) continue
     await evaluate(PAGE)
+    for (const p of await evaluate('window.__decide.plain()')) {
+      if (RECORDS[p.testid]) console.log(`# ${name} ${p.testid}: the warning ${p.warning.id} is not whole on the screen (${RECORDS[p.testid]})`)
+      else fail(`${name} ${p.testid}`, `works while the warning ${p.warning.id} is not whole on the screen: "${p.warning.first}"`)
+    }
     const list = await evaluate('window.__decide.list()')
     if (!list.length) continue
     small.push([name, query])
@@ -134,8 +155,9 @@ export async function decisions({ ui, views, only, setup, open, evaluate, sleep,
       found.add(id)
       const at = `${name} ${id}`
       let s = await settle(i)
-      if (i === 0 && !s.nested && (s.top > 1 || s.title < 0)) fail(at, `opens scrolled down by ${s.top} px (title at ${s.title})`)
-      if (i === 0 && s.nested && s.asked < 0) fail(at, `the question opens cut at its top by ${-s.asked} px`)
+      // A form the person fills in opens at the field that has the keyboard.
+      if (i === 0 && !s.nested && !s.part && (s.top > 1 || s.title < 0)) fail(at, `opens scrolled down by ${s.top} px (title at ${s.title})`)
+      if (i === 0 && s.nested && !s.part && s.asked < 0) fail(at, `the question opens cut at its top by ${-s.asked} px`)
       if (s.safeWaits.length && !/busy|restarting/.test(name)) fail(at, `the refusal waits: ${s.safeWaits}`)
       if (!s.region) {
         fail(at, 'the button is in no card or dialog the rule knows')
