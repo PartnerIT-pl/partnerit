@@ -51,6 +51,24 @@ pub fn windows_program_name(word: &str) -> String {
     trimmed.to_string()
 }
 
+/// Whether the `-` that `args` of `powershell` end with is all that it gets for its command: then it runs its standard input.
+fn only_input(args: &[PsWord]) -> bool {
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        let lower = a.w.to_ascii_lowercase();
+        if a.q != Quote::None || lower.len() < 2 || !lower.starts_with(|c| c == '/' || is_dash(c)) {
+            break;
+        }
+        i += match shell_option(lower.trim_start_matches(|c| c == '/' || is_dash(c))) {
+            ShellOption::Command | ShellOption::File => return i + 2 == args.len(),
+            ShellOption::Encoded => return false,
+            ShellOption::Value => 2,
+            ShellOption::Switch => 1,
+        };
+    }
+    i + 1 == args.len()
+}
+
 /// What [`Ctx::windows_wrapper`] did with a command.
 pub(super) enum Wrapped {
     /// It read the whole command.
@@ -403,10 +421,12 @@ impl Ctx<'_> {
             return;
         }
         if matches!(name.as_str(), "powershell" | "pwsh") && args.last().is_some_and(|w| w.w == "-") {
-            // `'…' | powershell -Command -`
+            // `'…' | powershell -Command -`; with a text of its own (`-Command 'a' -`) it runs that one, which is read below.
             if let Some(text) = prev.and_then(|stage| literal_stage(stage, vars)) {
                 self.scan_windows_text(&text, &BTreeMap::new(), depth + 1);
-                return;
+                if only_input(args) {
+                    return;
+                }
             }
         }
         let mut all = vec![posix_word(&cmd)];

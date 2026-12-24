@@ -13,6 +13,8 @@
 //! - `aws s3 presign`: the signed address is meant to be handed on, and it expires;
 //! - `kubectl exec … -- env`, files read inside a container, and other clients (Terraform, an SDK, `curl` to the API).
 
+use std::borrow::Cow;
+
 use super::{basename, carried, full_options, quoted, tool_and_args, CloudTool, Parsed, AWS_VALUES, HELM_VALUES, KUBECTL_SHORTS, KUBECTL_VALUES};
 use crate::output::SecretKind;
 
@@ -88,9 +90,14 @@ pub(crate) fn reveals(words: &[&str]) -> Option<Reveal> {
             _ => None,
         };
     };
-    let args = full_options(tool, args);
-    let args: Vec<&str> = args.iter().map(|a| &**a).collect();
-    let args = args.as_slice();
+    let full = full_options(tool, args, false);
+    let every = full_options(tool, args, true);
+    let printed = |args: &[Cow<'_, str>]| reveals_with(tool, &args.iter().map(|a| &**a).collect::<Vec<_>>());
+    printed(&full).or_else(|| if every == full { None } else { printed(&every) })
+}
+
+/// [`reveals`] for a tool with its arguments.
+fn reveals_with(tool: CloudTool, args: &[&str]) -> Option<Reveal> {
     match tool {
         CloudTool::Kubectl => kubectl(args),
         CloudTool::Helm => helm(args).map(Reveal::Prints),
@@ -602,7 +609,8 @@ fn printed_reach(e: &str, format: &str, named: bool) -> Reach {
     if template && template_names_only(e) {
         return Reach::Names;
     }
-    let code: String = if format.starts_with("jsonpath") { jsonpath_actions(e) } else { e.to_string() };
+    // An expression that is not understood to its end prints a value.
+    let Some(code) = (if format.starts_with("jsonpath") { jsonpath_actions(e) } else { Some(e.to_string()) }) else { return Reach::Value };
     if identifiers(&code).any(is_data) || code.contains("..") || code.contains(".*") || code.contains("last-applied") {
         return Reach::Value;
     }
@@ -611,7 +619,7 @@ fn printed_reach(e: &str, format: &str, named: bool) -> Reach {
         return if template && named { Reach::Value } else { Reach::Whole };
     }
     // Only what is known to leave no value is harmless.
-    let harmless = || if template { template_facts_only(e) } else { paths(&code).iter().all(|p| is_fact(p)) };
+    let harmless = || if template { template_facts_only(e) } else { paths(&code).is_some_and(|paths| paths.iter().all(|p| is_fact(p))) };
     if !named || (!too_complex(e) && harmless()) { Reach::Other } else { Reach::Value }
 }
 
@@ -628,12 +636,21 @@ fn is_fact(path: &str) -> bool {
 }
 
 /// The paths of a jsonpath without its strings, or of `NAME:PATH,…` (`custom-columns`), without their filters: `[?(…)]` chooses.
-fn paths(code: &str) -> Vec<String> {
+/// `None` when a filter has no end or there is no path.
+fn paths(code: &str) -> Option<Vec<String>> {
     let mut out = vec![String::new()];
     let mut filter = 0;
     let mut chars = code.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
+            // `[?(@.type!='[')]`
+            '\'' | '"' if filter > 0 => loop {
+                match chars.next()? {
+                    '\\' => drop(chars.next()),
+                    end if end == c => break,
+                    _ => {}
+                }
+            },
             '[' if filter > 0 || chars.peek() == Some(&'?') => filter += 1,
             ']' if filter > 0 => filter -= 1,
             _ if filter > 0 => {}
@@ -645,30 +662,40 @@ fn paths(code: &str) -> Vec<String> {
     let words: Vec<String> = out.into_iter().map(path).filter(|p| !p.is_empty()).collect();
     // (`{range .items[*]}` goes through the objects and prints none.)
     let printed = |i: &usize| !matches!(words[*i].as_str(), "range" | "end") && !(*i > 0 && words[i - 1] == "range" && words[*i].starts_with(".items"));
-    (0..words.len()).filter(printed).map(|i| words[i].clone()).collect()
+    let printed: Vec<String> = (0..words.len()).filter(printed).map(|i| words[i].clone()).collect();
+    (filter == 0 && !printed.is_empty()).then_some(printed)
 }
 
 /// The actions of a jsonpath (`{…}`) without their strings. Text outside the braces and strings in them (`{"\n"}`, `{' '}`) are
-/// printed as they stand; a string in brackets is a key (`['data']`). An expression without braces is taken whole.
-fn jsonpath_actions(e: &str) -> String {
+/// printed as they stand; a string in brackets is a key (`['data']`). An expression without braces is taken whole. `None` when it is
+/// not certain where a string ends: one without its end, or a quote in the name of a field, where it is an ordinary character.
+fn jsonpath_actions(e: &str) -> Option<String> {
     if !e.contains('{') {
-        return outside_quotes(e);
+        return Some(outside_quotes(e));
     }
     let mut out = String::new();
     let (mut inside, mut brackets) = (false, 0_i32);
+    // Whether a new element of the action may begin here.
+    let mut begins = false;
     let mut chars = e.chars();
     while let Some(c) = chars.next() {
         match c {
             '{' if !inside => {
-                (inside, brackets) = (true, 0);
+                (inside, brackets, begins) = (true, 0, true);
                 out.push(c);
             }
             _ if !inside => {}
             '"' | '\'' => {
+                if brackets == 0 && !begins {
+                    return None;
+                }
                 let mut string = String::new();
-                while let Some(s) = chars.next().filter(|s| *s != c) {
-                    string.push(s);
-                    if s == '\\' {
+                loop {
+                    match chars.next()? {
+                        end if end == c => break,
+                        s => string.push(s),
+                    }
+                    if string.ends_with('\\') {
                         string.extend(chars.next());
                     }
                 }
@@ -681,7 +708,61 @@ fn jsonpath_actions(e: &str) -> String {
             c => {
                 brackets += i32::from(c == '[') - i32::from(c == ']');
                 inside = c != '}';
+                begins = c.is_whitespace() || matches!(c, ']' | ',' | '@' | '$');
                 out.push(c);
+            }
+        }
+    }
+    (!inside).then_some(out)
+}
+
+/// The actions of a Go template (`{{…}}`) without the comments. `}}` in a string is a part of the string. `None` when an action or
+/// a string in it has no end.
+fn template_actions(e: &str) -> Option<Vec<&str>> {
+    let mut out = Vec::new();
+    let mut rest = e;
+    while let Some((_, action)) = rest.split_once("{{") {
+        if action.trim_start_matches('-').trim_start().starts_with("/*") {
+            rest = action.split_once("*/")?.1.split_once("}}")?.1;
+            continue;
+        }
+        let mut at = 0;
+        while !action[at..].starts_with("}}") {
+            at = behind_go_string(action, at)?.unwrap_or(at + action[at..].chars().next()?.len_utf8());
+        }
+        out.push(&action[..at]);
+        rest = &action[at + 2..];
+    }
+    Some(out)
+}
+
+/// The index behind the string of Go that starts at `e[at..]` (`"…"`, `` `…` ``, `'…'`), or `Some(None)` when none does; `None` when it
+/// has no end.
+fn behind_go_string(e: &str, at: usize) -> Option<Option<usize>> {
+    let mut chars = e[at..].char_indices();
+    let Some((_, quote)) = chars.next().filter(|(_, c)| matches!(c, '"' | '`' | '\'')) else { return Some(None) };
+    loop {
+        match chars.next()? {
+            (_, '\\') if quote != '`' => drop(chars.next()),
+            (i, c) if c == quote => return Some(Some(at + i + 1)),
+            _ => {}
+        }
+    }
+}
+
+/// An action of a Go template with a blank for each string. (Its strings have ends: [`template_actions`].)
+fn without_go_strings(action: &str) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    while let Some(c) = action[at..].chars().next() {
+        match behind_go_string(action, at).flatten() {
+            Some(end) => {
+                out.push(' ');
+                at = end;
+            }
+            None => {
+                out.push(c);
+                at += c.len_utf8();
             }
         }
     }
@@ -689,9 +770,10 @@ fn jsonpath_actions(e: &str) -> String {
 }
 
 /// An action of a Go template in which a single annotation is written as a path: `index .metadata.annotations "KEY"`. The one that
-/// holds the whole manifest stays as it is, and so does an action with an escape, which could spell it in another way.
+/// holds the whole manifest stays as it is, and so does an action with an escape, which could spell it in another way, or with a string
+/// of another kind.
 fn annotations_by_key(action: &str) -> String {
-    if action.contains('\\') {
+    if action.contains(['\\', '`', '\'']) {
         return action.to_string();
     }
     let mut out = String::new();
@@ -716,42 +798,48 @@ fn annotations_by_key(action: &str) -> String {
 
 /// Whether every action of a Go template prints only facts about the object. `{{.}}` and a variable that is not known print all.
 fn template_facts_only(e: &str) -> bool {
+    let Some(actions) = template_actions(e) else { return false };
     // What `.` is in the blocks that are open, and the variables whose value is a fact.
     let mut dots = vec![false];
     let mut known: Vec<String> = Vec::new();
-    for part in e.split("{{").skip(1) {
-        let Some((action, _)) = part.split_once("}}") else { return false };
-        let code = outside_quotes(&annotations_by_key(action));
+    for action in actions {
+        let code = without_go_strings(&annotations_by_key(action)).replace(":=", " := ");
         let words: Vec<&str> = code.trim_matches(|c: char| c == '-' || c.is_whitespace()).split(|c: char| c.is_whitespace() || matches!(c, ',' | '|')).filter(|w| !w.is_empty()).collect();
         let first = words.first().copied().unwrap_or_default();
-        if first.starts_with("/*") {
-            continue;
-        }
         if first == "end" {
             dots.pop();
             continue;
         }
         let block = matches!(first, "range" | "with" | "if");
         let here = dots.last().copied().unwrap_or(false);
+        // `$a := VALUE`, `range $i, $x := LIST`: what stands before the mark is given a value there, and only the value is read.
+        let (names, read) = match words.iter().position(|w| *w == ":=") {
+            Some(at) => (words[..at].iter().filter(|w| w.starts_with('$')).copied().collect(), &words[at + 1..]),
+            None => (Vec::new(), &words[..]),
+        };
         let mut fact = true;
-        for word in words.iter().skip_while(|w| **w == "else").map(|w| w.trim_matches(['(', ')'])) {
+        for word in read.iter().skip_while(|w| **w == "else").map(|w| w.trim_matches(['(', ')'])) {
             let path = word.split_once('.').map_or("", |(_, path)| path);
             fact &= match word.chars().next() {
                 None => true,
                 Some('.') if word == "." => here,
                 // `.name` in `{{with .metadata}}`; a `Secret` has no such field of its own.
                 Some('.') => is_fact(path) || here || ((block || first == "len") && path == "items") || matches!(path, "name" | "namespace" | "labels" | "creationTimestamp" | "uid"),
-                Some('$') if path.is_empty() => word == "$i" || known.iter().any(|k| k == word) || code.contains(":="),
+                Some('$') if path.is_empty() => known.iter().any(|k| k == word),
                 Some('$') => is_fact(path) || known.iter().any(|k| word.starts_with(&format!("{k}."))),
                 Some(_) => true,
             };
         }
-        let source = !words.iter().any(|w| w.trim_matches('(') == ".items");
         if !fact {
             return false;
         }
-        if code.contains(":=") && source {
-            known.extend(words.iter().take_while(|w| **w != ":=").filter(|w| w.starts_with('$')).map(|w| w.to_string()));
+        let source = !read.iter().any(|w| w.trim_matches('(') == ".items");
+        known.retain(|k| !names.contains(&k.as_str()));
+        if source {
+            known.extend(names.iter().map(|w| w.to_string()));
+        } else if let ("range", [index, _]) = (first, &names[..]) {
+            // The number of the element; the other one is the element.
+            known.push(index.to_string());
         }
         if block {
             dots.push(if first == "if" { here } else { source });
@@ -768,10 +856,11 @@ fn template_facts_only(e: &str) -> bool {
 
 /// Whether every action of a Go template is one of these paths, or a word without one.
 fn actions_name_only(e: &str, facts: &[&str]) -> bool {
-    e.split("{{").skip(1).all(|part| {
-        let action = outside_quotes(part.split("}}").next().unwrap_or(""));
-        action.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '|' | ',')).filter(|w| w.contains(['.', '$'])).all(|word| {
-            word.strip_prefix('.').is_some_and(|path| facts.iter().any(|fact| path == *fact || path.strip_prefix(fact).is_some_and(|rest| rest.starts_with('.'))))
+    template_actions(e).is_some_and(|actions| {
+        actions.into_iter().all(|action| {
+            without_go_strings(action).split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '|' | ',')).filter(|w| w.contains(['.', '$'])).all(|word| {
+                word.strip_prefix('.').is_some_and(|path| facts.iter().any(|fact| path == *fact || path.strip_prefix(fact).is_some_and(|rest| rest.starts_with('.'))))
+            })
         })
     })
 }
@@ -924,11 +1013,11 @@ fn template_names_only(e: &str) -> bool {
     let key = key.trim();
     let Some((source, body)) = rest.split_once("}}") else { return false };
     let action = |a: &str| {
-        let a = a.split("}}").next().unwrap_or("");
-        let words = outside_quotes(a);
+        let words = without_go_strings(a);
         words.trim_matches(|c: char| c == '-' || c.is_whitespace()).split_whitespace().all(|w| w == key || matches!(w, "end" | "print" | "println" | "printf"))
     };
-    identifiers(source).any(is_data) && !identifiers(before).any(is_data) && key.starts_with('$') && body.split("{{").skip(1).all(action)
+    let harmless = before.rsplit_once("{{").is_some_and(|(before, _)| !identifiers(before).any(is_data) && template_facts_only(before));
+    identifiers(source).any(is_data) && harmless && key.starts_with('$') && template_actions(body).is_some_and(|actions| actions.into_iter().all(action))
 }
 
 /// Names under which a chart keeps a credential.

@@ -35,13 +35,15 @@ mod reveal;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use partnerit_patterns::posix::destructive_rule;
 use serde_json::Value;
 
-use crate::detect::{read_risks, Dialect, DECLARATIONS};
+use crate::detect::{read_risks, Dialect, Input, DECLARATIONS, SHELLS};
 use crate::guard::{assess_powershell_exec, Assessment, Refusal};
 use crate::posix::{classify_segments, PosixRisk};
+use crate::reading::scan;
 use crate::shell::{split_assignment, Segment, Word};
 
 pub use contexts::{kube_commands, Choice, KubeCommand};
@@ -242,7 +244,7 @@ const MAX_OBJECT_CHARS: usize = 200;
 
 /// What earlier commands of the same line chose (`kubectl config use-context prod && kubectl delete …`), by the file that
 /// `--kubeconfig` names (empty: the person's own): the choice in one file says nothing about a command that reads another.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Chosen(BTreeMap<String, Choices>);
 
 #[derive(Default, Clone)]
@@ -266,9 +268,9 @@ fn risks_at(line: &str, dialect: Dialect, depth: usize) -> (Vec<CloudRisk>, bool
     let found: RefCell<Vec<CloudRisk>> = RefCell::new(Vec::new());
     let chosen = RefCell::new(Chosen::default());
     let too_deep = Cell::new(false);
-    let input = RefCell::default();
+    let input: RefCell<Input> = RefCell::default();
     read_risks(line, dialect, &input, &|words| {
-        let input = input.borrow().clone();
+        let Input { text: input, again, .. } = input.borrow().clone();
         // A command that runs its arguments on another machine: the rules apply there too. `ssh` from inside an SSH
         // session is read here; the agent's own shell may not run `ssh` at all.
         if let Some(inner) = carried_or_shell(words) {
@@ -287,7 +289,9 @@ fn risks_at(line: &str, dialect: Dialect, depth: usize) -> (Vec<CloudRisk>, bool
             found.borrow_mut().extend(risks);
             return Some(label);
         }
-        let risk = command(words, line, input.as_deref(), &mut chosen.borrow_mut(), depth)?;
+        // `echo prod | xargs kubectl config use-context`: the reading without `prod` does not take the choice back.
+        let mut kept = again.then(|| chosen.borrow().clone());
+        let risk = command(words, line, input.as_deref(), kept.as_mut().unwrap_or(&mut chosen.borrow_mut()), depth)?;
         let label = risk.label();
         found.borrow_mut().push(risk);
         Some(label)
@@ -333,9 +337,15 @@ fn basename(w: &str) -> &str {
 
 /// The index behind the options that start at `from`: `shorts` are the letters of those with a value, `longs` their names.
 fn behind_options(words: &[&str], from: usize, shorts: &str, longs: &[&str]) -> usize {
+    each_option(words, from, shorts, longs, |_| ())
+}
+
+/// [`behind_options`], with every option handed to `see`, and none of their values.
+fn each_option(words: &[&str], from: usize, shorts: &str, longs: &[&str], mut see: impl FnMut(&str)) -> usize {
     let mut i = from;
     while let Some(w) = words.get(i).filter(|w| w.starts_with('-') && w.len() > 1) {
         i += 1;
+        see(w);
         let takes_next = match w.strip_prefix("--") {
             Some("") => break,
             Some(long) => longs.contains(&long),
@@ -386,11 +396,13 @@ fn carried_words<'a, 'w>(words: &'a [&'w str]) -> Option<(&'a [&'w str], bool)> 
     if words.get(at) != Some(&"exec") {
         return None;
     }
-    let container = behind_options(words, at + 1, "euw", &["env", "env-file", "user", "workdir", "detach-keys", "index"]);
-    words.get(container)?;
     // `podman exec --latest COMMAND` names no container.
-    let latest = |w: &&str| *w == "--latest" || (w.starts_with('-') && !w.starts_with("--") && w.split(['e', 'u', 'w']).next().unwrap_or("").contains('l'));
-    let unnamed = program == "podman" && words[at + 1..container].iter().any(latest);
+    let mut latest = false;
+    let container = each_option(words, at + 1, "euw", &["env", "env-file", "user", "workdir", "detach-keys", "index"], |w| {
+        latest |= w == "--latest" || (!w.starts_with("--") && w.split(['e', 'u', 'w']).next().unwrap_or("").contains('l'));
+    });
+    words.get(container)?;
+    let unnamed = program == "podman" && latest;
     Some((&words[container + usize::from(!unnamed)..], false))
 }
 
@@ -418,9 +430,9 @@ fn held_inside(line: &str, input: Option<&str>, depth: usize) -> Option<String> 
         return Some("a command nested too deep to read".into());
     }
     let label = RefCell::new(None);
-    let own_input = RefCell::default();
+    let own_input: RefCell<Input> = RefCell::default();
     let read = read_risks(line, Dialect::Posix, &own_input, &|words| {
-        let own_input = own_input.borrow().clone();
+        let own_input = own_input.borrow().text.clone();
         if let Some(inner) = carried_or_shell(words) {
             let risk = held_inside(&inner, own_input.as_deref().or(input), depth + 1)?;
             label.borrow_mut().get_or_insert(risk.clone());
@@ -558,9 +570,9 @@ fn command(words: &[&str], line: &str, input: Option<&str>, chosen: &mut Chosen,
         }
         _ => {}
     }
-    let (tool, args) = tool_and_args(words)?;
-    let args = full_options(tool, args);
-    let mut args: Vec<&str> = args.iter().map(|a| &**a).collect();
+    let (tool, given) = tool_and_args(words)?;
+    let full = full_options(tool, given, false);
+    let mut args: Vec<&str> = full.iter().map(|a| &**a).collect();
     let read = |args: &[&str], chosen: &mut Chosen| match tool {
         CloudTool::Kubectl => kubectl(args, line, input, chosen, depth),
         CloudTool::Helm => helm(args, line, chosen),
@@ -572,6 +584,12 @@ fn command(words: &[&str], line: &str, input: Option<&str>, chosen: &mut Chosen,
     };
     if let Some(risk) = read(&args, chosen) {
         return Some(risk);
+    }
+    let every = full_options(tool, given, true);
+    if every != full {
+        if let Some(risk) = read(&every.iter().map(|a| &**a).collect::<Vec<_>>(), chosen) {
+            return Some(risk);
+        }
     }
     // What stands in front of the command may be nothing (`kubectl $OPTS delete …` with a variable that is not known), or an option
     // with a value that no table here has: the command is judged without it too.
@@ -625,12 +643,12 @@ const GCLOUD_OPTIONS: [&str; 24] = [
     "recursive", "read-paths-from-stdin", "delete-unmatched-destination-objects", "ssh-flag", "ssh-key-file", "tunnel-through-iap-port", "flags-file", "access-token-file", "secret", "out-file",
 ];
 
-/// Options that are complete and also the beginning of a listed one: they are never written out (`--tunnel-through-iap` would become
-/// `--tunnel-through-iap-port` and take the next word).
+/// Options that are complete and also the beginning of a listed one (`--tunnel-through-iap` would become `--tunnel-through-iap-port`
+/// and take the next word). Which of the two one is depends on the operation, so a command with one of them is read both ways.
 const COMPLETE_OPTIONS: [&str; 5] = ["tunnel-through-iap", "config", "include", "document", "no-enable"];
 
-/// The arguments with the shortened names of options written out.
-fn full_options<'w>(tool: CloudTool, args: &[&'w str]) -> Vec<Cow<'w, str>> {
+/// The arguments with the shortened names of options written out; [`COMPLETE_OPTIONS`] only with `every`.
+fn full_options<'w>(tool: CloudTool, args: &[&'w str], every: bool) -> Vec<Cow<'w, str>> {
     let known: Vec<&str> = match tool {
         CloudTool::Aws => AWS_OPTIONS.iter().chain(&AWS_UNPROTECT).copied().collect(),
         CloudTool::Az => AZ_OPTIONS.to_vec(),
@@ -640,7 +658,7 @@ fn full_options<'w>(tool: CloudTool, args: &[&'w str]) -> Vec<Cow<'w, str>> {
     let own = args.iter().position(|a| *a == "--").unwrap_or(args.len());
     let full = |w: &'w str| {
         let (name, value) = w.strip_prefix("--")?.split_once('=').map_or((&w[2..], None), |(name, value)| (name, Some(value)));
-        if name.len() < 3 || known.contains(&name) || COMPLETE_OPTIONS.contains(&name) {
+        if name.len() < 3 || known.contains(&name) || (!every && COMPLETE_OPTIONS.contains(&name)) {
             return None;
         }
         let full = known.iter().find(|full| full.starts_with(name))?;
@@ -754,12 +772,14 @@ fn begins(given: &str, full: &str) -> bool {
 /// When the line sets it to different values, which one a command gets is not known here, so all of them are named: `dev | prod`.
 ///
 /// In front of a command (`AWS_PROFILE=dev aws …`) it is that command's own: one of a command that does not run `tool` says nothing
-/// here, and neither does a comment. Without a command behind it (`A=1 B=2; …`), or behind `export`, it holds for the line.
+/// here, and neither does a comment. Without a command behind it (`A=1 B=2; …`), or behind `export`, it holds for the line. When it is
+/// not certain that a value is of no account (the command runs others, the text may be a string), it is named.
 fn env_value(line: &str, name: &str, tool: Option<CloudTool>) -> Option<String> {
     // A line goes on behind a `\`. (Of the same length, so that places in both texts agree.)
     let joined = line.replace("\\\n", "  ");
     let (written, line) = (line, joined.as_str());
     let mut values: Vec<&str> = Vec::new();
+    let mut commented: Option<Vec<Range<usize>>> = None;
     let mut from = 0;
     while let Some(at) = line[from..].find(name).map(|p| p + from) {
         from = at + name.len();
@@ -775,25 +795,77 @@ fn env_value(line: &str, name: &str, tool: Option<CloudTool>) -> Option<String> 
         let stop = value.find(end).unwrap_or(value.len());
         let own = value[stop..].trim_start_matches(['\'', '"']).split([';', '\n', '&', '|']).next().unwrap_or_default();
         let runs_tool = |tool| own.contains(['$', '\'', '"']) || own.split_whitespace().any(|w| tool_of(basename(w)) == Some(tool));
-        // The first word that is no further assignment is the command.
-        let command = own.split_whitespace().find(|w| split_assignment(w).is_none()).filter(|w| !w.starts_with(['#', ')', '}']));
+        let command = command_word(own).filter(|w| !w.starts_with(['#', ')', '}']));
+        let carries = || command.is_some_and(|w| SHELLS.contains(&basename(w)) || RUNNERS.contains(&basename(w)));
         let before = line[..at].rsplit([';', '\n', '&', '|']).next().unwrap_or_default();
         let declared = || before.split_whitespace().any(|w| DECLARATIONS.contains(&w.trim_start_matches(['\'', '"', '('])));
-        if tool.is_some_and(|tool| command.is_some() && !runs_tool(tool) && !declared()) || in_comment(&written[..at]) {
+        let value = &value[..stop];
+        if value.is_empty() || values.contains(&value) || tool.is_some_and(|tool| command.is_some() && !runs_tool(tool) && !carries() && !declared()) {
             continue;
         }
-        let value = &value[..stop];
-        if !value.is_empty() && !values.contains(&value) {
+        let marked = written[..at].rsplit('\n').next().is_some_and(|line| line.contains('#'));
+        if !marked || !commented.get_or_insert_with(|| comments(written)).iter().any(|c| c.contains(&at)) {
             values.push(value);
         }
     }
     (!values.is_empty()).then(|| values.join(" | "))
 }
 
-/// Whether what follows `before` stands in a comment of its line.
-fn in_comment(before: &str) -> bool {
-    let line = before.rsplit('\n').next().unwrap_or(before);
-    line.char_indices().filter(|&(i, c)| c == '#' && line[..i].chars().next_back().is_none_or(char::is_whitespace)).take(64).any(|(i, _)| ['\'', '"'].iter().all(|q| line[..i].matches(*q).count() % 2 == 0))
+/// Programs that run other commands, besides the shells.
+const RUNNERS: [&str; 20] = [
+    "env", "sudo", "doas", "su", "runuser", "command", "exec", "nohup", "setsid", "time", "nice", "timeout", "xargs", "parallel", "watch", "find", "make", "eval", "source", ".",
+];
+
+/// The first word of a command that is neither an assignment nor a part of a redirection.
+fn command_word(text: &str) -> Option<&str> {
+    let mut words = text.split_whitespace();
+    while let Some(w) = words.next() {
+        let operator = w.trim_start_matches(|c: char| c.is_ascii_digit());
+        if operator.starts_with(['<', '>']) {
+            // `> FILE`
+            if operator.ends_with(['<', '>']) {
+                words.next();
+            }
+        } else if split_assignment(w).is_none() {
+            return Some(w);
+        }
+    }
+    None
+}
+
+/// Where the comments of a line certainly are, in bytes. Which shell reads it is not known here, so what stands in a string for one in
+/// which a backslash does not protect a quote (PowerShell) is none, and neither is anything in a line with a string without its end.
+fn comments(line: &str) -> Vec<Range<usize>> {
+    if !line.contains('#') {
+        return Vec::new();
+    }
+    let read = scan(line);
+    if read.open.is_some() || read.unclosed {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut found = read.comments.into_iter().peekable();
+    let mut quote = None;
+    let mut inside: Option<(usize, usize)> = None;
+    for (n, (at, c)) in line.char_indices().enumerate() {
+        if let Some((_, start)) = inside.filter(|(end, _)| *end <= n) {
+            out.push(start..at);
+            inside = None;
+        }
+        if inside.is_none() {
+            while found.next_if(|c| c.end <= n).is_some() {}
+            inside = found.peek().filter(|c| c.start == n && quote.is_none()).map(|c| (c.end, at));
+        }
+        if inside.is_none() && matches!(c, '\'' | '"') {
+            quote = match quote {
+                None => Some(c),
+                Some(open) if open == c => None,
+                open => open,
+            };
+        }
+    }
+    out.extend(inside.map(|(_, start)| start..line.len()));
+    out
 }
 
 // ---- kubectl ------------------------------------------------------------------------------------

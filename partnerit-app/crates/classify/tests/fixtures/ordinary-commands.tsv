@@ -650,6 +650,7 @@ sh	pass	cat pods.txt | xargs kubectl get pod -n shop
 sh	pass	echo web api | xargs -n1 kubectl rollout status -n shop deploy
 sh	pass	echo a.log b.log | xargs rm
 sh	pass	echo old.tar.gz | xargs -I{} rm {}
+sh	pass	find logs -name '*.log' | wc -l; echo logs/old.log | xargs rm
 sh	pass	find . -name '*.log' -print0 | xargs -0 gzip
 sh	pass	find . -name '*.tmp' -exec sh -c 'mv "$1" /tmp/' _ {} \\;
 sh	pass	find . -name '*.md' | while read -r f; do wc -l "$f"; done

@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 
 use crate::indirect::PLACEHOLDER;
-use super::{basename, simple_variable, substituted, Ctx, Options, Unseen, MAX_DEPTH, SHELLS};
+use super::{basename, fields, simple_variable, substituted, Ctx, Options, Unseen, MAX_DEPTH, SHELLS};
 use crate::posix::git_subcommand;
 use crate::reading::{behind_construct, scan};
 use crate::shell::{segments, Sep, Word};
@@ -420,6 +420,20 @@ impl Ctx<'_> {
         text
     }
 
+    /// What `echo` or `printf` with these words writes, and nothing besides, unlike [`Ctx::written`].
+    fn exactly_written(&mut self, words: &[Word]) -> Option<String> {
+        let (first, rest) = words.split_first()?;
+        if basename(&first.w) != "printf" {
+            return self.written(words);
+        }
+        let rest: Vec<&str> = rest.iter().map(|w| w.w.as_str()).skip_while(|w| *w == "--").collect();
+        let text = formatted(&rest, &mut self.work);
+        if self.work == 0 {
+            self.unseen.push(Unseen::TooDeep);
+        }
+        Some(text.replace("\\n", "\n"))
+    }
+
     /// Reads a command whose command word the line does not tell.
     pub(super) fn unknown_command(&mut self, words: &[Word], scope: &BTreeMap<String, String>, prev: Option<Sep>, depth: usize) {
         if !self.risks {
@@ -434,12 +448,13 @@ impl Ctx<'_> {
         // program may be the one.
         if let Some(body) = first.w.strip_prefix("$(").and_then(|w| w.strip_suffix(')')) {
             let read = segments(&scan(body).tokens);
-            let written = if read.len() == 1 { self.written(&read[0].words) } else { None };
-            let several = |written: &String| written.split_whitespace().count() > 1;
-            if let Some(text) = written.filter(several) {
-                let all = text.split_whitespace().map(Word::plain).chain(rest.iter().cloned()).collect();
-                self.command(all, scope, prev, depth + 1);
-                return;
+            let written = if read.len() == 1 { self.exactly_written(&read[0].words) } else { None };
+            if let Some(text) = written {
+                let all: Vec<Word> = text.split_whitespace().map(Word::plain).chain(rest.iter().cloned()).collect();
+                if all.len() > rest.len() {
+                    self.command(all, scope, prev, depth + 1);
+                }
+                // The program that its last word names is read below as well.
             }
             if read.len() > 1 && named(&first.w).is_none() {
                 let mut programs: Vec<&str> = read.iter().flat_map(|seg| &seg.words).map(|w| basename(&w.w)).filter(|w| NAMED.contains(w)).collect();
@@ -505,7 +520,7 @@ impl Ctx<'_> {
         let mut out = vec![name.to_string()];
         for (w, part) in words[1..].iter().zip(parts) {
             if let Some(text) = part {
-                if w.q { out.push(text) } else { out.extend(text.split_whitespace().map(str::to_string)) }
+                if w.q { out.push(text) } else { out.extend(fields(&text)) }
                 continue;
             }
             match value(w) {

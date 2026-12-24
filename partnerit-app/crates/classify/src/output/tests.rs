@@ -755,3 +755,84 @@ fn long_lines_take_bounded_work() {
     }
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
 }
+
+/// What an expression prints is a fact only when that is certain: variables, strings and brackets are read as the client reads them.
+#[test]
+fn expressions_that_print_more_than_they_seem_to() {
+    posix(
+        "bare",
+        &[
+            // The element of a list, and the object under another name.
+            "kubectl get secret -o go-template='{{range $i := .items}}{{$i}}{{end}}'",
+            "kubectl get secret db -o go-template='{{$a := $}}{{$a}}'",
+            "kubectl get secret db -o go-template='{{$a:=.}}{{$a}}'",
+            "kubectl get secret db -o go-template='{{$a := .kind}}{{$a = $}}{{$a}}'",
+            "kubectl get secret -o go-template='{{$x := .kind}}{{range $i, $x := .items}}{{$x}}{{end}}'",
+            "kubectl get secret -o go-template='{{range $x, $i := .items}}{{$i}}{{end}}'",
+            "kubectl get secret db -o go-template='{{$a := $b}}{{$a}}'",
+            // The end of an action in a string, and strings of the other kinds.
+            "kubectl get secret db -o go-template='{{printf \"}}%v\" .}}'",
+            "kubectl get secret db -o go-template='{{printf `}}%v` .}}'",
+            "kubectl get secret db -o go-template='{{print `\"` . `\"`}}'",
+            "kubectl get secret db -o go-template='{{.kind}}{{printf \"%v .}}'",
+            "kubectl get secret db -o go-template='{{range $k, $v := .data}}{{printf \"}}%v\" $v}}{{end}}'",
+            "helm get all app --template '{{printf \"}}%v\" .Release.Config}}'",
+            // The names of the keys, with the object before them.
+            "kubectl get secret db -o go-template='{{.}}{{range $k, $v := .data}}{{$k}}{{end}}'",
+            // Brackets in strings, and a quote in the name of a field.
+            "kubectl get secret -o jsonpath=\"{range .items[?(@.type!='[')]}{@}{end}\"",
+            "kubectl get secret -o jsonpath='{range .items[?(@.type!=\"[\")]}{@}{end}'",
+            "kubectl get secret -o jsonpath='{range .items[?(@.type==\"a\"}{@}{end}'",
+            "kubectl get secret db -o jsonpath=\"{.metadata.labels.x'}{.data.password}\"",
+            "kubectl get secret db -o jsonpath='{.metadata.labels.x\"}{.data.password}'",
+            "kubectl get secret db -o jsonpath=\"{.metadata.name}{'}{.data.password}\"",
+        ],
+    );
+    posix(
+        "-",
+        &[
+            "kubectl get secret -o go-template='{{range $i, $s := .items}}{{$i}} {{$s.metadata.name}}{{end}}'",
+            "kubectl get secret -o go-template='{{range $n, $s := .items}}{{$n}} {{$s.type}}{{end}}'",
+            "kubectl get secret db -o go-template='{{$n := .metadata.name}}{{$n}}'",
+            "kubectl get secret -o go-template='{{range .items}}{{.metadata.name}}: {{range $k, $v := .data}}{{$k}} {{end}}{{end}}'",
+            "kubectl get secret db -o go-template='{{printf \"{{%s}}\" .metadata.name}}'",
+            "kubectl get secret db -o go-template='{{printf `%s` .metadata.name}}{{/* names only }} */}}'",
+            "kubectl get secret -o jsonpath=\"{range .items[?(@.type!='[')]}{.metadata.name}{'\\n'}{end}\"",
+            "kubectl get secret -o jsonpath=\"{.items[?(@.metadata.labels['a/b']=='x')].metadata.name}\"",
+            "kubectl get secret db -o jsonpath='{.metadata.name}{\"\\t\"}{.type}{\"\\n\"}'",
+            "helm get all app --template '{{printf \"%s}}\" .Release.Name}}'",
+        ],
+    );
+    // An option of `aws` in a short spelling that is complete elsewhere.
+    posix("bare", &["aws apigateway get-api-key --api-key x --include --query value --output text"]);
+    posix("-", &["aws s3 cp s3://b/x . --recursive --exclude '*' --include '*.txt'"]);
+}
+
+/// A value stays known where a line names it again, writes another file, or asks for something beside it.
+#[test]
+fn values_that_stay_known() {
+    const S: &str = "kubectl get secret db -o jsonpath={.data.p}";
+    let lines = |templates: &[&str]| templates.iter().map(|t| t.replace("GET", S)).collect::<Vec<_>>();
+    let bare = lines(&[
+        "GET > a/v; kubectl get secret db -o yaml > b/v; cat a/v",
+        "P=\"[$(GET)]=ok\"; echo \"$P\"",
+        "A[0]=\"$(GET)\"; echo \"${A[0]}\"",
+        "set -x -- $(GET); ./deploy \"$1\"",
+        "set -o xtrace -- $(GET); ./deploy \"$1\"",
+        "set -- $(GET); echo \"$1\"",
+        "export -p P=$(GET); echo \"$P\"",
+        "P=$(GET); export -p",
+        "P=$(GET); sed -i \"s/ENV_TOKEN/$P/\" app.conf >/dev/null; cat app.conf",
+        "export P=$(GET); perl -i -pe 's/x/$ENV{P}/' app.conf; cat app.conf",
+        "export P=$(GET); envsubst < app.tpl",
+        "export P=$(GET); python3 -c 'import os; print(os.environ[\"P\"])'",
+    ]);
+    posix("bare", &bare.iter().map(String::as_str).collect::<Vec<_>>());
+    let none = lines(&[
+        "set -- $(GET); ./deploy \"$1\"",
+        "P=$(GET); export -p Q=1 >/dev/null",
+        "P=$(GET); sed -i \"s/TOKEN/$P/\" app.conf",
+        "GET > a/v; kubectl get ns > b/w; cat b/w",
+    ]);
+    posix("-", &none.iter().map(String::as_str).collect::<Vec<_>>());
+}

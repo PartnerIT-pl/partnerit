@@ -20,7 +20,7 @@
 
 use std::cell::RefCell;
 
-use crate::detect::{detect_risks, wrapper_options, Dialect};
+use crate::detect::{read_risks, wrapper_options, Dialect, Input};
 use crate::posix::{classify_segments, PosixRisk};
 use crate::shell::{Segment, Word};
 
@@ -48,7 +48,8 @@ struct State {
 /// ported classifier drops `sudo` with its options.
 pub(crate) fn indirect_risks(line: &str, direct: &mut [PosixRisk]) -> Vec<PosixRisk> {
     let state = RefCell::new(State::default());
-    let unread = detect_risks(line, Dialect::Posix, &|words| {
+    let input: RefCell<Input> = RefCell::default();
+    let read = read_risks(line, Dialect::Posix, &input, &|words| {
         let mut state = state.borrow_mut();
         let name = words.first().map(|w| w.rsplit('/').next().unwrap_or(w)).unwrap_or("");
         match name {
@@ -72,7 +73,7 @@ pub(crate) fn indirect_risks(line: &str, direct: &mut [PosixRisk]) -> Vec<PosixR
         }
         let mut risk = match words.first() {
             Some(&"") => judged_by_arguments(&words[1..])?,
-            _ => classified(words).or_else(|| removal_of_found(words, &state))?,
+            _ => classified(words).or_else(|| removal_of_found(words, &state, input.borrow().shown))?,
         };
         let label = risk.label();
         if let PosixRisk::Remove { targets, .. } = &mut risk {
@@ -88,6 +89,7 @@ pub(crate) fn indirect_risks(line: &str, direct: &mut [PosixRisk]) -> Vec<PosixR
         state.found.push(risk);
         Some(label)
     });
+    let unread = read.unread;
     let State { moved, elsewhere, rooted, found, .. } = state.into_inner();
     let mut known: Vec<PosixRisk> = direct.iter().cloned().map(|r| in_dir(r, None)).collect();
     let absolute = |risk: &PosixRisk| !rooted && matches!(risk, PosixRisk::Remove { targets, .. } if targets.iter().all(|t| t.starts_with('/')));
@@ -158,16 +160,20 @@ fn classified(words: &[&str]) -> Option<PosixRisk> {
 }
 
 /// `find … -exec rm {} +`, `find … | xargs rm`, `fd … -x rm`: an `rm` that asks nothing and gets its files from a search.
-fn removal_of_found(words: &[&str], state: &State) -> Option<PosixRisk> {
+fn removal_of_found(words: &[&str], state: &State, shown: bool) -> Option<PosixRisk> {
     let find = state.find.as_ref()?;
+    // `find … | wc -l; echo old.log | xargs rm`: what this `xargs` gives stands in the line, so it is not from the search.
+    let xargs = state.xargs.as_ref().filter(|_| !shown);
     let ends = |carrier: &[String]| carrier.len() > words.len() && carrier[carrier.len() - words.len()..].iter().eq(words.iter());
     let executed = find.iter().any(|w| matches!(w.as_str(), "-exec" | "-execdir")) && words[1..].iter().any(|w| w.contains(PLACEHOLDER));
+    // (`xargs -I{} rm {}` writes `{}` too, so there the command has to be the one of the search.)
+    let executed = executed && (!shown || find.windows(words.len()).any(|part| part.iter().eq(words.iter())));
     // `… | xargs sh -c 'rm "$@"' _`: in the text of a shell, with what the search gives it.
-    let inserted = words[1..].iter().any(|w| w.contains('$') || w.contains(PLACEHOLDER) || state.xargs.as_ref().and_then(|(_, r)| r.as_deref()).is_some_and(|r| w.contains(r)));
+    let inserted = words[1..].iter().any(|w| w.contains('$') || w.contains(PLACEHOLDER) || xargs.and_then(|(_, r)| r.as_deref()).is_some_and(|r| w.contains(r)));
     let holds = |carrier: &[String]| inserted && carrier.iter().any(|text| text.contains(char::is_whitespace) && words.iter().all(|w| text.contains(w)));
     let searches = find.iter().any(|w| matches!(w.as_str(), "-exec" | "-execdir" | "-x" | "-X" | "--exec" | "--exec-batch"));
-    let in_text = (searches && holds(find)) || state.xargs.as_ref().is_some_and(|(carrier, _)| holds(carrier));
-    let fed = executed || in_text || ends(find) || state.xargs.as_ref().is_some_and(|(carrier, _)| ends(carrier));
+    let in_text = (searches && holds(find)) || xargs.is_some_and(|(carrier, _)| holds(carrier));
+    let fed = executed || in_text || ends(find) || xargs.is_some_and(|(carrier, _)| ends(carrier));
     // `--interactive=never`, by any beginning of its two parts.
     let never = |w: &str| w.split_once('=').is_some_and(|(_, when)| when.starts_with('n'));
     // The last option decides.

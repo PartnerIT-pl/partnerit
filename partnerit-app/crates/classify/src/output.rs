@@ -159,7 +159,8 @@ fn file_key(name: &str) -> String {
 
 /// `NAME[0]=value`, `NAME[key]+=value`: the name of the array and the value.
 fn element(w: &Word) -> Option<(String, String)> {
-    let (name, rest) = w.w.split_once('[')?;
+    // (`P=[$(…)]=x` is an ordinary assignment.)
+    let (name, rest) = w.w.split_once('[').filter(|(name, _)| !name.contains('='))?;
     let (_, value) = rest.split_once("]=").or_else(|| rest.split_once("]+="))?;
     assignment(&Word { w: format!("{name}={value}"), q: w.q, quote_start: w.quote_start.map(|q| q.max(name.len() + 1)) })
 }
@@ -420,7 +421,8 @@ impl Walk {
             Target::Nowhere => Vec::new(),
             Target::File(name) => {
                 if !out.is_empty() {
-                    self.files.insert(file_key(&name), out);
+                    // A file of the same name in another directory may hold something else, and this one may be added to.
+                    add(self.files.entry(file_key(&name)).or_default(), out);
                 }
                 Vec::new()
             }
@@ -547,12 +549,9 @@ impl Walk {
             return Vec::new();
         }
         // `declare -p`, `export -p` and `export` alone print the variables.
-        if let Some((first, rest)) = words.split_first().filter(|(first, _)| !first.q && DECLARATIONS.contains(&first.w.as_str())) {
-            if (rest.is_empty() && first.w != "local") || rest.iter().any(|w| w.w.starts_with('-') && w.w.contains('p')) {
-                let out = self.held.values().flatten().map(|f| f.clone().text("")).collect();
-                return self.sent(target, out);
-            }
-        }
+        let lists = words.split_first().filter(|(first, _)| !first.q && DECLARATIONS.contains(&first.w.as_str())).is_some_and(|(first, rest)| {
+            (rest.is_empty() && first.w != "local") || rest.iter().any(|w| w.w.starts_with('-') && w.w.contains('p'))
+        });
         let mut at = 0;
         while let Some(w) = words.get(at) {
             if let Some((name, value)) = appended(w).or_else(|| element(w)) {
@@ -567,6 +566,11 @@ impl Walk {
                 break;
             }
             at += 1;
+        }
+        // (`export -p NAME=value` assigns too.)
+        if lists {
+            let out = self.held.values().flatten().map(|f| f.clone().text("")).collect();
+            return self.sent(target, out);
         }
         let words = words.split_off(at);
         let mut stdin = input.to_vec();
@@ -639,6 +643,10 @@ impl Walk {
         let held: Vec<Found> = args.iter().flat_map(|a| self.word(a)).collect();
         let text = |f: Vec<Found>| f.into_iter().map(|f| f.text("")).collect::<Vec<_>>();
         let all = |walk: &Walk| walk.held.values().flatten().map(|f| f.clone().text("")).collect::<Vec<_>>();
+        if name == "set" && shows_commands(&args) {
+            self.trace = true;
+            self.errors = true;
+        }
         match name.as_str() {
             "write-error" | "write-warning" | "write-verbose" | "write-debug" | "write-information" | "throw" if !held.is_empty() => {
                 self.errors = true;
@@ -657,8 +665,6 @@ impl Walk {
             }
             // What the function does with its arguments was read where it is defined, without them.
             _ if self.functions.contains(&name) && !held.is_empty() => return text(held),
-            // The variables reach a program through the environment too.
-            _ if !self.held.is_empty() && reads_environment(&name, &args) => return all(self),
             "cp" | "mv" | "ln" | "install" => {
                 let found: Vec<Found> = args.iter().flat_map(|a| self.file(a)).collect();
                 if let Some(to) = args.last().filter(|_| !found.is_empty()) {
@@ -693,16 +699,14 @@ impl Walk {
                 }
                 return Vec::new();
             }
-            "set" if args.iter().any(|a| *a == "xtrace" || (a.starts_with('-') && !a.starts_with("--") && a.contains('x'))) => {
-                self.trace = true;
-                self.errors = true;
-                return Vec::new();
-            }
+            "set" if shows_commands(&args) => return Vec::new(),
             "env" | "printenv" | "set" if args.is_empty() || args.iter().any(|a| self.held.contains_key(&a.to_ascii_lowercase())) => {
                 return text(self.held.values().flatten().cloned().collect());
             }
             _ => {}
         }
+        // The variables reach a program through the environment too, besides what it reads and what stands in its arguments.
+        let environment = if !self.held.is_empty() && reads_environment(&name, &args) { all(self) } else { Vec::new() };
         // PowerShell prints the value of an expression: `$x`, `$x.data.password`, `"$x"`.
         if self.windows && plain[0].contains('$') {
             let found = self.word(&plain[0]);
@@ -710,7 +714,8 @@ impl Walk {
         }
         if edits_in_place(&name, &args) {
             // Nothing is printed, but the files hold the value from now on.
-            let held = text(held);
+            let mut held = text(held);
+            add(&mut held, environment);
             for file in args.iter().filter(|a| !held.is_empty() && !a.starts_with('-')) {
                 if let Target::File(file) = self.place(file) {
                     add(self.files.entry(file_key(&file)).or_default(), held.clone());
@@ -718,22 +723,31 @@ impl Walk {
             }
             return Vec::new();
         }
+        let mut out = self.passed_on(&name, &args, held, stdin, whole, through_xargs);
+        add(&mut out, environment);
+        out
+    }
+
+    /// What a program that is not known by itself prints of its input, of the files that it reads, and of `held`, the values among its
+    /// arguments.
+    fn passed_on(&mut self, name: &str, args: &[&str], held: Vec<Found>, stdin: &[Found], whole: bool, through_xargs: bool) -> Vec<Found> {
+        let text = |f: Vec<Found>| f.into_iter().map(|f| f.text("")).collect::<Vec<_>>();
         let mut input = stdin.to_vec();
         add(&mut input, held.clone().into_iter().filter(|_| args.iter().any(|a| a.starts_with(OPEN))).collect());
-        for a in &args {
+        for a in args {
             add(&mut input, self.file(a.strip_prefix("if=").unwrap_or(a)));
         }
         let reads_files = input.len() > stdin.len();
         // A value among the arguments: `jq -n --arg p "$P" '$p'`, `python3 -c "print('$P')"`, `sed "s/x/$P/" f`.
-        let writes = matches!(name.as_str(), "tee" | "sponge" | "tee-object" | "out-file" | "set-content" | "add-content");
-        if writes || prints_arguments(&name, &args) {
+        let writes = matches!(name, "tee" | "sponge" | "tee-object" | "out-file" | "set-content" | "add-content");
+        if writes || prints_arguments(name, args) {
             add(&mut input, held);
         }
         if input.is_empty() {
             return Vec::new();
         }
         if writes || name == "dd" {
-            for a in &args {
+            for a in args {
                 // `Out-File -FilePath x`, `dd of=x`
                 let file = if name == "dd" { a.strip_prefix("of=") } else { Some(*a).filter(|a| !a.starts_with('-')) };
                 let Some(file) = file else { continue };
@@ -754,10 +768,10 @@ impl Walk {
                 }
             }
         }
-        if through_xargs && !matches!(behind(&name, &args), Behind::Nothing) {
+        if through_xargs && !matches!(behind(name, args), Behind::Nothing) {
             return text(input);
         }
-        match behind(&name, &args) {
+        match behind(name, args) {
             Behind::Nothing => Vec::new(),
             Behind::Same => input,
             Behind::Lines => input.into_iter().map(|f| f.lines(&args.join(" "))).collect(),
@@ -799,6 +813,11 @@ fn traces(offer: &[String]) -> bool {
         }
     }
     false
+}
+
+/// Whether `set` with these arguments shows the commands that follow: `-x`, `-eux`, `-o xtrace`, also before `--`.
+fn shows_commands(args: &[&str]) -> bool {
+    args.iter().take_while(|a| **a != "--").any(|a| *a == "xtrace" || (a.starts_with('-') && a.contains('x')))
 }
 
 /// Whether `curl` shows the request that it sends: `-v`, `--trace`.

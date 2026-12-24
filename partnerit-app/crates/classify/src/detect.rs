@@ -150,6 +150,18 @@ pub(crate) fn detect_risks(line: &str, dialect: Dialect, matcher: &Matcher<'_>) 
     read_risks(line, dialect, &RefCell::default(), matcher).unread
 }
 
+/// What a matcher may ask about the command that it judges.
+#[derive(Default, Clone)]
+pub(crate) struct Input {
+    /// The text that the line writes to its standard input, when it tells it.
+    pub text: Option<String>,
+    /// The command stands behind `xargs` and was judged with the words that `xargs` gives it before: this reading, without them, may
+    /// find a risk, but says nothing about what the command changes for the rest of the line.
+    pub again: bool,
+    /// With `again`: the line shows all the words that `xargs` gives.
+    pub shown: bool,
+}
+
 /// What [`read_risks`] could not judge.
 pub(crate) struct Unjudged {
     /// See [`detect_risks`].
@@ -158,9 +170,9 @@ pub(crate) struct Unjudged {
     pub reads_input: bool,
 }
 
-/// [`detect_risks`] for the programs that hand their standard input to a command elsewhere (`kubectl exec -i`, `ssh`): `input`
-/// holds, while `matcher` judges a command, the text that the line writes to its standard input, when it tells it.
-pub(crate) fn read_risks<'a>(line: &str, dialect: Dialect, input: &'a RefCell<Option<String>>, matcher: &'a Matcher<'a>) -> Unjudged {
+/// [`detect_risks`] for a matcher that needs more than the words, such as the standard input of a program that hands it to a
+/// command elsewhere (`kubectl exec -i`, `ssh`): `input` holds it while `matcher` judges a command.
+pub(crate) fn read_risks<'a>(line: &str, dialect: Dialect, input: &'a RefCell<Input>, matcher: &'a Matcher<'a>) -> Unjudged {
     let mut ctx = Ctx::new(matcher, dialect == Dialect::Windows, line.len());
     ctx.risks = true;
     ctx.input = Some(input);
@@ -180,6 +192,9 @@ pub(crate) fn detect_command(words: Vec<Word>, vars: &BTreeMap<String, String>, 
     ctx.command(words, vars, None, 0);
 }
 
+/// The rule for what is read besides the plain text of a line: a more exact reading (the values of variables, the input of `xargs`,
+/// the parameters of a shell) may add a command. It takes one away only when it is certain. Otherwise the line is read without
+/// it as well.
 const MAX_DEPTH: usize = 12;
 /// Behind the name of a variable: the value that it has when the last assignment was not made.
 const OTHER: char = '\u{1}';
@@ -210,17 +225,22 @@ struct Ctx<'a> {
     risks: bool,
     /// The literal text that the command before the pipe writes (only for [`detect_risks`]).
     piped: Option<String>,
+    /// `piped` is all that is written there, not only what the line tells of it.
+    whole: bool,
+    /// See [`Input`].
+    again: bool,
+    shown: bool,
     /// A shell runs without a script and without a pipe before it: it reads what the line gets.
     reads_input: bool,
-    /// Where [`Ctx::offer`] shows it to the matcher.
-    input: Option<&'a RefCell<Option<String>>>,
+    /// Where [`Ctx::offer`] shows these to the matcher.
+    input: Option<&'a RefCell<Input>>,
     /// What is left of [`WORK_PER_CHARACTER`].
     work: usize,
 }
 
 impl<'a> Ctx<'a> {
     fn new(matcher: &'a Matcher<'a>, windows: bool, length: usize) -> Ctx<'a> {
-        Ctx { matcher, runs: Vec::new(), unseen: Vec::new(), windows, nested: None, risks: false, piped: None, reads_input: false, input: None, work: length.saturating_mul(WORK_PER_CHARACTER).saturating_add(WORK_AT_LEAST) }
+        Ctx { matcher, runs: Vec::new(), unseen: Vec::new(), windows, nested: None, risks: false, piped: None, whole: false, again: false, shown: false, reads_input: false, input: None, work: length.saturating_mul(WORK_PER_CHARACTER).saturating_add(WORK_AT_LEAST) }
     }
 
     /// Takes `amount` of the work that is left; `false` when there is not enough.
@@ -325,6 +345,26 @@ fn substituted(word: &str, scope: &BTreeMap<String, String>, windows: bool, limi
         }
     }
     changed.then_some(out)
+}
+
+/// The words of a text in which values stand for variables: `$(which git)` and `${x:-a b}` stay one word.
+fn fields(text: &str) -> Vec<String> {
+    let t: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut i = 0;
+    while i < t.len() {
+        if t[i].is_whitespace() {
+            out.extend(Some(std::mem::take(&mut word)).filter(|w| !w.is_empty()));
+            i += 1;
+            continue;
+        }
+        let end = crate::reading::behind_construct(&t, i).unwrap_or(i + 1);
+        word.extend(&t[i..end]);
+        i = end;
+    }
+    out.extend(Some(word).filter(|w| !w.is_empty()));
+    out
 }
 
 /// The leading options of a wrapper, parsed: letters that take a value (attached or the next
@@ -591,7 +631,7 @@ impl Ctx<'_> {
     /// The matcher's answer for the simple command `words`.
     fn offer(&self, words: &[&str]) -> Option<String> {
         if let Some(input) = self.input {
-            input.borrow_mut().clone_from(&self.piped);
+            *input.borrow_mut() = Input { text: self.piped.clone(), again: self.again, shown: self.shown };
         }
         (self.matcher)(words)
     }
@@ -617,8 +657,8 @@ impl Ctx<'_> {
         let mut prev: Option<Sep> = None;
         let mut array: Option<(String, Vec<String>)> = None;
         // What the commands of the line have written so far, and where in it each open group or loop starts, which hands on what is
-        // written in it (`(echo a; echo b) | sh`).
-        let mut texts: Vec<String> = Vec::new();
+        // written in it (`(echo a; echo b) | sh`). `None`: the line does not tell what a command writes.
+        let mut texts: Vec<Option<String>> = Vec::new();
         let (mut starts, mut closed): (Vec<usize>, usize) = (Vec::new(), 0);
         for seg in segments(&read.tokens) {
             let command = seg.words.iter().position(|w| w.q || !RESERVED.contains(&w.w.as_str())).unwrap_or(seg.words.len());
@@ -634,17 +674,22 @@ impl Ctx<'_> {
                 [] => prev == Some(Sep::Close),
                 [first, ..] => !first.q && matches!(first.w.as_str(), "}" | "done" | "fi" | "esac"),
             };
+            let mut whole = true;
             let piped = if !self.risks {
                 None
             } else if ends_group && seg.sep == Some(Sep::Pipe) {
                 let written = texts.split_off(closed.min(texts.len()));
+                whole = written.iter().all(Option::is_some);
+                let written: Vec<String> = written.into_iter().flatten().collect();
                 (!written.is_empty()).then(|| written.join("\n"))
             } else {
                 let text = if command < seg.words.len() { self.written(&seg.words[command..]) } else { None };
                 if seg.sep == Some(Sep::Pipe) {
                     text
                 } else {
-                    texts.extend(text);
+                    if command < seg.words.len() && !ends_group {
+                        texts.push(text);
+                    }
                     None
                 }
             };
@@ -654,7 +699,7 @@ impl Ctx<'_> {
                 _ => {}
             }
             self.scan_simple_command(&seg.words, vars, prev, depth);
-            self.piped = piped;
+            (self.piped, self.whole) = (piped, whole);
             prev = seg.sep;
             // `NAME=(a b)`: the scanner cuts it into `NAME=`, `a b` and what follows.
             if let Some((_, elements)) = array.as_mut() {
@@ -682,7 +727,8 @@ impl Ctx<'_> {
         let mut scope = vars.clone();
         let mut assigned: Vec<(String, String)> = Vec::new();
         let mut i = 0;
-        let declares = words.iter().any(|w| !w.q && DECLARATIONS.contains(&w.w.as_str()));
+        // How many assignments stand before the word that declares: those are only for that command.
+        let mut declares: Option<usize> = None;
         while i < words.len() {
             let w = &words[i];
             if let Some((name, value)) = assignment(w) {
@@ -697,6 +743,7 @@ impl Ctx<'_> {
             } else if !w.q && (RESERVED.contains(&w.w.as_str()) || DECLARATIONS.contains(&w.w.as_str())) {
                 // `export X=ssh`, `declare -x X=ssh`: the options of a declaration are skipped too.
                 if DECLARATIONS.contains(&w.w.as_str()) {
+                    declares.get_or_insert(assigned.len());
                     while words.get(i + 1).is_some_and(|x| x.w.starts_with('-')) {
                         i += 1;
                     }
@@ -708,34 +755,26 @@ impl Ctx<'_> {
         }
         if i == words.len() {
             // Only assignments: they hold for the rest of the line (`X=ssh; $X -V`).
-            for (name, value) in assigned {
-                // `false && H=--soft`: whether it is assigned is not known, so the value before stays possible.
-                let branch = words.first().is_some_and(|w| !w.q && matches!(w.w.as_str(), "then" | "do" | "else"));
-                if self.risks && (branch || matches!(prev, Some(Sep::And | Sep::Or))) {
-                    if let Some(before) = vars.get(&name).filter(|before| **before != value).cloned() {
-                        vars.insert(format!("{name}{OTHER}"), before);
-                    }
-                } else {
-                    vars.remove(&format!("{name}{OTHER}"));
-                }
-                vars.insert(name, value);
-            }
+            self.assign(assigned, declares.unwrap_or(0), words, vars, prev);
             return;
         }
-        if self.risks && declares {
+        if let Some(before) = declares.filter(|_| self.risks) {
             // `export H=--hard NAME`: a declaration runs nothing, and what it assigns stays.
-            vars.extend(assigned.iter().cloned());
+            self.assign(assigned.clone(), before, words, vars, prev);
         }
         let mut words = words[i..].to_vec();
-        if self.risks && !declares && assigned.iter().any(|(name, _)| vars.contains_key(name)) {
+        if self.risks && declares.is_none() && assigned.iter().any(|(name, _)| vars.contains_key(name)) {
             // bash puts the variables into the words before it makes the assignments in front of them: `X=git; X=echo $X status`.
             let before: BTreeMap<String, String> = assigned.iter().filter_map(|(name, _)| Some((name.clone(), vars.get(name)?.clone()))).collect();
-            for w in &mut words {
-                if let Some(text) = substituted(&w.w, &before, self.windows, self.work).filter(|text| self.work(text.len())) {
-                    w.w = text;
+            let mut expanded = Vec::new();
+            for w in words {
+                match substituted(&w.w, &before, self.windows, self.work).filter(|text| self.work(text.len())) {
+                    Some(text) if w.q => expanded.push(Word { w: text, ..w }),
+                    Some(text) => expanded.extend(fields(&text).iter().map(|part| Word::plain(part))),
+                    None => expanded.push(w),
                 }
             }
-            words = words.into_iter().flat_map(|w| if w.q { vec![w] } else { w.w.split_whitespace().map(Word::plain).collect() }).collect();
+            words = expanded;
         }
         // The other values that the variables of these words may have. The command is read once with all of them.
         let others: Vec<(String, String)> = scope.iter().filter_map(|(name, value)| Some((name.strip_suffix(OTHER)?.to_string(), value.clone()))).collect();
@@ -750,8 +789,34 @@ impl Ctx<'_> {
         self.command(words, &scope, prev, depth);
     }
 
+    /// Keeps what a command assigns for the rest of the line. The first `temporary` ones stand before a declaration (`X=1 export
+    /// Y`), and `words` is that command. Where it is not certain that the assignment is made, or that it is made in this shell, the
+    /// value before stays possible.
+    fn assign(&mut self, assigned: Vec<(String, String)>, temporary: usize, words: &[Word], vars: &mut BTreeMap<String, String>, prev: Option<Sep>) {
+        // `false && H=--soft`, `if a; then H=--soft`, `(H=--soft)`
+        let branch = words.first().is_some_and(|w| !w.q && matches!(w.w.as_str(), "then" | "do" | "else"));
+        let doubtful = branch || matches!(prev, Some(Sep::And | Sep::Or | Sep::Pipe | Sep::Open | Sep::Close));
+        for (n, (name, value)) in assigned.into_iter().enumerate() {
+            if self.risks && (doubtful || n < temporary) {
+                if let Some(before) = vars.get(&name).filter(|before| **before != value).cloned() {
+                    vars.insert(format!("{name}{OTHER}"), before);
+                }
+            } else {
+                vars.remove(&format!("{name}{OTHER}"));
+            }
+            vars.insert(name, value);
+        }
+    }
+
     /// Finds the command word of `words`, peeling wrappers, and records what it runs.
     fn command(&mut self, words: Vec<Word>, scope: &BTreeMap<String, String>, prev: Option<Sep>, depth: usize) {
+        let before = (self.again, self.shown);
+        self.peel(words, scope, prev, depth);
+        (self.again, self.shown) = before;
+    }
+
+    /// [`Ctx::command`]; may leave `again` and `shown` changed.
+    fn peel(&mut self, words: Vec<Word>, scope: &BTreeMap<String, String>, prev: Option<Sep>, depth: usize) {
         // Redirections: drop them, but keep here-strings and note a stdin redirection (for a shell).
         let mut herestrings = Vec::new();
         let mut stdin_file = false;
@@ -789,7 +854,7 @@ impl Ctx<'_> {
             kept
         };
         if self.risks && !herestrings.is_empty() {
-            self.piped = Some(herestrings.join("\n"));
+            (self.piped, self.whole) = (Some(herestrings.join("\n")), true);
         }
         let mut resolutions = 0;
         let mut peeled = false;
@@ -840,7 +905,7 @@ impl Ctx<'_> {
                     return;
                 }
                 // (Each element of `"$@"` is a word of its own.)
-                let parts: Vec<Word> = if first.q && !matches!(first.w.as_str(), "$@" | "${@}") { vec![Word { w: text, ..first }] } else { text.split_whitespace().map(Word::plain).collect() };
+                let parts: Vec<Word> = if first.q && !matches!(first.w.as_str(), "$@" | "${@}") { vec![Word { w: text, ..first }] } else { fields(&text).iter().map(|part| Word::plain(part)).collect() };
                 words.splice(0..1, parts);
                 continue;
             }
@@ -1008,6 +1073,9 @@ impl Ctx<'_> {
                     words.remove(0);
                     // (`-J`, `-R` and `-S` with a value are those of BSD and macOS.)
                     let o = self.skip_options(&mut words, scope, "adEILnPsJRS", &["arg-file", "delimiter", "max-args", "max-procs", "max-chars", "process-slot-var"]);
+                    // What was said of an `xargs` around this one does not hold for its input.
+                    self.shown = false;
+                    let whole = self.whole;
                     // `echo delete ns shop | xargs kubectl`: with the words that the line writes to it.
                     if let Some(text) = self.piped.take().filter(|_| self.risks && prev == Some(Sep::Pipe) && !words.is_empty()) {
                         let input: Vec<Word> = text.split_whitespace().map(Word::plain).collect();
@@ -1024,8 +1092,16 @@ impl Ctx<'_> {
                             }
                             _ => fed.extend(words.iter().cloned().chain(input)),
                         }
+                        let held = self.runs.len();
                         self.command(fed, scope, None, depth + 1);
-                        return;
+                        if self.runs.len() > held {
+                            return;
+                        }
+                        // `-n1` gives each word to a command of its own, `-a FILE` others: the command counts without them too.
+                        if !o.has('a', "arg-file") {
+                            self.again = true;
+                            self.shown = whole && !text.contains(['$', '`']);
+                        }
                     }
                 }
                 "watch" => {
@@ -1056,7 +1132,7 @@ impl Ctx<'_> {
                         self.standard_input(scope, prev, !herestrings.is_empty(), depth);
                     }
                     for text in texts {
-                        self.code(&text, scope, depth);
+                        self.shell_code(&text, scope, &[], depth);
                     }
                     return;
                 }
@@ -1064,8 +1140,9 @@ impl Ctx<'_> {
                 "ip" => {
                     // Each word may be shortened; `ip -all netns exec COMMAND` names no namespace.
                     let object = |w: &str| w.len() >= 3 && ("netns".starts_with(w) || "vrf" == w);
-                    let Some(at) = words.iter().position(|x| !x.w.is_empty() && "exec".starts_with(x.w.as_str())).filter(|at| *at > 1 && object(&words[at - 1].w)) else { return };
-                    let all = words[1..at].iter().any(|x| matches!(x.w.trim_start_matches('-'), "a" | "al" | "all") && x.w.starts_with('-'));
+                    let Some(at) = (2..words.len()).find(|&at| !words[at].w.is_empty() && "exec".starts_with(words[at].w.as_str()) && object(&words[at - 1].w)) else { return };
+                    // (`vrf exec` always takes a name.)
+                    let all = words[at - 1].w != "vrf" && words[1..at].iter().any(|x| matches!(x.w.trim_start_matches('-'), "a" | "al" | "all") && x.w.starts_with('-'));
                     words.drain(..(at + 2 - usize::from(all)).min(words.len()));
                 }
                 "find" => {
@@ -1121,7 +1198,7 @@ impl Ctx<'_> {
                     let operands = 1 + Options::parse(&words[1..], "cEmoBIOTt", &[]).len;
                     if !texts.is_empty() {
                         for text in texts {
-                            self.code(&text, scope, depth);
+                            self.shell_code(&text, scope, &[], depth);
                         }
                     } else if self.risks && !o.ended && operands + 1 < words.len() {
                         self.command(words[operands + 1..].to_vec(), scope, None, depth + 1);
@@ -1185,6 +1262,28 @@ impl Ctx<'_> {
         }
     }
 
+    /// [`Ctx::code`] for a shell of its own with these arguments (`$0`, `$1`, …). It does not know the parameters of the shell around
+    /// it, but a text in `"…"` got their values there, so with such parameters it is read both ways.
+    fn shell_code(&mut self, text: &str, scope: &BTreeMap<String, String>, arguments: &[Word], depth: usize) {
+        let mut given: BTreeMap<String, String> = BTreeMap::new();
+        if self.risks && !arguments.is_empty() && self.work(arguments.iter().map(|w| w.w.len()).sum()) {
+            given.extend(arguments.iter().take(10).enumerate().map(|(n, w)| (n.to_string(), w.w.clone())));
+            let all = arguments[1..].iter().map(|w| w.w.as_str()).collect::<Vec<_>>().join(" ");
+            given.extend([("@".to_string(), all.clone()), ("*".to_string(), all)]);
+        }
+        let parameter = |name: &str| matches!(name, "@" | "*") || name.starts_with(|c: char| c.is_ascii_digit());
+        let mut own = scope.clone();
+        own.retain(|name, _| !parameter(name));
+        own.extend(given.clone());
+        let outer = scope.keys().any(|name| parameter(name) && !given.contains_key(name));
+        self.code(text, &own, depth);
+        if outer && text.contains('$') {
+            let mut both = scope.clone();
+            both.extend(given);
+            self.code(text, &both, depth);
+        }
+    }
+
     /// Commands from the standard input: a here-string, or what the command before the pipe writes when the line tells it.
     fn standard_input(&mut self, scope: &BTreeMap<String, String>, prev: Option<Sep>, here: bool, depth: usize) {
         self.unseen.push(Unseen::ShellReadsStdin);
@@ -1207,6 +1306,7 @@ impl Ctx<'_> {
     fn shell(&mut self, words: &[Word], scope: &BTreeMap<String, String>, prev: Option<Sep>, herestrings: &[String], stdin_file: bool, depth: usize) {
         let mut command_mode = false;
         let mut from_input = false;
+        let mut told = false;
         let mut i = 1;
         while i < words.len() {
             let w = words[i].w.as_str();
@@ -1221,10 +1321,9 @@ impl Ctx<'_> {
                 let (name, value) = long.split_once('=').map_or((long, None), |(name, value)| (name, Some(value.to_string())));
                 if self.risks && name.len() > 2 && ("command".starts_with(name) || "init-command".starts_with(name)) {
                     let text = value.clone().or_else(|| words.get(i + 1).map(|w| w.w.clone())).unwrap_or_default();
-                    self.code(&text, scope, depth);
-                    if "command".starts_with(name) {
-                        return;
-                    }
+                    self.shell_code(&text, scope, &[], depth);
+                    // Every one of them is run, also those behind `-c`.
+                    told |= "command".starts_with(name);
                     i += 1 + usize::from(value.is_none());
                     continue;
                 }
@@ -1243,15 +1342,19 @@ impl Ctx<'_> {
         if command_mode {
             if let Some(text) = words.get(i) {
                 // `sh -c '"$@"' NAME ARGUMENT…`
-                let mut own = scope.clone();
                 let arguments = &words[(i + 1).min(words.len())..];
-                if self.risks && !arguments.is_empty() && self.work(arguments.iter().map(|w| w.w.len()).sum()) {
-                    own.extend(arguments.iter().take(10).enumerate().map(|(n, w)| (n.to_string(), w.w.clone())));
-                    let all = arguments[1..].iter().map(|w| w.w.as_str()).collect::<Vec<_>>().join(" ");
-                    own.extend([("@".to_string(), all.clone()), ("*".to_string(), all)]);
+                self.shell_code(&text.w, scope, arguments, depth);
+                // `fish -c a -c b --command=c`
+                if self.risks && self.command_name(&words[0].w).0 == "fish" {
+                    let o = Options::anywhere(arguments, "cCdDfop", &["command", "init-command"]);
+                    for text in o.values('c', &["command"]).into_iter().chain(o.values('C', &["init-command"])) {
+                        self.shell_code(&text, scope, &[], depth);
+                    }
                 }
-                self.code(&text.w, &own, depth);
             }
+            return;
+        }
+        if told {
             return;
         }
         // `bash -s x`: the commands come from the input, `x` is `$1`.
