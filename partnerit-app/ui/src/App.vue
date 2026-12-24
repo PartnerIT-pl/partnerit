@@ -48,7 +48,7 @@ import { resetAccess } from './access'
 import { initConnectAttempts, resetConnectAttempts } from './connect-attempt'
 import { initHostQuestions, resetHostQuestions } from './host-questions'
 import { handover, initPersonSessions, questionKey, resetPersonSessions, type HandoverQuestion } from './person-sessions'
-import { agentTab, holderWords, readinessWords } from './person-text'
+import { agentTab, askerWords, readinessWords } from './person-text'
 
 const { t, te } = useI18n()
 const failure = ref<string | null>(null)
@@ -99,7 +99,7 @@ onMounted(async () => {
     await initConnectAttempts().catch(() => {})
     initConnectAsks(
       (q) => ({
-        title: t('workspaces.ask.title', { agent: holderWords(t, { ...q.agent, workspace: null }, q.core) }),
+        title: t('workspaces.ask.title', { agent: askerWords(t, { ...q.agent, workspace: null }, q.core) }),
         text: [q.hosts.map((h) => h.name).join(', '), q.address].filter(Boolean).join(' · '),
         answer: t('person.toast.answer'),
       }),
@@ -113,7 +113,7 @@ onMounted(async () => {
         purpose: (purpose) => t('person.toast.purpose', { purpose }),
         answer: t('person.toast.answer'),
         returned: (agent, session) => t('person.toast.returned', { agent, session }),
-        agent: (h) => holderWords(t, h, shownCore()),
+        agent: (h) => askerWords(t, h, shownCore()),
         notReady: (session) => t('person.outcome.notReady', { session }),
         why: (reason) => readinessWords(t, reason),
         timedOut: (session) => t('person.outcome.timedOut', { session }),

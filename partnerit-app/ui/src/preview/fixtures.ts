@@ -819,6 +819,11 @@ export const webQuestions: Record<string, WebQuestion> = {
     id: 57, kind: 'auth', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'http://legacy.example.test:8080', url: 'http://legacy.example.test:8080/status',
     realm: 'Legacy monitoring', scheme: 'basic', proxy: false,
   },
+  // The page loads a resource of another site, and that site asks for the login.
+  'auth-other': {
+    id: 80, kind: 'auth', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://stats.example.net', page_origin: 'https://admin.example.test', url: 'https://stats.example.net/badge',
+    realm: 'Demo admins', scheme: 'digest', proxy: false,
+  },
   ask: {
     id: 58, kind: 'ask_user', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://sso.example.test',
     message: 'Please confirm the sign-in on your phone and choose the "Demo admins" tenant; then give control back.', conversation: 'conv-demo-0001',
@@ -1480,13 +1485,15 @@ export const INSTALL_OUTPUT: Record<string, string[]> = {
 }
 
 /** "Is this the same machine?" (`hostq=…`), about the session ssh-1; the known host is web01 of the Systems view. */
-const knownWeb = { host_id: WEB01, short_id: WEB01.slice(0, 8), name: 'web01.example.test', machine_name: 'web01.example.test', addresses: ['192.0.2.10', 'web01.example.test'], systems: ['Shop', 'Billing'] }
+const fakeKey = (end: string) => ({ kind: 'ssh-host-key', algorithm: 'ED25519', value: `SHA256:${end}` })
+const NEW_KEY = fakeKey('FAKEnewFAKEnewFAKEnewFAKEnewFAKEnewFAKEnew0')
+const knownWeb = { host_id: WEB01, short_id: WEB01.slice(0, 8), name: 'web01.example.test', machine_name: 'web01.example.test', addresses: ['192.0.2.10', 'web01.example.test'], systems: ['Shop', 'Billing'], fingerprints: [fakeKey('KNOWNknownKNOWNknownKNOWNknownKNOWNknown000')] }
 export const hostQuestions = [
-  { protocol: 'ssh', session: 'ssh-1', target: 'demo-admin@192.0.2.21:22', kind: 'name_differs', reported: { machine_name: 'web02.example.test', address: '192.0.2.21' }, candidates: [knownWeb] },
-  { protocol: 'ssh', session: 'ssh-1', target: 'demo-admin@192.0.2.21:22', kind: 'key_changed', reported: { machine_name: 'web01.example.test', address: '192.0.2.10' }, candidates: [knownWeb] },
+  { protocol: 'ssh', session: 'ssh-1', target: 'demo-admin@192.0.2.21:22', kind: 'name_differs', reported: { machine_name: 'web02.example.test', address: '192.0.2.21', fingerprints: knownWeb.fingerprints }, candidates: [knownWeb] },
+  { protocol: 'ssh', session: 'ssh-1', target: 'demo-admin@192.0.2.21:22', kind: 'key_changed', reported: { machine_name: 'web01.example.test', address: '192.0.2.10', fingerprints: [NEW_KEY] }, candidates: [knownWeb] },
   {
-    protocol: 'ssh', session: 'ssh-1', target: 'demo-admin@192.0.2.21:22', kind: 'ambiguous', reported: { machine_name: null, address: '192.0.2.21' },
-    candidates: [knownWeb, { host_id: 'demo-host-clone', short_id: 'demo-hos', name: 'Shop web, second', machine_name: 'web01.example.test', addresses: ['192.0.2.11'], systems: [] }],
+    protocol: 'ssh', session: 'ssh-1', target: 'demo-admin@192.0.2.21:22', kind: 'ambiguous', reported: { machine_name: null, address: '192.0.2.21', fingerprints: knownWeb.fingerprints },
+    candidates: [knownWeb, { host_id: 'demo-host-clone', short_id: 'demo-hos', name: 'Shop web, second', machine_name: 'web01.example.test', addresses: ['192.0.2.11'], systems: [], fingerprints: knownWeb.fingerprints }],
   },
 ]
 

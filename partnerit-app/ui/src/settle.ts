@@ -1,5 +1,6 @@
 // A button that approves something waits for a moment (SETTLE_MS) after it appears, after what it approves changes, and
-// after it comes under a pointer at rest, because the next question took the place of the one before: a click or a key
+// after the layout moves it under the pointer, also one that has just stopped, because the next question took the place of
+// the one before: a click or a key
 // meant for what stood there until now decides nothing. Refusing never waits. One rule for every such button
 // (ui/ApproveButton.vue); its state is `aria-disabled` and a dashed border, without motion.
 import { onBeforeUnmount, onMounted, ref, type Ref } from 'vue'
@@ -7,11 +8,9 @@ import { SETTLE_MS } from './question-rules'
 
 const TICK = 100
 
-const pointer = { x: -1, y: -1, movedAt: 0 }
+const pointer = { x: -1, y: -1 }
 function onPointer(e: PointerEvent): void {
-  // An engine repeats the last position when the page changes under the pointer: that is no movement.
-  if (e.clientX === pointer.x && e.clientY === pointer.y) return
-  Object.assign(pointer, { x: e.clientX, y: e.clientY, movedAt: performance.now() })
+  Object.assign(pointer, { x: e.clientX, y: e.clientY })
 }
 
 interface Watched {
@@ -34,7 +33,7 @@ function look(): void {
     }
     const moved = w.at && Math.abs(r.x - w.at.x) + Math.abs(r.y - w.at.y) > 2
     const under = pointer.x >= r.left && pointer.x <= r.right && pointer.y >= r.top && pointer.y <= r.bottom
-    if (!w.at || (moved && under && performance.now() - pointer.movedAt > TICK)) w.restart()
+    if (!w.at || (moved && under)) w.restart()
     w.at = { x: r.x, y: r.y }
   }
 }

@@ -703,6 +703,7 @@ const VIEWS = [
   ['web-page-user', 'desktop=web-user'],
   ['web-page-tabs', 'desktop=web-tabs'],
   ['web-page-select', 'desktop=web-select'],
+  ['web-page-select-more', 'desktop=web-select&selectmore=1'],
   ['web-page-dialog', 'desktop=web-dialog'],
   ['web-page-prompt-other', 'desktop=web-prompt-other'],
   ['web-page-prompt-unknown', 'desktop=web-prompt-unknown'],
@@ -737,6 +738,7 @@ const VIEWS = [
   ['web-page-isolated', 'dialog=web-page-isolated'],
   ['web-page-files-isolated', 'dialog=web-page-files-isolated'],
   ['web-auth', 'dialog=web-auth'],
+  ['web-auth-other', 'dialog=web-auth-other'],
   ['web-ask', 'dialog=web-ask'],
   ['web-sessions', 'panel=sessions&scroll=web'],
   ['web-no-browser', 'panel=sessions&browser=missing'],
@@ -2226,7 +2228,7 @@ async function keyChecks(mode, extra) {
     await open(`panel=approvals&agenttitle=1${extra}`)
     const asker = `document.querySelector('[data-testid=hold-agent]')?.textContent.trim()`
     await waitFor(`${asker}?.startsWith('Fix')`, 3000).catch(() => {})
-    ok((await evaluate(asker))?.startsWith('Fix the login form validation · Claude Code'), 'the held command names the agent by its title and its CLI', await evaluate(asker))
+    ok((await evaluate(asker))?.startsWith('Fix the login form validation · Claude Code conv-dem'), 'the held command names the agent by its title, its CLI and its short id', await evaluate(asker))
     await open(`tab=1&tabs=mixed&agenttitle=long${extra}`)
     const long = `[...document.querySelectorAll('.tab')].find((t) => t.textContent.includes('Rework'))`
     await waitFor(long, 3000).catch(() => {})
@@ -2987,6 +2989,18 @@ async function keyChecks(mode, extra) {
       await key('Enter')
       ok((await count(answer)) === before + 1, `${name}: after the moment one Enter answers`, `${(await count(answer)) - before} answers`)
     }
+
+    // The layout moves the button under a pointer that stopped only just now: it waits again.
+    await open(`tab=1&panel=approvals${extra}`)
+    await waitFor(all('hold-approve'))
+    await ready('hold-approve').catch(() => {})
+    const from = await place('hold-approve')
+    const spot = await evaluate(`(() => { const b = ${all('hold-approve')}, r = b.getBoundingClientRect(); return { h: r.height } })()`)
+    await mouse('mouseMoved', [from[0], from[1] + spot.h * 2])
+    // Moved between two looks of settle.ts (100 ms) with the pointer still in movement at the last one.
+    await evaluate(`${all('hold-approve')}.style.setProperty('translate', '0 200%')`)
+    const held = await evaluate(`new Promise((r) => { const b = ${all('hold-approve')}, end = performance.now() + 600; const look = () => b.getAttribute('aria-disabled') === 'true' ? r(true) : performance.now() > end ? r(false) : setTimeout(look, 20); look() })`)
+    ok(held, 'a button that the layout moves under a pointer that has just stopped waits again', 'it works at once')
 
     // The next held command takes the place of the one just decided: the second click of a double click, and Enter held.
     await open(`tab=1&panel=approvals${extra}`)
@@ -3932,6 +3946,12 @@ async function keyChecks(mode, extra) {
       ok(said.toLowerCase().includes(`an isolated frame (sandbox) inside the page ${PAGE}`) && !/widgets|about:|data:/.test(said), `${name}: the sentence calls no site the frame's`, said)
       ok(warned.startsWith(from) && warned.includes(known) && warned.includes(`such a frame on ${PAGE}`), `${name}: a warning says what is known of the frame, with the question`, warned)
     }
+    // HTTP authentication: of the page itself, and of another site the page loads something from.
+    await open(`dialog=web-auth${extra}`)
+    ok((await text('web-prompt-page')) === null && (await evaluate(`document.querySelector('[data-testid=web-prompt-destination]').dataset.tone`)) === 'info', "a login of the page's own site names no other site", await text('web-prompt'))
+    await open(`dialog=web-auth-other${extra}`)
+    const other = { said: await text('web-prompt'), page: await text('web-prompt-page'), warns: await evaluate(`(() => { const w = document.querySelector('[data-testid=web-prompt-destination]'); return w.dataset.tone === 'warning' && w.closest('dialog').getAttribute('aria-describedby').split(' ').includes(w.id) ? w.textContent.trim() : '' })()`) }
+    ok(other.page === PAGE && other.said.includes(`The page ${PAGE} loads something from another site, https://stats.example.net`) && other.warns.startsWith(`The account and the password go to https://stats.example.net, not to the page ${PAGE}.`), 'a login that another site asks for names both sites and warns where the values go', JSON.stringify(other))
     // A page that is sandboxed itself: no word of a frame, in both languages (the dialog of the system included).
     for (const [name, from, en, pl] of [
       ['page-isolated', 'loaded', 'loaded from https://admin.example.test, but', 'wczytano z https://admin.example.test, ale'],
@@ -3955,6 +3975,19 @@ async function keyChecks(mode, extra) {
     await open(`screen=login&cores=many&active=wss&sso=failed&ssocode=sso_device_of_another_core${extra}`)
     const sso = (await text('login-sso')) ?? ''
     ok(/This window stopped the sign-in/.test(sso) && !/server refused/.test(sso), "the window's own refusal of a single sign-on is not the server's", sso)
+  })
+
+  await group(mode, 'a long drop-down list of a page', async (ok) => {
+    const note = () => evaluate(`document.querySelector('[data-testid=web-select-more]')?.textContent.trim() ?? null`)
+    await open(`desktop=web-select${extra}`)
+    await waitFor(`document.querySelector('[data-testid=web-select]')`)
+    ok((await note()) === null, 'a list that is whole says nothing', String(await note()))
+    await open(`desktop=web-select&selectmore=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=web-select]')`)
+    ok((await note())?.includes('4000') && (await evaluate(`(() => { const l = document.querySelector('[data-testid=web-select]'); return document.getElementById(l.getAttribute('aria-describedby'))?.dataset.testid === 'web-select-more' && document.activeElement === l })()`)), 'a list that the core cut says how many options are missing, also to assistive technology', String(await note()))
+    await key('End')
+    await sleep(100)
+    ok(await evaluate(`(() => { const o = document.querySelector('.web-option[data-active=true]').getBoundingClientRect(), n = document.querySelector('[data-testid=web-select-more]').getBoundingClientRect(); return o.bottom <= n.top + 1 && n.bottom <= innerHeight })()`), 'the last option stands above the note, and both are in view', 'covered')
   })
 
   // Files of a web session (9.11b, the system's dialogs since job-4lj.116): the page's file chooser opens with "Choose
@@ -4161,6 +4194,7 @@ async function keyChecks(mode, extra) {
     await sleep(200)
     ok((await asked()) === 'demo-hos:ambiguous:this_one', `the chosen host is sent (${await asked()})`)
     await open('tab=1&panel=sessions&hostq=key_changed&hostqerr=host_question_changed')
+    ok(await evaluate(`${at('host-question-key-new')}?.textContent.includes('SHA256:FAKEnew') && ${at('host-question-key-known')}?.textContent.includes('SHA256:KNOWNknown')`), 'a changed key: the one the answer adds stands above the one that is known')
     ok(await evaluate(`Boolean(${at('host-question-warning')})`), 'a changed key carries the warning about another machine')
     await settled('host-question-same')
     await evaluate(`${at('host-question-same')}.click()`)
@@ -6061,6 +6095,15 @@ async function keyChecks(mode, extra) {
     // The preview keeps no typed text, only the calls: the paste is one, an Enter would be the second.
     ok((await input()) === 1, 'and no Enter is sent', `${await input()} inputs`)
 
+    // Its screen does not show the pasted task: something no pattern knows may take the keys, so the Enter is the person's.
+    await open(`ask=web01&askecho=0${extra}`)
+    await waitFor(`document.querySelector('[data-testid=ask-agent-dialog]')`)
+    await sleep(200)
+    await evaluate(`document.querySelector('[data-testid=ask-ok]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=toast-ask-typed]')`, 5000).catch(() => {})
+    ok((await shown('toast-ask-typed')) && (await input()) === 1 && (await evaluate(`document.querySelector('[data-testid=toast-ask-typed]').textContent`)).includes('did not see the task'), 'a CLI that does not show the task gets no Enter, and a notification says why', `${await input()} inputs`)
+
     // A line of the agent's last answer looks like a question: "Send the task" is the way past it, and only a question that
     // was not there before the paste keeps the Enter back.
     const oldLine = async (query = '') => {
@@ -6239,6 +6282,22 @@ async function keyChecks(mode, extra) {
     await sleep(300)
     const sent = await opens()
     ok(sent.length === 1 && Object.values(sent[0]).concat(Object.values(sent[0].request ?? {})).includes(core), 'then Enter connects through the core shown', `${core} ${JSON.stringify(sent)}`)
+  })
+  // What is opened after the confirmation is what the person saw, also when an agent changes the entry meanwhile.
+  await group(mode, 'an entry that changes while it is confirmed', async (ok) => {
+    await open(`connect=web01&connectway=web:proxmox&accessrace=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-ok]:not([aria-disabled=true])')`)
+    await sleep(900)
+    await evaluate(`document.querySelector('[data-testid=connect-ok]').click()`)
+    await waitFor(`document.querySelector('[data-testid=connect-problem]') || window.__preview.calls.some((c) => c.cmd === 'user_web_open')`, 4000).catch(() => {})
+    const opened = await evaluate(`JSON.stringify(window.__preview.calls.filter((c) => c.cmd === 'user_web_open').map((c) => c.args))`)
+    ok(opened === '[]' && (await count('kb_access_confirm')) === 1 && (await evaluate(`document.querySelector('[data-testid=connect-problem]')?.textContent ?? ''`)).includes('changed while you confirmed it'), 'nothing is opened, and the dialog says that the way in changed', opened)
+    await open(`connect=web01&connectway=web:proxmox${extra}`)
+    await waitFor(`document.querySelector('[data-testid=connect-ok]:not([aria-disabled=true])')`)
+    await sleep(900)
+    await evaluate(`document.querySelector('[data-testid=connect-ok]').click()`)
+    await waitFor(`window.__preview.calls.some((c) => c.cmd === 'user_web_open')`, 4000).catch(() => {})
+    ok((await count('user_web_open')) === 1, 'an entry that stays the same is confirmed and opened', `${await count('user_web_open')} opened`)
   })
   await group(mode, 'connecting to a new address', async (ok) => {
     const set = (id, v) => evaluate(`(() => { const f = document.querySelector('[data-testid=${id}]'); f.value = ${JSON.stringify(v)}; f.dispatchEvent(new Event('input', { bubbles: true })) })()`)

@@ -14,7 +14,7 @@ import { withKeys } from '../keyboard'
 import { decideHold, heldUntil, services } from '../services'
 import { coreTag, itemKey } from '../cores'
 import { errorText, clusterOf, noteText, originParts, outcomeText } from '../text'
-import { agentTab, holderWords } from '../person-text'
+import { agentTab, askerWords } from '../person-text'
 import { lookedAt } from '../ssh-questions'
 import { activate, type Tab } from '../workspace'
 import HoldPicture from './HoldPicture.vue'
@@ -200,7 +200,7 @@ function showTab(tab: Tab): void {
            and are in view when the panel opens, also at 800 x 600 and 200 % text. -->
       <div class="hold-where hold-agent-line">
         <Icon name="agent" />
-        <span class="hold-agent" data-testid="hold-agent"><PlainText :text="h.view.asker ? holderWords(t, h.view.asker, h.view.core) : t('approvals.agentUnknown')" /></span>
+        <span class="hold-agent" data-testid="hold-agent"><PlainText :text="h.view.asker ? askerWords(t, h.view.asker, h.view.core) : t('approvals.agentUnknown')" /></span>
         <button v-if="tabToShow(h.view)" type="button" class="btn btn-sm" data-testid="hold-agent-show" @click="showTab(tabToShow(h.view)!)">{{ t('prompt.toast.showTab') }}</button>
       </div>
       <p class="hold-where hold-from">

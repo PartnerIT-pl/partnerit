@@ -1,7 +1,7 @@
 // What the window reads from the words of another program before a person answers it: whose password ssh asks for
 // (src/ssh-asker.ts), and whether an agent's CLI shows a question that an Enter would answer (src/cli-question.ts). Needs a Node that
 // runs TypeScript files (22.18 or later).
-import { screenLines, showsQuestion } from '../src/cli-question.ts'
+import { screenLines, showsQuestion, tookText } from '../src/cli-question.ts'
 import { anotherAsker, askerOf, destinationParts } from '../src/ssh-asker.ts'
 
 let failed = 0
@@ -51,6 +51,13 @@ check('an old line of the conversation', showsQuestion([was[0], was[1], ...paste
 check('an old line that the paste has moved to the top', showsQuestion([was[1], ...pasted], task, was), false)
 check('a new question under an old line', showsQuestion([was[0], was[1], 'Do you want to run this command?', '❯ 1. Yes', '  2. No'], task, was), true)
 check('the words of an old question asked again', showsQuestion(['Do you want to proceed?', '● Ran ls', 'Do you want to proceed?'], task, ['Do you want to proceed?', '● Ran ls', '❯']), true)
+// The Enter goes only when the pasted text shows on the screen.
+check('the text in the input line', tookText(pasted, task, was), true)
+check('the text in a frame, cut inside a word', tookText(['│ > Find the ways into web01. Do you want to know more? Ask me; trust nothing you have not che │', '│   cked.                                                                                     │'], task, ['│ > │']), true)
+check('a long paste that the CLI folds', tookText(['> [Pasted text #1 +3 lines]'], task, ['>']), true)
+check('a folded paste from before', tookText(['> [Pasted text #1]', 'Requesting permission for: ls'], task, ['> [Pasted text #1]']), false)
+check('a question that takes no text', tookText([was[0], 'Requesting permission for: rm -r build', 'Run this command?', '> Allow once', '  Deny'], task, was), false)
+check('the same task sent before', tookText([...pasted, 'Requesting permission for: ls'], task, pasted), false)
 check('a quiet prompt', showsQuestion(['│ > │', '? for shortcuts'], task), false)
 
 if (failed) process.exit(1)

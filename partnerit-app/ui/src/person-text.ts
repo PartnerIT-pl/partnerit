@@ -12,12 +12,19 @@ export const agentTab = (h: SessionHolder | null | undefined, core: string | nul
 /** A conversation: what its tab shows when the tab is open ("Fix the login form · Claude Code", agent-name.ts), else its
  *  CLI with its short id ("Claude Code 3f2a91bc"), as the audit and the incidents name it (who-text.ts). An agent that
  *  works in a workspace says which. */
-export function holderWords(t: T, h: SessionHolder | null | undefined, core: string | null | undefined): string {
+export const holderWords = (t: T, h: SessionHolder | null | undefined, core: string | null | undefined): string => wordsOf(t, h, core, false)
+
+/** The conversation in a question about consent: with its short id also when its tab is open ("Fix the login form · Claude
+ *  Code 3f2a91bc"), since the agent chooses the title of its tab and could take another one's. */
+export const askerWords = (t: T, h: SessionHolder | null | undefined, core: string | null | undefined): string => wordsOf(t, h, core, true)
+
+function wordsOf(t: T, h: SessionHolder | null | undefined, core: string | null | undefined, withId: boolean): string {
   if (!h) return t('person.agentUnknown')
   const cli = h.cli ? t(`agent.cli.${h.cli}`) : t('person.agentUnknown')
   const tab = agentTab(h, core)
   const id = h.id.slice(0, 8)
-  const words = tab ? agentTabWords(t, tab) || cli : h.cli ? t('audit.who.agent', { cli, id }) : t('audit.who.agentUnknown', { id })
+  const named = tab ? agentTabWords(t, tab) || cli : null
+  const words = named ? (withId ? `${named} ${id}` : named) : h.cli ? t('audit.who.agent', { cli, id }) : t('audit.who.agentUnknown', { id })
   return h.workspace ? `${words} (${workspaceOf(t, h.workspace)})` : words
 }
 

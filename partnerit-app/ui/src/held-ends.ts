@@ -11,7 +11,7 @@ import { coreTag, itemKey } from './cores'
 import { notify, toasts } from './notify'
 import { showView } from './panels'
 import { plain } from './excerpt-lines'
-import { holderWords } from './person-text'
+import { askerWords } from './person-text'
 import { cameTooLate, services, type EndedHold } from './services'
 import { holdEndText, originLine } from './text'
 
@@ -26,7 +26,7 @@ const LISTED = 3
 export const shortCommand = (command: string): string =>
   (command.length > 160 ? `${command.slice(0, 160)}…` : command).split(/\r?\n/).map(plain).join(' ⏎ ')
 
-const agentOf = (t: T, h: { asker: SessionHolder | null; core?: string }): string => (h.asker ? holderWords(t, h.asker, h.core) : t('approvals.agentUnknown'))
+const agentOf = (t: T, h: { asker: SessionHolder | null; core?: string }): string => (h.asker ? askerWords(t, h.asker, h.core) : t('approvals.agentUnknown'))
 
 /** Who asked and where the command runs: "Claude Code, tab 2 · admin@web01:22", with the core when things name theirs. */
 export function holdFrom(t: T, h: { asker: SessionHolder | null; origin: HoldOrigin; core?: string }): string {

@@ -10,7 +10,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { coreTag } from '../cores'
 import { side, view } from '../panels'
-import { holderWords } from '../person-text'
+import { askerWords } from '../person-text'
 import { watchCard } from '../scroll-ends'
 import { errorText } from '../text'
 import { focusActiveTerminal, workspace } from '../workspace'
@@ -95,7 +95,7 @@ watch(() => [side(), view(), workspace.activeKey], () => requestAnimationFrame(o
 <template>
   <section ref="box" class="handover" :class="`handover-${place}`" :aria-labelledby="`${id}-title`" :aria-describedby="`${id}-means`" data-testid="connect-ask" :data-place="place" :data-stage="q.stage" :data-protocol="q.protocol">
     <div class="handover-card">
-      <component :is="place === 'panel' ? 'h5' : 'h3'" :id="`${id}-title`" class="handover-title"><Icon name="workspace" /><span><PlainText :text="t('workspaces.ask.title', { agent: holderWords(t, { ...q.agent, workspace: null }, q.core) })" /></span></component>
+      <component :is="place === 'panel' ? 'h5' : 'h3'" :id="`${id}-title`" class="handover-title"><Icon name="workspace" /><span><PlainText :text="t('workspaces.ask.title', { agent: askerWords(t, { ...q.agent, workspace: null }, q.core) })" /></span></component>
       <p class="muted handover-where" data-testid="connect-ask-where">{{ where }}</p>
       <OutsideHosts :of="q" />
       <p v-if="q.stage === 'identity'" class="handover-gets" data-testid="connect-ask-identity">{{ t('workspaces.ask.identity') }}</p>

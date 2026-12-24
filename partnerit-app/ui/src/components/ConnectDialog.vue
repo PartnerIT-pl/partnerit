@@ -251,11 +251,29 @@ async function connect(external = false): Promise<void> {
   const hostId = sameCore ? props.hostId : undefined
   // What this dialog shows goes with the entry's id: the core refuses an entry that is another one by then (job-wkbx).
   const binding = way.value.way === 'direct' || way.value.way === 'ssh' ? null : way.value[BINDING[way.value.way].field]
+  // The way is taken here, once: the ways in may be read again while the confirmation is on its way, and the fields then
+  // follow what was read. What the person did not see is not opened. The entry's own way through the core that lists it goes as
+  // the entry alone, and the core applies the record's binding; another way, or another core: the address and the way as the
+  // fields say.
+  const same = hostId && sameWay(way.value, entryDraft(e))
+  const args = e.protocol === 'web' && e.url ? (readWay(t, way.value, e.url, Boolean(bound.value)).args ?? {}) : {}
+  const acc = account.value.trim() || null
+  const dom = domain.value.trim() || null
+  const byDisplay = e.protocol === 'vnc' && e.display !== null && e.port === null
+  const to = { host: name.value, core: via }
+  const seen = JSON.stringify(shownEntry(e))
   const named = hostId ? { hostId, entry: e.id, shown: shownEntry(e, binding), label: e.label ?? undefined } : { label: e.label ?? undefined }
   busy.value = true
   connectPressed()
   try {
-    if (needsConfirm.value) await accessApi.confirm(props.hostId, e.protocol, e.id, toConfirm(e), shown)
+    if (needsConfirm.value) {
+      await accessApi.confirm(props.hostId, e.protocol, e.id, toConfirm(e), shown)
+      const now = entry.value
+      if (!now || keyOf(now) !== keyOf(e) || JSON.stringify(shownEntry(now)) !== seen) {
+        problem.value = t('connect.dialog.changed')
+        return
+      }
+    }
     if (via) void rememberCore(props.hostId, via)
     if (external) {
       // The core checks that it is this computer's and records it; the window then hands the address to the person's own
@@ -275,22 +293,15 @@ async function connect(external = false): Promise<void> {
   } finally {
     busy.value = false
   }
-  const acc = account.value.trim() || null
-  const to = { host: name.value, core: via }
   if (e.protocol === 'web') {
     if (!e.url) return
-    // The entry's own way through the core that lists it: the entry alone, and the core applies the record's binding.
-    // Another way, or another core: the address and the way as the fields say.
-    const same = hostId && sameWay(way.value, entryDraft(e))
-    const args = readWay(t, way.value, e.url, Boolean(bound.value)).args ?? {}
     await run({ ...to, kind: 'web', target: e.url, tunnel: same ? entryTunnel(e) : argsTunnel(args), open: same ? named : { ...(hostId ? { hostId } : {}), url: e.url, label: named.label, ...args } })
     return
   }
-  const byDisplay = e.protocol === 'vnc' && e.display !== null && e.port === null
   const number = p ?? (byDisplay ? e.display! : DEFAULT_PORT[e.protocol as keyof typeof DEFAULT_PORT])
   const target = addressText(address, byDisplay ? 5900 + number : number)
   if (e.protocol === 'ssh') await run({ ...to, kind: 'ssh', target, open: { ...named, address, port: number, account: acc, expectFingerprints: fingerprints } })
-  else if (e.protocol === 'rdp') await run({ ...to, kind: 'rdp', target, open: { ...named, address, port: number, account: acc, domain: domain.value.trim() || null, expectFingerprints: fingerprints } })
+  else if (e.protocol === 'rdp') await run({ ...to, kind: 'rdp', target, open: { ...named, address, port: number, account: acc, domain: dom, expectFingerprints: fingerprints } })
   else if (e.protocol === 'vnc') await run({ ...to, kind: 'vnc', target, open: { ...named, address, ...(byDisplay ? { display: number } : { port: number }), via: e.via, account: acc } })
 }
 

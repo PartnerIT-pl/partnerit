@@ -2651,7 +2651,8 @@
       }
     },
     "select": {
-      "label": "Opcje listy rozwijanej"
+      "label": "Opcje listy rozwijanej",
+      "more": "Lista na stronie jest dłuższa. Nie pokazano tu pozycji: {n}."
     },
     "prompt": {
       "kind": {
@@ -2713,8 +2714,10 @@
       },
       "auth": {
         "text": "Zanim witryna {origin} pokaże stronę, prosi o konto i hasło.",
+        "textOther": "Strona {page} wczytuje coś z innej witryny, {origin}, a ta prosi o konto i hasło.",
         "proxyText": "Serwer pośredniczący w drodze do {origin} prosi o konto i hasło.",
         "destination": "Konto i hasło trafiają tylko do witryny. Agent ich nie widzi.",
+        "destinationOther": "Konto i hasło trafią do witryny {origin}, a nie do strony {page}. Agent ich nie widzi. Wpisz je tylko wtedy, gdy masz konto w witrynie {origin}.",
         "plain": "Połączenie nie jest szyfrowane: przy uwierzytelnianiu Basic hasło idzie otwartym tekstem.",
         "account": "Konto",
         "password": "Hasło",
@@ -2731,6 +2734,7 @@
         "loadedFrom": "Ramkę wczytano z",
         "pageLoadedFrom": "Stronę wczytano z",
         "page": "Strona z ramką",
+        "loadedBy": "Wczytuje ją strona",
         "address": "Adres",
         "error": "Błąd",
         "field": "Pole",
@@ -4303,7 +4307,8 @@
       "openedExternally": "Otwarto w Twojej przeglądarce: {url}",
       "accountNeeded": "Wpisz nazwę konta.",
       "confirmShow": "Pokaż wartości",
-      "confirmShown": "Widać wartości, które potwierdzasz. Naciśnij jeszcze raz, aby przejść dalej."
+      "confirmShown": "Widać wartości, które potwierdzasz. Naciśnij jeszcze raz, aby przejść dalej.",
+      "changed": "Ta droga dostępu zmieniła się w chwili potwierdzania, dlatego niczego nie otwarto. Sprawdź, jak wygląda teraz, i połącz się."
     },
     "entry": {
       "addTitle": "Nowa droga dostępu do {host}",
@@ -4379,7 +4384,8 @@
       "show": "Pokaż agenta",
       "typed": {
         "title": "Zadanie czeka na Twój Enter ({agent})",
-        "text": "Podczas wpisywania zadania dotyczącego {host} agent o coś zapytał, dlatego Enter nie został wysłany. Odpowiedz na pytanie w karcie agenta, a potem sprawdź tam zadanie i naciśnij Enter."
+        "text": "Podczas wpisywania zadania dotyczącego {host} agent o coś zapytał, dlatego Enter nie został wysłany. Odpowiedz na pytanie w karcie agenta, a potem sprawdź tam zadanie i naciśnij Enter.",
+        "unseen": "PartnerIT nie zobaczył zadania dotyczącego {host} w polu wpisywania agenta, dlatego Enter nie został wysłany. Zajrzyj do karty agenta: jeśli o coś pyta, najpierw odpowiedz, a potem sprawdź tam zadanie i naciśnij Enter."
       }
     },
     "vncClear": {
@@ -5261,6 +5267,10 @@
     "known": "Znany host",
     "name": "Nazwa",
     "address": "Adres",
+    "keyNew": "Nowy klucz",
+    "keyKnown": "Znany klucz",
+    "certificateNew": "Nowy certyfikat",
+    "certificateKnown": "Znany certyfikat",
     "systems": "Systemy",
     "noName": "nie podaje nazwy",
     "noSystem": "bez systemu",

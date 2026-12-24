@@ -33,7 +33,7 @@ import CoreElsewhere from './CoreElsewhere.vue'
 import HandoverQuestion from './HandoverQuestion.vue'
 import { isKept } from '../session-control'
 import { delegated, heldByPerson, personApi, questionFor } from '../person-sessions'
-import { holderWords } from '../person-text'
+import { askerWords, holderWords } from '../person-text'
 import DesktopEnd from './ui/DesktopEnd.vue'
 import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
@@ -70,7 +70,7 @@ const byAgent = computed(() => row.value?.paused?.by === 'agent')
 // back to; once handed over, like an agent's page, plus Take back. An agent's question for it waits under the bar.
 const personHeld = computed(() => heldByPerson(row.value))
 const personDelegated = computed(() => delegated(row.value))
-const personAgent = computed(() => holderWords(t, personDelegated.value ? row.value?.person?.delegate : row.value?.person?.request, desktop.core))
+const personAgent = computed(() => personDelegated.value ? holderWords(t, row.value?.person?.delegate, desktop.core) : askerWords(t, row.value?.person?.request, desktop.core))
 const personAsked = computed(() => questionFor('web', props.tab.name, desktop.core))
 /** Amber only while agents wait for the person; the person's own session is an ordinary state (PersonBar.vue). */
 const barTone = computed(() => (control.value !== 'user' ? 'neutral' : !personHeld.value ? 'warning' : row.value?.person?.request ? 'info' : 'neutral'))
@@ -346,7 +346,7 @@ function onListKey(e: KeyboardEvent): void {
 }
 
 function onDocumentPointer(e: PointerEvent): void {
-  if (select.value && !list.value?.contains(e.target as Node)) closeList(false)
+  if (select.value && !list.value?.parentElement?.contains(e.target as Node)) closeList(false)
 }
 
 // ---- scaled to fit, and the page's size following the panel
@@ -627,35 +627,38 @@ async function giveBack(): Promise<void> {
           data-testid="desktop-canvas"
         ></canvas>
         <!-- The window's own list of the page's drop-down. -->
-        <div
-          v-if="select"
-          ref="list"
-          class="web-select"
-          role="listbox"
-          tabindex="-1"
-          :aria-label="t('web.select.label')"
-          :aria-activedescendant="activeIndex >= 0 ? optionId(activeIndex) : undefined"
-          :style="listStyle"
-          data-testid="web-select"
-          @keydown="onListKey"
-        >
+        <div v-if="select" class="web-select" :style="listStyle">
           <div
-            v-for="(o, i) in select.options"
-            :id="optionId(i)"
-            :key="o.index"
-            class="web-option"
-            role="option"
-            :aria-selected="o.selected"
-            :aria-disabled="o.disabled || undefined"
-            :data-active="i === activeIndex"
-            data-testid="web-option"
-            :data-index="o.index"
-            @pointerenter="!o.disabled && (activeIndex = i)"
-            @click="choose(i)"
+            ref="list"
+            class="web-select-list"
+            role="listbox"
+            tabindex="-1"
+            :aria-label="t('web.select.label')"
+            :aria-describedby="select.more ? `web-select-more-${tab.key}` : undefined"
+            :aria-activedescendant="activeIndex >= 0 ? optionId(activeIndex) : undefined"
+            data-testid="web-select"
+            @keydown="onListKey"
           >
-            <Icon :name="o.selected ? 'check' : 'dot'" :class="{ 'web-option-mark': true, 'web-option-none': !o.selected }" />
-            <span>{{ o.label || o.value }}</span>
+            <div
+              v-for="(o, i) in select.options"
+              :id="optionId(i)"
+              :key="o.index"
+              class="web-option"
+              role="option"
+              :aria-selected="o.selected"
+              :aria-disabled="o.disabled || undefined"
+              :data-active="i === activeIndex"
+              data-testid="web-option"
+              :data-index="o.index"
+              @pointerenter="!o.disabled && (activeIndex = i)"
+              @click="choose(i)"
+            >
+              <Icon :name="o.selected ? 'check' : 'dot'" :class="{ 'web-option-mark': true, 'web-option-none': !o.selected }" />
+              <span>{{ o.label || o.value }}</span>
+            </div>
           </div>
+          <!-- The core cuts a very long list: under what can be chosen, always in view. -->
+          <p v-if="select.more" :id="`web-select-more-${tab.key}`" class="web-select-more" data-testid="web-select-more"><Icon name="info" /><span>{{ t('web.select.more', { n: select.more }) }}</span></p>
         </div>
       </div>
       <LinkState v-if="!ended" variant="mark" :core="desktop.core" />

@@ -2651,7 +2651,8 @@
       }
     },
     "select": {
-      "label": "Options of the drop-down list"
+      "label": "Options of the drop-down list",
+      "more": "The page's list goes on. Not shown here: {n} more."
     },
     "prompt": {
       "kind": {
@@ -2713,8 +2714,10 @@
       },
       "auth": {
         "text": "{origin} asks for an account and a password before it shows the page.",
+        "textOther": "The page {page} loads something from another site, {origin}, and that site asks for an account and a password.",
         "proxyText": "A proxy on the way to {origin} asks for an account and a password.",
         "destination": "The account and the password go only to the site. The agent does not see them.",
+        "destinationOther": "The account and the password go to {origin}, not to the page {page}. The agent does not see them. Type them only if you have an account on {origin}.",
         "plain": "The connection is not encrypted: with Basic authentication the password travels in plain text.",
         "account": "Account",
         "password": "Password",
@@ -2731,6 +2734,7 @@
         "loadedFrom": "Frame loaded from",
         "pageLoadedFrom": "Page loaded from",
         "page": "Page around it",
+        "loadedBy": "Page that loads it",
         "address": "Address",
         "error": "Error",
         "field": "Field",
@@ -4303,7 +4307,8 @@
       "openedExternally": "Opened in your browser: {url}",
       "accountNeeded": "Enter an account name.",
       "confirmShow": "Show the values",
-      "confirmShown": "The values you confirm are shown. Press again to go on."
+      "confirmShown": "The values you confirm are shown. Press again to go on.",
+      "changed": "This way in changed while you confirmed it, so nothing was opened. Check it as it is now, then connect."
     },
     "entry": {
       "addTitle": "Add a way into {host}",
@@ -4379,7 +4384,8 @@
       "show": "Show the agent",
       "typed": {
         "title": "The task waits for your Enter ({agent})",
-        "text": "The agent asked something while the task about {host} was being typed, so Enter was not pressed. Answer the question in the agent's tab, then check the task there and press Enter."
+        "text": "The agent asked something while the task about {host} was being typed, so Enter was not pressed. Answer the question in the agent's tab, then check the task there and press Enter.",
+        "unseen": "PartnerIT did not see the task about {host} in the agent's input line, so Enter was not pressed. Look at the agent's tab: if it asks something, answer it first, then check the task there and press Enter."
       }
     },
     "vncClear": {
@@ -5261,6 +5267,10 @@
     "known": "Known host",
     "name": "Name",
     "address": "Address",
+    "keyNew": "New key",
+    "keyKnown": "Known key",
+    "certificateNew": "New certificate",
+    "certificateKnown": "Known certificate",
     "systems": "Systems",
     "noName": "gives no name",
     "noSystem": "no system",

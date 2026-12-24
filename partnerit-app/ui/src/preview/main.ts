@@ -14,6 +14,8 @@
 //                         one other core signed in, the rest in need of a new login (with cores=many or remote)
 //   revokedcopy=needs_login|network|storage  with login=through: a revoked window may still hold a copy of the login of the
 //                         cores that need a new one
+//   askecho=0             the agent's CLI does not show a task pasted into it (a question whose words no pattern knows)
+//   selectmore=1          with desktop=web-select: the page's list has more options than the core sends
 //   clis=ok|mixed|missing|unknown|pi|opencode|grok|antigravity|fail  the agent CLIs of the core in use (fixtures.ts `agentClis`); fail: no answer
 //   roles=operator        the roles of the account that is signed in (default admin,operator)
 //   mode=server|standalone the work mode in force (default server); standalone has no account and no synchronisation
@@ -1083,6 +1085,8 @@ mockIPC(
       case 'terminal_input':
         // A session's view answers as its shell would: with an echo of the typed text.
         workspace.tabs.find((t) => t.view && t.session.id === args.id)?.session.term.write(String(args.data ?? ''))
+        // An agent's CLI shows a pasted text in its input line (askecho=0: it does not).
+        if (q.get('askecho') !== '0' && String(args.data ?? '').length > 20) workspace.tabs.find((t) => t.agent && t.session.id === args.id)?.session.term.write(String(args.data).replace(/\x1b\[20[01]~/g, ''))
         // askq=1: the agent's CLI asks something right after a task was pasted into it.
         if (q.get('askq') === '1' && String(args.data ?? '').length > 20) workspace.tabs.find((t) => t.agent && t.session.id === args.id)?.session.term.write('\r\nDo you want to run this command?\r\n❯ 1. Yes\r\n  2. No\r\n')
         return null
@@ -1346,7 +1350,7 @@ mockIPC(
       case 'web_select_options': {
         const size = D.webSize(String(args.name))
         if (!size) return null
-        return { reference: 'e31', multiple: false, options: F.webOptions, bounds: D.webSelectBounds(size.width) }
+        return { reference: 'e31', multiple: false, options: F.webOptions, ...(q.get('selectmore') === '1' ? { more: 4000 } : { more: 0 }), bounds: D.webSelectBounds(size.width) }
       }
       case 'web_select_choose':
         return null

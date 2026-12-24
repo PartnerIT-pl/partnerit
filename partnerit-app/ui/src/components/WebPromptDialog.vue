@@ -23,7 +23,8 @@
 //     warning says what is known of its document. A page that its server sandboxed is called an isolated page, with a
 //     warning of its own. The same for a file chooser.
 //   - auth: HTTP authentication. The account and the password are both typed here: the server's challenge names no
-//     account. Basic authentication over plain HTTP is warned about.
+//     account. Basic authentication over plain HTTP is warned about. Another site than the page's may ask, for something
+//     the page loads from it: both are named, and where the values go is then a warning.
 //   - ask_user: the agent's request. Its words are quoted as the agent's, not as the window's. "Do it in the page" takes
 //     control and opens the page's tab; the request then waits in the tab (WebPanel.vue), and giving control back answers
 //     it. "Refuse" tells the agent the user will not.
@@ -146,6 +147,8 @@ const place = computed((): 'frame' | 'isolated' | 'isolatedPage' | null => {
 })
 /** The ending of the texts' keys for that place. */
 const placeKey = computed(() => (place.value ? place.value[0].toUpperCase() + place.value.slice(1) : ''))
+/** HTTP authentication asked for by another site than the page's, for something the page loads from it. */
+const foreign = computed(() => current.value?.kind === 'auth' && Boolean(current.value.page_origin))
 /** The document is sandboxed, a frame or the page: a warning goes with the question. */
 const isolated = computed(() => place.value === 'isolated' || place.value === 'isolatedPage')
 /** The two addresses for the texts. */
@@ -388,7 +391,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
     :key="currentKey!"
     :question="turnKey('web', current)"
     labelledby="web-prompt-title"
-    :describedby="`${changed ? 'web-prompt-changed' : differs ? 'web-prompt-differs' : isolated ? 'web-prompt-text web-prompt-isolated' : 'web-prompt-text'}${certificate.unread ? ' web-prompt-unread' : ''}${tunnelWarning ? ' web-prompt-tunnel' : ''}`"
+    :describedby="`${changed ? 'web-prompt-changed' : differs ? 'web-prompt-differs' : isolated ? 'web-prompt-text web-prompt-isolated' : 'web-prompt-text'}${certificate.unread ? ' web-prompt-unread' : ''}${foreign ? ' web-prompt-destination' : ''}${tunnelWarning ? ' web-prompt-tunnel' : ''}`"
     @cancel="dismiss()"
     @dismissed="dismiss()"
   >
@@ -412,7 +415,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
         {{ t(`web.prompt.secret.${otp ? 'textCode' : 'text'}${placeKey}`, { field: fieldName(current), ...sites(current) }) }}
       </p>
       <p v-else-if="current.kind === 'auth'" id="web-prompt-text" class="field-hint">
-        {{ current.proxy ? t('web.prompt.auth.proxyText', { origin: current.origin }) : t('web.prompt.auth.text', { origin: current.origin }) }}
+        <PlainText :text="t(`web.prompt.auth.${current.proxy ? 'proxyText' : foreign ? 'textOther' : 'text'}`, sites(current))" />
       </p>
       <p v-else-if="current.kind === 'file_chooser'" id="web-prompt-text" class="field-hint">
         {{ t(`web.prompt.${current.multiple ? 'files' : 'file'}.text${placeKey}`, sites(current)) }}
@@ -492,8 +495,8 @@ async function doInPage(q: WebQuestion): Promise<void> {
         <AgentText :text="current.message ?? ''" :label="t('web.prompt.ask.label')" />
       </blockquote>
       <!-- Where a typed value goes: said before the field. -->
-      <p v-if="current.kind === 'secret' || current.kind === 'auth'" class="message" data-tone="info" data-testid="web-prompt-destination">
-        <Icon name="lock" /><span>{{ current.kind === 'auth' ? t('web.prompt.auth.destination', { origin: current.origin }) : t(`web.prompt.secret.destination${place === 'isolatedPage' ? '' : placeKey}`, sites(current)) }}</span>
+      <p v-if="current.kind === 'secret' || current.kind === 'auth'" id="web-prompt-destination" class="message" :data-tone="foreign ? 'warning' : 'info'" data-testid="web-prompt-destination">
+        <Icon :name="foreign ? 'alert' : 'lock'" /><span>{{ current.kind === 'auth' ? t(`web.prompt.auth.destination${foreign ? 'Other' : ''}`, sites(current)) : t(`web.prompt.secret.destination${place === 'isolatedPage' ? '' : placeKey}`, sites(current)) }}</span>
       </p>
       <!-- The address does not say which machine answers behind a tunnel, so the machine is named. -->
       <p v-if="tunnelWarning" id="web-prompt-tunnel" class="message" data-tone="warning" data-testid="web-prompt-tunnel">
@@ -543,6 +546,10 @@ async function doInPage(q: WebQuestion): Promise<void> {
           </template>
           <template v-if="place && place !== 'isolatedPage'">
             <dt>{{ t('web.prompt.label.page') }}</dt>
+            <dd data-testid="web-prompt-page"><PlainText :text="sites(current).page" /></dd>
+          </template>
+          <template v-if="foreign">
+            <dt>{{ t('web.prompt.label.loadedBy') }}</dt>
             <dd data-testid="web-prompt-page"><PlainText :text="sites(current).page" /></dd>
           </template>
           <template v-if="current.url && current.kind !== 'certificate'">

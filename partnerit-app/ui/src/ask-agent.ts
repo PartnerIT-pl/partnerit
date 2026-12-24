@@ -9,12 +9,13 @@
 // quiet for a moment. A question of the CLI itself on its screen (a folder-trust question, a permission choice) holds
 // the task back, because the Enter would answer it: the person answers it and the task follows. One that comes up between
 // the paste and the Enter leaves the Enter to the person; a line that stood on the screen before the paste does not, since the
-// patterns may take an old answer of the agent for a question and "Send the task" is the way past that. Whatever stops the task
+// patterns may take an old answer of the agent for a question and "Send the task" is the way past that. The Enter also needs
+// the pasted text to show on the agent's screen: a question whose words no pattern knows takes no text. Whatever stops the task
 // is said in a notification, with a way to send it anyway where that makes sense.
 import type { IDisposable } from '@xterm/xterm'
 import { AGENT_CLIS, agentChoice, agentClis, cliTone } from './agent-clis'
 import type { AgentCli } from './api'
-import { screenLines, showsQuestion } from './cli-question'
+import { screenLines, showsQuestion, tookText } from './cli-question'
 import { announce, notify, withdraw } from './notify'
 import { showView } from './panels'
 import { agentTabWords } from './agent-name'
@@ -34,6 +35,9 @@ const READY_WAIT_MS = 120_000
 /** The pause between the pasted text and Enter, so a CLI that tells a paste from typing by timing takes Enter as Enter. */
 const ENTER_DELAY_MS = 300
 const POLL_MS = 250
+/** How long the pasted text may take to show in the CLI's input line, and how often that is looked at. */
+const SHOWN_WAIT_MS = 2000
+const SHOWN_POLL_MS = 100
 
 /** An agent that runs in a tab of the window and can be given the task. */
 export interface AskTarget {
@@ -117,13 +121,20 @@ function type(tab: Tab, ask: Ask, asked: boolean): void {
   if (asked) activate(tab.key)
   const before = linesOf(tab)
   tab.session.term.paste(text)
-  window.setTimeout(() => {
+  const pasted = performance.now()
+  const enter = () => {
     if (!open(tab) || tab.session.state.status !== 'running') {
       notSent(t, host, t('connect.ask.failed.closed', { agent }))
       return
     }
     // The CLI has asked something since the paste: Enter would answer it. The text stays where it was typed.
-    if (asksQuestion(tab, text, before)) return offerEnter(tab, ask, asked)
+    if (asksQuestion(tab, text, before)) return offerEnter(tab, ask, asked, 'text')
+    // Its input line does not show the text: something else may take the keys, so the Enter is the person's.
+    if (!tookText(linesOf(tab), text, before)) {
+      if (performance.now() - pasted < SHOWN_WAIT_MS) window.setTimeout(enter, SHOWN_POLL_MS)
+      else offerEnter(tab, ask, asked, 'unseen')
+      return
+    }
     tab.session.term.input('\r', true)
     if (workspace.activeKey === tab.key) {
       withdraw(`ask-${host}`)
@@ -140,15 +151,17 @@ function type(tab: Tab, ask: Ask, asked: boolean): void {
       testid: 'toast-ask-sent',
       action: { label: t('connect.ask.show'), testid: 'toast-ask-show', run: () => open(tab) && activate(tab.key) },
     })
-  }, ENTER_DELAY_MS)
+  }
+  window.setTimeout(enter, ENTER_DELAY_MS)
 }
 
 function notSent(t: T, host: string, why: string): void {
   notify({ key: `ask-${host}`, tone: 'warning', icon: 'alert', title: t('connect.ask.failed.title'), text: why, testid: 'toast-ask-failed' })
 }
 
-/** The task is in the agent's input and the CLI shows a question: the person answers it and presses Enter themselves. */
-function offerEnter(tab: Tab, ask: Ask, asked: boolean): void {
+/** The task was typed, and the CLI shows a question (`text`) or does not show the task (`unseen`): the person looks and presses
+ *  Enter themselves. */
+function offerEnter(tab: Tab, ask: Ask, asked: boolean, why: 'text' | 'unseen'): void {
   const { t, agent, host } = ask
   if (asked && workspace.activeKey === tab.key) tab.session.focus()
   notify({
@@ -156,7 +169,7 @@ function offerEnter(tab: Tab, ask: Ask, asked: boolean): void {
     tone: 'warning',
     icon: 'question',
     title: t('connect.ask.typed.title', { agent }),
-    text: t('connect.ask.typed.text', { host }),
+    text: t(`connect.ask.typed.${why}`, { host }),
     testid: 'toast-ask-typed',
     action: { label: t('connect.ask.show'), testid: 'toast-ask-show', run: () => open(tab) && activate(tab.key) },
   })

@@ -25,7 +25,7 @@ import { answerQuestion, handover, questionKey, type HandoverQuestion } from '..
 import { watchCard } from '../scroll-ends'
 import { errorText } from '../text'
 import { focusActiveTerminal, workspace } from '../workspace'
-import { holderWords } from '../person-text'
+import { askerWords } from '../person-text'
 import ApproveButton from './ui/ApproveButton.vue'
 import AgentText from './ui/AgentText.vue'
 import FormField from './ui/FormField.vue'
@@ -54,8 +54,8 @@ const problem = computed(() => {
   return e ? errorText(t, te, e) : null
 })
 
-/** The agent in words: its CLI with its tab when the tab is open, else with its conversation's short id. */
-const agent = computed(() => holderWords(t, props.q.asker, props.q.core))
+/** The agent in words, always with its conversation's short id. */
+const agent = computed(() => askerWords(t, props.q.asker, props.q.core))
 const where = computed(() => {
   const tag = coreTag(t, props.q.core)
   return [t(`sessions.kind.${props.q.protocol}`), props.q.target, tag ? t('cores.tag.line', { core: tag }) : null].filter(Boolean).join(' · ')

@@ -10,6 +10,12 @@ import { asApiError, listenCore, shownCore, type ApiError, type SessionRow } fro
 import { itemKey } from './cores'
 import { reloadKb, kb } from './kb'
 
+/** A key or a certificate, as `ssh-keygen -l` prints it (crates/systems/src/model.rs). */
+export interface HostFingerprint {
+  kind: 'ssh-host-key' | 'rdp-certificate' | (string & {})
+  algorithm: string
+  value: string
+}
 export interface HostCandidate {
   host_id: string
   short_id: string
@@ -17,6 +23,8 @@ export interface HostCandidate {
   machine_name: string | null
   addresses: string[]
   systems: string[]
+  /** What the record has. */
+  fingerprints: HostFingerprint[]
 }
 export interface HostQuestion {
   /** The core of the question (set by the page). */
@@ -27,7 +35,8 @@ export interface HostQuestion {
   kind: 'name_differs' | 'ambiguous' | 'key_changed'
   /** Stands for the machine that was shown; the answer gives it back. Absent from a core before v0.3.0. */
   evidence?: string
-  reported: { machine_name: string | null; address: string }
+  /** `fingerprints`: what the session showed; for `key_changed` the answer `same_machine` adds them to the record. */
+  reported: { machine_name: string | null; address: string; fingerprints: HostFingerprint[] }
   candidates: HostCandidate[]
 }
 export type HostAnswer = 'another_machine' | 'same_machine' | 'this_one'

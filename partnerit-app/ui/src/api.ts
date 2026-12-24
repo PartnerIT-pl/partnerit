@@ -1188,7 +1188,8 @@ export interface WebQuestion {
   tunnel?: import('./web-ways').RowTunnel
   /** `origin`: asked before the session opens, about where its tunnel ends; the answer does not end with a session. */
   before_opening?: boolean
-  /** `secret`, `file_chooser`: the field is in a frame of `origin` inside a page of this origin. */
+  /** `secret`, `file_chooser`: the field is in a frame of `origin` inside a page of this origin. `auth`: the page of this
+   *  origin loads something from `origin`, which asks. */
   page_origin?: string
   /** `secret`, `file_chooser`: that frame, or without `page_origin` the page itself, is sandboxed; `origin` only says where its document was loaded from (`about:srcdoc`: nowhere). */
   sandboxed?: boolean
@@ -1269,7 +1270,10 @@ export type WebChoice = 'allow' | 'refuse' | 'accept' | 'reject' | 'text' | 'don
 export interface WebSelect {
   reference: string
   multiple: boolean
+  /** At most 1000, their texts cut at 200 characters (crates/services/src/web_view.rs). */
   options: { index: number; label: string; value: string; selected: boolean; disabled: boolean }[]
+  /** How many more options the page's list has. */
+  more?: number
   /** Where the page draws the select, in picture pixels; absent when it is not visible. */
   bounds?: { x: number; y: number; width: number; height: number } | null
 }

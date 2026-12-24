@@ -27,6 +27,25 @@ const squeeze = (s: string): string => s.replace(/\s+/g, ' ').trim()
 /** The frame and the prompt sign a CLI draws around its input line. */
 const bare = (line: string): string => squeeze(line.replace(/^[\s\u2500-\u257F❯›>]+|[\s\u2500-\u257F]+$/g, ''))
 
+const letters = (s: string): string => s.replace(/[^\p{L}\p{N}]+/gu, '')
+const times = (text: string, part: string): number => (part ? text.split(part).length - 1 : 0)
+/** What some CLIs draw in place of a long paste: "[Pasted text #1 +3 lines]". */
+const FOLDED = /\[\s*past(?:e|ed)\b[^\]]*\]/gi
+
+/**
+ * The program has taken the text just pasted into its input line: the end of the text, or the sign of a folded paste, is
+ * near the end of the screen now, and was not there (or not as often) before. A question with a choice shows no typed text, so
+ * without this an Enter could answer a question whose words the patterns do not know. Frames, line ends and signs around the
+ * text do not count.
+ */
+export function tookText(lines: string[], typed: string, before: string[]): boolean {
+  const now = lines.slice(-TAIL)
+  const then = before.slice(-TAIL)
+  const own = letters(typed)
+  const more = (part: string) => times(letters(now.join('')), part) > times(letters(then.join('')), part)
+  return more(own.slice(-16)) || more(own.slice(-32, -16)) || times(now.join('\n').replace(FOLDED, '\0'), '\0') > times(then.join('\n').replace(FOLDED, '\0'), '\0')
+}
+
 /** The line was on the screen before, in the same place of the text: every line that is still above it was above it then. The
  *  same words under other lines are a new question (a CLI asks each time in the same way). */
 const wasThere = (lines: string[], i: number, before: string[]): boolean =>

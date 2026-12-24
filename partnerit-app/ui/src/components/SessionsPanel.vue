@@ -80,7 +80,7 @@ import { linkDown } from '../link'
 import { app } from '../state'
 import { warningParts } from '../launch-texts.ts'
 import { delegated, isPerson, personApi, personState, questionFor, questionKey, type PersonKind } from '../person-sessions'
-import { holderWords } from '../person-text'
+import { askerWords, holderWords } from '../person-text'
 import { controlOf, isKept, shellOf, type SessionControl } from '../session-control'
 import { looseQuestions, sessionKey, waitingKeys, waitingSessions } from '../session-wait'
 import { addressBeside, agentTitle, namedWithAddress } from '../session-title'
@@ -99,6 +99,7 @@ import EmptyState from './ui/EmptyState.vue'
 import CliMark from './ui/CliMark.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
+import PlainText from './ui/PlainText.vue'
 import RowMenu, { type RowAction } from './ui/RowMenu.vue'
 import SidePanel from './ui/SidePanel.vue'
 import StatusBadge from './ui/StatusBadge.vue'
@@ -342,8 +343,8 @@ function systemText(s: SessionRow): string {
   return s.systems.length === 1 ? t('sessions.system', { system: s.systems[0] }) : t('sessions.systems', { systems: s.systems.join(', ') })
 }
 
-/** The name of an agent of this window with its tab, when the tab is open: "Claude Code, tab 3". */
-const agentName = (a: AgentView) => holderWords(t, { kind: 'agent', id: a.conversation, cli: a.cli, terminal: a.terminal, workspace: a.workspace }, a.core)
+/** The name of an agent to hand a session to, with its short id: the agent chooses the title of its tab. */
+const agentName = (a: AgentView) => askerWords(t, { kind: 'agent', id: a.conversation, cli: a.cli, terminal: a.terminal, workspace: a.workspace }, a.core)
 
 /** The conversation that has or waits for a session, by the name the bar over the session gives it. */
 const holderText = (s: SessionRow, h: SessionHolder | null) =>
@@ -940,7 +941,7 @@ async function handOver(): Promise<void> {
             <input v-model="handTo" type="radio" name="takeover-agent" :value="a.conversation" :autofocus="i === 0" />
             <CliMark :cli="a.cli" />
             <span class="choice-text">
-              <span>{{ agentName(a) }}</span>
+              <span><PlainText :text="agentName(a)" /></span>
               <span class="muted choice-detail">{{ a.current_directory }}</span>
             </span>
           </label>

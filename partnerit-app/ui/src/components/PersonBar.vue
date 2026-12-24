@@ -9,7 +9,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, type SessionRow } from '../api'
 import { personApi, personState, type PersonKind } from '../person-sessions'
-import { holderWords } from '../person-text'
+import { askerWords, holderWords } from '../person-text'
 import { errorText } from '../text'
 import { withKeys } from '../keyboard'
 import Icon from './ui/Icon.vue'
@@ -18,7 +18,7 @@ const props = defineProps<{ row: SessionRow; kind: PersonKind; embedded?: boolea
 const emit = defineEmits<{ pause: []; resume: []; returned: [] }>()
 const { t, te } = useI18n()
 const state = computed(() => personState(props.row))
-const agent = computed(() => holderWords(t, state.value === 'delegated' ? props.row.person?.delegate : props.row.person?.request, props.row.core))
+const agent = computed(() => state.value === 'delegated' ? holderWords(t, props.row.person?.delegate, props.row.core) : askerWords(t, props.row.person?.request, props.row.core))
 const problem = ref<string | null>(null)
 
 async function takeBack(): Promise<void> {

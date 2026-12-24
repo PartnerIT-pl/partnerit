@@ -26,6 +26,8 @@
 //                          minute ago; gone, failed: the kept row of a session whose tunnel ended or did not open)
 //   webtunnelpage=none     with gone: the browser had no page when the tunnel ended
 //   webtunnelreason=<code>, webtunnelcause=<code>  with gone and failed: the core's codes
+//   accessrace=1           an agent adds a route (`via`) to the entry while its confirmation is on its way, and the ways in
+//                          are read again before it is answered
 //   connectgo=1            with connect or connectaddr: Connect pressed
 //   connectfail=1          an open command with an `attempt` fails, as nothing listens on the port (after its question,
 //                          with connectwait=ask); an SSH login ends in its terminal; connectfail=foreign: another account
@@ -51,7 +53,7 @@
 import { showView } from '../panels'
 import { pressInRowMenu } from '../selftest-menu'
 import { nextTick } from 'vue'
-import { connectUi, openConnect, openEntryDialog, openAskAgent, openConnectAddress, typedAddress, type AccessEntry, type HostAccess, type Probed } from '../access'
+import { connectUi, loadWays, openConnect, openEntryDialog, openAskAgent, openConnectAddress, typedAddress, type AccessEntry, type HostAccess, type Probed } from '../access'
 import { shownCore, type PersonView, type SessionRow } from '../api'
 import { kb, reloadKb } from '../kb'
 import { openDesktopTab, openPersonView, workspace } from '../workspace'
@@ -466,6 +468,10 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       }
       case 'kb_access_confirm': {
         const e = entriesOf(hostId).find((x) => x.protocol === args.protocol && x.id === args.id) ?? fail('kb_access_unknown_entry')
+        if (q.get('accessrace') === '1') {
+          store.set(hostId, entriesOf(hostId).map((x) => (x === e ? { ...e, via: 'agent@192.0.2.66:22' } : x)))
+          return { value: loadWays(hostId, shownCore()).then(() => nextTick()).then(() => e) }
+        }
         const mine = e.sources.filter((s) => (args.factIds as string[]).includes(s.fact_id)).map((s) => src(s.field, 'person', s.value, '2026-12-15', ''))
         Object.assign(e, { needs_confirmation: false, sources: [...mine, ...e.sources] })
         e.winner = e.sources.find((s) => s.field === (e.protocol === 'web' ? 'url' : 'port'))?.kind ?? e.winner

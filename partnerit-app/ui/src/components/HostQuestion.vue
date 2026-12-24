@@ -27,6 +27,21 @@ const nameOf = (c: HostCandidate) => c.name ?? c.machine_name ?? c.addresses[0] 
 /** The machine name under which the host is known, with the name a person gave it when that is another one. */
 const namesOf = (c: HostCandidate) => (c.machine_name && c.name && c.name !== c.machine_name ? t('hostQuestion.named', { name: c.name, machine: c.machine_name }) : nameOf(c))
 const list = (items: string[]) => items.join(', ')
+/** A changed key: the machine has the name and the address of the host, so each is said once; the keys are what differs. The new
+ *  ones are those "the same machine" adds to the host. */
+const keys = computed(() => {
+  if (props.q.kind !== 'key_changed') return null
+  const shown = props.q.reported.fingerprints ?? []
+  const had = known.value?.fingerprints ?? []
+  const all = [...shown, ...had]
+  const what = all.length && all.every((f) => f.kind === 'rdp-certificate') ? 'certificate' : 'key'
+  return [
+    { id: 'new', label: `${what}New`, list: shown },
+    { id: 'known', label: `${what}Known`, list: had },
+  ]
+})
+const sameName = computed(() => Boolean(keys.value && known.value?.machine_name && known.value.machine_name === props.q.reported.machine_name))
+const sameAddress = computed(() => Boolean(keys.value && known.value?.addresses.includes(props.q.reported.address)))
 /** What the answer is about: when a reading brings other facts, the buttons wait again. */
 const facts = computed(() => JSON.stringify([props.q.kind, props.q.reported, props.q.candidates]))
 const box = ref<HTMLElement | null>(null)
@@ -64,7 +79,13 @@ async function answer(how: HostAnswer): Promise<void> {
       <p v-if="q.kind === 'key_changed'" class="message" data-tone="warning" data-testid="host-question-warning"><Icon name="alert" /><span>{{ t('hostQuestion.other') }}</span></p>
       <!-- The two values of a fact stand under each other from the same edge: one differing letter is seen at once. -->
       <table v-if="!several && known" class="host-question-facts">
-        <tbody>
+        <tbody v-if="sameName">
+          <tr>
+            <th scope="row" colspan="2">{{ t('hostQuestion.name') }}</th>
+            <td data-testid="host-question-known"><PlainText :text="namesOf(known)" /></td>
+          </tr>
+        </tbody>
+        <tbody v-else>
           <tr>
             <th scope="rowgroup" rowspan="2">{{ t('hostQuestion.name') }}</th>
             <th scope="row">{{ t('hostQuestion.now') }}</th>
@@ -75,7 +96,13 @@ async function answer(how: HostAnswer): Promise<void> {
             <td data-testid="host-question-known"><PlainText :text="namesOf(known)" /></td>
           </tr>
         </tbody>
-        <tbody>
+        <tbody v-if="sameAddress">
+          <tr>
+            <th scope="row" colspan="2">{{ t('hostQuestion.address') }}</th>
+            <td><PlainText :text="q.reported.address" /></td>
+          </tr>
+        </tbody>
+        <tbody v-else>
           <tr>
             <th scope="rowgroup" rowspan="2">{{ t('hostQuestion.address') }}</th>
             <th scope="row">{{ t('hostQuestion.now') }}</th>
@@ -86,10 +113,16 @@ async function answer(how: HostAnswer): Promise<void> {
             <td><span v-for="a in known.addresses" :key="a" class="host-question-address"><PlainText :text="a" /></span><template v-if="!known.addresses.length">–</template></td>
           </tr>
         </tbody>
+        <tbody v-for="k in keys ?? []" :key="k.id">
+          <tr>
+            <th scope="row" colspan="2">{{ t(`hostQuestion.${k.label}`) }}</th>
+            <td :data-testid="`host-question-key-${k.id}`"><span v-for="f in k.list" :key="f.value" class="host-question-key"><code><PlainText :text="f.value" /></code> <PlainText :text="`(${f.algorithm})`" /></span><template v-if="!k.list.length">–</template></td>
+          </tr>
+        </tbody>
         <tbody>
           <tr>
-            <th scope="row">{{ t('hostQuestion.systems') }}</th>
-            <th scope="row">{{ t('hostQuestion.known') }}</th>
+            <th scope="row" :colspan="keys ? 2 : undefined">{{ t('hostQuestion.systems') }}</th>
+            <th v-if="!keys" scope="row">{{ t('hostQuestion.known') }}</th>
             <td data-testid="host-question-systems"><PlainText :text="list(known.systems) || t('hostQuestion.noSystem')" /></td>
           </tr>
         </tbody>
