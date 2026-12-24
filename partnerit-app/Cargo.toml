@@ -29,6 +29,19 @@ opt-level = 3
 [profile.dev.package.siphasher]
 opt-level = 3
 
+# Every output is searched for secrets: unoptimised, the tests of linear time alone take seven times longer.
+[profile.dev.package.partnerit-secrets]
+opt-level = 2
+
+[profile.dev.package.regex-automata]
+opt-level = 2
+
+[profile.dev.package.aho-corasick]
+opt-level = 2
+
+[profile.dev.package.memchr]
+opt-level = 2
+
 # The web view decodes the browser's PNG screencast on every frame.
 [profile.dev.package.png]
 opt-level = 3
