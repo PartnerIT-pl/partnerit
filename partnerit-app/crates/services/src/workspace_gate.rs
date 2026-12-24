@@ -125,6 +125,9 @@ pub struct Facts {
     /// The SSH host the session goes through, when `standing` and `evidence` are about what lies behind it: a tunnelled
     /// web session. (A VNC session's tunnel is its `evidence`: a VNC server has none of its own.)
     pub through: Option<Through>,
+    /// The record of the cluster or the cloud account a web session goes through by a forward of the core's own; `None`:
+    /// no such forward, or its record is not known.
+    pub record: Option<String>,
 }
 
 /// The SSH host of a web session's tunnel.
@@ -172,12 +175,13 @@ impl SessionFacts for OpenSessions {
                 let server = m.session(session)?.tunnel_view().and_then(|t| partnerit_systems::host_part(&t.remote)).filter(|h| !partnerit_kb_tools::sources::is_loopback(h));
                 // The SSH host of the tunnel: its key is there whatever machine the server behind it is on.
                 let key = m.session(session)?.tunnel_view().map(|t| partnerit_kb_tools::sources::vnc_far_end(Some((&t.ssh_target, "localhost:0", &t.host_fingerprints))));
-                Some(Facts { standing, evidence: seen(key), also: server, through: None })
+                Some(Facts { standing, evidence: seen(key), also: server, ..Facts::default() })
             }
             "web" => {
                 let m = self.web.upgrade()?;
                 let now = m.list().into_iter().find(|s| s.name == session).map(|s| s.origin).filter(|o| !o.is_empty());
-                Some(Facts { standing: m.standing(session)?, evidence: None, also: now, through: m.session(session)?.tunnel_view().and_then(|t| through(&t)) })
+                let tunnel = m.session(session)?.tunnel_view();
+                Some(Facts { standing: m.standing(session)?, evidence: None, also: now, through: tunnel.as_ref().and_then(through), record: tunnel.and_then(|t| t.record) })
             }
             _ => None,
         }
@@ -185,7 +189,7 @@ impl SessionFacts for OpenSessions {
 }
 
 /// The SSH host of a web session's tunnel; `None` for the core's own forwards, whose cluster or account the gate judges by
-/// its record before they open.
+/// its record ([`Facts::record`]).
 fn through(t: &partnerit_web_tools::TunnelView) -> Option<Through> {
     if t.kind != "ssh" {
         return None;
@@ -441,6 +445,11 @@ impl WindowGate {
             return false;
         }
         if !own && f.through.iter().flat_map(|t| &t.to).any(|a| !view.outside(a).is_empty()) {
+            return false;
+        }
+        // The cluster or the account a forward goes through: where the person has put its record since it opened.
+        let elsewhere = |id: &String| view.standing(id).is_none() && self.systems.as_ref().is_some_and(|s| s.person().host(id).is_some());
+        if f.record.as_ref().is_some_and(elsewhere) {
             return false;
         }
         let known = known(f.evidence.as_ref(), &f.standing.address);

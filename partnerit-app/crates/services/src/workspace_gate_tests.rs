@@ -372,6 +372,27 @@ async fn which_sessions_an_agent_may_use() {
     assert!(!f.gate.usable(&a, "ssh", "in"));
 }
 
+/// A web session through the core's own forward to a cluster or a cloud account: the record decides at every call.
+#[tokio::test]
+async fn a_forwarded_page_is_out_of_reach_once_its_record_is_in_another_workspace() {
+    let f = fx();
+    let a = f.agent("a");
+    let Observation::New { host: record } = f.registry.observe(&evidence("api.cluster.example.test", "cluster", 6)).unwrap() else { panic!() };
+    f.registry.set_host_workspace(&record.id, Some(&f.mine)).unwrap();
+    let mut facts = own(&a, "https://panel.example.test", None, true);
+    facts.record = Some(record.id.clone());
+    f.session("web", "panel", facts.clone());
+    assert!(f.gate.usable(&a, "web", "panel"));
+    f.registry.set_host_workspace(&record.id, Some(&f.other)).unwrap();
+    assert!(!f.gate.usable(&a, "web", "panel"), "moved by the person: gone with the next call");
+    f.registry.set_host_workspace(&record.id, Some(&f.mine)).unwrap();
+    assert!(f.gate.usable(&a, "web", "panel"));
+    // A record that nobody has any more says nothing.
+    facts.record = Some("no-such-record".into());
+    f.session("web", "panel", facts);
+    assert!(f.gate.usable(&a, "web", "panel"));
+}
+
 /// A web session to `page` through an SSH host, before the gate's second step.
 fn tunnelled(who: &ConversationId, page: &str, ssh: &str, key: Option<Evidence>) -> Facts {
     let mut f = own(who, page, None, false);
