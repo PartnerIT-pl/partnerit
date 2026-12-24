@@ -1056,7 +1056,9 @@ question names that site. The approval of a risky answer to a page's dialog show
 the agent would enter. Secrets on a page are redacted. What you type while you have
 control is not shown to the agents: a field you edited, a rich-text editor included, says only that you edited it, also
 after going back to the page, its text is left out of the names of other elements, and screenshots cover it. A password
-you entered is also left out wherever the page repeats it: in its text, title, dialogs and lists. What a page prefilled by
+you entered is also left out wherever the page repeats it: in its text, title, dialogs and lists. While you have control the agents are not
+told which page you are on, and at any time they get a page's address without its query, where a form or a login puts what
+was entered. What a page prefilled by
 itself stays readable, except when you typed on it before it had finished loading. A page that
 draws the text itself, as a terminal or a code editor in the page does, still shows what you typed there. An accepted certificate is checked again against the certificate the
 browser itself received once the page loads; when they differ, the tab is emptied and you are asked about the

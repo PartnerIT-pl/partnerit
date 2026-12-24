@@ -8,9 +8,9 @@ use crate::events::*;
 use crate::input::{key_events, KeyPress};
 use crate::session::{NodeKey, WebSession};
 use crate::snapshot::{render, FieldMark, Hidden, RefTarget, Tree};
-use crate::typed::{own_group, picture, secret_mark, Secrets};
+use crate::typed::{new_fields, own_group, picture, secret_mark, Secrets};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 /// How long an input call may wait for the page.
@@ -264,12 +264,17 @@ impl WebSession {
                 trees[h].frames.insert(owner, idx);
             }
         }
+        // A field the page made after the fields were read has no mark, and the trees show its content: a form drawn again
+        // with what the person typed.
+        if self.inner.st().person.ever() && new_fields(&read, &self.tab_fields(tab).await?) {
+            return Err(WebError::Changed("the page's fields were replaced while it was read".into()));
+        }
         let secret_map: HashMap<(String, i64), SecretKind> = secrets.iter().map(|(s, _, c, kind, _)| ((s.clone(), c.backend), *kind)).collect();
         let info = c.call("Target.getTargetInfo", json!({"targetId": tab}), None).await?;
         // The state is copied and let go: the text of a large page takes a while to make, and events and the person's input wait
         // for the state.
         let gone = || WebError::Changed("the page's document was replaced while it was read".into());
-        let (epochs, marked, edited_fields, secrets_given) = {
+        let (epochs, marked, filled, edited_fields, secrets_given) = {
             let mut st = self.inner.st();
             // The marks belong to the documents of the fields read; the tree must be of the same ones.
             if !st.unchanged(&read) {
@@ -281,7 +286,11 @@ impl WebSession {
             let mut marked: HashMap<(String, i64), FieldMark> = st.edited.iter().filter(here).map(|k| ((k.0.clone(), k.2), FieldMark::EditedByUser)).collect();
             let edited_fields = marked.len();
             marked.extend(st.secret_sticky.iter().filter(here).map(|k| ((k.0.clone(), k.2), FieldMark::Secret(SecretKind::Password))));
-            (epochs, marked, edited_fields, Secrets::of(&st.secret_values))
+            let mut filled: HashMap<String, HashSet<i64>> = HashMap::new();
+            for k in st.filled.iter().filter(here).filter(|k| st.edited.contains(k) || st.secret_sticky.contains(k)) {
+                filled.entry(k.0.clone()).or_default().insert(k.2);
+            }
+            (epochs, marked, filled, edited_fields, Secrets::of(&st.secret_values))
         };
         let title = info["targetInfo"]["title"].as_str().unwrap_or_default().to_owned();
         let (inner, tab_id) = (self.inner.clone(), tab.to_owned());
@@ -305,7 +314,7 @@ impl WebSession {
             let mark = |s: &str, b: i64| marked.get(&(s.to_owned(), b)).copied();
             let scrub = |t: &str| secrets_given.cleaned(t);
             let mut refer = |s: &str, epoch: u64, b: i64| inner.st().refs.reference(&tab_id, s, epoch, b);
-            let r = render(&trees, &mut refer, &Hidden { mark: &mark, scrub: &scrub, longest_secret: secrets_given.longest() });
+            let r = render(&trees, &mut refer, &Hidden { mark: &mark, scrub: &scrub, filled: &|s| filled.get(s).cloned().unwrap_or_default(), longest_secret: secrets_given.longest() });
             let title = scrub(&title).map_or(title, |c| c.0);
             let shows_secret = copies.into_iter().chain(r.scrubbed).map(|(s, b)| (epochs.get(&s).copied().unwrap_or_default(), s, b)).map(|(e, s, b)| (s, e, b)).collect();
             (r.text, r.elements, title, shows_secret)
@@ -535,6 +544,7 @@ impl WebSession {
             // Before the text is sent: a snapshot may be read meanwhile, and a call that fails late may have typed it.
             let mut st = self.inner.st();
             st.edited.insert(Self::key_of(&rt));
+            st.filled.insert(Self::key_of(&rt));
             if !secret.is_empty() {
                 let (hash, length) = secret_mark(secret);
                 st.secret_values.insert(hash, length);

@@ -164,6 +164,16 @@ fn recorded_address(url: &str) -> String {
     }
 }
 
+/// A page's address and title for an agent's result. The address has no query and no fragment: a form or a login that the
+/// person sent puts what they typed, or a one-time code, there. That there was one is said.
+fn page_json(url: &str, title: &str) -> Value {
+    let mut v = json!({"url": origin_and_path(url), "title": title});
+    if url.contains(['?', '#']) {
+        v["url_shortened"] = json!("the address goes on with a query or a fragment, which is not shown");
+    }
+    v
+}
+
 /// The records a page caused lately.
 struct PageRecords {
     since: Instant,
@@ -1130,7 +1140,7 @@ impl WebManager {
     }
 
     /// Fields of the result every action shares: the page after it, the dialog it opened, the approval it used, the
-    /// lease notes, the fields the user edited (without values).
+    /// lease notes, the fields the user edited (without values). While the person has control nothing of the page is in it.
     async fn after(&self, s: &Session, v: &mut Value, dialog: Option<partnerit_web::DialogInfo>, approval: Option<&str>, notes: &[String]) {
         let tab = s.current_tab();
         // The browser's current title (the listed one can lag behind a loaded page).
@@ -1139,15 +1149,21 @@ impl WebManager {
             Err(_) => s.page(&tab),
         };
         v["session"] = json!(s.name());
-        v["page"] = json!({"url": url, "title": s.web.without_secrets(&title)});
-        if let Some(t) = origin_of(&url).and_then(|o| s.reached_through(&o)) {
-            v["page"]["reached_through"] = json!(t.label());
+        // Asked after the page was read: a person who took control before it may be in what was read.
+        let persons = s.paused();
+        if persons {
+            v["page"] = json!({"not_read": "The user has control of the page: its address, title and dialogs are not read meanwhile."});
+        } else {
+            v["page"] = page_json(&url, &s.web.without_secrets(&title));
+            if let Some(t) = origin_of(&url).and_then(|o| s.reached_through(&o)) {
+                v["page"]["reached_through"] = json!(t.label());
+            }
         }
         let tabs = s.web.tabs().len();
         if tabs > 1 {
             v["tabs"] = json!(tabs);
         }
-        if let Some(d) = dialog.or_else(|| s.web.dialog(&tab)) {
+        if let Some(d) = dialog.or_else(|| s.web.dialog(&tab)).filter(|_| !persons) {
             v["dialog"] = dialog_json(s, &d);
         }
         if let Some(a) = approval {
@@ -2313,6 +2329,7 @@ impl WebManager {
             let mut v = match &what {
                 WaitFor::Load => {
                     let loaded = s.web.wait_for_load(&tab, timeout).await.map_err(|e| self.fail(&s, e))?;
+                    self.still(&s, who)?;
                     json!({"waited_for": "load", "found": loaded})
                 }
                 WaitFor::Text(text) => loop {
@@ -2333,7 +2350,8 @@ impl WebManager {
                     let snap = s.web.snapshot(&tab).await.map_err(|e| self.fail(&s, e))?;
                     self.still(&s, who)?;
                     *s.baseline.lock().unwrap_or_else(|p| p.into_inner()) = Some(who.clone());
-                    if let Some((r, ro, n)) = find_element(&snap.text, role.as_deref(), name.as_deref()) {
+                    // Redacted as for a text.
+                    if let Some((r, ro, n)) = find_element(&partnerit_secrets::redact(&snap.text).text, role.as_deref(), name.as_deref()) {
                         break json!({"waited_for": "element", "found": true, "element": {"reference": r, "role": ro, "name": n}});
                     }
                     if start.elapsed() >= timeout {
@@ -2796,7 +2814,10 @@ impl WebManager {
                 list.iter().find(|t| t.tab == want).map(|t| t.tab.clone()).ok_or_else(|| Fail::usage(format!("`tab` is '{}', which is no tab of this session: a tab is named by its id or its number from the list, and it may have been closed. Nothing was done. List the tabs (action list) and give one.", shown(want))))
             };
             let mut v = match action {
-                "list" => json!({}),
+                "list" => {
+                    self.still(&s, who)?;
+                    json!({})
+                }
                 "switch" => {
                     self.still(&s, who)?;
                     let id = pick(tab)?;
@@ -2828,12 +2849,25 @@ impl WebManager {
             for t in s.web.tabs() {
                 let _ = s.web.page_info(&t.tab).await;
             }
+            // The action is done; a person who took control meanwhile keeps their pages to themselves.
+            if s.paused() && action != "list" {
+                self.after(&s, &mut v, None, None, &t.notes).await;
+                return Ok(v);
+            }
+            self.still(&s, who)?;
             v["tabs"] = json!(s
                 .web
                 .tabs()
                 .iter()
                 .enumerate()
-                .map(|(i, t)| json!({"number": i + 1, "tab": t.tab, "url": t.url, "title": s.web.without_secrets(&t.title), "current": t.tab == cur, "opened_by_page": t.opener.is_some()}))
+                .map(|(i, t)| {
+                    let mut row = page_json(&t.url, &s.web.without_secrets(&t.title));
+                    row["number"] = json!(i + 1);
+                    row["tab"] = json!(t.tab);
+                    row["current"] = json!(t.tab == cur);
+                    row["opened_by_page"] = json!(t.opener.is_some());
+                    row
+                })
                 .collect::<Vec<_>>());
             if !t.notes.is_empty() {
                 v["notes"] = json!(t.notes);
@@ -2954,7 +2988,12 @@ impl WebManager {
                     Some(h) if h == who => "this conversation".to_string(),
                     Some(h) => format!("HELD: other conversation {}, idle {}s", h.id8(), i.idle_secs),
                 };
-                let mut row = json!({"session": i.name, "state": i.state, "url": i.url, "title": i.title, "purpose": i.purpose, "tabs": i.tabs, "lease": lease});
+                let mut row = json!({"session": i.name, "state": i.state, "purpose": i.purpose, "tabs": i.tabs, "lease": lease});
+                // What page the person is on while they have control is theirs.
+                if i.state != "PAUSED" {
+                    row["url"] = json!(i.url);
+                    row["title"] = json!(i.title);
+                }
                 if let Some(t) = &i.tunnel {
                     match t.kind {
                         "kubernetes" => row["kubernetes"] = json!(t.via),

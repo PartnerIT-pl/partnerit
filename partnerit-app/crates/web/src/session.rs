@@ -206,6 +206,9 @@ pub(crate) struct State {
     pub secret_values: HashMap<String, usize>,
     /// The elements that hold what the person typed (`typed.rs`).
     pub edited: HashSet<NodeKey>,
+    /// The editable elements that had content when they were last read. One of them that is withheld and has no text in the
+    /// accessibility tree cannot be told from an empty one there.
+    pub filled: HashSet<NodeKey>,
     pub person: crate::typed::Person,
 }
 
@@ -1016,6 +1019,7 @@ fn handle(ws: &WebSession, ev: Event) {
             st.refs.retire(&s, old);
             st.secret_sticky.retain(|k| !(k.0 == s && k.1 == old));
             st.edited.retain(|k| !(k.0 == s && k.1 == old));
+            st.filled.retain(|k| !(k.0 == s && k.1 == old));
             if !is_frame {
                 if let Some(t) = st.tabs.get_mut(&tab) {
                     let url = str_of(frame, "url").to_owned();

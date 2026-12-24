@@ -142,7 +142,18 @@ const READINGS: usize = 3;
 /// The most calls for one document that nests too deeply for one answer.
 const MAX_PARTS: usize = 5000;
 
+/// Whether the second reading of a tab has an editable element that the first one has not.
+pub(crate) fn new_fields(first: &[SessionFields], then: &[SessionFields]) -> bool {
+    let known: HashSet<(&str, i64)> = first.iter().flat_map(|r| r.fields.backends().map(|b| (r.session.as_str(), b))).collect();
+    then.iter().any(|r| r.fields.backends().any(|b| !known.contains(&(r.session.as_str(), b))))
+}
+
 impl Person {
+    /// The person has had control of the session, so a page can show what they typed.
+    pub(crate) fn ever(&self) -> bool {
+        self.ever
+    }
+
     /// The control of a tab that opens now.
     pub(crate) fn control_of_new_tab(&self) -> Option<Control> {
         self.in_control.then(Control::default)
@@ -398,14 +409,31 @@ impl WebSession {
             return Err(replaced());
         }
         let mut ended = st.tabs.get_mut(tab).and_then(|t| t.control.take());
-        // What they typed in a frame that is gone.
+        let mut marked = Vec::new();
+        // What they typed in a frame that is gone, or in an element that is not editable any more. The second still shows it,
+        // so it is marked too; for an element that is gone the mark means nothing.
         let gone: Vec<_> = ended.as_mut().map(|c| std::mem::take(&mut c.latest)).into_iter().flatten().filter(|(k, _)| !states.contains_key(k)).collect();
         if let Some(c) = &ended {
+            for (k, (state, _)) in &gone {
+                let theirs = match state {
+                    FieldHash::Unreadable => true,
+                    FieldHash::Read { hash, empty, .. } => c.edited(k, hash, *empty),
+                };
+                if theirs && st.sessions.get(&k.0).is_some_and(|s| s.epoch == k.1) {
+                    st.edited.insert(k.clone());
+                    st.filled.insert(k.clone());
+                    marked.push(k.clone());
+                }
+            }
             st.remember_latest(c, gone);
         }
         let secret = secret_nodes(read);
-        let mut marked = Vec::new();
         for (k, s) in states {
+            if matches!(s, FieldHash::Read { empty: true, .. }) {
+                st.filled.remove(&k);
+            } else {
+                st.filled.insert(k.clone());
+            }
             let typed = match &s {
                 FieldHash::Unreadable => true,
                 FieldHash::Read { hash, empty, id, restored, .. } => {
@@ -628,16 +656,18 @@ impl WebSession {
         if name.is_empty() || !Withheld::made_of_content(n) {
             return Ok(name.to_owned());
         }
-        let (keys, longest): (Vec<i64>, usize) = {
+        let (keys, filled, longest): (Vec<i64>, HashSet<i64>, usize) = {
             let st = self.inner.st();
-            (st.withheld_nodes(&rt.tab).into_iter().filter(|k| k.0 == rt.session).map(|k| k.2).collect(), st.secret_values.values().copied().max().unwrap_or(0))
+            let nodes: Vec<NodeKey> = st.withheld_nodes(&rt.tab).into_iter().filter(|k| k.0 == rt.session).collect();
+            let filled = nodes.iter().filter(|k| st.filled.contains(k)).map(|k| k.2).collect();
+            (nodes.into_iter().map(|k| k.2).collect(), filled, st.secret_values.values().copied().max().unwrap_or(0))
         };
         let nodes = all(keys.into_iter().map(|b| {
             let p = json!({"backendNodeId": b, "fetchRelatives": true});
             async move { (b, self.inner.conn.call("Accessibility.getPartialAXTree", p, Some(&rt.session)).await) }
         }))
         .await;
-        let mut w = Withheld::new(longest);
+        let mut w = Withheld::new(longest, filled);
         for (b, r) in nodes {
             match r {
                 Ok(ax) => w.add_partial(b, &ax),

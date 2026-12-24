@@ -132,6 +132,9 @@ pub(crate) fn withhold(chars: &[char], hidden: &[bool]) -> String {
 pub(crate) struct Withheld {
     /// The texts of each withheld field: its value, then the texts under it.
     texts: HashMap<i64, Vec<String>>,
+    /// The withheld fields that have content. One without a text in the tree (hidden, or of a kind the tree gives no value
+    /// for) can be in a name, and what of it is not known.
+    filled: HashSet<i64>,
     /// The withheld fields inside each element that has some.
     inside: HashMap<i64, Vec<i64>>,
     around: usize,
@@ -168,13 +171,18 @@ fn related_nodes(source: Option<&Value>) -> Vec<i64> {
 }
 
 impl Withheld {
-    pub(crate) fn new(longest_secret: usize) -> Withheld {
-        Withheld { reach: MAX_TEXT + longest_secret, ..Withheld::default() }
+    pub(crate) fn new(longest_secret: usize, filled: HashSet<i64>) -> Withheld {
+        Withheld { reach: MAX_TEXT + longest_secret, filled, ..Withheld::default() }
+    }
+
+    /// Whether a withheld field has content that the tree does not say.
+    fn unsaid(&self, field: i64) -> bool {
+        self.filled.contains(&field) && self.texts.get(&field).is_none_or(|t| t.is_empty())
     }
 
     /// The fields `marked` of a whole tree.
-    fn of_tree(by_id: &HashMap<&str, &Value>, nodes: &[Value], longest_secret: usize, marked: &dyn Fn(i64) -> bool) -> Withheld {
-        let mut w = Withheld::new(longest_secret);
+    fn of_tree(by_id: &HashMap<&str, &Value>, nodes: &[Value], longest_secret: usize, filled: HashSet<i64>, marked: &dyn Fn(i64) -> bool) -> Withheld {
+        let mut w = Withheld::new(longest_secret, filled);
         let fields: Vec<(&Value, i64)> = nodes.iter().filter_map(|n| Some((n, backend_of(n)?))).filter(|(_, b)| marked(*b)).collect();
         if fields.is_empty() {
             return w;
@@ -230,7 +238,7 @@ impl Withheld {
     /// The node's name without the texts of the withheld fields it is made of.
     pub(crate) fn name(&self, n: &Value) -> String {
         let name = s(n, &["name", "value"]).unwrap_or_default();
-        if name.is_empty() || self.texts.is_empty() || !Self::made_of_content(n) {
+        if name.is_empty() || (self.texts.is_empty() && self.filled.is_empty()) || !Self::made_of_content(n) {
             return name.to_owned();
         }
         if self.around > MAX_AROUND {
@@ -250,6 +258,11 @@ impl Withheld {
         for r in related {
             fields.push(r);
             fields.extend(self.inside.get(&r).into_iter().flatten());
+        }
+        // As below: of its own content only in a name made of it.
+        let own_content = related_nodes(source).is_empty();
+        if fields.iter().any(|f| Some(*f) != own && self.unsaid(*f)) || (own_content && own.is_some_and(|b| self.unsaid(b))) {
+            return WITHHELD.into();
         }
         let chars: Vec<char> = name.chars().take(self.reach + 1).collect();
         let mut hidden = vec![false; chars.len()];
@@ -332,6 +345,8 @@ pub(crate) struct Hidden<'a> {
     pub mark: &'a dyn Fn(&str, i64) -> Option<FieldMark>,
     /// A shown text without the secrets the person gave, and whether one was in it; `None` when it can be shown as it is.
     pub scrub: &'a dyn Fn(&str) -> Option<(String, bool)>,
+    /// The withheld fields of a session that have content.
+    pub filled: &'a dyn Fn(&str) -> HashSet<i64>,
     /// The longest of those secrets, in characters.
     pub longest_secret: usize,
 }
@@ -394,7 +409,7 @@ fn render_tree(
     let tree = &trees[ti];
     let by_id: HashMap<&str, &Value> = tree.nodes.iter().filter_map(|n| Some((s(n, &["nodeId"])?, n))).collect();
     let marked: HashSet<i64> = tree.nodes.iter().filter(|n| mark_of(n, &tree.session, hidden).is_some()).filter_map(backend_of).collect();
-    let withheld = Withheld::of_tree(&by_id, &tree.nodes, hidden.longest_secret, &|b| marked.contains(&b));
+    let withheld = Withheld::of_tree(&by_id, &tree.nodes, hidden.longest_secret, (hidden.filled)(&tree.session), &|b| marked.contains(&b));
     // Iterative walk: (node, depth, the text of the nearest shown ancestor, shared by all its children).
     let mut stack: Vec<(&Value, usize, Rc<str>)> = Vec::new();
     if let Some(r) = root {
@@ -531,13 +546,13 @@ mod tests {
 
     fn render(trees: &[Tree], tab: &str, refs: &mut RefTable, mark: &dyn Fn(&str, i64) -> Option<FieldMark>) -> Rendered {
         refs.make_room();
-        super::render(trees, &mut |s, e, b| refs.reference(tab, s, e, b), &Hidden { mark, scrub: &|_| None, longest_secret: 0 })
+        super::render(trees, &mut |s, e, b| refs.reference(tab, s, e, b), &Hidden { mark, scrub: &|_| None, filled: &|_| HashSet::from([49, 59]), longest_secret: 0 })
     }
 
     fn marks(_s: &str, b: i64) -> Option<FieldMark> {
         match b {
             17 => Some(FieldMark::Secret(SecretKind::OneTimeCode)),
-            19 => Some(FieldMark::EditedByUser),
+            19 | 49 => Some(FieldMark::EditedByUser),
             _ => None,
         }
     }
@@ -687,6 +702,24 @@ mod tests {
             "    - textbox \"\" edited-by-user [ref=e10]",
         ];
         assert_eq!(r.text, want.join("\n"));
+    }
+
+    /// A withheld field with content that the tree gives no text of, or that is not in the tree, can be in a name.
+    #[test]
+    fn a_name_made_of_a_field_the_tree_says_nothing_of_is_withheld() {
+        let nodes = vec![
+            node("1", "RootWebArea", "Page", 1, &["2", "3", "4", "6"]),
+            named_by(node("2", "button", "typed text", 2, &[]), &[59]),
+            named_by(node("3", "button", "Find", 3, &[]), &[69]),
+            named_by(node("4", "row", "Row typed", 4, &["5"]), &[]),
+            // A label around the field leaves the field out.
+            named_by(node("5", "textbox", "Row", 49, &[]), &[4]),
+            // Its label is another element: nothing of the field is in it.
+            named_by(node("6", "button", "Go", 6, &[]), &[3]),
+        ];
+        let r = render(&[Tree { session: "S".into(), epoch: 1, nodes, frames: HashMap::new() }], "T", &mut RefTable::default(), &marks);
+        let shown = ["button \"[withheld]\"", "button \"Find\"", "row \"[withheld]\"", "textbox \"Row\"", "button \"Go\""];
+        assert!(shown.iter().all(|t| r.text.contains(t)) && !r.text.contains("typed"), "{}", r.text);
     }
 
     #[test]

@@ -151,6 +151,103 @@ async fn a_form_drawn_again_keeps_the_text_withheld() {
     assert!(!seen.contains("FAKE") && seen.contains("Name\\\" edited-by-user"), "{seen}");
 }
 
+const REDRAWN_WHILE_READ: Pages = &[(
+    "/",
+    "<!doctype html><title>App</title><div id=root><label>Name <input name=n></label></div><p>end\
+     <script>let left=0;setInterval(()=>{if(left>0&&left--){const v=root.querySelector('input').value;root.innerHTML='<label>Name <input name=n></label>';root.querySelector('input').value=v+left}},1);\
+     root.oninput=()=>{left=4000}</script>",
+)];
+
+/// A form that is drawn again while the page is read: the new field is not the one that was read, and what the person typed
+/// is not shown with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_drawn_again_while_it_is_read_shows_nothing() {
+    let Some(fx) = fx(REDRAWN_WHILE_READ, "/").await else { return };
+    fx.person_types(&[("textbox \"Name\"", "FAKE-name")]).await;
+    let mut refused = 0;
+    for _ in 0..30 {
+        match fx.m.snapshot(&fx.who, None).await {
+            Ok(v) => assert!(!v.to_string().contains("FAKE"), "{v}"),
+            Err(f) => {
+                assert_eq!(f.kind, "element_changed", "{}", f.message);
+                refused += 1;
+            }
+        }
+    }
+    println!("{refused} of 30 snapshots were refused");
+}
+
+const LOCKED: Pages = &[(
+    "/",
+    "<!doctype html><title>Editor</title><div id=e contenteditable role=textbox aria-label=Rich style='width:300px;height:40px'></div>\
+     <button aria-labelledby=h id=by>x</button><input id=h aria-label=Hidden>\
+     <script>const lock=()=>{e.removeAttribute('contenteditable');e.removeAttribute('role')};e.oninput=()=>setTimeout(lock,200);h.oninput=()=>{setTimeout(()=>h.style.display='none',200)}</script>",
+)];
+
+/// An element the page made read-only after the person typed in it, and a field that was hidden and names a button: neither
+/// shows the text.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_editor_that_is_locked_and_a_field_that_is_hidden_stay_withheld() {
+    let Some(fx) = fx(LOCKED, "/").await else { return };
+    let places = [at(&fx, &fx.reference("textbox \"Rich\"").await).await, at(&fx, &fx.reference("textbox \"Hidden\"").await).await];
+    assert!(fx.m.pause_by_user(&fx.s.name(), "user-test").await);
+    for (p, text) in places.into_iter().zip(["FAKE-editor", "FAKE-hidden"]) {
+        click_and_type(&fx, p, text);
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    fx.m.resume_by_user(&fx.s.name()).await.unwrap();
+    let seen = fx.seen().await;
+    assert!(!seen.contains("FAKE") && seen.contains("button \\\"[withheld]\\\""), "{seen}");
+}
+
+const ADDRESS: Pages = &[
+    ("/", "<!doctype html><title>Search</title><form action=/found><input name=q aria-label=Find><button>Go</button></form>"),
+    ("/found", "<!doctype html><title>Found</title><p>results"),
+];
+
+/// The address of a page the person's form led to has what they typed in its query. A result says where the page is without
+/// it, and while the person has control nothing of the page.
+#[tokio::test(flavor = "multi_thread")]
+async fn results_have_no_query_and_nothing_of_a_page_the_person_is_on() {
+    let Some(fx) = fx(ADDRESS, "/").await else { return };
+    let field = at(&fx, &fx.reference("textbox \"Find\"").await).await;
+    let (name, who) = (fx.s.name(), fx.who.clone());
+    let waits = tokio::spawn({
+        let (m, who) = (fx.m.clone(), who.clone());
+        async move { m.wait(&who, None, WaitFor::Text("never there".into()), Duration::from_secs(5)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(fx.m.pause_by_user(&name, "user-test").await);
+    assert_eq!(waits.await.unwrap().unwrap_err().kind, "paused");
+    click_and_type(&fx, field, "FAKE-query");
+    fx.m.user_navigate(&name, &format!("http://127.0.0.1:{}/found?q=FAKE-query#FAKE-part", fx.port)).await.unwrap();
+    fx.reference_of_title("Found").await;
+    let status = fx.m.status(&who, None).await.unwrap();
+    assert!(status["page"]["not_read"].is_string() && status["page"].get("url").is_none(), "{status}");
+    assert_eq!(fx.m.tabs(&who, None, "list", None).await.unwrap_err().kind, "paused");
+    let sessions = fx.m.sessions(&who);
+    assert!(!format!("{status}{sessions}").contains("/found"), "{status} {sessions}");
+    fx.m.resume_by_user(&name).await.unwrap();
+    let at = format!("http://127.0.0.1:{}/found", fx.port);
+    let status = fx.m.status(&who, None).await.unwrap();
+    let tabs = fx.m.tabs(&who, None, "list", None).await.unwrap();
+    assert_eq!((&status["page"]["url"], &tabs["tabs"][0]["url"]), (&json!(at), &json!(at)));
+    assert!(status["page"]["url_shortened"].is_string() && !format!("{status}{tabs}").contains("FAKE"), "{status} {tabs}");
+}
+
+/// A wait for an element does not confirm a secret that the snapshot withholds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_does_not_confirm_a_secret() {
+    let secret = format!("ghp_{}", "F4ke".repeat(9));
+    let page: &'static str = Box::leak(format!("<!doctype html><title>T</title><button>Copy {secret}</button>").into_boxed_str());
+    let pages: Pages = Box::leak(Box::new([("/", page)]));
+    let Some(fx) = fx(pages, "/").await else { return };
+    let found = |name: &str| WaitFor::Element { role: Some("button".into()), name: Some(name.into()) };
+    let wait = |w: WaitFor| fx.m.wait(&fx.who, None, w, Duration::from_millis(400));
+    assert_eq!(wait(found("Copy")).await.unwrap()["found"], true);
+    assert_eq!(wait(found(&secret[..12])).await.unwrap()["found"], false);
+}
+
 const DIALOG: Pages = &[("/", "<!doctype html><title>Dialog</title><label>Comment <input id=c></label><script>c.oninput=()=>setTimeout(()=>{alert('Saved');document.title='closed'},300)</script>")];
 
 /// A dialog of the page holds its scripts, so the edits cannot be marked when control is given back. Nothing is read until
