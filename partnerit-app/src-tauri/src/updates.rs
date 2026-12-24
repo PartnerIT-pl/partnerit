@@ -19,7 +19,8 @@
 //!   installer installs for the account without elevation (`installMode: currentUser`); a folder the account cannot
 //!   write (an installation into Program Files) takes administrator rights, so Windows shows the UAC prompt; the
 //!   elevated step copies the installer into a folder only administrators can change, checks the SHA-256 of the copy
-//!   and runs the copy ([`elevated_installer_script`]). The installer is not signed (owner's decision, 2026-12-16): the trust is the checksum file published with the
+//!   and runs the copy ([`elevated_installer_script`]). A window that runs with administrator rights already takes the
+//!   same step without a prompt. The installer is not signed (owner's decision, 2026-12-16): the trust is the checksum file published with the
 //!   release and its OpenPGP signature by the project's key (below).
 //! - *Linux package with the project's repository* (`deb`, `rpm`): the system's package manager under `pkexec`, so
 //!   polkit asks for the password of a privileged user in its own window; only `partnerit` and, when installed as a
@@ -1821,7 +1822,9 @@ fn ps_quote(s: &str) -> Result<String, String> {
 
 /// The PowerShell of the Windows hand-over: waits for the window to exit, runs the installer (passive, `/UPDATE`,
 /// `/NOCORE` when the folder had no core, `/D=` the window's folder; when the folder is not the account's, through UAC and
-/// [`elevated_installer_script`], which is what starts elevated),
+/// [`elevated_installer_script`], which is what starts elevated; a hand-over that has administrator rights itself, because
+/// the window was started with them, runs that script without a prompt, whatever the folder: its file is the account's
+/// too, and what it starts has its rights),
 /// removes it, and starts the window again, the old one when the installer did not run (UAC declined).
 ///
 /// `/D=` (found on the win11 VM, job-q59c): without it the installer takes the folder from the registry of the account
@@ -1852,19 +1855,29 @@ pub fn installer_script(setup: &Path, sha256: &str, dir: &Path, window: &Path, e
     }
     let setup = setup.display().to_string();
     let args = args.join(" ");
-    let start = if elevate {
-        // The script travels in the elevated process's command line, so no file of the account is run elevated.
+    // The script travels in the elevated process's command line, so no file of the account is run elevated.
+    let checked = {
         let script: Vec<u8> = elevated_installer_script(&setup, sha256, &args)?.encode_utf16().flat_map(u16::to_le_bytes).collect();
         let encoded = base64::engine::general_purpose::STANDARD.encode(script);
-        format!("$si.FileName = Join-Path $PSHOME 'powershell.exe'; $si.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}'; $si.WindowStyle = 'Hidden'; $si.UseShellExecute = $true; $si.Verb = 'runas'; ")
+        format!("$si.FileName = Join-Path $PSHOME 'powershell.exe'; $si.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}'; ")
+    };
+    let start = if elevate {
+        format!("{checked}$si.WindowStyle = 'Hidden'; $si.UseShellExecute = $true; $si.Verb = 'runas'; ")
     } else {
-        format!("$si.FileName = {}; $si.Arguments = {}; $si.UseShellExecute = $true; ", ps_quote(&setup)?, ps_quote(&args)?)
+        // The token decides, not the folder: a folder in Program Files is writable for a window with these rights.
+        format!(
+            "if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) \
+             {{ {checked}$si.UseShellExecute = $false; $si.CreateNoWindow = $true }} \
+             else {{ $si.FileName = {}; $si.Arguments = {}; $si.UseShellExecute = $true }}; ",
+            ps_quote(&setup)?,
+            ps_quote(&args)?
+        )
     };
     Ok(format!(
         "$ErrorActionPreference = 'Stop'; Wait-Process -Id {pid} -ErrorAction SilentlyContinue; $code = $null; $detail = ''; \
          try {{ $si = New-Object System.Diagnostics.ProcessStartInfo; {start}\
          $p = [System.Diagnostics.Process]::Start($si); $p.WaitForExit(); \
-         if ($p.ExitCode -eq {ELEVATED_MISMATCH}) {{ $code = 'update_checksum_mismatch'; $detail = 'the SHA-256 of the installer is not the one that was checked before the UAC prompt' }} \
+         if ($p.ExitCode -eq {ELEVATED_MISMATCH}) {{ $code = 'update_checksum_mismatch'; $detail = 'the SHA-256 of the installer is not the one that was checked after the download' }} \
          elseif ($null -ne $p.ExitCode -and $p.ExitCode -ne 0) {{ $code = 'update_install_failed'; $detail = \"the installer ended with exit code $($p.ExitCode)\" }} }} \
          catch {{ $e = $_.Exception; while ($null -ne $e.InnerException) {{ $e = $e.InnerException }}; \
          if ($e.NativeErrorCode -eq 1223) {{ $code = 'update_cancelled'; $detail = 'the UAC prompt was declined' }} else {{ $code = 'update_install_failed'; $detail = $_.Exception.Message }} }}; \

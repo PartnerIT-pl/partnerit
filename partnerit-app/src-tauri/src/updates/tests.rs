@@ -694,9 +694,13 @@ fn the_windows_hand_over_runs_the_installer_then_the_window() {
     let s = installer_script(Path::new("C:\\T\\p u\\PartnerIT_0.3.0_x64-setup.exe"), &sha, Path::new("C:\\T\\p u"), Path::new("C:\\Program Files\\it's\\partnerit-app.exe"), true, true, &h).unwrap();
     // Elevated: PowerShell with a script in its command line, never the file in the account's folder.
     assert!(!s.contains("setup.exe"), "{s}");
-    let (_, rest) = s.split_once("$si.FileName = Join-Path $PSHOME 'powershell.exe'; $si.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ").unwrap();
-    let wide = base64::engine::general_purpose::STANDARD.decode(rest.split_once('\'').unwrap().0).unwrap();
-    let e = String::from_utf16(&wide.chunks(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect::<Vec<_>>()).unwrap();
+    let elevated = |s: &str| {
+        let (_, rest) = s.split_once("$si.FileName = Join-Path $PSHOME 'powershell.exe'; $si.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ").unwrap();
+        let (word, then) = rest.split_once('\'').unwrap();
+        let wide = base64::engine::general_purpose::STANDARD.decode(word).unwrap();
+        (String::from_utf16(&wide.chunks(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect::<Vec<_>>()).unwrap(), then.to_string())
+    };
+    let (e, _) = elevated(&s);
     let at = |w: &str| e.find(w).unwrap_or_else(|| panic!("{w}: {e}"));
     let order = [
         "$env:PSModulePath = \"$PSHOME\\Modules\"",
@@ -721,8 +725,16 @@ fn the_windows_hand_over_runs_the_installer_then_the_window() {
     assert!(s.contains("NativeErrorCode -eq 1223) { $code = 'update_cancelled'"), "{s}");
     assert!(s.contains("$p.ExitCode -ne 0) { $code = 'update_install_failed'"), "{s}");
     assert!(s.contains("[IO.File]::WriteAllText('C:\\U\\cfg\\update-handover.json', (@{ code = $code; detail = $detail; from = '0.2.9'; to = '0.3.0' }"), "{s}");
-    let s = installer_script(Path::new("C:\\s.exe"), "", Path::new("C:\\d"), Path::new("C:\\w\\w.exe"), false, false, &h).unwrap();
-    assert!(!s.contains("runas") && !s.contains("/NOCORE") && s.contains("$si.FileName = 'C:\\s.exe'; $si.Arguments = '/P /UPDATE /D=C:\\w';"), "{s}");
+    // A folder the window can write: the file is started as it is only without administrator rights. A window that has
+    // them starts the same checked copy, without a prompt.
+    let s = installer_script(Path::new("C:\\s.exe"), &sha, Path::new("C:\\d"), Path::new("C:\\w\\w.exe"), false, false, &h).unwrap();
+    assert!(!s.contains("runas") && !s.contains("/NOCORE"), "{s}");
+    assert_eq!(s.matches("s.exe").count(), 1, "{s}");
+    let (_, admin) = s.split_once(".IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { ").unwrap();
+    let (e, then) = elevated(admin);
+    assert!(admin.starts_with("$si.FileName = Join-Path $PSHOME"), "{s}");
+    assert!(then.starts_with("; $si.UseShellExecute = $false; $si.CreateNoWindow = $true } else { $si.FileName = 'C:\\s.exe'; $si.Arguments = '/P /UPDATE /D=C:\\w'; $si.UseShellExecute = $true }; $p = "), "{s}");
+    assert_eq!(e, elevated_installer_script("C:\\s.exe", &sha, "/P /UPDATE /D=C:\\w").unwrap());
 }
 
 /// Reads a single-quoted PowerShell word back as PowerShell does (its tokenizer: any of the five characters is a quote,
@@ -752,7 +764,7 @@ fn a_path_with_any_of_powershell_s_quotation_marks_stays_one_word() {
     let window = "C:\\D\u{2019}Arcy\\w.exe";
     let s = installer_script(Path::new("C:\\s.exe"), "", Path::new("C:\\d"), Path::new(window), false, false, &h).unwrap();
     assert_eq!(read_ps_word(s.split_once("Start-Process -FilePath ").unwrap().1), (window.to_string(), ""));
-    assert_eq!(read_ps_word(s.split_once("$si.Arguments = ").unwrap().1).0, "/P /UPDATE /D=C:\\D\u{2019}Arcy");
+    assert_eq!(read_ps_word(s.rsplit_once("$si.Arguments = ").unwrap().1).0, "/P /UPDATE /D=C:\\D\u{2019}Arcy");
     assert_eq!(read_ps_word(s.split_once("WriteAllText(").unwrap().1).0, "C:\\D\u{2019}Arcy\\r.json");
     // A line end or another control character makes no script.
     for bad in ["a\nb", "a\rb", "a\u{2028}b", "a\u{2029}b", "a\0b", "a\u{85}b"] {
