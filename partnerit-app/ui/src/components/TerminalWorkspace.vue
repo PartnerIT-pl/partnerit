@@ -16,6 +16,7 @@
 // The keyboard model is in keyboard.ts.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { vMore } from '../scroll-ends'
 import { activate, allTabs, closeTab, isDesktop, isViewTab, stripTabs, tabCore, tabOfTerminal, workspace, type AnyTab, type StripTab, type Tab, type ViewName, type ViewTab } from '../workspace'
 import { coreLinkDown, coreTag, itemKey } from '../cores'
 import { app, isStandalone } from '../state'
@@ -922,6 +923,7 @@ watch(
          refused steps while no window was attached (CoreLinkBand.vue). -->
     <div
       ref="bands"
+      v-more
       class="shell-bands"
       :role="bandsScroll ? 'region' : undefined"
       :aria-label="bandsScroll ? t('shell.bands') : undefined"

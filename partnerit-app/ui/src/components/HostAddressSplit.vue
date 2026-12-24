@@ -9,6 +9,7 @@ import { splitHostAddress } from '../host-questions'
 import type { HostRow } from '../kb-api'
 import { kbErrorText } from '../kb-text'
 import { hostName } from '../registry'
+import ApproveButton from './ui/ApproveButton.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
@@ -60,7 +61,7 @@ async function split(): Promise<void> {
       </ScrollArea>
       <div class="actions">
         <button type="button" class="btn" :disabled="busy" @click="emit('cancel')">{{ t('kb.delete.cancel') }}</button>
-        <button type="submit" class="btn btn-primary" :aria-disabled="busy" data-testid="address-split-ok">{{ t('addressSplit.ok') }}</button>
+        <ApproveButton own type="submit" class="btn btn-primary" :aria-disabled="busy" data-testid="address-split-ok">{{ t('addressSplit.ok') }}</ApproveButton>
       </div>
     </form>
   </ModalDialog>

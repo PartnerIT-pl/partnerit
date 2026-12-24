@@ -881,7 +881,7 @@ mockIPC(
         coresList = { ...coresList, cores: coresList.cores.map((c) => (c.id === args.id ? { ...c, link: { state: 'connecting' }, login: undefined } : c)) }
         emitCores()
         setTimeout(() => {
-          const link = q.get('logoutagain') === 'fail' ? { state: 'failed' as const, code: 'core_unreachable', detail: 'timed out' } : F.coreWss.link
+          const link = q.get('logoutagain') === 'fail' ? { state: 'failed' as const, code: 'handshake_timeout', detail: 'timed out' } : F.coreWss.link
           coresList = { ...coresList, cores: coresList.cores.map((c) => (c.id === args.id ? { ...c, link } : c)) }
           emitCores()
         }, 400)
@@ -912,6 +912,10 @@ mockIPC(
         emitCores()
         return coresList
       }
+      case 'window_key':
+        // A window without the command refuses it (`ownkey=1`: this one has it).
+        if (q.get('ownkey') !== '1') throw { code: 'unknown_command', data: null }
+        return 'ed25519:FAKEwindowkeyFAKEwindowkeyFAKEwindowkeyFAK'
       case 'core_register_wss':
       case 'core_register_ssh': {
         // Pairing waits for the core (`setup=pairing`: it does not answer in the preview); a refusal names its code.
@@ -1575,7 +1579,7 @@ async function winScenario(): Promise<void> {
   click('windows-session-open')
   await until(() => document.querySelector('[data-testid=windows-session-confirm]'))
   if (winParam === 'confirm') return
-  click('windows-session-confirm-ok')
+  await decide('windows-session-confirm-ok')
   if (winParam === 'password' || winParam === 'certificate') await until(() => document.querySelector('[data-testid=rdp-prompt]'))
   else if (winParam === 'opening') await until(() => document.querySelector('[data-windows-session=opening]'))
   else if (winParam.startsWith('logon-')) await until(() => document.querySelector('[data-logon-held]'))
@@ -1615,7 +1619,7 @@ async function modeScenario(): Promise<void> {
   await nextTick()
   click('work-mode-change')
   await until(() => document.querySelector('[data-testid=mode-confirm]'))
-  if (dialog === 'mode-restarting') click('mode-confirm-ok')
+  if (dialog === 'mode-restarting') await decide('mode-confirm-ok')
 }
 
 /**
@@ -1768,7 +1772,7 @@ async function workspaceScenario(): Promise<void> {
     await until(() => document.querySelector('[data-testid=prompt-field]'))
     const field = document.querySelector<HTMLInputElement>('[data-testid=prompt-field]')
     if (field) field.value = 'fake-wrong-password'
-    document.querySelector<HTMLButtonElement>('[data-testid=prompt-submit]')?.click()
+    await decide('prompt-submit')
   }
   if (shownDesktop.state && (shownDesktop.kind === 'web' || ['agent', 'user', 'closed'].includes(shownDesktop.state))) {
     if (shownDesktop.kind === 'web' && shownDesktop.state === 'asked') services.askInPage = [itemKey(coresList.active, F.webQuestions.ask.id)]
@@ -1943,7 +1947,7 @@ async function workspaceScenario(): Promise<void> {
     else {
       endHoldUnseen()
       await until(() => document.querySelector('[data-testid=hold-approve]:not([aria-disabled=true])'))
-      click('hold-approve')
+      await decide('hold-approve')
       await new Promise((r) => setTimeout(r, 700))
     }
   }
@@ -1983,6 +1987,18 @@ async function workspaceScenario(): Promise<void> {
 }
 
 /** Types into a field as a person would, so the page's own input handlers run (fake values only). */
+/** Presses a button of ui/ApproveButton.vue as a person does: in a small window it shows the rest of its question first. */
+async function decide(testid: string): Promise<void> {
+  const b = () => document.querySelector<HTMLElement>(`[data-testid=${testid}]`)
+  for (let n = 0; n < 40; n++) {
+    await new Promise((r) => setTimeout(r, 40))
+    await until(() => b()?.getAttribute('aria-disabled') !== 'true')
+    const shows = b()?.dataset.step === 'show'
+    b()?.click()
+    if (!shows) return
+  }
+}
+
 function type(testid: string, value: string): void {
   const f = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-testid=${testid}]`)
   if (!f) return
@@ -2062,7 +2078,7 @@ async function installScenario(setup: string): Promise<void> {
     return
   }
   await until(() => document.querySelector('[data-testid=core-install]'))
-  const primary = () => click('core-install-primary')
+  const primary = () => decide('core-install-primary')
   const choose = async (k: string) => {
     document.querySelector<HTMLInputElement>(`[data-testid=core-install-radio-${k}]`)?.click()
     await nextTick()
@@ -2073,7 +2089,7 @@ async function installScenario(setup: string): Promise<void> {
       return void (await installAt('probe'))
     case 'install-login-asking': {
       await installAt('probe')
-      primary()
+      await primary()
       await until(() => document.querySelector('[data-testid=core-install-busy][data-busy=login]'))
       const question: SshLinkQuestion = {
         id: 501,
@@ -2092,7 +2108,7 @@ async function installScenario(setup: string): Promise<void> {
       return void (await installAt('question'))
     case 'install-question-missing':
       await installAt('question')
-      primary()
+      await primary()
       return void (await until(() => document.querySelector('[data-testid=core-install-choice-missing]')))
     case 'install-question-unknown':
       await installAt('question')
@@ -2102,7 +2118,7 @@ async function installScenario(setup: string): Promise<void> {
       return
     case 'install-checked':
       // The check needed a login; its answer, when one comes back to it.
-      primary()
+      await primary()
       await installAt('plan')
       click('core-install-back')
       return void (await installAt('probe', '[data-reason=checked]'))
@@ -2118,7 +2134,7 @@ async function installScenario(setup: string): Promise<void> {
       click('core-install-change')
       await installAt('question')
       await choose('user')
-      primary()
+      await primary()
       return void (await installAt('plan', ' [data-install=user]'))
     case 'install-file-unverified':
     case 'install-file-unsigned':
@@ -2134,14 +2150,14 @@ async function installScenario(setup: string): Promise<void> {
     case 'install-su':
       await installAt('question')
       await choose('elevated_su')
-      primary()
+      await primary()
       await installAt('plan', ' [data-install=elevated_su]')
-      primary()
+      await primary()
       return void (await until(() => document.querySelector('[data-testid=core-install-sudo] [data-testid=prompt-field]')))
     case 'install-rdp-check':
       return void (await installAt('probe'))
     case 'install-rdp-password': {
-      primary()
+      await primary()
       await until(() => document.querySelector('[data-testid=core-install-busy][data-busy=rdp]'))
       const core = 'install:rdp:win11.example.test'
       rdpPrompts = [{ ...F.rdpLinkQuestions.password, id: 9101, session: core, purpose: 'PartnerIT link tester@win11.example.test:3389' }]
@@ -2149,37 +2165,37 @@ async function installScenario(setup: string): Promise<void> {
       return void (await until(() => document.querySelector('[data-testid=rdp-prompt]')))
     }
     case 'install-rdp-question':
-      primary()
+      await primary()
       await installAt('question')
       await choose('elevated_login')
       await until(() => document.querySelector('[data-testid=core-install-admin]'))
       type('core-install-admin', 'LAB\\admin')
       return
     case 'install-rdp-plan':
-      primary()
+      await primary()
       return void (await installAt('plan'))
     case 'install-rdp-logon-ended':
-      primary()
+      await primary()
       return void (await installAt('probe', '[data-reason=rdp_failed]'))
   }
   // Through the UAC prompt: the sign-in, the question, the UAC prompt's way chosen, the plan, then the run.
   const uac = F.uacScenario(setup)
   if (uac) {
-    primary()
+    await primary()
     await installAt('question')
     if (uac === 'question') return
     await choose('elevated_uac')
-    primary()
+    await primary()
     await installAt('plan', ' [data-install=elevated_uac]')
     if (uac === 'plan') return
-    primary()
+    await primary()
     if (uac === 'consent' || uac === 'credentials' || uac === 'accept') return void (await until(() => document.querySelector('[data-testid=core-install-uac][data-view=running]')))
     return void (await installAt('outcome'))
   }
   // The runs: from the plan, Install.
-  if (setup === 'install-rdp-consent' || setup === 'install-rdp-done') primary()
+  if (setup === 'install-rdp-consent' || setup === 'install-rdp-done') await primary()
   await installAt('plan')
-  primary()
+  await primary()
   if (setup === 'install-running') return void (await until(() => document.querySelector('[data-testid=core-install-step][data-state=running]')))
   if (setup === 'install-sudo') return void (await until(() => document.querySelector('[data-testid=core-install-sudo] [data-testid=prompt-field]')))
   if (setup === 'install-cancelled') {
@@ -2251,7 +2267,7 @@ async function coresScenario(): Promise<void> {
     pressInRowMenu(document.querySelector<HTMLElement>('[data-testid=core-row][data-transport=wss]'), 'core-stop-entry')
     await until(() => document.querySelector('[data-testid=core-stop]'))
     if (q.get('stop') === 'refused' || q.get('stop') === 'done') {
-      click('core-stop-ok')
+      await decide('core-stop-ok')
       await until(() => document.querySelector(q.get('stop') === 'done' ? '[data-testid=core-row-retry]' : '[data-testid=core-stop-problem]'))
     }
   }
@@ -2260,7 +2276,7 @@ async function coresScenario(): Promise<void> {
     pressInRowMenu(document.querySelector<HTMLElement>('[data-testid=core-row][data-transport=wss]'), 'core-remove-entry')
     await until(() => document.querySelector('[data-testid=core-remove]'))
     if (dialog === 'core-remove-force') {
-      click('core-remove-ok')
+      await decide('core-remove-ok')
       await until(() => document.querySelector('[data-testid=core-remove][data-phase=force]'))
     }
   }

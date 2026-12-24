@@ -11,6 +11,7 @@ import type { WorkMode } from '../api'
 import { changeWorkMode } from '../mode'
 import { errorText } from '../text'
 import RestartingState from './RestartingState.vue'
+import ApproveButton from './ui/ApproveButton.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 
@@ -56,7 +57,7 @@ async function confirm(): Promise<void> {
         <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="mode-confirm-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
         <div class="actions">
           <button ref="cancelButton" type="button" class="btn" autofocus data-testid="mode-confirm-cancel" @click="cancel">{{ t('mode.confirm.cancel') }}</button>
-          <button type="button" class="btn btn-danger" data-testid="mode-confirm-ok" @click="confirm">{{ t('mode.confirm.ok') }}</button>
+          <ApproveButton own class="btn btn-danger" data-testid="mode-confirm-ok" @approve="confirm()">{{ t('mode.confirm.ok') }}</ApproveButton>
         </div>
       </template>
     </div>

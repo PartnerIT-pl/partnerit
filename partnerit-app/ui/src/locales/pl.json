@@ -49,12 +49,29 @@
     "linkDown": "Zaloguj się, gdy połączenie wróci: logowanie przechodzi przez rdzeń.",
     "throughCoreLocal": "Logujesz się przez rdzeń PartnerIT na tym komputerze.",
     "left": {
-      "text": "Wylogowano z tego rdzenia, ale nie z: {names}. Wylogowanie tam nie dotarło.",
+      "text": {
+        "one": "Wylogowano z tego rdzenia, ale nie z: {names}. Wylogowanie tam nie dotarło.",
+        "many": "Wylogowano z tego rdzenia, ale nie z: {names}. Wylogowanie tam nie dotarło."
+      },
       "again": "Wyloguj także tam",
       "busy": "Wylogowywanie…",
       "done": "Wylogowano ze wszystkich rdzeni.",
-      "failed": "Nadal nie wylogowano z: {names}. Okno nie mogło się z nimi połączyć. Sprawdź, czy te komputery działają i czy jest sieć, a potem spróbuj ponownie.",
-      "row": "Nadal zalogowano: wylogowanie tu nie dotarło"
+      "failed": {
+        "one": "Nadal nie wylogowano z: {names}. Okno nie mogło się połączyć z tym rdzeniem. Sprawdź, czy jego komputer działa i czy jest sieć, a potem spróbuj ponownie.",
+        "many": "Nadal nie wylogowano z: {names}. Okno nie mogło się połączyć z tymi rdzeniami. Sprawdź, czy ich komputery działają i czy jest sieć, a potem spróbuj ponownie."
+      },
+      "row": "Konto jest tu nadal zalogowane: wylogowanie nie dotarło do tego rdzenia"
+    },
+    "statusLine": {
+      "server_url_insecure": "Brak połączenia z serwerem: adres zaczyna się od http://"
+    },
+    "statusShort": {
+      "server_url_insecure": "Serwer: http://",
+      "network": "Brak serwera",
+      "server_status": "Błąd serwera",
+      "storage": "Magazyn kluczy",
+      "failed": "Bez odnowienia",
+      "paused": "Odnawianie"
     }
   },
   "terminal": {
@@ -467,7 +484,8 @@
       "open": "Otwórz pytanie",
       "tab": "Nadal piszesz w terminalu. Ctrl+F6 przenosi klawiaturę tutaj."
     },
-    "suUsed": "W tej sesji działały już polecenia, a pozostawiony przez nie program mógłby odczytać to, co wpiszesz. Dla pewności anuluj i poleć agentowi połączyć się ponownie i zapytać od razu."
+    "suUsed": "W tej sesji działały już polecenia, a pozostawiony przez nie program mógłby odczytać to, co wpiszesz. Dla pewności anuluj i poleć agentowi połączyć się ponownie i zapytać od razu.",
+    "riskUsed": "Może to odczytać program w tej sesji"
   },
   "approvals": {
     "entry": "Zatwierdzenia",
@@ -705,7 +723,7 @@
       "noHooks": "Hooki agenta nie zgłosiły się do aplikacji.",
       "noTools": "Agent nie połączył się z narzędziami aplikacji.",
       "noPrompts": "Twoje prompty nie są sprawdzane, więc aplikacja przerywa odpowiedzi agenta. Uruchom go ponownie.",
-      "waiting": "Czeka na Twoją pierwszą wiadomość. {cli} zgłasza się do aplikacji dopiero po jej wysłaniu i wtedy sprawdzimy ochronę.",
+      "waiting": "Czeka na Twoją pierwszą wiadomość. {cli} zgłasza się do aplikacji dopiero po jej wysłaniu, więc dopiero wtedy będzie wiadomo, czy ochrona działa.",
       "waitingBadge": "Czeka na Twoją pierwszą wiadomość",
       "guardedBadge": "Chroniony",
       "checkingBadge": "Sprawdzanie ochrony",
@@ -1334,7 +1352,9 @@
       "badge": "Sekret",
       "summary": "Reguła {rule}, znaleziono w: {route}. Dotarł do: model {model}, host {host}, dysk {disk}. Tekst nie jest zapisywany.",
       "unchecked": "Nie sprawdzono",
-      "uncheckedSummary": "Nie sprawdzono, czy są sekrety: wynik był zbyt duży albo nieczytelny ({rule}), miejsce: {route}. Dotarł do: model {model}, host {host}, dysk {disk}."
+      "uncheckedSummary": "Nie sprawdzono, czy są sekrety: wynik był zbyt duży albo nieczytelny ({rule}), miejsce: {route}. Dotarł do: model {model}, host {host}, dysk {disk}.",
+      "uncheckedSummaryLarge": "Nie sprawdzono, czy są sekrety: wynik był zbyt duży ({rule}), miejsce: {route}. Dotarł do: model {model}, host {host}, dysk {disk}.",
+      "uncheckedSummaryUnread": "Nie sprawdzono, czy są sekrety: wyniku nie dało się odczytać ({rule}), miejsce: {route}. Dotarł do: model {model}, host {host}, dysk {disk}."
     },
     "summary": {
       "exitCode": "kod wyjścia {code}",
@@ -1475,7 +1495,10 @@
       "su_not_checked": "Nie sprawdzono konta po su"
     },
     "json": "Jako JSON",
-    "serverNote": "Zapisy sprzed 2026-12-16 nie podają serwera, dlatego nie ma ich na tej liście."
+    "serverNote": "Zapisy sprzed 2026-12-16 nie podają serwera, dlatego nie ma ich na tej liście.",
+    "basis": {
+      "project_code_since_start": "Zatrzymano turę: od uruchomienia agenta w projekcie pojawiły się pliki, z których uruchomiłby on kod albo wziąłby ustawienia. Zakończ sesję i uruchom agenta ponownie."
+    }
   },
   "sync": {
     "entry": "Synchronizacja",
@@ -1599,7 +1622,11 @@
       "found": "{what} {place}",
       "secret": "Sekret",
       "unchecked": "Nie sprawdzono, czy wynik zawiera sekrety: był zbyt duży albo nieczytelny",
-      "uncheckedOf": "Nie sprawdzono, czy wynik narzędzia {cli} zawiera sekrety: był zbyt duży albo nieczytelny"
+      "uncheckedOf": "Nie sprawdzono, czy wynik narzędzia {cli} zawiera sekrety: był zbyt duży albo nieczytelny",
+      "uncheckedLarge": "Nie sprawdzono, czy wynik zawiera sekrety: był zbyt duży",
+      "uncheckedLargeOf": "Nie sprawdzono, czy wynik narzędzia {cli} zawiera sekrety: był zbyt duży",
+      "uncheckedUnread": "Nie sprawdzono, czy wynik zawiera sekrety: nie dało się go odczytać",
+      "uncheckedUnreadOf": "Nie sprawdzono, czy wynik narzędzia {cli} zawiera sekrety: nie dało się go odczytać"
     },
     "in": {
       "command": "w poleceniu",
@@ -1666,7 +1693,7 @@
     },
     "missing": {
       "no_range": "Nie ma fragmentu: reguła nie wskazuje, która część polecenia jest sekretem.",
-      "not_checked": "Nie ma fragmentu, bo wyniku nie sprawdzono. Zobacz, co narzędzie odczytało lub uruchomiło; jeśli był tam sekret, zmień go.",
+      "not_checked": "Nie ma fragmentu: polecenie działało dalej w tle, a PartnerIT nie widział tego, co wypisało wcześniej. Takie polecenie wypisuje sekret, więc agent mógł go poznać.",
       "nothing_read": "Nie ma fragmentu: PartnerIT nie pozwolił odczytać pliku, więc nic nie odczytano.",
       "unreliable": "Nie ma fragmentu: PartnerIT nie mógł się upewnić, że nie zawiera sekretu.",
       "too_many": "Nie ma fragmentu: tekst zawierał zbyt wiele sekretów.",
@@ -1728,6 +1755,8 @@
     }
   },
   "common": {
+    "showRest": "Pokaż resztę",
+    "allShown": "Widać całość. Naciśnij jeszcze raz, aby przejść dalej.",
     "loading": "Wczytywanie…",
     "optional": "(opcjonalnie)",
     "moreActions": "Więcej czynności: {of}",
@@ -2408,7 +2437,8 @@
       "notYet": "Najpierw wpisz nazwę {name}: host zostanie usunięty dopiero wtedy, gdy nazwa się zgadza.",
       "ok": "Usuń hosta",
       "done": "Usunięto: {name}",
-      "left": "Czegoś, co do niego należało, nie udało się usunąć. Szczegóły są w dzienniku rdzenia."
+      "left": "Czegoś, co do niego należało, nie udało się usunąć. Szczegóły są w dzienniku rdzenia.",
+      "others": "Jeśli wcześniej dodał go na serwer ktoś inny, wpis zostanie tam dla pozostałych osób."
     }
   },
   "rdp": {
@@ -2514,7 +2544,8 @@
       "limit": "W haśle VNC liczy się tylko 8 pierwszych znaków, dalsze są pomijane.",
       "limitFallback": "Jeśli serwer przejdzie na zwykłe hasło VNC, liczy się tylko 8 pierwszych znaków.",
       "neverStored": "Wpisywane znaki są ukryte. Hasło trafia tylko do połączenia VNC: agent go nie widzi i nigdzie nie jest zapisywane.",
-      "submit": "Połącz"
+      "submit": "Połącz",
+      "riskOpen": "Zostanie wysłane bez szyfrowania"
     },
     "security": {
       "none": "Bez hasła",
@@ -2751,7 +2782,9 @@
       "isolatedPage": {
         "loaded": "Tę stronę wczytano z {origin}, ale odizolowano ją od tej witryny, jak robi się z treściami od innych osób. Kontynuuj tylko wtedy, gdy spodziewasz się tu takiej prośby.",
         "other": "Przeglądarka nie może potwierdzić, czyja jest ta strona. Jej treści nie wczytano z adresu żadnej witryny. Kontynuuj tylko wtedy, gdy spodziewasz się tu takiej prośby."
-      }
+      },
+      "riskOpen": "Zostanie wysłane bez szyfrowania",
+      "riskPage": "Nie wiadomo na pewno, czyja to strona"
     },
     "status": {
       "title": "Agenci nie mają przeglądarki",
@@ -3110,7 +3143,7 @@
       "core_other_mode": "Ten rdzeń działa w innym trybie pracy albo z innym serwerem niż to okno, więc okno go nie używa.",
       "core_mode_unknown": "Rdzeń nie podał, w jakim trybie pracuje, więc okno go nie używa.",
       "untrusted_certificate": "Certyfikat rdzenia nie jest tym, któremu ufa to okno. Jeśli certyfikat jumphosta został wymieniony, sparuj okno z rdzeniem ponownie.",
-      "window_key_not_accepted": "Rdzeń nie akceptuje już klucza tego okna: został tam unieważniony. Sparuj okno z rdzeniem ponownie.",
+      "window_key_not_accepted": "Rdzeń nie przyjmuje już klucza tego okna.",
       "link_lost": "Połączenie urwało się, zanim okno połączyło się z rdzeniem. Sprawdź, czy jumphost jest osiągalny.",
       "handshake_timeout": "Rdzeń nie odpowiedział na czas.",
       "version_mismatch": "Rdzeń i to okno nie mogą się połączyć: ich wersje PartnerIT za bardzo się różnią.",
@@ -3122,7 +3155,7 @@
       "bad_signature": "Rdzeń nie mógł sprawdzić klucza okna.",
       "too_many_attempts": "Za dużo prób połączenia z tego komputera. Odczekaj chwilę i spróbuj ponownie.",
       "transport_refused": "Rdzeń odrzucił ten rodzaj połączenia.",
-      "other": "Nie udało się połączyć z rdzeniem ({code}).",
+      "other": "Nie udało się połączyć z rdzeniem. To okno nie zna opisu tej przyczyny; jej nazwa to {code}.",
       "core_link_taken_over": "Inne okno PartnerIT przejęło ten rdzeń. Sesje działają dalej, ale to okno już ich nie otrzymuje.",
       "ssh_auth_failed": "Jumphost nie przyjął logowania SSH.",
       "ssh_host_key_failed": "ssh nie zaakceptował klucza hosta jumphosta, więc okno się nie zalogowało.",
@@ -3146,7 +3179,9 @@
       "output_too_large": "Sesja Windows odpowiedziała większą ilością danych, niż okno przyjmuje, więc połączenie zakończono.",
       "rdp_logon_ended": "Windows zakończył nową sesję zaraz po zalogowaniu. Zdarza się to tuż po tym, jak na komputerze skończyła się sesja innego konta.",
       "ssh_client_missing": "Okno nie znalazło na tym komputerze klienta OpenSSH (ssh), więc nie mogło połączyć się z rdzeniem przez SSH.",
-      "ssh_client_unsupported": "ssh na tym komputerze nie jest klientem OpenSSH w wersji 8.4 lub nowszej, którego okno potrzebuje, żeby pytać Cię o hasła, więc nie połączyło się z rdzeniem przez SSH."
+      "ssh_client_unsupported": "ssh na tym komputerze nie jest klientem OpenSSH w wersji 8.4 lub nowszej, którego okno potrzebuje, żeby pytać Cię o hasła, więc nie połączyło się z rdzeniem przez SSH.",
+      "windowKeyPair": "Rdzeń nie przyjmuje już klucza tego okna: został tam unieważniony. Sparuj okno z rdzeniem ponownie.",
+      "windowKeyAgain": "Rdzeń nie przyjmuje już klucza tego okna. Spróbuj ponownie: rdzeń przyjmie go od nowa, bez kodu parowania."
     },
     "indicator": {
       "label": "Rdzeń",
@@ -3245,7 +3280,9 @@
         "port": "Port",
         "portHint": "7443, chyba że administrator jumphosta podał inny.",
         "proxy": "Jumphost stoi za proxy, które kończy TLS",
-        "proxyHint": "Tylko gdy administrator tak skonfigurował rdzeń. Połączenie jest wtedy słabiej chronione: proxy widzi je bez szyfrowania."
+        "proxyHint": "Tylko gdy administrator tak skonfigurował rdzeń. Połączenie jest wtedy słabiej chronione: proxy widzi je bez szyfrowania.",
+        "key": "Klucz tego okna",
+        "keyHint": "Jeśli inne okno ma potwierdzić parowanie, pokaże ten sam klucz."
       },
       "code": {
         "label": "Kod parowania",
@@ -4557,7 +4594,7 @@
         "tool_missing": "Brak programu",
         "do_not_use": "Nie używaj",
         "failed": "Sprawdzenie się nie udało",
-        "not_checked": "Jeszcze niesprawdzone"
+        "not_checked": "Jeszcze nie sprawdzono"
       },
       "hint": {
         "needs_login": "Zaloguj się ponownie tym poleceniem:",

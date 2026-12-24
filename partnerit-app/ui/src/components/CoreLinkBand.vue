@@ -27,6 +27,7 @@ import { ui } from '../panels'
 import { app } from '../state'
 import { relayReasonText } from '../text'
 import { focusActiveTerminal } from '../workspace'
+import { vMore } from '../scroll-ends'
 import SshLinkNotice from './SshLinkNotice.vue'
 import Icon from './ui/Icon.vue'
 
@@ -163,11 +164,13 @@ function x11Seen(core: string): void {
       <!-- A core over SSH: what ssh says meanwhile (a security key waiting for a touch). -->
       <SshLinkNotice plain />
     </div>
-    <button type="button" class="btn link-band-action" :aria-disabled="linking" data-testid="core-link-now" @click="linkNow()">
-      <progress v-if="linking" class="spinner" aria-hidden="true"></progress>
-      <Icon v-else name="refresh" />
-      {{ t('coreLink.down.linkNow') }}
-    </button>
+    <div class="link-band-actions">
+      <button type="button" class="btn link-band-action" :aria-disabled="linking" data-testid="core-link-now" @click="linkNow()">
+        <progress v-if="linking" class="spinner" aria-hidden="true"></progress>
+        <Icon v-else name="refresh" />
+        {{ t('coreLink.down.linkNow') }}
+      </button>
+    </div>
   </section>
   <section v-if="steps.length" class="message link-band" data-tone="info" aria-labelledby="link-away-title" data-testid="core-refused-steps" :data-count="steps.length">
     <Icon name="info" />
@@ -178,7 +181,7 @@ function x11Seen(core: string): void {
       </div>
       <details class="link-band-details" data-testid="core-refused-list">
         <summary>{{ t('coreLink.away.show', { n: steps.length }) }}</summary>
-        <ul class="link-steps">
+        <ul v-more class="link-steps">
           <li v-for="(s, i) in steps" :key="i" class="link-step" data-testid="core-refused-step" :data-kind="s.kind">
             <span class="link-step-head">
               <time :datetime="new Date(s.at_ms).toISOString()">{{ recentTime(s.at_ms) }}</time>
@@ -191,9 +194,11 @@ function x11Seen(core: string): void {
         </ul>
       </details>
     </div>
-    <button type="button" class="btn link-band-action" data-testid="core-refused-dismiss" @click="dismiss()">
-      <Icon name="check" />{{ t('coreLink.away.dismiss') }}
-    </button>
+    <div class="link-band-actions">
+      <button type="button" class="btn link-band-action" data-testid="core-refused-dismiss" @click="dismiss()">
+        <Icon name="check" />{{ t('coreLink.away.dismiss') }}
+      </button>
+    </div>
   </section>
   <section
     v-for="n in x11Notices"
@@ -212,13 +217,13 @@ function x11Seen(core: string): void {
         {{ t(n.trust === 'trusted' ? 'cores.x11.noDisplayTrusted' : 'cores.x11.noDisplayUntrusted') }}
       </div>
     </div>
-    <span class="link-band-actions">
+    <div class="link-band-actions">
       <button type="button" class="btn link-band-action" aria-haspopup="dialog" data-testid="core-x11-settings" @click="x11Settings()">
         <Icon name="sliders" />{{ t('cores.x11.settings') }}
       </button>
       <button type="button" class="btn link-band-action" data-testid="core-x11-dismiss" @click="x11Seen(n.core)">
         <Icon name="check" />{{ t('coreLink.away.dismiss') }}
       </button>
-    </span>
+    </div>
   </section>
 </template>

@@ -18,6 +18,7 @@ import { kbErrorText } from '../kb-text'
 import { deleteSystem } from '../registry'
 import { app, isStandalone } from '../state'
 import { deleteReach } from '../system-delete'
+import ApproveButton from './ui/ApproveButton.vue'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -140,9 +141,9 @@ async function remove(): Promise<void> {
       </div>
       <div class="actions">
         <button type="button" class="btn" :disabled="busy" data-testid="system-delete-cancel" @click="cancel">{{ t('kb.delete.cancel') }}</button>
-        <button type="submit" class="btn btn-danger" :aria-disabled="!matches || busy" data-testid="system-delete-ok">
+        <ApproveButton own type="submit" class="btn btn-danger" :aria-disabled="!matches || busy" data-testid="system-delete-ok">
           <Icon name="trash" />{{ t('kb.delete.ok') }}
-        </button>
+        </ApproveButton>
       </div>
     </form>
   </ModalDialog>

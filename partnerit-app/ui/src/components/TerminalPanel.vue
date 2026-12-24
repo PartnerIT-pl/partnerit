@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch, watchEffect } from 'vue'
+import { computed, nextTick, onMounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError } from '../api'
 import { cliAdvice } from '../agent-clis'
@@ -8,6 +8,7 @@ import { agentOf, endedOf, sessionOf } from '../services'
 import CoreElsewhere from './CoreElsewhere.vue'
 import { agentEndText, closeText, errorText } from '../text'
 import { withKeys } from '../keyboard'
+import { vMore } from '../scroll-ends'
 import { closeTab, elsewhere, setTerminalControl, type Tab } from '../workspace'
 import CodeText from './ui/CodeText.vue'
 import Icon from './ui/Icon.vue'
@@ -51,6 +52,16 @@ const waiting = computed(() => Boolean(agent.value && agent.value.guard === 'che
 // What the launch's preparation reported and went on despite (job-3o6): a button in the bar unfolds the list below it.
 const warnings = computed(() => agent.value?.launch_warnings ?? [])
 const warningsOpen = ref(false)
+const head = ref<HTMLElement | null>(null)
+/** In a short window the unfolded list is below the edge of its box: the button and the list under it come into view. */
+async function toggleWarnings(): Promise<void> {
+  warningsOpen.value = !warningsOpen.value
+  await nextTick()
+  const box = head.value
+  if (!box || !warningsOpen.value || box.scrollHeight <= box.clientHeight) return
+  const button = box.querySelector('[data-testid=agent-warnings-toggle]')!
+  box.scrollTop += button.getBoundingClientRect().top - box.getBoundingClientRect().top - 4
+}
 // The directory the agent works in now (job-gpf); where it started is said only once it has moved, in the tooltip.
 const directoryTip = computed(() => {
   const a = agent.value
@@ -211,61 +222,64 @@ watch(
       </button>
     </div>
     <CoreElsewhere v-else-if="away" :core="session.core" />
-    <p
-      v-else-if="agent"
-      class="term-bar"
-      :data-tone="agent.guard === 'guarded' ? 'success' : agent.guard === 'checking' ? 'neutral' : 'danger'"
-      data-testid="agent-guard"
-      :data-guard="agent.guard"
-      :data-waiting="waiting"
-      :data-ended="agent.ended"
-    >
-      <Icon :name="agent.guard === 'guarded' ? 'shieldCheck' : waiting ? 'message' : agent.guard === 'checking' ? 'clock' : 'shieldOff'" />
-      <span v-if="agent.guard === 'guarded'">{{ t('agent.guard.guarded') }}</span>
-      <span v-else-if="waiting" class="term-bar-text" data-testid="agent-waiting">{{ t('agent.guard.waiting', { cli: t(`agent.cli.${agent.cli}`) }) }}</span>
-      <span v-else-if="agent.guard === 'checking'">{{ t('agent.guard.checking') }}</span>
-      <span v-else><strong class="term-bar-strong">{{ t('agent.guard.notGuarded') }}</strong> {{ missing }}</span>
-      <button
+    <!-- The agent's bar and what unfolds under it: in a short window both scroll in one box, so the terminal keeps its rows. -->
+    <div v-else-if="agent" ref="head" v-more class="term-head" :data-open="warningsOpen && warnings.length > 0">
+      <p
+        class="term-bar"
+        :data-tone="agent.guard === 'guarded' ? 'success' : agent.guard === 'checking' ? 'neutral' : 'danger'"
+        data-testid="agent-guard"
+        :data-guard="agent.guard"
+        :data-waiting="waiting"
+        :data-ended="agent.ended"
+      >
+        <Icon :name="agent.guard === 'guarded' ? 'shieldCheck' : waiting ? 'message' : agent.guard === 'checking' ? 'clock' : 'shieldOff'" />
+        <span v-if="agent.guard === 'guarded'">{{ t('agent.guard.guarded') }}</span>
+        <span v-else-if="waiting" class="term-bar-text" data-testid="agent-waiting">{{ t('agent.guard.waiting', { cli: t(`agent.cli.${agent.cli}`) }) }}</span>
+        <span v-else-if="agent.guard === 'checking'">{{ t('agent.guard.checking') }}</span>
+        <span v-else><strong class="term-bar-strong">{{ t('agent.guard.notGuarded') }}</strong> {{ missing }}</span>
+        <button
+          v-if="warnings.length"
+          type="button"
+          class="btn btn-sm term-bar-warnings"
+          :aria-expanded="warningsOpen"
+          :aria-controls="`warnings-${tab.key}`"
+          data-testid="agent-warnings-toggle"
+          @click="toggleWarnings()"
+        >
+          <Icon name="alert" />{{ t('agent.warnings.show', { n: warnings.length }) }}<Icon :name="warningsOpen ? 'chevronDown' : 'chevronRight'" />
+        </button>
+        <span v-if="agent.workspace" v-tip="t('workspaces.agent.tip')" class="muted term-bar-workspace" data-testid="agent-workspace-shown" :data-workspace="agent.workspace.id">
+          <Icon name="workspace" /><span class="visually-hidden">{{ t('workspaces.one') }} </span><span class="term-bar-workspace-name">{{ workspaceOf(t, agent.workspace) }}</span>
+        </span>
+        <span
+          class="term-bar-end muted"
+          :title="directoryTip"
+          data-testid="agent-directory-shown"
+          :data-directory="agent.current_directory"
+          :data-moved="agent.current_directory !== agent.directory"
+        >
+          <Icon name="folder" /><span class="term-bar-label">{{ t('agent.directoryLabel') }}</span>
+          <PathText :path="agent.current_directory" />
+        </span>
+      </p>
+      <!-- The launch's warnings, folded under the bar until asked for: the launch sends them in English, and the page says
+           the ones it knows in the user's language, their paths and names as code (launch-texts.ts). -->
+      <section
         v-if="warnings.length"
-        type="button"
-        class="btn btn-sm term-bar-warnings"
-        :aria-expanded="warningsOpen"
-        :aria-controls="`warnings-${tab.key}`"
-        data-testid="agent-warnings-toggle"
-        @click="warningsOpen = !warningsOpen"
+        v-show="warningsOpen"
+        v-more
+        :id="`warnings-${tab.key}`"
+        class="term-bar term-warnings"
+        data-tone="warning"
+        :aria-label="t('agent.warnings.title')"
+        tabindex="0"
+        data-testid="agent-warnings"
       >
-        <Icon name="alert" />{{ t('agent.warnings.show', { n: warnings.length }) }}<Icon :name="warningsOpen ? 'chevronDown' : 'chevronRight'" />
-      </button>
-      <span v-if="agent.workspace" v-tip="t('workspaces.agent.tip')" class="muted term-bar-workspace" data-testid="agent-workspace-shown" :data-workspace="agent.workspace.id">
-        <Icon name="workspace" /><span class="visually-hidden">{{ t('workspaces.one') }} </span><span class="term-bar-workspace-name">{{ workspaceOf(t, agent.workspace) }}</span>
-      </span>
-      <span
-        class="term-bar-end muted"
-        :title="directoryTip"
-        data-testid="agent-directory-shown"
-        :data-directory="agent.current_directory"
-        :data-moved="agent.current_directory !== agent.directory"
-      >
-        <Icon name="folder" /><span class="term-bar-label">{{ t('agent.directoryLabel') }}</span>
-        <PathText :path="agent.current_directory" />
-      </span>
-    </p>
-    <!-- The launch's warnings, folded under the bar until asked for: the launch sends them in English, and the page says
-         the ones it knows in the user's language, their paths and names as code (launch-texts.ts). -->
-    <section
-      v-if="!ended && agent && warnings.length"
-      v-show="warningsOpen"
-      :id="`warnings-${tab.key}`"
-      class="term-bar term-warnings"
-      data-tone="warning"
-      :aria-label="t('agent.warnings.title')"
-      tabindex="0"
-      data-testid="agent-warnings"
-    >
-      <ul class="term-warnings-list">
-        <li v-for="(w, i) in warnings" :key="i" data-testid="agent-warning"><CodeText :parts="warningParts(t, w)" /></li>
-      </ul>
-    </section>
+        <ul class="term-warnings-list">
+          <li v-for="(w, i) in warnings" :key="i" data-testid="agent-warning"><CodeText :parts="warningParts(t, w)" /></li>
+        </ul>
+      </section>
+    </div>
     <div
       v-if="tab.view && !away"
       class="term-bar"

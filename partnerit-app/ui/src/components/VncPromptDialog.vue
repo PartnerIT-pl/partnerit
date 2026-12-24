@@ -16,6 +16,7 @@
 // keep it (a deliberate difference from forms/forms, which wants autofill for the sign-in of a site).
 import { computed, ref, watch } from 'vue'
 import { deadlineOf } from '../question-deadlines'
+import ApproveButton from './ui/ApproveButton.vue'
 import TimeLeft from './ui/TimeLeft.vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type VncChoice, type VncQuestion } from '../api'
@@ -23,6 +24,7 @@ import { declined } from '../connect-attempt'
 import { services } from '../services'
 import { justShown, shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
 import { errorText } from '../text'
+import FieldRisk from './ui/FieldRisk.vue'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import { coreTag, itemKey } from '../cores'
@@ -137,6 +139,7 @@ async function send(key: string, choice: VncChoice): Promise<void> {
           <!-- How much of the password the server reads: said before it is typed. -->
           <template #hint><span data-testid="vnc-prompt-limit">{{ apple ? t('vnc.prompt.limitFallback') : t('vnc.prompt.limit') }}</span></template>
           <template #default="{ describedby }">
+          <FieldRisk v-if="!current.via" :text="t('vnc.prompt.riskOpen')" />
           <input
             id="vnc-prompt-field"
             ref="field"
@@ -157,7 +160,7 @@ async function send(key: string, choice: VncChoice): Promise<void> {
         <div class="actions">
           <TimeLeft :until="until" testid="vnc-prompt-time" />
           <button type="button" class="btn" data-testid="vnc-prompt-cancel" :disabled="busy" @click="send(currentKey!, 'cancel')">{{ t('prompt.cancel') }}</button>
-          <button type="submit" class="btn btn-primary" data-testid="vnc-prompt-submit" :disabled="busy">{{ t('vnc.prompt.submit') }}</button>
+          <ApproveButton own type="submit" class="btn btn-primary" data-testid="vnc-prompt-submit" :disabled="busy">{{ t('vnc.prompt.submit') }}</ApproveButton>
         </div>
       </form>
       <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="vnc-prompt-problem"><Icon name="alert" /><span>{{ problem }}</span></p>

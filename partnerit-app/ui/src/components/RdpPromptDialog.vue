@@ -222,7 +222,7 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
         <div class="actions">
           <TimeLeft :until="until" testid="rdp-prompt-time" />
           <button type="button" class="btn" data-testid="rdp-prompt-cancel" :disabled="busy" @click="send(currentKey!, 'cancel')">{{ t('prompt.cancel') }}</button>
-          <button type="submit" class="btn btn-primary" data-testid="rdp-prompt-submit" :disabled="busy">{{ t('rdp.prompt.submit') }}</button>
+          <ApproveButton own type="submit" class="btn btn-primary" data-testid="rdp-prompt-submit" :disabled="busy">{{ t('rdp.prompt.submit') }}</ApproveButton>
         </div>
       </form>
       <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="rdp-prompt-problem"><Icon name="alert" /><span>{{ problem }}</span></p>

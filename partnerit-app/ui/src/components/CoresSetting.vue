@@ -176,7 +176,7 @@ async function logOutThere(): Promise<void> {
   done.value = ''
   if (await tryLogoutAgain()) done.value = t('login.left.done')
   else if (logoutAgain.error) problem.value = coreErrorText(t, te, asApiError(logoutAgain.error))
-  else problem.value = t('login.left.failed', { names: stillLoggedIn.value.map((r) => coreLabel(t, r)).join(', ') })
+  else problem.value = t(`login.left.failed.${stillLoggedIn.value.length === 1 ? 'one' : 'many'}`, { names: stillLoggedIn.value.map((r) => coreLabel(t, r)).join(', ') })
 }
 
 async function use(row: CoreRow): Promise<void> {
@@ -391,7 +391,7 @@ async function cancelAdd(): Promise<void> {
             <Icon :name="rowLink(row).state === 'none' ? 'dot' : LINK_ICON[linkTone(rowLink(row))]" />
             <span>
               <span class="core-row-link-state">{{ linkShort(t, rowLink(row)) }}</span>
-              <template v-if="failedOf(row) && !failedOf(row)!.reconnect">: {{ linkReasonOf(t, te, failedOf(row)!) }}</template>
+              <template v-if="failedOf(row) && !failedOf(row)!.reconnect">: {{ linkReasonOf(t, te, failedOf(row)!, row.transport) }}</template>
             </span>
           </p>
           <!-- What repairs the state above it. -->

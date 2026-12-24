@@ -3,7 +3,7 @@
 // in the generated document starts no line of its own (src/components/KbMarkdown.ts). Node reads the TypeScript files as they are.
 import { countForm } from '../src/count-form.ts'
 import { RISK_NAMES } from '../src/risk-names.ts'
-import { deleteReach } from '../src/system-delete.ts'
+import { deleteReach, deletesForAll } from '../src/system-delete.ts'
 import { readFileSync } from 'node:fs'
 import { dayBounds } from '../src/audit-period.ts'
 import { endWords } from '../src/desktop-end.ts'
@@ -104,6 +104,7 @@ for (const [what, system, account, want] of [
   ['a system from before the person logged in', { created_by: 'user', adopted: false }, me, 'all'],
   ['a system an agent created', { created_by: 'claude:conv-demo', added_by_agent: {} }, me, 'unknown'],
 ]) expect(what, deleteReach(system, account), want)
+expect('who deletes the entry of a host for everyone', [{ ...me, roles: ['manager'] }, { ...me, roles: ['admin'] }, me, null].map(deletesForAll), [true, true, false, false])
 
 for (const w of wrong) console.error(`window words: ${w}`)
 if (wrong.length) process.exit(1)

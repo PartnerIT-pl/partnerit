@@ -16,7 +16,7 @@ import { has } from '../../features'
 import { giveBack, hold, startHold } from '../../keyboard-hold'
 import { withKeys } from '../../keyboard'
 import { modalClosed } from '../../notify'
-import { calmWords, openers, openQuestion, waitsCalmly } from '../../question-turn'
+import { calmInDialog, calmWords, openers, openQuestion, waitsCalmly } from '../../question-turn'
 import { watchScrollEnds } from '../../scroll-ends'
 import { actOn, isTextField, sinceKey } from '../../typing'
 import Icon from './Icon.vue'
@@ -54,6 +54,7 @@ let pressedOutside = false
 let stopWatching: (() => void) | null = null
 
 onMounted(() => {
+  if (!props.question) calmInDialog.value++
   const d = el.value!
   opener = document.activeElement
   openers.set(d, opener)
@@ -101,6 +102,7 @@ function onPointerUp(e: PointerEvent): void {
 
 onBeforeUnmount(() => {
   leaving = true
+  if (!props.question) calmInDialog.value--
   stopWatching?.()
   const d = el.value
   const now = document.activeElement
@@ -135,7 +137,7 @@ onBeforeUnmount(() => {
   >
     <div v-if="calm" class="modal-notice" role="alert" data-testid="question-notice">
       <Icon name="question" />
-      <p><strong>{{ t('prompt.calm.title', { kind: calm.title }) }}</strong><span v-if="calm.about"> {{ calm.about }}</span></p>
+      <p><strong>{{ t('prompt.calm.title', { kind: calm.title }) }}</strong><span v-if="calm.about">{{ ` ${calm.about}` }}</span></p>
       <button v-tip="withKeys(t('prompt.calm.open'), 'nextRegion')" type="button" class="btn btn-sm" data-testid="question-notice-open" aria-keyshortcuts="Control+F6" @click="openQuestion()">{{ t('prompt.calm.open') }}</button>
     </div>
     <slot />

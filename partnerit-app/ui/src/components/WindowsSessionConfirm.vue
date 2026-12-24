@@ -9,6 +9,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { coreLabel, coreRow } from '../cores'
+import ApproveButton from './ui/ApproveButton.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
@@ -37,7 +38,7 @@ const account = computed(() => row.value?.account ?? '')
       </ScrollArea>
       <div class="actions">
         <button type="button" class="btn" autofocus data-testid="windows-session-confirm-cancel" @click="emit('cancel')">{{ t('windowsSession.confirm.cancel') }}</button>
-        <button type="button" class="btn btn-primary" data-testid="windows-session-confirm-ok" @click="emit('confirm')">{{ t('windowsSession.confirm.ok') }}</button>
+        <ApproveButton own class="btn btn-primary" data-testid="windows-session-confirm-ok" @approve="emit('confirm')">{{ t('windowsSession.confirm.ok') }}</ApproveButton>
       </div>
     </div>
   </ModalDialog>

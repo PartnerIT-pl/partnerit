@@ -50,6 +50,7 @@ import { placedText } from '../scope-parts'
 import { scopeAuditText } from '../workspace-text'
 import Icon, { type IconName } from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
+import { uncheckedWhy } from '../incident-text'
 import PopoverPanel from './ui/PopoverPanel.vue'
 import StatusBadge from './ui/StatusBadge.vue'
 import { choose, chosen as chosenIn } from '../workspace-scope'
@@ -173,7 +174,7 @@ function sentence(r: AuditRecord): string | null {
   const d = r.data ?? {}
   if (isSecret(r)) {
     const reached = (d.reached ?? {}) as Record<string, unknown>
-    return t(isUnchecked(r) ? 'audit.secret.uncheckedSummary' : 'audit.secret.summary', {
+    return t(isUnchecked(r) ? `audit.secret.uncheckedSummary${uncheckedWhy(d.rule)}` : 'audit.secret.summary', {
       rule: String(d.rule ?? ''),
       route: word('route', d.route),
       model: word('reach', reached.model),
@@ -187,6 +188,8 @@ function sentence(r: AuditRecord): string | null {
     const reason = t('audit.summary.connectFailed', { target, reason: word('reason', d.reason) })
     return typeof d.questions === 'number' ? `${reason} · ${t('audit.summary.questions', { n: d.questions })}` : reason
   }
+  // Why the hook decided as it did, where the record's fields alone do not tell a person.
+  if (r.kind === 'agent_hook' && typeof d.basis === 'string' && te(`audit.basis.${d.basis}`)) return t(`audit.basis.${d.basis}`)
   // Other records whose reason is a code the window has words for; an unknown code stays as it is recorded.
   if ((r.kind === 'approval_redeem_refused' || r.kind === 'ssh_forward_failed') && typeof d.reason === 'string' && te(`audit.reason.${d.reason}`)) {
     const reason = word('reason', d.reason)

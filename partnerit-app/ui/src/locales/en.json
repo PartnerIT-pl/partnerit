@@ -49,12 +49,29 @@
     "linkDown": "Log in once the link is back: the login runs through the core.",
     "throughCoreLocal": "You log in through the PartnerIT core on this computer.",
     "left": {
-      "text": "You have been logged out of this core, but not of: {names}. The logout did not get there.",
+      "text": {
+        "one": "You have been logged out of this core, but not of {names}: the logout did not get there.",
+        "many": "You have been logged out of this core, but not of: {names}. The logout did not get there."
+      },
       "again": "Log out there too",
       "busy": "Logging out…",
       "done": "You have been logged out of every core.",
-      "failed": "Still not logged out of: {names}. The window could not reach them. Check that these computers run and that the network works, then try again.",
+      "failed": {
+        "one": "Still not logged out of {names}: the window could not reach it. Check that the computer runs and that the network works, then try again.",
+        "many": "Still not logged out of: {names}. The window could not reach them. Check that these computers run and that the network works, then try again."
+      },
       "row": "Still logged in: the logout did not get here"
+    },
+    "statusLine": {
+      "server_url_insecure": "Not connected to the server: its address starts with http://"
+    },
+    "statusShort": {
+      "server_url_insecure": "Server: http://",
+      "network": "No server",
+      "server_status": "Server problem",
+      "storage": "Key store",
+      "failed": "Login not renewed",
+      "paused": "Renewing login"
     }
   },
   "terminal": {
@@ -467,7 +484,8 @@
       "open": "Open the question",
       "tab": "You are still typing in the terminal. Ctrl+F6 moves the keyboard here."
     },
-    "suUsed": "Commands already ran in this session, and a program they left there could read what you type. To be sure, cancel and let the agent connect again and ask first."
+    "suUsed": "Commands already ran in this session, and a program they left there could read what you type. To be sure, cancel and let the agent connect again and ask first.",
+    "riskUsed": "A program in this session could read it"
   },
   "approvals": {
     "entry": "Approvals",
@@ -1334,7 +1352,9 @@
       "badge": "Secret",
       "summary": "Rule {rule}, found in: {route}. Reached: model {model}, host {host}, disk {disk}. The text is not recorded.",
       "unchecked": "Not checked",
-      "uncheckedSummary": "Not checked for secrets: the output was too large or unreadable ({rule}), found in: {route}. Reached: model {model}, host {host}, disk {disk}."
+      "uncheckedSummary": "Not checked for secrets: the output was too large or unreadable ({rule}), found in: {route}. Reached: model {model}, host {host}, disk {disk}.",
+      "uncheckedSummaryLarge": "Not checked for secrets: the output was too large ({rule}), found in: {route}. Reached: model {model}, host {host}, disk {disk}.",
+      "uncheckedSummaryUnread": "Not checked for secrets: the output could not be read ({rule}), found in: {route}. Reached: model {model}, host {host}, disk {disk}."
     },
     "summary": {
       "exitCode": "exit code {code}",
@@ -1475,7 +1495,10 @@
       "su_not_checked": "The account after su was not checked"
     },
     "json": "As JSON",
-    "serverNote": "Records from before 2026-12-16 do not name their server, so they are not listed here."
+    "serverNote": "Records from before 2026-12-16 do not name their server, so they are not listed here.",
+    "basis": {
+      "project_code_since_start": "The turn was stopped: since the agent started, files came into the project that it would run code from or take settings from. End the session and start the agent again."
+    }
   },
   "sync": {
     "entry": "Synchronisation",
@@ -1599,7 +1622,11 @@
       "found": "{what} {place}",
       "secret": "Secret",
       "unchecked": "An output was not checked for secrets: it was too large or unreadable",
-      "uncheckedOf": "An output of a {cli} tool was not checked for secrets: it was too large or unreadable"
+      "uncheckedOf": "An output of a {cli} tool was not checked for secrets: it was too large or unreadable",
+      "uncheckedLarge": "An output was not checked for secrets: it was too large",
+      "uncheckedLargeOf": "An output of a {cli} tool was not checked for secrets: it was too large",
+      "uncheckedUnread": "An output was not checked for secrets: it could not be read",
+      "uncheckedUnreadOf": "An output of a {cli} tool was not checked for secrets: it could not be read"
     },
     "in": {
       "command": "in a command",
@@ -1666,7 +1693,7 @@
     },
     "missing": {
       "no_range": "There is no text to show: the rule does not say which part of the command is the secret.",
-      "not_checked": "There is no text to show, because the output was not checked. Look at what the tool read or ran; if there is a secret in it, change that secret.",
+      "not_checked": "There is no text to show: the command went on in the background, and PartnerIT did not see what it had printed before. Commands like this print a secret, so the agent may have it.",
       "nothing_read": "There is no text to show: the file was not read, because PartnerIT refused it.",
       "unreliable": "There is no text to show: PartnerIT could not make sure that it is free of the secret.",
       "too_many": "There is no text to show: it held too many secrets.",
@@ -1728,6 +1755,8 @@
     }
   },
   "common": {
+    "showRest": "Show the rest",
+    "allShown": "Everything is shown. Press again to go on.",
     "loading": "Loading…",
     "optional": "(optional)",
     "moreActions": "More actions for {of}",
@@ -2408,7 +2437,8 @@
       "notYet": "Type the name {name} first: the host is deleted only when the name matches.",
       "ok": "Delete the host",
       "done": "{name} was deleted",
-      "left": "Something that belonged to it could not be removed. The log of the core says what."
+      "left": "Something that belonged to it could not be removed. The log of the core says what.",
+      "others": "If someone else added it to the server first, its entry stays there for the others."
     }
   },
   "rdp": {
@@ -2514,7 +2544,8 @@
       "limit": "VNC passwords count only their first 8 characters; anything after them is ignored.",
       "limitFallback": "If the server falls back to a VNC password, only its first 8 characters count.",
       "neverStored": "Typed characters are hidden. The password goes only to the VNC connection: the agent never sees it, and it is not stored.",
-      "submit": "Connect"
+      "submit": "Connect",
+      "riskOpen": "Sent without encryption"
     },
     "security": {
       "none": "No password",
@@ -2751,7 +2782,9 @@
       "isolatedPage": {
         "loaded": "This page was loaded from {origin}, but isolated from that site, as sites do with content that others put there. Continue only if you expect this page to ask you for it.",
         "other": "The browser cannot confirm whose page this is. Its content was not loaded from the address of a site. Continue only if you expect this page to ask you for it."
-      }
+      },
+      "riskOpen": "Sent without encryption",
+      "riskPage": "It is not certain whose page this is"
     },
     "status": {
       "title": "No web browser for the agents",
@@ -3110,7 +3143,7 @@
       "core_other_mode": "This core works in another work mode or with another server than this window, so the window does not use it.",
       "core_mode_unknown": "The core did not say which work mode it works in, so the window does not use it.",
       "untrusted_certificate": "The core's certificate is not the one this window trusts. If the jumphost's certificate was replaced, pair with the core again.",
-      "window_key_not_accepted": "The core no longer accepts this window's key: it was revoked there. Pair with the core again.",
+      "window_key_not_accepted": "The core no longer accepts this window's key.",
       "link_lost": "The connection ended while the window was linking the core. Check that the jumphost can be reached.",
       "handshake_timeout": "The core did not answer in time.",
       "version_mismatch": "The core and this window cannot link: their versions of PartnerIT are too far apart.",
@@ -3122,7 +3155,7 @@
       "bad_signature": "The core could not check the window's key.",
       "too_many_attempts": "Too many attempts to link from this computer. Wait a moment and try again.",
       "transport_refused": "The core refused this kind of connection.",
-      "other": "The core could not be linked ({code}).",
+      "other": "The core could not be linked. This window has no words for the reason; its name is {code}.",
       "core_link_taken_over": "Another PartnerIT window took this core over. Its sessions go on there; this window no longer receives them.",
       "ssh_auth_failed": "The jumphost did not accept the SSH login.",
       "ssh_host_key_failed": "ssh did not accept the jumphost's host key, so the window did not log in.",
@@ -3146,7 +3179,9 @@
       "output_too_large": "The Windows session answered with more data than the window accepts, so the connection was ended.",
       "rdp_logon_ended": "Windows ended the new session right after the sign-in. This happens just after another account's session on the computer has ended.",
       "ssh_client_missing": "The window did not find the OpenSSH client (ssh) on this computer, so it could not link the core over SSH.",
-      "ssh_client_unsupported": "The ssh on this computer is not an OpenSSH client 8.4 or later, which the window needs to ask you for passwords, so it did not link the core over SSH."
+      "ssh_client_unsupported": "The ssh on this computer is not an OpenSSH client 8.4 or later, which the window needs to ask you for passwords, so it did not link the core over SSH.",
+      "windowKeyPair": "The core no longer accepts this window's key: it was revoked there. Pair with the core again.",
+      "windowKeyAgain": "The core no longer accepts this window's key. Try again: the core takes the key anew, without a pairing code."
     },
     "indicator": {
       "label": "Core",
@@ -3245,7 +3280,9 @@
         "port": "Port",
         "portHint": "7443, unless the jumphost's administrator gave you another one.",
         "proxy": "The jumphost is behind a proxy that ends TLS",
-        "proxyHint": "Only when the administrator set the core up that way. The link is then less protected: the proxy sees it unencrypted."
+        "proxyHint": "Only when the administrator set the core up that way. The link is then less protected: the proxy sees it unencrypted.",
+        "key": "Key of this window",
+        "keyHint": "If another window is asked to confirm the pairing, it shows the same key."
       },
       "code": {
         "label": "Pairing code",

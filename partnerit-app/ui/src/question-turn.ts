@@ -12,7 +12,7 @@
 //     Ctrl+F6, opens it; it also opens by itself once the person has stopped typing. While a connection of the person's own
 //     is being made, a dialog waits as well, so that the next password question is the one they expect;
 //   - a question that only waits does not hold the turn: the person's own takes it, and the waiting one goes back in line.
-import { computed, nextTick, reactive, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
 import type { Question } from './api'
 import { attemptOf, dialogAttempt, personConnects } from './connect-attempt'
@@ -218,10 +218,13 @@ export function calmWords(t: ComposerTranslation, te: (key: string) => boolean):
 
 const TOAST = 'question-waits'
 
+/** The open dialogs that say at their top that a question waits (ui/ModalDialog.vue): the notification beside them would say it twice. */
+export const calmInDialog = ref(0)
+
 /** Offers a waiting question in a notification; called once, as the window starts (App.vue). */
 export function offerWaiting(t: ComposerTranslation, te: (key: string) => boolean): void {
   watch(
-    () => (waitsCalmly.value ? turn.key : null),
+    () => (waitsCalmly.value && !calmInDialog.value ? turn.key : null),
     (key) => {
       if (!key) return withdraw(TOAST)
       const w = calmWords(t, te)

@@ -236,7 +236,7 @@ function showView() {
       <div v-if="stillLoggedIn.length" class="message" data-tone="warning" data-testid="login-notice" :data-code="state.notice" :data-left="stillLoggedIn.length">
         <Icon name="alert" />
         <div class="stack">
-          <p role="status">{{ t(logoutAgain.failed ? 'login.left.failed' : 'login.left.text', { names: leftNames }) }}</p>
+          <p role="status">{{ t(`login.left.${logoutAgain.failed ? 'failed' : 'text'}.${stillLoggedIn.length === 1 ? 'one' : 'many'}`, { names: leftNames }) }}</p>
           <div class="actions">
             <button type="button" class="btn" :aria-disabled="logoutAgain.busy" data-testid="login-logout-again" @click="logOutThere()">
               <progress v-if="logoutAgain.busy" class="spinner" aria-hidden="true"></progress>

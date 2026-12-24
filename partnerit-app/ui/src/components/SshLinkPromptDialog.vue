@@ -201,7 +201,7 @@ async function send(id: number, choice: SshLinkChoice): Promise<void> {
         <div class="actions">
           <TimeLeft :until="until" testid="ssh-link-time" />
           <button type="button" class="btn" data-testid="ssh-link-prompt-cancel" :disabled="busy" @click="send(current.id, 'cancel')">{{ t('prompt.cancel') }}</button>
-          <button type="submit" class="btn btn-primary" data-testid="ssh-link-prompt-submit" :disabled="busy">{{ t('prompt.submit') }}</button>
+          <ApproveButton own type="submit" class="btn btn-primary" data-testid="ssh-link-prompt-submit" :disabled="busy">{{ t('prompt.submit') }}</ApproveButton>
         </div>
       </form>
       <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="ssh-link-prompt-problem"><Icon name="alert" /><span>{{ problem }}</span></p>

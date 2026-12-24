@@ -6,6 +6,7 @@
 import { useI18n } from 'vue-i18n'
 import { answerClosing, cancelClosing, closing, runningNames } from '../agent-programs'
 import { errorText } from '../text'
+import ApproveButton from './ui/ApproveButton.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -27,7 +28,7 @@ const { t, te } = useI18n()
       <div v-if="closing.busy === 'end'" class="core-register-busy" role="status"><LoadingState :label="t('programs.ending')" /><span>{{ t('programs.ending') }}</span></div>
       <div class="actions">
         <button type="button" class="btn" :disabled="closing.busy !== null" data-testid="agent-programs-back" @click="cancelClosing()">{{ t('programs.back') }}</button>
-        <button type="button" class="btn" :disabled="closing.busy !== null" data-testid="agent-programs-end" @click="answerClosing('end')">{{ t('programs.end') }}</button>
+        <ApproveButton own class="btn" :disabled="closing.busy !== null" data-testid="agent-programs-end" @approve="answerClosing('end')">{{ t('programs.end') }}</ApproveButton>
         <button type="button" class="btn btn-primary" autofocus :disabled="closing.busy !== null" data-testid="agent-programs-keep" @click="answerClosing('keep')">{{ t('programs.keep') }}</button>
       </div>
     </div>

@@ -12,6 +12,7 @@ import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreRow } from '../api'
 import { coreAddress, coreErrorText, coreLabel } from '../cores'
+import ApproveButton from './ui/ApproveButton.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -93,9 +94,9 @@ async function remove(): Promise<void> {
       </div>
       <div class="actions">
         <button ref="cancelButton" type="button" class="btn" autofocus :disabled="busy" data-testid="core-remove-cancel" @click="cancel">{{ t('cores.remove.cancel') }}</button>
-        <button type="button" class="btn btn-danger" :disabled="busy" :data-testid="phase === 'force' ? 'core-remove-force-ok' : 'core-remove-ok'" @click="remove">
+        <ApproveButton own :after="phase" class="btn btn-danger" :disabled="busy" :data-testid="phase === 'force' ? 'core-remove-force-ok' : 'core-remove-ok'" @approve="remove()">
           {{ phase === 'force' ? t('cores.remove.forceOk') : t('cores.remove.ok') }}
-        </button>
+        </ApproveButton>
       </div>
     </div>
   </ModalDialog>

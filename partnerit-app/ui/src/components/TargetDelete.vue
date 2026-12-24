@@ -6,9 +6,11 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError } from '../api'
 import { kbErrorText } from '../kb-text'
-import { isStandalone } from '../state'
+import { app, isStandalone } from '../state'
+import { deletesForAll } from '../system-delete'
 import { cloudName, deleteTarget, providerOf, textOf } from '../targets'
 import { targetsApi, type TargetDeleted, type TargetDeleteInfo, type TargetRow } from '../targets-api'
+import ApproveButton from './ui/ApproveButton.vue'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -27,6 +29,8 @@ const field = ref<HTMLInputElement | null>(null)
 const cancelButton = ref<HTMLButtonElement | null>(null)
 /** What the texts call the record: a cluster, an account, a subscription or a project. */
 const of = textOf(props.target)
+/** On the server the entry goes for everyone only when the person created it or has the role for it. */
+const othersMay = computed(() => !isStandalone() && !deletesForAll(app.state?.account))
 const name = computed(() => info.value?.confirm_name ?? '')
 const matches = computed(() => Boolean(name.value) && typed.value.trim() === name.value)
 
@@ -83,6 +87,7 @@ async function remove(): Promise<void> {
             <li><Icon name="book" /><span>{{ t('kb.hostDelete.knowledge', { facts: info.facts, notes: info.notes, ways: info.ways }) }}</span></li>
             <li v-if="info.systems.length"><Icon name="layers" /><span>{{ t('kb.hostDelete.systems', { systems: info.systems.map((s) => s.name).join(', ') }) }}</span></li>
             <li><Icon name="list" /><span>{{ info.issues === null ? t('targets.delete.issuesUnknown') : info.issues ? t('targets.delete.issues', { n: info.issues }) : t('targets.delete.noIssues') }}</span></li>
+            <li v-if="othersMay" data-testid="target-delete-others"><Icon name="cloud" /><span>{{ t('kb.hostDelete.others') }}</span></li>
             <li data-testid="target-delete-stays"><Icon :name="target.kind === 'cluster' ? 'cluster' : 'cloud'" /><span>{{ t(`targets.delete.stays.${of}`, { cloud: cloudName(t, providerOf(target)) }) }}</span></li>
           </ul>
         </div>
@@ -94,7 +99,7 @@ async function remove(): Promise<void> {
       </FormField>
       <div class="actions">
         <button ref="cancelButton" type="button" class="btn" :disabled="busy" data-testid="target-delete-cancel" @click="cancel">{{ t('kb.delete.cancel') }}</button>
-        <button v-if="info" type="submit" class="btn btn-danger" :aria-disabled="!matches || busy" data-testid="target-delete-ok"><Icon name="trash" />{{ t(`targets.delete.ok.${of}`) }}</button>
+        <ApproveButton v-if="info" own type="submit" class="btn btn-danger" :aria-disabled="!matches || busy" data-testid="target-delete-ok"><Icon name="trash" />{{ t(`targets.delete.ok.${of}`) }}</ApproveButton>
       </div>
     </form>
   </ModalDialog>

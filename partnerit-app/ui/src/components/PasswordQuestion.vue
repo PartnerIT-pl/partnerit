@@ -42,6 +42,7 @@ import { lastAnswer, shortConversation } from '../ssh-questions'
 import { startHold } from '../keyboard-hold'
 import { actOn } from '../typing'
 import ApproveButton from './ui/ApproveButton.vue'
+import FieldRisk from './ui/FieldRisk.vue'
 import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import PlainText from './ui/PlainText.vue'
@@ -233,6 +234,7 @@ defineExpose({ cancel: () => send('cancel'), first })
     <p v-if="quoted.used" :id="`${idBase}-used`" class="message" data-tone="warning" data-testid="prompt-su-used"><Icon name="alert" /><span>{{ t('prompt.suUsed') }}</span></p>
     <form v-if="!question.yes_no" class="prompt-form" @submit.prevent="send('text')">
       <FormField :id="`${idBase}-field`" v-slot="{ describedby }" :label="fieldLabel" label-testid="prompt-label" :note="answer ? t('cores.install.sudo.neverStored') : t('prompt.neverStored')">
+        <FieldRisk v-if="quoted.used" :text="t('prompt.riskUsed')" />
         <input
           :id="`${idBase}-field`"
           ref="field"
@@ -252,7 +254,7 @@ defineExpose({ cancel: () => send('cancel'), first })
       <div class="actions">
         <TimeLeft :until="until" testid="prompt-time" />
         <button type="button" class="btn" data-testid="prompt-cancel" :disabled="busy" @click="send('cancel')">{{ t('prompt.cancel') }}</button>
-        <button type="submit" class="btn btn-primary" data-testid="prompt-submit" :disabled="busy">{{ t('prompt.submit') }}</button>
+        <ApproveButton own type="submit" class="btn btn-primary" data-testid="prompt-submit" :disabled="busy">{{ t('prompt.submit') }}</ApproveButton>
       </div>
     </form>
     <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="prompt-problem"><Icon name="alert" /><span>{{ problem }}</span></p>

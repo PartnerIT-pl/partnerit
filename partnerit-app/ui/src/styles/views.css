@@ -19,6 +19,13 @@
   overflow: auto;
 }
 
+/* In a low window the last line of the page needs the room more than the margins do. */
+@media (max-height: 40em) {
+  .center-screen {
+    padding-block: var(--space-2);
+  }
+}
+
 .center-column {
   display: flex;
   flex-direction: column;
@@ -673,6 +680,17 @@
 /* A host, an account, a destination: data, wrapped anywhere rather than cut off. */
 .core-literal {
   overflow-wrap: anywhere;
+}
+
+/* A name of a setting or a server among the words of a sentence: whole on the next line, not cut at the end of this one. */
+.core-literal[data-word] {
+  display: inline-block;
+  max-inline-size: 100%;
+}
+
+.core-own-key .facts,
+.core-own-key p {
+  margin: 0;
 }
 
 /* ---- Installing partnerit-core on the computer of a core being added (CoreInstall.vue). It takes the registration
@@ -1573,12 +1591,56 @@
   flex: none;
 }
 
-/* Two buttons of a band stay together, and wrap together under the text. */
+/* The buttons of a band stay together at its end, and wrap together under the text. */
 .link-band-actions {
   display: flex;
   flex: none;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--space-2);
+  margin-inline-start: auto;
+}
+
+/* In a short window (a small one at a large text) the text of the bands scrolls under their buttons, which stay in view,
+   and a list in a band does not scroll by itself: one box scrolls. */
+@media (max-height: 25em) {
+  .shell > .shell-bands {
+    max-block-size: 32vh;
+    max-block-size: 32dvh;
+  }
+
+  .shell-bands .link-band-actions {
+    position: sticky;
+    inset-block-end: 0;
+    z-index: 2;
+    flex: 1 0 100%;
+    margin-block: 0 calc(-1 * var(--space-2));
+    padding-block: var(--space-1);
+    background: var(--surface-2);
+  }
+
+  /* The sign that the text goes on stands over the row of buttons, not under it. */
+  .shell-bands[data-more]::after {
+    content: none;
+  }
+
+  .shell-bands[data-more] .link-band-actions::before {
+    content: '\25BE';
+    content: '\25BE' / '';
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: 100%;
+    block-size: var(--space-3);
+    border-block-end: var(--border-width) solid var(--border-strong);
+    background: linear-gradient(to top, var(--surface-2), transparent);
+    line-height: var(--space-3);
+    text-align: center;
+    pointer-events: none;
+  }
+
+  .shell-bands .link-steps {
+    max-block-size: none;
+  }
 }
 
 /* ---- the link to the core (CoreLinkBand.vue, LinkState.vue). The steps the core refused while no window was attached:
@@ -2069,8 +2131,33 @@
 /* Unfolded on request, it still leaves the terminal most of the window: past a third of its height it scrolls (and
    takes the keyboard for that, since not every WebView makes a scroller focusable by itself). */
 .term-warnings {
+  display: block;
   max-block-size: 30vh;
   overflow-y: auto;
+}
+
+.term-head {
+  flex: none;
+  min-inline-size: 0;
+}
+
+/* In a short window the bar with its list scrolls in one box, which leaves the terminal the larger part of the window. The
+   button that folds the list again stands right above it. */
+@media (max-height: 25em) {
+  .term-head {
+    max-block-size: 36vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .term-head > .term-warnings {
+    max-block-size: none;
+    overflow: visible;
+  }
+
+  .term-head[data-open='true'] .term-bar-warnings {
+    order: 1;
+  }
 }
 
 .term-host {
@@ -3622,6 +3709,27 @@
 
   .hold > .hold-decision {
     padding-block-start: var(--space-1);
+  }
+
+  /* A summary of three lines and more over the buttons took half of the panel from what is decided about: then only the
+     buttons stay in view, and the impact is read above, before Approve works (reached.ts). */
+  .hold > .hold-decision[data-long='true'] {
+    display: contents;
+  }
+
+  .hold > .hold-decision[data-long='true'] > .hold-summary {
+    order: 1;
+  }
+
+  .hold > .hold-decision[data-long='true'] > .actions {
+    position: sticky;
+    inset-block-end: 0;
+    z-index: 1;
+    order: 2;
+    margin-block-end: calc(-1 * var(--space-3));
+    padding-block: var(--space-1);
+    border-block-start: var(--border-width) solid var(--border);
+    background: var(--surface);
   }
 
   .entry .hold-summary {

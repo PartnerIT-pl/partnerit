@@ -107,7 +107,8 @@ function onScreen(): void {
   const r = heading()?.getBoundingClientRect()
   if (!r?.width) return
   const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
-  if (at && box.value?.contains(at)) withdraw(`handover-${key.value}`)
+  // In a small window it is the notification itself that lies over the heading.
+  if (at && (box.value?.contains(at) || at.closest('[data-testid=toast-handover]'))) withdraw(`handover-${key.value}`)
 }
 const heading = () => box.value?.querySelector('.handover-title')
 onMounted(() => {

@@ -107,6 +107,9 @@ const notesOf = (h: HoldView, notes: HoldNote[]) => (h.sections.length > 1 ? not
 /** What Approve of this hold stands for, and where: the holds before it, the command and whether its impact is known yet. */
 const approves = (i: number, h: HoldView) => `${services.holds.slice(0, i).map((x) => itemKey(x.view.core, x.view.id)).join()} ${h.command} ${h.measuring}`
 
+/** Longer than two lines at 200 % text in the smallest window: such a summary does not stay over the buttons there. */
+const LONG_SUMMARY = 100
+
 const isWeb = (h: HoldView) => h.origin.kind === 'web'
 /** An id for the hold's elements: hold ids are each core's own. */
 const domId = (h: HoldView) => `hold-${(h.core ?? '').replace(/[^A-Za-z0-9_-]/g, '_')}-${h.id}`
@@ -241,7 +244,7 @@ function showTab(tab: Tab): void {
       </section>
       <!-- In a short panel the impact is below the fold while these buttons are not: its line then stands above them
            too (views.css), so nobody approves without seeing it. The whole of it is read above, once. -->
-      <div class="hold-decision">
+      <div class="hold-decision" :data-long="summary(h.view).length > LONG_SUMMARY">
       <p class="hold-summary" aria-hidden="true" data-testid="hold-summary"><PlainText :text="summary(h.view)" /></p>
       <div class="actions hold-actions">
         <button type="button" class="btn" data-testid="hold-cancel" @click="decide(h.view.id, 'cancel', h.view.core)">

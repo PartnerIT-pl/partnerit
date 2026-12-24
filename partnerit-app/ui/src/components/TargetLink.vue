@@ -19,6 +19,7 @@ import { afterLink, anyTool, cloudName, emptyScope, kindText, placementIn, place
 import { loginCommandIn } from '../web-ways'
 import { targetsApi, type Decision, type FreeContext, type FreeProfile, type LinkAnswer, type TargetKind, type TargetRow } from '../targets-api'
 import ScopeFields from './ScopeFields.vue'
+import ApproveButton from './ui/ApproveButton.vue'
 import CopyCommand from './ui/CopyCommand.vue'
 import FormField from './ui/FormField.vue'
 import { systemOption } from '../system-place'
@@ -292,7 +293,7 @@ const action = computed(() =>
       </div>
       <div class="actions">
         <button type="button" class="btn" data-testid="target-link-cancel" @click="emit('cancel')">{{ t(nothing ? 'targets.link.close' : 'registry.dialog.cancel') }}</button>
-        <button v-if="!nothing" type="submit" class="btn btn-primary" :aria-disabled="busy || undefined" data-testid="target-link-ok">{{ busy && !chosen.record ? t('targets.link.running') : action }}</button>
+        <ApproveButton v-if="!nothing" own :when="Boolean(question)" type="submit" class="btn btn-primary" :aria-disabled="busy || undefined" data-testid="target-link-ok">{{ busy && !chosen.record ? t('targets.link.running') : action }}</ApproveButton>
       </div>
     </form>
   </ModalDialog>

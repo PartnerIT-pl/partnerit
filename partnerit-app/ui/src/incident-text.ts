@@ -9,6 +9,11 @@ import { agentName, cliWords } from './who-text'
 type T = (key: string, named?: Record<string, unknown>) => string
 type Te = (key: string) => boolean
 
+/** Why an output was not checked, by the rule of its incident: the end of the catalogue keys that say it; a rule of a later
+ *  version gets the general words. As the server's uncheckedTexts (partnerit-server/app/utils/states.ts). */
+export const uncheckedWhy = (rule: unknown): 'Large' | 'Unread' | '' =>
+  rule === 'hook.unchecked.too-large' ? 'Large' : rule === 'hook.unchecked.unreadable' ? 'Unread' : ''
+
 export const isUnchecked = (i: Incident): boolean => i.secret_type === 'unchecked'
 
 /** The host by a name a person knows: the registry's for an id of it, "this computer" for the workstation's own screen. */
@@ -31,7 +36,10 @@ function placeKey(i: Incident): string {
 
 /** "GitHub token in a command on web-01.example.test". */
 export function whatWords(t: T, te: Te, i: Incident): string {
-  if (isUnchecked(i)) return i.cli ? t('incidents.what.uncheckedOf', { cli: cliWords(t, te, i.cli) }) : t('incidents.what.unchecked')
+  if (isUnchecked(i)) {
+    const key = `incidents.what.unchecked${uncheckedWhy(i.rule)}`
+    return i.cli ? t(`${key}Of`, { cli: cliWords(t, te, i.cli) }) : t(key)
+  }
   const kind = `registry.report.secrets.kinds.${i.secret_type}`
   const what = te(kind) ? t(kind) : t('incidents.what.secret')
   const place = t(`incidents.in.${placeKey(i)}`)

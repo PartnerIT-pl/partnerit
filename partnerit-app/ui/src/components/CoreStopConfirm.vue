@@ -14,6 +14,7 @@ import { asApiError, coresApi, type CoreRow, type EndAllAndStopResult } from '..
 import { coreAddress, coreErrorText, namedText } from '../cores'
 import { runningNames } from '../agent-programs'
 import { displaysOf } from '../services'
+import ApproveButton from './ui/ApproveButton.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -78,7 +79,7 @@ async function stop(): Promise<void> {
       </div>
       <div class="actions">
         <button ref="cancelButton" type="button" class="btn" autofocus :disabled="busy" data-testid="core-stop-cancel" @click="cancel">{{ t('cores.remove.cancel') }}</button>
-        <button type="button" class="btn btn-danger" :disabled="busy" data-testid="core-stop-ok" @click="stop">{{ t('cores.stop.ok') }}</button>
+        <ApproveButton own class="btn btn-danger" :disabled="busy" data-testid="core-stop-ok" @approve="stop()">{{ t('cores.stop.ok') }}</ApproveButton>
       </div>
     </div>
   </ModalDialog>

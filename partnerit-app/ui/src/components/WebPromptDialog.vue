@@ -59,6 +59,7 @@ import { errorText, formatSize } from '../text'
 import { openDesktopTab } from '../workspace'
 import ApproveButton from './ui/ApproveButton.vue'
 import AgentText from './ui/AgentText.vue'
+import FieldRisk from './ui/FieldRisk.vue'
 import FormField from './ui/FormField.vue'
 import OutsideHosts from './OutsideHosts.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
@@ -243,7 +244,7 @@ interface Chosen {
 }
 const chosen = ref<Chosen[]>([])
 const chooseButton = ref<HTMLButtonElement | null>(null)
-const uploadButton = ref<HTMLButtonElement | null>(null)
+const uploadButton = ref<InstanceType<typeof ApproveButton> | null>(null)
 /** The system's dialog is open. */
 const picking = ref(false)
 const uploading = ref(false)
@@ -613,9 +614,9 @@ async function doInPage(q: WebQuestion): Promise<void> {
         <TimeLeft :until="until" testid="web-prompt-time" />
         <button v-if="uploading" type="button" class="btn" data-testid="web-prompt-files-stop" @click="stopUpload()">{{ t('web.prompt.files.stop') }}</button>
         <button v-else type="button" class="btn" data-testid="web-prompt-files-refuse" :disabled="busy" @click="refuseFiles(currentKey!)">{{ t('web.prompt.files.refuse') }}</button>
-        <button ref="uploadButton" type="button" class="btn btn-primary" data-testid="web-prompt-files-upload" :disabled="busy || uploading || !chosen.length" @click="upload(currentKey!)">
+        <ApproveButton ref="uploadButton" own class="btn btn-primary" data-testid="web-prompt-files-upload" :disabled="busy || uploading || !chosen.length" @approve="upload(currentKey!)">
           <Icon name="upload" />{{ current.multiple && chosen.length > 1 ? t('web.prompt.files.uploadMany', { n: chosen.length }) : t('web.prompt.files.upload') }}
-        </button>
+        </ApproveButton>
       </div>
       <div v-else-if="current.kind === 'ask_user'" class="actions">
         <TimeLeft :until="until" testid="web-prompt-time" />
@@ -648,6 +649,8 @@ async function doInPage(q: WebQuestion): Promise<void> {
           label-testid="web-prompt-label"
           :note="otp ? t('web.prompt.secret.neverStoredCode') : t('web.prompt.secret.neverStored')"
         >
+          <FieldRisk v-if="current.kind === 'secret' && isolated" :text="t('web.prompt.riskPage')" />
+          <FieldRisk v-else-if="current.kind === 'auth' && plainBasic(current)" :text="t('web.prompt.riskOpen')" />
           <input
             id="web-prompt-field"
             ref="field"
@@ -669,7 +672,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
         <div class="actions">
           <TimeLeft :until="until" testid="web-prompt-time" />
           <button type="button" class="btn" data-testid="web-prompt-cancel" :disabled="busy" @click="send(currentKey!, 'cancel')">{{ t('prompt.cancel') }}</button>
-          <button type="submit" class="btn btn-primary" data-testid="web-prompt-submit" :disabled="busy">{{ current.kind === 'auth' ? t('web.prompt.auth.submit') : t('web.prompt.secret.submit') }}</button>
+          <ApproveButton own type="submit" class="btn btn-primary" data-testid="web-prompt-submit" :disabled="busy">{{ current.kind === 'auth' ? t('web.prompt.auth.submit') : t('web.prompt.secret.submit') }}</ApproveButton>
         </div>
       </form>
       <p v-if="emptyMeant && !busy" class="message" data-tone="warning" role="alert" data-testid="web-prompt-empty"><Icon name="alert" /><span>{{ t('web.prompt.auth.empty') }}</span></p>

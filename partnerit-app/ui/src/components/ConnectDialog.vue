@@ -186,7 +186,7 @@ const needsConfirm = computed(() => Boolean(entry.value?.needs_confirmation))
  *  the button waits for a moment as every one that approves does (settle.ts), because its words have changed. */
 const confirming = computed(() => Boolean(entry.value && toConfirm(entry.value).length))
 const note = ref<HTMLElement | null>(null)
-const { reached: noteSeen, bring } = useReached(note, () => confirmKey(entry.value))
+const { reached: noteSeen, look, bring } = useReached(() => note.value, () => confirmKey(entry.value))
 const okButton = ref<HTMLElement | null>(null)
 const { ready, settled, restart } = useSettled(okButton)
 watch([noteSeen, () => confirmKey(entry.value)], restart, { flush: 'sync' })
@@ -194,7 +194,7 @@ const okText = computed(() => t(!needsConfirm.value ? 'connect.dialog.connect' :
 /** Whether a press may confirm now; when the note has not been seen, it brings it into view instead. */
 function mayConfirm(): boolean {
   if (!confirming.value) return true
-  if (noteSeen.value) return settled()
+  if (look()) return settled()
   bring()
   say(t('connect.dialog.confirmShown'))
   return false

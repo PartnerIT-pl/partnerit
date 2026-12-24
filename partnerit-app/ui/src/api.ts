@@ -315,6 +315,9 @@ export const coresApi = {
   detect: () => invoke<CoresView>('cores_detect'),
   /** Pairs with the typed one-time code; errors: the handshake's codes (`wrong_pairing_code`, `untrusted_certificate`, …). */
   registerWss: (core: WssCoreRequest, code: string) => invoke<CoresView>('core_register_wss', { core, code }),
+  /** The window's own public key as text, as `partnerit-core windows list` and the question of a pairing show it. A window
+   *  without this command refuses it (`unknown_command`), and nothing is shown then. */
+  windowKey: () => invoke<string>('window_key'),
   registerSsh: (core: SshCoreRequest) => invoke<CoresView>('core_register_ssh', { core }),
   /**
    * Registers a core on a Windows computer reached over RDP. When it becomes the active core the window links it at

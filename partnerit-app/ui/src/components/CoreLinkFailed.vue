@@ -121,7 +121,7 @@ function openCores(): void {
       <div class="message" :data-tone="ended ? 'warning' : 'danger'" data-testid="core-failed-reason">
         <Icon name="alert" />
         <div class="stack">
-          <p data-testid="core-failed-why">{{ linkReasonOf(t, te, failed) }}</p>
+          <p data-testid="core-failed-why">{{ linkReasonOf(t, te, failed, core?.transport) }}</p>
           <p v-if="advice">{{ advice }}</p>
         </div>
       </div>

@@ -16,6 +16,7 @@ import { announce } from '../notify'
 import { ui } from '../panels'
 import { choose, chosen, pathText, SCOPED_VIEWS, reloadWorkspaces, rowById, scope, tree, within, WORKSPACE_DEPTH_MAX, WORKSPACE_NAME_MAX, workspacesApi, type WorkspaceDeleteInfo, type WorkspaceRow } from '../workspace-scope'
 import { agentInWorkspace, workspaceErrorText } from '../workspace-text'
+import ApproveButton from './ui/ApproveButton.vue'
 import EmptyState from './ui/EmptyState.vue'
 import { showRefusal } from '../scroll-ends'
 import FormField from './ui/FormField.vue'
@@ -240,7 +241,7 @@ const contents = (w: { systems: number; hosts: number }) => [w.systems ? t('work
         </ScrollArea>
         <div class="actions">
           <button type="button" class="btn" autofocus data-testid="workspace-delete-cancel" @click="leave()">{{ t('workspaces.form.cancel') }}</button>
-          <button type="button" class="btn btn-danger" :aria-disabled="busy" data-testid="workspace-delete-ok" @click="remove()">{{ t('workspaces.delete.ok') }}</button>
+          <ApproveButton own class="btn btn-danger" :aria-disabled="busy" data-testid="workspace-delete-ok" @approve="remove()">{{ t('workspaces.delete.ok') }}</ApproveButton>
         </div>
       </template>
     </div>

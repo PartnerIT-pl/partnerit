@@ -173,7 +173,7 @@
    window at 200 % text, a long state of the core). While an update is to press the start keeps the room of its content
    instead, which a container of its own size would not give. Without container queries the item stays. */
 @supports (container-type: inline-size) {
-  .statusbar-start:not(:has(> .status-item.update-indicator)) {
+  .statusbar-start:not(:has(> .status-item.update-indicator, > .status-problem)) {
     container: status-start / inline-size;
   }
 
@@ -269,4 +269,48 @@
 
 .release-details-body {
   font-size: var(--text-sm);
+}
+
+/* What is wrong with the login (StatusBar.vue) keeps its room, and the version beside it gives way. In a small window it is
+   two words, and the state of the synchronisation, which says nothing new without a server, is its icon alone. */
+.statusbar-start:has(> .status-problem) {
+  flex: 1 1 auto;
+}
+
+.status-problem ~ .status-text.update-indicator {
+  flex-shrink: 1000;
+}
+
+@media (max-width: 50em) {
+  .status-problem .status-line {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .status-problem .status-short {
+    display: inline;
+    white-space: nowrap;
+  }
+
+  .statusbar-start:has(> .status-problem) {
+    flex: none;
+  }
+
+  .statusbar-start > .status-problem ~ :is(.update-indicator, .whats-new-entry) {
+    display: none;
+  }
+
+  .statusbar:has(.status-problem) [data-testid='sync-state'],
+  .statusbar:has(.status-problem) [data-testid='sync-waiting'] {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }

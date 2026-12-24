@@ -11,6 +11,8 @@
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --readme [--only <substring>]
 //   (takes the pictures of the README again, README_PICTURES below, light and dark, straight into branding/)
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --eval '<query>' '<expression>' [--width N] [--height N] [--scale N] [--dark] [--forced] [--scrollbars] [--shot <name>]
+//   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --decisions [--only <substring>]
+//   (uses every button that approves or destroys something in a small window at 200 % text: preview-decisions.mjs)
 // Writes PNG files to partnerit-app/tmp/ui-preview/ (git-ignored).
 //
 // Every screenshot is followed by a layout check of the same page (`LINT` lines): a control outside the window or
@@ -403,15 +405,19 @@ const DIALOG_LINT = `(async () => {
       if (r.top < d.top - 1 || r.bottom > d.bottom + 1) out.push('the dialog button ' + name(b) + ' is outside its box as it opens')
     }
     const focus = document.activeElement
-    if (row && dialog.contains(focus) && !row.contains(focus) && focus.matches('input, select, textarea, button')) {
+    // A dialog that decides opens at its top, also when a field further down has the keyboard: its button says that there is
+    // more, and the first key brings the field into view (src/scroll-ends.ts).
+    const reads = row?.querySelector('[data-step=show]') && [...dialog.querySelectorAll('.modal-body, .prompt-question, .modal-scroll')].every((e) => e.scrollTop < 1)
+    if (row && !reads && dialog.contains(focus) && !row.contains(focus) && focus.matches('input, select, textarea, button')) {
       const f = focus.getBoundingClientRect(), r = row.getBoundingClientRect()
       if (f.bottom > r.top + 1 && f.top < r.bottom - 1) out.push('the focused ' + name(focus) + ' is behind the dialog buttons')
     }
     for (const s of dialog.querySelectorAll('.modal-body, .prompt-question, .modal-scroll')) {
       const more = /(auto|scroll)/.test(getComputedStyle(s).overflowY) && s.scrollHeight - s.clientHeight - s.scrollTop > 4
       if (more && !s.dataset.more) out.push('the dialog does not say that ' + name(s) + ' goes on below')
-      // Nothing shows under the buttons: while there is more below, they are at the very end of the box.
-      if (more && s === scroller && row && !row.closest('.install-sudo') && Math.abs(row.getBoundingClientRect().bottom - s.getBoundingClientRect().bottom) > 2) out.push('content shows below the dialog buttons of ' + name(s))
+      // Nothing shows under the buttons: while there is more below, they are at the very end of the box (in a short window
+      // the line with the time left is under its edge, and comes with the end of the content).
+      if (more && s === scroller && row && !row.closest('.install-sudo') && row.getBoundingClientRect().bottom < s.getBoundingClientRect().bottom - 2) out.push('content shows below the dialog buttons of ' + name(s))
       if (!more && s.dataset.more) out.push('the dialog says that ' + name(s) + ' goes on below, and it does not')
     }
     if (scroller && buttons.length && scroller.scrollHeight > scroller.clientHeight + 1) {
@@ -1006,6 +1012,7 @@ const VIEWS = [
   ['core-setup-missing', 'screen=core-setup&setup=choose-missing'],
   ['core-setup-local', 'screen=core-setup&setup=local-missing'],
   ['core-setup-wss', 'screen=core-setup&setup=wss-filled'],
+  ['core-setup-wss-key', 'screen=core-setup&setup=wss-filled&ownkey=1'],
   ['core-setup-wss-errors', 'screen=core-setup&setup=wss-errors'],
   ['core-setup-wss-wrong', 'screen=core-setup&setup=wss-wrong'],
   ['core-setup-pairing', 'screen=core-setup&setup=pairing'],
@@ -1464,6 +1471,15 @@ const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
 const CRAMPED = new Set(['rest-login-insecure', 'rest-su-used', 'rest-su-used-tab', 'rest-certificate-unread', 'rest-host-unverified', 'rest-host-unverified-list', 'rest-incident-more', 'rest-relay', 'rest-warnings-copilot', 'rest-warnings-codex', 'rest-warnings-opencode', 'rest-twins', 'rest-twins-remove', 'rest-twins-remove-local', 'rest-twins-login', 'rest-left-login', 'rest-left-login-fail', 'rest-left-list', 'rest-system-delete', 'rest-hold-risk', 'hostq-name', 'hostq-key', 'hostq-page', 'ws-ask', 'ws-ask-here', 'install-running', 'turn-held', 'turn-calm', 'turn-calm-dialog', 'turn-calm-tab', 'settle-hold', 'settle-hostkey', 'unseen-hold', 'unseen-handover', 'unseen-ask', 'dc-desktop-differs', 'agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
 
+// ---- the check of the deciding buttons: scripts/preview-decisions.mjs
+if (args.includes('--decisions')) {
+  const { decisions } = await import('./preview-decisions.mjs')
+  const failures = await decisions({ ui, views: VIEWS, only, setup, open, evaluate, sleep, shot })
+  ws.close()
+  cleanup()
+  process.exit(failures ? 1 : 0)
+}
+
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const BAR = /^(start|bar-|sessions-control)/
 const TALL = { 'sessions-control-agents': 2300, 'sessions-control-own': 2500, 'agent-title-sessions': 2600 }
@@ -1573,7 +1589,6 @@ if (!args.includes('--no-shots')) {
         await sleep(300)
         await evaluate(`document.querySelector('[data-testid=kb-system-delete]')?.click()`)
         await waitFor(`document.querySelector('[data-testid=system-delete]')`)
-        await evaluate(`document.querySelector('[data-testid=system-delete-server]')?.scrollIntoView({ block: 'nearest' })`)
         await sleep(200)
       }
       // The marked row of the list of cores in the middle of the settings.
@@ -1727,6 +1742,15 @@ const shown = (testid) => evaluate(`Boolean(document.querySelector('[data-testid
 const count = (cmd) => evaluate(`window.__preview.calls.filter((c) => c.cmd === '${cmd}').length`)
 /** A button that approves takes a press only after a moment (settle.ts). */
 const settled = (testid) => waitFor(`document.querySelector('[data-testid=${testid}]')?.getAttribute('aria-disabled') !== 'true'`, 4000)
+/** Presses it as a person does: while it says "Show the rest", what is below comes first (reached.ts). */
+async function pressDeciding(testid) {
+  for (let n = 0; n < 25; n++) {
+    await settled(testid)
+    const shows = await evaluate(`(() => { const b = document.querySelector('[data-testid=${testid}]'); const shows = b.dataset.step === 'show'; b.click(); return shows })()`)
+    if (!shows) return
+    await sleep(60)
+  }
+}
 let keyFailures = 0
 const check = (ok, what, detail) => {
   console.log(`${ok ? 'PASS' : 'FAIL'}: keys: ${what}${ok ? '' : ` (${detail})`}`)
@@ -5046,9 +5070,9 @@ async function keyChecks(mode, extra) {
     ok((await calls('web_prompt_answer')) === JSON.stringify([{ id: 62, choice: 'allow' }]), 'Tab and Enter allow the host', await calls('web_prompt_answer'))
 
     await open(`tab=1&refused=local${extra}`)
-    await waitFor(`document.querySelectorAll('[data-testid=core-refused-step]').length === 4`)
+    await waitFor(`document.querySelectorAll('[data-testid=core-refused-step]').length === 5`)
     const whys = await evaluate(`JSON.stringify([...document.querySelectorAll('[data-testid=core-refused-step]')].map((s) => s.dataset.kind + ':' + (s.querySelector('[data-testid=core-refused-why]') ? 'why' : '-')))`)
-    ok(whys === JSON.stringify(['web_window_detached:why', 'web_files_local:why', 'relay_refused:why', 'web_host:-']), 'the refused steps of the local-browser mode say why in words', whys)
+    ok(whys === JSON.stringify(['web_window_detached:why', 'web_files_local:why', 'relay_refused:why', 'relay_refused:why', 'web_host:-']), 'the refused steps of the local-browser mode say why in words', whys)
     const reason = await evaluate(`document.querySelector('[data-testid=core-refused-step][data-kind=relay_refused] [data-testid=core-refused-why]').textContent`)
     ok(/private or local address|adres prywatny lub lokalny/.test(reason), 'a refused connection names its reason in words', reason)
   })
@@ -5401,7 +5425,7 @@ async function keyChecks(mode, extra) {
     await choose('host-move-workspace', `[...${at('host-move-workspace')}.options].find((o) => o.textContent.trim() === 'Internal').value`)
     await waitFor(`${at('host-move')}.dataset.ready`)
     ok(await evaluate(`!${at('host-move-prefix-error')} && ${at('host-move-issues')}.dataset.count === '7' && ${at('host-move-issues')}.querySelectorAll('.host-move-ids > li').length === 6 && ${at('host-move-staying')} === null`), 'the preview names the issues that go, five and the number of the others')
-    await evaluate(`${at('host-move-ok')}.click()`)
+    await pressDeciding('host-move-ok')
     await waitFor(at('kb-status'))
     await sleep(100)
     ok((await moves()).startsWith('[[2,{"name":"Shop","prefix":"shop","workspace":"') && /Now in Shop \(Internal\): hosts 2/.test(await evaluate(`${at('kb-status')}.textContent`)), 'the move is made once, and the page of the target says what came', await moves())
@@ -5412,7 +5436,7 @@ async function keyChecks(mode, extra) {
     await choose('host-move-system', `${at('host-move-system')}.options[1].value`)
     await waitFor(`${at('host-move')}.dataset.ready`)
     ok(await evaluate(`Boolean(${at('host-move-staying')} && ${at('host-move-links')} && ${at('host-move-lose')})`), 'what stays, the links that are cut and the agents that lose access are said before the button')
-    await evaluate(`${at('host-move-ok')}.click()`)
+    await pressDeciding('host-move-ok')
     await waitFor(at('host-move-unfinished'))
     await sleep(50)
     ok((await active()) === 'host-move-close' && !(await shown('host-move-ok')), 'an interrupted move is completed by the core: only closing is offered', await active())

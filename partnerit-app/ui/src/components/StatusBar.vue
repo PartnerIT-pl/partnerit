@@ -30,6 +30,7 @@
 // tooltip and has no item of its own. Beside the version, "What's new?" opens the notes of its release (job-96h4).
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import PopoverPanel from './ui/PopoverPanel.vue'
 import { asApiError, coresApi, type CoreRow } from '../api'
 import { activeCore, coreErrorText, coreLabel, coreShortName, cores, delegationOf, delegationTone, linkShort, linkTone, namedText } from '../cores'
 import { withKeys } from '../keyboard'
@@ -47,8 +48,11 @@ const { t, te } = useI18n()
 const state = computed(() => app.state!)
 
 const status = computed(() => {
-  if (state.value.work_paused) return t('login.status.paused')
-  return state.value.status ? t(`login.status.${state.value.status}`) : null
+  const code = state.value.work_paused ? 'paused' : state.value.status
+  if (!code) return null
+  const whole = t(`login.status.${code}`)
+  const words = (key: string, otherwise: string) => (te(key) ? t(key) : otherwise)
+  return { whole, line: words(`login.statusLine.${code}`, whole), short: words(`login.statusShort.${code}`, whole) }
 })
 
 const syncState = computed(() => services.sync?.state ?? 'stopped')
@@ -226,9 +230,17 @@ function openCores(): void {
 <template>
   <footer class="statusbar" data-region="status">
     <div class="statusbar-start">
-      <p v-if="status" class="status-text" data-tone="warning" role="status">
-        <Icon name="alert" /><span class="truncate" data-testid="status">{{ status }}</span>
-      </p>
+      <!-- What is wrong with the login: a line cut to the room of the bar, or two words in a small window; the button opens
+           the whole message, with what to do about it. -->
+      <template v-if="status">
+        <p class="visually-hidden" role="status">{{ status.whole }}</p>
+        <PopoverPanel id="status-message" class="status-problem" button-class="btn status-item" button-testid="status-open">
+          <template #button>
+            <Icon name="alert" /><span class="truncate status-line" data-testid="status">{{ status.line }}</span><span class="status-short" aria-hidden="true">{{ status.short }}</span>
+          </template>
+          <p>{{ status.whole }}</p>
+        </PopoverPanel>
+      </template>
       <!-- The window's version: a button while there is something to do (an update, or one that runs), text otherwise. -->
       <button
         v-if="winButton"

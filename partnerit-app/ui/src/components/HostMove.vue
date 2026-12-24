@@ -19,6 +19,8 @@ import { services } from '../services'
 import { systemOption, systemWords, workspaceOfSystem } from '../system-place'
 import { hasWorkspaces, workspacePath } from '../workspace-scope'
 import { agentInWorkspace } from '../workspace-text'
+import { useShortWindow } from '../short-window'
+import ApproveButton from './ui/ApproveButton.vue'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -174,6 +176,12 @@ const agents = (list: MoveAgent[]) =>
 /** With the same prefix an issue may keep its identifier. */
 const renamed = computed(() => preview.value?.issues_moving.some((i) => i.new_id !== i.id) ?? false)
 const staysElsewhere = computed(() => (preview.value?.hosts ?? []).filter((h) => h.other_systems.length))
+/** In an ordinary window the button waits only for what the move takes away; what goes along is a list that says it goes on. */
+const short = useShortWindow()
+const decides = computed(() => {
+  const p = preview.value
+  return short.value || Boolean(p && (p.agents_losing_access.length || p.links_cut.length || p.issues_staying.length))
+})
 /** The workspace the notes come to, when it is not the one they are in. */
 const readers = computed(() => {
   if (!hasWorkspaces() || !preview.value?.notes) return ''
@@ -283,7 +291,7 @@ const readers = computed(() => {
         <div v-if="busy" class="core-register-busy" role="status"><LoadingState :label="t('hostMove.busy')" /><span>{{ t('hostMove.busy') }}</span></div>
         <div class="actions">
           <button type="button" class="btn" :disabled="busy" data-testid="host-move-cancel" @click="leave()">{{ t('registry.dialog.cancel') }}</button>
-          <button type="submit" class="btn btn-primary" :aria-disabled="busy || reading || (preview !== null && !preview.can_move)" data-testid="host-move-ok">{{ t('workspaces.move.ok') }}</button>
+          <ApproveButton own :when="decides" type="submit" class="btn btn-primary" :aria-disabled="busy || reading || (preview !== null && !preview.can_move)" data-testid="host-move-ok">{{ t('workspaces.move.ok') }}</ApproveButton>
         </div>
       </template>
     </form>

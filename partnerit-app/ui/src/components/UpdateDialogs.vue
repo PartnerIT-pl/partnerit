@@ -36,6 +36,7 @@ import { coreAddress, coreLabel, cores } from '../cores'
 import { ui } from '../panels'
 import { answerConfirm, closeDialog, dialogDismissed, openReleasePage, restartWindow, retry, updates, updateTexts, type RunDialog } from '../update-state'
 import type { Mismatch } from '../updates'
+import ApproveButton from './ui/ApproveButton.vue'
 import CopyCommand from './ui/CopyCommand.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -315,11 +316,11 @@ function openCores(): void {
       <div class="actions">
         <template v-if="run.step === 'confirm'">
           <button type="button" class="btn" autofocus data-testid="update-cancel" @click="answerConfirm(false)">{{ t('updates.run.cancel') }}</button>
-          <button type="button" class="btn btn-primary" data-testid="update-ok" @click="answerConfirm(true)"><Icon :name="run.method === 'terminal' ? 'terminal' : 'arrowUp'" />{{ okText }}</button>
+          <ApproveButton own class="btn btn-primary" data-testid="update-ok" @approve="answerConfirm(true)"><Icon :name="run.method === 'terminal' ? 'terminal' : 'arrowUp'" />{{ okText }}</ApproveButton>
         </template>
         <template v-else-if="run.step === 'restart'">
           <button type="button" class="btn" autofocus data-testid="update-cancel" @click="cancel">{{ t('updates.restart.cancel') }}</button>
-          <button type="button" class="btn btn-primary" data-testid="update-restart-ok" @click="restartWindow"><Icon name="refresh" />{{ t('updates.restart.ok') }}</button>
+          <ApproveButton own class="btn btn-primary" data-testid="update-restart-ok" @approve="restartWindow()"><Icon name="refresh" />{{ t('updates.restart.ok') }}</ApproveButton>
         </template>
         <template v-else-if="run.step === 'loading' || run.step === 'starting'">
           <button type="button" class="btn" disabled data-testid="update-cancel">{{ t('updates.run.cancel') }}</button>

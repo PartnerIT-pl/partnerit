@@ -7,8 +7,14 @@
  *  from the server (`adopted`), and such a system names the person who attached it as its creator. */
 export type DeleteReach = 'all' | 'mine' | 'unknown'
 
-export function deleteReach(system: { created_by: string; added_by_agent?: unknown; adopted?: boolean }, account: { user_id: string; roles: readonly string[] } | null | undefined): DeleteReach {
-  if (account?.roles.some((r) => r === 'admin' || r === 'manager')) return 'all'
+type Account = { user_id: string; roles: readonly string[] } | null | undefined
+
+/** The entry of a host, a cluster or a cloud account: the core does not say who created it on the server first, so the
+ *  question can only say what happens in either case, unless the person's role decides. */
+export const deletesForAll = (account: Account): boolean => Boolean(account?.roles.some((r) => r === 'admin' || r === 'manager'))
+
+export function deleteReach(system: { created_by: string; added_by_agent?: unknown; adopted?: boolean }, account: Account): DeleteReach {
+  if (deletesForAll(account)) return 'all'
   if (system.adopted === true) return 'mine'
   // An agent's name is in the place of the person it worked for, and `user` in the place of a person who was not logged in.
   const by = system.added_by_agent || system.created_by === 'user' ? '' : system.created_by

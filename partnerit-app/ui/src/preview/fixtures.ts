@@ -1215,7 +1215,7 @@ export function coresView(kind: string | null): CoresView {
       : kind === 'twins-local'
         ? [coreLocal, { ...coreWss, link: undefined, core: { instance: 'core-demo-0001', host: 'workstation', account: 'fake-user' } }]
       : kind === 'left'
-        ? [{ ...coreLocal, login: { state: 'signed_out' as const } }, { ...coreWss, link: { state: 'failed' as const, code: 'core_unreachable', detail: 'timed out', reconnect: undefined }, login: { state: 'signed_in' as const, name: 'Demo Admin' }, logout_left: true }, coreSsh]
+        ? [{ ...coreLocal, login: { state: 'signed_out' as const } }, { ...coreWss, link: { state: 'failed' as const, code: 'handshake_timeout', detail: 'timed out', reconnect: undefined }, login: { state: 'signed_in' as const, name: 'Demo Admin' }, logout_left: true }, coreSsh]
       : kind === 'remote'
         ? [{ ...coreWss, active: true }, coreSsh]
         : kind === 'ssh'

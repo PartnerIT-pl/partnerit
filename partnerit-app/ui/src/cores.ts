@@ -221,7 +221,9 @@ const TAKEN_VIA = ['ssh', 'wss', 'tls', 'rdp', 'local']
  * core said (`taken_over`; `?` for what it did not say, which the sentence then leaves out), else as `linkReason`.
  * The window's English `detail` says the same and is not needed beside it.
  */
-export function linkReasonOf(t: T, te: Te, s: Extract<CoreLinkState, { state: 'failed' }>): string {
+export function linkReasonOf(t: T, te: Te, s: Extract<CoreLinkState, { state: 'failed' }>, coreTransport?: CoreRow['transport']): string {
+  // Only a web core asks for a pairing code; every other core takes the window's key anew at the next try.
+  if (s.code === 'window_key_not_accepted' && coreTransport) return t(coreTransport === 'wss' ? 'cores.link.windowKeyPair' : 'cores.link.windowKeyAgain')
   const by = s.code === 'core_link_taken_over' ? s.taken_over : undefined
   if (!by) return linkReason(t, te, s.code)
   const window = by.window && by.window !== '?' ? by.window : null

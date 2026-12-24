@@ -11,8 +11,10 @@ import { asApiError } from '../api'
 import { kbApi, type HostDeleted, type HostDeleteInfo, type HostRow } from '../kb-api'
 import { kbErrorText } from '../kb-text'
 import { deleteHost, hostName } from '../registry'
-import { isStandalone } from '../state'
+import { app, isStandalone } from '../state'
+import { deletesForAll } from '../system-delete'
 import { openSide } from '../panels'
+import ApproveButton from './ui/ApproveButton.vue'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -32,6 +34,8 @@ const cancelButton = ref<HTMLButtonElement | null>(null)
 const shown = hostName(props.host)
 const name = computed(() => info.value?.confirm_name ?? '')
 const matches = computed(() => Boolean(name.value) && typed.value.trim() === name.value)
+/** On the server the entry goes for everyone only when the person created it or has the role for it. */
+const othersMay = computed(() => !isStandalone() && !deletesForAll(app.state?.account))
 const sessions = computed(() => info.value?.sessions ?? [])
 
 async function load(): Promise<void> {
@@ -101,6 +105,7 @@ function toSessions(): void {
             <li data-testid="host-delete-knowledge"><Icon name="book" /><span>{{ t('kb.hostDelete.knowledge', { facts: info.facts, notes: info.notes, ways: info.ways_in }) }}</span></li>
             <li v-if="info.systems.length"><Icon name="layers" /><span>{{ t('kb.hostDelete.systems', { systems: info.systems.map((s) => s.name).join(', ') }) }}</span></li>
             <li data-testid="host-delete-issues"><Icon name="list" /><span>{{ info.issues === null ? t('kb.hostDelete.issuesUnknown') : info.issues ? t('kb.hostDelete.issues', { n: info.issues }) : t('kb.hostDelete.noIssues') }}</span></li>
+            <li v-if="othersMay" data-testid="host-delete-others"><Icon name="cloud" /><span>{{ t('kb.hostDelete.others') }}</span></li>
             <li><Icon name="key" /><span>{{ t('kb.hostDelete.stays') }}</span></li>
           </ul>
         </div>
@@ -113,7 +118,7 @@ function toSessions(): void {
       <div class="actions">
         <button ref="cancelButton" type="button" class="btn" :disabled="busy" data-testid="host-delete-cancel" @click="cancel">{{ t('kb.delete.cancel') }}</button>
         <button v-if="sessions.length" type="button" class="btn" data-testid="host-delete-open-sessions" @click="toSessions()">{{ t('kb.hostDelete.openSessions') }}</button>
-        <button v-else-if="info" type="submit" class="btn btn-danger" :aria-disabled="!matches || busy" data-testid="host-delete-ok"><Icon name="trash" />{{ t('kb.hostDelete.ok') }}</button>
+        <ApproveButton v-else-if="info" own type="submit" class="btn btn-danger" :aria-disabled="!matches || busy" data-testid="host-delete-ok"><Icon name="trash" />{{ t('kb.hostDelete.ok') }}</ApproveButton>
       </div>
     </form>
   </ModalDialog>

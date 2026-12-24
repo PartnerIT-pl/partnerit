@@ -64,16 +64,18 @@ async function retry(): Promise<void> {
         <code class="tools-failed-detail" data-testid="tools-failed-detail">{{ reason.detail }}</code>
       </details>
     </div>
-    <button
-      type="button"
-      class="btn tools-failed-retry"
-      :aria-disabled="tools.retrying"
-      data-testid="tools-retry"
-      @click="retry()"
-    >
-      <progress v-if="tools.retrying" class="spinner" aria-hidden="true"></progress>
-      <Icon v-else name="refresh" />
-      {{ tools.retrying ? t('tools.failed.retrying') : t('tools.failed.retry') }}
-    </button>
+    <div class="link-band-actions">
+      <button
+        type="button"
+        class="btn tools-failed-retry"
+        :aria-disabled="tools.retrying"
+        data-testid="tools-retry"
+        @click="retry()"
+      >
+        <progress v-if="tools.retrying" class="spinner" aria-hidden="true"></progress>
+        <Icon v-else name="refresh" />
+        {{ tools.retrying ? t('tools.failed.retrying') : t('tools.failed.retry') }}
+      </button>
+    </div>
   </section>
 </template>

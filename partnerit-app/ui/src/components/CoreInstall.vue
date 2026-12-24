@@ -63,6 +63,8 @@ import {
 import { coreErrorText } from '../cores'
 import { forgetRun, installRun, listenInstall, watchRun, type StepState } from '../core-install'
 import { pickOneFile } from '../dialogs'
+import { useShortWindow } from '../short-window'
+import ApproveButton from './ui/ApproveButton.vue'
 import FormField from './ui/FormField.vue'
 import LoadingState from './ui/LoadingState.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
@@ -103,6 +105,9 @@ const probed = ref<InstallProbe>(props.probe)
 const rdpProbed = ref<InstallRdpProbe | null>(null)
 const plan = ref<InstallPlan | null>(null)
 const stage = ref<Stage>('probe')
+/** A short window (as in the styles, 40em) shows only a part of the plan: there Install works once the steps have been in view.
+ *  In an ordinary window the plan is a page of the wizard with its button under it, as before. */
+const short = useShortWindow()
 const reason = ref<Reason>(props.transport === 'ssh' && props.probe.ssh.login === 'ok' && props.probe.ssh.system ? 'checked' : 'other')
 /** The error of the step before (a failed login, a refused sign-in), said in the probe stage. */
 const reasonError = ref<ApiError | null>(null)
@@ -229,6 +234,8 @@ async function toStage(next: Stage, why?: Reason): Promise<void> {
   problem.value = null
   stage.value = next
   await nextTick()
+  // A step is read from its top: the one before may have been scrolled to its end, and its heading can have the keyboard already.
+  heading.value?.closest('.core-setup, .modal-body')?.scrollTo({ top: 0 })
   heading.value?.focus()
 }
 
@@ -1149,9 +1156,9 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
       <button v-if="stage === 'outcome' && outcome?.state === 'failed'" type="button" class="btn" :disabled="Boolean(busy)" data-testid="core-install-show-plan" @click="toStage('plan')">
         {{ t('cores.install.outcome.showPlan') }}
       </button>
-      <button v-if="primaryLabel" type="submit" class="btn btn-primary" :disabled="Boolean(busy)" data-testid="core-install-primary">
+      <ApproveButton v-if="primaryLabel" own :when="stage === 'plan' && short" type="submit" class="btn btn-primary" :disabled="Boolean(busy)" data-testid="core-install-primary">
         {{ primaryLabel }}
-      </button>
+      </ApproveButton>
     </div>
   </form>
 </template>

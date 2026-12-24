@@ -93,6 +93,7 @@ import { decidePrograms, leftDisplays, leftKey, runningNames, type ProgramsAnswe
 import { hostQuestionOf } from '../host-questions'
 import { connectAsks, connectKey } from '../workspace-questions'
 import { workspaceOf } from '../workspace-text'
+import ApproveButton from './ui/ApproveButton.vue'
 import CodeText from './ui/CodeText.vue'
 import EmptyState from './ui/EmptyState.vue'
 import CliMark from './ui/CliMark.vue'
@@ -890,7 +891,7 @@ async function handOver(): Promise<void> {
         <p id="disconnect-text">{{ confirmText(confirming) }}</p>
         <div class="actions">
           <button type="button" class="btn" autofocus data-testid="confirm-cancel" @click="confirming = null">{{ t('sessions.confirm.cancel') }}</button>
-          <button type="button" class="btn btn-danger" data-testid="confirm-ok" @click="disconnect()">{{ t('sessions.confirm.ok') }}</button>
+          <ApproveButton own class="btn btn-danger" data-testid="confirm-ok" @approve="disconnect()">{{ t('sessions.confirm.ok') }}</ApproveButton>
         </div>
       </div>
     </ModalDialog>
@@ -905,7 +906,7 @@ async function handOver(): Promise<void> {
         <p id="agent-end-text">{{ t('sessions.agentEndText') }}</p>
         <div class="actions">
           <button type="button" class="btn" autofocus data-testid="agent-end-cancel" @click="ending = null">{{ t('sessions.confirm.cancel') }}</button>
-          <button type="button" class="btn btn-danger" data-testid="agent-end-ok" @click="endConfirmed()">{{ t('sessions.agentEndOk') }}</button>
+          <ApproveButton own class="btn btn-danger" data-testid="agent-end-ok" @approve="endConfirmed()">{{ t('sessions.agentEndOk') }}</ApproveButton>
         </div>
       </div>
     </ModalDialog>
@@ -920,7 +921,7 @@ async function handOver(): Promise<void> {
         <p id="programs-end-text">{{ t('programs.endText') }}</p>
         <div class="actions">
           <button type="button" class="btn" autofocus @click="endingOf = null">{{ t('sessions.confirm.cancel') }}</button>
-          <button type="button" class="btn btn-danger" data-testid="confirm-programs-ok" @click="endKept()">{{ t('programs.end') }}</button>
+          <ApproveButton own class="btn btn-danger" data-testid="confirm-programs-ok" @approve="endKept()">{{ t('programs.end') }}</ApproveButton>
         </div>
       </div>
     </ModalDialog>
@@ -946,7 +947,7 @@ async function handOver(): Promise<void> {
         </fieldset>
         <div class="actions">
           <button type="button" class="btn" data-testid="takeover-cancel" @click="handing = null">{{ t('sessions.confirm.cancel') }}</button>
-          <button type="submit" class="btn btn-primary" data-testid="takeover-ok" :disabled="!handTo">{{ t('rdp.takeover.ok') }}</button>
+          <ApproveButton own type="submit" class="btn btn-primary" data-testid="takeover-ok" :disabled="!handTo">{{ t('rdp.takeover.ok') }}</ApproveButton>
         </div>
       </form>
     </ModalDialog>

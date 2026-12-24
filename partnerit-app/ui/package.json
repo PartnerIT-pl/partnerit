@@ -33,6 +33,7 @@
     "check:no-preview": "node scripts/check-no-preview.mjs",
     "check:csp-bundle": "node scripts/check-csp-bundle.mjs",
     "check:desktop-picture": "node scripts/check-desktop-picture.mjs",
+    "check:decisions": "node scripts/preview-shots.mjs --decisions",
     "screenshots": "node scripts/preview-shots.mjs"
   },
   "dependencies": {

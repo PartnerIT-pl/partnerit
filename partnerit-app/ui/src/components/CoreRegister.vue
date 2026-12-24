@@ -132,7 +132,13 @@ const problemEl = ref<HTMLElement | null>(null)
 
 const headingTag = computed(() => (props.inDialog ? 'h2' : 'h1'))
 
+/** This window's own key; empty while the window cannot say it. */
+const ownKey = ref('')
 onMounted(() => {
+  void coresApi.windowKey().then(
+    (key) => (ownKey.value = typeof key === 'string' ? key : ''),
+    () => {},
+  )
   // A screen that has just opened has the keyboard on its heading; a dialog gives it to the element marked autofocus.
   if (!props.inDialog) heading.value?.focus()
 })
@@ -715,6 +721,14 @@ const trail = computed(() => (props.start !== 'choose' || step.value === 'choose
           </div>
         </div>
       </details>
+      <!-- The window that is asked to confirm this pairing shows the key of the one that asks: here it is, to compare. -->
+      <div v-if="ownKey" class="core-own-key" data-testid="core-own-key">
+        <dl class="facts">
+          <dt>{{ t('cores.register.wss.key') }}</dt>
+          <dd class="core-literal" data-testid="core-own-key-text">{{ ownKey }}</dd>
+        </dl>
+        <p class="field-hint">{{ t('cores.register.wss.keyHint') }}</p>
+      </div>
     </template>
 
     <!-- 2c. A core on a Windows computer over RDP: the computer, the Windows account, the port; what linking does to the
