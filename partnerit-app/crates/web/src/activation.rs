@@ -343,7 +343,7 @@ impl WebSession {
 }
 
 /// The nodes of a partial accessibility tree from the node of `backend` up to its document.
-fn ancestors(ax: &Value, backend: i64) -> Vec<&Value> {
+pub(crate) fn ancestors(ax: &Value, backend: i64) -> Vec<&Value> {
     let nodes: Vec<&Value> = ax["nodes"].as_array().into_iter().flatten().collect();
     let by_id: HashMap<&str, &Value> = nodes.iter().filter_map(|n| Some((n["nodeId"].as_str()?, *n))).collect();
     let mut out = Vec::new();
@@ -360,7 +360,7 @@ fn ancestors(ax: &Value, backend: i64) -> Vec<&Value> {
 
 /// Whether a frame element's content box (a quad of four corners) shows a viewport of the given size without scaling or
 /// turning it.
-fn shown_at_own_size(q: &[f64], view: (f64, f64)) -> bool {
+pub(crate) fn shown_at_own_size(q: &[f64], view: (f64, f64)) -> bool {
     let near = |a: f64, b: f64, by: f64| (a - b).abs() <= by;
     q.len() == 8 && near(q[1], q[3], 0.5) && near(q[0], q[6], 0.5) && near(q[2], q[4], 0.5) && near(q[2] - q[0], view.0, SCROLLBAR) && near(q[5] - q[1], view.1, SCROLLBAR)
 }

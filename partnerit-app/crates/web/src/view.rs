@@ -411,7 +411,8 @@ impl WebSession {
         let s = t.session.clone();
         for e in events {
             for (m, p) in t.input.translate(e, self.inner.dsf) {
-                self.inner.conn.post(m, p, Some(&s));
+                // Counted until the browser answers: a reading of the page waits for it (`typed.rs`).
+                self.inner.conn.post_input(m, p, Some(&s));
             }
         }
         Ok(())

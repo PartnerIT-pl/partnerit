@@ -1,0 +1,247 @@
+//! What the person typed stays out of names, snapshots and pictures (job-6gq4), on pages of the test's own server in a real
+//! browser. The typed texts are visibly fake.
+
+use super::page_tests::{find, fx, Fx, Pages};
+use super::*;
+use partnerit_web::{MouseButton, UserInput};
+
+/// Where the person clicks: an element's centre in frame pixels.
+async fn at(fx: &Fx, reference: &str) -> (f64, f64) {
+    let (x, y, w, h) = fx.s.web.bounds(reference).await.unwrap();
+    (x + w / 2.0, y + h / 2.0)
+}
+
+fn click_and_type(fx: &Fx, (x, y): (f64, f64), text: &str) {
+    let press = |down| UserInput::Button { button: MouseButton::Left, down };
+    fx.m.user_input(&fx.s.name(), &[UserInput::Move { x, y }, press(true), press(false), UserInput::Text { text: text.into() }]).unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+}
+
+impl Fx {
+    /// The person takes control, types into the elements and gives control back at once.
+    async fn person_types(&self, into: &[(&str, &str)]) -> usize {
+        let mut places = Vec::new();
+        for (head, text) in into {
+            places.push((at(self, &self.reference(head).await).await, *text));
+        }
+        assert!(self.m.pause_by_user(&self.s.name(), "user-test").await);
+        for (p, text) in places {
+            click_and_type(self, p, text);
+        }
+        self.m.resume_by_user(&self.s.name()).await.unwrap()
+    }
+
+    /// The whole result of a snapshot, title and address too.
+    async fn seen(&self) -> String {
+        self.m.snapshot(&self.who, None).await.unwrap_or_else(|f| panic!("snapshot: {} {}", f.kind, f.message)).to_string()
+    }
+
+    async fn press_button(&self, name: &str) {
+        let b = self.reference(&format!("button \"{name}\"")).await;
+        self.m.click(&self.who, None, &b, None).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+    }
+}
+
+const EDITORS: Pages = &[
+    ("/", "<!doctype html><title>Editors</title><style>div,h1,iframe,p{width:500px;height:40px;margin:4px;font:16px sans-serif}</style>\
+        <div id=a contenteditable role=textbox aria-label=Rich><p>old text</p></div>\
+        <div contenteditable=false><div id=b contenteditable=plaintext-only aria-label=Plain role=textbox>x</div></div>\
+        <h1 id=c contenteditable>Heading</h1><iframe id=f title=Design src=/design></iframe><p>Beside the editors</p>"),
+    ("/design", "<!doctype html><title>D</title><body><p>in the frame</p><script>document.designMode='on'</script>"),
+];
+
+/// Every kind of editable element holds what the person typed, not only form controls: none of it is in a snapshot or a
+/// picture, and what the person did not touch stays readable.
+#[tokio::test(flavor = "multi_thread")]
+async fn typed_text_in_any_editor_is_withheld() {
+    let Some(fx) = fx(EDITORS, "/").await else { return };
+    fx.reference("StaticText \"in the frame\"").await;
+    let n = fx.person_types(&[("textbox \"Rich\"", "FAKE-alpha"), ("textbox \"Plain\"", "FAKE-beta"), ("heading \"\"", "FAKE-gamma"), ("StaticText \"in the frame\"", "FAKE-delta")]).await;
+    assert_eq!(n, 4);
+    let seen = fx.seen().await;
+    assert!(!seen.contains("FAKE"), "{seen}");
+    assert!(seen.contains("Beside the editors") && seen.contains("textbox \\\"Rich\\\" edited-by-user"), "{seen}");
+    let (v, _) = fx.m.screenshot(&fx.who, None, None).await.unwrap();
+    assert_eq!(v["masked_fields"], 4, "{v}");
+}
+
+const NAMES: Pages = &[(
+    "/",
+    "<!doctype html><title>Names</title><table><tr><td id=cell>Note <input id=n aria-label=Note2 size=40></td></tr></table>\
+     <button aria-labelledby=n id=by>x</button><div role=button tabindex=-1 id=wrap style='width:240px'>Do <span contenteditable style='display:inline-block;width:200px;height:20px'></span></div>\
+     <a href='#k'>web01</a>",
+)];
+
+/// A name made of a field's content repeats it. The names of a cell around the field and of a button named after it leave
+/// the text out, also in an action's result, while another element with the same text keeps its name. The gate still judges
+/// the whole name.
+#[tokio::test(flavor = "multi_thread")]
+async fn names_do_not_repeat_what_the_person_typed() {
+    let Some(fx) = fx(NAMES, "/").await else { return };
+    assert_eq!(fx.person_types(&[("textbox \"Note2\"", "web01")]).await, 1);
+    let snap = fx.snapshot().await;
+    assert!(snap.contains("Cell \"Note [withheld]\"") && snap.contains("button \"[withheld]\"") && snap.contains("link \"web01\""), "{snap}");
+    assert_eq!(snap.matches("web01").count(), 1, "only the link: {snap}");
+    let cell = find(&snap, "LayoutTableCell").unwrap();
+    let r = fx.m.click(&fx.who, None, &cell, None).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+    assert!(!r.to_string().contains("web01"), "{r}");
+    // What the person typed is the button's name now, and it is destructive.
+    fx.person_types(&[("button \"Do \"", "Delete")]).await;
+    let snap = fx.snapshot().await;
+    let button = find(&snap, "button \"Do [withheld]\"").unwrap_or_else(|| panic!("{snap}"));
+    let f = fx.m.click(&fx.who, None, &button, None).await.unwrap_err();
+    assert_eq!(f.kind, "held_for_approval", "{}", f.message);
+    assert!(!format!("{} {}", f.message, f.data).contains("Delete"), "{} {}", f.message, f.data);
+    assert!(!fx.audit().iter().any(|l| l.to_string().contains("Do Delete")));
+}
+
+const HISTORY: Pages = &[
+    ("/", "<!doctype html><title>First</title><label>Comment <input name=c></label><label>Zone <input name=z value=page-default></label><script>onunload=()=>{}</script>"),
+    ("/cached", "<!doctype html><title>Cached</title><label>Comment <input name=c></label><div contenteditable role=textbox aria-label=Rich>text</div>"),
+    ("/other", "<!doctype html><title>Other</title><p>Another page"),
+];
+
+/// The browser restores what was entered on a page of the history. It is recognised, also on a page the person left while
+/// they had control.
+#[tokio::test(flavor = "multi_thread")]
+async fn text_restored_from_the_history_is_withheld() {
+    let Some(fx) = fx(HISTORY, "/").await else { return };
+    for path in ["/", "/cached"] {
+        fx.go(path).await;
+        assert_eq!(fx.person_types(&[("textbox \"Comment\"", "FAKE-first")]).await, 1);
+        fx.go("/other").await;
+        fx.m.back(&fx.who, None).await.unwrap();
+        let seen = fx.seen().await;
+        assert!(!seen.contains("FAKE") && seen.contains("Comment\\\" edited-by-user"), "{path}: {seen}");
+        assert!(path != "/" || seen.contains("page-default"), "the page's own value stays readable: {seen}");
+        // The person leaves the page themselves.
+        fx.go(path).await;
+        let field = at(&fx, &fx.reference("textbox \"Comment\"").await).await;
+        assert!(fx.m.pause_by_user(&fx.s.name(), "user-test").await);
+        click_and_type(&fx, field, "FAKE-second");
+        fx.m.user_navigate(&fx.s.name(), &format!("http://127.0.0.1:{}/other", fx.port)).await.unwrap();
+        fx.reference_of_title("Other").await;
+        fx.m.resume_by_user(&fx.s.name()).await.unwrap();
+        fx.m.back(&fx.who, None).await.unwrap();
+        let seen = fx.seen().await;
+        assert!(!seen.contains("FAKE") && seen.contains("Comment\\\" edited-by-user"), "{path}: {seen}");
+    }
+}
+
+impl Fx {
+    async fn reference_of_title(&self, title: &str) {
+        for _ in 0..100 {
+            if self.s.web.tabs().iter().any(|t| t.title == title) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no page {title}");
+    }
+}
+
+const RERENDER: Pages = &[("/", "<!doctype html><title>App</title><div id=root></div><script>const draw=v=>{root.innerHTML='<label>Name <input name=n></label>';root.querySelector('input').value=v};draw('')</script><button onclick=\"draw(root.querySelector('input').value)\">Again</button>")];
+
+/// A page that draws its form again puts the text into a new field.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_drawn_again_keeps_the_text_withheld() {
+    let Some(fx) = fx(RERENDER, "/").await else { return };
+    assert_eq!(fx.person_types(&[("textbox \"Name\"", "FAKE-name")]).await, 1);
+    fx.press_button("Again").await;
+    let seen = fx.seen().await;
+    assert!(!seen.contains("FAKE") && seen.contains("Name\\\" edited-by-user"), "{seen}");
+}
+
+const DIALOG: Pages = &[("/", "<!doctype html><title>Dialog</title><label>Comment <input id=c></label><script>c.oninput=()=>setTimeout(()=>{alert('Saved');document.title='closed'},300)</script>")];
+
+/// A dialog of the page holds its scripts, so the edits cannot be marked when control is given back. Nothing is read until
+/// they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn edits_behind_a_dialog_are_marked_before_anything_is_read() {
+    let Some(fx) = fx(DIALOG, "/").await else { return };
+    let field = at(&fx, &fx.reference("textbox \"Comment\"").await).await;
+    assert!(fx.m.pause_by_user(&fx.s.name(), "user-test").await);
+    click_and_type(&fx, field, "FAKE-comment");
+    let tab = fx.s.current_tab();
+    for _ in 0..100 {
+        if fx.s.web.dialog(&tab).is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(fx.s.web.dialog(&tab).is_some());
+    fx.m.resume_by_user(&fx.s.name()).await.unwrap();
+    assert_eq!(fx.m.snapshot(&fx.who, None).await.unwrap_err().kind, "dialog_open");
+    fx.m.dialog(&fx.who, None, true, None, None).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+    let seen = fx.seen().await;
+    assert!(!seen.contains("FAKE") && seen.contains("Comment\\\" edited-by-user"), "{seen}");
+    assert!(seen.contains("\"edited_by_user\":[{"), "{seen}");
+    let (v, _) = fx.m.screenshot(&fx.who, None, None).await.unwrap();
+    assert_eq!(v["masked_fields"], 1, "{v}");
+}
+
+const DEEP: Pages = &[("/", "<!doctype html><title>Deep</title><body><script>let e=document.body;for(let i=0;i<220;i++)e=e.appendChild(document.createElement('div'));\
+    e.innerHTML='<label>Comment <input name=c></label><label>Password <input type=password></label>'</script>")];
+
+/// A page nested deeper than one answer of the browser is read in parts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deeply_nested_page_is_read_and_its_edits_are_marked() {
+    let Some(fx) = fx(DEEP, "/").await else { return };
+    assert_eq!(fx.person_types(&[("textbox \"Comment\"", "FAKE-deep")]).await, 1);
+    let v = fx.m.snapshot(&fx.who, None).await.unwrap();
+    assert!(!v.to_string().contains("FAKE") && v["secret_fields"] == 1 && v["edited_fields"] == 1, "{v}");
+}
+
+const ECHO: Pages = &[("/", "<!doctype html><title>Echo</title><label>Password <input type=password id=p></label><p id=o></p><script>p.oninput=()=>{o.textContent='You entered '+p.value+' here'}</script>")];
+
+/// A page that shows an entered password as text: it is not in the snapshot, and the picture covers it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_shown_as_text_is_withheld() {
+    let Some(fx) = fx(ECHO, "/").await else { return };
+    assert_eq!(fx.person_types(&[("textbox \"Password\"", "FAKE pass, word")]).await, 1);
+    let seen = fx.seen().await;
+    assert!(!seen.contains("FAKE") && seen.contains("You entered [withheld] here"), "{seen}");
+    let (v, _) = fx.m.screenshot(&fx.who, None, None).await.unwrap();
+    assert_eq!(v["masked_fields"], 2, "{v}");
+}
+
+/// The person's input is closed while the control changes hands, and keys sent just before are the last ones counted: what
+/// is typed never falls between the two readings of the fields.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_key_falls_between_the_sides() {
+    let Some(fx) = fx(HISTORY, "/").await else { return };
+    let field = at(&fx, &fx.reference("textbox \"Comment\"").await).await;
+    let name = fx.s.name();
+    for i in 0..5 {
+        let turn = fx.s.turn.lock().await;
+        let (m, n) = (fx.m.clone(), name.clone());
+        let taking = tokio::spawn(async move { m.pause_by_user(&n, "user-test").await });
+        while !fx.s.paused() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(fx.m.user_input(&name, &[UserInput::Text { text: "x".into() }]).unwrap_err().kind, "control_changes");
+        drop(turn);
+        assert!(taking.await.unwrap());
+        for c in "FAKE-keys".chars() {
+            click_and_type(&fx, field, &c.to_string());
+        }
+        assert_eq!(fx.m.resume_by_user(&name).await, Some(1), "round {i}");
+        assert_eq!(fx.m.user_input(&name, &[UserInput::Text { text: "x".into() }]).unwrap_err().kind, "not_paused");
+        let seen = fx.seen().await;
+        assert!(!seen.contains("FAKE") && !seen.contains("keys"), "{seen}");
+        fx.go("/").await;
+    }
+}
+
+const MOVING: Pages = &[("/", "<!doctype html><title>Moving</title><style>#c{position:absolute;top:100px;left:0;width:200px;height:30px;font-size:20px;color:#f00}</style><input id=c aria-label=Comment>\
+    <button onclick=\"let x=0;setInterval(()=>{x=(x+7)%600;c.style.left=x+'px'},1)\">Go</button>")];
+
+/// A field that moves while the picture is taken is covered where it was before and after; the picture is not returned
+/// without knowing where it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moving_field_is_covered() {
+    let Some(fx) = fx(MOVING, "/").await else { return };
+    assert_eq!(fx.person_types(&[("textbox \"Comment\"", "FAKE")]).await, 1);
+    fx.press_button("Go").await;
+    let (v, _) = fx.m.screenshot(&fx.who, None, None).await.unwrap();
+    assert_eq!(v["masked_fields"], 2, "{v}");
+}

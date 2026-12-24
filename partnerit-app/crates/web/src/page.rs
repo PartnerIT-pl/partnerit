@@ -1,13 +1,14 @@
 //! What the tools do on a page: the snapshot with references, the password-field detection, the element's role and
-//! name for the gate, the actions by reference, the user-edited fields, the screenshot and the `<select>` options.
+//! name for the gate, the actions by reference, the screenshot and the `<select>` options.
 
-use crate::dom::{self, FrameKind};
+use crate::activation::shown_at_own_size;
+use crate::dom;
 use crate::error::{Result, SecretKind, WebError};
 use crate::events::*;
 use crate::input::{key_events, KeyPress};
 use crate::session::{NodeKey, WebSession};
-use crate::snapshot::{render, FieldMark, RefTarget, Tree};
-use base64::Engine;
+use crate::snapshot::{render, FieldMark, Hidden, RefTarget, Tree};
+use crate::typed::{picture, secret_mark, without_secrets};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -16,17 +17,8 @@ use std::time::Duration;
 /// How long an input call may wait for the page.
 const INPUT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// A secret field found in one target session.
-struct Found {
-    session: String,
-    backend: i64,
-    kind: SecretKind,
-    frame: FrameKind,
-    shadow: Option<dom::ShadowKind>,
-}
-
-/// The hash of a field's value as [`dom::hash_function`] computes it in the page.
-fn value_hash(value: &str) -> String {
+/// The hash of a field's value as [`dom::field_hash_function`] computes it in the page.
+pub(crate) fn value_hash(value: &str) -> String {
     Sha256::digest(value.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -122,8 +114,18 @@ impl WebSession {
     }
 
     /// The element behind a reference: its role and name (for the gate and the audit), its tag, whether it is a
-    /// secret field and whether the user edited it.
+    /// secret field and whether the user edited it. The name leaves out what the user typed into a field the name is made
+    /// of; the gate judges [`ElementInfo::judged_name`], which does not. Refused while the user has control.
     pub async fn describe(&self, reference: &str) -> Result<ElementInfo> {
+        let turn = self.not_the_persons(None)?;
+        self.finish_marking(&self.resolve(reference)?.tab).await?;
+        let e = self.describe_field(reference).await?;
+        self.not_the_persons(Some(turn))?;
+        Ok(e)
+    }
+
+    /// [`WebSession::describe`] for the application itself, also while the user has control.
+    async fn describe_field(&self, reference: &str) -> Result<ElementInfo> {
         let rt = self.resolve(reference)?;
         let node = self.node_call(reference, &rt, "DOM.describeNode", json!({"backendNodeId": rt.backend})).await?;
         let node = &node["node"];
@@ -156,6 +158,9 @@ impl WebSession {
             // An element hidden from the tree (`aria-hidden`) still gets a click.
             name = self.shown_name(reference, &rt).await?;
         }
+        let shown = self.name_without_typed(&rt, &n).await?;
+        // (The name of an ignored element is the text a person reads on it, without fields.)
+        let judged = (!shown.is_empty() && shown != name).then(|| std::mem::replace(&mut name, shown));
         Ok(ElementInfo {
             reference: reference.to_owned(),
             tab: rt.tab.clone(),
@@ -164,71 +169,33 @@ impl WebSession {
             tag,
             secret,
             edited_by_user: edited,
+            judged,
         })
-    }
-
-    /// Every password and one-time-code field of a target session's documents.
-    async fn find_secrets(&self, session: &str, is_frame: bool) -> Result<Vec<Found>> {
-        let doc = self.inner.conn.call("DOM.getDocument", json!({"depth": -1, "pierce": true}), Some(session)).await;
-        // `getDocument` turns on the DOM domain's events for the whole tree; they are not needed.
-        self.inner.conn.post("DOM.disable", json!({}), Some(session));
-        let doc = match doc {
-            Err(WebError::TargetGone(_)) => return Ok(Vec::new()),
-            r => r?,
-        };
-        Ok(dom::controls(&doc["root"])
-            .into_iter()
-            .filter_map(|c| {
-                let kind = dom::secret_kind(&c.tag, &c.attrs)?;
-                let frame = if is_frame {
-                    FrameKind::CrossProcessFrame
-                } else if c.in_frame {
-                    FrameKind::SameProcessFrame
-                } else {
-                    FrameKind::Main
-                };
-                Some(Found { session: session.to_owned(), backend: c.backend, kind, frame, shadow: c.shadow })
-            })
-            .collect())
-    }
-
-    async fn all_secrets(&self, tab: &str) -> Result<Vec<Found>> {
-        let mut out = Vec::new();
-        for (i, s) in self.tab_sessions(tab)?.into_iter().enumerate() {
-            out.extend(self.find_secrets(&s, i > 0).await?);
-        }
-        let mut st = self.inner.st();
-        let st = &mut *st;
-        for f in &out {
-            if let Some(ts) = st.sessions.get(&f.session) {
-                st.secret_sticky.insert((f.session.clone(), ts.epoch, f.backend));
-            }
-        }
-        Ok(out)
     }
 
     /// The password and one-time-code fields of a tab: its document, its frames (also cross-origin ones, which are
     /// targets of their own) and open and closed shadow roots.
     pub async fn secret_fields(&self, tab: &str) -> Result<Vec<SecretField>> {
-        let found = self.all_secrets(tab).await?;
+        let read = self.tab_fields(tab).await?;
+        let found = self.remember_secrets(&read);
         let mut st = self.inner.st();
-        let st = &mut *st;
-        Ok(found
-            .into_iter()
-            .filter_map(|f| {
-                let epoch = st.sessions.get(&f.session)?.epoch;
-                let reference = st.refs.reference(tab, &f.session, epoch, f.backend);
-                Some(SecretField { reference, kind: f.kind, frame: f.frame, shadow: f.shadow })
-            })
-            .collect())
+        Ok(found.into_iter().map(|(s, epoch, c, kind, frame)| SecretField { reference: st.refs.reference(tab, &s, epoch, c.backend), kind, frame, shadow: c.shadow }).collect())
     }
 
     /// The page as text: the accessibility tree of the tab and of its frames, pruned, with a reference per element.
-    /// Values of secret fields and of fields the user edited are not in it.
+    /// Values of secret fields and of fields the user edited are not in it, nor names made of them, nor a secret the user
+    /// gave wherever the page shows it. An error when that cannot be made sure: the user has control or took it meanwhile,
+    /// the documents were replaced, the fields could not be read.
     pub async fn snapshot(&self, tab: &str) -> Result<Snapshot> {
+        self.steadily(|| self.snapshot_once(tab)).await
+    }
+
+    async fn snapshot_once(&self, tab: &str) -> Result<Snapshot> {
         self.refuse_if_dialog(tab)?;
-        let sessions = self.tab_sessions(tab)?;
-        let secrets = self.all_secrets(tab).await?;
+        let read = self.tab_fields(tab).await?;
+        self.mark_typed(tab, &read).await?;
+        let secrets = self.remember_secrets(&read);
+        let sessions: Vec<String> = read.iter().map(|r| r.session.clone()).collect();
         let c = self.inner.conn.clone();
         let mut trees: Vec<Tree> = Vec::new();
         // (session, frame id) → tree index; and the frames to link to their owners.
@@ -290,10 +257,14 @@ impl WebSession {
                 trees[h].frames.insert(owner, idx);
             }
         }
-        let secret_map: HashMap<(String, i64), SecretKind> = secrets.iter().map(|f| ((f.session.clone(), f.backend), f.kind)).collect();
+        let secret_map: HashMap<(String, i64), SecretKind> = secrets.iter().map(|(s, _, c, kind, _)| ((s.clone(), c.backend), *kind)).collect();
         let info = c.call("Target.getTargetInfo", json!({"targetId": tab}), None).await?;
         let mut st = self.inner.st();
         let st = &mut *st;
+        // The marks belong to the documents of the fields read; the tree must be of the same ones.
+        if !st.unchanged(&read) {
+            return Err(WebError::Changed("the page's document was replaced while it was read".into()));
+        }
         let epochs: HashMap<String, u64> = st.sessions.iter().map(|(k, v)| (k.clone(), v.epoch)).collect();
         let sticky = &st.secret_sticky;
         let edited = &st.edited;
@@ -304,7 +275,7 @@ impl WebSession {
             for t in &trees {
                 for n in &t.nodes {
                     if let (Some(b), Some(v)) = (n["backendDOMNodeId"].as_i64(), n["value"]["value"].as_str()) {
-                        if st.secret_values.contains(&value_hash(v)) {
+                        if st.secret_values.contains_key(&value_hash(v)) {
                             copies.insert((t.session.as_str(), b));
                         }
                     }
@@ -324,16 +295,21 @@ impl WebSession {
             }
             edited.contains(&key).then_some(FieldMark::EditedByUser)
         };
-        let r = render(&trees, tab, &mut st.refs, &mark);
+        let secret_values = &st.secret_values;
+        let scrub = |t: &str| if secret_values.is_empty() { None } else { without_secrets(secret_values, t) };
+        let r = render(&trees, tab, &mut st.refs, &Hidden { mark: &mark, scrub: &scrub });
+        let shows_secret = copies.iter().map(|(s, b)| (s.to_string(), *b)).chain(r.scrubbed).map(|(s, b)| (s.clone(), epochs.get(&s).copied().unwrap_or_default(), b)).collect();
+        let title = info["targetInfo"]["title"].as_str().unwrap_or_default();
         edited_count += st.edited.iter().filter(|k| sessions.contains(&k.0) && epochs.get(&k.0) == Some(&k.1)).count();
         Ok(Snapshot {
             tab: tab.to_owned(),
             url: info["targetInfo"]["url"].as_str().unwrap_or_default().to_owned(),
-            title: info["targetInfo"]["title"].as_str().unwrap_or_default().to_owned(),
+            title: scrub(title).unwrap_or_else(|| title.to_owned()),
             text: r.text,
             elements: r.elements,
             secret_fields: secrets.len(),
             edited_fields: edited_count,
+            shows_secret,
         })
     }
 
@@ -371,6 +347,40 @@ impl WebSession {
         Ok(Some((x + off.0, y + off.1, w, h)))
     }
 
+    /// The box around everything an element shows now, in the tab's viewport (CSS pixels); `None` when it is not laid out.
+    /// For an element in a cross-process frame that is shown scaled or turned it is the frame's box.
+    pub(crate) async fn box_in_tab(&self, session: &str, backend: i64) -> Result<Option<(f64, f64, f64, f64)>> {
+        let c = &self.inner.conn;
+        let mut around = match c.call("DOM.getContentQuads", json!({"backendNodeId": backend}), Some(session)).await {
+            Err(WebError::Protocol(_, m)) if m.contains("layout object") => return Ok(None),
+            r => match bounding(&r?["quads"]) {
+                Some(b) => b,
+                None => return Ok(None),
+            },
+        };
+        let mut cur = session.to_owned();
+        for _ in 0..16 {
+            let (target, parent) = match self.inner.st().sessions.get(&cur) {
+                Some(ts) if ts.is_frame => (ts.target.clone(), ts.parent.clone()),
+                Some(_) => return Ok(Some(around)),
+                None => return Err(WebError::TargetGone(cur)),
+            };
+            let parent = parent.ok_or_else(|| WebError::TargetGone(target.clone()))?;
+            let owner = c.call("DOM.getFrameOwner", json!({"frameId": target}), Some(&parent)).await?["backendNodeId"].clone();
+            let bm = c.call("DOM.getBoxModel", json!({"backendNodeId": owner}), Some(&parent)).await?;
+            let view = c.call("Page.getLayoutMetrics", json!({}), Some(&cur)).await?;
+            let view = &view["cssLayoutViewport"];
+            let quad: Vec<f64> = bm["model"]["content"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
+            let frame = bounding(&json!([bm["model"]["content"]])).ok_or_else(|| WebError::Protocol("DOM.getBoxModel".into(), "the frame has no box".into()))?;
+            around = match shown_at_own_size(&quad, (view["clientWidth"].as_f64().unwrap_or(-1.0), view["clientHeight"].as_f64().unwrap_or(-1.0))) {
+                true => (around.0 + frame.0, around.1 + frame.1, around.2, around.3),
+                false => frame,
+            };
+            cur = parent;
+        }
+        Err(WebError::Protocol("DOM.getFrameOwner".into(), "the frame is nested too deeply".into()))
+    }
+
     /// The element's box in the viewport of its own target (a cross-process frame's, not the tab's).
     pub(crate) async fn quad(&self, reference: &str, rt: &RefTarget) -> Result<Option<(f64, f64, f64, f64)>> {
         let q = match self.node_call(reference, rt, "DOM.getContentQuads", json!({"backendNodeId": rt.backend})).await {
@@ -389,8 +399,7 @@ impl WebSession {
     }
 
     /// The element's box in frame pixels (x, y, width, height) where the viewport shows it now, without scrolling it
-    /// (unlike [`WebSession::bounds`]); `None` when it is not laid out. Added for the tool layer (8.2), which masks
-    /// the fields the user edited in a screenshot.
+    /// (unlike [`WebSession::bounds`]); `None` when it is not laid out.
     pub async fn visible_bounds(&self, reference: &str) -> Result<Option<(f64, f64, f64, f64)>> {
         let rt = self.resolve(reference)?;
         let d = self.inner.dsf;
@@ -490,7 +499,8 @@ impl WebSession {
     pub async fn fill_secret(&self, reference: &str, secret: &str, expected: &FieldState) -> Result<ElementInfo> {
         let rt = self.resolve(reference)?;
         self.refuse_if_dialog(&rt.tab)?;
-        let element = self.describe(reference).await?;
+        // (An answer given while the user has control is put in: it is the user's own input.)
+        let element = self.describe_field(reference).await?;
         if !matches!(element.tag.as_str(), "input" | "textarea") {
             return Err(WebError::WrongElement(format!("a {} is not a text field", element.tag)));
         }
@@ -499,7 +509,8 @@ impl WebSession {
             let mut st = self.inner.st();
             st.edited.insert(Self::key_of(&rt));
             if !secret.is_empty() {
-                st.secret_values.insert(value_hash(secret));
+                let (hash, length) = secret_mark(secret);
+                st.secret_values.insert(hash, length);
             }
         }
         let (object, isolated) = self.isolated_object_of(reference, &rt).await?;
@@ -550,9 +561,21 @@ impl WebSession {
     /// box takes the same keys: a plain arrow key selects only the option it moves to, so the choice becomes the only
     /// selected option there too (as with the script this replaced; adding to a selection is not offered).
     pub async fn select_option(&self, reference: &str, choice: &OptionChoice) -> Result<ActionOutcome> {
-        let rt = self.resolve(reference)?;
-        self.refuse_if_dialog(&rt.tab)?;
+        self.refuse_if_dialog(&self.resolve(reference)?.tab)?;
         let element = self.describe(reference).await?;
+        self.select(reference, choice, element).await
+    }
+
+    /// The person's choice in the window's own list, while they have control. Nothing about the page is returned:
+    /// [`WebSession::select_option`], the agent's way, is refused then.
+    pub async fn choose_option(&self, reference: &str, index: usize) -> Result<()> {
+        self.refuse_if_dialog(&self.resolve(reference)?.tab)?;
+        let element = self.describe_field(reference).await?;
+        self.select(reference, &OptionChoice::Index(index), element).await.map(drop)
+    }
+
+    async fn select(&self, reference: &str, choice: &OptionChoice, element: ElementInfo) -> Result<ActionOutcome> {
+        let rt = self.resolve(reference)?;
         let (kind, wanted) = match choice {
             OptionChoice::Index(i) => ("index", json!(i)),
             OptionChoice::Value(v) => ("value", json!(v)),
@@ -621,10 +644,14 @@ impl WebSession {
     }
 
     /// The focused `<select>` of a tab, if any (the open list is not in the screencast: the window draws it from
-    /// this and answers with [`WebSession::select_option`]).
+    /// this and answers with [`WebSession::choose_option`]). For the person's eyes, so also while they have control.
     pub async fn focused_select(&self, tab: &str) -> Result<Option<SelectInfo>> {
-        match self.focused(tab).await? {
-            Some(e) if e.tag == "select" => self.select_options(&e.reference).await.map(Some),
+        let Some((session, backend)) = self.focused_node(tab).await? else { return Ok(None) };
+        let reference = self.reference_of(tab, &session, backend)?;
+        let rt = self.resolve(&reference)?;
+        let node = self.node_call(&reference, &rt, "DOM.describeNode", json!({"backendNodeId": backend})).await?;
+        match dom::tag_of(&node["node"]).as_str() {
+            "select" => self.select_options(&reference).await.map(Some),
             _ => Ok(None),
         }
     }
@@ -669,7 +696,8 @@ impl WebSession {
         Ok(())
     }
 
-    /// A PNG of the tab's viewport, or of one element.
+    /// A PNG of the tab's viewport, or of one element, as it is: for the user's eyes. What an agent gets is
+    /// [`WebSession::screenshot_with_boxes`].
     pub async fn screenshot(&self, tab: &str, reference: Option<&str>) -> Result<Vec<u8>> {
         let s = self.tab_session(tab)?;
         let mut params = json!({"format": "png"});
@@ -684,90 +712,19 @@ impl WebSession {
             params["clip"] = json!({"x": x + px, "y": y + py, "width": w.max(1.0), "height": h.max(1.0), "scale": 1});
         }
         let v = self.inner.conn.call("Page.captureScreenshot", params, Some(&s)).await?;
-        base64::engine::general_purpose::STANDARD.decode(v["data"].as_str().unwrap_or_default()).map_err(|e| WebError::Protocol("Page.captureScreenshot".into(), e.to_string()))
+        picture(&v)
     }
+}
 
-    // ----------------------------------------------------------------------------------------------------------------
-    // The user's control
-
-    /// Hashes of every form control of the tab, computed in the page (SHA-256): (key, (hash, empty)).
-    async fn control_hashes(&self, tab: &str) -> Result<HashMap<NodeKey, (String, bool)>> {
-        let mut out = HashMap::new();
-        let f = dom::hash_function();
-        for s in self.tab_sessions(tab)? {
-            let Some(epoch) = self.inner.st().sessions.get(&s).map(|t| t.epoch) else { continue };
-            let doc = self.inner.conn.call("DOM.getDocument", json!({"depth": -1, "pierce": true}), Some(&s)).await;
-            self.inner.conn.post("DOM.disable", json!({}), Some(&s));
-            let Ok(doc) = doc else { continue };
-            for c in dom::controls(&doc["root"]) {
-                let Ok(r) = self.inner.conn.call("DOM.resolveNode", json!({"backendNodeId": c.backend, "objectGroup": "partnerit-hash"}), Some(&s)).await else { continue };
-                let Some(obj) = r["object"]["objectId"].as_str() else { continue };
-                let Ok(v) = self.inner.conn.call("Runtime.callFunctionOn", json!({"objectId": obj, "functionDeclaration": f, "returnByValue": true}), Some(&s)).await else { continue };
-                let v = &v["result"]["value"];
-                if let Some(h) = v["h"].as_str() {
-                    out.insert((s.clone(), epoch, c.backend), (h.to_owned(), v["empty"].as_bool().unwrap_or(false)));
-                }
-            }
-            self.inner.conn.post("Runtime.releaseObjectGroup", json!({"objectGroup": "partnerit-hash"}), Some(&s));
-        }
-        Ok(out)
+/// The box around the quads of `DOM.getContentQuads`.
+fn bounding(quads: &Value) -> Option<(f64, f64, f64, f64)> {
+    let points: Vec<f64> = quads.as_array()?.iter().filter_map(Value::as_array).flatten().filter_map(Value::as_f64).collect();
+    if points.len() < 8 {
+        return None;
     }
-
-    /// The user takes control of the tab: the form controls' state is hashed in the page (the values do not leave it).
-    pub async fn begin_user_control(&self, tab: &str) -> Result<()> {
-        self.refuse_if_dialog(tab)?;
-        let h = self.control_hashes(tab).await?;
-        if let Some(t) = self.inner.st().tabs.get_mut(tab) {
-            t.baseline = Some(h);
-        }
-        Ok(())
-    }
-
-    /// The user gives control back: the controls whose state changed (or that appeared with a value) are the user's
-    /// edits. Their values stay out of snapshots until the document is replaced (submitted or loaded again). Returns
-    /// them.
-    pub async fn end_user_control(&self, tab: &str) -> Result<Vec<ElementInfo>> {
-        self.refuse_if_dialog(tab)?;
-        let before = self.inner.st().tabs.get_mut(tab).and_then(|t| t.baseline.take()).unwrap_or_default();
-        let after = self.control_hashes(tab).await?;
-        let changed: Vec<NodeKey> = after
-            .iter()
-            .filter(|(k, (h, empty))| match before.get(*k) {
-                Some((h0, _)) => h0 != h,
-                None => !*empty,
-            })
-            .map(|(k, _)| k.clone())
-            .collect();
-        let refs: Vec<(String, &NodeKey)> = {
-            let mut st = self.inner.st();
-            let st = &mut *st;
-            changed
-                .iter()
-                .map(|k| {
-                    st.edited.insert(k.clone());
-                    (st.refs.reference(tab, &k.0, k.1, k.2), k)
-                })
-                .collect()
-        };
-        let mut out = Vec::new();
-        for (r, k) in refs {
-            if let Ok(e) = self.describe(&r).await {
-                if let Some((h, false)) = after.get(k).filter(|_| e.secret.is_some()) {
-                    self.inner.st().secret_values.insert(h.clone());
-                }
-                out.push(e);
-            }
-        }
-        Ok(out)
-    }
-
-    /// The fields of a tab the user edited (references), in the current documents.
-    pub fn edited_fields(&self, tab: &str) -> Vec<String> {
-        let mut st = self.inner.st();
-        let st = &mut *st;
-        let keys: Vec<NodeKey> = st.edited.iter().filter(|k| st.sessions.get(&k.0).is_some_and(|s| s.tab == tab && s.epoch == k.1)).cloned().collect();
-        keys.into_iter().map(|k| st.refs.reference(tab, &k.0, k.1, k.2)).collect()
-    }
+    let ends = |skip: usize| points.iter().skip(skip).step_by(2).fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+    let ((x0, x1), (y0, y1)) = (ends(0), ends(1));
+    Some((x0, y0, x1 - x0, y1 - y0))
 }
 
 #[cfg(test)]

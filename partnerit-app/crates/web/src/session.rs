@@ -77,8 +77,8 @@ pub(crate) struct Tab {
     pub dialog: Option<(DialogInfo, String)>,
     pub input: InputState,
     pub view: Option<View>,
-    /// Hashes of the form controls when the user took control.
-    pub baseline: Option<HashMap<NodeKey, (String, bool)>>,
+    /// The person's control of the tab, from its begin until its edits are marked (`typed.rs`).
+    pub control: Option<crate::typed::Control>,
     /// A navigation this library asked for (its URL and when), for the `api` cause.
     pub api_nav: Option<(String, Instant)>,
     /// The loader of the document the tab's root frame committed last (`Page.frameNavigated`): a navigation of this
@@ -97,6 +97,10 @@ pub(crate) struct TargetSession {
     pub is_frame: bool,
     /// The document generation: one more each time the target's root frame commits a new document.
     pub epoch: u64,
+    /// One more at each new document in the target, also in a frame of the same process.
+    pub navigations: u64,
+    /// The document came back from the back-forward cache, as it was left.
+    pub from_cache: bool,
 }
 
 /// A document request held at the request stage: its protocol session and request id, and for a tab's own document
@@ -143,10 +147,13 @@ pub(crate) struct State {
     /// Fields seen as secret in a document generation stay secret in it (a page may switch a field to `type=text`
     /// to show the password).
     pub secret_sticky: HashSet<NodeKey>,
-    /// SHA-256 (hex) of the values the user entered into secret fields of this session: a page may show the password
-    /// by putting another, plain field with the same value in the place of the password field.
-    pub secret_values: HashSet<String>,
+    /// SHA-256 (hex) of the values the user entered into secret fields of this session, with their length in characters: a
+    /// page may show the password by putting another, plain field with the same value in the place of the password field,
+    /// or as text.
+    pub secret_values: HashMap<String, usize>,
+    /// The elements that hold what the person typed (`typed.rs`).
     pub edited: HashSet<NodeKey>,
+    pub person: crate::typed::Person,
 }
 
 pub(crate) struct Inner {
@@ -912,9 +919,11 @@ fn handle(ws: &WebSession, ev: Event) {
             let mut st = inner.st();
             let st = &mut *st;
             let Some(ts) = st.sessions.get_mut(&s) else { return };
+            ts.navigations += 1;
             if fid != ts.target {
                 return;
             }
+            ts.from_cache = str_of(p, "type") == "BackForwardCacheRestore";
             // The target's root frame has a new document: its references, secret marks and edits are of the old one.
             let old = ts.epoch;
             ts.epoch += 1;
@@ -928,7 +937,7 @@ fn handle(ws: &WebSession, ev: Event) {
                     let changed = t.ready && t.url != url;
                     t.url = url;
                     t.loader = str_of(frame, "loaderId").to_owned();
-                    t.baseline = None;
+                    st.person.at(&t.url);
                     Inner::bump(&t.nav_seq);
                     // Said here too: `Target.targetInfoChanged` that comes later finds this address already recorded, so
                     // with an unchanged title it would report nothing and the window would keep the old address.
@@ -959,6 +968,7 @@ fn handle(ws: &WebSession, ev: Event) {
             }
             let tab = inner.st().sessions.get(&s).filter(|t| !t.is_frame).map(|t| t.tab.clone());
             if let Some(tab) = tab {
+                inner.st().person.at(str_of(p, "url"));
                 refresh_title(ws, tab);
             }
         }
@@ -1176,6 +1186,7 @@ fn attached(ws: &WebSession, parent: Option<String>, p: &Value) {
                 }
                 st.order += 1;
                 let order = st.order;
+                let control = st.person.control_of_new_tab();
                 st.tabs.insert(
                     target.clone(),
                     Tab {
@@ -1192,13 +1203,13 @@ fn attached(ws: &WebSession, parent: Option<String>, p: &Value) {
                         dialog: None,
                         input: InputState::default(),
                         view: None,
-                        baseline: None,
+                        control,
                         api_nav: None,
                         loader: String::new(),
                         refused: None,
                     },
                 );
-                st.sessions.insert(s.clone(), TargetSession { target: target.clone(), tab: target.clone(), parent: None, is_frame: false, epoch: 0 });
+                st.sessions.insert(s.clone(), TargetSession { target: target.clone(), tab: target.clone(), parent: None, is_frame: false, epoch: 0, navigations: 0, from_cache: false });
             }
             let ws = ws.clone();
             tokio::spawn(async move { setup_page(ws, target, s, waiting).await });
@@ -1209,7 +1220,7 @@ fn attached(ws: &WebSession, parent: Option<String>, p: &Value) {
                 leave(inner);
                 return;
             };
-            inner.st().sessions.insert(s.clone(), TargetSession { target, tab, parent: parent.clone(), is_frame: true, epoch: 0 });
+            inner.st().sessions.insert(s.clone(), TargetSession { target, tab, parent: parent.clone(), is_frame: true, epoch: 0, navigations: 0, from_cache: false });
             let ws = ws.clone();
             tokio::spawn(async move { setup_frame(ws, s, waiting).await });
         }

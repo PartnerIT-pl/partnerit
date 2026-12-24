@@ -12,7 +12,9 @@ description = "The web interface's engine: an installed Chromium-family browser 
 [dependencies]
 tokio = { version = "=1.54.1", features = ["rt", "sync", "time", "macros"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "=1.0.157"
+# `unbounded_depth`: the browser's answers nest up to 300 levels (measured with Chromium 159), more than the default limit;
+# `framing::parse` has its own.
+serde_json = { version = "=1.0.157", features = ["unbounded_depth"] }
 base64 = "0.22"
 sha2 = "=0.10.9"
 # The certificate's fingerprint is read by the crate's own TLS connection to the host (spike 8.0, item 8): rustls with

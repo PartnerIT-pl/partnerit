@@ -54,34 +54,76 @@ pub(crate) fn tag_of(n: &Value) -> String {
     name.unwrap_or_default().to_ascii_lowercase()
 }
 
-/// Every `input`, `textarea` and `select` under a `DOM.getDocument(depth -1, pierce)` root.
-pub fn controls(root: &Value) -> Vec<Control> {
-    let mut out = Vec::new();
-    let mut stack: Vec<(&Value, bool, Option<ShadowKind>)> = vec![(root, false, None)];
-    while let Some((n, in_frame, shadow)) = stack.pop() {
-        let tag = tag_of(n);
-        if matches!(tag.as_str(), "input" | "textarea" | "select") {
-            if let Some(b) = n.get("backendNodeId").and_then(Value::as_i64) {
-                out.push(Control { backend: b, tag, attrs: attrs_of(n), in_frame, shadow });
+/// Where a part of the document is: in a same-process frame of the session's document, in a shadow root.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Place {
+    in_frame: bool,
+    shadow: Option<ShadowKind>,
+}
+
+/// The elements of a document a person can put text into.
+#[derive(Debug, Default)]
+pub(crate) struct Fields {
+    /// Every `input`, `textarea` and `select`.
+    pub controls: Vec<Control>,
+    /// The elements with a `contenteditable` attribute that turns editing on, also inside another one.
+    pub hosts: Vec<i64>,
+    /// The documents: one may be in design mode, which only a script can tell.
+    pub documents: Vec<i64>,
+    /// Elements whose children the browser left out of the answer.
+    pub cut: Vec<(i64, Place)>,
+}
+
+impl Fields {
+    /// Adds what is under a node of `DOM.getDocument` or `DOM.describeNode` (with `pierce`); `seen`: the node itself was
+    /// added already.
+    pub fn walk(&mut self, root: &Value, place: Place, mut seen: bool) {
+        let mut stack: Vec<(&Value, Place)> = vec![(root, place)];
+        while let Some((n, place)) = stack.pop() {
+            let backend = n.get("backendNodeId").and_then(Value::as_i64);
+            let children = n.get("children").and_then(Value::as_array);
+            if let Some(b) = backend {
+                if !std::mem::take(&mut seen) {
+                    let tag = tag_of(n);
+                    if matches!(tag.as_str(), "input" | "textarea" | "select") {
+                        self.controls.push(Control { backend: b, tag, attrs: attrs_of(n), in_frame: place.in_frame, shadow: place.shadow });
+                    } else if n.get("nodeName").and_then(Value::as_str) == Some("#document") {
+                        self.documents.push(b);
+                    } else if attrs_of(n).get("contenteditable").is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "" | "true" | "plaintext-only")) {
+                        self.hosts.push(b);
+                    }
+                }
+                if children.is_none() && n.get("childNodeCount").and_then(Value::as_i64).unwrap_or(0) > 0 {
+                    self.cut.push((b, place));
+                }
             }
-        }
-        if let Some(d) = n.get("contentDocument") {
-            stack.push((d, true, None));
-        }
-        for sr in n.get("shadowRoots").and_then(Value::as_array).into_iter().flatten() {
-            let k = if sr.get("shadowRootType").and_then(Value::as_str) == Some("closed") { ShadowKind::Closed } else { ShadowKind::Open };
-            // User-agent shadow roots (inside inputs themselves) hold no controls of the page.
-            if sr.get("shadowRootType").and_then(Value::as_str) == Some("user-agent") {
-                continue;
+            if let Some(d) = n.get("contentDocument") {
+                stack.push((d, Place { in_frame: true, shadow: None }));
             }
-            stack.push((sr, in_frame, Some(k)));
-        }
-        // (A template's content is inert and not walked.)
-        for c in n.get("children").and_then(Value::as_array).into_iter().flatten().rev() {
-            stack.push((c, in_frame, shadow));
+            for sr in n.get("shadowRoots").and_then(Value::as_array).into_iter().flatten() {
+                let k = if sr.get("shadowRootType").and_then(Value::as_str) == Some("closed") { ShadowKind::Closed } else { ShadowKind::Open };
+                // User-agent shadow roots (inside inputs themselves) hold no controls of the page.
+                if sr.get("shadowRootType").and_then(Value::as_str) == Some("user-agent") {
+                    continue;
+                }
+                stack.push((sr, Place { shadow: Some(k), ..place }));
+            }
+            // (A template's content is inert and not walked.)
+            for c in children.into_iter().flatten().rev() {
+                stack.push((c, place));
+            }
         }
     }
-    out
+
+    /// Every element whose state is hashed.
+    pub fn backends(&self) -> impl Iterator<Item = i64> + '_ {
+        self.controls.iter().map(|c| c.backend).chain(self.hosts.iter().copied()).chain(self.documents.iter().copied())
+    }
+
+    /// The password and one-time-code fields.
+    pub fn secrets(&self) -> impl Iterator<Item = (&Control, SecretKind)> {
+        self.controls.iter().filter_map(|c| Some((c, secret_kind(&c.tag, &c.attrs)?)))
+    }
 }
 
 /// Whether a control is a password or one-time-code field: `type=password`, or an `autocomplete` token
@@ -105,15 +147,29 @@ pub fn secret_kind(tag: &str, attrs: &HashMap<String, String>) -> Option<SecretK
 /// plain HTTP is not one). Input: a string of byte values below 256.
 const SHA256_JS: &str = "function sha256(ascii){function rr(v,a){return (v>>>a)|(v<<(32-a))}var mp=Math.pow,mw=mp(2,32),result='',words=[],bl=ascii.length*8,hash=[],k=[],pc=0,ic={},i,j;for(var c=2;pc<64;c++){if(!ic[c]){for(i=0;i<313;i+=c){ic[i]=c}hash[pc]=(mp(c,.5)*mw)|0;k[pc++]=(mp(c,1/3)*mw)|0}}ascii+='\\x80';while(ascii.length%64-56)ascii+='\\x00';for(i=0;i<ascii.length;i++){j=ascii.charCodeAt(i);if(j>>8)return '';words[i>>2]|=j<<((3-i)%4)*8}words[words.length]=((bl/mw)|0);words[words.length]=bl;for(j=0;j<words.length;){var w=words.slice(j,j+=16),oh=hash;hash=hash.slice(0,8);for(i=0;i<64;i++){var w15=w[i-15],w2=w[i-2],a=hash[0],e=hash[4];var t1=hash[7]+(rr(e,6)^rr(e,11)^rr(e,25))+((e&hash[5])^((~e)&hash[6]))+k[i]+(w[i]=(i<16)?w[i]:(w[i-16]+(rr(w15,7)^rr(w15,18)^(w15>>>3))+w[i-7]+(rr(w2,17)^rr(w2,19)^(w2>>>10)))|0);var t2=(rr(a,2)^rr(a,13)^rr(a,22))+((a&hash[1])^(a&hash[2])^(hash[1]&hash[2]));hash=[(t1+t2)|0].concat(hash);hash[4]=(hash[4]+t1)|0}for(i=0;i<8;i++){hash[i]=(hash[i]+oh[i])|0}}for(i=0;i<8;i++){for(j=3;j+1;j--){var b=(hash[i]>>(j*8))&255;result+=((b<16)?0:'')+b.toString(16)}}return result}";
 
-/// Run on a control: `{h, empty}`, the SHA-256 of its state (value, and the checked state of a box) and whether the
-/// value is empty. The value does not leave the page.
-pub fn hash_function() -> String {
+/// Run on a control, an element with `contenteditable` or a document, with `{cache, visited}`: whether the document came
+/// from the back-forward cache, and whether the person was on the page. Returns `null` for what is not editable (a document
+/// not in design mode), else: `h`, the SHA-256 of its state (value, checked state, options, text); `empty`; `id`, the
+/// SHA-256 of its origin, kind, name and content, by which the same content is recognised in another element ('' for one
+/// that is not); `restored`, whether the browser put back content that is not the page's (a value other than the default,
+/// any text of an editable element) on going through the history; `length` of the content in characters. The content does
+/// not leave the page.
+pub(crate) fn field_hash_function() -> String {
     format!(
-        "function(){{{SHA256_JS}const el=this;let v='';\
-         if(el.type==='checkbox'||el.type==='radio'){{v=(el.checked?'1':'0')+el.value}}\
-         else if(el.localName==='select'){{v=[...el.options].map(o=>o.selected?'1':'0').join('')}}\
-         else{{v=String(el.value??'')}}\
-         return {{h:sha256(unescape(encodeURIComponent(v))),empty:(el.localName==='select'?false:String(el.value??'')==='')}}}}"
+        "function(at){{{SHA256_JS}const el=this,sha=s=>sha256(unescape(encodeURIComponent(s))),page=el.nodeType===9,w=(page?el:el.ownerDocument).defaultView;\
+         let t=page?'document':el.localName,k='',v='',empty,own=false,again=true;\
+         if(page){{if(el.designMode!=='on')return null;v=String((el.body||el.documentElement||el).textContent||'');empty=v.trim()==='';own=!empty}}\
+         else if(t==='select'){{const o=[...el.options];v=o.map(x=>x.selected?'1':'0').join('');empty=false;\
+         own=o.some(x=>x.selected!==x.defaultSelected)&&!(el.selectedIndex===0&&!o.some(x=>x.defaultSelected))}}\
+         else if(t==='input'||t==='textarea'){{k=String(el.type||'');v=String(el.value??'');empty=v==='';\
+         if(k==='checkbox'||k==='radio'){{v=(el.checked?'1':'0')+v;own=el.checked!==el.defaultChecked}}\
+         else if(['hidden','submit','button','reset','image'].includes(k)){{again=false}}\
+         else{{own=!empty&&(k==='file'||v!==el.defaultValue)}}}}\
+         else{{v=String(el.textContent||'');empty=v.trim()==='';own=!empty}}\
+         const name=page?'':String(el.getAttribute('name')||el.getAttribute('aria-label')||el.getAttribute('placeholder')||'');\
+         if(empty||(!name&&(t==='select'||k==='checkbox'||k==='radio')))again=false;\
+         let back=false;try{{back=w.performance.getEntriesByType('navigation')[0].type==='back_forward'}}catch(x){{}}\
+         return {{h:sha(v),empty,id:again?sha(JSON.stringify([w?w.location.origin:'',t,k,name,v])):'',restored:own&&(at.cache||(at.visited&&back)),length:[...v].length}}}}"
     )
 }
 
@@ -248,7 +304,9 @@ mod tests {
             // An XHTML document: the node names are lower case.
             {"nodeName": "input", "localName": "input", "backendNodeId": 10, "attributes": ["type", "password"]},
         ]}]});
-        let c = controls(&doc);
+        let mut f = Fields::default();
+        f.walk(&doc, Place::default(), false);
+        let c = &f.controls;
         let got: Vec<(i64, bool, Option<ShadowKind>, Option<SecretKind>)> = c.iter().map(|c| (c.backend, c.in_frame, c.shadow, secret_kind(&c.tag, &c.attrs))).collect();
         assert_eq!(
             got,
@@ -264,6 +322,24 @@ mod tests {
                 (10, false, None, Some(SecretKind::Password)),
             ]
         );
+    }
+
+    #[test]
+    fn finds_editable_elements_and_parts_left_out() {
+        let host = |b: i64, attrs: &[&str], children: Value| json!({"nodeName": "DIV", "backendNodeId": b, "attributes": attrs, "children": children});
+        let doc = json!({"nodeName": "#document", "backendNodeId": 1, "children": [
+            host(2, &["contenteditable", ""], json!([host(3, &["contenteditable", "false"], json!([host(4, &["contentEditable", "TRUE"], json!([]))]))])),
+            {"nodeName": "DIV", "backendNodeId": 5, "attributes": ["contenteditable", "plaintext-only"], "childNodeCount": 3},
+            {"nodeName": "IFRAME", "backendNodeId": 6, "contentDocument": {"nodeName": "#document", "backendNodeId": 7}},
+        ]});
+        let mut f = Fields::default();
+        f.walk(&doc, Place::default(), false);
+        assert_eq!((f.hosts.as_slice(), f.documents.as_slice()), ([2, 4, 5].as_slice(), [1, 7].as_slice()));
+        assert_eq!(f.cut, [(5, Place::default())]);
+        // The rest of the part left out, without the element itself again.
+        f.cut.clear();
+        f.walk(&json!({"nodeName": "DIV", "backendNodeId": 5, "attributes": ["contenteditable", ""], "childNodeCount": 1, "children": [input(8, &[])]}), Place::default(), true);
+        assert_eq!((f.hosts.len(), f.controls.len(), f.cut.len()), (3, 1, 0));
     }
 
     #[test]

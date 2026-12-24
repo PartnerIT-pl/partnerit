@@ -51,6 +51,7 @@ pub mod route;
 mod session;
 pub mod snapshot;
 pub mod tls;
+mod typed;
 mod view;
 pub mod window_channel;
 #[cfg(feature = "window")]
@@ -63,6 +64,7 @@ pub use events::*;
 pub use input::{KeyPress, MouseButton, UserInput};
 pub use origin::{origin_and_path, origin_of};
 pub use session::{SessionOptions, WebSession};
+pub use typed::Rect;
 pub use view::{png_size, Frame, FrameStream, Screencast, SETTLE};
 pub use window_channel::WindowChannel;
 

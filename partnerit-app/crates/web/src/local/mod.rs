@@ -271,7 +271,13 @@ impl Bridge {
 
     /// A record from the browser's pipe.
     fn from_browser(&self, raw: Vec<u8>) {
-        let Ok(msg) = serde_json::from_slice::<Value>(&raw) else { return };
+        let Some(msg) = crate::framing::parse(&raw) else {
+            // The core's call fails with it at once.
+            if let Some(id) = crate::framing::answer_id(&raw).filter(|id| *id < WINDOW_IDS) {
+                self.to_core(record(&json!({"id": id, "error": {"code": 0, "message": "the answer cannot be read"}})), false);
+            }
+            return;
+        };
         if let Some(id) = msg.get("id").and_then(Value::as_u64).filter(|id| *id >= WINDOW_IDS) {
             if let Some(tx) = lock(&self.st).waiting.remove(&id) {
                 let _ = tx.send(msg);

@@ -146,6 +146,9 @@ pub struct KeptDownload {
 /// Told, with the session's name, when a kept download has finished.
 pub type DownloadListener = Arc<dyn Fn(&str, &KeptDownload) + Send + Sync>;
 
+/// The most edited fields a snapshot describes that were not described before.
+const MAX_EDITS_DESCRIBED: usize = 50;
+
 /// One web session of the agents.
 pub struct Session {
     pub(crate) ctx: Arc<WebCtx>,
@@ -154,6 +157,11 @@ pub struct Session {
     /// The tab the agents act on (a tab the page opens from it becomes the current one, as in a browser).
     tab: Mutex<String>,
     paused: AtomicBool,
+    /// Whether the user's input is let through. Closed while the control changes hands: the state of the page's fields is
+    /// read then, and a key in the middle of it would belong to neither side. Held while input is sent.
+    input_open: Mutex<bool>,
+    /// One change of control at a time.
+    turn: tokio::sync::Mutex<()>,
     /// Who paused the agents (the user's label) and when (ms since the epoch).
     paused_by: Mutex<Option<(String, u64)>>,
     action: tokio::sync::Mutex<()>,
@@ -275,9 +283,28 @@ impl Session {
         t.push(h);
     }
 
-    /// The user's edits still in the current documents of a tab.
-    fn edits_in(&self, tab: &str) -> Vec<ElementInfo> {
+    fn open_input(&self, open: bool) {
+        *self.input_open.lock().unwrap_or_else(|p| p.into_inner()) = open;
+    }
+
+    /// The user takes the page: its fields are read, then the input is let through. Returns the tabs read.
+    async fn user_takes(&self) -> usize {
+        let _turn = self.turn.lock().await;
+        let n = self.web.begin_user_control().await;
+        self.open_input(true);
+        n
+    }
+
+    /// The user's edits still in the current documents of a tab. Edits recognised only now (a dialog was open when the user
+    /// gave control back, a page of the history came back) are described first.
+    async fn edits_in(&self, tab: &str) -> Vec<ElementInfo> {
         let live: HashSet<String> = self.web.edited_fields(tab).into_iter().collect();
+        let known: HashSet<String> = self.user_edits.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|e| e.reference.clone()).collect();
+        for r in live.iter().filter(|r| !known.contains(*r)).take(MAX_EDITS_DESCRIBED) {
+            if let Ok(e) = self.web.describe(r).await {
+                self.user_edits.lock().unwrap_or_else(|p| p.into_inner()).push(e);
+            }
+        }
         self.user_edits.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|e| e.tab == tab && live.contains(&e.reference)).cloned().collect()
     }
 }
@@ -508,7 +535,7 @@ fn with_also(mut detail: Value, a: &Activation) -> Value {
 }
 
 fn same_element(a: &ElementInfo, b: &ElementInfo) -> bool {
-    a.tab == b.tab && a.role == b.role && a.name == b.name && a.tag == b.tag
+    a.tab == b.tab && a.role == b.role && a.judged_name() == b.judged_name() && a.tag == b.tag
 }
 
 /// `detail` of an audit record with where a value or file went ([`WebManager::destination`]).
@@ -828,16 +855,20 @@ impl WebManager {
 
     fn not_paused(&self, s: &Session) -> Result<(), Fail> {
         if s.paused() {
-            return Err(Fail::new(
-                code::BUSY,
-                "paused",
-                "The user has control of the page: nothing was done, and the page is not read meanwhile (what the user types is theirs). Wait; the user hands control back in the application.",
-            )
-            .with("session", json!(s.name()))
-            // Waiting for the user, not a failure (job-mltw): a normal result whose first line says nothing was done.
-            .pending(format!("NOT DONE — the user has control of session '{}'.", s.name()), None));
+            return Err(Self::users_control(s));
         }
         Ok(())
+    }
+
+    fn users_control(s: &Session) -> Fail {
+        Fail::new(
+            code::BUSY,
+            "paused",
+            "The user has control of the page: nothing was done, and the page is not read meanwhile (what the user types is theirs). Wait; the user hands control back in the application.",
+        )
+        .with("session", json!(s.name()))
+        // Waiting for the user, not a failure (job-mltw): a normal result whose first line says nothing was done.
+        .pending(format!("NOT DONE — the user has control of session '{}'.", s.name()), None)
     }
 
     /// A reference is this conversation's only after its own snapshot of the session.
@@ -1030,6 +1061,7 @@ impl WebManager {
             WebError::WrongElement(_) | WebError::NoSuchOption(_) | WebError::InvalidUrl(_) | WebError::NoSuchTab(_) => Fail::new(code::USAGE, e.code(), format!("{e}. Nothing was done.")),
             WebError::Undetermined(_) => Fail::new(code::BLOCKED, e.code(), format!("{e}. Nothing was done, because the user could not be asked about the right element. Take a snapshot and act on an element by its reference, or ask the user to do it (tmux_web_ask_user).")),
             WebError::Changed(_) => Fail::new(code::BUSY, e.code(), format!("{e}. Nothing was pressed. Take a snapshot and call again.")),
+            WebError::UserInControl => return Self::users_control(s),
             WebError::RefusedField(k) => Fail::new(code::BLOCKED, "refused_field", format!("Not typed: a {} field is entered only by the user, because credentials must not pass through the agent. Nothing was typed. Ask the user to fill it in (tmux_web_ask_user), then take a snapshot.", k.as_str())),
             WebError::WindowDetached => Self::detached(),
             WebError::BrowserEnded | WebError::TargetGone(_) => Fail::new(code::NOT_AVAILABLE, e.code(), format!("{e}. {}", Self::setup_instructions())),
@@ -1340,6 +1372,8 @@ impl WebManager {
             purpose: purpose.to_string(),
             tab: Mutex::new(tab.clone()),
             paused: AtomicBool::new(false),
+            input_open: Mutex::new(false),
+            turn: tokio::sync::Mutex::new(()),
             paused_by: Mutex::new(None),
             action: tokio::sync::Mutex::new(()),
             created_ms: now_ms(),
@@ -1422,6 +1456,7 @@ impl WebManager {
             let _ = self.book.leases().hold_for_person(&s.id(), &p.by);
             s.paused.store(true, Ordering::SeqCst);
             *s.paused_by.lock().unwrap_or_else(|p| p.into_inner()) = Some((p.by.clone(), now_ms()));
+            s.user_takes().await;
         }
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).push(s.clone());
         self.ended.lock().unwrap_or_else(|p| p.into_inner()).remove(name);
@@ -2050,7 +2085,7 @@ impl WebManager {
                     "Scroll down (tmux_web_key with PageDown) and take a new snapshot, or use tmux_web_wait for the element you need.",
                 ));
             }
-            let edits = s.edits_in(&tab);
+            let edits = s.edits_in(&tab).await;
             if !edits.is_empty() {
                 v["edited_by_user"] = json!(edits.iter().map(element_json).collect::<Vec<_>>());
             }
@@ -2089,23 +2124,10 @@ impl WebManager {
                 )
                 .with("session", json!(s.name())));
             }
-            let raw = s.web.screenshot(&tab, reference).await.map_err(|e| self.fail(&s, e))?;
-            // Masked where the picture shows them: the fields the user edited, and every password and one-time-code
-            // field (a page shows a one-time code the user entered in plain text).
-            let mut rects = Vec::new();
-            let origin = match reference {
-                Some(r) => s.web.bounds(r).await.map(|b| (b.0, b.1)).unwrap_or((0.0, 0.0)),
-                None => (0.0, 0.0),
-            };
-            let mut hidden = s.web.edited_fields(&tab);
-            hidden.extend(masked_fields(&snap.text));
-            hidden.sort();
-            hidden.dedup();
-            for r in hidden {
-                if let Ok(Some(b)) = s.web.visible_bounds(&r).await {
-                    rects.push((b.0 - origin.0, b.1 - origin.1, b.2, b.3));
-                }
-            }
+            // Covered where the picture shows them: the fields the user edited, every password and one-time-code field (a page
+            // shows a one-time code the user entered in plain text), and a secret the user gave that the page shows
+            // elsewhere. No picture when it is not known where they are.
+            let (raw, rects) = s.web.screenshot_with_boxes(&tab, reference).await.map_err(|e| self.fail(&s, e))?;
             png = if rects.is_empty() { raw } else { crate::mask::mask(&raw, &rects).map_err(|e| Fail::new(code::BUSY, "screenshot_failed", format!("The picture could not be prepared: {e}")))? };
             partnerit_mcp::check_image_size(png.len(), "Take the screenshot of one element (ref) instead of the whole viewport, or use tmux_web_snapshot.")
                 .map_err(|e| Fail::new(code::BUSY, "screenshot_too_large", e))?;
@@ -2668,7 +2690,7 @@ impl WebManager {
                 return Err(Fail::new(code::BLOCKED, NO_OPERATOR_WINDOW, refusal_text("Your request to the user was not shown.")).with("session", json!(s.name())).with(operator::FIELD, json!("none")));
             }
             let tab = s.current_tab();
-            let edits = s.edits_in(&tab);
+            let edits = s.edits_in(&tab).await;
             let mut v = json!({
                 "outcome": outcome, "paused": s.paused(),
                 "edited_by_user": edits.iter().map(element_json).collect::<Vec<_>>(),
@@ -2704,7 +2726,7 @@ impl WebManager {
                 "state": if s.ended() { "ENDED" } else if paused { "PAUSED" } else { "READY" },
                 "control": if paused { "user" } else { "agent" }, "purpose": s.purpose,
                 "lease": self.book.leases().describe(&s.id(), who).to_string(),
-                "edited_by_user": s.edits_in(&tab).iter().map(element_json).collect::<Vec<_>>(),
+                "edited_by_user": s.edits_in(&tab).await.iter().map(element_json).collect::<Vec<_>>(),
             });
             if let Some(t) = &s.tunnel {
                 v["tunnel"] = t.json();
@@ -2870,12 +2892,7 @@ impl WebManager {
             return false;
         }
         *s.paused_by.lock().unwrap_or_else(|p| p.into_inner()) = Some((by.to_string(), now_ms()));
-        let mut marked = 0;
-        for t in s.web.tabs() {
-            if s.web.begin_user_control(&t.tab).await.is_ok() {
-                marked += 1;
-            }
-        }
+        let marked = s.user_takes().await;
         record_with(&self.audit, &s.ctx.user_context(), &s.name(), "web_paused", json!({"by": "user", "user": by, "tabs": marked}));
         self.bump();
         true
@@ -2893,12 +2910,12 @@ impl WebManager {
         if self.book.leases().person_hold(&s.id()).is_some_and(|h| h.delegate.is_none()) {
             return None;
         }
-        let mut edits = Vec::new();
-        for t in s.web.tabs() {
-            if let Ok(e) = s.web.end_user_control(&t.tab).await {
-                edits.extend(e);
-            }
+        let _turn = s.turn.lock().await;
+        if !s.paused() {
+            return None;
         }
+        s.open_input(false);
+        let edits = s.web.end_user_control().await;
         let n = edits.len();
         {
             let mut u = s.user_edits.lock().unwrap_or_else(|p| p.into_inner());
@@ -2924,6 +2941,10 @@ impl WebManager {
         }
         if events.is_empty() {
             return Ok(());
+        }
+        let open = s.input_open.lock().unwrap_or_else(|p| p.into_inner());
+        if !*open {
+            return Err(Fail::new(code::BUSY, "control_changes", "The control of the page is just changing hands: nothing was sent. Try again in a moment.").with("session", json!(s.name())));
         }
         s.ctx.note_send();
         let tab = s.current_tab();
@@ -3202,6 +3223,8 @@ mod gate_tests;
 
 #[cfg(test)]
 mod page_tests;
+#[cfg(test)]
+mod typed_tests;
 
 #[cfg(test)]
 mod secret_tests;

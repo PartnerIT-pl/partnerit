@@ -633,7 +633,7 @@ async fn user_edited_fields_are_reported_without_values() {
     let s = h.snap().await;
     let comment = one_ref(&s, "textbox", "Comment");
     let user = one_ref(&s, "textbox", "User");
-    h.ws.begin_user_control(&h.tab).await.unwrap();
+    assert_eq!(h.ws.begin_user_control().await, 1);
     // The user types through the view's input path.
     for (r, text) in [(&comment, "typed by the user, zażółć"), (&user, "someone")] {
         let (x, y, w, hh) = h.ws.bounds(r).await.unwrap();
@@ -649,7 +649,7 @@ async fn user_edited_fields_are_reported_without_values() {
         .unwrap();
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let edited = h.ws.end_user_control(&h.tab).await.unwrap();
+    let edited = h.ws.end_user_control().await;
     let mut names: Vec<&str> = edited.iter().map(|e| e.name.as_str()).collect();
     names.sort();
     assert_eq!(names, vec!["Comment", "User"]);

@@ -11,10 +11,14 @@
 //! in the text, and neither is anything under it (the tree repeats an input's value in its text children). The
 //! accessibility tree masks password values but shows one-time-code values in plain text (spike 8.0), so the removal
 //! is by node, from the DOM's view of the field, not from the tree's.
+//!
+//! Names: a name made of an element's content, or of another element (`aria-labelledby`, a label), repeats the value of a
+//! field inside it. Such a name is shown without the values of the withheld fields it is made of ([`Withheld`]).
 
 use crate::error::SecretKind;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 
 /// Roles that only wrap other content.
 const SKIP_ROLES: &[&str] = &["none", "generic", "InlineTextBox", "LineBreak", "presentation"];
@@ -74,6 +78,192 @@ pub enum FieldMark {
     EditedByUser,
 }
 
+/// What stands for a text that is not shown.
+pub(crate) const WITHHELD: &str = "[withheld]";
+/// The comparisons of characters spent on names of one page; a name that needs more is withheld as a whole.
+const MAX_COMPARISONS: usize = 50_000_000;
+
+/// A text without the characters marked `hidden`.
+pub(crate) fn withhold(chars: &[char], hidden: &[bool]) -> String {
+    let mut out = String::new();
+    for (i, c) in chars.iter().enumerate() {
+        if !hidden[i] {
+            out.push(*c);
+        } else if i == 0 || !hidden[i - 1] {
+            out.push_str(WITHHELD);
+        }
+    }
+    out
+}
+
+/// The withheld fields of one document and what may repeat them.
+#[derive(Debug, Default)]
+pub(crate) struct Withheld {
+    /// The texts of each withheld field: its value, then the texts under it.
+    texts: HashMap<i64, Vec<String>>,
+    /// The withheld fields inside each element that has some.
+    inside: HashMap<i64, Vec<i64>>,
+    spent: Cell<usize>,
+}
+
+fn backend_of(n: &Value) -> Option<i64> {
+    n.get("backendDOMNodeId").and_then(Value::as_i64)
+}
+
+fn value_of(n: &Value) -> Option<String> {
+    n.get("value").and_then(|v| v.get("value")).map(|v| match v {
+        Value::String(t) => t.clone(),
+        other => other.to_string(),
+    })
+}
+
+fn children_of(n: &Value) -> impl Iterator<Item = &str> {
+    n.get("childIds").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str)
+}
+
+/// The source of a node's name that won.
+fn name_source(n: &Value) -> Option<&Value> {
+    n.get("name")?.get("sources")?.as_array()?.iter().find(|s| s.get("superseded").and_then(Value::as_bool) != Some(true) && s.get("value").is_some())
+}
+
+/// The elements a name's source took its text from: those of `aria-labelledby` or a native label.
+fn related_nodes(source: Option<&Value>) -> Vec<i64> {
+    let lists = ["attributeValue", "nativeSourceValue", "value"].into_iter().filter_map(|k| source?.get(k)?.get("relatedNodes")?.as_array());
+    lists.flatten().filter_map(backend_of).collect()
+}
+
+impl Withheld {
+    /// The fields `marked` of a whole tree.
+    fn of_tree(by_id: &HashMap<&str, &Value>, nodes: &[Value], marked: &dyn Fn(i64) -> bool) -> Withheld {
+        let mut w = Withheld::default();
+        let fields: Vec<(&Value, i64)> = nodes.iter().filter_map(|n| Some((n, backend_of(n)?))).filter(|(_, b)| marked(*b)).collect();
+        if fields.is_empty() {
+            return w;
+        }
+        let parents: HashMap<&str, &str> = nodes.iter().filter_map(|n| Some((n, s(n, &["nodeId"])?))).flat_map(|(n, id)| children_of(n).map(move |c| (c, id))).collect();
+        for (n, b) in fields {
+            let mut above = Vec::new();
+            let mut cur = s(n, &["nodeId"]).unwrap_or_default();
+            while let Some(p) = parents.get(cur).filter(|_| above.len() < nodes.len()) {
+                above.extend(by_id.get(p).and_then(|n| backend_of(n)));
+                cur = p;
+            }
+            w.add(b, n, by_id, above);
+        }
+        w
+    }
+
+    /// A field by its partial tree with relatives (`Accessibility.getPartialAXTree`), which has the way up from it.
+    pub(crate) fn add_partial(&mut self, backend: i64, ax: &Value) {
+        let path = crate::activation::ancestors(ax, backend);
+        let Some(n) = path.first() else { return };
+        let by_id = ax["nodes"].as_array().into_iter().flatten().filter_map(|n| Some((s(n, &["nodeId"])?, n))).collect();
+        self.add(backend, n, &by_id, path[1..].iter().filter_map(|n| backend_of(n)).collect());
+    }
+
+    fn add(&mut self, field: i64, n: &Value, by_id: &HashMap<&str, &Value>, above: Vec<i64>) {
+        let mut texts: Vec<String> = value_of(n).into_iter().collect();
+        let mut under: Vec<&str> = children_of(n).collect();
+        let mut seen = HashSet::new();
+        while let Some(id) = under.pop() {
+            let Some(c) = by_id.get(id).filter(|_| seen.insert(id)) else { continue };
+            if s(c, &["role", "value"]) == Some("StaticText") {
+                texts.extend(s(c, &["name", "value"]).map(str::to_owned));
+            }
+            under.extend(children_of(c));
+        }
+        texts.retain(|t| !t.trim().is_empty());
+        self.texts.insert(field, texts);
+        for a in above {
+            self.inside.entry(a).or_default().push(field);
+        }
+    }
+
+    /// Whether a node's name is made of the content of elements, not of an attribute or a page's title.
+    pub(crate) fn made_of_content(n: &Value) -> bool {
+        if s(n, &["role", "value"]) == Some("RootWebArea") {
+            return false;
+        }
+        name_source(n).is_none_or(|src| matches!(s(src, &["type"]), Some("contents" | "relatedElement")))
+    }
+
+    /// The node's name without the texts of the withheld fields it is made of.
+    pub(crate) fn name(&self, n: &Value) -> String {
+        let name = s(n, &["name", "value"]).unwrap_or_default();
+        if name.is_empty() || self.texts.is_empty() || !Self::made_of_content(n) {
+            return name.to_owned();
+        }
+        let own = backend_of(n);
+        let source = name_source(n);
+        let mut fields: Vec<i64> = Vec::new();
+        if source.is_none_or(|src| s(src, &["type"]) != Some("relatedElement")) {
+            fields.extend(own.and_then(|b| self.inside.get(&b)).into_iter().flatten());
+        }
+        let related = related_nodes(source);
+        if related.is_empty() && source.is_some_and(|src| s(src, &["type"]) == Some("relatedElement")) {
+            // It is not said which elements.
+            return WITHHELD.into();
+        }
+        for r in related {
+            fields.push(r);
+            fields.extend(self.inside.get(&r).into_iter().flatten());
+        }
+        let chars: Vec<char> = name.chars().take(MAX_TEXT + 1).collect();
+        let mut hidden = vec![false; chars.len()];
+        // Its own content is in a name only when the name is made of it; a label around a field leaves the field out.
+        for f in own.into_iter().filter(|b| self.texts.contains_key(b)) {
+            self.hide(&chars, &mut hidden, f);
+        }
+        for f in fields.into_iter().filter(|f| Some(*f) != own) {
+            let empty = self.texts.get(&f).is_none_or(|t| t.is_empty());
+            // A field's text that is in the name in another form (a date) is not found.
+            if !empty && !self.hide(&chars, &mut hidden, f) {
+                return WITHHELD.into();
+            }
+        }
+        withhold(&chars, &hidden)
+    }
+
+    /// Marks the texts of a field in a name; false when none was found, or the work is above the limit.
+    fn hide(&self, name: &[char], hidden: &mut [bool], field: i64) -> bool {
+        let Some(texts) = self.texts.get(&field) else { return false };
+        let mut found = false;
+        for (i, t) in texts.iter().enumerate() {
+            found |= self.hide_text(name, hidden, t);
+            // The value has all of it; the texts under the field are for a name that joins them in another way.
+            if (i == 0 && found) || self.spent.get() > MAX_COMPARISONS {
+                break;
+            }
+        }
+        found && self.spent.get() <= MAX_COMPARISONS
+    }
+
+    /// Marks a text wherever it is in a name, white space aside: a name joins lines and paragraphs in its own way.
+    fn hide_text(&self, name: &[char], hidden: &mut [bool], text: &str) -> bool {
+        let text: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).take(MAX_TEXT + 1).collect();
+        let mut found = false;
+        for start in (0..name.len()).filter(|i| !name[*i].is_whitespace()) {
+            let (mut i, mut k) = (start, 0);
+            while i < name.len() && k < text.len() {
+                if name[i].is_whitespace() {
+                    i += 1;
+                } else if name[i] == text[k] {
+                    (i, k) = (i + 1, k + 1);
+                } else {
+                    break;
+                }
+            }
+            self.spent.set(self.spent.get() + k + 1);
+            // The end of a name that is cut counts as the rest of the text.
+            if k == text.len() || (i == name.len() && name.len() > MAX_TEXT) {
+                hidden[start..i].fill(true);
+                found = true;
+            }
+        }
+        found
+    }
+}
+
 /// One accessibility tree (a frame's) and the frames under it.
 pub struct Tree {
     pub session: String,
@@ -87,6 +277,16 @@ pub struct Tree {
 pub struct Rendered {
     pub text: String,
     pub elements: usize,
+    /// The elements whose name or value had a text `scrub` replaced, by (session, backend).
+    pub scrubbed: Vec<(String, i64)>,
+}
+
+/// What a page may not show, as the session knows it.
+pub(crate) struct Hidden<'a> {
+    /// Which fields are secret or edited, by (session, backend).
+    pub mark: &'a dyn Fn(&str, i64) -> Option<FieldMark>,
+    /// A shown text without the secrets the person gave; `None` when none is in it.
+    pub scrub: &'a dyn Fn(&str) -> Option<String>,
 }
 
 fn s<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
@@ -111,14 +311,21 @@ fn quoted(t: &str) -> String {
     serde_json::to_string(&clip(t)).unwrap_or_else(|_| "\"\"".into())
 }
 
-/// Renders the trees from `trees[0]` down. `mark` says which fields are secret or edited, by (session, backend).
-pub fn render(trees: &[Tree], tab: &str, refs: &mut RefTable, mark: &dyn Fn(&str, i64) -> Option<FieldMark>) -> Rendered {
+/// The mark of a node: the session's, or a password for a value the tree masks with bullets, whatever the DOM says.
+fn mark_of(n: &Value, session: &str, hidden: &Hidden<'_>) -> Option<FieldMark> {
+    let masked = || n.get("value").and_then(|v| v.get("value")).and_then(Value::as_str).is_some_and(|v| !v.is_empty() && v.chars().all(|c| c == '•'));
+    backend_of(n).and_then(|b| (hidden.mark)(session, b)).or_else(|| masked().then_some(FieldMark::Secret(SecretKind::Password)))
+}
+
+/// Renders the trees from `trees[0]` down, without what is `hidden`.
+pub(crate) fn render(trees: &[Tree], tab: &str, refs: &mut RefTable, hidden: &Hidden<'_>) -> Rendered {
     let mut out = Vec::new();
-    let mut elements = 0;
+    let mut r = Rendered { text: String::new(), elements: 0, scrubbed: Vec::new() };
     if let Some(t) = trees.first() {
-        render_tree(trees, 0, t.nodes.first(), 0, "", tab, refs, mark, &mut out, &mut elements, &mut vec![0]);
+        render_tree(trees, 0, t.nodes.first(), 0, "", tab, refs, hidden, &mut out, &mut r, &mut vec![0]);
     }
-    Rendered { text: out.join("\n"), elements }
+    r.text = out.join("\n");
+    r
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -130,13 +337,15 @@ fn render_tree(
     parent_text: &str,
     tab: &str,
     refs: &mut RefTable,
-    mark: &dyn Fn(&str, i64) -> Option<FieldMark>,
+    hidden: &Hidden<'_>,
     out: &mut Vec<String>,
-    elements: &mut usize,
+    done: &mut Rendered,
     visiting: &mut Vec<usize>,
 ) {
     let tree = &trees[ti];
     let by_id: HashMap<&str, &Value> = tree.nodes.iter().filter_map(|n| Some((s(n, &["nodeId"])?, n))).collect();
+    let marked: HashSet<i64> = tree.nodes.iter().filter(|n| mark_of(n, &tree.session, hidden).is_some()).filter_map(backend_of).collect();
+    let withheld = Withheld::of_tree(&by_id, &tree.nodes, &|b| marked.contains(&b));
     // Iterative walk: (node, depth, the text of the nearest shown ancestor).
     let mut stack: Vec<(&Value, usize, String)> = Vec::new();
     if let Some(r) = root {
@@ -144,19 +353,13 @@ fn render_tree(
     }
     while let Some((n, d, ptext)) = stack.pop() {
         let role = s(n, &["role", "value"]).unwrap_or_default();
-        let name = s(n, &["name", "value"]).unwrap_or_default();
-        let backend = n.get("backendDOMNodeId").and_then(Value::as_i64);
+        let name = withheld.name(n);
+        let backend = backend_of(n);
         let ignored = n.get("ignored").and_then(Value::as_bool).unwrap_or(false);
-        let mut m = backend.and_then(|b| mark(&tree.session, b));
-        let raw_value = n.get("value").and_then(|v| v.get("value")).map(|v| match v {
-            Value::String(t) => t.clone(),
-            other => other.to_string(),
-        });
-        // The tree masks a password's value with bullets: such a field is secret even when the DOM did not say so.
-        if m.is_none() && raw_value.as_deref().is_some_and(|v| !v.is_empty() && v.chars().all(|c| c == '•')) {
-            m = Some(FieldMark::Secret(SecretKind::Password));
-        }
-        let mut keep = !ignored && !SKIP_ROLES.contains(&role);
+        let m = mark_of(n, &tree.session, hidden);
+        let raw_value = value_of(n);
+        // An edited element without a role of its own (`contenteditable`) is shown: its content is not.
+        let mut keep = !ignored && (!SKIP_ROLES.contains(&role) || m == Some(FieldMark::EditedByUser));
         if role == "StaticText" {
             // The text of a link, a button or a field is already its name or value.
             keep = keep && !name.trim().is_empty() && name.trim() != ptext.trim();
@@ -172,13 +375,20 @@ fn render_tree(
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(|p| Some((s(p, &["name"])?, p.get("value")?.get("value")?))).collect())
                 .unwrap_or_default();
-            let mut line = format!("{}- {} {}", "  ".repeat(d), role, quoted(name));
+            let mut shown = |t: &str| match (hidden.scrub)(t) {
+                Some(clean) => {
+                    done.scrubbed.extend(backend.map(|b| (tree.session.clone(), b)));
+                    quoted(&clean)
+                }
+                None => quoted(t),
+            };
+            let mut line = format!("{}- {} {}", "  ".repeat(d), role, shown(&name));
             match m {
                 Some(FieldMark::Secret(k)) => line.push_str(&format!(" {}", k.as_str())),
                 Some(FieldMark::EditedByUser) => line.push_str(" edited-by-user"),
                 None => {
                     if let Some(v) = raw_value.as_deref().filter(|v| !v.is_empty()) {
-                        line.push_str(&format!(" value={}", quoted(v)));
+                        line.push_str(&format!(" value={}", shown(v)));
                     }
                 }
             }
@@ -193,13 +403,13 @@ fn render_tree(
             if let Some(b) = backend {
                 let r = refs.reference(tab, &tree.session, tree.epoch, b);
                 line.push_str(&format!(" [ref={r}]"));
-                *elements += 1;
+                done.elements += 1;
             }
             out.push(line);
             child_depth = d + 1;
             child_text = match (&m, raw_value.as_deref()) {
                 (None, Some(v)) if !v.is_empty() => v.to_owned(),
-                _ => name.to_owned(),
+                _ => name,
             };
         }
         // Nothing under a secret or edited field: its text children repeat the value.
@@ -211,7 +421,7 @@ fn render_tree(
             if !visiting.contains(&fi) && fi < trees.len() {
                 visiting.push(fi);
                 let sub = &trees[fi];
-                render_tree(trees, fi, sub.nodes.first(), child_depth, &child_text, tab, refs, mark, out, elements, visiting);
+                render_tree(trees, fi, sub.nodes.first(), child_depth, &child_text, tab, refs, hidden, out, done, visiting);
                 visiting.pop();
             }
         }
@@ -260,6 +470,10 @@ mod tests {
             with_value(node("11", "textbox", "User", 21, &["12"]), "admin"),
             node("12", "StaticText", "admin", 22, &[]),
         ]
+    }
+
+    fn render(trees: &[Tree], tab: &str, refs: &mut RefTable, mark: &dyn Fn(&str, i64) -> Option<FieldMark>) -> Rendered {
+        super::render(trees, tab, refs, &Hidden { mark, scrub: &|_| None })
     }
 
     fn marks(_s: &str, b: i64) -> Option<FieldMark> {
@@ -342,6 +556,58 @@ mod tests {
         // Same backend id 1 in two targets: two references.
         assert_eq!(refs.get("e3").unwrap().session, "F");
         assert_eq!(refs.get("e1").unwrap().session, "S");
+    }
+
+    /// A node whose name comes from the elements `of` (its content when empty).
+    fn named_by(mut n: Value, of: &[i64]) -> Value {
+        let related: Vec<Value> = of.iter().map(|b| json!({"backendDOMNodeId": b})).collect();
+        let kind = if of.is_empty() { "contents" } else { "relatedElement" };
+        n["name"]["sources"] = json!([{"type": "attribute"}, {"type": kind, "value": {"type": "computedString"}, "attributeValue": {"type": "idrefList", "relatedNodes": related}}, {"type": "contents", "superseded": true, "value": {}}]);
+        n
+    }
+
+    #[test]
+    fn names_made_of_an_edited_field_leave_its_text_out() {
+        let mut attr = node("7", "button", "one two", 7, &[]);
+        attr["name"]["sources"] = json!([{"type": "attribute", "value": {"value": "one two"}}]);
+        let nodes = vec![
+            node("1", "RootWebArea", "one two", 1, &["2", "5", "6", "7", "8", "10"]),
+            named_by(node("2", "row", "Row one  two end", 2, &["3"]), &[]),
+            named_by(with_value(node("3", "textbox", "Row end", 19, &["4"]), "one\n\ntwo"), &[2]),
+            node("4", "StaticText", "one", 4, &[]),
+            named_by(node("5", "button", "one two", 5, &[]), &[19]),
+            named_by(node("6", "link", "one two", 6, &[]), &[]),
+            attr,
+            // The value is in the name in another form.
+            named_by(node("8", "cell", "Due 02/01", 8, &["9"]), &[]),
+            with_value(node("9", "Date", "", 29, &[]), "2026-01-02"),
+            // A group with a heading for a name, around a withheld field.
+            named_by(node("10", "group", "Heading", 10, &["11"]), &[6]),
+            with_value(node("11", "textbox", "", 39, &[]), "typed"),
+        ];
+        let edited = |_: &str, b: i64| (b % 10 == 9).then_some(FieldMark::EditedByUser);
+        let r = render(&[Tree { session: "S".into(), epoch: 1, nodes, frames: HashMap::new() }], "T", &mut RefTable::default(), &edited);
+        let want = [
+            "- RootWebArea \"one two\" [ref=e1]",
+            "  - row \"Row [withheld] end\" [ref=e2]",
+            "    - textbox \"Row end\" edited-by-user [ref=e3]",
+            "  - button \"[withheld]\" [ref=e4]",
+            "  - link \"one two\" [ref=e5]",
+            "  - button \"one two\" [ref=e6]",
+            "  - cell \"[withheld]\" [ref=e7]",
+            "    - Date \"\" edited-by-user [ref=e8]",
+            "  - group \"Heading\" [ref=e9]",
+            "    - textbox \"\" edited-by-user [ref=e10]",
+        ];
+        assert_eq!(r.text, want.join("\n"));
+    }
+
+    #[test]
+    fn a_text_cut_by_the_limit_is_withheld_to_its_end() {
+        let typed = "secret words ".repeat(300);
+        let nodes = vec![named_by(node("1", "cell", &format!("Note {typed}"), 1, &["2"]), &[]), with_value(node("2", "textbox", "", 19, &[]), &typed)];
+        let r = render(&[Tree { session: "S".into(), epoch: 1, nodes, frames: HashMap::new() }], "T", &mut RefTable::default(), &marks);
+        assert!(r.text.starts_with("- cell \"Note [withheld]") && !r.text.contains("words"), "{}", &r.text[..80]);
     }
 
     #[test]

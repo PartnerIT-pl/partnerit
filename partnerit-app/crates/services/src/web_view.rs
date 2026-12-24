@@ -101,7 +101,7 @@ use crate::ui::FrameSink;
 use crate::desktop_view::{AckHook, Damage, Rect, Source, Update, ViewOpened, WINDOW};
 use crate::error::ApiError;
 use crate::services::Services;
-use partnerit_web::{OptionChoice, Screencast, UserInput, WebError};
+use partnerit_web::{Screencast, UserInput, WebError};
 use partnerit_web_tools::{Session, WebManager};
 use serde::Serialize;
 use serde_json::json;
@@ -345,7 +345,7 @@ pub async fn select_options(mgr: &WebManager, name: &str) -> Result<Option<Selec
 /// The user's choice in the window's list (the user has control).
 pub async fn select_choose(mgr: &WebManager, name: &str, reference: &str, index: usize) -> Result<(), ApiError> {
     let s = session_under_user_control(mgr, name)?;
-    s.web().select_option(reference, &OptionChoice::Index(index)).await.map(|_| ()).map_err(web_error)
+    s.web().choose_option(reference, index).await.map_err(web_error)
 }
 
 /// The script dialog open in a tab of the session, if any: its tab and what it says.

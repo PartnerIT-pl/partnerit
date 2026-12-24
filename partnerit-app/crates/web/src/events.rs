@@ -148,6 +148,18 @@ pub struct ElementInfo {
     pub secret: Option<SecretKind>,
     /// The user edited it while in control (its value stays out of snapshots).
     pub edited_by_user: bool,
+    /// The whole name when `name` leaves out what the user typed. Only for the gate's decision: never to be shown to an
+    /// agent or recorded.
+    #[serde(skip)]
+    pub(crate) judged: Option<String>,
+}
+
+impl ElementInfo {
+    /// The name the gate judges: with what the user typed into a field the name is made of. Never to be shown to an agent
+    /// or recorded.
+    pub fn judged_name(&self) -> &str {
+        self.judged.as_deref().unwrap_or(&self.name)
+    }
 }
 
 /// What an input would act on (`activation.rs`): the element it is given to and the elements it activates besides. The gate
@@ -169,7 +181,7 @@ impl Activation {
 
     /// Whether another reading is about the same elements under the same names.
     pub fn same_as(&self, other: &Activation) -> bool {
-        let key = |e: &ElementInfo| (e.reference.clone(), e.tab.clone(), e.role.clone(), e.name.clone(), e.tag.clone());
+        let key = |e: &ElementInfo| (e.reference.clone(), e.tab.clone(), e.role.clone(), e.judged_name().to_owned(), e.tag.clone());
         self.element.as_ref().map(key) == other.element.as_ref().map(key) && self.also.iter().map(key).eq(other.also.iter().map(key))
     }
 }
@@ -238,6 +250,9 @@ pub struct Snapshot {
     pub secret_fields: usize,
     /// Fields edited by the user (values not shown).
     pub edited_fields: usize,
+    /// The elements that would show a secret the user gave.
+    #[serde(skip)]
+    pub(crate) shows_secret: Vec<(String, u64, i64)>,
 }
 
 /// An option of a `<select>`.

@@ -297,8 +297,9 @@ async fn a_password_typed_in_control_stays_hidden_in_a_plain_field() {
     let Some(fx) = fx("").await else { return };
     let pw = fx.reference("textbox \"Password\"").await;
     let name = fx.s.name();
-    assert!(fx.m.pause_by_user(&name, "user-test").await);
     fx.s.web.focus(&pw).await.unwrap();
+    assert!(fx.m.pause_by_user(&name, "user-test").await);
+    assert!(fx.s.web.focus(&pw).await.is_err(), "the agents' side does not touch the page now");
     fx.m.user_input(&name, &[partnerit_web::UserInput::Text { text: VALUE.into() }]).unwrap_or_else(|f| panic!("{}", f.message));
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(fx.m.resume_by_user(&name).await, Some(1));

@@ -216,6 +216,7 @@ impl WebManager {
             let Ok(_g) = m.action(&s2).await else { return };
             let tab = s2.current_tab();
             s2.ctx.note_send();
+            let sends = s2.ctx.sends();
             let mut opened = false;
             if let Ok(n) = s2.web.navigate(&tab, &url, wait).await {
                 s2.ctx.set_host(&s2.origin_of_tab(&n.tab));
@@ -223,9 +224,14 @@ impl WebManager {
                 opened = n.loaded && n.error.is_none();
             }
             // The fields' state is hashed in the page, so the person's edits can be told at a hand-over.
-            for t in s2.web.tabs() {
-                let _ = s2.web.begin_user_control(&t.tab).await;
+            // Only when the person has typed nothing yet: otherwise all of it counts as theirs.
+            let turn = s2.turn.lock().await;
+            s2.open_input(false);
+            if s2.paused() && s2.ctx.sends() == sends {
+                s2.web.begin_user_control().await;
             }
+            s2.open_input(s2.paused());
+            drop(turn);
             if let Some(p) = &s2.person {
                 p.loaded.store(true, Ordering::SeqCst);
             }
@@ -321,11 +327,9 @@ impl WebManager {
         if !s.paused.swap(true, Ordering::SeqCst) {
             let by = self.book.leases().person_hold(&s.id()).map(|h| h.by).unwrap_or_else(|| p.by.clone());
             *s.paused_by.lock().unwrap_or_else(|x| x.into_inner()) = Some((by, now_ms()));
-            let web = s.web.clone();
+            let s2 = s.clone();
             s.spawn(async move {
-                for t in web.tabs() {
-                    let _ = web.begin_user_control(&t.tab).await;
-                }
+                s2.user_takes().await;
             });
         }
         self.bump();
@@ -382,12 +386,9 @@ impl WebManager {
         s.ctx.set_actor(who);
         // The person's control ends: their edits are remembered without values and reported to the agent, as after a
         // resume (work package 8.3); the person's view of the page becomes view-only.
-        let mut edits = Vec::new();
-        for t in s.web.tabs() {
-            if let Ok(e) = s.web.end_user_control(&t.tab).await {
-                edits.extend(e);
-            }
-        }
+        let _turn = s.turn.lock().await;
+        s.open_input(false);
+        let edits = s.web.end_user_control().await;
         let edited = edits.len();
         {
             let mut u = s.user_edits.lock().unwrap_or_else(|p| p.into_inner());

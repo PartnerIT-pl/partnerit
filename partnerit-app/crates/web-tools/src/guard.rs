@@ -73,7 +73,7 @@ pub fn types_character(k: &KeyPress) -> bool {
 /// The first of the elements an input activates (`partnerit_web::Activation`) whose name is held, with the block. Every one
 /// is judged: a click on a card may press the button under the point, Enter in a field the form's default button.
 pub fn decide_activation(a: &Activation) -> Option<(Block, &ElementInfo)> {
-    a.all().find_map(|e| decide_label(&e.name).map(|b| (b, e)))
+    a.all().find_map(|e| decide_label(e.judged_name()).map(|b| (b, e)))
 }
 
 /// The audit summary of a tool's arguments (`partnerit_mcp::ArgSummary`), written before the call runs: a URL as origin

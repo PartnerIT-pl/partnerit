@@ -18,7 +18,7 @@ use crate::error::{Result, WebError};
 use crate::framing::{encode, Framer};
 use crate::window_channel::{ChannelWriter, Inbound, WindowChannel, WindowRecords};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,6 +45,7 @@ pub struct Connection {
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     next: AtomicU64,
     pending: Mutex<HashMap<u64, (String, oneshot::Sender<Reply>)>>,
+    input: watch::Sender<HashSet<u64>>,
     ended: watch::Sender<bool>,
     default_timeout: Duration,
 }
@@ -72,6 +73,7 @@ impl Connection {
             writer: Mutex::new(Some(writer)),
             next: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
+            input: watch::channel(HashSet::new()).0,
             ended,
             default_timeout,
         });
@@ -154,7 +156,29 @@ impl Connection {
         let _ = self.write(id, method, params, session);
     }
 
+    /// The person's input: sent like [`Connection::post`], and counted in [`Connection::unanswered_input`] until the browser
+    /// answers it, with an error too.
+    pub(crate) fn post_input(&self, method: &str, params: Value, session: Option<&str>) {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.input.send_modify(|i| {
+            i.insert(id);
+        });
+        if self.write(id, method, params, session).is_err() {
+            self.answered_input(id);
+        }
+    }
+
+    /// The person's input the browser has not answered yet.
+    pub(crate) fn unanswered_input(&self) -> watch::Receiver<HashSet<u64>> {
+        self.input.subscribe()
+    }
+
+    fn answered_input(&self, id: u64) {
+        self.input.send_if_modified(|i| i.remove(&id));
+    }
+
     fn deliver(&self, id: u64, reply: Reply) {
+        self.answered_input(id);
         if let Some((_, tx)) = lock(&self.pending).remove(&id) {
             let _ = tx.send(reply);
         }
@@ -163,6 +187,7 @@ impl Connection {
     /// The window's stream ended: every waiting call fails with [`WebError::WindowDetached`] (its answer, if the
     /// window still sends one later, is dropped).
     fn detached(&self) {
+        self.input.send_modify(HashSet::clear);
         for (_, (_, tx)) in lock(&self.pending).drain() {
             let _ = tx.send(Err((String::new(), DETACHED_CODE)));
         }
@@ -172,6 +197,7 @@ impl Connection {
         self.ended.send_replace(true);
         // Dropping the senders wakes every waiting call with `BrowserEnded`.
         lock(&self.pending).clear();
+        self.input.send_modify(HashSet::clear);
         lock(&self.writer).take();
     }
 }
@@ -233,11 +259,14 @@ fn read_loop(mut source: Source, conn: std::sync::Weak<Connection>, events: mpsc
         };
         let Some(records) = source.next(&mut framer, &mut chunk, &detached) else { break };
         for raw in records {
-            let Ok(mut v) = serde_json::from_slice::<Value>(&raw) else {
-                tracing::warn!("the browser sent a record that is not JSON");
+            let Some(c) = conn.upgrade() else { return };
+            let Some(mut v) = crate::framing::parse(&raw) else {
+                tracing::warn!(bytes = raw.len(), "the browser sent a record that cannot be read");
+                if let Some(id) = crate::framing::answer_id(&raw) {
+                    c.deliver(id, Err(("the answer cannot be read".into(), 0)));
+                }
                 continue;
             };
-            let Some(c) = conn.upgrade() else { return };
             if let Some(id) = v.get("id").and_then(Value::as_u64) {
                 let reply = match v.get_mut("error") {
                     Some(e) => Err((

@@ -722,13 +722,6 @@ mod tests {
 
         // 4. The user's input: refused while the agents have control; after the pause it reaches the page.
         layer.mgr.navigate(&who, Some(&name), &format!("http://127.0.0.1:{}/events", c.http)).await.expect("events page");
-        let click = [UserInput::Move { x: 40.0, y: 40.0 }];
-        let refused = crate::web_view::user_input(&layer.mgr, &name, &click).unwrap_err();
-        assert_eq!(refused.data["kind"], "not_paused", "view only while the agents have control");
-        assert!(layer.mgr.pause_by_user(&name, "user-test").await);
-        let row = web_rows_with(&layer.mgr, other).remove(0);
-        assert_eq!((row.state, row.paused.as_ref().map(|p| p.by.as_str())), ("PAUSED", Some("user-test")));
-        assert!(layer.mgr.snapshot(&who, Some(&name)).await.is_err(), "the agent cannot read the page while the user has control");
         // The text field of the events page and the button are in the page's top left; type with the user's keys.
         let snap_for_boxes = {
             let tab = s.current_tab();
@@ -738,6 +731,13 @@ mod tests {
         let (field_ref, _, _) = partnerit_web_tools::find_element(&snap_for_boxes, Some("textbox"), Some("Text field")).expect("the text field");
         let field = s.web().bounds(&field_ref).await.unwrap();
         let (cx, cy) = (field.0 + field.2 / 2.0, field.1 + field.3 / 2.0);
+        let click = [UserInput::Move { x: 40.0, y: 40.0 }];
+        let refused = crate::web_view::user_input(&layer.mgr, &name, &click).unwrap_err();
+        assert_eq!(refused.data["kind"], "not_paused", "view only while the agents have control");
+        assert!(layer.mgr.pause_by_user(&name, "user-test").await);
+        let row = web_rows_with(&layer.mgr, other).remove(0);
+        assert_eq!((row.state, row.paused.as_ref().map(|p| p.by.as_str())), ("PAUSED", Some("user-test")));
+        assert!(layer.mgr.snapshot(&who, Some(&name)).await.is_err(), "the agent cannot read the page while the user has control");
         let mut events = vec![UserInput::Move { x: cx, y: cy }, UserInput::Button { button: partnerit_web::MouseButton::Left, down: true }, UserInput::Button { button: partnerit_web::MouseButton::Left, down: false }];
         for ch in ['h', 'i'] {
             let code = format!("Key{}", ch.to_ascii_uppercase());
