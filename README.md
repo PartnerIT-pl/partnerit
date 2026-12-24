@@ -989,7 +989,8 @@ sign-in pages give a headless browser no session cookie and then ask you to allo
 login are questions in the window, and their answers never reach the agent. The agents read the page as text and
 click, type, select and answer dialogs; a click or a key that presses Delete and the like waits for approval with a
 picture of the element: the button under the click, and the one Enter submits a form with, count, and for an element
-in a frame of another site the question names that site. Secrets on a page are redacted. What you type while you have
+in a frame of another site the question names that site. The approval of a risky answer to a page's dialog shows the text
+the agent would enter. Secrets on a page are redacted. What you type while you have
 control is not shown to the agents: a field you edited, a rich-text editor included, says only that you edited it, also
 after going back to the page, its text is left out of the names of other elements, and screenshots cover it. A page that
 draws the text itself, as a terminal or a code editor in the page does, still shows what you typed there. An accepted certificate is checked again against the certificate the

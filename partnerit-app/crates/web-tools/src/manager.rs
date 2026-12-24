@@ -890,6 +890,13 @@ impl WebManager {
         Ok(())
     }
 
+    /// The session is still this conversation's to use: the person did not take control, and no other conversation took it
+    /// over, while the call waited (for the action lock, for an approval) or read the page.
+    fn still(&self, s: &Session, who: &ConversationId) -> Result<(), Fail> {
+        self.not_paused(s)?;
+        self.book.leases().check(&s.id(), who).map_err(|e| self.busy(s, who, e))
+    }
+
     fn users_control(s: &Session) -> Fail {
         Fail::new(
             code::BUSY,
@@ -957,8 +964,8 @@ impl WebManager {
     /// user without holding the session (see `action_for_gate`).
     async fn gated<'a>(&self, s: &'a Arc<Session>, who: &ConversationId, call: &GateCall<'_>, block: Option<Block>, approval: Option<&str>, recheck: &Recheck<'_>) -> Result<tokio::sync::MutexGuard<'a, ()>, Fail> {
         let g = self.action_for_gate(s, &block, approval).await?;
-        // The human may have taken control while this call waited.
-        self.not_paused(s)?;
+        // The human or another conversation may have taken the session while this call waited.
+        self.still(s, who)?;
         if g.is_some() {
             // Before the gate, so an approval is not used up by a call that then does nothing.
             self.recheck(s, recheck).await?;
@@ -970,6 +977,7 @@ impl WebManager {
             Some(g) => Ok(g),
             None => {
                 let g = self.action(s).await?;
+                self.still(s, who)?;
                 self.recheck(s, recheck).await?;
                 Ok(g)
             }
@@ -2167,11 +2175,12 @@ impl WebManager {
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(30))?;
             self.alive(&s, Some(who))?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             let _g = self.action(&s).await?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             let tab = s.current_tab();
             let snap = s.web.snapshot(&tab).await.map_err(|e| self.fail(&s, e))?;
+            self.still(&s, who)?;
             *s.baseline.lock().unwrap_or_else(|p| p.into_inner()) = Some(who.clone());
             s.ctx.set_host(&origin_of(&snap.url).unwrap_or_else(|| s.ctx.host()));
             let red = sh.text("snapshot", &snap.text);
@@ -2213,15 +2222,16 @@ impl WebManager {
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(30))?;
             self.alive(&s, Some(who))?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             if reference.is_some() {
                 self.baseline(&s, who)?;
             }
             let _g = self.action(&s).await?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             let tab = s.current_tab();
             // The application's own read of the page's text, for the detector.
             let snap = s.web.snapshot(&tab).await.map_err(|e| self.fail(&s, e))?;
+            self.still(&s, who)?;
             let scanned = format!("{}\n{}\n{}", snap.title, snap.url, snap.text);
             if !partnerit_secrets::scan(&scanned).is_empty() {
                 let _ = sh.text("page_text", &scanned);
@@ -2236,6 +2246,7 @@ impl WebManager {
             // shows a one-time code the user entered in plain text), and a secret the user gave that the page shows
             // elsewhere. No picture when it is not known where they are.
             let (raw, rects) = s.web.screenshot_with_boxes(&tab, reference).await.map_err(|e| self.fail(&s, e))?;
+            self.still(&s, who)?;
             png = if rects.is_empty() { raw } else { crate::mask::mask(&raw, &rects).map_err(|e| Fail::new(code::BUSY, "screenshot_failed", format!("The picture could not be prepared: {e}")))? };
             partnerit_mcp::check_image_size(png.len(), "Take the screenshot of one element (ref) instead of the whole viewport, or use tmux_web_snapshot.")
                 .map_err(|e| Fail::new(code::BUSY, "screenshot_too_large", e))?;
@@ -2260,7 +2271,7 @@ impl WebManager {
             let timeout = timeout.min(MAX_WAIT);
             let t = self.lease(&s, who, timeout + Duration::from_secs(30))?;
             self.alive(&s, Some(who))?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             let tab = s.current_tab();
             let start = Instant::now();
             let mut v = match &what {
@@ -2269,8 +2280,9 @@ impl WebManager {
                     json!({"waited_for": "load", "found": loaded})
                 }
                 WaitFor::Text(text) => loop {
-                    self.not_paused(&s)?;
+                    self.still(&s, who)?;
                     let snap = s.web.snapshot(&tab).await.map_err(|e| self.fail(&s, e))?;
+                    self.still(&s, who)?;
                     // Matched against the redacted text: a wait cannot confirm a guessed secret.
                     if partnerit_secrets::redact(&snap.text).text.contains(text.as_str()) {
                         break json!({"waited_for": "text", "found": true});
@@ -2281,8 +2293,9 @@ impl WebManager {
                     tokio::time::sleep(Duration::from_millis(300)).await;
                 },
                 WaitFor::Element { role, name } => loop {
-                    self.not_paused(&s)?;
+                    self.still(&s, who)?;
                     let snap = s.web.snapshot(&tab).await.map_err(|e| self.fail(&s, e))?;
+                    self.still(&s, who)?;
                     *s.baseline.lock().unwrap_or_else(|p| p.into_inner()) = Some(who.clone());
                     if let Some((r, ro, n)) = find_element(&snap.text, role.as_deref(), name.as_deref()) {
                         break json!({"waited_for": "element", "found": true, "element": {"reference": r, "role": ro, "name": n}});
@@ -2314,12 +2327,12 @@ impl WebManager {
             let wait = if s.web.origin_decision(&origin).is_some() { self.settings.load_wait } else { self.settings.question_timeout + self.settings.load_wait };
             let t = self.lease(&s, who, wait + Duration::from_secs(30))?;
             self.alive(&s, Some(who))?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             if s.web.origin_decision(&origin) == Some(false) {
                 return Err(self.fail(&s, WebError::NavigationRefused(origin)));
             }
             let _g = self.action(&s).await?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             let tab = s.current_tab();
             s.ctx.note_send();
             let n = s.web.navigate(&tab, url, wait).await.map_err(|e| self.fail(&s, e))?;
@@ -2340,9 +2353,9 @@ impl WebManager {
             let wait = self.settings.question_timeout + self.settings.load_wait;
             let t = self.lease(&s, who, wait + Duration::from_secs(30))?;
             self.alive(&s, Some(who))?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             let _g = self.action(&s).await?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             let tab = s.current_tab();
             s.ctx.note_send();
             let n = s.web.back(&tab, wait).await.map_err(|e| self.fail(&s, e))?;
@@ -2371,13 +2384,13 @@ impl WebManager {
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(60))?;
             self.alive(&s, Some(who))?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             let el = self.element(&s, who, reference).await?;
             // Looked at under the action lock: it scrolls the element into view, which must not happen between the check
             // and the press of another action.
             let act = {
                 let _look = self.action(&s).await?;
-                self.not_paused(&s)?;
+                self.still(&s, who)?;
                 s.web.click_activation(reference).await.map_err(|e| self.fail(&s, e))?
             };
             if let Some(now) = act.element.as_ref().filter(|now| !same_element(&el, now)) {
@@ -2406,7 +2419,7 @@ impl WebManager {
             };
             let recheck = Recheck { click: Some((reference, &act)), ..Recheck::default() };
             let _g = self.gated(&s, who, &call, guard::decide_activation(&act).map(|(b, _)| b), approval, &recheck).await?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             s.ctx.note_send();
             let out = s.web.click_expecting(reference, &act).await.map_err(|e| self.fail(&s, e))?;
             record(&self.audit, &s.ctx, "web_click", with_also(with_destination(json!({"role": el.role, "name": el.name}), &to), &act));
@@ -2427,7 +2440,7 @@ impl WebManager {
         let r = async {
             let t = self.lease(&s, who, self.settings.question_timeout + Duration::from_secs(60))?;
             self.alive(&s, Some(who))?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             let el = self.element(&s, who, reference).await?;
             if el.secret.is_some() {
                 return Err(self.secret_field(&s, who, &el, "type").await);
@@ -2453,7 +2466,7 @@ impl WebManager {
             // the user is asked below.
             let recheck = Recheck { element: Some((reference, &el)), secret_may_change: true, ..Recheck::default() };
             let _g = self.gated(&s, who, &call, guard::decide_text(text), approval, &recheck).await?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             s.ctx.note_send();
             let typed = s.web.type_text(reference, text, clear).await;
             if let (Some(w), false) = (&secret, matches!(typed, Err(WebError::RefusedField(_)))) {
@@ -2484,7 +2497,7 @@ impl WebManager {
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(60))?;
             self.alive(&s, Some(who))?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             let el = self.element(&s, who, reference).await?;
             let info = s.web.select_options(reference).await.map_err(|e| self.fail(&s, e))?;
             let chosen = match &choice {
@@ -2517,7 +2530,7 @@ impl WebManager {
             };
             let recheck = Recheck { element: Some((reference, &el)), option: Some((index, &opt.label)), ..Recheck::default() };
             let _g = self.gated(&s, who, &call, guard::decide_label(&opt.label), approval, &recheck).await?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             s.ctx.note_send();
             // By the index of the option the gate showed: two options may share a value (the library chooses by
             // value the first of them).
@@ -2546,7 +2559,7 @@ impl WebManager {
             })?;
             let t = self.lease(&s, who, self.settings.question_timeout + Duration::from_secs(60))?;
             self.alive(&s, Some(who))?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             let tab = match reference {
                 Some(_) => None,
                 None => Some(s.current_tab()),
@@ -2603,7 +2616,7 @@ impl WebManager {
             };
             let recheck = Recheck { key: Some((tab.as_str(), reference, &kp, &act)), ..Recheck::default() };
             let _g = self.gated(&s, who, &call, block, approval, &recheck).await?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             s.ctx.note_send();
             if let Some(r) = reference {
                 s.web.focus(r).await.map_err(|e| self.fail(&s, e))?;
@@ -2634,7 +2647,7 @@ impl WebManager {
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(60))?;
             self.alive(&s, Some(who))?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             let tab = s.current_tab();
             let d = s.web.dialog(&tab).ok_or_else(|| self.fail(&s, WebError::NoDialog))?;
             // The document that opened the dialog may be a frame of another site.
@@ -2652,7 +2665,7 @@ impl WebManager {
                         _ => guard::decide_text(t),
                     };
                 }
-                if block.is_none() && matches!(d.kind.as_str(), "confirm" | "beforeunload") {
+                if block.is_none() && matches!(d.kind.as_str(), "confirm" | "prompt" | "beforeunload") {
                     block = guard::decide_label(&d.message);
                 }
             }
@@ -2662,7 +2675,11 @@ impl WebManager {
                 field: "prompt_text",
                 text: text.unwrap_or_default(),
                 exact: exact("dialog", &bound_origin(&to), None, &format!("{}\n{}\n{answer}\n{}", d.kind, d.message, text.unwrap_or_default())),
-                display: format!("{answer} the {} dialog {} on {page}", d.kind, serde_json::to_string(&d.message).unwrap_or_default()),
+                // The text the agent enters is part of what the person approves.
+                display: match text {
+                    Some(t) => format!("{answer} the {} dialog {} on {page} with the text {}", d.kind, serde_json::to_string(&d.message).unwrap_or_default(), serde_json::to_string(&written(t, ANY_SHELL)).unwrap_or_default()),
+                    None => format!("{answer} the {} dialog {} on {page}", d.kind, serde_json::to_string(&d.message).unwrap_or_default()),
+                },
                 picture: None,
                 action: UnmeasuredAction::AnswerWebDialog,
                 label: d.message.clone(),
@@ -2673,7 +2690,7 @@ impl WebManager {
             };
             let recheck = Recheck { dialog: Some((tab.as_str(), d.kind.as_str(), d.message.as_str())), ..Recheck::default() };
             let _g = self.gated(&s, who, &call, block, approval, &recheck).await?;
-            self.not_paused(&s)?;
+            self.still(&s, who)?;
             s.ctx.note_send();
             if let (Some(w), Some(_)) = (&secret, text) {
                 w.ran();
@@ -2707,7 +2724,7 @@ impl WebManager {
             let mut v = match action {
                 "list" => json!({}),
                 "switch" => {
-                    self.not_paused(&s)?;
+                    self.still(&s, who)?;
                     let id = pick(tab)?;
                     // Counted as an action, so under the lock (job-jxay): it must not fall between the gate's check of
                     // an approved action and that action.
@@ -2720,7 +2737,7 @@ impl WebManager {
                     json!({"switched_to": id, "next": "Take a snapshot of this tab before acting on it."})
                 }
                 "close" => {
-                    self.not_paused(&s)?;
+                    self.still(&s, who)?;
                     let id = pick(tab)?;
                     if list.len() <= 1 {
                         return Err(Fail::usage("This is the session's only tab: closing it would leave the browser without a page, which the application does not allow. Nothing was closed. End the session with tmux_web_close instead."));

@@ -347,3 +347,47 @@ async fn a_replaced_certificate_is_withdrawn_from_every_session() {
     assert_eq!(second.web.certificate_decision(origin, &old), None);
     fx.m.end_all("test finished").await;
 }
+
+const DIALOG: Pages = &[("/", "<!doctype html><title>Folders</title>{log}<button id=a onclick=\"setTimeout(()=>log('got:'+prompt('Name of the new folder?')),50)\">New folder</button>")];
+
+/// The person who approves an answer to a page's question sees the text of the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_approval_of_a_prompts_answer_shows_the_text() {
+    let Some(fx) = fx(DIALOG, "/").await else { return };
+    let b = fx.reference("button \"New folder\"").await;
+    fx.m.click(&fx.who, None, &b, None).await.unwrap_or_else(|f| panic!("click: {}", f.message));
+    let tab = fx.s.current_tab();
+    for _ in 0..50 {
+        if fx.s.web.dialog(&tab).is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let shown = fx.held(fx.m.dialog(&fx.who, None, true, Some("rm -rf /srv/data"), None).await);
+    assert!(shown.contains("Name of the new folder?") && shown.contains("rm -rf /srv/data"), "{shown}");
+    // Text that carries no risk goes in, as before.
+    fx.m.dialog(&fx.who, None, true, Some("reports"), None).await.unwrap_or_else(|f| panic!("dialog: {} {}", f.kind, f.message));
+    assert!(fx.logged().await.contains("got:reports"));
+    fx.m.end_all("test finished").await;
+}
+
+/// A call that waited while the person gave the session to another conversation does nothing and reads nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_that_lost_the_session_while_it_waited_does_nothing() {
+    let Some(fx) = fx(&[("/", "<!doctype html><title>One</title>{log}<button id=a>Note</button>")], "/").await else { return };
+    let b = fx.reference("button \"Note\"").await;
+    let other = ConversationId::external("conversation-6gq4-other").unwrap();
+    let long_action = fx.s.action.lock().await;
+    let (m, who, r) = (fx.m.clone(), fx.who.clone(), b.clone());
+    let click = tokio::spawn(async move { m.click(&who, None, &r, None).await });
+    let (m, who) = (fx.m.clone(), fx.who.clone());
+    let read = tokio::spawn(async move { m.snapshot(&who, None).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    fx.m.takeover(&fx.s.name(), &other, partnerit_lease::Consent::Granted).unwrap();
+    drop(long_action);
+    refused(click.await.unwrap(), "held_by_other_conversation");
+    refused(read.await.unwrap(), "held_by_other_conversation");
+    let v = fx.m.snapshot(&other, None).await.unwrap_or_else(|f| panic!("snapshot: {}", f.message));
+    assert!(!v["text"].as_str().unwrap().contains("click:"), "{v}");
+    fx.m.end_all("test finished").await;
+}
