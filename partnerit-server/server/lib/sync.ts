@@ -44,20 +44,27 @@ const bad = (code: string, message: string, extra: Record<string, unknown> = {})
 const MAX_PAYLOAD_DEPTH = 64
 const NUL = /\u0000/g
 
+/** A text that `jsonb` can hold: NUL as the text `\u0000`, and the half of a surrogate pair that stands alone as U+FFFD. */
+function storable(text: string): string {
+  const noNul = text.includes('\u0000') ? text.replace(NUL, '\\u0000') : text
+  return noNul.isWellFormed() ? noNul : noNul.toWellFormed()
+}
+
 /**
- * The payload with every NUL character (U+0000) in a string or a key replaced by the text `\u0000`. PostgreSQL's `jsonb`
- * cannot hold a NUL, so an item that carries one would fail the insert, the whole batch with it, and the device could not
- * upload anything after it. A `log_recovered` record of the audit log describes a fragment that ends in a NUL (offset,
+ * The payload with every NUL character (U+0000) in a string or a key replaced by the text `\u0000`, and every half of a
+ * surrogate pair that stands alone (a JSON text may escape one) replaced by U+FFFD. PostgreSQL's `jsonb` can hold neither,
+ * so an item that carries one would fail the insert, the whole batch with it, and the device could not upload anything after
+ * it. A `log_recovered` record of the audit log describes a fragment that ends in a NUL (offset,
  * length and digest only, the application does not upload the fragment itself), but text recorded elsewhere may hold one
  * too. The hash of the item is the client's and is kept as it is. A payload nested deeper than a record ever is is
  * refused (400) instead of walked.
  */
 export function withoutNul(value: unknown, number: number, depth = 0): unknown {
-  if (typeof value === 'string') return value.includes('\u0000') ? value.replace(NUL, '\\u0000') : value
+  if (typeof value === 'string') return storable(value)
   if (value === null || typeof value !== 'object') return value
   if (depth > MAX_PAYLOAD_DEPTH) throw bad('invalid_item', `item ${number}: the payload is nested deeper than ${MAX_PAYLOAD_DEPTH} levels`, { number })
   if (Array.isArray(value)) return value.map((entry) => withoutNul(entry, number, depth + 1))
-  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key.includes('\u0000') ? key.replace(NUL, '\\u0000') : key, withoutNul(entry, number, depth + 1)]))
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [storable(key), withoutNul(entry, number, depth + 1)]))
 }
 
 /** Checks the shape of a parsed body. Throws SyncRequestError (400, or 413 for the size limits). */

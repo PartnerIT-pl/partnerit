@@ -122,6 +122,10 @@ check(refuses(body([item(1, { incident_id: 'i', blob: 'x'.repeat(256 * 1024) })]
   check(Object.keys(stored).includes('ke\\u0000y') && !Object.keys(stored).some((k) => k.includes('\u0000')), 'a NUL in a key is replaced too')
   const clean = { incident_id: 'inc-1', note: 'a literal \\u0000 text and a tab\t' }
   check(JSON.stringify(parseBatch(body([{ number: 1, sha256: hex, payload: clean }])).items[0]!.payload) === JSON.stringify(clean), 'a payload without a NUL is passed on unchanged')
+  // The same for the half of a surrogate pair that stands alone (a JSON text may escape one): `jsonb` refuses it, and so would the batch.
+  const halves = parseBatch({ v: 1, stream: 'kb', items: [{ number: 1, sha256: hex, payload: { system_id: 's1', fact_id: 'f1', text: 'x\ud83dy', 'k\ude00': ['\ud83d'], pair: '\u{1F600}' } }] }).items[0]!.payload
+  check(JSON.stringify(halves).isWellFormed() && halves.text === 'x\ufffdy' && halves.pair === '\u{1F600}', 'a lone half of a surrogate pair is replaced and a whole pair stays', JSON.stringify(halves))
+  check(Object.keys(halves).includes('k\ufffd') && (halves['k\ufffd'] as string[])[0] === '\ufffd', 'a lone half in a key and in a list is replaced too')
   let deep: unknown = 'x'
   for (let i = 0; i < 100; i++) deep = { a: deep }
   check(refuses(body([item(1, { incident_id: 'i', deep })]), 'invalid_item'), 'a payload nested deeper than 64 levels is refused')

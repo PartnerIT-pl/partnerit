@@ -7,7 +7,6 @@ export type ModelItem = typeof syncItem.$inferSelect
 
 export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
-/** A non-empty string cut to `max` characters (`Infinity`: not cut), or null. Numbers are written as text. */
 /** The rule of one system group (partnerit-systems `validate_area`). */
 export const AREA = /^[a-z0-9][a-z0-9_-]{0,62}$/
 /** The most system groups a system may be in (partnerit-systems `MAX_AREAS`). */
@@ -26,9 +25,20 @@ export function areasOf(p: Record<string, unknown>): string[] | null {
   return kept.slice(0, MAX_AREAS)
 }
 
+/** A non-empty string cut to `max` UTF-16 units (`Infinity`: not cut), never inside a surrogate pair, or null. Numbers are written as text. */
 export function clip(value: unknown, max = 200): string | null {
   if (typeof value === 'number' && Number.isFinite(value)) return String(value)
-  return typeof value === 'string' && value.length > 0 ? value.slice(0, max) : null
+  if (typeof value !== 'string' || value.length === 0) return null
+  let text = value
+  if (text.length > max) {
+    text = text.slice(0, max)
+    // A cut between the two halves of a pair drops the whole character: a lone half is no text a `jsonb` column takes.
+    const last = text.charCodeAt(text.length - 1)
+    if (last >= 0xd800 && last <= 0xdbff) text = text.slice(0, -1)
+  }
+  // A half that came in alone is replaced by U+FFFD, as the database does for a text column; `jsonb` refuses it.
+  const whole = text.isWellFormed() ? text : text.toWellFormed()
+  return whole.length > 0 ? whole : null
 }
 
 /**
