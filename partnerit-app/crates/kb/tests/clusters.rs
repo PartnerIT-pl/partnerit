@@ -324,6 +324,12 @@ fn a_limited_reader_sees_only_its_part_of_a_shared_record() {
     assert!(kb.shows_key(sight, HOST_A, "ns[shop-ns].purpose") && kb.shows_key(sight, HOST_A, "k8s.version") && !kb.shows_key(sight, HOST_A, "ns[mail-ns].purpose"));
     assert!(!kb.shows_key(sight, HOST_B, "k8s.version"), "a record outside the catalogue");
 
+    // Which account the cluster belongs to is told only to who may see the account, whoever wrote it down.
+    kb.add_agent_fact(HOST_A, None, &agent("k8s.cloud.account", "111122223333")).unwrap();
+    let account = |sight: Sight| (kb.render(&host, sight).unwrap().contains("111122223333"), kb.search("111122223333", &Scope::All, sight, 50).1);
+    assert_eq!(account(sight), (false, 0));
+    assert_eq!(account(Sight::from(&whole)), (true, 1));
+
     // Permitted only: no system of it is in the catalogue.
     catalog.hosts[0].systems.clear();
     catalog.hosts[0].scopes.clear();

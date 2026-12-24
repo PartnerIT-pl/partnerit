@@ -506,23 +506,27 @@ pub fn is_connection_collector(collector: &str) -> bool {
 
 /// The slot of a fact in the current-facts map of its place: the key; for a fact the person wrote, the key behind a
 /// marker, so that the person's fact and an agent's fact of the same key are both kept (the person's takes precedence
-/// for display, see [`crate::AccessEntry`]) and a later agent's fact never replaces the person's.
-pub(crate) fn fact_slot(key: &str, author: &str) -> String {
-    if author.starts_with(PERSON_AUTHOR_PREFIX) {
-        format!("\u{1}person\u{1}{key}")
-    } else {
-        key.to_string()
+/// for display, see [`crate::AccessEntry`]) and a later agent's fact never replaces the person's. A fact that arrived from
+/// another core (`imported`) with a person's author has a slot of its own: it is what a person said there, and never takes
+/// the place of what the person of this core wrote.
+pub(crate) fn fact_slot(key: &str, author: &str, imported: bool) -> String {
+    match (author.starts_with(PERSON_AUTHOR_PREFIX), imported) {
+        (true, false) => format!("\u{1}person\u{1}{key}"),
+        (true, true) => format!("\u{1}elsewhere\u{1}{key}"),
+        (false, _) => key.to_string(),
     }
 }
 
 impl AgentFact {
-    /// Whether the person wrote this fact (see [`PERSON_AUTHOR_PREFIX`]).
+    /// Whether the person of this core wrote this fact, in its window (see [`PERSON_AUTHOR_PREFIX`]). The author of a fact
+    /// that came from another core is only what that core said: the server's description does not tell whether the account that sent it
+    /// is this person's, so not even the person's own other core counts.
     pub fn is_person(&self) -> bool {
-        self.author.starts_with(PERSON_AUTHOR_PREFIX)
+        self.origin.is_none() && self.author.starts_with(PERSON_AUTHOR_PREFIX)
     }
 
     pub(crate) fn slot(&self) -> String {
-        fact_slot(&self.key, &self.author)
+        fact_slot(&self.key, &self.author, self.origin.is_some())
     }
 
     /// Whether a collector's fact of the same key disagrees with this fact's value. The collected value wins for

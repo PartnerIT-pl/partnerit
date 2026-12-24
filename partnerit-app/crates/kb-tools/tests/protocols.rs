@@ -564,6 +564,18 @@ async fn a_direct_vnc_session_and_a_web_session_for_a_chosen_host_record_their_w
     let e = of("web");
     assert_eq!(e.len(), 1, "{e:?}");
     assert!(e[0].url.as_deref().is_some_and(|u| u.starts_with("https://grafana.example.test")), "{e:?}");
+    assert!(!e[0].needs_confirmation, "{e:?}");
+
+    // The same panel through an SSH host an agent chose: its session got in, and the way it took waits for the person.
+    let tunnelled = Fake::new("vnc", vec![("ai-vnc-db", vnc_direct_far_end("db.example.test"))]);
+    *tunnelled.connection.lock().unwrap() = Some(Connection { address: Some("db.example.test".into()), port: Some(5907), via: Some("admin@jump.example.test:22".into()), ..Connection::default() });
+    layer.add_session_source(tunnelled.clone());
+    layer.record_session_connection("vnc", "ai-vnc-db");
+    let of_tunnel = || of("vnc").into_iter().find(|e| e.port == Some(5907)).expect("the entry of the tunnel");
+    assert!(of_tunnel().needs_confirmation, "{:?}", of_tunnel());
+    tunnelled.person.lock().unwrap().push(("ai-vnc-db".into(), None));
+    layer.record_session_connection("vnc", "ai-vnc-db");
+    assert!(!of_tunnel().needs_confirmation, "the person's own session: {:?}", of_tunnel());
     assert_eq!(systems.hosts().len(), 1, "no host was added");
     fx.finish().await;
 }

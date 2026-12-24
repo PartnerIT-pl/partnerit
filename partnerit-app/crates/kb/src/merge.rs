@@ -52,7 +52,7 @@ impl Kb {
             let mut room = MAX_CURRENT_FACTS_PER_HOST.saturating_sub(into.current.len());
             for (key, f) in &from.current {
                 let supersedes = match into.current.get(key) {
-                    Some(cur) if cur.collected_at >= f.collected_at => continue,
+                    Some(cur) if !crate::access::replaces(key, cur, &f.collected_at, f.origin.is_some()) => continue,
                     Some(cur) => Some(cur.id.clone()),
                     None if room == 0 => continue,
                     None => {

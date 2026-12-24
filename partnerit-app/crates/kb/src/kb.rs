@@ -672,7 +672,9 @@ impl Kb {
         let mut new_keys = 0;
         for (key, (value, confidence)) in &seen {
             let supersedes = match hs.current.get(key) {
-                Some(cur) if cur.value == *value && cur.confidence == *confidence && cur.collector == collector_id => {
+                // A way in that another core reported and this one now reads itself is written again: it counts as read only
+                // when it was read here.
+                Some(cur) if cur.value == *value && cur.confidence == *confidence && cur.collector == collector_id && !(cur.origin.is_some() && access::is_access_key(key)) => {
                     out.unchanged += 1;
                     continue;
                 }
@@ -897,7 +899,7 @@ impl Kb {
     /// Appends one agent's or person's fact, whose parts are checked, and returns what was stored.
     fn store_agent_fact(&self, f: NewAgentFact) -> Result<AgentFactOutcome> {
         let NewAgentFact { host, system, subject, key, value, basis, protocol, session, author, truncated } = f;
-        let slot = fact_slot(&key, &author);
+        let slot = fact_slot(&key, &author, false);
         let mut inner = self.lock();
         let collected = inner.hosts.get(&host).and_then(|h| h.current.get(&key)).cloned();
         let place = (host.clone(), system.clone());

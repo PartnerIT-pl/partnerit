@@ -11,8 +11,17 @@
 //!
 //! A host keeps at most one collected fact per key, so a configuration fact and a connection fact of the same key take
 //! the place of each other (the newer value is current; the older stays in the history); the person's and the agent's
-//! facts each keep their own slot ([`crate::AgentFact`]). So an entry shows at most three sources per field: the
-//! person's, the collected one and the agent's.
+//! facts each keep their own slot ([`crate::AgentFact`]). So an entry shows at most four sources per field: the
+//! person's, the collected one, the agent's and what a person of another core said.
+//!
+//! # Whose word counts
+//!
+//! An author `user:` and the confidence `read` count only for a fact that arose on this core. A fact that came from another
+//! core ([`crate::Origin`]) is what that core said, whoever sent it: it is shown, it needs the person's confirmation, and it
+//! never replaces what this core read or its person wrote. The rule is applied when the entries are made, from the stored
+//! origin, so it holds for facts imported by an earlier version too. The core cannot tell the person's own other core from
+//! another person's (the server's description names the device of a fact, not whose it is), so an entry from there is
+//! confirmed once on each core.
 //!
 //! # Bindings: the contexts of a cluster and the profiles of a cloud account
 //!
@@ -589,6 +598,18 @@ pub fn check_person_fact(key: &str, value: &Value) -> Result<Value> {
     Ok(check_fact(key, value, Writer::Person)?.unwrap_or_else(|| value.clone()))
 }
 
+/// Whether a fact of a way in that arose at `new_at` takes the place of the current one of its key. The later one does,
+/// but what this core read itself is never replaced by another core's reading, and replaces that one whatever the dates say.
+/// Which cores came in and when is no way in: there the later one counts.
+pub(crate) fn replaces(key: &str, cur: &Fact, new_at: &str, new_imported: bool) -> bool {
+    let whose = matches!(parse_access_key(key), Ok(Some(k)) if !matches!(k.field.as_str(), "reached_from" | "last_used"));
+    match (cur.origin.is_some(), new_imported) {
+        (false, true) if whose => false,
+        (true, false) if whose => true,
+        _ => new_at > cur.collected_at.as_str(),
+    }
+}
+
 // ---- the view
 
 /// Where one value of an entry comes from.
@@ -601,7 +622,7 @@ pub enum SourceKind {
     Configuration,
     /// A successful login (`connection.<protocol>`).
     Connection,
-    /// An agent's fact (`kb_fact`).
+    /// An agent's fact (`kb_fact`), or what a person of another core wrote (its author says which).
     Agent,
 }
 
@@ -615,7 +636,8 @@ pub struct AccessSource {
     pub date: String,
     /// The basis of an agent's or the person's fact; the exact command of a collected one.
     pub basis: String,
-    /// `read` or `to_confirm` for a collected fact; `None` for the person's and an agent's.
+    /// `read` or `to_confirm` for a collected fact (one from another core is `to_confirm`); `None` for the person's and an
+    /// agent's.
     pub confidence: Option<Confidence>,
     /// The fact's id: what `kb_access_confirm` takes.
     pub fact_id: String,
@@ -718,8 +740,9 @@ pub struct AccessEntry {
     pub conflict: bool,
     pub differs: Vec<AccessDiffers>,
     pub outdated: Option<AccessOutdated>,
-    /// An identifying field (`address`, `port`, `display`, `url`) rests only on an agent's fact or a collected fact
-    /// that is `to_confirm`: the person confirms before the first connection.
+    /// An identifying field (`address`, `port`, `display`, `url`) or the route (`via` and the forwards) rests only on an
+    /// agent's fact, on another core's or on a collected fact that is `to_confirm`: the person confirms before the first
+    /// connection.
     pub needs_confirmation: bool,
     /// The newest date of any source (UTC, RFC 3339).
     pub updated: String,
@@ -740,6 +763,25 @@ struct Candidate {
     fact_id: String,
     author: Option<String>,
     gone_at: Option<String>,
+    /// It came from another core.
+    imported: bool,
+}
+
+impl Candidate {
+    fn collected(f: &Fact, gone_at: Option<String>) -> Candidate {
+        let kind = if is_connection_collector(&f.collector) { SourceKind::Connection } else { SourceKind::Configuration };
+        Candidate { field: String::new(), kind, rank: 0, value: f.value.clone(), date: f.collected_at.clone(), basis: f.command.clone(), confidence: Some(f.confidence), fact_id: f.id.clone(), author: None, gone_at, imported: f.origin.is_some() }
+    }
+
+    /// Whether the value may be used without asking the person: they wrote it, or this core read it.
+    fn settled(&self) -> bool {
+        self.kind == SourceKind::Person || (self.confidence == Some(Confidence::Read) && !self.imported)
+    }
+}
+
+/// The fields a person can confirm: not what only a connection or the core's own check writes, and not `retired`.
+fn confirmable(field: &str) -> bool {
+    !matches!(field, "retired" | "reached_from" | "last_used" | "server" | "identity" | "rights" | "client_version" | "state" | "verified_at")
 }
 
 /// A collected fact that a later complete run no longer found.
@@ -755,7 +797,7 @@ fn rank_of(kind: SourceKind, c: &Candidate) -> u8 {
     match kind {
         SourceKind::Person => 0,
         SourceKind::Configuration | SourceKind::Connection if c.gone_at.is_some() => 4,
-        SourceKind::Configuration | SourceKind::Connection if c.confidence == Some(Confidence::ToConfirm) => 2,
+        SourceKind::Configuration | SourceKind::Connection if !c.settled() => 2,
         SourceKind::Configuration | SourceKind::Connection => 1,
         SourceKind::Agent => 3,
     }
@@ -777,23 +819,20 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
         if !is_access_key(&f.key) {
             continue;
         }
-        let kind = if is_connection_collector(&f.collector) { SourceKind::Connection } else { SourceKind::Configuration };
-        push(&f.key, Candidate { field: String::new(), kind, rank: 0, value: f.value.clone(), date: f.collected_at.clone(), basis: f.command.clone(), confidence: Some(f.confidence), fact_id: f.id.clone(), author: None, gone_at: None });
+        push(&f.key, Candidate::collected(f, None));
     }
     for g in gone {
         if !is_access_key(&g.fact.key) {
             continue;
         }
-        let f = &g.fact;
-        let kind = if is_connection_collector(&f.collector) { SourceKind::Connection } else { SourceKind::Configuration };
-        push(&f.key, Candidate { field: String::new(), kind, rank: 0, value: f.value.clone(), date: f.collected_at.clone(), basis: f.command.clone(), confidence: Some(f.confidence), fact_id: f.id.clone(), author: None, gone_at: Some(g.gone_at.clone()) });
+        push(&g.fact.key, Candidate::collected(&g.fact, Some(g.gone_at.clone())));
     }
     for f in agent {
         if !is_access_key(&f.key) {
             continue;
         }
         let kind = if f.is_person() { SourceKind::Person } else { SourceKind::Agent };
-        push(&f.key, Candidate { field: String::new(), kind, rank: 0, value: f.value.clone(), date: f.recorded_at.clone(), basis: f.basis.clone(), confidence: None, fact_id: f.id.clone(), author: Some(f.author.clone()), gone_at: None });
+        push(&f.key, Candidate { field: String::new(), kind, rank: 0, value: f.value.clone(), date: f.recorded_at.clone(), basis: f.basis.clone(), confidence: None, fact_id: f.id.clone(), author: Some(f.author.clone()), gone_at: None, imported: f.origin.is_some() });
     }
     let mut out = Vec::new();
     for ((protocol, id), mut cands) in by_entry {
@@ -808,7 +847,9 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
             Value::Int(n) => Some(*n),
             other => other.display().parse().ok(),
         });
-        let retired = matches!(winners.get("retired").map(|c| &c.value), Some(Value::Bool(true)));
+        // A person of another core retires what other cores said, never an entry that anything of this core supports.
+        let theirs = cands.iter().all(|c| c.imported);
+        let retired = winners.get("retired").is_some_and(|c| c.value == Value::Bool(true) && (!c.imported || theirs));
         if retired && !include_retired {
             continue;
         }
@@ -828,8 +869,11 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
             "cloud" => ["profile", "config", "region", "core"],
             _ => ["port", "display", "address", "url"],
         };
+        // What the connection goes through decides who sees it, so it is confirmed like the address (`server` of a binding is
+        // written by the core's check alone).
+        let route = ["via", "kubernetes", "aws_ssm", "gcp_iap", "azure_bastion"];
         let winner = identifying.iter().find_map(|f| winners.get(f)).map(|c| c.kind);
-        let needs_confirmation = identifying.iter().filter_map(|f| winners.get(f)).any(|c| c.rank == 2 || c.rank == 3);
+        let needs_confirmation = identifying.iter().chain(&route).filter(|f| confirmable(f)).filter_map(|f| winners.get(f)).any(|c| !c.settled());
         let updated = cands.iter().map(|c| c.date.clone()).max().unwrap_or_default();
         let reached_from = match winners.get("reached_from").map(|c| &c.value) {
             Some(Value::List(l)) => l.clone(),
@@ -837,13 +881,21 @@ pub(crate) fn group(collected: &[&Fact], gone: &[GoneFact], agent: &[&AgentFact]
         };
         let mut sources: Vec<AccessSource> = Vec::new();
         for c in &cands {
+            // Another person's `retired` is no value to confirm.
+            if c.field == "retired" && c.imported {
+                continue;
+            }
             sources.push(AccessSource {
                 field: c.field.clone(),
                 kind: c.kind,
                 value: c.value.clone(),
                 date: c.date.clone(),
                 basis: c.basis.clone(),
-                confidence: c.confidence,
+                confidence: c.confidence.map(|given| match (c.imported, confirmable(&c.field)) {
+                    (true, true) => Confidence::ToConfirm,
+                    (true, false) => Confidence::Read,
+                    _ => given,
+                }),
                 fact_id: c.fact_id.clone(),
                 author: c.author.clone(),
                 gone_at: c.gone_at.clone(),

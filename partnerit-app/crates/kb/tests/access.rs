@@ -421,10 +421,186 @@ fn entries_travel_through_the_existing_import_with_the_persons_fact_kept_apart()
     let report = kb.import(HOST_A, SYSTEM, &set).unwrap();
     assert_eq!((report.facts_added, report.agent_facts_added), (1, 2), "{report:?}");
     assert_eq!(report.agent_facts_rejected.len(), 1, "an invalid field of the family is not taken");
+    // None of it arose here, so none of it is the person's word or read: the person confirms it first.
     let e = &entries(&kb)[0];
-    assert_eq!(e.winner, Some(SourceKind::Person), "{e:?}");
-    assert_eq!(e.sources.iter().filter(|s| s.field == "port").count(), 3, "the person's, the connection's and the agent's");
+    assert_eq!((e.winner, e.needs_confirmation), (Some(SourceKind::Connection), true), "{e:?}");
+    assert_eq!(e.sources.iter().filter(|s| s.field == "port").count(), 3, "the other person's, the connection's and the agent's");
+    assert!(e.sources.iter().all(|s| s.kind != SourceKind::Person && (s.kind == SourceKind::Agent || s.confidence == Some(Confidence::ToConfirm))), "each can be confirmed: {e:?}");
     assert!(e.differs.iter().any(|d| d.kind == SourceKind::Agent));
+    kb.add_person_fact(HOST_A, &person("access.ssh[2222].port", Value::Int(2222))).unwrap();
+    let e = &entries(&kb)[0];
+    assert_eq!((e.winner, e.needs_confirmation), (Some(SourceKind::Person), false), "{e:?}");
+}
+
+const OWN_URL: &str = "https://panel.example.test";
+const OTHER_URL: &str = "https://other.example.test";
+
+/// A fact as the server gives it, of the way in `access.web[https-443]` unless `key` says otherwise.
+fn from_elsewhere(n: u32, key: &str, value: Value, author: &str, at: &str) -> ImportedAgentFact {
+    ImportedAgentFact {
+        id: format!("00000000-0000-4000-8000-{n:012}"),
+        key: key.into(),
+        value,
+        subject: Some("network".into()),
+        basis: "entered in the Systems view".into(),
+        protocol: "other".into(),
+        session: None,
+        author: author.into(),
+        recorded_at: at.into(),
+        placement: false,
+        device: Some("device-example".into()),
+        remote_host: None,
+    }
+}
+
+fn read_elsewhere(n: u32, key: &str, value: Value, at: &str) -> ImportedFact {
+    ImportedFact {
+        id: format!("00000000-0000-4000-9000-{n:012}"),
+        key: key.into(),
+        value,
+        collector: "connection.web".into(),
+        command: "connected".into(),
+        collected_at: at.into(),
+        confidence: Confidence::Read,
+        device: Some("device-example".into()),
+        remote_host: None,
+    }
+}
+
+const URL: &str = "access.web[https-443].url";
+
+#[test]
+fn what_another_core_sent_never_replaces_what_the_person_wrote_or_this_core_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-15T10:00:00Z");
+    let kb = open(dir.path(), &clock);
+    let own = kb.add_person_fact(HOST_A, &person(URL, Value::text(OWN_URL))).unwrap().fact;
+    kb.record_connection(HOST_A, &connection("ssh", "web.example.test", 22, "admin"), None).unwrap();
+    clock.set("2026-12-15T11:00:00Z");
+    // The same label as this person's, later times, and a claim that the entry is retired.
+    let set = ImportSet {
+        from: "server".into(),
+        facts: vec![read_elsewhere(1, URL, Value::text(OTHER_URL), "2026-12-15T10:30:00Z"), read_elsewhere(2, "access.ssh[22].address", Value::text("other.example.test"), "2026-12-15T10:30:00Z"), read_elsewhere(3, "access.ssh[22].last_used", Value::text("2026-12-16"), "2026-12-16T10:30:00Z")],
+        notes: vec![],
+        agent_facts: vec![
+            from_elsewhere(1, URL, Value::text(OTHER_URL), "user:alice.example", "2026-12-15T10:30:00Z"),
+            from_elsewhere(2, "access.web[https-443].retired", Value::Bool(true), "user:alice.example", "2026-12-15T10:30:00Z"),
+            from_elsewhere(3, "access.ssh[22].retired", Value::Bool(true), "user:alice.example", "2026-12-15T10:30:00Z"),
+        ],
+    };
+    let r = kb.import(HOST_A, SYSTEM, &set).unwrap();
+    assert_eq!((r.facts_added, r.facts_older, r.agent_facts_added), (2, 1, 3), "{r:?}");
+    let check = |kb: &Kb| {
+        let e = entries(kb);
+        let of = |p: &str| e.iter().find(|e| e.protocol == p).unwrap_or_else(|| panic!("no {p} entry: another core retires nothing of this one"));
+        let web = of("web");
+        assert_eq!((web.url.as_deref(), web.winner, web.needs_confirmation), (Some(OWN_URL), Some(SourceKind::Person), false), "{web:?}");
+        assert!(web.differs.iter().all(|d| d.value == Value::text(OTHER_URL)) && web.differs.len() == 2, "the other value is shown: {web:?}");
+        let ssh = of("ssh");
+        assert_eq!((ssh.address.as_deref(), ssh.needs_confirmation, ssh.last_used.as_deref()), (Some("web.example.test"), false, Some("2026-12-16")), "{ssh:?}");
+    };
+    check(&kb);
+    drop(kb);
+    let kb = open(dir.path(), &clock);
+    check(&kb);
+
+    // The server still holds the first version of a fact this person changed since: it does not come back as another's.
+    kb.add_person_fact(HOST_A, &person(URL, Value::text("https://panel.example.test:8443"))).unwrap();
+    let back = ImportedAgentFact { id: own.id, ..from_elsewhere(9, URL, Value::text(OWN_URL), &own.author, &own.recorded_at) };
+    let r = kb.import(HOST_A, SYSTEM, &ImportSet { from: "server".into(), agent_facts: vec![back], ..ImportSet::default() }).unwrap();
+    assert_eq!((r.agent_facts_added, r.agent_facts_known), (0, 1), "{r:?}");
+}
+
+#[test]
+fn an_entry_of_another_core_waits_until_the_person_or_a_connection_of_this_core_settles_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-15T10:00:00Z");
+    let kb = open(dir.path(), &clock);
+    let web = "access.web[https-443]";
+    let set = |facts, agent_facts| ImportSet { from: "server".into(), facts, notes: vec![], agent_facts };
+    kb.import(HOST_A, SYSTEM, &set(vec![read_elsewhere(1, URL, Value::text(OWN_URL), "2026-12-14T09:00:00Z"), read_elsewhere(2, &format!("{web}.reached_from"), Value::List(vec!["bob@other (core-bbbb)".into()]), "2026-12-14T09:00:00Z")], vec![])).unwrap();
+    let e = &entries(&kb)[0];
+    assert!(e.needs_confirmation, "{e:?}");
+    // What the window offers to confirm can be confirmed: a list of cores cannot, and is not marked.
+    let marked: Vec<&str> = e.sources.iter().filter(|s| s.confidence == Some(Confidence::ToConfirm)).map(|s| s.field.as_str()).collect();
+    assert_eq!(marked, ["url"], "{e:?}");
+
+    // The person's own connection to the same page is this core's reading of it.
+    clock.set("2026-12-15T10:10:00Z");
+    let c = ConnectionInput { url: Some(OWN_URL.into()), port: None, account: None, address: None, ..connection("web", "x", 443, "x") };
+    kb.record_connection(HOST_A, &c, None).unwrap();
+    let e = &entries(&kb)[0];
+    assert_eq!((e.needs_confirmation, e.reached_from.len()), (false, 2), "{e:?}");
+
+    // An entry that rests on other cores alone is retired by them, as before.
+    let other = "access.web[https-9443]";
+    let retired = from_elsewhere(2, &format!("{other}.retired"), Value::Bool(true), "user:bob.example", "2026-12-14T09:10:00Z");
+    kb.import(HOST_A, SYSTEM, &set(vec![read_elsewhere(3, &format!("{other}.url"), Value::text("https://other.example.test:9443"), "2026-12-14T09:00:00Z")], vec![from_elsewhere(1, &format!("{other}.url"), Value::text("https://other.example.test:9443"), "user:bob.example", "2026-12-14T09:00:00Z"), retired])).unwrap();
+    assert_eq!(entries(&kb).len(), 1);
+    let all = kb.access_entries(HOST_A, &[], true);
+    let e = all.iter().find(|e| e.id == "https-9443").unwrap();
+    assert!(e.retired && e.sources.iter().all(|s| s.field != "retired"), "{e:?}");
+
+    // The host's configuration, read here: this core's reading takes the place of the other core's same value.
+    let key = "access.ssh[2222].port";
+    let ssh = |origin: Confidence| ParseResult { collector: "linux.network".into(), complete: true, facts: vec![ParsedFact { key: key.into(), value: Value::Int(2222), confidence: origin }], unparsed: vec![], secrets: vec![] };
+    let there = ImportedFact { collector: "linux.network".into(), ..read_elsewhere(4, key, Value::Int(2222), "2026-12-14T09:00:00Z") };
+    kb.import(HOST_A, SYSTEM, &set(vec![there], vec![])).unwrap();
+    let of_ssh = || entries(&kb).into_iter().find(|e| e.protocol == "ssh").unwrap();
+    assert!(of_ssh().needs_confirmation);
+    kb.record(HOST_A, &ssh(Confidence::Read), Some(0), None).unwrap();
+    assert!(!of_ssh().needs_confirmation, "{:?}", of_ssh());
+}
+
+/// A file as v0.2.11 left it: another core's fact with this person's label came later and stood in the person's place.
+#[test]
+fn facts_stored_by_an_earlier_version_are_read_and_the_persons_own_is_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-15T10:00:00Z");
+    let kb = open(dir.path(), &clock);
+    kb.add_person_fact(HOST_A, &person(URL, Value::text(OWN_URL))).unwrap();
+    drop(kb);
+    let file = dir.path().join("hosts").join(HOST_A).join("agent-facts.jsonl");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str(&format!("{}\n", serde_json::json!({
+        "id": "00000000-0000-4000-8000-000000000001", "host_id": HOST_A, "subject": "network", "key": URL, "value": OTHER_URL, "basis": "entered in the Systems view",
+        "protocol": "other", "author": "user:alice.example", "recorded_at": "2026-12-15T10:30:00.000Z", "origin": {"from": "server", "imported_at": "2026-12-15T10:31:00.000Z"},
+    })));
+    std::fs::write(&file, text).unwrap();
+    let kb = open(dir.path(), &clock);
+    let e = &entries(&kb)[0];
+    assert_eq!((e.url.as_deref(), e.winner, e.needs_confirmation, e.differs.len()), (Some(OWN_URL), Some(SourceKind::Person), false, 1), "{e:?}");
+}
+
+#[test]
+fn a_route_an_agent_wrote_or_chose_waits_for_the_person() {
+    for (field, value) in [("via", "admin@jump.example.test:22"), ("kubernetes", "shop/service/web:443"), ("aws_ssm", "i-0123456789abcdef0:443"), ("gcp_iap", "europe-west1-b/web-1:443"), ("azure_bastion", "rg-net/bastion-1/rg-app/web-1:443")] {
+        let dir = tempfile::tempdir().unwrap();
+        let kb = open(dir.path(), &TestClock::at("2026-12-15T10:00:00Z"));
+        kb.add_person_fact(HOST_A, &person(URL, Value::text(OWN_URL))).unwrap();
+        assert!(!entries(&kb)[0].needs_confirmation);
+        let key = format!("access.web[https-443].{field}");
+        kb.add_agent_fact(HOST_A, None, &agent(&key, value)).unwrap();
+        assert!(entries(&kb)[0].needs_confirmation, "{field}");
+        kb.add_person_fact(HOST_A, &person(&key, Value::text(value))).unwrap();
+        assert!(!entries(&kb)[0].needs_confirmation, "{field}: confirmed");
+    }
+
+    // The route of a session an agent opened: recorded, to be confirmed; one the person used stays and settles it.
+    let dir = tempfile::tempdir().unwrap();
+    let kb = open(dir.path(), &TestClock::at("2026-12-15T10:00:00Z"));
+    let through = |via: &str| ConnectionInput { url: Some(OWN_URL.into()), port: None, account: None, address: None, via: Some(via.into()), ..connection("web", "x", 443, "x") };
+    let (mine, agents) = (through("admin@jump.example.test:22"), through("admin@other.example.test:22"));
+    kb.record_agent_connection(HOST_A, &agents, None).unwrap();
+    let e = &entries(&kb)[0];
+    assert_eq!((e.via.as_deref(), e.needs_confirmation), (agents.via.as_deref(), true), "{e:?}");
+    assert_eq!(kb.record_agent_connection(HOST_A, &agents, None).unwrap().written, 0, "the same again writes nothing");
+    assert_eq!(kb.record_connection(HOST_A, &agents, None).unwrap().written, 1, "the person took it");
+    assert!(!entries(&kb)[0].needs_confirmation);
+    kb.record_connection(HOST_A, &mine, None).unwrap();
+    assert_eq!(kb.record_agent_connection(HOST_A, &agents, None).unwrap().written, 0);
+    let e = &entries(&kb)[0];
+    assert_eq!((e.via.as_deref(), e.needs_confirmation), (mine.via.as_deref(), false), "{e:?}");
 }
 
 #[test]

@@ -61,6 +61,17 @@ impl Kb {
     /// source) is not written again, so a login changes nothing it already knows; a field that fails the check of the
     /// family is left out and named in [`ConnectionOutcome::refused`]. `at` defaults to now.
     pub fn record_connection(&self, host: &str, input: &ConnectionInput, at: Option<OffsetDateTime>) -> Result<ConnectionOutcome> {
+        self.record_connection_with(host, input, Confidence::Read, at)
+    }
+
+    /// [`Kb::record_connection`] of a session an agent opened: that it got in says nothing about whose host or forward it went
+    /// through, so the route it chose (`via` and the forwards) waits for the person, and never replaces one this core knows
+    /// from the configuration or from a connection of the person.
+    pub fn record_agent_connection(&self, host: &str, input: &ConnectionInput, at: Option<OffsetDateTime>) -> Result<ConnectionOutcome> {
+        self.record_connection_with(host, input, Confidence::ToConfirm, at)
+    }
+
+    fn record_connection_with(&self, host: &str, input: &ConnectionInput, route: Confidence, at: Option<OffsetDateTime>) -> Result<ConnectionOutcome> {
         let host = check_uuid("host identifier", host)?;
         if !is_channel_name(&input.protocol) {
             return Err(invalid("connection protocol", &input.protocol, "must be a channel name"));
@@ -155,7 +166,7 @@ impl Kb {
                 }
             }
         }
-        let written = self.append_connection_facts(&mut inner, &host, protocol, &command, &at, wanted)?;
+        let written = self.append_connection_facts(&mut inner, &host, protocol, &command, &at, route, wanted)?;
         Ok(ConnectionOutcome { id, written, refused })
     }
 
@@ -202,7 +213,7 @@ impl Kb {
             }
         }
         let mut inner = self.lock();
-        let written = self.append_connection_facts(&mut inner, &record, protocol, &clean_command(&input.command), &at, wanted)?;
+        let written = self.append_connection_facts(&mut inner, &record, protocol, &clean_command(&input.command), &at, Confidence::Read, wanted)?;
         Ok(ConnectionOutcome { id, written, refused })
     }
 
@@ -243,15 +254,21 @@ impl Kb {
         Ok(true)
     }
 
-    /// Appends the facts whose value is new, with the collector `connection.<protocol>`, and returns how many.
-    fn append_connection_facts(&self, inner: &mut Inner, host: &str, protocol: &str, command: &str, at: &str, wanted: Vec<(String, Value)>) -> Result<usize> {
+    /// Appends the facts whose value is new, with the collector `connection.<protocol>`, and returns how many. `route` is how
+    /// sure the way the session went through is.
+    #[allow(clippy::too_many_arguments)]
+    fn append_connection_facts(&self, inner: &mut Inner, host: &str, protocol: &str, command: &str, at: &str, route: Confidence, wanted: Vec<(String, Value)>) -> Result<usize> {
         let hs = inner.hosts.get(host).cloned().unwrap_or_default();
         let collector = format!("{CONNECTION_COLLECTOR_PREFIX}{protocol}");
         let mut new_facts = Vec::new();
         let mut new_keys = 0;
         for (key, value) in wanted {
+            let is_route = [".via", ".kubernetes", ".aws_ssm", ".gcp_iap", ".azure_bastion"].iter().any(|f| key.ends_with(f));
+            let confidence = if is_route { route } else { Confidence::Read };
             let supersedes = match hs.current.get(&key) {
-                Some(cur) if cur.value == value => continue,
+                // Another core's fact is written again as this core's own, which it now is.
+                Some(cur) if cur.origin.is_none() && (cur.confidence == Confidence::Read || confidence == Confidence::ToConfirm) && cur.value == value => continue,
+                Some(cur) if cur.origin.is_none() && cur.confidence == Confidence::Read && confidence == Confidence::ToConfirm => continue,
                 Some(cur) => Some(cur.id.clone()),
                 None => {
                     if hs.current.len() + new_keys >= MAX_CURRENT_FACTS_PER_HOST {
@@ -269,7 +286,7 @@ impl Kb {
                 collector: collector.clone(),
                 command: command.to_string(),
                 collected_at: at.to_string(),
-                confidence: Confidence::Read,
+                confidence,
                 supersedes,
                 origin: None,
             });

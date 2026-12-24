@@ -35,7 +35,13 @@ impl KnowledgeLayer {
     }
 
     /// Records how a session came in on `host`, for the protocol `protocol` (`ssh`, `rdp`, `vnc`, `web`).
+    /// The person opened it; the route of an agent's session is recorded as one to confirm
+    /// ([`partnerit_kb::Kb::record_agent_connection`]).
     pub fn record_connection(&self, host: &Host, protocol: &str, c: &Connection) -> Result<ConnectionOutcome, partnerit_kb::Error> {
+        self.record_way(host, protocol, c, false)
+    }
+
+    fn record_way(&self, host: &Host, protocol: &str, c: &Connection, by_agent: bool) -> Result<ConnectionOutcome, partnerit_kb::Error> {
         let (core, core_host) = self.core_label();
         let target = match (&c.url, &c.address, c.port, c.display) {
             (Some(u), ..) => u.clone(),
@@ -62,7 +68,11 @@ impl KnowledgeLayer {
             core,
             command: format!("connected to {target}{from}"),
         };
-        self.kb.record_connection(&host.id, &input, None)
+        if by_agent {
+            self.kb.record_agent_connection(&host.id, &input, None)
+        } else {
+            self.kb.record_connection(&host.id, &input, None)
+        }
     }
 
     /// How the named session of an attached source came in, when it is connected.
@@ -76,19 +86,22 @@ impl KnowledgeLayer {
     pub fn record_session_connection(&self, protocol: &str, session: &str) {
         // A host that is seen here for the first time starts where the one who opened the session works.
         let holder;
+        let by_agent;
         let mut chosen = None;
         let (s, c) = match protocol {
             "ssh" => {
                 let Some(ssh) = self.ssh() else { return };
                 let Some(info) = ssh.list().into_iter().find(|i| i.name == session) else { return };
                 let Some(c) = ssh_connection(&info.target) else { return };
-                holder = if info.person.is_none() { info.holder } else { None };
+                by_agent = info.person.is_none();
+                holder = if by_agent { info.holder } else { None };
                 (SessionRef { protocol: "ssh", name: session.to_string(), source: None }, c)
             }
             other => {
                 let Some(src) = self.sources().into_iter().find(|s| s.protocol() == other) else { return };
                 let Some(c) = src.connection(session) else { return };
-                holder = if src.person_custody(session).is_none() { src.holder(session) } else { None };
+                by_agent = src.person_custody(session).is_none();
+                holder = if by_agent { src.holder(session) } else { None };
                 chosen = src.chosen_host(session);
                 (SessionRef { protocol: src.protocol(), name: session.to_string(), source: Some(src) }, c)
             }
@@ -101,7 +114,7 @@ impl KnowledgeLayer {
             None => self.host_of(&s, &view),
         };
         let HostOf::Known(host) = found else { return };
-        if let Err(e) = self.record_connection(&host, s.protocol, &c) {
+        if let Err(e) = self.record_way(&host, s.protocol, &c, by_agent) {
             eprintln!("[PartnerIT] the connection to host {} could not be recorded: {e}", host.short_id());
         }
     }

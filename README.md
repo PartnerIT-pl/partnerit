@@ -1194,6 +1194,8 @@ deleting stay in the system for the others). A deletion that the server accepted
 Direct connections. A host in the Systems view lists its ways in: SSH, RDP, VNC and web panels, as you
 entered them, as its configuration or a connection showed them, or as an agent suggested them, with where each comes
 from and when, and the marks "to be confirmed", "values differ", "gone from the configuration" and "did not answer".
+What another person's core or another of your own cores shared, and a route that an agent suggested, waits for your
+confirmation on this core; your own entry stays yours when a different one arrives.
 Check asks the core whether the address answers as that protocol. With more than one core linked, a list chooses the
 core that Check and the probe run through (by default the core that lists the host); a result from another core is
 shown marked "not stored" and is gone at the next reading; the first time a host is shown, the core checks its

@@ -240,8 +240,10 @@ pub(crate) fn agent_facts_in<'a>(inner: &'a Inner, catalog: Sight<'_>, target: &
     if !catalog.shows(host) {
         facts.clear();
     }
+    let collected = inner.hosts.get(host);
+    let account = collected.and_then(|h| h.current.get("k8s.cloud.record")).map(|f| &f.value);
+    facts.retain(|f| !names_hidden_account(catalog, &f.key, account));
     if let Some(scopes) = limit(catalog, target, host) {
-        let collected = inner.hosts.get(host);
         facts.retain(|f| f.system_id.is_some() || covered(&scopes, &f.key, &|k| collected.and_then(|h| h.current.get(k)).map(|f| &f.value)));
     }
     facts

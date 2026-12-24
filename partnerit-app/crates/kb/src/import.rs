@@ -12,8 +12,12 @@
 //! - a remote fact replaces the local current value of its key only when it was collected later; the local value
 //!   wins otherwise (it is reported as `facts_older`), so a station's own reading is never overwritten by an older
 //!   one;
+//! - a way into a host (`access.*`) that this core read itself is not replaced at all: another core's reading is that core's
+//!   word, and the entry it makes waits for the person (see [`crate::access`]);
 //! - an agent's fact of another core is kept beside the local ones, in the agents' file of the host (or of the
 //!   placement), and replaces the local current fact of its key and place only when it was recorded later;
+//! - what a person wrote on another core (author `user:`) has a slot of its own and never replaces what the person of this
+//!   core wrote;
 //! - nothing is added to the change list: the facts and notes are on the server already (an echo would upload them a
 //!   second time under this station), and a later local reading of the same key supersedes the imported fact in the
 //!   usual way. Moving a host's unplaced notes into the system is the caller's separate step ([`Kb::assign_host`]).
@@ -135,7 +139,7 @@ pub struct ImportReport {
     pub notes_updated: usize,
     pub notes_rejected: Vec<Rejected>,
     pub agent_facts_added: usize,
-    /// The host has the agent's fact with that id as the current one of its key and place.
+    /// The host has, or had, the agent's fact with that id.
     pub agent_facts_known: usize,
     /// The local agent's fact of the key and place was recorded at the same time or later; it stays.
     pub agent_facts_older: usize,
@@ -299,7 +303,7 @@ impl Kb {
             }
             let remote_host = f.remote_host.as_deref().and_then(|h| check_uuid("host identifier", h).ok());
             let supersedes = match current.get(&key) {
-                Some(cur) if cur.collected_at >= collected_at => {
+                Some(cur) if !access::replaces(&key, cur, &collected_at, true) => {
                     report.facts_older += 1;
                     continue;
                 }
@@ -344,6 +348,9 @@ impl Kb {
         // Oldest first, so that of two versions of one key the later one ends current.
         agents.sort_by(|a, b| a.recorded_at.cmp(&b.recorded_at).then(a.id.cmp(&b.id)));
         let mut by_place: BTreeMap<Option<String>, Vec<AgentFact>> = BTreeMap::new();
+        // The ids each place has had, replaced facts included: the server may still hold an older version of a fact this core
+        // wrote, which must not come back as another core's word.
+        let mut held: BTreeMap<bool, BTreeSet<String>> = BTreeMap::new();
         for f in agents {
             let Ok(id) = check_uuid("fact identifier", &f.id) else {
                 reject(&mut report.agent_facts_rejected, &f.id, "the fact identifier is not a UUID");
@@ -399,13 +406,20 @@ impl Kb {
                 }
             }
             let place = (host.clone(), f.placement.then(|| system.clone()));
-            let slot = fact_slot(&key, author);
+            let ids = match held.entry(f.placement) {
+                std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    let adir = place.1.as_ref().map_or_else(|| dir.clone(), |s| placement_dir(self.root(), &host, s));
+                    e.insert(store::read_lines::<AgentFact>(&adir.join(AGENT_FACTS))?.into_iter().map(|f| f.id).collect())
+                }
+            };
+            if ids.contains(&id) {
+                report.agent_facts_known += 1;
+                continue;
+            }
+            let slot = fact_slot(&key, author, true);
             let current = inner.agent_facts.get(&place).and_then(|m| m.get(&slot));
             match current {
-                Some(cur) if cur.id == id => {
-                    report.agent_facts_known += 1;
-                    continue;
-                }
                 Some(cur) if cur.recorded_at >= recorded_at => {
                     report.agent_facts_older += 1;
                     continue;
@@ -431,6 +445,7 @@ impl Kb {
                 system_id: place.1.clone(),
                 origin: Some(origin(&f.device, f.remote_host.as_deref().and_then(|h| check_uuid("host identifier", h).ok()))),
             };
+            ids.insert(fact.id.clone());
             inner.agent_facts.entry(place.clone()).or_default().insert(slot, fact.clone());
             by_place.entry(place.1).or_default().push(fact);
         }
