@@ -25,6 +25,9 @@
 // agents can use such a page only while this window is linked to the core. The local core has no such switch: its
 // browser runs on this computer anyway.
 //
+// Two entries that lead to one core say so, with the way out under it (core-twins.ts), and after a logout that did not reach
+// every core the ones still logged in are marked, with the logout to try again (logout-left.ts).
+//
 // While a question of this setting is open the settings stay open under it but are not painted (`under`), as for the
 // change of the work mode.
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
@@ -33,6 +36,8 @@ import { asApiError, coresApi, type CoreRow, type EndAllAndStopResult, type SetF
 import { agentClis, cliAdvice, cliStateParts, cliTone, readAgentClis } from '../agent-clis'
 import { coreAddress, coreErrorText, coreLabel, coreLogin, namedText, cores, delegationOf, delegationText, delegationTone, linkReasonOf, linkShort, linkTone, loginText, loginTone, transportText } from '../cores'
 import type { CoreLinkState } from '../api'
+import { twinActions, twinsOf } from '../core-twins'
+import { logoutAgain, stillLoggedIn, tryLogoutAgain } from '../logout-again'
 import { ui } from '../panels'
 import { app } from '../state'
 import CoreAddDialog from './CoreAddDialog.vue'
@@ -158,6 +163,20 @@ const ssoOf = (row: CoreRow) => {
   return d.state === 'signed_in' && coreLogin(row)?.through ? null : d
 }
 const SSO_ICON: Record<string, IconName> = { signing_in: 'refresh', signed_in: 'check', failed: 'alert' }
+
+/** The other entries that lead to the row's core, and what can be done about them here (core-twins.ts). */
+const twins = (row: CoreRow) => twinsOf(rows.value, row)
+const twinOffer = (row: CoreRow) => twinActions(row, twins(row), ssoOf(row)?.state === 'failed' && ssoOf(row)?.code === 'sso_device_of_another_core')
+/** The last logout did not reach the row's core. */
+const left = (row: CoreRow) => stillLoggedIn.value.some((r) => r.id === row.id)
+async function logOutThere(): Promise<void> {
+  if (logoutAgain.busy) return
+  problem.value = null
+  done.value = ''
+  if (await tryLogoutAgain()) done.value = t('login.left.done')
+  else if (logoutAgain.error) problem.value = coreErrorText(t, te, asApiError(logoutAgain.error))
+  else problem.value = t('login.left.failed', { names: stillLoggedIn.value.map((r) => coreLabel(t, r)).join(', ') })
+}
 
 async function use(row: CoreRow): Promise<void> {
   if (activating.value) return
@@ -402,7 +421,16 @@ async function cancelAdd(): Promise<void> {
               <Icon name="refresh" />{{ relinking === row.id ? t('cores.forwarding.relinking') : t('cores.forwarding.relink') }}
             </button>
           </div>
-          <p v-if="coreLogin(row)" class="core-row-link" :data-tone="loginTone(coreLogin(row)!)" data-testid="core-row-login" :data-state="coreLogin(row)!.state">
+          <!-- After a logout that did not reach this core: its login is not what the person expects. -->
+          <template v-if="left(row)">
+            <p class="core-row-link" data-tone="warning" data-testid="core-row-left"><Icon name="alert" /><span>{{ t('login.left.row') }}</span></p>
+            <div class="core-row-cure">
+              <button type="button" class="btn btn-sm" :aria-describedby="`${rowId(row)}-name`" :aria-disabled="logoutAgain.busy" data-testid="core-logout-again" @click="logOutThere()">
+                <Icon name="logOut" />{{ t(logoutAgain.busy ? 'login.left.busy' : 'login.left.again') }}
+              </button>
+            </div>
+          </template>
+          <p v-else-if="coreLogin(row)" class="core-row-link" :data-tone="loginTone(coreLogin(row)!)" data-testid="core-row-login" :data-state="coreLogin(row)!.state">
             <Icon :name="LOGIN_ICON[coreLogin(row)!.state]" />
             <span>{{ loginText(t, coreLogin(row)!) }}</span>
           </p>
@@ -410,6 +438,18 @@ async function cancelAdd(): Promise<void> {
             <Icon :name="SSO_ICON[ssoOf(row)!.state]" />
             <span>{{ delegationText(t, te, ssoOf(row)!) }}</span>
           </p>
+          <!-- Another entry leads to the same core: use that one, or take this one off the list. -->
+          <template v-if="twins(row).length">
+            <p class="core-row-link" data-tone="info" data-testid="core-row-twin" :data-twin="twins(row)[0].id"><Icon name="info" /><span>{{ t('cores.twin.same', { names: twins(row).map((r) => coreLabel(t, r)).join(', ') }) }}</span></p>
+            <div v-if="twinOffer(row).use || twinOffer(row).remove" class="core-row-cure">
+              <button v-if="twinOffer(row).use" type="button" class="btn btn-sm" :aria-disabled="activating !== null" data-testid="core-twin-use" @click="use(twinOffer(row).use!)">
+                <Icon name="play" />{{ namedText(t, 'cores.twin.use', twinOffer(row).use, 'name') }}
+              </button>
+              <button v-if="twinOffer(row).remove" type="button" class="btn btn-sm" aria-haspopup="dialog" :aria-describedby="`${rowId(row)}-name`" data-testid="core-twin-remove" @click="openRemove(row)">
+                <Icon name="x" />{{ t('cores.twin.remove') }}
+              </button>
+            </div>
+          </template>
           <details class="core-row-details" data-testid="core-row-details">
             <summary :aria-describedby="`${rowId(row)}-name`">{{ detailsLabel(row) }}</summary>
             <div class="core-row-details-body">
@@ -504,6 +544,6 @@ async function cancelAdd(): Promise<void> {
   </section>
   <CoreForwardingDialog v-if="forwarding" :key="forwarding.id" :core="forwarding" @cancel="cancelForwarding" @saved="forwardingSaved" />
   <CoreStopConfirm v-if="stopping" :key="stopping.id" :core="stopping" @cancel="cancelStop" @stopped="stoppedCore" />
-  <CoreRemoveConfirm v-if="removing" :key="removing.id" :core="removing" @cancel="cancelRemove" @removed="removedCore" />
+  <CoreRemoveConfirm v-if="removing" :key="removing.id" :core="removing" :twin="twins(removing)[0] ?? null" @cancel="cancelRemove" @removed="removedCore" />
   <CoreAddDialog v-if="adding" :preset="adding.preset" @close="cancelAdd" @done="addDone" />
 </template>

@@ -36,7 +36,7 @@
       "network": "Nie można połączyć się z serwerem. Próbuję ponownie.",
       "server_status": "Serwer zgłasza problem. Próbuję ponownie.",
       "storage": "Magazyn kluczy odrzucił nowy token. Próbuję ponownie.",
-      "server_url_insecure": "Rdzeń PartnerIT nie łączy się z serwerem, bo adres w jego konfiguracji zaczyna się od http://. Zmień go na https:// i uruchom rdzeń ponownie.",
+      "server_url_insecure": "Rdzeń PartnerIT nie łączy się z serwerem, bo adres serwera zaczyna się od http://. Zmień go na https:// w konfiguracji rdzenia albo po --server w poleceniu, które uruchamia rdzeń. Potem uruchom rdzeń ponownie.",
       "failed": "Odnowienie logowania nie powiodło się. Próbuję ponownie.",
       "paused": "Logowanie jest odnawiane. Nowych terminali nie można otworzyć, dopóki to nie nastąpi."
     },
@@ -47,7 +47,15 @@
     "waitingHint": "Strona logowania serwera jest otwarta w osobnym oknie. Jeśli go nie widać, przywołaj je przyciskiem poniżej.",
     "showView": "Pokaż okno logowania",
     "linkDown": "Zaloguj się, gdy połączenie wróci: logowanie przechodzi przez rdzeń.",
-    "throughCoreLocal": "Logujesz się przez rdzeń PartnerIT na tym komputerze."
+    "throughCoreLocal": "Logujesz się przez rdzeń PartnerIT na tym komputerze.",
+    "left": {
+      "text": "Wylogowano z tego rdzenia, ale nie z: {names}. Wylogowanie tam nie dotarło.",
+      "again": "Wyloguj także tam",
+      "busy": "Wylogowywanie…",
+      "done": "Wylogowano ze wszystkich rdzeni.",
+      "failed": "Nadal nie wylogowano z: {names}. Okno nie mogło się z nimi połączyć. Sprawdź, czy te komputery działają i czy jest sieć, a potem spróbuj ponownie.",
+      "row": "Nadal zalogowano: wylogowanie tu nie dotarło"
+    }
   },
   "terminal": {
     "new": "Nowy terminal",
@@ -81,7 +89,7 @@
     "server_url_invalid": "To nie jest poprawny adres serwera.",
     "server_url_scheme": "Adres serwera musi zaczynać się od https://.",
     "server_url_insecure": "Użyj https. Zwykłe http jest dozwolone tylko dla localhost.",
-    "core_server_url_insecure": "Ten rdzeń PartnerIT nie łączy się z serwerem, bo adres w jego konfiguracji zaczyna się od http://. To, co już działa, działa dalej. Nowe terminale, sesje i agenci wymagają ważnego logowania, a zalogować się można tylko przy adresie https://. Zmień „server” w konfiguracji rdzenia i uruchom rdzeń ponownie.",
+    "core_server_url_insecure": "Ten rdzeń PartnerIT nie łączy się z serwerem, bo adres serwera zaczyna się od http://. To, co już działa, działa dalej; nowe terminale, sesje i agenci wymagają zalogowania. Zmień adres na https:// w konfiguracji rdzenia („server”) albo po --server w poleceniu, które uruchamia rdzeń. Potem uruchom rdzeń ponownie.",
     "server_url_extra": "Adres serwera nie może zawierać nazwy użytkownika, hasła, zapytania ani fragmentu.",
     "server_url_from_environment": "Adres ustawia zmienna środowiskowa PARTNERIT_SERVER_URL i nie można go tu zmienić.",
     "server_url_locked": "Adres można zmienić tylko po wylogowaniu.",
@@ -222,12 +230,12 @@
     "person_session_open": "Masz już przez ten rdzeń otwartą sesję z tym hostem. Przejdź do jej karty albo najpierw ją zamknij.",
     "user_ssh_open_failed": "Sesja się nie otworzyła: {detail}",
     "user_ssh_open_failed_kind": {
-      "entry_changed": "Ta droga dostępu zmieniła się po tym, jak okno ją pokazało, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz i połącz się.",
-      "needs_confirmation": "Wartość tej drogi dostępu czeka na Twoje potwierdzenie, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz, potwierdź i połącz się.",
+      "entry_changed": "Nic nie zostało otwarte: ta droga dostępu zmieniła się, odkąd okno ją pokazało. Sprawdź jej wartości i połącz się ponownie.",
+      "needs_confirmation": "Nic nie zostało otwarte: ta droga dostępu ma wartości, które czekają na Twoje potwierdzenie. Sprawdź je i wybierz „Potwierdź i połącz”.",
       "no_address": "Wpisz adres: nie ma go ani w drodze dostępu, ani w zapisie hosta.",
       "no_account": "Wpisz nazwę konta.",
       "bad_target": "Tego adresu, portu albo nazwy konta nie da się użyć do połączenia SSH.",
-      "no_entry": "Ta droga dostępu nie jest już zapisana dla hosta."
+      "no_entry": "Nic nie zostało otwarte: ta droga dostępu nie jest już zapisana dla hosta. Wybierz inną albo dodaj ją ponownie."
     },
     "session_handed_over": "Sesja jest przekazana agentowi, więc Twoje klawisze do niej nie trafiają. Najpierw przejmij kontrolę albo odbierz sesję.",
     "session_handing_over": "Sesja jest właśnie przekazywana agentowi; Twoje klawisze do niej nie dotarły.",
@@ -236,10 +244,10 @@
     "services_not_running": "Usługi okna jeszcze nie działają. Poczekaj chwilę i odpowiedz ponownie.",
     "user_web_open_failed": "Sesja przeglądarki się nie otworzyła: {detail}",
     "user_web_open_failed_kind": {
-      "entry_changed": "Ta droga dostępu zmieniła się po tym, jak okno ją pokazało, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz i połącz się.",
-      "needs_confirmation": "Wartość tej drogi dostępu czeka na Twoje potwierdzenie, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz, potwierdź i połącz się.",
+      "entry_changed": "Nic nie zostało otwarte: ta droga dostępu zmieniła się, odkąd okno ją pokazało. Sprawdź jej wartości i połącz się ponownie.",
+      "needs_confirmation": "Nic nie zostało otwarte: ta droga dostępu ma wartości, które czekają na Twoje potwierdzenie. Sprawdź je i wybierz „Potwierdź i połącz”.",
       "no_url": "Droga dostępu nie ma adresu. Dodaj go do niej.",
-      "no_entry": "Ta droga dostępu nie jest już zapisana dla hosta.",
+      "no_entry": "Nic nie zostało otwarte: ta droga dostępu nie jest już zapisana dla hosta. Wybierz inną albo dodaj ją ponownie.",
       "bad_url": "Tego adresu nie da się otworzyć jako strony (tylko adresy http i https).",
       "blocked_secret": "Adres zawiera coś, co wygląda na hasło lub token, więc nie zostanie otwarty. Zapisz drogę dostępu bez tego.",
       "no_browser": "Rdzeń nie ma przeglądarki, w której mógłby otworzyć stronę. Zainstaluj Chromium albo Google Chrome na jego komputerze.",
@@ -249,27 +257,27 @@
     },
     "web_open_external_failed": "Adres dla Twojej przeglądarki został odrzucony: {detail}",
     "web_open_external_failed_kind": {
-      "entry_changed": "Ta droga dostępu zmieniła się po tym, jak okno ją pokazało, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz i połącz się.",
-      "needs_confirmation": "Wartość tej drogi dostępu czeka na Twoje potwierdzenie, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz, potwierdź i połącz się.",
+      "entry_changed": "Nic nie zostało otwarte: ta droga dostępu zmieniła się, odkąd okno ją pokazało. Sprawdź jej wartości i połącz się ponownie.",
+      "needs_confirmation": "Nic nie zostało otwarte: ta droga dostępu ma wartości, które czekają na Twoje potwierdzenie. Sprawdź je i wybierz „Potwierdź i połącz”.",
       "not_local_core": "Tylko rdzeń tego komputera może otworzyć stronę w Twojej przeglądarce."
     },
     "user_rdp_open_failed": "Sesja RDP się nie otworzyła: {detail}",
     "user_rdp_open_failed_kind": {
-      "entry_changed": "Ta droga dostępu zmieniła się po tym, jak okno ją pokazało, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz i połącz się.",
-      "needs_confirmation": "Wartość tej drogi dostępu czeka na Twoje potwierdzenie, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz, potwierdź i połącz się.",
+      "entry_changed": "Nic nie zostało otwarte: ta droga dostępu zmieniła się, odkąd okno ją pokazało. Sprawdź jej wartości i połącz się ponownie.",
+      "needs_confirmation": "Nic nie zostało otwarte: ta droga dostępu ma wartości, które czekają na Twoje potwierdzenie. Sprawdź je i wybierz „Potwierdź i połącz”.",
       "no_address": "Wpisz adres: nie ma go ani w drodze dostępu, ani w zapisie hosta.",
       "no_account": "Wpisz nazwę konta.",
-      "no_entry": "Ta droga dostępu nie jest już zapisana dla hosta.",
+      "no_entry": "Nic nie zostało otwarte: ta droga dostępu nie jest już zapisana dla hosta. Wybierz inną albo dodaj ją ponownie.",
       "usage": "Tego adresu, portu, konta lub domeny nie da się użyć do pulpitu zdalnego.",
       "connect_timed_out": "Host nie odpowiedział na czas. Sprawdź adres i port.",
       "no_operator_window": "Rdzeń nie mógł pokazać pytania w tym oknie. Poczekaj, aż okno znów się z nim połączy, i spróbuj ponownie."
     },
     "user_vnc_open_failed": "Sesja VNC się nie otworzyła: {detail}",
     "user_vnc_open_failed_kind": {
-      "entry_changed": "Ta droga dostępu zmieniła się po tym, jak okno ją pokazało, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz i połącz się.",
-      "needs_confirmation": "Wartość tej drogi dostępu czeka na Twoje potwierdzenie, więc nic nie zostało otwarte. Przejrzyj ją jeszcze raz, potwierdź i połącz się.",
+      "entry_changed": "Nic nie zostało otwarte: ta droga dostępu zmieniła się, odkąd okno ją pokazało. Sprawdź jej wartości i połącz się ponownie.",
+      "needs_confirmation": "Nic nie zostało otwarte: ta droga dostępu ma wartości, które czekają na Twoje potwierdzenie. Sprawdź je i wybierz „Potwierdź i połącz”.",
       "no_address": "Wpisz adres: nie ma go ani w drodze dostępu, ani w zapisie hosta.",
-      "no_entry": "Ta droga dostępu nie jest już zapisana dla hosta.",
+      "no_entry": "Nic nie zostało otwarte: ta droga dostępu nie jest już zapisana dla hosta. Wybierz inną albo dodaj ją ponownie.",
       "usage": "Tego adresu, portu lub ekranu nie da się użyć do VNC.",
       "bad_via": "Trasa SSH musi mieć postać konto{'@'}host albo konto{'@'}host:port.",
       "no_tunnel": "Nie udało się otworzyć tunelu SSH do pulpitu.",
@@ -458,7 +466,8 @@
       "how": "Czeka, dopóki piszesz lub się łączysz. Ctrl+F6 otwiera je od razu.",
       "open": "Otwórz pytanie",
       "tab": "Nadal piszesz w terminalu. Ctrl+F6 przenosi klawiaturę tutaj."
-    }
+    },
+    "suUsed": "W tej sesji działały już polecenia, a pozostawiony przez nie program mógłby odczytać to, co wpiszesz. Dla pewności anuluj i poleć agentowi połączyć się ponownie i zapytać od razu."
   },
   "approvals": {
     "entry": "Zatwierdzenia",
@@ -626,6 +635,32 @@
     "secret": {
       "shown": "W tym poleceniu jest sekret. Wyżej w jego miejscu stoi znacznik, a tu jest oryginał:",
       "marked": "W tym poleceniu jest sekret. Wyżej w jego miejscu stoi znacznik."
+    },
+    "risk": {
+      "rm": "usuwa pliki",
+      "find-delete": "usuwa znalezione pliki",
+      "git-reset": "odrzuca zmiany (git)",
+      "git-clean": "usuwa nieśledzone pliki (git)",
+      "git-push-force": "nadpisuje zdalną gałąź (git)",
+      "git-checkout": "odrzuca zmiany (git)",
+      "migrate": "zmienia schemat bazy danych",
+      "unread": "nie da się odczytać jako polecenia",
+      "ps-remove": "usuwa pliki lub inne elementy",
+      "ps-disk": "zmienia dysk lub wolumin",
+      "ps-computer": "zatrzymuje lub zmienia komputer",
+      "ps-service": "zatrzymuje, uruchamia ponownie lub wyłącza usługę Windows",
+      "ps-ad": "zmienia Active Directory",
+      "ps-reg": "zmienia rejestr Windows",
+      "ps-other": "polecenie, które niszczy dane",
+      "cloud-delete": "usuwa w klastrze lub na koncie chmury",
+      "cloud-stop": "zatrzymuje lub uruchamia ponownie maszyny albo usługi w chmurze",
+      "cloud-evict": "kończy pody na węźle",
+      "cloud-replace": "usuwa obiekty i tworzy je na nowo",
+      "cloud-rollback": "przywraca wcześniejszy stan",
+      "cloud-unprotect": "wyłącza zabezpieczenie, kopię zapasową lub dziennik",
+      "cloud-public": "otwiera dostęp dla wszystkich w internecie",
+      "cloud-run-inside": "uruchamia polecenie w kontenerze lub maszynie",
+      "line-not-known": "PartnerIT nie wie, co jest w wierszu po naciśniętych w nim klawiszach"
     }
   },
   "agent": {
@@ -745,14 +780,14 @@
       "codexSaid": "Komunikat Codex: {notes}",
       "codexHookCheck": "PartnerIT nie mógł sprawdzić, czy Codex uruchomi hooki ochronne ({why}), więc agenta nie uruchomiono.",
       "codexHookCheckFix": "Sprawdź, czy Codex CLI działa na komputerze rdzenia ({command}), i uruchom agenta ponownie.",
-      "codexMcpTaken": "Konfiguracja Codex projektu definiuje serwer MCP o nazwie {name}, czyli takiej samej jak serwer PartnerIT, więc agenta nie uruchomiono.",
+      "codexMcpTaken": "Agenta nie uruchomiono: w konfiguracji Codex projektu jest serwer MCP o nazwie {name}, a tej nazwy potrzebuje serwer PartnerIT.",
       "codexMcpTakenFix": "Zmień nazwę tego serwera albo usuń go w pliku {path}, a potem uruchom agenta ponownie.",
-      "copilotMcpTaken": "Projekt definiuje serwer MCP o nazwie {name}, takiej jak nazwa serwera PartnerIT. Copilot CLI nie potrafi wyłączyć tylko tego jednego, więc agenta nie uruchomiono.",
+      "copilotMcpTaken": "Agenta nie uruchomiono: projekt ma serwer MCP o nazwie {name}, prawie takiej jak nazwa serwera PartnerIT, a Copilot CLI nie potrafi wyłączyć tylko jego.",
       "copilotMcpTakenFix": "Zmień nazwę tego serwera albo usuń go w pliku {file}, {other} lub {third} projektu, a potem uruchom agenta ponownie.",
-      "opencodeProjectUnread": "Nie udało się odczytać konfiguracji OpenCode projektu ({why}), więc PartnerIT nie wie, co by włączyła, i nie uruchomił agenta.",
+      "opencodeProjectUnread": "Agenta nie uruchomiono: nie udało się odczytać konfiguracji OpenCode projektu ({why}), więc PartnerIT nie wie, co by włączyła.",
       "opencodeProjectUnreadFix": "Popraw albo usuń plik {path}, a potem uruchom agenta ponownie.",
-      "opencodeProjectTooLarge": "Konfiguracja OpenCode projektu jest za duża, żeby uruchomić z nią agenta z PartnerIT, więc agenta nie uruchomiono.",
-      "opencodeProjectTooLargeFix": "Przenieś agentów i polecenia do plików Markdown w {directory}, a potem uruchom agenta ponownie.",
+      "opencodeProjectTooLarge": "Agenta nie uruchomiono: konfiguracja OpenCode projektu jest za duża, żeby ją przekazać.",
+      "opencodeProjectTooLargeFix": "Przenieś z niej agentów i polecenia do plików Markdown w {directory}, a potem uruchom agenta ponownie.",
       "grokPolicy": "Reguła Twojej organizacji pozwala Grok Build uruchamiać tylko hooki organizacji. Hooki ochronne aplikacji by nie działały, więc agent nie byłby chroniony i nie został uruchomiony.",
       "grokPolicyFix": "To reguła {setting} w {file}. Zapytaj administratora, który ją ustawił, albo uruchom innego agenta.",
       "grokPolicyFixAnywhere": "To reguła {setting} w ustawieniach zarządzanych Grok Build. Zapytaj administratora, który ją ustawił, albo uruchom innego agenta.",
@@ -808,10 +843,10 @@
       "claudeSettingsUnread": "Nie udało się odczytać Twojego pliku ustawień Claude Code {path}, więc wtyczki i serwery MCP projektu są wyłączone, także te, które wybrałeś.",
       "claudeProjectSettingsUnread": "Nie udało się odczytać pliku ustawień projektu {path}, więc jego wtyczki nie są wyłączone; Claude Code może je wczytać.",
       "claudeProjectMcpUnread": "Nie udało się odczytać pliku MCP projektu {path}, więc jego serwery nie są wyłączone; Claude Code może je wczytać.",
-      "mcpOtherCase": "Projekt definiuje serwer MCP o nazwie {name}, takiej jak nazwa serwera PartnerIT, więc w tym uruchomieniu jest on wyłączony.",
+      "mcpOtherCase": "Serwer MCP projektu {name} jest w tym uruchomieniu wyłączony, bo nazywa się prawie tak jak serwer PartnerIT. Aby z niego korzystać, zmień jego nazwę w projekcie.",
       "claudeHooksOff": "Twoje ustawienia Claude Code wyłączają wszystkie hooki (disableAllHooks), także hooki ochronne aplikacji, więc agent nie jest chroniony.",
       "copilotConfigUnread": "Pliku config.json Copilota w {path} nie udało się odczytać jako JSON, więc katalog roboczy nie jest z góry zaufany; Copilot zapyta, czy mu zaufać.",
-      "copilotProjectCode": "Copilot CLI może uruchomić kod z plików, które wnosi projekt: {files}. Dlatego PartnerIT nie oznacza tego folderu jako zaufanego, a Copilot CLI zapyta Cię o to, chyba że zaufałeś mu już wcześniej. Obejrzyj te pliki, zanim odpowiesz „Yes”.",
+      "copilotProjectCode": "Projekt zawiera pliki, z których Copilot CLI może uruchomić kod. Przejrzyj je, zanim na pytanie o zaufanie do folderu odpowiesz „Yes”. Jeśli ten folder był już zaufany, pytania nie będzie. Pliki: {files}.",
       "copilotMcpClash": "Projekt definiuje serwer MCP o tej samej nazwie co Twój serwer {name}; w tym uruchomieniu oba są wyłączone.",
       "copilotWorkspaceMcpUnread": "Nie udało się odczytać pliku MCP katalogu roboczego Copilota {path}, więc jego serwery nie są wyłączone; Copilot może je wczytać.",
       "copilotHooksOff": "Plik ustawień projektu {path} wyłącza wszystkie hooki (disableAllHooks), a Copilot CLI nie ma ustawienia uruchomienia, które by to przeważyło: w folderze zaufanym przez Copilota hooki ochronne aplikacji nie działają i agent nie jest chroniony.",
@@ -819,11 +854,11 @@
       "codexConfigUnread": "Twojego pliku config.toml Codex w {path} nie udało się odczytać jako TOML, więc to uruchomienie działa bez Twoich ustawień Codex.",
       "codexMcpReplaced": "Twój serwer MCP Codex o nazwie {name} jest w tym uruchomieniu zastąpiony własnym serwerem aplikacji o tej nazwie.",
       "codexRulesFileName": "Twój plik reguł Codex {path} ma nazwę pliku reguł aplikacji, więc w tym uruchomieniu nie jest wczytywany.",
-      "codexProjectServers": "Konfiguracja Codex projektu definiuje serwery MCP ({servers}); w tym uruchomieniu są one wyłączone.",
+      "codexProjectServers": "Serwery MCP z konfiguracji Codex projektu są w tym uruchomieniu wyłączone: {servers}. Aby korzystać z któregoś, dodaj go do własnej konfiguracji Codex.",
       "codexServerBoth": "Serwer MCP {name} ma w jednej konfiguracji Codex adres URL, a w innej polecenie (w konfiguracji projektu lub Twojej). Codex CLI odrzuca to w projekcie, któremu ufa; zmień nazwę jednego z nich.",
-      "codexProjectUnread": "Nie udało się odczytać konfiguracji Codex projektu {path}, więc jej serwery MCP nie są wyłączone; Codex CLI może je wczytać.",
+      "codexProjectUnread": "Nie udało się odczytać konfiguracji Codex projektu {path}, więc Codex CLI może uruchomić zapisane w niej serwery MCP. Popraw plik i uruchom agenta ponownie.",
       "opencodeConfigUnread": "Nie udało się odczytać Twojego pliku konfiguracji OpenCode {path} ({why}), więc to uruchomienie działa bez niego.",
-      "opencodeSettingsOut": "To uruchomienie pomija ustawienia z pliku konfiguracji OpenCode projektu {path}, bo mogą uruchamiać programy albo zmieniać to, co widzą zabezpieczenia PartnerIT: {settings}.",
+      "opencodeSettingsOut": "Część ustawień z pliku {path} projektu nie działa w tym uruchomieniu. Mogłyby uruchomić programy albo zmienić to, co widzą zabezpieczenia PartnerIT. Ustawienia: {settings}.",
       "opencodeFileOut": "To uruchomienie pomija {path} z projektu, bo OpenCode mógłby uruchomić stamtąd kod.",
       "opencodeNotChecked": "To uruchomienie pomija {files} z projektu, bo PartnerIT nie mógł sprawdzić, co tam jest ({why}).",
       "opencodeAbove": "To uruchomienie nie używa plików OpenCode leżących nad projektem ({files}), bo do niego nie należą.",
@@ -846,10 +881,10 @@
       "antigravityTrust": "Antigravity CLI zapyta, czy ufasz temu folderowi, bo projekt zawiera pliki dla niego: {files}. Odpowiedź „Yes” włączy także to, co wnosi projekt.",
       "antigravityTrustNothing": "Antigravity CLI zapyta, czy ufasz temu folderowi, bo projekt zawiera pliki dla niego: {files}. Odpowiedź „Yes” nie włączy żadnego z nich.",
       "antigravityUnread": "PartnerIT nie mógł odczytać {files}, więc nie wie, jakie hooki, wtyczki, agentów lub serwery MCP wczytuje stamtąd Antigravity CLI.",
-      "antigravityUnhooked": "Agent wybrany w Antigravity CLI z jednego z tych plików działa bez hooków ochronnych aplikacji: {files}.",
-      "antigravityGroupClash": "Projekt definiuje grupę hooków o tej samej nazwie co Twoja grupa {name}; w tym uruchomieniu obie są wyłączone.",
-      "antigravityForeignHook": "O wywołaniach narzędzi decyduje też hook spoza PartnerIT: {files}. Gdy zatwierdzi polecenie, Antigravity CLI o nie nie zapyta, a jeśli hook ochronny zawiedzie, nic innego tego polecenia nie zatrzyma.",
-      "antigravityRules": "Reguły spoza Twojego pliku ustawień zezwalają w Antigravity CLI na polecenia powłoki (wymienia je {command}), więc jeśli hook ochronny zawiedzie, własne pytanie tego narzędzia nie zatrzyma polecenia.",
+      "antigravityUnhooked": "Hooki ochronne aplikacji nie sprawdzają agentów z tych plików: {files}. Wybierz takiego agenta w Antigravity CLI tylko wtedy, gdy ufasz projektowi.",
+      "antigravityGroupClash": "Projekt ma grupę hooków o nazwie {name}, takiej samej jak Twoja, więc w tym uruchomieniu obie są wyłączone. Aby z którejś korzystać, zmień jej nazwę.",
+      "antigravityForeignHook": "Polecenia mogą zatwierdzać także hooki spoza PartnerIT: {files}. O zatwierdzone przez nie polecenie Antigravity CLI nie zapyta, więc jeśli hook ochronny zawiedzie, nic go nie zatrzyma. Sprawdź te pliki.",
+      "antigravityRules": "Reguły spoza Twojego pliku ustawień pozwalają Antigravity CLI uruchamiać polecenia powłoki bez pytania, więc jeśli hook ochronny zawiedzie, nic polecenia nie zatrzyma. Reguły pokaże {command}.",
       "noDisplay": "Nie można pokazywać programów z interfejsem graficznym: {detail}"
     },
     "tabTitle": "{name} · {cli}",
@@ -1290,8 +1325,8 @@
     "secret": {
       "badge": "Sekret",
       "summary": "Reguła {rule}, znaleziono w: {route}. Dotarł do: model {model}, host {host}, dysk {disk}. Tekst nie jest zapisywany.",
-      "unchecked": "Niesprawdzone",
-      "uncheckedSummary": "Niesprawdzone: wynik był za duży albo nieczytelny ({rule}), droga: {route}. Dotarł do: model {model}, host {host}, dysk {disk}."
+      "unchecked": "Nie sprawdzono",
+      "uncheckedSummary": "Nie sprawdzono, czy są sekrety: wynik był zbyt duży albo nieczytelny ({rule}), miejsce: {route}. Dotarł do: model {model}, host {host}, dysk {disk}."
     },
     "summary": {
       "exitCode": "kod wyjścia {code}",
@@ -1356,7 +1391,9 @@
       "no_shell": "konto nie ma powłoki logowania",
       "user_took_over": "hasło wpisane, konta nie sprawdzono: przejęto sesję",
       "su_not_trusted": "nie potwierdzono, że su jest programem systemowym; nie zapytano o hasło",
-      "ok": "udane"
+      "ok": "udane",
+      "no_operator_window": "nie było okna, które mogłoby zapytać o hasło",
+      "no_operator": "nie było okna, które mogłoby zapytać o hasło"
     },
     "tableLabel": "Zapisy audytu",
     "period": {
@@ -1426,7 +1463,8 @@
       "usage": "Błędne argumenty",
       "too_large": "Za duże",
       "screenshot_too_large": "Za duże",
-      "internal": "Błąd wewnętrzny"
+      "internal": "Błąd wewnętrzny",
+      "su_not_checked": "Nie sprawdzono konta po su"
     },
     "json": "Jako JSON",
     "serverNote": "Zapisy sprzed 2026-12-16 nie podają serwera, dlatego nie ma ich na tej liście."
@@ -1620,7 +1658,7 @@
     },
     "missing": {
       "no_range": "Nie ma fragmentu: reguła nie wskazuje, która część polecenia jest sekretem.",
-      "not_checked": "Nie ma fragmentu: wynik był zbyt duży albo nieczytelny, więc go nie sprawdzono.",
+      "not_checked": "Nie ma fragmentu, bo wyniku nie sprawdzono. Zobacz, co narzędzie odczytało lub uruchomiło; jeśli był tam sekret, zmień go.",
       "nothing_read": "Nie ma fragmentu: PartnerIT nie pozwolił odczytać pliku, więc nic nie odczytano.",
       "unreliable": "Nie ma fragmentu: PartnerIT nie mógł się upewnić, że nie zawiera sekretu.",
       "too_many": "Nie ma fragmentu: tekst zawierał zbyt wiele sekretów.",
@@ -1674,7 +1712,12 @@
     "next": "Zmień teraz ten sekret: utwórz nowy tam, gdzie go wydano, podmień go wszędzie, gdzie był używany, i unieważnij stary.",
     "undo": "Cofnij",
     "entryTip": "Incydenty. Otwarte: {n}",
-    "entryTipUrgent": "Incydenty. Otwarte: {n}, wymagają uwagi: {urgent}"
+    "entryTipUrgent": "Incydenty. Otwarte: {n}, wymagają uwagi: {urgent}",
+    "more": {
+      "one": "Ten wpis zastępuje 1 dalszy sekret z tego samego wyniku",
+      "few": "Ten wpis zastępuje {n} dalsze sekrety z tego samego wyniku",
+      "many": "Ten wpis zastępuje {n} dalszych sekretów z tego samego wyniku"
+    }
   },
   "common": {
     "loading": "Wczytywanie…",
@@ -2259,7 +2302,11 @@
       "doneKnowledge": "Usunięto jego bazę wiedzy.",
       "doneIssues": "Usunięto jego bazę zadań.",
       "hostLeadServer": "PartnerIT usunie jego wpis na tym komputerze i na serwerze:",
-      "hostLeadLocal": "PartnerIT usunie jego wpis na tym komputerze:"
+      "hostLeadLocal": "PartnerIT usunie jego wpis na tym komputerze:",
+      "leadOthers": "Usunięcie systemu kasuje wszystko, co PartnerIT przechowuje o nim na tym komputerze, oraz to, co trafiło na serwer od Ciebie:",
+      "othersStay": "Ten system utworzył ktoś inny, więc dla pozostałych osób zostanie na serwerze.",
+      "othersMay": "Również na serwerze, więc żaden inny komputer nie przywróci tego systemu. Jeśli jednak utworzył go ktoś inny, dla pozostałych osób tam zostanie.",
+      "doneOthers": "Dla pozostałych osób zostaje na serwerze."
     },
     "find": {
       "label": "Szukaj",
@@ -2591,7 +2638,8 @@
         "changed": "Witryna {origin} przedstawiła inny certyfikat niż ten, który był dotąd zaufany. Tak bywa po odnowieniu certyfikatu, ale tak samo wygląda inna maszyna, która odpowiada zamiast niej.",
         "changedHelp": "Odmów, chyba że administrator systemu potwierdził nowy odcisk. Zaufanie zastąpi certyfikat zaufany dotąd.",
         "differs": "Przeglądarka dostała dla {origin} inny certyfikat niż ten, który PartnerIT sprawdził dla tej witryny. Strona została wyczyszczona, a witryna pozostanie w tej sesji zablokowana, dopóki nie zaufasz temu certyfikatowi.",
-        "differsHelp": "Zaufaj mu tylko wtedy, gdy wiesz, dlaczego serwer pokazuje przeglądarce inny certyfikat, na przykład gdy stoi za modułem równoważenia obciążenia z kilkoma certyfikatami. W przeciwnym razie zamiast serwera może odpowiadać inna maszyna."
+        "differsHelp": "Zaufaj mu tylko wtedy, gdy wiesz, dlaczego serwer pokazuje przeglądarce inny certyfikat, na przykład gdy stoi za modułem równoważenia obciążenia z kilkoma certyfikatami. W przeciwnym razie zamiast serwera może odpowiadać inna maszyna.",
+        "unread": "PartnerIT nie mógł odczytać wcześniej zaakceptowanych certyfikatów, więc nie wie, czy ten się nie zmienił. Zanim mu zaufasz, porównaj odcisk."
       },
       "secret": {
         "text": "Agent chce wypełnić pole hasła „{field}” na {origin}. Agenci nigdy nie wpisują haseł: robisz to Ty.",
@@ -2725,7 +2773,8 @@
         "not_public": "host ma adres prywatny lub lokalny, a z takiego może korzystać tylko dozwolona witryna",
         "not_resolved": "nazwy hosta nie udało się rozwiązać na komputerze rdzenia",
         "refused_by_user": "wcześniej w tej sesji padła odmowa dla tego hosta",
-        "other": "host nie należy do witryn dozwolonych w tej sesji"
+        "other": "host nie należy do witryn dozwolonych w tej sesji",
+        "address_changed": "nazwa dozwolonego hosta prowadzi teraz do adresu prywatnego albo do komputera rdzenia"
       }
     },
     "way": {
@@ -3265,6 +3314,11 @@
         "wss": "Aby znów się z nim połączyć, trzeba będzie nowego kodu parowania z tamtego komputera.",
         "ssh": "Aby znów się z nim połączyć, wystarczy dodać go ponownie: sparuje się przez logowanie SSH, bez kodu.",
         "rdp": "Aby znów się z nim połączyć, wystarczy dodać go ponownie: sparuje się przez logowanie do Windows, bez kodu."
+      },
+      "twin": {
+        "wss": "„{name}” prowadzi do tego samego rdzenia i używa tego samego klucza, więc jego połączenie też się zakończy. Aby je przywrócić, będzie potrzebny nowy kod parowania.",
+        "ssh": "„{name}” prowadzi do tego samego rdzenia i używa tego samego klucza, więc jego połączenie też się zakończy. Połącz go potem ponownie: sparuje się przez Twoje logowanie, bez kodu.",
+        "rdp": "„{name}” prowadzi do tego samego rdzenia i używa tego samego klucza, więc jego połączenie też się zakończy. Połącz go potem ponownie: sparuje się przez Twoje logowanie, bez kodu."
       }
     },
     "question": {
@@ -3853,6 +3907,13 @@
       "text": "Rdzeń „{core}” jest na to za stary. Zaktualizuj go, aby z tego korzystać.",
       "textLocal": "Rdzeń PartnerIT na tym komputerze jest na to za stary. Zaktualizuj go, aby z tego korzystać.",
       "withWindow": "Rdzeń PartnerIT na tym komputerze jest na to za stary. Zaktualizuje się razem z tym oknem."
+    },
+    "twin": {
+      "same": "Prowadzi do tego samego rdzenia co: {names}. Wystarczy jeden wpis.",
+      "use": "Użyj „{name}”",
+      "useLocal": "Użyj rdzenia na tym komputerze",
+      "remove": "Usuń ten wpis…",
+      "list": "Pokaż listę rdzeni"
     }
   },
   "coreLink": {
@@ -4387,7 +4448,8 @@
       "failed": "Logowanie do {host} się nie powiodło. Komunikat ssh jest w terminalu poniżej.",
       "notOpened": "Sesja z {host} się nie otworzyła.",
       "back": "Popraw i spróbuj ponownie"
-    }
+    },
+    "hostUnverified": "PartnerIT nie mógł zweryfikować klucza hosta: ssh mógł go przyjąć bez pytania. Zanim wpiszesz coś poufnego, upewnij się, że to właściwy komputer."
   },
   "start": {
     "title": "Otwórz kartę",

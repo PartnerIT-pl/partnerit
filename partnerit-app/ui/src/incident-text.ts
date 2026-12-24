@@ -3,6 +3,7 @@
 // so nothing here can show one (the original lines are in IncidentEvidence.vue alone).
 import type { Incident } from './api'
 import { audit } from './audit'
+import { countForm } from './count-form'
 import { agentName, cliWords } from './who-text'
 
 type T = (key: string, named?: Record<string, unknown>) => string
@@ -36,6 +37,13 @@ export function whatWords(t: T, te: Te, i: Incident): string {
   const place = t(`incidents.in.${placeKey(i)}`)
   const host = hostWords(t, i)
   return host ? t('incidents.what.onHost', { what, place, host }) : t('incidents.what.found', { what, place })
+}
+
+/** The summary incident of a result with very many secrets: how many more it stands for. Null for every other incident. */
+export function moreWords(t: T, i: Incident): string | null {
+  const n = i.more_secrets
+  if (typeof n !== 'number' || n < 1) return null
+  return t(`incidents.more.${countForm(n)}`, { n })
 }
 
 /** The agent of an incident; `null` when no conversation is recorded. */

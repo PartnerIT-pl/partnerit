@@ -34,6 +34,7 @@ import { api, asApiError, type PromptChoice, type Question } from '../api'
 import { sessionOf } from '../services'
 import { errorText } from '../text'
 import { declined } from '../connect-attempt'
+import { suText } from '../core-sentences'
 import { coreTag, itemKey } from '../cores'
 import { SETTLE_MS } from '../question-rules'
 import { justShown, waitingQuestions } from '../question-turn'
@@ -116,6 +117,8 @@ const fieldLabel = computed(() => {
 })
 /** Whose words are quoted: the server's for its own questions, su's for su, ssh's for the rest. */
 const asks = computed(() => t(`prompt.asks.${q.value.kind === 'keyboard_interactive' ? 'server' : q.value.kind === 'su_password' ? 'su' : 'ssh'}`))
+/** What is quoted: su's question without the core's own sentence about commands that already ran, which is a warning here. */
+const quoted = computed(() => (q.value.kind === 'su_password' ? suText(q.value.text) : { text: q.value.text, used: false }))
 const autocomplete = computed(() => (q.value.kind === 'keyboard_interactive' ? 'one-time-code' : 'off'))
 
 function clearField(): void {
@@ -205,9 +208,9 @@ defineExpose({ cancel: () => send('cancel'), first })
         <dt>{{ t('prompt.label.purpose') }}</dt>
         <dd data-testid="prompt-purpose"><PlainText :text="question.purpose" /></dd>
       </dl>
-      <div v-if="question.text" class="quoted">
+      <div v-if="quoted.text" class="quoted">
         <p class="quoted-label">{{ asks }}</p>
-        <p :id="`${idBase}-text`" class="prompt-text" data-testid="prompt-text"><PlainText :text="question.text" lines /></p>
+        <p :id="`${idBase}-text`" class="prompt-text" data-testid="prompt-text"><PlainText :text="quoted.text" lines /></p>
       </div>
       <p v-if="question.fingerprint" class="prompt-fingerprint" data-testid="prompt-fingerprint">
         <span class="quoted-label">{{ t('prompt.fingerprint') }}</span>
@@ -226,7 +229,9 @@ defineExpose({ cancel: () => send('cancel'), first })
         {{ question.host_key ? t('prompt.accept') : t('prompt.allow') }}
       </ApproveButton>
     </div>
-    <form v-else class="prompt-form" @submit.prevent="send('text')">
+    <!-- Right above the field and outside the part that scrolls: it is read before anything is typed. -->
+    <p v-if="quoted.used" :id="`${idBase}-used`" class="message" data-tone="warning" data-testid="prompt-su-used"><Icon name="alert" /><span>{{ t('prompt.suUsed') }}</span></p>
+    <form v-if="!question.yes_no" class="prompt-form" @submit.prevent="send('text')">
       <FormField :id="`${idBase}-field`" v-slot="{ describedby }" :label="fieldLabel" label-testid="prompt-label" :note="answer ? t('cores.install.sudo.neverStored') : t('prompt.neverStored')">
         <input
           :id="`${idBase}-field`"
@@ -240,7 +245,7 @@ defineExpose({ cancel: () => send('cancel'), first })
           autocorrect="off"
           spellcheck="false"
           autofocus
-          :aria-describedby="describedby"
+          :aria-describedby="quoted.used ? `${idBase}-used ${describedby}` : describedby"
           :disabled="busy"
         />
       </FormField>

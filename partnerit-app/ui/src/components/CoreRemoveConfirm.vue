@@ -17,7 +17,8 @@ import LoadingState from './ui/LoadingState.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
-const props = defineProps<{ core: CoreRow }>()
+/** `twin`: another entry that leads to the same core. The core keeps one key of this window, so that entry loses its link too. */
+const props = defineProps<{ core: CoreRow; twin?: CoreRow | null }>()
 const emit = defineEmits<{ cancel: []; removed: [revoked: boolean] }>()
 const { t, te } = useI18n()
 
@@ -73,6 +74,7 @@ async function remove(): Promise<void> {
         <div v-if="phase === 'ask'" id="core-remove-text" class="stack">
           <p v-if="address" class="core-remove-address"><span class="muted">{{ t('cores.remove.address') }}</span> <span class="core-literal">{{ address }}</span></p>
           <p data-testid="core-remove-again">{{ t('cores.remove.revokes') }} {{ t(`cores.remove.again.${core.transport}`) }}</p>
+          <p v-if="twin && twin.transport !== 'local'" class="message" data-tone="warning" data-testid="core-remove-twin" :data-core="twin.id"><Icon name="alert" /><span>{{ t(`cores.remove.twin.${twin.transport}`, { name: coreLabel(t, twin) }) }}</span></p>
           <p>{{ t('cores.remove.workStays') }}</p>
           <p v-if="core.active" class="muted" data-testid="core-remove-active">{{ t('cores.remove.active') }}</p>
         </div>

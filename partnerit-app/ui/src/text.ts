@@ -1,5 +1,6 @@
 // Translated texts for things that come from Rust as codes plus data.
 import { doubtKey } from './cluster-doubts'
+import { RISK_NAMES } from './risk-names'
 import type { AgentEnded, ApiError, ApprovalEndedData, HoldOrigin, HoldSection } from './api'
 import { connectError } from './connect-errors'
 import type { CloseInfo } from './terminal-session'
@@ -144,6 +145,15 @@ const list = (v: unknown) => (Array.isArray(v) ? v.map(String).join(' ') : '')
  * The measured outcome of one section, translated where the page knows the kind; else the gate's English summary. `web`:
  * the hold comes from a web session, whose actions are on a page, not on a remote desktop.
  */
+/** The labels of an action that is not measured. For typed text and keys they are the risks the guards found, which have
+ *  names here (`approvals.risk.*`, compared with the core's in scripts/check-window-words.mjs); of a click, the element's own words. */
+const RISKS = new Set(['type_into_terminal', 'type_into_desktop', 'send_keys', 'other'])
+function riskNames(t: T, o: Record<string, unknown>): string {
+  const labels = Array.isArray(o.labels) ? o.labels.map(String) : []
+  if (!RISKS.has(str(o.action)) || !labels.length) return list(o.labels)
+  return `(${labels.map((k) => (RISK_NAMES.has(k) ? t(`approvals.risk.${k}`) : k)).join(', ')})`
+}
+
 export function outcomeText(t: T, s: HoldSection, web = false): string {
   const o = s.outcome
   switch (o.kind) {
@@ -168,7 +178,7 @@ export function outcomeText(t: T, s: HoldSection, web = false): string {
     case 'too_many_fragments':
       return t('approvals.outcome.too_many_fragments', { title: str(o.title) })
     case 'unmeasured':
-      return t('approvals.outcome.unmeasured', { what: t(`approvals.${web ? 'actionWeb' : 'action'}.${str(o.action)}`), labels: list(o.labels) })
+      return t('approvals.outcome.unmeasured', { what: t(`approvals.${web ? 'actionWeb' : 'action'}.${str(o.action)}`), labels: riskNames(t, o) })
     case 'cloud':
       return t(`approvals.outcome.cloud.${str(o.effect)}`, { label: str(o.label) })
     default:

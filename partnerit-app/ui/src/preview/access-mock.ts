@@ -41,6 +41,7 @@
 //   probevia=1             with connect=bare and cores=many: the other core chosen for the probe, and the probe run
 //   person=1               the person's own sessions: an SSH session (yours), a remote desktop handed to Claude Code and
 //                          a web panel an agent asks for; persontab=ssh|rdp|web shows that one's tab
+//   hostkey=unverified     with person=1: ssh accepted the host's key without a question
 //   hostdiffers=1          with person=1: the key, or the certificate, of the SSH and the RDP session matched none recorded
 //                          for the host
 //   handover=1             Claude Code asks for the SSH session user-web01 (the notification); handover=answer the
@@ -216,7 +217,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
   // ---- the person's sessions
   const asked: (HandoverQuestion | ConnectQuestion)[] = []
   const claude = { kind: 'agent' as const, id: 'conv-dem', cli: 'claude' as const, terminal: 'term-agent-1' }
-  const person = (custody: PersonView['custody'], delegate: PersonView['delegate'], request: PersonView['request'], hostId: string | null, differs = false): PersonView => ({
+  const person = (custody: PersonView['custody'], delegate: PersonView['delegate'], request: PersonView['request'], hostId: string | null, differs = false, unverified = false): PersonView => ({
     custody,
     by: 'operator',
     delegate,
@@ -224,6 +225,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     requests: request ? 1 : 0,
     host_id: hostId,
     host_differs: differs,
+    ...(unverified ? { host_key: 'unverified' as const } : {}),
     logged_in: true,
     prompt_seen: true,
   })
@@ -231,7 +233,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
     {
       kind: 'ssh', name: 'user-web01', target: 'deploy@web01.example.test:2222', host: 'web01.example.test', systems: ['Demo shop'], system_assigned: true,
       account: 'deploy', phase: 'ready', state: 'READY', holder: null, lease_left_secs: null, paused: null, jobs: [], last_command: null,
-      person: person(q.get('handover') ? 'requested' : 'yours', null, q.get('handover') ? claude : null, K.WEB01, q.get('hostdiffers') === '1'),
+      person: person(q.get('handover') ? 'requested' : 'yours', null, q.get('handover') ? claude : null, K.WEB01, q.get('hostdiffers') === '1', q.get('hostkey') === 'unverified'),
     },
     {
       kind: 'rdp', name: 'user-win-app01', target: 'win-app01.example.test:3389', host: 'WIN-APP01', systems: ['Demo shop'], system_assigned: true,

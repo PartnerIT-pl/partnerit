@@ -19,10 +19,12 @@
 // the countdown is not a live region. What ssh says meanwhile (a security key waiting for a touch) is a line of it.
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, asApiError, coresApi } from '../api'
+import { api, asApiError, coresApi, type CoreRow } from '../api'
 import { ui } from '../panels'
 import { activeCore, coreErrorText, coreLabel, cores, delegationShown, delegationText, namedText } from '../cores'
+import { twinsOf } from '../core-twins'
 import { useNextTry } from '../link'
+import { logoutAgain, stillLoggedIn, tryLogoutAgain } from '../logout-again'
 import { announce } from '../notify'
 import SshLinkNotice from './SshLinkNotice.vue'
 import { app } from '../state'
@@ -83,6 +85,35 @@ const sso = computed(() => {
   const d = delegationShown()
   return d && d.state !== 'signed_in' ? d : null
 })
+
+// The sign-on stopped because another entry of the list leads to the same core: that entry can be used at once, and this one is
+// removed in the list of cores, where the question about it stands.
+const twin = computed(() => (sso.value?.state === 'failed' && sso.value.code === 'sso_device_of_another_core' && core.value ? (twinsOf(cores.view?.cores ?? [], core.value)[0] ?? null) : null))
+const using = ref(false)
+async function useTwin(row: CoreRow): Promise<void> {
+  if (using.value) return
+  problem.value = null
+  using.value = true
+  try {
+    await coresApi.activate(row.id)
+  } catch (e) {
+    problem.value = coreErrorText(t, te, asApiError(e))
+  } finally {
+    using.value = false
+  }
+}
+function openCores(): void {
+  ui.settingsSection = 'cores'
+  ui.settingsOpen = true
+}
+
+// The last logout did not reach these cores: they are named, and the logout can be tried again from here.
+const leftNames = computed(() => stillLoggedIn.value.map((r) => coreLabel(t, r)).join(', '))
+async function logOutThere(): Promise<void> {
+  problem.value = null
+  if (await tryLogoutAgain()) announce(t('login.left.done'))
+  else if (logoutAgain.error) problem.value = errorText(t, te, asApiError(logoutAgain.error))
+}
 
 // A notice this page does not know yet is left out rather than shown as its key.
 const noticeText = computed(() => {
@@ -192,10 +223,30 @@ function showView() {
         <LoadingState :label="delegationText(t, te, sso)" />
         <span>{{ delegationText(t, te, sso) }}</span>
       </div>
-      <p v-else-if="sso" class="message" data-tone="warning" data-testid="login-sso" :data-state="sso.state" :data-code="sso.code ?? undefined">
-        <Icon name="alert" /><span>{{ delegationText(t, te, sso) }}</span>
-      </p>
-      <p v-if="noticeText" class="message" data-tone="info" data-testid="login-notice" :data-code="state.notice">
+      <div v-else-if="sso" class="message" data-tone="warning" data-testid="login-sso" :data-state="sso.state" :data-code="sso.code ?? undefined">
+        <Icon name="alert" />
+        <div class="stack">
+          <p>{{ delegationText(t, te, sso) }}</p>
+          <div v-if="twin" class="actions">
+            <button type="button" class="btn" :aria-disabled="using" data-testid="login-use-twin" :data-core="twin.id" @click="useTwin(twin)"><Icon name="play" />{{ namedText(t, 'cores.twin.use', twin, 'name') }}</button>
+            <button type="button" class="btn" aria-haspopup="dialog" data-testid="login-show-cores" @click="openCores()">{{ t('cores.twin.list') }}</button>
+          </div>
+        </div>
+      </div>
+      <div v-if="stillLoggedIn.length" class="message" data-tone="warning" data-testid="login-notice" :data-code="state.notice" :data-left="stillLoggedIn.length">
+        <Icon name="alert" />
+        <div class="stack">
+          <p role="status">{{ t(logoutAgain.failed ? 'login.left.failed' : 'login.left.text', { names: leftNames }) }}</p>
+          <div class="actions">
+            <button type="button" class="btn" :aria-disabled="logoutAgain.busy" data-testid="login-logout-again" @click="logOutThere()">
+              <progress v-if="logoutAgain.busy" class="spinner" aria-hidden="true"></progress>
+              <Icon v-else name="logOut" />
+              {{ t(logoutAgain.busy ? 'login.left.busy' : 'login.left.again') }}
+            </button>
+          </div>
+        </div>
+      </div>
+      <p v-else-if="noticeText" class="message" data-tone="info" data-testid="login-notice" :data-code="state.notice">
         <Icon name="info" />{{ noticeText }}
       </p>
       <form class="login-form" novalidate @submit.prevent="submit">

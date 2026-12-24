@@ -40,7 +40,7 @@ const wayErrors = ref<Partial<Record<WayField, string>>>({})
 type Field = 'address' | 'port' | 'account' | 'via' | 'url'
 const errors = ref<Partial<Record<Field, string>>>({})
 
-const { problem, problemCommand, request, attempt, stuck, run, stop, dismiss, dismissed } = useConnectRun({ close, back, returned })
+const { problem, problemCommand, request, attempt, stuck, spoken, run, stop, dismiss, dismissed } = useConnectRun({ close, back, returned })
 
 // The web panel's URL starts from the address typed; the person adds the path.
 watch(
@@ -207,6 +207,8 @@ function close(): void {
           <button type="submit" class="btn btn-primary" data-testid="connect-ok"><Icon name="plug" />{{ t('connect.dialog.connect') }}</button>
         </div>
       </template>
+      <!-- Outside the form and the progress, which take turns: a region has to be there before its text. -->
+      <span class="visually-hidden" role="status" data-testid="connect-spoken">{{ spoken }}</span>
     </form>
   </ModalDialog>
 </template>

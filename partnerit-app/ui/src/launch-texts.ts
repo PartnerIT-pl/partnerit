@@ -9,6 +9,9 @@ import { codeParts, type CodePart } from './code-parts.ts'
 
 type T = (key: string, named?: Record<string, unknown>) => string
 
+/** Several literals one after another, each as code. */
+const listed = (texts: string[]): CodePart[] => texts.flatMap((f, i) => (i ? [{ text: ', ' }, { text: f, code: true }] : [{ text: f, code: true }]))
+
 /** The captured parts shown as code; every other capture is put in as words. */
 const LITERALS = new Set(['path', 'name', 'action', 'resource', 'view', 'command', 'mark', 'settings'])
 
@@ -194,9 +197,11 @@ export function warningParts(t: T, text: string): CodePart[] {
   const { literals, named } = split(m.groups)
   // The reasons are sentences' parts of their own, with paths in them: they take the place of one literal.
   if (m.key === 'grokTrust') return codeParts(t, 'agent.warning.grokTrust', { brings: '' }).flatMap((p) => (p.code ? brings(t, named.brings) : [p]))
+  // A list can be long: each setting is code of its own, so a line breaks between them.
+  if (literals.settings) return codeParts(t, `agent.warning.${m.key}`, literals, named).flatMap((p) => (p.code && p.text === literals.settings ? listed(literals.settings.split(', ')) : [p]))
   const parts = codeParts(t, `agent.warning.${m.key}`, named.files === undefined ? literals : { ...literals, files: named.files }, named)
   if (named.files === undefined) return parts
-  return parts.flatMap((p) => (p.code && p.text === named.files ? named.files.split(FILES_BETWEEN).flatMap((f, i) => (i ? [{ text: ', ' }, { text: f, code: true }] : [{ text: f, code: true }])) : [p]))
+  return parts.flatMap((p) => (p.code && p.text === named.files ? listed(named.files.split(FILES_BETWEEN)) : [p]))
 }
 
 /** The grok the checks of the application were made with, where the refusal does not name it (`MIN_VERSION`, grok.rs). */

@@ -16,7 +16,8 @@ import type { SystemDeleted, SystemRow } from '../kb-api'
 import { reloadKb } from '../kb'
 import { kbErrorText } from '../kb-text'
 import { deleteSystem } from '../registry'
-import { isStandalone } from '../state'
+import { app, isStandalone } from '../state'
+import { deleteReach } from '../system-delete'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -24,7 +25,7 @@ import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
 const props = defineProps<{ system: SystemRow }>()
-const emit = defineEmits<{ cancel: []; deleted: [result: SystemDeleted] }>()
+const emit = defineEmits<{ cancel: []; deleted: [result: SystemDeleted, others: boolean] }>()
 const { t, te } = useI18n()
 
 const typed = ref('')
@@ -41,6 +42,9 @@ const matches = computed(() => typed.value.trim() === name.value)
 const hostCount = computed(() => props.system.hosts.length)
 const loneCount = computed(() => props.system.hosts.filter((h) => h.system_ids.length <= 1).length)
 const server = computed(() => !isStandalone())
+/** Whether the system goes for everyone or stays on the server for the others (system-delete.ts). */
+const reach = computed(() => (server.value ? deleteReach(props.system, app.state?.account) : 'all'))
+const SERVER_TEXT = { all: 'server', mine: 'othersStay', unknown: 'othersMay' } as const
 
 function cancel(): void {
   if (!busy.value) emit('cancel')
@@ -66,7 +70,7 @@ async function remove(): Promise<void> {
   busy.value = true
   try {
     const result = await deleteSystem(props.system.id, typed.value.trim())
-    emit('deleted', result)
+    emit('deleted', result, reach.value === 'mine')
   } catch (e) {
     const err = asApiError(e)
     busy.value = false
@@ -94,7 +98,7 @@ async function remove(): Promise<void> {
         <p id="system-delete-final" class="message" data-tone="warning" data-testid="system-delete-final"><Icon name="alert" /><span>{{ t('kb.delete.final') }}</span></p>
         <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="system-delete-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
         <div id="system-delete-text" class="stack">
-          <p>{{ server ? t('kb.delete.leadServer') : t('kb.delete.leadLocal') }}</p>
+          <p>{{ server ? t(reach === 'mine' ? 'kb.delete.leadOthers' : 'kb.delete.leadServer') : t('kb.delete.leadLocal') }}</p>
           <ul class="system-delete-list" data-testid="system-delete-list">
             <li data-testid="system-delete-hosts" :data-hosts="hostCount" :data-lone="loneCount">
               <Icon name="server" />
@@ -105,7 +109,7 @@ async function remove(): Promise<void> {
             </li>
             <li><Icon name="book" /><span>{{ t('kb.delete.knowledge') }}</span></li>
             <li><Icon name="list" /><span>{{ t('kb.delete.issues') }}</span></li>
-            <li v-if="server" data-testid="system-delete-server"><Icon name="cloud" /><span>{{ t('kb.delete.server') }}</span></li>
+            <li v-if="server" data-testid="system-delete-server" :data-reach="reach"><Icon name="cloud" /><span>{{ t(`kb.delete.${SERVER_TEXT[reach]}`) }}</span></li>
           </ul>
         </div>
       </ScrollArea>

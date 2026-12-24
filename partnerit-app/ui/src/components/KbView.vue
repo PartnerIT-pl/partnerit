@@ -286,13 +286,14 @@ async function toList(): Promise<void> {
   requestAnimationFrame(() => list.value?.focusList() || heading.value?.focus())
 }
 
-async function systemDeleted(r: SystemDeleted): Promise<void> {
+async function systemDeleted(r: SystemDeleted, others: boolean): Promise<void> {
   const name = kbDialogs.open?.kind === 'system-delete' ? kbDialogs.open.system.name : shortId(r.system)
   closeKbDialog()
   const parts: string[] = []
   if (r.unassignedHosts.length) parts.push(t('kb.delete.doneHosts', { n: r.unassignedHosts.length }))
   const what = r.removed.knowledge && r.removed.issues ? 'doneBoth' : r.removed.knowledge ? 'doneKnowledge' : r.removed.issues ? 'doneIssues' : null
   if (what) parts.push(t(`kb.delete.${what}`))
+  if (others) parts.push(t('kb.delete.doneOthers'))
   notify({ key: `system-deleted-${r.system}`, tone: 'info', icon: 'check', title: t('kb.delete.done', { name }), text: parts.join(' ') || undefined, timeout: 12000, testid: 'toast-system-deleted' })
   await toList()
 }

@@ -11,7 +11,8 @@ import { api, asApiError } from './api'
 import { isStaleEntry } from './access-confirm'
 import { attemptEnded, cancelAttempt, connectPressed, endAttempt, followAttempt, startAttempt, type ConnectAttempt } from './connect-attempt'
 import { connectError } from './connect-errors'
-import { announce, notify } from './notify'
+import { dialogVoice, formBack } from './dialog-voice'
+import { notify } from './notify'
 import { showView } from './panels'
 import { whenUncovered } from './question-turn'
 import { personApi, type RdpOpen, type SshOpen, type VncOpen, type WebOpen } from './person-sessions'
@@ -54,6 +55,9 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
   const attempt = ref<ConnectAttempt | null>(null)
   /** Cancel could not be delivered: the attempt goes on. */
   const stuck = ref<string | null>(null)
+  /** What the dialog says to a screen reader: the text of its own live region, which both dialogs keep outside the form. */
+  const spoken = ref('')
+  const say = dialogVoice((text) => (spoken.value = text))
   let gone = false
   onBeforeUnmount(() => (gone = true))
 
@@ -123,9 +127,8 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
       dialog.close()
       return
     }
-    if (!problem.value) announce(t('connect.run.stopped', { target: r.target }))
     attempt.value = null
-    whenUncovered(dialog.returned)
+    formBack({ uncovered: whenUncovered, returned: dialog.returned, say, stopped: problem.value ? null : t('connect.run.stopped', { target: r.target }) })
   }
 
   /** Stops the attempt; `run` then brings the form back, or opens the tab when it had connected just before. */
@@ -157,5 +160,5 @@ export function useConnectRun(dialog: { close: () => void; back: () => () => voi
     if (again) void nextTick(again)
   }
 
-  return { problem, problemCommand, needsEdit, request, attempt, stuck, run, stop, dismiss, dismissed }
+  return { problem, problemCommand, needsEdit, request, attempt, stuck, spoken, say, run, stop, dismiss, dismissed }
 }

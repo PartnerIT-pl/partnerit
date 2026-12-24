@@ -49,6 +49,7 @@ import { api, asApiError, type ApiError, type WebChoice, type WebQuestion } from
 import { pickFiles } from '../dialogs'
 import { cancelTransfer, doneShare, newTransfer, putFile, transferOf } from '../files'
 import { declined } from '../connect-attempt'
+import { certificateError } from '../core-sentences'
 import { services } from '../services'
 import { SETTLE_MS } from '../question-rules'
 import { justShown, shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
@@ -82,7 +83,9 @@ const changed = computed(() => current.value?.kind === 'certificate' && Boolean(
 /** The browser's own certificate was another than the one checked for the site (`CERT_DIFFERS_FROM_CHECK` of
  *  crates/web/src/session.rs): the tab was emptied and the site is blocked in the session until the person trusts it.
  *  Said plainly, as a changed certificate is, with Refuse as the primary button. */
-const differs = computed(() => current.value?.kind === 'certificate' && !changed.value && current.value.error === 'ERR_CERT_DIFFERS_FROM_CHECK')
+/** The certificate's error by its name, and whether the core could not read what was accepted before (core-sentences.ts). */
+const certificate = computed(() => certificateError(current.value?.kind === 'certificate' ? current.value.error : null))
+const differs = computed(() => current.value?.kind === 'certificate' && !changed.value && certificate.value.name === 'ERR_CERT_DIFFERS_FROM_CHECK')
 /** A certificate question whose safe answer is the only one: a changed certificate, or one that differs from the check. */
 const alarming = computed(() => changed.value || differs.value)
 const otp = computed(() => current.value?.secret_kind === 'one-time-code')
@@ -371,7 +374,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
     :key="currentKey!"
     :question="turnKey('web', current)"
     labelledby="web-prompt-title"
-    :describedby="changed ? 'web-prompt-changed' : differs ? 'web-prompt-differs' : isolated ? 'web-prompt-text web-prompt-isolated' : 'web-prompt-text'"
+    :describedby="`${changed ? 'web-prompt-changed' : differs ? 'web-prompt-differs' : isolated ? 'web-prompt-text web-prompt-isolated' : 'web-prompt-text'}${certificate.unread ? ' web-prompt-unread' : ''}`"
     @cancel="dismiss()"
     @dismissed="dismiss()"
   >
@@ -402,6 +405,11 @@ async function doInPage(q: WebQuestion): Promise<void> {
       </p>
       <p v-else-if="current.kind === 'download'" id="web-prompt-text" class="field-hint">{{ t('web.prompt.download.text', { origin: current.origin }) }}</p>
       <p v-else id="web-prompt-text" class="field-hint">{{ t('web.prompt.ask.text', { session: current.session, origin: current.origin }) }}</p>
+
+      <!-- The core could not read the certificates accepted before: it cannot say that this one changed. -->
+      <p v-if="certificate.unread" id="web-prompt-unread" class="message" data-tone="warning" data-testid="web-prompt-unread">
+        <Icon name="alert" /><span>{{ t('web.prompt.certificate.unread') }}</span>
+      </p>
 
       <!-- A sandboxed frame or page: nothing proves whose content it is. Said before the files are chosen, and with the question itself to
            assistive technology. -->
@@ -523,9 +531,9 @@ async function doInPage(q: WebQuestion): Promise<void> {
             <dt>{{ t('web.prompt.label.address') }}</dt>
             <dd class="web-prompt-url" data-testid="web-prompt-url"><PlainText :text="current.url" /></dd>
           </template>
-          <template v-if="current.kind === 'certificate' && current.error">
+          <template v-if="current.kind === 'certificate' && certificate.name">
             <dt>{{ t('web.prompt.label.error') }}</dt>
-            <dd data-testid="web-prompt-error"><code><PlainText :text="current.error" /></code></dd>
+            <dd data-testid="web-prompt-error"><code><PlainText :text="certificate.name" /></code></dd>
           </template>
           <template v-if="current.kind === 'secret'">
             <dt>{{ t('web.prompt.label.field') }}</dt>

@@ -13,7 +13,7 @@
     "storeMemory": "No system key store is available. The login is kept in memory only, so you will have to log in every time the application starts.",
     "notice": {
       "logout": "You have been logged out. Everything the PartnerIT core ran for you has ended.",
-      "logout_incomplete": "You have been logged out of this core, but not of every core: at least one could not be reached. Open the list of cores, connect the ones that still show a login, and log out again.",
+      "logout_incomplete": "You have been logged out of this core, but not of every core: at least one could not be reached. Open the list of cores, link the ones that still show a login, and log out again.",
       "revoked": "Your access was revoked on the server, and everything the PartnerIT core ran for you has ended. Log in again, or ask your administrator.",
       "offline_grace": "The server could not be reached for too long, so the session ended. Log in again when the server is available.",
       "expired_no_refresh": "Your login has expired. Log in again.",
@@ -36,7 +36,7 @@
       "network": "The server cannot be reached. Trying again.",
       "server_status": "The server reports a problem. Trying again.",
       "storage": "The key store refused the new token. Trying again.",
-      "server_url_insecure": "The PartnerIT core does not talk to the server, because the address in its configuration starts with http://. Change it to https:// and start the core again.",
+      "server_url_insecure": "The PartnerIT core does not talk to the server, because the server's address starts with http://. Change it to https:// in the core's configuration, or after --server in the command that starts the core. Then start the core again.",
       "failed": "Renewing the login failed. Trying again.",
       "paused": "Your login is being renewed. New terminals cannot be opened until it is."
     },
@@ -47,7 +47,15 @@
     "waitingHint": "The server's sign-in page is open in a separate window. If you cannot see it, bring it to the front with the button below.",
     "showView": "Show the login window",
     "linkDown": "Log in once the link is back: the login runs through the core.",
-    "throughCoreLocal": "You log in through the PartnerIT core on this computer."
+    "throughCoreLocal": "You log in through the PartnerIT core on this computer.",
+    "left": {
+      "text": "You have been logged out of this core, but not of: {names}. The logout did not get there.",
+      "again": "Log out there too",
+      "busy": "Logging out…",
+      "done": "You have been logged out of every core.",
+      "failed": "Still not logged out of: {names}. The window could not reach them. Check that these computers run and that the network works, then try again.",
+      "row": "Still logged in: the logout did not get here"
+    }
   },
   "terminal": {
     "new": "New terminal",
@@ -81,7 +89,7 @@
     "server_url_invalid": "This is not a valid server address.",
     "server_url_scheme": "The server address must start with https://.",
     "server_url_insecure": "Use https. Plain http is allowed only for localhost.",
-    "core_server_url_insecure": "This PartnerIT core does not talk to the server, because the address in its configuration starts with http://. What already runs goes on. New terminals, sessions and agents need a valid login, and logging in works only with an https:// address. Change \"server\" in the core's configuration and start the core again.",
+    "core_server_url_insecure": "This PartnerIT core does not talk to the server, because the server's address starts with http://. What already runs goes on; new terminals, sessions and agents need a login. Change the address to https:// in the core's configuration (“server”), or after --server in the command that starts the core. Then start the core again.",
     "server_url_extra": "The server address must not contain a user name, password, query or fragment.",
     "server_url_from_environment": "The address is set by the PARTNERIT_SERVER_URL environment variable and cannot be changed here.",
     "server_url_locked": "The address can be changed only while logged out.",
@@ -222,12 +230,12 @@
     "person_session_open": "You already have a session open to this host through this core. Switch to its tab, or close it first.",
     "user_ssh_open_failed": "The session did not open: {detail}",
     "user_ssh_open_failed_kind": {
-      "entry_changed": "This way in changed after this window showed it, so nothing was opened. Look at it again, then connect.",
-      "needs_confirmation": "A value of this way in waits for your confirmation, so nothing was opened. Look at it again, then confirm and connect.",
+      "entry_changed": "Nothing was opened: this way in has changed since the window showed it. Check its values, then connect again.",
+      "needs_confirmation": "Nothing was opened: this way in has values that wait for your confirmation. Check them, then choose “Confirm and connect”.",
       "no_address": "Enter an address: neither the way in nor the host has one recorded.",
       "no_account": "Enter an account name.",
       "bad_target": "The address, port or account name cannot be used for an SSH connection.",
-      "no_entry": "This way in is no longer recorded for the host."
+      "no_entry": "Nothing was opened: this way in is no longer recorded for the host. Choose another one, or add it again."
     },
     "session_handed_over": "The session is handed to an agent, so your keys do not reach it. Take control or take the session back first.",
     "session_handing_over": "The session is being handed over to an agent right now; your keys did not reach it.",
@@ -236,10 +244,10 @@
     "services_not_running": "The window's services are not running yet. Wait a moment and answer again.",
     "user_web_open_failed": "The web session did not open: {detail}",
     "user_web_open_failed_kind": {
-      "entry_changed": "This way in changed after this window showed it, so nothing was opened. Look at it again, then connect.",
-      "needs_confirmation": "A value of this way in waits for your confirmation, so nothing was opened. Look at it again, then confirm and connect.",
+      "entry_changed": "Nothing was opened: this way in has changed since the window showed it. Check its values, then connect again.",
+      "needs_confirmation": "Nothing was opened: this way in has values that wait for your confirmation. Check them, then choose “Confirm and connect”.",
       "no_url": "The way in has no address. Add one to the way in.",
-      "no_entry": "This way in is no longer recorded for the host.",
+      "no_entry": "Nothing was opened: this way in is no longer recorded for the host. Choose another one, or add it again.",
       "bad_url": "The address cannot be opened as a web page (only http and https addresses can).",
       "blocked_secret": "The address holds what looks like a password or a token, so it is not opened. Record the way in without it.",
       "no_browser": "The core has no browser to open the page with. Install Chromium or Google Chrome on its computer.",
@@ -249,27 +257,27 @@
     },
     "web_open_external_failed": "The address for your browser was refused: {detail}",
     "web_open_external_failed_kind": {
-      "entry_changed": "This way in changed after this window showed it, so nothing was opened. Look at it again, then connect.",
-      "needs_confirmation": "A value of this way in waits for your confirmation, so nothing was opened. Look at it again, then confirm and connect.",
+      "entry_changed": "Nothing was opened: this way in has changed since the window showed it. Check its values, then connect again.",
+      "needs_confirmation": "Nothing was opened: this way in has values that wait for your confirmation. Check them, then choose “Confirm and connect”.",
       "not_local_core": "Only this computer's core can open a page in your own browser."
     },
     "user_rdp_open_failed": "The RDP session did not open: {detail}",
     "user_rdp_open_failed_kind": {
-      "entry_changed": "This way in changed after this window showed it, so nothing was opened. Look at it again, then connect.",
-      "needs_confirmation": "A value of this way in waits for your confirmation, so nothing was opened. Look at it again, then confirm and connect.",
+      "entry_changed": "Nothing was opened: this way in has changed since the window showed it. Check its values, then connect again.",
+      "needs_confirmation": "Nothing was opened: this way in has values that wait for your confirmation. Check them, then choose “Confirm and connect”.",
       "no_address": "Enter an address: neither the way in nor the host has one recorded.",
       "no_account": "Enter an account name.",
-      "no_entry": "This way in is no longer recorded for the host.",
+      "no_entry": "Nothing was opened: this way in is no longer recorded for the host. Choose another one, or add it again.",
       "usage": "The address, port, account or domain cannot be used for a remote desktop.",
       "connect_timed_out": "The host did not answer in time. Check the address and the port.",
       "no_operator_window": "The core could not show its question in this window. Wait until the window is linked again, then connect."
     },
     "user_vnc_open_failed": "The VNC session did not open: {detail}",
     "user_vnc_open_failed_kind": {
-      "entry_changed": "This way in changed after this window showed it, so nothing was opened. Look at it again, then connect.",
-      "needs_confirmation": "A value of this way in waits for your confirmation, so nothing was opened. Look at it again, then confirm and connect.",
+      "entry_changed": "Nothing was opened: this way in has changed since the window showed it. Check its values, then connect again.",
+      "needs_confirmation": "Nothing was opened: this way in has values that wait for your confirmation. Check them, then choose “Confirm and connect”.",
       "no_address": "Enter an address: neither the way in nor the host has one recorded.",
-      "no_entry": "This way in is no longer recorded for the host.",
+      "no_entry": "Nothing was opened: this way in is no longer recorded for the host. Choose another one, or add it again.",
       "usage": "The address, port or display cannot be used for VNC.",
       "bad_via": "The SSH route must look like account{'@'}host or account{'@'}host:port.",
       "no_tunnel": "The SSH tunnel to the desktop could not be opened.",
@@ -458,7 +466,8 @@
       "how": "It waits while you type or connect. Ctrl+F6 opens it now.",
       "open": "Open the question",
       "tab": "You are still typing in the terminal. Ctrl+F6 moves the keyboard here."
-    }
+    },
+    "suUsed": "Commands already ran in this session, and a program they left there could read what you type. To be sure, cancel and let the agent connect again and ask first."
   },
   "approvals": {
     "entry": "Approvals",
@@ -626,6 +635,32 @@
     "secret": {
       "shown": "This command has a secret in it. A mark stands in its place above; here is the original:",
       "marked": "This command has a secret in it. A mark stands in its place above."
+    },
+    "risk": {
+      "rm": "deletes files",
+      "find-delete": "deletes the files it finds",
+      "git-reset": "discards changes (git)",
+      "git-clean": "deletes untracked files (git)",
+      "git-push-force": "overwrites a remote branch (git)",
+      "git-checkout": "discards changes (git)",
+      "migrate": "changes a database schema",
+      "unread": "could not be read as a command",
+      "ps-remove": "deletes files or other items",
+      "ps-disk": "changes a disk or a volume",
+      "ps-computer": "stops or changes the computer",
+      "ps-service": "stops, restarts or disables a Windows service",
+      "ps-ad": "changes Active Directory",
+      "ps-reg": "changes the Windows registry",
+      "ps-other": "a command that destroys data",
+      "cloud-delete": "deletes in the cluster or the cloud account",
+      "cloud-stop": "stops or restarts machines or services in the cloud",
+      "cloud-evict": "ends the pods of a node",
+      "cloud-replace": "deletes objects and creates them again",
+      "cloud-rollback": "brings back an earlier state",
+      "cloud-unprotect": "turns off a protection, a backup or a log",
+      "cloud-public": "opens access to everyone on the internet",
+      "cloud-run-inside": "runs a command inside a container or a machine",
+      "line-not-known": "PartnerIT cannot tell what the line says after the keys pressed in it"
     }
   },
   "agent": {
@@ -745,14 +780,14 @@
       "codexSaid": "Codex said: {notes}",
       "codexHookCheck": "PartnerIT could not check that Codex will run its guard hooks ({why}), so the agent was not started.",
       "codexHookCheckFix": "Check that Codex CLI works on the core's computer ({command}), then start the agent again.",
-      "codexMcpTaken": "The project's Codex configuration defines an MCP server named {name}, which is the name of PartnerIT's own server, so the agent was not started.",
+      "codexMcpTaken": "The agent was not started: the project's Codex configuration has an MCP server named {name}, and PartnerIT's own server needs that name.",
       "codexMcpTakenFix": "Rename or remove that server in {path}, then start the agent again.",
-      "copilotMcpTaken": "The project defines an MCP server named {name}, like PartnerIT's own. Copilot CLI cannot turn off only that one, so the agent was not started.",
+      "copilotMcpTaken": "The agent was not started: the project has an MCP server named {name}, which is like the name of PartnerIT's own server, and Copilot CLI cannot turn off only that one.",
       "copilotMcpTakenFix": "Rename or remove that server in the project's {file}, {other} or {third}, then start the agent again.",
-      "opencodeProjectUnread": "The project's OpenCode configuration could not be read ({why}), so PartnerIT cannot tell what it would turn on, and the agent was not started.",
+      "opencodeProjectUnread": "The agent was not started: the project's OpenCode configuration could not be read ({why}), so PartnerIT cannot tell what it would turn on.",
       "opencodeProjectUnreadFix": "Correct or remove the file {path}, then start the agent again.",
-      "opencodeProjectTooLarge": "The project's OpenCode configuration is too large for a launch from PartnerIT, so the agent was not started.",
-      "opencodeProjectTooLargeFix": "Move agents and commands into Markdown files in {directory}, then start the agent again.",
+      "opencodeProjectTooLarge": "The agent was not started: the project's OpenCode configuration is too large to pass on.",
+      "opencodeProjectTooLargeFix": "Move its agents and commands into Markdown files in {directory}, then start the agent again.",
       "grokPolicy": "A policy of your organisation lets Grok Build run only the organisation's own hooks. The application's guard hooks would not run, so the agent would not be guarded and was not started.",
       "grokPolicyFix": "The policy is {setting} in {file}. Ask the administrator who set it, or start another agent.",
       "grokPolicyFixAnywhere": "The policy is {setting} in Grok Build's managed settings. Ask the administrator who set it, or start another agent.",
@@ -808,10 +843,10 @@
       "claudeSettingsUnread": "Your Claude Code settings file {path} could not be read, so plugins and MCP servers the project brings are turned off, even those you chose.",
       "claudeProjectSettingsUnread": "The project settings file {path} could not be read, so its plugins are not turned off; Claude Code may load them.",
       "claudeProjectMcpUnread": "The project MCP file {path} could not be read, so its servers are not turned off; Claude Code may load them.",
-      "mcpOtherCase": "The project defines an MCP server named {name}, like PartnerIT's own, so it is turned off in this launch.",
+      "mcpOtherCase": "The project's MCP server {name} is off in this launch, because its name is like that of PartnerIT's own server. Rename it in the project to use it.",
       "claudeHooksOff": "Your Claude Code settings turn off all hooks (disableAllHooks), the application's guard hooks too, so the agent is not guarded.",
       "copilotConfigUnread": "The Copilot config.json at {path} could not be read as JSON, so the working directory is not trusted in advance; Copilot will ask whether to trust it.",
-      "copilotProjectCode": "Copilot CLI may run code from files that the project brings: {files}. PartnerIT therefore does not mark this folder as trusted, and Copilot CLI asks you, unless you trusted the folder before. Look at these files before you answer “Yes”.",
+      "copilotProjectCode": "The project brings files from which Copilot CLI can run code. Read them before you answer “Yes” to its question whether you trust the folder. If you trusted the folder before, it does not ask. The files: {files}.",
       "copilotMcpClash": "The project defines an MCP server with the name of your own server {name}; both are turned off in this launch.",
       "copilotWorkspaceMcpUnread": "The workspace MCP file {path} could not be read, so its servers are not turned off; Copilot may load them.",
       "copilotHooksOff": "The project settings file {path} turns off all hooks (disableAllHooks), and Copilot CLI has no launch setting that outranks it: in a folder Copilot trusts, the application's guard hooks do not run and the agent is not guarded.",
@@ -819,12 +854,12 @@
       "codexConfigUnread": "Your Codex config.toml at {path} could not be read as TOML, so this launch runs without your Codex settings.",
       "codexMcpReplaced": "Your Codex MCP server named {name} is replaced in this launch by the application's own server of that name.",
       "codexRulesFileName": "Your Codex rules file {path} has the name of the application's own rules file, so it is not loaded in this launch.",
-      "codexProjectServers": "The project's Codex configuration defines MCP servers ({servers}), and they are turned off in this launch.",
+      "codexProjectServers": "The MCP servers from the project's Codex configuration are off in this launch: {servers}. To use one, add it to your own Codex configuration.",
       "codexServerBoth": "The MCP server {name} has a URL in one Codex configuration and a command in another (the project's or your own). Codex CLI refuses that in a project it trusts; give one of them another name.",
-      "codexProjectUnread": "The project's Codex configuration {path} could not be read, so its MCP servers are not turned off; Codex CLI may load them.",
+      "codexProjectUnread": "The project's Codex configuration {path} could not be read, so Codex CLI may start MCP servers from it. Correct the file, then start the agent again.",
       "opencodeConfigUnread": "Your OpenCode configuration file {path} could not be read ({why}), so this launch runs without it.",
-      "opencodeSettingsOut": "This launch leaves out settings of the project's OpenCode configuration file {path}, because they can start programs or change what PartnerIT's guards see: {settings}.",
-      "opencodeFileOut": "This launch leaves out {path} of the project, because OpenCode could run code from it.",
+      "opencodeSettingsOut": "Some settings from the project's {path} do not apply in this launch. They could start programs or change what PartnerIT's guards see. The settings: {settings}.",
+      "opencodeFileOut": "The project's {path} is left out of this launch, because OpenCode could run code from it.",
       "opencodeNotChecked": "This launch leaves out {files} of the project, because PartnerIT could not check what is there ({why}).",
       "opencodeAbove": "This launch does not use OpenCode's files above the project ({files}), because they do not belong to it.",
       "opencodeInstructionsOut": "This launch does not use these instructions of your OpenCode configuration, because PartnerIT cannot look for them in the project: {files}.",
@@ -846,10 +881,10 @@
       "antigravityTrust": "Antigravity CLI asks whether you trust the folder, because the project brings files for it: {files}. Your answer “Yes” also turns on what the project brings.",
       "antigravityTrustNothing": "Antigravity CLI asks whether you trust the folder, because the project has files for it: {files}. Your answer “Yes” turns on none of them.",
       "antigravityUnread": "PartnerIT could not read {files}, so it does not know which hooks, plugins, agents or MCP servers Antigravity CLI loads from there.",
-      "antigravityUnhooked": "An agent that you choose in Antigravity CLI from one of these files runs without the application's guard hooks: {files}.",
-      "antigravityGroupClash": "The project defines a hook group with the name of your own group {name}; both are turned off in this launch.",
-      "antigravityForeignHook": "A hook that is not PartnerIT's also decides about tool calls: {files}. When it approves a command, Antigravity CLI does not ask you about it, and nothing else stops the command if a guard hook fails.",
-      "antigravityRules": "Rules outside your settings file allow shell commands in Antigravity CLI ({command} lists them), so its own question does not stop a command if a guard hook fails.",
+      "antigravityUnhooked": "The application's guard hooks do not check the agents from these files: {files}. Choose one of them in Antigravity CLI only if you trust the project.",
+      "antigravityGroupClash": "The project has a hook group named {name}, and so do you, so both are off in this launch. Rename one of them to use it.",
+      "antigravityForeignHook": "Hooks that are not PartnerIT's can also approve commands: {files}. Antigravity CLI does not ask about a command they approve, so nothing stops it if a guard hook fails. Check these files.",
+      "antigravityRules": "Rules outside your settings file let Antigravity CLI run shell commands without a question, so nothing stops a command if a guard hook fails. Type {command} to see these rules.",
       "noDisplay": "Programs with a graphical interface cannot be shown: {detail}"
     },
     "tabTitle": "{name} · {cli}",
@@ -1291,7 +1326,7 @@
       "badge": "Secret",
       "summary": "Rule {rule}, found in: {route}. Reached: model {model}, host {host}, disk {disk}. The text is not recorded.",
       "unchecked": "Not checked",
-      "uncheckedSummary": "Not checked: the output was too large or unreadable ({rule}), route: {route}. Reached: model {model}, host {host}, disk {disk}."
+      "uncheckedSummary": "Not checked for secrets: the output was too large or unreadable ({rule}), found in: {route}. Reached: model {model}, host {host}, disk {disk}."
     },
     "summary": {
       "exitCode": "exit code {code}",
@@ -1356,7 +1391,9 @@
       "no_shell": "the account has no login shell",
       "user_took_over": "password typed, the account was not checked: you took the session over",
       "su_not_trusted": "su could not be confirmed as the system’s own; no password was asked for",
-      "ok": "succeeded"
+      "ok": "succeeded",
+      "no_operator_window": "no window was there to ask for the password",
+      "no_operator": "no window was there to ask for the password"
     },
     "tableLabel": "Audit records",
     "period": {
@@ -1426,7 +1463,8 @@
       "usage": "Wrong arguments",
       "too_large": "Too large",
       "screenshot_too_large": "Too large",
-      "internal": "Internal error"
+      "internal": "Internal error",
+      "su_not_checked": "The account after su was not checked"
     },
     "json": "As JSON",
     "serverNote": "Records from before 2026-12-16 do not name their server, so they are not listed here."
@@ -1552,8 +1590,8 @@
       "onHost": "{what} {place} on {host}",
       "found": "{what} {place}",
       "secret": "Secret",
-      "unchecked": "An output could not be checked for secrets: it was too large or unreadable",
-      "uncheckedOf": "An output of a {cli} tool could not be checked for secrets: it was too large or unreadable"
+      "unchecked": "An output was not checked for secrets: it was too large or unreadable",
+      "uncheckedOf": "An output of a {cli} tool was not checked for secrets: it was too large or unreadable"
     },
     "in": {
       "command": "in a command",
@@ -1620,7 +1658,7 @@
     },
     "missing": {
       "no_range": "There is no text to show: the rule does not say which part of the command is the secret.",
-      "not_checked": "There is no text to show: the output was too large or unreadable, so it was not checked.",
+      "not_checked": "There is no text to show, because the output was not checked. Look at what the tool read or ran; if there is a secret in it, change that secret.",
       "nothing_read": "There is no text to show: the file was not read, because PartnerIT refused it.",
       "unreliable": "There is no text to show: PartnerIT could not make sure that it is free of the secret.",
       "too_many": "There is no text to show: it held too many secrets.",
@@ -1674,7 +1712,12 @@
     "next": "Change this secret now: create a new one where it was issued, use it wherever the old one was, then revoke the old one.",
     "undo": "Undo",
     "entryTip": "Incidents. Open: {n}",
-    "entryTipUrgent": "Incidents. Open: {n}, need attention: {urgent}"
+    "entryTipUrgent": "Incidents. Open: {n}, need attention: {urgent}",
+    "more": {
+      "one": "This entry stands for 1 more secret of the same result",
+      "few": "This entry stands for {n} more secrets of the same result",
+      "many": "This entry stands for {n} more secrets of the same result"
+    }
   },
   "common": {
     "loading": "Loading…",
@@ -2259,7 +2302,11 @@
       "doneKnowledge": "Its knowledge base was removed.",
       "doneIssues": "Its issue database was removed.",
       "hostLeadServer": "PartnerIT removes its entry on this computer and on the server:",
-      "hostLeadLocal": "PartnerIT removes its entry on this computer:"
+      "hostLeadLocal": "PartnerIT removes its entry on this computer:",
+      "leadOthers": "Deleting the system removes everything PartnerIT keeps about it on this computer, and what the server has of it from you:",
+      "othersStay": "Someone else created this system, so it stays on the server for the others.",
+      "othersMay": "On the server too, so no other computer brings the system back. If someone else created the system, it stays there for the others.",
+      "doneOthers": "It stays on the server for the others."
     },
     "find": {
       "label": "Find",
@@ -2591,7 +2638,8 @@
         "changed": "{origin} presented a different certificate from the one trusted until now. A renewed certificate does this, but so does another machine answering in its place.",
         "changedHelp": "Refuse unless the system's administrator has confirmed the new fingerprint. Trusting it replaces the certificate trusted until now.",
         "differs": "The browser received a different certificate for {origin} from the one PartnerIT checked for this site. The page was emptied, and the site stays blocked in this session unless you trust this certificate.",
-        "differsHelp": "Trust it only if you know why the server shows the browser another certificate, for example a load balancer with several certificates. Otherwise another machine may be answering in its place."
+        "differsHelp": "Trust it only if you know why the server shows the browser another certificate, for example a load balancer with several certificates. Otherwise another machine may be answering in its place.",
+        "unread": "PartnerIT could not read the certificates accepted before, so it cannot tell whether this one has changed. Compare its fingerprint before you trust it."
       },
       "secret": {
         "text": "The agent wants to fill the password field “{field}” on {origin}. Agents never type passwords: you do.",
@@ -2725,7 +2773,8 @@
         "not_public": "the host has a private or local address, which only an allowed site may use",
         "not_resolved": "the host's name could not be resolved on the core's computer",
         "refused_by_user": "you refused this host earlier in the session",
-        "other": "the host is not one of the sites allowed in the session"
+        "other": "the host is not one of the sites allowed in the session",
+        "address_changed": "the approved host's name now leads to a private address or to the core's own computer"
       }
     },
     "way": {
@@ -3265,6 +3314,11 @@
         "wss": "To link it again, you will need a new pairing code from that computer.",
         "ssh": "To link it again, add it again: it pairs over your SSH login, without a code.",
         "rdp": "To link it again, add it again: it pairs over your Windows sign-in, without a code."
+      },
+      "twin": {
+        "wss": "“{name}” leads to the same core and uses the same key, so its link ends too. To link it again, you will need a new pairing code.",
+        "ssh": "“{name}” leads to the same core and uses the same key, so its link ends too. Link it again afterwards: it pairs over your login, without a code.",
+        "rdp": "“{name}” leads to the same core and uses the same key, so its link ends too. Link it again afterwards: it pairs over your login, without a code."
       }
     },
     "question": {
@@ -3853,6 +3907,13 @@
       "text": "The core “{core}” is too old for this. Update the core to use it.",
       "textLocal": "The PartnerIT core on this computer is too old for this. Update it to use it.",
       "withWindow": "The PartnerIT core on this computer is too old for this. It is updated together with this window."
+    },
+    "twin": {
+      "same": "Leads to the same core as: {names}. One entry is enough.",
+      "use": "Use “{name}”",
+      "useLocal": "Use this computer's core",
+      "remove": "Remove this entry…",
+      "list": "Show the list of cores"
     }
   },
   "coreLink": {
@@ -4387,7 +4448,8 @@
       "failed": "The login to {host} did not succeed. What ssh reported is in the terminal below.",
       "notOpened": "The session to {host} did not open.",
       "back": "Change and try again"
-    }
+    },
+    "hostUnverified": "PartnerIT could not verify the host's key: ssh may have accepted it without asking you. Check that this is the computer you meant before you type anything secret."
   },
   "start": {
     "title": "Open a tab",

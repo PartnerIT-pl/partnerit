@@ -57,4 +57,5 @@ async function takeBack(): Promise<void> {
     <span v-if="problem" class="person-bar-problem" role="alert" data-testid="person-problem"><Icon name="alert" />{{ problem }}</span>
   </component>
   <p v-if="row.person?.host_differs && !embedded" class="term-bar" data-tone="danger" role="alert" data-testid="person-host-differs"><Icon name="alert" /><span class="term-bar-text">{{ t('person.hostDiffers') }}</span></p>
+  <p v-else-if="row.person?.host_key === 'unverified' && !embedded" class="term-bar" data-tone="warning" data-testid="person-host-unverified"><Icon name="fingerprint" /><span class="term-bar-text">{{ t('person.hostUnverified') }}</span></p>
 </template>

@@ -1,5 +1,8 @@
 // Words the window puts in place of a code, and the days of the audit's Time filter, checked against the core's sources
 // and the calendar: src/secret-rules.ts, src/desktop-end.ts, src/audit-period.ts. Node reads the TypeScript files as they are.
+import { countForm } from '../src/count-form.ts'
+import { RISK_NAMES } from '../src/risk-names.ts'
+import { deleteReach } from '../src/system-delete.ts'
 import { readFileSync } from 'node:fs'
 import { dayBounds } from '../src/audit-period.ts'
 import { endWords } from '../src/desktop-end.ts'
@@ -65,6 +68,31 @@ const DAYS = [
 ]
 for (const [what, now, from, to] of DAYS) expect(`yesterday, ${what}`, dayBounds('yesterday', new Date(now)), { from, to })
 expect('today', dayBounds('today', new Date('2026-12-16T19:00:00Z')), { from: '2026-12-15T23:00:00.000Z', to: null })
+
+// ---- the risks of a typed text, which the panel of approvals names
+const risks = new Set([read('desktop-tools/src/line.rs').match(/LINE_UNKNOWN: &str = "([^"]+)"/)?.[1]])
+for (const [file, start] of [['classify/src/posix.rs', 'pub fn kind(&self)'], ['classify/src/powershell.rs', 'fn kind_name(&self)'], ['classify/src/cloud.rs', 'pub fn kind(self)']]) {
+  const source = read(file)
+  const at = source.indexOf(start)
+  for (const [, name] of source.slice(at, source.indexOf('\n    }\n', at)).matchAll(/=> "([^"]+)"/g)) risks.add(name)
+}
+if (risks.size < 20 || risks.has(undefined)) wrong.push('the risks of the guards were not found in the core')
+expect('the risks with a name', [...RISK_NAMES].sort(), [...risks].sort())
+for (const l of ['en', 'pl']) for (const k of risks) if (!catalogue(l).approvals.risk[k]) wrong.push(`${l}: the risk ${k} has no name`)
+
+// ---- a number with its noun, in Polish too
+expect('the forms of a counted noun', [1, 2, 4, 5, 11, 12, 14, 21, 22, 101, 102, 112].map(countForm), ['one', 'few', 'few', 'many', 'many', 'many', 'many', 'many', 'few', 'many', 'few', 'many'])
+
+// ---- whose records go with a deleted system (registry.ts of the server, "Who may delete for everybody")
+const me = { id: 'user-a', roles: ['operator'] }
+for (const [what, system, account, want] of [
+  ['a manager deletes for everyone', { created_by: 'user-b' }, { id: 'user-a', roles: ['manager'] }, 'all'],
+  ["another person's system stays for the others", { created_by: 'user-b' }, me, 'mine'],
+  ['a system from the server stays, whoever attached it here', { created_by: 'user-a', adopted: true }, me, 'mine'],
+  ["the person's own system goes for everyone", { created_by: 'user-a', adopted: false }, me, 'all'],
+  ['a core that does not say where the system came from', { created_by: 'user-a' }, me, 'unknown'],
+  ['a system an agent created', { created_by: 'claude:conv-demo', added_by_agent: {} }, me, 'unknown'],
+]) expect(what, deleteReach(system, account), want)
 
 for (const w of wrong) console.error(`window words: ${w}`)
 if (wrong.length) process.exit(1)

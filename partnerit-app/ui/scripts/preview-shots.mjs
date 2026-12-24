@@ -641,6 +641,7 @@ const VIEWS = [
   ['incidents-dismissed', 'view=incidents&incact=dismiss'],
   ['incidents-refused', 'view=incidents&incact=confirm&increfuse=1'],
   ['incidents-none', 'view=incidents&empty=1'],
+  ['rest-incident-more', 'view=incidents&incmore=23'],
   ['prompt-password', 'dialog=password'],
   // The time left to answer (job-7sat): its last seconds, and a question without a limit, which shows none.
   ['prompt-password-soon', 'dialog=password&answerms=8000'],
@@ -649,6 +650,8 @@ const VIEWS = [
   ['prompt-passphrase', 'dialog=passphrase'],
   ['prompt-code', 'dialog=code'],
   ['prompt-su', 'dialog=su'],
+  ['rest-su-used', 'dialog=su-used'],
+  ['rest-su-used-tab', 'tab=2&dialog=su-used&asker=agent'],
   ['prompt-hostkey', 'dialog=hostkey'],
   // A question of ssh on the tab of the session that caused it (ssh-questions.ts): the Claude Code conversation's tab
   // shown; another tab shown (the asking tab is marked, a notification offers the question); the view of the session;
@@ -712,6 +715,7 @@ const VIEWS = [
   ['web-certificate', 'dialog=web-certificate'],
   ['web-certificate-changed', 'dialog=web-certificate-changed'],
   ['web-certificate-differs', 'dialog=web-certificate-differs'],
+  ['rest-certificate-unread', 'dialog=web-certificate&unread=1'],
   ['web-password', 'dialog=web-password'],
   ['web-code', 'dialog=web-code'],
   ['web-frame-password', 'dialog=web-frame-password'],
@@ -893,6 +897,9 @@ const VIEWS = [
   ['dc-connect-vnc', 'connect=db01&connectway=vnc:main'],
   ['dc-connect-cores', 'connect=web01&cores=many'],
   ['dc-connect-none', 'connect=bare'],
+  ['rest-login-insecure', 'tab=1&status=server_url_insecure'],
+  ['rest-system-delete', 'view=kb&kbsel=shop&roles=operator'],
+  ['rest-hold-risk', 'tab=1&panel=approvals&holds=vnc'],
   ['dc-connect-error', 'connect=web01&connecterr=1'],
   // The core Check and the default-port probe run through (job-w646.18): a check through another core, not stored;
   // the probe of a host with no way in, through another core.
@@ -961,6 +968,8 @@ const VIEWS = [
   ['dc-person-web', 'person=1&persontab=web'],
   ['dc-person-sessions', 'person=1&panel=sessions'],
   ['dc-host-differs', 'person=1&persontab=ssh&hostdiffers=1'],
+  ['rest-host-unverified', 'person=1&persontab=ssh&hostkey=unverified'],
+  ['rest-host-unverified-list', 'person=1&panel=sessions&hostkey=unverified'],
   ['dc-handover-toast', 'person=1&handover=1'],
   // Notifications with a side panel open: none lies over the panel's controls, also when there are several.
   ['toast-panel-approvals', 'panel=approvals&person=1&handover=1'],
@@ -1003,6 +1012,14 @@ const VIEWS = [
   ['core-setup-ssh-folded', 'screen=core-setup&setup=ssh-folded'],
   ['core-setup-ssh-empty', 'screen=core-setup&setup=ssh'],
   ['cores-list', 'dialog=cores&cores=many'],
+  // Two entries that lead to one core, in the list and before one is removed; a sign-in that stopped because of them; the core
+  // a logout did not reach, on the login screen and in the list.
+  ['rest-twins', 'dialog=cores&cores=twins'],
+  ['rest-twins-remove', 'dialog=core-remove&cores=twins'],
+  ['rest-twins-login', 'screen=login&cores=twins&active=wss&sso=failed&ssocode=sso_device_of_another_core'],
+  ['rest-left-login', 'screen=login&cores=left&notice=logout_incomplete'],
+  ['rest-left-login-fail', 'screen=login&cores=left&notice=logout_incomplete&logoutagain=fail'],
+  ['rest-left-list', 'screen=login&dialog=cores&cores=left&notice=logout_incomplete'],
   ['cores-list-menu', 'dialog=cores&cores=ssh&coremenu=ssh'],
   ['cores-list-details', 'dialog=cores&cores=ssh&coredetails=ssh'],
   ['cores-list-failed', 'screen=login&dialog=cores&cores=remote&link=untrusted_certificate'],
@@ -1159,6 +1176,9 @@ const VIEWS = [
   ['agy-start-login', 'dialog=agent&clis=antigravity'],
   ['agy-waiting', 'tab=3&agentcli=antigravity&agent=waiting'],
   ['agy-noprompts', 'tab=3&agentcli=antigravity&agent=noprompts'],
+  ['rest-warnings-copilot', 'tab=3&agentcli=copilot&agent=projectwarnings,waiting'],
+  ['rest-warnings-codex', 'tab=3&agentcli=codex&agent=projectwarnings,waiting'],
+  ['rest-warnings-opencode', 'tab=3&agentcli=opencode&agent=projectwarnings,waiting'],
   ['agy-warnings', 'tab=3&agentcli=antigravity&agent=newwarnings,waiting'],
   ['agy-refused-windows', 'tab=3&agentcli=antigravity&agenterror=agywindows'],
   ['agy-refused-check', 'tab=3&agentcli=antigravity&agenterror=agycheck'],
@@ -1212,6 +1232,7 @@ const VIEWS = [
   ['weblocal-detached', 'panel=sessions&scroll=web&webplace=local&link=reconnecting'],
   ['weblocal-host', 'dialog=web-host&webplace=local'],
   ['weblocal-refused', 'tab=1&refused=local'],
+  ['rest-relay', 'tab=1&refused=local'],
   // Installing partnerit-core on the computer of a core being added (job-wg2v): every stage on the screen without a
   // core, and the plan and a run in the dialog of the settings.
   ['install-probing', 'screen=core-setup&setup=install-probing'],
@@ -1439,7 +1460,7 @@ const MIDDLE = /^(iss|ws)-/
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['hostq-name', 'hostq-key', 'hostq-page', 'ws-ask', 'ws-ask-here', 'install-running', 'turn-held', 'turn-calm', 'turn-calm-dialog', 'turn-calm-tab', 'settle-hold', 'settle-hostkey', 'unseen-hold', 'unseen-handover', 'unseen-ask', 'dc-desktop-differs', 'agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
+const CRAMPED = new Set(['rest-login-insecure', 'rest-su-used', 'rest-su-used-tab', 'rest-certificate-unread', 'rest-host-unverified', 'rest-host-unverified-list', 'rest-incident-more', 'rest-relay', 'rest-warnings-copilot', 'rest-warnings-codex', 'rest-warnings-opencode', 'rest-twins', 'rest-twins-remove', 'rest-twins-login', 'rest-left-login', 'rest-left-login-fail', 'rest-left-list', 'rest-system-delete', 'rest-hold-risk', 'hostq-name', 'hostq-key', 'hostq-page', 'ws-ask', 'ws-ask-here', 'install-running', 'turn-held', 'turn-calm', 'turn-calm-dialog', 'turn-calm-tab', 'settle-hold', 'settle-hostkey', 'unseen-hold', 'unseen-handover', 'unseen-ask', 'dc-desktop-differs', 'agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
 
 /** Views whose rows are shown all at once: the height of the window, at 100 % text, where it is not a small window. */
 const BAR = /^(start|bar-|sessions-control)/
@@ -1537,12 +1558,37 @@ if (!args.includes('--no-shots')) {
         await evaluate(`document.querySelector('[data-testid=login-button]')?.click()`)
         await sleep(300)
       }
-      if (view === 'core-refused-open' || view === 'weblocal-refused') {
+      if (view === 'core-refused-open' || view === 'weblocal-refused' || view === 'rest-relay') {
         await evaluate(`document.querySelector('[data-testid=core-refused-list]')?.setAttribute('open', '')`)
         await sleep(200)
       }
       if (view === 'kb-reach') {
         await evaluate(`document.querySelector('[data-testid=kb-reach]')?.scrollIntoView({ block: 'center' })`)
+        await sleep(200)
+      }
+      if (view === 'rest-system-delete') {
+        await evaluate(`document.querySelector('.kb-detail-head [data-testid=kb-item-menu]')?.click()`)
+        await sleep(300)
+        await evaluate(`document.querySelector('[data-testid=kb-system-delete]')?.click()`)
+        await waitFor(`document.querySelector('[data-testid=system-delete]')`)
+        await evaluate(`document.querySelector('[data-testid=system-delete-server]')?.scrollIntoView({ block: 'nearest' })`)
+        await sleep(200)
+      }
+      // The marked row of the list of cores in the middle of the settings.
+      if (view === 'rest-twins' || view === 'rest-left-list') {
+        await evaluate(`document.querySelector('[data-testid=core-row-twin], [data-testid=core-row-left]')?.scrollIntoView({ block: 'center' })`)
+        await sleep(200)
+      }
+      if (view === 'rest-left-login-fail') {
+        await evaluate(`document.querySelector('[data-testid=login-logout-again]')?.click()`)
+        await sleep(300)
+      }
+      if (view === 'rest-incident-more') {
+        await evaluate(`document.querySelector('[data-testid=incident-more-secrets]')?.scrollIntoView({ block: 'center' })`)
+        await sleep(200)
+      }
+      if (view === 'rest-host-unverified-list') {
+        await evaluate(`document.querySelector('[data-testid=session-host-unverified]')?.scrollIntoView({ block: 'center' })`)
         await sleep(200)
       }
       if (view === 'kb-clone-tip') {
@@ -1584,7 +1630,7 @@ if (!args.includes('--no-shots')) {
         await evaluate(`document.querySelector('[data-testid=agent-cli-antigravity]')?.click()`)
         await sleep(200)
       }
-      if (view === 'agent-warnings-open' || view === 'agy-warnings' || view === 'clis5-warnings-codex' || view === 'grok-warnings') {
+      if (view === 'agent-warnings-open' || view === 'agy-warnings' || view === 'clis5-warnings-codex' || view === 'grok-warnings' || view.startsWith('rest-warnings')) {
         await evaluate(`document.querySelector('[role=tabpanel]:not([style*="display: none"]) [data-testid=agent-warnings-toggle]')?.click()`)
         await sleep(200)
       }
@@ -5142,6 +5188,46 @@ async function keyChecks(mode, extra) {
     ok(await evaluate(`document.activeElement !== document.body && document.querySelector('#kb-view').contains(document.activeElement)`), 'and the keyboard goes on to it', await active())
   })
 
+  // A logout that did not reach every core (job-9fpc): the core is named, and the logout tried again links it and reaches it.
+  await group(mode, 'a logout that did not reach a core', async (ok) => {
+    const text = (id) => evaluate(`document.querySelector('[data-testid=${id}]')?.textContent.trim() ?? ''`)
+    await open(`screen=login&cores=left&notice=logout_incomplete${extra}`)
+    await waitFor(`document.querySelector('[data-testid=login-logout-again]')`)
+    ok(/Jumphost of the operations team/.test(await text('login-notice')), 'the login screen names the core that is still logged in', await text('login-notice'))
+    await evaluate(`document.querySelector('[data-testid=login-logout-again]').focus()`)
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=login-logout-again]')`, 4000).catch(() => {})
+    const calls = await evaluate(`window.__preview.calls.map((c) => c.cmd).filter((c) => c === 'core_link_retry' || c === 'logout').join()`)
+    ok(calls === 'core_link_retry,logout', 'Enter links that core and logs out again', calls)
+    ok((await evaluate(`document.querySelector('[data-testid=login-notice]')?.dataset.code`)) === 'logout', 'then the notice says that everything is logged out', await text('login-notice'))
+    await open(`screen=login&cores=left&notice=logout_incomplete&logoutagain=fail${extra}`)
+    await waitFor(`document.querySelector('[data-testid=login-logout-again]')`)
+    await evaluate(`document.querySelector('[data-testid=login-logout-again]').focus()`)
+    await key('Enter')
+    await sleep(300)
+    ok(/could not reach/.test(await text('login-notice')) && (await active()) === 'login-logout-again', 'a core that still cannot be reached stays named, and the keyboard stays on the button', `${await text('login-notice')} ${await active()}`)
+  })
+
+  // Two entries of the list lead to one core (job-9fpc): the entry in use stopped its sign-in because of the other one.
+  await group(mode, 'two entries of one core', async (ok) => {
+    await open(`screen=login&cores=twins&active=wss&sso=failed&ssocode=sso_device_of_another_core${extra}`)
+    await waitFor(`document.querySelector('[data-testid=login-use-twin]')`)
+    await evaluate(`document.querySelector('[data-testid=login-use-twin]').focus()`)
+    await key('Enter')
+    await sleep(200)
+    const used = await evaluate(`window.__preview.calls.filter((c) => c.cmd === 'core_activate').map((c) => c.args.id).join()`)
+    ok(used.startsWith('ssh:'), 'the login screen uses the other entry at once', used)
+    await open(`dialog=cores&cores=twins${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-twin-remove]')`)
+    ok((await evaluate(`document.querySelectorAll('[data-testid=core-row-twin]').length`)) === 2, 'both entries say that they lead to the same core', 'they do not')
+    await evaluate(`document.querySelector('[data-testid=core-twin-remove]').focus()`)
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=core-remove]')`)
+    await sleep(200)
+    ok(await shown('core-remove-twin'), 'the question says what the other entry loses', 'it does not')
+    ok((await active()) === 'core-remove-cancel', 'and the keyboard is on Cancel', await active())
+  })
+
   // Deleting a system (job-8nok): the name field has the keyboard; nothing is sent until the typed name matches; Escape
   // cancels and gives the keyboard back to the button; with the name typed, Enter deletes and the keyboard goes to the list.
   await group(mode, 'deleting a system', async (ok) => {
@@ -6003,6 +6089,7 @@ async function keyChecks(mode, extra) {
     ok((await call('user_open_cancel'))?.attempt === sent?.attempt, 'the core is told to stop that attempt', 'it is not')
     ok((await value('connect-port')) === '3390' && (await value('connect-account')) === 'demo' && !(await problem()), 'the form is back with what was typed and no error', `${await value('connect-port')}`)
     ok((await active()) === 'connect-address', 'the keyboard is on the address', await active())
+    ok(/192\.0\.2\.60/.test(await evaluate(`document.querySelector('dialog:modal [data-testid=connect-spoken]')?.textContent ?? ''`)), "the open dialog's own live region says that the attempt was stopped", await evaluate(`document.querySelector('[data-testid=connect-spoken]')?.textContent ?? 'no region'`))
 
     // Its question takes the dialog's place, and No to it is no error.
     await open(`connectaddr=demo@192.0.2.60:3389&connectwait=ask&connectgo=1${extra}`)

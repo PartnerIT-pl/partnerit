@@ -2,6 +2,7 @@
 // are visibly fake, and nothing here is a credential. scripts/check-no-preview.mjs fails the build if the marker
 // `PREVIEW-ONLY` or these values reach dist/.
 import { SHOP as SHOP_ID, WEB01 } from './kb-fixtures'
+import { SU_USED } from '../core-sentences'
 import type { DisplayView,
   PersonView,
   InstallKind,
@@ -180,7 +181,7 @@ export const holdVnc: HoldView = {
   summary: '',
   remaining_ms: 2 * 60_000 + 15_000,
   sections: [
-    { title: 'sudo systemctl restart demo-build-agent', server: 'build-01.example.test', outcome: { kind: 'unmeasured', action: 'other', labels: '' }, summary: '', items: [], more: 0, notes: [{ kind: 'no_rule', text: '' }] },
+    { title: 'sudo systemctl restart demo-build-agent', server: 'build-01.example.test', outcome: { kind: 'unmeasured', action: 'type_into_desktop', labels: ['line-not-known'] }, summary: '', items: [], more: 0, notes: [{ kind: 'no_rule', text: '' }] },
   ],
 }
 
@@ -282,6 +283,11 @@ export const questions: Record<string, Question> = {
   passphrase: { id: 12, kind: 'passphrase', text: "Enter passphrase for key '/home/fake-user/.ssh/id_demo':", session: 'ssh-1', purpose: 'connect to web-01.example.test:22', fingerprint: null, yes_no: false, host_key: false },
   code: { id: 13, kind: 'keyboard_interactive', text: 'Verification code:', session: 'ssh-1', purpose: 'connect to web-01.example.test:22', fingerprint: null, yes_no: false, host_key: false },
   su: { id: 14, kind: 'su_password', text: 'Password:', session: 'ssh-1', purpose: 'su - root to restart demo-app', fingerprint: null, yes_no: false, host_key: false },
+  // Commands already ran in the session: the core says it in the question's text (crates/ssh/src/manager.rs).
+  'su-used': {
+    id: 16, kind: 'su_password', session: 'ssh-1', purpose: 'su - root to restart demo-app', fingerprint: null, yes_no: false, host_key: false,
+    text: `Password of account root on server web-01.example.test (su - in session ssh-1)${SU_USED} - restart demo-app`,
+  },
   hostkey: {
     id: 15, kind: 'host_key_unknown', text: "The authenticity of host 'db-01.example.test (192.0.2.15)' can't be established.\nAre you sure you want to continue connecting (yes/no)?",
     session: 'ssh-3', purpose: 'connect to db-01.example.test:2222', fingerprint: 'SHA256:FAKEfingerprintFAKEfingerprintFAKE0000000', yes_no: true, host_key: true,
@@ -1176,6 +1182,22 @@ export const NEW_CLI_WARNINGS: Record<string, string[]> = {
   ],
 }
 
+/** Launch warnings about what a project brings (`agent=projectwarnings`, on the third tab), as the backend words them. */
+export const PROJECT_WARNINGS: Record<string, string[]> = {
+  copilot: [
+    "the project defines an MCP server named PartnerIt, like PartnerIT's own; it is turned off in this launch",
+    'the project brings files that Copilot CLI may run code from (/home/fake-user/projects/demo-infra/.github/copilot/settings.json, /home/fake-user/projects/demo-infra/.github/lsp.json), so PartnerIT does not mark this folder as trusted; Copilot CLI asks you, unless you trusted the folder before. Look at these files before you answer "Yes"',
+  ],
+  codex: [
+    "the project's Codex configuration defines MCP servers (issues-demo, wiki-demo); they are turned off in this launch",
+    "the project's Codex configuration /home/fake-user/projects/demo-infra/.codex/config.toml could not be read, so its MCP servers are not turned off; Codex CLI may load them",
+  ],
+  opencode: [
+    `this launch leaves out settings of the project's OpenCode configuration file /home/fake-user/projects/demo-infra/opencode.jsonc, because they can start programs or change what PartnerIT's guards see: ${['plugin', 'formatter', 'lsp', 'shell', ...Array.from({ length: 14 }, (_, i) => `mcp: demo-server-${i + 1}`)].join(', ')}`,
+    'this launch leaves out /home/fake-user/projects/demo-infra/.opencode/plugin/demo.ts of the project, because OpenCode could run code from it',
+  ],
+}
+
 /** `cores=one` (default): the local core only; `many`: three cores, the local and the WSS core linked; `remote`: no
  *  local core, the WSS core in use; `rdp`: the local core in use, the WSS core and a linked RDP core; `none`: no core
  *  at all. */
@@ -1183,6 +1205,10 @@ export function coresView(kind: string | null): CoresView {
   const rows =
     kind === 'many'
       ? [coreLocal, coreWss, coreSsh]
+      : kind === 'twins'
+        ? [coreLocal, coreWss, { ...coreSsh, name: 'deploy@jump.example.test', destination: 'deploy@jump.example.test', core: { ...coreWss.core! } }]
+      : kind === 'left'
+        ? [{ ...coreLocal, login: { state: 'signed_out' as const } }, { ...coreWss, link: { state: 'failed' as const, code: 'core_unreachable', detail: 'timed out', reconnect: undefined }, login: { state: 'signed_in' as const, name: 'Demo Admin' } }, coreSsh]
       : kind === 'remote'
         ? [{ ...coreWss, active: true }, coreSsh]
         : kind === 'ssh'
@@ -1217,6 +1243,7 @@ export function refusedStepsLocal(): { kind: string; session: string | null; con
     { kind: 'web_window_detached', session: WEB_NAME, conversation: 'conv-demo-1', at_ms: at - 31 * 60_000, summary: 'tmux_web_click e14 on https://admin.example.test/users' },
     { kind: 'web_files_local', session: WEB_NAME, conversation: 'conv-demo-1', at_ms: at - 27 * 60_000, summary: 'files.get users-and-roles-2026-12-13.csv' },
     { kind: 'relay_refused', session: WEB_NAME, conversation: null, at_ms: at - 20 * 60_000, summary: 'Connection to intranet.example.test:443', reason: 'not_public' },
+    { kind: 'relay_refused', session: WEB_NAME, conversation: null, at_ms: at - 19 * 60_000, summary: 'Connection to status.example.test:443', reason: 'address_changed' },
     { kind: 'web_host', session: WEB_NAME, conversation: null, at_ms: at - 18 * 60_000, summary: 'Host cdn.assets-demo.example.net:443 asked by https://admin.example.test' },
   ]
 }

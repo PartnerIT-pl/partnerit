@@ -89,7 +89,7 @@ const entry = computed(() => entries.value.find((e) => keyOf(e) === chosen.value
 const account = ref('')
 const port = ref('')
 const domain = ref('')
-const { problem, problemCommand, needsEdit, request, attempt, stuck, run, stop, dismiss, dismissed } = useConnectRun({ close, back, returned, recorded: true, reread })
+const { problem, problemCommand, needsEdit, request, attempt, stuck, spoken, say, run, stop, dismiss, dismissed } = useConnectRun({ close, back, returned, recorded: true, reread })
 /** How the web panel is reached, for this connection; `wayErrors` what is wrong with its fields. */
 const way = ref<WayDraft>(emptyWay())
 const wayErrors = ref<Partial<Record<WayField, string>>>({})
@@ -196,13 +196,9 @@ function mayConfirm(): boolean {
   if (!confirming.value) return true
   if (noteSeen.value) return settled()
   bring()
-  // Said again for every press: the text goes first, so the same words are a change.
-  spoken.value = ''
-  window.setTimeout(() => (spoken.value = t('connect.dialog.confirmShown')), 60)
+  say(t('connect.dialog.confirmShown'))
   return false
 }
-/** Said to a screen reader from this dialog: the page's own regions are inert under it (notify.ts). */
-const spoken = ref('')
 const unencrypted = computed(() => entry.value?.protocol === 'vnc' && !entry.value.via)
 const portLabel = computed(() => (entry.value?.protocol === 'vnc' && entry.value.display !== null && entry.value.port === null ? t('connect.field.display') : t('connect.field.port')))
 
@@ -485,7 +481,6 @@ function ask(): void {
       <p v-else-if="entry && choices.length === 1" class="connect-core-line muted" data-testid="connect-core-line"><Icon name="server" /><span>{{ t('connect.dialog.coreOnly', { core: choices[0].label }) }}</span></p>
 
       <p id="connect-hint" class="field-hint">{{ t('connect.dialog.hint') }}</p>
-      <span class="visually-hidden" role="status" data-testid="connect-spoken">{{ spoken }}</span>
       <div class="actions">
         <button type="button" class="btn" data-testid="connect-cancel" @click="close()">{{ t('connect.dialog.cancel') }}</button>
         <button v-if="entry?.protocol === 'web' && isLocal" type="button" class="btn" :aria-disabled="busy || !core" data-testid="connect-external" @click="connect(true)">
@@ -496,6 +491,8 @@ function ask(): void {
         </button>
       </div>
       </template>
+      <!-- Outside the form and the progress, which take turns: a region has to be there before its text. -->
+      <span class="visually-hidden" role="status" data-testid="connect-spoken">{{ spoken }}</span>
     </form>
   </ModalDialog>
 </template>

@@ -1056,6 +1056,9 @@ export interface PersonView {
   host_id: string | null
   /** The host's key matched none of the registry's fingerprints for the chosen host: a warning, not a refusal. */
   host_differs: boolean
+  /** Whether the host's key was compared at all. `unverified`: the core read no key of this connection (nothing in the
+   *  known-hosts files, or no answer in time), so ssh may have accepted it without a question (`accept-new`). Absent from a core that does not say: `host_differs` is then all the page knows. */
+  host_key?: 'expected' | 'differs' | 'unverified'
   /** The login finished (a prompt was seen or the person typed). */
   logged_in: boolean
   /** The login is proved: for SSH a prompt was seen; for the other kinds the same as `logged_in`. */
@@ -1487,6 +1490,9 @@ export interface Incident {
   excerpt?: { text: string; marker: { start: number; end: number }; first_line: number; cut_start: boolean; cut_end: boolean }
   /** Why there is no `excerpt`: no_range, not_checked, nothing_read, unreliable, too_many, other, or a later version's. */
   excerpt_missing?: string
+  /** The summary incident of a result with more secrets than get an incident each: how many it stands for. Absent for every
+   *  other incident, and from a core that does not say. */
+  more_secrets?: number
   /** What became of a command or a typed text with the secret. `held`: it was waiting for approval when this was recorded, and
    *  the decision does not change the field. Incidents from before 2026-12-17 have none (their command was refused). */
   command?: 'ran' | 'held' | 'refused' | (string & {})

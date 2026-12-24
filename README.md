@@ -660,13 +660,16 @@ delegation (`/audit/delegations`). A core that restarted, or whose ticket ran ou
 logs in once at the core itself when:
 - its device was revoked on the server; it then waits for that login, whichever core is signed in;
 - you logged out. "Log out" ends the login of every linked core, and no core is signed in again until you log in to one of
-  them; that login signs in the others. When a core could not be reached to be logged out, the login screen says so;
+  them; that login signs in the others. When a core could not be reached to be logged out, the login screen
+  names it, the list of cores marks it, and both offer **Log out there too**;
 - it names another device than at its last login, for example because it was installed again;
 - it was never logged in, and only the core that would sign it in could say who you are: the window has no core on this
   computer that you are logged in to, and no second core of yours.
 
 The window keeps which core has which device in `core-logins.json`, next to `cores.json`, without any token. Two entries
-of the list that lead to the same core count as one device: log in through the entry that had it first, or remove it.
+of the list that lead to the same core count as one device: log in through the entry that had it first, or remove it. The
+list of cores says that both lead to the same core and offers both steps. Removing one entry revokes the window's key on that
+core, so the other entry has to be paired again.
 
 **While you work.** The core renews the ticket in the background, also with no window attached. When the server
 cannot be reached, an expired ticket is retried for ten minutes; after them the window asks you to log in and new work
@@ -1262,7 +1265,7 @@ synchronisation, on the server, which also refuses later uploads about it. Anoth
 keeps its own copy. On the server a deletion removes the system or the host record for everybody only when the person who
 deleted it created it or is a manager or an administrator; from anyone else it removes only what that person's own cores
 uploaded about it, and the system, its hosts, its notes and the other people's data stay (the hosts you unassigned while
-deleting stay in the system for the others). A deletion that the server accepted for everybody stays so, also when the role of the person who made it is taken away later or the account is removed.
+deleting stay in the system for the others; the question before the deletion and the message after it say so when the window knows that you did not create the system). A deletion that the server accepted for everybody stays so, also when the role of the person who made it is taken away later or the account is removed.
 
 Direct connections. A host in the Systems view lists its ways in: SSH, RDP, VNC and web panels, as you
 entered them, as its configuration or a connection showed them, or as an agent suggested them, with where each comes

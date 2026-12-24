@@ -119,6 +119,9 @@ export interface SystemHead {
   created_at: string
   created_by: string
   added_by_agent?: AddedByAgent | null
+  /** The system came from the server: another person created it, and `created_by` is who attached it here. Absent from a core
+   *  that does not say (system-delete.ts). */
+  adopted?: boolean
   /** The workspace the system is in, or null. Absent from a core without workspaces. */
   workspace?: string | null
 }

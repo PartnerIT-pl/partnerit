@@ -718,6 +718,7 @@ async function handOver(): Promise<void> {
         </p>
       </div>
       <p v-if="s.person?.host_differs" class="session-note" data-testid="session-host-differs"><Icon name="alert" /><span>{{ t('person.hostDiffers') }}</span></p>
+      <p v-else-if="s.person?.host_key === 'unverified'" class="session-note" data-testid="session-host-unverified"><Icon name="fingerprint" /><span>{{ t('person.hostUnverified') }}</span></p>
       <!-- What is looked up, not watched: closed, named after what is in it, and as the person left it when the row moves. -->
       <details class="session-details" data-testid="session-details" :open="unfolded.has(sessionKey(s))" @toggle="onUnfold(s, $event)">
         <summary>{{ detailsText(s) }}</summary>

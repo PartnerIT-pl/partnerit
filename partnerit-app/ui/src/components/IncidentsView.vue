@@ -18,7 +18,7 @@ import { asApiError, type Incident } from '../api'
 import { app } from '../state'
 import { loadPlaces } from '../audit'
 import { closeInbox, decide, inbox, reloadInbox, undoDecision, type InboxFilter } from '../inbox'
-import { agentOf, isUnchecked, needsAttention, reachWords, whatWords } from '../incident-text'
+import { agentOf, isUnchecked, moreWords, needsAttention, reachWords, whatWords } from '../incident-text'
 import { focusActiveTerminal } from '../workspace'
 import { closeView, showView } from '../panels'
 import { services } from '../services'
@@ -250,10 +250,11 @@ onBeforeUnmount(() => closeInbox())
               <h3 :id="`incident-${i.id}`" data-focus tabindex="-1" data-testid="incident-what">
                 <template v-if="needsAttention(i)"><Icon name="alert" /><span class="visually-hidden">{{ `${t('incidents.attention')} ` }}</span></template>{{ what(i) }}
               </h3>
+              <p v-if="moreWords(t, i)" data-testid="incident-more-secrets" :data-count="i.more_secrets">{{ moreWords(t, i) }}</p>
               <IncidentEvidence :incident="i" :shown="inbox.open" />
               <p data-testid="incident-saw">{{ reachWords(t, te, i) }}</p>
               <p class="incident-when">
-                <time :datetime="i.detected_at" data-testid="incident-time">{{ when(i.detected_at) }}</time><template v-if="i.occurrences > 1">{{ ` · ${t('incidents.times', { n: i.occurrences })}` }}</template>
+                <time :datetime="i.detected_at" data-testid="incident-time">{{ when(i.detected_at) }}</time><template v-if="i.occurrences > 1 && !moreWords(t, i)">{{ ` · ${t('incidents.times', { n: i.occurrences })}` }}</template>
               </p>
               <p v-if="formatHint(i)" class="format-hint" data-testid="incident-format" :data-format="i.format">
                 <Icon name="info" />

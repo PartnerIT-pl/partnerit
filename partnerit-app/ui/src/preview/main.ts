@@ -13,6 +13,7 @@
 //   login=through         the cores' own logins (cores.rs `login`): the core in use signed in through another core,
 //                         one other core signed in, the rest in need of a new login (with cores=many or remote)
 //   clis=ok|mixed|missing|unknown|pi|opencode|grok|antigravity|fail  the agent CLIs of the core in use (fixtures.ts `agentClis`); fail: no answer
+//   roles=operator        the roles of the account that is signed in (default admin,operator)
 //   mode=server|standalone the work mode in force (default server); standalone has no account and no synchronisation
 //   pinned=1              the environment variable PARTNERIT_WORK_MODE sets the mode: the settings show it read-only
 //   pinned=core           the local PartnerIT core's configuration locks the mode (source `core`): read-only too
@@ -78,6 +79,9 @@
 //   agenterror=agywindows|agyadc|agymcp|agymcpproject|agyoff|agyhooks|agyprompts|agylater|agyversion|agydirectory|agycheck  the
 //                         third tab is refused by Antigravity CLI's preparation (agentcli=antigravity; fixtures.ts ANTIGRAVITY_REFUSALS)
 //   agent=noprompts       the agent of the third tab is not guarded because its prompts are not checked (agentcli=antigravity)
+//   agent=projectwarnings the same for what a project brings (Copilot, Codex, OpenCode)
+//   incmore=<n>           with view=incidents: the second incident stands for n more secrets
+//   unread=1              with dialog=web-certificate…: the certificates accepted before could not be read
 //   agent=newwarnings     the agent of the third tab was launched with the warnings of its CLI's preparation (with
 //                         agentcli=codex|opencode|pi|grok|antigravity)
 //   agenterror=1          the Copilot tab (tab=3) fails to start with a long error
@@ -169,6 +173,9 @@
 //                         screen=core-setup (or dialog=core-add): Continue with nothing chosen, "this computer" with no
 //                         core found, the WSS step empty, filled, sent empty, refused (wrong code), pairing (no answer
 //                         yet), the SSH step, and the SSH step with both forwardings on (ssh-folded: with its disclosure folded)
+//   cores=twins           the web and the SSH entry lead to one core, the web one in use when active=wss
+//   cores=left            the logout did not reach the WSS core (with screen=login&notice=logout_incomplete;
+//                         logoutagain=fail: it cannot be linked either)
 //   cores=one|many|remote|none  the list of cores (fixtures.ts `coresView`; default one: the local core)
 //   askcore=wss           the questions and holds of dialog=… and holds=… are the WSS core's, not the active core's; the
 //                         WSS core has lists of its own (an unguarded Claude Code launch, the RDP desktop ai-win-app01
@@ -257,6 +264,7 @@ import type { AgentCli, AgentEnded, AgentView, AppState, AuditFilter, CoreRow, E
 import { services } from '../services'
 import { setShownCore, shownCore } from '../api'
 import { itemKey } from '../cores'
+import { CERTIFICATES_UNREAD } from '../core-sentences'
 import { forceFallback, forceMissing, type Feature } from '../features'
 import { setupI18n } from '../i18n'
 import { trackInputModality } from '../input-modality'
@@ -439,6 +447,8 @@ let webPrompts: WebQuestion[] =
 // The user has taken control of the session whose desktop is shown.
 if (userControl)
   sessions = sessions.map((s) => (s.kind === shownDesktop.kind && s.name === shownDesktop.name ? { ...s, state: 'PAUSED', paused: { by: F.ACCOUNT, since_ms: Date.now() - 45_000 } } : s))
+// unread=1 with a certificate's question: the core could not read the certificates accepted before.
+if (q.get('unread') === '1') webPrompts = webPrompts.map((x) => ({ ...x, error: `${x.error}${CERTIFICATES_UNREAD}` }))
 let rdpPrompts: RdpQuestion[] = dialog?.startsWith('rdp-') && F.rdpQuestions[dialog.slice(4)] ? [F.rdpQuestions[dialog.slice(4)]] : []
 let linkPrompts: SshLinkQuestion[] = dialog?.startsWith('link-') && F.linkQuestions[dialog.slice(5)] ? [F.linkQuestions[dialog.slice(5)]] : []
 let vncPrompts: VncQuestion[] =dialog?.startsWith('vnc-') && F.vncQuestions[dialog.slice(4)] ? [F.vncQuestions[dialog.slice(4)]] : []
@@ -446,6 +456,8 @@ let vncPrompts: VncQuestion[] =dialog?.startsWith('vnc-') && F.vncQuestions[dial
 const thirdCli: AgentCli = (['codex', 'opencode', 'pi', 'grok', 'antigravity'] as const).find((c) => c === q.get('agentcli')) ?? 'copilot'
 /** Decided once: the core holds the original text no more, also after the decision is taken back. */
 const decidedOnce = new Set<string>()
+/** incmore=<n>: the first incident is the summary of a result with n more secrets. */
+const more = Number(q.get('incmore') ?? 0)
 let incidents: Incident[] = empty
   ? []
   : structuredClone(q.get('inccommands') === '1' || q.get('holds') === 'secret' ? F.incidentsOfCommands : q.get('incquiet') === '1' ? [F.incidents[0], ...F.incidentsWithFormat.filter((i) => i.format === 'invalid')] : q.get('incformat') === 'all' ? [...F.incidents.slice(0, 1), ...F.incidentsWithFormat, ...F.incidents.slice(1)] : F.incidents).map((i) =>
@@ -453,12 +465,14 @@ let incidents: Incident[] = empty
         ? { ...i, cli: thirdCli, route: `${thirdCli}_tool`, location: { ...i.location, origin: { ...i.location.origin, cli: thirdCli } } }
         : i,
     )
+if (more) incidents = incidents.map((i, k) => (k === 1 ? { ...i, more_secrets: more, occurrences: more, excerpt: undefined, excerpt_missing: 'too_many' } : i))
 const agentParam = new Set((q.get('agent') ?? '').split(','))
 let agents: AgentView[] = empty
   ? []
   : F.agents.map((a) => {
       if (a.cli === 'copilot' && thirdCli !== 'copilot') a = { ...a, cli: thirdCli, prompts: thirdCli !== 'antigravity' }
       if (a.terminal === 'term-agent-2' && agentParam.has('newwarnings')) a = { ...a, launch_warnings: [...(F.NEW_CLI_WARNINGS[thirdCli] ?? [])] }
+      if (a.terminal === 'term-agent-2' && agentParam.has('projectwarnings')) a = { ...a, launch_warnings: [...(F.PROJECT_WARNINGS[thirdCli] ?? [])] }
       if (a.cli === 'claude' && q.get('cd') === '1') a = { ...a, current_directory: F.MOVED_DIRECTORY }
       if (a.cli === 'claude' && agentParam.has('warnings')) a = { ...a, launch_warnings: [...F.LAUNCH_WARNINGS] }
       if (a.terminal === 'term-agent-2' && agentParam.has('waiting')) a = { ...a, ...(thirdCli === 'antigravity' ? F.waitingAntigravity : F.waitingCopilot) }
@@ -605,6 +619,7 @@ const state = (name: AppState['screen'], extra: Partial<AppState> = {}): AppStat
     active_core: coresList.active,
     work_mode: workMode,
     ...(accountName && name === 'workspace' ? { account: { id: F.ACCOUNT, name: accountName, roles: ['admin', 'operator'] } } : {}),
+    ...(q.get('roles') && name === 'workspace' ? { account: { id: F.ACCOUNT, roles: q.get('roles')!.split(',') } } : {}),
     ...(standalone ? { account: null } : {}),
     ...extra,
   })
@@ -860,6 +875,9 @@ mockIPC(
       case 'core_questions_open':
         return []
       case 'core_link_retry':
+        if (q.get('logoutagain') === 'fail') throw { code: 'core_unreachable', message: 'timed out', data: null }
+        coresList = { ...coresList, cores: coresList.cores.map((c) => (c.id === args.id ? { ...c, link: F.coreWss.link } : c)) }
+        emitCores()
         return coresList
       case 'core_refused_steps_clear':
         return { cleared: 3 }
@@ -1089,8 +1107,13 @@ mockIPC(
         const typed = String(args.directory)
         return { path: typed ? typed.replace(/^~/, '/home/admin') : '/home/admin/PartnerIT', state: q.get('agentdir') ?? 'ok' }
       }
-      case 'login_cancel':
       case 'logout':
+        // Every core with a link gets the logout.
+        coresList = { ...coresList, cores: coresList.cores.map((c) => (c.link?.state === 'linked' && c.login ? { ...c, login: { state: 'signed_out' } } : c)) }
+        emitCores()
+        if (screen === 'login') void emit('app-state', state('login', { notice: coresList.cores.some((c) => c.login?.state === 'signed_in') ? 'logout_incomplete' : 'logout' }))
+        return null
+      case 'login_cancel':
       case 'server_url_set':
         return null
       case 'terminal_open':

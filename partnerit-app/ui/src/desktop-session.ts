@@ -29,6 +29,7 @@ import { markRaw, reactive } from 'vue'
 import { api, asApiError, Channel, installApi, shownCore, type ApiError, type DesktopEndCode, type RdpInput, type RdpViewMessage, type RdpViewOpened, type ViewShownNote } from './api'
 import { coreRow } from './cores'
 import { CanvasSurface, PictureDecoder } from './desktop-picture'
+import { inputQueue, type InputQueue } from './input-queue'
 
 export interface DesktopState {
   status: 'starting' | 'running' | 'ended' | 'error'
@@ -156,8 +157,7 @@ export class DesktopSession {
   private drawing = false
   private acks = 0
   private ackBusy = false
-  private input: RdpInput[] = []
-  private inputBusy = false
+  private readonly input: InputQueue<RdpInput>
   private moveTo: { x: number; y: number } | null = null
   private moveFrame = 0
   /** Keys and buttons the session has as pressed: released when the view loses the keyboard or the control. */
@@ -169,6 +169,12 @@ export class DesktopSession {
     this.name = name
     this.protocol = protocol
     this.core = core
+    this.input = inputQueue<RdpInput>({
+      send: (batch) => VIEW[protocol].input(name, batch, core),
+      stopped: () => this.disposed,
+      sent: (n) => (this.stats.sent += n),
+      failed: (e) => (this.state.problem = asApiError(e)),
+    })
     markRaw(this)
   }
 
@@ -401,28 +407,9 @@ export class DesktopSession {
     return !this.disposed && this.state.status === 'running' && this.inputAllowed()
   }
 
-  /** Input calls go one at a time, in order; events that arrive meanwhile are joined into the next call. */
+  /** Mouse and keyboard events go through the queue of input-queue.ts: in order, one call at a time. */
   private send(...events: RdpInput[]): void {
-    this.input.push(...events)
-    if (this.inputBusy) return
-    this.inputBusy = true
-    void (async () => {
-      try {
-        while (this.input.length && !this.disposed) {
-          const batch = this.input.splice(0, 512)
-          try {
-            await VIEW[this.protocol].input(this.name, batch, this.core)
-            this.stats.sent += batch.length
-          } catch (e) {
-            // Refused (the view is not open, the core is not linked): drop what is waiting.
-            this.input = []
-            this.state.problem = asApiError(e)
-          }
-        }
-      } finally {
-        this.inputBusy = false
-      }
-    })()
+    this.input.push(events)
   }
 
   /** A key event: RDP sends the key by its place (`code`); VNC and the web also need the character (`key`). */
