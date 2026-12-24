@@ -9,12 +9,17 @@
 #     on github.com next to the packages, not on Pages). A copy is kept on gh-pages as the state of the next run.
 #
 # Runs:
-#   - workflow_call from release.yml, once every build job of a published release is done (a tag push, or a run that
-#     scripts/release.sh --publish starts);
+#   - workflow_call from release.yml, once every file of a published release is uploaded and its checksum files are signed
+#     (a tag push, or a run that scripts/release.sh --publish starts);
 #   - workflow_dispatch, started by scripts/release.sh --publish --local after the files of its own machine are uploaded,
 #     or by hand to (re)build the indexes of a version that is already released.
 #
-# Arch Linux (pacman): see the last two steps; the repositories are the releases arch-x86_64 and arch-aarch64.
+# Only genuine files enter the indexes: every rpm and Arch package must carry the project's signature, every deb must be named
+# in a checksum file that carries it (SHA256SUMS-linux*.asc; the releases from v0.2.10 on have them), and the earlier state
+# (gh-pages, the databases of the pacman releases) must be the one signed before. Otherwise the job fails and publishes
+# nothing. `scripts/repos.sh verify` and `scripts/arch.sh verify` make the same checks by hand.
+#
+# Arch Linux (pacman): see the last three steps; the repositories are the releases arch-x86_64 and arch-aarch64.
 #
 # Needs the repository secrets PARTNERIT_GPG_PRIVATE_KEY (armored private key) and PARTNERIT_GPG_PASSPHRASE, the committed
 # public key packaging/partnerit.gpg.asc, and GitHub Pages enabled with the source "Deploy from a branch: gh-pages, / (root)".
@@ -51,8 +56,6 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
       GH_TOKEN: ${{ github.token }}
-      PARTNERIT_GPG_PRIVATE_KEY: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
-      PARTNERIT_GPG_PASSPHRASE: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
     steps:
       # No stored credentials: the next step sets its own header globally, and git sends both when it runs inside the
       # checkout, which GitHub refuses (in v0.2.2 that made an existing gh-pages look missing and the push was refused).
@@ -61,6 +64,9 @@ jobs:
           persist-credentials: false
 
       - name: Check the version and the signing key
+        env:
+          PARTNERIT_GPG_PRIVATE_KEY: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
+          PARTNERIT_GPG_PASSPHRASE: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
         run: |
           set -eu
           case "$VERSION" in
@@ -98,10 +104,13 @@ jobs:
         run: |
           set -eu
           mkdir assets
-          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir assets --pattern '*.rpm' --pattern '*.deb'
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir assets --pattern '*.rpm' --pattern '*.deb' --pattern 'SHA256SUMS*'
           ls -l assets
 
       - name: Update the repositories
+        env:
+          PARTNERIT_GPG_PRIVATE_KEY: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
+          PARTNERIT_GPG_PASSPHRASE: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
         run: scripts/repos.sh update "$VERSION" --assets "$PWD/assets" --pages "$PWD/pages"
 
       - name: Publish the DNF index and the state (branch gh-pages)
@@ -140,7 +149,7 @@ jobs:
       # packages with their .sig. The packages come from the release of the version (release.sh and the job arch-aarch64
       # made and signed them); scripts/arch.sh update adds them with repo-add --sign. A version without Arch packages
       # (before v0.2.0) changes nothing.
-      - name: Update the pacman repositories
+      - name: Fetch the Arch packages and the pacman databases
         run: |
           set -eu
           mkdir -p arch-assets arch-repo
@@ -158,11 +167,16 @@ jobs:
             if gh release view "arch-$arch" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
               repo_names="$(gh release view "arch-$arch" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
               if grep -qxF partnerit.db <<<"$repo_names"; then
-                gh release download "arch-$arch" --repo "$GITHUB_REPOSITORY" --dir "arch-repo/$arch" --pattern 'partnerit.db' --pattern 'partnerit.files'
+                gh release download "arch-$arch" --repo "$GITHUB_REPOSITORY" --dir "arch-repo/$arch" --pattern 'partnerit.db' --pattern 'partnerit.db.sig' --pattern 'partnerit.files' --pattern 'partnerit.files.sig'
               fi
             fi
           done
-          scripts/arch.sh update "$VERSION" --assets "$PWD/arch-assets" --repo "$PWD/arch-repo"
+
+      - name: Update the pacman repositories
+        env:
+          PARTNERIT_GPG_PRIVATE_KEY: ${{ secrets.PARTNERIT_GPG_PRIVATE_KEY }}
+          PARTNERIT_GPG_PASSPHRASE: ${{ secrets.PARTNERIT_GPG_PASSPHRASE }}
+        run: scripts/arch.sh update "$VERSION" --assets "$PWD/arch-assets" --repo "$PWD/arch-repo"
 
       # Packages and signatures first, the database last: pacman never sees a database that names a file that is not there
       # yet. Then the files no longer named by the database (the superseded versions) are deleted.

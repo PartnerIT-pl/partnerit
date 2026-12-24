@@ -1530,7 +1530,12 @@ window and the core for Linux x86_64 and arm64, Windows and the Arch packages, p
 run.
 
 The jobs that build run the code of the dependencies, so they have a read-only token and never see the signing key; separate
-jobs check the built files against the checksums of the build, sign them and upload them.
+jobs check the built files against the checksums of the build, sign them and upload them. The repositories take only genuine
+files: `.rpm` and Arch packages with the project's signature, `.deb` files named in a signed checksum file (so a version from
+v0.2.10 on), and an earlier index that the project signed. `scripts/repos.sh verify` and `scripts/arch.sh verify` make the
+same checks by hand with the public key. Actions and the base images of the tool containers are named by commit and digest
+(how to renew them: `.github/actions/build-system/action.yml`, `scripts/tool-image.sh`). `scripts/test-signing.sh` and
+`scripts/test-checksums.sh` test the refusals with a throwaway key.
 
 Every binary carries the release version (`--version`; the window and the core of one release share the number,
 but a link only needs compatible protocols, see "Window and core versions"). The notes of a release made by the script

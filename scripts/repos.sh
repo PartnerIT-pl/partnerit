@@ -7,7 +7,11 @@
 #       uploaded to the release: the signature changes the file, so its checksum must be the final one.
 #   scripts/repos.sh update <version> --assets <dir> --pages <dir> [--allow-unsigned-rpms]
 #       Adds the .rpm and .deb files of <version> found in <assets> to the repositories kept in <pages> (the working
-#       tree of the gh-pages branch; an empty directory starts a new repository):
+#       tree of the gh-pages branch; an empty directory starts a new repository). Only genuine files enter: every .rpm must
+#       carry the project's signature, every .deb must be listed with its checksum in a SHA256SUMS* file of <assets> whose
+#       signature <file>.asc is the project's (scripts/sign-sums.sh; releases from v0.2.10 on have them), and the earlier
+#       state in <pages> must be the one this script signed (see "verify"). Anything else ends the update before a file is
+#       written.
 #         <pages>/rpm/<arch>/repodata/   DNF metadata of every released version, repomd.xml signed (repomd.xml.asc)
 #         <pages>/apt-index/             APT index (Packages, Release, InRelease, Release.gpg) of every released version;
 #                                        the release workflow uploads these files to the GitHub release "apt"
@@ -17,6 +21,9 @@
 #         <pages>/partnerit.gpg.asc      the public key
 #       --allow-unsigned-rpms (tests only) accepts rpm files without the project's signature.
 #       Pre-release versions (v0.2.0-rc.1) are not added: users on the stable channel must not upgrade to them.
+#   scripts/repos.sh verify [--pages <dir>] [--assets <dir>]
+#       The checks of "update" on their own, with the public key only: the indexes and the kept packages in <pages> are signed
+#       by the project, and so are the .rpm and .deb files in <assets>. Changes nothing.
 #   scripts/repos.sh release-packages <dir>
 #       Builds partnerit-release.rpm (signed) and partnerit-release.deb in <dir>.
 #   scripts/repos.sh check-key
@@ -37,7 +44,7 @@
 #         signature makes every build another file, and the checksum in the index must stay that of the published one.
 #
 # Environment:
-#   PARTNERIT_GPG_PRIVATE_KEY      the armored private signing key (a GitHub Actions secret); required, except for check-key
+#   PARTNERIT_GPG_PRIVATE_KEY      the armored private signing key (a GitHub Actions secret); required, except for verify
 #   PARTNERIT_GPG_PASSPHRASE       its passphrase (empty or unset for a key without one)
 #   PARTNERIT_GPG_PUBLIC_KEY_FILE  the public key, default packaging/partnerit.gpg.asc (committed; it must belong to the
 #                                  private key, the script compares the fingerprints)
@@ -47,7 +54,8 @@
 #   PARTNERIT_REPOS_NO_DOCKER=1    run the tools on this machine instead of in the image scripts/repos/Dockerfile
 # By default the command runs in a container built from scripts/repos/Dockerfile (Debian with createrepo-c, rpm,
 # dpkg-dev, apt-utils and gnupg), so a workstation and a CI runner need only Docker. Directories named on the command
-# line are mounted at the same paths. The private key goes to the container through the environment only.
+# line are mounted at the same paths. The private key goes to the container through the environment only, and only for the
+# commands that sign; the container has no network.
 # Exit codes: 0 done (or nothing to do for a pre-release), 1 failed or refused, 2 bad usage.
 set -euo pipefail
 
@@ -71,14 +79,16 @@ if [ "${PARTNERIT_REPOS_IN_CONTAINER:-}" != 1 ] && [ "${PARTNERIT_REPOS_NO_DOCKE
   command -v docker >/dev/null || die "docker is required (or install createrepo-c, rpm, dpkg-dev, apt-utils and gnupg and set PARTNERIT_REPOS_NO_DOCKER=1)"
   . "$ROOT/scripts/tool-image.sh"
   tool_image "$IMAGE" "$ROOT/scripts/repos" || die "cannot build the tool image"
+  key=(-e PARTNERIT_GPG_PRIVATE_KEY -e PARTNERIT_GPG_PASSPHRASE)
+  [ "${1:-}" != verify ] || key=()
   mounts=(-v "$ROOT:$ROOT:ro"); args=()
   for a in "$@"; do
     # A directory argument becomes an absolute path and is mounted at that path.
     if [ -d "$a" ]; then d="$(cd "$a" && pwd)"; mounts+=(-v "$d:$d"); args+=("$d"); else args+=("$a"); fi
   done
   if [ -f "$PUBKEY_FILE" ]; then d="$(cd "$(dirname "$PUBKEY_FILE")" && pwd)"; mounts+=(-v "$d:$d:ro"); fi
-  exec docker run --rm --memory 3g --user "$(id -u):$(id -g)" -e HOME=/tmp -e PARTNERIT_REPOS_IN_CONTAINER=1 \
-    -e PARTNERIT_GPG_PRIVATE_KEY -e PARTNERIT_GPG_PASSPHRASE -e PARTNERIT_PAGES_URL -e PARTNERIT_RELEASES_URL -e PARTNERIT_APT_TAG \
+  exec docker run --rm --network none --memory 3g --user "$(id -u):$(id -g)" -e HOME=/tmp -e PARTNERIT_REPOS_IN_CONTAINER=1 \
+    ${key[@]+"${key[@]}"} -e PARTNERIT_PAGES_URL -e PARTNERIT_RELEASES_URL -e PARTNERIT_APT_TAG \
     -e "PARTNERIT_GPG_PUBLIC_KEY_FILE=$PUBKEY_FILE" "${mounts[@]}" "$IMAGE" "$ROOT/scripts/repos.sh" "${args[@]}"
 fi
 
@@ -115,6 +125,25 @@ load_key() {
   gpg --batch --quiet --import "$PUBKEY_FILE" 2>/dev/null || true
 }
 
+# Only the public key, for the commands that check and sign nothing. Sets FPR.
+load_public_key() {
+  [ -f "$PUBKEY_FILE" ] || die "the public key ${PUBKEY_FILE#"$ROOT"/} is missing"
+  gpg --batch --quiet --import "$PUBKEY_FILE" 2>/dev/null || die "${PUBKEY_FILE#"$ROOT"/} is not a public key"
+  FPR="$(gpg --batch --with-colons --show-keys "$PUBKEY_FILE" 2>/dev/null | awk -F: '/^pub/ {p=1; next} p && /^fpr/ {print $10; exit}')"
+  [ -n "$FPR" ] || die "${PUBKEY_FILE#"$ROOT"/} is not a public key"
+}
+
+# Succeeds when <signature> is a valid detached signature of the project key over <file>.
+signed_by_project() { # <signature> <file>
+  local out
+  [ -f "$1" ] && [ -f "$2" ] || return 1
+  out="$(gpg --batch --status-fd 1 --verify "$1" "$2" 2>/dev/null)" || return 1
+  # VALIDSIG names the primary key's fingerprint last.
+  grep -Eq "^\[GNUPG:\] VALIDSIG .* $FPR\$" <<<"$out"
+}
+
+sha_of() { sha256sum "$1" | cut -d' ' -f1; }
+
 gpg_sign() { gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-file "$PASSFILE" -u "$FPR" "$@"; }
 
 # ---------------------------------------------------------------- RPM signatures
@@ -131,7 +160,6 @@ sign_rpm_files() { # <rpm>...
 # Fails unless the rpm carries a valid signature of the project key.
 check_rpm_signed() { # <rpm>
   local db="$TMP/rpmdb" out
-  [ "$ALLOW_UNSIGNED" = 0 ] || return 0
   if [ ! -d "$db" ]; then
     mkdir -p "$db"
     gpg --batch --armor --export "$FPR" >"$TMP/public.asc"
@@ -144,6 +172,85 @@ check_rpm_signed() { # <rpm>
     *"signatures OK"*) ;;
     *) die "${1##*/} is not signed with the project key ($out). Sign it with 'scripts/repos.sh sign-rpms <dir>' before it is uploaded to the release" ;;
   esac
+}
+
+# ---------------------------------------------------------------- .deb files of a release
+# A .deb has no signature of its own that apt would check: apt trusts the checksum in the signed index. So what enters the
+# index must be what the release's signed checksum files name.
+VERIFIED_SUMS=""
+load_verified_sums() { # <assets>: collects the lines of its SHA256SUMS* files that carry the project's signature
+  local f
+  VERIFIED_SUMS="$TMP/verified-sums"
+  : >"$VERIFIED_SUMS"
+  for f in "$1"/SHA256SUMS*; do
+    [ -f "$f" ] && [ "${f%.asc}" = "$f" ] || continue
+    if [ ! -f "$f.asc" ]; then echo "  ${f##*/} has no signature (${f##*/}.asc): it is not read" >&2; continue; fi
+    signed_by_project "$f.asc" "$f" || die "${f##*/}: its signature ${f##*/}.asc is not a valid one of the project key"
+    cat "$f" >>"$VERIFIED_SUMS"
+  done
+}
+
+# Fails unless a signed checksum file of the release names the .deb with the checksum it has.
+check_deb_signed() { # <deb>
+  local name="${1##*/}" sum
+  sum="$(sha_of "$1")"
+  # The name starts at column 67, after 64 hex digits and two characters; it is compared whole.
+  awk -v n="$name" -v s="$sum" 'substr($0, 67) == n { found = 1; if (substr($0, 1, 64) == s) ok = 1 } END { exit ok ? 0 : found ? 3 : 4 }' "$VERIFIED_SUMS" || case $? in
+    3) die "$name is not the file of the release: its checksum $sum is not the one in the signed checksum file" ;;
+    *) die "$name is in no signed checksum file (SHA256SUMS-linux, SHA256SUMS-linux-arm64 with their .asc) next to it, so it cannot enter the APT repository" ;;
+  esac
+}
+
+check_debs_signed() { # <assets>
+  local f
+  load_verified_sums "$1"
+  for f in "$1"/*.deb; do [ ! -e "$f" ] || check_deb_signed "$f"; done
+}
+
+# ---------------------------------------------------------------- the state of the earlier releases
+# "update" merges the earlier indexes into the new ones and signs the result, so what it takes from <pages> must be what was
+# signed before. Checked here: InRelease and the Packages file it names, every .deb kept next to them, repomd.xml of each
+# architecture and the metadata files it names, and the signature of every rpm kept. A part that is not there yet is a new
+# repository's.
+# Two limits: a state signed by the project that is older than the last one passes (it lacks versions, it adds nothing), and
+# after a change of the signing key the state of the old key is refused: sign it again with the new key first.
+check_state() { # <pages>
+  local pages="$1" apt="$1/apt-index" text="$TMP/InRelease.text" out want f arch repo name sum n
+  if [ -n "$(ls -A "$apt" 2>/dev/null)" ]; then
+    rm -f "$text"
+    # --decrypt writes the signed text only: lines outside the signature are not part of it.
+    out="$(gpg --batch --yes --status-fd 1 --output "$text" --decrypt "$apt/InRelease" 2>/dev/null)" && grep -Eq "^\[GNUPG:\] VALIDSIG .* $FPR\$" <<<"$out" \
+      || die "apt-index/InRelease of the earlier state has no valid signature of the project key: the repositories are not updated from it"
+    want="$(awk '/^SHA256:/ {s=1; next} /^[^ ]/ {s=0} s && $3 == "Packages" {print $1}' "$text")"
+    [ -f "$apt/Packages" ] && [ -n "$want" ] && [ "$(sha_of "$apt/Packages")" = "$want" ] \
+      || die "apt-index/Packages of the earlier state is not the file its signed InRelease names"
+    n=0
+    for f in "$apt"/*.deb; do
+      [ -e "$f" ] || continue
+      want="$(awk -v fn="$APT_TAG/${f##*/}" 'BEGIN { RS=""; FS="\n" } { file=""; sum=""; for (i=1;i<=NF;i++) { if ($i ~ /^Filename: /) file=substr($i, 11); if ($i ~ /^SHA256: /) sum=substr($i, 9) } if (file == fn) print sum }' "$apt/Packages")"
+      [ -n "$want" ] && [ "$(sha_of "$f")" = "$want" ] || die "apt-index/${f##*/} of the earlier state is not the file its signed index names"
+      n=$((n + 1))
+    done
+    echo "  earlier state, apt: InRelease signed, Packages and $n kept package(s) match it"
+  else
+    echo "  earlier state, apt: none"
+  fi
+  for f in "$pages"/rpm/noarch/*.rpm; do [ ! -e "$f" ] || check_rpm_signed "$f"; done
+  for arch in $RPM_ARCHES; do
+    repo="$pages/rpm/$arch"
+    [ -d "$repo/repodata" ] || { echo "  earlier state, rpm $arch: none"; continue; }
+    signed_by_project "$repo/repodata/repomd.xml.asc" "$repo/repodata/repomd.xml" \
+      || die "rpm/$arch/repodata/repomd.xml of the earlier state has no valid signature of the project key: the repositories are not updated from it"
+    # One line "<sha256> <file>" for each metadata file (echo: the last one ends with a line end too).
+    { tr '\n' ' ' <"$repo/repodata/repomd.xml"; echo; } | sed 's/<data /\n&/g' \
+      | sed -n 's|^<data .*<checksum type="sha256">\([0-9a-f]*\)</checksum>.*<location href="repodata/\([^"/]*\)"/>.*|\1 \2|p' >"$TMP/repomd-files"
+    grep -q ' [^ ]*primary\.xml' "$TMP/repomd-files" || die "rpm/$arch/repodata/repomd.xml of the earlier state names no package list"
+    [ "$(grep -o '<data ' "$repo/repodata/repomd.xml" | wc -l)" = "$(wc -l <"$TMP/repomd-files")" ] || die "rpm/$arch/repodata/repomd.xml of the earlier state names a file this script cannot check"
+    while read -r sum name; do
+      [ -f "$repo/repodata/$name" ] && [ "$(sha_of "$repo/repodata/$name")" = "$sum" ] || die "rpm/$arch/repodata/$name of the earlier state is not the file its signed repomd.xml names"
+    done <"$TMP/repomd-files"
+    echo "  earlier state, rpm $arch: repomd.xml signed, $(wc -l <"$TMP/repomd-files") metadata file(s) match it"
+  done
 }
 
 # ---------------------------------------------------------------- the partnerit-release packages
@@ -257,7 +364,7 @@ update_rpm_repo() { # <version> <assets> <pages>
     n="$(wc -l <"$list")"
     repo="$pages/rpm/$arch"
     if [ "$n" = 0 ]; then echo "  rpm $arch: no package in the release"; continue; fi
-    while IFS= read -r f; do check_rpm_signed "$assets/$f"; done <"$list"
+    [ "$ALLOW_UNSIGNED" = 1 ] || while IFS= read -r f; do check_rpm_signed "$assets/$f"; done <"$list"
     new="$TMP/rpm-new-$arch"; merged="$TMP/rpm-merged-$arch"
     rm -rf "$new" "$merged"; mkdir -p "$new" "$merged"
     # The packages are not copied to Pages: their location is the release asset (xml:base), so dnf downloads them
@@ -331,6 +438,26 @@ case "$cmd" in
   release-packages)
     [ $# -eq 1 ] || usage_error "release-packages needs one directory"
     load_key; build_release_packages "$1"; rm -f "$1/partnerit.gpg.asc" ;;
+  verify)
+    assets=""; pages=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --assets) [ $# -ge 2 ] || usage_error "--assets needs a directory"; assets="$2"; shift 2 ;;
+        --pages) [ $# -ge 2 ] || usage_error "--pages needs a directory"; pages="$2"; shift 2 ;;
+        *) usage_error "unknown argument: $1" ;;
+      esac
+    done
+    [ -n "$assets$pages" ] || usage_error "verify needs --pages or --assets"
+    [ -z "$assets" ] || [ -d "$assets" ] || die "$assets is not a directory"
+    [ -z "$pages" ] || [ -d "$pages" ] || die "$pages is not a directory"
+    load_public_key
+    [ -z "$pages" ] || check_state "$pages"
+    if [ -n "$assets" ]; then
+      check_debs_signed "$assets"
+      for f in "$assets"/*.rpm; do [ ! -e "$f" ] || check_rpm_signed "$f"; done
+      echo "  every .rpm and .deb in $assets is genuine"
+    fi
+    echo "ok: checked with the key $FPR" ;;
   update)
     version=""; assets=""; pages=""
     while [ $# -gt 0 ]; do
@@ -349,6 +476,9 @@ case "$cmd" in
     case "$version" in *-*) echo "$version is a pre-release: the repositories are not updated"; exit 0 ;; esac
     load_key
     echo "== repositories for $version (key $FPR)"
+    # Everything that is merged or indexed is checked before the first file is written.
+    check_state "$pages"
+    check_debs_signed "$assets"
     publish_release_packages "$pages"
     update_rpm_repo "$version" "$assets" "$pages"
     update_apt_index "$version" "$assets" "$pages"

@@ -13,7 +13,10 @@
 #       the GitHub releases "arch-x86_64" and "arch-aarch64": an empty directory starts new ones). For each architecture
 #       <repo>/<arch>/ ends up holding the files to upload to that release: partnerit.db and partnerit.files (and their
 #       .sig, made by repo-add --sign), the packages and their .sig. <repo>/<arch>.keep lists the files the release
-#       must keep; every other asset of it is superseded and can be deleted. Pre-release versions are not added.
+#       must keep; every other asset of it is superseded and can be deleted. Pre-release versions are not added. The
+#       packages and the databases of the earlier state must carry the project's signature (<file>.sig next to each).
+#   scripts/arch.sh verify --repo <dir>
+#       The check of the earlier state on its own, with the public key only. Changes nothing.
 #   scripts/arch.sh check-key
 #       Checks that the signing key is configured and matches the committed public key.
 #
@@ -37,7 +40,8 @@
 #                                  private key, the script compares the fingerprints)
 #   PARTNERIT_ARCH_NO_DOCKER=1     run the tools on this machine (an Arch system) instead of in the image scripts/arch/Dockerfile
 # By default the command runs in a container built from scripts/arch/Dockerfile (archlinux with base-devel and gnupg).
-# Directories named on the command line are mounted at the same paths. The private key goes in through the environment only.
+# Directories named on the command line are mounted at the same paths. The private key goes in through the environment only,
+# and only for the commands that sign; the container has no network.
 # Exit codes: 0 done (or nothing to do), 1 failed or refused, 2 bad usage.
 set -euo pipefail
 
@@ -55,15 +59,15 @@ if [ "${PARTNERIT_ARCH_IN_CONTAINER:-}" != 1 ] && [ "${PARTNERIT_ARCH_NO_DOCKER:
   command -v docker >/dev/null || die "docker is required (or run this on an Arch system with base-devel and gnupg and set PARTNERIT_ARCH_NO_DOCKER=1)"
   . "$ROOT/scripts/tool-image.sh"
   tool_image "$IMAGE" "$ROOT/scripts/arch" || die "cannot build the tool image"
+  case "${1:-}" in check-key|sign|update) key=(-e PARTNERIT_GPG_PRIVATE_KEY -e PARTNERIT_GPG_PASSPHRASE) ;; *) key=() ;; esac
   mounts=(-v "$ROOT:$ROOT:ro"); args=()
   for a in "$@"; do
     # A directory argument becomes an absolute path and is mounted at that path.
     if [ -d "$a" ]; then d="$(cd "$a" && pwd)"; mounts+=(-v "$d:$d"); args+=("$d"); else args+=("$a"); fi
   done
   if [ -f "$PUBKEY_FILE" ]; then d="$(cd "$(dirname "$PUBKEY_FILE")" && pwd)"; mounts+=(-v "$d:$d:ro"); fi
-  exec docker run --rm --memory 3g --platform linux/amd64 --user "$(id -u):$(id -g)" -e HOME=/tmp -e PARTNERIT_ARCH_IN_CONTAINER=1 \
-    -e PARTNERIT_GPG_PRIVATE_KEY -e PARTNERIT_GPG_PASSPHRASE \
-    -e "PARTNERIT_GPG_PUBLIC_KEY_FILE=$PUBKEY_FILE" "${mounts[@]}" "$IMAGE" "$ROOT/scripts/arch.sh" "${args[@]}"
+  exec docker run --rm --network none --memory 3g --platform linux/amd64 --user "$(id -u):$(id -g)" -e HOME=/tmp -e PARTNERIT_ARCH_IN_CONTAINER=1 \
+    ${key[@]+"${key[@]}"} -e "PARTNERIT_GPG_PUBLIC_KEY_FILE=$PUBKEY_FILE" "${mounts[@]}" "$IMAGE" "$ROOT/scripts/arch.sh" "${args[@]}"
 fi
 
 for t in makepkg repo-add bsdtar gpg zstd; do
@@ -102,6 +106,14 @@ load_key() {
   printf 'batch\npinentry-mode loopback\npassphrase-file %s\n' "$PASSFILE" >"$GNUPGHOME/gpg.conf"
 }
 
+# Only the public key, for the command that checks and signs nothing. Sets FPR.
+load_public_key() {
+  [ -f "$PUBKEY_FILE" ] || die "the public key ${PUBKEY_FILE#"$ROOT"/} is missing"
+  gpg --batch --quiet --import "$PUBKEY_FILE" 2>/dev/null || die "${PUBKEY_FILE#"$ROOT"/} is not a public key"
+  FPR="$(gpg --batch --with-colons --show-keys "$PUBKEY_FILE" 2>/dev/null | awk -F: '/^pub/ {p=1; next} p && /^fpr/ {print $10; exit}')"
+  [ -n "$FPR" ] || die "${PUBKEY_FILE#"$ROOT"/} is not a public key"
+}
+
 # Detached binary signature <file>.sig, the form pacman looks for.
 sign_file() { gpg --batch --yes --quiet -u "$FPR" --detach-sign --no-armor -o "$1.sig" "$1"; }
 
@@ -110,7 +122,7 @@ check_signed() { # <file>
   local out
   [ -f "$1.sig" ] || die "${1##*/} has no signature (${1##*/}.sig). Sign it with 'scripts/arch.sh sign <dir>' before it is uploaded to the release"
   out="$(gpg --batch --status-fd 1 --verify "$1.sig" "$1" 2>/dev/null)" || die "${1##*/}: the signature is not valid"
-  printf '%s\n' "$out" | grep -q "^\[GNUPG:\] VALIDSIG $FPR " || die "${1##*/} is signed with a key other than the project key $FPR"
+  grep -q "^\[GNUPG:\] VALIDSIG $FPR " <<<"$out" || die "${1##*/} is signed with a key other than the project key $FPR"
 }
 
 # ---------------------------------------------------------------- build
@@ -165,6 +177,22 @@ sign_packages() { # <dir>
   [ "$n" -gt 0 ] || echo "no .pkg.tar.zst in $1"
 }
 
+# The databases of the earlier releases are extended and signed again, so each must carry the project's signature. One that
+# is not there starts a new repository. (An older database that the project signed passes: it lacks packages, it adds none.
+# After a change of the signing key the databases of the old key are refused: sign them again with the new key first.)
+check_state() { # <repo>
+  local arch n f
+  for arch in $ARCHES; do
+    for n in db files; do
+      f="$1/$arch/$REPO_NAME.$n"
+      if [ ! -e "$f" ]; then echo "  earlier state, pacman $arch: no $REPO_NAME.$n"; continue; fi
+      [ -f "$f.sig" ] || die "$arch: the $REPO_NAME.$n of the earlier state has no signature ($REPO_NAME.$n.sig): the repository is not updated from it"
+      check_signed "$f"
+      echo "  earlier state, pacman $arch: $REPO_NAME.$n is signed"
+    done
+  done
+}
+
 update_repos() { # <version> <assets> <repo>
   local version="$1" assets="$2" repo="$3" arch dir pkgs f n name keep
   for arch in $ARCHES; do
@@ -215,6 +243,10 @@ case "$cmd" in
     [ $# -eq 1 ] || usage_error "sign needs one directory"
     [ -d "$1" ] || die "$1 is not a directory"
     load_key; sign_packages "$1" ;;
+  verify)
+    [ $# -eq 2 ] && [ "$1" = --repo ] || usage_error "verify needs --repo <dir>"
+    [ -d "$2" ] || die "$2 is not a directory"
+    load_public_key; check_state "$2"; echo "ok: checked with the key $FPR" ;;
   build|update)
     version=""; assets=""; out=""; repo=""; only_arch=""
     while [ $# -gt 0 ]; do
@@ -240,6 +272,7 @@ case "$cmd" in
       case "$version" in *-*) echo "$version is a pre-release: the pacman repositories are not updated"; exit 0 ;; esac
       load_key
       echo "== pacman repositories for $version (key $FPR)"
+      check_state "$repo"
       update_repos "$version" "$assets" "$repo"
       echo "done"
     fi ;;

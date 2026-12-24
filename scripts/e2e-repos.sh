@@ -65,6 +65,9 @@ export PARTNERIT_GPG_PRIVATE_KEY PARTNERIT_GPG_PASSPHRASE="$PASS"
 export PARTNERIT_GPG_PUBLIC_KEY_FILE="$W/pub/partnerit.gpg.asc"
 unset GNUPGHOME
 gpg --batch --with-colons --show-keys "$W/pub/partnerit.gpg.asc" | awk -F: '/^uid/ {print "  " $10}'
+# The signed checksum file of a release directory, from its final bytes: the APT index takes only .deb files it names.
+sums() { "$ROOT/scripts/checksums.sh" write "$1" SHA256SUMS-linux && "$ROOT/scripts/sign-sums.sh" "$1/SHA256SUMS-linux" >/dev/null || { echo "cannot sign the checksums of $1" >&2; exit 1; }; }
+sums "$W/real"
 
 # ---------------------------------------------------------------- the web server
 # Serves $W/srv. /download/v0.2.0/ can redirect to the real github.com URL (a file named redirect-v0.2.0 in srv).
@@ -117,7 +120,7 @@ start_container() { # <name> <image>
 dx() { local c="$1"; shift; docker exec "$c" bash -c "$*"; }
 
 # ---------------------------------------------------------------- phase 0: refusals
-say "0. the script refuses without a key, with a wrong key, with unsigned rpms"
+say "0. the script refuses without a key, with a wrong key, with unsigned rpms (more refusals: scripts/test-signing.sh)"
 mkdir -p "$W/empty-assets" "$W/p0"
 expect_fail() { # <description> <pattern in the output> <command...>: the command must fail and print the pattern
   local d="$1" pat="$2"; shift 2
@@ -176,7 +179,7 @@ say "3. signed rpm files, signature checks on, then an upgrade to a newer (fake)
 export PARTNERIT_RELEASES_URL="$BASE/download"
 mkdir -p "$W/a1" "$W/p3"
 cp "$W"/real/* "$W/a1/"
-"$REPOS" sign-rpms "$W/a1"
+"$REPOS" sign-rpms "$W/a1"; sums "$W/a1"
 "$REPOS" update v0.2.0 --assets "$W/a1" --pages "$W/p3" || { echo "update failed" >&2; exit 1; }
 serve "$W/p3" "$W/a1"
 start_container partnerit-repos-fedora-$$ fedora:latest
@@ -248,7 +251,7 @@ SPEC
   sed -i "s/^Architecture: .*/Architecture: arm64/" d/DEBIAN/control
   dpkg-deb --root-owner-group -Zxz -b d /out/partnerit-core_0.2.999_arm64.deb >/dev/null'
 ls "$W/a2" | sed 's/^/  /'
-"$REPOS" sign-rpms "$W/a2"
+"$REPOS" sign-rpms "$W/a2"; sums "$W/a2"
 sum_release() { cat "$W"/p3/rpm/noarch/*.rpm "$W"/p3/apt-index/*.deb | sha256sum; }
 before="$(sum_release)"
 "$REPOS" update v0.2.999 --assets "$W/a2" --pages "$W/p3" || { echo "update failed" >&2; exit 1; }
