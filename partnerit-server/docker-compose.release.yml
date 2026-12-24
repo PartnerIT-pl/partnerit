@@ -74,8 +74,11 @@ services:
     restart: unless-stopped
     environment: *partnerit-environment
     ports:
-      # The port on this machine; the server listens on 3000 inside the container.
-      - "${PARTNERIT_PORT:-3000}:3000"
+      # The address and the port on this machine; the server listens on 3000 inside the container. The default address
+      # is 127.0.0.1, so the port is reachable only from this machine (a reverse proxy on the host, or a browser here).
+      # Set PARTNERIT_BIND=0.0.0.0 (all interfaces) or the address of one interface to reach it from other machines.
+      # A reverse proxy in another container reaches the server over the compose network (server:3000), not this port.
+      - "${PARTNERIT_BIND:-127.0.0.1}:${PARTNERIT_PORT:-3000}:3000"
     depends_on:
       migrate:
         condition: service_completed_successfully

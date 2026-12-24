@@ -166,6 +166,16 @@ docker compose -f partnerit-server-compose-<version>.yml up -d     # migrates th
 docker compose -f partnerit-server-compose-<version>.yml run --rm server node scripts/create-admin.mjs
 ```
 
+To update, download the compose file of the new release and run the first command again with it: it pulls the new image
+and migrates the schema. The file of a release publishes the port on `127.0.0.1` again, so a server that other machines
+reach keeps `PARTNERIT_BIND=0.0.0.0` (and the other values you edited) in a `.env` file next to the compose file, where
+a new file does not overwrite it.
+
+The server's port is published on `127.0.0.1` only, so it is reachable from the machine itself (a reverse proxy on the
+host, or a browser there). To reach it from other machines, set `PARTNERIT_BIND=0.0.0.0` (or the address of one network
+interface) in the compose file or in a `.env` file next to it, and `PARTNERIT_PORT` to change the port number; a reverse
+proxy in another container of the same compose network reaches the server as `server:3000` and needs neither.
+
 `AUTH_SECRET` must be at least 32 random characters and stay stable: it encrypts the signing keys. Behind a reverse
 proxy set `TRUST_PROXY=true` and make the proxy overwrite `X-Forwarded-For` with the client address, or the rate
 limiter and the per-address cap of unfinished device registrations see the proxy's address for every client. Administrators create users under `/admin/users`; each user gets a
