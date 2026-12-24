@@ -29,30 +29,46 @@ export interface Principal {
 
 const b64 = (part: string) => Buffer.from(part, 'base64url')
 
-/** Public signing keys by `kid`. They never change once issued, so a hit is kept; an unknown `kid` re-reads the table (at most every 5 s). */
+/** How long a rotated key still verifies after its `expires_at`: the library's default grace period of its keys (30 days). */
+const KEY_GRACE_MS = 30 * 24 * 3600 * 1000
+/** How often the table is read again for the keys the cache knows (a key removed from the table stops verifying within this time). */
+const KEY_REFRESH_MS = 60_000
+
+/**
+ * Public signing keys by `kid`. A key never changes once issued, so a hit is kept for `KEY_REFRESH_MS`; then the table is read
+ * again and replaces the whole set, so a key that was removed from it, or whose time and grace period are over, stops
+ * verifying without a restart. An unknown `kid` re-reads the table too (at most every 5 s).
+ */
 export class KeyCache {
   private keys = new Map<string, KeyObject>()
   private lastLoad = 0
-  constructor(private readonly load: () => Promise<Array<{ id: string; publicKey: string }>>) {}
+  constructor(
+    private readonly load: () => Promise<Array<{ id: string; publicKey: string; expiresAt?: Date | null }>>,
+    private readonly clock: () => number = Date.now,
+  ) {}
 
   async get(kid: string): Promise<KeyObject | undefined> {
     const known = this.keys.get(kid)
-    if (known) return known
-    if (Date.now() - this.lastLoad < 5000) return undefined
-    this.lastLoad = Date.now()
+    const age = this.clock() - this.lastLoad
+    if (known ? age < KEY_REFRESH_MS : age < 5000) return known
+    const now = this.clock()
+    this.lastLoad = now
+    const fresh = new Map<string, KeyObject>()
     for (const row of await this.load()) {
+      if (row.expiresAt && row.expiresAt.getTime() + KEY_GRACE_MS <= now) continue
       try {
-        this.keys.set(row.id, createPublicKey({ key: JSON.parse(row.publicKey), format: 'jwk' }))
+        fresh.set(row.id, createPublicKey({ key: JSON.parse(row.publicKey), format: 'jwk' }))
       } catch {
         // A row that is not a usable public key is skipped.
       }
     }
-    return this.keys.get(kid)
+    this.keys = fresh
+    return fresh.get(kid)
   }
 }
 
 /** Reads the public keys from the authorization server's `jwks` table. */
-export const databaseKeys = (db: Db) => () => db.select({ id: jwks.id, publicKey: jwks.publicKey }).from(jwks)
+export const databaseKeys = (db: Db) => () => db.select({ id: jwks.id, publicKey: jwks.publicKey, expiresAt: jwks.expiresAt }).from(jwks)
 
 export interface VerifyOptions {
   issuer: string

@@ -175,6 +175,7 @@ fg_run "${LIM[@]}" npx tsx tests/batch-revocation-unit.ts
 fg_run "${LIM[@]}" npx tsx tests/author-unit.ts
 fg_run "${LIM[@]}" npx tsx tests/record-owner-unit.ts
 fg_run "${LIM[@]}" npx tsx tests/fact-value-unit.ts
+fg_run "${LIM[@]}" npx tsx tests/key-cache-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 # Access entries: the check of a fact of the family access.*, the person's and an agent's fact of one key, and the entries on the read side.
 fg_run "${LIM[@]}" npx tsx tests/access-unit.ts
