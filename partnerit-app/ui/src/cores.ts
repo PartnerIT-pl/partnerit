@@ -282,6 +282,12 @@ export function loginText(t: T, login: CoreLogin): string {
   return t(login.state === 'needs_login' ? 'cores.login.needsLogin' : 'cores.login.signedOut')
 }
 
+/** That a revoked window may still hold a login of the core, and what ends it; null when none does. */
+export function revokedCopyText(t: T, login: CoreLogin | null): string | null {
+  const why = login?.revoked_copy
+  return why ? t(`cores.login.revokedCopy.${why === 'needs_login' || why === 'network' ? why : 'other'}`) : null
+}
+
 /** The tone of a login: signed in is a success, a login that ended needs attention, none yet is neutral. */
 export const loginTone = (login: CoreLogin): 'success' | 'neutral' | 'warning' =>
   login.state === 'signed_in' ? 'success' : login.state === 'needs_login' ? 'warning' : 'neutral'

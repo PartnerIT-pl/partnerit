@@ -34,7 +34,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreRow, type EndAllAndStopResult, type SetForwardingResult } from '../api'
 import { agentClis, cliAdvice, cliStateParts, cliTone, readAgentClis } from '../agent-clis'
-import { coreAddress, coreErrorText, coreLabel, coreLogin, namedText, cores, delegationOf, delegationText, delegationTone, linkReasonOf, linkShort, linkTone, loginText, loginTone, transportText } from '../cores'
+import { coreAddress, coreErrorText, coreLabel, coreLogin, namedText, cores, delegationOf, delegationText, delegationTone, linkReasonOf, linkShort, linkTone, loginText, loginTone, revokedCopyText, transportText } from '../cores'
 import type { CoreLinkState } from '../api'
 import { twinActions, twinsOf } from '../core-twins'
 import { logoutAgain, stillLoggedIn, tryLogoutAgain } from '../logout-again'
@@ -434,6 +434,10 @@ async function cancelAdd(): Promise<void> {
           <p v-else-if="coreLogin(row)" class="core-row-link" :data-tone="loginTone(coreLogin(row)!)" data-testid="core-row-login" :data-state="coreLogin(row)!.state">
             <Icon :name="LOGIN_ICON[coreLogin(row)!.state]" />
             <span>{{ loginText(t, coreLogin(row)!) }}</span>
+          </p>
+          <p v-if="revokedCopyText(t, coreLogin(row))" class="core-row-link" data-tone="warning" data-testid="core-row-revoked-copy" :data-why="coreLogin(row)!.revoked_copy">
+            <Icon name="alert" />
+            <span>{{ revokedCopyText(t, coreLogin(row)) }}</span>
           </p>
           <p v-if="ssoOf(row)" class="core-row-link" :data-tone="delegationTone(ssoOf(row)!)" data-testid="core-row-sso" :data-state="ssoOf(row)!.state" :data-code="ssoOf(row)!.code ?? undefined">
             <Icon :name="SSO_ICON[ssoOf(row)!.state]" />

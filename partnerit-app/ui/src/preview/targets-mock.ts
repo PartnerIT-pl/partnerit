@@ -26,8 +26,10 @@
 //   targetdo=check|collect|commands|link|link-question|link-answered|link-add|link-errors|link-refused|link-again|place|scope|scope-account|
 //            scope-bad (with targetsel=shop-azure: a resource group that breaks the rule typed, then Save)|
 //            unplace|unlink|delete|delete-typed|production|toast   what is pressed then, see `scenario`
-//   targetq=rebuilt|restored|address|several   linking the context dev-kind asks the question of a rebuilt cluster (record
-//                               staging-eu), of a restored copy, or of several records (cluster_ambiguous); the same
+//   targetq=rebuilt|restored|tunnel|tunnel-known|unconfirmed|address|several   linking the context dev-kind asks the question of a rebuilt cluster (record
+//                               staging-eu), of a restored copy, or of several records (cluster_ambiguous); tunnel,
+//                               tunnel-known: a new address, or one the record has, and an authority the account may not
+//                               read; unconfirmed: an authority that has none to be compared with; the same
 //                               call with a decision goes on
 //   targeterr=login|unreachable|tool    a contact (link, check, collect) is refused: login expired, no answer, no kubectl
 //   targeterr=group             a scope with resource groups is refused by the core (target_scope_invalid, field resource_groups)
@@ -260,15 +262,16 @@ export function targetsPreview(q: URLSearchParams) {
     contact()
     const decision = a.decision as { choice: string; recordId?: string } | undefined
     if (!decision && question && name === 'dev-kind') {
+      const copy = question === 'restored' || question === 'tunnel' || question === 'tunnel-known' || question === 'unconfirmed'
       const records = question === 'several' ? [PROD_EU, STAGING_EU] : [STAGING_EU]
       return {
         state: 'undecided', refusal: question === 'rebuilt' ? 'cluster_rebuilt' : 'cluster_ambiguous', context: name, config: free.config,
         details: {
           // What each reason says is the same, differs or was not read: link_context in crates/kb-tools/src/kube_check.rs.
-          reason: question === 'several' ? 'several' : question === 'restored' ? 'restored_copy' : question === 'address' ? 'address_only' : 'rebuilt', records, address: free.server?.replace(/^https:\/\//, '') ?? '',
-          same: question === 'several' ? [] : question === 'restored' ? ['uid'] : ['address'],
-          differs: question === 'restored' ? ['address', 'authority'] : question === 'rebuilt' ? ['uid'] : [],
-          not_read: question === 'address' ? ['uid', 'authority'] : [],
+          reason: question === 'several' ? 'several' : copy ? 'restored_copy' : question === 'address' ? 'address_only' : 'rebuilt', records, address: free.server?.replace(/^https:\/\//, '') ?? '',
+          same: question === 'several' ? [] : copy ? ['uid'] : ['address'],
+          differs: question === 'restored' ? ['address', 'authority'] : question === 'tunnel' || question === 'unconfirmed' ? ['address'] : question === 'rebuilt' ? ['uid'] : [],
+          not_read: question === 'address' ? ['uid', 'authority'] : question === 'tunnel' || question === 'tunnel-known' ? ['authority'] : [],
         },
         records: structuredClone(rows.filter((r) => records.includes(r.record_id))),
       }

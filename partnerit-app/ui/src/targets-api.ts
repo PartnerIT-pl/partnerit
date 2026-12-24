@@ -249,7 +249,8 @@ export interface Undecided {
   reason: 'rebuilt' | 'restored_copy' | 'address_only' | 'several'
   records: string[]
   address: string
-  /** What is the same and what differs: `address`, `uid`, `authority`. */
+  /** What is the same and what differs: `address`, `uid`, `authority`. An authority that was read and has nothing to be
+   *  compared with is in none of the lists (crates/kb-tools/src/kube_check.rs). */
   same: string[]
   differs: string[]
   not_read: string[]

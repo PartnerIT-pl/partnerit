@@ -243,6 +243,9 @@ export interface CoreLogin {
   state: 'signed_in' | 'signed_out' | 'needs_login'
   name?: string | null
   through?: string | null
+  /** Set while a copy of this core's login on a revoked window may still be valid, and why (partnerit-core/src/login.rs
+   *  `Status::revoked_copy`): `needs_login`, or the code of the last attempt to end it (`network`, …), which is made again. */
+  revoked_copy?: string | null
 }
 
 /** The list of cores (`cores_list`, the event `cores-changed`). */

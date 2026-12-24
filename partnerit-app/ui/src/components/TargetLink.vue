@@ -25,6 +25,7 @@ import FormField from './ui/FormField.vue'
 import { systemOption } from '../system-place'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
+import PlainText from './ui/PlainText.vue'
 import PickField, { type PickGroup } from './ui/PickField.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
@@ -109,7 +110,26 @@ const question = ref<Extract<LinkAnswer, { state: 'undecided' }> | null>(null)
 const answer = ref<string | null>(null)
 const answerError = ref<string | null>(null)
 const askedNames = computed(() => question.value?.records.map((r) => r.label).join(', ') ?? '')
-const evidence = (names: string[]) => names.map((n) => (te(`targets.question.what.${n}`) ? t(`targets.question.what.${n}`, { address: question.value!.details.address }) : n)).join(', ')
+const evidence = (names: string[]) => names.map((n) => (te(`targets.question.what.${n}`) ? t(`targets.question.what.${n}`, { address: question.value!.details.address, name: askedNames.value }) : n)).join(', ')
+/** The question's sentence. A cluster with a known identity is at a new address, or at one the record has already: then it is a
+ *  loopback address, which can lead to another cluster each time (crates/systems/src/cluster.rs). */
+const lead = computed(() => {
+  const d = question.value?.details
+  return !d ? '' : d.reason === 'restored_copy' && !d.differs.includes('address') ? 'restored_copy_known' : d.reason
+})
+/** What the check found, by its heading. An authority that was read but has none to be compared with confirms nothing, which
+ *  is not the same as one the account may not read. */
+const found = computed(() => {
+  const d = question.value?.details
+  if (!d) return []
+  const alone = d.reason === 'restored_copy' && ![...d.same, ...d.differs, ...d.not_read].includes('authority')
+  return [
+    { key: 'same', names: d.same },
+    { key: 'differs', names: d.differs },
+    { key: 'not_read', names: d.not_read },
+    { key: 'not_confirmed', names: alone ? ['authority_unconfirmed'] : [] },
+  ].filter((x) => x.names.length)
+})
 
 async function focusError(): Promise<void> {
   await nextTick()
@@ -196,13 +216,11 @@ const action = computed(() =>
       </div>
 
       <ScrollArea v-if="question" :label="title">
-        <p>{{ t(`targets.question.lead.${question.details.reason}`, { name: askedNames }) }}</p>
-        <dl v-if="question.details.same.length || question.details.differs.length || question.details.not_read.length" class="facts" data-testid="target-question-evidence">
-          <template v-for="k in (['same', 'differs', 'not_read'] as const)" :key="k">
-            <template v-if="question.details[k].length">
-              <dt>{{ t(`targets.question.${k}`) }}</dt>
-              <dd :data-testid="`target-question-${k}`">{{ evidence(question.details[k]) }}</dd>
-            </template>
+        <p data-testid="target-question-lead"><PlainText :text="t(`targets.question.lead.${lead}`, { name: askedNames })" /></p>
+        <dl v-if="found.length" class="facts" data-testid="target-question-evidence">
+          <template v-for="x in found" :key="x.key">
+            <dt>{{ t(`targets.question.${x.key}`) }}</dt>
+            <dd :data-testid="`target-question-${x.key}`"><PlainText :text="evidence(x.names)" /></dd>
           </template>
         </dl>
         <fieldset class="host-choices" :aria-describedby="answerError ? 'target-question-error' : undefined">

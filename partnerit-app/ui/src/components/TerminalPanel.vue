@@ -11,6 +11,7 @@ import { withKeys } from '../keyboard'
 import { vMore } from '../scroll-ends'
 import { closeTab, elsewhere, setTerminalControl, type Tab } from '../workspace'
 import CodeText from './ui/CodeText.vue'
+import PlainText from './ui/PlainText.vue'
 import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
@@ -356,7 +357,7 @@ watch(
     <p v-else-if="session.state.status === 'error' && session.state.error" class="term-status" data-tone="danger" role="alert">
       <Icon name="alert" />
       <span class="term-status-text">
-        <span data-testid="terminal-error">{{ refusal ? refusal.text : errorText(t, te, session.state.error) }}</span>
+        <span data-testid="terminal-error"><PlainText :text="refusal ? refusal.text : errorText(t, te, session.state.error)" lines /></span>
         <span v-if="cliFix" class="term-status-hint" data-testid="terminal-error-hint"><CodeText :parts="cliFix" /></span>
       </span>
     </p>

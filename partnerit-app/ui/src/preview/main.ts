@@ -12,6 +12,8 @@
 //   problem=<code>        with screen=login: Log in is refused with this error (`errors.<code>`, e.g. login_view_failed)
 //   login=through         the cores' own logins (cores.rs `login`): the core in use signed in through another core,
 //                         one other core signed in, the rest in need of a new login (with cores=many or remote)
+//   revokedcopy=needs_login|network|storage  with login=through: a revoked window may still hold a copy of the login of the
+//                         cores that need a new one
 //   clis=ok|mixed|missing|unknown|pi|opencode|grok|antigravity|fail  the agent CLIs of the core in use (fixtures.ts `agentClis`); fail: no answer
 //   roles=operator        the roles of the account that is signed in (default admin,operator)
 //   mode=server|standalone the work mode in force (default server); standalone has no account and no synchronisation
@@ -566,7 +568,7 @@ if (q.get('login') === 'through') {
       ? { ...c, login: { state: 'signed_in', name: 'Anna Example', through: others[0]?.id ?? null } }
       : c === others[0]
         ? { ...c, login: { state: 'signed_in', name: 'Anna Example', through: null } }
-        : { ...c, login: { state: 'needs_login' } },
+        : { ...c, login: { state: 'needs_login', revoked_copy: q.get('revokedcopy') } },
   )
 }
 const emitCores = () => void emit('cores-changed', coresList)

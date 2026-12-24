@@ -1116,6 +1116,9 @@ const VIEWS = [
   ['kt-link-nothing', 'view=kb&targets=empty&kbsel=shop&targetdo=link-add'],
   ['kt-question-rebuilt', 'view=kb&targets=on&kbsel=shop&targetdo=link-question&targetq=rebuilt'],
   ['kt-question-restored', 'view=kb&targets=on&kbsel=shop&targetdo=link-question&targetq=restored'],
+  ['kt-question-tunnel', 'view=kb&targets=on&kbsel=shop&targetdo=link-question&targetq=tunnel'],
+  ['kt-question-tunnel-known', 'view=kb&targets=on&kbsel=shop&targetdo=link-question&targetq=tunnel-known'],
+  ['kt-question-unconfirmed', 'view=kb&targets=on&kbsel=shop&targetdo=link-question&targetq=unconfirmed'],
   ['kt-question-address', 'view=kb&targets=on&kbsel=shop&targetdo=link-question&targetq=address'],
   ['kt-question-several', 'view=kb&targets=on&kbsel=shop&targetdo=link-answered&targetq=several'],
   ['kt-place', 'view=kb&targets=on&targetsel=prod-eu&targetdo=place'],
@@ -1154,6 +1157,7 @@ const VIEWS = [
   ['login-view-failed', 'screen=login&problem=login_view_failed'],
   ['cores-list-login', 'dialog=cores&cores=many&login=through&clis=mixed&coredetails=all'],
   ['cores-list-clis-missing', 'dialog=cores&clis=missing&coredetails=all'],
+  ['cores-list-revoked-copy', 'dialog=cores&cores=many&login=through&revokedcopy=needs_login'],
   ['account-menu-through', 'menu=tools&cores=many&login=through&account=long'],
   ['agent-start-clis', 'dialog=agent&clis=missing'],
   // An empty directory is the core's shared PartnerIT folder (job-1tvn): its path under the field, not yet created on a
@@ -5328,6 +5332,18 @@ async function keyChecks(mode, extra) {
   })
 
   // Two entries of the list lead to one core (job-9fpc): the entry in use stopped its sign-in because of the other one.
+  await group(mode, 'a copy of a login on a revoked window', async (ok) => {
+    const says = () => evaluate(`document.querySelector('[data-testid=core-row-revoked-copy]')?.textContent.trim() ?? null`)
+    for (const [why, part] of [['needs_login', 'sign this core in again'], ['network', 'cannot reach the server'], ['storage', 'could not end it']]) {
+      await open(`dialog=cores&cores=many&login=through&revokedcopy=${why}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=core-row-login]')`)
+      const said = (await says()) ?? ''
+      ok(said.includes(part) && said.includes('administrator'), `${why}: the core's login says that a copy may still be valid and what ends it`, said || 'nothing')
+    }
+    await open(`dialog=cores&cores=many&login=through${extra}`)
+    await waitFor(`document.querySelector('[data-testid=core-row-login]')`)
+    ok((await says()) === null, 'without such a copy nothing is said', String(await says()))
+  })
   await group(mode, 'two entries of one core', async (ok) => {
     await open(`screen=login&cores=twins&active=wss&sso=failed&ssocode=sso_device_of_another_core${extra}`)
     await waitFor(`document.querySelector('[data-testid=login-use-twin]')`)
@@ -5597,6 +5613,19 @@ async function keyChecks(mode, extra) {
     await key('Enter')
     await waitFor(`!document.querySelector('[data-testid=target-link]') && document.querySelector('[data-testid=target-ways]')`)
     ok((await active()) === 'kb-detail-title' && (await shown('kb-status')), 'the linked cluster is shown, with the keyboard on its name', await active())
+    // A known identity at a new address, or at one the record has already; an authority that was not read, or that has none
+    // to be compared with.
+    for (const [q, lead, unread, unconfirmed] of [
+      ['tunnel', 'but answers at another address', 'the certificate authority', null],
+      ['tunnel-known', 'at an address that staging-eu already has', 'the certificate authority', null],
+      ['unconfirmed', 'but answers at another address', null, 'none is recorded for staging-eu'],
+    ]) {
+      await open(`view=kb&kbsel=shop&targets=on&targetdo=link-question&targetq=${q}${extra}`)
+      await waitFor(`document.querySelector('[data-testid=target-question-lead]')`)
+      const says = (id) => evaluate(`document.querySelector('[data-testid=target-question-${id}]')?.textContent ?? null`)
+      const got = [await says('lead'), await says('not_read'), await says('not_confirmed')]
+      ok(got[0].includes(lead) && got[1] === unread && (unconfirmed ? got[2]?.includes(unconfirmed) : got[2] === null), `${q}: the question says where the cluster answers and what was not read or confirmed`, JSON.stringify(got))
+    }
     await open(`view=kb&kbsel=shop&targets=on${extra}`)
     await evaluate(`document.querySelector('[data-testid=kb-target-add]').focus()`)
     await key('Enter')

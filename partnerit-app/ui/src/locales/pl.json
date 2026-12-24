@@ -883,8 +883,8 @@
       "opencodeSettingsOut": "Część ustawień z pliku {path} projektu nie działa w tym uruchomieniu. Mogłyby uruchomić programy albo zmienić to, co widzą zabezpieczenia PartnerIT. Ustawienia: {settings}.",
       "opencodeFileOut": "To uruchomienie pomija {path} z projektu, bo OpenCode mógłby uruchomić stamtąd kod.",
       "opencodeCredentials": "To uruchomienie pomija {files} z projektu, bo agent nie dostaje plików z poświadczeniami ani plików Gita.",
-      "opencodeCredentialsMore": "To uruchomienie pomija {files} z projektu (i dalsze takie pliki, liczba: {more}), bo agent nie dostaje plików z poświadczeniami ani plików Gita.",
-      "opencodeHidden": "PartnerIT ukrył coś, co wygląda na sekret, w kopii, którą agent dostaje z {files}. Usuń to z projektu.",
+      "opencodeCredentialsMore": "To uruchomienie pomija {files} z projektu i inne takie pliki (jeszcze {more}), bo agent nie dostaje plików z poświadczeniami ani plików Gita.",
+      "opencodeHidden": "W kopii {files}, którą dostaje agent, PartnerIT ukrył coś, co wygląda na sekret. Usuń to z projektu.",
       "opencodeNotChecked": "To uruchomienie pomija {files} z projektu, bo PartnerIT nie mógł sprawdzić, co tam jest ({why}).",
       "opencodeAbove": "To uruchomienie nie używa plików OpenCode leżących nad projektem ({files}), bo do niego nie należą.",
       "opencodeInstructionsOut": "To uruchomienie nie używa tych instrukcji z Twojej konfiguracji OpenCode, bo PartnerIT nie umie szukać ich w projekcie: {files}.",
@@ -2675,7 +2675,7 @@
         "script": "Skrypt na stronie otwiera tę witrynę:",
         "frame": "Ramka wewnątrz strony wczytuje tę witrynę:",
         "help": "Dozwolona witryna pozostaje dozwolona do końca sesji. Po odmowie pozostaje zablokowana w tej sesji.",
-        "helpTunnel": "Jeśli zezwolisz, agenci mogą otwierać ten adres przez ten koniec tunelu bez kolejnego pytania, dopóki działa rdzeń. Jeśli odmówisz, nic nie zostanie otwarte, ale agent może zapytać ponownie.",
+        "helpTunnel": "Jeśli zezwolisz, agenci będą mogli otwierać ten adres przez tunel, który kończy się w tym samym miejscu, bez kolejnego pytania, dopóki działa rdzeń. Jeśli odmówisz, nic nie zostanie otwarte, ale agent może zapytać ponownie.",
         "allow": "Zezwól na witrynę",
         "refuse": "Odmów"
       },
@@ -3289,7 +3289,7 @@
         "proxy": "Jumphost stoi za proxy, które kończy TLS",
         "proxyHint": "Tylko gdy administrator tak skonfigurował rdzeń. Połączenie jest wtedy słabiej chronione: proxy widzi je bez szyfrowania.",
         "key": "Klucz tego okna",
-        "keyHint": "Jeśli inne okno ma potwierdzić parowanie, pokaże ten sam klucz."
+        "keyHint": "Porównaj go z kluczem, który pokaże inne okno, gdy ma potwierdzić parowanie. Po sparowaniu pokaże go też polecenie partnerit-core windows list na jumphoście."
       },
       "code": {
         "label": "Kod parowania",
@@ -3457,7 +3457,12 @@
       "signedOut": "Nie zalogowano",
       "needsLogin": "Wymaga ponownego logowania",
       "signedInThroughLocal": "Zalogowano jako {name} przez rdzeń na tym komputerze",
-      "throughLocal": "Zalogowano przez rdzeń na tym komputerze"
+      "throughLocal": "Zalogowano przez rdzeń na tym komputerze",
+      "revokedCopy": {
+        "needs_login": "Unieważnione okno może nadal mieć działającą kopię logowania tego rdzenia. Aby ją unieważnić, zaloguj ten rdzeń ponownie albo poproś administratora o unieważnienie rdzenia na serwerze.",
+        "network": "Unieważnione okno może nadal mieć działającą kopię logowania tego rdzenia. Rdzeń nie może połączyć się z serwerem, aby ją unieważnić, i wciąż próbuje. Kopia przestanie działać także po ponownym zalogowaniu rdzenia albo gdy administrator unieważni rdzeń na serwerze.",
+        "other": "Unieważnione okno może nadal mieć działającą kopię logowania tego rdzenia. Rdzeniowi nie udało się jej unieważnić i wciąż próbuje. Kopia przestanie działać także po ponownym zalogowaniu rdzenia albo gdy administrator unieważni rdzeń na serwerze."
+      }
     },
     "tag": {
       "label": "Rdzeń",
@@ -4856,17 +4861,20 @@
       "title": "Czy to ten sam klaster?",
       "lead": {
         "rebuilt": "Pod adresem {name} odpowiada inny klaster. Albo go odbudowano, albo ten adres ma teraz inny klaster.",
-        "restored_copy": "Ten klaster ma tożsamość {name}, ale odpowiada gdzie indziej. Albo go przeniesiono, albo to kopia odtworzona z zapasowej.",
+        "restored_copy": "Ten klaster ma tożsamość {name}, ale odpowiada pod innym adresem. Albo go przeniesiono lub prowadzi do niego inna droga, na przykład tunel, albo to klaster odtworzony z kopii zapasowej.",
+        "restored_copy_known": "Ten klaster ma tożsamość {name} i odpowiada pod adresem, który {name} już ma. To jednak lokalny adres komputera rdzenia, taki jak koniec tunelu, i za każdym razem może prowadzić do innego klastra. Być może to klaster odtworzony z kopii zapasowej.",
         "address_only": "Ten klaster odpowiada pod adresem {name}, ale nie udało się porównać tożsamości.",
         "several": "Ten klaster może być jednym z tych: {name}."
       },
       "same": "Takie samo",
       "differs": "Inne",
       "not_read": "Nie odczytano",
+      "not_confirmed": "Nie potwierdzono",
       "what": {
         "address": "adres ({address})",
         "uid": "tożsamość klastra, która zmienia się przy odbudowie",
-        "authority": "urząd certyfikacji"
+        "authority": "urząd certyfikacji",
+        "authority_unconfirmed": "urząd certyfikacji: dla {name} nie zapisano żadnego, z którym można go porównać"
       },
       "legend": "Dokąd prowadzi kontekst {context}?",
       "same_as": "To {name}",

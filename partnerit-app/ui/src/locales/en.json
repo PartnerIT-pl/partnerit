@@ -882,9 +882,9 @@
       "opencodeConfigUnread": "Your OpenCode configuration file {path} could not be read ({why}), so this launch runs without it.",
       "opencodeSettingsOut": "Some settings from the project's {path} do not apply in this launch. They could start programs or change what PartnerIT's guards see. The settings: {settings}.",
       "opencodeFileOut": "The project's {path} is left out of this launch, because OpenCode could run code from it.",
-      "opencodeCredentials": "This launch leaves out {files} of the project, because files with credentials and Git's own files are not given to an agent.",
-      "opencodeCredentialsMore": "This launch leaves out {files} and {more} more like these of the project, because files with credentials and Git's own files are not given to an agent.",
-      "opencodeHidden": "PartnerIT hid what looks like a secret in the copy that the agent gets of {files}. Remove it from the project.",
+      "opencodeCredentials": "This launch leaves out {files} from the project, because files with credentials and Git's own files are not given to an agent.",
+      "opencodeCredentialsMore": "This launch leaves out {files} and {more} more like these from the project, because files with credentials and Git's own files are not given to an agent.",
+      "opencodeHidden": "PartnerIT hid what looks like a secret in the agent's copy of {files}. Remove it from the project.",
       "opencodeNotChecked": "This launch leaves out {files} of the project, because PartnerIT could not check what is there ({why}).",
       "opencodeAbove": "This launch does not use OpenCode's files above the project ({files}), because they do not belong to it.",
       "opencodeInstructionsOut": "This launch does not use these instructions of your OpenCode configuration, because PartnerIT cannot look for them in the project: {files}.",
@@ -2675,7 +2675,7 @@
         "script": "A script on the page opens this site:",
         "frame": "A frame inside the page loads this site:",
         "help": "An allowed site stays allowed until the session ends. A refused site stays blocked for this session.",
-        "helpTunnel": "If you allow it, agents may open this address through this end of the tunnel without asking again until the core stops. If you refuse, nothing is opened, but an agent may ask again.",
+        "helpTunnel": "If you allow it, agents may open this address through a tunnel that ends in the same place, without asking again, until the core stops. If you refuse, nothing is opened, but an agent may ask again.",
         "allow": "Allow the site",
         "refuse": "Refuse"
       },
@@ -3289,7 +3289,7 @@
         "proxy": "The jumphost is behind a proxy that ends TLS",
         "proxyHint": "Only when the administrator set the core up that way. The link is then less protected: the proxy sees it unencrypted.",
         "key": "Key of this window",
-        "keyHint": "If another window is asked to confirm the pairing, it shows the same key."
+        "keyHint": "Compare it with the key that another window shows when it is asked to confirm the pairing. After the pairing, partnerit-core windows list on the jumphost shows it too."
       },
       "code": {
         "label": "Pairing code",
@@ -3457,7 +3457,12 @@
       "signedOut": "Not signed in",
       "needsLogin": "Needs a new login",
       "signedInThroughLocal": "Signed in as {name} through the core on this computer",
-      "throughLocal": "Signed in through the core on this computer"
+      "throughLocal": "Signed in through the core on this computer",
+      "revokedCopy": {
+        "needs_login": "A revoked window may still have a copy of this core's login that works. To end it, sign this core in again, or ask an administrator to revoke the core on the server.",
+        "network": "A revoked window may still have a copy of this core's login that works. The core cannot reach the server to end it, and keeps trying. A new login of this core also ends it, and so does an administrator who revokes the core on the server.",
+        "other": "A revoked window may still have a copy of this core's login that works. The core could not end it, and keeps trying. A new login of this core also ends it, and so does an administrator who revokes the core on the server."
+      }
     },
     "tag": {
       "label": "Core",
@@ -4856,17 +4861,20 @@
       "title": "Is it the same cluster?",
       "lead": {
         "rebuilt": "Another cluster answers at the address of {name}. Either it was rebuilt, or the address now belongs to a different cluster.",
-        "restored_copy": "This cluster has the identity of {name}, but answers elsewhere. Either it moved, or it is a copy restored from a backup.",
+        "restored_copy": "This cluster has the identity of {name}, but answers at another address. Either it moved or is reached another way, such as through a tunnel, or it is a copy restored from a backup.",
+        "restored_copy_known": "This cluster has the identity of {name} and answers at an address that {name} already has. But this is a local address of the core's computer, like the end of a tunnel, and it can lead to another cluster each time. It may be a copy restored from a backup.",
         "address_only": "This cluster answers at the address of {name}, but its identity could not be compared.",
         "several": "This cluster could be any of these: {name}."
       },
       "same": "The same",
       "differs": "Different",
       "not_read": "Could not be read",
+      "not_confirmed": "Could not be confirmed",
       "what": {
         "address": "the address ({address})",
         "uid": "the cluster's identity, which a rebuild changes",
-        "authority": "the certificate authority"
+        "authority": "the certificate authority",
+        "authority_unconfirmed": "the certificate authority: none is recorded for {name} to compare it with"
       },
       "legend": "What does the context {context} lead to?",
       "same_as": "It is {name}",
