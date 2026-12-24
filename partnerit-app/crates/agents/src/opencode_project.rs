@@ -207,6 +207,8 @@ impl Reader<'_> {
                 "share" if value == "disabled" => {
                     self.out.settings.insert(key, value);
                 }
+                // The default, and no reason to say something.
+                "share" if value == "manual" => {}
                 "instructions" => {
                     for i in value.as_array().into_iter().flatten().filter_map(Value::as_str) {
                         if !self.instruction(i) {
@@ -387,6 +389,11 @@ impl Reader<'_> {
                 "disable" => {
                     out.insert("disabled".into(), v.clone());
                 }
+                // The older form also names a colour of the theme. The native one takes none, and OpenCode would drop the whole agent
+                // for it, with its rules; this is the colour that OpenCode itself puts there.
+                "color" if !v.as_str().is_some_and(|c| c.starts_with('#')) => {
+                    out.insert(k.clone(), json!("#aaaaaa"));
+                }
                 "maxSteps" => {
                     out.entry("steps").or_insert(v.clone());
                 }
@@ -430,6 +437,10 @@ impl Reader<'_> {
                 }
                 k if !COMMAND_FIELDS.contains(&k) || substituted(v) => return None,
                 "variant" => {}
+                // The older name of the same field.
+                "subtask" => {
+                    out.entry("subagent").or_insert(v.clone());
+                }
                 "model" => {
                     let variant = command.get("variant").and_then(Value::as_str).filter(|_| v.as_str().is_some_and(|m| !m.contains('#')));
                     out.insert(k.clone(), variant.map_or_else(|| v.clone(), |x| json!(format!("{}#{x}", v.as_str().unwrap_or_default()))));

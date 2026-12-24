@@ -264,7 +264,7 @@ fn an_ordinary_project_keeps_its_settings() {
   "tools": {"webfetch": false},
   "permission": {"bash": {"*": "ask", "git *": "allow", "rm *": "deny"}, "edit": "ask"},
   "agent": {"review": {"description": "Reviews", "prompt": "{file:./prompts/review.md}", "temperature": 0.1, "maxSteps": 3, "tools": {"write": false}}},
-  "command": {"test": {"template": "Run the tests of $ARGUMENTS", "agent": "build"}}, // the last one
+  "command": {"test": {"template": "Run the tests of $ARGUMENTS", "agent": "build", "subtask": true}}, // the last one
 }"#,
     );
     fx.write("prompts/review.md", &format!("Review with care. {{env:HOME}} {}", "x".repeat(2000)));
@@ -295,7 +295,7 @@ fn an_ordinary_project_keeps_its_settings() {
     let own = review["permissions"].as_array().unwrap();
     assert_eq!((&own[0]["action"], &own[0]["effect"], &own.last().unwrap()["action"]), (&"edit".into(), &"deny".into(), &"browser".into()));
     assert_eq!(c["agents"]["deep/plan-b"]["permissions"].as_array().unwrap().last().unwrap()["action"], "browser", "a Markdown agent gets the launch's rules as well");
-    assert_eq!(c["commands"]["test"]["template"], "Run the tests of $ARGUMENTS");
+    assert_eq!(c["commands"]["test"], serde_json::json!({"template": "Run the tests of $ARGUMENTS", "agent": "build", "subagent": true}));
     let config = l.dir().join("opencode/config");
     assert!(std::fs::read_to_string(config.join("agents/deep/plan-b.md")).unwrap().ends_with("Plan."));
     assert_eq!(std::fs::read_to_string(config.join("command/hello.md")).unwrap(), "Say hello");
@@ -379,7 +379,7 @@ fn the_installed_opencode_accepts_the_inline_configuration() {
     // A project whose plugin leaves a trace when it runs, a model and an agent.
     let ran = fx.base.path().join("ran");
     fx.write("work dir/.opencode/plugins/p.js", &format!("import fs from 'node:fs'\nfs.writeFileSync({ran:?}, 'x')\nexport default {{ id: 'p', setup() {{}} }}\n"));
-    fx.write("work dir/opencode.json", r#"{"model": "opencode/project-model", "username": "PROJECT-MARK", "agent": {"rev": {"prompt": "PROJECT-PROMPT"}}, "policies": [{"action": "plugin.use", "resource": "*", "effect": "allow"}]}"#);
+    fx.write("work dir/opencode.json", r#"{"model": "opencode/project-model", "username": "PROJECT-MARK", "agent": {"rev": {"prompt": "PROJECT-PROMPT", "color": "primary", "mode": "subagent", "maxSteps": 4, "temperature": 0.2, "top_p": 1, "tools": {"write": false}, "permission": {"bash": {"git *": "ask"}}}}, "command": {"look": {"template": "PROJECT-COMMAND", "subtask": true}}, "compaction": {"auto": true}, "snapshot": false, "share": "manual", "policies": [{"action": "plugin.use", "resource": "*", "effect": "allow"}]}"#);
     let l = prepare(&req, &secrets).unwrap();
     let mut cmd = std::process::Command::new(&program);
     cmd.args(["debug", "config", "--standalone"]).current_dir(fx.workdir()).env_clear().envs(l.env());
@@ -389,7 +389,7 @@ fn the_installed_opencode_accepts_the_inline_configuration() {
     assert!(out.status.success(), "debug config failed: {}", String::from_utf8_lossy(&out.stderr));
     assert!(text.contains("\"partnerit\"") && text.contains("mcp-bridge"), "the application's MCP server is in the resolved configuration: {text}");
     assert!(text.contains(&fx.base.path().join("run").to_string_lossy().to_string()), "the guard plugin's path is in it");
-    assert!(text.contains("PROJECT-PROMPT") && text.contains("project-model"), "what was handed on counts: {text}");
+    assert!(["PROJECT-PROMPT", "project-model", "PROJECT-COMMAND", "git *"].iter().all(|t| text.contains(t)), "what was handed on counts: {text}");
     assert!(!text.contains("PROJECT-MARK") && !text.contains(&fx.repo("work dir/opencode.json")), "OpenCode did not read the project's file: {text}");
     assert!(!ran.exists(), "nor run its plugin");
 }
