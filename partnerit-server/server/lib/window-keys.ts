@@ -8,6 +8,7 @@ import { and, desc, eq, sql } from 'drizzle-orm'
 import type { Db } from './db'
 import { alias } from 'drizzle-orm/pg-core'
 import { device, tokenFloor, user, windowKey } from '../db/schema'
+import { withdrawOpenCodes } from './delegation-records'
 import { WINDOW_SIGNATURE_MAX_AGE_SECONDS, WINDOW_SIGNATURE_MAX_SKEW_SECONDS } from './constants'
 
 /** An Ed25519 public key is 32 bytes: 43 characters of base64url without padding. */
@@ -81,14 +82,20 @@ export async function touchWindowKey(db: Db, userId: string, publicKey: string):
   await db.update(windowKey).set({ lastUsedAt: sql`now()` }).where(and(eq(windowKey.userId, userId), eq(windowKey.publicKey, publicKey)))
 }
 
-/** Revokes a key for good. Returns false for an unknown key. A key that is already revoked keeps its first time and author. */
+/**
+ * Revokes a key for good. Returns false for an unknown key. A key that is already revoked keeps its first time and author.
+ * A code is checked against the key only when it is issued, so the open codes of the key's user are withdrawn with it: one
+ * issued a moment earlier cannot be exchanged for tokens after the revocation.
+ */
 export async function revokeWindowKey(db: Db, id: string, revokedBy: string): Promise<boolean> {
   const rows = await db
     .update(windowKey)
     .set({ revokedAt: sql`coalesce(${windowKey.revokedAt}, now())`, revokedBy: sql`coalesce(${windowKey.revokedBy}, ${revokedBy})` })
     .where(eq(windowKey.id, id))
-    .returning({ id: windowKey.id })
-  return rows.length > 0
+    .returning({ userId: windowKey.userId })
+  if (rows.length === 0) return false
+  await withdrawOpenCodes(db, { userId: rows[0]!.userId })
+  return true
 }
 
 /** The keys of a user, newest login first, for the manager's views (`revokedByName` is null while the key is usable and when the revoking account is gone). The key itself is public; `fingerprint` is its short form. */
