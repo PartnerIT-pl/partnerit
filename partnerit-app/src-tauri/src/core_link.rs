@@ -442,6 +442,13 @@ pub struct LinkMark {
     generation: u64,
 }
 
+#[cfg(test)]
+impl LinkMark {
+    pub fn of_test(epoch: u64, generation: u64) -> LinkMark {
+        LinkMark { epoch, generation }
+    }
+}
+
 /// What a link's open gave: the welcome, the window's end, its questions and the core's work mode.
 type Opened = (partnerit_link::Welcomed, WindowEnd, partnerit_link::Questions, Option<CoreMode>);
 

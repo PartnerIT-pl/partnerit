@@ -163,11 +163,72 @@ pub struct Delegation {
 #[derive(Default)]
 struct SsoState {
     /// The link and the reason (the copy of the refresh token was refused) of the last attempt: one attempt per link
-    /// and reason, until another core becomes signed in.
+    /// and reason, until another core becomes signed in or the core's login is ended on purpose.
     tried: Option<(LinkMark, bool)>,
+    /// The number of the attempt whose result counts: an attempt that was forgotten while it ran has an older one.
+    attempt: u64,
     /// The link on which the window answered the core's question for its copy of the refresh token.
     copy_answered: Option<LinkMark>,
     shown: Option<Delegation>,
+}
+
+impl SsoState {
+    /// The core's login was ended on purpose: an attempt from before it says nothing now, and it does not stand in the
+    /// way of the one after the next login, which may come on the same link.
+    fn forget_attempt(&mut self) {
+        self.tried = None;
+        self.shown = None;
+        self.attempt += 1;
+    }
+
+    /// Shows `d` of the attempt `attempt`; false when that attempt no longer counts.
+    fn show(&mut self, attempt: u64, d: Delegation) -> bool {
+        let counts = self.attempt == attempt;
+        if counts {
+            self.shown = Some(d);
+        }
+        counts
+    }
+}
+
+/// The single sign-on of each core, by core id.
+type SsoStates = Mutex<BTreeMap<String, SsoState>>;
+
+/// Keeps what a login status of `core` tells: its device, and the end of its login.
+fn note_status(logins: &Logins, sso: &SsoStates, core: &str, status: &Value) {
+    logins.on_status(core, status);
+    if logins.hold(core).is_some() {
+        if let Some(s) = lock(sso).get_mut(core) {
+            s.forget_attempt();
+        }
+    }
+}
+
+/// The person logs out in this window: every core waits for a login.
+fn note_logout(logins: &Logins, sso: &SsoStates) {
+    logins.logged_out();
+    lock(sso).values_mut().for_each(SsoState::forget_attempt);
+}
+
+/// Begins a single sign-on of `core` on the link `mark` when its status says it needs one: its number. `None` when it
+/// needs none, its login was ended on purpose, or it was tried on this link for this reason.
+fn begin_attempt(logins: &Logins, sso: &SsoStates, core: &str, status: &Value, mark: LinkMark) -> Option<u64> {
+    let mut all = lock(sso);
+    if logins.hold(core).is_some() {
+        return None;
+    }
+    let copy_refused = all.get(core).and_then(|s| s.copy_answered) == Some(mark);
+    if !sso::needs_sign_in(status, copy_refused) {
+        return None;
+    }
+    let s = all.entry(core.to_string()).or_default();
+    if s.tried == Some((mark, copy_refused)) {
+        return None;
+    }
+    s.tried = Some((mark, copy_refused));
+    s.attempt += 1;
+    s.shown = Some(Delegation { state: "signing_in", through: None, code: None });
+    Some(s.attempt)
 }
 
 struct Inner {
@@ -205,7 +266,7 @@ pub struct Controller {
     /// The last list of cores sent to the page (`cores-changed`).
     cores_emitted: Mutex<Option<String>>,
     /// The single sign-on of each core, by core id.
-    sso: Mutex<BTreeMap<String, SsoState>>,
+    sso: SsoStates,
 }
 
 /// The core's code for a server address it does not talk to (`partnerit_auth::AuthError::InsecureServer`).
@@ -401,13 +462,7 @@ impl Controller {
 
     /// Keeps what a login status of `core` tells: its device, and the end of its login.
     fn note_login(&self, core: &str, status: &Value) {
-        self.logins().on_status(core, status);
-        if self.held(core).is_some() {
-            if let Some(s) = lock(&self.sso).get_mut(core) {
-                // A single sign-on from before the login ended says nothing now.
-                s.shown = None;
-            }
-        }
+        note_status(self.logins(), &self.sso, core, status);
     }
 
     /// The device each linked and signed-in core names now, by core.
@@ -418,34 +473,19 @@ impl Controller {
     /// Signs the core `core` in by delegation when its status says it needs it (`sso::needs_sign_in`): once per link
     /// and reason, never while the login view is open, and never when its login was ended on purpose (`logins.rs`).
     fn consider_sign_in(self: &Arc<Self>, core: &str, status: &Value) {
-        if self.mode() != Some(WorkMode::Server) || self.login.is_open() || self.held(core).is_some() {
+        if self.mode() != Some(WorkMode::Server) || self.login.is_open() {
             return;
         }
         let Some(link) = self.links.get(core) else { return };
         let mark = link.current_mark();
-        let copy_refused = lock(&self.sso).get(core).and_then(|s| s.copy_answered) == Some(mark);
-        if !sso::needs_sign_in(status, copy_refused) {
-            return;
-        }
-        {
-            let mut all = lock(&self.sso);
-            let s = all.entry(core.to_string()).or_default();
-            if s.tried == Some((mark, copy_refused)) {
-                return;
-            }
-            s.tried = Some((mark, copy_refused));
-            s.shown = Some(Delegation { state: "signing_in", through: None, code: None });
-        }
+        let Some(attempt) = begin_attempt(self.logins(), &self.sso, core, status, mark) else { return };
         let (me, core) = (self.clone(), core.to_string());
         tauri::async_runtime::spawn(async move {
-            let outcome = me.sign_in_by_delegation(&link, mark).await;
+            let outcome = me.sign_in_by_delegation(&link, mark, attempt).await;
             if me.held(&core).is_some() {
                 // The person logged out, or the device was revoked, while the core was being signed in: that stands.
                 if outcome.is_ok() {
                     me.log_out_core(&link).await;
-                }
-                if let Some(s) = lock(&me.sso).get_mut(&core) {
-                    s.shown = None;
                 }
                 me.emit_if_changed();
                 return;
@@ -463,7 +503,7 @@ impl Controller {
                     Delegation { state: "failed", through, code: Some(e.code) }
                 }
             };
-            lock(&me.sso).entry(core).or_default().shown = Some(shown);
+            lock(&me.sso).entry(core).or_default().show(attempt, shown);
             me.emit_if_changed();
         });
     }
@@ -499,16 +539,20 @@ impl Controller {
 
     /// One single sign-on of the core of `target`: each signed-in linked core in turn, until one signs it in. The id
     /// of the core that did; else the last core tried and the reason.
-    async fn sign_in_by_delegation(&self, target: &Arc<CoreLink>, mark: LinkMark) -> Result<String, (Option<String>, PageError)> {
+    async fn sign_in_by_delegation(&self, target: &Arc<CoreLink>, mark: LinkMark, attempt: u64) -> Result<String, (Option<String>, PageError)> {
         let target_end = target.link_end().map_err(|e| (None, e))?;
         let now = self.devices_now();
         let mut last = (None, PageError::new("sso_no_signed_in_core"));
         for source in self.delegation_sources(target.core_id()) {
             let id = source.core_id().to_string();
-            if target.current_mark() != mark || self.login.is_open() || self.held(target.core_id()).is_some() {
+            let asking = Delegation { state: "signing_in", through: Some(id.clone()), code: None };
+            if target.current_mark() != mark
+                || self.login.is_open()
+                || self.held(target.core_id()).is_some()
+                || !lock(&self.sso).entry(target.core_id().to_string()).or_default().show(attempt, asking)
+            {
                 return Err((None, PageError::new("sso_cancelled")));
             }
-            lock(&self.sso).entry(target.core_id().to_string()).or_default().shown = Some(Delegation { state: "signing_in", through: Some(id.clone()), code: None });
             self.emit_if_changed();
             let source_end = match source.link_end() {
                 Ok(end) => end,
@@ -1182,8 +1226,7 @@ impl Controller {
         }
         self.login.cancel();
         let active = self.links.route(None).map_err(api)?;
-        self.logins().logged_out();
-        lock(&self.sso).values_mut().for_each(|s| s.shown = None);
+        note_logout(self.logins(), &self.sso);
         let auth = lock(&self.inner).auth.clone();
         let mut refused = None;
         let mut incomplete = false;
@@ -1311,6 +1354,38 @@ mod tests {
         let failed = Delegation { state: "failed", through: None, code: None };
         assert_eq!(row_login(Some(&out), Some(&failed), Some(Hold::Logout)).unwrap()["state"], "signed_out", "the person logged out: nothing failed");
         assert_eq!(row_login(Some(&out), Some(&failed), None).unwrap()["state"], "needs_login");
+    }
+
+    #[test]
+    fn after_a_logout_the_next_login_signs_a_core_in_again_on_the_same_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (logins, sso) = (Logins::load(dir.path(), BTreeMap::new()), SsoStates::default());
+        logins.use_server("https://s.example");
+        let (a, b) = (cores::LOCAL, "ssh:op@b.example");
+        let valid = |device: &str| json!({ "mode": "server", "state": "valid", "owner": "u-1", "device_id": device, "ended": null });
+        let out = |ended: Value| json!({ "mode": "server", "state": "logged_out", "owner": null, "device_id": null, "ended": ended });
+        let mark = LinkMark::of_test(1, 1);
+        let begin = |status: &Value| begin_attempt(&logins, &sso, b, status, mark);
+        note_status(&logins, &sso, a, &valid("dev-a"));
+        for state in ["signed_in", "failed"] {
+            let first = begin(&out(Value::Null)).expect("the first sign-on of the link");
+            assert!(begin(&out(Value::Null)).is_none(), "once per link and reason");
+            assert!(lock(&sso).get_mut(b).unwrap().show(first, Delegation { state, through: Some(a.into()), code: None }));
+            if state == "signed_in" {
+                note_status(&logins, &sso, b, &valid("dev-b"));
+            }
+            note_logout(&logins, &sso);
+            note_status(&logins, &sso, b, &out(json!("logout")));
+            assert!(begin(&out(json!("logout"))).is_none(), "{state}: not before a login");
+            logins.logged_in(a, "dev-a", &valid("dev-a"));
+            let second = begin(&out(json!("logout"))).unwrap_or_else(|| panic!("{state}: one login signs every core in"));
+            // An attempt from before the logout that ends only now says nothing about this one.
+            assert!(!lock(&sso).get_mut(b).unwrap().show(first, Delegation { state: "failed", through: None, code: None }));
+            assert_eq!(lock(&sso)[b].shown.as_ref().map(|d| d.state), Some("signing_in"));
+            assert!(lock(&sso).get_mut(b).unwrap().show(second, Delegation { state: "signed_in", through: Some(a.into()), code: None }));
+            // The next round begins with an attempt that a new source allows.
+            lock(&sso).get_mut(b).unwrap().tried = None;
+        }
     }
 
     #[test]
