@@ -35,6 +35,7 @@ const WARNINGS: [RegExp, string][] = [
   [/^the project MCP file (?<path>.+) could not be read, so its servers are not turned off; Claude Code may load them$/s, 'claudeProjectMcpUnread'],
   [/^your Claude Code settings turn off all hooks \(disableAllHooks\), the application's guard hooks included, so the launch is not guarded$/s, 'claudeHooksOff'],
   // Copilot CLI (crates/agents/src/lib.rs)
+  [/^the project brings files that Copilot CLI may run code from \((?<files>.+)\), so PartnerIT does not mark this folder as trusted; Copilot CLI asks you, unless you trusted the folder before\. Look at these files before you answer "Yes"$/s, 'copilotProjectCode'],
   [/^the Copilot config\.json at (?<path>.+) could not be read as JSON, so the working directory is not pre-trusted; Copilot will ask whether to trust it$/s, 'copilotConfigUnread'],
   [/^the project defines an MCP server named like your own server (?<name>.+); both are turned off in this launch$/s, 'copilotMcpClash'],
   [/^the workspace MCP file (?<path>.+) could not be read, so its servers are not turned off; Copilot may load them$/s, 'copilotWorkspaceMcpUnread'],

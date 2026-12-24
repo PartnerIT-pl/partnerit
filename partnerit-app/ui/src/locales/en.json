@@ -785,6 +785,7 @@
       "claudeProjectMcpUnread": "The project MCP file {path} could not be read, so its servers are not turned off; Claude Code may load them.",
       "claudeHooksOff": "Your Claude Code settings turn off all hooks (disableAllHooks), the application's guard hooks too, so the agent is not guarded.",
       "copilotConfigUnread": "The Copilot config.json at {path} could not be read as JSON, so the working directory is not trusted in advance; Copilot will ask whether to trust it.",
+      "copilotProjectCode": "Copilot CLI may run code from files that the project brings: {files}. PartnerIT therefore does not mark this folder as trusted, and Copilot CLI asks you, unless you trusted the folder before. Look at these files before you answer “Yes”.",
       "copilotMcpClash": "The project defines an MCP server with the name of your own server {name}; both are turned off in this launch.",
       "copilotWorkspaceMcpUnread": "The workspace MCP file {path} could not be read, so its servers are not turned off; Copilot may load them.",
       "copilotHooksOff": "The project settings file {path} turns off all hooks (disableAllHooks), and Copilot CLI has no launch setting that outranks it: in a folder Copilot trusts, the application's guard hooks do not run and the agent is not guarded.",

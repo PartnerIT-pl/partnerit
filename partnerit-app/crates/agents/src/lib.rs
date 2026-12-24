@@ -875,6 +875,72 @@ pub fn workspace_mcp_servers(workdir: &Path) -> (Vec<String>, Vec<PathBuf>) {
     (names, unread)
 }
 
+/// What a project (from the working directory up to the repository root) brings that Copilot CLI runs, or that turns its hooks off, once
+/// the folder is trusted: hooks, plugins, extensions, language servers, MCP servers, and settings files that cannot be read. Each with its
+/// file (`copilot help config` and `copilot help environment`, 1.0.129). Empty for a project of instructions, skills and plain agents.
+pub fn copilot_project_code(workdir: &Path) -> Vec<String> {
+    // The keys that Copilot reads from Claude Code's files in a project; in its own files every setting but these harmless ones counts.
+    const CLAUDE_KEYS: [&str; 4] = ["hooks", "enabledPlugins", "extraKnownMarketplaces", "disableAllHooks"];
+    const HARMLESS: [&str; 6] = ["$schema", "companyAnnouncements", "model", "effortLevel", "contextTier", "disabledSkills"];
+    let start = std::path::absolute(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+    let filled = |v: &Value| match v {
+        Value::Null | Value::Bool(false) => false,
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(m) => !m.is_empty(),
+        _ => true,
+    };
+    let mut found = Vec::new();
+    for dir in start.ancestors() {
+        for (rel, copilots) in
+            [(".github/copilot/settings.json", true), (".github/copilot/settings.local.json", true), (".claude/settings.json", false), (".claude/settings.local.json", false)]
+        {
+            let file = dir.join(rel);
+            match read_settings(&file) {
+                Ok(None) => {}
+                Err(UnreadableSettings) => found.push(file.display().to_string()),
+                Ok(Some(v)) => {
+                    let counts = |k: &str| if copilots { !HARMLESS.contains(&k) } else { CLAUDE_KEYS.contains(&k) };
+                    let keys: Vec<&str> = v.as_object().into_iter().flatten().filter(|(k, v)| counts(k) && filled(v)).map(|(k, _)| k.as_str()).collect();
+                    if !keys.is_empty() {
+                        found.push(format!("{} ({})", file.display(), keys.join(", ")));
+                    }
+                }
+            }
+        }
+        for rel in [".mcp.json", ".github/mcp.json"] {
+            let file = dir.join(rel);
+            let servers = std::fs::read_to_string(&file).ok().map(|t| serde_json::from_str::<Value>(&strip_jsonc(&t)).ok());
+            let none = match servers {
+                Some(v) => v.is_some_and(|v| !v.get("mcpServers").is_some_and(filled)),
+                None => !file.exists(),
+            };
+            if !none {
+                found.push(format!("{} (mcpServers)", file.display()));
+            }
+        }
+        for rel in [".github/hooks", ".github/extensions", ".github/lsp.json"] {
+            let at = dir.join(rel);
+            // A folder that cannot be listed counts as filled.
+            if at.is_file() || at.is_dir() && !std::fs::read_dir(&at).is_ok_and(|mut d| d.next().is_none()) {
+                found.push(at.display().to_string());
+            }
+        }
+        // An agent's file can define MCP servers and hooks of its own.
+        for rel in [".github/agents", ".claude/agents"] {
+            for e in std::fs::read_dir(dir.join(rel)).into_iter().flatten().flatten() {
+                let own = |t: String| ["mcp-servers", "mcpServers", "hooks:"].iter().any(|k| t.contains(k));
+                if e.path().is_file() && std::fs::read(e.path()).map_or(true, |t| own(String::from_utf8_lossy(&t).into_owned())) {
+                    found.push(e.path().display().to_string());
+                }
+            }
+        }
+        if dir.join(".git").exists() {
+            break;
+        }
+    }
+    found
+}
+
 /// The project settings files that turn every hook off for Copilot CLI (`"disableAllHooks": true`), from the working
 /// directory up to the repository root: `.github/copilot/settings.json`, `.github/copilot/settings.local.json`,
 /// `.claude/settings.json` and `.claude/settings.local.json` (`copilot help config`, 1.0.124: in the primary
@@ -1212,6 +1278,7 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
             write_private(&home.join("hooks/partnerit.json"), &serde_json::to_vec_pretty(&copilot_hooks(&req.bridges, &key_file))?)?;
             write_private(&home.join("copilot-instructions.md"), req.instructions().as_bytes())?;
             let src = req.copilot_config.clone().unwrap_or_else(|| default_copilot_config(&req.home));
+            let brings = if print.is_none() { copilot_project_code(&req.workdir) } else { Vec::new() };
             let mut user_config_json: Option<Vec<u8>> = None;
             match std::fs::read(&src) {
                 // The login identity (host and account, no token: the token is in the system keyring). Without it
@@ -1219,15 +1286,20 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
                 Ok(bytes) => {
                     user_config_json = Some(bytes.clone());
                     // An interactive launch trusts its working directory in this copy, so Copilot does not ask
-                    // "Do you trust the files in this folder?" (job-8vg.24). This loads nothing an interactive
-                    // session would not load anyway: checked with Copilot 1.0.124, answering "No" ends the CLI, and
-                    // answering "Yes" (this session) loads the folder's configuration exactly as the pre-set trust
-                    // does (a project skill under `.github/skills` was listed by `/skills` in both cases). The
-                    // folder's MCP servers stay off by name (below). Print mode is left as it is: a `-p` run does
+                    // "Do you trust the files in this folder?" (job-8vg.24), but only when the project brings nothing that
+                    // runs with the trust ([`copilot_project_code`]): otherwise the question is the person's to answer. "No"
+                    // ends the CLI (checked with Copilot 1.0.124). Print mode is left as it is: a `-p` run does
                     // not ask, and trusting the folder there would load its configuration (`copilot --help`,
                     // `--trust-folder`). The trust lives in the launch's copy only and goes with the directory.
                     let bytes = match &print {
                         Some(_) => bytes,
+                        None if !brings.is_empty() => {
+                            launch.warnings.push(format!(
+                                "the project brings files that Copilot CLI may run code from ({}), so PartnerIT does not mark this folder as trusted; Copilot CLI asks you, unless you trusted the folder before. Look at these files before you answer \"Yes\"",
+                                brings.join(", ")
+                            ));
+                            bytes
+                        }
                         None => match copilot_config_trusting(&bytes, &req.workdir) {
                             Some(trusted) => trusted,
                             None => {
@@ -1286,8 +1358,7 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
             // them) stay out: the user-level `mcp-config.json` is not in the launch's COPILOT_HOME. With it they load
             // (job-k55). Workspace servers (`.mcp.json`,
             // `.github/mcp.json` from the working directory up to the repository root) load in a folder the user
-            // trusted, and the trust list is in the `config.json` the launch copies (an interactive launch adds its
-            // working directory to it, see above); checked with Copilot 1.0.124
+            // trusted, and the trust list is in the `config.json` the launch copies; checked with Copilot 1.0.124
             // (`copilot mcp list` showed a trusted workspace's server). Each is turned off by name, which keeps the
             // project's other settings as they are, like Claude Code's `--strict-mcp-config` (work package 8.5).
             let (workspace, unread) = workspace_mcp_servers(&req.workdir);
@@ -1317,8 +1388,8 @@ fn prepare_files(req: &LaunchRequest, secrets: &LaunchSecrets) -> io::Result<Pre
             // back, and there is no `--settings` option. Only managed policy hooks survive, and those come from
             // `/etc/github-copilot/` (system-wide, written by an administrator) or the organisation's server policy;
             // an undocumented test variable (`COPILOT_TEST_MANAGED_SETTINGS_FILE_PATH`) did not bring them in either.
-            // Copilot reads a repository's settings only in a folder it trusts: an interactive launch always trusts
-            // its working directory (above), a `-p` run only when the user's own trust list has it. The guard check
+            // Copilot reads a repository's settings only in a folder it trusts: here only when the person says so (above) or
+            // has said so before. The guard check
             // then sees no session-start hook and the tab shows "not guarded"; the warning says why.
             for file in workspace_hooks_off(&req.workdir) {
                 launch.warnings.push(format!(

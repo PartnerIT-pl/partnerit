@@ -785,6 +785,7 @@
       "claudeProjectMcpUnread": "Nie udało się odczytać pliku MCP projektu {path}, więc jego serwery nie są wyłączone; Claude Code może je wczytać.",
       "claudeHooksOff": "Twoje ustawienia Claude Code wyłączają wszystkie hooki (disableAllHooks), także hooki ochronne aplikacji, więc agent nie jest chroniony.",
       "copilotConfigUnread": "Pliku config.json Copilota w {path} nie udało się odczytać jako JSON, więc katalog roboczy nie jest z góry zaufany; Copilot zapyta, czy mu zaufać.",
+      "copilotProjectCode": "Copilot CLI może uruchomić kod z plików, które wnosi projekt: {files}. Dlatego PartnerIT nie oznacza tego folderu jako zaufanego, a Copilot CLI zapyta Cię o to, chyba że zaufałeś mu już wcześniej. Obejrzyj te pliki, zanim odpowiesz „Yes”.",
       "copilotMcpClash": "Projekt definiuje serwer MCP o tej samej nazwie co Twój serwer {name}; w tym uruchomieniu oba są wyłączone.",
       "copilotWorkspaceMcpUnread": "Nie udało się odczytać pliku MCP katalogu roboczego Copilota {path}, więc jego serwery nie są wyłączone; Copilot może je wczytać.",
       "copilotHooksOff": "Plik ustawień projektu {path} wyłącza wszystkie hooki (disableAllHooks), a Copilot CLI nie ma ustawienia uruchomienia, które by to przeważyło: w folderze zaufanym przez Copilota hooki ochronne aplikacji nie działają i agent nie jest chroniony.",

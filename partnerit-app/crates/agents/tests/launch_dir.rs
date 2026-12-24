@@ -315,14 +315,56 @@ fn copilot_turns_off_the_workspace_mcp_servers() {
     let l = prepare(&req, &secrets).unwrap();
     let off: Vec<&str> = l.args().iter().filter_map(|a| a.strip_prefix("--disable-mcp-server=")).collect();
     assert_eq!(off, ["computer-use", "playwright", "chrome-devtools", "url//like"]);
-    assert_eq!(l.warnings().len(), 1, "{:?}", l.warnings());
-    assert!(l.warnings()[0].contains("sub/.mcp.json"), "{:?}", l.warnings());
+    assert_eq!(l.warnings().len(), 2, "{:?}", l.warnings());
+    assert!(l.warnings()[1].contains("sub/.mcp.json could not be read"), "{:?}", l.warnings());
 
     // Claude Code reads no workspace file: `--strict-mcp-config` keeps them out.
     let req = fx.request(CliKind::Claude, Mode::Interactive, "conv-fake-claude-ws");
     let secrets = fx.table.register(&req.conversation, CliKind::Claude).unwrap();
     let l = prepare(&LaunchRequest { workdir: work, ..req }, &secrets).unwrap();
     assert!(l.args().contains(&"--strict-mcp-config".into()) && !l.args().iter().any(|a| a.starts_with("--disable-mcp-server")));
+}
+
+/// Copilot runs a project's code once the folder is trusted, so the launch gives the trust itself only to a project without such code.
+#[test]
+fn copilot_asks_about_a_project_that_brings_code() {
+    let agent = "---\nname: a\nmcp-servers:\n  x: {}\n---\n";
+    for (file, text, brings) in [
+        ("README.md", "x", None),
+        (".github/copilot-instructions.md", "x", None),
+        (".github/skills/s/SKILL.md", "---\nname: s\n---\n", None),
+        (".github/agents/a.agent.md", "---\nname: a\n---\n", None),
+        (".github/copilot/settings.json", "{\"model\": \"x\", \"hooks\": {}, \"disableAllHooks\": false}", None),
+        (".claude/settings.json", "{\"permissions\": {\"allow\": [\"Bash\"]}}", None),
+        (".mcp.json", "{\"mcpServers\": {}}", None),
+        (".github/hooks/h.json", "{}", Some(".github/hooks")),
+        (".github/copilot/settings.json", "{\"hooks\": {\"sessionStart\": []}}", Some("(hooks)")),
+        (".github/copilot/settings.local.json", "{\"a-later-setting\": \"x\"}", Some("(a-later-setting)")),
+        (".claude/settings.json", "{\"enabledPlugins\": {\"p@m\": true}, \"extraKnownMarketplaces\": {\"m\": {}}}", Some("enabledPlugins")),
+        (".claude/settings.local.json", "{not json", Some(".claude/settings.local.json")),
+        (".mcp.json", "{\"mcpServers\": {\"x\": {\"command\": \"x\"}}}", Some(".mcp.json (mcpServers)")),
+        (".github/mcp.json", "{not json", Some(".github/mcp.json (mcpServers)")),
+        (".github/extensions/e/main.js", "x", Some(".github/extensions")),
+        (".github/lsp.json", "{}", Some(".github/lsp.json")),
+        (".claude/agents/a.md", agent, Some(".claude/agents/a.md")),
+    ] {
+        let fx = Fx::new();
+        std::fs::write(fx.home.join(".copilot/config.json"), "{\"trustedFolders\": [\"/srv/fake-trusted\"]}").unwrap();
+        let repo = fx.base.path().join("project");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        std::fs::create_dir_all(repo.join(file).parent().unwrap()).unwrap();
+        std::fs::write(repo.join(file), text).unwrap();
+        let mut req = fx.request(CliKind::Copilot, Mode::Interactive, "conv-fake-copilot-code");
+        req.workdir = repo.join("sub");
+        let secrets = fx.table.register(&req.conversation, CliKind::Copilot).unwrap();
+        let l = prepare(&req, &secrets).unwrap();
+        let trusted = read_json(&l.dir().join("copilot-home/config.json"))["trustedFolders"].as_array().unwrap().len() == 2;
+        let warned = l.warnings().iter().find(|w| w.contains("does not mark this folder as trusted"));
+        assert_eq!(trusted, brings.is_none(), "{file}: {text}");
+        assert_eq!(warned.is_some(), brings.is_some(), "{file}: {:?}", l.warnings());
+        assert!(brings.is_none_or(|b| warned.unwrap().contains(b)), "{warned:?}");
+    }
 }
 
 #[test]
@@ -657,7 +699,7 @@ fn copilot_with_the_user_configuration_brings_the_users_pieces_into_its_own_home
     assert_eq!(dirs, [plugins.join("on-1").to_string_lossy()], "on; not the one settings turn off, the disabled one or a missing one");
     assert_eq!(l.env().get("COPILOT_PLUGIN_DIR_ONLY").map(String::as_str), Some("true"), "the project's plugins are not discovered");
     assert!(l.args().contains(&"--disable-mcp-server=playwright".into()) && l.args().contains(&"--sync-session=off".into()));
-    assert_eq!(l.warnings().len(), 2, "{:?}", l.warnings());
+    assert_eq!(l.warnings().len(), 3, "{:?}", l.warnings());
     assert!(l.warnings().iter().any(|w| w.contains("named like your own server playwright")), "{:?}", l.warnings());
     assert!(l.warnings().iter().any(|w| w.contains("hooks/partnerit.json")), "{:?}", l.warnings());
     drop(l);
@@ -753,8 +795,8 @@ fn copilot_warns_when_the_project_turns_all_hooks_off() {
     let secrets = fx.table.register(&req.conversation, CliKind::Copilot).unwrap();
     let l = prepare(&req, &secrets).unwrap();
     assert!(read_json(&l.dir().join("copilot-home/hooks/partnerit.json"))["hooks"]["sessionStart"].is_array());
-    assert_eq!(l.warnings().len(), 1, "{:?}", l.warnings());
-    assert!(l.warnings()[0].contains(".github/copilot/settings.json") && l.warnings()[0].contains("not guarded"), "{:?}", l.warnings());
+    assert_eq!(l.warnings().len(), 2, "{:?}", l.warnings());
+    assert!(l.warnings()[1].contains(".github/copilot/settings.json") && l.warnings()[1].contains("not guarded"), "{:?}", l.warnings());
     drop(l);
 
     // The local file and the Claude Code files count too; a project without the key gives no warning.
