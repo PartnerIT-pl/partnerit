@@ -84,7 +84,7 @@ const detailOf = (row: IncidentRow) => `/incidents/${segment(row.device?.id ?? '
               <!-- The person, and under the name the device where it happened. -->
               <td :data-label="t('incidents.userAndDevice')">
                 <span class="cell-lines">
-                  <span v-if="row.user" class="whole">{{ row.user }}</span><NoValue v-else />
+                  <bdi v-if="row.user" class="whole"><PlainText :text="row.user" /></bdi><NoValue v-else />
                   <span class="muted"><NamedRef :value="row.device" :what="t('common.deviceId')" /></span>
                 </span>
               </td>

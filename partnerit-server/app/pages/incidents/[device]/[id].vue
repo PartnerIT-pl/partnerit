@@ -58,17 +58,17 @@ const crumbs = computed(() => [{ to: '/incidents', label: t('incidents.title') }
           <h2 id="incident-where">{{ t('incidents.where') }}</h2>
           <dl>
             <dt>{{ t('incidents.user') }}</dt>
-            <dd><template v-if="incident.user">{{ incident.user }}</template><NoValue v-else /></dd>
+            <dd><bdi v-if="incident.user"><PlainText :text="incident.user" /></bdi><NoValue v-else /></dd>
             <dt>{{ t('incidents.system') }}</dt>
             <dd><SystemRef :id="incident.system" :name="incident.system_name" /></dd>
             <dt>{{ t('incidents.host') }}</dt>
             <dd><HostRef :id="incident.host" :name="incident.host_name" /></dd>
             <dt>{{ t('incidents.session') }}</dt>
-            <dd><code v-if="incident.session">{{ incident.session }}</code><NoValue v-else /></dd>
+            <dd><code v-if="incident.session" dir="ltr"><PlainText :text="incident.session" /></code><NoValue v-else /></dd>
             <dt>{{ t('incidents.conversation') }}</dt>
             <dd>
               <template v-if="incident.conversation">
-                <code>{{ incident.conversation }}</code>
+                <code dir="ltr"><PlainText :text="incident.conversation" /></code>
                 <NuxtLink class="cell-sub" :to="{ path: '/audit', query: { conversation: incident.conversation, device } }">{{ t('incidents.auditOfConversation') }}</NuxtLink>
               </template>
               <NoValue v-else />
@@ -82,7 +82,7 @@ const crumbs = computed(() => [{ to: '/incidents', label: t('incidents.title') }
             <dt>{{ t('incidents.state') }}</dt>
             <dd><StateBadge group="incidentState" :value="incident.state" /></dd>
             <dt>{{ t('incidents.decidedBy') }}</dt>
-            <dd><template v-if="incident.decided_by">{{ incident.decided_by }}</template><NoValue v-else :text="t('incidents.notDecided')" /></dd>
+            <dd><bdi v-if="incident.decided_by"><PlainText :text="incident.decided_by" /></bdi><NoValue v-else :text="t('incidents.notDecided')" /></dd>
             <dt>{{ t('incidents.decidedAt') }}</dt>
             <dd><TimeUtc :value="incident.decided_at" zone /></dd>
           </dl>
@@ -159,7 +159,7 @@ const crumbs = computed(() => [{ to: '/incidents', label: t('incidents.title') }
                   <NoValue v-else />
                   <span v-if="entry.rejected_rule" class="cell-sub">{{ t('incidents.refusedBy') }} <code>{{ entry.rejected_rule }}</code></span>
                 </td>
-                <td :data-label="t('incidents.decidedBy')"><template v-if="entry.by">{{ entry.by }}</template><NoValue v-else /></td>
+                <td :data-label="t('incidents.decidedBy')"><bdi v-if="entry.by"><PlainText :text="entry.by" /></bdi><NoValue v-else /></td>
                 <td :data-label="t('incidents.decidedAt')"><TimeUtc :value="entry.at" /></td>
                 <td :data-label="t('common.received')"><TimeUtc :value="entry.received_at" /></td>
               </tr>

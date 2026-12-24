@@ -247,6 +247,23 @@ const detail = (incident: unknown, locale: 'en' | 'pl' = 'en') => {
   check(said === 'Narzędzie Bash wykonało polecenie id', 'the sentence about a tool reads as before', said)
 }
 
+// ---- incidents: the person, the session and the conversation ----
+{
+  const said = Object.fromEntries(['user', 'session', 'conversation', 'decided_by'].map((name) => [name, `${name}${RLO}x${ZERO}`]))
+  const incident = row({ ...said, state: 'confirmed', device: { id: 'd', name: 'D' } })
+  const list = { apiQuery: ref({}), values: ref({}), cleared: ref(null), active: ref([]) }
+  const none = { template: '', render: () => null }
+  provide({ useListQuery: () => list, useDevices: () => ref([]), useWorkspaces: () => ({ any: ref(false), options: ref([]), path: () => null }) })
+  provide({ useApi: () => ({ data: ref({ incident, history: [{ number: 1, kind: 'incident_state', state: 'confirmed', by: said.decided_by }], items: [incident], total: 1, page: 1, limit: 50 }), state: ref('ready'), detail: ref(''), busy: ref(false), reload: () => {} }) })
+  for (const [name, file, fields] of [['list', 'pages/incidents/index.vue', ['user']], ['record', 'pages/incidents/[device]/[id].vue', Object.keys(said)]] as const) {
+    const html = await render(file, {}, 'en', { FilterForm: none, SortHeader: none, ListPagination: none })
+    const text = textOf(html)
+    // An address keeps the value itself, percent-encoded; the text shows the codes.
+    check(!HIDDEN.test(html) && fields.every((field) => text.includes(`${field}U+202ExU+200B`)), `the incident ${name} shows the hidden characters of ${fields.join(', ')} as codes`, html)
+    if (name === 'record') check(text.split('decided_byU+202Ex').length === 3, 'also of who decided, in the history', text)
+  }
+}
+
 // ---- the audit: what the application and the agent named ----
 {
   const said = Object.fromEntries(['user', 'server', 'session', 'conversation'].map((name) => [name, `${name}${RLO}x`]))
