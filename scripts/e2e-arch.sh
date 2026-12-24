@@ -14,8 +14,9 @@
 #      upgrades it. The aarch64 packages carry arch = aarch64, the database of that architecture is signed.
 #   4. Negative checks: a tampered database, a tampered package, a package without signature, a package signed with another
 #      key, a missing key.
+#   5. The AUR recipes for the public release v0.2.11, whose checksum files the real project key signed.
 # Containers are named partnerit-arch-* and removed at the end. Nothing leaves the machine except the download of the public
-# v0.1.1 files and of Arch Linux's own packages. Run it through the memory cap:
+# v0.1.1 and v0.2.11 files and of Arch Linux's own packages. Run it through the memory cap:
 #   scripts/run-limited.sh bash scripts/e2e-arch.sh
 # Environment: PARTNERIT_E2E_KEEP=1 keeps the working directory, PARTNERIT_E2E_WINDOW=0 skips the install of the window.
 set -uo pipefail
@@ -239,12 +240,15 @@ check "the intact repository installs again" dx "$C" "pacman -Q partnerit-core |
 rm -rf "$W/repo4" "$W/repo5" "$W/repo6"
 
 # ---------------------------------------------------------------- phase 5: the AUR packages
-say "5. the AUR packages prepared for the public release v0.1.1 and built from its real assets"
+# v0.2.11, because the recipes are written only for a release whose checksum files are signed (v0.2.10 and later), with the
+# real project key. Other files than the genuine ones are refused: scripts/test-signing.sh.
+AURV=0.2.11; AURCACHE="${CACHE%/*}/v$AURV"
+say "5. the AUR packages prepared for the public release v$AURV and built from its real assets"
 mkdir -p "$W/aur"
-"$AUR_SH" prepare v0.1.1 --out "$W/aur" --arches x86_64 --cache "$CACHE" || { echo "aur.sh failed" >&2; fail=1; }
-check ".SRCINFO of partnerit-core-bin names the release asset and its checksum" bash -c "grep -q 'source_x86_64 = partnerit-core-0.1.1-amd64.deb::https://github.com/PartnerIT-pl/partnerit/releases/download/v0.1.1/partnerit-core_0.1.1_amd64.deb' $W/aur/partnerit-core-bin/.SRCINFO && grep -Eq 'sha256sums_x86_64 = [0-9a-f]{64}' $W/aur/partnerit-core-bin/.SRCINFO"
+env -u PARTNERIT_GPG_PUBLIC_KEY_FILE "$AUR_SH" prepare "v$AURV" --out "$W/aur" --arches x86_64 --cache "$AURCACHE" || { echo "aur.sh failed" >&2; fail=1; }
+check ".SRCINFO of partnerit-core-bin names the release asset and its checksum" bash -c "grep -q 'source_x86_64 = partnerit-core-$AURV-amd64.deb::https://github.com/PartnerIT-pl/partnerit/releases/download/v$AURV/partnerit-core_${AURV}_amd64.deb' $W/aur/partnerit-core-bin/.SRCINFO && grep -Eq 'sha256sums_x86_64 = [0-9a-f]{64}' $W/aur/partnerit-core-bin/.SRCINFO"
 check "makepkg builds partnerit-core-bin from the downloaded .deb (pre-placed, so no network)" bash -c "
-  mkdir -p $W/aurb && cp -r $W/aur/partnerit-core-bin/. $W/aurb/ && cp $CACHE/partnerit-core_0.1.1_amd64.deb $W/aurb/partnerit-core-0.1.1-amd64.deb && cp $CACHE/LICENSE-v0.1.1 $W/aurb/LICENSE-0.1.1 &&
+  mkdir -p $W/aurb && cp -r $W/aur/partnerit-core-bin/. $W/aurb/ && cp $AURCACHE/partnerit-core_${AURV}_amd64.deb $W/aurb/partnerit-core-$AURV-amd64.deb && cp $AURCACHE/LICENSE-v$AURV $W/aurb/LICENSE-$AURV &&
   docker run --rm --platform linux/amd64 --user \$(id -u):\$(id -g) -e HOME=/tmp -v $W/aurb:$W/aurb -w $W/aurb partnerit-arch-tools:local makepkg --nodeps --noconfirm --skippgpcheck >/dev/null 2>&1 &&
   ls $W/aurb/*.pkg.tar.zst"
 
