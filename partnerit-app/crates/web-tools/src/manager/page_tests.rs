@@ -502,6 +502,26 @@ async fn a_line_edited_with_keys_is_judged_at_its_end() {
     fx.m.end_all("test finished").await;
 }
 
+/// The page gets a carriage return, and a terminal in it takes it for Enter: what follows it begins the line that a later call
+/// completes. An editor may leave it out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carriage_return_in_typed_text_may_end_the_line() {
+    let Some(fx) = fx(LINES, "/").await else { return };
+    for name in ["Terminal", "Editor"] {
+        let t = fx.reference(&format!("textbox \"{name}\"")).await;
+        for first in ["echo a\rrm", "rm\r"] {
+            done(fx.m.type_text(&fx.who, None, &t, first, false, None).await);
+            let shown = fx.held(fx.m.type_text(&fx.who, None, &t, " -rf data\n", false, None).await);
+            assert!(shown.contains("rm"), "{shown}");
+            done(fx.m.key(&fx.who, None, "Enter", Some(&t), None).await);
+        }
+        for harmless in ["ls\r", "cd /srv\r", "ls\n"] {
+            done(fx.m.type_text(&fx.who, None, &t, harmless, false, None).await);
+        }
+    }
+    fx.m.end_all("test finished").await;
+}
+
 /// `clear` empties a field, but a terminal keeps its line, so the text is judged with it too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cleared_text_of_a_terminal_still_counts() {

@@ -1176,6 +1176,8 @@ export interface WebQuestion {
   known_unread?: boolean
   /** `origin`, `certificate`, `secret`, `auth`, `file_chooser`: the tunnel `origin` is reached through, and where it ends. */
   tunnel?: import('./web-ways').RowTunnel
+  /** `origin`: asked before the session opens, about where its tunnel ends; the answer does not end with a session. */
+  before_opening?: boolean
   /** `secret`, `file_chooser`: the field is in a frame of `origin` inside a page of this origin. */
   page_origin?: string
   /** `secret`, `file_chooser`: that frame, or without `page_origin` the page itself, is sandboxed; `origin` only says where its document was loaded from (`about:srcdoc`: nowhere). */

@@ -335,12 +335,12 @@ impl DisplayManager {
 
     /// What a call checked before it waited for the lock, once more. The person types into the same display without a pause
     /// (the view of the window), so their input counts like any other: an approval given before it does not cover the
-    /// desktop after it.
+    /// desktop after it, and what the agent left on the line is not known any more.
     fn still(&self, s: &ToolSession, who: &ConversationId) -> Result<(), Fail> {
         drop(self.lease(s, who, Duration::ZERO)?);
         let now = s.desktop.vnc.person_inputs();
         if s.person_inputs.swap(now, Ordering::SeqCst) != now {
-            s.ctx.note_send();
+            s.ctx.note_person_input();
         }
         self.connected(s)
     }
@@ -607,7 +607,7 @@ impl DisplayManager {
                 None => self.action(&s).await?,
             };
             self.still(&s, who)?;
-            intent.sending(&s.ctx, approval.map(|_| text.as_str()));
+            let sending = intent.sending_all(&s.ctx, approval.map(|_| text.as_str()));
             s.ctx.note_send();
             if let Some(w) = &secret {
                 w.ran();
@@ -623,6 +623,7 @@ impl DisplayManager {
                 }
             }
             let mut v = send(s.clone()).await?;
+            sending.done();
             v["session"] = json!(s.name());
             if let Some(id) = approval {
                 v["approval"] = json!(id);

@@ -744,6 +744,11 @@ export const webQuestions: Record<string, WebQuestion> = {
     id: 52, kind: 'origin', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://status.example.test:8443',
     url: 'https://status.example.test:8443/incidents/current', cause: 'api', top_level: true,
   },
+  'origin-tunnel': {
+    id: 80, kind: 'origin', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://admin.example.test',
+    url: 'https://admin.example.test/', cause: 'api', top_level: true, before_opening: true,
+    tunnel: { kind: 'ssh', through: 'ops@bastion.example.test:22', remote: 'localhost:8443' },
+  },
   certificate: {
     id: 53, kind: 'certificate', session: WEB_NAME, purpose: WEB_PURPOSE, origin: 'https://admin.example.test', url: 'https://admin.example.test/users',
     error: 'ERR_CERT_AUTHORITY_INVALID', fingerprint: 'SHA256:FAKE33webcert333FAKE33webcert333FAKE33webcert333FAKE33webcert33',

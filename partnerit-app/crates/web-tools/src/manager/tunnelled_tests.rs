@@ -214,6 +214,7 @@ async fn an_agents_tunnel_that_ends_elsewhere_than_the_address_says_waits_for_th
     assert_eq!((f.code, f.kind), (code::BLOCKED, "origin_refused"), "{}", f.message);
     assert!(f.message.contains("localhost:8443") && m.list().is_empty());
     let q = asked.origins.lock().unwrap().pop().expect("asked");
+    assert!(q.before_opening);
     let t = q.tunnel.expect("the end of the tunnel");
     assert_eq!((q.origin.as_str(), q.cause.as_deref(), t.through.as_str(), t.remote.as_str()), ("http://panel.example.test", Some("api"), "tester@bastion.example.test", "localhost:8443"));
     asked.refuse.store(false, Ordering::SeqCst);
@@ -221,6 +222,22 @@ async fn an_agents_tunnel_that_ends_elsewhere_than_the_address_says_waits_for_th
         m.open_through(&who, URL, "read the panel", Some(name), None, to(destination)).await.unwrap_or_else(|f| panic!("open {name}: {} {}", f.kind, f.message));
         assert_eq!(asked.origins.lock().unwrap().len(), questions, "{name}");
     }
+    // A question of the open session names the tunnel too, but its answer is for the session.
+    let s = m.by_name("ai-four").unwrap();
+    let other_scheme = partnerit_web::NavigationRequest {
+        id: 0,
+        tab: s.current_tab(),
+        url: "https://panel.example.test:80/".into(),
+        origin: "https://panel.example.test:80".into(),
+        top_level: true,
+        frame_id: "F1".into(),
+        cause: Some("anchorClick".into()),
+        redirect: false,
+        question: true,
+    };
+    m.ask_origin(&s, other_scheme).await;
+    let q = asked.origins.lock().unwrap().pop().expect("asked");
+    assert!(q.tunnel.is_some() && !q.before_opening);
     let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
     assert!(log.lines().any(|l| l.contains("web_origin_refused") && l.contains("localhost:8443")) && log.lines().any(|l| l.contains("web_origin_allowed") && l.contains("localhost:8444")));
     m.end_all("test finished").await;

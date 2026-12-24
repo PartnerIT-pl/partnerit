@@ -6,7 +6,8 @@
 //   - origin: a site new to the session (the owner's rule: every new origin is asked, once per session, whoever caused
 //     it). The site is the largest text; the sentence above it says who leads there (the agent's tool, a link, a
 //     redirect, a script, a frame inside the page). Refuse has the keyboard; neither button is the primary one, as for
-//     an unknown certificate.
+//     an unknown certificate. The end of an agent's tunnel is asked the same way before the session opens; that answer
+//     does not belong to a session, so the hint under it says how long it counts.
 //   - host: a session whose browser runs on this computer (the opt-in local-browser mode) wants a connection to a host
 //     outside the sites allowed in it; the core holds the connection until the answer (once per host and session). It
 //     has the keyboard model of a new site: the host and port are the largest text, the sentence above names the allowed
@@ -527,7 +528,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
             <OutsideHosts :of="current.outside" />
             <p class="message" data-tone="warning" data-testid="web-prompt-outside"><Icon name="workspace" /><span>{{ t('workspaces.ask.web') }}</span></p>
           </template>
-          <p class="field-hint">{{ t('web.prompt.origin.help') }}</p>
+          <p class="field-hint" data-testid="web-prompt-counts">{{ t(current.before_opening ? 'web.prompt.origin.helpTunnel' : 'web.prompt.origin.help') }}</p>
         </template>
         <p v-else-if="current.kind === 'host'" class="field-hint">{{ t('web.prompt.host.help') }}</p>
         <dl class="facts">

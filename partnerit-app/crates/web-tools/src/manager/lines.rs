@@ -53,7 +53,7 @@ impl Lines {
 pub(super) struct LineInput {
     pub before: DesktopLine,
     strokes: Strokes,
-    /// The text as the agent gave it, when it can be read in another way than the strokes.
+    /// The text for an `<input>` as the agent gave it, when it has line ends, which the strokes leave out.
     raw: Option<String>,
     /// The element's text was selected, so that this replaces it.
     clear: bool,
@@ -143,14 +143,13 @@ impl Session {
     /// `type` into an element.
     pub(super) fn typing(&self, el: &ElementInfo, text: &str, clear: bool) -> LineInput {
         let before = self.lines().of(&el.reference);
-        let raw = text.contains('\r').then(|| text.replace("\r\n", "\n").replace('\r', "\n"));
         if el.tag == "input" {
             // The field takes the text without its line ends.
             let one: String = text.chars().filter(|c| !matches!(c, '\r' | '\n')).collect();
-            let raw = (one != text).then(|| raw.unwrap_or_else(|| text.to_string()));
+            let raw = (one != text).then(|| text.replace("\r\n", "\n").replace('\r', "\n"));
             return LineInput { before: if clear { DesktopLine::default() } else { before }, strokes: Strokes::of_text(&one), raw, clear: false, replaces: clear };
         }
-        LineInput { before, strokes: Strokes::of_text(text), raw, clear, replaces: false }
+        LineInput { before, strokes: Strokes::of_page_text(text), raw: None, clear, replaces: false }
     }
 
     /// A key for an element.

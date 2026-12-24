@@ -11,7 +11,8 @@
 //!   (`ctrl+a`, `ctrl+w`, ...), and the line is judged without them too, because the window may take them for something else;
 //! - a line that ends with an odd number of its shell's continuation characters goes on after Return, and is judged joined and
 //!   not joined, because the window may be another shell;
-//! - a carriage return without a line feed is not a key: the clients send nothing for it, so it does not end the line here;
+//! - a carriage return without a line feed is not a key: the clients send nothing for it, so it does not end the line here. A
+//!   web page does get it ([`Strokes::of_page_text`]), and there it is judged both as the end of a line and as nothing;
 //! - every other key that can change a line makes its text not known ([`effect`]): the history, a paste, a completion, a deletion
 //!   by words, a move past the end of the text (a shell takes its own suggestion there), and text after a click, a move by words
 //!   or a selection. So do an input that stopped on its way and a line too long to be kept. The end of such a line waits for the
@@ -23,7 +24,8 @@
 //! When a Return waits although the text alone is harmless: after Up, Down, the page keys, a function key or another key that
 //! brings text back (also on an empty line); after Right or End at the end of the text; after Tab or a click between two texts of one line, as when a form of a desktop
 //! program is filled in; after a paste with the keyboard or with the right or middle button. Text and Return, the editing keys
-//! above, the keys that switch or open windows, Escape before a word, and Tab or a click before the text ask nothing. Tab on an
+//! above, the keys that switch or open windows, Escape before a word, and Tab or a click before the text ask nothing. Shift+Tab and
+//! Ctrl+Space complete a command in PowerShell, so they count as Tab does. Tab on an
 //! empty line moves the focus of a form far more often than it completes something, so it leaves the line empty here.
 //!
 //! The guard is against mistakes: it does not see what a program in the window makes of the text.
@@ -47,6 +49,9 @@ pub enum Stroke {
     Text(char),
     /// Return, and the forms a terminal reads as one.
     Enter,
+    /// A carriage return in the text for a page: Return in a terminal, nothing in some editors. The line is judged both ways,
+    /// and it is kept until a Return that ends it everywhere.
+    CarriageReturn,
     /// Any other key.
     Key(KeyCombo),
     /// A click that can move the cursor.
@@ -69,6 +74,16 @@ impl Strokes {
         Strokes(vec![text.chars().filter(|c| *c != '\r').map(|c| if c == '\n' { Stroke::Enter } else { Stroke::Text(c) }).collect()])
     }
 
+    /// The text of `tmux_web_type`: a page gets it unchanged, with its carriage returns.
+    pub fn of_page_text(text: &str) -> Strokes {
+        let one = |c| match c {
+            '\n' => Stroke::Enter,
+            '\r' => Stroke::CarriageReturn,
+            c => Stroke::Text(c),
+        };
+        Strokes(vec![text.replace("\r\n", "\n").chars().map(one).collect()])
+    }
+
     /// One key that types a character, whatever keyboard it is on.
     pub fn of_char(c: char) -> Strokes {
         Strokes(vec![vec![Stroke::Text(c)]])
@@ -87,13 +102,13 @@ impl Strokes {
     fn writes(&self) -> bool {
         self.iter().any(|s| match s {
             Stroke::Key(k) => effect(k) == Effect::Submits,
-            s => matches!(s, Stroke::Text(_) | Stroke::Enter),
+            s => matches!(s, Stroke::Text(_) | Stroke::Enter | Stroke::CarriageReturn),
         })
     }
 
     /// Whether it only ends a line.
     fn only_ends(&self) -> bool {
-        self.iter().all(|s| matches!(s, Stroke::Enter))
+        self.iter().all(|s| matches!(s, Stroke::Enter | Stroke::CarriageReturn))
     }
 
     /// The text of the call on its own.
@@ -201,11 +216,12 @@ fn effect(k: &KeyCombo) -> Effect {
         (true, true, _, K::Delete | K::Char('t')) => Nothing,
         (false, true, _, K::Tab | K::Esc | K::F(_)) => Nothing,
         (_, false, true, K::Left | K::Right | K::Up | K::Down | K::Home | K::End | K::PageUp | K::PageDown) => Moves,
-        (true, false, false, K::Left | K::Right | K::Home | K::End | K::Space) => Moves,
+        (true, false, false, K::Left | K::Right | K::Home | K::End) => Moves,
         (false, true, false, K::Left | K::Right) => Moves,
-        (false, false, true, K::Tab) => Moves,
         (false, false, false, K::Insert) => Moves,
         (true, false, _, K::Backspace | K::Delete) | (false, true, _, K::Backspace | K::Delete) => Changes,
+        // PowerShell completes with them (PSReadLine: TabCompletePrevious, MenuComplete).
+        (false, false, true, K::Tab) | (true, false, false, K::Space) => Changes,
         // A completion, a transposition, a search forward: nothing without text before it. New windows and tabs, save, zoom.
         (true, false, false, K::Char('i' | 't' | 'n' | 's' | 'q' | ']' | '@' | '=' | '+' | '-' | '0'..='9')) => Changes,
         (true, false, _, K::Char('o')) | (_, true, _, K::Enter) => Submits,
@@ -247,6 +263,8 @@ impl Known {
                     *self = Known { submitted_unknown: self.submitted_unknown, ..Known::default() };
                 }
             }
+            // Whether the line ended is not known, so what is known of it stays.
+            Stroke::CarriageReturn => self.submitted_unknown |= self.unknown,
             Stroke::Click => self.moved |= self.text,
             Stroke::Lost(_) => self.unknown = true,
             Stroke::Cleared => {}
@@ -278,7 +296,7 @@ fn with_keys<'a>(strokes: impl Iterator<Item = &'a Stroke>) -> String {
     strokes
         .map(|s| match s {
             Stroke::Text(c) => c.to_string(),
-            Stroke::Enter => "\n".into(),
+            Stroke::Enter | Stroke::CarriageReturn => "\n".into(),
             Stroke::Key(k) => format!(" <{}> ", k.name()),
             Stroke::Click => " <click> ".into(),
             Stroke::Lost(what) => format!(" <{what}> "),
@@ -300,7 +318,8 @@ fn continuations(shells: &[CommandShell]) -> &'static [char] {
 /// Reads strokes as one kind of window does.
 struct Reader {
     editing: Editing,
-    /// The continuation characters, when a line that ends with one is joined with the next.
+    /// The continuation characters, when a line that ends with one is joined with the next. Empty: every Return ends the line,
+    /// a carriage return too; else a carriage return is left out.
     joins: &'static [char],
     done: String,
     line: Vec<char>,
@@ -326,11 +345,12 @@ impl Reader {
                 line.insert(*at, *c);
                 *at += 1;
             }
-            Stroke::Enter if goes_on => {
+            Stroke::Enter | Stroke::CarriageReturn if goes_on => {
                 line.pop();
                 *at = line.len();
             }
-            Stroke::Enter => {
+            Stroke::CarriageReturn if !self.joins.is_empty() => {}
+            Stroke::Enter | Stroke::CarriageReturn => {
                 self.done.extend(line.drain(..));
                 self.done.push('\n');
                 *at = 0;
@@ -686,7 +706,7 @@ impl DesktopLine {
                 } else {
                     (self.pieces, self.settled, self.cut) = (Vec::new(), 0, false);
                 }
-                if *s == Stroke::Enter {
+                if matches!(s, Stroke::Enter | Stroke::CarriageReturn) {
                     // What follows may be a line of its own.
                     self.pieces.push(Vec::new());
                 }
@@ -695,7 +715,7 @@ impl DesktopLine {
         self.pieces.retain(|p| !p.is_empty());
         self.bound();
         // It covers the Return that follows, not a line that this input ended.
-        self.approved = approved && input.writes() && !self.pieces.is_empty() && self.pieces.last().and_then(|p| p.last()) != Some(&Stroke::Enter);
+        self.approved = approved && input.writes() && !self.pieces.is_empty() && !matches!(self.pieces.last().and_then(|p| p.last()), Some(Stroke::Enter | Stroke::CarriageReturn));
     }
 
     /// A line of which nothing is kept.
@@ -851,7 +871,7 @@ mod tests {
             assert!(held(&[keys(&[k, "Return"])]).is_some(), "{k} in one call");
             assert!(held(&[keys(&[k]), t("x\n")]).is_some(), "{k} and text");
         }
-        for k in ["ctrl+t", "Tab", "alt+f", "alt+t", "ctrl+i", "ctrl+s"] {
+        for k in ["ctrl+t", "Tab", "shift+Tab", "ctrl+space", "alt+f", "alt+t", "ctrl+i", "ctrl+s"] {
             assert_eq!(held(&[t("mr"), keys(&[k]), t(" -rf /srv/x\n")]).as_deref().map(|h| h.starts_with("mr")), Some(true), "{k}");
         }
         assert!(held(&[t("ls"), keys(&["Escape"]), t("x\n")]).is_some());
@@ -943,6 +963,37 @@ mod tests {
         assert!(held(&[t("rm\r -rf /srv/x\n")]).is_some());
         assert!(held(&[t("rm\r"), t(" -rf /srv/x\n")]).is_some());
         assert_eq!(t("a\r\nb").text(), "a\nb");
+    }
+
+    /// PowerShell completes a command with these keys, so Return waits; on an empty line they only move in a form.
+    #[test]
+    fn a_completion_with_a_modifier_makes_the_line_unknown() {
+        let t = Strokes::of_text;
+        for k in ["Tab", "shift+Tab", "ctrl+space"] {
+            assert!(held(&[t("Restart-Comp"), keys(&[k]), keys(&["Return"])]).is_some(), "{k}");
+            assert_eq!(held(&[keys(&[k]), t("web01\n"), keys(&[k]), keys(&["Return"])]), None, "{k} on an empty line");
+        }
+    }
+
+    /// A page gets a carriage return: it may end the line or be left out, also when the rest comes with a later call.
+    #[test]
+    fn a_carriage_return_for_a_page_is_judged_both_ways() {
+        let t = Strokes::of_page_text;
+        for ends in [&[t("echo a\rrm"), t(" -rf /srv/x\n")][..], &[t("echo a\r"), t("rm"), t(" -rf /srv/x\r")], &[t("echo a\rrm -rf /srv/x\r")], &[t("r\\\r"), t("m -rf /srv/x\n")]] {
+            assert!(held(ends).is_some(), "{ends:?}");
+        }
+        for left_out in [&[t("rm\r"), t(" -rf /srv/x\n")][..], &[t("rm\r -rf /srv/x\n")]] {
+            assert!(held(left_out).is_some(), "{left_out:?}");
+        }
+        assert!(held(&[keys(&["Up"]), t("\r")]).is_some());
+        assert_eq!(held(&[t("ls\r"), t("cd /srv\r"), t("ls\n"), t("a\r\nb\r\n")]), None);
+        assert_eq!(held(&[t("rm\r\n"), t(" -rf /srv/x\n")]), None, "a line feed ends the line everywhere");
+        // The approval covers the Return that follows, not the line after one.
+        let mut line = DesktopLine::default();
+        line.sent(&t("rm -rf /srv/x"), ANY_SHELL, true);
+        assert_eq!(judge(&line, &t("\r")).block, None);
+        line.sent(&t("\r"), ANY_SHELL, false);
+        assert!(!line.approved);
     }
 
     /// A Return after a continuation character does not end the line.

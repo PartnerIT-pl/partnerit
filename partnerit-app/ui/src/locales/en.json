@@ -2629,6 +2629,7 @@
         "script": "A script on the page opens this site:",
         "frame": "A frame inside the page loads this site:",
         "help": "An allowed site stays allowed until the session ends. A refused site stays blocked for this session.",
+        "helpTunnel": "If you allow it, agents may open this address through this end of the tunnel without asking again until the core stops. If you refuse, nothing is opened, but an agent may ask again.",
         "allow": "Allow the site",
         "refuse": "Refuse"
       },

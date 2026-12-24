@@ -341,7 +341,8 @@ mod tests {
         let click = [true, false].map(|down| MouseButton { button: partnerit_vnc::MouseButton::Left, down });
         vnc.input_from_user(&click).await.unwrap();
         let f = mgr.type_text(&who, &end(), Some(&id)).await.unwrap_err();
-        assert_eq!(f.kind, "session_changed", "{}", f.message);
+        // The line it was given for is not the one that is there now.
+        assert_eq!(f.kind, "approval_not_valid", "{}", f.message);
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert_eq!(keys.lock().unwrap().len(), 3, "only the first piece was typed");
 
@@ -389,6 +390,34 @@ mod tests {
         panel.decide(&ApprovalId::from(new.as_str()), PanelDecision::Approve).unwrap();
         assert_eq!(mgr.type_text(&who, fourth, Some(&old)).await.unwrap_err().kind, "session_changed");
         mgr.type_text(&who, fourth, Some(&new)).await.unwrap_or_else(|f| panic!("{}", f.message));
+
+        // A line approved without its Return: the pointer's way does not end the approval, what the person does there does.
+        let ret = ["Return".to_string()];
+        for person_acts in [false, true] {
+            let fifth = "rm -rf /srv/fifth";
+            let id = held(mgr.type_text(&who, fifth, None).await);
+            panel.decide(&ApprovalId::from(id.as_str()), PanelDecision::Approve).unwrap();
+            mgr.type_text(&who, fifth, Some(&id)).await.unwrap_or_else(|f| panic!("{}", f.message));
+            vnc.input_from_user(&[MouseMove { x: 30, y: 20 }]).await.unwrap();
+            if person_acts {
+                vnc.input_from_user(&click).await.unwrap();
+            }
+            let r = mgr.key(&who, &ret, None).await;
+            if !person_acts {
+                r.unwrap_or_else(|f| panic!("{}", f.message));
+                continue;
+            }
+            let id = held(r);
+            assert!(format!("{:?}", panel.pending()).contains("input of the person"), "{:?}", panel.pending());
+            panel.decide(&ApprovalId::from(id.as_str()), PanelDecision::Approve).unwrap();
+            mgr.key(&who, &ret, Some(&id)).await.unwrap_or_else(|f| panic!("{}", f.message));
+        }
+
+        // Input that failed on its way: how much of it is on the line is not known.
+        vnc.pause_input().await.unwrap();
+        mgr.type_text(&who, "ls", None).await.unwrap_err();
+        vnc.resume_input();
+        held(mgr.key(&who, &ret, None).await);
     }
 
     /// job-hg7x, the shared gate: the report of a command (`exec` of the RDP tools) is measured, so after other input the

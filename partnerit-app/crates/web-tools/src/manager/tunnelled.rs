@@ -496,6 +496,7 @@ impl WebManager {
             cause: Some("api".into()),
             redirect: false,
             tunnel: Some(end),
+            before_opening: true,
         };
         let mut stop = opening.map(|g| g.opening.stop.subscribe());
         let stops = async {

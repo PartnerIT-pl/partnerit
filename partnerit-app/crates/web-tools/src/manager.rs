@@ -1800,6 +1800,7 @@ impl WebManager {
             cause: n.cause.clone(),
             redirect: n.redirect,
             tunnel: s.reached_through(&n.origin),
+            before_opening: false,
         };
         let (allow, by) = match self.ask(self.responder.origin(q)).await {
             Some(OriginAnswer::Allow) => (true, "user"),

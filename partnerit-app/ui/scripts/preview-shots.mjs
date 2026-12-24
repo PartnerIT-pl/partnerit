@@ -712,6 +712,7 @@ const VIEWS = [
   ['dc-desktop-differs', 'person=1&persontab=rdp&hostdiffers=1'],
   ['web-origin', 'dialog=web-origin'],
   ['web-origin-agent', 'dialog=web-origin-agent'],
+  ['web-origin-tunnel', 'dialog=web-origin-tunnel'],
   ['web-certificate', 'dialog=web-certificate'],
   ['web-certificate-changed', 'dialog=web-certificate-changed'],
   ['web-certificate-differs', 'dialog=web-certificate-differs'],
@@ -3775,6 +3776,18 @@ async function keyChecks(mode, extra) {
         await sleep(150)
         const said = await evaluate(`document.querySelector('[role=tabpanel]:not([style*="display: none"])')?.textContent ?? ''`)
         ok(said.includes(say(en, pl)) && !/the launch was refused/.test(said), `${lang}: the refusal ${error} is in the window's words`, said.slice(0, 400))
+      }
+    }
+  })
+
+  // How long the answer to a new site counts: for the session, or for the end of an agent's tunnel, which is asked before there
+  // is a session. A question of an open session names its tunnel too.
+  await group(mode, 'how long the answer to a new site counts', async (ok) => {
+    for (const [lang, session, core] of [['en', 'until the session ends', 'until the core stops'], ['pl', 'do końca sesji', 'dopóki działa rdzeń']]) {
+      for (const [name, counts, other] of [['origin-agent', session, core], ['origin-agent&tunnel=1', session, core], ['origin-tunnel', core, session]]) {
+        await open(`dialog=web-${name}&lang=${lang}${extra}`)
+        const said = await evaluate(`document.querySelector('[data-testid=web-prompt-counts]')?.textContent ?? ''`)
+        ok(said.includes(counts) && !said.includes(other), `${lang}: ${name}`, said)
       }
     }
   })

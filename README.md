@@ -1020,7 +1020,7 @@ and PowerShell through a worker with text results. Sign-in is with a local or a 
 with NTLM) when the server offers it; a server without NLA, such as xrdp, gets the password over TLS after you trust its
 certificate. Kerberos is not supported.
 
-Text that an agent types on a desktop, over RDP or VNC, is judged as the whole line when the agent presses Return, and the
+Text that an agent types on a desktop, over RDP or VNC or in a display session, is judged as the whole line when the agent presses Return, and the
 question shows that whole line. After a key, a click or an interruption that may have changed the line in a way PartnerIT cannot
 follow (the shell's history, a paste, a completion, your own typing), what is on it is not known, and Return waits for your
 approval and says so. Plain typing and Return are not held for that. A line typed into a terminal or an editor drawn in a

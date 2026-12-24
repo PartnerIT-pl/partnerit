@@ -2629,6 +2629,7 @@
         "script": "Skrypt na stronie otwiera tę witrynę:",
         "frame": "Ramka wewnątrz strony wczytuje tę witrynę:",
         "help": "Dozwolona witryna pozostaje dozwolona do końca sesji. Po odmowie pozostaje zablokowana w tej sesji.",
+        "helpTunnel": "Jeśli zezwolisz, agenci mogą otwierać ten adres przez ten koniec tunelu bez kolejnego pytania, dopóki działa rdzeń. Jeśli odmówisz, nic nie zostanie otwarte, ale agent może zapytać ponownie.",
         "allow": "Zezwól na witrynę",
         "refuse": "Odmów"
       },

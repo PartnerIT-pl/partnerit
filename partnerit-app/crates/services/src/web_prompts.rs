@@ -35,7 +35,8 @@
 //!   site the question is about; for `ask_user` the current page's);
 //! - `origin`: `url` (origin and path, never a query), `cause` (`api` for an agent's tool, `redirect`, or the browser's
 //!   reason such as `anchorClick` or `scriptInitiated`), `top_level` (the tab's own document, not a frame), `redirect`,
-//!   `frame` (the frame's identifier), `outside` (`{agent_workspace, hosts}` as in `workspace_gate.rs`: the site belongs to
+//!   `frame` (the frame's identifier), `before_opening` (an agent's tunnel that ends elsewhere than the address says: `allow`
+//!   counts for the address and the tunnel's end until the core ends, `refuse` for nothing further), `outside` (`{agent_workspace, hosts}` as in `workspace_gate.rs`: the site belongs to
 //!   a host outside the workspace of the agent; `allow` still allows only the site in this session). The page says who caused it: the agent's tool, a link, a redirect or a script;
 //! - `host` (a local-browser session, its browser on the window's computer: a connection its page wants to a public
 //!   host that is neither an approved site's nor of the same site; `partnerit-web-tools`' `relay_rule.rs`): `host`
@@ -125,6 +126,9 @@ pub struct WebQuestionView {
     /// `origin`, `certificate`, `secret`, `auth`, `file_chooser`: the tunnel `origin` is reached through, and where it ends.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tunnel: Option<TunnelEndView>,
+    /// `origin`: asked before the session opens, about where its `tunnel` ends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_opening: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secret_kind: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -533,6 +537,7 @@ impl WebResponder for WindowWebPrompts {
             redirect: Some(q.redirect),
             frame: Some(q.frame),
             tunnel: q.tunnel.map(Into::into),
+            before_opening: q.before_opening.then_some(true),
             ..WebQuestionView::default()
         };
         self.ask(view, Reply::Origin, OriginAnswer::Refuse)
@@ -687,6 +692,7 @@ mod tests {
             cause: Some("anchorClick".into()),
             redirect: false,
             tunnel: None,
+            before_opening: false,
         }
     }
 
@@ -739,6 +745,17 @@ mod tests {
         assert!(v["questions"][0].get("outside").is_none());
         assert_eq!(v["questions"][1]["outside"]["agent_workspace"]["name"], "Alpha");
         assert!(v["questions"][1].get("conversation").is_none());
+    }
+
+    /// The page says how long the answer counts, which a tunnel alone does not tell.
+    #[tokio::test]
+    async fn a_question_about_the_end_of_a_tunnel_says_that_no_session_is_open_yet() {
+        let (p, _) = prompts();
+        let _in_session = p.origin(OriginQuestion { tunnel: tunnel(), ..origin() });
+        let _before = p.origin(OriginQuestion { tunnel: tunnel(), before_opening: true, ..origin() });
+        let v = serde_json::to_value(p.view()).unwrap();
+        assert!(v["questions"][0].get("before_opening").is_none() && v["questions"][0]["tunnel"].is_object(), "{v}");
+        assert_eq!(v["questions"][1]["before_opening"], true);
     }
 
     /// The page learns where the value goes when that is not the page in the tab; an older page ignores the fields.

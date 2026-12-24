@@ -79,8 +79,8 @@ impl ReachedThrough {
     }
 }
 
-/// An origin new to the session: the request is held until the answer. With a `tunnel` it is asked before the session opens:
-/// the agent wants a tunnel that ends elsewhere than the address says.
+/// An origin new to the session: the request is held until the answer. With `before_opening` there is no session yet: the agent
+/// wants a tunnel that ends elsewhere than the address says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OriginQuestion {
     pub session: String,
@@ -100,6 +100,9 @@ pub struct OriginQuestion {
     pub cause: Option<String>,
     pub redirect: bool,
     pub tunnel: Option<ReachedThrough>,
+    /// A yes counts for this address and this end of the tunnel until the core ends, and a no is not remembered; for any other
+    /// question both count for the session.
+    pub before_opening: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
