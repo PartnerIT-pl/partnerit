@@ -134,6 +134,12 @@
   cursor: not-allowed;
 }
 
+/* A button that approves something and does not take a press yet (settle.ts): told by the border's form too, not by the
+   dimming alone. */
+.btn[data-settling] {
+  border-style: dashed;
+}
+
 .btn-sm {
   padding: 0 var(--space-2);
   font-size: var(--text-sm);

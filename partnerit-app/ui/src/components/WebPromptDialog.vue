@@ -50,9 +50,11 @@ import { pickFiles } from '../dialogs'
 import { cancelTransfer, doneShare, newTransfer, putFile, transferOf } from '../files'
 import { declined } from '../connect-attempt'
 import { services } from '../services'
-import { shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
+import { SETTLE_MS } from '../question-rules'
+import { justShown, shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
 import { errorText, formatSize } from '../text'
 import { openDesktopTab } from '../workspace'
+import ApproveButton from './ui/ApproveButton.vue'
 import FormField from './ui/FormField.vue'
 import OutsideHosts from './OutsideHosts.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
@@ -137,9 +139,14 @@ const isolatedText = (q: WebQuestion) =>
 /** Basic authentication over plain HTTP: the password would travel in clear text. */
 const plainBasic = (q: WebQuestion) => q.scheme?.toLowerCase() === 'basic' && (q.url ?? q.origin).startsWith('http:')
 
+/** When the dialog said that the password is empty: sending it again after that sends it so. */
+const emptyMeant = ref(0)
 watch(
   () => currentKey.value,
-  () => (problem.value = null),
+  () => {
+    problem.value = null
+    emptyMeant.value = 0
+  },
 )
 
 /** Answers the question of `key` (its core and id); nothing happens when another question is shown by now. */
@@ -151,6 +158,14 @@ async function send(key: string, choice: WebChoice): Promise<void> {
   if (choice === 'text') {
     value = field.value?.value ?? ''
     if (q.kind === 'auth') who = account.value?.value ?? ''
+    // A key meant for what stood here until now sends no empty answer.
+    if (value === '' && justShown()) return
+    // The site gets an account without a password only when the person means it.
+    if (value === '' && q.kind === 'auth' && !(emptyMeant.value && performance.now() - emptyMeant.value > SETTLE_MS)) {
+      emptyMeant.value ||= performance.now()
+      field.value?.focus()
+      return
+    }
   }
   if (field.value) field.value.value = ''
   sending.value = key
@@ -540,27 +555,27 @@ async function doInPage(q: WebQuestion): Promise<void> {
       <div v-if="current.kind === 'origin'" class="actions">
         <TimeLeft :until="until" testid="web-prompt-time" />
         <button type="button" class="btn" data-testid="web-prompt-refuse" autofocus :disabled="busy" @click="send(currentKey!, 'refuse')">{{ t('web.prompt.origin.refuse') }}</button>
-        <button type="button" class="btn" data-testid="web-prompt-allow" :disabled="busy" @click="send(currentKey!, 'allow')">{{ t('web.prompt.origin.allow') }}</button>
+        <ApproveButton class="btn" data-testid="web-prompt-allow" :disabled="busy" @approve="send(currentKey!, 'allow')">{{ t('web.prompt.origin.allow') }}</ApproveButton>
       </div>
       <div v-else-if="current.kind === 'host'" class="actions">
         <TimeLeft :until="until" testid="web-prompt-time" />
         <button type="button" class="btn" data-testid="web-prompt-refuse" autofocus :disabled="busy" @click="send(currentKey!, 'refuse')">{{ t('web.prompt.origin.refuse') }}</button>
-        <button type="button" class="btn" data-testid="web-prompt-allow" :disabled="busy" @click="send(currentKey!, 'allow')">{{ t('web.prompt.host.allow') }}</button>
+        <ApproveButton class="btn" data-testid="web-prompt-allow" :disabled="busy" @approve="send(currentKey!, 'allow')">{{ t('web.prompt.host.allow') }}</ApproveButton>
       </div>
       <div v-else-if="current.kind === 'certificate' && !alarming" class="actions">
         <TimeLeft :until="until" testid="web-prompt-time" />
         <button type="button" class="btn" data-testid="web-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
-        <button type="button" class="btn" data-testid="web-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.accept') }}</button>
+        <ApproveButton class="btn" data-testid="web-prompt-accept" :disabled="busy" @approve="send(currentKey!, 'accept')">{{ t('rdp.prompt.accept') }}</ApproveButton>
       </div>
       <div v-else-if="current.kind === 'certificate'" class="actions">
         <TimeLeft :until="until" testid="web-prompt-time" />
         <button type="button" class="btn btn-primary" data-testid="web-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
-        <button type="button" class="btn btn-danger" data-testid="web-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</button>
+        <ApproveButton class="btn btn-danger" data-testid="web-prompt-accept" :disabled="busy" @approve="send(currentKey!, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</ApproveButton>
       </div>
       <div v-else-if="current.kind === 'download'" class="actions">
         <TimeLeft :until="until" testid="web-prompt-time" />
         <button type="button" class="btn" data-testid="web-prompt-download-refuse" autofocus :disabled="busy" @click="keepDownload(currentKey!, false)">{{ t('web.prompt.download.refuse') }}</button>
-        <button type="button" class="btn" data-testid="web-prompt-download-keep" :disabled="busy" @click="keepDownload(currentKey!, true)"><Icon name="download" />{{ t('web.prompt.download.keep') }}</button>
+        <ApproveButton class="btn" data-testid="web-prompt-download-keep" :disabled="busy" @approve="keepDownload(currentKey!, true)"><Icon name="download" />{{ t('web.prompt.download.keep') }}</ApproveButton>
       </div>
       <div v-else-if="current.kind === 'file_chooser'" class="actions">
         <TimeLeft :until="until" testid="web-prompt-time" />
@@ -625,6 +640,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
           <button type="submit" class="btn btn-primary" data-testid="web-prompt-submit" :disabled="busy">{{ current.kind === 'auth' ? t('web.prompt.auth.submit') : t('web.prompt.secret.submit') }}</button>
         </div>
       </form>
+      <p v-if="emptyMeant && !busy" class="message" data-tone="warning" role="alert" data-testid="web-prompt-empty"><Icon name="alert" /><span>{{ t('web.prompt.auth.empty') }}</span></p>
       <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="web-prompt-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       <p v-if="waiting" class="field-hint" data-testid="web-prompt-waiting">{{ t('prompt.waiting', { n: waiting }) }}</p>
     </div>

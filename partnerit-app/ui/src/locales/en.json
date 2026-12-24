@@ -2616,7 +2616,8 @@
         "plain": "The connection is not encrypted: with Basic authentication the password travels in plain text.",
         "account": "Account",
         "password": "Password",
-        "submit": "Sign in"
+        "submit": "Sign in",
+        "empty": "The password is empty. If the site has none for this account, press Sign in again."
       },
       "ask": {
         "text": "On the web session {session} ({origin}). Do it in the page yourself, then give control back.",

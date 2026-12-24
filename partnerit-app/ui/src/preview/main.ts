@@ -1906,7 +1906,7 @@ async function workspaceScenario(): Promise<void> {
     if (toast === 'ended') endHold(holds[0].id, 'timed_out', 'no_answer')
     else {
       endHoldUnseen()
-      await until(() => document.querySelector('[data-testid=hold-approve]'))
+      await until(() => document.querySelector('[data-testid=hold-approve]:not([aria-disabled=true])'))
       click('hold-approve')
       await new Promise((r) => setTimeout(r, 700))
     }

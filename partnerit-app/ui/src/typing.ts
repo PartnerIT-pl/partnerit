@@ -69,6 +69,8 @@ function onKeyDown(e: KeyboardEvent): void {
       e.preventDefault()
       e.stopImmediatePropagation()
     }
+    // One press answers once: a form or a button is not sent again while Enter is held.
+    if (e.key === 'Enter' && el?.closest('dialog, [data-question]') && !el.matches('textarea')) e.preventDefault()
     return
   }
   held = { code: e.code, part: placeOf(el) }

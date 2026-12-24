@@ -18,6 +18,7 @@ import { lookedAt } from '../ssh-questions'
 import { activate, type Tab } from '../workspace'
 import HoldPicture from './HoldPicture.vue'
 import HoldSecret from './HoldSecret.vue'
+import ApproveButton from './ui/ApproveButton.vue'
 import EmptyState from './ui/EmptyState.vue'
 import Icon from './ui/Icon.vue'
 import SidePanel from './ui/SidePanel.vue'
@@ -101,6 +102,9 @@ function clusters(h: HoldView): ReturnType<typeof clusterOf>[] {
 /** A command of one part has its cluster above; of several, each part also says which is its own. */
 const notesOf = (h: HoldView, notes: HoldNote[]) => (h.sections.length > 1 ? notes : notes.filter((n) => n.kind !== 'cloud_cluster'))
 
+/** What Approve of this hold stands for, and where: the holds before it, the command and whether its impact is known yet. */
+const approves = (i: number, h: HoldView) => `${services.holds.slice(0, i).map((x) => itemKey(x.view.core, x.view.id)).join()} ${h.command} ${h.measuring}`
+
 const isWeb = (h: HoldView) => h.origin.kind === 'web'
 /** An id for the hold's elements: hold ids are each core's own. */
 const domId = (h: HoldView) => `hold-${(h.core ?? '').replace(/[^A-Za-z0-9_-]/g, '_')}-${h.id}`
@@ -174,7 +178,7 @@ function showTab(tab: Tab): void {
     <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="approvals-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
     <EmptyState v-if="!services.holds.length" icon="shieldCheck" testid="approvals-none">{{ t('approvals.none') }}</EmptyState>
     <article
-      v-for="h in services.holds"
+      v-for="(h, i) in services.holds"
       :key="itemKey(h.view.core, h.view.id)"
       class="entry hold"
       :class="{ 'hold-on-cluster': clusters(h.view).length > 0 }"
@@ -202,7 +206,7 @@ function showTab(tab: Tab): void {
       </p>
       <!-- The cluster or the cloud account it acts on (job-iwj4.5): the name, its systems, production and any doubt about the
            name, in full strength: approving on the wrong cluster is the mistake this panel is for. -->
-      <div v-for="(c, i) in clusters(h.view)" :key="`c${i}`" class="hold-cluster" data-testid="hold-cluster" :data-known="c.known" :data-production="c.production || undefined">
+      <div v-for="(c, j) in clusters(h.view)" :key="`c${j}`" class="hold-cluster" data-testid="hold-cluster" :data-known="c.known" :data-production="c.production || undefined">
         <p class="hold-where">
           <Icon :name="c.account ? 'cloud' : 'cluster'" />
           <span class="hold-cluster-name"><StatusBadge v-if="c.production" tone="warning" icon="alert" data-testid="hold-production">{{ t('targets.production.badge') }}</StatusBadge> {{ c.what }}</span>
@@ -223,7 +227,7 @@ function showTab(tab: Tab): void {
       <p class="hold-label">{{ t('approvals.impact') }}</p>
       <p v-if="h.view.forced" class="muted">{{ t('approvals.forced') }}</p>
       <p v-if="h.view.measuring" class="muted" data-testid="hold-measuring">{{ t('approvals.measuring') }}</p>
-      <section v-for="(s, i) in h.view.sections" :key="i" class="hold-section">
+      <section v-for="(s, j) in h.view.sections" :key="j" class="hold-section">
         <!-- The part of the command a section measures is named only when the command has several parts. -->
         <p v-if="h.view.sections.length > 1 || s.title.trim() !== h.view.command.trim()" class="hold-title" data-testid="hold-title">{{ s.title }}<span v-if="s.server" class="muted"> · {{ t('approvals.server', { server: s.server }) }}</span></p>
         <p class="hold-outcome" data-testid="hold-outcome" :data-kind="s.outcome.kind">{{ outcomeText(t, s, isWeb(h.view)) }}</p>
@@ -231,7 +235,7 @@ function showTab(tab: Tab): void {
           <li v-for="item in s.items" :key="item" class="mono">{{ item }}</li>
           <li v-if="s.more" class="muted">{{ t('approvals.more', { n: s.more }) }}</li>
         </ul>
-        <p v-for="(n, j) in notesOf(h.view, s.notes)" :key="j" class="muted" data-testid="hold-note">{{ noteText(t, n, isWeb(h.view)) }}</p>
+        <p v-for="(n, k) in notesOf(h.view, s.notes)" :key="k" class="muted" data-testid="hold-note">{{ noteText(t, n, isWeb(h.view)) }}</p>
       </section>
       <!-- In a short panel the impact is below the fold while these buttons are not: its line then stands above them
            too (views.css), so nobody approves without seeing it. The whole of it is read above, once. -->
@@ -241,9 +245,9 @@ function showTab(tab: Tab): void {
         <button type="button" class="btn" data-testid="hold-cancel" @click="decide(h.view.id, 'cancel', h.view.core)">
           <Icon name="x" />{{ t('approvals.cancel') }}
         </button>
-        <button type="button" class="btn btn-danger" data-testid="hold-approve" @click="decide(h.view.id, 'approve', h.view.core)">
+        <ApproveButton class="btn btn-danger" :after="approves(i, h.view)" data-testid="hold-approve" @approve="decide(h.view.id, 'approve', h.view.core)">
           <Icon name="check" />{{ t('approvals.approve') }}
-        </button>
+        </ApproveButton>
       </div>
       </div>
     </article>

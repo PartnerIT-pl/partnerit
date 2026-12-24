@@ -8,6 +8,7 @@ import { useI18n } from 'vue-i18n'
 import { answerHostQuestion, hostQuestionKey, hostQuestions, type HostAnswer, type HostCandidate, type HostQuestion } from '../host-questions'
 import { kbErrorText } from '../kb-text'
 import { announce } from '../notify'
+import ApproveButton from './ui/ApproveButton.vue'
 import Icon from './ui/Icon.vue'
 
 const props = defineProps<{ q: HostQuestion; place: 'panel' | 'page' }>()
@@ -24,6 +25,8 @@ const nameOf = (c: HostCandidate) => c.name ?? c.machine_name ?? c.addresses[0] 
 /** The machine name under which the host is known, with the name a person gave it when that is another one. */
 const namesOf = (c: HostCandidate) => (c.machine_name && c.name && c.name !== c.machine_name ? t('hostQuestion.named', { name: c.name, machine: c.machine_name }) : nameOf(c))
 const list = (items: string[]) => items.join(', ')
+/** What the answer is about: when a reading brings other facts, the buttons wait again. */
+const facts = computed(() => JSON.stringify([props.q.kind, props.q.reported, props.q.candidates]))
 const box = ref<HTMLElement | null>(null)
 
 async function answer(how: HostAnswer): Promise<void> {
@@ -107,11 +110,11 @@ async function answer(how: HostAnswer): Promise<void> {
       <p v-if="problem" class="message" data-tone="warning" role="alert" data-testid="host-question-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
       <div class="host-question-answers">
         <div>
-          <button type="button" class="btn" :aria-disabled="busy" :aria-describedby="`${id}-same`" data-testid="host-question-same" @click="answer(several ? 'this_one' : 'same_machine')">{{ t(several ? 'hostQuestion.thisOne' : 'hostQuestion.same') }}</button>
+          <ApproveButton class="btn" :busy="busy" :aria-describedby="`${id}-same`" :after="facts" data-testid="host-question-same" @approve="answer(several ? 'this_one' : 'same_machine')">{{ t(several ? 'hostQuestion.thisOne' : 'hostQuestion.same') }}</ApproveButton>
           <span :id="`${id}-same`" class="muted">{{ t(`hostQuestion.means.${q.kind}`) }}</span>
         </div>
         <div>
-          <button type="button" class="btn" :aria-disabled="busy" :aria-describedby="`${id}-another`" data-testid="host-question-another" @click="answer('another_machine')">{{ t('hostQuestion.another') }}</button>
+          <ApproveButton class="btn" :busy="busy" :aria-describedby="`${id}-another`" :after="facts" data-testid="host-question-another" @approve="answer('another_machine')">{{ t('hostQuestion.another') }}</ApproveButton>
           <span :id="`${id}-another`" class="muted">{{ t('hostQuestion.means.another') }}</span>
         </div>
       </div>

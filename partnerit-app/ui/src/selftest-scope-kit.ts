@@ -5,6 +5,7 @@
 // registers its launch, with its workspace, exactly as for a real CLI; `/call` typed in its terminal makes it call a tool
 // through `partnerit-core mcp-bridge`. The test-only direct call (`call`) is a conversation without a launch, and so without a
 // workspace.
+import { approve } from './selftest-press'
 import { invoke } from '@tauri-apps/api/core'
 import type { AgentView } from './api'
 import type { HostRow, SystemRow } from './kb-api'
@@ -179,7 +180,7 @@ export function scopeSteps(k: ScopeKit) {
       if (q === true) break
       const kind = q.dataset.kind ?? ''
       asked.push(kind)
-      if (kind === 'host_key_unknown') byId('prompt-accept')!.click()
+      if (kind === 'host_key_unknown') await approve(byId('prompt-accept'))
       else if (kind === 'password') {
         ;(byId('prompt-field') as HTMLInputElement).value = password
         byId('prompt-submit')!.click()

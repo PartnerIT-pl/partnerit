@@ -8,6 +8,7 @@
 // (Rust refuses it too); "Take control" gives the user the control (bar, tab mark, row), F7, F8 and F9 typed into the
 // desktop and a middle click are sent (the script reads the container's input log for them, and for the absence of
 // F10, typed before), Ctrl+Shift+D gives control back, and Disconnect, confirmed, ends the session: the desktop says so.
+import { approve } from './selftest-press'
 import { invoke } from '@tauri-apps/api/core'
 import { api, asApiError } from './api'
 import { services } from './services'
@@ -69,7 +70,7 @@ export async function rdpCase(k: RdpKit): Promise<void> {
     const fingerprint = byId('rdp-prompt-fingerprint')?.textContent?.trim() ?? ''
     if (!fingerprint) throw new Error('no fingerprint is shown')
     if (d.querySelectorAll('input').length !== 0) throw new Error('the certificate question has a text field')
-    byId('rdp-prompt-accept')!.click()
+    await approve(byId('rdp-prompt-accept'))
     return fingerprint
   })
 

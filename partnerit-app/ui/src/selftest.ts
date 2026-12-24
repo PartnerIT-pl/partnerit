@@ -123,6 +123,7 @@
 //            (free, no agent, no container): see selftest-display.ts
 // Everything is read from the DOM, the xterm buffer and Rust (`terminal_list`, `selftest_leftovers`); nothing looks at
 // the screen. The result goes to Rust (`selftest_report`), which prints it as one JSON object and ends the process.
+import { approve } from './selftest-press'
 import { invoke } from '@tauri-apps/api/core'
 import type { Terminal } from '@xterm/xterm'
 import { api, listenCore, type AgentEnded, type AgentView } from './api'
@@ -692,7 +693,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (!byId('prompt-fingerprint')?.textContent?.includes('SHA256:')) throw new Error('no fingerprint is shown')
       if (byId('prompt-field')) throw new Error('the host key question has a text field')
       await waitFor('Refuse to have the keyboard', () => document.activeElement === byId('prompt-refuse'), 3000)
-      byId('prompt-accept')!.click()
+      await approve(byId('prompt-accept'))
       const typed = await typePassword(target.password)
       const r = await pending
       const v = json(r)
@@ -752,7 +753,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       if (byId('approvals-panel')?.offsetParent !== null) throw new Error('the panel was open; the indicator is not tested')
       const hold = await oneHold(true)
       await checkHold(hold, 7, targetHost(target))
-      hold.querySelector<HTMLButtonElement>('[data-testid=hold-approve]')!.click()
+      await approve(hold.querySelector<HTMLElement>('[data-testid=hold-approve]'))
       await waitFor('the panel to be empty and closed', () => byId('approvals-none') && !services.panelOpen)
       const repeat = await run(`rm -rf ${dir}`, held)
       if (repeat.r.is_error) throw new Error(`the approved repeat failed: ${repeat.r.text.slice(0, 300)}`)
@@ -849,7 +850,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
       // The known-hosts file may already hold the container's key (the ssh case ran before): then there is no question.
       const d = await waitFor('a question of ssh', () => byId('prompt-dialog'), 30000)
       if (d.dataset.kind === 'host_key_unknown') {
-        byId('prompt-accept')!.click()
+        await approve(byId('prompt-accept'))
       } else if (d.dataset.kind !== 'password') {
         throw new Error(`unexpected question ${d.dataset.kind}`)
       }
@@ -1104,7 +1105,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
     await step('a connect, a command, a held command that is cancelled, and a command with a fake secret that runs', async () => {
       const pending = call('tmux_ssh_connect', { target: target.target, port: target.port })
       const d = await waitFor('a question of ssh', () => byId('prompt-dialog'), 30000)
-      if (d.dataset.kind === 'host_key_unknown') byId('prompt-accept')!.click()
+      if (d.dataset.kind === 'host_key_unknown') await approve(byId('prompt-accept'))
       else if (d.dataset.kind !== 'password') throw new Error(`unexpected question ${d.dataset.kind}`)
       if (d.dataset.kind !== 'password') await dialog('password')
       await typePassword(target.password)
@@ -1338,7 +1339,7 @@ export async function runSelftest(i18n: I18n, langEnv: string | null, testCase: 
   async function connectSsh(target: { target: string; port: number; password: string }): Promise<string> {
     const pending = call('tmux_ssh_connect', { target: target.target, port: target.port })
     const d = await waitFor('a question of ssh', () => byId('prompt-dialog'), 30000)
-    if (d.dataset.kind === 'host_key_unknown') byId('prompt-accept')!.click()
+    if (d.dataset.kind === 'host_key_unknown') await approve(byId('prompt-accept'))
     else if (d.dataset.kind !== 'password') throw new Error(`unexpected question ${d.dataset.kind}`)
     if (d.dataset.kind !== 'password') await dialog('password')
     await typePassword(target.password)
@@ -2269,7 +2270,7 @@ Then report the exact output of step 2.`
         if (performance.now() > end) throw new Error(`timed out; used ${view?.used}; screen: ${bufferLines(tab.session.term).filter((l) => l.trim()).slice(-8).join(' | ')}`)
         const d = byId('prompt-dialog')
         if (d?.dataset.kind === 'host_key_unknown') {
-          byId('prompt-accept')!.click()
+          await approve(byId('prompt-accept'))
           answered.push('host key')
           await waitFor('the host key window to close', () => byId('prompt-dialog') !== d || !byId('prompt-dialog'))
         } else if (d?.dataset.kind === 'password') {
@@ -2614,7 +2615,7 @@ Then report the exact output of step 2.`
     await step('a connect records a new host without opening a question', async () => {
       const pending = call('tmux_ssh_connect', { target: target.target, port: target.port })
       await dialog('host_key_unknown')
-      byId('prompt-accept')!.click()
+      await approve(byId('prompt-accept'))
       await typePassword(target.password)
       const r = await pending
       if (r.is_error) throw new Error(`connect failed: ${r.text.slice(0, 300)}`)

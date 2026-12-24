@@ -2616,7 +2616,8 @@
         "plain": "Połączenie nie jest szyfrowane: przy uwierzytelnianiu Basic hasło idzie otwartym tekstem.",
         "account": "Konto",
         "password": "Hasło",
-        "submit": "Zaloguj"
+        "submit": "Zaloguj",
+        "empty": "Hasło jest puste. Jeśli konto na tej stronie nie ma hasła, naciśnij „Zaloguj” jeszcze raz."
       },
       "ask": {
         "text": "W sesji przeglądarki {session} ({origin}). Zrób to samodzielnie na stronie, a potem oddaj kontrolę.",

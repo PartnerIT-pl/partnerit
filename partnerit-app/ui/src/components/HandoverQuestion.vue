@@ -26,6 +26,7 @@ import { watchCard } from '../scroll-ends'
 import { errorText } from '../text'
 import { focusActiveTerminal, workspace } from '../workspace'
 import { holderWords } from '../person-text'
+import ApproveButton from './ui/ApproveButton.vue'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
 import TimeLeft from './ui/TimeLeft.vue'
@@ -157,7 +158,7 @@ const answer = (choice: 'grant' | 'refuse') => void answerQuestion(props.q, choi
       <div class="actions">
         <TimeLeft :until="q.until" label="approvals.timeLeft" testid="handover-time" />
         <button ref="refuse" type="button" class="btn" :aria-disabled="sending" data-testid="handover-refuse" @click="answer('refuse')"><Icon name="x" />{{ t('person.question.refuse') }}</button>
-        <button type="button" class="btn" :aria-disabled="sending" data-testid="handover-grant" @click="answer('grant')"><Icon name="agent" />{{ t('person.question.grant') }}</button>
+        <ApproveButton class="btn" :busy="sending" :after="key" data-testid="handover-grant" @approve="answer('grant')"><Icon name="agent" />{{ t('person.question.grant') }}</ApproveButton>
       </div>
     </div>
   </section>

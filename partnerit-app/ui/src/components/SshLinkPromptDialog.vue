@@ -30,9 +30,10 @@ import TimeLeft from './ui/TimeLeft.vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, linkApi, type SshLinkChoice, type SshLinkQuestion } from '../api'
 import { coreLabel, cores } from '../cores'
-import { shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
+import { justShown, shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
 import { answered, sshLink } from '../ssh-link'
 import { errorText } from '../text'
+import ApproveButton from './ui/ApproveButton.vue'
 import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -107,6 +108,8 @@ async function send(id: number, choice: SshLinkChoice): Promise<void> {
   if (!q || q.id !== id || sending.value === id) return
   let value: string | undefined
   if (choice === 'text') value = field.value?.value ?? ''
+  // A key meant for what stood here until now sends no empty answer.
+  if (value === '' && justShown()) return
   if (field.value) field.value.value = ''
   sending.value = id
   problem.value = null
@@ -172,9 +175,9 @@ async function send(id: number, choice: SshLinkChoice): Promise<void> {
         <button type="button" class="btn" data-testid="ssh-link-prompt-refuse" autofocus :disabled="busy" @click="send(current.id, 'no')">
           {{ hostKey(current) ? t('prompt.refuse') : t('prompt.deny') }}
         </button>
-        <button type="button" class="btn" data-testid="ssh-link-prompt-accept" :disabled="busy" @click="send(current.id, 'yes')">
+        <ApproveButton class="btn" data-testid="ssh-link-prompt-accept" :disabled="busy" @approve="send(current.id, 'yes')">
           {{ hostKey(current) ? t('prompt.accept') : t('prompt.allow') }}
-        </button>
+        </ApproveButton>
       </div>
       <form v-else class="prompt-form" @submit.prevent="send(current.id, 'text')">
         <FormField id="ssh-link-prompt-field" v-slot="{ describedby }" :label="fieldLabel(current)" label-testid="ssh-link-prompt-label" :note="t('prompt.neverStored')">

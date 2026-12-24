@@ -31,8 +31,9 @@ import { useI18n } from 'vue-i18n'
 import { api, asApiError, type RdpChoice, type RdpQuestion } from '../api'
 import { declined } from '../connect-attempt'
 import { services } from '../services'
-import { shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
+import { justShown, shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
 import { errorText } from '../text'
+import ApproveButton from './ui/ApproveButton.vue'
 import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import { coreLabel, coreRow, coreTag, itemKey } from '../cores'
@@ -85,6 +86,8 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
   if (!q || itemKey(q.core, q.id) !== key || sending.value === key) return
   let value: string | undefined
   if (choice === 'text') value = field.value?.value ?? ''
+  // A key meant for what stood here until now sends no empty answer.
+  if (value === '' && justShown()) return
   if (field.value) field.value.value = ''
   sending.value = key
   problem.value = null
@@ -190,12 +193,12 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
       <div v-if="current.kind === 'certificate_unknown'" class="actions">
         <TimeLeft :until="until" testid="rdp-prompt-time" />
         <button type="button" class="btn" data-testid="rdp-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
-        <button type="button" class="btn" data-testid="rdp-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.accept') }}</button>
+        <ApproveButton class="btn" data-testid="rdp-prompt-accept" :disabled="busy" @approve="send(currentKey!, 'accept')">{{ t('rdp.prompt.accept') }}</ApproveButton>
       </div>
       <div v-else-if="current.kind === 'certificate_changed'" class="actions">
         <TimeLeft :until="until" testid="rdp-prompt-time" />
         <button type="button" class="btn btn-primary" data-testid="rdp-prompt-reject" autofocus :disabled="busy" @click="send(currentKey!, 'reject')">{{ t('rdp.prompt.reject') }}</button>
-        <button type="button" class="btn btn-danger" data-testid="rdp-prompt-accept" :disabled="busy" @click="send(currentKey!, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</button>
+        <ApproveButton class="btn btn-danger" data-testid="rdp-prompt-accept" :disabled="busy" @approve="send(currentKey!, 'accept')">{{ t('rdp.prompt.acceptChanged') }}</ApproveButton>
       </div>
       <form v-else class="prompt-form" @submit.prevent="send(currentKey!, 'text')">
         <FormField id="rdp-prompt-field" v-slot="{ describedby }" :label="t('rdp.prompt.field', { account: account(current) })" label-testid="rdp-prompt-label" :note="t('rdp.prompt.neverStored')">

@@ -31,6 +31,7 @@
 // nothing and the repeat with the approval id is refused; a second attempt, approved, runs once and the same approval is
 // refused again. Disconnect, confirmed, ends the session with its translated end, and the row leaves. The password is in
 // neither the page nor its data.
+import { approve } from './selftest-press'
 import { invoke } from '@tauri-apps/api/core'
 import { api, asApiError, type WebTabs } from './api'
 import { services } from './services'
@@ -133,7 +134,7 @@ export async function webCase(k: WebKit): Promise<void> {
     if (shown !== other) throw new Error(`the site reads "${shown}", expected ${other}`)
     if (byId('web-prompt-cause')?.dataset.cause !== 'api') throw new Error(`the cause is ${byId('web-prompt-cause')?.dataset.cause}`)
     if (document.activeElement !== byId('web-prompt-refuse')) throw new Error('Refuse does not have the keyboard')
-    byId('web-prompt-allow')!.click()
+    await approve(byId('web-prompt-allow'))
     await waitFor('the question to close', () => !byId('web-prompt'), 10000)
     const r = await pending
     if (r.is_error) throw new Error(`navigate failed: ${r.text.slice(0, 400)}`)
@@ -337,7 +338,7 @@ export async function webCase(k: WebKit): Promise<void> {
     const fingerprint = byId('web-prompt-fingerprint')?.textContent?.trim() ?? ''
     if (!/[0-9A-Fa-f:]{20,}|SHA256/.test(fingerprint)) throw new Error(`the fingerprint reads "${fingerprint}"`)
     await waitFor('Refuse to have the keyboard', () => document.activeElement === byId('web-prompt-reject'), 3000)
-    byId('web-prompt-accept')!.click()
+    await approve(byId('web-prompt-accept'))
     await waitFor('the question to close', () => !byId('web-prompt'), 10000)
     await agree('the HTTPS page in web_tabs, the strip and the address', (t) => t.tabs.find((x) => x.tab === t.active)?.url.startsWith(`${secure}/widgets`) === true)
     noProblem()
@@ -736,7 +737,7 @@ export async function webCase(k: WebKit): Promise<void> {
     const id = String(v.approval)
     const hold = await webHold()
     await checkWebHold(hold)
-    hold.querySelector<HTMLButtonElement>('[data-testid=hold-approve]')!.click()
+    await approve(hold.querySelector<HTMLElement>('[data-testid=hold-approve]'))
     await waitFor('the panel to be empty', () => byId('approvals-none') && !byId('approvals-count') && !byId('bar-approvals-count'), 10000)
     byId('approvals-close')!.click()
     const repeat = await call('tmux_web_click', { session: name, reference: deleteRef, approval: id })

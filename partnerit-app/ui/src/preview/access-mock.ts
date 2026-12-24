@@ -642,7 +642,7 @@ export function accessPreview(q: URLSearchParams, rows: { get: () => SessionRow[
       await until(() => el('[data-testid=toast-handover]') || el('[data-testid=handover]'))
       if (q.get('handover') === 'answer') el<HTMLElement>('[data-testid=toast-handover-answer]')?.click()
       if (q.get('handovererr')) {
-        await until(() => el('[data-testid=handover-grant]'))
+        await until(() => el('[data-testid=handover-grant]:not([aria-disabled=true])'))
         await new Promise((r) => setTimeout(r, 150))
         el<HTMLElement>('[data-testid=handover-grant]')?.click()
         await until(() => el('[data-testid=toast-handover-not-ready]'))

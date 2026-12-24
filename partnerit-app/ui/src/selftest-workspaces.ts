@@ -15,6 +15,7 @@
 //      sees what it saw before.
 //   Then a host with a note goes to a new system of the same name and prefix in another workspace.
 // What the page shows is compared with what the core answers; the script reads the audit log afterwards.
+import { approve } from './selftest-press'
 import { invoke } from '@tauri-apps/api/core'
 import { api, type AuditPage, type AuditRecord } from './api'
 import { agentOf, services } from './services'
@@ -263,7 +264,7 @@ export async function workspacesCase(k: ScopeKit): Promise<void> {
     const pending = connect('agent').finally(() => (done = true))
     pending.catch(() => undefined)
     const q = await waitFor('the question again', ask, 20000)
-    q.querySelector<HTMLElement>('[data-testid=connect-ask-allow]')!.click()
+    await approve(q.querySelector<HTMLElement>('[data-testid=connect-ask-allow]'))
     const questions = await s.answerSsh(ssh.password, () => done)
     const text = ok(await pending, 'the allowed connect')
     noLeak(text, 'the answer to the connect')

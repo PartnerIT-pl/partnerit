@@ -2,6 +2,7 @@
 // a person counts as typing somewhere else. Needs a Node that runs TypeScript files (22.18 or later). What the page does
 // with these rules is checked with real keys by scripts/preview-shots.mjs ("a question that goes away while its answer is
 // typed", "the questions take turns", "a question while the person types elsewhere").
+import { readdirSync, readFileSync } from 'node:fs'
 import { AFTER_ENTER_MS, nextQuestion, QUEUES, stillTyping, TYPING_MS } from '../src/question-rules.ts'
 
 let failed = 0
@@ -34,6 +35,16 @@ check('Enter in a form: the question is its answer', key(0, 'field', true), fals
 check('Enter in a terminal: the next command may follow', key(AFTER_ENTER_MS, 'terminal', true), true)
 check("Enter in an agent's tab, just now", key(0, 'agent', true), true)
 check("Enter in an agent's tab, a moment later", key(AFTER_ENTER_MS, 'agent', true), false)
+
+// Every button that approves what an agent, a page or another machine asked for is an ApproveButton, which waits for a
+// moment (src/settle.ts).
+const APPROVES = ['hold-approve', 'handover-grant', 'connect-ask-allow', 'host-question-same', 'host-question-another', 'web-prompt-allow', 'web-prompt-accept', 'web-prompt-download-keep', 'rdp-prompt-accept', 'prompt-accept', 'ssh-link-prompt-accept', 'core-question-confirm']
+const dir = new URL('../src/components/', import.meta.url)
+const pages = readdirSync(dir).filter((f) => f.endsWith('.vue')).map((f) => readFileSync(new URL(f, dir), 'utf8')).join('\n')
+for (const id of APPROVES) {
+  const tags = [...pages.matchAll(/<(\w+)((?:"[^"]*"|[^">])*)>/g)].filter((m) => m[2].includes(`data-testid="${id}"`)).map((m) => m[1])
+  check(`${id} waits for a moment`, tags.length > 0 && tags.every((name) => name === 'ApproveButton'), true)
+}
 
 if (failed) process.exit(1)
 console.log('question rules OK')

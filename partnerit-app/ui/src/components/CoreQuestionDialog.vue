@@ -14,6 +14,7 @@ import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreQuestion } from '../api'
 import { coreErrorText, coreRow, cores, itemKey, namedText } from '../cores'
 import { CORE_KINDS, shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
+import ApproveButton from './ui/ApproveButton.vue'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
@@ -97,9 +98,9 @@ function forget(answered: CoreQuestion): void {
         <button ref="declineButton" type="button" class="btn" autofocus :disabled="sending === itemKey(current.core, current.id)" data-testid="core-question-decline" @click="answer(current, 'decline')">
           {{ t('cores.question.pairing.decline') }}
         </button>
-        <button type="button" class="btn" :disabled="sending === itemKey(current.core, current.id)" data-testid="core-question-confirm" @click="answer(current, 'confirm')">
+        <ApproveButton class="btn" :disabled="sending === itemKey(current.core, current.id)" data-testid="core-question-confirm" @approve="answer(current, 'confirm')">
           {{ t('cores.question.pairing.confirm') }}
-        </button>
+        </ApproveButton>
       </div>
     </div>
   </ModalDialog>

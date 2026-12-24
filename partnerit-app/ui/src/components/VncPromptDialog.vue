@@ -21,7 +21,7 @@ import { useI18n } from 'vue-i18n'
 import { api, asApiError, type VncChoice, type VncQuestion } from '../api'
 import { declined } from '../connect-attempt'
 import { services } from '../services'
-import { shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
+import { justShown, shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
 import { errorText } from '../text'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
@@ -64,6 +64,8 @@ async function send(key: string, choice: VncChoice): Promise<void> {
   if (!q || itemKey(q.core, q.id) !== key || sending.value === key) return
   let value: string | undefined
   if (choice === 'text') value = field.value?.value ?? ''
+  // A key meant for what stood here until now sends no empty answer.
+  if (value === '' && justShown()) return
   if (field.value) field.value.value = ''
   sending.value = key
   problem.value = null

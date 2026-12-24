@@ -1666,6 +1666,8 @@ const SHIFT = 8
 const active = () => evaluate(`(() => { const a = document.activeElement; return a ? (a.dataset.testid || a.id || a.getAttribute('role') || a.className || a.tagName) : null })()`)
 const shown = (testid) => evaluate(`Boolean(document.querySelector('[data-testid=${testid}]')?.getClientRects().length)`)
 const count = (cmd) => evaluate(`window.__preview.calls.filter((c) => c.cmd === '${cmd}').length`)
+/** A button that approves takes a press only after a moment (settle.ts). */
+const settled = (testid) => waitFor(`document.querySelector('[data-testid=${testid}]')?.getAttribute('aria-disabled') !== 'true'`, 4000)
 let keyFailures = 0
 const check = (ok, what, detail) => {
   console.log(`${ok ? 'PASS' : 'FAIL'}: keys: ${what}${ok ? '' : ` (${detail})`}`)
@@ -2813,6 +2815,7 @@ async function keyChecks(mode, extra) {
     await p('hold()')
     await waitFor(`document.querySelector('[data-testid=hold]')`)
     await p('endHoldUnseen()')
+    await settled('hold-approve')
     await evaluate(`document.querySelector('[data-testid=hold-approve]').click()`)
     await waitFor(`document.querySelector('[data-testid=toast-hold-ended]')`)
     await sleep(700)
@@ -2821,6 +2824,138 @@ async function keyChecks(mode, extra) {
     await evaluate(`document.querySelector('[data-testid=toast-hold-audit]').click()`)
     await waitFor(`document.querySelector('[data-testid=audit-view]')`, 3000).catch(() => {})
     ok(await shown('audit-view'), 'its button opens the audit', 'not open')
+  })
+
+  // A button that approves something takes no press for a moment after it appears, after what it approves changes, and
+  // after the next question put it under a pointer at rest (settle.ts); a key held down never approves. With real mouse
+  // and key events; what counts is the answer the core gets.
+  await group(mode, 'a button that approves waits for a moment', async (ok) => {
+    const all = (testid) => `[...document.querySelectorAll('[data-testid=${testid}]')].find((b) => b.getClientRects().length)`
+    const place = (testid) => evaluate(`(() => { const r = ${all(testid)}?.getBoundingClientRect(); return r ? [r.x + r.width / 2, r.y + r.height / 2] : null })()`)
+    const mouse = async (type, [x, y]) => page('Input.dispatchMouseEvent', { type, x, y, ...(type === 'mouseMoved' ? {} : { button: 'left', clickCount: 1 }) })
+    const click = async (at) => {
+      await mouse('mousePressed', at)
+      await mouse('mouseReleased', at)
+    }
+    const waits = (testid) => evaluate(`(() => { const b = ${all(testid)}; return b ? b.getAttribute('aria-disabled') === 'true' && getComputedStyle(b).borderTopStyle === 'dashed' : null })()`)
+    const ready = (testid) => waitFor(`${all(testid)} && ${all(testid)}.getAttribute('aria-disabled') !== 'true'`, 4000)
+    const enter = (autoRepeat) => page('Input.dispatchKeyEvent', { type: 'keyDown', windowsVirtualKeyCode: 13, key: 'Enter', code: 'Enter', text: '\r', autoRepeat })
+    const release = () => page('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 13, key: 'Enter', code: 'Enter' })
+
+    // Each kind of question: where its button stands is measured once, then the question comes under the pointer.
+    for (const [name, query, ask, button, answer] of [
+      ['a new site', 'tab=1', `window.__preview.askWeb('origin')`, 'web-prompt-allow', 'web_prompt_answer'],
+      ['a certificate of a site', 'tab=1', `window.__preview.askWeb('certificate')`, 'web-prompt-accept', 'web_prompt_answer'],
+      ['a download', 'tab=1', `window.__preview.askWeb('download')`, 'web-prompt-download-keep', 'web_download_answer'],
+      ['a certificate of a desktop', 'tab=1', `window.__preview.askRdp('unknown')`, 'rdp-prompt-accept', 'rdp_prompt_answer'],
+      ['a host key', 'tab=1', `window.__preview.ask('hostkey')`, 'prompt-accept', 'prompt_answer'],
+      ['a jumphost', 'tab=1&cores=ssh&link=reconnecting', `window.__preview.askLink('hostkey')`, 'ssh-link-prompt-accept', 'ssh_link_prompt_answer'],
+      ['a held command', 'tab=1&panel=approvals', `window.__preview.hold()`, 'hold-approve', 'approval_decide'],
+    ]) {
+      await open(`${query}${extra}`)
+      await evaluate(ask)
+      await waitFor(all(button))
+      await sleep(200)
+      const at = await place(button)
+      await open(`${query}${extra}`)
+      await mouse('mouseMoved', at)
+      const before = await count(answer)
+      await evaluate(ask)
+      await waitFor(all(button))
+      const said = await waits(button)
+      await click(at)
+      await sleep(100)
+      ok(said && (await count(answer)) === before, `${name}: a click meant for what stood there decides nothing, and the button looks as if it waits`, `${said}, ${(await count(answer)) - before} answers`)
+      await ready(button).catch(() => {})
+      await click(await place(button).then((p) => p ?? at))
+      await sleep(200)
+      ok((await count(answer)) === before + 1, `${name}: after the moment one click approves`, `${(await count(answer)) - before} answers`)
+    }
+
+    // The questions on a card: shown again, they wait again.
+    for (const [name, query, button, answer] of [
+      ['a hand-over', 'person=1&handover=1&panel=sessions', 'handover-grant', 'sessions_prompt_answer'],
+      ['a host outside the workspace', 'tab=1&ws=tree&panel=sessions&wsask=address', 'connect-ask-allow', 'sessions_prompt_answer'],
+      ['the same machine', 'tab=1&panel=sessions&hostq=key_changed', 'host-question-same', 'host_question_answer'],
+    ]) {
+      await open(`${query}${extra}`)
+      await waitFor(all(button))
+      await ready(button).catch(() => {})
+      await evaluate(`${all(button)}.scrollIntoView({ block: 'center' })`)
+      await key('S', CTRL | SHIFT)
+      const before = await count(answer)
+      await page('Input.dispatchKeyEvent', { type: 'rawKeyDown', modifiers: CTRL | SHIFT, windowsVirtualKeyCode: 83, key: 'S', code: 'KeyS' })
+      await waitFor(all(button))
+      const said = await waits(button)
+      await evaluate(`${all(button)}?.focus()`)
+      await enter(false)
+      await release()
+      ok(said && (await count(answer)) === before, `${name}: Enter as the question appears decides nothing`, `${said}, ${(await count(answer)) - before} answers`)
+      await ready(button).catch(() => {})
+      await evaluate(`${all(button)}?.focus()`)
+      await key('Enter')
+      ok((await count(answer)) === before + 1, `${name}: after the moment one Enter answers`, `${(await count(answer)) - before} answers`)
+    }
+
+    // The next held command takes the place of the one just decided: the second click of a double click, and Enter held.
+    await open(`tab=1&panel=approvals${extra}`)
+    await evaluate(`window.__preview.hold(2)`)
+    await waitFor(all('hold-approve'))
+    await ready('hold-approve').catch(() => {})
+    let decided = await count('approval_decide')
+    const first = await place('hold-approve')
+    await mouse('mouseMoved', first)
+    await sleep(200)
+    await click(first)
+    await sleep(60)
+    const next = await place('hold-approve')
+    await mouse('mouseMoved', next)
+    await click(next)
+    await sleep(100)
+    ok((await count('approval_decide')) === decided + 1, 'the second click of a double click does not approve the next command', `${(await count('approval_decide')) - decided} decisions`)
+    await ready('hold-approve').catch(() => {})
+    await evaluate(`${all('hold-approve')}?.focus()`)
+    decided = await count('approval_decide')
+    await enter(true)
+    await enter(true)
+    ok((await count('approval_decide')) === decided, 'Enter that is held down from before approves nothing', `${(await count('approval_decide')) - decided} decisions`)
+    await release()
+    await evaluate(`${all('hold-approve')}?.focus()`)
+    await key('Enter')
+    ok((await count('approval_decide')) === decided + 1, 'a new press of Enter approves', `${(await count('approval_decide')) - decided} decisions`)
+    // Refusing never waits.
+    await evaluate(`window.__preview.hold()`)
+    await waitFor(all('hold-cancel')).catch(() => {})
+    if (!(await evaluate(`Boolean(${all('hold-cancel')})`))) await key('A', CTRL | SHIFT)
+    await waitFor(all('hold-cancel'))
+    decided = await count('approval_decide')
+    await evaluate(`${all('hold-cancel')}.click()`)
+    await sleep(100)
+    ok((await count('approval_decide')) === decided + 1, 'refusing never waits', 'no decision')
+
+    // An empty answer: not from a key that was meant for something else, and to a site only when it is meant.
+    await open(`tab=1${extra}`)
+    await evaluate(`window.__preview.askRdp('password')`)
+    await waitFor(`document.activeElement?.dataset.testid === 'rdp-prompt-field'`)
+    let sent = await count('rdp_prompt_answer')
+    await enter(false)
+    await enter(true)
+    await release()
+    ok((await count('rdp_prompt_answer')) === sent, 'Enter as a password question appears sends no empty password', `${(await count('rdp_prompt_answer')) - sent} answers`)
+    await open(`tab=1${extra}`)
+    await evaluate(`window.__preview.askWeb('auth')`)
+    await waitFor(`document.activeElement?.dataset.testid === 'web-prompt-account'`)
+    await sleep(900)
+    sent = await count('web_prompt_answer')
+    await enter(false)
+    for (let i = 0; i < 12; i++) {
+      await enter(true)
+      await sleep(80)
+    }
+    await release()
+    ok((await count('web_prompt_answer')) === sent && (await shown('web-prompt-empty')), 'a site gets no account without a password by one press, however long, and the dialog says why', `${(await count('web_prompt_answer')) - sent} answers`)
+    await key('Enter')
+    ok((await count('web_prompt_answer')) === sent + 1, 'a second press sends it', `${(await count('web_prompt_answer')) - sent} answers`)
   })
 
   await group(mode, 'the host-key question', async (ok) => {
@@ -3624,19 +3759,23 @@ async function keyChecks(mode, extra) {
     ok(await evaluate(`Boolean(${at('sessions-waiting')}?.querySelector('[data-name=ssh-1] [data-testid=host-question]'))`), 'the question stands in the card of its session, among what waits')
     ok(await evaluate(`!${at('host-question')}.contains(document.activeElement)`), 'it does not take the keyboard')
     ok(await evaluate(`${at('host-question-reported')}.textContent === 'web02.example.test' && ${at('host-question-known')}.textContent === 'web01.example.test'`), 'the reported name stands beside the known one')
+    await settled('host-question-another')
     await evaluate(`${at('host-question-another')}.focus(); ${at('host-question-another')}.click()`)
     await sleep(300)
     ok((await asked()) === '0c2d4e6f:name_differs:another_machine', `"Another machine" is sent (${await asked()})`)
     ok(await evaluate(`!${at('host-question')} && document.activeElement !== document.body`), `the question goes and the keyboard stays in the panel (${before} waited)`)
     await open('tab=1&panel=sessions&hostq=ambiguous')
+    await settled('host-question-same')
     await evaluate(`${at('host-question-same')}.click()`)
     await sleep(100)
     ok((await asked()) === '' && (await evaluate(`document.activeElement.type === 'radio'`)), 'without a chosen host nothing is sent and the choice has the keyboard')
+    await settled('host-question-same')
     await evaluate(`document.querySelectorAll('[data-testid=host-question-candidate] input')[1].click(); ${at('host-question-same')}.click()`)
     await sleep(200)
     ok((await asked()) === 'demo-hos:ambiguous:this_one', `the chosen host is sent (${await asked()})`)
     await open('tab=1&panel=sessions&hostq=key_changed&hostqerr=host_question_changed')
     ok(await evaluate(`Boolean(${at('host-question-warning')})`), 'a changed key carries the warning about another machine')
+    await settled('host-question-same')
     await evaluate(`${at('host-question-same')}.click()`)
     await sleep(200)
     ok(await evaluate(`${at('host-question-problem')}?.textContent.includes('changed meanwhile')`), 'a refused answer says why, and the question stays')

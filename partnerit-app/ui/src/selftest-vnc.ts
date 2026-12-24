@@ -15,6 +15,7 @@
 // and Disconnect, confirmed, ends the session with its translated end. Then an agent connects through the tunnel: the
 // SSH questions of the tunnel are answered, the VNC question names the tunnel's SSH end, the row shows the tunnel
 // inside it and no warning, and Disconnect ends the session and its tunnel.
+import { approve } from './selftest-press'
 import { invoke } from '@tauri-apps/api/core'
 import { api, asApiError } from './api'
 import { services } from './services'
@@ -241,7 +242,7 @@ export async function vncCase(k: VncKit): Promise<void> {
       if (performance.now() > end) throw new Error(`no VNC question; answered: ${answered.join(', ')}`)
       const d = byId('prompt-dialog')
       if (d?.dataset.kind === 'host_key_unknown') {
-        byId('prompt-accept')!.click()
+        await approve(byId('prompt-accept'))
         answered.push('host key')
         await waitFor('the host key window to close', () => byId('prompt-dialog') !== d || !byId('prompt-dialog'))
       } else if (d?.dataset.kind === 'password') {

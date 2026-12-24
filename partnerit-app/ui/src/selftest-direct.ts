@@ -22,6 +22,7 @@
 // The agents' side is the test-only direct call (`call`); everything the person does is a click, a typed field or a
 // shortcut on the page. The targets come from the environment through `selftest_ssh_target`, `selftest_rdp_target`,
 // `selftest_vnc_target` and `selftest_web_target`.
+import { approve } from './selftest-press'
 import { invoke } from '@tauri-apps/api/core'
 import { asApiError } from './api'
 import { services } from './services'
@@ -104,7 +105,7 @@ export async function directCase(k: DirectKit): Promise<void> {
       const kind = q.dataset.kind ?? ''
       asked.push(kind)
       if (kind === 'host_key_unknown') {
-        byId('prompt-accept')!.click()
+        await approve(byId('prompt-accept'))
       } else if (kind === 'password') {
         const field = byId('prompt-field') as HTMLInputElement | null
         if (!field || field.type !== 'password') throw new Error('there is no hidden password field')
@@ -376,7 +377,7 @@ export async function directCase(k: DirectKit): Promise<void> {
       return p && p.dataset.kind === 'certificate_unknown' ? p : null
     }, 30000)
     if (!byId('rdp-prompt-fingerprint')?.textContent?.trim()) throw new Error('no fingerprint is shown')
-    byId('rdp-prompt-accept')!.click()
+    await approve(byId('rdp-prompt-accept'))
     await waitFor('the password question', () => byId('rdp-prompt')?.dataset.kind === 'password', 30000)
     if (byId('rdp-prompt-account')?.textContent?.trim() !== rdpAccount) throw new Error(`the account reads "${byId('rdp-prompt-account')?.textContent?.trim()}"`)
     const field = byId('rdp-prompt-field') as HTMLInputElement
@@ -436,7 +437,7 @@ export async function directCase(k: DirectKit): Promise<void> {
     await waitFor('the page or a question', () => desktopTab('web') ?? byId('web-prompt'), 30000)
     if (byId('web-prompt')) {
       result.web_asked = byId('web-prompt')!.dataset.kind
-      byId('web-prompt-allow')!.click()
+      await approve(byId('web-prompt-allow'))
     }
     await dialogGone()
     const tab = await waitFor('the web tab', () => desktopTab('web'), 30000)
@@ -494,7 +495,7 @@ export async function directCase(k: DirectKit): Promise<void> {
   await step('Allow hands the session over: the agent\'s command runs in the person\'s session and the row says it is with the agent', async () => {
     const grant = [...document.querySelectorAll<HTMLElement>('[data-testid=handover-grant]')].find(shown)
     if (!grant) throw new Error('no visible Allow button')
-    grant.click()
+    await approve(grant)
     const r = await request!
     if (r.is_error || !/grant/i.test(r.text)) throw new Error(`session_request answered: ${r.text.slice(0, 300)}`)
     await waitFor('the row to say it is with the agent', () => inRow('ssh', 'session-person')?.dataset.state === 'delegated', 10000)

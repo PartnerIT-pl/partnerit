@@ -35,10 +35,12 @@ import { sessionOf } from '../services'
 import { errorText } from '../text'
 import { declined } from '../connect-attempt'
 import { coreTag, itemKey } from '../cores'
-import { waitingQuestions } from '../question-turn'
+import { SETTLE_MS } from '../question-rules'
+import { justShown, waitingQuestions } from '../question-turn'
 import { lastAnswer, shortConversation } from '../ssh-questions'
 import { startHold } from '../keyboard-hold'
 import { actOn } from '../typing'
+import ApproveButton from './ui/ApproveButton.vue'
 import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ScrollArea from './ui/ScrollArea.vue'
@@ -67,6 +69,7 @@ const props = withDefaults(
   { calm: false, asker: undefined, answer: undefined, facts: undefined, fieldLabel: undefined, idBase: 'prompt', until: undefined },
 )
 const { t, te } = useI18n()
+const since = performance.now()
 const q = computed(() => props.question)
 const key = computed(() => itemKey(q.value.core, q.value.id))
 /** The time left to answer (question-deadlines.ts): the core's ssh question's, or the one the parent gives. */
@@ -124,6 +127,8 @@ async function send(choice: PromptChoice): Promise<void> {
   const p = q.value
   let value: string | undefined
   if (choice === 'text') value = field.value?.value ?? ''
+  // A key meant for what stood here until now sends no empty answer.
+  if (value === '' && (props.answer ? performance.now() - since < SETTLE_MS : justShown())) return
   clearField()
   busy.value = true
   problem.value = null
@@ -216,9 +221,9 @@ defineExpose({ cancel: () => send('cancel'), first })
       <button ref="refuse" type="button" class="btn" data-testid="prompt-refuse" autofocus :disabled="busy" @click="send('no')">
         {{ question.host_key ? t('prompt.refuse') : t('prompt.deny') }}
       </button>
-      <button type="button" class="btn" data-testid="prompt-accept" :disabled="busy" @click="send('yes')">
+      <ApproveButton class="btn" data-testid="prompt-accept" :disabled="busy" @approve="send('yes')">
         {{ question.host_key ? t('prompt.accept') : t('prompt.allow') }}
-      </button>
+      </ApproveButton>
     </div>
     <form v-else class="prompt-form" @submit.prevent="send('text')">
       <FormField :id="`${idBase}-field`" v-slot="{ describedby }" :label="fieldLabel" label-testid="prompt-label" :note="answer ? t('cores.install.sudo.neverStored') : t('prompt.neverStored')">

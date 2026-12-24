@@ -17,7 +17,7 @@ import { attemptOf, dialogAttempt } from './connect-attempt'
 import { cores, itemKey } from './cores'
 import { hold, startHold } from './keyboard-hold'
 import { notify, withdraw } from './notify'
-import { nextQuestion, type Asked, type Place, type Queue } from './question-rules'
+import { nextQuestion, SETTLE_MS, type Asked, type Place, type Queue } from './question-rules'
 import { services } from './services'
 import { lookedAt, tabOfAsker } from './ssh-questions'
 import { sshLink } from './ssh-link'
@@ -73,8 +73,14 @@ const partOf = (key: string): Element | null => [...document.querySelectorAll<HT
 
 const typing = () => typingElsewhere(Boolean(activeTab()?.agent))
 
+/** When the shown question took the keyboard, or would have. */
+let shownAt = 0
+/** The shown question is new: a key may still be meant for what was there before. */
+export const justShown = (): boolean => performance.now() - shownAt < SETTLE_MS
+
 let watching = 0
 function setCalm(calm: boolean): void {
+  if (turn.calm) shownAt = performance.now()
   turn.calm = calm
   window.clearInterval(watching)
   if (calm) watching = window.setInterval(() => typing() || setCalm(false), 250)
@@ -106,6 +112,7 @@ function settle(): void {
   turn.key = next.key
   turn.queue = next.queue
   turn.place = next.place
+  shownAt = performance.now()
   setCalm(!next.own && typing())
 }
 

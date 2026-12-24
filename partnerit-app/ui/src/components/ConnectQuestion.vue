@@ -15,6 +15,7 @@ import { watchCard } from '../scroll-ends'
 import { errorText } from '../text'
 import { focusActiveTerminal, workspace } from '../workspace'
 import { answerConnectAsk, connectAsks, connectKey, withdrawConnectAsk, type ConnectQuestion } from '../workspace-questions'
+import ApproveButton from './ui/ApproveButton.vue'
 import Icon from './ui/Icon.vue'
 import TimeLeft from './ui/TimeLeft.vue'
 import OutsideHosts from './OutsideHosts.vue'
@@ -101,7 +102,7 @@ watch(() => [side(), view(), workspace.activeKey], () => requestAnimationFrame(o
       <div class="actions">
         <TimeLeft :until="q.until" label="approvals.timeLeft" testid="connect-ask-time" />
         <button ref="refuse" type="button" class="btn" :aria-disabled="sending" data-testid="connect-ask-refuse" @click="answerConnectAsk(q, 'refuse')"><Icon name="x" />{{ t('person.question.refuse') }}</button>
-        <button type="button" class="btn" :aria-disabled="sending" data-testid="connect-ask-allow" @click="answerConnectAsk(q, 'allow')"><Icon name="check" />{{ t(several ? 'workspaces.ask.allowMany' : 'workspaces.ask.allow') }}</button>
+        <ApproveButton class="btn" :busy="sending" :after="`${key} ${q.stage}`" data-testid="connect-ask-allow" @approve="answerConnectAsk(q, 'allow')"><Icon name="check" />{{ t(several ? 'workspaces.ask.allowMany' : 'workspaces.ask.allow') }}</ApproveButton>
       </div>
     </div>
   </section>
