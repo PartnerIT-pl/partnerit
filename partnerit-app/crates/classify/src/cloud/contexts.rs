@@ -125,7 +125,7 @@ fn may_hide_options(word: &str, line: &str, first: bool) -> bool {
     }
     let name: String = name.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
     let lower = name.to_ascii_lowercase();
-    ["arg", "opt", "flag", "ctx", "context", "kube", "extra"].iter().any(|p| lower.contains(p)) || env_value(line, &name).is_some_and(|v| v.contains("--"))
+    ["arg", "opt", "flag", "ctx", "context", "kube", "extra"].iter().any(|p| lower.contains(p)) || env_value(line, &name, None).is_some_and(|v| v.contains("--"))
 }
 
 fn read(words: &[&str], line: &str, chosen: &mut Chosen, doubt: bool) -> Option<KubeCommand> {
@@ -160,8 +160,8 @@ fn read(words: &[&str], line: &str, chosen: &mut Chosen, doubt: bool) -> Option<
     let before = chosen.of(p.value("kubeconfig")).context.clone();
     let risk = command(words, line, None, chosen, 0).map(trim_objects);
     let chosen = chosen.of(p.value("kubeconfig"));
-    let context = option.map(String::from).or_else(|| helm.then(|| env_value(line, "HELM_KUBECONTEXT")).flatten()).or(before);
-    let kubeconfig = p.value("kubeconfig").map(String::from).or_else(|| env_value(line, "KUBECONFIG"));
+    let context = option.map(String::from).or_else(|| helm.then(|| env_value(line, "HELM_KUBECONTEXT", Some(tool))).flatten()).or(before);
+    let kubeconfig = p.value("kubeconfig").map(String::from).or_else(|| env_value(line, "KUBECONFIG", Some(tool)));
     let other_server = ["cluster", "server", "kube-apiserver"].iter().any(|o| p.option(o).is_some());
     let verb = p.word(0);
     let choice = if p.on("help") || verb.is_none_or(|v| v == "help") {
@@ -184,7 +184,7 @@ fn read(words: &[&str], line: &str, chosen: &mut Chosen, doubt: bool) -> Option<
         if hidden || kubeconfig.is_some() || line.contains("KUBECONFIG") || line.contains("HELM_KUBECONTEXT") { Choice::Unclear } else { Choice::Missing }
     };
     let choice = if doubt { Choice::Unclear } else { choice };
-    let namespace = p.value("namespace").map(String::from).or_else(|| helm.then(|| env_value(line, "HELM_NAMESPACE")).flatten()).or_else(|| chosen.namespace.clone());
+    let namespace = p.value("namespace").map(String::from).or_else(|| helm.then(|| env_value(line, "HELM_NAMESPACE", Some(tool))).flatten()).or_else(|| chosen.namespace.clone());
     Some(KubeCommand { context, kubeconfig, other_server, namespace, risk, ..plain(choice, tool) })
 }
 

@@ -179,3 +179,70 @@ fn the_context_belongs_to_its_file() {
     assert_eq!(profile("AWS_PROFILE=dev aws sts get-caller-identity; AWS_PROFILE=prod aws ec2 terminate-instances --instance-ids i-1").as_deref(), Some("dev | prod"));
     assert_eq!(profile("AWS_PROFILE=prod aws sts get-caller-identity; AWS_PROFILE=prod aws ec2 terminate-instances --instance-ids i-1").as_deref(), Some("prod"));
 }
+
+/// Options, values and verbs as the clients read them, where the rules knew one spelling only (job-z2lw).
+#[test]
+fn other_spellings_of_options_and_verbs() {
+    check(
+        &[
+            // Every parameter of a document of the Systems Manager may be the one with the commands.
+            "aws ssm send-command --instance-ids i-1 --document-name AWS-RunShellScript --parameters 'workingDirectory=[\"/srv\"],commands=[\"git reset --hard\"]'",
+            "aws ssm send-command --instance-ids i-1 --document-name AWS-RunShellScript --parameters 'workingDirectory=/srv,commands=kubectl delete ns shop'",
+            "aws ssm send-command --instance-ids i-1 --document-name AWS-RunShellScript --parameters executionTimeout=60 'commands=[\"git reset --hard\"]'",
+            "aws ssm send-command --instance-ids i-1 --document-name AWS-RunShellScript --parameters 'workingDirectory=[\"/srv\"] git reset --hard'",
+            "aws ssm send-command --instance-ids i-1 --document-name AWS-RunShellScript --param 'commands=git reset --hard'",
+            "podman exec -l kubectl delete ns shop",
+            "podman exec -it --latest kubectl delete ns shop",
+            "kubectl --log-flush-frequency 5s delete ns shop",
+            "kubectl --some-new-option value delete ns shop",
+            "kubectl $OPTS delete ns shop",
+            "kubectl $OPTS -n shop $MORE delete pod x",
+            "helm $OPTS uninstall web",
+            "aws $OPTS ec2 terminate-instances --instance-ids i-1",
+            "oc rsh web-0 sh -c 'git reset --hard' --help",
+            "kubectl delete --raw /api/v1/namespaces/shop --dry-run=client",
+            "kubectl run x --image=tools kubectl delete ns shop",
+            "echo 'kubectl delete ns shop' | kubectl run -i x --image=tools sh",
+            "aws --prof prod ec2 terminate-instances --instance-ids i-1",
+            "aws --some-new-option value ec2 terminate-instances --instance-ids i-1",
+            "aws rds modify-db-instance --db-instance-identifier x --no-deletion-prot",
+            "gcloud storage rm --recurs gs://prod",
+            "gcloud compute ssh vm --comm 'git reset --hard'",
+            "az vm run-command invoke -g g -n vm --command-id RunShellScript --scr 'git reset --hard'",
+            "aws s3api put-bucket-acl --bucket b --grant-read uri=http://acs.amazonaws.com/groups/global/AuthenticatedUsers",
+            "gcloud compute instance-groups managed delete-instances grp --instances=vm-1",
+            "az vmss delete-instances -g rg -n set --instance-ids 1",
+        ],
+        &[
+            "aws ssm send-command --instance-ids i-1 --document-name AWS-RunShellScript --parameters 'workingDirectory=[\"/srv\"],commands=[\"git status\",\"df -h\"],executionTimeout=[\"60\"]'",
+            "aws ssm send-command --instance-ids i-1 --document-name AWS-RunShellScript --parameters 'commands=make A=1 B=2,workingDirectory=/srv'",
+            "aws ssm send-command --instance-ids i-1 --document-name AWS-RunShellScript --parameters '{\"commands\":[\"echo a=b\"],\"workingDirectory\":[\"/srv\"]}'",
+            "podman exec -l ls /app",
+            "podman exec --workdir /app web ls",
+            "kubectl $OPTS get pods delete",
+            "kubectl -n $NS logs delete",
+            "kubectl --context $CTX get pods",
+            "kubectl run web --image nginx --port 80",
+            "oc rsh web-0 --help",
+            "aws --debug ec2 describe-instances",
+            "gcloud storage rm gs://prod/one.txt",
+            "gcloud compute instances describe delete-instances",
+            "az account get-access-token --resource https://x.example.test --help",
+        ],
+    );
+}
+
+/// The place that the person sees belongs to the command: not one that another command or a comment names.
+#[test]
+fn a_place_of_another_command_is_not_told() {
+    let scope = |line: &str, scope: Scope| cloud_risks(line, Dialect::Posix)[0].scopes.iter().find(|(s, _)| *s == scope).and_then(|(_, v)| v.clone());
+    for line in ["helm uninstall shop # HELM_KUBECONTEXT=staging", "HELM_KUBECONTEXT=staging true; helm uninstall shop"] {
+        assert_eq!(scope(line, Scope::Context), None, "{line}");
+        assert_eq!(kube_commands(line, Dialect::Posix)[0].choice, Choice::Unclear, "{line}");
+    }
+    assert_eq!(scope("kubectl config use-context staging --help; kubectl delete ns shop", Scope::Context), None);
+    assert_eq!(scope("KUBECONFIG=/tmp/x ./deploy.sh; kubectl delete ns shop", Scope::Kubeconfig), None);
+    for line in ["HELM_KUBECONTEXT=prod helm uninstall shop", "export HELM_KUBECONTEXT=prod; helm uninstall shop", "sh -c 'HELM_KUBECONTEXT=prod helm uninstall shop'", "env HELM_KUBECONTEXT=prod sudo -E helm uninstall shop"] {
+        assert_eq!(scope(line, Scope::Context).as_deref(), Some("prod"), "{line}");
+    }
+}

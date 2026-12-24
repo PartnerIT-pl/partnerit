@@ -32,6 +32,7 @@
 mod contexts;
 mod reveal;
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
@@ -387,7 +388,10 @@ fn carried_words<'a, 'w>(words: &'a [&'w str]) -> Option<(&'a [&'w str], bool)> 
     }
     let container = behind_options(words, at + 1, "euw", &["env", "env-file", "user", "workdir", "detach-keys", "index"]);
     words.get(container)?;
-    Some((&words[container + 1..], false))
+    // `podman exec --latest COMMAND` names no container.
+    let latest = |w: &&str| *w == "--latest" || (w.starts_with('-') && !w.starts_with("--") && w.split(['e', 'u', 'w']).next().unwrap_or("").contains('l'));
+    let unnamed = program == "podman" && words[at + 1..container].iter().any(latest);
+    Some((&words[container + usize::from(!unnamed)..], false))
 }
 
 /// Whether a shell in `line` takes its commands from the standard input.
@@ -448,7 +452,9 @@ fn held_on_machine(text: &str, powershell: bool, depth: usize) -> Option<String>
     }
 }
 
-/// The commands in `--parameters` of the AWS Systems Manager: `{"commands":["a"]}`, `commands=["a","b"]`, `commands=a`.
+/// The commands in `--parameters` of the AWS Systems Manager: `{"commands":["a"]}`, `commands=["a","b"]`, `commands=a`, also behind
+/// other parameters (`workingDirectory=["/srv"],commands=["a"]`). Every value counts, because the name of the parameter that a
+/// document runs is not known.
 fn ssm_commands(parameters: &str) -> Vec<String> {
     fn strings(value: &Value, out: &mut Vec<String>) {
         match value {
@@ -458,16 +464,56 @@ fn ssm_commands(parameters: &str) -> Vec<String> {
             _ => {}
         }
     }
-    let mut out = Vec::new();
-    let text = parameters.split_once('=').filter(|(name, _)| name.chars().all(|c| c.is_ascii_alphanumeric())).map_or(parameters, |(_, value)| value).trim();
-    match serde_json::Deserializer::from_str(text).into_iter::<Value>().next() {
-        Some(Ok(value)) if text.starts_with(['[', '{', '"']) => strings(&value, &mut out),
-        _ => {
-            // Without the quotes that the shell took away: `commands=[a,b]`.
-            let text = text.trim_start_matches('[').trim_end_matches(']');
-            out.push(text.trim_matches(['"', '\'']).to_string());
-            out.extend(text.split(',').map(|part| part.trim().trim_matches(['"', '\'']).to_string()));
+    fn read(text: &str, out: &mut Vec<String>) {
+        let mut values = serde_json::Deserializer::from_str(text).into_iter::<Value>();
+        match values.next() {
+            Some(Ok(value)) if text.starts_with(['[', '{', '"']) => {
+                strings(&value, out);
+                // Text behind the value belongs to no notation: it is read as a command.
+                let rest = text[values.byte_offset()..].trim_start_matches([',', ' ']);
+                if !rest.is_empty() {
+                    out.push(rest.to_string());
+                }
+            }
+            _ => {
+                // Without the quotes that the shell took away: `commands=[a,b]`.
+                let text = text.trim_start_matches('[').trim_end_matches(']');
+                out.push(text.trim_matches(['"', '\'']).to_string());
+                out.extend(text.split(',').map(|part| part.trim().trim_matches(['"', '\'']).to_string()));
+            }
         }
+    }
+    let mut out = Vec::new();
+    // Where each `NAME=` stands, outside brackets and quotes.
+    let mut starts: Vec<(usize, usize)> = Vec::new();
+    let (mut depth, mut quoted, mut escaped, mut name) = (0_i32, false, false, Some(0));
+    for (i, c) in parameters.char_indices() {
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
+        match c {
+            '\\' if quoted => escaped = true,
+            '"' => (quoted, name) = (!quoted, None),
+            _ if quoted => {}
+            '[' | '{' => (depth, name) = (depth + 1, None),
+            ']' | '}' => (depth, name) = ((depth - 1).max(0), Some(i + 1)),
+            '=' if depth == 0 => {
+                starts.extend(name.filter(|from| *from < i).map(|from| (from, i + 1)));
+                name = None;
+            }
+            c if c == ',' || c.is_whitespace() => name = (depth == 0).then_some(i + 1),
+            c if !c.is_ascii_alphanumeric() => name = None,
+            _ => {}
+        }
+    }
+    for (n, (_, from)) in starts.iter().enumerate() {
+        let end = starts.get(n + 1).map_or(parameters.len(), |(next, _)| *next);
+        read(parameters[*from..end].trim().trim_end_matches(','), &mut out);
+    }
+    // What looks like the name of a parameter may be a part of a command (`commands=make A=1`), so the text also counts whole.
+    let whole = starts.first().map_or(parameters, |(_, from)| &parameters[*from..]).trim();
+    if starts.len() != 1 {
+        read(whole, &mut out);
     }
     out
 }
@@ -513,7 +559,9 @@ fn command(words: &[&str], line: &str, input: Option<&str>, chosen: &mut Chosen,
         _ => {}
     }
     let (tool, args) = tool_and_args(words)?;
-    match tool {
+    let args = full_options(tool, args);
+    let mut args: Vec<&str> = args.iter().map(|a| &**a).collect();
+    let read = |args: &[&str], chosen: &mut Chosen| match tool {
         CloudTool::Kubectl => kubectl(args, line, input, chosen, depth),
         CloudTool::Helm => helm(args, line, chosen),
         CloudTool::Aws => aws(args, line, depth),
@@ -521,7 +569,80 @@ fn command(words: &[&str], line: &str, input: Option<&str>, chosen: &mut Chosen,
         CloudTool::Az => az(args, depth),
         CloudTool::Gcloud => gcloud(args, line, input, depth),
         CloudTool::Gsutil => gsutil(args),
+    };
+    if let Some(risk) = read(&args, chosen) {
+        return Some(risk);
     }
+    // What stands in front of the command may be nothing (`kubectl $OPTS delete …` with a variable that is not known), or an option
+    // with a value that no table here has: the command is judged without it too.
+    let mut changed = false;
+    let mut i = 0;
+    while i < args.len().min(16) {
+        let w = args[i];
+        if w.starts_with('$') && !(i > 0 && args[i - 1].starts_with('-')) {
+            args.remove(i);
+            changed = true;
+        } else if w.starts_with("--") && w.len() > 2 && !w.contains('=') && !known_option(tool, &w[2..]) && args.get(i + 1).is_some_and(|next| !next.starts_with('-')) {
+            args.drain(i..i + 2);
+            changed = true;
+        } else if w.starts_with('-') && w.len() > 1 {
+            let next = |full: &[&str]| usize::from(full.contains(&w.trim_start_matches('-')));
+            i += 1 + match tool {
+                CloudTool::Kubectl => next(&KUBECTL_VALUES) + usize::from(w.len() == 2 && KUBECTL_SHORTS.iter().any(|(c, _, value)| *value && w.ends_with(*c))),
+                CloudTool::Helm => next(&HELM_VALUES) + usize::from(w == "-n"),
+                CloudTool::Aws => next(&AWS_VALUES),
+                _ => 0,
+            };
+        } else {
+            break;
+        }
+    }
+    if changed { read(&args, chosen) } else { None }
+}
+
+/// Whether an option in front of the command is one that is known, with or without a value.
+fn known_option(tool: CloudTool, name: &str) -> bool {
+    match tool {
+        CloudTool::Kubectl => KUBECTL_VALUES.contains(&name) || matches!(name, "insecure-skip-tls-verify" | "match-server-version" | "warnings-as-errors" | "disable-compression" | "all-namespaces" | "help" | "version" | "alsologtostderr" | "logtostderr" | "add-dir-header" | "skip-headers" | "skip-log-headers" | "one-output"),
+        CloudTool::Aws => AWS_VALUES.contains(&name) || matches!(name, "debug" | "no-verify-ssl" | "no-paginate" | "no-sign-request" | "no-cli-pager" | "cli-auto-prompt" | "no-cli-auto-prompt" | "version" | "help" | "v2-debug"),
+        // The other clients take their options behind the command, or their switches are too many to be listed.
+        _ => true,
+    }
+}
+
+/// The options of the clients that accept the beginning of a name (`aws`, `az`, `gcloud`: `--prof prod`), as far as a rule here asks
+/// for them, and those that are the beginning of another one themselves.
+const AWS_OPTIONS: [&str; 26] = [
+    "endpoint-url", "output", "query", "profile", "region", "color", "ca-bundle", "cli-read-timeout", "cli-connect-timeout", "cli-binary-format", "cli-error-format", "command",
+    "parameters", "document-name", "cli-input-json", "cli-input-yaml", "backup-retention-period", "bucket-logging-status", "desired-count", "desired-capacity", "max-size",
+    "reserved-concurrent-executions", "publicly-accessible", "with-decryption", "include-value", "include-values",
+];
+const AZ_OPTIONS: [&str; 17] = [
+    "name", "resource-group", "resource", "subscription", "ids", "method", "url", "uri", "output", "query", "scripts", "script", "command", "command-id", "exec-command", "file", "show-values",
+];
+const GCLOUD_OPTIONS: [&str; 24] = [
+    "command", "container", "project", "account", "configuration", "format", "verbosity", "region", "zone", "billing-project", "impersonate-service-account", "filter", "location", "cluster",
+    "recursive", "read-paths-from-stdin", "delete-unmatched-destination-objects", "ssh-flag", "ssh-key-file", "tunnel-through-iap-port", "flags-file", "access-token-file", "secret", "out-file",
+];
+
+/// The arguments with the shortened names of options written out.
+fn full_options<'w>(tool: CloudTool, args: &[&'w str]) -> Vec<Cow<'w, str>> {
+    let known: Vec<&str> = match tool {
+        CloudTool::Aws => AWS_OPTIONS.iter().chain(&AWS_UNPROTECT).copied().collect(),
+        CloudTool::Az => AZ_OPTIONS.to_vec(),
+        CloudTool::Gcloud => GCLOUD_OPTIONS.to_vec(),
+        _ => Vec::new(),
+    };
+    let own = args.iter().position(|a| *a == "--").unwrap_or(args.len());
+    let full = |w: &'w str| {
+        let (name, value) = w.strip_prefix("--")?.split_once('=').map_or((&w[2..], None), |(name, value)| (name, Some(value)));
+        if name.len() < 3 || known.contains(&name) {
+            return None;
+        }
+        let full = known.iter().find(|full| full.starts_with(name))?;
+        Some(value.map_or_else(|| format!("--{full}"), |value| format!("--{full}={value}")))
+    };
+    args.iter().enumerate().map(|(i, w)| full(w).filter(|_| i < own).map_or(Cow::Borrowed(*w), Cow::Owned)).collect()
 }
 
 // ---- options ------------------------------------------------------------------------------------
@@ -604,8 +725,10 @@ impl<'a> Parsed<'a> {
     }
 
     /// Whether the command changes nothing: `--help` or a dry run. Any other value (`none`, a variable) is a real run.
+    ///
+    /// A request to a path of the interface (`--raw`) is sent as it is, whatever `--dry-run` says.
     fn harmless(&self) -> bool {
-        self.help() || matches!(self.option("dry-run"), Some(None | Some("client" | "server" | "true")))
+        self.help() || self.option("raw").is_none() && matches!(self.option("dry-run"), Some(None | Some("client" | "server" | "true")))
     }
 }
 
@@ -625,7 +748,10 @@ fn begins(given: &str, full: &str) -> bool {
 /// A variable of the environment that the line itself sets: `KUBECONFIG=x kubectl …`, `env AWS_PROFILE=prod aws …`,
 /// `$env:AWS_PROFILE = 'prod'; aws …`. Read from the text, so that it is found at any nesting; it only informs the person.
 /// When the line sets it to different values, which one a command gets is not known here, so all of them are named: `dev | prod`.
-fn env_value(line: &str, name: &str) -> Option<String> {
+///
+/// In front of a command (`AWS_PROFILE=dev aws …`) it is that command's own: one of a command that does not run `tool` says nothing
+/// here, and neither does a comment.
+fn env_value(line: &str, name: &str, tool: Option<CloudTool>) -> Option<String> {
     let mut values: Vec<&str> = Vec::new();
     let mut from = 0;
     while let Some(at) = line[from..].find(name).map(|p| p + from) {
@@ -639,7 +765,13 @@ fn env_value(line: &str, name: &str) -> Option<String> {
             Some(q @ ('\'' | '"')) => (&value[1..], if q == '"' { &['"'] } else { &['\''] }),
             _ => (value, &[' ', '\t', '\n', ';', '&', '|', '\'', '"', ')']),
         };
-        let value = &value[..value.find(end).unwrap_or(value.len())];
+        let stop = value.find(end).unwrap_or(value.len());
+        let own = value[stop..].trim_start_matches(['\'', '"']).split([';', '\n', '&', '|']).next().unwrap_or_default();
+        let runs_tool = |tool| own.contains(['$', '\'', '"']) || own.split_whitespace().any(|w| tool_of(basename(w)) == Some(tool));
+        if tool.is_some_and(|tool| !own.trim().is_empty() && !own.trim_start().starts_with(['#', ')', '}']) && !runs_tool(tool)) || in_comment(&line[..at]) {
+            continue;
+        }
+        let value = &value[..stop];
         if !value.is_empty() && !values.contains(&value) {
             values.push(value);
         }
@@ -647,13 +779,19 @@ fn env_value(line: &str, name: &str) -> Option<String> {
     (!values.is_empty()).then(|| values.join(" | "))
 }
 
+/// Whether what follows `before` stands in a comment of its line.
+fn in_comment(before: &str) -> bool {
+    let line = before.rsplit('\n').next().unwrap_or(before);
+    line.char_indices().filter(|&(i, c)| c == '#' && line[..i].chars().next_back().is_none_or(char::is_whitespace)).take(64).any(|(i, _)| ['\'', '"'].iter().all(|q| line[..i].matches(*q).count() % 2 == 0))
+}
+
 // ---- kubectl ------------------------------------------------------------------------------------
 
 /// Options of kubectl that take the next word: the global ones and those of the verbs below (reference pages of
 /// kubernetes.io, read 2026-12-16). `--cascade`, `--dry-run` and `--validate` take a value only after `=`.
-const KUBECTL_VALUES: [&str; 53] = [
+const KUBECTL_VALUES: [&str; 54] = [
     "as", "as-group", "as-uid", "as-user-extra", "cache-dir", "certificate-authority", "client-certificate", "client-key", "cluster", "context",
-    "kubeconfig", "kuberc", "log-backtrace-at", "log-dir", "log-file", "log-file-max-size", "namespace", "password", "profile", "profile-output",
+    "kubeconfig", "kuberc", "log-backtrace-at", "log-dir", "log-file", "log-file-max-size", "log-flush-frequency", "namespace", "password", "profile", "profile-output",
     "request-timeout", "server", "stderrthreshold", "tls-server-name", "token", "user", "username", "v", "vmodule", "chunk-size", "container",
     "current-replicas", "field-manager", "field-selector", "filename", "grace-period", "kustomize", "output", "patch", "patch-file", "pod-selector",
     "raw", "replicas", "selector", "timeout", "to-revision", "type", "image", "copy-to", "target", "restart", "env", "overrides",
@@ -694,12 +832,21 @@ const CLUSTER_KINDS: [&str; 26] = [
 /// Not held: `apply`, `create`, `edit`, `rollout restart`, `set`, `label`, `annotate`, `cordon`, `cp`, `port-forward`, and
 /// `kubectl config …`, which changes a local file.
 fn kubectl(words: &[&str], line: &str, input: Option<&str>, chosen: &mut Chosen, depth: usize) -> Option<CloudRisk> {
-    let p = Parsed::new(words, &KUBECTL_VALUES, &KUBECTL_SHORTS);
+    let mut p = Parsed::new(words, &KUBECTL_VALUES, &KUBECTL_SHORTS);
     // `oc adm drain`
     let at = usize::from(p.word(0) == Some("adm"));
     let verb = p.word(at)?;
     let sub = p.word(at + 1);
+    // Without `--`, older versions, `oc` and `run` take the command after the pod.
+    let inner = p.rest.or_else(|| p.positional.get(at + 2).filter(|_| matches!(verb, "exec" | "rsh" | "run")).map(|(i, _)| &words[*i..]));
+    if let Some((end, _)) = p.positional.get(at + 2).filter(|_| verb == "rsh" && p.rest.is_none()) {
+        // `oc rsh` reads no options behind the pod: `--help` there belongs to the command.
+        p = Parsed::new(&words[..*end], &KUBECTL_VALUES, &KUBECTL_SHORTS);
+    }
     if verb == "config" {
+        if p.help() {
+            return None;
+        }
         match sub {
             Some("use-context" | "use") => chosen.context(p.value("kubeconfig"), p.word(at + 2)),
             Some("set-context") if p.on("current") => chosen.of(p.value("kubeconfig")).namespace = p.value("namespace").map(String::from),
@@ -747,10 +894,7 @@ fn kubectl(words: &[&str], line: &str, input: Option<&str>, chosen: &mut Chosen,
         }
         "debug" if p.on("replace") && p.option("copy-to").is_some() => ("debug --replace".into(), CloudEffect::Replace, None),
         "exec" | "rsh" | "debug" | "run" => {
-            // Without `--`, older versions and `oc` take the command after the pod.
-            let legacy = || p.positional.get(at + 2).filter(|_| matches!(verb, "exec" | "rsh")).map(|(i, _)| &words[*i..]);
-            let inner = p.rest.or_else(legacy)?;
-            let what = held_inside(&quoted(inner), input, depth)?;
+            let what = held_inside(&quoted(inner?), input, depth)?;
             (format!("{verb} … -- {what}"), CloudEffect::RunInside, None)
         }
         _ => return None,
@@ -800,7 +944,7 @@ fn kubectl(words: &[&str], line: &str, input: Option<&str>, chosen: &mut Chosen,
 
     let mut scopes = vec![(Scope::Context, p.value("context").map(String::from).or(chosen.context.clone()))];
     scopes.extend(p.value("cluster").or(p.value("server")).map(|v| (Scope::Cluster, Some(v.to_string()))));
-    scopes.extend(p.value("kubeconfig").map(String::from).or_else(|| env_value(line, "KUBECONFIG")).map(|v| (Scope::Kubeconfig, Some(v))));
+    scopes.extend(p.value("kubeconfig").map(String::from).or_else(|| env_value(line, "KUBECONFIG", Some(CloudTool::Kubectl))).map(|v| (Scope::Kubeconfig, Some(v))));
     if p.on("all-namespaces") {
         scopes.push((Scope::AllNamespaces, None));
     } else if !(node_verb || (!kinds.is_empty() && kinds.iter().all(|k| CLUSTER_KINDS.contains(&k.as_str())))) {
@@ -905,7 +1049,7 @@ fn helm(words: &[&str], line: &str, chosen: &mut Chosen) -> Option<CloudRisk> {
     };
     let named = if action == "uninstall" { usize::MAX } else { 1 };
     let objects = p.positional.iter().skip(1).take(named).map(|(_, w)| format!("release {w}")).collect();
-    let env = |n| env_value(line, n);
+    let env = |n| env_value(line, n, Some(CloudTool::Helm));
     let chosen = chosen.of(p.value("kubeconfig"));
     let mut scopes = vec![(Scope::Context, p.value("kube-context").map(String::from).or_else(|| env("HELM_KUBECONTEXT")).or(chosen.context.clone()))];
     scopes.extend(p.value("kube-apiserver").map(|v| (Scope::Cluster, Some(v.to_string()))));
@@ -1068,7 +1212,7 @@ fn aws(words: &[&str], line: &str, depth: usize) -> Option<CloudRisk> {
         // Open to everyone: an access list for all users, a policy for every principal (in the command line; a policy in
         // a file is not read), the public access block switched off, a rule for every address, a shared image or copy.
         let s3 = service.starts_with("s3");
-        let acl = first("acl").is_some_and(|a| a.starts_with("public-read") || a == "authenticated-read") || compact.contains("groups/global/allusers");
+        let acl = first("acl").is_some_and(|a| a.starts_with("public-read") || a == "authenticated-read") || compact.contains("groups/global/allusers") || compact.contains("groups/global/authenticatedusers");
         let policy = operation.ends_with("-policy") && dense.contains("effect:allow") && (dense.contains("principal:*") || dense.contains("principal:{aws:*") || dense.contains("principal:{aws:[*"));
         let block = operation == "put-public-access-block" && (dense.contains("=false") || dense.contains(":false"));
         if s3 && (acl || policy || block) {
@@ -1116,7 +1260,7 @@ fn aws(words: &[&str], line: &str, depth: usize) -> Option<CloudRisk> {
     let mut objects: Vec<String> = plain.iter().skip(2).chain(options.iter().filter(|_| service == "s3").flat_map(|(_, v)| v)).filter(|w| w.contains("s3://")).map(|w| w.to_string()).collect();
     objects.extend(options.iter().filter(|(n, v)| identifies(n) && !v.is_empty()).map(|(n, v)| format!("--{n} {}", v.join(" "))));
 
-    let env = |a: &str, b: &str| env_value(line, a).or_else(|| env_value(line, b));
+    let env = |a: &str, b: &str| env_value(line, a, Some(CloudTool::Aws)).or_else(|| env_value(line, b, Some(CloudTool::Aws)));
     let mut scopes = vec![(Scope::Profile, first("profile").map(String::from).or_else(|| env("AWS_PROFILE", "AWS_DEFAULT_PROFILE")))];
     let region = first("region").map(String::from).or_else(|| env("AWS_REGION", "AWS_DEFAULT_REGION"));
     if region.is_some() || !AWS_GLOBAL.contains(&service) {
@@ -1147,8 +1291,8 @@ fn eksctl(words: &[&str], line: &str) -> Option<CloudRisk> {
     for name in ["cluster", "name", "config-file"] {
         objects.extend(p.value(name).map(|v| format!("--{name} {v}")));
     }
-    let profile = p.value("profile").map(String::from).or_else(|| env_value(line, "AWS_PROFILE"));
-    let region = p.value("region").map(String::from).or_else(|| env_value(line, "AWS_REGION"));
+    let profile = p.value("profile").map(String::from).or_else(|| env_value(line, "AWS_PROFILE", Some(CloudTool::Eksctl)));
+    let region = p.value("region").map(String::from).or_else(|| env_value(line, "AWS_REGION", Some(CloudTool::Eksctl)));
     let scopes = vec![(Scope::Profile, profile), (Scope::Region, region)];
     Some(CloudRisk { tool: CloudTool::Eksctl, action, effect, objects, scopes, warning: None, preview: Some("eksctl get …".into()) })
 }
@@ -1166,7 +1310,7 @@ fn az(words: &[&str], depth: usize) -> Option<CloudRisk> {
     // The command is the words before the first option that belongs to it: groups, then the verb.
     let path: Vec<&str> = p.positional.iter().map(|(_, w)| *w).collect();
     let group = *path.first()?;
-    let at = path.iter().skip(1).position(|w| matches!(*w, "delete" | "delete-batch" | "purge" | "stop" | "deallocate")).map(|i| i + 1);
+    let at = path.iter().skip(1).position(|w| matches!(*w, "delete" | "delete-batch" | "delete-instances" | "purge" | "stop" | "deallocate")).map(|i| i + 1);
     let method = p.options.iter().rev().find(|(name, _)| begins(name, "method")).and_then(|(_, v)| *v);
     let runs = |words: &[&str]| ["command", "exec", "run-command", "run"].iter().any(|w| words.contains(w));
     if at.is_none() && runs(&path) {
@@ -1178,7 +1322,7 @@ fn az(words: &[&str], depth: usize) -> Option<CloudRisk> {
     }
     let effect = match at.map(|i| path[i]) {
         Some("stop" | "deallocate") if matches!(group, "vm" | "vmss" | "aks") => CloudEffect::Stop,
-        Some("delete" | "delete-batch" | "purge") if group != "tag" => CloudEffect::Delete,
+        Some("delete" | "delete-batch" | "delete-instances" | "purge") if group != "tag" => CloudEffect::Delete,
         _ if group == "rest" && method.is_some_and(|m| m.eq_ignore_ascii_case("delete")) => CloudEffect::Delete,
         _ => return None,
     };
@@ -1233,7 +1377,7 @@ fn gcloud(words: &[&str], line: &str, input: Option<&str>, depth: usize) -> Opti
     if matches!(*path.first()?, "config" | "components" | "topic" | "help") {
         return None;
     }
-    let project = p.value("project").map(String::from).or_else(|| env_value(line, "CLOUDSDK_CORE_PROJECT"));
+    let project = p.value("project").map(String::from).or_else(|| env_value(line, "CLOUDSDK_CORE_PROJECT", Some(CloudTool::Gcloud)));
     // `compute ssh VM --command=…`, `compute ssh VM -- COMMAND`; without a command the shell there reads the input.
     if let Some(at) = path.iter().position(|w| *w == "ssh").filter(|&i| i > 0) {
         let rest = p.rest.map(|rest| [&["ssh", "host"], rest].concat());
@@ -1251,12 +1395,12 @@ fn gcloud(words: &[&str], line: &str, input: Option<&str>, depth: usize) -> Opti
     }
     // Names follow the verb, so a `delete` after another verb is a name (`instances describe delete`).
     let verbs = ["list", "describe", "create", "update", "ssh", "scp", "cat", "cp", "ls", "add", "set", "get"];
-    let at = path.iter().position(|w| matches!(*w, "delete" | "purge" | "stop" | "suspend" | "rm" | "rsync")).filter(|&i| i > 0)?;
+    let at = path.iter().position(|w| matches!(*w, "delete" | "delete-instances" | "purge" | "stop" | "suspend" | "rm" | "rsync")).filter(|&i| i > 0)?;
     if path[..at].iter().any(|w| verbs.contains(w)) {
         return None;
     }
     let effect = match path[at] {
-        "delete" | "purge" => CloudEffect::Delete,
+        "delete" | "delete-instances" | "purge" => CloudEffect::Delete,
         "rm" if path[0] == "storage" && (p.on("recursive") || p.on("read-paths-from-stdin") || path[at + 1..].iter().any(|url| is_wildcard(url))) => CloudEffect::Delete,
         "rsync" if path[0] == "storage" && p.on("delete-unmatched-destination-objects") => CloudEffect::Delete,
         "stop" | "suspend" if path[..at] == ["compute", "instances"] => CloudEffect::Stop,
