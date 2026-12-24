@@ -77,7 +77,7 @@ fn kubectl_values() {
             "kubectl get secret db -o name",
             "kubectl describe secret db",
             "kubectl get secret db -o jsonpath='{.metadata.name}'",
-            "kubectl get secret db -o jsonpath='{.metadata.annotations}'",
+            "kubectl get secret db -o jsonpath='{.metadata.annotations.owner}'",
             "kubectl get secret db -o jsonpath='{.type}{\" data \"}'",
             "kubectl get secret -o jsonpath='{range .items[*]}{.metadata.name}{\"\\n\"}{end}'",
             "kubectl get secret -o custom-columns=NAME:.metadata.name,TYPE:.type",
@@ -587,6 +587,70 @@ fn edits_in_place() {
             "perl -i -e \"print '$P'\"",
             "perl -pi -e \"print STDERR '$P'\" app.conf",
             "gawk -i inplace -v p=\"$P\" 'BEGIN {print p}' app.conf",
+        ],
+    );
+}
+
+/// What each client prints without the name of the value, and what is known to be none (job-z2lw).
+#[test]
+fn values_without_their_names() {
+    posix(
+        "bare",
+        &[
+            // An object as Go writes it, a variable of a loop, a filter without a field behind it.
+            "kubectl get secret -o go-template='{{range .items}}{{.metadata.name}} {{.}}{{end}}'",
+            "kubectl get secret -o go-template='{{range $i, $s := .items}}{{$s.metadata.name}} {{$s}}{{end}}'",
+            "kubectl get secret db -o go-template='{{.}}'",
+            "kubectl get secret db -o go-template='{{with .metadata}}{{.name}}{{end}}{{printf \"%v\" .}}'",
+            "kubectl get secret -o jsonpath='{.items[?(@.metadata.name==\"db\")]}'",
+            "kubectl get secret -o jsonpath='{range .items[*]}{.metadata.name}{@}{end}'",
+            "kubectl get secret -o custom-columns=NAME:.metadata.name,ALL:.",
+            // The whole manifest in an annotation.
+            "kubectl get secret db -o jsonpath='{.metadata.annotations}'",
+            "kubectl get secret db -o jsonpath='{.metadata.annotations.kubectl\\.kubernetes\\.io/last-applied-configuration}'",
+            "kubectl get secret db -o go-template='{{range $k, $v := .metadata.annotations}}{{$v}}{{end}}'",
+            "kubectl get secret db -o json | jq -r '.metadata.annotations[\"kubectl.kubernetes.io/last-applied-configuration\"] | fromjson | .stringData.password'",
+            "kubectl get secret db -o json | jq -r '.metadata | .annotations[\"x\"] | fromjson | .data'",
+            // `jq`.
+            "kubectl get secret db -o json | jq -r 'if .data | has(\"password\") | not then \"missing\" else .data.password end'",
+            "kubectl get secret -o json | jq 'first(.items[].data)'",
+            "kubectl get secret -o json | jq 'last(.items[] | .data)'",
+            "kubectl get secret db -o json | jq '{(.data.password): .type}'",
+            "aws secretsmanager get-secret-value --secret-id db | jq -r \"\\\"it's \\(.SecretString)\\\"\"",
+            // The other clients.
+            "helm get all app --template '{{.Release.Config.auth.password}}'",
+            "helm get all app --template '{{.Release.Name}} {{.Release.Manifest}}'",
+            "az functionapp keys list -g g -n app --query functionKeys.default -o tsv",
+            "az functionapp keys list -g g -n app",
+            "az batch account keys list -g g -n b --query primary -o tsv",
+            "az batch account keys list -g g -n b --query '[primary, secondary]'",
+            "az acr token credential generate -n t -r reg --query 'passwords[0].value' -o tsv",
+            "az appconfig credential list -n a --query '[0].connectionString' -o tsv",
+            "az communication list-key -g g -n c --query primaryKey -o tsv",
+            "aws ssm get-parameter --name x --with-decrypt --query Parameter.Value --output text",
+            "aws ssm get-parameter --name x --with-decryption --out text",
+        ],
+    );
+    posix(
+        "-",
+        &[
+            "kubectl get secret -o go-template='{{range .items}}{{.metadata.namespace}}/{{.metadata.name}}{{\"\\n\"}}{{end}}'",
+            "kubectl get secret -o go-template='{{range $i, $s := .items}}{{$i}} {{$s.metadata.name}} {{$s.type}}{{end}}'",
+            "kubectl get secret db -o go-template='{{with .metadata}}{{.name}} {{.namespace}}{{end}}'",
+            "kubectl get secret db -o go-template='{{range $k, $v := .metadata.labels}}{{$k}}={{$v}}{{end}}'",
+            "kubectl get secret db -o go-template='{{if .metadata.labels}}{{.metadata.name}}{{else}}none{{end}}'",
+            "kubectl get secret -o go-template='{{len .items}}'",
+            "kubectl get secret -o jsonpath='{.items[?(@.type==\"Opaque\")].metadata.name}'",
+            "kubectl get secret -o jsonpath='{range .items[?(@.type==\"Opaque\")]}{.metadata.name}{\"\\n\"}{end}'",
+            "kubectl get secret -o jsonpath='{.items[0].metadata.creationTimestamp}'",
+            "kubectl get secret -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,AGE:.metadata.creationTimestamp'",
+            "kubectl get secret -o json | jq -r 'first(.items[].metadata.name)'",
+            "kubectl get secret db -o json | jq '{(.metadata.name): .type}'",
+            "kubectl get secret db -o json | jq '.metadata.annotations | keys'",
+            "kubectl get secret db -o json | jq -r '.metadata.annotations[\"meta.helm.sh/release-name\"]'",
+            "helm get all app --template '{{.Release.Name}} {{.Release.Info.Status}}'",
+            "az storage account keys list -n st --query '[].permissions' -o tsv",
+            "az functionapp list --query '[].name' -o tsv",
         ],
     );
 }

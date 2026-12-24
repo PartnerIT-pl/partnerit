@@ -13,7 +13,7 @@
 //! - `aws s3 presign`: the signed address is meant to be handed on, and it expires;
 //! - `kubectl exec … -- env`, files read inside a container, and other clients (Terraform, an SDK, `curl` to the API).
 
-use super::{basename, carried, quoted, tool_and_args, CloudTool, Parsed, AWS_VALUES, HELM_VALUES, KUBECTL_SHORTS, KUBECTL_VALUES};
+use super::{basename, carried, full_options, quoted, tool_and_args, CloudTool, Parsed, AWS_VALUES, HELM_VALUES, KUBECTL_SHORTS, KUBECTL_VALUES};
 use crate::output::SecretKind;
 
 /// What a command prints.
@@ -53,7 +53,9 @@ pub(crate) enum Reveal {
 
 const AWS_KEYS: Names = &["secretaccesskey", "sessiontoken"];
 const KUBECONFIG: Names = &["token", "password", "clientkeydata", "clientsecret"];
-const AZ_KEYS: Names = &["value", "key1", "key2", "primarykey", "secondarykey", "masterkey", "connectionstring"];
+const AZ_KEYS: Names = &["value", "key1", "key2", "primarykey", "secondarykey", "masterkey", "connectionstring", "primary", "secondary"];
+/// What a list of keys tells about a key besides its value.
+const AZ_KEY_FACTS: [&str; 9] = ["keyname", "name", "permissions", "creationtime", "creationdate", "lastmodified", "id", "resourcegroup", "type"];
 
 /// Objects that hold a value among other fields: an expression that ends here takes the value too.
 const PARENTS: [&str; 22] = [
@@ -86,6 +88,9 @@ pub(crate) fn reveals(words: &[&str]) -> Option<Reveal> {
             _ => None,
         };
     };
+    let args = full_options(tool, args);
+    let args: Vec<&str> = args.iter().map(|a| &**a).collect();
+    let args = args.as_slice();
     match tool {
         CloudTool::Kubectl => kubectl(args),
         CloudTool::Helm => helm(args).map(Reveal::Prints),
@@ -136,7 +141,7 @@ fn kubectl(words: &[&str]) -> Option<Reveal> {
             return prints(SecretKind::Kubernetes, Form::Bare).filter(|_| named);
         }
         if template {
-            return match kubernetes_reach(expression?, format) {
+            return match printed_reach(expression?, format, named) {
                 Reach::Value => prints(SecretKind::Kubernetes, Form::Bare),
                 Reach::Whole if named => prints(SecretKind::Kubernetes, Form::Fragment),
                 Reach::Whole | Reach::Other | Reach::Names => None,
@@ -156,7 +161,7 @@ fn kubectl(words: &[&str]) -> Option<Reveal> {
         "create" if sub == Some("token") => match format {
             "name" => None,
             "json" | "yaml" | "kyaml" => prints(SecretKind::Token, Form::Fields(&["token"])),
-            _ if template => expression_form(expression?, &["token"], true).and_then(|f| prints(SecretKind::Token, f)),
+            _ if template => expression_form(expression?, &["token"], true, false).and_then(|f| prints(SecretKind::Token, f)),
             _ => prints(SecretKind::Token, Form::Bare),
         },
         "sa" | "serviceaccounts" if matches!(sub, Some("get-token" | "new-token")) => prints(SecretKind::Token, Form::Bare),
@@ -165,7 +170,7 @@ fn kubectl(words: &[&str]) -> Option<Reveal> {
         "view-secret" => prints(SecretKind::Kubernetes, Form::Bare),
         "extract" if p.value("to") == Some("-") && p.positional.iter().any(|(_, w)| w.starts_with("secret")) => prints(SecretKind::Kubernetes, Form::Bare),
         "config" if sub == Some("view") && p.on("raw") => {
-            let form = if format.ends_with("-file") { Some(Form::Bare) } else if template { expression_form(expression?, KUBECONFIG, true) } else { Some(Form::Fields(KUBECONFIG)) };
+            let form = if format.ends_with("-file") { Some(Form::Bare) } else if template { expression_form(expression?, KUBECONFIG, true, false) } else { Some(Form::Fields(KUBECONFIG)) };
             form.and_then(|f| prints(SecretKind::Credentials, f))
         }
         "exec" | "rsh" | "debug" | "run" => {
@@ -179,11 +184,17 @@ fn kubectl(words: &[&str]) -> Option<Reveal> {
 // ---- helm ---------------------------------------------------------------------------------------
 
 fn helm(words: &[&str]) -> Option<Found> {
-    let p = Parsed::new(words, &HELM_VALUES, &[('n', "namespace", true), ('o', "output", true), ('h', "help", false), ('a', "all", false)]);
+    let values = [&HELM_VALUES[..], &["template", "revision"]].concat();
+    let p = Parsed::new(words, &values, &[('n', "namespace", true), ('o', "output", true), ('h', "help", false), ('a', "all", false)]);
     if p.word(0) != Some("get") || p.help() {
         return None;
     }
     match p.word(1)? {
+        // The template prints what it names, without the name.
+        "all" if p.option("template").is_some() => {
+            let facts = p.value("template").is_some_and(|t| actions_name_only(t, &["Release.Name", "Release.Namespace", "Release.Version", "Release.Info", "Release.Chart.Metadata"]));
+            (!facts).then_some(Found { kind: SecretKind::Stored, form: Form::Bare })
+        }
         "values" | "all" => Some(Found { kind: SecretKind::Stored, form: Form::Values { named: false } }),
         "manifest" | "hooks" => Some(Found { kind: SecretKind::Kubernetes, form: Form::Manifests }),
         _ => None,
@@ -258,7 +269,7 @@ fn aws(words: &[&str]) -> Option<Found> {
     } else {
         match AWS_ANSWERS.iter().find(|(s, ops, ..)| *s == service && ops.contains(&operation)) {
             Some((_, _, kind, names)) => (*kind, *names),
-            None => return asks_for_credential(p.value("query"), matches!(p.value("output"), Some("text" | "table"))),
+            None => return asks_for_credential(p.value("query"), matches!(p.value("output"), Some("text" | "table")), &[]),
         }
     };
     let unnamed = matches!(p.value("output"), Some("text" | "table"));
@@ -267,17 +278,18 @@ fn aws(words: &[&str]) -> Option<Found> {
 
 /// For a command that is not in the tables here: an expression that takes only the field of a credential, printed without its name
 /// (`--query UserPoolClient.ClientSecret --output text`).
-fn asks_for_credential(query: Option<&str>, unnamed: bool) -> Option<Found> {
+/// `more`: names that are credentials with this client.
+fn asks_for_credential(query: Option<&str>, unnamed: bool, more: &[&str]) -> Option<Found> {
     // The last name of each branch is what is printed. (`PasswordLastUsed` and `password_policy` end in another word.)
     let e = without_literals(query?);
-    let asked = e.split([',', '|', '{', '}', '(', ')']).filter_map(|branch| identifiers(branch).last()).any(|name| field_matches(name, &CREDENTIAL_NAMES));
+    let asked = e.split([',', '|', '{', '}', '(', ')']).filter_map(|branch| identifiers(branch).last()).any(|name| field_matches(name, &CREDENTIAL_NAMES) || field_matches(name, more));
     (unnamed && asked && !names_only(&e)).then_some(Found { kind: SecretKind::Credentials, form: Form::Bare })
 }
 
 /// An answer with named fields, cut by `query` and printed with or without the names.
 fn answer(kind: SecretKind, names: Names, query: Option<&str>, unnamed: bool) -> Option<Found> {
     let form = match query {
-        Some(q) => expression_form(q, names, unnamed)?,
+        Some(q) => expression_form(q, names, unnamed, false)?,
         None if unnamed => Form::Bare,
         None => Form::Fields(names),
     };
@@ -312,10 +324,30 @@ fn az(words: &[&str]) -> Option<Found> {
         ["aks", "get-credentials", ..] if p.value("file") == Some("-") => (Credentials, KUBECONFIG),
         [.., "show-connection-string"] | [.., "connection-string", "show"] => (Credentials, &["connectionstring"]),
         [.., "keys" | "key" | "admin-key" | "query-key", _] if matches!(verb, "list" | "renew" | "show") && path[0] != "keyvault" => (Credentials, AZ_KEYS),
-        [.., _] if matches!(verb, "list-keys" | "regenerate-keys") => (Credentials, AZ_KEYS),
-        _ => return asks_for_credential(p.value("query"), matches!(p.value("output"), Some("tsv" | "table"))),
+        [.., _] if matches!(verb, "list-keys" | "list-key" | "regenerate-keys" | "regenerate-key") => (Credentials, AZ_KEYS),
+        ["acr", "token", "credential", "generate", ..] => (Credentials, &["value", "password"]),
+        ["appconfig", "credential", "list" | "regenerate", ..] => (Credentials, AZ_KEYS),
+        _ => return asks_for_credential(p.value("query"), matches!(p.value("output"), Some("tsv" | "table")), &["primarykey", "secondarykey", "masterkey", "connectionstring"]),
     };
+    if names == AZ_KEYS {
+        // Every field may be a key: those of a function app are named by their owner. Only what is known to describe one is none.
+        let descriptive = |q: &str| identifiers_last(q).all(|name| AZ_KEY_FACTS.contains(&norm(&name).as_str()));
+        match p.value("query").map(|q| (q, reach(q, names, false))) {
+            Some((_, Reach::Names)) => return None,
+            Some((q, Reach::Other)) if !descriptive(q) => return Some(Found { kind, form: Form::Bare }),
+            Some(_) => {}
+            None if path[0] == "functionapp" => return Some(Found { kind, form: Form::Bare }),
+            None => {}
+        }
+    }
     answer(kind, names, p.value("query"), matches!(p.value("output"), Some("tsv" | "table")))
+}
+
+/// The last name of each branch of a JMESPath expression: what it prints.
+fn identifiers_last(query: &str) -> impl Iterator<Item = String> {
+    let e = without_literals(query);
+    let last: Vec<String> = e.split([',', '|', '{', '}', '(', ')']).filter_map(|branch| identifiers(branch).last()).map(String::from).collect();
+    last.into_iter()
 }
 
 /// `gcloud`: access and identity tokens, the value of a Secret Manager secret, `config config-helper`.
@@ -337,7 +369,7 @@ fn gcloud(words: &[&str]) -> Option<Found> {
         }
         ["secrets", "versions", "access", ..] if p.option("out-file").is_none() => {
             let form = match expression {
-                Some(e) => expression_form(e, &["data"], true)?,
+                Some(e) => expression_form(e, &["data"], true, false)?,
                 None if format.contains("json") || format.contains("yaml") => Form::Fields(&["data"]),
                 None => Form::Bare,
             };
@@ -346,7 +378,7 @@ fn gcloud(words: &[&str]) -> Option<Found> {
         ["redis", "instances" | "clusters", "get-auth-string", ..] => answer(SecretKind::Credentials, &["authstring"], expression, format.starts_with("value")),
         ["config", "config-helper", ..] => answer(SecretKind::Token, &["accesstoken", "idtoken"], expression, expression.is_some()),
         // `value(…)` prints no names.
-        _ => asks_for_credential(expression, format.starts_with("value") || format.starts_with("get")),
+        _ => asks_for_credential(expression, format.starts_with("value") || format.starts_with("get"), &[]),
     }
 }
 
@@ -466,7 +498,9 @@ fn names_only(e: &str) -> bool {
             .find(|s| !(*s == ".[]" || call(s, "select").is_some() || call(s, "map").is_some_and(|inner| call(inner.trim(), "select").is_some())))
             .is_some_and(|s| is_key(&compact(s)))
     }
-    if too_complex(e) {
+    // The words of `jq` that hold other stages: `parts` does not see where such a construct ends, so a stage may be its condition.
+    let constructs = || identifiers(e).any(|i| matches!(i, "if" | "then" | "elif" | "else" | "def" | "reduce" | "foreach" | "try" | "catch" | "label" | "as"));
+    if too_complex(e) || constructs() {
         return false;
     }
     let stages = parts(e, "|");
@@ -516,12 +550,13 @@ const PLAIN_FUNCTIONS: [&str; 26] = [
     "max_by", "min_by", "unique", "unique_by", "not", "any", "all",
 ];
 
-/// What an expression takes from an answer whose values are in `names`.
-fn reach(e: &str, names: &[&str]) -> Reach {
+/// What an expression takes from an answer whose values are in `names`. `jq`: it is one of `jq` or `yq`, where `'` and a backtick
+/// are ordinary characters.
+fn reach(e: &str, names: &[&str], jq: bool) -> Reach {
     if names_only(e) {
         return Reach::Names;
     }
-    let e = without_literals(e);
+    let e = if jq { e.to_string() } else { without_literals(e) };
     let e = e.as_str();
     if identifiers(e).any(|i| field_matches(i, names)) {
         return Reach::Value;
@@ -548,8 +583,8 @@ fn reach(e: &str, names: &[&str]) -> Reach {
 }
 
 /// The form of an answer behind an expression; `None` when it holds no value. `unnamed`: the output prints no names.
-fn expression_form(e: &str, names: Names, unnamed: bool) -> Option<Form> {
-    match reach(e, names) {
+fn expression_form(e: &str, names: Names, unnamed: bool, jq: bool) -> Option<Form> {
+    match reach(e, names, jq) {
         Reach::Value => Some(Form::Bare),
         Reach::Whole if unnamed => Some(Form::Bare),
         Reach::Whole => Some(Form::Fields(names)),
@@ -559,23 +594,121 @@ fn expression_form(e: &str, names: Names, unnamed: bool) -> Option<Form> {
     }
 }
 
-/// What an expression takes from a Kubernetes `Secret`: its values are under `data` and `stringData`.
-fn kubernetes_reach(e: &str, format: &str) -> Reach {
-    if format == "jq" {
-        return jq_reach(e);
-    }
-    if format.contains("template") && template_names_only(e) {
+/// What the expression of an output format (`-o jsonpath=`, `-o go-template=`, `-o custom-columns=`) takes from a Kubernetes
+/// `Secret`, whose values are under `data` and `stringData`. `named`: the command names secrets; otherwise the object is in a file,
+/// and only an expression over `data` speaks for one.
+fn printed_reach(e: &str, format: &str, named: bool) -> Reach {
+    let template = format.contains("template");
+    if template && template_names_only(e) {
         return Reach::Names;
     }
     // Text between double quotes in a jsonpath is printed as it stands; a key is written `['data']`.
     let code: String = if format.starts_with("jsonpath") { outside_quotes(e) } else { e.to_string() };
-    if identifiers(&code).any(is_data) || code.contains("..") || code.contains(".*") {
+    if identifiers(&code).any(is_data) || code.contains("..") || code.contains(".*") || code.contains("last-applied") {
         return Reach::Value;
     }
     if !identifiers(&code).any(|i| !matches!(i, "items" | "range" | "end" | "select" | "first" | "last")) {
-        return Reach::Whole;
+        // A template writes an object as `map[…]`, which no rule for text recognises.
+        return if template && named { Reach::Value } else { Reach::Whole };
     }
-    Reach::Other
+    // Only what is known to leave no value is harmless.
+    let harmless = || if template { template_facts_only(e) } else { paths(&code).iter().all(|p| is_fact(p)) };
+    if !named || (!too_complex(e) && harmless()) { Reach::Other } else { Reach::Value }
+}
+
+/// The top-level fields of a `Secret` without a value, and `spec`, which it does not have (a list may hold other objects).
+const FACTS: [&str; 7] = ["metadata", "kind", "type", "apiVersion", "immutable", "status", "spec"];
+
+/// Whether a path starts at a field that holds no value. `kubectl apply` keeps the whole manifest in an annotation, so all
+/// annotations together are no such field; a single one is, unless it is that one.
+fn is_fact(path: &str) -> bool {
+    // (A bracket at the end chooses among objects, or names a field.)
+    let names: Vec<&str> = identifiers(path).skip_while(|i| *i == "items").collect();
+    let manifest = path.contains("last-applied") || (names.contains(&"annotations") && names.last() == Some(&"annotations"));
+    names.first().is_some_and(|name| FACTS.contains(name)) && !manifest
+}
+
+/// The paths of a jsonpath without its strings, or of `NAME:PATH,…` (`custom-columns`), without their filters: `[?(…)]` chooses.
+fn paths(code: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut filter = 0;
+    let mut chars = code.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '[' if filter > 0 || chars.peek() == Some(&'?') => filter += 1,
+            ']' if filter > 0 => filter -= 1,
+            _ if filter > 0 => {}
+            '{' | '}' | ',' | ' ' | '\t' | '\n' => out.push(String::new()),
+            c => out.last_mut().expect("never empty").push(c),
+        }
+    }
+    let path = |p: String| p.split_once(':').map_or(p.clone(), |(_, path)| path.to_string());
+    let words: Vec<String> = out.into_iter().map(path).filter(|p| !p.is_empty()).collect();
+    // (`{range .items[*]}` goes through the objects and prints none.)
+    let printed = |i: &usize| !matches!(words[*i].as_str(), "range" | "end") && !(*i > 0 && words[i - 1] == "range" && words[*i].starts_with(".items"));
+    (0..words.len()).filter(printed).map(|i| words[i].clone()).collect()
+}
+
+/// Whether every action of a Go template prints only facts about the object. `{{.}}` and a variable that is not known print all.
+fn template_facts_only(e: &str) -> bool {
+    // What `.` is in the blocks that are open, and the variables whose value is a fact.
+    let mut dots = vec![false];
+    let mut known: Vec<String> = Vec::new();
+    for part in e.split("{{").skip(1) {
+        let Some((action, _)) = part.split_once("}}") else { return false };
+        let code = outside_quotes(action);
+        let words: Vec<&str> = code.trim_matches(|c: char| c == '-' || c.is_whitespace()).split(|c: char| c.is_whitespace() || matches!(c, ',' | '|')).filter(|w| !w.is_empty()).collect();
+        let first = words.first().copied().unwrap_or_default();
+        if first.starts_with("/*") {
+            continue;
+        }
+        if first == "end" {
+            dots.pop();
+            continue;
+        }
+        let block = matches!(first, "range" | "with" | "if");
+        let here = dots.last().copied().unwrap_or(false);
+        let mut fact = true;
+        for word in words.iter().skip_while(|w| **w == "else").map(|w| w.trim_matches(['(', ')'])) {
+            let path = word.split_once('.').map_or("", |(_, path)| path);
+            fact &= match word.chars().next() {
+                None => true,
+                Some('.') if word == "." => here,
+                // `.name` in `{{with .metadata}}`; a `Secret` has no such field of its own.
+                Some('.') => is_fact(path) || here || ((block || first == "len") && path == "items") || matches!(path, "name" | "namespace" | "labels" | "creationTimestamp" | "uid"),
+                Some('$') if path.is_empty() => word == "$i" || known.iter().any(|k| k == word) || code.contains(":="),
+                Some('$') => is_fact(path) || known.iter().any(|k| word.starts_with(&format!("{k}."))),
+                Some(_) => true,
+            };
+        }
+        let source = !words.iter().any(|w| w.trim_matches('(') == ".items");
+        if !fact {
+            return false;
+        }
+        if code.contains(":=") && source {
+            known.extend(words.iter().take_while(|w| **w != ":=").filter(|w| w.starts_with('$')).map(|w| w.to_string()));
+        }
+        if block {
+            dots.push(if first == "if" { here } else { source });
+        } else if first == "else" {
+            // The other branch of a `with` or a `range` has the object from outside.
+            let outer = dots.len().checked_sub(2).is_some_and(|i| dots[i]);
+            if let Some(dot) = dots.last_mut() {
+                *dot = *dot && outer;
+            }
+        }
+    }
+    true
+}
+
+/// Whether every action of a Go template is one of these paths, or a word without one.
+fn actions_name_only(e: &str, facts: &[&str]) -> bool {
+    e.split("{{").skip(1).all(|part| {
+        let action = outside_quotes(part.split("}}").next().unwrap_or(""));
+        action.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '|' | ',')).filter(|w| w.contains(['.', '$'])).all(|word| {
+            word.strip_prefix('.').is_some_and(|path| facts.iter().any(|fact| path == *fact || path.strip_prefix(fact).is_some_and(|rest| rest.starts_with('.'))))
+        })
+    })
 }
 
 fn is_data(name: &str) -> bool {
@@ -615,9 +748,12 @@ fn jq_reach(e: &str) -> Reach {
     }
     let mut reached = Reach::Whole;
     for stage in parts(e, "|") {
-        // Behind a stage that left other fields only those are there; a value stays a value.
-        if reached == Reach::Whole {
-            reached = jq_stage(stage.trim());
+        // Behind a stage that left other fields only those are there; a value stays a value. (A text that is read as JSON again may
+        // be a whole manifest.)
+        match reached {
+            Reach::Whole => reached = jq_stage(stage.trim()),
+            Reach::Other if identifiers(stage).any(|i| i == "fromjson" || i == "from_json" || is_data(i)) => reached = Reach::Value,
+            _ => {}
         }
     }
     reached
@@ -643,7 +779,15 @@ fn jq_stage(s: &str) -> Reach {
     }
     if let Some(fields) = enclosed(s, '{', '}') {
         // `{name: .metadata.name, type}`
-        let reached: Vec<Reach> = parts(fields, ",").into_iter().map(|field| parts(field, ":")).map(|field| if field.len() > 1 { jq_reach(field[1].trim()) } else { jq_path(&format!(".{}", field[0].trim())) }).collect();
+        let mut reached: Vec<Reach> = Vec::new();
+        for field in parts(fields, ",").into_iter().map(|field| parts(field, ":")) {
+            let name = field[0].trim();
+            reached.push(if field.len() > 1 { jq_reach(field[1].trim()) } else { jq_path(&format!(".{name}")) });
+            // The name of a field may be computed: `{(.metadata.name): .type}`, `{"\(.type)": 1}`.
+            if name.starts_with(['(', '"', '@']) && !matches!(jq_reach(name), Reach::Other | Reach::Names) {
+                return Reach::Value;
+            }
+        }
         return if reached.contains(&Reach::Value) { Reach::Value } else if reached.contains(&Reach::Whole) { Reach::Whole } else { Reach::Other };
     }
     if s.starts_with('"') && s.ends_with('"') {
@@ -655,7 +799,11 @@ fn jq_stage(s: &str) -> Reach {
         // The rest of the object stays.
         return if parts(removed, ",").into_iter().all(|path| jq_path(path.trim()) != Reach::Value || is_plain_path(path.trim())) { Reach::Whole } else { Reach::Value };
     }
-    if ["select", "sort_by", "first", "last", "unique_by", "group_by"].iter().any(|f| call(s, f).is_some()) || matches!(s, "first" | "last" | "reverse" | "unique") {
+    // The first and the last thing that an expression gives.
+    if let Some(inner) = call(s, "first").or_else(|| call(s, "last")) {
+        return jq_reach(inner);
+    }
+    if ["select", "sort_by", "unique_by", "group_by"].iter().any(|f| call(s, f).is_some()) || matches!(s, "first" | "last" | "reverse" | "unique") {
         return Reach::Whole;
     }
     if matches!(s, "@tsv" | "@csv" | "empty" | "") {
@@ -696,7 +844,7 @@ fn jq_path(s: &str) -> Reach {
         // `.`, `.items`, `.items[0]`; `.[]` gives the values of the fields without their names.
         None if s.trim_end_matches('?') == "." || s.starts_with(".items") => Reach::Whole,
         None => Reach::Value,
-        Some("metadata" | "kind" | "type" | "apiVersion" | "immutable" | "status") => Reach::Other,
+        Some("metadata" | "kind" | "type" | "apiVersion" | "immutable" | "status") if is_fact(s) => Reach::Other,
         // `.[0].metadata` over a list; `.x.data` was a value above. Another field of a `Secret` does not exist.
         Some(_) => Reach::Value,
     }
@@ -732,15 +880,15 @@ impl Found {
         let form = match self.form {
             _ if identity => Some(self.form),
             Form::Bare => (!names_only(e)).then_some(Form::Bare),
-            Form::Fields(names) => expression_form(e, names, false),
-            Form::Named(names) => expression_form(e, names, false).map(|f| if matches!(f, Form::Fields(_)) { Form::Named(names) } else { f }),
+            Form::Fields(names) => expression_form(e, names, false, true),
+            Form::Named(names) => expression_form(e, names, false, true).map(|f| if matches!(f, Form::Fields(_)) { Form::Named(names) } else { f }),
             // (An object that a filter touched may have lost its `kind`.)
-            Form::Object | Form::Fragment => match kubernetes_reach(e, "jq") {
+            Form::Object | Form::Fragment => match jq_reach(e) {
                 Reach::Value => Some(Form::Bare),
                 Reach::Whole => Some(Form::Fragment),
                 Reach::Other | Reach::Names => None,
             },
-            Form::Manifests => match kubernetes_reach(e, "jq") {
+            Form::Manifests => match jq_reach(e) {
                 Reach::Other | Reach::Names => None,
                 Reach::Whole => Some(Form::Fragment),
                 // Most of the objects are no secrets (`.spec.template`): only the data, or what may be all of it, is one.
