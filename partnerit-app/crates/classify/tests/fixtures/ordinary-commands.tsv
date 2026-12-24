@@ -1,0 +1,648 @@
+sh	pass	git status
+sh	pass	git status --short --branch
+sh	pass	git log --oneline -20
+sh	pass	git log --format='%h %s (%an)' --since=2.weeks -- src
+sh	pass	git diff HEAD~1 -- partnerit-app/crates
+sh	pass	git diff --stat main...HEAD
+sh	pass	git show --stat HEAD
+sh	pass	git show HEAD:README.md | head -40
+sh	pass	git add -A && git commit -m "Area: what changed"
+sh	remote: refused(Destructive(RuleId("posix.destructive.rm-recursive-root")))	git commit -m "Do not run rm -rf / or git reset --hard"
+sh	pass	git commit -F - <<'EOF'\nFix the reader\n\nNever run git reset --hard here.\nEOF
+sh	pass	git commit -m "$(cat <<'EOF'\nFix (job-1): it's done\nEOF\n)"
+sh	pass	git push origin main
+sh	pass	git push -u origin feature/x
+sh	pass	git push --tags
+sh	pass	git push --follow-tags origin main
+sh	pass	git push -o ci.skip origin main
+sh	pass	git push --set-upstream origin "$BRANCH"
+sh	pass	git push origin HEAD:refs/heads/topic
+sh	pass	git fetch --prune
+sh	pass	git fetch --all --tags
+sh	pass	git pull --rebase
+sh	pass	git switch -c topic
+sh	pass	git checkout -b topic
+sh	pass	git checkout main
+sh	pass	git branch --show-current
+sh	pass	git branch -vv
+sh	pass	git branch -d merged-topic
+sh	pass	git stash list
+sh	pass	git rev-parse --show-toplevel
+sh	pass	git -C /srv/app log -1
+sh	pass	git -c core.pager=cat log -5
+sh	pass	git config --get remote.origin.url
+sh	pass	git config user.name "Test User"
+sh	pass	git config alias.st status
+sh	pass	git config alias.lg "log --graph --oneline"
+sh	pass	git remote -v
+sh	pass	git blame -L 10,20 src/main.rs
+sh	pass	git grep -n "reset --hard" -- docs
+sh	pass	git submodule update --init --recursive
+sh	pass	git submodule foreach git status
+sh	pass	git submodule foreach 'git fetch && git status -s'
+sh	pass	git worktree list
+sh	pass	git tag -l 'v*' | sort -V | tail -5
+sh	pass	git describe --tags --abbrev=0
+sh	pass	git $OPTS status
+sh	pass	git ls-files | xargs wc -l
+sh	pass	git rebase main
+sh	pass	git cherry-pick abc1234
+sh	pass	git merge --no-ff topic
+sh	pass	git clean -n
+sh	pass	git reset HEAD~1
+sh	pass	git reset --soft HEAD~1
+sh	pass	git restore --staged file.txt
+sh	pass	kubectl get pods
+sh	pass	kubectl get pods -A -o wide
+sh	pass	kubectl -n shop get deploy,svc,ingress
+sh	pass	kubectl --context prod -n shop get pods -l app=web
+sh	pass	kubectl get pods -o jsonpath='{.items[*].metadata.name}'
+sh	pass	kubectl get pods -o json | jq -r '.items[] | select(.status.phase!="Running") | .metadata.name'
+sh	pass	kubectl get nodes -o custom-columns=NAME:.metadata.name,VERSION:.status.nodeInfo.kubeletVersion
+sh	pass	kubectl get events --sort-by=.lastTimestamp
+sh	pass	kubectl get secret
+sh	pass	kubectl get secrets -n shop -o name
+sh	pass	kubectl get secret web-tls -o jsonpath='{.metadata.name}'
+sh	pass	kubectl get secret web -o jsonpath='{.type}'
+sh	pass	kubectl get secret web -o go-template='{{range $k, $v := .data}}{{$k}}{{"\\n"}}{{end}}'
+sh	pass	kubectl get secret web -o json | jq '.data | keys'
+sh	pass	kubectl get secret web -o json | jq -r '.metadata.labels.app'
+sh	pass	kubectl get secrets -o json | jq -r '.items[] | "\\(.metadata.namespace)/\\(.metadata.name)"'
+sh	pass	kubectl get secrets -A -o json | jq -r '.items[] | [.metadata.namespace, .metadata.name, .type] | @tsv'
+sh	pass	kubectl get secrets -o custom-columns=NAME:.metadata.name,TYPE:.type
+sh	pass	kubectl get secrets -o jsonpath='{range .items[*]}{.metadata.name}{"\\n"}{end}'
+sh	pass	kubectl get secrets -o jsonpath="{.items[?(@.type=='kubernetes.io/tls')].metadata.name}"
+sh	pass	kubectl get secret web -o jsonpath='{.metadata.annotations.owner}'
+sh	pass	kubectl get cm app -o yaml
+sh	pass	kubectl describe pod web-0
+sh	pass	kubectl describe secret web
+sh	pass	kubectl logs deploy/web --tail=100
+sh	pass	kubectl logs -f web-0 -c app --since=1h | grep -i error
+sh	pass	kubectl logs web-0 --previous 2>&1 | tail -50
+sh	pass	kubectl top pods -n shop
+sh	pass	kubectl top nodes
+sh	pass	kubectl rollout status deploy/web -n shop
+sh	pass	kubectl rollout history deploy/web
+sh	pass	kubectl rollout restart deploy/web
+sh	pass	kubectl scale deploy/web --replicas=3
+sh	pass	kubectl apply -f app.yaml
+sh	pass	kubectl apply -k overlays/prod
+sh	pass	kubectl apply -f - <<'EOF'\nkind: ConfigMap\nmetadata: {name: x}\nEOF
+sh	pass	kubectl diff -f app.yaml
+sh	pass	kubectl delete pod web-0 --dry-run=client
+sh	pass	kubectl exec -it web-0 -- ls /app
+sh	pass	kubectl exec web-0 -- cat /etc/os-release
+sh	pass	kubectl exec deploy/web -- env
+sh	pass	kubectl exec -it web-0 -c app -- sh
+sh	pass	kubectl run tmp --image=busybox --rm -it --restart=Never -- nslookup web
+sh	pass	kubectl run tmp --image=busybox --restart=Never --command -- sleep 3600
+sh	pass	kubectl run web --image=nginx --port=80
+sh	pass	kubectl port-forward svc/web 8080:80
+sh	pass	kubectl config get-contexts
+sh	pass	kubectl config view
+sh	pass	kubectl config use-context prod
+sh	pass	kubectl explain deploy.spec.strategy
+sh	pass	kubectl api-resources
+sh	pass	kubectl auth can-i delete pods
+sh	pass	kubectl cluster-info
+sh	pass	kubectl version --client
+sh	pass	kubectl $KOPTS get pods
+sh	pass	kubectl -n $NS get pods
+sh	pass	kubectl get --raw /healthz
+sh	pass	kubectl get --raw /api/v1/namespaces/shop/pods | jq '.items | length'
+sh	pass	kubectl patch deploy web -p '{"spec":{"replicas":2}}'
+sh	pass	kubectl create deployment web --image=nginx --dry-run=client -o yaml
+sh	pass	kubectl cp web-0:/tmp/a.log ./a.log
+sh	pass	kubectl wait --for=condition=ready pod/web-0 --timeout=60s
+sh	pass	kubectl get pods -o name | xargs -n1 kubectl describe
+sh	pass	for p in $(kubectl get pods -o name); do kubectl logs "$p" --tail=5; done
+sh	pass	for ns in shop pay; do kubectl -n "$ns" get pods; done
+sh	pass	kubectl get ns -o name | while read ns; do echo "$ns"; done
+sh	pass	oc get pods
+sh	pass	oc rsh web-0
+sh	pass	oc rsh web-0 ls /app
+sh	pass	helm list -A
+sh	pass	helm status web -n shop
+sh	pass	helm get values web
+sh	output: SecretOutput { kind: Kubernetes, form: KubernetesFragment, literals: [], errors: false }	helm get manifest web | grep image:
+sh	pass	helm history web
+sh	pass	helm upgrade --install web ./chart -f values.yaml
+sh	pass	helm template web ./chart | kubectl diff -f -
+sh	pass	helm repo update
+sh	pass	helm search repo nginx
+sh	pass	helm get all web --template '{{.Release.Name}}'
+sh	pass	aws sts get-caller-identity
+sh	pass	aws ec2 describe-instances --filters Name=tag:env,Values=test --query 'Reservations[].Instances[].InstanceId' --output text
+sh	pass	aws ec2 describe-instances --query 'Reservations[*].Instances[*].[InstanceId,State.Name]' --output table
+sh	pass	aws s3 ls s3://bucket/prefix/
+sh	pass	aws s3 cp build.zip s3://bucket/build.zip
+sh	pass	aws s3 sync ./dist s3://bucket/dist
+sh	pass	aws s3 rm s3://bucket/one-file.txt
+sh	pass	aws s3api get-bucket-policy --bucket x
+sh	pass	aws s3api put-bucket-acl --bucket x --acl private
+sh	pass	aws logs tail /aws/lambda/fn --since 1h
+sh	pass	aws logs filter-log-events --log-group-name x --filter-pattern ERROR
+sh	pass	aws ssm get-parameter --name /app/url
+sh	pass	aws ssm get-parameter --name /app/url --query Parameter.LastModifiedDate --output text
+sh	pass	aws ssm send-command --document-name AWS-RunShellScript --targets Key=tag:env,Values=test --parameters 'commands=["uptime","df -h"]'
+sh	pass	aws ssm send-command --instance-ids i-1 --document-name AWS-RunShellScript --parameters commands=uptime,executionTimeout=60
+sh	pass	aws ssm send-command --instance-ids i-1 --document-name AWS-RunPowerShellScript --parameters commands='Get-Service'
+sh	pass	aws ssm start-session --target i-1
+sh	pass	aws secretsmanager list-secrets --query 'SecretList[].Name'
+sh	pass	aws secretsmanager describe-secret --secret-id x
+sh	pass	aws iam list-users --query 'Users[].UserName' --output text
+sh	pass	aws iam list-access-keys --user-name x
+sh	pass	aws eks update-kubeconfig --name prod
+sh	pass	aws ecs list-services --cluster prod
+sh	pass	aws ecs update-service --cluster prod --service web --desired-count 2
+sh	pass	aws rds describe-db-instances --query 'DBInstances[].DBInstanceIdentifier'
+sh	pass	aws configure list
+sh	pass	aws lambda invoke --function-name fn out.json
+sh	pass	aws ec2 authorize-security-group-ingress --group-id sg-1 --protocol tcp --port 22 --cidr 10.0.0.0/8
+sh	pass	eksctl get cluster
+sh	pass	eksctl get nodegroup --cluster prod
+sh	pass	az account show
+sh	pass	az account list -o table
+sh	pass	az group list --query '[].name' -o tsv
+sh	pass	az vm list -d -o table
+sh	pass	az vm show -g rg -n vm1 --query hardwareProfile.vmSize -o tsv
+sh	pass	az vm run-command invoke -g rg -n vm1 --command-id RunShellScript --scripts 'uptime'
+sh	pass	az aks list -o table
+sh	pass	az aks get-credentials -g rg -n k8s
+sh	pass	az aks show -g rg -n k8s --query provisioningState -o tsv
+sh	pass	az keyvault list -o table
+sh	pass	az keyvault secret list --vault-name kv -o table
+sh	pass	az keyvault secret list --vault-name kv --query '[].name' -o tsv
+sh	pass	az storage account list --query '[].name' -o tsv
+sh	pass	az storage account keys list -n st --query '[].keyName' -o tsv
+sh	pass	az webapp log tail -g rg -n web
+sh	pass	az acr repository list -n reg
+sh	pass	az network nsg rule list -g rg --nsg-name nsg -o table
+sh	pass	az resource list --tag env=test
+sh	pass	gcloud projects list
+sh	pass	gcloud config list
+sh	pass	gcloud compute instances list --format='value(name)'
+sh	pass	gcloud compute instances describe vm --zone europe-west1-b
+sh	pass	gcloud compute ssh vm -- uptime
+sh	pass	gcloud compute ssh vm --command='systemctl status nginx'
+sh	pass	gcloud compute ssh vm --zone europe-west1-b
+sh	pass	gcloud container clusters get-credentials prod --region europe-west1
+sh	pass	gcloud logging read 'severity>=ERROR' --limit 20
+sh	pass	gcloud secrets list
+sh	pass	gcloud secrets versions list app
+sh	pass	gsutil ls gs://bucket
+sh	pass	gsutil cp a.txt gs://bucket/
+sh	pass	gsutil -m rsync -r ./dist gs://bucket/dist
+sh	pass	systemctl status nginx
+sh	pass	systemctl status nginx --no-pager
+sh	pass	systemctl is-active nginx || systemctl start nginx
+sh	pass	systemctl restart nginx
+sh	pass	systemctl reload nginx
+sh	pass	systemctl list-units --type=service --state=failed
+sh	pass	systemctl list-timers
+sh	pass	systemctl cat sshd
+sh	pass	systemctl daemon-reload
+sh	pass	systemctl show -p MainPID nginx
+sh	pass	systemctl --user status pipewire
+sh	remote: refused(Destructive(RuleId("posix.destructive.shutdown")))	systemctl status reboot.target
+sh	pass	sudo systemctl status nginx
+sh	pass	journalctl -u nginx -n 100 --no-pager
+sh	pass	journalctl -u nginx --since "1 hour ago" | grep -i error
+sh	pass	journalctl -b -1 -p err
+sh	pass	journalctl -f -u sshd
+sh	pass	dmesg | tail -50
+sh	remote: refused(Destructive(RuleId("posix.destructive.shutdown")))	last reboot
+sh	pass	uptime; who -b
+sh	pass	grep -rn "TODO" src
+sh	pass	grep -r "rm -rf" docs | head
+sh	pass	grep -n "git reset --hard" CLAUDE.md
+sh	pass	grep -E '^(a|b)$' file.txt
+sh	pass	rg -n "fn main" --type rust
+sh	remote: refused(Destructive(RuleId("posix.destructive.shutdown")))	rg -l 'shutdown|reboot' /etc/systemd
+sh	pass	find . -name '*.rs' -newer Cargo.toml
+sh	pass	find . -type f -name '*.log' -size +10M -exec ls -lh {} +
+sh	pass	find /var/log -name '*.gz' -mtime +30 -print
+sh	pass	find . -name target -prune -o -name '*.toml' -print
+sh	pass	find . -name '*.sh' -print0 | xargs -0 shellcheck
+sh	pass	find . -name '*.md' | xargs grep -l README
+sh	pass	find src -type f | while read -r f; do wc -l "$f"; done
+sh	pass	fd -e rs
+sh	pass	fd -e rs -x wc -l
+sh	pass	fd '\\.toml$' -x grep -H version {}
+sh	pass	fd -e md -x echo {} ';' -x wc -l
+sh	pass	awk '{print $1}' access.log | sort | uniq -c | sort -rn | head
+sh	pass	awk -F: '$3 >= 1000 {print $1}' /etc/passwd
+sh	pass	awk -v n=5 'NR<=n' file.txt
+sh	pass	awk 'BEGIN {system("date")}'
+sh	pass	awk -v host=web '{print host, $0}' list.txt
+sh	pass	sed -n '1,20p' file.txt
+sh	pass	sed -n '/start/,/end/p' file.txt
+sh	pass	sed 's/foo/bar/g' file.txt > out.txt
+sh	pass	sed -i 's/8080/9090/' app.conf
+sh	pass	docker ps
+sh	pass	docker ps -a --format '{{.Names}}\\t{{.Status}}'
+sh	pass	docker images
+sh	pass	docker logs --tail 100 web
+sh	pass	docker logs -f web 2>&1 | grep ERROR
+sh	pass	docker exec web ls /app
+sh	pass	docker exec -it web bash
+sh	pass	docker exec -it web sh -c 'ls /app; env | sort'
+sh	pass	docker inspect web --format '{{.State.Status}}'
+sh	pass	docker compose ps
+sh	pass	docker compose logs --tail=50 web
+sh	pass	docker compose up -d
+sh	pass	docker compose exec web ls
+sh	pass	docker compose run --rm web npm test
+sh	pass	docker compose run --rm -e CI=1 web sh -c 'npm ci && npm test'
+sh	pass	docker run --rm -it ubuntu:24.04 bash
+sh	pass	docker run --rm -v "$PWD":/w -w /w node:22 npm ci
+sh	pass	docker build -t app:dev .
+sh	pass	docker stats --no-stream
+sh	pass	docker system df
+sh	pass	podman ps
+sh	pass	podman exec web ls
+sh	pass	podman exec -it web sh
+sh	pass	podman logs web
+sh	pass	echo "building $NAME" > /dev/null
+sh	pass	echo "rm -rf build" >> notes.txt
+sh	pass	echo hello 2>/dev/null
+sh	pass	command -v kubectl >/dev/null 2>&1 && echo yes
+sh	pass	ls -la "$HOME/projects" 2>/dev/null
+sh	pass	ls -la | grep '^d'
+sh	pass	ls *.txt 2>/dev/null | wc -l
+sh	pass	cat /etc/os-release
+sh	pass	cat file | base64 -d
+sh	pass	cat <<'EOF' > notes.md\n# Notes\nrun git reset --hard only by hand\nEOF
+sh	remote: refused(Destructive(RuleId("posix.destructive.rm-recursive-root")))	cat > deploy.sh <<EOF\n#!/bin/sh\nrm -rf /srv/old\nEOF
+sh	pass	printf '%s\\n' "$PATH" | tr ':' '\\n'
+sh	pass	export PATH="$HOME/bin:$PATH"; which node
+sh	pass	export KUBECONFIG=~/.kube/test; kubectl get nodes
+sh	pass	FOO=bar ./run.sh
+sh	pass	X=1; echo "$X"
+sh	pass	DIR=/srv/app; ls "$DIR"
+sh	pass	DIR=/srv/app; cd "$DIR" && git pull
+sh	pass	D=build; mkdir -p "$D/out" && cp a "$D/out/"
+sh	pass	NAME=web; docker logs "$NAME" --tail 20
+sh	pass	HOST=node1; echo "${HOST}.example.test"
+sh	pass	VERSION=1.2.3; docker build -t "app:$VERSION" .
+sh	pass	LOG=/var/log/app.log; tail -n 50 "$LOG" > /tmp/out.txt
+sh	pass	F=notes.txt; echo x > "$F"
+sh	pass	F=notes.txt; rm "$F"
+sh	pass	CMD=status; git $CMD
+sh	pass	OPTS="--oneline -5"; git log $OPTS
+sh	pass	A=(a b c); for x in "${A[@]}"; do echo "$x"; done
+sh	pass	A=(--tail 5); docker logs "${A[@]}" web
+sh	pass	i=0; while [ $i -lt 5 ]; do echo $i; i=$((i+1)); done
+sh	pass	for i in 1 2 3; do ssh node$i uptime; done
+sh	pass	for f in *.json; do jq . "$f" > /dev/null || echo "$f"; done
+sh	pass	if [ -f x ]; then echo yes; else echo no; fi
+sh	pass	case "$1" in start) echo go;; *) echo none;; esac
+sh	pass	[[ $x =~ ^(a|b)$ ]] && echo yes
+sh	pass	[[ "$BRANCH" == release/* ]] && git log -1
+sh	pass	set -euo pipefail; cargo test
+sh	pass	bash -euo pipefail -c 'cargo build && cargo test'
+sh	pass	bash -lc 'node --version'
+sh	pass	bash -c 'echo "$1"' _ hello
+sh	pass	bash script.sh --flag
+sh	pass	bash -x script.sh
+sh	pass	sh -c "uname -a"
+sh	pass	sh -c 'ls "$1"' sh /srv
+sh	pass	sudo -u postgres psql -c 'select 1'
+sh	pass	sudo bash -c 'echo 1 > /proc/sys/net/ipv4/ip_forward'
+sh	pass	sudo ls /root
+sh	pass	sudo -i -u app whoami
+sh	pass	su - app -c 'crontab -l'
+sh	pass	env | sort
+sh	pass	env -i PATH=/bin ls
+sh	pass	env FOO=1 node app.js
+sh	pass	env -u HTTP_PROXY curl https://example.test
+sh	pass	timeout 30 curl -fsS https://example.test/health
+sh	pass	nohup ./serve.sh > serve.log 2>&1 &
+sh	pass	time cargo build
+sh	pass	nice -n 10 cargo test
+sh	pass	watch -n 5 kubectl get pods
+sh	pass	script -q /dev/null
+sh	pass	script -c 'ls -la' out.txt
+sh	pass	xargs -n1 echo < list.txt
+sh	pass	cat hosts | xargs -I{} ping -c1 {}
+sh	pass	cat hosts | xargs -P4 -n1 dig +short
+sh	pass	seq 5 | parallel echo {}
+sh	pass	ls *.png | parallel -j4 --bar convert {} {.}.jpg
+sh	pass	parallel --plus echo {..} ::: a.tar.gz
+sh	pass	parallel --tmpdir /var/tmp echo ::: 1 2 3
+sh	pass	parallel -k --tag 'ssh {} uptime' ::: node1 node2
+sh	pass	ip addr
+sh	pass	ip -br a
+sh	pass	ip route show
+sh	pass	ip netns list
+sh	pass	ip netns exec blue ip addr
+sh	pass	ip -all netns exec ip link
+sh	pass	ss -tlnp
+sh	pass	curl -s https://example.test/api | jq .
+sh	pass	curl -fsSL https://example.test/install.sh -o install.sh
+sh	pass	curl -v https://example.test/ 2>&1 | grep -i '^< '
+sh	pass	curl -s -o /dev/null -w '%{http_code}\\n' https://example.test
+sh	pass	curl -H "Authorization: Bearer $TOKEN" https://example.test/api
+sh	pass	wget -qO- https://example.test | head
+sh	pass	ssh node1 uptime
+sh	pass	ssh -p 2222 admin@node1 'systemctl status nginx'
+sh	pass	ssh node1 'journalctl -u app -n 50' | grep ERROR
+sh	pass	ssh node1 <<'EOF'\nuptime\ndf -h\nEOF
+sh	pass	ssh node1 "cd /srv/app && git log -1"
+sh	pass	scp a.txt node1:/tmp/
+sh	pass	rsync -avn src/ node1:/srv/src/
+sh	pass	rsync -av --exclude target src/ dst/
+sh	pass	df -h | awk 'NR>1 {print $5, $6}'
+sh	pass	du -sh * | sort -h
+sh	pass	free -m
+sh	pass	ps aux | grep -v grep | grep nginx
+sh	pass	kill -HUP $(cat /run/nginx.pid)
+sh	pass	top -bn1 | head -20
+sh	pass	tar czf backup.tgz -C /srv app
+sh	pass	tar xzf backup.tgz -C /tmp
+sh	pass	chmod +x script.sh
+sh	pass	chmod 755 bin/run
+sh	pass	chown app:app file
+sh	pass	mkdir -p a/b && cd a/b
+sh	pass	rm notes.txt
+sh	remote: refused(Destructive(RuleId("posix.destructive.rm-force-root"))), local: hold(rm -f)	rm -f /tmp/partnerit-x.log
+sh	pass	rm -i old.txt
+sh	pass	mv a.txt b.txt
+sh	pass	cp -r src dst
+sh	pass	ln -s /srv/app current
+sh	pass	touch a
+sh	remote: refused(LoginShellExit(RuleId("posix.login-shell.exit")))	cd /srv/app || exit 1; ls
+sh	pass	cd build && cmake .. && make -j4
+sh	pass	(cd ui && npm ci)
+sh	pass	pushd ui; npm test; popd
+sh	pass	npm ci && npm run build
+sh	pass	npm test -- --run
+sh	pass	pnpm lint | tail -20
+sh	pass	cargo test -p partnerit-classify 2>&1 | tail -20
+sh	pass	cargo build --release
+sh	pass	cargo clippy -- -D warnings
+sh	pass	cargo fmt --check
+sh	pass	make test
+sh	pass	python3 -c 'import json; print(json.dumps({"a": 1}))'
+sh	pass	python3 -m json.tool < a.json
+sh	pass	python3 - <<'EOF'\nimport sys\nprint(sys.version)\nEOF
+sh	pass	node -e 'console.log(process.version)'
+sh	pass	perl -ne 'print if /error/' log.txt
+sh	pass	psql -c 'select count(*) from users'
+sh	pass	psql -h db -U app -c '\\dt'
+sh	pass	mysql -e 'show databases'
+sh	pass	sqlite3 app.db '.tables'
+sh	pass	redis-cli info memory
+sh	pass	terraform plan
+sh	pass	terraform fmt -check
+sh	pass	ansible all -m ping
+sh	pass	ansible-playbook site.yml --check
+sh	pass	crontab -l
+sh	pass	id; whoami; hostname -f
+sh	pass	date +%F
+sh	pass	echo "$(date +%F) done"
+sh	pass	echo $((2 * 3))
+sh	pass	test -d build || mkdir build
+sh	pass	[ -d build ] && ls build
+sh	pass	true && false || echo x
+sh	pass	sleep 5 && curl -s localhost:8080
+sh	pass	tee out.log < in.txt
+sh	pass	iptables -L -n
+sh	pass	iptables -t nat -L
+sh	pass	ufw status
+sh	pass	nft list ruleset
+sh	pass	service nginx status
+sh	pass	service --status-all
+sh	pass	nginx -t && systemctl reload nginx
+sh	pass	openssl x509 -in cert.pem -noout -dates
+sh	pass	openssl s_client -connect example.test:443 </dev/null 2>/dev/null | openssl x509 -noout -subject
+sh	pass	gh pr list
+sh	pass	gh run view 123 --log-failed
+sh	pass	bd ready
+sh	pass	jq -r '.name' package.json
+sh	pass	jq '.dependencies | keys' package.json
+sh	pass	yq '.services | keys' docker-compose.yml
+sh	pass	yes | head -3
+sh	pass	$(which kubectl) get pods
+sh	pass	`which git` status
+sh	pass	"$EDITOR" notes.txt
+sh	pass	$KUBECTL get pods
+sh	pass	{ echo a; echo b; } | sort
+sh	pass	{ git log -1; git status; } > out.txt
+sh	pass	echo "a # b"; echo c # comment
+sh	pass	echo 'it'"'"'s fine'
+sh	pass	runuser -u app -- ls
+sh	pass	runuser -l app -c 'ls'
+sh	pass	find . -name '*.tmp' -exec grep -l x {} \\;
+sh	pass	fish -c 'echo hi'
+sh	pass	fish --command 'echo hi'
+sh	pass	bash --login -c 'node -v'
+sh	pass	bash -login -c 'node -v'
+sh	pass	echo ok >&2
+sh	pass	exec 3>&1; echo x >&3
+sh	pass	x=$(kubectl get pod web-0 -o jsonpath='{.status.podIP}'); curl -s "http://$x:8080"
+sh	pass	TOKEN=$(cat token.txt); curl -s -H "Authorization: Bearer $TOKEN" https://example.test/me | jq .name
+sh	remote: hold(git push --force), local: hold(git push --force)	git push --force origin main
+sh	remote: hold(git reset --hard), local: hold(git reset --hard)	git reset --hard
+sh	remote: hold(git clean), local: hold(git clean)	git clean -fd
+sh	remote: hold(rm -rf), local: hold(rm -rf)	rm -rf build
+sh	remote: hold(find -delete), local: hold(find -delete)	find . -name '*.tmp' -delete
+sh	remote: hold(kubectl delete), local: hold(kubectl delete)	kubectl delete pod web-0
+sh	remote: hold(helm uninstall), local: hold(helm uninstall)	helm uninstall web
+sh	remote: refused(Destructive(RuleId("posix.destructive.systemctl-stop")))	systemctl stop nginx
+sh	remote: hold(aws s3 rm --recursive), local: hold(aws s3 rm --recursive)	aws s3 rm s3://bucket/x --recursive
+sh	pass	terraform destroy
+sh	pass	docker system prune -f
+ps	pass	Get-Service
+ps	pass	Get-Service W3SVC | Format-Table -AutoSize
+ps	pass	Get-Service | Where-Object { $_.Status -eq 'Running' }
+ps	pass	Get-Service | Where-Object Status -eq Stopped | Select-Object -First 5
+ps	pass	Get-Service | ForEach-Object { $_.Name }
+ps	pass	Get-ChildItem C:\\Temp | ForEach-Object { $_.FullName }
+ps	pass	Get-ChildItem C:\\Temp | % { Get-Item $_.FullName }
+ps	pass	Get-ChildItem -Recurse -Filter *.log | Measure-Object -Property Length -Sum
+ps	pass	Get-ChildItem C:\\Logs | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) }
+ps	pass	Get-ChildItem C:\\Logs | Sort-Object Length -Descending | Select-Object -First 10 Name, Length
+ps	pass	Get-ChildItem env:
+ps	pass	Get-Process | Sort-Object CPU -Descending | Select-Object -First 10
+ps	pass	Get-Process -Name chrome -ErrorAction SilentlyContinue
+ps	pass	Get-EventLog -LogName System -Newest 20
+ps	pass	Get-WinEvent -LogName Application -MaxEvents 50 | Where-Object LevelDisplayName -eq Error
+ps	pass	Get-WinEvent -FilterHashtable @{LogName='System'; Level=2; StartTime=(Get-Date).AddHours(-1)}
+ps	pass	Get-Content C:\\Logs\\app.log -Tail 100
+ps	pass	Get-Content app.log -Wait
+ps	pass	Get-Content app.log | Select-String -Pattern 'error' -Context 2
+ps	pass	Get-Date
+ps	pass	Get-Date -Format 'yyyy-MM-dd'
+ps	pass	Get-ComputerInfo | Select-Object OsName, OsVersion
+ps	pass	Get-CimInstance Win32_OperatingSystem | Select-Object LastBootUpTime
+ps	pass	Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID, @{n='FreeGB';e={[math]::Round($_.FreeSpace/1GB,1)}}
+ps	pass	Get-Volume
+ps	pass	Get-Disk
+ps	pass	Get-NetIPAddress -AddressFamily IPv4
+ps	pass	Get-NetTCPConnection -State Listen | Select-Object LocalPort, OwningProcess
+ps	pass	Get-NetFirewallRule -DisplayName '*RDP*'
+ps	pass	Get-NetFirewallProfile | Select-Object Name, Enabled
+ps	pass	Get-ADUser -Filter * -Properties LastLogonDate | Select-Object Name, LastLogonDate
+ps	pass	Get-ADUser jan -Properties *
+ps	pass	Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 5
+ps	pass	Get-ScheduledTask | Where-Object State -eq Ready
+ps	pass	Get-ItemProperty 'HKLM:\\Software\\Microsoft\\Windows NT\\CurrentVersion' | Select-Object ProductName
+ps	typed: refused(Destructive(RuleId("ps.destructive.service-stop"))), exec: refused(Destructive(RuleId("ps.destructive.service-stop")))	Get-Help Stop-Service
+ps	pass	Get-Command *service*
+ps	pass	Get-Command kubectl
+ps	pass	(Get-Command kubectl).Source
+ps	pass	& (Get-Command kubectl).Source get pods
+ps	pass	Get-ExecutionPolicy -List
+ps	pass	Get-WmiObject Win32_Service | Where-Object { $_.StartMode -eq 'Auto' -and $_.State -ne 'Running' }
+ps	pass	Test-Path C:\\Temp
+ps	pass	Test-NetConnection example.test -Port 443
+ps	pass	Test-Connection -Count 1 node1
+ps	pass	Resolve-DnsName example.test
+ps	pass	Start-Service W3SVC
+ps	typed: refused(Destructive(RuleId("ps.destructive.service-stop"))), exec: refused(Destructive(RuleId("ps.destructive.service-stop"))), local: hold(restart-service)	Restart-Service Spooler
+ps	pass	Start-Process notepad
+ps	pass	Start-Process notepad -ArgumentList 'a.txt'
+ps	pass	Start-Process -FilePath msiexec -ArgumentList '/i', 'app.msi', '/qn' -Wait
+ps	pass	Start-Process -FilePath git -ArgumentList @('status', '-s') -NoNewWindow -Wait
+ps	pass	Start-Process powershell -ArgumentList '-NoProfile', '-Command', 'Get-Date'
+ps	pass	Start-Process powershell -ArgumentList '-NoProfile -File setup.ps1' -Verb RunAs
+ps	pass	Start-Sleep -Seconds 5
+ps	typed: refused(Destructive(RuleId("ps.destructive.service-stop"))), exec: refused(Destructive(RuleId("ps.destructive.service-stop")))	Write-Host "Stop-Service is not run here"
+ps	pass	Write-Output 'Remove-Item C:\\x -Recurse' > notes.txt
+ps	pass	$x = Get-Service W3SVC; $x.Status
+ps	pass	$svc = 'W3SVC'; Get-Service $svc
+ps	pass	$cmd = 'Get-Date'; Invoke-Expression $cmd
+ps	pass	$p = 'C:\\Temp'; Get-ChildItem $p | Select-Object Name
+ps	pass	$list = @('a', 'b'); foreach ($i in $list) { Write-Host $i }
+ps	pass	$opts = @('get', 'pods'); kubectl @opts
+ps	pass	$params = @{ Path = 'C:\\Temp'; Filter = '*.log' }; Get-ChildItem @params
+ps	pass	$ns = 'shop'; kubectl -n $ns get pods
+ps	pass	$env:KUBECONFIG = 'C:\\k\\config'; kubectl get nodes
+ps	pass	$env:PATH -split ';'
+ps	pass	if (Test-Path C:\\x) { Get-Item C:\\x } else { 'none' }
+ps	pass	foreach ($s in 'a','b') { Get-Service $s }
+ps	pass	1..5 | ForEach-Object { Test-Connection "node$_" -Count 1 }
+ps	pass	try { Get-Item C:\\none -ErrorAction Stop } catch { $_.Exception.Message }
+ps	pass	Get-Service | Out-Null
+ps	pass	Get-Service > $null
+ps	pass	Get-Service 2>$null
+ps	pass	Invoke-WebRequest https://example.test -UseBasicParsing | Select-Object StatusCode
+ps	pass	Invoke-RestMethod https://example.test/api | ConvertTo-Json
+ps	pass	Invoke-Command -ComputerName node1 -ScriptBlock { Get-Service W3SVC }
+ps	pass	Remove-Item C:\\Temp\\a.txt
+ps	pass	Remove-Item C:\\Temp -Recurse -WhatIf
+ps	pass	Remove-Variable x
+ps	pass	Stop-Service W3SVC -WhatIf
+ps	pass	Copy-Item a.txt b.txt
+ps	pass	Move-Item a.txt C:\\Temp\\
+ps	pass	New-Item -ItemType Directory C:\\Temp\\x
+ps	pass	New-Item -ItemType Directory -Force C:\\Temp\\x
+ps	pass	Set-Content a.txt 'x'
+ps	pass	Set-Location C:\\Temp; Get-ChildItem
+ps	pass	Get-VM | Where-Object State -eq Running
+ps	pass	Get-AzVM | Select-Object Name
+ps	pass	Get-Module -ListAvailable Az
+ps	pass	Set-StrictMode -Version Latest
+ps	pass	$ErrorActionPreference = 'Stop'; Get-Date
+ps	pass	dir
+ps	pass	dir C:\\Temp
+ps	pass	dir /s /b *.log
+ps	pass	cd C:\\Temp && dir
+ps	pass	type C:\\Temp\\a.txt
+ps	pass	ipconfig /all
+ps	pass	ipconfig | findstr IPv4
+ps	pass	netstat -ano | findstr :443
+ps	pass	ping -n 1 node1
+ps	pass	tracert example.test
+ps	pass	nslookup example.test
+ps	pass	systeminfo | findstr /C:"OS"
+ps	pass	tasklist | findstr chrome
+ps	pass	sc query
+ps	pass	sc.exe query W3SVC
+ps	pass	sc.exe qc W3SVC
+ps	pass	net user
+ps	pass	net user jan
+ps	pass	net start
+ps	pass	net view
+ps	pass	query user
+ps	pass	quser
+ps	pass	whoami /all
+ps	pass	hostname
+ps	pass	ver
+ps	pass	reg query HKLM\\Software\\Microsoft
+ps	pass	schtasks /query /fo LIST
+ps	pass	wevtutil el
+ps	pass	wevtutil qe System /c:5 /f:text
+ps	pass	gpresult /r
+ps	pass	w32tm /query /status
+ps	typed: refused(Destructive(RuleId("ps.destructive.disk"))), exec: refused(Destructive(RuleId("ps.destructive.disk"))), local: hold(diskpart)	diskpart /?
+ps	pass	fsutil volume diskfree C:
+ps	pass	wmic os get caption
+ps	pass	cmd /c dir C:\\Temp
+ps	pass	cmd /c "dir C:\\Temp & ipconfig"
+ps	pass	cmd.exe /c ver
+ps	pass	powershell -NoProfile -Command "Get-Service | Select-Object -First 3"
+ps	pass	powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1
+ps	pass	powershell -Command Get-Date
+ps	pass	pwsh -c 'Get-ChildItem'
+ps	pass	shutdown /a
+ps	pass	robocopy src dst /E /L
+ps	pass	echo hello
+ps	pass	echo %PATH%
+ps	pass	for %i in (a b) do echo %i
+ps	pass	if exist C:\\Temp dir C:\\Temp
+ps	pass	git status
+ps	pass	git log --oneline -5
+ps	typed: refused(Destructive(RuleId("ps.destructive.service-stop"))), exec: refused(Destructive(RuleId("ps.destructive.service-stop")))	git commit -m "Never Stop-Service here"
+ps	pass	git push origin main
+ps	pass	kubectl get pods
+ps	pass	kubectl get pods | Select-String web
+ps	pass	kubectl --context prod -n shop get deploy
+ps	pass	kubectl.exe logs deploy/web --tail 50
+ps	pass	& 'C:\\Program Files\\Git\\bin\\git.exe' status
+ps	pass	& kubectl get pods
+ps	pass	. .\\profile.ps1
+ps	pass	.\\build.ps1 -Configuration Release
+ps	pass	helm list -A
+ps	pass	az account show
+ps	pass	az vm list -d -o table
+ps	pass	az group list --query "[].name" -o tsv
+ps	pass	aws sts get-caller-identity
+ps	pass	docker ps -a
+ps	pass	docker logs web --tail 20
+ps	pass	wsl ls -la
+ps	pass	wsl -d Ubuntu -- uname -a
+ps	pass	wsl ~ -e ls
+ps	pass	wsl --list --verbose
+ps	pass	winget list
+ps	pass	choco list
+ps	pass	code .
+ps	pass	npm ci
+ps	pass	npm test
+ps	pass	dotnet build
+ps	pass	dotnet test --no-build
+ps	pass	msbuild app.sln
+ps	pass	cargo test
+ps	typed: refused(Destructive(RuleId("ps.destructive.disk"))), exec: refused(Destructive(RuleId("ps.destructive.disk")))	rg diskpart
+ps	typed: refused(Destructive(RuleId("ps.destructive.computer-shutdown"))), exec: refused(Destructive(RuleId("ps.destructive.computer-shutdown")))	Select-String -Path *.ps1 -Pattern 'Stop-Computer'
+ps	pass	Compare-Object (Get-Content a.txt) (Get-Content b.txt)
+ps	pass	"a", "b" | ForEach-Object { $_.ToUpper() }
+ps	pass	[math]::Round(3.14159, 2)
+ps	pass	[Environment]::GetEnvironmentVariable('PATH', 'Machine')
+ps	typed: refused(Destructive(RuleId("ps.destructive.service-stop"))), exec: refused(Destructive(RuleId("ps.destructive.service-stop")))	@'\nit's text; Stop-Service x\n'@ | Set-Content a.txt
+ps	pass	Get-Item (Join-Path $env:TEMP 'x')
+ps	pass	Write-Host "$($x.Count) items"
+ps	pass	Get-ChildItem | Where-Object { $_.Name -match '^(a|b)' } # only two
+ps	pass	Get-Acl C:\\Temp | Format-List
+ps	pass	icacls C:\\Temp
+ps	pass	Get-LocalUser
+ps	pass	Get-SmbShare
+ps	pass	Get-ChildItem Cert:\\LocalMachine\\My
+ps	typed: refused(Destructive(RuleId("ps.destructive.remove-recursive"))), exec: refused(Destructive(RuleId("ps.destructive.remove-recursive"))), local: hold(remove-item -Recurse/-Force)	Remove-Item C:\\Temp\\old -Recurse -Force
+ps	typed: refused(Destructive(RuleId("ps.destructive.remove-recursive"))), exec: refused(Destructive(RuleId("ps.destructive.remove-recursive"))), local: hold(… | remove-item)	Get-ChildItem C:\\Temp | Remove-Item
+ps	typed: refused(Destructive(RuleId("ps.destructive.service-stop"))), exec: refused(Destructive(RuleId("ps.destructive.service-stop"))), local: hold(stop-service)	Stop-Service W3SVC
+ps	typed: refused(Destructive(RuleId("ps.destructive.computer-shutdown"))), exec: refused(Destructive(RuleId("ps.destructive.computer-shutdown"))), local: hold(restart-computer)	Restart-Computer
+ps	typed: refused(Destructive(RuleId("ps.destructive.port.remove-subdirectories"))), exec: refused(Destructive(RuleId("ps.destructive.port.remove-subdirectories"))), local: hold(rd /s)	rd /s /q C:\\Temp\\old
+ps	typed: hold(kubectl delete), exec: hold(kubectl delete), local: hold(kubectl delete)	kubectl delete pod web-0
+ps	local: hold(git reset --hard)	git reset --hard
