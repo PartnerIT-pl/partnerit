@@ -19,6 +19,7 @@
 //! There is no VNC driver in the original; the custody follows the SSH and RDP person sessions.
 
 use super::*;
+use partnerit_desktop_tools::same_host;
 use partnerit_lease::CustodyError;
 use partnerit_tool_common::attempt::Attempt;
 use partnerit_tool_common::person::{HandOverError, HandOverFuture, HandedOver, PersonSession, PersonSessions};
@@ -105,6 +106,14 @@ fn via_host(via: Option<&Via>) -> Option<String> {
     })
 }
 
+/// Whether two routes lead to one desktop: the server and the port are the same, and so is the SSH host, or one of them needs none.
+/// A loopback address is another machine behind every SSH host. Behind two SSH hosts a name can also be two servers
+/// (private addresses repeat), so those count as two.
+fn same_desktop((a, a_via): (&Target, Option<&str>), (b, b_via): (&Target, Option<&str>)) -> bool {
+    let local = |t: &Target| t.is_loopback() || same_host(&t.host, "localhost");
+    a.port == b.port && same_host(&a.host, &b.host) && (a_via == b_via || (!local(a) && (a_via.is_none() || b_via.is_none())))
+}
+
 /// The person stopped the attempt before it connected or while the desktop was being drawn.
 fn cancelled(target: &Target) -> Fail {
     Fail::new(code::BUSY, "cancelled", format!("The connection to {} was cancelled.", target.label()))
@@ -143,9 +152,9 @@ impl VncManager {
         let c = self.client_connect(&ctx, &target, o.via.as_ref(), o.account.as_deref(), None, &o.attempt, extra.clone()).await?;
         let person = PersonState { by: o.by.clone(), host_id: o.host_id.clone(), via_host: via_host(o.via.as_ref()), input: tokio::sync::Mutex::new(()), handing_over: AtomicBool::new(false) };
         let session = c.session.clone();
+        // Before the session is in the list, where an agent could take its lease first. A new key: the hold cannot be refused.
+        let _ = self.book.leases().hold_for_person(&ctx.id, &o.by);
         let s = self.add_session(ctx, &target, c.session, c.tunnel.clone(), Some(person), Passage::of_person());
-        // A new key: no lease exists for it, so the hold cannot be refused.
-        let _ = self.book.leases().hold_for_person(&s.id(), &o.by);
         drop(_one);
         self.record_connected(&s, &c.connect_to, extra);
         let mut notes = Vec::new();
@@ -202,8 +211,7 @@ impl VncManager {
         s.person.is_none() || self.book.leases().describe(&s.id(), who).is_this_conversation()
     }
 
-    /// A person session to the same desktop that is not handed to `who`: the same server and port reached the same
-    /// way (directly, or through the same SSH host), or named the same way (the SSH host, or the direct host, and the
+    /// A person session to the same desktop that is not handed to `who` ([`same_desktop`]), or one named the same way (the SSH host, or the direct host, and the
     /// port: what the sessions' names are made of).
     pub(crate) fn person_session_to(&self, target: &Target, via: Option<&Via>, who: &ConversationId) -> Option<Arc<VncSession>> {
         let (vh, base) = (via_host(via), Self::base_host(target, via).to_ascii_lowercase());
@@ -212,9 +220,7 @@ impl VncManager {
             if self.visible_to(s, who) || s.target.port != target.port {
                 return false;
             }
-            let same_route = s.target.host.eq_ignore_ascii_case(&target.host) && p.via_host == vh;
-            let same_base = s.ctx.host().eq_ignore_ascii_case(&base);
-            same_route || same_base
+            same_desktop((&s.target, p.via_host.as_deref()), (target, vh.as_deref())) || same_host(&s.ctx.host(), &base)
         })
     }
 
@@ -406,6 +412,18 @@ impl PersonSessions for VncManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_desktop_by_two_routes() {
+        let t = |host: &str, port| Target::new(host, port).unwrap();
+        let same = |a: (&str, Option<&str>), b: (&str, Option<&str>)| same_desktop((&t(a.0, 5900), a.1), (&t(b.0, 5900), b.1));
+        assert!(same(("srv.example.test", None), ("srv.example.test", Some("jump:22"))));
+        assert!(same(("srv.example.test", Some("jump:22")), ("SRV.example.test.", None)));
+        assert!(same(("localhost", Some("jump:22")), ("localhost", Some("jump:22"))));
+        assert!(!same(("localhost", None), ("localhost", Some("jump:22"))) && !same(("127.0.0.1", Some("a:22")), ("127.0.0.1", Some("b:22"))));
+        assert!(!same(("192.0.2.5", Some("a:22")), ("192.0.2.5", Some("b:22"))));
+        assert!(!same_desktop((&t("srv", 5900), None), (&t("srv", 5901), None)));
+    }
 
     #[test]
     fn person_sessions_are_named_user_and_the_host_and_port() {

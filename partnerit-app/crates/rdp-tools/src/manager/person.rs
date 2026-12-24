@@ -20,6 +20,7 @@
 //! these sessions in the lease library from the start; the worker is not started at login.
 
 use super::*;
+use partnerit_desktop_tools::same_host;
 use partnerit_lease::CustodyError;
 use partnerit_tool_common::attempt::Attempt;
 use partnerit_tool_common::person::{HandOverError, HandOverFuture, HandedOver, PersonSession, PersonSessions};
@@ -143,9 +144,9 @@ impl RdpManager {
         let hex = info.fingerprint.hex();
         let host_differs = !o.expect.is_empty() && !o.expect.iter().any(|e| e.eq_ignore_ascii_case(&registry_fingerprint(&hex)));
         let person = PersonState { by: o.by.clone(), host_id: o.host_id.clone(), host_differs, input: tokio::sync::Mutex::new(()), handing_over: AtomicBool::new(false) };
+        // Before the session is in the list, where an agent could take its lease first. A new key: the hold cannot be refused.
+        let _ = self.book.leases().hold_for_person(&ctx.id, &o.by);
         let s = self.add_session(ctx, &target, &o.account, o.domain.as_deref(), session.clone(), dir, Some(person), Passage::of_person());
-        // A new key: no lease exists for it, so the hold cannot be refused.
-        let _ = self.book.leases().hold_for_person(&s.id(), &o.by);
         drop(_one);
         let mut notes = Vec::new();
         let ready = tokio::select! {
@@ -193,7 +194,7 @@ impl RdpManager {
 
     /// A person session to the same server (host and port, any account) that is not handed to `who`.
     pub(crate) fn person_session_to(&self, target: &Target, who: &ConversationId) -> Option<Arc<RdpSession>> {
-        self.all().into_iter().find(|s| s.person.is_some() && s.target.host.eq_ignore_ascii_case(&target.host) && s.target.port == target.port && !self.visible_to(s, who))
+        self.all().into_iter().find(|s| s.person.is_some() && same_host(&s.target.host, &target.host) && s.target.port == target.port && !self.visible_to(s, who))
     }
 
     /// An agent's call met the person's session (a connect to its server, a pause): nothing was done.

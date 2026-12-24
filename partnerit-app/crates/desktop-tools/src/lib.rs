@@ -62,3 +62,18 @@ pub fn opened_by(name: &str) -> Option<&'static str> {
 pub fn valid_session_name(n: &str) -> bool {
     n.len() <= 64 && n.starts_with("ai-") && n.len() > 3 && n[3..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
+/// Whether two names of a server are the same name: the case and the dot at the end of a full DNS name do not matter. An address
+/// and a name of one server stay two: only the network knows that they are one.
+pub fn same_host(a: &str, b: &str) -> bool {
+    a.trim_end_matches('.').eq_ignore_ascii_case(b.trim_end_matches('.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_has_one_name_in_every_spelling() {
+        assert!(same_host("srv.lan.", "SRV.lan") && !same_host("srv.lan", "srv2.lan") && !same_host("192.0.2.1", "srv.lan"));
+    }
+}

@@ -869,6 +869,7 @@ impl VncManager {
 
     /// A connected session joins the list (its end is watched from here on).
     fn add_session(&self, ctx: Arc<DesktopCtx>, target: &Target, session: Arc<Session>, tunnel: Option<Arc<dyn Tunnel>>, person: Option<person::PersonState>, passage: Passage) -> Arc<VncSession> {
+        debug_assert!(person.is_none() || self.book.leases().person_hold(&ctx.id).is_some(), "the person's session is held before anybody can find it");
         self.observer.bind(session.id(), ctx.clone());
         let name = ctx.name();
         let s = Arc::new(VncSession {
