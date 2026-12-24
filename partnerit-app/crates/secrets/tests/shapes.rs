@@ -66,6 +66,24 @@ fn a_password_may_start_with_any_character() {
     }
 }
 
+/// `''` in a YAML text is one quote of the text.
+#[test]
+fn a_doubled_quote_does_not_end_a_value() {
+    for t in [
+        "password: '⟦Fk9Q''7zX3⟧'",
+        "password: '⟦''Fk9Q7zX3⟧'",
+        "password: '⟦Fk9Q7zX3''⟧' # note",
+        "{user: app, password: '⟦Fk9Q''7zX3⟧', host: 'db'}",
+        "$password = '⟦Fk9Q''7zX3⟧'",
+        "client_secret: '⟦Fk9Q''7zX3⟧'",
+    ] {
+        finds(t);
+    }
+    for t in ["password: ''", "{password: '', user: 'app'}", "password='' user='app' host=''", "password: '' # it's empty"] {
+        leaves(t);
+    }
+}
+
 /// Only a value without quotes can be code, and only when all of it reads as code.
 #[test]
 fn code_has_no_quotes_and_its_own_syntax() {

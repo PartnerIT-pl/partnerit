@@ -212,7 +212,7 @@ macro_rules! assignment_value {
             backticks!(),
             r")|(?::=|=>|=)\s*(?:",
             constructor!(),
-            r#"+"([^"]*)"|"([^"]*)"|'([^']*)'|"#,
+            r#"+"([^"]*)"|"([^"]*)"|'((?:[^']|'')*)'|"#,
             backticks!(),
             r#"|([^\s"';\\]+)(?:\\r)?\\n"|([^\s"';]+))|:(?:\s*(?:"#,
             double_quoted!(),
@@ -256,9 +256,10 @@ macro_rules! double_quoted {
     };
 }
 
+/// `'…'` with its prefix. A doubled quote is one of the text's own (YAML, PowerShell), or the seam of two pieces in a shell.
 macro_rules! single_quoted {
     () => {
-        concat!(string_prefix!(), "'([^']*)'")
+        concat!(string_prefix!(), "'((?:[^']|'')*)'")
     };
 }
 
