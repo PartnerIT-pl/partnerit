@@ -3,8 +3,9 @@
 //!
 //! A core says in its status which device it is, who owns it and why its login ended, but it says so about itself and
 //! only as long as it runs. The window therefore keeps, per core of its list:
-//! - **the device and its owner**, from the first login the window saw on that core's own link, or from an interactive
-//!   login in this window. A delegation is signed, and a login page opened, only for a device no other core of the list
+//! - **the device and its owner**, from the first login the window saw on that core's own link, from an interactive
+//!   login in this window, or from the first delegation this window signed: the device is recorded before the signature is
+//!   made, because after it the core is signed in whatever its status says. A delegation is signed, and a login page opened, only for a device no other core of the list
 //!   has; a delegation, only for the device this core had before. A core that names another device than before (it was
 //!   installed again, or its device was revoked while the window was away) is logged in once by the person, and that
 //!   login records the new device;
@@ -18,8 +19,9 @@
 //! person's id from this computer's own core, or from a second core of the list that belongs to the same person as the
 //! delegating one. When only the delegating core could say who the person is, the person logs in at the new core once.
 //!
-//! The file `core-logins.json` of the window's configuration directory holds ids only: no token and no key. It belongs to
-//! one server address; another address starts an empty one. **Cores paired before this version** (up to v0.2.11) come
+//! The file `core-logins.json` of the window's configuration directory holds ids only: no token and no key. The records
+//! belong to one server address each: another address has its own, and the ones of the first are there again when the window
+//! works with it again. **Cores paired before this version** (up to v0.2.11) come
 //! with the device that version recorded in the list of cores, unless two entries have the same one; every other core,
 //! this computer's own included, gets its record at the first login the window sees on it, so none of them has to be
 //! logged in again.
@@ -68,6 +70,18 @@ struct File {
     #[serde(default)]
     server: String,
     /// The person logged out in this window: no core is signed in without a login, one paired since then included.
+    #[serde(default)]
+    logged_out: bool,
+    #[serde(default)]
+    cores: BTreeMap<String, Record>,
+    /// The records of the servers the window worked with before, by their address without the last slash.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    others: BTreeMap<String, OfServer>,
+}
+
+/// The records of one of the other servers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct OfServer {
     #[serde(default)]
     logged_out: bool,
     #[serde(default)]
@@ -142,14 +156,19 @@ impl Logins {
         }
     }
 
-    /// The server the window's cores work with. Records of another server count for nothing; records without one (made
-    /// from the list of cores) are taken for the first server named.
+    /// The server the window's cores work with. Records of another server count for nothing while it is this one, and are
+    /// kept; records without one (made from the list of cores) are taken for the first server named.
     pub fn use_server(&self, server: &str) {
         self.change(|f| {
             if f.server.is_empty() {
                 f.server = server.to_string();
             } else if !same_server(&f.server, server) {
-                *f = File { server: server.to_string(), ..File::default() };
+                let now = f.others.remove(server.trim_end_matches('/')).unwrap_or_default();
+                let before = std::mem::replace(&mut f.server, server.to_string());
+                let kept = OfServer { logged_out: std::mem::replace(&mut f.logged_out, now.logged_out), cores: std::mem::replace(&mut f.cores, now.cores) };
+                if kept != OfServer::default() {
+                    f.others.insert(before.trim_end_matches('/').to_string(), kept);
+                }
             }
         });
     }
@@ -229,13 +248,24 @@ impl Logins {
         }
     }
 
-    /// Whether the window signs a delegation for `device`, which `core` names; the refusal's code otherwise.
+    /// Whether the window signs a delegation for `device`, which `core` names; the refusal's code otherwise. A core without a
+    /// recorded device gets this one in the same step, so every later delegation is for it alone. The owner is not recorded:
+    /// that is what the login says that follows.
     pub fn delegation_allowed(&self, core: &str, device: &str, in_use: &BTreeMap<String, String>) -> Result<(), &'static str> {
         self.login_allowed(core, device, in_use).map_err(|_| "sso_device_of_another_core")?;
-        match lock(&self.file).cores.get(core).and_then(|r| r.device.as_deref()) {
-            Some(before) if before != device => Err("sso_device_changed"),
-            _ => Ok(()),
-        }
+        let mut allowed = Ok(());
+        self.change(|f| {
+            if f.holder(core, device).is_some() {
+                allowed = Err("sso_device_of_another_core");
+                return;
+            }
+            match &mut f.cores.entry(core.to_string()).or_default().device {
+                Some(before) if before != device => allowed = Err("sso_device_changed"),
+                Some(_) => {}
+                none => *none = Some(device.to_string()),
+            }
+        });
+        allowed
     }
 
     /// The person a core without an owner is signed in as, when `source`, which says it belongs to `owner`, delegates:
@@ -257,7 +287,7 @@ impl Logins {
     /// list again.
     pub fn forget(&self, core: &str) {
         self.change(|f| {
-            if let Some(r) = f.cores.get_mut(core) {
+            for r in f.others.values_mut().map(|o| &mut o.cores).chain([&mut f.cores]).filter_map(|c| c.get_mut(core)) {
                 *r = Record { hold: r.hold.filter(|h| *h == Hold::Revoked), ..Record::default() };
             }
         });
@@ -370,6 +400,25 @@ mod tests {
         assert_eq!(logins(dir.path()).delegation_allowed(A, "dev-x", &none()), Err("sso_device_changed"), "kept in the file");
     }
 
+    /// What a core says of its login decides nothing about the device the window signs for: the first delegation binds it.
+    #[test]
+    fn the_first_delegation_records_the_device_and_a_status_does_not_replace_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = logins(dir.path());
+        assert_eq!(l.delegation_allowed(B, "dev-b", &none()), Ok(()));
+        // The core does not say that it is signed in, or it names another device.
+        l.on_status(B, &out(Value::Null));
+        l.on_status(B, &valid("dev-spare", "u-1"));
+        for l in [&l, &logins(dir.path())] {
+            assert_eq!(l.delegation_allowed(B, "dev-spare", &none()), Err("sso_device_changed"));
+            assert_eq!(l.delegation_allowed(B, "dev-b", &none()), Ok(()));
+            assert_eq!(l.delegation_allowed(A, "dev-b", &none()), Err("sso_device_of_another_core"));
+        }
+        // A login of the person binds it anew.
+        l.logged_in(B, "dev-spare", &valid("dev-spare", "u-1"));
+        assert_eq!(l.delegation_allowed(B, "dev-spare", &none()), Ok(()));
+    }
+
     #[test]
     fn a_new_core_s_person_is_the_local_core_s_or_the_one_two_cores_agree_on() {
         let dir = tempfile::tempdir().unwrap();
@@ -403,5 +452,16 @@ mod tests {
         assert_eq!(l.delegation_allowed(A, "dev-x", &none()), Err("sso_device_changed"), "the same server");
         l.use_server("https://other.example");
         assert_eq!(l.delegation_allowed(A, "dev-x", &none()), Ok(()));
+        // The records of the first server were not replaced: they are back with it, also after a restart.
+        l.on_status(B, &out(json!("logout")));
+        let l = Logins::load(dir.path(), none());
+        l.use_server(SERVER);
+        assert_eq!((l.delegation_allowed(A, "dev-x", &none()), l.hold(B)), (Err("sso_device_changed"), None));
+        l.on_status(A, &out(json!("revoked")));
+        l.use_server("https://other.example/");
+        assert_eq!((l.hold(A), l.hold(B)), (None, Some(Hold::Logout)));
+        l.forget(A);
+        l.use_server(SERVER);
+        assert_eq!(l.hold(A), Some(Hold::Revoked), "of a core that left the list while the window worked with another server");
     }
 }

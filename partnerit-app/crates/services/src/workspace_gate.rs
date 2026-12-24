@@ -17,6 +17,9 @@
 //! key, and by its address when there is no key to go by. Its answer comes on top of the page's: the session needs both.
 //!
 //! "Allow" lasts until the launch ends and covers the host records the question listed, for every protocol and account.
+//! After "refuse" the agent's further calls for any of these hosts are refused without a question for [`REFUSED_FOR`], twice as
+//! long after each further refusal, up to [`REFUSED_AT_MOST`]. An agent has at most [`MAX_OPEN`] questions open; a call that would
+//! open another one waits for its turn.
 //!
 //! # Contract with the page
 //!
@@ -45,7 +48,7 @@
 //! Both name the conversation, the user and, when there is one host, the host.
 
 use crate::handover::{AnswerError, HandOver, HandoverChoice};
-use crate::operator::{NO_OPERATOR_TEXT, NO_OPERATOR_WINDOW};
+use crate::operator::NO_OPERATOR_TEXT;
 use crate::sessions::HolderView;
 use partnerit_approvals::operator::AGENT_ADVICE;
 use partnerit_audit::{Context, Event, Writer};
@@ -215,11 +218,27 @@ struct Wanted {
     hosts: Vec<Host>,
 }
 
+/// The person's refusals of one host to one agent.
+struct Refusal {
+    who: ConversationId,
+    host: String,
+    times: u32,
+    until: Instant,
+}
+
+/// How long nothing is asked again after the first refusal, and after many.
+const REFUSED_FOR: Duration = Duration::from_secs(60);
+const REFUSED_AT_MOST: Duration = Duration::from_secs(3600);
+/// The most questions one agent has open.
+const MAX_OPEN: usize = 3;
+
 struct Open {
     view: ConnectQuestionView,
     who: ConversationId,
     ids: Vec<String>,
     asked: Instant,
+    /// When it ends unanswered.
+    until: Instant,
     /// Every waiting call has a receiver; the last one that goes takes the question with it.
     done: watch::Sender<Option<GateOutcome>>,
 }
@@ -236,6 +255,7 @@ pub struct WindowGate {
     recorded: Recorded,
     limit: Duration,
     open: Mutex<BTreeMap<u64, Open>>,
+    refusals: Mutex<Vec<Refusal>>,
 }
 
 fn now_ms() -> u64 {
@@ -264,7 +284,7 @@ impl WindowGate {
 
     #[allow(clippy::too_many_arguments)]
     fn with_limit(host: &Arc<partnerit_mcp::Host>, systems: Option<Arc<Registry>>, sessions: Box<dyn SessionFacts>, handover: Arc<HandOver>, audit: Arc<Writer>, user: Option<String>, recorded: Recorded, limit: Duration) -> Arc<WindowGate> {
-        let gate = Arc::new(WindowGate { host: Arc::downgrade(host), systems: systems.map(AgentRegistry::new), sessions, handover, audit, user, recorded, limit, open: Mutex::default() });
+        let gate = Arc::new(WindowGate { host: Arc::downgrade(host), systems: systems.map(AgentRegistry::new), sessions, handover, audit, user, recorded, limit, open: Mutex::default(), refusals: Mutex::default() });
         gate.handover.set_gate(Arc::downgrade(&gate));
         gate
     }
@@ -431,7 +451,10 @@ impl WindowGate {
                 return Some(false);
             }
             let wanted = partnerit_systems::host_part(address);
-            let known = view.hosts().iter().any(|h| h.is_host() && h.addresses.iter().any(|a| wanted.is_some() && partnerit_systems::host_part(&a.address) == wanted));
+            // As in `View::outside`: a record that an agent added and no connection confirmed says only what the agent thinks
+            // is there, so it makes nobody's session the business of the workspace.
+            let confirmed = |h: &Host| h.added_by_agent.is_none() || !h.awaits_identity();
+            let known = view.hosts().iter().any(|h| h.is_host() && confirmed(h) && h.addresses.iter().any(|a| wanted.is_some() && partnerit_systems::host_part(&a.address) == wanted));
             known.then_some(true)
         };
         // Whether the machine is one of the agent's; `None`: nobody knows it.
@@ -444,7 +467,8 @@ impl WindowGate {
         if !f.through.as_ref().is_none_or(|t| known(t.evidence.as_ref(), &t.address).unwrap_or(own)) {
             return false;
         }
-        if !own && f.through.iter().flat_map(|t| &t.to).any(|a| !view.outside(a).is_empty()) {
+        // The machine a tunnel leads to, also for the agent that opened it: the person may have moved it since.
+        if !f.through.iter().flat_map(|t| &t.to).all(|a| by_address(a).unwrap_or(own)) {
             return false;
         }
         // The cluster or the account a forward goes through: where the person has put its record since it opened.
@@ -455,7 +479,7 @@ impl WindowGate {
         let known = known(f.evidence.as_ref(), &f.standing.address);
         // The person allowed the agent's own web session the origin it is on now.
         let second = f.also.as_ref().filter(|_| !(own && protocol == "web"));
-        known.unwrap_or(own) && second.is_none_or(|a| view.outside(a).is_empty())
+        known.unwrap_or(own) && second.is_none_or(|a| by_address(a).unwrap_or(own))
     }
 
     async fn check_address(&self, who: &ConversationId, to: &[Address], protocol: &str) -> Result<(), GateRefusal> {
@@ -530,6 +554,30 @@ impl WindowGate {
 
     // ---- the question
 
+    fn refusals(&self) -> MutexGuard<'_, Vec<Refusal>> {
+        self.refusals.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Whether the person refused one of these hosts to the agent a short while ago.
+    fn refused_lately(&self, who: &ConversationId, ids: &[String]) -> bool {
+        let now = Instant::now();
+        self.refusals().iter().any(|r| r.who == *who && r.until > now && ids.contains(&r.host))
+    }
+
+    fn remember_refusal(&self, who: &ConversationId, ids: &[String]) {
+        let mut all = self.refusals();
+        all.retain(|r| self.runs(&r.who));
+        for id in ids {
+            let i = all.iter().position(|r| r.who == *who && r.host == *id).unwrap_or_else(|| {
+                all.push(Refusal { who: who.clone(), host: id.clone(), times: 0, until: Instant::now() });
+                all.len() - 1
+            });
+            let r = &mut all[i];
+            r.until = Instant::now() + (REFUSED_FOR * 2u32.pow(r.times.min(10))).min(REFUSED_AT_MOST);
+            r.times += 1;
+        }
+    }
+
     /// The open questions, by their number in the queue.
     pub(crate) fn questions(&self) -> Vec<ConnectQuestionView> {
         self.lock().values().map(|o| ConnectQuestionView { answer_within_ms: Some(o.view.expires_at_ms.saturating_sub(now_ms())), ..o.view.clone() }).collect()
@@ -574,6 +622,10 @@ impl WindowGate {
         if outcome == GateOutcome::NoOperatorWindow {
             self.refused_step(&o.who, &o.view.address);
         }
+        if outcome == GateOutcome::Refused {
+            // Before anybody can see that the question is gone, as the permission above.
+            self.remember_refusal(&o.who, &o.ids);
+        }
         o.done.send_replace(Some(outcome));
         self.handover.emit_queue();
         true
@@ -603,27 +655,49 @@ impl WindowGate {
         host_workspaces.sort_unstable();
         host_workspaces.dedup();
         let requested = json!({"stage": w.stage, "protocol": w.protocol, "address": w.address, "workspace": workspace, "host_workspaces": host_workspaces, "hosts": ids});
-        if !self.handover.operator().attached() {
-            self.record(who, &ids, REQUESTED, requested);
-            self.record(who, &ids, ANSWERED, json!({"stage": w.stage, "protocol": w.protocol, "outcome": NO_OPERATOR_WINDOW, "after_s": 0}));
-            self.refused_step(who, &w.address);
-            return GateOutcome::NoOperatorWindow;
-        }
+        // Asked of nobody: the two records all the same.
+        let unasked = |outcome: GateOutcome, repeated: bool| {
+            self.record(who, &ids, REQUESTED, requested.clone());
+            let mut data = json!({"stage": w.stage, "protocol": w.protocol, "outcome": outcome.as_str(), "after_s": 0});
+            if repeated {
+                data["repeated"] = json!(true);
+            }
+            self.record(who, &ids, ANSWERED, data);
+            if outcome == GateOutcome::NoOperatorWindow {
+                self.refused_step(who, &w.address);
+            }
+            outcome
+        };
         let agent = self.handover.holder(who, None);
         let agent_workspace = self.workspace_ref(&workspace);
-        let (id, rx, asked, new) = {
-            let mut open = self.lock();
-            // Answered between the caller's look and now.
-            if self.view(who).is_some_and(|v| ids.iter().all(|id| v.standing(id).is_some())) {
-                return GateOutcome::Allowed;
+        // The wait for a turn is part of the call's time: the sessions are held for no longer than one question takes.
+        let turn_until = Instant::now() + self.limit;
+        let mut waited = false;
+        let (id, rx, until, new) = loop {
+            if !self.handover.operator().attached() {
+                return unasked(GateOutcome::NoOperatorWindow, false);
             }
-            // Two calls for one host: one question, and both get its answer.
-            match open.iter().find(|(_, o)| o.who == *who && ids.iter().all(|id| o.ids.contains(id))) {
-                Some((id, o)) => (*id, o.done.subscribe(), o.asked, false),
-                None => {
+            if !self.runs(who) {
+                return unasked(GateOutcome::ConversationEnded, false);
+            }
+            if self.refused_lately(who, &ids) {
+                return unasked(GateOutcome::Refused, true);
+            }
+            {
+                let mut open = self.lock();
+                // Answered between the caller's look and now.
+                if self.view(who).is_some_and(|v| ids.iter().all(|id| v.standing(id).is_some())) {
+                    return GateOutcome::Allowed;
+                }
+                // Two calls for one host: one question, and both get its answer.
+                if let Some((id, o)) = open.iter().find(|(_, o)| o.who == *who && ids.iter().all(|id| o.ids.contains(id))) {
+                    break (*id, o.done.subscribe(), o.until, false);
+                }
+                if open.values().filter(|o| o.who == *who).count() < MAX_OPEN {
                     let id = self.handover.next_id();
                     let (done, rx) = watch::channel(None);
                     let (asked, asked_at_ms) = (Instant::now(), now_ms());
+                    let until = if waited { turn_until } else { asked + self.limit };
                     let view = ConnectQuestionView {
                         id,
                         kind: KIND,
@@ -636,20 +710,25 @@ impl WindowGate {
                         agent_workspace,
                         hosts,
                         asked_at_ms,
-                        expires_at_ms: asked_at_ms + self.limit.as_millis() as u64,
+                        expires_at_ms: asked_at_ms + until.saturating_duration_since(asked).as_millis() as u64,
                         answer_within_ms: None,
                     };
                     self.record(who, &ids, REQUESTED, requested);
-                    open.insert(id, Open { view, who: who.clone(), ids, asked, done });
-                    (id, rx, asked, true)
+                    open.insert(id, Open { view, who: who.clone(), ids, asked, until, done });
+                    break (id, rx, until, true);
                 }
             }
+            if Instant::now() >= turn_until {
+                return unasked(GateOutcome::TimedOut, false);
+            }
+            waited = true;
+            tokio::time::sleep(WATCH_EVERY.min(self.limit / 4)).await;
         };
-        let mut waiter = Waiter { gate: self, id, answer: Some(rx) };
         if new {
             self.handover.emit_queue();
         }
-        let deadline = tokio::time::Instant::from_std(asked + self.limit);
+        let mut waiter = Waiter { gate: self, id, answer: Some(rx) };
+        let deadline = tokio::time::Instant::from_std(until);
         let answer = waiter.answer.as_mut().expect("set above");
         loop {
             if let Some(outcome) = *answer.borrow() {

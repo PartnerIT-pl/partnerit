@@ -5,6 +5,7 @@ use partnerit_secrets::{
     command_secret, CommandShell, Detected, Evidence, Excerpt, Gone, HitGroups, Incident, IncidentSink, IncidentStore, Missing, Occurrence, Origin, Redaction,
     RedactionContext, Route, Subject, SubjectKind, Where, Who, MAX_EXCERPT_BYTES, MAX_HELD, MAX_SUBJECT_CHARS,
 };
+use serde_json::{json, Value};
 use time::OffsetDateTime;
 
 /// Visibly fake tokens, assembled at run time.
@@ -380,4 +381,31 @@ fn a_value_cut_at_an_edge() {
     let d = first(&format!("password={pw}\n"));
     let long = format!("grep {} {pw}", "a ".repeat(240));
     assert_eq!(d.about(Subject::new(SubjectKind::Command, &long)).incident.subject, None);
+}
+
+/// The incident that sums up the rest says how many different secrets it stands for: not the hits, and no other incident does.
+#[test]
+fn the_incident_of_the_rest_says_how_many_secrets_it_stands_for() {
+    let mut ctx = RedactionContext::with_key([7; 32]);
+    let mut groups = HitGroups::new();
+    let text = (0..103).map(|i| format!("password=Zk7q-EXAMPLE-ST{i}\n")).collect::<String>();
+    for h in ctx.redact(&format!("{text}{text}")).hits {
+        groups.add("f", h);
+    }
+    let found: Vec<Value> = groups.into_vec().iter().map(|(_, h, n)| {
+        let mut i = Incident::from_hit(h, occurrence("i"));
+        i.occurrences = *n;
+        serde_json::to_value(i).unwrap()
+    }).collect();
+    let (rest, others) = found.split_last().unwrap();
+    assert_eq!((&rest["more_secrets"], &rest["excerpt_missing"], &rest["occurrences"]), (&json!(3), &json!("too_many"), &json!(6)));
+    assert!(others.iter().all(|i| i.get("more_secrets").is_none() && i["excerpt_missing"] == json!("too_many")));
+    // The record is read back as it was written; one of an earlier version has only the reason, or neither.
+    let back: Incident = serde_json::from_value(rest.clone()).unwrap();
+    assert_eq!((back.excerpt_missing, &serde_json::to_value(&back).unwrap()), (Some(Missing::Rest(3)), rest));
+    for (without, read) in [(&["more_secrets"][..], Some(Missing::TooMany)), (&["more_secrets", "excerpt_missing"], None)] {
+        let mut old = rest.clone();
+        without.iter().for_each(|k| drop(old.as_object_mut().unwrap().remove(*k)));
+        assert_eq!(serde_json::from_value::<Incident>(old).unwrap().excerpt_missing, read);
+    }
 }

@@ -183,7 +183,9 @@ impl Writer {
     }
 
     /// Redacts the free text of `event`, then appends it (and one secret-detected record for each redactor hit),
-    /// flushes and syncs the file, and returns. The record is on disk when this returns.
+    /// flushes and syncs the file, and returns. The record is on disk when this returns. A record that is too long for a
+    /// line is written shortened, with the length and the hash of what it was, and the call then fails with
+    /// [`AuditError::RecordTooLong`].
     pub fn append(&self, ctx: &Context, mut event: Event) -> Result<Appended, AuditError> {
         let mut hits: Vec<(&'static str, crate::redact::Hit)> = Vec::new();
         event.redact_texts(&mut |field, text| {
@@ -237,13 +239,20 @@ impl Writer {
         let mut seq = inner.head.last_seq;
         let mut prev = if seq == 0 { chain::genesis_hash(&self.device_id) } else { inner.head.last_hash.clone() };
         let mut first: Option<Appended> = None;
+        let mut too_long = None;
         for event in &events {
             seq += 1;
-            let body = self.body(seq, &prev, &ts, ctx, event)?;
-            let (line, hash) = chain::seal(&body);
+            let (kind, data) = event.wire().map_err(AuditError::Encode)?;
+            let (mut line, mut hash) = chain::seal(&self.body(seq, &prev, &ts, ctx, &kind, data)?);
             if line.len() + 1 > crate::MAX_LINE_LEN {
-                // Nothing has been written yet: the batch is built in memory first.
-                return Err(AuditError::RecordTooLong { len: line.len() + 1 });
+                too_long.get_or_insert(line.len() + 1);
+                let (kind, data) = event.wire().map_err(AuditError::Encode)?;
+                let data = shortened(data).map_err(AuditError::Encode)?;
+                (line, hash) = chain::seal(&self.body(seq, &prev, &ts, ctx, &kind, data)?);
+                if line.len() + 1 > crate::MAX_LINE_LEN {
+                    // The context itself is that long. Nothing has been written yet: the batch is built in memory first.
+                    return Err(AuditError::RecordTooLong { len: line.len() + 1 });
+                }
             }
             buf.extend_from_slice(line.as_bytes());
             buf.push(b'\n');
@@ -257,14 +266,18 @@ impl Writer {
             return Err(e.into());
         }
         inner.head = Head { count: seq, last_seq: seq, last_hash: prev };
+        if let Some(len) = too_long {
+            // The log has the shortened record; the caller learns that it is not the one it gave, so an action that may
+            // only happen with its full record (the use of an approval) still does not happen.
+            return Err(AuditError::RecordTooLong { len });
+        }
         first.ok_or(AuditError::Poisoned)
     }
 
-    fn body(&self, seq: u64, prev: &str, ts: &str, ctx: &Context, event: &Event) -> Result<String, AuditError> {
+    fn body(&self, seq: u64, prev: &str, ts: &str, ctx: &Context, kind: &str, mut data: serde_json::Value) -> Result<String, AuditError> {
         fn js<T: serde::Serialize>(v: &T) -> Result<String, AuditError> {
             serde_json::to_string(v).map_err(AuditError::Encode)
         }
-        let (kind, mut data) = event.wire().map_err(AuditError::Encode)?;
         // The session's server (see `crate::server`): the host id fills `host` only when the caller named none.
         let bound = ctx.session_key.as_deref().and_then(crate::server::server_of);
         let mut host_id = ctx.host_id.clone();
@@ -277,7 +290,9 @@ impl Writer {
                         context.insert("core".into(), core.clone());
                     }
                     if let Some(server) = &bound {
-                        context.insert("server".into(), serde_json::Value::String(server.label.clone()));
+                        // The other side can choose the name (a page's host), so it goes through the redactor like the
+                        // free text of the event: a secret in it must not cost the record its content on the server.
+                        context.insert("server".into(), serde_json::Value::String(self.redactor.redact(&server.label).text));
                     }
                     changed = true;
                 }
@@ -308,6 +323,42 @@ impl Writer {
         );
         Ok(s)
     }
+}
+
+/// The longest text a shortened record keeps, in characters.
+const SHORTENED_TEXT: usize = 2000;
+
+/// The data of a record that does not fit into a line: the same fields with their long texts cut, and `oversized` with the
+/// length in bytes and the SHA-256 of the data as it was (redacted, its keys sorted). When even that is long (very many
+/// fields), only `oversized` stays.
+fn shortened(mut data: serde_json::Value) -> Result<serde_json::Value, serde_json::Error> {
+    use serde_json::{json, Value};
+    fn cut(v: &mut Value) {
+        match v {
+            Value::String(s) => {
+                if let Some((i, _)) = s.char_indices().nth(SHORTENED_TEXT) {
+                    *s = format!("{}… [shortened: {} bytes]", &s[..i], s.len());
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(cut),
+            Value::Object(o) => o.values_mut().for_each(cut),
+            _ => {}
+        }
+    }
+    let whole = serde_json::to_vec(&data)?;
+    let oversized = json!({ "length": whole.len(), "sha256": chain::sha256_hex(&whole) });
+    cut(&mut data);
+    if serde_json::to_vec(&data)?.len() > crate::MAX_LINE_LEN / 2 {
+        data = json!({});
+    }
+    match &mut data {
+        Value::Object(o) => {
+            o.insert("oversized".into(), oversized);
+        }
+        _ => data = json!({ "oversized": oversized }),
+    }
+    data.sort_all_objects();
+    Ok(data)
 }
 
 /// `FILE_SHARE_READ` of the Windows API.

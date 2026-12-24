@@ -22,7 +22,8 @@ pub enum AuditError {
     },
     /// An earlier write failed; the writer must be reopened (which runs the recovery).
     Poisoned,
-    /// The record would not fit into one line of at most [`crate::MAX_LINE_LEN`] bytes; nothing was written.
+    /// The record did not fit into one line of at most [`crate::MAX_LINE_LEN`] bytes: a shortened one was written in its
+    /// place, with the length and the hash of its data (see the crate documentation, "Line limit").
     RecordTooLong {
         /// Length the line would have, with its newline.
         len: usize,
@@ -42,7 +43,7 @@ impl fmt::Display for AuditError {
             }
             Self::Poisoned => write!(f, "audit writer is poisoned by an earlier failed write; reopen the log"),
             Self::RecordTooLong { len } => {
-                write!(f, "audit record of {len} bytes exceeds the line limit of {} bytes", crate::MAX_LINE_LEN)
+                write!(f, "audit record of {len} bytes exceeds the line limit of {} bytes; only a shortened record was written", crate::MAX_LINE_LEN)
             }
             Self::Encode(e) => write!(f, "audit event could not be encoded: {e}"),
         }

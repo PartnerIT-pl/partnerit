@@ -75,10 +75,33 @@ pub struct PersonInfo {
     pub requests: Vec<ConversationId>,
     /// The host's key is not among the expected fingerprints ("this is not the host you chose").
     pub host_differs: bool,
+    /// What the key of this connection says about the chosen host; `None` before it was read, and when no key is recorded
+    /// to compare it with.
+    pub host_key: Option<HostKey>,
     /// The login finished (a prompt was seen, or the person typed).
     pub logged_in: bool,
     /// A prompt was seen, which proves the login; the person's typing alone does not (as in [`PersonHook::logged_in`]).
     pub prompt_seen: bool,
+}
+
+/// How the host's key of a person session compares with the keys recorded for the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostKey {
+    Expected,
+    Differs,
+    /// No key of this connection is known: none was accepted in it and the known-hosts files gave none, so `ssh` may have
+    /// accepted one without a question.
+    Unverified,
+}
+
+impl HostKey {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HostKey::Expected => "expected",
+            HostKey::Differs => "differs",
+            HostKey::Unverified => "unverified",
+        }
+    }
 }
 
 /// What the application records when a person session logs in or is handed over (the system registry and the
@@ -141,7 +164,7 @@ pub(crate) struct PersonState {
     expect: Vec<String>,
     input: Mutex<InputState>,
     fingerprints: Mutex<Option<Vec<Fingerprint>>>,
-    host_differs: AtomicBool,
+    host_key: Mutex<Option<HostKey>>,
     logged_in: AtomicBool,
     prompt_seen: AtomicBool,
     /// Set by a hand-over: the delegate's next sending call says whose shell state it is.
@@ -268,7 +291,7 @@ impl SshManager {
                 expect: o.expect.clone(),
                 input: Mutex::new(InputState::default()),
                 fingerprints: Mutex::new(None),
-                host_differs: AtomicBool::new(false),
+                host_key: Mutex::new(None),
                 logged_in: AtomicBool::new(false),
                 prompt_seen: AtomicBool::new(false),
                 handed_notice: AtomicBool::new(false),
@@ -289,25 +312,26 @@ impl SshManager {
         Ok(PersonOpened { session: name, terminal: address, id, cols, rows })
     }
 
-    /// The host-key fingerprints of a target as `ssh` accepted them (read from the known-hosts files, see the
-    /// `evidence` module); empty when they cannot be read.
-    pub(crate) async fn accepted_fingerprints(&self, target: &Target) -> Vec<Fingerprint> {
+    /// The names of a target and its host-key fingerprints as `ssh` accepted them (read from the known-hosts files, see the
+    /// `evidence` module); no fingerprints when they cannot be read.
+    async fn known_host(&self, target: &Target) -> crate::evidence::Known {
         let (program, options, env) = (self.settings.program.clone(), self.ssh_options(target), self.settings.env.clone());
         let (destination, host_name, port) = (target.destination(), target.host.clone(), target.port);
-        tokio::task::spawn_blocking(move || crate::evidence::read_fingerprints(&program, &options, &env, &destination, &host_name, port)).await.unwrap_or_default()
+        tokio::task::spawn_blocking(move || crate::evidence::read_known(&program, &options, &env, &destination, &host_name, port)).await.unwrap_or_default()
     }
 
-    /// Reads the fingerprints the session's host presented and compares them with the expected ones.
+    /// Reads the fingerprints of the session's host and compares them with the expected ones. What is kept is the evidence of
+    /// this connection: the key the person accepted in it for this host (not for a jump host), else the
+    /// keys `ssh` had for the name.
     async fn read_person_fingerprints(&self, s: &SshSession, p: &PersonState) -> (Vec<String>, bool) {
-        let fingerprints = self.accepted_fingerprints(&s.target).await;
-        // The known-hosts files hold every key of the name, not the one of this connection. A key the person accepted now is
-        // that one; a key that `ssh` found there is one of the listed.
-        let accepted = s.launch.lock().unwrap_or_else(|x| x.into_inner()).as_ref().and_then(|l| l.accepted_key());
-        let differs = host_differs(&p.expect, accepted.as_deref(), &fingerprints);
-        p.host_differs.store(differs, Ordering::SeqCst);
+        let crate::evidence::Known { names, keys: known } = self.known_host(&s.target).await;
+        let accepted = s.launch.lock().unwrap_or_else(|x| x.into_inner()).as_ref().and_then(|l| l.accepted_key(&names));
+        let compared = compared_key(&p.expect, accepted.as_deref(), &known);
+        *p.host_key.lock().unwrap_or_else(|x| x.into_inner()) = compared;
+        let fingerprints = of_connection(accepted.as_deref(), known);
         let shown = fingerprints.iter().map(|f| f.to_string()).collect();
         *p.fingerprints.lock().unwrap_or_else(|x| x.into_inner()) = Some(fingerprints);
-        (shown, differs)
+        (shown, compared == Some(HostKey::Differs))
     }
 
     /// The login of a person session finished: the fingerprints are read and compared with the expected ones, the
@@ -347,12 +371,14 @@ impl SshManager {
     pub(crate) fn person_info(&self, s: &SshSession) -> Option<PersonInfo> {
         let p = s.person.as_ref()?;
         let hold = self.book.leases().person_hold(&s.id());
+        let host_key = *p.host_key.lock().unwrap_or_else(|x| x.into_inner());
         Some(PersonInfo {
             by: hold.as_ref().map(|h| h.by.clone()).unwrap_or_else(|| p.by.clone()),
             host_id: p.host_id.clone(),
             delegate: hold.as_ref().and_then(|h| h.delegate.clone()),
             requests: hold.map(|h| h.requests).unwrap_or_default(),
-            host_differs: p.host_differs.load(Ordering::SeqCst),
+            host_differs: host_key == Some(HostKey::Differs),
+            host_key,
             logged_in: p.logged_in.load(Ordering::SeqCst),
             prompt_seen: p.prompt_seen.load(Ordering::SeqCst),
         })
@@ -643,14 +669,26 @@ impl PersonSessions for SshManager {
     }
 }
 
-/// Whether the host is not the one the person chose, as far as its key tells.
-fn host_differs(expect: &[String], accepted: Option<&str>, known: &[Fingerprint]) -> bool {
+/// What the key of the connection says about the host the person chose. The known-hosts files hold every key of the name: a
+/// key the person accepted now is the one of this connection, and a key that `ssh` found there is one of the listed.
+fn compared_key(expect: &[String], accepted: Option<&str>, known: &[Fingerprint]) -> Option<HostKey> {
     let expected = |f: &str| expect.iter().any(|e| e == f);
-    match accepted {
-        _ if expect.is_empty() => false,
-        Some(f) => !expected(f),
-        None => !known.is_empty() && !known.iter().any(|f| expected(&f.value)),
+    let same = match accepted {
+        None if known.is_empty() => return Some(HostKey::Unverified),
+        _ if expect.is_empty() => return None,
+        Some(f) => expected(f),
+        None => known.iter().any(|f| expected(&f.value)),
+    };
+    Some(if same { HostKey::Expected } else { HostKey::Differs })
+}
+
+/// The keys that are evidence of the machine this connection reached. An older key of the same name beside the one accepted
+/// now belongs to the machine that was there before: with it the new key would be recorded for that one.
+fn of_connection(accepted: Option<&str>, mut known: Vec<Fingerprint>) -> Vec<Fingerprint> {
+    if let Some(a) = accepted {
+        known.retain(|f| f.value == a);
     }
+    known
 }
 
 /// Follows a person session: its login (the first prompt, the person's first typing, or the failure), then its end.
@@ -755,11 +793,24 @@ mod tests {
         let key = |v: &str| Fingerprint::new(partnerit_systems::FingerprintKind::SshHostKey, "ED25519", v).unwrap();
         let (expected, other) = (key("SHA256:expected"), key("SHA256:other"));
         let e = [expected.value.clone()];
-        assert!(host_differs(&e, Some("SHA256:other"), &[expected.clone(), other.clone()]));
-        assert!(!host_differs(&e, Some("SHA256:expected"), &[expected.clone(), other.clone()]));
-        assert!(!host_differs(&e, None, &[expected.clone(), other.clone()]), "an old key of the host is not another host");
-        assert!(host_differs(&e, None, &[other.clone()]));
-        assert!(!host_differs(&[], Some("SHA256:other"), &[other]));
+        assert_eq!(compared_key(&e, Some("SHA256:other"), &[expected.clone(), other.clone()]), Some(HostKey::Differs));
+        assert_eq!(compared_key(&e, Some("SHA256:expected"), &[expected.clone(), other.clone()]), Some(HostKey::Expected));
+        assert_eq!(compared_key(&e, None, &[expected.clone(), other.clone()]), Some(HostKey::Expected), "an old key of the host is not another host");
+        assert_eq!(compared_key(&e, None, std::slice::from_ref(&other)), Some(HostKey::Differs));
+        assert_eq!(compared_key(&[], Some("SHA256:other"), std::slice::from_ref(&other)), None, "nothing is recorded to compare it with");
+        // No key of this connection is known at all.
+        assert_eq!(compared_key(&e, None, &[]), Some(HostKey::Unverified));
+        assert_eq!(compared_key(&[], None, &[]), Some(HostKey::Unverified));
+    }
+
+    /// The old key of the name is no evidence of the machine whose key was accepted now.
+    #[test]
+    fn only_the_key_accepted_now_is_evidence_of_the_machine() {
+        let key = |v: &str| Fingerprint::new(partnerit_systems::FingerprintKind::SshHostKey, "ED25519", v).unwrap();
+        let (old, new) = (key("SHA256:old"), key("SHA256:new"));
+        assert_eq!(of_connection(Some("SHA256:new"), vec![old.clone(), new.clone()]), [new.clone()]);
+        assert_eq!(of_connection(Some("SHA256:new"), vec![old.clone()]), []);
+        assert_eq!(of_connection(None, vec![old.clone(), new.clone()]), [old, new]);
     }
 
     #[test]

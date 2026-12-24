@@ -114,6 +114,14 @@ async fn the_askpass_mode_answers_by_kind_and_a_cancel_is_remembered() {
     assert_eq!(run_askpass(&env, None, hk).await, (0, "yes\n".into()));
     assert_eq!(run_askpass(&env, None, hk).await, (0, "no\n".into()));
 
+    // The key accepted in a launch belongs to the host that the question named, not to a jump host's target.
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    assert_eq!(run_askpass(&env, None, &hk.replace("[127.0.0.1]:2222'", "bastion.example.test (192.0.2.1)'").replace("Abc123", "Jump456")).await.0, 0);
+    let names = |n: &str| [n.to_string()];
+    assert_eq!(launch.accepted_key(&names("[127.0.0.1]:2222")).as_deref(), Some("SHA256:Abc123"));
+    assert_eq!(launch.accepted_key(&names("Bastion.example.test")).as_deref(), Some("SHA256:Jump456"));
+    assert_eq!(launch.accepted_key(&names("db01")), None);
+
     // A password.
     script.push(PromptKind::Password, Answer::Text("fake-ssh-password-0001"));
     assert_eq!(run_askpass(&env, None, "tester@127.0.0.1's password: ").await, (0, "fake-ssh-password-0001\n".into()));
@@ -136,11 +144,11 @@ async fn the_askpass_mode_answers_by_kind_and_a_cancel_is_remembered() {
 
     assert_eq!(
         script.kinds(),
-        vec![PromptKind::HostKeyUnknown, PromptKind::HostKeyUnknown, PromptKind::Password, PromptKind::Other, PromptKind::Password]
+        vec![PromptKind::HostKeyUnknown, PromptKind::HostKeyUnknown, PromptKind::HostKeyUnknown, PromptKind::Password, PromptKind::Other, PromptKind::Password]
     );
     // Every question names the conversation that caused it, for the window.
     assert!(script.conversations.lock().unwrap().iter().all(|c| c.as_deref() == Some("conv-askpass-test")));
-    assert_eq!(ev.outcomes(), vec!["yes", "answered", "answered", "answered", "notice", "cancelled", "cancelled_remembered"]);
+    assert_eq!(ev.outcomes(), vec!["yes", "answered", "yes", "answered", "answered", "notice", "cancelled", "cancelled_remembered"]);
 
     // A new launch starts clean.
     let launch2 = svc.register("ai-test-2", "ssh tester@127.0.0.1 port 22");

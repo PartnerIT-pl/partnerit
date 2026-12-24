@@ -489,7 +489,7 @@ fn unconfirmed_host(key: &str, evidence: &Evidence) -> Host {
         id: key.to_string(),
         fingerprints: evidence.fingerprints.clone(),
         machine_name: evidence.machine_name.clone(),
-        addresses: vec![crate::AddressRecord { address: evidence.address.clone(), first_seen: String::new(), last_seen: String::new() }],
+        addresses: vec![crate::AddressRecord::seen(&evidence.address, "")],
         ..Host::default()
     }
 }

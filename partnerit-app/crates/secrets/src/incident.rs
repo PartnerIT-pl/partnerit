@@ -215,8 +215,9 @@ pub struct Incident {
     /// The redacted text around the marker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub excerpt: Option<Excerpt>,
-    /// Why there is no `excerpt`. Records of earlier versions have neither.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Why there is no `excerpt`. Records of earlier versions have neither. The incident that sums up the rest of a carrier
+    /// with very many secrets also has `more_secrets`, how many different ones it stands for ([`Missing::Rest`]).
+    #[serde(flatten, with = "crate::evidence::in_record")]
     pub excerpt_missing: Option<Missing>,
     /// What became of the command, for a secret in a command or a typed text. Records of earlier versions do not have it:
     /// their command was refused.

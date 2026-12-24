@@ -165,11 +165,14 @@ impl LineFlow {
         }
     }
 
-    /// Queues one line; false when it was dropped (the channel overflowed now or before).
-    pub(crate) fn push(&mut self, out: &Out, channel: u32, line: Vec<u8>, limit: usize) -> bool {
+    /// Queues one line; false when it was dropped (the channel overflowed now or before). A line that is over the limit
+    /// by itself goes as the `missed` line in its place: it can wait for no credit, because on a channel with nothing
+    /// outstanding no CREDIT would come any more. An overflow by lines that wait always has bytes outstanding.
+    pub(crate) fn push(&mut self, out: &Out, channel: u32, line: Vec<u8>, limit: usize, missed: impl FnOnce() -> Vec<u8>) -> bool {
         if self.overflowed {
             return false;
         }
+        let line = if line.len() > limit { missed() } else { line };
         if self.waiting + line.len() > limit {
             self.lines.clear();
             self.waiting = 0;
@@ -193,5 +196,44 @@ impl LineFlow {
             }
         }
         self.send_ready(out, channel);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conn::{missed_line, EVENTS_BACKLOG};
+
+    fn lines(out: &Out) -> Vec<String> {
+        let mut all = Vec::new();
+        for f in out.written() {
+            all.extend_from_slice(&f.payload);
+        }
+        String::from_utf8(all).unwrap().lines().map(|l| l.chars().take(40).collect()).collect()
+    }
+
+    #[test]
+    fn an_event_that_is_too_large_is_reported_at_once_and_the_later_ones_arrive() {
+        let out = Out::new(false);
+        let mut f = LineFlow::default();
+        assert!(f.push(&out, 3, b"one\n".to_vec(), EVENTS_BACKLOG, || unreachable!()));
+        let huge = [vec![b'x'; EVENTS_BACKLOG], b"\n".to_vec()].concat();
+        assert!(f.push(&out, 3, huge.clone(), EVENTS_BACKLOG, || missed_line(2)));
+        assert!(f.push(&out, 3, b"three\n".to_vec(), EVENTS_BACKLOG, || unreachable!()));
+        // No CREDIT came: nothing is outstanding that would bring one.
+        assert_eq!(lines(&out), ["one", "{\"type\":\"missed\",\"seq\":2}", "three"]);
+    }
+
+    #[test]
+    fn an_event_that_is_too_large_keeps_its_place_among_the_ones_that_wait() {
+        let out = Out::new(false);
+        let mut f = LineFlow::default();
+        let first = [vec![b'a'; WINDOW as usize], b"\n".to_vec()].concat();
+        assert!(f.push(&out, 3, first.clone(), EVENTS_BACKLOG, || unreachable!()));
+        assert!(f.push(&out, 3, b"two\n".to_vec(), EVENTS_BACKLOG, || unreachable!()));
+        assert!(f.push(&out, 3, vec![b'x'; EVENTS_BACKLOG + 1], EVENTS_BACKLOG, || missed_line(3)));
+        assert_eq!(lines(&out).len(), 1, "the rest waits for credit");
+        f.add_credit(&out, 3, first.len() as u32, || None);
+        assert_eq!(lines(&out), ["two", "{\"type\":\"missed\",\"seq\":3}"]);
     }
 }

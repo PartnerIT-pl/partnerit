@@ -262,3 +262,38 @@ async fn a_wss_connection_does_not_touch_the_automatic_code() {
     assert_eq!(core, Ok(true), "the window on this computer still pairs");
     assert!(window.unwrap().paired);
 }
+
+/// Wrong proofs over WSS come from anybody who reaches the port. They are limited by their source and take nothing from the
+/// person who holds the code.
+#[tokio::test]
+async fn wrong_codes_over_wss_leave_the_person_s_code() {
+    let dir = code_dir();
+    let keys = Keys::default();
+    let mut c = config();
+    c.transports.push(Transport::Wss);
+    let codes = CodeFile::in_dir(dir.path());
+    let acceptor = Acceptor::new(c, Arc::new(keys.clone()), Attempts::default()).with_pairing(codes.clone());
+    let right = codes.issue().unwrap();
+    let max = partnerit_link::AttemptLimits::default().max_failures;
+    let proof = |source: &'static str, code: PairingCode| {
+        let acceptor = acceptor.clone();
+        async move {
+            let (a, b) = tokio::io::duplex(64 * 1024);
+            let from = Incoming { stated: Stated::ByCore(Transport::Wss), binding: b"exporter".to_vec(), source: source.into(), authority: None };
+            let core = tokio::spawn(async move { acceptor.accept_stream(a, from).await.map(|_| ()).map_err(|e| e.code().to_string()) });
+            let (mut r, mut w) = tokio::io::split(b);
+            let _ = window_pairing_handshake(&mut r, &mut w, &hello(&WindowKeyPair::generate().unwrap()), &code, Meant::Over(Transport::Wss), b"exporter", PAIRING_TIME_LIMIT).await;
+            drop((r, w));
+            core.await.unwrap()
+        }
+    };
+    assert!(max > CODE_ATTEMPTS as usize);
+    for i in 0..max {
+        assert_eq!(proof("stranger", PairingCode::generate().unwrap()).await, Err("wrong_pairing_code".into()), "{i}");
+    }
+    assert_eq!(proof("stranger", PairingCode::generate().unwrap()).await, Err("too_many_attempts".into()), "the source is held");
+    assert_eq!(codes.current().unwrap().expect("the code is still valid").as_str(), right.as_str());
+    let e = proof("person", right).await.err();
+    assert!(!matches!(e.as_deref(), Some("wrong_pairing_code" | "no_pairing_code" | "too_many_attempts")), "{e:?}");
+    assert!(codes.current().unwrap().is_none(), "the right code is spent by its pairing");
+}

@@ -64,6 +64,7 @@ macro_rules! window_commands {
             updates::update_core_start,
             updates::release_notes,
             cores::cores_list,
+            cores::window_key,
             cores::cores_detect,
             cores::core_register_wss,
             cores::core_register_ssh,

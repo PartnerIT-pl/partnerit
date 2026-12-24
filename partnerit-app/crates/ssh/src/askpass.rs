@@ -129,6 +129,12 @@ pub fn fingerprint(text: &str) -> Option<String> {
     (fp.len() > "SHA256:".len()).then_some(fp)
 }
 
+/// The host a host-key question is about, as `ssh` names it: `The authenticity of host 'web (192.0.2.1)' can't be ...`.
+fn asked_host(text: &str) -> Option<&str> {
+    let named = text.trim_start().strip_prefix("The authenticity of host '")?.split_once('\'')?.0;
+    Some(named.split_once(" (").map_or(named, |(host, _)| host))
+}
+
 /// One question for the human.
 #[derive(Debug, Clone)]
 pub struct PromptRequest {
@@ -258,8 +264,9 @@ struct LaunchState {
     /// Changes when the session is renamed after its login ([`AskpassLaunch::rename`]).
     session: Mutex<String>,
     purpose: String,
-    /// The host key the human accepted in this launch.
-    accepted_key: Mutex<Option<String>>,
+    /// The host keys the human accepted in this launch, oldest first: the host as the question named it, and the fingerprint.
+    /// The `ssh` of a jump host (ProxyJump) asks in the same launch.
+    accepted_keys: Mutex<Vec<(String, String)>>,
     /// The human cancelled a question of this launch.
     cancelled: watch::Sender<bool>,
     /// The last question of this launch was refused because no operator window is attached (it counts as a cancel,
@@ -382,9 +389,11 @@ impl AskpassLaunch {
         *self.state.session.lock().unwrap_or_else(|p| p.into_inner()) = session.to_string();
     }
 
-    /// The fingerprint of the host key the human accepted in this launch, when `ssh` asked.
-    pub fn accepted_key(&self) -> Option<String> {
-        self.state.accepted_key.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    /// The fingerprint of the key the human accepted in this launch for the host with one of these `names` (`host`,
+    /// `[host]:port` or the alias), when `ssh` asked. A key accepted for another host, such as a jump host, is none.
+    pub fn accepted_key(&self, names: &[String]) -> Option<String> {
+        let accepted = self.state.accepted_keys.lock().unwrap_or_else(|p| p.into_inner());
+        accepted.iter().rev().find(|(host, _)| names.iter().any(|n| n.eq_ignore_ascii_case(host))).map(|(_, key)| key.clone())
     }
 
     /// Asks a question that belongs to this launch but does not come from `ssh` (the `su` password). Dropped like the
@@ -550,7 +559,7 @@ impl AskpassService {
         let state = Arc::new(LaunchState {
             id,
             session: Mutex::new(session.to_string()),
-            accepted_key: Mutex::new(None),
+            accepted_keys: Mutex::default(),
             purpose: purpose.to_string(),
             cancelled: watch::channel(false).0,
             no_operator: Arc::new(AtomicBool::new(false)),
@@ -722,7 +731,9 @@ impl AskpassService {
         let mut text_reply = match (kind, answer) {
             // The host key: exactly yes or no. Typed text is not a valid host-key answer: refuse.
             (k, PromptAnswer::Yes) if k.is_host_key() => {
-                *st.accepted_key.lock().unwrap_or_else(|p| p.into_inner()) = fp.clone();
+                if let (Some(host), Some(key)) = (asked_host(&text), &fp) {
+                    st.accepted_keys.lock().unwrap_or_else(|p| p.into_inner()).push((host.to_string(), key.clone()));
+                }
                 reply(true, Some("yes"))
             }
             (k, PromptAnswer::No | PromptAnswer::Text(_)) if k.is_host_key() => reply(true, Some("no")),
@@ -770,6 +781,9 @@ mod tests {
         assert_eq!(classify_prompt("secret", "Token, then Enter passphrase for key '/x/key': "), PromptKind::Other);
         assert!(PromptKind::HostKeyUnknown.is_yes_no() && !PromptKind::Password.is_yes_no());
         assert_eq!(fingerprint("no key here"), None);
+        assert_eq!(asked_host(hk), Some("[127.0.0.1]:22731"));
+        assert_eq!(asked_host("The authenticity of host 'db01 (<no hostip for proxy command>)' can't be established.\n"), Some("db01"));
+        assert_eq!(asked_host("Please type 'yes', 'no' or the fingerprint: "), None);
     }
 
     #[test]

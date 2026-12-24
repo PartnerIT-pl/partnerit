@@ -41,6 +41,11 @@ pub struct Ace {
 /// Why an object with this owner and access list is not an administrator's alone; `None` when it is. `list`: `None`
 /// for an object without an access list, which everyone may write.
 pub fn refusal(owner: &str, list: Option<&[Ace]>) -> Option<String> {
+    refusal_except(owner, list, &[])
+}
+
+/// [`refusal`] of a folder that the accounts `also` (SIDs) may write as well.
+fn refusal_except(owner: &str, list: Option<&[Ace]>, also: &[&str]) -> Option<String> {
     if !TRUSTED.contains(&owner) {
         return Some(format!("is owned by {owner}, not by SYSTEM, Administrators or TrustedInstaller"));
     }
@@ -51,7 +56,7 @@ pub fn refusal(owner: &str, list: Option<&[Ace]>) -> Option<String> {
         }
         match &ace.sid {
             Some(sid) if ace.kind == ALLOW => {
-                if ace.mask & WRITE != 0 && !TRUSTED.contains(&sid.as_str()) && sid != OWNER_RIGHTS {
+                if ace.mask & WRITE != 0 && !TRUSTED.contains(&sid.as_str()) && sid != OWNER_RIGHTS && !also.contains(&sid.as_str()) {
                     return Some(format!("can be written by {sid}"));
                 }
             }
@@ -119,28 +124,38 @@ fn refused_if_present(path: &Path, why: String) -> Checked {
     }
 }
 
-/// Makes the folder `dir` the administrators' alone (`rules::shared_dir_sddl`): created with that owner and access list,
-/// or, when it is there already, given them. A link in its place is refused, so nothing elsewhere is changed.
+/// Makes the folder `dir` the administrators' alone (`rules::shared_dir_sddl`): created with that owner and access list. A
+/// folder that is there already is kept only when no other account owns or could write it so far, because a new access list takes
+/// nothing back from who has the folder open, and does not vouch for what is in it. Any other folder is moved aside whole,
+/// under a name of its own, which is returned, and a new one is made; when that cannot be done it is an error. A link in the
+/// folder's place is refused, so nothing elsewhere is changed.
 #[cfg(windows)]
-pub fn protect_folder(dir: &Path) -> std::io::Result<()> {
-    windows::protect(dir, &crate::front::rules::shared_dir_sddl())
+pub fn protect_folder(dir: &Path) -> std::io::Result<Option<std::path::PathBuf>> {
+    protect_folder_as(dir, &crate::front::rules::shared_dir_sddl(), &[])
 }
 
-/// Like [`protect_folder`], with the owner and the access list of `sddl`.
+/// Like [`protect_folder`], with the owner and the access list of `sddl`; `also`: the accounts that may write the folder by it.
 #[cfg(windows)]
-pub fn protect_folder_as(dir: &Path, sddl: &str) -> std::io::Result<()> {
-    windows::protect(dir, sddl)
+pub fn protect_folder_as(dir: &Path, sddl: &str, also: &[&str]) -> std::io::Result<Option<std::path::PathBuf>> {
+    windows::protect(dir, sddl, also)
+}
+
+/// The names a folder can be moved aside to: beside it, so the move is a rename.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn aside(dir: &Path, seconds: u64) -> impl Iterator<Item = std::path::PathBuf> + '_ {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    (0..8).map(move |n| dir.with_file_name(format!("{name}.untrusted-{seconds}-{n}")))
 }
 
 #[cfg(windows)]
 mod windows {
-    use super::{refusal, Ace, ALLOW};
+    use super::{refusal, refusal_except, Ace, ALLOW};
     use crate::front::windows::sys::{sid_text, wide, Descriptor};
     use std::fs::{File, OpenOptions};
     use std::io;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SetSecurityInfo, SE_FILE_OBJECT};
     use windows_sys::Win32::Security::{GetAce, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID};
@@ -161,6 +176,10 @@ mod windows {
 
     /// [`refusal`] for an open file or folder.
     pub fn check(file: &File) -> io::Result<Option<String>> {
+        check_with(file, refusal)
+    }
+
+    fn check_with(file: &File, refusal: impl FnOnce(&str, Option<&[Ace]>) -> Option<String>) -> io::Result<Option<String>> {
         let mut owner: PSID = std::ptr::null_mut();
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut sd: *mut core::ffi::c_void = std::ptr::null_mut();
@@ -204,18 +223,53 @@ mod windows {
         Ok(Some(list))
     }
 
-    pub fn protect(dir: &Path, sddl: &str) -> io::Result<()> {
+    /// See [`super::protect_folder`].
+    pub fn protect(dir: &Path, sddl: &str, also: &[&str]) -> io::Result<Option<PathBuf>> {
         let descriptor = Descriptor::from_sddl(sddl)?;
         let sa = descriptor.attributes();
-        // SAFETY: a NUL-terminated path and security attributes valid for the call.
-        if unsafe { CreateDirectoryW(wide(&dir.to_string_lossy()).as_ptr(), &sa) } != 0 {
-            return Ok(());
+        let mut moved = None;
+        // Again when another account makes the folder between the move and the new one.
+        for _ in 0..3 {
+            // SAFETY: a NUL-terminated path and security attributes valid for the call.
+            if unsafe { CreateDirectoryW(wide(&dir.to_string_lossy()).as_ptr(), &sa) } != 0 {
+                return Ok(moved);
+            }
+            let e = io::Error::last_os_error();
+            // ERROR_ALREADY_EXISTS
+            if e.raw_os_error() != Some(183) {
+                return Err(e);
+            }
+            let folder = open(dir, true)?;
+            if !folder.metadata()?.is_dir() {
+                return Err(io::Error::other("it is not a folder"));
+            }
+            let Some(why) = check_with(&folder, |owner, list| refusal_except(owner, list, also))? else {
+                give(dir, &descriptor)?;
+                return Ok(moved);
+            };
+            drop(folder);
+            moved = Some(move_aside(dir).map_err(|e| io::Error::new(e.kind(), format!("the folder {why}, so it is not used, and it could not be moved aside: {e}")))?);
         }
-        let e = io::Error::last_os_error();
-        // ERROR_ALREADY_EXISTS: the folder may be anyone's, so it gets the owner and the list now.
-        if e.raw_os_error() != Some(183) {
-            return Err(e);
+        Err(io::Error::other("another account makes the folder again each time it is moved aside"))
+    }
+
+    fn move_aside(dir: &Path) -> io::Result<PathBuf> {
+        let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let mut last = io::Error::other("no name is free");
+        for to in super::aside(dir, seconds) {
+            if std::fs::symlink_metadata(&to).is_ok() {
+                continue;
+            }
+            match std::fs::rename(dir, &to) {
+                Ok(()) => return Ok(to),
+                Err(e) => last = e,
+            }
         }
+        Err(last)
+    }
+
+    /// Gives a folder that only administrators could change so far the owner and the list of `descriptor`.
+    fn give(dir: &Path, descriptor: &Descriptor) -> io::Result<()> {
         let folder = open_with(dir, READ_CONTROL | FILE_READ_ATTRIBUTES | WRITE_DAC | WRITE_OWNER)?;
         if !folder.metadata()?.is_dir() {
             return Err(io::Error::other("it is not a folder"));
@@ -276,6 +330,24 @@ mod tests {
         }
     }
 
+    /// The front's log folder: the front may write it, and nobody else beside the administrators.
+    #[test]
+    fn an_account_that_may_write_is_named_and_owns_nothing() {
+        const FRONT: &str = "S-1-5-80-2";
+        let list = [allow(ADMINS, FULL), allow(FRONT, FULL)];
+        assert!(refusal(ADMINS, Some(&list)).is_some());
+        assert_eq!(refusal_except(ADMINS, Some(&list), &[FRONT]), None);
+        assert!(refusal_except(FRONT, Some(&list), &[FRONT]).is_some());
+        assert!(refusal_except(ADMINS, Some(&[allow(USERS, 0x116)]), &[FRONT]).is_some());
+    }
+
+    #[test]
+    fn a_folder_is_moved_aside_beside_itself() {
+        let to: Vec<_> = aside(Path::new("data/PartnerIT"), 7).collect();
+        assert_eq!((to[0].as_path(), to.len()), (Path::new("data/PartnerIT.untrusted-7-0"), 8));
+        assert!(to.iter().all(|p| p.parent() == Some(Path::new("data"))));
+    }
+
     #[test]
     fn entries_that_give_nothing_here_do_not_count_and_unknown_ones_refuse() {
         let inherit_only = Ace { flags: 0xb, ..allow("S-1-3-0", FULL) };
@@ -284,6 +356,23 @@ mod tests {
         for kind in [5, 9, 11, 42] {
             assert!(refusal(SYSTEM, Some(&[Ace { kind, flags: 0, mask: 0, sid: None }])).unwrap().contains("not understood"), "{kind}");
         }
+    }
+
+    /// An ordinary account's folder is not adopted: it is moved aside with what is in it, and the one in its place is new. (The
+    /// new folder belongs to the test's account here, which cannot give it to the administrators.)
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_of_an_ordinary_account_is_replaced_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("PartnerIT");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("core.toml"), "lock = true\n").unwrap();
+        let moved = protect_folder_as(&folder, "D:P(A;OICI;FA;;;WD)", &[]).unwrap().expect("moved aside");
+        assert!(moved.join("core.toml").is_file());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "nothing of the old folder is in the new one");
+        // What still has the old folder open keeps the old one.
+        std::fs::write(moved.join("later"), "x").unwrap();
+        assert!(!folder.join("later").exists());
     }
 
     /// A file the test's own account made, in a folder it may write, is refused; none is no warning.

@@ -727,10 +727,9 @@ fn an_over_long_line_is_reported_and_refuses_open() {
 }
 
 #[test]
-fn a_record_that_would_exceed_the_line_limit_is_refused() {
+fn a_record_that_would_exceed_the_line_limit_is_shortened() {
     let dir = tempfile::tempdir().unwrap();
     let path = write_log(dir.path(), "a.log", 3);
-    let before = std::fs::read(&path).unwrap();
     let w = open(&path).unwrap();
     let big = Event::ToolCallStarted {
         tool: "t".into(),
@@ -738,10 +737,15 @@ fn a_record_that_would_exceed_the_line_limit_is_refused() {
         arguments_summary: "a".repeat(MAX_LINE_LEN),
     };
     assert!(matches!(w.append(&ctx("c", "s"), big), Err(AuditError::RecordTooLong { .. })));
-    assert_eq!(std::fs::read(&path).unwrap(), before, "nothing may be written");
+    // The log says that there was a record of this kind, how long it was, and which text it was.
+    let stored: serde_json::Value = serde_json::from_slice(lines(&path).last().unwrap()).unwrap();
+    assert_eq!((stored["kind"].as_str(), stored["session"].as_str(), stored["data"]["tool"].as_str()), (Some("tool_call_started"), Some("s"), Some("t")));
+    assert!(stored["data"]["arguments_summary"].as_str().is_some_and(|t| t.starts_with("aaa") && t.len() < 3000));
+    let whole = format!("{{\"arguments_summary\":\"{}\",\"call_id\":\"c\",\"tool\":\"t\"}}", "a".repeat(MAX_LINE_LEN));
+    assert_eq!(stored["data"]["oversized"], serde_json::json!({"length": whole.len(), "sha256": partnerit_audit::chain::sha256_hex(whole.as_bytes())}));
     // the writer is still usable and the chain verifies
     w.append(&ctx("c", "s"), started(9)).unwrap();
-    assert_eq!(verify(&path).unwrap().count, 4);
+    assert_eq!(verify(&path).unwrap().count, 5);
     // a record just under the limit is accepted
     let fits = Event::ToolCallStarted {
         tool: "t".into(),
@@ -749,7 +753,11 @@ fn a_record_that_would_exceed_the_line_limit_is_refused() {
         arguments_summary: "a".repeat(MAX_LINE_LEN - 1000),
     };
     w.append(&ctx("c", "s"), fits).unwrap();
-    assert_eq!(verify(&path).unwrap().count, 5);
+    assert_eq!(verify(&path).unwrap().count, 6);
+    // Very many small fields: only the length and the hash stay.
+    let many = Event::Unknown { kind: "own".into(), data: serde_json::Value::Array((0..200_000).map(|n| format!("n{n}").into()).collect()) };
+    assert!(matches!(w.append(&ctx("c", "s"), many), Err(AuditError::RecordTooLong { .. })));
+    assert_eq!(verify(&path).unwrap().count, 7);
 }
 
 /// The application's own kinds have variants, and a variant is stored as the very bytes the same kind written through
@@ -915,6 +923,25 @@ fn a_record_of_a_bound_session_carries_the_server() {
 }
 
 /// A record without `format` is byte for byte what versions before the field wrote: both kinds share one chain.
+/// The other side chooses the name a session is bound to, so the label is redacted like a free text.
+#[test]
+fn the_server_of_a_session_is_redacted_by_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.log");
+    struct Label;
+    impl Redactor for Label {
+        fn redact(&self, text: &str) -> Redacted {
+            Redacted { text: text.replace("fake-token-1", "[REDACTED:fake:1]"), hits: Vec::new() }
+        }
+    }
+    let w = Writer::open(&path, cfg(), Arc::new(Label), clock()).unwrap();
+    partnerit_audit::server::bind_session("web-label-test", "https://fake-token-1.example.test/");
+    w.append(&ctx("c", "web-label-test"), started(1)).unwrap();
+    let stored: serde_json::Value = serde_json::from_slice(&lines(&path)[0]).unwrap();
+    let label = stored["data"]["context"]["server"].as_str().unwrap();
+    assert_eq!(label, "[REDACTED:fake:1].example.test");
+}
+
 #[test]
 fn records_with_and_without_the_format_of_a_secret_verify_together() {
     let dir = tempfile::tempdir().unwrap();

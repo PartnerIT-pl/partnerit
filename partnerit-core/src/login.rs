@@ -30,7 +30,10 @@
 //!   and `none`), and takes it only while it holds none.
 //! - **A revoked window's copy**: after a window key was revoked, the login thread closes that window's link and makes every
 //!   copy useless, on the server too (`AuthManager::retire_copies`): the core goes on with a new token, which the attached
-//!   window fetches as after a renewal. Without the server it tries again until it succeeds, also after a restart.
+//!   window fetches as after a renewal. Without the server it tries again until it succeeds, also after a restart. A core
+//!   without a refresh token and a valid ticket cannot ask the server for it: it says so in its log and in `revoked_copy`, and
+//!   does it after the next login. A copy may be from a time when the core kept its token in the window, so a core with a key
+//!   store does the same.
 //!   A core that has just restarted waits a while for the attached window's copy ([`COPY_WAIT`]), so that the login
 //!   can go on; without one its ticket stays valid until it runs out, and then a login is needed.
 //!
@@ -67,6 +70,8 @@ pub const TICK: Duration = Duration::from_secs(5);
 /// How many ticks a core that holds no refresh token waits for a window's copy before it retires the copies without one.
 /// Two minutes and not the rest of the ticket (up to a day): until then the revoked window's copy still works on the server.
 const COPY_WAIT: u32 = 24;
+/// [`Status::revoked_copy`]: the core is not signed in, so it cannot ask the server to make the copy useless.
+pub const NEEDS_LOGIN: &str = "needs_login";
 /// How many ticks pass between two attempts to retire the copies.
 const RETIRE_RETRY: u32 = 6;
 
@@ -136,6 +141,11 @@ pub struct Status {
     /// `partnerit_auth`), while it is retried; `server_url_insecure` for as long as the core runs with such an address; null once a renewal or a login succeeds and after a logout or a revocation. The window's
     /// status bar says it quietly: the work goes on.
     pub renewal_failed: Option<&'static str>,
+    /// Set while the copy of this core's login that a revoked window may hold can still be valid on the server, and why:
+    /// [`NEEDS_LOGIN`], or the code of the last attempt's error (`network`, …), which is made again. A new login of the core
+    /// ends it, or an administrator who revokes the core's device on the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revoked_copy: Option<&'static str>,
     pub refresh_token: TokenStatus,
 }
 
@@ -172,6 +182,8 @@ pub struct Login {
     ended: Mutex<Option<&'static str>>,
     /// [`Status::renewal_failed`].
     renewal_failed: Mutex<Option<&'static str>>,
+    /// [`Status::revoked_copy`].
+    revoked_copy: Mutex<Option<&'static str>>,
     /// A hand-back question is open on the current link.
     asking: AtomicBool,
     stop: Arc<AtomicBool>,
@@ -235,6 +247,7 @@ impl Login {
             delegated_login: AtomicBool::new(false),
             ended: Mutex::new(None),
             renewal_failed: Mutex::new(None),
+            revoked_copy: Mutex::new(None),
             asking: AtomicBool::new(false),
             stop: stop.clone(),
             renewal: Mutex::new(None),
@@ -274,25 +287,37 @@ impl Login {
         let WatchedKeys { changes, close_revoked } = &*keys;
         let Some(mark) = changes.copies_to_retire() else {
             *copies = Copies::default();
+            self.set_revoked_copy(None);
             return;
         };
         copies.ticks += 1;
-        let retired = if self.place != RefreshTokenPlace::Window {
-            // The token never left the key store: there is no copy.
-            Ok(true)
-        } else {
-            let held = self.auth.refresh_token().ok().flatten().is_some();
-            if copies.ticks < copies.next || (!held && (copies.ticks < COPY_WAIT || self.auth.may_start_work().is_err())) {
+        if copies.ticks < copies.next {
+            return;
+        }
+        // A key store that does not answer now is an error of the attempt below, not a core without a token.
+        let held = self.auth.refresh_token().map_or(true, |t| t.is_some());
+        let retired = match retire_step(self.place, self.auth.device_id().is_some(), held, self.auth.may_start_work().is_ok(), copies.ticks) {
+            RetireStep::NoCopy => Ok(true),
+            RetireStep::Wait => return,
+            RetireStep::NeedsLogin => {
+                if copies.said != Some(NEEDS_LOGIN) {
+                    copies.said = Some(NEEDS_LOGIN);
+                    eprintln!("[PartnerIT] a window key was revoked, and the copy of this core's login that the window may hold can still be valid on the server: this core is not signed in, so it cannot make the copy useless. It does so after the next login of this core; an administrator can revoke the core's device on the server before that.");
+                }
+                self.set_revoked_copy(Some(NEEDS_LOGIN));
                 return;
             }
-            close_revoked();
-            self.auth.retire_copies()
+            RetireStep::Retire => {
+                close_revoked();
+                self.auth.retire_copies()
+            }
         };
         match retired {
             Ok(kept) => {
                 if let Err(e) = changes.copies_retired(&mark) {
                     eprintln!("[PartnerIT] the mark of the revoked window keys could not be removed: {e}");
                 }
+                self.set_revoked_copy(None);
                 if !kept {
                     eprintln!("[PartnerIT] a window key was revoked while this core held no refresh token: every copy of it is useless now, and the core needs a login when its ticket runs out");
                 }
@@ -303,6 +328,7 @@ impl Login {
                     copies.said = Some(e.code());
                     eprintln!("[PartnerIT] a window key was revoked, but the copy of this core's refresh token that the window may hold is still good ({}); trying again. An administrator can revoke the core on the server.", e.code());
                 }
+                self.set_revoked_copy(Some(e.code()));
             }
         }
     }
@@ -357,6 +383,13 @@ impl Login {
         *self.renewal_failed.lock().unwrap_or_else(|e| e.into_inner()) = code;
     }
 
+    /// Told to the windows when it changes.
+    fn set_revoked_copy(&self, why: Option<&'static str>) {
+        if std::mem::replace(&mut *self.revoked_copy.lock().unwrap_or_else(|e| e.into_inner()), why) != why {
+            self.announce();
+        }
+    }
+
     pub fn status(&self) -> Status {
         let auth = &self.auth;
         let state = match auth.state() {
@@ -377,6 +410,7 @@ impl Login {
             login_waiting: self.login_waiting.load(Ordering::SeqCst),
             ended: *self.ended.lock().unwrap_or_else(|e| e.into_inner()),
             renewal_failed: if self.insecure() { Some(partnerit_auth::AuthError::InsecureServer.code()) } else { *self.renewal_failed.lock().unwrap_or_else(|e| e.into_inner()) },
+            revoked_copy: *self.revoked_copy.lock().unwrap_or_else(|e| e.into_inner()),
             refresh_token: TokenStatus { place: self.place, held: auth.refresh_token().ok().flatten().is_some(), rotation: self.rotation.load(Ordering::SeqCst) },
         }
     }
@@ -417,6 +451,29 @@ impl Login {
 struct WatchedKeys {
     changes: KeyChanges,
     close_revoked: Box<dyn Fn() + Send + Sync>,
+}
+
+/// What one look at the mark of a revocation does ([`Login::retire_copies`]).
+#[derive(Debug, PartialEq, Eq)]
+enum RetireStep {
+    /// The core was never signed in.
+    NoCopy,
+    /// An attached window may still hand its copy back.
+    Wait,
+    NeedsLogin,
+    Retire,
+}
+
+/// `place` is where the token is now. It does not say that no window has a copy: the core may have kept its token in the window
+/// before it was started again.
+fn retire_step(place: RefreshTokenPlace, registered: bool, held: bool, ticket: bool, ticks: u32) -> RetireStep {
+    match () {
+        _ if !registered => RetireStep::NoCopy,
+        _ if held => RetireStep::Retire,
+        _ if place == RefreshTokenPlace::Window && ticks < COPY_WAIT => RetireStep::Wait,
+        _ if ticket => RetireStep::Retire,
+        _ => RetireStep::NeedsLogin,
+    }
 }
 
 /// What the login thread remembers while copies are to be retired.
@@ -586,4 +643,23 @@ pub async fn call(login: Option<&Arc<Login>>, command: &str, args: &RawValue) ->
 /// Whether a command of the link is one of the login's.
 pub fn is_login_command(command: &str) -> bool {
     command.starts_with("auth.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The server retires the copies wherever the core keeps its token now, and a core that cannot ask it says so.
+    #[test]
+    fn a_mark_of_a_revocation_is_done_in_every_place_of_the_token() {
+        use RefreshTokenPlace::{KeyStore, Window};
+        for place in [KeyStore, Window] {
+            assert_eq!(retire_step(place, true, true, false, 1), RetireStep::Retire, "{place:?}");
+            assert_eq!(retire_step(place, true, false, true, COPY_WAIT), RetireStep::Retire, "{place:?}");
+            assert_eq!(retire_step(place, true, false, false, COPY_WAIT), RetireStep::NeedsLogin, "{place:?}");
+            assert_eq!(retire_step(place, false, false, false, 1), RetireStep::NoCopy, "{place:?}");
+        }
+        assert_eq!(retire_step(Window, true, false, false, 1), RetireStep::Wait);
+        assert_eq!(retire_step(KeyStore, true, false, false, 1), RetireStep::NeedsLogin, "no window hands a copy to a key store");
+    }
 }

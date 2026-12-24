@@ -92,13 +92,15 @@ pub struct WorkspaceRef {
     pub name: String,
 }
 
-/// The workspace of every system and host of a registry, as they are read now: one pass, so the rows of a list agree.
+/// The workspace of every system and host of a registry, as they are read now, and where each system came from: one pass, so
+/// the rows of a list agree.
 #[derive(Debug, Default, Clone)]
 pub struct Places {
     tree: Tree,
     systems: HashMap<String, Option<String>>,
     hosts: HashMap<String, Vec<String>>,
     own: HashMap<String, Option<String>>,
+    adopted: HashMap<String, bool>,
 }
 
 impl Places {
@@ -108,12 +110,17 @@ impl Places {
         let systems = registry.systems().iter().map(|s| (s.id.clone(), effective(s.workspace.as_deref()))).collect();
         let own = registry.hosts().iter().map(|h| (h.id.clone(), effective(h.workspace.as_deref()))).collect();
         let hosts = registry.host_workspaces();
-        Places { tree, systems, hosts, own }
+        Places { tree, systems, hosts, own, adopted: registry.adopted_systems() }
     }
 
     /// The effective workspace of a system.
     pub fn system(&self, id: &str) -> Option<String> {
         self.systems.get(id).cloned().flatten()
+    }
+
+    /// Whether the system came from the server; `None`: not known.
+    pub fn adopted(&self, system: &str) -> Option<bool> {
+        self.adopted.get(system).copied()
     }
 
     /// The effective workspaces of a host: those of its systems, or its own.

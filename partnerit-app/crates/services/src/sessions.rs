@@ -125,6 +125,31 @@ const TICK: Duration = Duration::from_secs(1);
 /// sent once this time has passed, not at once: a burst of navigation events makes one `sessions` event. The tick
 /// stays as the fallback.
 const WEB_DEBOUNCE: Duration = Duration::from_millis(100);
+/// The longest text of the other side in a row, in characters: a desktop's or a machine's name, an address, a title, a
+/// dialog's text. Every change of any session sends all rows as one event, so no single text may decide its size.
+const REMOTE_TEXT_CHARS: usize = 1000;
+/// The same for the address and the title of a tab, of which a row has up to [`MAX_TABS`].
+const TAB_TEXT_CHARS: usize = 300;
+/// The most tabs a row lists; a page opens tabs by itself. The current one is always among them.
+const MAX_TABS: usize = 100;
+
+/// A text of the other side for a row: without secrets, and of a bounded length.
+fn remote_text(text: &str) -> String {
+    crate::handover::cut(&partnerit_secrets::redact(text).text, REMOTE_TEXT_CHARS)
+}
+
+/// A text of a page for a row: `typed` takes out what the person typed as a secret in the session (a page may repeat it),
+/// then what looks like a secret by itself goes. Cut only after that: the part of a secret before a cut is found by neither.
+fn page_text(text: &str, max: usize, typed: impl Fn(&str) -> String) -> String {
+    crate::handover::cut(&partnerit_secrets::redact(&typed(text)).text, max)
+}
+
+/// The tabs a row lists, in their order.
+fn listed_tabs(tabs: Vec<WebTabView>) -> Vec<WebTabView> {
+    let current = tabs.iter().position(|t| t.current).filter(|i| *i >= MAX_TABS);
+    let first = if current.is_some() { MAX_TABS - 1 } else { MAX_TABS };
+    tabs.into_iter().enumerate().filter(|(i, _)| *i < first || Some(*i) == current).map(|(_, t)| t).collect()
+}
 
 /// Who holds a session.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -325,6 +350,11 @@ pub struct PersonView {
     pub host_id: Option<String>,
     /// The host's key is not among the registry's fingerprints for the chosen host: a warning, not a refusal.
     pub host_differs: bool,
+    /// How the key of this connection compares with the recorded ones: `expected`, `differs` or `unverified` (the core knows
+    /// no key of this connection, so `ssh` may have accepted one without a question). Absent when there is nothing to
+    /// say: before the login, without a recorded key, and for a session whose kind does not tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_key: Option<&'static str>,
     /// The login finished (a prompt was seen or the person typed).
     pub logged_in: bool,
     /// The login is proved: for SSH a prompt was seen (the person's typing alone also sets `logged_in`); else as
@@ -334,7 +364,7 @@ pub struct PersonView {
 
 fn person_view(agents: &Agents, p: &partnerit_ssh::PersonInfo) -> PersonView {
     let view = person_view_of(&|c| holder_view(agents, c), &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), p.host_differs, p.logged_in);
-    PersonView { prompt_seen: p.prompt_seen, ..view }
+    PersonView { prompt_seen: p.prompt_seen, host_key: p.host_key.map(partnerit_ssh::HostKey::as_str), ..view }
 }
 
 /// The custody of a person session of any kind. For a web session `host_differs` is false (a page has no host key)
@@ -363,6 +393,7 @@ fn person_view_of(
         requests: requests.len(),
         host_id,
         host_differs,
+        host_key: host_differs.then_some("differs"),
         logged_in,
         prompt_seen: logged_in,
     }
@@ -474,7 +505,7 @@ fn place_in(systems: Option<&Registry>, evidence: Option<&Evidence>, chosen: Opt
     let record = systems.zip(evidence).and_then(|(reg, ev)| reg.lookup(ev).known());
     // A person session has no host evidence before the hand-over (job-w646.3): the host the person chose names it.
     let record = record.or_else(|| systems.zip(chosen).and_then(|(reg, id)| reg.host(id)));
-    let host = record.as_ref().and_then(|h| h.shown_name().map(str::to_string)).or_else(|| from_shell.map(str::to_string)).unwrap_or_else(|| target_host.to_string());
+    let host = record.as_ref().and_then(|h| h.shown_name().map(str::to_string)).or_else(|| from_shell.map(remote_text)).unwrap_or_else(|| target_host.to_string());
     let names = record.as_ref().zip(systems).map(|(h, reg)| system_names(reg, &h.id)).unwrap_or_default();
     (host, names, record.map(|h| h.id))
 }
@@ -495,7 +526,7 @@ pub fn rows(ssh: &SshManager, agents: &Agents, systems: Option<&Registry>) -> Ve
             let (host, systems, host_id) = place(ssh, systems, &i);
             let workspaces = host_id.map(|h| places.refs(&places.host(&h))).unwrap_or_default();
             let (target_user, _) = target_parts(&i.target);
-            let account = i.identity.as_deref().and_then(identity_parts).map(|(a, _)| a).unwrap_or(target_user).to_string();
+            let account = i.identity.as_deref().and_then(identity_parts).map(|(a, _)| remote_text(a)).unwrap_or_else(|| target_user.to_string());
             let busy = i.state == "BUSY";
             SessionRow {
                 kind: "ssh",
@@ -543,7 +574,7 @@ pub fn rdp_rows_with(rdp: &RdpManager, holder: impl Fn(&ConversationId) -> Holde
 }
 
 fn rdp_row(i: RdpSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> HolderView) -> SessionRow {
-    let host = i.server_name.clone().unwrap_or_else(|| i.target.rsplit_once(':').map(|(h, _)| h).unwrap_or(&i.target).trim_matches(['[', ']']).to_string());
+    let host = i.server_name.as_deref().map(remote_text).unwrap_or_else(|| i.target.rsplit_once(':').map(|(h, _)| h).unwrap_or(&i.target).trim_matches(['[', ']']).to_string());
     SessionRow {
         kind: "rdp",
         host,
@@ -583,7 +614,7 @@ pub fn vnc_rows_with(vnc: &VncManager, holder: impl Fn(&ConversationId) -> Holde
 }
 
 fn vnc_row(i: VncSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> HolderView) -> SessionRow {
-    let host = if i.server_name.is_empty() { i.target.rsplit_once(':').map(|(h, _)| h).unwrap_or(&i.target).trim_matches(['[', ']']).to_string() } else { i.server_name.clone() };
+    let host = if i.server_name.is_empty() { i.target.rsplit_once(':').map(|(h, _)| h).unwrap_or(&i.target).trim_matches(['[', ']']).to_string() } else { remote_text(&i.server_name) };
     SessionRow {
         kind: "vnc",
         host,
@@ -625,6 +656,7 @@ pub fn web_rows_with(web: &WebManager, holder: impl Fn(&ConversationId) -> Holde
 
 fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> HolderView) -> SessionRow {
     let session = web.session(&i.name);
+    let said = |text: &str, max: usize| page_text(text, max, |t| session.as_ref().map_or_else(|| t.to_string(), |s| s.web().without_secrets(t)));
     let (tabs, dialog) = match &session {
         Some(s) => {
             let current = s.current_tab();
@@ -635,20 +667,21 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
                 .map(|t| WebTabView {
                     current: t.tab == current,
                     tab: t.tab,
-                    url: partnerit_secrets::redact(&partnerit_web::origin_and_path(&t.url)).text,
-                    title: partnerit_secrets::redact(&t.title).text,
+                    url: said(&partnerit_web::origin_and_path(&t.url), TAB_TEXT_CHARS),
+                    title: said(&t.title, TAB_TEXT_CHARS),
                 })
                 .collect();
             let dialog = crate::web_view::open_dialog(s).map(|(_, d)| WebDialogView {
                 kind: d.kind,
-                message: partnerit_secrets::redact(&d.message).text,
-                default_prompt: partnerit_secrets::redact(&d.default_prompt).text,
+                message: said(&d.message, REMOTE_TEXT_CHARS),
+                default_prompt: said(&d.default_prompt, REMOTE_TEXT_CHARS),
             });
-            (tabs, dialog)
+            (listed_tabs(tabs), dialog)
         }
         None => (Vec::new(), None),
     };
-    let host = i.origin.split_once("://").map(|(_, h)| h).unwrap_or(&i.origin).to_string();
+    let origin = said(&i.origin, REMOTE_TEXT_CHARS);
+    let host = origin.split_once("://").map(|(_, h)| h).unwrap_or(&origin).to_string();
     SessionRow {
         kind: "web",
         host,
@@ -667,10 +700,10 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), false, p.loaded)),
         web: Some(WebPageView {
             tunnel_state: i.tunnel.as_ref().map(tunnel_state),
-            origin: i.origin.clone(),
-            url: i.url,
-            title: i.title,
-            purpose: i.purpose,
+            origin: origin.clone(),
+            url: said(&i.url, REMOTE_TEXT_CHARS),
+            title: said(&i.title, REMOTE_TEXT_CHARS),
+            purpose: crate::handover::cut(&i.purpose, REMOTE_TEXT_CHARS),
             tabs,
             dialog,
             placement: i.placement,
@@ -688,7 +721,7 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
         tunnel: None,
         workspaces: Vec::new(),
         name: i.name,
-        target: i.origin,
+        target: origin,
     }
 }
 
@@ -790,7 +823,7 @@ pub fn rows_of(r: &Running) -> Vec<SessionRow> {
 
 /// The host part of the target of a session: `user@host:port`, `host:port` or an origin `https://host:port/`, without the
 /// user, the port and the brackets of an IPv6 address.
-fn target_host_part(target: &str) -> String {
+pub(crate) fn target_host_part(target: &str) -> String {
     let rest = target.split_once("://").map_or(target, |(_, r)| r);
     let rest = rest.split(['/', '?', '#']).next().unwrap_or(rest);
     let rest = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
@@ -1046,6 +1079,26 @@ mod tests {
     }
 
     #[test]
+    fn a_page_s_text_is_without_what_the_person_typed_and_bounded() {
+        let typed = |t: &str| t.replace("hunter-two", "[typed]");
+        // The secret stands across the cut: cut first, and its first half would stay.
+        let text = format!("{}hunter-two", "a".repeat(TAB_TEXT_CHARS - 5));
+        let shown = page_text(&text, TAB_TEXT_CHARS, typed);
+        assert!(!shown.contains("hunt") && shown.chars().count() <= TAB_TEXT_CHARS + 1, "{shown}");
+        assert_eq!(page_text(&"b".repeat(2_000_000), REMOTE_TEXT_CHARS, typed).chars().count(), REMOTE_TEXT_CHARS + 1);
+    }
+
+    #[test]
+    fn a_row_lists_a_bounded_number_of_tabs_and_always_the_current_one() {
+        let tabs = |n: usize, current: usize| (0..n).map(|i| WebTabView { tab: format!("t{i}"), url: String::new(), title: String::new(), current: i == current }).collect::<Vec<_>>();
+        assert_eq!(listed_tabs(tabs(MAX_TABS, 3)).len(), MAX_TABS);
+        for (n, current) in [(MAX_TABS + 50, MAX_TABS + 20), (MAX_TABS + 50, 0), (MAX_TABS + 1, MAX_TABS)] {
+            let listed = listed_tabs(tabs(n, current));
+            assert_eq!((listed.len(), listed.iter().filter(|t| t.current).count()), (MAX_TABS, 1));
+        }
+    }
+
+    #[test]
     fn vnc_and_tunnel_rows_carry_what_the_panel_shows() {
         let info = |via: Option<&str>| VncSessionInfo {
             name: "ai-127-0-0-1-vnc-5901".into(),
@@ -1071,6 +1124,9 @@ mod tests {
         assert_eq!(row.paused, Some(PausedView { by: "alice".into(), since_ms: 77 }));
         assert_eq!(row.desktop, Some(DesktopView { width: 1024, height: 768 }));
         assert_eq!(row.vnc, Some(VncView { tunnelled: false, via: None, security: "VNC authentication" }));
+        // A name of any length that the server gives decides neither the size of the event nor what is in it.
+        let named = |name: String| vnc_row(VncSessionInfo { server_name: name, ..info(None) }, 120, &holder).host;
+        assert_eq!(named("x".repeat(2_000_000)).chars().count(), REMOTE_TEXT_CHARS + 1);
         let tunnelled = vnc_row(info(Some("tester@gate.example.test:22")), 120, &holder);
         assert_eq!(tunnelled.vnc.map(|v| (v.tunnelled, v.via)), Some((true, Some("tester@gate.example.test:22".to_string()))));
 

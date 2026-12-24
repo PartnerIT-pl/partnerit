@@ -251,7 +251,9 @@ text of another sender shares a compressed frame with a reply of the core.
 
 **Pairing.** A core accepts a window key only after a pairing, which runs inside the handshake. `partnerit-core pair`
 issues a one-time code: 16 characters of Crockford's base32 (`0-9`, `A-Z` without `I`, `L`, `O`, `U`), 80 random bits,
-valid 10 minutes, at most five attempts; a new code replaces the previous one. It is kept in the code file
+valid 10 minutes and for one pairing; a new code replaces the previous one. On the account's own transports (local, SSH, RDP)
+the fifth wrong proof spends the code. Over WSS anybody who reaches the port can send a proof, so a wrong one leaves the
+code as it is and counts against its source, like every failed handshake. It is kept in the code file
 `pairing_code` (mode 0600) in the core's private runtime directory, the directory of its socket. A person types it
 grouped as `ABCD-EFGH-JKMN-PQRS`; case, dashes and spaces do not matter, and `I`, `L` are read as `1`, `O` as `0`.
 
@@ -656,7 +658,9 @@ replacement it made: the grant goes on under the replacement, and the server del
 the user. `rotation` rises as after a renewal, so the attached window fetches the new token. A revocation made while the
 core is stopped or the server cannot be reached is remembered in the data directory (`refresh_token_copies`). A core
 that holds no token after a restart waits about two minutes for a window's copy and then has every token deleted; its
-ticket stays valid until it runs out.
+ticket stays valid until it runs out. That call needs an access token, so a core with neither a refresh token nor a valid
+ticket cannot make it: the copy stays valid until the core is signed in again, or an administrator revokes its device on the
+server. Until the copies are gone the status has `revoked_copy`: `needs_login`, or the code of the error of the last attempt.
 
 **Single sign-on by delegation.** One interactive login signs in every core the window uses. For a core that is not
 signed in (the target), the window asks it for `auth.challenge`, signs the delegation with its window key, and sends

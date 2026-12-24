@@ -186,17 +186,26 @@ fn install_parts(scm: &Sc, group_sid: &str, listen: Option<&str>) -> Result<(), 
 fn make_shared_dirs() -> Result<(), String> {
     let shared = known_folder("ProgramData", r"C:\ProgramData").join("PartnerIT");
     for dir in [shared.clone(), shared.join("core")] {
-        crate::system_file::protect_folder(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let moved = crate::system_file::protect_folder(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        say_moved(&dir, moved);
     }
     Ok(())
 }
 
-/// The log directory, open to SYSTEM, Administrators and the front's account only. A directory that is there already
-/// may be anyone's: it gets that owner and list, and log files in it are removed, because a file keeps the owner and
-/// list it was made with.
+/// The administrator has to know: a configuration file of theirs in the old folder counts only once it is in the new one.
+fn say_moved(dir: &Path, moved: Option<PathBuf>) {
+    if let Some(to) = moved {
+        println!("other accounts could write {}: it was moved to {} and made anew; look at what is in it before you copy anything back", dir.display(), to.display());
+    }
+}
+
+/// The log directory, open to SYSTEM, Administrators and the front's account only. One that another account could write is moved
+/// aside. Log files in a directory that is kept are removed, because a file keeps the owner and list it was made with.
 fn make_log_dir() -> io::Result<()> {
     let dir = log_dir();
-    crate::system_file::protect_folder_as(&dir, &rules::log_dir_sddl(&rules::front_sid()))?;
+    let front = rules::front_sid();
+    let moved = crate::system_file::protect_folder_as(&dir, &rules::log_dir_sddl(&front), &[&front])?;
+    say_moved(&dir, moved);
     for name in [LOG, PREVIOUS_LOG] {
         match std::fs::remove_file(dir.join(name)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io::Error::new(e.kind(), format!("{name} could not be removed: {e}"))),

@@ -33,7 +33,7 @@
 //!
 //! Commands of the page: `cores_list`, `cores_detect`, `core_register_wss`, `core_register_ssh`, `core_register_rdp`,
 //! `core_set_forwarding`, `core_set_connect_at_start`,
-//! `core_unregister`, `core_activate`, `core_link_retry`; the event `cores-changed` carries the same view as `cores_list` whenever it
+//! `core_unregister`, `core_activate`, `core_link_retry`, `window_key`; the event `cores-changed` carries the same view as `cores_list` whenever it
 //! changes.
 
 use crate::app_state::{ApiErrorOut, Controller, Delegation};
@@ -826,6 +826,13 @@ impl Cores {
 #[tauri::command]
 pub fn cores_list(controller: State<'_, Arc<Controller>>) -> View {
     controller.cores_view()
+}
+
+/// This window's own public key as a core lists it (`partnerit-core windows list`, and the question of another window that
+/// confirms the pairing), so that the person can compare the two.
+#[tauri::command]
+pub fn window_key(controller: State<'_, Arc<Controller>>) -> String {
+    controller.window_key()
 }
 
 /// Looks for the local core again (it may have been installed or started since); links the chosen core when none was.

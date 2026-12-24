@@ -48,6 +48,7 @@ pub enum Outcome {
     /// search finds), the one installed.
     Installed { version: String, core_reports: Option<String>, path: Option<String> },
     /// `code`: `ssh_auth_failed`, `ssh_host_key_failed`, `ssh_unreachable`, `remote_shell_unsupported`, `ssh_failed`,
+    /// `sudo_unexpected` (sudo's prompt came although the plan has no step that sudo runs: nobody was asked and nothing was sent),
     /// `root_program_untrusted` (no `sudo`, `su` or `script` the login account cannot change: `detail` says why; nothing
     /// was asked or sent), `sudo_password_wrong`, `sudo_not_allowed`, `sudo_needs_tty`, `sudo_failed`, `su_password_wrong`, `su_failed`,
     /// `step_failed` (with the step and its exit code), `run_interrupted`, `version_mismatch` (with the version
@@ -209,6 +210,12 @@ fn sudo_refusal(said: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether the plan runs a step through sudo, so that its prompt may come. The computer knows the prompt's text from the script,
+/// so the text alone does not say that sudo asks.
+fn asks_sudo(root: Root, steps: &[Step]) -> bool {
+    matches!(root, Root::Sudo | Root::Auto) && steps.iter().any(|s| s.place == Place::RemoteRoot)
+}
+
 /// Runs the steps of `spec` over one SSH login until they end, fail, or `cancel` turns true.
 pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receiver<bool>) -> Outcome {
     let markers = Markers::new();
@@ -366,6 +373,7 @@ pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receive
     };
 
     // Error output: sudo's prompt (no line end) and `ssh`'s and sudo's messages.
+    let sudo = asks_sudo(spec.root, spec.steps);
     let err_task = {
         let (state, sink, stdin, password, prompt, stop_tx) = (state.clone(), sink.clone(), stdin.clone(), password.clone(), markers.sudo_prompt(), stop_tx.clone());
         tokio::spawn(async move {
@@ -383,6 +391,11 @@ pub async fn run(spec: Spec<'_>, sink: Arc<dyn Sink>, mut cancel: watch::Receive
                     if let Some(at) = find(&pending, prompt.as_bytes()) {
                         let before: Vec<u8> = pending.drain(..at + prompt.len()).take(at).collect();
                         emit_lines(&before, &state, &*sink, &password, true);
+                        if !sudo {
+                            lock(&state).stop = Some("sudo_unexpected");
+                            let _ = stop_tx.send(true);
+                            break;
+                        }
                         prompts += 1;
                         if prompts > 1 {
                             // sudo asks again: the password was wrong. The window does not try it again.
@@ -536,6 +549,42 @@ pub fn outcome_value(o: &Outcome) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A computer that writes sudo's prompt for a plan without a root step gets no question to the person and no password.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sudo_prompt_is_answered_only_for_a_plan_that_uses_sudo() {
+        use std::os::unix::fs::PermissionsExt;
+        #[derive(Default)]
+        struct Asked(Mutex<Vec<&'static str>>);
+        impl Sink for Asked {
+            fn step(&self, _: usize, _: &str, _: Option<i32>) {}
+            fn output(&self, _: usize, _: &str) {}
+            fn ask_root(&self, kind: &'static str) -> Pin<Box<dyn Future<Output = Option<Secret>> + Send>> {
+                lock(&self.0).push(kind);
+                Box::pin(async { None })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // Stands for the login: it finds the prompt's text in the script it was given.
+        let program = dir.path().join("ssh");
+        std::fs::write(&program, "#!/bin/sh\nscript=$(printf '%s' \"$*\" | sed -n 's|.*printf %s \\([A-Za-z0-9+/=]*\\) .*|\\1|p' | base64 -d)\nmark=$(printf '%s' \"$script\" | grep -o '@@PIT-[0-9a-f]*' | head -n 1)\nprintf '%s-sudo:' \"$mark\" >&2\nexec sleep 20\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let target = SshTarget { host: "db01.example.test".into(), user: None, port: None, options: Vec::new() };
+        let step = |place: Place| Step { id: 1, kind: "verify", place, condition: None, commands: vec!["true".into()] };
+        let ways = [(Place::Remote, Root::Sudo, false), (Place::Remote, Root::Auto, false), (Place::RemoteRoot, Root::Direct, false), (Place::RemoteRoot, Root::Su, false), (Place::RemoteRoot, Root::Sudo, true), (Place::RemoteRoot, Root::Auto, true)];
+        for (place, root, asks) in ways {
+            let steps = [step(place)];
+            assert_eq!(asks_sudo(root, &steps), asks, "{root:?}");
+            let sink = Arc::new(Asked::default());
+            let (_cancel, cancelled) = watch::channel(false);
+            let programs = Programs::stand_ins(dir.path());
+            let spec = Spec { program: program.as_os_str(), target: &target, env: None, steps: &steps, root, programs: &programs, file: None, file_name: None, version: "0.0.0" };
+            let outcome = tokio::time::timeout(Duration::from_secs(15), run(spec, sink.clone(), cancelled)).await.expect("the run ends");
+            assert_eq!(outcome.code(), if asks { "cancelled" } else { "sudo_unexpected" }, "{root:?}");
+            assert_eq!(lock(&sink.0).len(), usize::from(asks), "{root:?}");
+        }
+    }
 
     #[test]
     fn a_line_without_an_end_is_not_kept_whole() {

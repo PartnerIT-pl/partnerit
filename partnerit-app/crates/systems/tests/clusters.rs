@@ -105,6 +105,53 @@ fn rule_3_a_known_uid_at_a_new_address_with_another_authority_may_be_a_restored_
     assert!(matches!(r.observe_cluster(&ev("https://third.example.test", Some(UID_A), None)).unwrap(), Seen::Ambiguous { hosts, reason: AmbiguityReason::SeveralRecords } if hosts.len() == 2));
 }
 
+/// The UID is the word of the server that was asked. At a new address only the record's authority confirms it.
+#[test]
+fn rule_3_a_known_uid_without_a_confirmed_authority_at_a_new_address_is_the_person_s_decision() {
+    let (_d, r) = registry();
+    let c = cluster(&r, &ev(SERVER, Some(UID_A), Some(CA_1)), "shop");
+    let seq = r.last_change();
+    let unread = ev(MOVED, Some(UID_A), None);
+    for server in [MOVED, LOCAL] {
+        assert!(matches!(r.observe_cluster(&ev(server, Some(UID_A), None)).unwrap(), Seen::Ambiguous { hosts, reason: AmbiguityReason::PossibleCopy } if ids(&hosts) == [c.id.as_str()]));
+    }
+    assert_eq!(r.last_change(), seq, "nothing is recorded");
+    // At its own address the cluster stays the known one, and after the person's word so does the new address.
+    assert!(matches!(r.observe_cluster(&ev(SERVER, Some(UID_A), None)).unwrap(), Seen::Known { .. }));
+    r.confirm_cluster(&c.id, &unread).unwrap();
+    assert!(matches!(r.observe_cluster(&unread).unwrap(), Seen::Known { host, .. } if host.id == c.id));
+
+    // A record whose authority was never read has nothing that could confirm a new address.
+    let (_d, r) = registry();
+    let c = cluster(&r, &ev(SERVER, Some(UID_A), None), "shop");
+    assert!(matches!(r.observe_cluster(&ev(MOVED, Some(UID_A), Some(CA_1))).unwrap(), Seen::Ambiguous { .. }));
+    // A tunnel's address that the person confirmed is not asked about again.
+    let tunnel = ev(LOCAL, Some(UID_A), None);
+    assert!(matches!(r.observe_cluster(&tunnel).unwrap(), Seen::Ambiguous { .. }));
+    r.confirm_cluster(&c.id, &tunnel).unwrap();
+    assert!(matches!(r.observe_cluster(&tunnel).unwrap(), Seen::Known { .. }));
+}
+
+/// The record has an authority that the account behind the tunnel may not read: the answer holds for later checks, also after
+/// a restart, until another authority is read there.
+#[test]
+fn rule_3_a_tunnel_that_the_person_confirmed_is_not_asked_about_again() {
+    let (d, r) = registry();
+    let c = cluster(&r, &ev(SERVER, Some(UID_A), Some(CA_1)), "shop");
+    let tunnel = ev(LOCAL, Some(UID_A), None);
+    // Only observed, through an account that reads the authority: the address alone is still no evidence.
+    assert!(matches!(r.observe_cluster(&ev(LOCAL, Some(UID_A), Some(CA_1))).unwrap(), Seen::Known { address_added: true, .. }));
+    assert!(matches!(r.observe_cluster(&tunnel).unwrap(), Seen::Ambiguous { reason: AmbiguityReason::PossibleCopy, .. }));
+    r.confirm_cluster(&c.id, &tunnel).unwrap();
+    assert!(matches!(r.observe_cluster(&tunnel).unwrap(), Seen::Known { host, address_added: false, .. } if host.id == c.id));
+    drop(r);
+    let r = Registry::open(d.path()).unwrap();
+    assert!(matches!(r.observe_cluster(&tunnel).unwrap(), Seen::Known { .. }));
+    // Another cluster behind the same port of the tunnel.
+    assert!(matches!(r.observe_cluster(&ev(LOCAL, Some(UID_A), Some(CA_2))).unwrap(), Seen::Ambiguous { reason: AmbiguityReason::PossibleCopy, .. }));
+    assert_eq!(r.observe_cluster(&ev(LOCAL, Some(UID_B), None)).unwrap(), Seen::Unknown);
+}
+
 #[test]
 fn rule_4_without_the_uid_only_address_and_authority_together_decide() {
     let (_d, r) = registry();

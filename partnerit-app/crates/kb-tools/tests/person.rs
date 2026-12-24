@@ -198,6 +198,37 @@ async fn a_restored_copy_names_what_differs() {
     assert!(!created && row.record_id == first.record_id && row.ways.len() == 2);
 }
 
+/// A tunnel to the known cluster, whose account may not read the certificate authority: the question does not call that a
+/// difference, and the answer holds at the next check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_authority_that_was_not_read_is_no_difference_and_the_answer_about_a_tunnel_lasts() {
+    let tunnel = |port: u16| format!("https://127.0.0.1:{port}");
+    let w = world().await;
+    w.config(FILE, &[("prod", A), ("tunnel", &tunnel(6443)), ("admin-tunnel", &tunnel(6444)), ("viewer-tunnel", &tunnel(6444))]);
+    w.start();
+    let first = linked(w.layer.link_context_by_person(BY, &context_input("prod")).await.unwrap()).0;
+    let behind = w.path("clusters/127.0.0.1");
+    std::fs::create_dir_all(&behind).unwrap();
+    std::fs::write(behind.join("uid"), UID_A).unwrap();
+    let evidence = |a: LinkAnswer| match a {
+        LinkAnswer::Undecided { details, .. } => (details.reason, details.same, details.differs, details.not_read),
+        other => panic!("a question was expected: {other:?}"),
+    };
+    let asked = evidence(w.layer.link_context_by_person(BY, &context_input("tunnel")).await.unwrap());
+    assert_eq!(asked, ("restored_copy", vec!["uid"], vec!["address"], vec!["authority"]));
+    let same = ContextLinkInput { decision: Some(DecisionInput::Same { record_id: first.record_id.clone() }), ..context_input("tunnel") };
+    linked(w.layer.link_context_by_person(BY, &same).await.unwrap());
+    let check = w.layer.check_now(partnerit_kb_tools::Asker::Core, &w.systems.host(&first.record_id).unwrap(), "~/.kube/config", "tunnel").await.unwrap();
+    assert_eq!((check.state, w.state("tunnel").as_deref()), ("ok", Some("ok")), "{}", check.message);
+
+    // An address the record has already, only observed so far, is no difference either.
+    std::fs::write(behind.join("ca"), "ZmFrZS1h").unwrap();
+    linked(w.layer.link_context_by_person(BY, &context_input("admin-tunnel")).await.unwrap());
+    std::fs::remove_file(behind.join("ca")).unwrap();
+    let asked = evidence(w.layer.link_context_by_person(BY, &context_input("viewer-tunnel")).await.unwrap());
+    assert_eq!(asked, ("restored_copy", vec!["uid"], vec![], vec!["authority"]));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_scope_is_placed_replaced_narrowed_and_taken_away_only_by_the_person() {
     let w = world().await;

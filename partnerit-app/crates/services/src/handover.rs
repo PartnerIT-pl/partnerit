@@ -324,7 +324,8 @@ fn release_tool(protocol: &str) -> String {
     format!("tmux_{protocol}_release")
 }
 
-fn cut(text: &str, max: usize) -> String {
+/// The first `max` characters, and `…` when there were more.
+pub(crate) fn cut(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((i, _)) => format!("{}…", &text[..i]),
         None => text.to_string(),

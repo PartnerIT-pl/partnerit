@@ -58,7 +58,7 @@ mod forward;
 mod person;
 mod workspace;
 pub use forward::{Forward, ForwardInfo, LocalEnd};
-pub use person::{PersonHook, PersonInfo, PersonOpen, PersonOpened, WindowInputError};
+pub use person::{HostKey, PersonHook, PersonInfo, PersonOpen, PersonOpened, WindowInputError};
 
 /// Exit codes of the original (`tmux.sh:83-93`), as reported to agents.
 pub use partnerit_term_proto::exit_code as code;

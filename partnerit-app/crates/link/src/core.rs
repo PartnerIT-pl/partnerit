@@ -261,7 +261,7 @@ pub(crate) fn emit_on(conn: &Conn, event: &str, payload: &RawValue) {
     }
     let line = event_line(seq, event, payload);
     for s in &hub.subscribers {
-        if !lock(&s.flow).push(&conn.out, s.channel, line.clone(), EVENTS_BACKLOG) {
+        if !lock(&s.flow).push(&conn.out, s.channel, line.clone(), EVENTS_BACKLOG, || missed_line(seq)) {
             *lock(&s.missed_at) = Some(seq);
         }
     }
@@ -449,7 +449,7 @@ fn subscribe(conn: &Arc<Conn>, id: &RawValue, since: Option<u64>) {
     let msg = serde_json::to_vec(&Response { jsonrpc: "2.0", id, result: Some(&result), error: None }).expect("serialises");
     conn.send_control(&msg);
     if since.is_some_and(|s| s != seq) {
-        lock(&sub.flow).push(&conn.out, channel, missed_line(seq), EVENTS_BACKLOG);
+        lock(&sub.flow).push(&conn.out, channel, missed_line(seq), EVENTS_BACKLOG, || missed_line(seq));
     }
     hub.subscribers.push(sub);
 }

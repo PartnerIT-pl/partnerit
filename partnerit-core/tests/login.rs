@@ -285,11 +285,7 @@ fn a_revoked_window_s_copy_of_the_login_is_useless() {
     let mark = || data.join(partnerit_core::key_changes::COPIES).exists();
     rt::block_on(async {
         let (_, window, _q) = link(&socket, &revoked).await.unwrap();
-        let begun = call(&window, "auth.begin", json!({})).await;
-        let url = url::Url::parse(begun["url"].as_str().unwrap()).unwrap();
-        let q: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
-        let code = fake.issue_code(&q["code_challenge"], &q["redirect_uri"]);
-        call(&window, "auth.complete", json!({ "callback": format!("{}?code={code}&state={}", q["redirect_uri"], q["state"]) })).await;
+        log_in(&window, &fake).await;
         let copy = call(&window, "auth.refresh_token", json!({})).await["refresh_token"].as_str().unwrap().to_string();
         assert_eq!(current().as_deref(), Some(copy.as_str()));
 
@@ -323,8 +319,47 @@ fn a_revoked_window_s_copy_of_the_login_is_useless() {
         assert_eq!(current(), None);
         let (_, window, _q) = link(&socket, &third).await.unwrap();
         assert_eq!(call(&window, "auth.status", json!({})).await["state"], "valid", "the ticket in force goes on");
+        // A window gets the copy of a new login, for the next step.
+        log_in(&window, &fake).await;
+    });
+
+    // Neither a token nor a ticket after the start: the core cannot make the copy useless, says so, and does it at the next
+    // login.
+    let copy = current().expect("the new login's token");
+    let dir = core.stop_keeping_dir();
+    partnerit_core::admin::revoke(&data, &third.public().to_text()).unwrap().expect("a paired key");
+    std::fs::remove_file(data.join("ticket.json")).unwrap();
+    let last = WindowKeyPair::generate().unwrap();
+    partnerit_core::authorized::AuthorizedWindows::in_data_dir(&data).add(&last.public(), "test").unwrap();
+    let core = Core::start_in(dir, Default::default(), Some(settings()));
+    let socket = core.socket();
+    rt::block_on(async {
+        let (_, window, _q) = link(&socket, &last).await.unwrap();
+        let mut said = Value::Null;
+        for _ in 0..200 {
+            said = call(&window, "auth.status", json!({})).await["revoked_copy"].clone();
+            if !said.is_null() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(said, partnerit_core::login::NEEDS_LOGIN);
+        assert!(mark() && current().as_deref() == Some(copy.as_str()), "the copy is still valid");
+        log_in(&window, &fake).await;
+        until("the copy is retired after the login", || !mark()).await;
+        assert!(current().is_some_and(|t| t != copy));
+        assert!(call(&window, "auth.status", json!({})).await.get("revoked_copy").is_none());
     });
     core.stop();
+}
+
+/// An interactive login of the core at the other end of `window`.
+async fn log_in(window: &partnerit_link::WindowEnd, fake: &fake::Fake) {
+    let begun = call(window, "auth.begin", json!({})).await;
+    let url = url::Url::parse(begun["url"].as_str().unwrap()).unwrap();
+    let q: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
+    let code = fake.issue_code(&q["code_challenge"], &q["redirect_uri"]);
+    call(window, "auth.complete", json!({ "callback": format!("{}?code={code}&state={}", q["redirect_uri"], q["state"]) })).await;
 }
 
 #[path = "../../partnerit-app/crates/auth/tests/common/mod.rs"]

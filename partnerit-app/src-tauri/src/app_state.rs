@@ -206,6 +206,13 @@ fn note_status(logins: &Logins, sso: &SsoStates, core: &str, status: &Value) {
     }
 }
 
+/// Whether the local core (linked, its work mode known) may still name the server the window works with: a core whose
+/// configuration binds the server says so only on its link. Until then the address of the window's settings can be another one,
+/// and the records of the logins stay with the server they were for. A linked core that says no mode names no server.
+fn mode_awaited(local: Option<(bool, bool)>) -> bool {
+    matches!(local, Some((false, false)))
+}
+
 /// The person logs out in this window: every core waits for a login.
 fn note_logout(logins: &Logins, sso: &SsoStates) {
     logins.logged_out();
@@ -485,7 +492,8 @@ impl Controller {
 
     /// The records of the logins (`logins.rs`) for the server the window works with now.
     fn logins(&self) -> &Logins {
-        if let Ok(server) = self.server_url() {
+        let local = self.local_link().map(|l| (l.is_linked(), l.core_mode().is_some()));
+        if let (Ok(server), false) = (self.server_url(), mode_awaited(local)) {
             self.logins.use_server(&server);
         }
         &self.logins
@@ -629,6 +637,11 @@ impl Controller {
     /// The display name of a registered core (the local core has none: the page names it).
     pub fn core_name(&self, id: &str) -> Option<String> {
         self.cores.entry(id).map(|e| e.name)
+    }
+
+    /// The window's public key in its text form.
+    pub fn window_key(&self) -> String {
+        self.links.shared().window_key_text()
     }
 
     /// The list of cores as the page reads it: every row with the state of its link and its login.
@@ -1517,6 +1530,15 @@ mod tests {
         assert_eq!(dev, PathBuf::from("/tmp/partnerit-dev-alice/app/config"));
         let test = config_dir(Isolation::Private { selftest: true }, Some(PathBuf::from("/tmp/run1")), platform, PathBuf::from("/tmp"), "alice").unwrap();
         assert_eq!(test, PathBuf::from("/tmp/run1/config"));
+    }
+
+    /// While the local core is linked again its configuration's server is not known, and the settings may name another one.
+    #[test]
+    fn the_records_stay_with_their_server_until_the_local_core_says_its_mode() {
+        assert!(mode_awaited(Some((false, false))));
+        for known in [None, Some((true, true)), Some((false, true)), Some((true, false))] {
+            assert!(!mode_awaited(known), "{known:?}");
+        }
     }
 
     #[test]

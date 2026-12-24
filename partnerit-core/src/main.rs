@@ -85,7 +85,7 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
                        cookie file (XAUTHORITY, only when set), which the core gives to the terminals the person opens
                        from this link and to nothing else; without it the login's environment is ignored.
   stop                 Stops the running core: it ends every program it started, then exits.
-  pair                 Issues a one-time pairing code (16 characters, valid 10 minutes, five attempts) into the
+  pair                 Issues a one-time pairing code (16 characters, valid 10 minutes, one pairing) into the
                        pairing_code file next to the core's socket and prints it; it replaces the code issued
                        before. Works with or without a running core. While a paired window is attached, a new
                        pairing must also be confirmed in that window.
@@ -176,7 +176,7 @@ Usage: partnerit-core serve [--state-dir <dir>] [settings] [--verbose]
                        The settings' flags are passed to the serve it starts; a core that already runs keeps the
                        configuration it was started with.
   stop                 Stops the running core: it ends every program it started, then exits.
-  pair                 Issues a one-time pairing code (16 characters, valid 10 minutes, five attempts) into the
+  pair                 Issues a one-time pairing code (16 characters, valid 10 minutes, one pairing) into the
                        pairing_code file in the core's runtime directory and prints it; it replaces the code issued
                        before. Works with or without a running core. While a paired window is attached, a new
                        pairing must also be confirmed in that window.
@@ -532,7 +532,7 @@ fn pair_main() -> i32 {
         let code = partnerit_core::admin::pair(&state_dir).map_err(|e| format!("the pairing code could not be issued: {e}"))?;
         let minutes = partnerit_link::pairing::CODE_LIFETIME.as_secs() / 60;
         println!("{}", code.grouped().as_str());
-        eprintln!("Type this code into the PartnerIT window within {minutes} minutes. It pairs one window, and five wrong attempts spend it.");
+        eprintln!("Type this code into the PartnerIT window within {minutes} minutes. It pairs one window.");
         Ok(())
     })())
 }
@@ -595,7 +595,7 @@ fn windows_main() -> i32 {
             ["revoke", key] => match partnerit_core::admin::revoke(&data_dir, key).map_err(|e| e.to_string())? {
                 Some(e) => {
                     println!("revoked {}  {}", e.key, e.label);
-                    eprintln!("If that window held a copy of the core's login, the core makes it useless as soon as it runs and reaches the server.");
+                    eprintln!("{}", partnerit_core::admin::REVOKED_COPY);
                     Ok(())
                 }
                 None => Err(format!("no paired window key starts with {key:?}")),

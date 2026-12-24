@@ -82,7 +82,7 @@ directory (one key per line in its text form, then an optional label; `#` starts
 every link). Keys get there by pairing:
 
 ```
-partnerit-core pair                  # prints a one-time code: 16 characters, 10 minutes, 5 attempts
+partnerit-core pair                  # prints a one-time code: 16 characters, 10 minutes
 partnerit-core windows list          # the paired window keys and their labels
 partnerit-core windows revoke <key>  # the key or at least its first 8 characters
 ```
@@ -92,7 +92,8 @@ to `pairing_code` (0600) next to the core's socket, and works with or without a 
 core; a new code replaces the previous one. A window that proves the code in its handshake is paired (the protocol is
 in section 2 of the link's `PROTOCOL.md`); a window on this computer reads the code from that file itself. While a
 paired window is attached, the core asks it to confirm a new pairing (question kind `pairing`) and refuses the pairing
-unless it is confirmed within 2 minutes. `revoke` removes the key at once; a running core closes the link of that
+unless it is confirmed within 2 minutes. Five wrong codes on the local socket, over SSH or over RDP spend the code; over WSS a
+wrong code counts only against the address it came from. `revoke` removes the key at once; a running core closes the link of that
 window within seconds and writes the audit record. Every pairing and revocation is an audit record
 (`window_key_paired`, `window_key_revoked`) and is listed in the welcome of the next window that attaches
 (`window_key_changes` in the data directory keeps them until then). Over the link the window calls every command of the services by name
@@ -135,16 +136,24 @@ not root's, or that others can write, stops the core. On Windows the files are `
 `%ProgramData%\PartnerIT\core\core.toml`; the second is used only when SYSTEM, Administrators or TrustedInstaller owns
 it and its two folders and no one else can write them, and only as a real file, not a link. Otherwise it is ignored, with
 a warning in the core's log and in `config show`. `partnerit-core front install` makes both folders so; without the
-front, do it in an elevated prompt. For a file that is there already, read its content first, because these commands make
-it count:
+front, do it in Windows PowerShell started as administrator. Any account may make folders in `%ProgramData%`, and a new
+access list takes nothing back from an account that has a folder open already, so a folder that is there is put aside and
+the folder and the file are made anew:
 
-```bat
-mkdir "%ProgramData%\PartnerIT\core"
-icacls "%ProgramData%\PartnerIT" /setowner *S-1-5-32-544
-icacls "%ProgramData%\PartnerIT" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX
-icacls "%ProgramData%\PartnerIT\core" /setowner *S-1-5-32-544 /T
-icacls "%ProgramData%\PartnerIT\core" /reset /T
+```powershell
+$dir = "$env:ProgramData\PartnerIT"
+if (Test-Path -LiteralPath $dir) { Rename-Item -LiteralPath $dir -NewName "PartnerIT.old-$(Get-Date -Format yyyyMMddHHmmss)" }
+$acl = New-Object System.Security.AccessControl.DirectorySecurity
+$acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)')
+[IO.Directory]::CreateDirectory($dir, $acl) | Out-Null
+[IO.Directory]::CreateDirectory("$dir\core", $acl) | Out-Null
+notepad "$dir\core\core.toml"      # a new file; type the settings, do not copy the old file over it
+partnerit-core config show          # says whether the file is used, and why not
 ```
+
+Take settings over from the `PartnerIT.old-…` folder only after you have read them. `front install` does the same: a folder that other
+accounts could write is moved to `PartnerIT.untrusted-…` beside it, the command says so, and a folder that is the
+administrators' alone is kept with what is in it.
 
 | Key | Variable | Flag | Default |
 |---|---|---|---|

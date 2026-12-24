@@ -35,8 +35,8 @@
 #   wss        (9.8b)   from the client, through the front listener (the package's unit, enabled for the case): pairing
 #                       with the code `partnerit-core pair` printed on the jumphost, the front starting the account's
 #                       core through the template unit and the polkit rule, a command in a terminal, a second link
-#                       with the pinned authority; refused: an unpaired key, a wrong code five times (and the spent
-#                       code after them), an account outside the front's group and an unknown one, a core whose WSS
+#                       with the pinned authority; refused: an unpaired key, a wrong code five times (the right
+#                       code pairs after them: over WSS a wrong one spends nothing), an account outside the front's group and an unknown one, a core whose WSS
 #                       switch is not set, the front stopped.
 #   wss-accounts (9.8b) two accounts behind one front: each link reaches the core of the account its server name
 #                       names (the welcome and `id -un` in its terminal), never another account's core; one account's
@@ -489,9 +489,10 @@ case_wss() {
     out=$(wss_pair w3.key operator "$wrong" w3.pin)
     check "refused: wrong pairing code, attempt $i (wrong_pairing_code)" is wrong_pairing_code "$out" error.code || show "$out"
   done
-  out=$(wss_pair w3.key operator "$code" w3.pin)
-  check "refused: the right code after five wrong attempts (spent: no_pairing_code)" is no_pairing_code "$out" error.code || show "$out"
   check "refused: no pin was written for a failed pairing" bash -c "! docker exec $C_CLIENT test -e /home/window/w3.pin"
+  # Over WSS anybody who reaches the port can send a wrong code, so it counts against its address and leaves the code valid.
+  out=$(wss_pair w3.key operator "$code" w3.pin)
+  check "wss: the right code pairs after five wrong attempts" is true "$out" link.paired || show "$out"
 
   out=$(wss_pair w4.key outsider "$wrong" w4.pin)
   check "refused: an account outside the front's group" is false "$out" ok

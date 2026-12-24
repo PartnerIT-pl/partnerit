@@ -4,8 +4,7 @@ use std::io::{self, BufRead};
 
 /// Maximum length of one stored line, including its newline: 1 MiB.
 ///
-/// [`crate::Writer::append`] refuses a record whose line would exceed it ([`crate::AuditError::RecordTooLong`]) before
-/// anything is written. Every reader stops at this limit, so reading memory is bounded by it whatever the file holds.
+/// [`crate::Writer::append`] shortens a record whose line would exceed it. Every reader stops at this limit, so reading memory is bounded by it whatever the file holds.
 /// A longer "line" in a file is damage ([`crate::ProblemKind::LineTooLong`]).
 pub const MAX_LINE_LEN: usize = 1024 * 1024;
 

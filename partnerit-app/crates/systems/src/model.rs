@@ -113,6 +113,17 @@ pub struct AddressRecord {
     pub address: String,
     pub first_seen: String,
     pub last_seen: String,
+    /// The person said that the cluster at this address is this one ([`crate::Registry::confirm_cluster`]). It counts for a
+    /// loopback address, which is no evidence when it was only observed. Absent from the file when false; an older build drops
+    /// it and asks again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirmed: bool,
+}
+
+impl AddressRecord {
+    pub(crate) fn seen(address: &str, at: &str) -> AddressRecord {
+        AddressRecord { address: address.to_string(), first_seen: at.to_string(), last_seen: at.to_string(), confirmed: false }
+    }
 }
 
 /// A record of the registry: a machine, a Kubernetes cluster or a cloud account ([`Host::kind`]). The fields that only
@@ -455,9 +466,9 @@ pub enum Identification {
     /// No other host has them. They are not added to the host: a key becomes a host's when a connection has seen it.
     Unclaimed,
     /// Exactly one other record holds them, and nothing but the report says that it is this machine: the two were not
-    /// reached at one address. They stay two records.
+    /// reached at one address within a day, or one of them has no machine name. They stay two records.
     Unproven { host: Host },
-    /// Exactly one other record of the same machine holds them, and a connection saw the key at the address this host is
+    /// Exactly one other record of the same machine name holds them, and a recent connection saw the key at the address this host is
     /// reached at: the two records are one machine. `keep` is the older
     /// record (its identifier stays), `absorb` is the other one; merge them with [`crate::Registry::merge_hosts`].
     SameMachine { keep: String, absorb: String },

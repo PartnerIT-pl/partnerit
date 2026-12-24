@@ -266,7 +266,7 @@ impl Registry {
                 for a in std::mem::take(&mut st.hosts[i].addresses) {
                     push_change(st, now, ChangeKind::HostAddressRemoved { host: host.to_string(), address: a.address });
                 }
-                st.hosts[i].addresses.push(AddressRecord { address: address.clone(), first_seen: now.to_string(), last_seen: now.to_string() });
+                st.hosts[i].addresses.push(AddressRecord::seen(&address, now));
                 push_change(st, now, ChangeKind::HostAddressAdded { host: host.to_string(), address });
             }
             if machine_name != before.machine_name {

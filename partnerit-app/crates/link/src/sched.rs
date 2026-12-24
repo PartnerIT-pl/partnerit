@@ -11,7 +11,8 @@
 //! flagged last; a VNC update is often five rectangles), and the link has at most its frame byte window of binary
 //! message bytes unacknowledged (`pace.rs`; a channel with nothing in flight may always start one message). The rest
 //! wait in the channel. A binary message that is a whole picture replaces every binary message of its channel that has
-//! not started to go out. A binary message goes out in pieces of [`PIECE`] (`PART` frames, then a `DATA` frame), and
+//! not started to go out, and of the texts that wait only the last pointer and the size of a picture that still goes stay,
+//! so what waits is bounded whatever the desktop does. A binary message goes out in pieces of [`PIECE`] (`PART` frames, then a `DATA` frame), and
 //! the tiers above are looked at again between two pieces, so a large picture delays a keystroke's echo or an answer
 //! by one piece, not by the picture (spike 9.0c: with 64 KiB pieces the echo took 625 ms at 5 Mbit/s and 80 ms, with
 //! 4 KiB pieces and a small unsent-data limit on the socket 107 ms).
@@ -242,15 +243,22 @@ impl Out {
                 return;
             }
             accepted = true;
+            let mut whole = false;
             if let Queued::Binary(m) = &item {
                 if is_whole_picture(m) {
                     replace_unsent(q);
+                    whole = true;
                 }
             }
             if matches!(item, Queued::Close(_)) {
                 q.closing = true;
             }
+            let text = matches!(item, Queued::Text(_));
             q.items.push_back(item);
+            // Also after a whole picture: the pictures it replaced no longer stand between two sizes.
+            if text || whole {
+                drop_replaced_texts(q);
+            }
         });
         accepted
     }
@@ -425,6 +433,51 @@ fn replace_unsent(q: &mut ViewQueue) {
     }
 }
 
+/// What a view's text message says that a later one of the same type says anew.
+#[derive(PartialEq)]
+enum Said {
+    Size,
+    Pointer,
+    Other,
+}
+
+fn said(text: &str) -> Said {
+    #[derive(serde::Deserialize)]
+    struct Kind<'a> {
+        #[serde(rename = "type", borrow)]
+        kind: std::borrow::Cow<'a, str>,
+    }
+    match serde_json::from_str::<Kind>(text) {
+        Ok(k) if k.kind == "size" => Said::Size,
+        Ok(k) if k.kind == "pointer" => Said::Pointer,
+        _ => Said::Other,
+    }
+}
+
+/// Of the texts that wait, only the ones that still tell something stay: the last pointer, and a size when a picture of
+/// that size follows it before the next size. So a desktop that changes its size or moves its pointer for as long as
+/// the link stands still leaves a bounded queue.
+fn drop_replaced_texts(q: &mut ViewQueue) {
+    let (mut newer_size, mut newer_pointer) = (false, false);
+    let mut keep: Vec<bool> = Vec::with_capacity(q.items.len());
+    for i in q.items.iter().rev() {
+        keep.push(match i {
+            Queued::Binary(_) => {
+                newer_size = false;
+                true
+            }
+            Queued::Text(t) => match said(t) {
+                Said::Size => !std::mem::replace(&mut newer_size, true),
+                Said::Pointer => !std::mem::replace(&mut newer_pointer, true),
+                Said::Other => true,
+            },
+            Queued::Close(_) => true,
+        });
+    }
+    let mut keep = keep.into_iter().rev();
+    q.items.retain(|_| keep.next().unwrap_or(true));
+}
+
 enum Next {
     Write(Outgoing),
     /// Frames wait for the pacing until this time; anything queued in a higher tier goes at once.
@@ -542,6 +595,23 @@ pub(crate) async fn run_writer<W: AsyncWrite + Unpin>(out: &Out, mut w: W) -> bo
 }
 
 impl Out {
+    /// What the writer would write now, taken.
+    #[cfg(test)]
+    pub(crate) fn written(&self) -> Vec<frame::Frame> {
+        let mut v = Vec::new();
+        loop {
+            match self.next() {
+                Next::Write(o) => {
+                    let b = &o.bytes;
+                    v.push(frame::Frame { channel: u32::from_le_bytes(b[0..4].try_into().unwrap()), kind: b[4], payload: b[9..].to_vec() });
+                }
+                // The order is what these tests check, not the pacing.
+                Next::Wait(_) => self.lock().paced_until = None,
+                Next::Idle | Next::End => return v,
+            }
+        }
+    }
+
     /// Whether anything is ready, without taking it (the writer's check before it sleeps).
     fn next_ready(&self) -> bool {
         let s = self.lock();
@@ -580,18 +650,7 @@ mod tests {
     }
 
     fn take(out: &Out) -> Vec<frame::Frame> {
-        let mut v = Vec::new();
-        loop {
-            match out.next() {
-                Next::Write(o) => {
-                    let b = &o.bytes;
-                    v.push(frame::Frame { channel: u32::from_le_bytes(b[0..4].try_into().unwrap()), kind: b[4], payload: b[9..].to_vec() });
-                }
-                // The order is what these tests check, not the pacing.
-                Next::Wait(_) => out.lock().paced_until = None,
-                Next::Idle | Next::End => return v,
-            }
-        }
+        out.written()
     }
 
     /// The binary messages written whole (DATA frames).
@@ -642,6 +701,37 @@ mod tests {
         let got = take(&out);
         assert_eq!(got.iter().map(|f| f.kind).collect::<Vec<_>>(), vec![frame::TEXT, frame::TEXT, frame::DATA]);
         assert_eq!(got[2].payload.len(), 16 + 3, "the latest picture is the one that goes");
+    }
+
+    #[test]
+    fn a_desktop_that_keeps_changing_its_size_leaves_a_bounded_queue() {
+        let out = Out::new(false);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        out.view_open(5, tx);
+        // Nothing is taken: the link stands still.
+        for n in 0..500u16 {
+            let side = 8 + n % 2;
+            out.view_push(5, Queued::Text(format!("{{\"type\":\"size\",\"width\":{side},\"height\":{side}}}")));
+            out.view_push(5, Queued::Binary(picture(0, 0, side, side, side, side, true, 0)));
+            out.view_push(5, Queued::Text(format!("{{\"type\":\"pointer\",\"x\":{n},\"y\":0,\"visible\":true}}")));
+        }
+        let got = take(&out);
+        assert_eq!(got.len(), 3, "the last size, its picture and the last pointer");
+        assert!(got[0].payload.ends_with(b"\"width\":9,\"height\":9}"));
+        assert!(got[2].payload.starts_with(b"{\"type\":\"pointer\",\"x\":499"));
+    }
+
+    #[test]
+    fn a_size_stays_before_the_picture_that_was_drawn_at_it() {
+        let out = Out::new(false);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        out.view_open(5, tx);
+        out.view_push(5, Queued::Text("{\"type\":\"size\",\"width\":8}".into()));
+        out.view_push(5, Queued::Binary(rect(true, 0)));
+        out.view_push(5, Queued::Text("{\"type\":\"size\",\"width\":9}".into()));
+        out.view_push(5, Queued::Text("{\"type\":\"closed\"}".into()));
+        out.view_push(5, Queued::Text("{\"type\":\"closed\"}".into()));
+        assert_eq!(take(&out).iter().map(|f| f.kind).collect::<Vec<_>>(), vec![frame::TEXT, frame::DATA, frame::TEXT, frame::TEXT, frame::TEXT]);
     }
 
     #[test]

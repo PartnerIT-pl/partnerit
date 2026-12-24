@@ -1050,7 +1050,12 @@ impl Services {
 
         // The registry of hosts and systems, and the `bd` tool on it. Either may be missing; the other tools still work.
         let systems = match self.open_registry().await {
-            Ok(r) => Some(r),
+            Ok(r) => {
+                if let Err(e) = r.set_own_instance(&core_ref(&self.core).instance) {
+                    eprintln!("[PartnerIT] the registry does not know this core: {e}");
+                }
+                Some(r)
+            }
             Err(OpenError::Locked(e)) => return Err(StartFailure::store_locked("the registry of hosts and systems", e)),
             Err(OpenError::Other(e)) => {
                 eprintln!("[PartnerIT] the registry of hosts and systems could not be opened: {e}");

@@ -197,13 +197,24 @@ fn run(name: &'static str, program: &Path, args: &[String], env: &BTreeMap<Strin
 /// (`-p`, `-o ...`, the settings' extra arguments). Blocking; call from a blocking context. Empty when nothing is
 /// found; a timeout is printed to the standard error as an observation and gives an empty result too.
 pub(crate) fn read_fingerprints(ssh: &Path, options: &[String], env: &BTreeMap<String, String>, destination: &str, host: &str, port: u16) -> Vec<Fingerprint> {
-    match read_fingerprints_within(ssh, options, env, destination, host, port, TIME_LIMIT) {
-        Ok(found) => found,
-        Err(e) => {
-            eprintln!("[PartnerIT] {e}");
-            Vec::new()
-        }
-    }
+    read_known(ssh, options, env, destination, host, port).keys
+}
+
+/// What `ssh` knows about a target.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Known {
+    /// The names `ssh` stores the target's key under, which is also how its host-key question names the target. Without the
+    /// configuration (`ssh -G` failed) the names that follow from the target alone.
+    pub names: Vec<String>,
+    pub keys: Vec<Fingerprint>,
+}
+
+/// As [`read_fingerprints`], with the names of the target.
+pub(crate) fn read_known(ssh: &Path, options: &[String], env: &BTreeMap<String, String>, destination: &str, host: &str, port: u16) -> Known {
+    read_known_within(ssh, options, env, destination, host, port, TIME_LIMIT).unwrap_or_else(|e| {
+        eprintln!("[PartnerIT] {e}");
+        Known { names: lookup_names(&EffectiveConfig::default(), host, port), keys: Vec::new() }
+    })
 }
 
 /// The host `ssh` would connect to for `name` (job-w646.19): an alias of the ssh configuration gives its `HostName`.
@@ -219,7 +230,7 @@ pub(crate) fn effective_hostname(ssh: &Path, options: &[String], env: &BTreeMap<
 /// How long [`effective_hostname`] may take.
 const RESOLVE_LIMIT: Duration = Duration::from_secs(5);
 
-pub(crate) fn read_fingerprints_within(
+fn read_known_within(
     ssh: &Path,
     options: &[String],
     env: &BTreeMap<String, String>,
@@ -227,17 +238,18 @@ pub(crate) fn read_fingerprints_within(
     host: &str,
     port: u16,
     limit: Duration,
-) -> Result<Vec<Fingerprint>, ReadError> {
+) -> Result<Known, ReadError> {
     let deadline = Instant::now() + limit;
     let mut args = options.to_vec();
     args.extend(["-G".to_string(), "--".to_string(), destination.to_string()]);
-    let Some(config) = run("ssh", ssh, &args, env, deadline)?.map(|o| parse_config(&o)) else { return Ok(Vec::new()) };
+    let config = run("ssh", ssh, &args, env, deadline)?.map(|o| parse_config(&o)).unwrap_or_default();
+    let names = lookup_names(&config, host, port);
     let keygen = keygen_program(ssh);
     let mut found: Vec<Fingerprint> = Vec::new();
     let mut revoked: Vec<Fingerprint> = Vec::new();
     for file in config.known_hosts.iter().filter(|f| f.is_file()) {
-        for name in lookup_names(&config, host, port) {
-            let args = ["-l", "-E", "sha256", "-F", &name, "-f", &file.to_string_lossy()].map(String::from);
+        for name in &names {
+            let args = ["-l", "-E", "sha256", "-F", name, "-f", &file.to_string_lossy()].map(String::from);
             let listed = run("ssh-keygen", &keygen, &args, env, deadline)?.map(|o| parse_keygen(&o)).unwrap_or_default();
             revoked.extend(listed.revoked);
             for f in listed.keys {
@@ -256,7 +268,7 @@ pub(crate) fn read_fingerprints_within(
     // verified the server's key against these entries, so the accepted key is among them. The registry takes the
     // fingerprints as the set of the host's keys; a stale extra only widens what identifies the same host.
     found.retain(|f| !revoked.iter().any(|r| r.value == f.value));
-    Ok(found)
+    Ok(Known { names, keys: found })
 }
 
 // The fake programs are written by the helper that the integration tests share (why: tests/common/executable.rs).
@@ -340,7 +352,7 @@ mod tests {
         }
 
         fn read(&self, limit: Duration) -> Result<Vec<Fingerprint>, ReadError> {
-            read_fingerprints_within(&self.dir.path().join("ssh"), &[], &self.env, "u@h.example.test", "h.example.test", 22, limit)
+            read_known_within(&self.dir.path().join("ssh"), &[], &self.env, "u@h.example.test", "h.example.test", 22, limit).map(|k| k.keys)
         }
     }
 

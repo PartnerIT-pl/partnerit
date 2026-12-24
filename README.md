@@ -479,7 +479,7 @@ like the core and its terminals. A launch without working guards is visible in t
 | Azure subscriptions in the knowledge base | the core finds the subscriptions in the Azure CLI's `azureProfile.json` (ids, names, tenant, how it logs in; no token cache is ever opened), and for a linked one checks with `az account show` and one `az group list` call that the login works, then reads the resource groups, the AKS clusters of the locations of a system and the resources of its resource groups (several may be named; a resource is in any of them) and tags; an AKS cluster is linked to the kubectl context with the same address | agents link a subscription with `kb_add_cloud_account` and `provider` azure, and read it with `kb_collect` and `kb_system`; the server shows uploaded subscriptions read-only like AWS accounts; on Windows the core runs `az.cmd`; the window's Systems view lists them as “Azure subscription”, links one from the subscriptions `az` knows, and shows the `az login` command when its login has expired |
 | Google Cloud projects in the knowledge base | the core finds the projects in the `gcloud` configurations (`active_config`, `configurations/config_*`: project, region, zone, whether a person or a service account logs in; no credential file is ever opened), and for a linked one checks with one `gcloud projects describe` call that the login works and which project number it is, then reads the GKE clusters of the regions of a system and its Compute Engine instances that carry its labels (name, zone, network tags); a GKE cluster is linked to the kubectl context with the same address | agents link a project with `kb_add_cloud_account` and `provider` gcp, and read it with `kb_collect` and `kb_system`; the server shows uploaded projects read-only like AWS accounts; on Windows the core runs `gcloud.cmd`; the window's Systems view lists them as “Google Cloud project”, links one from the gcloud configurations, and shows the `gcloud auth login` command when its login has expired |
 | Open issues | Beads, one database per system (and one per system group, and a general one), synchronised with the server; the view Issues (Ctrl+Shift+I) with an overview, a tree, filters by system and host, comments, changes, and "Give to an agent" | works on Linux |
-| Workspaces | groups of systems and hosts, for example of one client, one inside another; Systems, Issues, Audit and Incidents each have a workspace filter, and an agent started in one is given only what is in it and asks you before it connects to a known host outside it | works on Linux. On the server's pages the filter does not find the audit records and incidents of an SSH session by its host, only by the workspace its agent was started in |
+| Workspaces | groups of systems and hosts, for example of one client, one inside another; Systems, Issues, Audit and Incidents each have a workspace filter, and an agent started in one is given only what is in it and asks you before it connects to a known host outside it; after a Refuse the agent's next calls for that host are refused without a question for a minute, longer after each further Refuse | works on Linux. On the server's pages the filter does not find the audit records and incidents of an SSH session by its host, only by the workspace its agent was started in |
 | Server | users, roles, views of issues, incidents, audit and the knowledge base | works |
 | Omarchy theme | on an Omarchy desktop the window follows the current theme's colours and light or dark mode | works on an Omarchy desktop |
 | Update check and update in place | the window checks GitHub once per start for a newer release, shows its version in the status bar (the core's is in the core button's tooltip), and updates itself (and the core on the same computer) the way it is installed; a core on another computer gets its update command typed into a terminal tab on it, or shown to copy ([Install](#install)) | works |
@@ -599,14 +599,16 @@ such a core over WSS instead. Switch SSH links off for a computer with `ssh = fa
 window's registration form:
 
 ```bash
-partnerit-core pair                  # a one-time code: 16 characters, 10 minutes, 5 attempts
+partnerit-core pair                  # a one-time code: 16 characters, 10 minutes, one window
 partnerit-core windows list          # the paired window keys
 partnerit-core windows revoke <key>  # the core closes that window's link within seconds
 ```
 
 Revoking a window also ends the copy of the core's login it may hold: the core moves its login to a new token that the
 window never sees and the server forgets the old one, while your other windows and the core stay signed in. A core that
-is stopped, or that cannot reach the server, does it as soon as it can. One exception: a jumphost's core keeps its login
+is stopped, or that cannot reach the server, does it as soon as it can. A core that is not signed in any more cannot: the
+copy then stays valid until somebody signs that core in again, or an administrator revokes the core on the server. The
+core says so in its log. One exception: a jumphost's core keeps its login
 only in memory, so after a restart it takes it back from a window that holds a copy. When a key was revoked and no such
 window links within two minutes of the start, the core ends every copy, those of your other windows too, so that the
 revoked window cannot use its own; you then log in again when the core's ticket runs out. An access ticket made with

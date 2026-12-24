@@ -65,8 +65,8 @@ pub enum Decision<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Undecided {
     /// `rebuilt` (another cluster answers at the address of known ones), `restored_copy` (the cluster's UID at another
-    /// address and with another certificate authority), `address_only` (only the address agrees) or `several` (several
-    /// records match equally well).
+    /// address, and its certificate authority does not confirm it: another one, or not read), `address_only`
+    /// (only the address agrees) or `several` (several records match equally well).
     pub reason: &'static str,
     /// The records that may be this cluster (ids), best first.
     pub records: Vec<String>,
@@ -523,7 +523,20 @@ impl KnowledgeLayer {
                 ClusterAddition::Found(ClusterObservation::Ambiguous { hosts, reason }) => {
                     let mut u = Undecided { reason: "several", records: hosts.iter().map(|h| h.id.clone()).collect(), address: evidence.address().to_string(), same: Vec::new(), differs: Vec::new(), not_read: Vec::new() };
                     match reason {
-                        AmbiguityReason::PossibleCopy => (u.reason, u.same, u.differs) = ("restored_copy", vec!["uid"], vec!["address", "authority"]),
+                        AmbiguityReason::PossibleCopy => {
+                            (u.reason, u.same) = ("restored_copy", vec!["uid"]);
+                            // A loopback address may be the record's own. It is then no difference, and no sign of the same
+                            // cluster either.
+                            if hosts.iter().all(|h| !h.has_address(evidence.address())) {
+                                u.differs.push("address");
+                            }
+                            // An authority that was read and has nothing to be compared with is in neither list.
+                            if !evidence.has_authority() {
+                                u.not_read.push("authority");
+                            } else if hosts.iter().any(|h| !h.authorities.is_empty()) {
+                                u.differs.push("authority");
+                            }
+                        }
                         AmbiguityReason::AddressOnly => {
                             (u.reason, u.same) = ("address_only", vec!["address"]);
                             if !evidence.identified() {

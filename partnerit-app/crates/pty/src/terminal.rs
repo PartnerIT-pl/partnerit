@@ -441,13 +441,22 @@ impl Term {
         }
     }
 
-    fn on_output(&self, bytes: &[u8]) {
-        let mut st = self.lock();
-        let p = st.model.process(bytes);
-        if let Some(tx) = &st.input {
-            tx.reply(p.replies);
+    /// In parts whose cost is bounded, with the terminal free for the others between them ([`crate::screen::Model::process_part`]).
+    async fn on_output(&self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            {
+                let mut st = self.lock();
+                let (p, taken) = st.model.process_part(bytes);
+                if let Some(tx) = &st.input {
+                    tx.reply(p.replies);
+                }
+                broadcast(&st, &p.out);
+                bytes = &bytes[taken..];
+            }
+            if !bytes.is_empty() {
+                tokio::task::yield_now().await;
+            }
         }
-        broadcast(&st, &p.out);
     }
 
     fn finish(&self, status: Option<std::process::ExitStatus>) {
@@ -582,7 +591,7 @@ async fn pump(term: Arc<Term>, master: Arc<Master>, mut child: pty::Child) {
     let drain = loop {
         tokio::select! {
             r = master.read(&mut buf) => match r {
-                Ok(n) if n > 0 => term.on_output(&buf[..n]),
+                Ok(n) if n > 0 => term.on_output(&buf[..n]).await,
                 // Nothing holds the terminal any more; the program has ended or is about to.
                 _ => {
                     (&mut exited).await;
@@ -601,7 +610,7 @@ async fn pump(term: Arc<Term>, master: Arc<Master>, mut child: pty::Child) {
         let deadline = tokio::time::Instant::now() + pty::DRAIN_LIMIT;
         while tokio::time::Instant::now() < deadline {
             match tokio::time::timeout(pty::DRAIN_QUIET, master.read(&mut buf)).await {
-                Ok(Ok(n)) if n > 0 => term.on_output(&buf[..n]),
+                Ok(Ok(n)) if n > 0 => term.on_output(&buf[..n]).await,
                 _ => break,
             }
         }
@@ -615,7 +624,7 @@ async fn pump(term: Arc<Term>, master: Arc<Master>, mut child: pty::Child) {
                 if n == 0 {
                     break;
                 }
-                term.on_output(&buf[..n]);
+                term.on_output(&buf[..n]).await;
             }
         }
     }

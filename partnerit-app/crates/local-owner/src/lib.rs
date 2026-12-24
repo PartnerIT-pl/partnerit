@@ -105,6 +105,24 @@ pub fn foreign(server: SocketAddr, client: SocketAddr) -> Option<String> {
     found.into_iter().find(|o| !sys::trusted(*o)).map(sys::describe)
 }
 
+/// Whether the system says whose a socket is. Not on macOS: there nothing is known of any connection.
+const TELLS_OWNERS: bool = cfg!(any(target_os = "linux", windows));
+
+/// [`foreign`] for a port of this computer that only the person's own programs use: a connection whose program is not known (it
+/// has let go of the socket already, or the system's table could not be read) is refused as well. Where the system tells no
+/// owners at all (macOS) that would refuse every connection, so there none is refused and the port stays open to the computer's
+/// other accounts.
+pub fn foreign_or_unknown(server: SocketAddr, client: SocketAddr) -> Option<String> {
+    refused(&owners(&sys::sockets(), server, client), TELLS_OWNERS, sys::trusted)
+}
+
+fn refused(found: &[u32], tells_owners: bool, trusted: impl Fn(u32) -> bool) -> Option<String> {
+    match found.iter().find(|o| !trusted(**o)) {
+        Some(o) => Some(sys::describe(*o)),
+        None => (found.is_empty() && tells_owners).then(|| "an account that is not known".to_string()),
+    }
+}
+
 fn loopback(port: u16) -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], port))
 }
@@ -596,6 +614,16 @@ mod tests {
         // Process ids are multiples of four.
         assert!(!sys::trusted(0xFFFF_FFF3));
         assert!(!sys::ours(0xFFFF_FFF3));
+    }
+
+    /// Nobody named is not the person's own, except where the system names nobody at all.
+    #[test]
+    fn a_connection_of_nobody_known_is_refused_where_the_system_tells_owners() {
+        let mine = |o: u32| o == 1000;
+        assert_eq!(refused(&[1000], true, mine), None);
+        assert!(refused(&[1000, 1001], true, mine).is_some());
+        assert!(refused(&[], true, mine).is_some());
+        assert_eq!(refused(&[], false, mine), None);
     }
 
     /// The RPC endpoint mapper: a service of `NetworkService` on every Windows. Run as a standard user, whom the system may not

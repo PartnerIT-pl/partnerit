@@ -41,7 +41,8 @@ function cells(line: string): string[] {
 
 export function parseBlocks(text: string): Block[] {
   const blocks: Block[] = []
-  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  // The generator ends its lines with `\n`. A carriage return alone comes from a value, which must not start a line of its own.
+  const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, ' ').split('\n')
   let i = 0
   while (i < lines.length) {
     const line = lines[i]

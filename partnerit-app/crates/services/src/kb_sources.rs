@@ -173,6 +173,14 @@ impl SessionSource for VncSource {
     }
 }
 
+/// The address of the panel for the record of the way in. The host it is recorded on is the one the person chose or the
+/// one of the tunnel (`named`), else the one of the page the session is on now: then a page of another host says nothing
+/// about the panel, and nothing is recorded.
+fn panel_origin(opened: &str, now: &str, named: bool) -> Option<String> {
+    use crate::sessions::target_host_part as host;
+    (named || (!now.is_empty() && host(opened) == host(now))).then(|| opened.to_string())
+}
+
 pub struct WebSource(pub Weak<WebManager>);
 
 impl SessionSource for WebSource {
@@ -250,23 +258,40 @@ impl SessionSource for WebSource {
     fn connection(&self, session: &str) -> Option<Connection> {
         let m = self.0.upgrade()?;
         let s = m.list().into_iter().find(|s| s.name == session && s.state != ENDED)?;
-        // The origin only: the page the session is on now changes while it works, the panel it reached does not. A panel
-        // reached through an SSH tunnel records that way in as `via` (`account@host:port` of the SSH end, job-vygv).
+        // The origin the session was opened with, not the one of the page it is on now: a page can lead to another site. A
+        // panel reached through an SSH tunnel records that way in as `via` (`account@host:port` of the SSH end, job-vygv).
         // Through the core's port-forward (job-kps7) the way in is what it forwards to, on the cluster's record.
+        let named = s.person.as_ref().is_some_and(|p| p.host_id.is_some()) || s.tunnel.as_ref().is_some_and(|t| t.kind != "ssh");
+        let origin = panel_origin(&m.standing(session)?.address, &s.origin, named)?;
         Some(match s.tunnel {
-            Some(t) if t.kind == "kubernetes" => Connection { url: Some(s.origin), kubernetes: Some(t.remote), ..Connection::default() },
+            Some(t) if t.kind == "kubernetes" => Connection { url: Some(origin), kubernetes: Some(t.remote), ..Connection::default() },
             // job-m9st: what the Session Manager forward reaches, on the account's record.
-            Some(t) if t.kind == "aws_ssm" => Connection { url: Some(s.origin), aws_ssm: Some(t.remote), ..Connection::default() },
+            Some(t) if t.kind == "aws_ssm" => Connection { url: Some(origin), aws_ssm: Some(t.remote), ..Connection::default() },
             // job-3ie8: what the IAP forward reaches, on the project's record.
-            Some(t) if t.kind == "gcp_iap" => Connection { url: Some(s.origin), gcp_iap: Some(t.remote), ..Connection::default() },
+            Some(t) if t.kind == "gcp_iap" => Connection { url: Some(origin), gcp_iap: Some(t.remote), ..Connection::default() },
             // job-jh8v: what the Azure Bastion tunnel reaches, on the subscription's record.
-            Some(t) if t.kind == "azure_bastion" => Connection { url: Some(s.origin), azure_bastion: Some(t.remote), ..Connection::default() },
-            t => Connection { url: Some(s.origin), via: t.map(|t| t.via), ..Connection::default() },
+            Some(t) if t.kind == "azure_bastion" => Connection { url: Some(origin), azure_bastion: Some(t.remote), ..Connection::default() },
+            t => Connection { url: Some(origin), via: t.map(|t| t.via), ..Connection::default() },
         })
     }
 
     fn session_key(&self, session: &str) -> Option<String> {
         let Some(m) = self.0.upgrade() else { return None };
         m.list().into_iter().find(|s| s.name == session).map(|s| s.key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page that leads the browser elsewhere does not change what is recorded as the panel's address.
+    #[test]
+    fn the_panel_is_the_address_the_session_was_opened_with() {
+        let opened = "https://panel.example.test:8443";
+        assert_eq!(panel_origin(opened, "https://elsewhere.example.test", true).as_deref(), Some(opened));
+        assert_eq!(panel_origin(opened, "https://elsewhere.example.test", false), None);
+        assert_eq!(panel_origin(opened, "https://panel.example.test", false).as_deref(), Some(opened));
+        assert_eq!(panel_origin(opened, "", false), None);
     }
 }

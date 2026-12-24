@@ -20,10 +20,11 @@
 //!
 //! # Commands (window only: `window_only` without a link)
 //!
-//! - `host_questions` → `[HostQuestion]`: `{protocol, session, target, kind, reported:{machine_name?, address},
+//! - `host_questions` → `[HostQuestion]`: `{protocol, session, target, kind, evidence, reported:{machine_name?, address},
 //!   candidates:[{host_id, short_id, name?, machine_name?, addresses:[string], systems:[string]}]}`. Read it again when the
 //!   `sessions` event arrives and after an answer. `name` is the name shown (a person's own name wins over the machine's).
-//! - `host_question_answer {protocol, session, kind, hostId, answer}` → `{state:"answered", host_id, short_id,
+//!   `evidence` stands for what the session showed and which records it was compared with; the answer gives it back.
+//! - `host_question_answer {protocol, session, kind, hostId, answer, evidence?}` → `{state:"answered", host_id, short_id,
 //!   created:boolean}`. `kind` is the question's, `hostId` the record it names (for `ambiguous`: the record the person chose),
 //!   `answer` is one of:
 //!   - `another_machine` (all kinds): the machine is not any of the records; a new record is made from what the session
@@ -34,7 +35,8 @@
 //!     `registry_invalid` when another record would be left without any address (a duplicate: delete it).
 //!   The evidence is read from the live session, never taken from the arguments, and an answer is refused when the question is
 //!   not the one on screen any more: `host_question_gone` (the session ended or the question was answered by someone else)
-//!   or `host_question_changed` (another kind, or another record). `host_answer_invalid`: the answer does not fit the kind.
+//!   or `host_question_changed` (another kind, another record, or other `evidence`: the session of this name shows another
+//!   machine now). A window before v0.3.0 sends no `evidence`, and only the kind and the record are compared. `host_answer_invalid`: the answer does not fit the kind.
 //!   Other errors: `login_required`, `registry_unavailable`, `registry_*` of the registry.
 //! - `host_address_split {hostId, address}` → `{host_id, short_id, address}` (window only): for a record that was joined from two
 //!   machines with the same name and key (a clone whose hostname was never changed, which the registry cannot tell from one
@@ -89,6 +91,7 @@ pub struct HostQuestion {
     pub target: String,
     /// `name_differs`, `ambiguous` or `key_changed`.
     pub kind: &'static str,
+    pub evidence: String,
     pub reported: Reported,
     pub candidates: Vec<Candidate>,
 }
@@ -102,6 +105,8 @@ pub struct Answer {
     pub kind: String,
     pub host_id: String,
     pub answer: String,
+    #[serde(default)]
+    pub evidence: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -135,6 +140,32 @@ fn question_of(registry: &Registry, lookup: Lookup) -> Option<(&'static str, Vec
     }
 }
 
+/// What stands for a question as it was shown: the machine the session reached and the records it was compared with.
+fn shown(evidence: &Evidence, kind: &str, hosts: &[Host]) -> String {
+    let mut keys: Vec<String> = evidence.fingerprints.iter().map(|f| format!("{:?} {}", f.kind, f.value)).collect();
+    keys.sort();
+    let mut records: Vec<&str> = hosts.iter().map(|h| h.id.as_str()).collect();
+    records.sort();
+    partnerit_audit::chain::sha256_hex(json!([kind, evidence.address, evidence.machine_name, keys, records]).to_string().as_bytes())
+}
+
+/// The question about `evidence`, when it is still the one the answer was given to.
+fn answered_question(registry: &Registry, evidence: &Evidence, a: &Answer) -> Result<(&'static str, Vec<Host>), ApiError> {
+    let (kind, hosts) = question_of(registry, registry.lookup(evidence)).ok_or_else(gone)?;
+    if kind != a.kind || !hosts.iter().any(|h| h.id == a.host_id) || a.evidence.as_ref().is_some_and(|e| *e != shown(evidence, kind, &hosts)) {
+        return Err(changed());
+    }
+    Ok((kind, hosts))
+}
+
+fn changed() -> ApiError {
+    ApiError::with("host_question_changed", json!({ "detail": "the question is not the one that was shown: read the questions again" }))
+}
+
+fn gone() -> ApiError {
+    ApiError::with("host_question_gone", json!({ "detail": "the session is gone, or its machine is no longer a question" }))
+}
+
 /// The evidence of one session of this core, as the sessions panel and the gate read it.
 fn evidence_of(running: &Running, protocol: &str, session: &str) -> Option<Evidence> {
     match protocol {
@@ -158,6 +189,7 @@ pub fn questions(running: &Running, registry: &Registry) -> Vec<HostQuestion> {
             session: row.name,
             target: row.target,
             kind,
+            evidence: shown(&evidence, kind, &hosts),
             reported: Reported { machine_name: evidence.machine_name.clone(), address: evidence.address.clone() },
             candidates: hosts.iter().map(|h| candidate(registry, h)).collect(),
         });
@@ -193,15 +225,10 @@ pub async fn host_question_answer(services: &Arc<Services>, a: Answer) -> Result
     rt::spawn_blocking(move || {
         let running = services.require_login()?;
         let registry = registry_of(&running)?;
-        let gone = || ApiError::with("host_question_gone", json!({ "detail": "the session is gone, or its machine is no longer a question" }));
-        let changed = || ApiError::with("host_question_changed", json!({ "detail": "the question is not the one that was shown: read the questions again" }));
         let invalid = || ApiError::with("host_answer_invalid", json!({ "detail": "this answer does not fit this question" }));
         // The machine is what the live session shows now, not what the page says.
         let evidence = evidence_of(&running, &a.protocol, &a.session).ok_or_else(gone)?.without_secret_name();
-        let (kind, hosts) = question_of(&registry, registry.lookup(&evidence)).ok_or_else(gone)?;
-        if kind != a.kind || !hosts.iter().any(|h| h.id == a.host_id) {
-            return Err(changed());
-        }
+        let (kind, _) = answered_question(&registry, &evidence, &a)?;
         let host_id = a.host_id.clone();
         let created = a.answer == "another_machine";
         let named = match (kind, a.answer.as_str()) {
@@ -260,4 +287,29 @@ pub async fn host_address_split(services: &Arc<Services>, host_id: String, addre
     })
     .await
     .map_err(|_| ApiError::new("unknown"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use partnerit_systems::{Fingerprint, FingerprintKind, Observation};
+
+    /// The answer is about the machine the person saw: a session of the same name that shows another machine now, with the
+    /// same kind of question about the same record, gets no answer.
+    #[test]
+    fn an_answer_holds_only_for_the_machine_that_was_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Registry::open(dir.path()).unwrap();
+        let key = |v: &str| Fingerprint::new(FingerprintKind::SshHostKey, "ED25519", &format!("SHA256:{v}")).unwrap();
+        let of = |address: &str, name: &str| Evidence::new(address, 22, Some(name), vec![key("shared")]);
+        let Observation::New { host } = r.observe(&of("web.example.test", "web")).unwrap() else { panic!() };
+        let (first, second) = (of("192.0.2.1", "clone-1"), of("192.0.2.2", "clone-2"));
+        let (kind, hosts) = question_of(&r, r.lookup(&first)).unwrap();
+        let answer = |evidence| Answer { protocol: "ssh".into(), session: "ai-x".into(), kind: kind.into(), host_id: host.id.clone(), answer: "same_machine".into(), evidence };
+        let seen = answer(Some(shown(&first, kind, &hosts)));
+        assert_eq!(answered_question(&r, &first, &seen).unwrap().0, "name_differs");
+        assert_eq!(answered_question(&r, &second, &seen).unwrap_err().code, "host_question_changed");
+        // A window that does not know `evidence` is compared as before.
+        assert!(answered_question(&r, &second, &answer(None)).is_ok());
+    }
 }

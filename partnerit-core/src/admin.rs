@@ -14,6 +14,11 @@ use partnerit_services::services::create_private_dir;
 use std::io;
 use std::path::Path;
 
+/// What `windows revoke` says about the login: the command does not talk to the core or the server, so it cannot say more.
+pub const REVOKED_COPY: &str = "If that window held a copy of the core's login, the copy stays valid on the server until the core makes it useless. \
+The core does that when it runs, reaches the server and is signed in; one that is not signed in does it after its next login. \
+To end the copy at once, an administrator revokes the core's device on the server.";
+
 /// Issues a new pairing code for the core whose state directory is `state_dir` (made private when missing).
 pub fn pair(state_dir: &Path) -> io::Result<PairingCode> {
     create_private_dir(state_dir)?;

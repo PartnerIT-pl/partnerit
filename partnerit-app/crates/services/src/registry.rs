@@ -127,7 +127,7 @@
 //! records `host_placed` and `document_regenerated`. The audit log gets a record of each change with the person who made it, in
 //! the form of [`crate::registry_person`]: `system_added` for a named system, `host_changed` with the systems before and
 //! after for a host that joins or leaves one (`target_unplaced` for a cluster or an account), `system_changed` for a new
-//! name. It is written right after the change is stored, before anything that can still fail, and not when nothing changed.
+//! name. Attaching a host to a system of the organisation leaves the same records, the first with `data.adopted`. It is written right after the change is stored, before anything that can still fail, and not when nothing changed.
 
 use std::sync::Arc;
 
@@ -262,7 +262,7 @@ pub async fn registry_attach_host(services: &Arc<Services>, host_id: String, sys
         };
         let (client, tokens) = remote(&services)?;
         let by = services.user_label();
-        let attached = partnerit_feed::attach_host(&client, &tokens, &systems, &kb, &host_id, &system_id, &by);
+        let attached = noted(&services, None, |note| Ok(attach(&systems, &host_id, &system_id, note, || partnerit_feed::attach_host(&client, &tokens, &systems, &kb, &host_id, &system_id, &by))))?;
         // The system is in the local registry now, so the workspace the organisation gave it can be taken over at once. The
         // attach does not fail for it: the refresh pass asks again.
         if attached.is_ok() && matches!(partnerit_feed::refresh_workspaces(&client, &tokens, &systems), Ok(true)) {
@@ -280,6 +280,22 @@ pub async fn registry_attach_host(services: &Arc<Services>, host_id: String, sys
     })
     .await
     .map_err(|_| ApiError::new("unknown"))?
+}
+
+/// Runs the attaching and notes what it changed in the registry. The changes are read from the registry and not from the
+/// result, because the system and the placement are stored before the import, which can still fail.
+fn attach<T>(registry: &Registry, host_id: &str, system_id: &str, note: Note<'_>, run: impl FnOnce() -> T) -> T {
+    let system_id = system_id.trim().to_ascii_lowercase();
+    let (known, host) = (registry.system(&system_id).is_some(), registry.host(host_id));
+    let done = run();
+    if let Some(s) = registry.system(&system_id).filter(|_| !known) {
+        note(SYSTEM_ADDED, Some(&s.id), None, json!({ "name": shown(&s.name), "prefix": s.prefix, "areas": s.areas, "adopted": true }));
+    }
+    let inside = |h: &Host| h.systems.contains(&system_id);
+    if let Some(before) = host.filter(|h| !inside(h) && registry.host(host_id).is_some_and(|now| inside(&now))) {
+        note_systems(note, &before, &system_id, |h| h.systems.push(system_id.clone()));
+    }
+    done
 }
 
 /// After a connect recorded a new host: asks the server in the background and sends [`OBSERVED_EVENT`]. Never blocks
@@ -417,6 +433,10 @@ pub struct SystemHead {
     pub created_at: String,
     pub created_by: String,
     pub added_by_agent: Option<AddedRow>,
+    /// The system came from the server: another person made it, and `created_by` is who attached it here. Absent when the
+    /// registry does not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adopted: Option<bool>,
     /// The workspace of the system as it is read now (a deleted one is replaced by the first live one above it); `None` is
     /// "No workspace".
     pub workspace: Option<String>,
@@ -453,6 +473,7 @@ pub fn head_of(s: &System, places: &Places) -> SystemHead {
         created_at: s.created_at.clone(),
         created_by: shown(&s.created_by),
         added_by_agent: s.added_by_agent.as_ref().map(added_row),
+        adopted: places.adopted(&s.id),
         workspace: places.system(&s.id),
     }
 }
@@ -909,6 +930,35 @@ mod tests {
     }
     fn system_rename(r: &Registry, kb: Option<&Kb>, system: &str, name: &str) -> Result<SystemHead, ApiError> {
         super::system_rename(r, kb, system, name, &|_, _, _, _| {})
+    }
+
+    /// Attaching a host to a system of the organisation is on record as well, also when the import after it fails, and the page
+    /// learns which systems came from the server.
+    #[test]
+    fn attaching_is_noted_and_the_system_is_known_as_adopted() {
+        const SYS: &str = "5e5e5e5e-0000-4000-8000-000000000001";
+        let f = fixture();
+        let notes = std::cell::RefCell::new(Vec::new());
+        let note = |kind: &str, system: Option<&str>, host: Option<&str>, data: serde_json::Value| notes.borrow_mut().push((kind.to_string(), system.map(str::to_string), host.map(str::to_string), data));
+        let h = host(&f.registry, 1, "web01");
+        let run = || -> Result<(), &str> {
+            f.registry.adopt_system(SYS, "Shop", "shop", &["retail".into()], BY).unwrap();
+            f.registry.assign(&h.id, SYS).unwrap();
+            Err("the import failed")
+        };
+        assert!(attach(&f.registry, &h.id, &SYS.to_uppercase(), &note, run).is_err());
+        assert_eq!(notes.take(), [
+            ("system_added".to_string(), Some(SYS.to_string()), None, json!({"name": "Shop", "prefix": "shop", "areas": ["retail"], "adopted": true})),
+            ("host_changed".to_string(), Some(SYS.to_string()), Some(h.id.clone()), json!({"changed": ["systems"], "before": {"systems": []}, "systems": [SYS]})),
+        ]);
+        let _ = attach(&f.registry, &h.id, SYS, &note, run);
+        assert!(notes.take().is_empty(), "nothing changed");
+
+        let own = system_create(&f.registry, None, &h.id, "Billing", "bill", &[], BY).unwrap().system.unwrap();
+        assert_eq!(own.adopted, Some(false));
+        let places = Places::of(&f.registry);
+        assert_eq!(head_of(&f.registry.system(SYS).unwrap(), &places).adopted, Some(true));
+        assert!(serde_json::to_value(head_of(&f.registry.system(SYS).unwrap(), &Places::default())).unwrap().get("adopted").is_none(), "not known is not said");
     }
 
     /// Each change is noted once, before what can still fail, and nothing is noted when nothing changed (job-d4r7).

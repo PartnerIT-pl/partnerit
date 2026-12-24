@@ -90,7 +90,7 @@ pub const MAX_GROUPS: usize = 100;
 /// (the field name).
 ///
 /// Behind [`MAX_GROUPS`] secrets the others are one more group together: the first of them, with the number of hits of all of
-/// them, no excerpt ([`crate::Missing::TooMany`]) and a correlation key made of all their keys, so the same carrier read again
+/// them, how many secrets they are instead of an excerpt ([`crate::Missing::Rest`]) and a correlation key made of all their keys, so the same carrier read again
 /// has the same one, and another set of secrets another. Then no group has an excerpt: the values of the others are not kept, so
 /// nothing could say whether one of them stands bare in it (`evidence::compare`).
 #[derive(Debug, Clone)]
@@ -147,6 +147,12 @@ impl<T> HitGroups<T> {
             }
             for shown in self.groups.iter_mut().filter_map(|(_, hit, _)| hit.shown.as_mut()) {
                 shown.excerpt = Err(Missing::TooMany);
+            }
+            // The secrets are counted, not the hits: a repeated one is one.
+            let rest = u32::try_from(self.index.len() - MAX_GROUPS).unwrap_or(u32::MAX);
+            if let Some((_, hit, _)) = self.groups.get_mut(MAX_GROUPS) {
+                let evidence = hit.shown.take().and_then(|s| s.evidence);
+                hit.shown = Some(crate::evidence::Shown { evidence, excerpt: Err(Missing::Rest(rest)) });
             }
         }
         self.groups
@@ -214,6 +220,7 @@ mod tests {
         assert_ne!(grouped(39_999)[MAX_GROUPS].1.correlation, rest.1.correlation);
         assert_eq!(rest.1.correlation.0.len(), 32);
         assert!(grouped(MAX_GROUPS + 1)[MAX_GROUPS].1.correlation != rest.1.correlation);
-        assert_eq!(grouped(MAX_GROUPS + 2)[MAX_GROUPS].1.shown.as_ref().unwrap().excerpt, Err(Missing::TooMany));
+        assert_eq!(grouped(MAX_GROUPS + 2)[MAX_GROUPS].1.shown.as_ref().unwrap().excerpt, Err(Missing::Rest(2)));
+        assert_eq!(grouped(MAX_GROUPS + 2)[0].1.shown.as_ref().unwrap().excerpt, Err(Missing::TooMany));
     }
 }

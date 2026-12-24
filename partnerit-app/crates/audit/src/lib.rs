@@ -80,8 +80,10 @@
 //!
 //! # Line limit
 //!
-//! A stored line, newline included, is at most [`MAX_LINE_LEN`] (1 MiB) bytes. [`Writer::append`] refuses a longer
-//! record with [`AuditError::RecordTooLong`] before writing anything. All readers stop at the limit, so a damaged or
+//! A stored line, newline included, is at most [`MAX_LINE_LEN`] (1 MiB) bytes. [`Writer::append`] writes a longer record
+//! shortened: the same kind and context, its long texts cut, and `data.oversized` with the `length` in bytes and the
+//! `sha256` of the whole redacted data. It then returns [`AuditError::RecordTooLong`], so a caller that needs its record
+//! as it gave it knows. All readers stop at the limit, so a damaged or
 //! wrong file cannot make them allocate more; the verifier reports [`ProblemKind::LineTooLong`] and the writer
 //! refuses to open such a file.
 //!

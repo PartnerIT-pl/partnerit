@@ -6,11 +6,13 @@
 //! A cluster is the UID of its `kube-system` namespace, which is made once and stays through renamed contexts, new
 //! addresses, rotated certificates and upgrades. The address of the API server and its certificate authority are hints.
 //! The label ([`Host::machine_name`]) and the name of a context are never evidence. [`Registry::observe_cluster`]:
-//! 1. a known UID is the known cluster; a new address and a new authority are added to it;
+//! 1. a known UID at a recorded address, or with a recorded authority, is the known cluster; a new address and a new
+//!    authority are added to it;
 //! 2. an unknown UID at the address of a known cluster: [`ClusterObservation::Rebuilt`] (or the address belongs to another
 //!    cluster now). Nothing is recorded; the person decides;
-//! 3. a known UID at a new address *and* with another authority: perhaps a copy restored from a backup of the cluster's
-//!    database. [`ClusterObservation::Ambiguous`], nothing is recorded;
+//! 3. a known UID at a new address whose authority is another one, was not read, or is not known of the record: perhaps a
+//!    copy restored from a backup of the cluster's database, perhaps a server that only says so.
+//!    [`ClusterObservation::Ambiguous`], nothing is recorded, the person decides;
 //! 4. a UID that the account may not read: the cluster is matched only by address and authority together
 //!    ([`ClusterObservation::Unconfirmed`]), and a new record has no fingerprint ([`Host::awaits_identity`]). The first check
 //!    that reads the UID, with the same address and authority, completes it. The address without the authority decides
@@ -18,7 +20,8 @@
 //!
 //! A loopback address (`127.0.0.1:6443`: a tunnel, a cluster on the workstation) means another cluster on every machine,
 //! and over time also on one. It is recorded, but alone it is no evidence: it never makes a cluster look rebuilt, and in
-//! rule 3 it counts as a new address.
+//! rule 3 it counts as a new address. What the person said about it holds: at a loopback address they confirmed for a
+//! cluster, its UID is enough as long as no other authority was read.
 //!
 //! What the person decided is written with [`Registry::confirm_cluster`] (it is this cluster) or
 //! [`Registry::create_cluster`] (it is another one). Two records may then share a UID; the address, then the authority,
@@ -368,7 +371,7 @@ impl AccountEvidence {
 /// Why a cluster cannot be told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmbiguityReason {
-    /// The UID of a known cluster at another address and with another certificate authority: perhaps a restored copy.
+    /// The UID of a known cluster at a new address whose certificate authority is not confirmed there: perhaps a restored copy.
     PossibleCopy,
     /// Only the address agrees: the UID or the certificate authority that would decide was not read or differs.
     AddressOnly,
@@ -457,9 +460,12 @@ fn match_cluster(st: &State, ev: &ClusterEvidence) -> Match {
             }
         }
         if let [i] = same[..] {
-            let new_address = loopback || !at_address.contains(&i);
-            let other_authority = ev.authority.is_some() && !st.hosts[i].authorities.is_empty() && !has_authority(i);
-            return if new_address && other_authority { Match::Ambiguous(vec![i], AmbiguityReason::PossibleCopy) } else { Match::Identity(i) };
+            // The UID is what the asked server says, and it is no secret. At an address that is not the record's own, only
+            // the record's authority confirms it; one that was not read confirms nothing. At a loopback address that is
+            // recorded there is nothing to compare when the record has no authority either: that was decided before. So was
+            // one that the person confirmed, unless another authority was read there now.
+            let settled = st.hosts[i].addresses.iter().find(|a| a.address == ev.address).is_some_and(|a| !loopback || st.hosts[i].authorities.is_empty() || (a.confirmed && ev.authority.is_none()));
+            return if settled || has_authority(i) { Match::Identity(i) } else { Match::Ambiguous(vec![i], AmbiguityReason::PossibleCopy) };
         }
         let waiting: Vec<usize> = at_address.iter().copied().filter(|&i| st.hosts[i].awaits_identity()).collect();
         let completes: Vec<usize> = waiting.iter().copied().filter(|&i| has_authority(i)).collect();
@@ -557,7 +563,7 @@ fn create_cluster_in(st: &mut State, now: &str, ev: &ClusterEvidence, name: &str
             provider,
             fingerprints: ev.identity.clone().into_iter().collect(),
             machine_name: Some(name.to_string()),
-            addresses: vec![AddressRecord { address: ev.address.clone(), first_seen: now.to_string(), last_seen: now.to_string() }],
+            addresses: vec![AddressRecord::seen(&ev.address, now)],
             added_by_agent,
             ..Host::default()
         },
@@ -793,7 +799,8 @@ impl Registry {
     }
 
     /// The person said that the evidence is about the cluster `host` (rebuilt, moved or restored): its identity, address and
-    /// authority are added to the record. The earlier ones stay, as the earlier keys of a reinstalled machine do.
+    /// authority are added to the record, and the address is kept as confirmed ([`AddressRecord::confirmed`]). The earlier ones
+    /// stay, as the earlier keys of a reinstalled machine do.
     pub fn confirm_cluster(&self, host: &str, evidence: &ClusterEvidence) -> Result<Host> {
         self.mutate(|st, now| {
             let i = index_of_kind(st, host, RecordKind::Cluster)?;
@@ -802,6 +809,9 @@ impl Registry {
                 return Err(invalid("cluster", host, "another record has this cluster's identity already"));
             }
             absorb_evidence(st, i, evidence, now);
+            if let Some(a) = st.hosts[i].addresses.iter_mut().find(|a| a.address == evidence.address) {
+                a.confirmed = true;
+            }
             Ok(st.hosts[i].clone())
         })
     }

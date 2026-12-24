@@ -246,3 +246,45 @@ async fn a_host_name_with_a_question_word_does_not_hide_the_prompt() {
     assert_eq!(s(&m.run(&c1, Some(&o.session), "echo handed-ok", None, None).await.unwrap(), "output").trim(), "handed-ok");
     fx.finish().await;
 }
+
+/// The person's configuration reaches the host through a jump host. The key of the jump host is new and accepted in the same
+/// launch; it says nothing about the host behind it, whose own key was known before.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_accepted_for_a_jump_host_is_not_taken_for_the_key_of_the_host() {
+    let test = "a_key_accepted_for_a_jump_host";
+    let (Some(bastion), Some(db)) = (Sshd::start_fresh_keys(test, None), Sshd::start_fresh_keys(test, None)) else { return };
+    let address = db.exec("hostname -i").trim().to_string();
+    let key = db.exec("cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub").trim().to_string();
+    let fingerprint = db.exec("ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub").split_whitespace().nth(1).unwrap().to_string();
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |s| {
+        let home = std::path::PathBuf::from(&s.env["HOME"]);
+        let (config, known) = (home.join("config"), home.join("known_hosts"));
+        std::fs::write(&known, format!("{address} {key}\n")).unwrap();
+        // In the file and not as options: the `ssh` of the jump host reads only the file.
+        let text = format!(
+            "Host bastion\n HostName 127.0.0.1\n Port {}\n User tester\nHost db01\n HostName {address}\n ProxyJump bastion\nHost *\n UserKnownHostsFile {}\n GlobalKnownHostsFile /dev/null\n StrictHostKeyChecking ask\n HostKeyAlgorithms ssh-ed25519\n IdentityAgent none\n PubkeyAuthentication no\n PreferredAuthentications password\n NumberOfPasswordPrompts 1\n",
+            bastion.port,
+            known.display()
+        );
+        std::fs::write(&config, text).unwrap();
+        s.extra_args = vec!["-F".into(), config.display().to_string()];
+    })
+    .await;
+    let m = fx.mgr().clone();
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    let target = Target::parse("tester@db01", None).unwrap();
+    let o = m.open_person(PersonOpen { target, by: "partnerit-test-user".into(), host_id: None, label: None, expect: vec![fingerprint.clone()], cols: 100, rows: 30, attempt: Default::default() }).await.unwrap();
+    until("the login", || info(&m, &o.session).person.as_ref().is_some_and(|p| p.logged_in)).await;
+    until("a free prompt", || info(&m, &o.session).state == "READY").await;
+    assert_eq!(script.kinds(), [PromptKind::HostKeyUnknown, PromptKind::Password, PromptKind::Password], "only the key of the jump host was asked about");
+    let values: Vec<String> = m.person_fingerprints(&o.session).unwrap().into_iter().map(|f| f.value).collect();
+    assert_eq!(values, [fingerprint.clone()], "the known key of the host is its evidence");
+    assert!(!info(&m, &o.session).person.unwrap().host_differs);
+    let connected = fx.audit_records("ssh_connected");
+    assert!(connected.iter().any(|r| r["data"]["host_fingerprints"].to_string().contains(&fingerprint)), "{connected:?}");
+    fx.finish().await;
+}

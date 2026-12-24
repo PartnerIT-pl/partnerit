@@ -111,9 +111,10 @@ impl RelayProxy {
     /// `texts` are the contents of the `403` and `502` pages.
     ///
     /// Every account of the computer can reach the port, and a relay goes out through the person's own core, so a
-    /// connection whose program belongs to another person's account is closed unread.
+    /// connection whose program belongs to another person's account, or is not known, is closed unread. macOS does not say whose
+    /// a connection is: there every account of the computer can use the port while the login view is open.
     pub async fn start(end: WindowEnd, authority: &str, log: ProxyLog, texts: ProxyTexts) -> io::Result<RelayProxy> {
-        RelayProxy::start_for(end, authority, log, texts, |client, port| partnerit_local_owner::foreign(client, SocketAddr::from(([127, 0, 0, 1], port)))).await
+        RelayProxy::start_for(end, authority, log, texts, |client, port| partnerit_local_owner::foreign_or_unknown(client, SocketAddr::from(([127, 0, 0, 1], port)))).await
     }
 
     /// [`RelayProxy::start`] with the check given: it names the foreign account behind a client's address.

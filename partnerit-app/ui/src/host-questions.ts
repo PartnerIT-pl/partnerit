@@ -25,6 +25,8 @@ export interface HostQuestion {
   session: string
   target: string
   kind: 'name_differs' | 'ambiguous' | 'key_changed'
+  /** Stands for the machine that was shown; the answer gives it back. Absent from a core before v0.3.0. */
+  evidence?: string
   reported: { machine_name: string | null; address: string }
   candidates: HostCandidate[]
 }
@@ -89,7 +91,7 @@ export async function answerHostQuestion(q: HostQuestion, hostId: string, answer
   hostQuestions.sending = key
   delete hostQuestions.problems[key]
   try {
-    await invoke('host_question_answer', { protocol: q.protocol, session: q.session, kind: q.kind, hostId, answer, ...on(q.core) })
+    await invoke('host_question_answer', { protocol: q.protocol, session: q.session, kind: q.kind, hostId, answer, evidence: q.evidence, ...on(q.core) })
     hostQuestions.list = hostQuestions.list.filter((x) => hostQuestionKey(x) !== key)
     if (kb.open) void reloadKb()
     return true

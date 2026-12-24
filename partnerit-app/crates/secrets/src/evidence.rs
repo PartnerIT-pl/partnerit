@@ -169,6 +169,36 @@ impl Evidence {
     }
 }
 
+/// How [`Missing`] stands in an incident's record: `excerpt_missing`, and `more_secrets` for the incident that sums up others.
+pub(crate) mod in_record {
+    use super::Missing;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Fields {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        excerpt_missing: Option<Missing>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more_secrets: Option<u32>,
+    }
+
+    pub fn serialize<S: Serializer>(missing: &Option<Missing>, s: S) -> Result<S::Ok, S::Error> {
+        let fields = match *missing {
+            Some(Missing::Rest(n)) => Fields { excerpt_missing: Some(Missing::TooMany), more_secrets: Some(n) },
+            excerpt_missing => Fields { excerpt_missing, more_secrets: None },
+        };
+        fields.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Missing>, D::Error> {
+        let f = Fields::deserialize(d)?;
+        Ok(match f.more_secrets {
+            Some(n) => Some(Missing::Rest(n)),
+            None => f.excerpt_missing,
+        })
+    }
+}
+
 // ---- the redacted excerpt
 
 /// The redacted text around an incident's marker (module documentation).
@@ -199,6 +229,11 @@ pub enum Missing {
     Unreliable,
     /// The text held too many different secrets.
     TooMany,
+    /// As `TooMany`, of the one incident that sums up the secrets behind [`crate::sink::MAX_GROUPS`]: how many different ones it
+    /// stands for. An incident writes it as `excerpt_missing: "too_many"`, which every reader knows, with `more_secrets` beside
+    /// it ([`in_record`]).
+    #[serde(skip)]
+    Rest(u32),
     /// A reason a later version names.
     #[serde(other)]
     Other,
@@ -477,7 +512,7 @@ impl Detected {
     /// [`Self::about`] for the incidents of one carrier: the subject goes with none of them when it has the secret of one,
     /// or when there were too many secrets to keep the value of each (`crate::HitGroups`).
     pub fn all_about(found: &mut [Detected], subject: Option<Subject>) {
-        let too_many = found.iter().any(|d| d.incident.excerpt_missing == Some(Missing::TooMany));
+        let too_many = found.iter().any(|d| matches!(d.incident.excerpt_missing, Some(Missing::TooMany | Missing::Rest(_))));
         let subject = subject.filter(|s| !too_many && !found.iter().filter_map(|d| d.evidence.as_ref()?.secret()).any(|v| v.is_in(&s.text) || s.text.strip_suffix('…').is_some_and(|t| v.is_torn(t, false, true))));
         for d in found {
             d.incident.subject = subject.clone();

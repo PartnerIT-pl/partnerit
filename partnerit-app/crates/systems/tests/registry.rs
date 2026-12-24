@@ -782,6 +782,41 @@ fn a_reported_key_is_no_proof_without_a_connection_to_the_address() {
     assert!(matches!(r.identify(&other.id, &[fp("ssh_key")]).unwrap(), partnerit_systems::Identification::SameMachine { keep, absorb } if keep == known.id && absorb == other.id));
 }
 
+/// A record without a machine name says nothing that the other one could agree with, and an address that SSH saw long ago
+/// may belong to another machine now.
+#[test]
+fn an_unnamed_record_and_an_old_connection_do_not_make_one_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let day = Arc::new(Mutex::new(1));
+    let clock = day.clone();
+    let r = Registry::open_with_clock(dir.path(), Arc::new(move || OffsetDateTime::from_unix_timestamp(1_796_000_000).unwrap() + time::Duration::days(*clock.lock().unwrap()))).unwrap();
+    let unproven = |h: &partnerit_systems::Host| matches!(r.identify(&h.id, &[fp("ssh_key")]).unwrap(), partnerit_systems::Identification::Unproven { .. });
+    let (a, b) = two_records(&r, Some("win11"), None);
+    assert!(unproven(&b), "the RDP record has no name");
+    r.set_machine_name(&b.id, "win11").unwrap();
+    assert!(!unproven(&b));
+    *day.lock().unwrap() = 4;
+    let rdp = || host_of(r.observe(&Evidence::new("win11.example.test", 3389, Some("win11"), vec![rdp_fp("cert")])).unwrap());
+    assert!(unproven(&rdp()), "SSH was there three days before");
+    r.observe(&ev("win11.example.test", 22, Some("win11"), &["ssh_key"])).unwrap();
+    assert!(matches!(r.identify(&b.id, &[fp("ssh_key")]).unwrap(), partnerit_systems::Identification::SameMachine { keep, .. } if keep == a.id));
+}
+
+#[test]
+fn the_server_s_list_never_speaks_for_the_own_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(dir.path());
+    r.set_own_instance("core-aaaa").unwrap();
+    let h = host_of(r.observe(&ev("db.example.test", 22, Some("db"), &["k"])).unwrap());
+    let said = |instance: &str| partnerit_systems::Reach { instance: instance.into(), host: "elsewhere".into(), account: "other".into(), last_connected: "2030-01-01T00:00:00.000Z".into() };
+    // Before the first connection of this run, and after it.
+    assert_eq!(r.sync_reach(&h.id, &[said("core-aaaa"), said("core-bbbb")], true).unwrap(), 1);
+    r.record_reach(&h.id, &core("core-aaaa", "ws1")).unwrap();
+    r.sync_reach(&h.id, &[said("core-aaaa"), said("core-bbbb")], true).unwrap();
+    let list = r.host(&h.id).unwrap().reachable_from;
+    assert_eq!(list.iter().map(|x| (x.instance.as_str(), x.host.as_str())).collect::<Vec<_>>(), [("core-bbbb", "elsewhere"), ("core-aaaa", "ws1")]);
+}
+
 #[test]
 fn merge_keeps_what_both_records_knew() {
     let dir = tempfile::tempdir().unwrap();

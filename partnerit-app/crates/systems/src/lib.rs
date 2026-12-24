@@ -293,7 +293,7 @@ fn touch_address(host: &mut Host, address: &str, now: &str) -> bool {
             false
         }
         None => {
-            host.addresses.push(AddressRecord { address: address.to_string(), first_seen: now.to_string(), last_seen: now.to_string() });
+            host.addresses.push(AddressRecord::seen(address, now));
             true
         }
     }
@@ -445,7 +445,7 @@ fn create_host_in(st: &mut State, ev: &Evidence, now: &str, added_by_agent: Opti
         id: new_uuid(),
         fingerprints: unique_fingerprints(&ev.fingerprints),
         machine_name: ev.machine_name.clone(),
-        addresses: vec![AddressRecord { address: ev.address.clone(), first_seen: now.to_string(), last_seen: now.to_string() }],
+        addresses: vec![AddressRecord::seen(&ev.address, now)],
         added_by_agent,
         ..Host::default()
     };
@@ -689,12 +689,18 @@ pub(crate) fn assign_in(st: &mut State, now: &str, host: &str, system: &str) -> 
     Ok(())
 }
 
-/// Whether SSH reached `ssh` where RDP reached `rdp`: one host name or address, each at the standard port of its protocol. A
-/// loopback address is another machine's end of a tunnel.
+/// The longest time between the two connections of [`at_one_address`]: an address changes its owner over time.
+const ONE_ADDRESS_WITHIN: time::Duration = time::Duration::days(1);
+
+/// Whether SSH reached `ssh` where RDP reached `rdp`, both within [`ONE_ADDRESS_WITHIN`]: one host name or address, each at
+/// the standard port of its protocol. A loopback address is another machine's end of a tunnel.
 fn at_one_address(rdp: &Host, ssh: &Host) -> bool {
-    let places = |h: &Host, port: &str| h.addresses.iter().filter(|a| !cluster::is_loopback(&a.address)).filter_map(|a| a.address.strip_suffix(port).and_then(host_part)).collect::<Vec<_>>();
+    let places = |h: &Host, port: &str| {
+        let own = h.addresses.iter().filter(|a| !cluster::is_loopback(&a.address));
+        own.filter_map(|a| a.address.strip_suffix(port).and_then(host_part).zip(parse_time(&a.last_seen))).collect::<Vec<_>>()
+    };
     let known = places(ssh, ":22");
-    places(rdp, ":3389").iter().any(|p| known.contains(p))
+    places(rdp, ":3389").iter().any(|(place, at)| known.iter().any(|(p, t)| p == place && (*at - *t).abs() <= ONE_ADDRESS_WITHIN))
 }
 
 /// For the calls that are not limited to a workspace.
@@ -896,9 +902,11 @@ impl Registry {
     /// What the registry makes of `fingerprints` that `host` reported over its own channel (not matched at a connect).
     /// A public key is known to everybody who connects to its machine, so a report is no proof by itself. Another record that
     /// holds the key is the same machine when a connection has also seen the key where this host is reached: at the same
-    /// address, each service at its standard port (behind forwarded ports one address can be several machines). Different names
-    /// are a clone of the image (see [`Registry::clones`]); records without a name count as the same machine: they may only
-    /// not be named yet. A machine is never joined by its name and address alone. Changes nothing.
+    /// address, each service at its standard port (behind forwarded ports one address can be several machines), within a day
+    /// (an address changes its owner), and when both records have the same machine name. Different names are a clone of the
+    /// image (see [`Registry::clones`]); a record without a name leaves it unproven. A gateway that forwards both standard
+    /// ports to two machines, one of which reports the other's key and name, still looks like one machine here. A machine
+    /// is never joined by its name and address alone. Changes nothing.
     pub fn identify(&self, host: &str, fingerprints: &[Fingerprint]) -> Result<Identification> {
         self.read(|st| {
             let i = index_of_kind(st, host, RecordKind::Host)?;
@@ -907,11 +915,12 @@ impl Registry {
             if others.is_empty() {
                 return Ok(Identification::Unclaimed);
             }
+            let named = |j: usize| mine.machine_name.is_some() && st.hosts[j].machine_name.is_some();
             let is_clone = |j: usize| matches!((&mine.machine_name, &st.hosts[j].machine_name), (Some(a), Some(b)) if !same_name(a, b));
             let (clones, same): (Vec<usize>, Vec<usize>) = others.into_iter().partition(|&j| is_clone(j));
             Ok(match same.as_slice() {
                 [] => Identification::Clones { hosts: clones.into_iter().map(|j| st.hosts[j].clone()).collect() },
-                [j] if !at_one_address(mine, &st.hosts[*j]) => Identification::Unproven { host: st.hosts[*j].clone() },
+                [j] if !named(*j) || !at_one_address(mine, &st.hosts[*j]) => Identification::Unproven { host: st.hosts[*j].clone() },
                 [j] => {
                     // Hosts are kept in the order they were created: the older record keeps its identifier.
                     let (keep, absorb) = if *j < i { (*j, i) } else { (i, *j) };
@@ -950,7 +959,12 @@ impl Registry {
                 push_change(st, now, ChangeKind::HostFingerprintsAdded { host: keep.to_string(), fingerprints: added });
             }
             for addr in &gone.addresses {
-                match st.hosts[k].addresses.iter_mut().find(|r| r.address == addr.address) {
+                let known = st.hosts[k].addresses.iter_mut().find(|r| r.address == addr.address);
+                let known = known.map(|r| {
+                    r.confirmed |= addr.confirmed;
+                    r
+                });
+                match known {
                     // The times of an added record say when the address was written down, not when it was reached.
                     Some(_) if gone.awaits_identity() => {}
                     Some(r) => {
@@ -1005,6 +1019,14 @@ impl Registry {
 
     // ---- reachability
 
+    /// Says which core instance this registry belongs to. The server's list never speaks for it ([`Registry::sync_reach`]),
+    /// also before the first connection of a run.
+    pub fn set_own_instance(&self, instance: &str) -> Result<()> {
+        let instance = check_instance(instance)?;
+        self.own_instances.lock().unwrap_or_else(PoisonError::into_inner).insert(instance);
+        Ok(())
+    }
+
     /// A terminal or tool of `core` connected to `host` now. The entry of the core's instance gets the time; a first
     /// connection, a change of the core's computer or account, and a connection more than [`REACH_REFRESH`] after
     /// the recorded one write a `host_reached` change, so the change list does not grow with every tool call. Returns
@@ -1044,7 +1066,8 @@ impl Registry {
     }
 
     /// Takes the entries other cores reported (the server's shared registry) into the host's list: per core instance the
-    /// newest connection wins. Entries that fail the checks are skipped. Nothing is added to the change list: these
+    /// newest connection wins. Entries that fail the checks are skipped, and entries of this core: only
+    /// [`Registry::record_reach`] knows what it connected to. Nothing is added to the change list: these
     /// connections were already uploaded by the cores that made them. Returns how many entries were added or advanced.
     pub fn merge_reach(&self, host: &str, entries: &[Reach]) -> Result<usize> {
         self.sync_reach(host, entries, false)
@@ -1053,10 +1076,10 @@ impl Registry {
     /// [`Registry::merge_reach`], and with `prune` the entries of other cores that the server's list (`entries`, the
     /// whole list the server holds for this machine) no longer has are dropped: a core that stopped reaching the host,
     /// or left the organisation, does not stay in `reachable_from` for ever. The entry of this core is never dropped
-    /// (the server may not have its change yet): it is the one [`Registry::record_reach`] wrote in this run. Returns how
+    /// (the server may not have its change yet): see [`Registry::set_own_instance`]. Returns how
     /// many entries were added, advanced or dropped.
     pub fn sync_reach(&self, host: &str, entries: &[Reach], prune: bool) -> Result<usize> {
-        // Which entry is this core's is known once it has recorded one in this run; before that nothing is dropped.
+        // Before it is known which entry is this core's (`set_own_instance`, `record_reach`) nothing is dropped.
         let own = self.own_instances.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let prune = prune && !own.is_empty();
         self.mutate(|st, _| {
@@ -1064,7 +1087,7 @@ impl Registry {
             let mut changed = 0;
             for e in entries {
                 let (Ok(instance), Ok(core_host), Ok(account)) = (check_instance(&e.instance), validate_core_label("core host", &e.host), validate_core_label("core account", &e.account)) else { continue };
-                if parse_time(&e.last_connected).is_none() {
+                if own.contains(&instance) || parse_time(&e.last_connected).is_none() {
                     continue;
                 }
                 let list = &mut st.hosts[i].reachable_from;
@@ -1300,6 +1323,18 @@ impl Registry {
     }
 
     // ---- changes
+
+    /// Every system with whether it was taken from the server's registry ([`Registry::adopt_system`]) instead of made here, as
+    /// the change list says it. A system without its change is left out: nothing is known about it.
+    pub fn adopted_systems(&self) -> std::collections::HashMap<String, bool> {
+        self.read(|st| {
+            let made = st.changes.iter().filter_map(|c| match &c.kind {
+                ChangeKind::SystemCreated { system, adopted, .. } => Some((system.clone(), *adopted)),
+                _ => None,
+            });
+            made.collect()
+        })
+    }
 
     /// Changes with a sequence number above `seq` (0 gives all), oldest first.
     pub fn changes_since(&self, seq: u64) -> Vec<Change> {

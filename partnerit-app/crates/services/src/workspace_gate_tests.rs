@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::handover::{SessionsQuestionView, EVENT};
+use crate::operator::NO_OPERATOR_WINDOW;
 use crate::ui::UiPort;
 use partnerit_audit::{SystemClock, WriterConfig};
 use partnerit_mcp::{CliKind, HostConfig, LaunchEnd};
@@ -208,10 +209,12 @@ async fn an_address_nobody_has_or_a_host_in_scope_has_is_not_asked_about() {
 }
 
 #[tokio::test]
-async fn refused_then_asked_again() {
+async fn a_refusal_is_not_asked_about_again_at_once() {
     let f = fx();
     let a = f.agent("a");
     for _ in 0..2 {
+        // Its time is over.
+        f.gate.refusals().iter_mut().for_each(|r| r.until = Instant::now());
         let call = f.connect(&a, "db01.example.test:22");
         let q = f.question().await;
         f.handover.answer(q.id, HandoverChoice::Refuse, None).unwrap();
@@ -220,8 +223,46 @@ async fn refused_then_asked_again() {
         assert!(r.message.contains("Do not ask again") && r.message.contains("another way"), "{}", r.message);
         says_nothing(&r);
     }
-    assert_eq!(f.outcomes(), ["refused", "refused"]);
+    // Twice refused, so for twice as long.
+    let left = f.gate.refusals()[0].until - Instant::now();
+    assert!(left > REFUSED_FOR && left <= REFUSED_FOR * 2, "{left:?}");
+    let shown = f.page.0.lock().unwrap().len();
+    for target in ["db01.example.test:22", "db01.example.test:3389"] {
+        let r = tokio::time::timeout(Duration::from_secs(5), f.connect(&a, target)).await.expect("no question").unwrap().unwrap_err();
+        assert_eq!(r.outcome, GateOutcome::Refused);
+    }
+    assert_eq!(f.page.0.lock().unwrap().len(), shown, "nothing was shown");
+    assert_eq!(f.outcomes(), ["refused"; 4]);
     assert!(f.granted(&a).is_empty());
+    // The refusal is the one agent's.
+    let b = f.agent("b");
+    let call = f.connect(&b, "db01.example.test:22");
+    let q = f.question().await;
+    f.handover.answer(q.id, HandoverChoice::Allow, None).unwrap();
+    call.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_has_a_bounded_number_of_questions_open() {
+    let f = fx();
+    let a = f.agent("a");
+    let mut calls = Vec::new();
+    for n in 0..MAX_OPEN as u8 + 2 {
+        let name = format!("srv{n}");
+        let Observation::New { host } = f.registry.observe(&evidence(&format!("{name}.example.test"), &name, 20 + n)).unwrap() else { panic!() };
+        f.registry.set_host_workspace(&host.id, Some(&f.other)).unwrap();
+        calls.push(f.connect(&a, &format!("{name}.example.test:22")));
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(f.questions().len(), MAX_OPEN);
+    // The others come when there is room.
+    for _ in 0..calls.len() {
+        let q = f.question().await;
+        f.handover.answer(q.id, HandoverChoice::Allow, None).unwrap();
+    }
+    for c in calls {
+        c.await.unwrap().unwrap();
+    }
 }
 
 #[tokio::test]
@@ -315,6 +356,7 @@ async fn a_machine_known_by_another_address_is_asked_about_after_the_login() {
     let r = call.await.unwrap().unwrap_err();
     says_nothing(&r);
     assert_eq!(f.registry.host(&f.theirs.id).unwrap().addresses.len(), 1, "nothing was recorded");
+    f.gate.refusals().clear();
     let call = f.identify(&a, "ai-x");
     let q = f.question().await;
     f.handover.answer(q.id, HandoverChoice::Allow, None).unwrap();
@@ -372,6 +414,46 @@ async fn which_sessions_an_agent_may_use() {
     assert!(!f.gate.usable(&a, "ssh", "in"));
 }
 
+/// The word of an agent about an address is no machine: it opens nobody else's session.
+#[tokio::test]
+async fn a_host_an_agent_only_named_opens_no_session_of_another_agent() {
+    let f = fx();
+    let (a, b) = (f.agent("a"), f.agent("b"));
+    f.session("web", "panel", own(&a, "https://panel.example.test:8443", None, true));
+    assert!(!f.gate.usable(&b, "web", "panel"));
+    let view = f.gate.view(&b).unwrap();
+    let added = view.add_host("panel.example.test", 8443, None, &format!("claude:{}", b.as_str()), "a test", false).unwrap();
+    let partnerit_systems::HostAddition::Created(host) = added else { panic!() };
+    assert!(host.awaits_identity());
+    assert!(!f.gate.usable(&b, "web", "panel"), "nobody confirmed what is at the address");
+    assert!(f.gate.usable(&a, "web", "panel"), "who opened it keeps it");
+}
+
+/// The machines on the way of a session: a server that nobody knows is only the agent's that connected to it, and one that the
+/// person moved is out of reach at the next call, also for that agent.
+#[tokio::test]
+async fn the_machines_on_the_way_of_a_session_are_judged_at_every_call() {
+    let f = fx();
+    let (a, b) = (f.agent("a"), f.agent("b"));
+    let Observation::New { host: jump } = f.registry.observe(&evidence("jump.example.test", "jump", 8)).unwrap() else { panic!() };
+    let Observation::New { host: app } = f.registry.observe(&evidence("app01.example.test", "app01", 9)).unwrap() else { panic!() };
+    for h in [&jump, &app] {
+        f.registry.set_host_workspace(&h.id, Some(&f.mine)).unwrap();
+    }
+    let mut screen = own(&a, "jump.example.test:22", Some(evidence("jump.example.test", "jump", 8)), true);
+    screen.also = Some("192.0.2.50".into());
+    f.session("vnc", "screen", screen);
+    assert!(f.gate.usable(&a, "vnc", "screen") && !f.gate.usable(&b, "vnc", "screen"), "nobody knows the server behind the known host");
+
+    let mut page = tunnelled(&a, "https://localhost:8443", "admin@jump.example.test:22", Some(evidence("jump.example.test", "jump", 8)));
+    page.standing.passed = true;
+    page.through.as_mut().unwrap().to = Some("app01.example.test:8443".into());
+    f.session("web", "panel", page);
+    assert!(f.gate.usable(&a, "web", "panel"));
+    f.registry.set_host_workspace(&app.id, Some(&f.other)).unwrap();
+    assert!(!f.gate.usable(&a, "web", "panel"), "the person moved the machine the tunnel leads to");
+}
+
 /// A web session through the core's own forward to a cluster or a cloud account: the record decides at every call.
 #[tokio::test]
 async fn a_forwarded_page_is_out_of_reach_once_its_record_is_in_another_workspace() {
@@ -421,6 +503,7 @@ async fn a_tunnelled_page_is_judged_by_the_key_of_its_ssh_host_too() {
     passed.standing.passed = true;
     f.session("web", "ai-panel", passed.clone());
     assert!(!f.gate.usable(&a, "web", "ai-panel"), "another workspace's host carries it");
+    f.gate.refusals().clear();
     // The page itself is outside as well: the question names both.
     f.session("web", "ai-panel", tunnelled(&a, "https://db01.example.test", "admin@10.9.9.9:22", Some(evidence("10.9.9.9", "db01", 1))));
     let call = identify();

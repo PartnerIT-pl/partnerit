@@ -1,5 +1,6 @@
 // Words the window puts in place of a code, and the days of the audit's Time filter, checked against the core's sources
-// and the calendar: src/secret-rules.ts, src/desktop-end.ts, src/audit-period.ts. Node reads the TypeScript files as they are.
+// and the calendar: src/secret-rules.ts, src/desktop-end.ts, src/audit-period.ts; and that a value
+// in the generated document starts no line of its own (src/components/KbMarkdown.ts). Node reads the TypeScript files as they are.
 import { countForm } from '../src/count-form.ts'
 import { RISK_NAMES } from '../src/risk-names.ts'
 import { deleteReach } from '../src/system-delete.ts'
@@ -7,6 +8,7 @@ import { readFileSync } from 'node:fs'
 import { dayBounds } from '../src/audit-period.ts'
 import { endWords } from '../src/desktop-end.ts'
 import { kindOfRule } from '../src/secret-rules.ts'
+import { parseBlocks } from '../src/components/KbMarkdown.ts'
 
 const crates = new URL('../../crates/', import.meta.url)
 const read = (path) => readFileSync(new URL(path, crates), 'utf8').replace(/\r\n/g, '\n')
@@ -29,6 +31,12 @@ for (const [, word, kind] of listed) expect(`the kind of a catalogue rule with "
 expect('a catalogue rule of the list "veles.secrets"', kindOfRule('text.secret.catalog.veles.secrets.demokey'), 'key')
 expect('an unknown rule', kindOfRule('text.secret.not-a-rule'), null)
 for (const l of ['en', 'pl']) for (const k of kinds) if (!catalogue(l).registry.report.secrets.kinds[k]) wrong.push(`${l}: the kind ${k} has no name`)
+
+// ---- a value in the generated document stays on the line of its value
+expect('a carriage return in a value', parseBlocks('- note a\r# not a heading\r\n\r\n## a heading'), [
+  { type: 'list', items: [['note a # not a heading']] },
+  { type: 'heading', depth: 2, text: 'a heading' },
+])
 
 // ---- the end of a desktop, said once
 const errors = read('rdp/src/error.rs')

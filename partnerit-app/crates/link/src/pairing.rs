@@ -1,7 +1,7 @@
 //! Pairing: how a core comes to accept a window key (`PROTOCOL.md`, section 2, "Pairing").
 //!
 //! `partnerit-core pair` issues a one-time code ([`PairingCode`]: 16 characters, 80 random bits, valid
-//! [`CODE_LIFETIME`], [`CODE_ATTEMPTS`] attempts) into the code file in the core's private runtime directory
+//! [`CODE_LIFETIME`], one pairing) into the code file in the core's private runtime directory
 //! ([`CodeFile`]). A window that knows the code runs the pairing handshake ([`crate::pair`]): both sides prove that they
 //! know it by an HMAC-SHA256 keyed with the code over the window's public key, both nonces of the handshake, the core's
 //! instance id and the transport's binding value, so a proof opens no other handshake and the code itself never
@@ -34,7 +34,9 @@ const LOCK_FILE: &str = "pairing_code.lock";
 pub const CODE_LEN: usize = 16;
 /// How long a code is valid after it was issued.
 pub const CODE_LIFETIME: Duration = Duration::from_secs(10 * 60);
-/// How many handshakes may try a code; the fifth wrong one spends it.
+/// How many handshakes over the account's own transports (local, SSH, RDP) may try a code; the fifth wrong one spends it. Over
+/// WSS anybody who reaches the port can send a proof, so a wrong one counts against its source alone
+/// ([`crate::AttemptLimits`]): 80 random bits that are valid for ten minutes are not guessed at that rate.
 pub const CODE_ATTEMPTS: u32 = 5;
 /// How long a pairing window waits for the core's welcome by default: longer than [`crate::WINDOW_TIME_LIMIT`],
 /// because an attached window may have to confirm the pairing first ([`CONFIRMATION_TIME_LIMIT`]).
@@ -330,19 +332,21 @@ impl CodeFile {
     }
 
     /// Checks a window's proof against the valid codes of the directory: the person's, and with `automatic` the
-    /// automatic one, which is not touched otherwise. Every checked
+    /// automatic one, which is not touched otherwise. With `counted` every checked
     /// code counts the attempt, which is written before the comparison, so handshakes running at once cannot try
-    /// a code more than [`CODE_ATTEMPTS`] times; a match removes the code it matched (the other stays), and a code
-    /// whose last attempt was wrong is removed.
-    pub(crate) fn check(&self, automatic: bool, mut matches: impl FnMut(&PairingCode) -> bool) -> io::Result<CodeCheck> {
+    /// a code more than [`CODE_ATTEMPTS`] times, and a code whose last attempt was wrong is removed; without it the caller
+    /// limits the attempts and a wrong one leaves the code as it is. A match removes the code it matched (the other stays).
+    pub(crate) fn check(&self, automatic: bool, counted: bool, mut matches: impl FnMut(&PairingCode) -> bool) -> io::Result<CodeCheck> {
         self.locked(|| {
             let files = [self.sibling(CODE_FILE), self.sibling(AUTOMATIC_CODE_FILE)];
             let mut live = Vec::new();
             for file in &files[..if automatic { 2 } else { 1 }] {
                 match Self::valid(file.read()?) {
                     Some(mut stored) => {
-                        stored.attempts += 1;
-                        file.write(&stored)?;
+                        if counted {
+                            stored.attempts += 1;
+                            file.write(&stored)?;
+                        }
                         live.push((file, stored));
                     }
                     None => file.remove()?,
@@ -396,21 +400,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = CodeFile::in_dir(dir.path());
         assert!(file.current().unwrap().is_none());
-        assert_eq!(file.check(true, |_| true).unwrap(), CodeCheck::NoCode);
+        assert_eq!(file.check(true, true, |_| true).unwrap(), CodeCheck::NoCode);
         let code = file.issue().unwrap();
         assert_eq!(std::fs::metadata(file.path()).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(file.current_or_issue().unwrap().as_str(), code.as_str(), "a valid code is reused");
         for _ in 0..CODE_ATTEMPTS - 1 {
-            assert_eq!(file.check(true, |_| false).unwrap(), CodeCheck::Wrong);
+            assert_eq!(file.check(true, true, |_| false).unwrap(), CodeCheck::Wrong);
         }
         assert!(file.current().unwrap().is_some(), "four wrong attempts leave the code");
-        assert_eq!(file.check(true, |_| false).unwrap(), CodeCheck::Wrong);
+        assert_eq!(file.check(true, true, |_| false).unwrap(), CodeCheck::Wrong);
         assert!(!file.path().exists(), "the fifth spends it");
-        assert_eq!(file.check(true, |_| true).unwrap(), CodeCheck::NoCode);
+        assert_eq!(file.check(true, true, |_| true).unwrap(), CodeCheck::NoCode);
+
+        // A proof that the caller limits by its source leaves the code to the person who holds it.
+        file.issue().unwrap();
+        for _ in 0..CODE_ATTEMPTS * 3 {
+            assert_eq!(file.check(false, false, |_| false).unwrap(), CodeCheck::Wrong);
+        }
+        assert_eq!(file.check(false, false, |_| true).unwrap(), CodeCheck::Matched);
 
         let code = file.issue().unwrap();
-        assert_eq!(file.check(true, |c| c.as_str() == code.as_str()).unwrap(), CodeCheck::Matched);
-        assert_eq!(file.check(true, |_| true).unwrap(), CodeCheck::NoCode, "a code pairs once");
+        assert_eq!(file.check(true, true, |c| c.as_str() == code.as_str()).unwrap(), CodeCheck::Matched);
+        assert_eq!(file.check(true, true, |_| true).unwrap(), CodeCheck::NoCode, "a code pairs once");
     }
 
     #[test]
@@ -423,10 +434,10 @@ mod tests {
         assert_ne!(shown.as_str(), auto.as_str(), "the automatic pairing does not take the person's code");
         assert_eq!(person.current().unwrap().unwrap().as_str(), shown.as_str());
         assert_eq!(automatic.current_or_issue().unwrap().as_str(), auto.as_str(), "a valid automatic code is reused");
-        assert_eq!(person.check(false, |c| c.as_str() == auto.as_str()).unwrap(), CodeCheck::Wrong, "it is not looked at");
-        assert_eq!(person.check(true, |c| c.as_str() == auto.as_str()).unwrap(), CodeCheck::Matched);
+        assert_eq!(person.check(false, true, |c| c.as_str() == auto.as_str()).unwrap(), CodeCheck::Wrong, "it is not looked at");
+        assert_eq!(person.check(true, true, |c| c.as_str() == auto.as_str()).unwrap(), CodeCheck::Matched);
         assert!(automatic.current().unwrap().is_none(), "the automatic code is spent");
         assert_eq!(person.current().unwrap().unwrap().as_str(), shown.as_str(), "the person's code is untouched");
-        assert_eq!(person.check(true, |c| c.as_str() == shown.as_str()).unwrap(), CodeCheck::Matched);
+        assert_eq!(person.check(true, true, |c| c.as_str() == shown.as_str()).unwrap(), CodeCheck::Matched);
     }
 }

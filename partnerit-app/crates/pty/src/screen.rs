@@ -216,6 +216,9 @@ pub struct ReadOut {
     pub why: Option<&'static str>,
 }
 
+/// Copies of the screen that one part of the output may cost ([`Model::process_part`]).
+const MAX_COPIES: usize = 4;
+
 pub struct Model {
     parser: vt100::Parser<Callbacks>,
     /// The main screen as it was when the alternate screen was entered; `None` while the main screen is active.
@@ -394,21 +397,44 @@ impl Model {
     }
 
     /// Takes one read of the program's output.
+    #[cfg(test)]
     pub fn process(&mut self, input: &[u8]) -> Processed {
+        let mut all = Processed { out: Vec::new(), replies: Vec::new() };
+        let mut taken = 0;
+        while taken < input.len() {
+            let (p, n) = self.process_part(&input[taken..]);
+            taken += n;
+            all.out.extend(p.out);
+            all.replies.extend(p.replies);
+        }
+        all
+    }
+
+    /// Takes the start of `input` and says how many bytes that was: all of it, unless the program switched to the alternate
+    /// screen [`MAX_COPIES`] times in it. Each switch copies the whole screen for a few bytes of output, so the caller lets go of
+    /// the terminal between two parts. A part ends between two sequences: a paint may follow it.
+    pub fn process_part(&mut self, input: &[u8]) -> (Processed, usize) {
         let mut buf = std::mem::take(&mut self.pending);
+        let held = buf.len();
         buf.extend_from_slice(input);
+        let mut copies = 0;
         let mut p = Processed { out: Vec::with_capacity(buf.len()), replies: Vec::new() };
         // `buf[fed..]` has not been given to the emulator yet.
         let mut fed = 0;
         let mut i = 0;
         while let Some(off) = memchr::memchr(0x1b, &buf[i..]) {
+            if copies >= MAX_COPIES {
+                self.feed(&buf[fed..i], &mut p.out);
+                // The last switch ended behind what was held back, which was no whole sequence.
+                return (p, i - held);
+            }
             let esc = i + off;
             match parse(&buf, esc) {
                 Seq::Incomplete => {
                     if buf.len() - esc <= HOLD_MAX {
                         self.feed(&buf[fed..esc], &mut p.out);
                         self.pending = buf[esc..].to_vec();
-                        return p;
+                        return (p, input.len());
                     }
                     break;
                 }
@@ -466,6 +492,7 @@ impl Model {
                             self.feed(&buf[fed..c.end], &mut p.out);
                             fed = c.end;
                             self.switch_1047(c.fin == b'h');
+                            copies += usize::from(c.fin == b'h');
                         } else if c.fin == b'h' && c.params.iter().any(|v| matches!(v, 47 | 1049)) {
                             // Entering the alternate screen starts its keyboard stack afresh (see `KeyFlags`); the
                             // bytes before the sequence first, so the emulator knows which screen is active.
@@ -481,6 +508,7 @@ impl Model {
                             fed = c.end - 1;
                             if !self.parser.screen().alternate_screen() {
                                 self.main = Some(self.parser.screen().clone());
+                                copies += 1;
                             }
                             if c.params.contains(&1049) {
                                 // The emulator clears the alternate screen, margins included.
@@ -498,7 +526,7 @@ impl Model {
         }
         let rest = buf[fed..].to_vec();
         self.feed(&rest, &mut p.out);
-        p
+        (p, input.len())
     }
 
     /// Gives the held-back tail to the emulator and returns it for the clients (the program has ended).
@@ -920,6 +948,29 @@ mod tests {
         assert_eq!(m.title(), "t".repeat(512));
         feed_all(&mut m, &[b"\x1b]2;next\x07"]);
         assert_eq!((m.title(), m.read(0).text.as_str()), ("next", "$"));
+    }
+
+    /// A program that switches screens all the time costs a bounded number of copies at a time, and the picture is the same as
+    /// in one piece.
+    #[test]
+    fn a_read_full_of_screen_switches_is_taken_in_parts() {
+        let read: Vec<u8> = (0..60).flat_map(|n| if n % 2 == 0 { format!("m{n}\x1b[?47ha{n}\x1b[?47l") } else { format!("m{n}\x1b[?1047ha{n}\x1b[?1047l") }.into_bytes()).chain(*b"end\x1b[?1049hALT\x1b[?10").collect();
+        let mut m = Model::new(20, 5);
+        m.process(b"\x1b[?4");
+        let (mut taken, mut parts, mut out) = (0, 0, Vec::new());
+        let read: Vec<u8> = [b"7l".to_vec(), read].concat();
+        while taken < read.len() {
+            let (p, n) = m.process_part(&read[taken..]);
+            assert!(n > 0, "it goes on");
+            taken += n;
+            parts += 1;
+            out.extend(p.out);
+            assert_eq!(state(rebuilt(&m).screen()), state(m.parser.screen()), "a paint between two parts");
+        }
+        assert_eq!(parts, 61usize.div_ceil(MAX_COPIES));
+        assert_eq!(out, [&b"\x1b[?4"[..], &read[..read.len() - 5]].concat(), "the clients get every byte but the unfinished sequence");
+        assert_eq!((m.alternate_screen(), m.pending.as_slice()), (true, &b"\x1b[?10"[..]));
+        assert!(m.main.as_ref().unwrap().contents().contains("end") && !m.main.as_ref().unwrap().contents().contains("ALT"));
     }
 
     #[test]
