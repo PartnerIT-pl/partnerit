@@ -9,12 +9,20 @@ use partnerit_identity::ConversationId;
 use partnerit_mcp::{CliKind, LaunchTable};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
 use toml::Table;
 
+/// Writes a program and waits until it can run: a process that another test forks meanwhile may still have it open for writing (ETXTBSY).
 fn script(path: &Path, body: &str) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let dir = path.parent().unwrap();
+    std::fs::create_dir_all(dir).unwrap();
     std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let busy = || Command::new(path).arg("--version").current_dir(dir).stdin(Stdio::null()).output().is_err_and(|e| e.raw_os_error() == Some(26));
+    while busy() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Answers `--version` (the file `version` of the working directory replaces the answer) and `inspect --json` as grok 2.0.25 does: the hooks and the MCP server of `$GROK_HOME/config.toml`, then what the
