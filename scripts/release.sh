@@ -556,7 +556,19 @@ build_core_packages() {
   step_in "$core" env -u CARGO_TARGET_DIR cargo generate-rpm --target-dir "$rpmroot" --auto-req disabled -s "version = \"$pkgver\"" -o "$OUT/" || return 1
   check_packaged_bd || return 1
   # shellcheck disable=SC2086
-  check_notices "$OUT"/partnerit-core_"$pkgver"_*.deb "$OUT"/partnerit-core-"$pkgver"-*.rpm
+  check_notices "$OUT"/partnerit-core_"$pkgver"_*.deb "$OUT"/partnerit-core-"$pkgver"-*.rpm || return 1
+  plain_names "$OUT"
+}
+
+# GitHub writes a tilde in the name of an uploaded file as a dot, and the checksum files would then name files that are not on the
+# release. The files are renamed here instead; the version inside the packages keeps the tilde.
+plain_names() { # <dir>
+  local f name
+  [ "$dry" = 0 ] || return 0
+  for f in "$1"/*~*; do
+    [ -f "$f" ] || continue
+    name="${f##*/}"; mv -- "$f" "$1/${name//\~/.}" || return 1
+  done
 }
 
 # The server's container image for the host's platform, not pushed (the development build; the image of a release is built and
