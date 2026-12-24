@@ -116,6 +116,11 @@ fn assignment_target(w: &PsWord, next: Option<&PsWord>) -> Option<(String, Optio
     ps_variable(left).map(|n| (n, Some(right.to_string())))
 }
 
+/// A whole number without quotes, which PowerShell reads as a value and not as a command.
+fn is_number(w: &PsWord) -> bool {
+    w.q == Quote::None && !w.w.is_empty() && w.w.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// A Word of the POSIX side for a PowerShell word (a quoted word is not a reserved word or a redirection there): as the program
 /// gets it, without the escape characters of an unquoted word.
 fn posix_word(w: &PsWord) -> Word {
@@ -305,7 +310,8 @@ impl Ctx<'_> {
                 None => rhs.extend(words[i + 2..].iter().cloned()),
             }
             match rhs.as_slice() {
-                [one] if one.q == Quote::Single || (one.q == Quote::Double && !one.w.contains('$')) => {
+                // (A bare number is a value too: `$n = 0`.)
+                [one] if one.q == Quote::Single || (one.q == Quote::Double && !one.w.contains('$')) || is_number(one) => {
                     vars.insert(name, one.w.clone());
                 }
                 // `$a = 'delete','ns','shop'; kubectl $a`: each element is an argument.

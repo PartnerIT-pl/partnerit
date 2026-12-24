@@ -77,8 +77,10 @@ fn variables_inside_words_on_windows() {
             "Profile=prod; aws s3 rm s3://b --recursive --profile=$Profile",
             "$N = '0'; kubectl scale deploy web --replicas=$n",
             "$env:N = '0'; kubectl scale deploy web --replicas=$env:n",
+            "$N = 0; kubectl scale deploy web --replicas=$n",
+            "$n=0; kubectl scale deploy web --replicas=$n",
         ],
-        &["N=3; kubectl scale deploy web --replicas=$N", "B=/usr/bin; $B/kubectl get ns shop"],
+        &["N=3; kubectl scale deploy web --replicas=$N", "$N = 3; kubectl scale deploy web --replicas=$n", "B=/usr/bin; $B/kubectl get ns shop"],
     );
 }
 
