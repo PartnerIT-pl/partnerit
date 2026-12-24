@@ -314,3 +314,16 @@
     white-space: nowrap;
   }
 }
+
+/* A small window at a large text size (800 x 600 at 200 %): the number of records that wait gives way, so the last button of the
+   bar stays inside the window. The button opens the synchronisation, which says it. */
+@media (max-width: 30em) {
+  .statusbar [data-testid='sync-waiting'] {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
