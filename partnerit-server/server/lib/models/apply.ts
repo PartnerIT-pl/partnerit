@@ -89,7 +89,7 @@ export async function applyOwners(conn: Conn, items: ModelItem[]): Promise<void>
     if (item.stream === 'registry' && item.kind === 'host_reached') offer('core', instanceOf(p), item)
   }
   const o = recordOwner
-  for (const part of chunks([...first.values()])) {
+  for (const part of chunks(inOrder([...first]).map(([, owner]) => owner))) {
     // A row that names a deleted account is dropped, so the offer of a remaining account takes its place (a row of a remaining one is kept).
     const named = await conn.select({ kind: o.kind, recordId: o.recordId, userId: o.userId }).from(o).where(or(...part.map((r) => and(eq(o.kind, r.kind), eq(o.recordId, r.recordId)))))
     const departed = await goneUsers(conn, [...new Set(named.map((r) => r.userId))])
@@ -247,15 +247,19 @@ async function applyBeadsDatabase(conn: Conn, deviceId: string, databaseId: stri
 /** The system id of "no system" in the application's change list. */
 const NIL = '00000000-0000-0000-0000-000000000000'
 
-/** The time each fact was first reported gone: the same result for the reports in any order. */
-export function earliestGone(reports: Array<{ factId: string; at: Date }>): Map<string, Date> {
-  const out = new Map<string, Date>()
-  for (const { factId, at } of reports) {
-    const known = out.get(factId)
-    if (!known || at < known) out.set(factId, at)
+/** The time each user first reported each fact gone: the same result for the reports in any order, in a fixed order. */
+export function earliestGone(reports: Array<{ factId: string; userId: string; at: Date }>): Array<{ factId: string; userId: string; at: Date }> {
+  const out = new Map<string, { factId: string; userId: string; at: Date }>()
+  for (const report of reports) {
+    const key = report.factId + sep + report.userId
+    const known = out.get(key)
+    if (!known || report.at < known.at) out.set(key, report)
   }
-  return out
+  return inOrder([...out.entries()]).map(([, report]) => report)
 }
+
+/** Entries by their key. Batches of several users write the same shared rows at the same time; one order for all keeps them from waiting for each other. */
+const inOrder = <T>(entries: Array<[string, T]>): Array<[string, T]> => entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
 
 type NoteRow = typeof kbNote.$inferInsert
 
@@ -302,7 +306,7 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
   const placements: PlacementWrite[] = []
   const moves: Array<{ hostId: string; systemId: string; fromSystemId: string; deviceId: string; item: number }> = []
   const facts: Array<typeof kbFact.$inferInsert> = []
-  const gone: Array<{ factId: string; at: Date }> = []
+  const gone: Array<{ factId: string; userId: string; at: Date }> = []
   const agentFacts: Array<typeof kbAgentFact.$inferInsert> = []
   const notes: Array<typeof kbNote.$inferInsert> = []
   const noteVersions: NoteRow[] = []
@@ -355,7 +359,7 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
       }
       case 'fact_gone': {
         const factId = clip(p.fact_id)
-        if (factId) gone.push({ factId, at: whenBy(p.gone_at, item) ?? seen })
+        if (factId) gone.push({ factId, userId: item.userId, at: whenBy(p.gone_at, item) ?? seen })
         touchHost(clip(p.host_id), true)
         break
       }
@@ -396,13 +400,13 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
       }
     }
   }
-  for (const [systemId, seen] of systems) {
+  for (const [systemId, seen] of inOrder([...systems])) {
     await conn.insert(kbSystem).values({ systemId, firstSeenAt: seen.first, lastSeenAt: seen.last }).onConflictDoUpdate({
       target: kbSystem.systemId,
       set: { firstSeenAt: sql`least(${kbSystem.firstSeenAt}, excluded.first_seen_at)`, lastSeenAt: sql`greatest(${kbSystem.lastSeenAt}, excluded.last_seen_at)` },
     })
   }
-  for (const [hostId, host] of hosts) {
+  for (const [hostId, host] of inOrder([...hosts])) {
     await conn
       .insert(kbHost)
       .values({ hostId, firstSeenAt: host.first, lastSeenAt: host.last })
@@ -414,14 +418,15 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
   await upsertPlacements(conn, placements)
   for (const part of chunks(facts)) await conn.insert(kbFact).values(part).onConflictDoNothing()
   // A fact reported gone stays gone whichever of the two reaches the server first (the devices upload independently):
-  // the time is kept in kb_fact_gone (the earliest report wins) and copied to the fact rows that exist.
+  // the time is kept in kb_fact_gone (the earliest report wins) and copied to the fact rows that exist. A report counts only
+  // for a fact of its own sender: nobody ends another user's fact.
   const goneAt = earliestGone(gone)
-  for (const part of chunks([...goneAt].map(([factId, at]) => ({ factId, goneAt: at })))) {
-    await conn.insert(kbFactGone).values(part).onConflictDoUpdate({ target: kbFactGone.factId, set: { goneAt: sql`least(${kbFactGone.goneAt}, excluded.gone_at)` } })
+  for (const part of chunks(goneAt.map(({ factId, userId, at }) => ({ factId, userId, goneAt: at })))) {
+    await conn.insert(kbFactGone).values(part).onConflictDoUpdate({ target: [kbFactGone.factId, kbFactGone.userId], set: { goneAt: sql`least(${kbFactGone.goneAt}, excluded.gone_at)` } })
   }
-  const touched = [...new Set([...facts.map((f) => f.factId), ...goneAt.keys()])]
+  const touched = [...new Set([...facts.map((f) => f.factId), ...goneAt.map((g) => g.factId)])].sort()
   for (const part of chunks(touched)) {
-    await conn.execute(sql`update kb_fact set gone_at = g.gone_at from kb_fact_gone g where kb_fact.fact_id = g.fact_id and kb_fact.fact_id in (${sql.join(part.map((id) => sql`${id}`), sql`, `)})`)
+    await conn.execute(sql`update kb_fact set gone_at = g.gone_at from kb_fact_gone g where kb_fact.fact_id = g.fact_id and kb_fact.user_id = g.user_id and kb_fact.fact_id in (${sql.join(part.map((id) => sql`${id}`), sql`, `)})`)
   }
   await upsertAgentFacts(conn, agentFacts)
   for (const part of chunks(notes)) await conn.insert(kbNote).values(part).onConflictDoNothing()

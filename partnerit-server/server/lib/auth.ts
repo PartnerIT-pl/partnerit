@@ -32,7 +32,7 @@ import { delegateEndpoint } from './delegation'
 import { retireTokensEndpoint } from './retire-tokens'
 import { withdrawOpenCodes } from './delegation-records'
 import { DEFAULT_REDIRECT_URIS, normalizeLoopbackRedirects } from './loopback'
-import { issuedBeforeFloor, revokeRefreshTokens, voidIssuedTokens } from './revocation'
+import { endLogins, issuedBeforeFloor, revokeRefreshTokens } from './revocation'
 import { rebuildModels } from './models/rebuild'
 import { deleteWindowKeysOfUser, isWindowKey, registerWindowKey } from './window-keys'
 import { and, eq, ne } from 'drizzle-orm'
@@ -249,9 +249,11 @@ function deviceRegistrationPlugin(db: Db, env: Env, provider: OAuthOptions<Scope
               message: 'redirect URIs must be loopback addresses',
             })
           }
+          let name: string
           let host: string | null
           let account: string | null
           try {
+            name = checkLabel('name', ctx.body.name) ?? 'partnerit-app'
             host = checkLabel('host', ctx.body.host)
             account = checkLabel('account', ctx.body.account)
           } catch (error) {
@@ -269,7 +271,7 @@ function deviceRegistrationPlugin(db: Db, env: Env, provider: OAuthOptions<Scope
             await tx.insert(schema.oauthClient).values({
               id: randomUUID(),
               clientId,
-              name: ctx.body.name ?? 'partnerit-app',
+              name,
               redirectUris,
               tokenEndpointAuthMethod: 'none',
               applicationType: 'native',
@@ -283,7 +285,7 @@ function deviceRegistrationPlugin(db: Db, env: Env, provider: OAuthOptions<Scope
               createdAt: now,
               updatedAt: now,
             })
-            await tx.insert(schema.device).values({ clientId, name: ctx.body.name ?? 'partnerit-app', host, account, registeredFrom: from, createdAt: now })
+            await tx.insert(schema.device).values({ clientId, name, host, account, registeredFrom: from, createdAt: now })
           })
           return ctx.json({ device_id: clientId, redirect_uris: redirectUris })
         },
@@ -390,10 +392,9 @@ export function createAuth(db: Db, env: Env, options: AuthOptions = {}) {
           // Banning only ends browser sessions; the refresh tokens of the OAuth provider would stay valid (see docs/spikes/oauth.md).
           after: async (updated) => {
             if ((updated as { banned?: boolean } | null)?.banned === true && updated) {
-              await revokeRefreshTokens(db, { userId: updated.id })
               await withdrawOpenCodes(db, { userId: updated.id })
-              // The tickets issued so far must not come back to life when the ban is lifted.
-              await voidIssuedTokens(db, updated.id)
+              // Nothing issued so far may come back to life when the ban is lifted.
+              await endLogins(db, updated.id)
             }
           },
         },

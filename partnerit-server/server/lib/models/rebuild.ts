@@ -10,8 +10,8 @@ import {
 import { applyItems, type Conn } from './apply'
 import type { ModelItem } from './util'
 
-/** Raise it when a folding rule or a model table changes: the next `ensureModels` rebuilds. 19: notes and scopes are kept whole (they were cut to 8000 characters, 50 references, 32 namespaces, 8 regions and 8 tags). 20: a system has a list of groups (`areas`) instead of one `area`. 21: a placement's scope has `resource_groups` (Azure). 22: a time in a payload more than 15 minutes after the item was received counts as the time it was received. 23: a number beyond the `integer` columns is held at their ends and a time outside the years 1970 to 9999 is no time. 24: an agent's fact is kept per user, and it is the person's only when its author names the sender's account. 25: a deletion of a system or a host record by a user who did not create it and is neither manager nor administrator takes away only that user's rows. 26: no more than 5000 workspaces and tombstones are stored, and no parent that would make a chain of more than 64 workspaces. 27: no more than 500 workspaces of one user count against the limit, deleted ones are not counted, a chain that is a cycle ends where it comes round, a stranger's deletion leaves the placements as they were, and a deletion accepted for everybody stays so. 28: a text is cut at whole characters, so a label cut inside a surrogate pair is kept (an item with one was skipped). 29: a note or an agent's fact whose author names another account is stored as relayed by its sender. 30: the first reporter of a system or a host record (`record_owner`) is the only one who gets the right to read it (`kb_system_user`) and who places a host in a system or takes it out; the latest fact of a host that a download describes is the latest of the host's or the system's first reporter. 31: the value of a fact is text, a number, yes or no, a list of texts or nothing, as the application writes it; a fact with an object or another list is not stored. 32: an incident's tool name with a control, direction or other invisible character is left out of its context. 33: the first reporter of a record is the first among the accounts that still exist (a deleted account owns nothing). 34: a host record is written, and a core's connections are reported, only by the user who reported the record or the core first. */
-export const MODELS_VERSION = 34
+/** Raise it when a folding rule or a model table changes: the next `ensureModels` rebuilds. 19: notes and scopes are kept whole (they were cut to 8000 characters, 50 references, 32 namespaces, 8 regions and 8 tags). 20: a system has a list of groups (`areas`) instead of one `area`. 21: a placement's scope has `resource_groups` (Azure). 22: a time in a payload more than 15 minutes after the item was received counts as the time it was received. 23: a number beyond the `integer` columns is held at their ends and a time outside the years 1970 to 9999 is no time. 24: an agent's fact is kept per user, and it is the person's only when its author names the sender's account. 25: a deletion of a system or a host record by a user who did not create it and is neither manager nor administrator takes away only that user's rows. 26: no more than 5000 workspaces and tombstones are stored, and no parent that would make a chain of more than 64 workspaces. 27: no more than 500 workspaces of one user count against the limit, deleted ones are not counted, a chain that is a cycle ends where it comes round, a stranger's deletion leaves the placements as they were, and a deletion accepted for everybody stays so. 28: a text is cut at whole characters, so a label cut inside a surrogate pair is kept (an item with one was skipped). 29: a note or an agent's fact whose author names another account is stored as relayed by its sender. 30: the first reporter of a system or a host record (`record_owner`) is the only one who gets the right to read it (`kb_system_user`) and who places a host in a system or takes it out; the latest fact of a host that a download describes is the latest of the host's or the system's first reporter. 31: the value of a fact is text, a number, yes or no, a list of texts or nothing, as the application writes it; a fact with an object or another list is not stored. 32: an incident's tool name with a control, direction or other invisible character is left out of its context. 33: the first reporter of a record is the first among the accounts that still exist (a deleted account owns nothing). 34: a host record is written, and a core's connections are reported, only by the user who reported the record or the core first. 35: an identifier has one spelling (lower case), a report that a fact is gone counts for the sender's own facts, a system's creation is its first reporter's word and a deletion is for everybody only from a creator who is that, and a conversation's workspace is kept per user. */
+export const MODELS_VERSION = 35
 const STATE_NAME = 'sync-models'
 const PAGE = 500
 
@@ -80,17 +80,31 @@ export async function foldIsolated(conn: Conn, items: ModelItem[]): Promise<numb
   }
 }
 
+const FOLD_ATTEMPTS = 3
+/** SQLSTATE class 40: the database rolled the statement back because of another transaction (a deadlock), not because of the items. */
+const rolledBack = (error: unknown): boolean => sqlstateOf(error)?.startsWith('40') ?? false
+
 /**
  * Folds the items an intake transaction has just stored. A failure of the folding must not refuse the upload: an item that
  * cannot be folded is skipped alone (see `foldIsolated`), and a failure that is not about the items is logged (error code,
- * table and constraint; never a message or a payload) and the models are repaired by a rebuild.
+ * table and constraint; never a message or a payload) and the models are repaired by a rebuild. A deadlock with another upload is
+ * tried again; when it does not pass, the upload is refused, because the sender repeats a refused upload and never one that was taken.
  */
 export async function applyToModels(tx: Conn, items: ModelItem[]): Promise<void> {
   if (items.length === 0) return
   await tx.execute(lock(true))
   try {
-    await foldIsolated(tx, items)
+    for (let attempt = 1; ; attempt++) {
+      try {
+        // In a savepoint of its own: rolling back to it lets go of the rows the attempt had locked.
+        await tx.transaction((savepoint) => foldIsolated(savepoint, items))
+        return
+      } catch (error) {
+        if (!rolledBack(error) || attempt === FOLD_ATTEMPTS) throw error
+      }
+    }
   } catch (error) {
+    if (rolledBack(error)) throw error
     console.error(`read models: folding ${items.length} item(s) failed (${describeFailure(error)}); run \`npm run rebuild-models\``)
   }
 }

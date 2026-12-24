@@ -13,7 +13,7 @@ import type { Db } from './db'
 import { device, deviceDelegation, oauthClient } from '../db/schema'
 import { DELEGATION_CODE_SECONDS, DELEGATION_MAX_PER_DAY, DELEGATION_MAX_PER_MINUTE, DELEGATION_SESSION_SECONDS, RESOURCE_ID, SCOPES } from './constants'
 import { delegationMessage, isWindowKey, signatureValid, signedTimeFresh, touchWindowKey, windowKeyState } from './window-keys'
-import { AuthFailure, authenticateBearer, databaseKeys, KeyCache, RateLimiter } from './resource-auth'
+import { AuthFailure, authenticateBearer, databaseKeys, ensureAllowed, KeyCache, RateLimiter } from './resource-auth'
 
 export interface DelegationOptions {
   /** The options the authorization server is built with: the code is stored under the identifier the provider itself computes. */
@@ -79,13 +79,16 @@ export function delegateEndpoint(db: Db, issuer: string, options: DelegationOpti
       // One refusal for every way the target can be wrong, so the answer does not tell which devices exist.
       const invalidTarget = () => refusal('FORBIDDEN', 'invalid_target', 'this device cannot be signed in by delegation')
       if (ctx.body.client_id === principal.deviceId) throw invalidTarget()
-      const [target] = await db
-        .select({ userId: device.userId, revokedAt: device.revokedAt, disabled: oauthClient.disabled })
-        .from(device)
-        .innerJoin(oauthClient, eq(oauthClient.clientId, device.clientId))
-        .where(and(eq(device.clientId, ctx.body.client_id)))
-      if (!target || target.revokedAt || target.disabled) throw invalidTarget()
-      if (target.userId !== null && target.userId !== principal.userId) throw invalidTarget()
+      const checkTarget = async () => {
+        const [target] = await db
+          .select({ userId: device.userId, revokedAt: device.revokedAt, disabled: oauthClient.disabled })
+          .from(device)
+          .innerJoin(oauthClient, eq(oauthClient.clientId, device.clientId))
+          .where(and(eq(device.clientId, ctx.body.client_id)))
+        if (!target || target.revokedAt || target.disabled) throw invalidTarget()
+        if (target.userId !== null && target.userId !== principal.userId) throw invalidTarget()
+      }
+      await checkTarget()
 
       // The library's token endpoint wants a live `session` row (it checks `session.expiresAt` and puts the id in `sid`).
       // The delegating core's own session may be gone (refresh tokens outlive sessions), so the grant gets a session of
@@ -132,6 +135,15 @@ export function delegateEndpoint(db: Db, issuer: string, options: DelegationOpti
           codeHash,
           sessionId: grantSession.id,
         })
+        // A revocation withdraws the codes it finds recorded. One that came between the checks above and this record found nothing,
+        // so the checks are made again now that the record is there: whichever of the two is later sees the other.
+        try {
+          await ensureAllowed(db, principal.userId, principal.deviceId, principal.issuedAt)
+        } catch (error) {
+          throw error instanceof AuthFailure ? refusal('UNAUTHORIZED', error.code, error.message) : error
+        }
+        if ((await windowKeyState(db, principal.userId, key)) !== 'usable') throw refusal('UNAUTHORIZED', 'window_key_revoked', 'the window key is not registered for this user')
+        await checkTarget()
       } catch (error) {
         await ctx.context.internalAdapter.deleteVerificationByIdentifier(codeHash).catch(() => {})
         await ctx.context.internalAdapter.deleteSession(grantSession.token).catch(() => {})

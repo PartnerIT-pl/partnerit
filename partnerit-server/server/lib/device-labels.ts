@@ -1,4 +1,4 @@
-// The labels a device reports about itself at POST /api/auth/device/register: `host` and `account`. The route is
+// The labels a device reports about itself at POST /api/auth/device/register: `name`, `host` and `account`. The route is
 // public (no session), so they are untrusted text: they are length-limited, refused when they hold control characters,
 // markup characters or something that looks like a secret, and shown as "reported by the device". Plain TypeScript (no
 // Nuxt auto-imports).
@@ -9,6 +9,10 @@ import { findSecret } from './secret-check'
 
 export const HOST_MAX = 253 // the longest DNS name
 export const ACCOUNT_MAX = 128
+export const NAME_MAX = 80
+
+export type LabelField = 'name' | 'host' | 'account'
+const MAX: Record<LabelField, number> = { name: NAME_MAX, host: HOST_MAX, account: ACCOUNT_MAX }
 
 export type LabelRule = 'empty' | 'too_long' | 'control_character' | 'markup_character' | 'secret_like'
 
@@ -24,18 +28,18 @@ const TOKEN_PREFIX = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-
 const LONG_RUN = /[A-Za-z0-9+/_=-]{32,}/
 
 export class LabelError extends Error {
-  constructor(readonly field: 'host' | 'account', readonly rule: LabelRule) {
+  constructor(readonly field: LabelField, readonly rule: LabelRule) {
     super(`${field} refused: ${rule}`)
   }
 }
 
 /** The label trimmed, or null when it is absent; throws LabelError for a value that must not be stored. */
-export function checkLabel(field: 'host' | 'account', value: string | undefined | null): string | null {
+export function checkLabel(field: LabelField, value: string | undefined | null): string | null {
   if (value === undefined || value === null) return null
   if (CONTROL.test(value)) throw new LabelError(field, 'control_character')
   const text = value.trim()
   if (text.length === 0) throw new LabelError(field, 'empty')
-  if ([...text].length > (field === 'host' ? HOST_MAX : ACCOUNT_MAX)) throw new LabelError(field, 'too_long')
+  if ([...text].length > MAX[field]) throw new LabelError(field, 'too_long')
   if (MARKUP.test(text)) throw new LabelError(field, 'markup_character')
   if (findSecret(text) || CREDENTIAL_URL.test(text) || ASSIGNMENT.test(text) || TOKEN_PREFIX.test(text) || LONG_RUN.test(text)) {
     throw new LabelError(field, 'secret_like')

@@ -12,6 +12,7 @@ import type { Db } from './db'
 import { syncFlag, syncItem, syncStream } from '../db/schema'
 import { SYNC_MAX_ITEMS_PER_BATCH, SYNC_MAX_ITEM_BYTES, SYNC_STREAMS, type SyncStream } from './constants'
 import { applyToModels } from './models/rebuild'
+import { canonicalIds } from './models/util'
 import { checkAuditHash, type HashCheck } from './audit-hash'
 import { ensureAllowed } from './resource-auth'
 import { findSecret } from './secret-check'
@@ -98,7 +99,9 @@ export function parseBatch(body: unknown): Batch {
     if (previous && number !== previous.number + 1) throw bad('not_consecutive', `item numbers must rise by one; ${number} follows ${previous.number}`, { number })
     // The hash is recomputed from the payload as received: `withoutNul` below rewrites a NUL, which the window had escaped in the hashed line.
     const hashCheck = stream === 'audit' ? checkAuditHash(payload as Record<string, unknown>) : undefined
-    parsed.push({ number, sha256: item.sha256, payload: withoutNul(payload, number) as Record<string, unknown>, hashCheck })
+    const kept = withoutNul(payload, number) as Record<string, unknown>
+    // An audit record and an incident are kept word for word; the others name systems and hosts that the server looks up by identifier.
+    parsed.push({ number, sha256: item.sha256, payload: stream === 'audit' || stream === 'incidents' ? kept : canonicalIds(kept), hashCheck })
   }
   const batch = { stream: stream as SyncStream, items: parsed }
   for (const item of parsed) indexOf(batch.stream, item) // validates the identifiers the stream needs

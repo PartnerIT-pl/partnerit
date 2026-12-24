@@ -1,6 +1,7 @@
 // Unit check of the caps on unfinished device registrations (server/lib/devices.ts): one client address cannot fill the global
 // cap and so lock out every other address. Every run happens in a transaction that is rolled back. Run as
 // `npx tsx tests/pending-devices-unit.ts` (DATABASE_URL set); one PASS/FAIL line per assertion.
+import { eq, like } from 'drizzle-orm'
 import { createDb } from '../server/lib/db'
 import { addressKey, canRegisterAnotherDevice } from '../server/lib/devices'
 import { MAX_PENDING_DEVICES, MAX_PENDING_DEVICES_PER_ADDRESS } from '../server/lib/constants'
@@ -20,10 +21,10 @@ const A = addressKey(SECRET, '203.0.113.7')
 const B = addressKey(SECRET, '203.0.113.8')
 check(A !== B && A.length === 32, 'two addresses have two different keys')
 check(A === addressKey(SECRET, ' 203.0.113.7 '), 'the key of an address does not depend on white space')
-check(addressKey(SECRET, '2001:db8:1:2:aaaa::1') === addressKey(SECRET, '2001:db8:1:2:bbbb::2'), 'two IPv6 addresses of one /64 share a key')
-check(addressKey(SECRET, '2001:db8:1:2::1') !== addressKey(SECRET, '2001:db8:1:3::1'), 'IPv6 addresses of two /64 prefixes have two keys')
-check(addressKey(SECRET, '2001:db8::1') === addressKey(SECRET, '2001:db8:0:0:ffff::2'), 'a /64 written with :: is the same prefix as written out')
-check(addressKey(SECRET, '2001:db8::1') !== addressKey(SECRET, '2001:db8:0:1::1'), 'and differs from its neighbour')
+check(addressKey(SECRET, '2001:db8:1:2:aaaa::1') === addressKey(SECRET, '2001:db8:1:3:bbbb::2'), 'two IPv6 addresses of one /48 share a key')
+check(addressKey(SECRET, '2001:db8:1::1') !== addressKey(SECRET, '2001:db8:2::1'), 'IPv6 addresses of two /48 prefixes have two keys')
+check(addressKey(SECRET, '2001:db8::1') === addressKey(SECRET, '2001:db8:0:1:ffff::2'), 'a /48 written with :: is the same prefix as written out')
+check(addressKey(SECRET, '2001:db8::1') !== addressKey(SECRET, '2001:db8:1::1'), 'and differs from its neighbour')
 check(addressKey(SECRET, '::ffff:203.0.113.7') !== addressKey(SECRET, '::ffff:203.0.113.8'), 'IPv4 addresses in IPv6 form keep one key each')
 check(!A.includes('203'), 'the key does not contain the address')
 
@@ -41,7 +42,14 @@ try {
     // The global cap stays the last bound.
     const rest = MAX_PENDING_DEVICES - MAX_PENDING_DEVICES_PER_ADDRESS
     for (let k = 0; k < Math.ceil(rest / MAX_PENDING_DEVICES_PER_ADDRESS); k++) await fill(`other-${k}`, Math.min(MAX_PENDING_DEVICES_PER_ADDRESS, rest - k * MAX_PENDING_DEVICES_PER_ADDRESS), `o${k}`)
-    check(!(await canRegisterAnotherDevice(tx as never, B)), 'at the global cap every address is refused')
+    // At the global cap a client still registers: the oldest entry of the source that holds the most makes room.
+    await tx.update(device).set({ createdAt: new Date(Date.now() - 60_000) }).where(eq(device.clientId, 'pdu_a_0'))
+    await fill(null, 1, 'none')
+    await tx.delete(device).where(eq(device.clientId, 'pdu_o0_0'))
+    check(await canRegisterAnotherDevice(tx as never, B), 'at the global cap another address may still register')
+    const left = await tx.select({ id: device.clientId }).from(device).where(like(device.clientId, 'pdu_%'))
+    check(left.length === MAX_PENDING_DEVICES - 1 && left.some((r) => r.id === 'pdu_none_0'), 'one entry made room, not that of a small source', String(left.length))
+    check(!left.some((r) => r.id === 'pdu_a_0'), 'the oldest entry of a largest source is the one that went')
     throw new Rollback()
   })
 } catch (error) {

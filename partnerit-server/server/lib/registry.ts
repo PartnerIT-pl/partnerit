@@ -25,10 +25,11 @@ import { kbAgentFact, kbFact, kbNote, kbSystem, registryAddress, registryAuthori
 import { FINGERPRINT_KINDS, FINGERPRINT_RECORD_KIND, authorityOf, type RecordKind } from './models/registry'
 import { identityOf, isProduction, outsideScope, placementsOf, recordMarks, scopesIn, valueInScope, type Placed } from './clusters'
 import { isRecord } from './models/util'
+import { statedBy } from './stated-by'
 import { effectiveOf, systemIn, workspaceParam } from './workspaces'
 import { namesOf, NotFound, readableSystemIds, refNamesOf, registryVisible, type Scope } from './manager/common'
 import { contains, iso, known, listParams, pageOf, ParamError, text, type Query } from './manager/params'
-import type { AnyPgColumn, PgColumn } from 'drizzle-orm/pg-core'
+import type { PgColumn } from 'drizzle-orm/pg-core'
 
 /** The id the application uses for hosts without a system: not a system anybody can download. */
 export const UNASSIGNED = '00000000-0000-0000-0000-000000000000'
@@ -434,14 +435,12 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
   const seen = await lastSeen(db, ids)
   // A cluster or an account is placed in several systems, each with its own part: this system sees only the facts of its scope.
   const scopes = await scopesIn(db, systemId)
-  const [placed, marks, outside] = await Promise.all([placementsOf(db, ids, [systemId]), recordMarks(db, ids), outsideScope(db, scopes, kbFact.hostId, kbFact.key)])
-  const outsideAgent = await outsideScope(db, scopes, kbAgentFact.hostId, kbAgentFact.key)
+  const [placed, marks, outside] = await Promise.all([placementsOf(db, ids, [systemId]), recordMarks(db, ids), outsideScope(db, scopes, systemId, kbFact.hostId, kbFact.key)])
+  const outsideAgent = await outsideScope(db, scopes, systemId, kbAgentFact.hostId, kbAgentFact.key)
   // The current fact of a (host, key) is the latest one stated by the user who reported the host first or by the one who reported
   // the system first: a fact an item of another user names the host with is theirs to read, not what the others' cores take
   // over in its place.
-  const statedBy = (userId: AnyPgColumn, hostId: AnyPgColumn) =>
-    sql`exists (select 1 from record_owner o where ${userId} = o.user_id and ((o.kind = 'host' and o.record_id = ${hostId}) or (o.kind = 'system' and lower(o.record_id) = ${systemId})))`
-  const statedByOwner = statedBy(kbFact.userId, kbFact.hostId)
+  const statedByOwner = statedBy(kbFact.userId, kbFact.hostId, systemId)
   const current = db
     .selectDistinctOn([kbFact.hostId, kbFact.key], getTableColumns(kbFact))
     .from(kbFact)
@@ -459,7 +458,7 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
     .selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person], getTableColumns(kbAgentFact))
     .from(kbAgentFact)
     // A fact an agent recorded for this placement is not filtered; one of the record in every system is.
-    .where(and(ids.length ? inArray(kbAgentFact.hostId, ids) : sql`false`, inArray(kbAgentFact.systemId, [systemId, UNASSIGNED]), statedBy(kbAgentFact.userId, kbAgentFact.hostId), outsideAgent ? not(and(eq(kbAgentFact.systemId, UNASSIGNED), outsideAgent)!) : undefined))
+    .where(and(ids.length ? inArray(kbAgentFact.hostId, ids) : sql`false`, inArray(kbAgentFact.systemId, [systemId, UNASSIGNED]), statedBy(kbAgentFact.userId, kbAgentFact.hostId, systemId), outsideAgent ? not(and(eq(kbAgentFact.systemId, UNASSIGNED), outsideAgent)!) : undefined))
     .orderBy(kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
     .as('current_agent_fact')
   const [agentFacts, [agentTotal]] = await Promise.all([
@@ -473,7 +472,7 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
     db.select().from(kbNote).where(notesWhere).orderBy(asc(kbNote.createdAt), asc(kbNote.itemId), asc(kbNote.noteId)).limit(notesLimit).offset((notesPage - 1) * notesLimit),
     db.select({ n: count() }).from(kbNote).where(notesWhere),
   ])
-  const names = await namesOf(db, [], [...facts, ...agentFacts].map((f) => f.deviceId))
+  const names = await namesOf(db, [], [...facts, ...agentFacts, ...notes].map((f) => f.deviceId))
   // A refresh (the periodic repeat of a download the device made before) is not recorded again: the list is of who took
   // a system's knowledge, and a core refreshes every few minutes. One from a device that never downloaded the system is a download,
   // whichever page it asks for, so reading from page 2 on does not keep a download out of the list.
@@ -524,6 +523,8 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
     notes: notes.map((n) => ({
       note_id: n.noteId, document_id: n.documentId, kind: n.kind, text: n.text, basis: n.basis, author: n.author, created_at: iso(n.createdAt),
       refs: Array.isArray(n.refs) ? n.refs : [], revision: n.revision, edited_at: iso(n.editedAt), deleted_at: iso(n.deletedAt),
+      // Any user may add a note to a system they attached: the device tells whose it is.
+      device: names.device(n.deviceId),
     })),
     notes_page: notesPage,
     notes_limit: notesLimit,

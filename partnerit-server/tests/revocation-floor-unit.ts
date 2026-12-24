@@ -2,7 +2,7 @@
 // user (server/lib/revocation.ts `voidIssuedTokens`): the invitation links issued before, the access tokens the application's
 // API and the library's user-info route accept, and the window keys. Run as `npx tsx tests/revocation-floor-unit.ts`
 // (DATABASE_URL, AUTH_SECRET and BASE_URL set); the rows it creates are removed at the end; one PASS/FAIL line per assertion.
-import { generateKeyPairSync, sign } from 'node:crypto'
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { closeAccountForInvitation, createAccountWithPassword, issueInvitation } from '../server/lib/accounts'
 import { createAuth } from '../server/lib/auth'
@@ -10,9 +10,9 @@ import { createDb } from '../server/lib/db'
 import { loadEnv } from '../server/lib/env'
 import { RESOURCE_ID } from '../server/lib/constants'
 import { AuthFailure, authenticateBearer, KeyCache } from '../server/lib/resource-auth'
-import { issuedBeforeFloor, voidIssuedTokens } from '../server/lib/revocation'
+import { endLogins, issuedBeforeFloor, ROTATION_MS, voidIssuedTokens } from '../server/lib/revocation'
 import { registerWindowKey, windowKeyState } from '../server/lib/window-keys'
-import { device, tokenFloor, user, verification, windowKey } from '../server/db/schema'
+import { device, oauthClient, oauthRefreshToken, tokenFloor, user, verification, windowKey } from '../server/db/schema'
 
 let fails = 0
 const check = (ok: boolean, message: string, detail = '') => {
@@ -111,6 +111,17 @@ try {
     else process.env.TZ = zone
   }
 
+  // ---- a refresh that was under way while the logins were ended ----
+  await db.insert(oauthClient).values({ id: randomUUID(), clientId: DEVICE, name: 'floor-unit', redirectUris: ['http://127.0.0.1/callback'], disabled: false })
+  const token = () => ({ id: randomUUID(), token: `rfu-${randomUUID()}`, clientId: DEVICE, userId: created.id, scopes: [], createdAt: new Date(), expiresAt: new Date(Date.now() + 3600_000) })
+  await db.insert(oauthRefreshToken).values(token())
+  const ending = endLogins(db, created.id)
+  await sleep(ROTATION_MS / 2)
+  await db.insert(oauthRefreshToken).values(token())
+  const ended = await ending
+  const tokens = await db.select().from(oauthRefreshToken).where(eq(oauthRefreshToken.clientId, DEVICE))
+  check(ended === 2 && tokens.length === 2 && tokens.every((t) => t.revoked !== null), 'a refresh token written while the logins are being ended is revoked too', `${ended} of ${tokens.length}`)
+
   // ---- the library's user-info route ----
   let userinfo: any = null
   try {
@@ -124,6 +135,7 @@ try {
   await db.delete(windowKey).where(eq(windowKey.userId, (await db.select({ id: user.id }).from(user).where(eq(user.email, EMAIL)))[0]?.id ?? ''))
   const [row] = await db.select({ id: user.id }).from(user).where(eq(user.email, EMAIL))
   if (row) await db.delete(tokenFloor).where(eq(tokenFloor.userId, row.id))
+  await db.delete(oauthClient).where(eq(oauthClient.clientId, DEVICE))
   await db.delete(device).where(eq(device.clientId, DEVICE))
   await db.delete(user).where(eq(user.email, EMAIL))
   await pool.end()

@@ -12,7 +12,7 @@
 //  - an event merges the fields of `record.issue` into the issue; `delete` marks it deleted; a later event revives it;
 //  - a complete export replaces every issue of the database and sets the position to `resume.seq`;
 //  - an issue body that the application withheld ({id, withheld}) leaves the identity and no fields.
-import { clip, int, int4, isRecord, when } from './util'
+import { canonicalId, clip, int, int4, isRecord, when } from './util'
 
 export interface IssueState {
   issueId: string
@@ -124,4 +124,4 @@ export function completeExport(parts: Array<{ part: number | null; issues: unkno
 }
 
 /** The system a database belongs to (`system:<uuid>`), or null for an area database and the general one. */
-export const systemOf = (databaseId: string): string | null => (databaseId.startsWith('system:') ? databaseId.slice('system:'.length) || null : null)
+export const systemOf = (databaseId: string): string | null => (databaseId.startsWith('system:') ? canonicalId(databaseId.slice('system:'.length)) || null : null)

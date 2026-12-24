@@ -46,7 +46,7 @@ const systems = [S1, S2, S3]
 const hosts = [H1, H2, H3, H4, H5]
 
 // The stations of one person ("-a" and "-b" of a name) share the account: only the user who reported a host first places it in a system.
-const personOf = (device: string) => `user-of-${device.replace(/^dev-(a|b)$/, 'dev').replace(/^dev-fold-(old2|old|new|reg)$/, 'dev-fold').replace(/^dev-del-(stale|new)$/, 'dev-del-a')}`
+const personOf = (device: string) => `user-of-${device.replace(/^dev-(a|b)$/, 'dev').replace(/^dev-fold-(old2|old|new|reg)$/, 'dev-fold').replace(/^dev-del-(stale|new)$/, 'dev-del-a').replace(/^dev-gone-a-(b|c)$/, 'dev-gone-a')}`
 let id = 900_000_000
 // The received time is later than every time the fixture items carry: a time ahead of it counts as the time of receipt (server/lib/models/util.ts whenBy).
 const item = (device: string, number: number, kind: string, payload: Record<string, unknown>, extra: Partial<ModelItem> = {}): ModelItem => ({
@@ -455,8 +455,9 @@ await inRollback(async (tx) => {
   check(goneFirst.state.includes('"fold-g2","goneAt":null'), 'a fact nobody reported gone stays current', goneFirst.state)
   check(goneFirst.state === factFirst && goneFirst.state === oneBatch && goneFirst.state === rebuiltGone,
     'the gone state does not depend on the order of the items, on the batches, nor on a rebuild', `${goneFirst.state}\n${factFirst}\n${oneBatch}\n${rebuiltGone}`)
-  const earliest = earliestGone([{ factId: 'x', at: new Date('2026-12-09T10:05:00Z') }, { factId: 'x', at: new Date('2026-12-09T10:03:00Z') }, { factId: 'y', at: new Date('2026-12-09T10:01:00Z') }])
-  check(earliest.get('x')?.toISOString() === '2026-12-09T10:03:00.000Z' && earliest.size === 2, 'the earliest report of a fact wins, whatever the order of the reports')
+  const earliest = earliestGone([{ factId: 'x', userId: 'u', at: new Date('2026-12-09T10:05:00Z') }, { factId: 'x', userId: 'u', at: new Date('2026-12-09T10:03:00Z') }, { factId: 'y', userId: 'u', at: new Date('2026-12-09T10:01:00Z') }, { factId: 'x', userId: 'v', at: new Date('2026-12-09T10:00:00Z') }])
+  const of = (id: string, userId: string) => earliest.find((g) => g.factId === id && g.userId === userId)?.at.toISOString()
+  check(of('x', 'u') === '2026-12-09T10:03:00.000Z' && of('x', 'v') === '2026-12-09T10:00:00.000Z' && earliest.length === 3, 'the earliest report of each user about a fact wins, whatever the order of the reports')
 }
 
 // ---- a deleted system: the tombstone, the purge of every model, the emptied items, a stale re-upload, the rebuild ----

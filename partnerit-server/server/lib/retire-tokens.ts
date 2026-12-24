@@ -17,13 +17,8 @@ import { z } from 'zod'
 import type { Db } from './db'
 import { oauthRefreshToken } from '../db/schema'
 import { RETIRE_MAX_PER_MINUTE } from './constants'
+import { ROTATION_MS } from './revocation'
 import { AuthFailure, authenticateBearer, databaseKeys, KeyCache, RateLimiter } from './resource-auth'
-
-/**
- * How long a rotation that had begun before the deletion may take to write its new row: the library marks the old row and
- * inserts the new one in two statements, so the deletion is made once more after this time.
- */
-const ROTATION_MS = 500
 
 /**
  * The transaction: moves the grant of `current` to `replacement` (both as stored, hashed) and deletes the device's other

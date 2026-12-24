@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { Db } from './db'
 import { oauthRefreshToken, tokenFloor } from '../db/schema'
@@ -34,4 +35,24 @@ export async function voidIssuedTokens(db: Db, userId: string): Promise<void> {
 /** Whether an access token issued at `issuedAt` (seconds since the epoch, 0 when the token has none) predates the floor `validFrom`. */
 export function issuedBeforeFloor(issuedAt: number, validFrom: Date | null | undefined): boolean {
   return !!validFrom && issuedAt <= Math.floor(validFrom.getTime() / 1000)
+}
+
+/**
+ * How long a rotation of a refresh token that had begun before a revocation may take to write its new row: the library marks the
+ * old row and inserts the new one in two statements, so a revocation is made once more after this time.
+ */
+export const ROTATION_MS = 500
+
+/**
+ * Ends every login of a user: the access tokens and window keys (`voidIssuedTokens`) and the refresh tokens, both once more after
+ * ROTATION_MS, so that a refresh that was under way leaves no token behind. Browser sessions and open delegation codes are
+ * ended by the caller, before this. Returns the number of refresh tokens revoked.
+ */
+export async function endLogins(db: Db, userId: string): Promise<number> {
+  await voidIssuedTokens(db, userId)
+  const revoked = await revokeRefreshTokens(db, { userId })
+  await sleep(ROTATION_MS)
+  const late = await revokeRefreshTokens(db, { userId })
+  if (late > 0) await voidIssuedTokens(db, userId)
+  return revoked + late
 }

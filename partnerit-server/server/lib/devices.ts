@@ -1,4 +1,4 @@
-import { and, count, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, isNotNull, isNull, lt, min, sql } from 'drizzle-orm'
 import type { Db } from './db'
 import { device, oauthClient } from '../db/schema'
 import { createHmac } from 'node:crypto'
@@ -20,25 +20,40 @@ export async function cleanupAbandonedDevices(db: Db): Promise<number> {
   })
 }
 
+/** Removes the oldest unfinished registration (and its OAuth client) of the client address that holds the most of them. */
+async function dropOldestOfLargestSource(db: Db): Promise<void> {
+  await db.transaction(async (tx) => {
+    const pending = and(isNull(device.userId), isNull(device.firstSeenAt))
+    const [source] = await tx.select({ from: device.registeredFrom }).from(device).where(pending).groupBy(device.registeredFrom).orderBy(desc(count()), asc(min(device.createdAt))).limit(1)
+    if (!source) return
+    const [oldest] = await tx.select({ clientId: device.clientId }).from(device)
+      .where(and(pending, source.from === null ? isNull(device.registeredFrom) : eq(device.registeredFrom, source.from))).orderBy(asc(device.createdAt), asc(device.clientId)).limit(1)
+    if (!oldest) return
+    // Only while it is still unfinished: a login may complete between the two statements.
+    const gone = await tx.delete(device).where(and(eq(device.clientId, oldest.clientId), pending)).returning({ clientId: device.clientId })
+    if (gone.length > 0) await tx.delete(oauthClient).where(eq(oauthClient.clientId, oldest.clientId))
+  })
+}
+
 export async function pendingDeviceCount(db: Db): Promise<number> {
   const [row] = await db.select({ n: count() }).from(device).where(isNull(device.userId))
   return row?.n ?? 0
 }
 
-/** The /64 of an IPv6 address, the same for every way of writing it (`::` stands for as many zero groups as are missing). */
+/** The /48 of an IPv6 address, the same for every way of writing it (`::` stands for as many zero groups as are missing). */
 function networkOf(address: string): string {
   const [head = '', tail] = address.split('%')[0]!.split('::')
   const groups = (part: string) => (part ? part.split(':') : [])
   const left = groups(head)
   const right = groups(tail ?? '')
-  // A dotted IPv4 end counts as two groups; it is never within the first four of an address that is not all zeros there.
+  // A dotted IPv4 end counts as two groups; it is never within the first three of an address that is not all zeros there.
   const missing = Math.max(0, 8 - left.length - right.length - (address.includes('.') ? 1 : 0))
-  return [...left, ...Array<string>(missing).fill('0'), ...right].slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':')
+  return [...left, ...Array<string>(missing).fill('0'), ...right].slice(0, 3).map((g) => parseInt(g, 16).toString(16)).join(':')
 }
 
 /**
  * The value stored for a client address: a keyed hash (the address itself is personal data and is not kept), with an IPv6
- * address cut to its /64 so that one subscriber's whole prefix counts as one address. `address` is the value of
+ * address cut to its /48 (the largest prefix one site is usually given) so that all of a subscriber's addresses count as one. `address` is the value of
  * CLIENT_IP_HEADER, which server/api/auth/[...all].ts sets from the socket or, with TRUST_PROXY, from X-Forwarded-For.
  */
 export function addressKey(secret: string, address: string | null | undefined): string {
@@ -48,8 +63,9 @@ export function addressKey(secret: string, address: string | null | undefined): 
 }
 
 /**
- * Whether another unfinished registration may be taken. Two caps: one per client address, so that a single address
- * cannot fill the global cap and so lock every other client out, and the global one as the last bound.
+ * Whether another unfinished registration may be taken. Two caps: one per client address, and the global one as the last
+ * bound. At the global cap the oldest unfinished registration of the source that holds the most makes room, so that no number of
+ * addresses that register and never log in locks the other clients out.
  */
 export async function canRegisterAnotherDevice(db: Db, from?: string): Promise<boolean> {
   await cleanupAbandonedDevices(db)
@@ -57,7 +73,8 @@ export async function canRegisterAnotherDevice(db: Db, from?: string): Promise<b
     const [row] = await db.select({ n: count() }).from(device).where(and(isNull(device.userId), eq(device.registeredFrom, from)))
     if ((row?.n ?? 0) >= MAX_PENDING_DEVICES_PER_ADDRESS) return false
   }
-  return (await pendingDeviceCount(db)) < MAX_PENDING_DEVICES
+  for (let over = (await pendingDeviceCount(db)) - MAX_PENDING_DEVICES + 1; over > 0; over--) await dropOldestOfLargestSource(db)
+  return true
 }
 
 /**

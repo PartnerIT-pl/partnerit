@@ -30,8 +30,8 @@ function inString(value: string): SecretRule | null {
 
 /** Returns the name of the first rule the payload breaks, or null. */
 export function findSecret(value: unknown, depth = 0): SecretRule | null {
-  if (depth > MAX_DEPTH) return typeof value === 'object' && value !== null ? 'nested_too_deep' : null
   if (typeof value === 'string') return inString(value)
+  if (depth > MAX_DEPTH) return typeof value === 'object' && value !== null ? 'nested_too_deep' : null
   if (Array.isArray(value)) {
     for (const entry of value) {
       const rule = findSecret(entry, depth + 1)

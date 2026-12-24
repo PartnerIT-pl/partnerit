@@ -81,7 +81,7 @@ function conditions(scope: Scope, query: Query, period: boolean, workspace: Work
   const disk = oneOf(query, 'reached_disk', REACH)
   if (from && to && from > to) throw new ParamError('from is after to', 'from_after_to')
   const all: Array<SQL | undefined> = [
-    workspace ? recordInWorkspace(workspace, { system: incident.systemRef, host: incident.hostRef, conversation: incident.conversation }) : undefined,
+    workspace ? recordInWorkspace(workspace, { system: incident.systemRef, host: incident.hostRef, conversation: incident.conversation, user: incident.userId }) : undefined,
     own(scope, incident.userId),
     state === 'rejected' ? sql`${incident.rejectedRule} is not null` : state ? and(eq(incident.state, state), sql`${incident.rejectedRule} is null`) : undefined,
     rule ? eq(incident.rule, rule) : undefined,

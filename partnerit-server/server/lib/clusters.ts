@@ -33,6 +33,7 @@ import type { Db } from './db'
 import { kbAgentFact, kbFact, registryAddress, registryAuthority, registryFingerprint, registryHost, registryPlacement, registryProduction, registryScope, registrySystem } from '../db/schema'
 import { FINGERPRINT_RECORD_KIND, RECORD_LEVEL, isWholeRecord, scopeOf, type RecordKind, type ScopeValue } from './models/registry'
 import { groupAccess, isBindingProtocol, isConnectionCollector, parseAccessKey, type AccessEntry, type AccessFactInput } from './models/access'
+import { statedBy } from './stated-by'
 import { isRecord } from './models/util'
 import { hostRecordsVisible, namesOf, NotFound, own, registryVisible, type Scope } from './manager/common'
 import { contains, iso, known, listParams, oneOf, pageOf, text, type Query } from './manager/params'
@@ -175,16 +176,17 @@ const notIn = (value: SQL, list: string[]): SQL => (list.length === 0 ? sql`true
 
 /**
  * For each record with tags or resource groups in its scope: the resources (`region[<r>].resource[<name>]`) that belong to it: in
- * one of the groups, when it names some, and with all the tags, when it names some.
+ * one of the groups, when it names some, and with all the tags, when it names some. By the facts of the first reporter of the record or of
+ * the system alone: anybody else's word about a resource does not put it into the scope or take it out.
  */
-async function coveredResources(db: Db, scopes: Map<string, ScopeValue>): Promise<Map<string, string[]>> {
+async function coveredResources(db: Db, scopes: Map<string, ScopeValue>, systemId: string): Promise<Map<string, string[]>> {
   const wanted = [...scopes].filter(([, s]) => Object.keys(s.tags).length > 0 || s.resource_groups.length > 0)
   const out = new Map<string, string[]>()
   if (wanted.length === 0) return out
   const rows = await db
     .selectDistinctOn([kbFact.hostId, kbFact.key], { hostId: kbFact.hostId, key: kbFact.key, value: kbFact.value, goneAt: kbFact.goneAt })
     .from(kbFact)
-    .where(and(inArray(kbFact.hostId, wanted.map(([id]) => id)), like(kbFact.key, 'region[%.resource[%')))
+    .where(and(inArray(kbFact.hostId, wanted.map(([id]) => id)), like(kbFact.key, 'region[%.resource[%'), statedBy(kbFact.userId, kbFact.hostId, systemId)))
     .orderBy(kbFact.hostId, kbFact.key, desc(kbFact.collectedAt), desc(kbFact.itemId))
   const scopeOfHost = new Map(wanted)
   const byHost = new Map<string, Map<string, unknown>>()
@@ -208,12 +210,12 @@ async function coveredResources(db: Db, scopes: Map<string, ScopeValue>): Promis
 
 /**
  * The condition "this fact is outside the scope of its record's placement": true for a fact of a record in `scopes` (record id to its
- * scope in the system the reader looks at) that `coversKey` does not cover. Records not in `scopes` (whole record) are never hidden.
+ * scope in the system the reader looks at, `systemId`) that `coversKey` does not cover. Records not in `scopes` (whole record) are never hidden.
  * `undefined` when nothing can be hidden. Use it as `not(...)`.
  */
-export async function outsideScope(db: Db, scopes: Map<string, ScopeValue>, hostColumn: PgColumn, keyColumn: PgColumn): Promise<SQL | undefined> {
+export async function outsideScope(db: Db, scopes: Map<string, ScopeValue>, systemId: string, hostColumn: PgColumn, keyColumn: PgColumn): Promise<SQL | undefined> {
   if (scopes.size === 0) return undefined
-  const covered = await coveredResources(db, scopes)
+  const covered = await coveredResources(db, scopes, systemId)
   const per: SQL[] = []
   for (const [hostId, scope] of scopes) {
     const parts: SQL[] = [sql`(${keyColumn} like 'ns[%' and ${notIn(NS_OF(keyColumn), scope.namespaces)})`]

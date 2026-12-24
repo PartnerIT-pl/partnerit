@@ -259,12 +259,18 @@ export const kbAgentFact = pgTable(
 
 /**
  * The time a fact was reported gone, kept apart from `kb_fact` so that it does not depend on which arrives first, the
- * fact or its `fact_gone` (two devices upload in any order). The earliest report wins; `kb_fact.gone_at` is copied from here.
+ * fact or its `fact_gone` (two devices upload in any order). The earliest report of each user wins; `kb_fact.gone_at` is copied
+ * from the report of the user whose fact it is.
  */
-export const kbFactGone = pgTable('kb_fact_gone', {
-  factId: text('fact_id').primaryKey(),
-  goneAt: timestamp('gone_at').notNull(),
-})
+export const kbFactGone = pgTable(
+  'kb_fact_gone',
+  {
+    factId: text('fact_id').notNull(),
+    userId: text('user_id').notNull(),
+    goneAt: timestamp('gone_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.factId, t.userId] })],
+)
 
 export const kbNote = pgTable(
   'kb_note',
@@ -439,12 +445,14 @@ export const registryWorkspaceDeleted = pgTable('registry_workspace_deleted', {
 export const registryLaunchWorkspace = pgTable(
   'registry_launch_workspace',
   {
-    conversation: text('conversation').primaryKey(),
+    conversation: text('conversation').notNull(),
+    /** Who sent the record: it says nothing about a conversation of the same name in another user's records. */
+    userId: text('user_id').notNull(),
     workspaceId: text('workspace_id').notNull(),
     at: timestamp('at').notNull(),
     item: bigint('item', { mode: 'number' }).notNull(),
   },
-  (t) => [index('registry_launch_workspace_idx').on(t.workspaceId)],
+  (t) => [primaryKey({ columns: [t.conversation, t.userId] }), index('registry_launch_workspace_idx').on(t.workspaceId)],
 )
 
 /** A host record of one station (each station has its own host identifiers; fingerprints tie them together). */

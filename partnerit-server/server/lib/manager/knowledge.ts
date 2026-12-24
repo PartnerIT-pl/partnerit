@@ -2,7 +2,7 @@
 // kb_fact, kb_note and kb_document_version (server/lib/models/apply.ts, from the application's change list).
 //
 // The current value of a key is the latest stored version of the fact of that host and key (by collection time, then
-// by item), unless a later complete run reported the key gone. A host belongs to every system it is currently placed in
+// by item) from the first reporter of the host or of the system, unless a later complete run reported the key gone. A host belongs to every system it is currently placed in
 // (`registry_placement`) and to the nil system while it has none. Its facts are shown in each of its systems; its notes
 // only in the system they were written in (`kb_note.system_id`), and a system never shows notes of another system.
 // Names, prefixes and areas of systems and the machine names, addresses and fingerprints of hosts come from the
@@ -11,9 +11,10 @@
 import { and, asc, count, desc, eq, getTableColumns, ilike, inArray, isNull, like, not, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import type { PgColumn } from 'drizzle-orm/pg-core'
 import type { Db } from '../db'
-import { kbAgentFact, kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, registryHost, registryPlacement, registrySystem } from '../../db/schema'
+import { kbAgentFact, kbDocumentVersion, kbFact, kbHost, kbNote, kbSystem, recordOwner, registryHost, registryPlacement, registrySystem } from '../../db/schema'
 import { ACCESS_PREFIX, groupAccess, isConnectionCollector, type AccessEntry, type AccessFactInput } from '../models/access'
 import { isRecord } from '../models/util'
+import { statedBy } from '../stated-by'
 import { systemIn, workspaceParam } from '../workspaces'
 import { collisionsOf, duplicateOf, hostInSystem, hostsOf, placedAnywhere, placedIn, registryOf } from '../registry'
 import { isProduction, outsideScope, placementsOf, recordMarks, scopesIn, valueInScope } from '../clusters'
@@ -35,20 +36,28 @@ const hostsMine = (scope: Scope): SQL | undefined =>
 /** The hosts of a system (the nil system: those without any system) that the caller may see. */
 const hostsWhere = (scope: Scope, systemId: string): SQL | undefined => and(hostInSystem(scope.db, kbHost.hostId, systemId), hostsMine(scope))
 
-/** The latest version of every (host, key) of the hosts in `where` (a condition on `kb_fact.host_id`), gone or not. */
-function currentFacts(scope: Scope, where: SQL | undefined) {
+/** The user who reported the host or the system first comes before everybody else, whatever time the others wrote. */
+const ownersFirst = (userId: PgColumn, hostId: PgColumn, systemId: string | null): SQL => sql`(${statedBy(userId, hostId, systemId === UNASSIGNED_SYSTEM_ID ? null : systemId)}) desc`
+
+/**
+ * The current version of every (host, key) of the hosts in `where` (a condition on `kb_fact.host_id`), gone or not: the latest
+ * of the first reporter of the host or of `systemId` (null: of the host), and only for a key they never stated the latest of
+ * another user, which the answers mark (`other_reporter`).
+ */
+function currentFacts(scope: Scope, systemId: string | null, where: SQL | undefined) {
   return scope.db
     .selectDistinctOn([kbFact.hostId, kbFact.key], getTableColumns(kbFact))
     .from(kbFact)
     .where(and(own(scope, kbFact.userId), where))
-    .orderBy(kbFact.hostId, kbFact.key, desc(kbFact.collectedAt), desc(kbFact.itemId))
+    .orderBy(kbFact.hostId, kbFact.key, ownersFirst(kbFact.userId, kbFact.hostId, systemId), desc(kbFact.collectedAt), desc(kbFact.itemId))
     .as('current_fact')
 }
 
 /**
  * The agents' current fact of every (host, key) of the hosts in `where` (a condition on `kb_agent_fact.host_id`) as shown in
  * `systemId`: a fact of that placement, or a fact of the host in every system (the nil system id); of the two the later wins,
- * except that the person's own fact of a key wins over an agent's (the access entries of a host show every source).
+ * except that the person's own fact of a key wins over an agent's (the access entries of a host show every source). The first
+ * reporter of the host or of the system comes before the other users, as in `currentFacts`.
  */
 function currentAgentFacts(scope: Scope, systemId: string, where: SQL | undefined) {
   return scope.db
@@ -56,7 +65,7 @@ function currentAgentFacts(scope: Scope, systemId: string, where: SQL | undefine
     .from(kbAgentFact)
     .where(and(inArray(kbAgentFact.systemId, systemId === UNASSIGNED_SYSTEM_ID ? [systemId] : [systemId, UNASSIGNED_SYSTEM_ID]), own(scope, kbAgentFact.userId), where))
     // The person's own fact of a key comes before an agent's (their precedence, as in the application), then the later one.
-    .orderBy(kbAgentFact.hostId, kbAgentFact.key, desc(kbAgentFact.person), desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
+    .orderBy(kbAgentFact.hostId, kbAgentFact.key, ownersFirst(kbAgentFact.userId, kbAgentFact.hostId, systemId), desc(kbAgentFact.person), desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
     .as('current_agent_fact')
 }
 
@@ -143,7 +152,7 @@ async function systemCounts(scope: Scope, ids: string[]) {
       .innerJoin(kbHost, eq(kbHost.hostId, registryPlacement.hostId)).leftJoin(registryHost, eq(registryHost.hostId, registryPlacement.hostId))
       .where(and(placed, hostsMine(scope))).groupBy(registryPlacement.systemId, isTarget)
     for (const r of hosts) of(r.id)[r.target ? 'records' : 'hosts'] = r.n
-    const cur = currentFacts(scope, inArray(kbFact.hostId, placedIn(db, real)))
+    const cur = currentFacts(scope, null, inArray(kbFact.hostId, placedIn(db, real)))
     const facts = await db.select({ id: registryPlacement.systemId, n: count() }).from(cur)
       .innerJoin(registryPlacement, eq(registryPlacement.hostId, cur.hostId)).where(and(placed, isNull(cur.goneAt))).groupBy(registryPlacement.systemId)
     for (const r of facts) of(r.id).current_facts = r.n
@@ -151,8 +160,8 @@ async function systemCounts(scope: Scope, ids: string[]) {
     for (const id of real) {
       const scopes = await scopesIn(db, id)
       if (scopes.size === 0) continue
-      const outside = await outsideScope(db, scopes, kbFact.hostId, kbFact.key)
-      const scoped = currentFacts(scope, and(inArray(kbFact.hostId, placedIn(db, [id])), outside ? not(outside) : undefined))
+      const outside = await outsideScope(db, scopes, id, kbFact.hostId, kbFact.key)
+      const scoped = currentFacts(scope, id, and(inArray(kbFact.hostId, placedIn(db, [id])), outside ? not(outside) : undefined))
       of(id).current_facts = (await db.select({ n: count() }).from(scoped).where(isNull(scoped.goneAt)))[0]?.n ?? 0
     }
     // A system's documents: its own, and those of the hosts placed in it (by document, see documentsOf).
@@ -175,7 +184,7 @@ async function systemCounts(scope: Scope, ids: string[]) {
     const nilId = UNASSIGNED_SYSTEM_ID
     const unplaced = await db.select({ target: isTarget, n: count() }).from(kbHost).leftJoin(registryHost, eq(registryHost.hostId, kbHost.hostId)).where(hostsWhere(scope, nilId)).groupBy(isTarget)
     for (const r of unplaced) of(nilId)[r.target ? 'records' : 'hosts'] = r.n
-    const cur = currentFacts(scope, hostInSystem(db, kbFact.hostId, nilId))
+    const cur = currentFacts(scope, nilId, hostInSystem(db, kbFact.hostId, nilId))
     of(nilId).current_facts = (await db.select({ n: count() }).from(cur).where(isNull(cur.goneAt)))[0]?.n ?? 0
     of(nilId).documents = (await db.select({ n: sql<number>`count(distinct ${kbDocumentVersion.documentId})::int` }).from(kbDocumentVersion)
       .where(and(eq(kbDocumentVersion.systemId, nilId), documentsOf(db, kbDocumentVersion.documentId, nilId), own(scope, kbDocumentVersion.userId))))[0]?.n ?? 0
@@ -287,8 +296,8 @@ export async function listFacts(scope: Scope, systemId: string, query: Query, de
   const direction = p.order === 'asc' ? asc : desc
   // A cluster or an account shows only the part this system has of it (its scope); the others' facts are not listed or counted.
   const scopes = await scopesIn(scope.db, systemId)
-  const outside = await outsideScope(scope.db, scopes, kbFact.hostId, kbFact.key)
-  const outsideAgent = await outsideScope(scope.db, scopes, kbAgentFact.hostId, kbAgentFact.key)
+  const outside = await outsideScope(scope.db, scopes, systemId, kbFact.hostId, kbFact.key)
+  const outsideAgent = await outsideScope(scope.db, scopes, systemId, kbAgentFact.hostId, kbAgentFact.key)
   const inScope = outside ? not(outside) : undefined
   const agentInScope = outsideAgent ? not(and(eq(kbAgentFact.systemId, UNASSIGNED_SYSTEM_ID), outsideAgent)!) : undefined
   // One entry per listed row: the collector's fact and/or the agent's fact of the key.
@@ -310,7 +319,7 @@ export async function listFacts(scope: Scope, systemId: string, query: Query, de
       // The versions on this page that are the latest of their host and key (among the facts the caller may read).
       const hosts = [...new Set(rows.map((r) => r.hostId))]
       const keys = [...new Set(rows.map((r) => r.key))]
-      const cur = currentFacts(scope, and(inArray(kbFact.hostId, hosts), inArray(kbFact.key, keys)))
+      const cur = currentFacts(scope, systemId, and(inArray(kbFact.hostId, hosts), inArray(kbFact.key, keys)))
       currentIds = new Set((await scope.db.select({ id: cur.factId }).from(cur)).map((r) => r.id))
     }
   } else {
@@ -318,7 +327,7 @@ export async function listFacts(scope: Scope, systemId: string, query: Query, de
     // The agents' current facts of the same hosts are joined by (host, key): a key either side has is one row, and where both
     // have it the collector's fact is the row and the agent's is attached to it. A key the collector reported gone shows
     // the agent's fact alone (with include_gone the gone fact itself).
-    const cur = currentFacts(scope, and(hostInSystem(scope.db, kbFact.hostId, systemId), inScope, ...filters(kbFact.hostId, kbFact.key)))
+    const cur = currentFacts(scope, systemId, and(hostInSystem(scope.db, kbFact.hostId, systemId), inScope, ...filters(kbFact.hostId, kbFact.key)))
     const live = includeGone ? cur : scope.db.select().from(cur).where(isNull(cur.goneAt)).as('live_fact')
     const agents = currentAgentFacts(scope, systemId, and(hostInSystem(scope.db, kbAgentFact.hostId, systemId), agentInScope, ...filters(kbAgentFact.hostId, kbAgentFact.key)))
     const joined = and(eq(live.hostId, agents.hostId), eq(live.key, agents.key))
@@ -347,13 +356,20 @@ export async function listFacts(scope: Scope, systemId: string, query: Query, de
   const users = entries.flatMap((e) => [e.fact?.userId, e.agent?.userId]).filter((u): u is string => !!u)
   const devices = entries.flatMap((e) => [e.fact?.deviceId, e.agent?.deviceId]).filter((d): d is string => !!d)
   const [who, refs] = await Promise.all([namesOf(scope.db, users, devices), refNamesOf(scope, [], entries.map((e) => (e.fact ?? e.agent)!.hostId))])
+  // A value of somebody who reported neither the host nor the system first is marked: it is their word about another person's record.
+  const hostIds = [...new Set(entries.map((e) => (e.fact ?? e.agent)!.hostId))]
+  const owned = hostIds.length
+    ? await scope.db.select({ kind: recordOwner.kind, id: recordOwner.recordId, userId: recordOwner.userId }).from(recordOwner)
+      .where(or(and(eq(recordOwner.kind, 'host'), inArray(recordOwner.recordId, hostIds)), and(eq(recordOwner.kind, 'system'), eq(recordOwner.recordId, systemId))))
+    : []
+  const otherReporter = (row: FactRow | AgentFactRow) => !owned.some((o) => o.userId === row.userId && (o.kind === 'system' || o.id === row.hostId))
   // The rights of a context name the namespaces of the whole cluster: this system sees those of its scope and the cluster as a whole.
   const reduced = <T extends { key: string; host_id: string; value: unknown; collected_value: unknown; agent: { value: unknown } | null }>(row: T): T => {
     const s = scopes.get(row.host_id)
     return !s ? row : { ...row, value: valueInScope(row.key, row.value, s), collected_value: valueInScope(row.key, row.collected_value, s), agent: row.agent ? { ...row.agent, value: valueInScope(row.key, row.agent.value, s) } : null }
   }
   return pageOf(
-    entries.map((e) => reduced(e.fact ? presentFact(e.fact, who, refs, currentIds ? currentIds.has(e.fact.factId) : true, e.agent) : presentAgentOnly(e.agent!, who, refs))),
+    entries.map((e) => ({ ...reduced(e.fact ? presentFact(e.fact, who, refs, currentIds ? currentIds.has(e.fact.factId) : true, e.agent) : presentAgentOnly(e.agent!, who, refs)), other_reporter: otherReporter((e.fact ?? e.agent)!) })),
     total,
     page,
   )
@@ -388,8 +404,8 @@ export async function systemDetail(scope: Scope, systemId: string, query: Query)
   if (!system) throw new NotFound('system not found')
   const counts = (await systemCounts(scope, [systemId])).get(systemId) ?? { hosts: 0, records: 0, current_facts: 0, documents: 0, notes: 0 }
   const hostRows = await scope.db.select().from(kbHost).where(hostsWhere(scope, systemId)).orderBy(asc(kbHost.hostId)).limit(1000)
-  const outside = await outsideScope(scope.db, await scopesIn(scope.db, systemId), kbFact.hostId, kbFact.key)
-  const cur = currentFacts(scope, and(hostInSystem(scope.db, kbFact.hostId, systemId), outside ? not(outside) : undefined))
+  const outside = await outsideScope(scope.db, await scopesIn(scope.db, systemId), systemId, kbFact.hostId, kbFact.key)
+  const cur = currentFacts(scope, systemId, and(hostInSystem(scope.db, kbFact.hostId, systemId), outside ? not(outside) : undefined))
   const perHost = await scope.db
     .select({ id: cur.hostId, n: count() })
     .from(cur)
@@ -527,14 +543,14 @@ export async function listAccess(scope: Scope, systemId: string, query: Query) {
   if (!ids.length) return { v: 1, hosts: [] as Array<{ host_id: string; kind: string; provider: string | null; machine_name: string | null; given_name: string | null; entries: AccessEntry[] }> }
   const accessKey = (column: PgColumn) => like(column, `${ACCESS_PREFIX}%`)
   // Collected facts: one current fact per host and key (a configuration fact and a connection fact of one key take the place of each other).
-  const cur = currentFacts(scope, and(inArray(kbFact.hostId, ids), accessKey(kbFact.key)))
+  const cur = currentFacts(scope, systemId, and(inArray(kbFact.hostId, ids), accessKey(kbFact.key)))
   const collected = await scope.db.select().from(cur)
   // The agents' and the person's: one per host, key and author kind, as they hold in this system or for the host in every system.
   const agents = await scope.db
     .selectDistinctOn([kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person], getTableColumns(kbAgentFact))
     .from(kbAgentFact)
     .where(and(inArray(kbAgentFact.hostId, ids), accessKey(kbAgentFact.key), inArray(kbAgentFact.systemId, systemId === UNASSIGNED_SYSTEM_ID ? [systemId] : [systemId, UNASSIGNED_SYSTEM_ID]), own(scope, kbAgentFact.userId)))
-    .orderBy(kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person, desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
+    .orderBy(kbAgentFact.hostId, kbAgentFact.key, kbAgentFact.person, ownersFirst(kbAgentFact.userId, kbAgentFact.hostId, systemId), desc(kbAgentFact.recordedAt), desc(kbAgentFact.itemId))
   const scopes = await scopesIn(scope.db, systemId)
   const perHost = new Map<string, AccessFactInput[]>()
   const add = (hostId: string, input: AccessFactInput) => perHost.set(hostId, [...(perHost.get(hostId) ?? []), input])

@@ -52,7 +52,7 @@ export async function listAudit(scope: Scope, query: Query) {
   const [kind, user, dev, conversation, system, host, server, session, tool] = ['kind', 'user', 'device', 'conversation', 'system', 'host', 'server', 'session', 'tool'].map((n) => text(query, n))
   const workspace = await workspaceParam(scope.db, query)
   const where = and(
-    workspace ? recordInWorkspace(workspace, { system: auditRecord.systemRef, host: auditRecord.hostRef, conversation: auditRecord.conversation }) : undefined,
+    workspace ? recordInWorkspace(workspace, { system: auditRecord.systemRef, host: auditRecord.hostRef, conversation: auditRecord.conversation, user: auditRecord.userId }) : undefined,
     own(scope, auditRecord.userId),
     from ? gte(auditRecord.ts, from) : undefined,
     to ? lte(auditRecord.ts, to) : undefined,

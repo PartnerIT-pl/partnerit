@@ -7,7 +7,7 @@ const check = (ok: boolean, message: string) => {
   console.log(`${ok ? 'PASS' : 'FAIL'}: ${message}`)
   if (!ok) fails++
 }
-const refusedWith = (field: 'host' | 'account', value: string) => {
+const refusedWith = (field: 'name' | 'host' | 'account', value: string) => {
   try {
     checkLabel(field, value)
     return null
@@ -21,6 +21,7 @@ check(checkLabel('host', '  jump01.example.invalid ') === 'jump01.example.invali
 check(checkLabel('account', 'DOMAIN\\ops.admin') === 'DOMAIN\\ops.admin' && checkLabel('account', "o'brien") === "o'brien", 'an account with a backslash or an apostrophe is kept')
 check(refusedWith('host', 'a'.repeat(HOST_MAX + 1)) === 'too_long' && checkLabel('host', 'abcdefghij.'.repeat(23).slice(0, HOST_MAX)) !== null, 'a host over the DNS limit is refused, one at the limit is kept')
 check(refusedWith('account', 'a'.repeat(ACCOUNT_MAX + 1)) === 'too_long', 'an account over the limit is refused')
+check(checkLabel('name', 'jump01 (ops)') === 'jump01 (ops)' && refusedWith('name', 'a b '.repeat(21)) === 'too_long' && refusedWith('name', 'core'+String.fromCharCode(0x202e)) === 'control_character', 'a device name follows the same rules, up to 80 characters')
 check(refusedWith('host', '   ') === 'empty', 'a blank label is refused')
 check(refusedWith('host', 'jump\nhost') === 'control_character' && refusedWith('account', 'ops\u0000') === 'control_character' && refusedWith('account', 'ops'+String.fromCharCode(0x202e)+'evil') === 'control_character', 'control, NUL and bidirectional override characters are refused')
 check(['<b>x</b>', 'a&b', 'a"b', 'a`b'].every((v) => refusedWith('account', v) === 'markup_character'), 'markup characters are refused')

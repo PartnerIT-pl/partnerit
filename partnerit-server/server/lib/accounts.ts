@@ -4,7 +4,7 @@ import { and, eq, isNull, like, sql } from 'drizzle-orm'
 import { account, oauthAccessToken, session, twoFactor, user, verification } from '../db/schema'
 import type { Db } from './db'
 import { withdrawOpenCodes } from './delegation-records'
-import { revokeRefreshTokens, voidIssuedTokens } from './revocation'
+import { endLogins } from './revocation'
 import { invitationSink, type Auth } from './auth'
 import { INVITATION_SECONDS, ROLES, type Role } from './constants'
 
@@ -47,9 +47,8 @@ export async function closeAccountForInvitation(auth: Auth, db: Db, userId: stri
     // The library stores a link's token as `reset-password:<token>` with the user's id as its value: every link issued before goes.
     await tx.delete(verification).where(and(like(verification.identifier, 'reset-password:%'), eq(verification.value, userId)))
   })
-  await voidIssuedTokens(db, userId)
-  await revokeRefreshTokens(db, { userId })
   await withdrawOpenCodes(db, { userId })
+  await endLogins(db, userId)
 }
 
 /** Issues a one-time link that lets the user choose a password and enrol TOTP. */

@@ -86,6 +86,7 @@ const rules: Array<[string, unknown, string | null]> = [
 const nest = (depth: number, leaf: unknown) => { let v: unknown = leaf; for (let i = 0; i < depth; i++) v = { a: v }; return v }
 check(findSecret(nest(60, { text: fakeJwt })) === 'jwt_value', 'secret check: a JWT 61 levels down is found')
 check(findSecret(nest(70, { text: 'harmless' })) === 'nested_too_deep', 'secret check: a value nested beyond 64 levels is refused')
+check(findSecret(nest(65, 'Bearer fake-token-value-1234567890')) === 'bearer_value', 'secret check: a text just beyond 64 levels is looked at, because the intake accepts it')
 for (const [name, payload, expected] of rules) check(findSecret(payload) === expected, `secret check: ${name} -> ${expected ?? 'nothing'}`, String(findSecret(payload)))
 
 const hex = 'a'.repeat(64)

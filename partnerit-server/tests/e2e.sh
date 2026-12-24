@@ -182,6 +182,8 @@ fg_run "${LIM[@]}" npx tsx tests/author-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 fg_run "${LIM[@]}" npx tsx tests/record-owner-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
+fg_run "${LIM[@]}" npx tsx tests/first-reporter-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 fg_run "${LIM[@]}" npx tsx tests/fact-value-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
 fg_run "${LIM[@]}" npx tsx tests/key-cache-unit.ts

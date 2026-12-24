@@ -166,7 +166,7 @@ export async function workspaceFilter(db: Db, id: string): Promise<WorkspaceScop
     select ${registryHost.hostId} from ${registryHost} where ${some(registryHost.workspaceId)}
       and ${registryHost.hostId} not in (select ${registryPlacement.hostId} from ${registryPlacement} where ${registryPlacement.assigned})
   )`
-  const conversations = sql`(select ${registryLaunchWorkspace.conversation} from ${registryLaunchWorkspace} where ${some(registryLaunchWorkspace.workspaceId)})`
+  const conversations = sql`(select ${registryLaunchWorkspace.conversation}, ${registryLaunchWorkspace.userId} from ${registryLaunchWorkspace} where ${some(registryLaunchWorkspace.workspaceId)})`
   return { id, known: tree.known(id), ids, systems, hosts, conversations }
 }
 
@@ -187,10 +187,10 @@ export const hostRefIn = (scope: WorkspaceScope, column: unknown): SQL => sql`($
 
 /**
  * An audit record or an incident is in a workspace when any of three holds: its system is a system in scope, its host is a host
- * in scope, or its conversation was started in a workspace in scope. (A bare address in the server column is not matched.)
+ * in scope, or its conversation was started in a workspace in scope (by the word of the same user). (A bare address in the server column is not matched.)
  */
-export const recordInWorkspace = (scope: WorkspaceScope, columns: { system: unknown; host: unknown; conversation: unknown }): SQL =>
-  or(systemRefIn(scope, columns.system), hostRefIn(scope, columns.host), sql`${columns.conversation} in ${scope.conversations}`)!
+export const recordInWorkspace = (scope: WorkspaceScope, columns: { system: unknown; host: unknown; conversation: unknown; user: unknown }): SQL =>
+  or(systemRefIn(scope, columns.system), hostRefIn(scope, columns.host), sql`(${columns.conversation}, ${columns.user}) in ${scope.conversations}`)!
 
 /** The effective workspace (an identifier or null) of the stored identifiers, for the rows of a page. */
 export async function effectiveOf(db: Db, stored: Iterable<string | null>): Promise<(id: string | null) => string | null> {

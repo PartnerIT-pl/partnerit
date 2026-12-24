@@ -100,8 +100,31 @@ export function int4(value: unknown): number | null {
   return n === null ? null : Math.min(INT4_MAX, Math.max(INT4_MIN, n))
 }
 
-/** The payload of an item as an object (a refused item has none). */
-export const payloadOf = (item: ModelItem): Record<string, unknown> => (isRecord(item.payload) ? item.payload : {})
+const UUID_IN_UPPER_CASE = /^(?:system:|host:)?(?=[^]*[A-F])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/
+const ID_FIELDS = ['system_id', 'from_system_id', 'host_id', 'document_id', 'database_id', 'workspace_id', 'parent_id', 'moved_to'] as const
+
+/** An identifier in the one form the application writes: a UUID (bare, or after `system:` or `host:`) in lower case. Any other value as it is. */
+export const canonicalId = <T>(value: T): T => (typeof value === 'string' && UUID_IN_UPPER_CASE.test(value) ? (value.toLowerCase() as T) : value)
+
+/**
+ * The payload with the identifiers of its systems, hosts, documents and workspaces in their one form, so that two spellings of an
+ * identifier are one record: whoever reports it under another spelling is not its first reporter.
+ */
+export function canonicalIds(p: Record<string, unknown>): Record<string, unknown> {
+  let out = p
+  const set = (key: string, value: unknown) => {
+    if (value !== out[key]) out = { ...out, [key]: value }
+  }
+  for (const key of ID_FIELDS) if (typeof p[key] === 'string') set(key, canonicalId(p[key]))
+  for (const key of ['fact', 'note']) {
+    const inner = p[key]
+    if (isRecord(inner)) set(key, canonicalIds(inner))
+  }
+  return out
+}
+
+/** The payload of an item as an object with canonical identifiers (a refused item has none). */
+export const payloadOf = (item: ModelItem): Record<string, unknown> => (isRecord(item.payload) ? canonicalIds(item.payload) : {})
 
 /** Orders (time, item id) pairs; a missing time comes first. */
 export function later(a: { at: Date | null; id: number }, b: { at: Date | null; id: number }): boolean {

@@ -342,8 +342,8 @@ export interface PlacementWrite {
 /** The row of a write: an unassignment also records when the placement ended (the latest one counts). */
 type Reduced = PlacementWrite & { endedAt: Date | null; endedItem: number | null }
 
-/** The user who reported each of the records first (`record_owner`): a host record, or a core by its `instance`. */
-async function firstReporters(conn: Conn, kind: 'host' | 'core', ids: string[]): Promise<Map<string, string>> {
+/** The user who reported each of the records first (`record_owner`): a system, a host record, or a core by its `instance`. */
+async function firstReporters(conn: Conn, kind: 'system' | 'host' | 'core', ids: string[]): Promise<Map<string, string>> {
   const owners = new Map<string, string>()
   const all = [...new Set(ids)]
   for (let i = 0; i < all.length; i += 400) {
@@ -382,7 +382,7 @@ export async function upsertPlacements(conn: Conn, writes: PlacementWrite[]): Pr
   const p = registryPlacement
   const wins = greater(['at', 'item'], [p.at, p.item])
   const endedWins = sql`excluded."ended_item" is not null and (${p.endedItem} is null or (excluded."ended_at", excluded."ended_item") > (${p.endedAt}, ${p.endedItem}))`
-  const all = [...latest.values()]
+  const all = [...latest].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, row]) => row)
   for (let i = 0; i < all.length; i += 400) {
     await conn
       .insert(registryPlacement)
@@ -408,6 +408,7 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
   // own (two records of one machine meet by their fingerprints), so nobody has a reason to write another user's record.
   const accepted = items.filter((item) => !item.rejectedRule).map(payloadOf)
   const hostOwners = await firstReporters(conn, 'host', accepted.map((p) => clip(p.host_id)).filter((id) => id !== null))
+  const systemOwners = await firstReporters(conn, 'system', accepted.map((p) => clip(p.system_id)).filter((id) => id !== null))
   const coreOwners = await firstReporters(conn, 'core', accepted.map((p) => instanceOf(p)).filter((id) => id !== null))
   for (const item of items) {
     if (item.rejectedRule) continue
@@ -426,6 +427,12 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
       case 'system_created':
       case 'system_adopted': {
         if (!systemId) break
+        // Who created a system, and the values it was created with, are the first reporter's word. (A later change of its name, prefix,
+        // groups or workspace may come from a colleague who attached the system.)
+        if (systemOwners.get(systemId) !== item.userId) {
+          await upsertSystem(conn, systemSeen(systemId, at))
+          break
+        }
         const adopted = item.kind === 'system_adopted'
         const name = clip(p.name, 200)
         await upsertSystem(conn, {
@@ -645,7 +652,7 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
 
 /**
  * The workspace of the conversations the `agent_launch_workspace` audit records start (`data.workspace`): the earliest (time, item)
- * of a conversation wins. Called by the audit fold with the items of the batch.
+ * of a user's conversation wins. Called by the audit fold with the items of the batch.
  */
 export async function applyLaunchWorkspaces(conn: Conn, items: ModelItem[]): Promise<void> {
   const rows = new Map<string, typeof registryLaunchWorkspace.$inferInsert>()
@@ -655,15 +662,16 @@ export async function applyLaunchWorkspaces(conn: Conn, items: ModelItem[]): Pro
     const workspaceId = isRecord(p.data) ? clip(p.data.workspace) : null
     const conversation = clip(p.conversation)
     if (!workspaceId || !conversation) continue
-    const row = { conversation, workspaceId, at: when(p.ts) ?? item.receivedAt, item: item.id }
-    const known = rows.get(conversation)
-    if (!known || row.at < known.at || (row.at.getTime() === known.at.getTime() && row.item < known.item)) rows.set(conversation, row)
+    const row = { conversation, userId: item.userId, workspaceId, at: when(p.ts) ?? item.receivedAt, item: item.id }
+    const key = `${conversation}\u0000${item.userId}`
+    const known = rows.get(key)
+    if (!known || row.at < known.at || (row.at.getTime() === known.at.getTime() && row.item < known.item)) rows.set(key, row)
   }
   const l = registryLaunchWorkspace
   const earlier = smaller(['at', 'item'], [l.at, l.item])
   for (const row of rows.values()) {
     await conn.insert(registryLaunchWorkspace).values(row).onConflictDoUpdate({
-      target: l.conversation,
+      target: [l.conversation, l.userId],
       set: { workspaceId: pick(earlier, 'workspace_id', l.workspaceId), at: pick(earlier, 'at', l.at), item: pick(earlier, 'item', l.item) },
     })
   }
@@ -738,6 +746,7 @@ const MANAGER_ROLES = ['manager', 'admin']
  * Who deleted each of `ids` and with what right. `system_deleted` and `host_deleted` items are looked for among the stored
  * items of the registry stream (the indexed `subject` is the record). The creator is the user of the earliest stored item that
  * creates the record: `system_created` for a system, `host_created` for a host record (a record that no stored item creates has no creator, and only a manager or an administrator deletes it for everybody).
+ * That user must also be the first reporter of the record (`record_owner`): an item that creates a record somebody else reported before makes nobody its creator.
  */
 export async function deletionScopes(conn: Conn, kind: 'system_deleted' | 'host_deleted', ids: string[]): Promise<Map<string, DeletionScope>> {
   const out = new Map<string, DeletionScope>()
@@ -754,7 +763,8 @@ export async function deletionScopes(conn: Conn, kind: 'system_deleted' | 'host_
     .from(syncItem)
     .where(and(eq(syncItem.stream, 'registry'), inArray(syncItem.subject, ids), isNull(syncItem.rejectedRule), eq(syncItem.kind, kind === 'system_deleted' ? 'system_created' : 'host_created')))
     .orderBy(syncItem.subject, syncItem.id)
-  const creatorOf = new Map(creators.map((r) => [r.id, r.userId]))
+  const owners = await firstReporters(conn, kind === 'system_deleted' ? 'system' : 'host', ids)
+  const creatorOf = new Map(creators.filter((r) => owners.get(r.id!) === r.userId).map((r) => [r.id, r.userId]))
   const senders = [...new Set(sent.map((r) => r.userId))]
   const roles = senders.length ? await conn.select({ id: user.id, role: user.role }).from(user).where(inArray(user.id, senders)) : []
   const managers = new Set(roles.filter((r) => String(r.role ?? '').split(',').some((x) => MANAGER_ROLES.includes(x.trim()))).map((r) => r.id))
