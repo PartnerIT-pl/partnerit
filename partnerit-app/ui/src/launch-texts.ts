@@ -30,7 +30,7 @@ const BRINGS: [string, string][] = [
   ['settings that PartnerIT cannot read', 'unreadable'],
   ['language servers', 'servers'],
   ['other settings of Grok Build', 'other'],
-  ['more folders than PartnerIT looks through', 'more'],
+  ['more folders than PartnerIT looks through in 2 seconds, or more than 100,000', 'more'],
 ]
 
 /** Each warning: its words (anchored, the variable parts captured by name) and its catalogue entry. */
@@ -205,7 +205,8 @@ export function warningParts(t: T, text: string): CodePart[] {
   if (m.key === 'grokTrust') return codeParts(t, 'agent.warning.grokTrust', { brings: '' }).flatMap((p) => (p.code ? brings(t, named.brings) : [p]))
   // A list can be long: each setting is code of its own, so a line breaks between them.
   if (literals.settings) return codeParts(t, `agent.warning.${m.key}`, literals, named).flatMap((p) => (p.code && p.text === literals.settings ? listed(literals.settings.split(', ')) : [p]))
-  const parts = codeParts(t, `agent.warning.${m.key}`, named.files === undefined ? literals : { ...literals, files: named.files }, named)
+  // A list the backend cut off says how many more there are.
+  const parts = codeParts(t, `agent.warning.${m.key}${named.more === undefined ? '' : 'More'}`, named.files === undefined ? literals : { ...literals, files: named.files }, named)
   if (named.files === undefined) return parts
   return parts.flatMap((p) => (p.code && p.text === named.files ? listed(named.files.split(FILES_BETWEEN)) : [p]))
 }

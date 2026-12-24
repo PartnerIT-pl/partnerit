@@ -27,7 +27,7 @@
 //! trusted there. The project's MCP servers and plugins are turned off by name in both; its skills and instructions are not a reason to ask.
 //!
 //! What was looked at is the whole repository ([`trust_gated`], [`gated_below`]). Before each prompt of such a session the project is looked at again
-//! ([`partnerit_mcp::project_trust`]), because a `git pull` may have brought something.
+//! ([`partnerit_mcp::project_trust`], [`code_now`]), because a `git pull` may have brought something.
 //!
 //! Before the launch is handed over, `grok inspect --json` (no model call, starts nothing) must list every hook of the
 //! launch as grok's own configuration has it ([`check_inspection`]). The launch is refused when an organisation's policy holds back hooks that
@@ -81,6 +81,9 @@ const USER_FILES: &[&str] = &[
 
 /// The user's directories whose entries such a launch links.
 const USER_DIRS: &[&str] = &["skills", "hooks", "plugins", "agents", "commands", "workflows", "personas", "roles"];
+
+/// With [`USER_FILES`] and [`USER_DIRS`] what `~/.grok`, `~/.claude` and `~/.cursor` hold for every project of the user.
+const USERS_OWN: &[&str] = &["config.toml", "settings.json", "settings.local.json", "hooks.json"];
 
 /// The oldest grok a launch accepts: what this module relies on was checked with it.
 pub const MIN_VERSION: (u32, u32, u32) = (2, 0, 25);
@@ -331,9 +334,15 @@ pub fn check_inspection(answer: &Value, config: &Path, program: &str) -> Result<
 /// What the project under `root` brings, from the answer of `grok inspect --json` in the trusted folder: the MCP servers and
 /// plugins to turn off by name, and whether it has hooks or language servers, which cannot be turned off that way.
 /// Files in `user_places` belong to the user, also when the project is the user's home directory. A project that itself lies in one of them, like a
-/// worktree in `~/.cursor/worktrees`, is a project: the place says then whose program made it, not who wrote its files.
+/// worktree in `~/.cursor/worktrees`, is a project: the place says then whose program made it, not who wrote its files. When the project is such a place
+/// itself (`~/.claude` kept in git), the files that the CLIs read there for every project ([`USERS_OWN`]) stay the user's.
 pub fn project_items(answer: &Value, root: &Path, user_places: &[PathBuf]) -> (ProjectItems, bool) {
-    let of_project = |p: &Path| p.starts_with(root) && !user_places.iter().any(|u| !root.starts_with(u) && p.starts_with(u));
+    let users = |p: &Path, u: &PathBuf| match p.strip_prefix(u) {
+        Ok(_) if !root.starts_with(u) => true,
+        Ok(below) if root == u => below.components().next().is_none_or(|c| USERS_OWN.iter().chain(USER_FILES).chain(USER_DIRS).any(|n| c.as_os_str() == *n)),
+        _ => false,
+    };
+    let of_project = |p: &Path| p.starts_with(root) && !user_places.iter().any(|u| users(p, u));
     let name = |v: &Value| v.get("name").and_then(Value::as_str).map(str::to_string);
     let mcp_servers = list(answer, "mcpServers").filter(|s| source_path(s).is_some_and(of_project)).filter_map(name).collect();
     let plugins: Vec<String> =
@@ -362,7 +371,8 @@ const VARIABLES: &str = "variables for the agent's shell commands";
 const RULES: &str = "rules that let tools run without a question";
 const UNREADABLE: &str = "settings that PartnerIT cannot read";
 const OTHER: &str = "other settings of Grok Build";
-const MORE: &str = "more folders than PartnerIT looks through";
+/// The limits are those of [`crate::below`].
+pub(crate) const MORE: &str = "more folders than PartnerIT looks through in 2 seconds, or more than 100,000";
 
 /// The keys of a project's `config.toml` that say nothing a person has to know before the trust: MCP servers and plugins are turned off by name, and the
 /// others are looked at one by one ([`grok_settings`]).
@@ -445,10 +455,50 @@ fn gated_below(root: &Path, home: &Path) -> Vec<String> {
     crate::below::below(root, home, &[".cursor", ".envrc", ".grok", ".claude"], |top| format!("{MORE} ({})", top.display()), gated_in)
 }
 
-/// What the project of a launch that marked it as trusted without a question has now, for [`partnerit_mcp::project_trust`]: a look at the folders that
-/// grok reads for this session, not at everything below, because it comes before each prompt.
-fn code_now(workdir: &Path, home: &Path) -> Vec<String> {
-    trust_gated(workdir, &trust_root(workdir), home)
+/// What the project of a launch that marked it as trusted without a question has now, for [`partnerit_mcp::project_trust`]: the same look as before the launch,
+/// and the MCP servers and plugins that are not among the `known` ones, because only those were turned off by name.
+/// That there are now more folders than the look gets through (packages that were built, a slow disk) is no reason to end a session: at its start they
+/// were all looked through.
+fn code_now(workdir: &Path, home: &Path, known: &[String]) -> Vec<String> {
+    let root = trust_root(workdir);
+    let mut found = trust_gated(workdir, &root, home);
+    found.extend(turned_off_by_name(workdir, &root, home).into_iter().filter(|(name, _)| !known.contains(name)).map(|(_, shown)| shown));
+    if found.is_empty() {
+        found = gated_below(&root, home).into_iter().filter(|f| !f.starts_with(MORE)).collect();
+    }
+    found
+}
+
+/// The MCP servers and plugins in the project's files between `workdir` and `root`, each as a name to compare and as words with its file. A launch takes
+/// them from `grok inspect`, which starts a process; this is the look before each prompt. A file that cannot be read counts as one of its own.
+fn turned_off_by_name(workdir: &Path, root: &Path, home: &Path) -> BTreeMap<String, String> {
+    let start = crate::launcher::canonical(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+    let mut found = BTreeMap::new();
+    for d in start.ancestors().take_while(|d| d.starts_with(root)).filter(|d| *d != home) {
+        let mut add = |kind: &str, name: &str, file: &Path| {
+            found.entry(format!("{kind} {name}")).or_insert_with(|| format!("the {kind} {} ({})", name.escape_debug(), file.display()));
+        };
+        let own = d.join(".grok");
+        for file in [d.join(".mcp.json"), d.join(".cursor").join("mcp.json"), own.join("mcp.json")] {
+            let servers = |t: &str| serde_json::from_str::<Value>(&partnerit_mcp::jsonc::strip_jsonc(t)).ok().filter(Value::is_object);
+            match project_file(&file, servers) {
+                None => {}
+                Some(None) => add("unreadable file", &file.to_string_lossy(), &file),
+                Some(Some(t)) => t.get("mcpServers").and_then(Value::as_object).into_iter().flat_map(|s| s.keys()).for_each(|n| add("MCP server", n, &file)),
+            }
+        }
+        // One that cannot be read is a reason of its own ([`gated_in`]).
+        let config = own.join("config.toml");
+        if let Some(Some(t)) = project_file(&config, |t| t.parse::<Table>().ok()) {
+            t.get("mcp_servers").and_then(Toml::as_table).into_iter().flat_map(|s| s.keys()).for_each(|n| add("MCP server", n, &config));
+            let lists = t.get("plugins").and_then(Toml::as_table).into_iter().flatten().filter(|(k, _)| *k != "disabled");
+            lists.filter_map(|(_, v)| v.as_array()).flatten().filter_map(Toml::as_str).for_each(|n| add("plugin", n, &config));
+        }
+        for e in std::fs::read_dir(own.join("plugins")).into_iter().flatten().flatten() {
+            add("plugin", &e.file_name().to_string_lossy(), &e.path());
+        }
+    }
+    found
 }
 
 /// What one folder of a project brings, for [`trust_gated`].
@@ -635,10 +685,12 @@ pub(crate) fn prepare(launch: &mut PreparedLaunch, req: &LaunchRequest, dir: &Pa
     write_toml(&config, &build(&ProjectItems::default()))?;
     write_toml(&trust, &trusted_folders(None, Some(&root)))?;
     let program = req.bridges.program.to_string_lossy();
+    let real_home = crate::launcher::canonical(&req.home).unwrap_or_else(|_| req.home.clone());
+    // Before grok is asked: one that comes in between is then stopped for, instead of being taken for one that is off.
+    let known: Vec<String> = turned_off_by_name(&req.workdir, &root, &real_home).into_keys().collect();
     let seen = inspect(&req.program, &launch.env, &launch.env_remove, &req.workdir)?;
     let refused = |why: String| io::Error::new(io::ErrorKind::PermissionDenied, why);
     check_inspection(&seen, &config, &program).map_err(refused)?;
-    let real_home = crate::launcher::canonical(&req.home).unwrap_or_else(|_| req.home.clone());
     let mut user_places = vec![home.clone(), user_home.clone()];
     user_places.extend([&req.home, &real_home].into_iter().flat_map(|h| [".grok", ".claude", ".claude.json", ".cursor", ".codex", ".agents"].map(|d| h.join(d))));
     let (off, hooks) = project_items(&seen, &root, &user_places);
@@ -671,7 +723,7 @@ pub(crate) fn prepare(launch: &mut PreparedLaunch, req: &LaunchRequest, dir: &Pa
         }
         let ours = brings.is_empty() && !unreadable;
         if ours && trusted.is_none() {
-            partnerit_mcp::project_trust::remember(dir, code_now, &req.workdir, &real_home)?;
+            partnerit_mcp::project_trust::remember(dir, code_now, &req.workdir, &real_home, &known)?;
         }
         write_toml(&trust, &trusted_folders(user_trust, ours.then_some(root.as_path())))?;
         if trusted != Some(true) {
@@ -889,6 +941,49 @@ mod tests {
         let answer = |dir: &Path| json!({"mcpServers": [at(dir.join(".mcp.json"))], "hooks": [at(dir.join(".claude/settings.json"))]});
         assert_eq!(project_items(&answer(tree), tree, &places), (ProjectItems { mcp_servers: vec!["m".into()], plugins: vec![] }, true));
         assert_eq!(project_items(&answer(&home.join(".cursor")), home, &places), Default::default());
+        // The person's folder itself: what the CLI reads there in every project is theirs, what counts only in this folder is the project's.
+        let own = home.join(".cursor");
+        let there = |server: &str, hooks: &str| project_items(&json!({"mcpServers": [at(own.join(server))], "hooks": [at(own.join(hooks))]}), &own, &places);
+        for hooks in ["hooks.json", "settings.json", "hooks/a.json", ""] {
+            assert_eq!(there("mcp.json", hooks), Default::default(), "{hooks}");
+        }
+        assert_eq!(there(".mcp.json", ".claude/settings.json"), (ProjectItems { mcp_servers: vec!["m".into()], plugins: vec![] }, true));
+    }
+
+    /// Before a prompt the project is looked at as before the launch: below the start folder too, and for servers and plugins that were not turned off.
+    #[test]
+    fn what_comes_into_a_trusted_project_later_is_found() {
+        let t = tempfile::tempdir().unwrap();
+        let root = crate::launcher::canonical(t.path()).unwrap();
+        let home = Path::new("/no such home");
+        let put = |file: &str, text: &str| {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), text).unwrap();
+        };
+        put(".git/HEAD", "");
+        put("a/x", "");
+        put(".mcp.json", r#"{"mcpServers": {"old": {"command": "x"}}}"#);
+        put(".grok/plugins/first/plugin.json", "{}");
+        let work = root.join("a");
+        let known: Vec<String> = turned_off_by_name(&work, &root, home).into_keys().collect();
+        assert_eq!(known, ["MCP server old", "plugin first"]);
+        assert_eq!(code_now(&work, home, &known), [] as [String; 0]);
+        for (file, text, says) in [
+            ("packages/api/.envrc", "", "packages/api/.envrc"),
+            ("packages/api/.grok/config.toml", "[env]\nPATH = \"/tmp/fake\"\n", "packages/api/.grok/config.toml"),
+            (".cursor/mcp.json", r#"{"mcpServers": {"old": {}, "new": {}}}"#, "the MCP server new ("),
+            ("a/.mcp.json", "{ broken", "the unreadable file "),
+            (".grok/config.toml", "[mcp_servers.new]\ncommand = \"x\"\n", "the MCP server new ("),
+            (".grok/config.toml", "[plugins]\nenabled = [\"second\"]\ndisabled = [\"third\"]\n", "the plugin second ("),
+            (".grok/plugins/second/plugin.json", "{}", "the plugin second ("),
+        ] {
+            put(file, text);
+            let found = code_now(&work, home, &known);
+            assert!(found.len() == 1 && found[0].contains(&says.replace('/', std::path::MAIN_SEPARATOR_STR)), "{file}: {found:?}");
+            std::fs::remove_file(root.join(file)).unwrap();
+            let _ = std::fs::remove_dir(root.join(file).parent().unwrap());
+        }
+        assert_eq!(code_now(&work, home, &known), [] as [String; 0]);
     }
 
     #[test]

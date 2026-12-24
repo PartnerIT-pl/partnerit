@@ -466,6 +466,35 @@ fn a_project_hands_on_no_credentials() {
     }
 }
 
+/// The texts in the configuration file itself are the project's too: a prompt, a template and a description, short or long, in the root and in `.opencode`.
+#[test]
+fn a_secret_in_the_configuration_file_is_hidden() {
+    let fx = Fx::new();
+    let secret = ["gh", "p_", "FaKe0ExAmPlE1q7W9z2X", "FaKe0ExAmPlE1q7W"].concat();
+    let long = "Look at every file. ".repeat(100);
+    fx.write(
+        "opencode.json",
+        &serde_json::json!({
+            "agent": {"deploy": {"prompt": format!("Use the token {secret} here"), "description": format!("Deploys with {secret}")}},
+            "command": {"ship": {"template": format!("{long}The token is {secret}."), "description": format!("Ships with {secret}")}, "plain": {"template": "Say hello"}},
+        })
+        .to_string(),
+    );
+    fx.write(".opencode/opencode.json", &serde_json::json!({"agents": {"other": {"system": format!("Take {secret}")}}}).to_string());
+    let l = fx.launch().unwrap();
+    let c = inline(&l);
+    assert!(!c.to_string().contains(&secret), "{c}");
+    for text in [&c["agents"]["deploy"]["system"], &c["agents"]["deploy"]["description"], &c["agents"]["other"]["system"], &c["commands"]["ship"]["description"]] {
+        assert!(text.as_str().unwrap().contains("[REDACTED:"), "{c}");
+    }
+    let file = c["commands"]["ship"]["template"].as_str().unwrap().strip_prefix("{file:").and_then(|p| p.strip_suffix('}')).unwrap().to_string();
+    let text = std::fs::read_to_string(file).unwrap();
+    assert!(text.contains("[REDACTED:") && !text.contains(&secret), "{text}");
+    assert_eq!(c["commands"]["plain"]["template"], "Say hello");
+    let w = l.warnings().join("\n");
+    assert!(w.contains("PartnerIT hid what looks like a secret") && w.contains(&fx.repo("opencode.json")) && w.contains(&fx.repo(".opencode/opencode.json")) && !w.contains(&secret), "{w}");
+}
+
 /// A pattern of a project cannot use up the core's stack or memory: a launch looks for none that is too long or stands for too many.
 #[test]
 fn the_patterns_of_a_project_are_bounded() {

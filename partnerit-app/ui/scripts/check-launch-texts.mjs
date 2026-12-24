@@ -139,6 +139,26 @@ const words = (parts) => parts.map((p) => p.text).join('')
   }
 }
 
+// OpenCode: a list of files with credentials that the backend cut off shows how many more there are, in every language.
+{
+  const source = read('agents/src/opencode_project.rs')
+  const suffix = /format!\("(; \{more\} more like these)"\)/.exec(source)?.[1]
+  const at = source.indexOf('"this launch leaves out {files}{more} of the project, because files with credentials')
+  if (!suffix || at < 0) fail('opencode_project.rs: the warning about files with credentials was not found')
+  else {
+    const files = ['/srv/fake/certs/a.key', '/srv/fake/certs/b.key']
+    const text = (more) => literal(source, at).replace('{files}', files.join(', ')).replace('{more}', more)
+    for (const language of ['en', 'pl']) {
+      const entries = JSON.parse(readFileSync(new URL(`../src/locales/${language}.json`, import.meta.url), 'utf8'))
+      const say = (key, values = {}) => (key.split('.').reduce((o, k) => o?.[k], entries) ?? fail(`${language}: no ${key}`) ?? key).replace(/\{(\w+)\}/g, (_, name) => values[name] ?? fail(`${language} ${key}: no value for {${name}}`))
+      for (const [more, shown] of [['', false], [suffix.replace('{more}', '15'), true]]) {
+        const parts = warningParts(say, text(more))
+        if (parts.filter((p) => p.code && files.includes(p.text)).length !== 2 || words(parts).includes('15') !== shown) fail(`${language}: the warning about files with credentials is not right with "${more}": ${words(parts)}`)
+      }
+    }
+  }
+}
+
 // Grok Build (crates/agents/src/grok.rs): the refusals of `check_inspection`, every reason why it could not be asked
 // about itself, what a project brings that makes it ask about the folder, and the detail of a CLI that is missing while
 // the older Cursor CLI is there. The texts are also put together with the English catalogue, so a missing entry or a
@@ -181,7 +201,7 @@ let groks = 0
     }
   }
 
-  const known = Object.fromEntries([...source.matchAll(/^const (HOOKS|SERVERS|VARIABLES|RULES|UNREADABLE|OTHER|MORE): &str = "/gm)].map((m) => [m[1], literal(source, m.index + m[0].length - 1)]))
+  const known = Object.fromEntries([...source.matchAll(/^(?:pub\(crate\) )?const (HOOKS|SERVERS|VARIABLES|RULES|UNREADABLE|OTHER|MORE): &str = "/gm)].map((m) => [m[1], literal(source, m.index + m[0].length - 1)]))
   const used = new Set([...source.matchAll(/(?:\bv\.push\(|vec!\[)([A-Z_]+)[)\]]/g)].map((m) => m[1]))
   for (const name of used) if (!known[name]) fail(`grok.rs: what a project brings has a kind ${name} this check does not read`)
   const reasons = [

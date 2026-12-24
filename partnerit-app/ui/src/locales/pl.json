@@ -863,6 +863,7 @@
       "opencodeSettingsOut": "Część ustawień z pliku {path} projektu nie działa w tym uruchomieniu. Mogłyby uruchomić programy albo zmienić to, co widzą zabezpieczenia PartnerIT. Ustawienia: {settings}.",
       "opencodeFileOut": "To uruchomienie pomija {path} z projektu, bo OpenCode mógłby uruchomić stamtąd kod.",
       "opencodeCredentials": "To uruchomienie pomija {files} z projektu, bo agent nie dostaje plików z poświadczeniami ani plików Gita.",
+      "opencodeCredentialsMore": "To uruchomienie pomija {files} z projektu (i dalsze takie pliki, liczba: {more}), bo agent nie dostaje plików z poświadczeniami ani plików Gita.",
       "opencodeHidden": "PartnerIT ukrył coś, co wygląda na sekret, w kopii, którą agent dostaje z {files}. Usuń to z projektu.",
       "opencodeNotChecked": "To uruchomienie pomija {files} z projektu, bo PartnerIT nie mógł sprawdzić, co tam jest ({why}).",
       "opencodeAbove": "To uruchomienie nie używa plików OpenCode leżących nad projektem ({files}), bo do niego nie należą.",
@@ -900,7 +901,7 @@
       "unreadable": "ustawienia, których PartnerIT nie może odczytać, w {path}",
       "servers": "serwery językowe w {path}",
       "other": "inne ustawienia Grok Build w {path}",
-      "more": "więcej folderów, niż PartnerIT przegląda, w {path}"
+      "more": "więcej folderów w {path}, niż PartnerIT przegląda (2 sekundy, do 100 000 folderów)"
     }
   },
   "sessions": {

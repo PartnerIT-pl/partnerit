@@ -6,12 +6,16 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 /// More than this is not looked through; then the question stays the person's. A repository of an ordinary size has a few thousand folders and takes
-/// some milliseconds.
+/// some milliseconds. `grok::MORE` and the README name both numbers.
 const MAX_FOLDERS: usize = 100_000;
 const MAX_TIME: Duration = Duration::from_secs(2);
+/// Walks at the same time, those that wait for a mount that does not answer among them. Each holds a thread that nothing can end.
+const MAX_WALKS: usize = 32;
 /// Reasons that are named; the first ones say enough to ask.
 const NAMED: usize = 5;
 
@@ -20,26 +24,88 @@ const NAMED: usize = 5;
 const PASSED: [&str; 2] = [".git", "node_modules"];
 
 /// Calls `look` for every folder below `top` (not for `top`) that has an entry with one of the names in `signs`; it adds what it finds to the
-/// list that is returned. When there is more than this program looks through, `more` with the path of `top` is in the list. `home` is the person's home directory: the folders in it that begin with a dot are those of the person's programs.
+/// list that is returned. When there is more than this program looks through, `more` with the path of `top` is in the list. `home` is the person's home
+/// directory: the folders in it that begin with a dot are those of the person's programs.
 /// Symbolic links are not followed. A folder that cannot be listed is passed over: the CLI runs in the same account and cannot read it either.
-pub(crate) fn below(top: &Path, home: &Path, signs: &[&str], more: fn(&Path) -> String, look: impl FnMut(&Path, &mut Vec<String>)) -> Vec<String> {
-    walk(top, home, signs, more, look, (MAX_FOLDERS, MAX_TIME))
+///
+/// Mounted folders are looked into, because the trust counts for them too and nobody could say what lies there. One whose server does not answer holds the
+/// call that lists it, without an end. So the walk has a thread of its own, and the caller goes on after the time limit with what was found by then.
+pub(crate) fn below(
+    top: &Path,
+    home: &Path,
+    signs: &'static [&'static str],
+    more: fn(&Path) -> String,
+    look: impl FnMut(&Path, &mut Vec<String>) + Send + 'static,
+) -> Vec<String> {
+    limited(top, home, signs, more, look, (MAX_FOLDERS, MAX_TIME))
 }
 
-fn walk(top: &Path, home: &Path, signs: &[&str], more: fn(&Path) -> String, mut look: impl FnMut(&Path, &mut Vec<String>), (max_folders, max_time): (usize, Duration)) -> Vec<String> {
+fn limited(
+    top: &Path,
+    home: &Path,
+    signs: &'static [&'static str],
+    more: fn(&Path) -> String,
+    look: impl FnMut(&Path, &mut Vec<String>) + Send + 'static,
+    limits: (usize, Duration),
+) -> Vec<String> {
+    static WALKS: AtomicUsize = AtomicUsize::new(0);
+    struct Walk;
+    impl Drop for Walk {
+        fn drop(&mut self) {
+            WALKS.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    let walk_of_ours = Walk;
+    if WALKS.fetch_add(1, Ordering::Relaxed) >= MAX_WALKS {
+        return vec![more(top)];
+    }
+    let (tx, rx) = channel();
+    let (from, home) = (top.to_path_buf(), home.to_path_buf());
+    let run = move || {
+        let _walk = walk_of_ours;
+        let whole = walk(&from, &home, signs, look, limits, &tx);
+        // The end is said: a thread that broke off has not looked through everything.
+        let _ = tx.send(Err(whole));
+    };
+    // Dropping `rx` ends the walk at its next find.
+    let started = std::thread::Builder::new().name("folders-below".into()).spawn(run);
+    // A little more than the walk gives itself, so that its own end comes first.
+    let end = Instant::now() + limits.1 + limits.1 / 8;
+    let mut found = Vec::new();
+    let whole = started.is_ok()
+        && loop {
+            match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(Ok(reason)) => found.push(reason),
+                Ok(Err(whole)) => break whole,
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break false,
+            }
+        };
+    if !whole {
+        found.push(more(top));
+    }
+    found
+}
+
+/// Sends what it finds; `false` when a limit ended it.
+fn walk(
+    top: &Path,
+    home: &Path,
+    signs: &[&str],
+    mut look: impl FnMut(&Path, &mut Vec<String>),
+    (max_folders, max_time): (usize, Duration),
+    tx: &Sender<Result<String, bool>>,
+) -> bool {
     let started = Instant::now();
     // Where the home directory is below `top`, without a look at every folder: no link is followed on the way.
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let home = real(home).strip_prefix(real(top)).map(|below| if below.as_os_str().is_empty() { top.to_path_buf() } else { top.join(below) }).ok();
-    let mut found = Vec::new();
-    let mut seen = 0;
+    let (mut seen, mut named) = (0, 0);
     // The nearest first, so that a limit leaves out what is furthest away.
     let mut queue: VecDeque<PathBuf> = VecDeque::from([top.to_path_buf()]);
     while let Some(dir) = queue.pop_front() {
         seen += 1;
         if seen > max_folders || started.elapsed() > max_time {
-            found.push(more(top));
-            break;
+            return false;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         let at_home = home.as_ref() == Some(&dir);
@@ -55,15 +121,22 @@ fn walk(top: &Path, home: &Path, signs: &[&str], more: fn(&Path) -> String, mut 
             }
         }
         if sign && dir != top && !at_home {
+            let mut found = Vec::new();
             look(&dir, &mut found);
-            if found.len() >= NAMED {
+            for reason in found {
+                named += 1;
+                if tx.send(Ok(reason)).is_err() {
+                    return false;
+                }
+            }
+            if named >= NAMED {
                 break;
             }
         }
         folders.sort();
         queue.extend(folders);
     }
-    found
+    true
 }
 
 #[cfg(test)]
@@ -83,12 +156,32 @@ mod tests {
         std::os::unix::fs::symlink(top.join("a"), top.join("link")).unwrap();
         let run = |home: &Path, folders: usize, time: u64| {
             let limits = (folders, Duration::from_secs(time));
-            walk(top, home, &[".github"], |_| "more".into(), |d, found| found.push(d.strip_prefix(top).unwrap().display().to_string()), limits)
+            let from = top.to_path_buf();
+            limited(top, home, &[".github"], |_| "more".into(), move |d, found| found.push(d.strip_prefix(&from).unwrap().display().to_string()), limits)
         };
         let nowhere = Path::new("/no such home");
         assert_eq!(run(nowhere, 1000, 60), [".tool/e", "a/b", "d/.config"].map(|p| p.replace('/', std::path::MAIN_SEPARATOR_STR)));
         assert_eq!(run(top, 1000, 60), ["a/b", "d/.config"].map(|p| p.replace('/', std::path::MAIN_SEPARATOR_STR)));
         assert_eq!(run(nowhere, 3, 60), ["more"]);
         assert_eq!(run(nowhere, 1000, 0), ["more"]);
+    }
+
+    /// A folder that does not answer, like one of a mount without its server, does not hold the launch; what was found before it stays.
+    #[test]
+    fn a_folder_that_does_not_answer_does_not_hold_the_caller() {
+        let t = tempfile::tempdir().unwrap();
+        for d in ["a/.github", "b/.github"] {
+            std::fs::create_dir_all(t.path().join(d)).unwrap();
+        }
+        let started = Instant::now();
+        let look = |d: &Path, found: &mut Vec<String>| {
+            if d.ends_with("b") {
+                std::thread::sleep(Duration::from_secs(20));
+            }
+            found.push(d.file_name().unwrap().to_string_lossy().into_owned());
+        };
+        let found = limited(t.path(), Path::new("/no such home"), &[".github"], |_| "more".into(), look, (1000, Duration::from_secs(1)));
+        assert_eq!(found, ["a", "more"]);
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
     }
 }

@@ -313,11 +313,21 @@ impl Reader<'_> {
             std::fs::read(&real).ok().and_then(|t| String::from_utf8(t).ok()).ok_or(UNREAD)
         };
         let text = read().map_err(|why| self.not_checked(file, why)).ok()?;
-        let clean = partnerit_secrets::redact(&text);
+        Some(self.without_secrets(&text, file))
+    }
+
+    /// A text that stands in `file`, with its secrets hidden; a warning names the file then.
+    fn without_secrets(&mut self, text: &str, file: &Path) -> String {
+        let clean = partnerit_secrets::redact(text);
         if !clean.hits.is_empty() && !self.hidden.iter().any(|f| f == file) {
             self.hidden.push(file.to_path_buf());
         }
-        Some(clean.text)
+        clean.text
+    }
+
+    /// The description of an agent or a command in the configuration file: the model reads it when it chooses one.
+    fn description(&mut self, v: &Value, file: &Path) -> Value {
+        v.as_str().map_or_else(|| v.clone(), |t| json!(self.without_secrets(t, file)))
     }
 
     /// A folder of the project in `dir` with its entries, sorted: for a folder that does not lead out of the project and can be listed.
@@ -690,6 +700,9 @@ impl Reader<'_> {
                 // Anything else would make OpenCode drop the agent, or leave open whether it is on.
                 "disable" | "disabled" if !v.is_boolean() => return None,
                 "tools" | "permission" | "permissions" | "variant" | "name" => {}
+                "description" => {
+                    out.insert(k.clone(), self.description(v, file));
+                }
                 "disable" => {
                     out.insert("disabled".into(), v.clone());
                 }
@@ -740,6 +753,9 @@ impl Reader<'_> {
                     out.insert(k.clone(), self.placed(text)?);
                 }
                 k if !COMMAND_FIELDS.contains(&k) || substituted(v) => return None,
+                "description" => {
+                    out.insert(k.clone(), self.description(v, file));
+                }
                 "variant" => {}
                 // The older name of the same field.
                 "subtask" => {
@@ -768,7 +784,7 @@ impl Reader<'_> {
             let at = canonical(&file.parent()?.join(path)).ok()?;
             return if at.starts_with(canonical(base).ok()?) { self.checked(&at, base) } else { None };
         }
-        (!placeholder(text)).then(|| text.to_string())
+        (!placeholder(text)).then(|| self.without_secrets(text, file))
     }
 
     /// `text` for the inline configuration: itself, or the name of a file of the launch with it.

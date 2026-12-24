@@ -863,6 +863,7 @@
       "opencodeSettingsOut": "Some settings from the project's {path} do not apply in this launch. They could start programs or change what PartnerIT's guards see. The settings: {settings}.",
       "opencodeFileOut": "The project's {path} is left out of this launch, because OpenCode could run code from it.",
       "opencodeCredentials": "This launch leaves out {files} of the project, because files with credentials and Git's own files are not given to an agent.",
+      "opencodeCredentialsMore": "This launch leaves out {files} and {more} more like these of the project, because files with credentials and Git's own files are not given to an agent.",
       "opencodeHidden": "PartnerIT hid what looks like a secret in the copy that the agent gets of {files}. Remove it from the project.",
       "opencodeNotChecked": "This launch leaves out {files} of the project, because PartnerIT could not check what is there ({why}).",
       "opencodeAbove": "This launch does not use OpenCode's files above the project ({files}), because they do not belong to it.",
@@ -900,7 +901,7 @@
       "unreadable": "settings that PartnerIT cannot read in {path}",
       "servers": "language servers in {path}",
       "other": "other settings of Grok Build in {path}",
-      "more": "more folders than PartnerIT looks through in {path}"
+      "more": "more folders in {path} than PartnerIT looks through (2 seconds, up to 100,000 folders)"
     }
   },
   "sessions": {

@@ -962,7 +962,7 @@ pub fn copilot_project_code(workdir: &Path, home: &Path) -> Vec<String> {
 /// their files with the trust of the folder above.
 fn copilot_code_below(workdir: &Path, home: &Path) -> Vec<String> {
     let start = std::path::absolute(workdir).unwrap_or_else(|_| workdir.to_path_buf());
-    let more = |top: &Path| format!("{} (more folders than PartnerIT looks through)", top.display());
+    let more = |top: &Path| format!("{} ({})", top.display(), grok::MORE);
     below::below(&start, home, &[".github", ".claude", ".agents", ".copilot", ".mcp.json"], more, |dir, found| {
         let root = dir.ancestors().find(|d| d.join(".git").exists()).unwrap_or(dir);
         copilot_code_in(dir, root, found);

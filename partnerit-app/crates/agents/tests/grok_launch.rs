@@ -185,6 +185,11 @@ fn trust_is_granted_only_when_it_turns_nothing_on_and_nobody_decided() {
     }
     let l = fx.launch(Mode::Interactive, true).unwrap();
     assert!(entry(&l) == Some(true) && note(&l) && l.warnings().is_empty(), "{:?}", l.warnings());
+    // What the project had, and the launch turned off, is noted, so that only another one stops a prompt.
+    std::fs::write(fx.work.join(".mcp.json"), r#"{"mcpServers":{"proj":{"command":"x"}}}"#).unwrap();
+    let l = fx.launch(Mode::Interactive, true).unwrap();
+    assert!(std::fs::read_to_string(l.dir().join("trusted-without-code.json")).unwrap().contains("MCP server proj"));
+    std::fs::remove_file(fx.work.join(".mcp.json")).unwrap();
     std::fs::create_dir_all(fx.work.join("packages/p3/sub")).unwrap();
     std::fs::write(fx.work.join("packages/p3/sub/.envrc"), "").unwrap();
     let l = fx.launch(Mode::Interactive, true).unwrap();

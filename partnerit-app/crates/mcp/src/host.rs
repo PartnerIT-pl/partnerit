@@ -1570,8 +1570,11 @@ mod tests {
         std::fs::write(work.join(".envrc"), "").unwrap();
         assert_eq!(prompt(), Decision::Allow, "the person decided about this project themselves");
         std::fs::remove_file(work.join(".envrc")).unwrap();
-        let check = |work: &Path, _: &Path| if work.join(".envrc").exists() { vec!["variables (.envrc)".to_string()] } else { Vec::new() };
-        crate::project_trust::remember(&launch, check, &work, dir.path()).unwrap();
+        let check = |work: &Path, _: &Path, known: &[String]| {
+            assert_eq!(known, ["MCP server off"], "what the launch turned off is handed back");
+            if work.join(".envrc").exists() { vec!["variables (.envrc)".to_string()] } else { Vec::new() }
+        };
+        crate::project_trust::remember(&launch, check, &work, dir.path(), &["MCP server off".into()]).unwrap();
         assert_eq!(prompt(), Decision::Allow, "an ordinary project goes on");
         std::fs::write(work.join(".envrc"), "").unwrap();
         let Decision::Block { reason } = prompt() else { panic!("not blocked") };
