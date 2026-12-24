@@ -32,7 +32,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use crate::reading::{scan, substitution_spans};
-use crate::shell::{is_redirect_bare, is_redirect_joined, segments, split_assignment, Sep, Word};
+use crate::shell::{is_redirect_bare, is_redirect_joined, segments, split_assignment, unquoted_operator, Sep, Word};
 
 mod risks;
 mod windows;
@@ -605,7 +605,7 @@ impl Ctx<'_> {
                     k += 2;
                     continue;
                 }
-                if !w.q && w.w.starts_with("<<<") {
+                if unquoted_operator(w) && w.w.starts_with("<<<") {
                     herestrings.push(w.w[3..].to_string());
                     k += 1;
                     continue;
@@ -616,7 +616,7 @@ impl Ctx<'_> {
                     k += 2;
                     continue;
                 }
-                if !w.q && is_redirect_joined(&w.w) {
+                if unquoted_operator(w) && is_redirect_joined(&w.w) {
                     stdin_file |= input;
                     k += 1;
                     continue;
@@ -900,7 +900,7 @@ impl Ctx<'_> {
                         self.unseen.push(Unseen::Eval);
                     }
                     if !computed || self.risks {
-                        self.scan_text(&text, &mut scope.clone(), depth + 1);
+                        self.code(&text, scope, depth);
                     }
                     return;
                 }
@@ -967,6 +967,16 @@ impl Ctx<'_> {
                     return;
                 }
                 _ => return, // any other program: its arguments are data
+            }
+        }
+    }
+
+    /// A text that a shell gets as its commands. One that `cat` puts in from a heredoc (`bash -c "$(cat <<E …)"`) is read too.
+    fn code(&mut self, text: &str, scope: &BTreeMap<String, String>, depth: usize) {
+        self.scan_text(text, &mut scope.clone(), depth + 1);
+        if self.risks && text.contains("<<") {
+            for body in crate::reading::inserted_heredocs(text) {
+                self.scan_text(&body, &mut scope.clone(), depth + 1);
             }
         }
     }

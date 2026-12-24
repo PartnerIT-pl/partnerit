@@ -80,6 +80,13 @@ fn heredoc_at(t: &[char], i: usize) -> Option<Heredoc> {
                     k += 1;
                 }
             }
+            // `<<$(a)`: the text of a substitution is a part of the delimiter as it stands.
+            None if starts_construct(t, k) => {
+                let end = construct_end(t, k)?;
+                delimiter.extend(&t[k..end]);
+                k = end;
+                continue;
+            }
             None if blank_at(t, k) || matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>') => break,
             None => delimiter.push(c),
         }
@@ -111,8 +118,10 @@ fn heredoc_body(t: &[char], from: usize, heredoc: &Heredoc) -> Option<(Range<usi
         if heredoc.strip {
             line = &line[line.iter().take_while(|&&c| c == '\t').count()..];
         }
-        // Text with CRLF line ends: the `\r` is no part of the delimiter, so it is no part of this line either.
-        if line == heredoc.delimiter || (heredoc.crlf && line.strip_suffix(&['\r']) == Some(&heredoc.delimiter[..])) {
+        // Text with CRLF line ends: the `\r` is no part of the delimiter, so it is no part of this line either. (Only the last line
+        // may be without one.)
+        let ends = if heredoc.crlf { line.strip_suffix(&['\r']) == Some(&heredoc.delimiter[..]) || (end == t.len() && line == heredoc.delimiter) } else { line == heredoc.delimiter };
+        if ends {
             return Some((from..start, (end + 1).min(t.len())));
         }
         k = end + 1;
@@ -194,6 +203,20 @@ fn starts_construct(t: &[char], i: usize) -> bool {
 /// Quotes, comments, heredocs and `case` patterns in it are read, so a `)` in them does not end it. `None` when it has no
 /// end.
 fn construct_end(t: &[char], i: usize) -> Option<usize> {
+    construct_end_in(t, i, false)
+}
+
+/// Whether a `'` in the `${…}` at `t[i]` is an ordinary character when that stands in `"…"` or in a heredoc: in a default value
+/// (`"${x:-it's}"`) it is, in a pattern (`"${x#'a'}"`) it quotes.
+fn plain_apostrophes(t: &[char], i: usize) -> bool {
+    let name = |c: &&char| c.is_ascii_alphanumeric() || matches!(c, '_' | '!' | '@' | '*' | '[' | ']');
+    let from = i + 2 + usize::from(t.get(i + 2) == Some(&'#'));
+    let behind = from.min(t.len()) + t[from.min(t.len())..].iter().take_while(name).count();
+    !matches!(t.get(behind), Some('#' | '%' | '/' | '^' | ','))
+}
+
+/// [`construct_end`] for one that stands in `"…"` (`quoted`) or not.
+fn construct_end_in(t: &[char], i: usize, quoted: bool) -> Option<usize> {
     if t[i] == '`' {
         return backtick_end(t, i);
     }
@@ -225,7 +248,8 @@ fn construct_end(t: &[char], i: usize) -> Option<usize> {
             continue;
         }
         if c == '$' && next == Some('{') {
-            open.push(Inside::Braces { quoted: matches!(open.last(), Some(Inside::Double | Inside::Braces { quoted: true })) });
+            let inside = matches!(open.last(), Some(Inside::Double | Inside::Braces { quoted: true })) || (open.is_empty() && quoted);
+            open.push(Inside::Braces { quoted: inside && plain_apostrophes(t, k) });
             k += 2;
             continue;
         }
@@ -292,10 +316,15 @@ fn construct_end(t: &[char], i: usize) -> Option<usize> {
                 // The end of a pattern of `case`.
                 ')' if *cases > 0 => (*first, *pattern) = (true, false),
                 ')' => {
-                    if !*group {
+                    let group = *group;
+                    if !group {
                         joined = k;
                     }
                     open.pop();
+                    // `f() { case …`: a command may start behind it.
+                    if let (true, Some(Inside::Commands { first, .. })) = (group, open.last_mut()) {
+                        *first = true;
+                    }
                 }
                 ';' | '&' | '|' => {
                     *first = true;
@@ -377,6 +406,8 @@ fn spans(t: &[char], range: Range<usize>, process: bool, code: &BTreeSet<usize>,
     let mut missing = false;
     // The end of a `((…))`, where `<<` is a shift.
     let mut arithmetic = 0;
+    // In `[[ … ]]` a `#` behind a parenthesis belongs to a regular expression.
+    let mut test = false;
     // Behind the last escaped character or construct, as in [`construct_end`].
     let mut joined = usize::MAX;
     let mut i = range.start;
@@ -398,7 +429,7 @@ fn spans(t: &[char], range: Range<usize>, process: bool, code: &BTreeSet<usize>,
                 continue;
             }
             '$' if next == Some('{') => {
-                let end = construct_end(&t[..n], i);
+                let end = construct_end_in(&t[..n], i, in_double || text);
                 let inside = i + 2..end.map_or(n, |e| e - 1);
                 if depth < MAX_BRACES {
                     spans(t, inside, process, code, in_double, text, depth + 1, out);
@@ -424,6 +455,8 @@ fn spans(t: &[char], range: Range<usize>, process: bool, code: &BTreeSet<usize>,
                 continue;
             }
             '\'' => i = single_end(&t[..n], i + 1).unwrap_or(n),
+            '[' | ']' if next == Some(c) && (i == range.start || blank_at(t, i - 1)) => test = c == '[',
+            '#' if test && i > range.start && t[i - 1] == ')' => {}
             '#' if depth == 0 && i != joined && (i == range.start || matches!(t[i - 1], ' ' | '\t' | '\n' | ';' | '&' | '|' | '(' | ')')) => {
                 i = line_end(&t[..n], i);
                 continue;
@@ -486,6 +519,60 @@ pub(crate) struct Scan {
 
 /// Commands that read commands from their input, besides those of the original.
 const READS_COMMANDS: [&str; 14] = ["ksh", "mksh", "ash", "fish", "rbash", "csh", "tcsh", "su", "runuser", "busybox", "at", "batch", "parallel", "sem"];
+/// Variables that name the shell of the person.
+const SHELL_VARIABLES: [&str; 4] = ["$SHELL", "${SHELL}", "$BASH", "${BASH}"];
+
+/// Whether an `ssh` in `tokens` has no command: the shell there reads what the line gives it. With one (`ssh host 'cat > x' <<E`) that
+/// command does. `gcloud compute ssh NAME` too.
+fn shell_elsewhere(tokens: &[Token]) -> bool {
+    tokens.split(|t| matches!(t, Token::Sep(_))).any(|command| {
+        let words: Vec<&str> = command.iter().filter_map(|t| if let Token::Word(w) = t { Some(w.w.as_str()) } else { None }).collect();
+        let Some(at) = words.iter().position(|w| js_basename(w) == "ssh") else { return false };
+        if words[..at].iter().any(|w| js_basename(w) == "gcloud") {
+            return !words[at..].iter().any(|w| *w == "--" || w.starts_with("--comm"));
+        }
+        let mut operands = 0;
+        let mut i = at + 1;
+        while let Some(w) = words.get(i) {
+            i += 1;
+            if w.starts_with(['<', '>']) || w.starts_with("2>") {
+                i += usize::from(w.ends_with(['<', '>']));
+            } else if let Some(letters) = w.strip_prefix('-').filter(|l| !l.is_empty()) {
+                // The value of the last letter is the next word.
+                let value = letters.char_indices().find(|(_, c)| "BbcDEeFIiJLlmOoPpQRSWw".contains(*c));
+                i += usize::from(value.is_some_and(|(at, _)| at + 1 == letters.len()));
+            } else {
+                operands += 1;
+            }
+        }
+        operands == 1
+    })
+}
+
+/// The bodies of the heredocs that `cat` puts into `text` (`"$(cat <<E …)"`).
+pub(crate) fn inserted_heredocs(text: &str) -> Vec<String> {
+    let t: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < t.len() {
+        if t[i] != '$' || t.get(i + 1) != Some(&'(') {
+            i += 1;
+            continue;
+        }
+        let end = construct_end(&t, i).unwrap_or(t.len());
+        let body = &t[i + 2..end.saturating_sub(1).max(i + 2)];
+        let line = line_end(body, 0);
+        let head: String = body[..line].iter().collect();
+        if head.split_whitespace().next().is_some_and(|w| js_basename(w) == "cat") {
+            let heredoc = (0..line).find(|&k| body[k..].starts_with(&['<', '<']) && !body[k..].starts_with(&['<', '<', '<'])).and_then(|k| heredoc_at(body, k));
+            if let Some((inside, _)) = heredoc.and_then(|heredoc| heredoc_body(body, (line + 1).min(body.len()), &heredoc)) {
+                out.push(body[inside].iter().collect());
+            }
+        }
+        i = end;
+    }
+    out
+}
 
 /// Whether one of the words is a command that takes its input for commands (as in the original, wherever it stands: `sudo
 /// sh`, `ssh host bash`).
@@ -493,7 +580,8 @@ fn reads_commands(tokens: &[Token]) -> bool {
     let words = || tokens.iter().filter_map(|t| if let Token::Word(w) = t { Some(w.w.as_str()) } else { None });
     // `sudo -i`, `doas -s`.
     let shell = |w: &str| matches!(w, "-i" | "-s" | "--login" | "--shell");
-    words().any(|w| crate::shell::SHELLS.contains(&js_basename(w)) || READS_COMMANDS.contains(&js_basename(w)))
+    words().any(|w| crate::shell::SHELLS.contains(&js_basename(w)) || READS_COMMANDS.contains(&js_basename(w)) || SHELL_VARIABLES.contains(&w))
+        || shell_elsewhere(tokens)
         // `. /dev/stdin <<E`
         || words().zip(words().skip(1)).any(|(w, file)| matches!(w, "source" | ".") && STANDARD_INPUT.contains(&file))
         || (words().any(|w| matches!(js_basename(w), "sudo" | "doas")) && words().any(shell))
@@ -505,6 +593,7 @@ struct Words {
     tokens: Vec<Token>,
     word: Option<String>,
     quote_start: Option<usize>,
+    test: bool,
 }
 
 impl Words {
@@ -521,9 +610,19 @@ impl Words {
         self.quote_start.get_or_insert(at);
     }
 
+    /// Whether the words so far are in a `[[ … ]]`: there a `#` behind a parenthesis belongs to a regular expression.
+    fn in_test(&self) -> bool {
+        self.test
+    }
+
     fn end_word(&mut self) {
         let quote_start = self.quote_start.take();
         if let Some(w) = self.word.take() {
+            match w.as_str() {
+                "[[" if quote_start.is_none() => self.test = true,
+                "]]" if quote_start.is_none() => self.test = false,
+                _ => {}
+            }
             self.tokens.push(Token::Word(Word { w, q: quote_start.is_some(), quote_start }));
         }
     }
@@ -601,7 +700,7 @@ pub(crate) fn scan(text: &str) -> Scan {
                     out.extend(&['$', '$']);
                     i += 2;
                 } else if starts_construct(&t, i) {
-                    let end = construct_end(&t, i);
+                    let end = construct_end_in(&t, i, true);
                     unclosed |= end.is_none() && t.get(i + 1) == Some(&'(');
                     out.extend(&t[i..end.unwrap_or(n)]);
                     i = end.unwrap_or(n);
@@ -619,7 +718,7 @@ pub(crate) fn scan(text: &str) -> Scan {
                 out.push(c);
             }
             i += 1;
-        } else if c == '#' && out.word.is_none() {
+        } else if c == '#' && out.word.is_none() && !(i > 0 && t[i - 1] == ')' && out.in_test()) {
             i = line_end(&t, i);
             continue;
         } else if c == '<' && next == Some('<') && t.get(i + 2) != Some(&'<') && i >= arithmetic && !out.word.as_ref().is_some_and(|w| w.ends_with('<')) {

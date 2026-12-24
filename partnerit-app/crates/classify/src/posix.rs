@@ -4,7 +4,7 @@
 
 use crate::cloud::{is_cloud_tool, CloudRisk};
 use crate::powershell::PsRisk;
-use crate::shell::{is_js_space, is_redirect_bare, is_redirect_joined, segments, shell_scan, Segment, Sep, Word};
+use crate::shell::{is_js_space, is_redirect_bare, is_redirect_joined, segments, shell_scan, unquoted_operator, Segment, Sep, Word};
 
 /// A migration tool recognised by the classifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -267,12 +267,12 @@ fn clean_is_dry(rest: &[String]) -> bool {
 }
 
 /// Deliberate difference: only an unquoted word is a redirection (`rm '>' -rf x` removes `x`); the original drops a quoted one
-/// and the word behind it too.
+/// and the word behind it too. A target in quotes (`2>"/tmp/log"`) is no argument either.
 fn classify_words(input: &[Word], dir: &Option<String>, pushed: &mut Vec<Option<String>>) -> Option<Step> {
     let mut words: Vec<String> = input
         .iter()
         .enumerate()
-        .filter(|(i, w)| !((!w.q && (is_redirect_bare(&w.w) || is_redirect_joined(&w.w))) || (*i > 0 && !input[i - 1].q && is_redirect_bare(&input[i - 1].w))))
+        .filter(|(i, w)| !((!w.q && is_redirect_bare(&w.w)) || (unquoted_operator(w) && is_redirect_joined(&w.w)) || (*i > 0 && !input[i - 1].q && is_redirect_bare(&input[i - 1].w))))
         .map(|(_, w)| w.w.clone())
         .collect();
     strip_prefixes(&mut words);

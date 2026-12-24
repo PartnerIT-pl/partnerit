@@ -403,6 +403,14 @@ fn redirect_prefixes(w: &str) -> Vec<usize> {
     v
 }
 
+/// Whether the operator of a redirection at the start of a word may be one: no quote stands in front of its end (`2>"/tmp/log"` is a
+/// redirection, `">"x` is none).
+pub(crate) fn unquoted_operator(w: &Word) -> bool {
+    let digits = w.w.chars().take_while(char::is_ascii_digit).count();
+    let operator = w.w.chars().skip(digits).take_while(|c| matches!(c, '<' | '>' | '&')).count();
+    w.quote_start.map_or(!w.q, |at| operator > 0 && at >= digits + operator)
+}
+
 /// `REDIRECT_BARE` (`/^(?:\d*|&)[<>]{1,2}&?$/`): `>`, `2>`, `&>`, `>&` — the target is the next word.
 pub fn is_redirect_bare(w: &str) -> bool {
     redirect_prefixes(w).into_iter().any(|p| {
@@ -423,6 +431,9 @@ pub fn is_redirect_joined(w: &str) -> bool {
 }
 
 /// `dropRedirects(words)`: arguments without redirections (only unquoted words can be one).
+///
+/// Deliberate difference: a target in quotes (`2>"/tmp/log"`) makes the word no argument; for the original it stayed one, and in front
+/// of a command it was the command word.
 pub fn drop_redirects(words: &[Word]) -> Vec<Word> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -432,7 +443,7 @@ pub fn drop_redirects(words: &[Word]) -> Vec<Word> {
             i += 2;
             continue;
         }
-        if !(!w.q && is_redirect_joined(&w.w)) {
+        if !(unquoted_operator(w) && is_redirect_joined(&w.w)) {
             out.push(w.clone());
         }
         i += 1;
