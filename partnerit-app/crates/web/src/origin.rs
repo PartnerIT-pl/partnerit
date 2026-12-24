@@ -62,8 +62,13 @@ pub fn origin_host(origin: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
-/// A URL without its query, fragment and user information: what a record may keep.
+/// A URL without its query, fragment and user information: what a record may keep. Of an address that is its own content
+/// (`data:`, `javascript:`) only the scheme.
 pub fn origin_and_path(url: &str) -> String {
+    let scheme = url.split(':').next().unwrap_or_default().to_ascii_lowercase();
+    if url.contains(':') && (scheme == "data" || scheme == "javascript") {
+        return format!("{scheme}:");
+    }
     let cut = url.split(['?', '#']).next().unwrap_or_default();
     match (origin_of(url), cut.split_once("//")) {
         (Some(o), Some((_, after))) if o.contains("//") => {
@@ -117,5 +122,8 @@ mod tests {
         assert_eq!(origin_and_path("https://u:p@h.test/a/b?token=1#x"), "https://h.test/a/b");
         assert_eq!(origin_and_path("http://h.test"), "http://h.test/");
         assert_eq!(origin_and_path("about:blank"), "about:blank");
+        assert_eq!(origin_and_path("DATA:text/plain;base64,RkFLRQ=="), "data:");
+        assert_eq!(origin_and_path("data://x/RkFLRQ"), "data:");
+        assert_eq!(origin_and_path("javascript:alert(1)"), "javascript:");
     }
 }

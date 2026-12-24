@@ -132,6 +132,29 @@ fn cut_address(url: &str) -> String {
     url.chars().take(MAX_ADDRESS).collect()
 }
 
+/// How much the downloads that wait for the person's answer may write together: the browser saves a download from its first
+/// byte, before anybody was asked. The size of the largest file that goes to the window.
+const UNDECIDED_MAX: u64 = if cfg!(test) { 64 * 1024 } else { 256 * 1024 * 1024 };
+/// The longest file name of a download, in bytes: what file systems take, with room for a number.
+const MAX_NAME: usize = 240;
+
+/// The name a page gives its download, shortened in the middle: its extension stays.
+fn cut_name(name: &str) -> String {
+    if name.len() <= MAX_NAME {
+        return name.to_owned();
+    }
+    let ext = name.rfind('.').map(|i| &name[i..]).filter(|e| e.len() <= 20).unwrap_or_default();
+    let end = (0..=MAX_NAME - ext.len()).rev().find(|i| name.is_char_boundary(*i)).unwrap_or(0);
+    format!("{}{ext}", &name[..end])
+}
+
+/// Counts what an undecided download has received; whether the undecided ones are now above the limit.
+fn above_undecided(undecided: &mut HashMap<String, u64>, id: &str, received: u64) -> bool {
+    let Some(n) = undecided.get_mut(id) else { return false };
+    *n = received;
+    undecided.values().fold(0u64, |a, b| a.saturating_add(*b)) > UNDECIDED_MAX
+}
+
 struct NavQuestion {
     origin: String,
     held: Vec<Held>,
@@ -172,6 +195,8 @@ pub(crate) struct State {
     auth: HashMap<u64, (String, String)>,
     choosers: HashMap<u64, (String, i64)>,
     downloads: HashMap<String, String>,
+    /// The bytes received of each download the person has not decided on ([`WebSession::download_answered`]).
+    undecided: HashMap<String, u64>,
     /// Fields seen as secret in a document generation stay secret in it (a page may switch a field to `type=text`
     /// to show the password).
     pub secret_sticky: HashSet<NodeKey>,
@@ -827,8 +852,14 @@ impl WebSession {
 
     /// Stops a download.
     pub async fn cancel_download(&self, id: &str) -> Result<()> {
+        self.download_answered(id);
         self.inner.conn.call("Browser.cancelDownload", json!({"guid": id}), None).await?;
         Ok(())
+    }
+
+    /// The person has decided on the download: it no longer counts to what downloads may write before an answer.
+    pub fn download_answered(&self, id: &str) {
+        self.inner.st().undecided.remove(id);
     }
 
     /// Answers a certificate question. With a fingerprint the decision is remembered for that origin and that
@@ -1128,29 +1159,48 @@ fn handle(ws: &WebSession, ev: Event) {
         "Browser.downloadWillBegin" => {
             let guid = str_of(p, "guid").to_owned();
             let frame = str_of(p, "frameId");
+            let name = cut_name(str_of(p, "suggestedFilename"));
             let tab = {
                 let mut st = inner.st();
-                st.downloads.insert(guid.clone(), str_of(p, "suggestedFilename").to_owned());
+                st.downloads.insert(guid.clone(), name.clone());
+                st.undecided.insert(guid.clone(), 0);
                 st.tabs.contains_key(frame).then(|| frame.to_owned())
             };
             inner.emit(SessionEvent::DownloadStarted {
                 id: guid,
                 tab,
                 url: cut_address(&origin_and_path(str_of(p, "url"))),
-                suggested_name: str_of(p, "suggestedFilename").to_owned(),
+                suggested_name: name,
             });
         }
         "Browser.downloadProgress" => {
             let state = str_of(p, "state");
+            let guid = str_of(p, "guid").to_owned();
+            let size = p.get("receivedBytes").and_then(Value::as_f64).unwrap_or(0.0) as u64;
+            let above = above_undecided(&mut inner.st().undecided, &guid, size);
             if state == "inProgress" {
+                if above {
+                    let ws = ws.clone();
+                    tokio::spawn(async move {
+                        let _ = ws.cancel_download(&guid).await;
+                    });
+                }
                 return;
             }
-            let guid = str_of(p, "guid").to_owned();
             let suggested = inner.st().downloads.remove(&guid).unwrap_or_default();
             let in_window = inner.browser.in_window_host();
-            let path = (state == "completed" && !in_window).then(|| finish_download(&inner.download_dir, &guid, &suggested)).flatten();
-            let size = p.get("receivedBytes").and_then(Value::as_f64).unwrap_or(0.0) as u64;
-            inner.emit(SessionEvent::DownloadFinished { id: guid, completed: state == "completed", path, size });
+            // One that ended before it could be cancelled is removed like a cancelled one.
+            let completed = state == "completed" && !above;
+            if above || !completed {
+                inner.st().undecided.remove(&guid);
+            }
+            if above && in_window {
+                ws.window_request(json!({"remove_download": guid}));
+            } else if above {
+                let _ = std::fs::remove_file(inner.download_dir.join(&guid));
+            }
+            let path = (completed && !in_window).then(|| finish_download(&inner.download_dir, &guid, &suggested)).flatten();
+            inner.emit(SessionEvent::DownloadFinished { id: guid, completed, path, size });
         }
         // The browser target's event only: with `Security.enable` on the tabs too (for their security state), the browser
         // reports the same error on the tab's session as well, and it is answered once.
@@ -1720,6 +1770,70 @@ fn finish_download(dir: &std::path::Path, guid: &str, suggested: &str) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_downloads_name_is_cut_and_keeps_its_extension() {
+        assert_eq!(cut_name("report.pdf"), "report.pdf");
+        let long = cut_name(&format!("{}.pdf", "ż".repeat(20_000_000)));
+        assert!(long.len() <= MAX_NAME && long.ends_with("ż.pdf"), "{}", long.len());
+        assert_eq!(cut_name(&format!("a.{}", "x".repeat(1000))).len(), MAX_NAME);
+    }
+
+    /// Before the person's answer the downloads of a session share one limit; an answered one leaves it.
+    #[test]
+    fn undecided_downloads_share_a_limit() {
+        let mut u: HashMap<String, u64> = [("a".to_string(), 0), ("b".to_string(), 0)].into();
+        assert!(!above_undecided(&mut u, "a", UNDECIDED_MAX));
+        assert!(above_undecided(&mut u, "b", 1));
+        u.remove("a");
+        assert!(!above_undecided(&mut u, "b", UNDECIDED_MAX));
+        assert!(!above_undecided(&mut u, "a", u64::MAX), "answered");
+    }
+
+    /// The browser saves a download from its first byte: one that is above the limit before the answer leaves no file, and
+    /// one under it does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_large_download_is_not_kept_before_the_answer() {
+        if let Err(e) = crate::find_browser(None) {
+            eprintln!("SKIPPED: no Chromium-family browser: {e}");
+            return;
+        }
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut s in server.incoming().flatten() {
+                let _ = s.read(&mut [0u8; 4096]);
+                let body = "<a id=x>x</a><script>function get(n,name){x.href=URL.createObjectURL(new Blob([new Uint8Array(n)]));x.download=name;x.click()}\
+                            onhashchange=()=>{const [n,name]=location.hash.slice(1).split(',');get(+n,name)}</script>";
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        let (profile, downloads) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (ws, mut events) = WebSession::launch(SessionOptions::new(profile.path(), downloads.path())).await.unwrap();
+        let (tx, mut finished) = mpsc::unbounded_channel();
+        let allow = ws.clone();
+        tokio::spawn(async move {
+            while let Some(e) = events.recv().await {
+                match e {
+                    SessionEvent::Navigation(n) if n.question => drop(allow.answer_navigation(n.id, true)),
+                    SessionEvent::DownloadFinished { completed, path, .. } => drop(tx.send((completed, path))),
+                    _ => {}
+                }
+            }
+        });
+        let tab = ws.first_tab().unwrap();
+        let page = format!("http://127.0.0.1:{port}/");
+        ws.navigate(&tab, &page, Duration::from_secs(20)).await.unwrap();
+        for (hash, kept) in [("1000,small.bin", true), ("200000,large.bin", false)] {
+            ws.navigate(&tab, &format!("{page}#{hash}"), Duration::from_secs(20)).await.unwrap();
+            let (completed, path) = tokio::time::timeout(Duration::from_secs(20), finished.recv()).await.expect("the download ends").unwrap();
+            assert_eq!((completed, path.is_some()), (kept, kept), "{hash}");
+        }
+        let left: Vec<_> = std::fs::read_dir(downloads.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, ["small.bin"]);
+        ws.close().await.unwrap();
+    }
 
     #[test]
     fn download_names_are_safe_and_unique() {

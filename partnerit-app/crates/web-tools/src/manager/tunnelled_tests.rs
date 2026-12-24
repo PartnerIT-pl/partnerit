@@ -198,12 +198,19 @@ async fn a_tunnelled_page_does_not_reach_this_computers_services() {
 
 #[test]
 fn the_machine_behind_the_ssh_host_is_named_to_the_workspace_gate() {
-    let far = |to: Option<&str>| far_address(&WebVia { target: "a@bastion".into(), port: None, to: to.map(str::to_string) }).map(|a| a.target);
+    let far = |to: Option<&str>| to.and_then(far_address).map(|a| a.target);
     for own in [None, Some("localhost:8443"), Some("127.0.0.1"), Some("[::1]:80")] {
         assert_eq!(far(own), None, "{own:?}");
     }
     assert_eq!(far(Some("db01.example.test:8443")).as_deref(), Some("db01.example.test:8443"));
     assert_eq!(far(Some("10.0.0.7")).as_deref(), Some("10.0.0.7"));
+    let ends = |t: Option<&WebThrough>| addresses("https://panel.example.test", t).into_iter().map(|a| a.target).collect::<Vec<_>>();
+    let ssh = WebThrough::Ssh(WebVia { target: "a@bastion".into(), port: None, to: Some("db01.example.test".into()) });
+    assert_eq!(ends(Some(&ssh)), ["bastion", "https://panel.example.test", "db01.example.test"]);
+    let ssm = |remote: Option<&str>| WebThrough::AwsSsm(WebSsm { profile: "fake".into(), target: "i-0123456789abcdef0".into(), port: 443, remote_host: remote.map(str::to_string) });
+    assert_eq!(ends(Some(&ssm(Some("db01.example.test")))), ["https://panel.example.test", "db01.example.test"]);
+    assert_eq!(ends(Some(&ssm(None))), ["https://panel.example.test"]);
+    assert_eq!(ends(None), ["https://panel.example.test"]);
 }
 
 #[tokio::test]

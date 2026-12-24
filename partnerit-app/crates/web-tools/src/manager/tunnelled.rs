@@ -192,9 +192,24 @@ pub(crate) fn ssh_address(via: &WebVia) -> Address {
     Address::new(via.ssh_host(), via.account())
 }
 
-/// The machine `via.to` names, unless it is the SSH host itself or the URL's own.
-pub(crate) fn far_address(via: &WebVia) -> Option<Address> {
-    let to = via.to.as_deref()?.trim();
+/// The computers an open reaches, for the workspace's question: the URL's, the tunnel's SSH host, and the machine behind the
+/// tunnel when it is named apart from the URL.
+pub(crate) fn addresses(origin: &str, through: Option<&WebThrough>) -> Vec<Address> {
+    let mut ends = vec![Address::new(origin, None)];
+    match through {
+        Some(WebThrough::Ssh(v)) => {
+            ends.insert(0, ssh_address(v));
+            ends.extend(v.to.as_deref().and_then(far_address));
+        }
+        Some(WebThrough::AwsSsm(v)) => ends.extend(v.remote_host.as_deref().and_then(far_address)),
+        _ => {}
+    }
+    ends
+}
+
+/// The machine that `via.to` or `aws_ssm.remote_host` names, unless it is the tunnel's own end or the URL's own.
+fn far_address(to: &str) -> Option<Address> {
+    let to = to.trim();
     let host = partnerit_web::route::url_authority(&format!("http://{to}")).map_or_else(|| partnerit_web::route::normal_host(to), |(h, _)| h);
     let own = host.is_empty() || host == "localhost" || host.ends_with(".localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|a| crate::relay_rule::reach(a) == crate::relay_rule::Reach::Loopback);
     (!own).then(|| Address::new(to, None))

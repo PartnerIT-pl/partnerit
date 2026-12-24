@@ -1243,12 +1243,7 @@ impl WebManager {
             // of a `kubectl port-forward` (job-kps7) is asked about by its opener, by the record its context reaches, and so
             // is the account of a Session Manager forward (job-m9st), the project of an IAP forward (job-3ie8) and the
             // subscription of a Bastion tunnel (job-jh8v).
-            let mut ends = vec![Address::new(origin.as_str(), None)];
-            if let Some(crate::tunnel::WebThrough::Ssh(v)) = &through {
-                // `via.to` names the machine behind the SSH host when the URL does not.
-                ends.extend(tunnelled::far_address(v));
-                ends.insert(0, tunnelled::ssh_address(v));
-            }
+            let ends = tunnelled::addresses(origin.as_str(), through.as_ref());
             gate.before_connect(who, &ends, PROTOCOL).await?;
         }
         // The tunnel first, before the open lock: its SSH questions may take the person a while, and a lock held through
@@ -1927,6 +1922,7 @@ impl WebManager {
             None => (false, "timed_out"),
         };
         s.download_decisions.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), keep);
+        s.web.download_answered(&id);
         let finished = s.finished_downloads.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
         if keep {
             if let Some(path) = finished {
