@@ -89,9 +89,9 @@ export function lookOf(group: string, value: string | null | undefined): Look {
   return (value && LOOKS[group]?.[value]) || UNKNOWN
 }
 
-/** The rule of an incident that is not a detection: the output was too large for the application to check. */
-export const UNCHECKED_RULE = 'hook.unchecked.too-large'
-export const isUnchecked = (row: { rule?: string | null; secret_type?: string | null }): boolean => row.rule === UNCHECKED_RULE || row.secret_type === 'unchecked'
+/** The rules of an incident that is not a detection: the output was too large for the application to check, or could not be read. */
+export const UNCHECKED_RULES: readonly string[] = ['hook.unchecked.too-large', 'hook.unchecked.unreadable']
+export const isUnchecked = (row: { rule?: string | null; secret_type?: string | null }): boolean => UNCHECKED_RULES.includes(row.rule ?? '') || row.secret_type === 'unchecked'
 
 /** What an incident's `format` tells a person: null for `unknown` and for incidents without the check, which say nothing. */
 export const formatHint = (format: string | null | undefined): 'valid' | 'invalid' | 'expired' | null =>

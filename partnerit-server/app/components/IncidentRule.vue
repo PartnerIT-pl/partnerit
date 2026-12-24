@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The rule of an incident. A rule is a technical name and is shown as one; it may break after a dot, not inside a
-// word or at its hyphens (`whole`). The rule `hook.unchecked.too-large` is not a detection: the application could not
-// check an output because it was too large. It is said in words, with the rule as the technical name under them.
+// word or at its hyphens (`whole`). The rules `hook.unchecked.…` are not detections: the application could not
+// check an output because it was too large or could not be read. It is said in words, with the rule as the technical name under them.
 const props = defineProps<{ rule: string | null | undefined; secretType?: string | null }>()
 const { t } = useI18n()
 const parts = computed(() => (props.rule ?? '').split('.'))

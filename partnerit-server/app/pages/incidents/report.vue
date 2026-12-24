@@ -42,7 +42,7 @@ const scope = computed(() => {
 })
 
 const countOf = (counts: Count[] | undefined, key: string) => counts?.find((entry) => entry.key === key)?.count ?? 0
-const unchecked = computed(() => countOf(data.value?.by_rule, UNCHECKED_RULE))
+const unchecked = computed(() => UNCHECKED_RULES.reduce((sum, rule) => sum + countOf(data.value?.by_rule, rule), 0))
 const refused = computed(() => countOf(data.value?.by_state, 'rejected'))
 const detections = computed(() => Math.max(0, (data.value?.total ?? 0) - unchecked.value - refused.value))
 const share = (count: number) => (data.value?.total ? (count / data.value.total) * 100 : 0)
