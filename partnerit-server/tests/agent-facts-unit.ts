@@ -201,7 +201,7 @@ check(described.afterFirstRefresh === 1 && described.afterDownload === 2 && desc
 check(described.afterLaterPages === 1, 'a download that starts at a later page is recorded once', String(described.afterLaterPages))
 
 // Two users state the same key: each keeps their own row, a later statement of the other user replaces nothing, the person's
-// slot belongs to the sender (an author that names another account is an agent's fact), and a reader gets one row per slot:
+// slot belongs to the sender (an author that names another account is an agent's fact, stored as relayed by its sender), and a reader gets one row per slot:
 // the latest of the users' rows. Replayed in any order the rows are the same.
 const shared = await inRollback(async (tx) => {
   const key = 'svc[nginx].role'
@@ -225,10 +225,10 @@ const shared = await inRollback(async (tx) => {
 const rowOf = (rows: any[], user: string, person: boolean) => rows.find((r) => r.userId === user && r.person === person)
 check(shared.afterClaim.length === 2 && rowOf(shared.afterClaim, 'user-of-dev-af-a', true)?.value?.v === 'owned by A' && rowOf(shared.afterClaim, 'user-of-dev-af-b', false)?.value?.v === 'claimed by B',
   'a later statement of another user does not replace the first user\'s row: both are kept, each under its sender', JSON.stringify(shared.afterClaim.map((r: any) => [r.userId, r.person, r.value])))
-check(rowOf(shared.afterClaim, 'user-of-dev-af-b', false)?.author === 'user:user-of-dev-af-a', 'an author that names another account is kept as text, but the fact is an agent\'s, not the person\'s')
+check(rowOf(shared.afterClaim, 'user-of-dev-af-b', false)?.author === 'relayed-by:user-of-dev-af-b', 'an author that names another account is stored as relayed by the sender, and the fact is an agent\'s, not the person\'s')
 check(shared.afterOwn.length === 3 && rowOf(shared.afterOwn, 'user-of-dev-af-b', true)?.value?.v === 'B on its own', 'the person\'s own fact (the author names the sender) has its slot, apart from the agent\'s row of the same user')
 const sharedDl = (shared.read.agent_facts as any[]).filter((f) => f.key === 'svc[nginx].role')
-check(sharedDl.length === 2 && sharedDl.find((f) => f.author === 'user:user-of-dev-af-b')?.value === 'B on its own' && sharedDl.find((f) => f.author === 'user:user-of-dev-af-a')?.value === 'claimed by B',
+check(sharedDl.length === 2 && sharedDl.find((f) => f.author === 'user:user-of-dev-af-b')?.value === 'B on its own' && sharedDl.find((f) => f.author === 'relayed-by:user-of-dev-af-b')?.value === 'claimed by B',
   'a reader gets one row per slot: the latest statement of any user, the person\'s slot of the sender apart from the agent slot', JSON.stringify(sharedDl.map((f) => [f.author, f.value])))
 
 await pool.end()

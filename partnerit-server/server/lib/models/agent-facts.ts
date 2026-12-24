@@ -11,7 +11,7 @@
 // The payload comes from a client: a field of the wrong type or length refuses the fact, and no value is ever logged.
 import { kbAgentFact } from '../../db/schema'
 import type { Conn } from './apply'
-import { checkAccessFact, isAccessKey, isPersonAuthor } from './access'
+import { authorOf, checkAccessFact, isAccessKey, isPersonAuthor } from './access'
 import { greater, pick } from './registry'
 import { clip, isRecord, whenBy, type ModelItem } from './util'
 
@@ -47,7 +47,7 @@ export function agentFactRow(item: ModelItem, p: Record<string, unknown>, system
   return {
     person, hostId, systemId, key, factId, itemId: item.id, deviceId: item.deviceId, userId: item.userId,
     subject: typeof fact.subject === 'string' && SUBJECT.test(fact.subject) ? fact.subject : null,
-    value: { v: value }, basis, channel, session: clip(fact.session, 64), author, recordedAt: whenBy(fact.recorded_at, item) ?? seen,
+    value: { v: value }, basis, channel, session: clip(fact.session, 64), author: authorOf(author, item.userId), recordedAt: whenBy(fact.recorded_at, item) ?? seen,
   }
 }
 

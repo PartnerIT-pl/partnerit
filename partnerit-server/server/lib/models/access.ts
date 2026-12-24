@@ -40,6 +40,23 @@ const CONNECTION_PREFIX = 'connection.'
 
 /** Whether the author of an agent's fact is the person (`user:<label>`). */
 export const isPersonAuthor = (author: string): boolean => author.startsWith(PERSON_PREFIX)
+/** The author of what an account's device relayed that names another account (see `authorOf`). */
+const RELAYED_PREFIX = 'relayed-by:'
+
+/**
+ * The author a note or an agent's fact is stored under. The window writes the person's own as `user:<the account's id>`, and
+ * the server knows which account brought the item (its device is bound to one account), so an author that names another
+ * account, or says it relays for one, is the claim of a payload and not of a person: it is stored as what it is, an item
+ * the sender relayed (`relayed-by:<the sender's account id>`), and no core shows it as the other person's own. An agent's author
+ * (`<cli>:<conversation>`) and the sender's own are kept. The same rule at intake and in the rebuild.
+ */
+export function authorOf(author: string | null, userId: string): string | null {
+  if (author === null) return null
+  const claimsPerson = isPersonAuthor(author) || author.startsWith(RELAYED_PREFIX)
+  if (!claimsPerson || author === `${PERSON_PREFIX}${userId}`) return author
+  return `${RELAYED_PREFIX}${userId}`.slice(0, 100)
+}
+
 /** Whether a collector id is the one of a connection fact (`connection.<channel>`). */
 export const isConnectionCollector = (collector: string | null | undefined): boolean => !!collector && collector.startsWith(CONNECTION_PREFIX) && CHANNEL.test(collector.slice(CONNECTION_PREFIX.length))
 

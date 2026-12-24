@@ -171,6 +171,9 @@ fg_run "${LIM[@]}" npx tsx tests/window-key-revoke-unit.ts
 # A batch is stored only while its device and user are still allowed, checked inside the write.
 fg_run "${LIM[@]}" npx tsx tests/batch-revocation-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
+# The author of a note or an agent's fact is the account whose device brought it.
+fg_run "${LIM[@]}" npx tsx tests/author-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 # Access entries: the check of a fact of the family access.*, the person's and an agent's fact of one key, and the entries on the read side.
 fg_run "${LIM[@]}" npx tsx tests/access-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))

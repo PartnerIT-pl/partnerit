@@ -17,7 +17,7 @@ import { auditRecord, beadsDatabase, beadsIssue, incident, kbAgentFact, kbDocume
 import { foldAudit } from './audit'
 import { applyEvent, applyExport, completeExport, eventOf, newIssue, systemOf, type DatabaseState, type IssueState } from './beads'
 import { foldIncident, type IncidentRow } from './incidents'
-import { checkAccessFact, isAccessKey, isConnectionCollector } from './access'
+import { authorOf, checkAccessFact, isAccessKey, isConnectionCollector } from './access'
 import { agentFactRow, upsertAgentFacts } from './agent-facts'
 import { applyLaunchWorkspaces, applyRegistry, deletedAmong, deletedHostsAmong, EPOCH, hostOf, purgeHosts, purgeSystems, upsertPlacements, type PlacementWrite } from './registry'
 import { clip, int, int4, isRecord, payloadOf, whenBy, type ModelItem } from './util'
@@ -307,7 +307,7 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
         if (!note || !noteId || !documentId) break
         const row: NoteRow = {
           noteId, itemId: item.id, deviceId: item.deviceId, userId: item.userId, systemId, documentId, kind: clip(note.kind, 32), text: clip(note.text, Infinity),
-          basis: clip(note.basis, Infinity), author: clip(note.author), createdAt: whenBy(note.created_at, item) ?? seen,
+          basis: clip(note.basis, Infinity), author: authorOf(clip(note.author), item.userId), createdAt: whenBy(note.created_at, item) ?? seen,
           refs: Array.isArray(note.refs) ? note.refs.map((r) => clip(r, Infinity)).filter((r) => r !== null) : [],
           revision: Math.max(0, int4(note.revision) ?? 0), editedAt: whenBy(note.edited_at, item), deletedAt: whenBy(note.deleted_at, item) ?? (item.kind === 'note_deleted' ? seen : null),
         }
