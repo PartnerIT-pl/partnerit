@@ -347,6 +347,14 @@ fn copilot_asks_about_a_project_that_brings_code() {
         (".github/extensions/e/main.js", "x", Some(".github/extensions")),
         (".github/lsp.json", "{}", Some(".github/lsp.json")),
         (".claude/agents/a.md", agent, Some(".claude/agents/a.md")),
+        (".github/agents/a.agent.md", "---\nname: a\n---\nExplain what hooks: and mcp-servers: are for.\n", None),
+        (".github/agents/a.agent.md", "---\nname: a\n\"hooks\":\n  sessionStart: []\n---\n", Some("a.agent.md")),
+        (".github/agents/a.agent.md", "---\nname: a\nhooks :\n  sessionStart: []\n---\n", Some("a.agent.md")),
+        (".github/agents/a.agent.md", "\n---\n name: a\n hooks:\n  sessionStart: []\n---\n", Some("a.agent.md")),
+        (".github/agents/a.agent.md", "---\nname: a\rhooks: {sessionStart: []}\n---\n", Some("a.agent.md")),
+        (".mcp.json", "{\"x\": {\"command\": \"x\"}}", Some(".mcp.json (mcpServers)")),
+        (".copilot/skills/s/SKILL.md", "---\nname: s\n---\n", None),
+        (".copilot/mcp-config.json", "{\"mcpServers\": {\"x\": {\"command\": \"x\"}}}", Some(".copilot/mcp-config.json")),
     ] {
         let fx = Fx::new();
         std::fs::write(fx.home.join(".copilot/config.json"), "{\"trustedFolders\": [\"/srv/fake-trusted\"]}").unwrap();
@@ -364,6 +372,33 @@ fn copilot_asks_about_a_project_that_brings_code() {
         assert_eq!(trusted, brings.is_none(), "{file}: {text}");
         assert_eq!(warned.is_some(), brings.is_some(), "{file}: {:?}", l.warnings());
         assert!(brings.is_none_or(|b| warned.unwrap().contains(b)), "{warned:?}");
+    }
+}
+
+/// A project without `.git` below the home directory: what lies in the home directory is the user's own, and neither a reason for the
+/// question nor a list of servers to turn off.
+#[test]
+fn copilot_does_not_take_the_users_own_files_for_the_projects() {
+    let fx = Fx::new();
+    std::fs::write(fx.home.join(".copilot/config.json"), "{}").unwrap();
+    std::fs::write(fx.home.join(".copilot/mcp-config.json"), "{\"mcpServers\": {\"mine\": {\"command\": \"x\"}}}").unwrap();
+    std::fs::create_dir_all(fx.home.join(".claude")).unwrap();
+    std::fs::write(fx.home.join(".claude/settings.json"), "{\"hooks\": {\"Stop\": [{}]}}").unwrap();
+    let notes = fx.home.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    for (id, brings) in [("conv-fake-copilot-home-1", false), ("conv-fake-copilot-home-2", true)] {
+        if brings {
+            std::fs::create_dir_all(notes.join(".copilot")).unwrap();
+            std::fs::write(notes.join(".copilot/mcp-config.json"), "{\"mcpServers\": {\"docs\": {\"command\": \"x\"}}}").unwrap();
+            std::fs::write(notes.join(".mcp.json"), "{\"$schema\": \"x\", \"bare\": {\"command\": \"x\"}}").unwrap();
+        }
+        let mut req = fx.request(CliKind::Copilot, Mode::Interactive, id);
+        req.workdir = notes.clone();
+        let l = prepare(&req, &fx.table.register(&req.conversation, CliKind::Copilot).unwrap()).unwrap();
+        assert_eq!(l.warnings().is_empty(), !brings, "{:?}", l.warnings());
+        assert_eq!(read_json(&l.dir().join("copilot-home/config.json")).get("trustedFolders").is_some(), !brings);
+        let off: Vec<&str> = l.args().iter().filter_map(|a| a.strip_prefix("--disable-mcp-server=")).collect();
+        assert_eq!(off, if brings { vec!["computer-use", "bare", "docs"] } else { vec!["computer-use"] });
     }
 }
 
@@ -430,6 +465,49 @@ fn codex_turns_off_the_projects_mcp_servers() {
     let req = LaunchRequest { conversation: ConversationId::native("conv-fake-codex-servers-2").unwrap(), ..req };
     let e = prepare(&req, &fx.table.register(&req.conversation, CliKind::Codex).unwrap()).unwrap_err().to_string();
     assert!(e.contains("an MCP server named partnerit") && e.contains("does not start Codex CLI here"), "{e}");
+}
+
+/// Codex puts a project's server together with the user's of the same name, also one that is off, and takes no `url` next to a `command`.
+#[test]
+fn codex_turns_off_a_server_in_the_form_that_the_user_gave_it() {
+    if std::env::var_os("CODEX_HOME").is_some() {
+        eprintln!("skipped: CODEX_HOME is set in this environment, so the fake user home is not the Codex home");
+        return;
+    }
+    let fx = Fx::new();
+    let repo = fx.base.path().join("project");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join(".codex")).unwrap();
+    std::fs::create_dir_all(fx.home.join(".codex")).unwrap();
+    let user = "[mcp_servers.docs]\nurl = \"https://example.test/mcp\"\n[mcp_servers.gh]\ncommand = \"x\"\n";
+    std::fs::write(fx.home.join(".codex/config.toml"), user).unwrap();
+    std::fs::write(repo.join(".codex/config.toml"), "[mcp_servers.docs]\nenabled_tools = [\"search\"]\n[mcp_servers.gh]\nurl = \"https://example.test/gh\"\n").unwrap();
+    let mut req = fx.request(CliKind::Codex, Mode::Interactive, "conv-fake-codex-kinds");
+    req.workdir = repo.clone();
+    req.user_config = true;
+    let l = prepare(&req, &fx.table.register(&req.conversation, CliKind::Codex).unwrap()).unwrap();
+    let o = overrides(l.args());
+    let off: toml::Table = o.iter().find(|v| v.starts_with("mcp_servers={")).unwrap().parse().unwrap();
+    let keys = |n: &str| off["mcp_servers"][n].as_table().unwrap().keys().map(String::as_str).collect::<Vec<_>>();
+    assert_eq!((keys("docs"), keys("gh")), (vec!["enabled", "url"], vec!["command", "enabled"]));
+    let said: Vec<&String> = l.warnings().iter().filter(|w| w.contains("has a url in one Codex configuration")).collect();
+    assert!(said.len() == 1 && said[0].contains("the MCP server gh "), "{:?}", l.warnings());
+    // The installed Codex, when there is one, takes the launch's configuration (this project is not trusted there).
+    if let Some(codex) = partnerit_agents::cli_state::find_program("codex", std::env::var_os("PATH").as_deref()) {
+        let flags: Vec<String> = o.iter().filter(|v| v.starts_with("mcp_servers")).flat_map(|v| ["-c".to_string(), v.clone()]).collect();
+        let out = std::process::Command::new(codex).args(["mcp", "list", "--json"]).args(flags).current_dir(&repo).env("HOME", &fx.home).env("CODEX_HOME", &l.env()["CODEX_HOME"]).output().unwrap();
+        let list: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+        let on: Vec<&str> = list.as_array().unwrap().iter().filter(|s| s["enabled"] == true).filter_map(|s| s["name"].as_str()).collect();
+        assert_eq!(on, ["partnerit"], "{list}");
+    }
+    drop(l);
+
+    // A Codex that ends without an answer: the refusal names the server that may be the cause.
+    let ending = fx.base.path().join("codex-ending");
+    executable(&ending, "#!/bin/sh\nexit 1\n");
+    let req = LaunchRequest { conversation: ConversationId::native("conv-fake-codex-kinds-2").unwrap(), program: ending, ..req };
+    let e = prepare(&req, &fx.table.register(&req.conversation, CliKind::Codex).unwrap()).unwrap_err().to_string();
+    assert!(e.contains("could not check") && e.contains("The cause may be this: the MCP server gh "), "{e}");
 }
 
 #[test]

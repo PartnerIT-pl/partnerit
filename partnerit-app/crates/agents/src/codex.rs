@@ -231,6 +231,8 @@ pub(crate) struct CodexHome {
     pub check_flags: Vec<String>,
     /// The trust keys of the launch's hooks, which the check requires trusted and enabled.
     pub expected: Vec<String>,
+    /// What Codex may refuse the whole configuration for: servers that are given both a `url` and a `command`.
+    pub contradictions: Vec<String>,
 }
 
 /// The values of the application's MCP server in the launch.
@@ -297,12 +299,26 @@ fn launch_flags(server: &McpServer, project: &[(String, &'static str)], enabled:
     f
 }
 
-/// The MCP servers of the project's `.codex/config.toml` files, from `workdir` up to the repository root, each with a transport of the
-/// same kind that leads nowhere, and the files that could not be read. A server named like the application's own is an error: Codex would
+/// What [`project_servers`] found.
+#[derive(Default)]
+struct ProjectServers {
+    /// The servers, each with a transport that leads nowhere.
+    off: Vec<(String, &'static str)>,
+    /// The servers that the configurations together give both kinds of transport.
+    contradictions: Vec<String>,
+    /// The files that could not be read.
+    unread: Vec<PathBuf>,
+}
+
+/// The MCP servers of the project's `.codex/config.toml` files, from `workdir` up to the repository root. Codex merges the definitions of
+/// one name, also of a server that is off, and refuses a `url` next to a `command`; so the transport of a server is of the kind that the
+/// `users` server of that name has, or else the project's. A server named like the application's own is an error: Codex would
 /// put the two together, with the project's environment for the application's program.
-fn project_servers(workdir: &Path) -> io::Result<(Vec<(String, &'static str)>, Vec<PathBuf>)> {
+fn project_servers(workdir: &Path, users: Option<&Table>) -> io::Result<ProjectServers> {
     let start = std::path::absolute(workdir).unwrap_or_else(|_| workdir.to_path_buf());
-    let (mut servers, mut unread): (Vec<(String, &'static str)>, _) = (Vec::new(), Vec::new());
+    let kinds = |server: &Toml| ["url", "command"].into_iter().filter(|k| server.get(*k).is_some()).collect::<Vec<_>>();
+    let mut servers: Vec<(String, Vec<&str>)> = Vec::new();
+    let mut found = ProjectServers::default();
     for dir in start.ancestors() {
         let file = dir.join(".codex/config.toml");
         match std::fs::read_to_string(&file).ok().and_then(|t| t.parse::<Table>().ok()) {
@@ -315,18 +331,27 @@ fn project_servers(workdir: &Path) -> io::Result<(Vec<(String, &'static str)>, V
                         ));
                     }
                     if !servers.iter().any(|(n, _)| n == name) {
-                        servers.push((name.clone(), if server.get("url").is_some() { "url=\"http://127.0.0.1:9\"" } else { "command=\"off\"" }));
+                        servers.push((name.clone(), users.and_then(|u| u.get(name)).map(kinds).unwrap_or_default()));
+                    }
+                    if let Some((_, all)) = servers.iter_mut().find(|(n, _)| n == name) {
+                        all.extend(kinds(server));
                     }
                 }
             }
-            None if file.exists() => unread.push(file),
+            None if file.exists() => found.unread.push(file),
             None => {}
         }
         if dir.join(".git").exists() {
             break;
         }
     }
-    Ok((servers, unread))
+    for (name, kinds) in servers {
+        if kinds.contains(&"url") && kinds.contains(&"command") {
+            found.contradictions.push(name.clone());
+        }
+        found.off.push((name, if kinds.first() == Some(&"url") { "url=\"http://127.0.0.1:9\"" } else { "command=\"off\"" }));
+    }
+    Ok(found)
 }
 
 /// The table at `key` of `t`, made a table when it is missing or not one.
@@ -568,9 +593,14 @@ pub(crate) fn prepare_home(req: &LaunchRequest, dir: &Path, token_file: &Path, k
             "your Codex MCP server named {MCP_SERVER_NAME} is replaced in this launch by the application's own server of that name"
         ));
     }
-    let (project, unread) = project_servers(&req.workdir)?;
+    let users = built.config.get("mcp_servers").and_then(Toml::as_table);
+    let ProjectServers { off: project, contradictions, unread } = project_servers(&req.workdir, users)?;
+    let contradictions: Vec<String> = contradictions
+        .iter()
+        .map(|name| format!("the MCP server {name} has a url in one Codex configuration and a command in another (the project's or your own), which Codex refuses in a project that it trusts; give one of them another name"))
+        .collect();
+    warnings.extend(contradictions.iter().cloned());
     if !project.is_empty() {
-        let users = built.config.get("mcp_servers").and_then(Toml::as_table);
         let names: Vec<&str> = project.iter().map(|(n, _)| n.as_str()).collect();
         warnings.push(format!("the project's Codex configuration defines MCP servers ({}); they are turned off in this launch", names.join(", ")));
         for name in names.iter().filter(|n| users.is_some_and(|u| u.contains_key(**n))) {
@@ -598,6 +628,7 @@ pub(crate) fn prepare_home(req: &LaunchRequest, dir: &Path, token_file: &Path, k
         flags: launch_flags(&server, &project, true),
         check_flags: launch_flags(&server, &project, false),
         expected: built.keys,
+        contradictions,
     })
 }
 

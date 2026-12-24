@@ -585,8 +585,21 @@ fn rules(tools: Option<&Value>, permission: Option<&Value>, native: Option<&Valu
 }
 
 /// Whether a command's template has a shell line that OpenCode runs before the model sees the text (``!`…` ``), past every tool hook.
+/// OpenCode looks for it after it has put the arguments in, and an argument that was not given is an empty text: ``!$9`…` `` is one too.
 fn runs_shell(template: &str) -> bool {
-    template.contains("!`")
+    let mut parts = template.split('$');
+    let mut text = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        match part.strip_prefix("ARGUMENTS") {
+            Some(rest) => text.push_str(rest),
+            None if part.starts_with(|c: char| matches!(c, '1'..='9')) => text.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit())),
+            None => {
+                text.push('$');
+                text.push_str(part);
+            }
+        }
+    }
+    text.contains("!`")
 }
 
 /// The Markdown files below `dir` that `counts` takes, at most [`MAX_FILES`] and not deeper than [`MAX_DEPTH`] (a link can lead in a circle).
@@ -618,7 +631,7 @@ fn plain_start(text: &str) -> bool {
 }
 
 /// The top-level fields of a file's front matter with their first lines; `None` when it is not of the simple form `name: value`.
-fn front_matter(text: &str) -> Option<Vec<(String, String)>> {
+pub(crate) fn front_matter(text: &str) -> Option<Vec<(String, String)>> {
     if !plain_start(text) {
         return None;
     }
@@ -629,9 +642,21 @@ fn front_matter(text: &str) -> Option<Vec<(String, String)>> {
     }
     for line in lines {
         if line.starts_with("---") {
-            return Some(fields);
+            // With more behind it, the readers do not agree on whether this is the end.
+            return (line.trim_end() == "---").then_some(fields);
         }
-        if line.trim().is_empty() || line.starts_with([' ', '\t', '#']) || line.starts_with("- ") {
+        // YAML ends a line at these as well.
+        if line.contains(['\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+            return None;
+        }
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with([' ', '\t']) || line.starts_with("- ") {
+            // It belongs to the field above. Without one, the fields themselves are indented.
+            if fields.is_empty() {
+                return None;
+            }
             continue;
         }
         let (name, value) = line.split_once(':')?;

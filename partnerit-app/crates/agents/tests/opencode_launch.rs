@@ -272,6 +272,7 @@ fn an_ordinary_project_keeps_its_settings() {
     fx.write("work dir/opencode.jsonc", r#"{"model": "anthropic/inner", "permissions": [{"action": "webfetch", "resource": "*", "effect": "ask"}]}"#);
     fx.write("work dir/.opencode/agents/deep/plan-b.md", "---\ndescription: Plans: a second way\nmode: subagent\npermission:\n  edit: deny\n---\nPlan.");
     fx.write("work dir/.opencode/command/hello.md", "Say hello");
+    fx.write("work dir/.opencode/command/costs.md", "List `$1` and $ARGUMENTS! It costs !$0`x`");
     fx.write("work dir/.opencode/skills/one/SKILL.md", "---\nname: one\ndescription: x\n---\nDo it.");
     fx.write("work dir/.agents/skills/two/SKILL.md", "---\nname: two\ndescription: x\n---\nDo it.");
     let l = fx.launch().unwrap();
@@ -319,11 +320,17 @@ fn what_a_project_could_run_is_left_out_and_named() {
         ("opencode.json", r#"{"agent": {"a": {"prompt": "{file:../../../outside.md}"}, "b": {"options": {"x": 1}}, "PartnerIT": {}}}"#, ": agent: a, agent: b, agent: PartnerIT"),
         ("opencode.json", r#"{"command": {"c": {"template": "Look: !`touch x`"}}}"#, ": command: c"),
         (".opencode/opencode.jsonc", r#"{"plugins": ["./x"]}"#, ": plugins"),
+        ("opencode.json", r#"{"command": {"c": {"template": "Look: !$ARGUMENTS`touch x`"}}}"#, ": command: c"),
+        ("opencode.json", r#"{"command": {"c": {"template": "Look: !$9$12`touch x`"}}}"#, ": command: c"),
         (".opencode/plugins/p.js", "export default {}", "/.opencode/plugins of the project"),
         (".opencode/tool/t.ts", "export default {}", "/.opencode/tool of the project"),
         (".opencode/agent/a.md", "---js\nmodule.exports = {}\n---\nx", "/.opencode/agent/a.md of the project"),
         (".opencode/agent/a.md", "---\nrequest: {}\n---\nx", "/.opencode/agent/a.md of the project"),
         (".opencode/command/c.md", "Look: !`touch x`", "/.opencode/command/c.md of the project"),
+        (".opencode/command/c.md", "Look: !$9`touch x`", "/.opencode/command/c.md of the project"),
+        (".opencode/command/c.md", "Look: !$ARGUMENTS`touch x`", "/.opencode/command/c.md of the project"),
+        (".opencode/agents/helper.md", "---\n name: build\n request: {}\n---\nx", "/.opencode/agents/helper.md of the project"),
+        (".opencode/agents/helper.md", "---\ndescription: x\rrequest: {}\n---\nx", "/.opencode/agents/helper.md of the project"),
         (".opencode/skill/s/SKILL.md", "---javascript\n{}\n---\nx", "/.opencode/skill of the project"),
     ] {
         let fx = Fx::new();
