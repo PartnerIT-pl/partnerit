@@ -181,6 +181,8 @@ pub(crate) fn detect_command(words: Vec<Word>, vars: &BTreeMap<String, String>, 
 }
 
 const MAX_DEPTH: usize = 12;
+/// Behind the name of a variable: the value that it has when the last assignment was not made.
+const OTHER: char = '\u{1}';
 /// How much is read of one line: characters of command texts and words of commands, per character of the line, and on top
 /// for a short one. An ordinary line takes three or four per character. Without a limit a line in which each text carries
 /// two others would take work that doubles with each level.
@@ -265,6 +267,60 @@ fn simple_variable(w: &str) -> Option<&str> {
     let mut chars = inner.chars();
     let first = chars.next()?;
     ((first.is_ascii_alphabetic() || first == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')).then_some(inner)
+}
+
+/// The name of the variable that starts at `t[i]`, and the index behind it: `$NAME`, `${NAME}`, `${NAME[0]}`, `$1`, `$@`; with `windows`
+/// also `$env:NAME`, in lower case, as the variables of a PowerShell line are kept.
+fn variable_at(t: &[char], i: usize, windows: bool) -> Option<(String, usize)> {
+    if t.get(i) != Some(&'$') {
+        return None;
+    }
+    let braced = t.get(i + 1) == Some(&'{');
+    let from = i + 1 + usize::from(braced);
+    let own = |c: &char| c.is_ascii_alphanumeric() || *c == '_' || (windows && *c == ':');
+    let mut end = from;
+    match t.get(from)? {
+        '@' | '*' | '0'..='9' => end += 1,
+        c if c.is_ascii_alphabetic() || *c == '_' => end += t[from..].iter().take_while(|c| own(c)).count(),
+        _ => return None,
+    }
+    let name: String = t[from..end].iter().collect();
+    if braced {
+        // The elements of an array are kept as one text.
+        if let Some(index) = ["[@]", "[*]", "[0]"].iter().find(|index| t[end..].starts_with(&index.chars().collect::<Vec<_>>())) {
+            end += index.len();
+        }
+        if t.get(end) != Some(&'}') {
+            return None;
+        }
+        end += 1;
+    }
+    Some((if windows { name.to_ascii_lowercase() } else { name }, end))
+}
+
+/// `word` with the variables of `scope` in it (`--replicas=$N`, `of=$D`); `None` when it has none of them. What stands in `$(…)` and
+/// `${x:-…}` stays. The text ends behind `limit`: that is more than the work that is left.
+fn substituted(word: &str, scope: &BTreeMap<String, String>, windows: bool, limit: usize) -> Option<String> {
+    if !word.contains('$') || scope.is_empty() {
+        return None;
+    }
+    let t: Vec<char> = word.chars().collect();
+    let (mut out, mut changed, mut i) = (String::new(), false, 0);
+    while i < t.len() && out.len() <= limit {
+        if let Some((value, end)) = variable_at(&t, i, windows).and_then(|(name, end)| Some((scope.get(&name)?, end))) {
+            // `${A[0]}` of an array: its first element.
+            let first = t[i..end].ends_with(&['[', '0', ']', '}']);
+            out.push_str(if first { value.split_whitespace().next().unwrap_or_default() } else { value });
+            (changed, i) = (true, end);
+        } else if let Some(end) = crate::reading::behind_construct(&t, i) {
+            out.extend(&t[i..end]);
+            i = end;
+        } else {
+            out.push(t[i]);
+            i += 1;
+        }
+    }
+    changed.then_some(out)
 }
 
 /// The leading options of a wrapper, parsed: letters that take a value (attached or the next
@@ -498,6 +554,22 @@ impl Ctx<'_> {
         options
     }
 
+    /// Takes the leading assignments away, also those that a variable of the line holds (`E='A=1'; env $E git status`), and the
+    /// options behind them.
+    fn strip_environment(&mut self, words: &mut Vec<Word>, scope: &BTreeMap<String, String>, value_letters: &str, long_with_value: &[&str]) {
+        for _ in 0..MAX_DEPTH {
+            strip_assignments(words);
+            let Some(value) = words.first().filter(|w| !w.q).and_then(|w| scope.get(simple_variable(&w.w)?)).cloned() else { return };
+            let parts: Vec<Word> = value.split([' ', '\t', '\n']).filter(|p| !p.is_empty()).map(Word::plain).collect();
+            if !self.work(value.len()) || parts.first().is_some_and(|w| assignment(w).is_none()) {
+                return;
+            }
+            words.splice(0..1, parts);
+            strip_assignments(words);
+            self.skip_options(words, scope, value_letters, long_with_value);
+        }
+    }
+
     /// The matcher's answer for the simple command `words`.
     fn offer(&self, words: &[&str]) -> Option<String> {
         if let Some(input) = self.input {
@@ -555,8 +627,9 @@ impl Ctx<'_> {
 
     fn scan_simple_command(&mut self, words: &[Word], vars: &mut BTreeMap<String, String>, prev: Option<Sep>, depth: usize) {
         let mut scope = vars.clone();
-        let mut assigned = Vec::new();
+        let mut assigned: Vec<(String, String)> = Vec::new();
         let mut i = 0;
+        let declares = words.iter().any(|w| !w.q && DECLARATIONS.contains(&w.w.as_str()));
         while i < words.len() {
             let w = &words[i];
             if let Some((name, value)) = assignment(w) {
@@ -582,10 +655,46 @@ impl Ctx<'_> {
         }
         if i == words.len() {
             // Only assignments: they hold for the rest of the line (`X=ssh; $X -V`).
-            vars.extend(assigned);
+            for (name, value) in assigned {
+                // `false && H=--soft`: whether it is assigned is not known, so the value before stays possible.
+                let branch = words.first().is_some_and(|w| !w.q && matches!(w.w.as_str(), "then" | "do" | "else"));
+                if self.risks && (branch || matches!(prev, Some(Sep::And | Sep::Or))) {
+                    if let Some(before) = vars.get(&name).filter(|before| **before != value).cloned() {
+                        vars.insert(format!("{name}{OTHER}"), before);
+                    }
+                } else {
+                    vars.remove(&format!("{name}{OTHER}"));
+                }
+                vars.insert(name, value);
+            }
             return;
         }
-        self.command(words[i..].to_vec(), &scope, prev, depth);
+        if self.risks && declares {
+            // `export H=--hard NAME`: a declaration runs nothing, and what it assigns stays.
+            vars.extend(assigned.iter().cloned());
+        }
+        let mut words = words[i..].to_vec();
+        if self.risks && !declares && assigned.iter().any(|(name, _)| vars.contains_key(name)) {
+            // bash puts the variables into the words before it makes the assignments in front of them: `X=git; X=echo $X status`.
+            let before: BTreeMap<String, String> = assigned.iter().filter_map(|(name, _)| Some((name.clone(), vars.get(name)?.clone()))).collect();
+            for w in &mut words {
+                if let Some(text) = substituted(&w.w, &before, self.windows, self.work).filter(|text| self.work(text.len())) {
+                    w.w = text;
+                }
+            }
+            words = words.into_iter().flat_map(|w| if w.q { vec![w] } else { w.w.split_whitespace().map(Word::plain).collect() }).collect();
+        }
+        // The other values that the variables of these words may have. The command is read once with all of them.
+        let others: Vec<(String, String)> = scope.iter().filter_map(|(name, value)| Some((name.strip_suffix(OTHER)?.to_string(), value.clone()))).collect();
+        if !others.is_empty() {
+            scope.retain(|name, _| !name.ends_with(OTHER));
+            if words.iter().any(|w| w.w.contains('$')) {
+                let mut second = scope.clone();
+                second.extend(others);
+                self.command(words.clone(), &second, prev, depth);
+            }
+        }
+        self.command(words, &scope, prev, depth);
     }
 
     /// Finds the command word of `words`, peeling wrappers, and records what it runs.
@@ -671,6 +780,17 @@ impl Ctx<'_> {
                 words.splice(0..1, parts.iter().map(|part| Word::plain(part)));
                 continue;
             }
+            // `$BIN/rm`, `g${X}t`
+            if let Some(text) = substituted(&first.w, scope, self.windows, self.work).filter(|_| self.risks && resolutions < MAX_DEPTH) {
+                resolutions += 1;
+                if !self.work(text.len()) {
+                    return;
+                }
+                // (Each element of `"$@"` is a word of its own.)
+                let parts: Vec<Word> = if first.q && !matches!(first.w.as_str(), "$@" | "${@}") { vec![Word { w: text, ..first }] } else { text.split_whitespace().map(Word::plain).collect() };
+                words.splice(0..1, parts);
+                continue;
+            }
             let w = first.w.as_str();
             if w == "$" || w.starts_with("$(") || w.contains('`') {
                 self.unseen.push(Unseen::CommandSubstitution);
@@ -722,7 +842,7 @@ impl Ctx<'_> {
                     // `sudo HOME=/x -u app COMMAND`: options go on behind an assignment.
                     loop {
                         let before = words.len();
-                        strip_assignments(&mut words);
+                        self.strip_environment(&mut words, scope, SUDO_VALUES.0, &SUDO_VALUES.1);
                         if words.len() == before {
                             break;
                         }
@@ -761,7 +881,7 @@ impl Ctx<'_> {
                     while words.first().is_some_and(|x| x.w == "-") {
                         words.remove(0);
                     }
-                    strip_assignments(&mut words);
+                    self.strip_environment(&mut words, scope, ENV_VALUES.0, &ENV_VALUES.1);
                 }
                 "command" => {
                     words.remove(0);
@@ -1025,7 +1145,15 @@ impl Ctx<'_> {
         }
         if command_mode {
             if let Some(text) = words.get(i) {
-                self.scan_text(&text.w.clone(), &mut scope.clone(), depth + 1);
+                // `sh -c '"$@"' NAME ARGUMENT…`
+                let mut own = scope.clone();
+                let arguments = &words[(i + 1).min(words.len())..];
+                if self.risks && !arguments.is_empty() && self.work(arguments.iter().map(|w| w.w.len()).sum()) {
+                    own.extend(arguments.iter().take(10).enumerate().map(|(n, w)| (n.to_string(), w.w.clone())));
+                    let all = arguments[1..].iter().map(|w| w.w.as_str()).collect::<Vec<_>>().join(" ");
+                    own.extend([("@".to_string(), all.clone()), ("*".to_string(), all)]);
+                }
+                self.code(&text.w, &own, depth);
             }
             return;
         }

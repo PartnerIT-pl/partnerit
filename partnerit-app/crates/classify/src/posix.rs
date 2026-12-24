@@ -295,7 +295,7 @@ fn classify_words(input: &[Word], dir: &Option<String>, pushed: &mut Vec<Option<
         }
     }
     let first = words.first()?.clone();
-    let args: Vec<String> = words[1..].to_vec();
+    let mut args: Vec<String> = words[1..].to_vec();
     let cmd = first.strip_prefix('\\').unwrap_or(&first).to_string();
     let arg0 = args.first().map(String::as_str);
 
@@ -323,7 +323,16 @@ fn classify_words(input: &[Word], dir: &Option<String>, pushed: &mut Vec<Option<
     }
     if cmd == "git" || cmd.ends_with("/git") {
         let mut git_dir = dir.clone();
-        let i = git_subcommand(&args.iter().map(String::as_str).collect::<Vec<_>>());
+        let subcommand = |args: &[String]| git_subcommand(&args.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut i = subcommand(&args);
+        // Deliberate difference: `git $OPTS reset --hard`, where the variable may hold options (or nothing). The directory may be
+        // another one then.
+        let mut variable = false;
+        while args.get(i).is_some_and(|a| a.starts_with('$') && a[1..].trim_matches(['{', '}']).bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')) {
+            args.remove(i);
+            variable = true;
+            i = subcommand(&args);
+        }
         for (k, a) in args[..i].iter().enumerate() {
             if a == "-C" && (k == 0 || !GIT_VALUE_OPTIONS.contains(&args[k - 1].as_str())) {
                 git_dir = args.get(k + 1).map(|to| join_dir(&git_dir, Some(to))).or(git_dir);
@@ -332,6 +341,9 @@ fn classify_words(input: &[Word], dir: &Option<String>, pushed: &mut Vec<Option<
                 git_dir = Some("-".into());
                 break;
             }
+        }
+        if variable {
+            git_dir = Some("-".into());
         }
         let sub = args.get(i).map(String::as_str);
         let rest: Vec<String> = args.get(i + 1..).unwrap_or(&[]).to_vec();

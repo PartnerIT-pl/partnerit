@@ -15,10 +15,10 @@
 use std::collections::BTreeMap;
 
 use crate::indirect::PLACEHOLDER;
-use super::{basename, simple_variable, Ctx, Options, Unseen, MAX_DEPTH, SHELLS};
+use super::{basename, simple_variable, substituted, Ctx, Options, Unseen, MAX_DEPTH, SHELLS};
 use crate::posix::git_subcommand;
-use crate::reading::behind_construct;
-use crate::shell::{Sep, Word};
+use crate::reading::{behind_construct, scan};
+use crate::shell::{segments, Sep, Word};
 
 /// Programs that a variable may be named after. Those that are never held are here because others share their arguments
 /// (`$DOCKER rm -f web`, `$CP -rf a b`).
@@ -411,6 +411,26 @@ impl Ctx<'_> {
             return;
         }
         let Some((first, rest)) = words.split_first() else { return };
+        // `$(echo git reset) --hard` runs all the words that are written. Of several commands (`$(which git | head -1)`) each known
+        // program may be the one.
+        if let Some(body) = first.w.strip_prefix("$(").and_then(|w| w.strip_suffix(')')) {
+            let read = segments(&scan(body).tokens);
+            let written = if read.len() == 1 { self.written(&read[0].words) } else { None };
+            let several = |written: &String| written.split_whitespace().count() > 1;
+            if let Some(text) = written.filter(several) {
+                let all = text.split_whitespace().map(Word::plain).chain(rest.iter().cloned()).collect();
+                self.command(all, scope, prev, depth + 1);
+                return;
+            }
+            if read.len() > 1 && named(&first.w).is_none() {
+                let mut programs: Vec<&str> = read.iter().flat_map(|seg| &seg.words).map(|w| basename(&w.w)).filter(|w| NAMED.contains(w)).collect();
+                programs.dedup();
+                for program in programs.into_iter().take(4) {
+                    let named = std::iter::once(Word::plain(program)).chain(rest.iter().cloned()).collect();
+                    self.command(named, scope, prev, depth + 1);
+                }
+            }
+        }
         if let Some(name) = named(&first.w) {
             let named = std::iter::once(Word::plain(&name)).chain(rest.iter().cloned()).collect();
             self.command(named, scope, prev, depth + 1);
@@ -450,11 +470,25 @@ impl Ctx<'_> {
         let value = |w: &Word| simple_variable(&w.w).and_then(|name| scope.get(name).or_else(|| scope.get(&name.to_ascii_lowercase()).filter(|_| windows)));
         let size: usize = words[1..].iter().filter_map(value).map(String::len).sum();
         let braced = words[1..].iter().any(|w| !w.q && w.w.contains('{') && w.w.contains(','));
-        if (size == 0 && !braced) || !self.work(size) {
+        // `--replicas=$N`, `of=$D`: a variable that is a part of the word.
+        let mut left = self.work;
+        let mut part = |w: &Word| {
+            let text = substituted(&w.w, scope, windows, left)?;
+            left = left.saturating_sub(text.len());
+            Some(text)
+        };
+        let parts: Vec<Option<String>> = words[1..].iter().map(|w| if value(w).is_some() { None } else { part(w) }).collect();
+        let size = size + parts.iter().flatten().map(String::len).sum::<usize>();
+        let empty = words[1..].iter().any(|w| !w.q && value(w).is_some_and(String::is_empty));
+        if (size == 0 && !braced && !empty) || !self.work(size) {
             return None;
         }
         let mut out = vec![name.to_string()];
-        for w in &words[1..] {
+        for (w, part) in words[1..].iter().zip(parts) {
+            if let Some(text) = part {
+                if w.q { out.push(text) } else { out.extend(text.split_whitespace().map(str::to_string)) }
+                continue;
+            }
             match value(w) {
                 // Each element of `"${NAME[@]}"` is a word of its own.
                 Some(value) if w.q && !w.w.ends_with("[@]}") => out.push(value.clone()),

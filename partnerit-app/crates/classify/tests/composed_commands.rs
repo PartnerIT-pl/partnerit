@@ -25,6 +25,42 @@ fn check(labels: fn(&str) -> Vec<String>, held: &[&str], passed: &[&str]) {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Known variables are put in wherever they stand in a word.
+#[test]
+fn variables_inside_words() {
+    check(
+        posix,
+        &[
+            "D=/dev/sdb; dd if=img of=$D",
+            "H=hard; git reset --$H",
+            "H=hard; git reset --${H}",
+            "A=(--hard); git reset ${A[0]}",
+            "export H=--hard NAME; git reset $H",
+            "N=0; kubectl scale deploy web --replicas=$N",
+            "B=/bin; $B/rm -rf build",
+            "X=git; X=echo $X reset --hard",
+            "H=--hard; false && H=--soft; git reset $H",
+            "H=--hard; if false; then H=--soft; fi; git reset $H",
+            "E='A=1'; env $E git reset --hard",
+            "sh -c '\"$@\"' _ git reset --hard",
+            "bash -c 'git reset \"$1\"' _ --hard",
+            "OPTS=; git $OPTS reset --hard",
+            "git $OPTS reset --hard",
+            "$(echo git reset) --hard",
+            "$(which -a git | head -1) reset --hard",
+        ],
+        &[
+            "N=3; kubectl scale deploy web --replicas=$N",
+            "D=/tmp/x.img; dd if=/dev/zero of=$D bs=1M count=1",
+            "H=--soft; git reset $H",
+            "X=git; X=echo $X status",
+            "export PATH=$HOME/bin:$PATH EDITOR; git status",
+            "git $OPTS status",
+            "bash -c 'git log \"$1\"' _ --oneline",
+        ],
+    );
+}
+
 /// A word is a redirection when its operator is not quoted, whatever its target is.
 #[test]
 fn quoted_targets_of_redirections() {
