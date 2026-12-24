@@ -7,8 +7,8 @@
 //!    one command of the window that shows it.
 //! 2. [`Excerpt`]: the same lines of the **redacted** text. It is a part of the [`Incident`], so it is stored and
 //!    synchronised. Why it holds no detected secret:
-//!    - it is cut from the text in which every hit was replaced already, and never through a marker, so a secret at the edge
-//!      of the cut is there as its marker or not at all;
+//!    - it is cut from the text in which every hit was replaced already, and never through a marker or through a value that
+//!      stands there a second time, so a secret at the edge of the cut is there as its marker or not at all;
 //!    - a value that stands in it a second time, where no rule recognises it, is replaced too ([`cleaned`]). A value that
 //!      reads like an ordinary word is not (its replacement would tell it): the excerpt is left out;
 //!    - the finished excerpt is scanned again, and one in which a rule still finds something is left out.
@@ -45,6 +45,8 @@ const MAX_GROWN_BYTES: usize = 2 * MAX_EXCERPT_BYTES;
 /// Distinct secrets of one text that are shown. With more of them, none has a redacted excerpt: each would have to be
 /// compared with every value.
 const MAX_SHOWN: usize = 200;
+/// How often the edges of an excerpt are moved off something before it is given up.
+const MAX_MOVES: usize = 8;
 /// The most characters of a [`Subject`].
 pub const MAX_SUBJECT_CHARS: usize = 500;
 /// Incidents whose [`Evidence`] is held at once; the oldest goes first.
@@ -159,13 +161,9 @@ impl Evidence {
         self.0.first_line
     }
 
-    fn secret(&self) -> Option<&str> {
-        self.0.bytes.clone().map(|b| &self.expose()[b]).filter(|v| !v.is_empty())
-    }
-
-    /// Whether the value stands in `text` outside its markers.
-    fn is_in(&self, text: &str) -> bool {
-        self.secret().is_some_and(|v| outside(text).any(|piece| piece.contains(v)))
+    /// The value, to look for it in other texts.
+    fn secret(&self) -> Option<Replaced<'_>> {
+        self.0.bytes.clone().map(|b| &self.expose()[b]).filter(|v| !v.is_empty()).map(|v| Replaced::new(v.as_bytes(), String::new()))
     }
 }
 
@@ -227,6 +225,25 @@ impl<'t> Replaced<'t> {
         let forms = if unlike_words { crate::output::other_forms(value).into_iter().map(Zeroizing::new).filter(|f| f.len() >= 8).collect() } else { Vec::new() };
         Replaced { value, marker, unlike_words, forms }
     }
+
+    /// The value and its other spellings.
+    fn spellings(&self) -> impl Iterator<Item = &[u8]> {
+        std::iter::once(self.value).chain(self.forms.iter().map(|f| &f[..])).filter(|v| !v.is_empty())
+    }
+
+    /// Whether the value, in one of its spellings, stands in `text` outside the markers.
+    fn is_in(&self, text: &str) -> bool {
+        outside(text).any(|piece| self.spellings().any(|v| memchr::memmem::find(piece.as_bytes(), v).is_some()))
+    }
+
+    /// A place in `text` where one of the spellings stands on both sides of `edge`.
+    fn across(&self, text: &str, edge: usize) -> Option<Range<usize>> {
+        self.spellings().find_map(|v| {
+            let from = edge.saturating_sub(v.len() - 1);
+            let near = &text.as_bytes()[from..text.len().min(edge + v.len() - 1)];
+            memchr::memmem::find(near, v).map(|i| from + i..from + i + v.len())
+        })
+    }
 }
 
 /// Gives the first hit of every distinct secret in `hits` what it can be shown by. `text` is the original, `redacted` the
@@ -263,13 +280,33 @@ fn excerpt(redacted: &str, own: Range<usize>, line: u64, marks: &[Range<usize>],
         return Err(Missing::Unreliable);
     }
     let mut w = window(redacted, own.clone(), LINES_AROUND);
-    for m in marks {
-        if m.start < w.start && w.start < m.end {
-            w.start = m.end;
+    // Each edge goes off the marker, and off the value standing there again, that it cuts through: `cleaned` finds only whole ones.
+    let mut settled = false;
+    for _ in 0..MAX_MOVES {
+        let was = w.clone();
+        for m in marks {
+            if m.start < w.start && w.start < m.end {
+                w.start = m.end;
+            }
+            if m.start < w.end && w.end < m.end {
+                w.end = m.start;
+            }
         }
-        if m.start < w.end && w.end < m.end {
-            w.end = m.start;
+        for v in values {
+            if let Some(m) = v.across(redacted, w.start) {
+                w.start = ceil(redacted, m.end).min(own.start);
+            }
+            if let Some(m) = v.across(redacted, w.end) {
+                w.end = floor(redacted, m.start).max(own.end);
+            }
         }
+        if w == was {
+            settled = true;
+            break;
+        }
+    }
+    if !settled {
+        return Err(Missing::Unreliable);
     }
     let before = cleaned(&redacted[w.start..own.start], values)?;
     let after = cleaned(&redacted[own.end..w.end], values)?;
@@ -426,7 +463,7 @@ impl Detected {
 
     /// [`Self::about`] for the incidents of one carrier: the subject goes with none of them when it has the secret of one.
     pub fn all_about(found: &mut [Detected], subject: Option<Subject>) {
-        let subject = subject.filter(|s| !found.iter().filter_map(|d| d.evidence.as_ref()).any(|e| e.is_in(&s.text)));
+        let subject = subject.filter(|s| !found.iter().filter_map(|d| d.evidence.as_ref()?.secret()).any(|v| v.is_in(&s.text)));
         for d in found {
             d.incident.subject = subject.clone();
         }
@@ -439,11 +476,12 @@ pub(crate) fn compare<T>(groups: &mut [(T, RedactedHit, u32)]) {
     let all: Vec<Evidence> = groups.iter().filter_map(|(_, h, _)| h.shown.as_ref()?.evidence.clone()).collect();
     // As in one text: with more, the comparison of each with each takes too long.
     let too_many = all.len() > MAX_SHOWN;
+    let values: Vec<Replaced<'_>> = if too_many { Vec::new() } else { all.iter().filter_map(Evidence::secret).collect() };
     for s in groups.iter_mut().filter_map(|(_, h, _)| h.shown.as_mut()) {
         let Ok(e) = &s.excerpt else { continue };
         if too_many {
             s.excerpt = Err(Missing::TooMany);
-        } else if all.iter().any(|v| v.is_in(&e.text)) {
+        } else if values.iter().any(|v| v.is_in(&e.text)) {
             s.excerpt = Err(Missing::Unreliable);
         }
     }

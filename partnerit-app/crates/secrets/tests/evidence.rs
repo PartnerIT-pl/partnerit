@@ -123,6 +123,25 @@ fn a_value_that_stands_there_again_is_replaced_or_the_excerpt_left_out() {
     assert!(d.evidence.unwrap().expose().contains("Fk9Qz now"));
 }
 
+/// The edge of a long line cuts through the second place of the value, which no rule recognises: at every place it can.
+#[test]
+fn a_repeated_value_is_never_cut_at_the_edge() {
+    let pw = "Fk9Q7EXAMPLE5zX3mW8t";
+    let base64 = "Rms5UTdFWEFNUExFNXpYM21XOHQ=";
+    for again in [pw, base64] {
+        for gap in (960..1040).step_by(3) {
+            let (near, far) = (".".repeat(gap), ".".repeat(3000));
+            for text in [format!("{far} password={pw} {near}{again}{far}"), format!("{far}{again}{near} password={pw} {far}")] {
+                let i = Detected::from_hit(&redact(&text).hits[0], occurrence("i")).incident;
+                let shown = i.excerpt.map(|e| e.text).unwrap_or_default();
+                assert!((0..=again.len() - 5).all(|k| !shown.contains(&again[k..k + 5])), "{gap}: a part of the value");
+            }
+        }
+        let text = format!("{0} password={pw} {1}{again}{0}", ".".repeat(3000), ".".repeat(1010));
+        assert!(Detected::from_hit(&redact(&text).hits[0], occurrence("i")).incident.excerpt.is_some(), "the edge moves, the excerpt stays");
+    }
+}
+
 #[test]
 fn a_value_another_field_shows_bare_leaves_the_excerpt_out() {
     let (pw, t) = ("Fk9Q-EXAMPLE-ST2x", one());
@@ -137,6 +156,18 @@ fn a_value_another_field_shows_bare_leaves_the_excerpt_out() {
     assert!(found[0].excerpt.is_some());
     assert_eq!(found[1].excerpt_missing, Some(Missing::Unreliable));
     assert!(!serde_json::to_string(&found).unwrap().contains(pw));
+    // The same for its base64, in the other field and in the subject.
+    let base64 = "Rms5US1FWEFNUExFLVNUMng=";
+    let mut groups = HitGroups::new();
+    for text in [format!("password={pw}"), format!("login {base64}\nT={t}\n")] {
+        for h in ctx.redact(&text).hits {
+            groups.add("f", h);
+        }
+    }
+    let found: Vec<Incident> = groups.into_vec().iter().map(|(_, h, _)| Incident::from_hit(h, occurrence("i"))).collect();
+    assert_eq!(found[1].excerpt_missing, Some(Missing::Unreliable));
+    let d = first(&format!("password={pw}\n"));
+    assert_eq!(d.about(Subject::new(SubjectKind::Command, &format!("grep {base64} notes"))).incident.subject, None);
 }
 
 #[test]
