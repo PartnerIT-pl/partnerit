@@ -2,7 +2,8 @@
 //!
 //! `kubectl get secret -o yaml` prints `data:` before `kind: Secret` (keys in alphabetical order), so a line rule
 //! cannot decide; this module reads the structure by indentation, which covers YAML (documents, `items:` lists) and
-//! pretty-printed JSON (`-o json`), plus compact one-line JSON (`jq -c`).
+//! pretty-printed JSON (`-o json`, also indented with tabs), plus mappings on one line: compact JSON (`jq -c`) and the flow
+//! style of YAML (`data: {password: …}`).
 //!
 //! A *mapping* at column `K` is the set of key lines at column `K` (with their deeper lines) between two lines that
 //! close it. A line closes a mapping at column `K` when it is a document separator (`---`, `...`), starts left of
@@ -26,7 +27,8 @@ struct Line {
     /// Byte offsets in the text: start of the line, end without `\r\n`.
     start: usize,
     end: usize,
-    /// Column of the first non-space character (the dash of a list item).
+    /// Column of the first character that is no space or tab (the dash of a list item). A tab counts as one column: a document
+    /// is indented with one or the other.
     col: usize,
     kind: Kind,
     /// Column of the key (for a list item, the column after `- `).
@@ -82,7 +84,7 @@ fn parse(text: &[u8], start: usize, end: usize) -> Line {
         end -= 1;
     }
     let mut i = start;
-    while i < end && text[i] == b' ' {
+    while i < end && matches!(text[i], b' ' | b'\t') {
         i += 1;
     }
     let col = i - start;
@@ -172,9 +174,20 @@ fn is_secret_kind(text: &[u8], l: &Line) -> bool {
     if !matches!(l.kind, Kind::Key { .. }) || l.key(text) != b"kind" {
         return false;
     }
-    let v = l.value(text);
+    let v = without_comment(l.value(text));
     let v = v.strip_suffix(b",").unwrap_or(v);
     strip_quotes(v) == b"Secret"
+}
+
+/// A plain or quoted value without the YAML comment behind it.
+fn without_comment(v: &[u8]) -> &[u8] {
+    let from = match v.first() {
+        Some(b'#') => return b"",
+        Some(q @ (b'"' | b'\'')) => v[1..].iter().position(|c| c == q).map_or(v.len(), |i| i + 2),
+        _ => 0,
+    };
+    let cut = memchr::memmem::find(&v[from..], b" #").map_or(v.len(), |i| from + i);
+    v[..cut].trim_ascii_end()
 }
 
 fn is_data_key(text: &[u8], l: &Line) -> bool {
@@ -244,8 +257,13 @@ pub(crate) fn scan(text: &[u8], out: &mut Vec<(usize, usize)>) {
             if d.key_col != k || !is_data_key(text, d) {
                 continue;
             }
-            let v = d.value(text);
-            if !(v.is_empty() || v == b"{") {
+            let v = without_comment(d.value(text));
+            // `data: {password: …}`, which may go on below; an anchor (`data: &name`) stands in front of the entries.
+            if let Some(inner) = v.strip_prefix(b"{") {
+                if !inner.is_empty() && flow_values(&text[..d.value.1], d.value.0 + 1, 0, out).is_some() {
+                    continue;
+                }
+            } else if !(v.is_empty() || v[0] == b'&') {
                 continue;
             }
             values_below(text, &ls[j + 1..last], k, out);
@@ -256,9 +274,11 @@ pub(crate) fn scan(text: &[u8], out: &mut Vec<(usize, usize)>) {
 /// The values of the entries of a `data:` block whose key is at column `k`.
 fn values_below(text: &[u8], block: &[Line], k: usize, out: &mut Vec<(usize, usize)>) {
     let mut entry_col: Option<usize> = None;
+    // Whether an entry stands above: what is deeper than its key belongs to its value, be it a block (`|`), a quoted text over
+    // several lines or a plain one. There a `#` starts no comment.
     let mut scalar_block = false;
     for d in block {
-        if d.kind == Kind::Blank {
+        if d.kind == Kind::Blank && !(scalar_block && entry_col.is_some_and(|ec| d.col > ec)) {
             continue;
         }
         if d.col <= k {
@@ -272,13 +292,12 @@ fn values_below(text: &[u8], block: &[Line], k: usize, out: &mut Vec<(usize, usi
             }
             continue;
         }
-        scalar_block = false;
         if d.key_col != ec || !matches!(d.kind, Kind::Key { item: false }) {
             continue;
         }
+        scalar_block = true;
         let v = d.value(text);
         if v.is_empty() || is_block_indicator(v) {
-            scalar_block = true;
             continue;
         }
         let (mut s, mut e) = d.value;
@@ -295,87 +314,115 @@ fn values_below(text: &[u8], block: &[Line], k: usize, out: &mut Vec<(usize, usi
     }
 }
 
-/// One-line JSON (`kubectl get secret x -o json | jq -c`): `"kind":"Secret"` and `"data":{…}` on the same line.
+/// An object on one line, as JSON (`kubectl get secret x -o json | jq -c`) or in YAML's flow style: `"kind":"Secret"` and
+/// `"data":{…}` on the same line.
 fn compact_json(text: &[u8], l: &Line, out: &mut Vec<(usize, usize)>) {
     let s = &text[l.start..l.end];
-    if !(contains_kind_secret(s)) {
+    if memchr::memchr(b'{', s).is_none() || !contains_kind_secret(s) {
         return;
     }
-    for key in [&b"\"data\""[..], b"\"stringData\""] {
+    for key in [&b"data"[..], b"stringData"] {
         let mut from = 0;
-        while let Some(p) = memchr::memmem::find(&s[from..], key) {
-            let mut j = from + p + key.len();
-            from = j;
-            while j < s.len() && s[j] == b' ' {
-                j += 1;
-            }
-            if j >= s.len() || s[j] != b':' {
-                continue;
-            }
-            j += 1;
-            while j < s.len() && s[j] == b' ' {
-                j += 1;
-            }
-            if j >= s.len() || s[j] != b'{' {
-                continue;
-            }
-            let Some(close) = memchr::memchr2(b'}', b'{', &s[j + 1..]).map(|c| j + 1 + c) else { continue };
-            if s[close] != b'}' {
-                continue;
-            }
-            json_values(s, j + 1, close, l.start, out);
+        while let Some(i) = memchr::memmem::find(&s[from..], key).map(|i| from + i) {
+            from = i + key.len();
+            let Some(j) = value_of_key(s, i, from).filter(|j| s.get(*j) == Some(&b'{')) else { continue };
+            // Behind the mapping, so that no byte is read twice however deep the mappings are.
+            from = flow_values(s, j + 1, l.start, out).unwrap_or(s.len());
         }
     }
+}
+
+/// Where the value starts, when `s[i..end]` is a whole key of a mapping on one line, quoted or not.
+fn value_of_key(s: &[u8], i: usize, end: usize) -> Option<usize> {
+    let quote = i.checked_sub(1).map(|p| s[p]).filter(|c| matches!(c, b'"' | b'\''));
+    if quote.is_none() && !i.checked_sub(1).is_none_or(|p| matches!(s[p], b'{' | b',' | b' ' | b'\t')) || quote.is_some() && s.get(end) != quote.as_ref() {
+        return None;
+    }
+    let colon = blanks(s, end + usize::from(quote.is_some()));
+    (s.get(colon) == Some(&b':')).then(|| blanks(s, colon + 1))
+}
+
+/// The first position from `i` on that is no space or tab.
+fn blanks(s: &[u8], i: usize) -> usize {
+    i + s[i.min(s.len())..].iter().take_while(|c| matches!(c, b' ' | b'\t')).count()
 }
 
 fn contains_kind_secret(s: &[u8]) -> bool {
-    let mut from = 0;
-    while let Some(p) = memchr::memmem::find(&s[from..], b"\"kind\"") {
-        let mut j = from + p + 6;
-        from = j;
-        while j < s.len() && s[j] == b' ' {
-            j += 1;
-        }
-        if j < s.len() && s[j] == b':' {
-            j += 1;
-            while j < s.len() && s[j] == b' ' {
-                j += 1;
-            }
-            if s[j..].starts_with(b"\"Secret\"") {
-                return true;
-            }
-        }
-    }
-    false
+    memchr::memmem::find_iter(s, b"kind").any(|i| {
+        value_of_key(s, i, i + 4).is_some_and(|v| {
+            let v = &s[v..];
+            let v = v.strip_prefix(b"\"").or_else(|| v.strip_prefix(b"'")).unwrap_or(v);
+            v.strip_prefix(b"Secret").is_some_and(|r| !r.first().is_some_and(u8::is_ascii_alphanumeric))
+        })
+    })
 }
 
-/// `"k":"v"` pairs in `s[a..b]`; pushes the ranges of the values (offset by `base`).
-fn json_values(s: &[u8], a: usize, b: usize, base: usize, out: &mut Vec<(usize, usize)>) {
-    let mut i = a;
-    let mut strings = Vec::new();
-    while i < b {
-        if s[i] == b'"' {
-            let st = i + 1;
-            let mut j = st;
-            while j < b && s[j] != b'"' {
-                if s[j] == b'\\' {
-                    j += 1;
-                }
-                j += 1;
-            }
-            if j >= b {
-                break;
-            }
-            strings.push((st, j));
-            i = j + 1;
-        } else {
+/// The values of a mapping on one line, from behind its `{` at `i` on: pushes their ranges (offset by `base`) and returns the
+/// position behind its `}`. A brace, a comma or an escaped quote inside a quoted value is part of it. A mapping that does not end
+/// on the line gives `None`; what is there of its last value is pushed too.
+fn flow_values(s: &[u8], mut i: usize, base: usize, out: &mut Vec<(usize, usize)>) -> Option<usize> {
+    // The end of a quoted text that starts at `i`: position of the closing quote.
+    let quoted = |i: usize| {
+        let q = s[i];
+        let mut j = i + 1;
+        while j < s.len() && s[j] != q {
+            j += if s[j] == b'\\' && q == b'"' { 2 } else { 1 };
+        }
+        j.min(s.len())
+    };
+    let mut push = |a: usize, b: usize| {
+        let (a, b) = trim(s, a, b);
+        if a < b {
+            out.push((base + a, base + b));
+        }
+    };
+    loop {
+        while i < s.len() && matches!(s[i], b' ' | b'\t' | b',') {
             i += 1;
         }
-    }
-    for [_, (vs, ve)] in strings.as_chunks::<2>().0 {
-        let (vs, ve) = (*vs, *ve);
-        if vs < ve {
-            out.push((base + vs, base + ve));
+        match s.get(i)? {
+            b'}' => return Some(i + 1),
+            b'"' | b'\'' => i = quoted(i) + 1,
+            _ => i += memchr::memchr3(b':', b'}', b',', &s[i..])?,
+        }
+        i = blanks(s, i);
+        if s.get(i)? != &b':' {
+            // No key: go on behind this character.
+            i += usize::from(!matches!(s[i], b'}' | b','));
+            continue;
+        }
+        i = blanks(s, i + 1);
+        match s.get(i)? {
+            b'"' | b'\'' => {
+                let end = quoted(i);
+                push(i + 1, end);
+                i = end + 1;
+            }
+            b'{' | b'[' => {
+                // A secret has no nested values; whatever this is, all of it is hidden.
+                let (start, mut depth) = (i, 0usize);
+                while i < s.len() {
+                    match s[i] {
+                        b'{' | b'[' => depth += 1,
+                        b'}' | b']' => depth -= 1,
+                        b'"' => i = quoted(i),
+                        _ => {}
+                    }
+                    i += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                push(start, i.min(s.len()));
+            }
+            _ => {
+                let end = memchr::memchr2(b',', b'}', &s[i..]).map_or(s.len(), |n| i + n);
+                push(i, end);
+                i = end;
+            }
+        }
+        if i > s.len() {
+            return None;
         }
     }
 }

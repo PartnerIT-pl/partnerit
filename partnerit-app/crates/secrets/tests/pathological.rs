@@ -70,6 +70,8 @@ fn inputs(n: usize) -> Vec<(&'static str, Vec<u8>)> {
         ("kubernetes keys", repeat_to("apiVersion: v1\ndata:\n  k: v\nkind: Secret\n", n)),
         ("kubernetes nested", repeat_to("  - data:\n", n)),
         ("kubernetes two levels", repeat_to("kind: Secret\na:\n  kind: Secret\n", n)),
+        ("kubernetes objects in objects on one line", [b"{\"kind\":\"Secret\",".to_vec(), repeat_to("\"data\":{\"a\":", n)].concat()),
+        ("kubernetes keys on one line", [b"{\"kind\":\"Secret\",".to_vec(), repeat_to("\"data\":{\"a\"", n)].concat()),
         ("connection string", repeat_to(";pwd=", n)),
         ("net use", repeat_to("net use /user:", n)),
         ("mysql", repeat_to("mysql -p", n)),

@@ -271,3 +271,31 @@ fn a_marker_covers_no_value_beside_it() {
         leaves(t);
     }
 }
+
+/// The values of a Kubernetes `Secret` are found in every notation of the object.
+#[test]
+fn a_kubernetes_secret_is_read_in_every_notation() {
+    for t in [
+        // A brace, a comma and an escaped quote inside a value.
+        r#"{"apiVersion":"v1","kind":"Secret","stringData":{"a":"⟦x}y⟧","b":"⟦Fk9Q⟧","c":"⟦q\"},{r⟧"},"type":"Opaque"}"#,
+        // Cut off.
+        r#"{"kind":"Secret","data":{"a":"⟦Zm9v⟧","b":"⟦Zm9vYmFy⟧"#,
+        // `jq --tab`
+        "{\n\t\"apiVersion\": \"v1\",\n\t\"data\": {\n\t\t\"a\": \"⟦Zm9v⟧\",\n\t\t\"b\": \"⟦YmFy⟧\"\n\t},\n\t\"kind\": \"Secret\",\n\t\"metadata\": {\n\t\t\"name\": \"db\"\n\t}\n}\n",
+        "apiVersion: v1\nkind: Secret # of the shop\ndata: {a: ⟦Zm9v⟧, \"b\": \"⟦YmFy⟧\"}\nmetadata: {name: db}\n",
+        "kind: Secret\nstringData: # plain\n  a: ⟦one⟧\n  b: \"⟦one two⟧\"\n",
+        "kind: Secret\ndata: {a: ⟦Zm9v⟧,\n  b: ⟦YmFy⟧\n}\nmetadata: {}\n",
+        "{apiVersion: v1, kind: Secret, data: {a: ⟦Zm9v⟧}, metadata: {name: db}}\n",
+        "kind: Secret\nstringData:\n  a: ⟦'one⟧\n    ⟦two'⟧\n  b: |\n    ⟦# three⟧\n    ⟦four⟧\nmetadata:\n  name: db\n",
+    ] {
+        finds(t);
+    }
+    for t in [
+        "kind: ConfigMap # not a Secret\ndata: {a: b}\n",
+        r#"{"kind":"ConfigMap","data":{"a":"{Secret}"}}"#,
+        "kind: Secret # empty\ndata: {}\nmetadata: {name: db}\n",
+        "apiVersion: v1\nkind: ServiceAccount\nsecrets: [{name: db}]\n",
+    ] {
+        leaves(t);
+    }
+}
