@@ -2,6 +2,8 @@
 // through the library's own request handler, so the list of closed routes applies as it does for the server:
 //  - an account without TOTP can still set it up (`enable`, then `verify-totp`), and one with TOTP gets neither the secret
 //    (`get-totp-uri`) nor new backup codes (`generate-backup-codes`) for a session and a password, and cannot enrol again;
+//  - no session changes the account's name (`update-user`): the name is the one the administrator gave, and the manager's
+//    pages show it as the author of what the account's devices uploaded.
 // The rows it creates are removed at the end. Run as `npx tsx tests/auth-routes-unit.ts` (DATABASE_URL, AUTH_SECRET and
 // BASE_URL set); one PASS/FAIL line per assertion.
 import { eq } from 'drizzle-orm'
@@ -51,6 +53,9 @@ try {
   check(codes.status === 404 && !codes.text.includes('backupCodes') && before?.backupCodes === after?.backupCodes, 'a session and the password do not make new backup codes, and the stored ones stay', `${codes.status} ${codes.text.slice(0, 80)}`)
   const again = await call(session, '/two-factor/enable', { password: PASSWORD })
   check(again.status === 400 && !again.text.includes('otpauth'), 'an enrolled account cannot enrol again', `${again.status} ${again.text.slice(0, 80)}`)
+  const rename = await call(session, '/update-user', { name: 'Somebody Else' })
+  const [row] = await db.select({ name: user.name }).from(user).where(eq(user.id, enrolled.id))
+  check(rename.status === 404 && row?.name === 'Routes Enrolled', 'a session does not change the name of its account', `${rename.status} ${row?.name}`)
   check((await call(session, '/two-factor/disable', { password: PASSWORD })).status === 404, 'the route that switches TOTP off stays closed')
 
   // ---- an account without TOTP can still set it up ----

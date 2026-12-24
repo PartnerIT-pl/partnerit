@@ -41,6 +41,7 @@ export const invitationSink = new AsyncLocalStorage<{ token?: string }>()
 const DISABLED_PATHS = [
   '/token', // the JWT plugin's session-token endpoint; the desktop application uses the OAuth token endpoint only
   '/sign-up/email', // no public sign-up: administrators create users
+  '/update-user', // the name of an account is the one the administrator gave: the manager's pages name the author of an upload by it
   '/request-password-reset', // no e-mail is sent; invitation links are issued by administrators
   '/two-factor/disable', // TOTP is mandatory
   // A session and the password would read the secret of an account that has TOTP, or give it new backup codes, and with them
