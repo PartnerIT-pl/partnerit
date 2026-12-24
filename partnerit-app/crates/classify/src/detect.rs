@@ -189,6 +189,8 @@ const OTHER: char = '\u{1}';
 const WORK_PER_CHARACTER: usize = 24;
 const WORK_AT_LEAST: usize = 20_000;
 pub(crate) const SHELLS: [&str; 11] = ["bash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "fish", "rbash", "csh", "tcsh"];
+/// The long options of bash without a value.
+const BASH_LONG: [&str; 9] = ["login", "noprofile", "norc", "posix", "restricted", "verbose", "debugger", "noediting", "noenv"];
 /// The files that are the standard input of the command that opens them.
 pub(crate) const STANDARD_INPUT: [&str; 4] = ["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "/proc/$$/fd/0"];
 /// Reserved words that may precede a command (only unquoted).
@@ -335,15 +337,21 @@ struct Options {
 
 impl Options {
     fn parse(words: &[Word], value_letters: &str, long_with_value: &[&str]) -> Options {
-        Options::read(words, value_letters, long_with_value, false)
+        Options::read(words, value_letters, long_with_value, false, &[])
+    }
+
+    /// [`Options::parse`] with the names of options without a value that are the beginning of one with a value (`--tag`,
+    /// `--tagstring`).
+    fn parse_with(words: &[Word], value_letters: &str, long_with_value: &[&str], switches: &[&str]) -> Options {
+        Options::read(words, value_letters, long_with_value, false, switches)
     }
 
     /// The options wherever they stand among the other words, as `getopt_long` reads them (`su app -lc 'x'`).
     fn anywhere(words: &[Word], value_letters: &str, long_with_value: &[&str]) -> Options {
-        Options::read(words, value_letters, long_with_value, true)
+        Options::read(words, value_letters, long_with_value, true, &[])
     }
 
-    fn read(words: &[Word], value_letters: &str, long_with_value: &[&str], anywhere: bool) -> Options {
+    fn read(words: &[Word], value_letters: &str, long_with_value: &[&str], anywhere: bool, switches: &[&str]) -> Options {
         let mut o = Options { len: 0, ended: false, shorts: Vec::new(), longs: Vec::new() };
         while let Some(w) = words.get(o.len) {
             let w = w.w.as_str();
@@ -363,7 +371,7 @@ impl Options {
             if let Some(long) = w.strip_prefix("--") {
                 match long.split_once('=') {
                     Some((name, value)) => o.longs.push((long_option(name, long_with_value).unwrap_or(name).to_string(), Some(value.to_string()))),
-                    None => match long_option(long, long_with_value) {
+                    None => match long_option(long, long_with_value).filter(|_| !switches.contains(&long)) {
                         Some(name) => {
                             o.longs.push((name.to_string(), words.get(o.len).map(|x| x.w.clone())));
                             o.len += 1;
@@ -401,6 +409,13 @@ impl Options {
         self.longs.iter().find(|(x, _)| x == name).map(|(_, v)| v)
     }
 
+    /// Every value of the option: which one a program takes when it is given twice differs, and `env -S` takes all.
+    fn values(&self, c: char, longs: &[&str]) -> Vec<String> {
+        let shorts = self.shorts.iter().filter(|(x, _)| *x == c).map(|(_, v)| v);
+        let longs = self.longs.iter().filter(|(x, _)| longs.contains(&x.as_str())).map(|(_, v)| v);
+        shorts.chain(longs).map(|v| v.clone().unwrap_or_default()).collect()
+    }
+
     fn has(&self, c: char, long: &str) -> bool {
         self.short(c).is_some() || self.long(long).is_some()
     }
@@ -426,9 +441,9 @@ fn long_option<'n>(long: &str, names: &[&'n str]) -> Option<&'n str> {
 /// The options of `sudo` that take a value.
 const SUDO_VALUES: (&str, [&str; 11]) = ("ugCDhprRtTU", ["user", "group", "host", "prompt", "chdir", "chroot", "role", "type", "close-from", "other-user", "command-timeout"]);
 
-/// The options of `doas` and `env` that take a value.
+/// The options of `doas` and `env` that take a value (`-P` with the `env` of BSD and macOS only).
 const DOAS_VALUES: &str = "uC";
-const ENV_VALUES: (&str, [&str; 4]) = ("uCSa", ["unset", "chdir", "split-string", "argv0"]);
+const ENV_VALUES: (&str, [&str; 4]) = ("uCSaP", ["unset", "chdir", "split-string", "argv0"]);
 
 /// The options of `program`, one that runs its other words as a command, that stand before that command: the letters and the long
 /// names, the ones with a value written in full.
@@ -598,8 +613,43 @@ impl Ctx<'_> {
         }
         let mut prev: Option<Sep> = None;
         let mut array: Option<(String, Vec<String>)> = None;
+        // What the commands of the line have written so far, and where in it each open group or loop starts, which hands on what is
+        // written in it (`(echo a; echo b) | sh`).
+        let mut texts: Vec<String> = Vec::new();
+        let (mut starts, mut closed): (Vec<usize>, usize) = (Vec::new(), 0);
         for seg in segments(&read.tokens) {
-            let piped = if self.risks && seg.sep == Some(Sep::Pipe) { self.written(&seg.words) } else { None };
+            let command = seg.words.iter().position(|w| w.q || !RESERVED.contains(&w.w.as_str())).unwrap_or(seg.words.len());
+            if self.risks {
+                let opens = |w: &&Word| !w.q && matches!(w.w.as_str(), "{" | "if" | "while" | "until" | "for" | "select" | "case");
+                let end = (command + 1).min(seg.words.len());
+                starts.extend(seg.words[..end].iter().filter(opens).map(|_| texts.len()));
+                if seg.words.first().is_some_and(|w| !w.q && matches!(w.w.as_str(), "}" | "done" | "fi" | "esac")) {
+                    closed = starts.pop().unwrap_or(0);
+                }
+            }
+            let ends_group = match &seg.words[..] {
+                [] => prev == Some(Sep::Close),
+                [first, ..] => !first.q && matches!(first.w.as_str(), "}" | "done" | "fi" | "esac"),
+            };
+            let piped = if !self.risks {
+                None
+            } else if ends_group && seg.sep == Some(Sep::Pipe) {
+                let written = texts.split_off(closed.min(texts.len()));
+                (!written.is_empty()).then(|| written.join("\n"))
+            } else {
+                let text = if command < seg.words.len() { self.written(&seg.words[command..]) } else { None };
+                if seg.sep == Some(Sep::Pipe) {
+                    text
+                } else {
+                    texts.extend(text);
+                    None
+                }
+            };
+            match seg.sep {
+                Some(Sep::Open) => starts.push(texts.len()),
+                Some(Sep::Close) => closed = starts.pop().unwrap_or(0),
+                _ => {}
+            }
             self.scan_simple_command(&seg.words, vars, prev, depth);
             self.piped = piped;
             prev = seg.sep;
@@ -870,12 +920,14 @@ impl Ctx<'_> {
                     }
                     let o = self.skip_options(&mut words, scope, ENV_VALUES.0, &ENV_VALUES.1);
                     // `env -S 'ssh -V'` / `--split-string=…`: the string is split into words.
-                    if let Some(value) = o.short('S').or_else(|| o.long("split-string")) {
-                        let rest: Vec<String> = words.iter().map(|x| x.w.clone()).collect();
-                        let text = std::iter::once(value.clone().unwrap_or_default()).chain(rest).collect::<Vec<_>>().join(" ");
-                        // Its first words may be options of `env` again.
-                        let text = if self.risks && text.trim_start().starts_with('-') { format!("env {text}") } else { text };
-                        self.scan_text(&text, &mut scope.clone(), depth + 1);
+                    let strings = o.values('S', &["split-string"]);
+                    if !strings.is_empty() {
+                        for value in strings {
+                            let text = std::iter::once(value.as_str()).chain(words.iter().map(|x| x.w.as_str())).collect::<Vec<_>>().join(" ");
+                            // Its first words may be options of `env` again.
+                            let text = if self.risks && text.trim_start().starts_with('-') { format!("env {text}") } else { text };
+                            self.scan_text(&text, &mut scope.clone(), depth + 1);
+                        }
                         return;
                     }
                     while words.first().is_some_and(|x| x.w == "-") {
@@ -951,7 +1003,27 @@ impl Ctx<'_> {
                 }
                 "xargs" => {
                     words.remove(0);
-                    self.skip_options(&mut words, scope, "adEILnPs", &["arg-file", "delimiter", "max-args", "max-procs", "max-chars", "process-slot-var"]);
+                    // (`-J`, `-R` and `-S` with a value are those of BSD and macOS.)
+                    let o = self.skip_options(&mut words, scope, "adEILnPsJRS", &["arg-file", "delimiter", "max-args", "max-procs", "max-chars", "process-slot-var"]);
+                    // `echo delete ns shop | xargs kubectl`: with the words that the line writes to it.
+                    if let Some(text) = self.piped.take().filter(|_| self.risks && prev == Some(Sep::Pipe) && !words.is_empty()) {
+                        let input: Vec<Word> = text.split_whitespace().map(Word::plain).collect();
+                        let mark = ['I', 'J', 'i'].iter().find_map(|c| o.short(*c)).or_else(|| o.long("replace")).map(|mark| mark.clone().unwrap_or_else(|| "{}".into()));
+                        let mut fed: Vec<Word> = Vec::new();
+                        match mark {
+                            Some(mark) if !mark.is_empty() => {
+                                for w in &words {
+                                    if w.w == mark { fed.extend(input.iter().cloned()) } else { fed.push(Word { w: w.w.replace(&mark, text.trim()), ..w.clone() }) }
+                                    if !self.work(text.len()) {
+                                        return;
+                                    }
+                                }
+                            }
+                            _ => fed.extend(words.iter().cloned().chain(input)),
+                        }
+                        self.command(fed, scope, None, depth + 1);
+                        return;
+                    }
                 }
                 "watch" => {
                     words.remove(0);
@@ -975,21 +1047,23 @@ impl Ctx<'_> {
                     // `su [-] USER -c COMMAND`: options may stand behind the user, and su hands what follows `--` to the shell.
                     let split = words.iter().position(|x| x.w == "--");
                     let parts = [&words[..split.unwrap_or(words.len())], split.map_or(&[][..], |at| &words[at + 1..])];
-                    let text = parts.iter().find_map(|part| {
-                        let o = Options::anywhere(part, letters, &longs);
-                        o.short('c').or_else(|| o.long("command")).or_else(|| o.long("session-command")).cloned()
-                    });
-                    match text {
-                        Some(text) => self.scan_text(&text.unwrap_or_default(), &mut scope.clone(), depth + 1),
+                    let texts: Vec<String> = parts.iter().flat_map(|part| Options::anywhere(part, letters, &longs).values('c', &["command", "session-command"])).collect();
+                    if texts.is_empty() {
                         // A shell as another user reads its standard input.
-                        None => self.standard_input(scope, prev, !herestrings.is_empty(), depth),
+                        self.standard_input(scope, prev, !herestrings.is_empty(), depth);
+                    }
+                    for text in texts {
+                        self.code(&text, scope, depth);
                     }
                     return;
                 }
                 // `ip netns exec NAME COMMAND`
                 "ip" => {
-                    let Some(at) = words.iter().position(|x| x.w == "exec").filter(|at| *at > 1 && matches!(words[at - 1].w.as_str(), "netns" | "vrf")) else { return };
-                    words.drain(..(at + 2).min(words.len()));
+                    // Each word may be shortened; `ip -all netns exec COMMAND` names no namespace.
+                    let object = |w: &str| w.len() >= 3 && ("netns".starts_with(w) || "vrf" == w);
+                    let Some(at) = words.iter().position(|x| !x.w.is_empty() && "exec".starts_with(x.w.as_str())).filter(|at| *at > 1 && object(&words[at - 1].w)) else { return };
+                    let all = words[1..at].iter().any(|x| matches!(x.w.trim_start_matches('-'), "a" | "al" | "all") && x.w.starts_with('-'));
+                    words.drain(..(at + 2 - usize::from(all)).min(words.len()));
                 }
                 "find" => {
                     let mut k = 1;
@@ -1039,8 +1113,15 @@ impl Ctx<'_> {
                 // `script -c COMMAND FILE`
                 "script" => {
                     let o = Options::anywhere(&words[1..], "cEmoBIOT", &["command", "echo", "logging-format", "output-limit", "log-io", "log-in", "log-out", "log-timing"]);
-                    if let Some(text) = o.short('c').or_else(|| o.long("command")) {
-                        self.scan_text(&text.clone().unwrap_or_default(), &mut scope.clone(), depth + 1);
+                    let texts = o.values('c', &["command"]);
+                    // `script FILE COMMAND` of BSD and macOS.
+                    let operands = 1 + Options::parse(&words[1..], "cEmoBIOTt", &[]).len;
+                    if !texts.is_empty() {
+                        for text in texts {
+                            self.code(&text, scope, depth);
+                        }
+                    } else if self.risks && !o.ended && operands + 1 < words.len() {
+                        self.command(words[operands + 1..].to_vec(), scope, None, depth + 1);
                     } else if o.len < words.len() - 1 {
                         // `script FILE -- COMMAND`
                         self.command(words[1 + o.len..].to_vec(), scope, None, depth + 1);
@@ -1130,7 +1211,20 @@ impl Ctx<'_> {
                 i += 1;
                 break;
             }
-            if let Some(long) = w.strip_prefix("--") {
+            // (bash also takes its long options behind one dash.)
+            let long = w.strip_prefix("--").or_else(|| w.strip_prefix('-').filter(|long| BASH_LONG.contains(long)));
+            if let Some(long) = long {
+                // `fish --command='…'`, `--init-command`
+                let (name, value) = long.split_once('=').map_or((long, None), |(name, value)| (name, Some(value.to_string())));
+                if self.risks && name.len() > 2 && ("command".starts_with(name) || "init-command".starts_with(name)) {
+                    let text = value.clone().or_else(|| words.get(i + 1).map(|w| w.w.clone())).unwrap_or_default();
+                    self.code(&text, scope, depth);
+                    if "command".starts_with(name) {
+                        return;
+                    }
+                    i += 1 + usize::from(value.is_none());
+                    continue;
+                }
                 i += if matches!(long, "rcfile" | "init-file") { 2 } else { 1 };
                 continue;
             }

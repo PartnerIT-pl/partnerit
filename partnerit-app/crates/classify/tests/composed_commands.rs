@@ -76,6 +76,34 @@ fn quoted_targets_of_redirections() {
     );
 }
 
+/// What a shell reads: a heredoc for `ssh`, `$SHELL` or `"$(cat <<E …)"`, and what a group writes into it.
+#[test]
+fn commands_on_the_standard_input() {
+    check(
+        posix,
+        &[
+            "ssh node <<EOF\nkubectl delete ns shop\nEOF",
+            "ssh -p 22 app@node <<'EOF'\ngit reset --hard\nEOF",
+            "gcloud compute ssh vm-1 --zone europe-west3-a <<'EOF'\nkubectl delete ns shop\nEOF",
+            "bash -c \"$(cat <<'E'\nrm -rf build\nE\n)\"",
+            "$SHELL <<'E'\nrm -rf build\nE",
+            "(echo 'git reset --hard') | sh",
+            "{ echo 'git reset --hard'; } | sh",
+            "for x in 1; do echo 'git reset --hard'; done | bash",
+            "echo delete ns shop | xargs kubectl",
+            "echo shop | xargs -I{} kubectl delete ns {}",
+        ],
+        &[
+            "git commit -m \"$(cat <<'E'\nrm -rf build is gone\nE\n)\"",
+            "(echo 'git status') | sh",
+            "echo web api | xargs kubectl get deploy",
+            "(echo a; echo b) | sort",
+            "for x in a b; do echo $x; done | tee list",
+        ],
+    );
+    check(|line| assess_local(line).iter().map(|r| r.label()).collect(), &["$SHELL <<'E'\nrm -rf build\nE", "bash -c \"$(cat <<'E'\nrm -rf build\nE\n)\""], &["cat <<'E' > notes\nrm -rf build\nE", "ssh node 'cat > /etc/motd' <<E\nrm -rf build is a command\nE"]);
+}
+
 /// Where a comment, a construct and a heredoc end.
 #[test]
 fn ends_of_constructs() {
@@ -88,5 +116,49 @@ fn ends_of_constructs() {
             "sh -c ': \"${x:-'\\''}\"; rm -rf build; : \"'\\''}\"'",
         ],
         &["[[ $x =~ ^(a|b)$ ]] # rm -rf build", "echo \"${x#'a'}\" \"${x:-it's}\"; git status", "f() { case $1 in a) echo a;; esac; }; f a"],
+    );
+}
+
+/// The options of programs that run another one.
+#[test]
+fn options_of_carriers() {
+    check(
+        posix,
+        &[
+            "ls | parallel --tag kubectl delete ns {}",
+            "ls | parallel --plus kubectl delete ns {}",
+            "ls | parallel --shuf kubectl delete ns {}",
+            "ls | parallel --tmpdir /x --bar kubectl delete ns {}",
+            "ls | parallel --unheard-of /x --bar kubectl delete ns {}",
+            "env -P /usr/bin git reset --hard",
+            "ls | xargs -J % git reset --hard %",
+            "script -c true -c 'git reset --hard' /dev/null",
+            "su app -c true -c 'git reset --hard'",
+            "env -S '-i' -S 'git reset --hard'",
+            "ip -all netns exec git reset --hard",
+            "ip netns e blue git reset --hard",
+            "script -q /dev/null git reset --hard",
+            "bash -login -c 'git reset --hard'",
+            "bash -noprofile -norc -c 'git reset --hard'",
+            "fish --command='git reset --hard'",
+            "fish --command 'git reset --hard'",
+            "ls | awk '{system(\"cd \" $1 \" && git reset --hard\")}'",
+            "awk -v c='git reset --hard' 'BEGIN{system(c)}'",
+            "git config alias.x '!git reset --hard' && git x",
+            "git config --global alias.undo 'reset --hard'",
+            "fd -e log -x echo {} \\; -x rm -rf {}",
+        ],
+        &[
+            "ls | parallel --tag -j4 kubectl get pods -n {}",
+            "ls | parallel --bar gzip {}",
+            "ip netns exec blue ip addr",
+            "script -q /dev/null",
+            "script -q -c 'git status' /dev/null",
+            "bash -login -c 'git status'",
+            "awk -v n=3 '{print $n}' file",
+            "git config alias.st status",
+            "git config --global user.name 'A B'",
+            "fd -e log -x gzip {}",
+        ],
     );
 }

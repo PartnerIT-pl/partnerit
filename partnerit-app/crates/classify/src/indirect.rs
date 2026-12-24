@@ -251,7 +251,8 @@ mod tests {
             ("sh -c 'git reset --hard'", "git reset --hard @"),
             ("if true; then sh -c 'rm -rf a'; fi", "rm -rf a@"),
             // Paths that come from elsewhere.
-            ("echo x | xargs rm -rf", "rm -rf {}@"),
+            ("echo x | xargs rm -rf", "rm -rf x@"),
+            ("cat list | xargs rm -rf", "rm -rf {}@"),
             ("ls | xargs -0 -n 1 rm -rf build", "rm -rf build {}@"),
             ("ls | xargs -I % rm -rf out/%", "rm -rf out/{}@"),
             ("ls | xargs -I% sh -c 'rm -rf %'", "rm -rf {}@"),

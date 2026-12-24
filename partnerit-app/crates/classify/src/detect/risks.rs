@@ -34,11 +34,14 @@ const CARRIED: [&str; 19] = [
 /// Options of `parallel` that take the next word.
 const PARALLEL_LONG: [&str; 38] = [
     "arg-file", "arg-file-sep", "arg-sep", "basefile", "block", "colsep", "compress-program", "delay", "delimiter", "env", "halt", "id", "jobs", "joblog", "limit", "load", "max-args", "max-chars",
-    "max-procs", "max-replace-args", "memfree", "nice", "plus", "profile", "recend", "recstart", "replace", "results", "retries", "return", "semaphore-name", "semaphore-timeout", "shuf", "sshlogin",
-    "sshloginfile", "tagstring", "timeout", "workdir",
+    "max-procs", "max-replace-args", "memfree", "nice", "profile", "recend", "recstart", "replace", "results", "retries", "return", "semaphore-name", "semaphore-timeout", "sshlogin",
+    "sshloginfile", "tagstring", "timeout", "tmpdir", "trim", "workdir",
 ];
 /// Its common options without a value.
-const PARALLEL_SWITCHES: [&str; 14] = ["bar", "eta", "progress", "keep-order", "dry-run", "verbose", "no-notice", "pipe", "line-buffer", "tag", "will-cite", "fg", "bg", "wait"];
+const PARALLEL_SWITCHES: [&str; 33] = [
+    "plus", "shuf", "group", "ungroup", "tty", "quote", "dryrun", "resume", "resume-failed", "retry-failed", "no-run-if-empty", "nonall", "onall", "xargs", "silent", "color", "line-buffered", "transfer", "cleanup",
+    "bar", "eta", "progress", "keep-order", "dry-run", "verbose", "no-notice", "pipe", "line-buffer", "tag", "will-cite", "fg", "bg", "wait",
+];
 
 /// What `echo` or `printf` with these words writes, when that is a command of its own. Takes what a format makes from `work`, as
 /// [`braces`] does.
@@ -239,9 +242,16 @@ fn behind_expression(t: &[char], from: usize) -> Option<usize> {
     None
 }
 
+/// The values that the arguments of `awk` give to its variables: `-v c='…'`, `-vc='…'`, `c='…'`.
+fn awk_values(args: &[&str]) -> Vec<String> {
+    let value = |a: &str| crate::shell::split_assignment(a.strip_prefix("-v").unwrap_or(a)).map(|(_, value)| value.to_string());
+    args.iter().filter_map(|a| value(a)).filter(|v| !v.is_empty()).collect()
+}
+
 /// The commands in an `awk` program: the strings behind `system(` and `|`, and before `| getline`. When one of those is computed
-/// (`system(sprintf("rm %s", $1))`, `cmd = "rm " $1; system(cmd)`), each string of the program may be the command.
-fn awk_commands(program: &str) -> Vec<String> {
+/// (`system(sprintf("rm %s", $1))`, `cmd = "rm " $1; system(cmd)`, `system("cd " $1 " && rm x")`), each string of the program may be the
+/// command, and so may the `values` of its variables.
+fn awk_commands(program: &str, values: &[String]) -> Vec<String> {
     let t: Vec<char> = program.chars().collect();
     let mut out = Vec::new();
     let mut all = Vec::new();
@@ -287,6 +297,8 @@ fn awk_commands(program: &str) -> Vec<String> {
         if before.ends_with("system(") || piped || read() {
             out.push(text.clone());
         }
+        // More than this string in the parentheses: `system("cd " $1 …)`.
+        computed |= before.ends_with("system(") && t[i.min(t.len())..].iter().find(|c| !c.is_whitespace()).is_some_and(|c| *c != ')');
         // What a format puts in is a path that only the run knows.
         all.push(text.replace("%s", PLACEHOLDER));
         before.clear();
@@ -294,6 +306,7 @@ fn awk_commands(program: &str) -> Vec<String> {
     }
     if computed {
         out = all;
+        out.extend(values.iter().cloned());
     }
     out
 }
@@ -368,6 +381,12 @@ fn git_commands(args: &[&str]) -> Vec<String> {
     let Some((sub, rest)) = args[at..].split_first() else { return out };
     match (*sub, rest.first()) {
         ("bisect", Some(&"run")) => out.push(quoted(&rest[1..])),
+        // `git config alias.x '!…'`: read like the alias of a shell.
+        ("config", _) => {
+            if let Some(pair) = rest.windows(2).find(|pair| pair[0].to_ascii_lowercase().starts_with("alias.")) {
+                out.push(pair[1].strip_prefix('!').map_or_else(|| format!("git {}", pair[1]), str::to_string));
+            }
+        }
         ("submodule", _) => {
             if let Some(at) = rest.iter().position(|a| *a == "foreach") {
                 let command: Vec<&str> = rest[at + 1..].iter().copied().skip_while(|a| a.starts_with('-')).collect();
@@ -514,7 +533,10 @@ impl Ctx<'_> {
         let args: Vec<&str> = words[1..].iter().map(|w| w.w.as_str()).collect();
         let texts: Vec<String> = match base {
             "alias" => args.iter().filter_map(|a| a.split_once('=')).map(|(_, value)| value.to_string()).collect(),
-            "awk" | "gawk" | "mawk" | "nawk" => args.iter().flat_map(|a| awk_commands(a)).collect(),
+            "awk" | "gawk" | "mawk" | "nawk" => {
+                let values = awk_values(&args);
+                args.iter().flat_map(|a| awk_commands(a, &values)).collect()
+            }
             "sed" | "gsed" => args.iter().flat_map(|a| sed_commands(a)).collect(),
             "git" => git_commands(&args),
             "fd" | "fdfind" => {
@@ -525,22 +547,26 @@ impl Ctx<'_> {
                     Some(letters[at + 1..].to_string())
                 };
                 let long = |a: &str| matches!(a, "--exec" | "--exec-batch").then(String::new).or_else(|| a.strip_prefix("--exec=").or_else(|| a.strip_prefix("--exec-batch=")).map(str::to_string));
-                if let Some((at, program)) = args.iter().enumerate().find_map(|(at, a)| glued(a).or_else(|| long(a)).map(|program| (at, program))) {
+                // Each `;` ends a command, and another `-x` may follow.
+                let mut from = 0;
+                while let Some((at, program)) = (from..args.len()).find_map(|at| Some((at, glued(args[at]).or_else(|| long(args[at]))?))) {
                     let end = args[at + 1..].iter().position(|a| *a == ";").map_or(args.len(), |end| at + 1 + end);
                     let program = (!program.is_empty()).then(|| Word::plain(&program));
                     self.command(program.into_iter().chain(words[at + 2..end + 1].iter().cloned()).collect(), scope, None, depth + 1);
+                    from = end + 1;
                 }
                 return true;
             }
             "parallel" | "sem" => {
-                let o = Options::parse(&words[1..], "jnNLdaSIPsC", &PARALLEL_LONG);
+                let o = Options::parse_with(&words[1..], "jnNLdaSIPsC", &PARALLEL_LONG, &PARALLEL_SWITCHES);
                 let rest = &args[o.len..];
                 let (template, input) = rest.split_at(rest.iter().position(|a| a.starts_with(":::")).unwrap_or(rest.len()));
                 // Without a template each input is a command.
                 if template.is_empty() { input.iter().map(|a| a.to_string()).chain(self.piped.take()).collect() } else {
-                    // Behind an option that is not known the first word may be its value.
-                    let value = o.longs.last().is_some_and(|(name, value)| value.is_none() && !PARALLEL_SWITCHES.contains(&name.as_str())) && template.len() > 1;
-                    std::iter::once(template.join(" ")).chain(value.then(|| template[1..].join(" "))).collect()
+                    // Behind an option that is not known the first word may be its value, and options may follow that.
+                    let value = o.longs.iter().any(|(name, value)| value.is_none() && !PARALLEL_SWITCHES.contains(&name.as_str()));
+                    let starts = if value { template.len().min(6) } else { 1 };
+                    (0..starts).map(|from| template[from..].join(" ")).collect()
                 }
             }
             "at" | "batch" => self.piped.take().into_iter().collect(),
@@ -612,19 +638,19 @@ mod tests {
 
     #[test]
     fn commands_in_programs() {
-        assert_eq!(awk_commands(r#"{ system("rm -rf " $1); print "x || y" | "sort -n"; "date" | getline d; if (a || "b") print "c" }"#), ["rm -rf ", "sort -n", "date"]);
-        assert_eq!(awk_commands(r#"BEGIN { FS="|" } { print $1 "|" $2 }"#), Vec::<String>::new());
+        assert_eq!(awk_commands(r#"{ system("rm -rf x"); print "x || y" | "sort -n"; "date" | getline d; if (a || "b") print "c" }"#, &[]), ["rm -rf x", "sort -n", "date"]);
+        assert_eq!(awk_commands(r#"BEGIN { FS="|" } { print $1 "|" $2 }"#, &[]), Vec::<String>::new());
         assert_eq!(sed_commands("s/a/b/g; 1e rm x\ns/.*/rm y/ge"), ["rm x", "rm y"]);
         for program in [r#"{system(sprintf("rm -rf %s", $1))}"#, r#"{cmd = "rm -rf " $1; system(cmd)}"#, r#"{c="rm -rf x"; print | c}"#, r#"{c="rm -rf x"; c | getline}"#] {
-            assert!(awk_commands(program).iter().any(|c| c.starts_with("rm -rf ")), "{program}");
+            assert!(awk_commands(program, &[]).iter().any(|c| c.starts_with("rm -rf ")), "{program}");
         }
-        assert_eq!(awk_commands(r#"{ if (a || b) print "rm -rf x", f("y") }"#), Vec::<String>::new());
+        assert_eq!(awk_commands(r#"{ if (a || b) print "rm -rf x", f("y") }"#, &[]), Vec::<String>::new());
         // `|` and `"` in a regular expression; a `/` behind a value divides.
         for program in [r#"/Evicted|Error/ {print "rm -rf x " $1}"#, r#"$1 ~ /a|b/ && !/c|d/ {print "rm -rf x"}"#, "NR > 1\n/a|b/ {print \"rm -rf x\"}", r#"/[/]|x\/|y/ {print "rm -rf x"}"#] {
-            assert_eq!(awk_commands(program), Vec::<String>::new(), "{program}");
+            assert_eq!(awk_commands(program, &[]), Vec::<String>::new(), "{program}");
         }
         for program in [r#"/"/ {system("rm -rf x")}"#, r#"{a = $1 / 2; system("rm -rf x"); b = $2 / 2}"#, r#"/a|b/ {c = "rm -rf x"; print | c}"#, r#"/a {system("rm -rf x")}"#] {
-            assert!(awk_commands(program).iter().any(|c| c == "rm -rf x"), "{program}");
+            assert!(awk_commands(program, &[]).iter().any(|c| c == "rm -rf x"), "{program}");
         }
         assert_eq!(sed_commands("s/one/e f/"), Vec::<String>::new());
         for script in ["s/a/b/;s/.*/rm y/e", "/x/e rm y", "1erm y", "$!{e rm y\n}", "--expression=1e rm y", "-e1e rm y", "s,a/b,c,;/x\\/y/,+2 s|.*|rm y|e", "y/a/e/;p;e rm y", "\\,x,e rm y"] {
