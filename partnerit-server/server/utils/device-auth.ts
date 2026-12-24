@@ -29,7 +29,12 @@ export async function requireDevice(event: H3Event): Promise<{ principal: Princi
     return { principal, app }
   } catch (error) {
     if (!(error instanceof AuthFailure)) throw error
-    const challenge = error.code === 'missing_token' ? 'Bearer realm="partnerit"' : `Bearer realm="partnerit", error="invalid_token", error_description="${error.code}"`
-    return { answer: reply(event, 401, { error: error.code, message: error.message }, { 'WWW-Authenticate': challenge }) }
+    return { answer: refusedAnswer(event, error) }
   }
+}
+
+/** The 401 answer for a failed authentication (also for one found later, while a request was being served). */
+export function refusedAnswer(event: H3Event, error: AuthFailure): Record<string, unknown> {
+  const challenge = error.code === 'missing_token' ? 'Bearer realm="partnerit"' : `Bearer realm="partnerit", error="invalid_token", error_description="${error.code}"`
+  return reply(event, 401, { error: error.code, message: error.message }, { 'WWW-Authenticate': challenge })
 }

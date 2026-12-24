@@ -91,17 +91,17 @@ export async function verifyAccessToken(token: string, keys: KeyCache, options: 
 }
 
 /**
- * Verifies a bearer token and then the current state in the database: the user exists and is not banned, the device
- * exists, belongs to that user and is not revoked, and the token was not issued before the user's floor (sessions ended,
- * account reset). Throws AuthFailure.
+ * Whether the user and the device a token names are still allowed, read from the database: the user exists and is not
+ * banned, the device exists, belongs to that user and is not revoked, and the token (issued at `issuedAt`, seconds since the
+ * epoch) was not issued before the user's floor (sessions ended, account reset). Returns the user's roles. Throws AuthFailure.
+ * With `lock`, the rows of the user and of the device are read under a share lock until the end of the transaction `db` is:
+ * a revocation or a ban that is under way waits for it, so what is written next is written before the revocation.
  */
-export async function authenticateBearer(db: Db, keys: KeyCache, issuer: string, authorization: string | null | undefined): Promise<Principal> {
-  const match = /^Bearer ([^\s]+)$/i.exec(authorization ?? '')
-  if (!match) throw new AuthFailure('missing_token', 'a Bearer access token is required')
-  const claims = await verifyAccessToken(match[1]!, keys, { issuer })
-  const userId = claims.sub
-  const deviceId = claims.device_id
-  if (typeof userId !== 'string' || typeof deviceId !== 'string' || !userId || !deviceId) throw invalid('the token names no user or device')
+export async function ensureAllowed(db: Pick<Db, 'select'>, userId: string, deviceId: string, issuedAt: number, options: { lock?: boolean } = {}): Promise<string[]> {
+  if (options.lock) {
+    await db.select({ id: user.id }).from(user).where(eq(user.id, userId)).for('share')
+    await db.select({ id: device.clientId }).from(device).where(eq(device.clientId, deviceId)).for('share')
+  }
   const [row] = await db
     .select({
       revokedAt: device.revokedAt,
@@ -121,9 +121,23 @@ export async function authenticateBearer(db: Db, keys: KeyCache, issuer: string,
   if (row.revokedAt) throw new AuthFailure('device_revoked', 'this device was revoked')
   // An administrator ended the user's sessions or reset the account after this ticket was issued: a ticket is a signed token and
   // would otherwise stay good until it expires. The same answer as for any other ticket the server does not accept.
-  if (issuedBeforeFloor(typeof claims.iat === 'number' ? claims.iat : 0, row.floor)) throw invalid('the ticket was issued before the account was reset or its sessions were ended')
+  if (issuedBeforeFloor(issuedAt, row.floor)) throw invalid('the ticket was issued before the account was reset or its sessions were ended')
   // Roles come from the user row, not from the token, so a role change applies at once.
-  return { userId, deviceId, roles: String(row.role ?? '').split(',').map((r) => r.trim()).filter(Boolean), issuedAt: typeof claims.iat === 'number' ? claims.iat : 0 }
+  return String(row.role ?? '').split(',').map((r) => r.trim()).filter(Boolean)
+}
+
+/**
+ * Verifies a bearer token and then the current state in the database (see `ensureAllowed`). Throws AuthFailure.
+ */
+export async function authenticateBearer(db: Db, keys: KeyCache, issuer: string, authorization: string | null | undefined): Promise<Principal> {
+  const match = /^Bearer ([^\s]+)$/i.exec(authorization ?? '')
+  if (!match) throw new AuthFailure('missing_token', 'a Bearer access token is required')
+  const claims = await verifyAccessToken(match[1]!, keys, { issuer })
+  const userId = claims.sub
+  const deviceId = claims.device_id
+  if (typeof userId !== 'string' || typeof deviceId !== 'string' || !userId || !deviceId) throw invalid('the token names no user or device')
+  const issuedAt = typeof claims.iat === 'number' ? claims.iat : 0
+  return { userId, deviceId, roles: await ensureAllowed(db, userId, deviceId, issuedAt), issuedAt }
 }
 
 /** A sliding-window counter per key (the device); in memory, which is enough for a single server process. */

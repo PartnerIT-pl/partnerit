@@ -13,6 +13,7 @@ import { syncFlag, syncItem, syncStream } from '../db/schema'
 import { SYNC_MAX_ITEMS_PER_BATCH, SYNC_MAX_ITEM_BYTES, SYNC_STREAMS, type SyncStream } from './constants'
 import { applyToModels } from './models/rebuild'
 import { checkAuditHash, type HashCheck } from './audit-hash'
+import { ensureAllowed } from './resource-auth'
 import { findSecret } from './secret-check'
 
 export class SyncRequestError extends Error {
@@ -183,6 +184,13 @@ export type StoreOutcome =
 export interface Uploader {
   userId: string
   deviceId: string
+  /**
+   * The state of the user and the device is read again inside the transaction of the write (`ensureAllowed`, under a share
+   * lock), for a token issued at `issuedAt`: the token was checked when the request arrived, and the body may have been read
+   * long after. Throws `AuthFailure` and stores nothing when the device was revoked, the user banned or removed, or the
+   * tickets voided in the meantime.
+   */
+  recheck?: { issuedAt: number }
 }
 
 /** The highest stored number of every stream of a device (0 for a stream with nothing yet). */
@@ -200,6 +208,7 @@ export async function streamState(db: Db, deviceId: string): Promise<Record<Sync
 export function storeBatch(db: Db, who: Uploader, batch: Batch): Promise<StoreOutcome> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`sync:${who.deviceId}:${batch.stream}`}, 0))`)
+    if (who.recheck) await ensureAllowed(tx as unknown as Db, who.userId, who.deviceId, who.recheck.issuedAt, { lock: true })
     const [state] = await tx
       .select()
       .from(syncStream)

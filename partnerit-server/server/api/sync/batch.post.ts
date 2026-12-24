@@ -1,6 +1,7 @@
 import type { H3Event } from 'h3'
 import { answerTooLarge, BodyTooLarge, readLimitedBody } from '../../lib/body-limit'
 import { SYNC_MAX_REQUEST_BYTES } from '../../lib/constants'
+import { AuthFailure } from '../../lib/resource-auth'
 import { parseBatch, storeBatch, SyncRequestError } from '../../lib/sync'
 
 /** The body, read up to the limit of a request; 413 as a `SyncRequestError` for more. */
@@ -29,12 +30,14 @@ export default defineEventHandler(async (event) => {
       throw new SyncRequestError(400, 'invalid_json', 'the body is not valid JSON')
     }
     const batch = parseBatch(body)
-    const outcome = await storeBatch(who.app.db, { userId: who.principal.userId, deviceId: who.principal.deviceId }, batch)
+    const outcome = await storeBatch(who.app.db, { userId: who.principal.userId, deviceId: who.principal.deviceId, recheck: { issuedAt: who.principal.issuedAt } }, batch)
     if (outcome.gap) {
       return reply(event, 409, { v: 1, error: 'gap', message: `the stream continues at ${outcome.expected}`, stream: batch.stream, expected: outcome.expected, acked: outcome.acked })
     }
     return { v: 1, stream: batch.stream, acked: outcome.acked, results: outcome.results, chain_breaks: outcome.chainBreaks }
   } catch (error) {
+    // The device was revoked or the user disabled while the body was read: the same answer as at the start of the request, nothing stored.
+    if (error instanceof AuthFailure) return refusedAnswer(event, error)
     if (error instanceof SyncRequestError) {
       if (error.code === 'request_too_large') return replyTooLarge(event, error)
       return reply(event, error.status, { error: error.code, message: error.message, ...error.extra }, error.status === 413 ? { Connection: 'close' } : {})
