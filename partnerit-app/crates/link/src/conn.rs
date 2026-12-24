@@ -177,15 +177,28 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// Where what the other end asks of this one goes. It is given to [`Conn::start`], so it exists before the first frame is
+/// read: a frame may arrive in the same moment the link opens.
+pub(crate) enum Inbox {
+    /// The core's end: the window's requests.
+    Requests(mpsc::UnboundedSender<crate::core::Request>),
+    /// The window's end: the core's questions.
+    Questions(mpsc::UnboundedSender<QuestionEvent>),
+}
+
 impl Conn {
-    /// `compression`: both ends offered zstd in the handshake. `events` numbers the events the core's end emits (the
+    /// `inbox` also says which end this is. `compression`: both ends offered zstd in the handshake. `events` numbers the events the core's end emits (the
     /// window session's sequence); the window's end passes a fresh one it does not use.
-    pub(crate) fn start<R, W>(side: Side, read: R, write: W, opts: Options, compression: bool, events: EventSeq) -> Arc<Conn>
+    pub(crate) fn start<R, W>(inbox: Inbox, read: R, write: W, opts: Options, compression: bool, events: EventSeq) -> Arc<Conn>
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (closed, _) = watch::channel(false);
+        let (side, requests, questions) = match inbox {
+            Inbox::Requests(tx) => (Side::Core, Some(tx), None),
+            Inbox::Questions(tx) => (Side::Window, None, Some(tx)),
+        };
         let conn = Arc::new(Conn {
             side,
             out: Out::new(compression),
@@ -199,9 +212,9 @@ impl Conn {
             tasks: Mutex::new(Vec::new()),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
-            questions: Mutex::new(None),
+            questions: Mutex::new(questions),
             closing: Mutex::new(None),
-            requests: Mutex::new(None),
+            requests: Mutex::new(requests),
             asked: Mutex::new(HashMap::new()),
             next_channel: AtomicU32::new(1),
             next_question: AtomicU64::new(1),

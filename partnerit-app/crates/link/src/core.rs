@@ -1,6 +1,6 @@
 //! The core's end of a link: it receives the window's commands and stream requests, sends events, and asks questions.
 
-use crate::conn::{event_line, lock, missed_line, ByteShared, Conn, EventSeq, EventsOut, Options, Route, Side, EVENTS_BACKLOG};
+use crate::conn::{event_line, lock, missed_line, ByteShared, Conn, EventSeq, EventsOut, Inbox, Options, Route, EVENTS_BACKLOG};
 use crate::msg::{Answer, AnswerIn, Lost, QuestionEnded};
 use crate::stream::{ByteStream, CoreView, FrameSender, ViewEvents};
 use serde::{Deserialize, Serialize};
@@ -231,11 +231,7 @@ impl CoreEnd {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (tx, rx) = mpsc::unbounded_channel();
-        let conn = Conn::start(Side::Core, read, write, opts, compression, events);
-        *lock(&conn.requests) = Some(tx);
-        if conn.is_closed() {
-            lock(&conn.requests).take();
-        }
+        let conn = Conn::start(Inbox::Requests(tx), read, write, opts, compression, events);
         let requests = Requests { conn: conn.clone(), rx };
         (CoreEnd { inner: Arc::new(EndInner { conn }) }, requests)
     }
@@ -468,4 +464,48 @@ fn answer(conn: &Arc<Conn>, params: &RawValue) {
     };
     // If the asker is gone the answer is dropped here, and its value zeroed.
     let _ = tx.send(Answer { choice: a.choice, value: a.value.map(|v| v.0) });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::msg::QuestionEvent;
+    use crate::window::WindowEnd;
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    /// Links opened by each test. What is tested happens in the first microseconds of a link, so one link proves little.
+    const LINKS: usize = 3000;
+
+    /// A frame that lies on the stream when the link opens is read at once by another thread.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_request_that_waits_when_the_link_opens_is_received() {
+        let request = frame::encode(0, frame::DATA, br#"{"jsonrpc":"2.0","id":1,"method":"ui.call","params":{"command":"first","args":{}}}"#);
+        for n in 0..LINKS {
+            let (ours, theirs) = tokio::io::duplex(64 * 1024);
+            let ((r, w), (_window_r, mut window_w)) = (tokio::io::split(ours), tokio::io::split(theirs));
+            tokio::io::AsyncWriteExt::write_all(&mut window_w, &request).await.unwrap();
+            let (_core, mut requests) = CoreEnd::from_parts(r, w, Options::default(), false, EventSeq::default());
+            match timeout(Duration::from_secs(5), requests.recv()).await {
+                Ok(Some(Request::Call(call))) => assert_eq!(call.command, "first"),
+                other => panic!("link {n}: the first request was lost: {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_question_that_waits_when_the_link_opens_is_received() {
+        let payload = RawValue::from_string("{}".into()).unwrap();
+        for n in 0..LINKS {
+            let (ours, theirs) = tokio::io::duplex(64 * 1024);
+            let ((r, w), (window_r, window_w)) = (tokio::io::split(ours), tokio::io::split(theirs));
+            let (core, _requests) = CoreEnd::from_parts(r, w, Options::default(), false, EventSeq::default());
+            let _asked = core.ask("approval", None, None, &payload).unwrap();
+            let (_window, mut questions) = WindowEnd::from_parts(window_r, window_w, Options::default(), false);
+            match timeout(Duration::from_secs(5), questions.recv()).await {
+                Ok(Some(QuestionEvent::Asked(q))) => assert_eq!(q.kind, "approval"),
+                other => panic!("link {n}: the first question was lost: {other:?}"),
+            }
+        }
+    }
 }

@@ -1,7 +1,7 @@
 //! The window's end of a link: it sends commands, subscribes to events, opens terminals, relays and desktop views, and
 //! answers the core's questions. Any program may use it, not only the Tauri window (the headless test client does).
 
-use crate::conn::{lock, ByteShared, CallResult, Conn, Options, Pending, Route, Side, ViewIn};
+use crate::conn::{lock, ByteShared, CallResult, Conn, Inbox, Options, Pending, Route, ViewIn};
 use crate::frame;
 use crate::msg::{AnswerOut, CallError, Lost, Question, QuestionEvent};
 use crate::sched::Outgoing;
@@ -54,11 +54,7 @@ impl WindowEnd {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (tx, rx) = mpsc::unbounded_channel();
-        let conn = Conn::start(Side::Window, read, write, opts, compression, Default::default());
-        *lock(&conn.questions) = Some(tx);
-        if conn.is_closed() {
-            lock(&conn.questions).take();
-        }
+        let conn = Conn::start(Inbox::Questions(tx), read, write, opts, compression, Default::default());
         (WindowEnd { inner: Arc::new(EndInner { conn }) }, rx)
     }
 
