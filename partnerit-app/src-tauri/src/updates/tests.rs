@@ -635,17 +635,84 @@ fn the_privileged_command_lines_name_only_partnerit_s_packages() {
     assert_eq!(a[..2], ["/bin/sh", "-c"]);
     assert_eq!(a[2], "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --only-upgrade 'partnerit=0.3.0'");
     assert_eq!(repository_argv(Kind::Arch, "0.3.0", &["partnerit"]), None, "pacman is never run by the window");
-    let f = file_argv(Kind::Deb, &[PathBuf::from("/tmp/x/partnerit_0.3.0_amd64.deb")]).unwrap();
-    assert_eq!(f, ["/usr/bin/env", "DEBIAN_FRONTEND=noninteractive", "/usr/bin/apt-get", "install", "-y", "/tmp/x/partnerit_0.3.0_amd64.deb"]);
-    assert_eq!(file_argv(Kind::Rpm, &[PathBuf::from("/tmp/a.rpm")]).unwrap(), ["/usr/bin/dnf", "install", "-y", "/tmp/a.rpm"]);
+    let sha = "ab".repeat(32);
+    let f = file_argv(Kind::Deb, &[(PathBuf::from("/tmp/x/partnerit_0.3.0_amd64.deb"), sha.clone())]).unwrap();
+    assert_eq!((&f[..2], &f[3..]), (["/bin/sh", "-c"].map(String::from).as_slice(), ["sh", "deb", &sha, "/tmp/x/partnerit_0.3.0_amd64.deb"].map(String::from).as_slice()));
+    assert!(f[2].contains("apt-get install -y \"$@\"") && f[2].contains("dnf install -y \"$@\""));
+    assert_eq!(file_argv(Kind::Arch, &[]), None);
+}
+
+/// Root's part of an update from files, run by the test's account with stand-ins for the package managers: it installs
+/// its own copies, checked after the password, in a folder that is gone afterwards.
+#[cfg(target_os = "linux")]
+#[test]
+fn root_installs_the_files_that_were_checked_and_no_others() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let t = tempfile::tempdir().unwrap();
+    let bin = t.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let ran = t.path().join("ran");
+    // The stand-in changes the account's files, as they could change at any moment, before it reads what it was given.
+    let account = t.path().join("down load");
+    std::fs::create_dir(&account).unwrap();
+    for m in ["apt-get", "dnf"] {
+        let body = format!("#!/bin/sh\n{{ echo \"${{0##*/}} $*\"; pwd; for f in '{a}'/*; do echo changed >\"$f\"; done; shift 2; cat -- \"$@\"; }} >'{r}'\n", a = account.display(), r = ran.display());
+        std::fs::write(bin.join(m), body).unwrap();
+        std::fs::set_permissions(bin.join(m), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let sha = |b: &[u8]| -> String { Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect() };
+    let run = |kind: Kind, files: &[(PathBuf, String)]| {
+        let argv = file_argv(kind, files).unwrap();
+        let script = argv[2].replacen("PATH=/usr/sbin", &format!("PATH='{}':/usr/sbin", bin.display()), 1);
+        assert_ne!(script, argv[2]);
+        std::process::Command::new(&argv[0]).arg(&argv[1]).arg(script).args(&argv[3..]).output().unwrap()
+    };
+    let (window, core) = (account.join("partnerit_0.3.0_amd64.deb"), account.join("partnerit-core_0.3.0_amd64.deb"));
+    let files = [(window.clone(), sha(b"window\n")), (core.clone(), sha(b"core\n"))];
+    for (kind, manager) in [(Kind::Deb, "apt-get"), (Kind::Rpm, "dnf")] {
+        std::fs::write(&window, "window\n").unwrap();
+        std::fs::write(&core, "core\n").unwrap();
+        let o = run(kind, &files);
+        assert!(o.status.success(), "{o:?}");
+        let said = std::fs::read_to_string(&ran).unwrap();
+        let l: Vec<&str> = said.lines().collect();
+        assert_eq!(l[0], format!("{manager} install -y ./partnerit_0.3.0_amd64.deb ./partnerit-core_0.3.0_amd64.deb"));
+        assert_eq!(l[2..], ["window", "core"], "the copies, whatever happens to the account's files");
+        assert!(l[1].starts_with("/tmp/partnerit-update.") && !Path::new(l[1]).exists(), "{said}");
+        std::fs::remove_file(&ran).unwrap();
+        // A file changed after its check is not installed.
+        let o = run(kind, &files);
+        assert_eq!(o.status.code(), Some(COPY_MISMATCH), "{o:?}");
+        assert!(!ran.exists(), "no package manager ran");
+    }
 }
 
 #[test]
 fn the_windows_hand_over_runs_the_installer_then_the_window() {
     let h = HandoverTo { report: PathBuf::from("C:\\U\\cfg\\update-handover.json"), from: "0.2.9".into(), to: "0.3.0".into() };
-    let s = installer_script(Path::new("C:\\T\\p u\\PartnerIT_0.3.0_x64-setup.exe"), Path::new("C:\\T\\p u"), Path::new("C:\\Program Files\\it's\\partnerit-app.exe"), true, true, &h).unwrap();
-    // `/D=` last and unquoted inside (Start-Process joins the arguments with spaces), the window's own folder.
-    assert!(s.contains("$si.FileName = 'C:\\T\\p u\\PartnerIT_0.3.0_x64-setup.exe'; $si.Arguments = '/P /UPDATE /NOCORE /D=C:\\Program Files\\it''s';"), "{s}");
+    let sha = "ab".repeat(32);
+    let s = installer_script(Path::new("C:\\T\\p u\\PartnerIT_0.3.0_x64-setup.exe"), &sha, Path::new("C:\\T\\p u"), Path::new("C:\\Program Files\\it's\\partnerit-app.exe"), true, true, &h).unwrap();
+    // Elevated: PowerShell with a script in its command line, never the file in the account's folder.
+    assert!(!s.contains("setup.exe"), "{s}");
+    let (_, rest) = s.split_once("$si.FileName = Join-Path $PSHOME 'powershell.exe'; $si.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ").unwrap();
+    let wide = base64::engine::general_purpose::STANDARD.decode(rest.split_once('\'').unwrap().0).unwrap();
+    let e = String::from_utf16(&wide.chunks(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect::<Vec<_>>()).unwrap();
+    let at = |w: &str| e.find(w).unwrap_or_else(|| panic!("{w}: {e}"));
+    let order = [
+        "$env:PSModulePath = \"$PSHOME\\Modules\"",
+        "SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)')",
+        "[void][IO.Directory]::CreateDirectory($work, $__pitAcl)",
+        "[IO.File]::Copy('C:\\T\\p u\\PartnerIT_0.3.0_x64-setup.exe', $copy)",
+        "(Get-FileHash -Algorithm SHA256 -LiteralPath $copy).Hash -ne 'ABABAB",
+        "$env:TEMP = $work",
+        "$si.FileName = $copy;",
+        // `/D=` last and unquoted inside (the installer reads the rest of its command line), the window's own folder.
+        "$si.Arguments = '/P /UPDATE /NOCORE /D=C:\\Program Files\\it''s'\n",
+        "[System.Diagnostics.Process]::Start($si)",
+        "exit $code",
+    ];
+    assert!(order.windows(2).all(|w| at(w[0]) < at(w[1])), "{e}");
+    assert!(s.contains("$p.ExitCode -eq 1097) { $code = 'update_checksum_mismatch'"), "{s}");
     assert!(s.contains("$si.UseShellExecute = $true; $si.Verb = 'runas'; $p = [System.Diagnostics.Process]::Start($si); $p.WaitForExit();"), "{s}");
     assert!(s.trim_end().ends_with("Start-Process -FilePath 'C:\\Program Files\\it''s\\partnerit-app.exe'"), "{s}");
     assert!(s.contains(&format!("Wait-Process -Id {}", std::process::id())), "{s}");
@@ -654,8 +721,8 @@ fn the_windows_hand_over_runs_the_installer_then_the_window() {
     assert!(s.contains("NativeErrorCode -eq 1223) { $code = 'update_cancelled'"), "{s}");
     assert!(s.contains("$p.ExitCode -ne 0) { $code = 'update_install_failed'"), "{s}");
     assert!(s.contains("[IO.File]::WriteAllText('C:\\U\\cfg\\update-handover.json', (@{ code = $code; detail = $detail; from = '0.2.9'; to = '0.3.0' }"), "{s}");
-    let s = installer_script(Path::new("C:\\s.exe"), Path::new("C:\\d"), Path::new("C:\\w\\w.exe"), false, false, &h).unwrap();
-    assert!(!s.contains("runas") && !s.contains("/NOCORE") && s.contains("$si.Arguments = '/P /UPDATE /D=C:\\w';"), "{s}");
+    let s = installer_script(Path::new("C:\\s.exe"), "", Path::new("C:\\d"), Path::new("C:\\w\\w.exe"), false, false, &h).unwrap();
+    assert!(!s.contains("runas") && !s.contains("/NOCORE") && s.contains("$si.FileName = 'C:\\s.exe'; $si.Arguments = '/P /UPDATE /D=C:\\w';"), "{s}");
 }
 
 /// Reads a single-quoted PowerShell word back as PowerShell does (its tokenizer: any of the five characters is a quote,
@@ -683,14 +750,14 @@ fn a_path_with_any_of_powershell_s_quotation_marks_stays_one_word() {
     assert_eq!(ps_quote("D\u{2019}Arcy").unwrap(), "'D\u{2019}\u{2019}Arcy'");
     let h = HandoverTo { report: PathBuf::from("C:\\D\u{2019}Arcy\\r.json"), from: "0.2.9".into(), to: "0.3.0".into() };
     let window = "C:\\D\u{2019}Arcy\\w.exe";
-    let s = installer_script(Path::new("C:\\s.exe"), Path::new("C:\\d"), Path::new(window), false, false, &h).unwrap();
+    let s = installer_script(Path::new("C:\\s.exe"), "", Path::new("C:\\d"), Path::new(window), false, false, &h).unwrap();
     assert_eq!(read_ps_word(s.split_once("Start-Process -FilePath ").unwrap().1), (window.to_string(), ""));
     assert_eq!(read_ps_word(s.split_once("$si.Arguments = ").unwrap().1).0, "/P /UPDATE /D=C:\\D\u{2019}Arcy");
     assert_eq!(read_ps_word(s.split_once("WriteAllText(").unwrap().1).0, "C:\\D\u{2019}Arcy\\r.json");
     // A line end or another control character makes no script.
     for bad in ["a\nb", "a\rb", "a\u{2028}b", "a\u{2029}b", "a\0b", "a\u{85}b"] {
         assert!(ps_quote(bad).is_err(), "{bad:?}");
-        assert!(installer_script(Path::new("C:\\s.exe"), Path::new("C:\\d"), Path::new(&format!("C:\\{bad}\\w.exe")), false, false, &h).is_err(), "{bad:?}");
+        assert!(installer_script(Path::new("C:\\s.exe"), "", Path::new("C:\\d"), Path::new(&format!("C:\\{bad}\\w.exe")), false, false, &h).is_err(), "{bad:?}");
     }
 }
 

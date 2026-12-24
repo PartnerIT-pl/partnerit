@@ -17,16 +17,17 @@
 //!   hands over to a PowerShell that runs the installer in its passive mode with `/UPDATE` (and `/NOCORE` when the
 //!   folder has no core), waits for it, removes the file and starts the new window; the window exits at once. The
 //!   installer installs for the account without elevation (`installMode: currentUser`); a folder the account cannot
-//!   write (an installation into Program Files) runs it with `-Verb RunAs`, so Windows shows the UAC prompt. The
-//!   installer is not signed (owner's decision, 2026-12-16): the trust is the checksum file published with the
+//!   write (an installation into Program Files) takes administrator rights, so Windows shows the UAC prompt; the
+//!   elevated step copies the installer into a folder only administrators can change, checks the SHA-256 of the copy
+//!   and runs the copy ([`elevated_installer_script`]). The installer is not signed (owner's decision, 2026-12-16): the trust is the checksum file published with the
 //!   release and its OpenPGP signature by the project's key (below).
 //! - *Linux package with the project's repository* (`deb`, `rpm`): the system's package manager under `pkexec`, so
 //!   polkit asks for the password of a privileged user in its own window; only `partnerit` and, when installed as a
 //!   package, `partnerit-core` are upgraded, pinned to the new version: `dnf upgrade -y --refresh partnerit-<v>
 //!   partnerit-core-<v>`; `apt-get update`, then `apt-get install -y --only-upgrade partnerit=<v> partnerit-core=<v>`.
 //! - *Linux package without the repository*: the package files of the release are downloaded and checked against
-//!   `SHA256SUMS-linux[-arm64]` (signed, below), then installed by `pkexec dnf install -y <files>` or `pkexec apt-get install -y
-//!   <files>`.
+//!   `SHA256SUMS-linux[-arm64]` (signed, below), then installed by `dnf install -y` or `apt-get install -y` under
+//!   `pkexec`: root installs its own copies, whose SHA-256 it checks again ([`INSTALL_FILES`]).
 //! - *Arch Linux package*: pacman supports no partial upgrades (`pacman -Sy partnerit` alone can leave the system
 //!   with libraries of two generations), and a whole-system `pacman -Syu` is not something a click in another program
 //!   should run unseen. So the window opens a terminal tab on its local core with `sudo pacman -Syu` typed but not run
@@ -86,9 +87,10 @@
 //! before `sha256sum -c` ([`core_command`]).
 
 use crate::core_install::fetch::{listed, RunDir};
-use crate::core_install::plan::{sq, Format, ReleaseFile};
+use crate::core_install::plan::{sq, windows_admin_folder, Format, ReleaseFile, WINDOWS_ELEVATED_ENV};
 use crate::core_link::{file_id, CoreLink, Emit, FileId, LinkState, PageError};
 use crate::links::Links;
+use base64::Engine as _;
 use partnerit_install::{Freshness, Install, Kind};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -989,6 +991,7 @@ fn take_handover(path: &Path) -> Option<(Job, Failure)> {
     let code = match h.code.as_str() {
         "update_cancelled" => "update_cancelled",
         "update_not_authorized" => "update_not_authorized",
+        "update_checksum_mismatch" => "update_checksum_mismatch",
         _ => "update_install_failed",
     };
     Some((Job { target: "window", from: h.from, to: h.to, method: Method::Installer }, Failure::new(code, h.detail)))
@@ -1471,13 +1474,15 @@ impl Updates {
         }
     }
 
-    async fn checked_download(&self, target: &str, release: &Release, name: &str, sums: &str, dest: &Path) -> Result<(), Failure> {
+    /// Downloads the release's file `name` into `dest`, checks it and returns the SHA-256 it was checked against.
+    async fn checked_download(&self, target: &str, release: &Release, name: &str, sums: &str, dest: &Path) -> Result<String, Failure> {
         let source = self.source.clone().ok_or_else(|| Failure::new("update_check_unknown", "this build does not update"))?;
         let asset = release.asset(name).cloned().ok_or_else(|| Failure::new("update_no_asset", format!("the release has no {name}")))?;
         self.progress(target, "downloading", json!({ "file": name, "bytes": 0, "total": asset.size }));
         let sha = listed_hash(&source, release, sums, name).await?;
         let file = name.to_string();
-        download(&source, &asset, dest, &sha, &|bytes, total| self.progress(target, "downloading", json!({ "file": file, "bytes": bytes, "total": total }))).await
+        download(&source, &asset, dest, &sha, &|bytes, total| self.progress(target, "downloading", json!({ "file": file, "bytes": bytes, "total": total }))).await?;
+        Ok(sha)
     }
 
     /// `pkexec` the package manager to upgrade `pkgs` from the configured repository, pinned to `version`.
@@ -1503,8 +1508,8 @@ impl Updates {
         }
         for name in names {
             let dest = dir.0.join(&name);
-            self.checked_download(target, release, &name, sums, &dest).await?;
-            files.push(dest);
+            let sha = self.checked_download(target, release, &name, sums, &dest).await?;
+            files.push((dest, sha));
         }
         self.progress(target, "installing", Value::Null);
         let argv = file_argv(install.kind, &files).ok_or_else(|| Failure::new("update_unavailable", "no package manager for this installation"))?;
@@ -1536,17 +1541,16 @@ impl Updates {
     async fn installer(&self, links: &Links, release: &Release, with_core: bool) -> Result<Relaunch, Failure> {
         let name = window_file(self.window().kind, &release.version, &self.window().arch).ok_or_else(|| Failure::new("update_no_asset", "no installer for this system"))?;
         let sums = sums_name("windows", &self.window().arch).ok_or_else(|| Failure::new("update_no_asset", "no release files for this system"))?;
-        // Not a RunDir: the file must outlive this process; the hand-over removes it after the installer ran.
-        let dir = std::env::temp_dir().join(format!("partnerit-update-{}", std::process::id()));
-        let setup = dir.join(&name);
+        // A new folder; one that exists already is refused. It is removed when this fails, else by the hand-over after
+        // the installer ran, which is after this process has ended.
+        let dir = RunDir::new().map_err(|e| Failure::new("update_download_failed", e.to_string()))?;
+        let setup = dir.0.join(&name);
         let handover = HandoverTo { report: self.file.with_file_name(HANDOVER_FILE), from: partnerit_link::VERSION.into(), to: release.version.clone() };
-        // Made first: a path the script cannot carry (`ps_quote`) stops the update while the window still runs.
-        let script = installer_script(&setup, &dir, Path::new(&self.window().path), !self.window().writable, !with_core, &handover).map_err(|e| Failure::new("update_install_failed", e))?;
-        std::fs::create_dir_all(&dir).map_err(|e| Failure::new("update_download_failed", e.to_string()))?;
-        if let Err(f) = self.checked_download("window", release, &name, sums, &setup).await {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(f);
-        }
+        let script = |sha: &str| installer_script(&setup, sha, &dir.0, Path::new(&self.window().path), !self.window().writable, !with_core, &handover).map_err(|e| Failure::new("update_install_failed", e));
+        // Tried first: a path the script cannot carry (`ps_quote`) stops the update before anything is downloaded.
+        script("")?;
+        let sha = self.checked_download("window", release, &name, sums, &setup).await?;
+        let script = script(&sha)?;
         self.progress("window", "installing", Value::Null);
         if with_core {
             // The installer would close the running core by force (its passive mode does); stopped here it ends its
@@ -1555,6 +1559,7 @@ impl Updates {
                 eprintln!("[PartnerIT] the local core did not stop before the update: {e}");
             }
         }
+        dir.keep();
         Ok(Relaunch::Installer { script })
     }
 }
@@ -1578,14 +1583,54 @@ pub fn repository_argv(kind: Kind, version: &str, pkgs: &[&str]) -> Option<Vec<S
     }
 }
 
-/// The package manager's command line that installs downloaded package files, run under `pkexec`.
-pub fn file_argv(kind: Kind, files: &[PathBuf]) -> Option<Vec<String>> {
-    let files = files.iter().map(|f| f.display().to_string());
-    match kind {
-        Kind::Rpm => Some(["/usr/bin/dnf", "install", "-y"].iter().map(|s| s.to_string()).chain(files).collect()),
-        Kind::Deb => Some(["/usr/bin/env", "DEBIAN_FRONTEND=noninteractive", "/usr/bin/apt-get", "install", "-y"].iter().map(|s| s.to_string()).chain(files).collect()),
-        _ => None,
-    }
+/// The exit code of [`INSTALL_FILES`] for a file whose copy does not have the expected SHA-256; neither apt-get nor dnf
+/// ends with it.
+const COPY_MISMATCH: i32 = 97;
+
+/// What root runs to install downloaded package files: `$1` is `deb` or `rpm`, then a SHA-256 and a path for each file.
+/// The files are the account's, which can change them while polkit's window waits for the password, so root copies each
+/// one into a folder of its own, checks the copy and installs the copy. Its tools come from fixed folders. Others may
+/// read the folder: apt reads packages as its own account `_apt`.
+const INSTALL_FILES: &str = r#"
+PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C DEBIAN_FRONTEND=noninteractive
+export PATH LC_ALL DEBIAN_FRONTEND
+umask 022
+kind=$1
+shift
+dir=$(mktemp -d /tmp/partnerit-update.XXXXXXXXXX) || exit 1
+trap 'rm -rf -- "$dir"' EXIT
+trap 'exit 1' HUP INT TERM
+chmod 755 "$dir" && cd "$dir" || exit 1
+n=$(($# / 2))
+while [ "$n" -gt 0 ]; do
+    file=./${2##*/}
+    cp -- "$2" "$file" || exit 1
+    if ! printf '%s  %s\n' "$1" "$file" | sha256sum -c - >/dev/null 2>&1; then
+        echo "the SHA-256 of $file is not the one that was checked before the password" >&2
+        exit 97
+    fi
+    shift 2
+    set -- "$@" "$file"
+    n=$((n - 1))
+done
+case $kind in
+    deb) apt-get install -y "$@" ;;
+    rpm) dnf install -y "$@" ;;
+    *) exit 1 ;;
+esac
+"#;
+
+/// The command line that installs downloaded package files (each with the SHA-256 it was checked against), run under
+/// `pkexec`: one command, so one password.
+pub fn file_argv(kind: Kind, files: &[(PathBuf, String)]) -> Option<Vec<String>> {
+    let kind = match kind {
+        Kind::Rpm => "rpm",
+        Kind::Deb => "deb",
+        _ => return None,
+    };
+    let mut v: Vec<String> = ["/bin/sh", "-c", INSTALL_FILES, "sh", kind].map(String::from).to_vec();
+    v.extend(files.iter().flat_map(|(path, sha)| [sha.clone(), path.display().to_string()]));
+    Some(v)
 }
 
 /// Runs `argv` as root through `pkexec`: polkit asks the person in its own window. Exit codes of pkexec: 126 the
@@ -1602,6 +1647,7 @@ async fn run_pkexec(argv: &[String]) -> Result<(), Failure> {
         Some(0) => Ok(()),
         Some(126) => Err(Failure::new("update_cancelled", "the password window was closed")),
         Some(127) => Err(Failure::new("update_not_authorized", tail(&out.stderr))),
+        Some(COPY_MISMATCH) => Err(Failure::new("update_checksum_mismatch", tail(&out.stderr))),
         c => Err(Failure::new("update_install_failed", format!("exit code {}: {}", c.map_or("none".into(), |c| c.to_string()), tail(&[out.stdout, out.stderr].concat())))),
     }
 }
@@ -1774,7 +1820,8 @@ fn ps_quote(s: &str) -> Result<String, String> {
 }
 
 /// The PowerShell of the Windows hand-over: waits for the window to exit, runs the installer (passive, `/UPDATE`,
-/// `/NOCORE` when the folder had no core, `/D=` the window's folder; through UAC when the folder is not the account's),
+/// `/NOCORE` when the folder had no core, `/D=` the window's folder; when the folder is not the account's, through UAC and
+/// [`elevated_installer_script`], which is what starts elevated),
 /// removes it, and starts the window again, the old one when the installer did not run (UAC declined).
 ///
 /// `/D=` (found on the win11 VM, job-q59c): without it the installer takes the folder from the registry of the account
@@ -1793,7 +1840,7 @@ fn ps_quote(s: &str) -> Result<String, String> {
 /// ([`Updates::report_handover`]). The original design restarted the old window without a word.
 ///
 /// The paths hold the account's name and the chosen folder; one that [`ps_quote`] refuses is an error.
-pub fn installer_script(setup: &Path, dir: &Path, window: &Path, elevate: bool, no_core: bool, handover: &HandoverTo) -> Result<String, String> {
+pub fn installer_script(setup: &Path, sha256: &str, dir: &Path, window: &Path, elevate: bool, no_core: bool, handover: &HandoverTo) -> Result<String, String> {
     let window_text = window.display().to_string();
     let folder = window_text.rfind(['\\', '/']).map_or("", |i| &window_text[..i]);
     let mut args = vec!["/P".to_string(), "/UPDATE".to_string()];
@@ -1803,26 +1850,62 @@ pub fn installer_script(setup: &Path, dir: &Path, window: &Path, elevate: bool, 
     if !folder.is_empty() {
         args.push(format!("/D={folder}"));
     }
-    let verb = if elevate { "$si.Verb = 'runas'; " } else { "" };
+    let setup = setup.display().to_string();
+    let args = args.join(" ");
+    let start = if elevate {
+        // The script travels in the elevated process's command line, so no file of the account is run elevated.
+        let script: Vec<u8> = elevated_installer_script(&setup, sha256, &args)?.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(script);
+        format!("$si.FileName = Join-Path $PSHOME 'powershell.exe'; $si.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}'; $si.WindowStyle = 'Hidden'; $si.UseShellExecute = $true; $si.Verb = 'runas'; ")
+    } else {
+        format!("$si.FileName = {}; $si.Arguments = {}; $si.UseShellExecute = $true; ", ps_quote(&setup)?, ps_quote(&args)?)
+    };
     Ok(format!(
         "$ErrorActionPreference = 'Stop'; Wait-Process -Id {pid} -ErrorAction SilentlyContinue; $code = $null; $detail = ''; \
-         try {{ $si = New-Object System.Diagnostics.ProcessStartInfo; $si.FileName = {setup}; $si.Arguments = {args}; \
-         $si.UseShellExecute = $true; {verb}$p = [System.Diagnostics.Process]::Start($si); $p.WaitForExit(); \
-         if ($null -ne $p.ExitCode -and $p.ExitCode -ne 0) {{ $code = 'update_install_failed'; $detail = \"the installer ended with exit code $($p.ExitCode)\" }} }} \
+         try {{ $si = New-Object System.Diagnostics.ProcessStartInfo; {start}\
+         $p = [System.Diagnostics.Process]::Start($si); $p.WaitForExit(); \
+         if ($p.ExitCode -eq {ELEVATED_MISMATCH}) {{ $code = 'update_checksum_mismatch'; $detail = 'the SHA-256 of the installer is not the one that was checked before the UAC prompt' }} \
+         elseif ($null -ne $p.ExitCode -and $p.ExitCode -ne 0) {{ $code = 'update_install_failed'; $detail = \"the installer ended with exit code $($p.ExitCode)\" }} }} \
          catch {{ $e = $_.Exception; while ($null -ne $e.InnerException) {{ $e = $e.InnerException }}; \
          if ($e.NativeErrorCode -eq 1223) {{ $code = 'update_cancelled'; $detail = 'the UAC prompt was declined' }} else {{ $code = 'update_install_failed'; $detail = $_.Exception.Message }} }}; \
          Remove-Item -LiteralPath {dir} -Recurse -Force -ErrorAction SilentlyContinue; \
          if ($code) {{ try {{ [IO.File]::WriteAllText({report}, (@{{ code = $code; detail = $detail; from = {from}; to = {to} }} | ConvertTo-Json -Compress)) }} catch {{ }} }}; \
          Start-Process -FilePath {window}",
         pid = std::process::id(),
-        setup = ps_quote(&setup.display().to_string())?,
-        args = ps_quote(&args.join(" "))?,
         dir = ps_quote(&dir.display().to_string())?,
         report = ps_quote(&handover.report.display().to_string())?,
         from = ps_quote(&handover.from)?,
         to = ps_quote(&handover.to)?,
         window = ps_quote(&window_text)?,
     ))
+}
+
+/// The exit code of [`elevated_installer_script`] for an installer whose copy does not have the expected SHA-256 (an NSIS
+/// installer ends with 0, 1 or 2).
+const ELEVATED_MISMATCH: i32 = 1097;
+
+/// The PowerShell that runs with administrator rights: it copies the installer into a folder only administrators can
+/// change, checks the copy's SHA-256, runs the copy and ends with its exit code. The downloaded file is the account's,
+/// which can change it while the UAC prompt waits. `%TEMP%` is that folder too, because the installer unpacks its own
+/// helpers there. Not `UseShellExecute`: the shell would ask the account's own settings how to open a program.
+fn elevated_installer_script(setup: &str, sha256: &str, args: &str) -> Result<String, String> {
+    let mut lines = vec!["$ErrorActionPreference = 'Stop'".to_string()];
+    lines.extend(WINDOWS_ELEVATED_ENV.map(String::from));
+    lines.extend(["$code = 1098".to_string(), "try {".into()]);
+    lines.extend(windows_admin_folder("$work", "partnerit-update"));
+    lines.extend([
+        "$copy = $work + '\\setup.exe'".to_string(),
+        format!("[IO.File]::Copy({}, $copy)", ps_quote(setup)?),
+        format!("if ((Get-FileHash -Algorithm SHA256 -LiteralPath $copy).Hash -ne {}) {{ $code = {ELEVATED_MISMATCH} }} else {{", ps_quote(&sha256.to_ascii_uppercase())?),
+        "$env:TEMP = $work; $env:TMP = $work".into(),
+        "$si = New-Object System.Diagnostics.ProcessStartInfo; $si.FileName = $copy; $si.WorkingDirectory = $work; $si.UseShellExecute = $false".into(),
+        format!("$si.Arguments = {}", ps_quote(args)?),
+        "$p = [System.Diagnostics.Process]::Start($si); $p.WaitForExit(); $code = $p.ExitCode }".into(),
+        // The installer's own helpers may end a moment after it.
+        "} finally { foreach ($i in 1..10) { if (-not $work -or -not (Test-Path -LiteralPath $work)) { break }; Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 300 } }".into(),
+        "exit $code".into(),
+    ]);
+    Ok(lines.join("\n"))
 }
 
 // ---------------------------------------------------------------- the commands of the page

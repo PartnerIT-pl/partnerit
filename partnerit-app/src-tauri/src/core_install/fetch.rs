@@ -142,10 +142,18 @@ impl RunDir {
         b.create(&dir)?;
         Ok(RunDir(dir))
     }
+
+    /// The folder without its removal, for a program that outlives this one and removes it itself.
+    pub fn keep(mut self) -> PathBuf {
+        std::mem::take(&mut self.0)
+    }
 }
 
 impl Drop for RunDir {
     fn drop(&mut self) {
+        if self.0.as_os_str().is_empty() {
+            return;
+        }
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }

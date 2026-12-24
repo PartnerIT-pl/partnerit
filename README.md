@@ -62,8 +62,8 @@ version you run, read from its GitHub release when you press it (a development b
 
 | Installed as | How the window updates |
 |---|---|
-| Windows installer | downloads the release's installer, checks its SHA-256 against the release's signed checksum file and runs it; Windows shows the UAC prompt only when PartnerIT is installed outside the account's folder (for example in Program Files) |
-| deb or rpm package | the package manager under polkit, which asks for an administrator's password in its own window; from the project's repository, or from the release's checked package files when the repository is not set up |
+| Windows installer | downloads the release's installer, checks its SHA-256 against the release's signed checksum file and runs it; Windows shows the UAC prompt only when PartnerIT is installed outside the account's folder (for example in Program Files), under the name Windows PowerShell, which then runs its own copy of the installer, checked again after your answer |
+| deb or rpm package | the package manager under polkit, which asks for an administrator's password in its own window; from the project's repository, or from the release's checked package files when the repository is not set up (root checks and installs its own copies of them) |
 | Arch Linux package | opens a terminal tab on this computer with `sudo pacman -Syu` typed but not run (pacman supports no partial upgrades); you check it and press Enter; the window restarts when pacman has ended |
 | AppImage | downloads and checks the new AppImage and puts it in place of the old file, under the same name; a folder your account cannot write is left alone |
 | a deb or rpm system without polkit | the same terminal tab, with the `sudo` form of the package manager's command |
