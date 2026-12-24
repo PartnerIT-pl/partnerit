@@ -474,3 +474,124 @@ fn many_options_do_not_hide_what_a_command_reads() {
     finds(&format!("echo ⟦Fk9Q7zX3⟧ | docker run {options} -i image chpasswd --root /x --password-stdin\n"));
     finds(&format!("docker run {options} -i image sudo -S id <<< ⟦Fk9Q7zX3⟧\n"));
 }
+
+/// A word of settings goes on behind a `;` or a quote, and a quote behind a backslash ends no literal.
+#[test]
+fn separators_inside_a_value() {
+    for t in [
+        "DB_PASSWORD=⟦ab1;cdef99⟧",
+        "DB_PASSWORD=⟦Fk9Q'7zX⟧ # old",
+        "export DB_PASSWORD=⟦Fk9Q7z;X3⟧",
+        "password: ⟦ab;cd12⟧",
+        r#"password: ⟦Fk9"Q7z⟧  # comment"#,
+        r#"db_password = "⟦Fk9\"Q7z⟧""#,
+        r#"db_password = "⟦Fk9Q7z\⟧""#,
+        // Another assignment, or the next command, is none of the value.
+        "Password=⟦Fk9Q7z⟧;Server=db01",
+        "echo \"DB_PASSWORD=⟦Fk9Q7z⟧\";exit",
+    ] {
+        finds(t);
+    }
+    leaves("  password: string;");
+    leaves("ExporterMasterSecret => b\"exp master\",");
+}
+
+/// A marker says nothing about the text behind it, and hiding a hidden text again changes nothing.
+#[test]
+fn behind_a_marker() {
+    finds("[REDACTED:password:1],DB_PASSWORD=⟦Hunter2xyz⟧");
+    leaves("password=[REDACTED:password:1] # changed on Monday");
+    leaves("password: [REDACTED:password:1], user: shop");
+}
+
+/// The lines of a key behind what `git diff`, `grep` and an indentation put in front of them.
+#[test]
+fn keys_with_something_in_front_of_each_line() {
+    let body = "MIIEvFakeFakeFakeFakeFakeFake0000";
+    for prefix in ["-", "+", "    ", "deploy/key.pem-", "40-", "    12\t"] {
+        for (end, tail) in [(format!("\n{prefix}{{{{PEM-END:PRIVATE KEY}}}}"), "FakeTail"), (String::new(), "FakeTailFa==")] {
+            let text = common::expand(&format!("{prefix}{{{{PEM-BEGIN:PRIVATE KEY}}}}\n{prefix}{body}\n{prefix}{tail}{end}\nafter the key\n"));
+            let r = partnerit_secrets::redact(&text);
+            assert!(!r.text.contains("MIIE") && !r.text.contains("FakeTail") && r.text.ends_with("after the key\n"), "{prefix:?}: {}", r.text);
+        }
+    }
+}
+
+/// Names that hold a password without the whole word, and pairs of a name and a value.
+#[test]
+fn names_of_passwords() {
+    for t in [
+        "export SSHPASS=⟦Fk9Q7zX3⟧",
+        "smtpPass: \"⟦Fk9Q7zX3⟧\"",
+        "ldap_default_authtok = ⟦Fk9Q7zX3⟧",
+        "bindpw ⟦Fk9Q7zX3⟧",
+        "- name: DB_PASSWORD\n  value: ⟦Fk9Q7zX3⟧\n- name: USER\n  value: shop",
+        "+        - name: DB_PASSWORD\n+          value: \"⟦Fk9Q7zX3⟧\"",
+        "\"name\": \"DB_PASSWORD\",\n      \"value\": \"⟦Fk9Q7zX3⟧\"",
+    ] {
+        finds(t);
+    }
+    for t in [
+        "- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef:",
+        "- name: SECRET_NAME\n  value: shop-db",
+        "- name: DB_PASSWORD\n  value: $(DB_PASSWORD)",
+        "- name: DB_PASSWORD_FILE\n  value: /run/secrets/db",
+        "name: password\nvalue: true",
+        "rootpw --lock",
+    ] {
+        leaves(t);
+    }
+}
+
+#[test]
+fn command_lines_of_windows_and_over_several_lines() {
+    for t in [
+        "curl.exe -u shop:⟦Fk9Q7zX3⟧ https://api.example.test",
+        "mysql.exe -u root -p⟦Fk9Q7zX3⟧ shop",
+        "mysqlcheck -p⟦Fk9Q7zX3⟧ shop",
+        "mariadb-admin -p⟦Fk9Q7zX3⟧ status",
+        "curl -s \\\n  -u shop:⟦Fk9Q7zX3⟧ \\\n  https://api.example.test",
+    ] {
+        finds(t);
+    }
+}
+
+/// A password that looks like a placeholder, a sentence or a call at its start only.
+#[test]
+fn values_that_only_begin_like_something_else() {
+    for t in [
+        "requirepass ⟦$ecretw0rd⟧",
+        "password: ⟦!Vault2026Prod⟧",
+        "password: \"⟦(Winter24)⟧\"",
+        "static password: ⟦Summer.2024⟧",
+        "static password: ⟦Welcome!⟧",
+        "password: ⟦Kx7w(Tq9mLz⟧",
+        "password: ⟦Zx8(Fk9)⟧",
+    ] {
+        finds(t);
+    }
+    for t in ["requirepass $REDIS_PASSWORD", "password: !vault |", "password: (none)", "password: getenv(name)", "token: Sha256(input)", "static password: String"] {
+        leaves(t);
+    }
+    // A random key of hexadecimal digits at the end of a sentence.
+    finds("the token ⟦0f1e0d0f1c0b0f1a0e0f1d0c0f1b0e0a⟧.".replace("⟧.", ".⟧").as_str());
+}
+
+/// A `Secret` object whose lines have something in front, and one in braces over several lines.
+#[test]
+fn kubernetes_objects_as_other_programs_print_them() {
+    let value = "RmFrZTlRN3pYMw";
+    for t in [
+        "+apiVersion: v1\n+kind: Secret\n+data:\n+  cert: VALUE\n",
+        "@@ -1,4 +1,4 @@\n apiVersion: v1\n kind: Secret\n data:\n-  cert: VALUE\n+  cert: VALUE\n",
+        "     1\tapiVersion: v1\n     2\tkind: Secret\n     3\tdata:\n     4\t  cert: VALUE\n",
+        "db.yaml:1:kind: Secret\ndb.yaml-2-data:\ndb.yaml-3-  cert: VALUE\n",
+        "{\"apiVersion\": \"v1\", \"kind\": \"Secret\",\n \"data\": {\"cert\": \"VALUE\"}}\n",
+        "{apiVersion: v1,\n  kind: Secret, metadata: {name: db},\n  data: {cert: VALUE,\n    more: VALUE}}\n",
+        "kind: Secret\ndata: &d {cert: VALUE}\n",
+    ] {
+        let r = partnerit_secrets::redact(&t.replace("VALUE", value));
+        assert!(!r.text.contains(value) && r.text.contains("ecret") && r.text.contains("cert"), "{}", r.text);
+    }
+    leaves("+apiVersion: v1\n+kind: ConfigMap\n+data:\n+  cert: RmFrZTlRN3pYMw\n");
+}

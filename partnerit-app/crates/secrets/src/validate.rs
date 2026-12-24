@@ -111,7 +111,9 @@ pub(crate) fn entropy(v: &[u8]) -> f64 {
 /// 4 bits, and nearly one random key of 32 in five stays below 3.5; no word, name or path is made of them alone, so there 2.6 is
 /// enough (one random value of 20 in some 4,000 is below, of 32 fewer than one in 100,000). A longer value is judged by its first kilobyte.
 pub(crate) fn high_entropy(v: &[u8]) -> bool {
-    let least = if v.iter().all(u8::is_ascii_hexdigit) { 2.6 } else { 3.5 };
+    // The full stop of a sentence and the like behind the digits are none of the key.
+    let digits = &v[..v.iter().rposition(|c| !matches!(c, b'.' | b'=' | b'-' | b'_' | b'~')).map_or(0, |i| i + 1)];
+    let (v, least) = if digits.iter().all(u8::is_ascii_hexdigit) { (digits, 2.6) } else { (v, 3.5) };
     v.len() >= 20
         && v.iter().any(u8::is_ascii_alphabetic)
         && v.iter().any(u8::is_ascii_digit)
@@ -387,7 +389,9 @@ fn source_code(a: &Assignment<'_>, v: &[u8], password: bool) -> bool {
     // (`static password: Summer2024`).
     if (a.declared || member)
         && Path::read(without_operators(v)).is_some_and(|p| {
-            continues_as_code(p.rest) && !(a.colon && p.names == 1 && p.last.iter().any(u8::is_ascii_digit))
+            // `Summer.2024` and `Welcome!` are as well a value in prose.
+            let prose = p.last.iter().any(u8::is_ascii_digit) || p.rest == b"!" || matches!(p.rest, [b'.', c, ..] if c.is_ascii_digit());
+            continues_as_code(p.rest) && !(a.colon && p.names == 1 && prose)
         })
     {
         return true;
@@ -504,7 +508,7 @@ fn names_of_code(a: &Assignment<'_>, v: &[u8]) -> bool {
     let Some(path) = Path::read(inner) else { return false };
     let environment = !bracketed && !a.key.iter().any(u8::is_ascii_lowercase);
     // `Pass(word` in the environment: with a capital in front only what is closed, or cut off right behind the bracket.
-    let call = matches!(path.rest.first(), Some(b'(' | b'[')) && bracket_of_code(path.rest)
+    let call = matches!(path.rest.first(), Some(b'(' | b'[')) && bracket_of_code(path.rest) && !random_call(path.last, &path.rest[1..])
         && (!environment || path.names > 1 || path.member || path.rest.len() == 1 || path.rest.ends_with(b")"));
     // A constant or a type with its bracket: `(SEC_ERROR_BASE`, `(uint8_t`.
     let constant = bracketed && path.names == 1 && path.rest.is_empty() && path.last.contains(&b'_') && name_runs(path.last).is_some();
@@ -512,6 +516,15 @@ fn names_of_code(a: &Assignment<'_>, v: &[u8]) -> bool {
         && !environment
         && inner[..inner.len() - path.rest.len()].iter().all(|c| c.is_ascii_lowercase() || matches!(c, b'_' | b'.' | b'?' | b'-' | b'>' | b':'));
     call || constant || dotted && continues_as_code(path.rest) || bracketed && path.names >= 2 && path.member && continues_as_code(path.rest)
+}
+
+/// Whether `name(argument` is a random value with a bracket in it (`Kx7w(Tq9mLz`) and no call: one of the two is no name as people
+/// write them, or both mix capitals, small letters and digits.
+fn random_call(name: &[u8], argument: &[u8]) -> bool {
+    let argument = &argument[..argument.iter().take_while(|c| c.is_ascii_alphanumeric()).count()];
+    let mixed = |n: &[u8]| n.iter().any(u8::is_ascii_uppercase) && n.iter().any(u8::is_ascii_lowercase) && n.iter().any(u8::is_ascii_digit);
+    let random = |n: &[u8]| mixed(n) && name_runs(n).is_none();
+    random(name) || random(argument) || mixed(name) && mixed(argument)
 }
 
 /// Whether the text between backticks, with white space in it, holds a credential. Most are a command (`` `cat /run/pw` ``)

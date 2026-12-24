@@ -189,8 +189,9 @@ const fn with_comma(mut r: Rule) -> Rule {
 }
 
 /// The value part of an assignment, shared by the `config.*` rules. After `=`, `:=` or `=>`: a quoted value or a
-/// bare value up to whitespace, a quote or `;`. After `:` (YAML, JSON, HTTP headers): a quoted value, or a bare value
-/// that is the only word left on the line (an optional `#` comment after it), so that prose such as
+/// bare value up to whitespace, a quote or `;` (at the start of a line the word may go on behind these: `detect::word_end`). In double
+/// quotes `\"` is a quote of the value; a value that ends in a backslash is read by the second form. After `:` (YAML, JSON, HTTP headers): a quoted value, or a bare value
+/// that is the only word left on the line, also with a quote or a `;` inside it (an optional `#` comment after it), so that prose such as
 /// `passwd: all authentication tokens updated successfully` is not taken for an assignment. An expression of a template or a
 /// shell in it is one word with its spaces. A second `:` right after the
 /// first one is a scope of C++, Rust or Perl (`HtmlToken::name`), not a value. A literal inside the constructors of source
@@ -220,13 +221,13 @@ macro_rules! assignment_value {
             backticks!(),
             r")|(?::=|=>|=)\s*(?:",
             constructor!(),
-            r#"+"([^"]*)"|"([^"]*)"|'((?:[^']|'')*)'|"#,
+            r#"+(?:"((?:[^"\\]|\\.)*)"|"([^"]*)")|"((?:[^"\\]|\\.)*)"|"([^"]*)"|'((?:[^']|'')*)'|"#,
             backticks!(),
             r#"|([^\s"';\\]+)(?:\\r)?\\n"|([^\s"';]+))|:(?:\s*(?:"#,
             double_quoted!(),
             "|",
             single_quoted!(),
-            r#"|`([^`\s]+)`\s*(?:[,})\]]|$))|(?:\s+((?:\$?\{\{[^{}]*\}\}|\{%[^{}]*%\}|\$\([^()]*\)|[^\s"';])+)|([^\s"';:][^\s"';]*))\s*(?:#.*)?$))"#
+            r#"|`([^`\s]+)`\s*(?:[,})\]]|$))|(?:\s+((?:\$?\{\{[^{}]*\}\}|\{%[^{}]*%\}|\$\([^()]*\)|[^\s"';])+(?:["';]+[^\s"';]*[a-z0-9][^\s"';]*)*)|([^\s"';:][^\s"';]*))\s*(?:#.*)?$))"#
         )
     };
 }
@@ -260,7 +261,7 @@ macro_rules! string_prefix {
 /// full of openings without an end would take quadratic time.
 macro_rules! double_quoted {
     () => {
-        concat!(r##"(?:[bc]?r#+"([^"]*(?:"[^"#]*){0,4})"#|"##, string_prefix!(), r#""([^"]*)")"#)
+        concat!(r##"(?:[bc]?r#+"([^"]*(?:"[^"#]*){0,4})"#|"##, string_prefix!(), r#""(?:((?:[^"\\]|\\.)*)"|([^"]*)"))"#)
     };
 }
 
@@ -332,6 +333,13 @@ macro_rules! grep_prefix {
     };
 }
 
+/// What stands in front of a line of a key in the output of `git diff`, `grep`, `cat -n`, or in an indented block.
+macro_rules! key_line_prefix {
+    () => {
+        concat!(grep_prefix!(), r"(?:[ \t]*[0-9]+\t)?[+-]?[ \t]*")
+    };
+}
+
 /// The start of a device configuration command: the start of the line, optionally after a [`grep_prefix`], or right after a
 /// prompt (`sw1(config)#`) or an opening quote (`echo "enable secret …"`).
 macro_rules! command_start {
@@ -369,7 +377,14 @@ pub(crate) static RULES: &[Rule] = &[
         // With an END line: the body up to the first `--`. Without one (a truncated key): the header lines, blank
         // lines and lines of base64 only, each to its end of line, so text after the key is not swallowed; also base64
         // that follows the header on its own line.
-        r#"(?m)\A-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?:(?:[^-]|-[^-])*-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|[A-Za-z0-9+/=]*(?:\r?\n[A-Za-z][A-Za-z-]*: [^\n]*$|\r?\n[ \t\r]*$|\r?\n[A-Za-z0-9+/=]+[ \t\r]*$|\\r?\\n[A-Za-z0-9+/=]*)*)"#,
+        // `git diff`, `grep -A`, `cat -n` and an indentation put something in front of each line; there only a long run of base64
+        // (or one with its padding) counts. No header holds `--`: with it, every header line `X: -----BEGIN …` would read the rest.
+        concat!(r#"(?m)\A-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?:(?:[^-]|-[^-])*-?-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|[A-Za-z0-9+/=]*(?:\r?\n(?:"#,
+            key_line_prefix!(),
+            r#")?[A-Za-z][A-Za-z-]*: (?:[^\n-]|-[^\n-])*$|\r?\n[ \t\r]*$|\r?\n[A-Za-z0-9+/=]+[ \t\r]*$|\r?\n(?:"#,
+            key_line_prefix!(),
+            r#")(?:[A-Za-z0-9+/]{16,}={0,2}|[A-Za-z0-9+/]+={1,2})?[ \t\r]*$|\\r?\\n[A-Za-z0-9+/=]*)*)"#
+        ),
     ),
     block(
         "text.secret.private-key.putty",
@@ -622,7 +637,7 @@ pub(crate) static RULES: &[Rule] = &[
         "The password of a .netrc / _netrc entry (machine … login … password …), on one line or several.",
         &["machine", "default"],
         true,
-        r#"\A(?:machine[ \t]+\S+|default)(?:\s+(?:login|account|port)[ \t]+\S+)*\s+password[ \t]+(\S+)"#,
+        r#"\A(?:machine[ \t]+\S+|default)(?:\s+(?:login|account|port)[ \t]+\S+){0,8}\s+password[ \t]+(\S+)"#,
     ),
     Rule {
         id: "text.secret.config.pgpass",
@@ -914,9 +929,9 @@ pub(crate) static RULES: &[Rule] = &[
     line(
         "text.secret.cmdline.mysql",
         "password",
-        "The -p<password> option of mysql, mysqldump, mysqladmin or mariadb.",
+        "The -p<password> option of mysql, mysqldump, mysqladmin, mariadb and their other tools.",
         &["mysql", "mariadb"],
-        r#"(?:^|[\s;&|(/])(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\s(?:[^\n]*?\s)?-p(?:"([^"]+)"|'([^']+)'|([^\s"']+))"#,
+        r#"(?:^|[\s;&|(/\\"'])(?:mysql(?:dump|admin|check|import|show|binlog|slap|pump)?|mariadb(?:-(?:dump|admin|check|import|show|binlog|slap))?)(?:\.exe)?["']?\s(?:[^\n]*?\s)?-p(?:"([^"]+)"|'([^']+)'|([^\s"']+))"#,
         Check::None,
     ),
     line(
@@ -925,7 +940,7 @@ pub(crate) static RULES: &[Rule] = &[
         "The password of curl -u / --user user:password, also for a proxy (-U, --proxy-user).",
         &["curl"],
         // The short option may stand behind others that take no value (`-sku`), and its value right behind it.
-        r#"\bcurl\s(?:[^\n]*?\s)?(?:-[sSkLvfiIgGjJlnNOqRa#0-6]*[uU]\s*=?|--(?:proxy-)?user(?:\s+|=))(?:"[^\s:"']*:([^"]+)"|'[^\s:"']*:([^']+)'|[^\s:"']*:([^\s"']+))"#,
+        r#"\bcurl(?:\.exe)?["']?\s(?:[^\n]*?\s)?(?:-[sSkLvfiIgGjJlnNOqRa#0-6]*[uU]\s*=?|--(?:proxy-)?user(?:\s+|=))(?:"[^\s:"']*:([^"]+)"|'[^\s:"']*:([^']+)'|[^\s:"']*:([^\s"']+))"#,
         Check::None,
     ),
     line(
@@ -965,17 +980,45 @@ pub(crate) static RULES: &[Rule] = &[
         r#"(?i)ass(?:word|phrase)[^\n]{0,60}?\bsend(?:\s+--)?\s+\\?["{]([^"${}\[\]\\]+)\\{1,2}[rn]"#,
         Check::AdminLiteral,
     ),
+    line(
+        "text.secret.config.directory-password",
+        "password",
+        "The password of a directive bindpw or rootpw (LDAP clients, slapd.conf, kickstart files).",
+        &["bindpw", "rootpw"],
+        concat!(
+            r#"(?i)^"#, grep_prefix!(),
+            r#"[+-]?\s*(?:bindpw|rootpw)\s+(?:--(?:plaintext|iscrypted)\s+)?(?:"([^"]+)"|'([^']+)'|([^\s"'=:#-][^\s"']*))\s*(?:#.*)?$"#
+        ),
+        Check::AdminLiteral,
+    ),
+    with_check(
+        block(
+            "text.secret.config.named-value",
+            "password",
+            "A password or token in a pair of a name and a value, on one line or two (env of a container, <add key=… value=…>, <property>).",
+            &["name:", "name\":", "name=", "name>", "key:", "key\":", "key=", "key>"],
+            true,
+            // The name is limited: a text of nothing but names would be read to its end from each of them.
+            concat!(
+                r#"(?i)\A(?:name|key)["']?\s*[:=>]\s*["']?(?:[a-z0-9_.:-]{0,100}(?:password|passwd|passphrase|pwd|[_.-]pass|(?-i:[a-z0-9]Pass)|secret|token|credentials?"#,
+                r#"|(?:api|access|secret|private|auth|encryption|signing|master)[_.-]?key)|pass)"#,
+                r#"(?:["']?(?:[ \t]*,|[ \t]*</(?:name|key)>|[ \t\r]*\n|[ \t])\s*(?:[+-][ \t]*)?["'<]?value["']?\s*[:=>]\s*"#,
+                r#"(?:"((?:[^"\\\n]|\\.)*)"|'([^'\n]*)'|([^\s"'<>,}][^\s"',}<]*))|["']\s*>([^<\s][^<\n]*)</)"#
+            ),
+        ),
+        Check::ConfigPassword,
+    ),
     // --- Generic assignments (last: specific formats above win an overlap) -------------------------------------
     with_comma(line(
         "text.secret.config.password",
         "password",
         "A password assigned in a configuration file, environment, YAML, JSON, PHP or INI (password=…, DB_PASS: …).",
-        &["pass", "pwd"],
+        &["pass", "pwd", "bindpw", "rootpw", "authtok"],
         // `PWD` and `OLDPWD` alone are directories (`validate.rs` also reads the value behind the longer names).
         concat!(
             "(?i)",
             assignment_start!(),
-            r#"(?:[a-z0-9_.-]*(?:password|passwd|passphrase|[_.-]pass|[_.-]pwd|(?-i:[a-z0-9]Pwd))|pass)"#,
+            r#"(?:[a-z0-9_.-]*(?:password|passwd|passphrase|[_.-]pass|[_.-]pwd|(?-i:[a-z0-9]P(?:wd|ass))|authtok)|pass|sshpass|bindpw|rootpw)"#,
             assignment_value!(),
             ")"
         ),

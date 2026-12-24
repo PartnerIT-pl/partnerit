@@ -12,6 +12,8 @@
 //! redactor may stop holding output ([`Tracker`]), which is what makes the two agree.
 
 /// What one line is, for this rule.
+use std::ops::Range;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Blank,
@@ -159,12 +161,53 @@ fn key_at(text: &[u8], k: usize, end: usize) -> Option<(usize, usize)> {
     }
 }
 
-fn lines(text: &[u8]) -> Vec<Line> {
+/// How many bytes in front of a line belong to the program that printed it.
+type Prefix = fn(&[u8]) -> usize;
+
+/// The sign of `git diff` and `git show`, or the blank of a line that did not change.
+fn diff_sign(line: &[u8]) -> usize {
+    usize::from(matches!(line.first(), Some(b'+' | b'-' | b' ')))
+}
+
+/// The number of `cat -n`, or the file and the number of `grep -n`.
+fn line_number(line: &[u8]) -> usize {
+    static RE: std::sync::OnceLock<regex::bytes::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::bytes::Regex::new(r"^(?:[ \t]*[0-9]+\t|(?:[^\s:]*[:-])?[0-9]+[:-])").expect("line number"));
+    re.find(line).map_or(0, |m| m.end())
+}
+
+/// The runs of lines in `text` that have such a prefix and hold a line `kind:` behind it. A text may hold a diff and other things.
+fn runs_with_prefix(text: &[u8], prefix: Prefix) -> Vec<Range<usize>> {
+    let (mut out, mut run, mut found, mut s) = (Vec::new(), 0..0, false, 0);
+    while s <= text.len() {
+        let e = memchr::memchr(b'\n', &text[s..]).map_or(text.len(), |i| s + i);
+        let line = &text[s..e];
+        let (n, hunk) = (prefix(line), line.starts_with(b"@@ -"));
+        if n == 0 && !hunk && !(line.trim_ascii().is_empty() && e < text.len()) {
+            if found {
+                out.push(run.clone());
+            }
+            (run, found) = (e + 1..e + 1, false);
+        } else {
+            run.end = e;
+            // The blank of `git diff` alone is an indentation, and `- kind: Secret` an item of a list.
+            let sign = line[..n] != *b" " && (!line.starts_with(b"- ") || line.starts_with(b"-  "));
+            found |= hunk || n > 0 && sign && line[n..].trim_ascii_start().starts_with(b"kind:");
+        }
+        s = e + 1;
+    }
+    if found {
+        out.push(run);
+    }
+    out
+}
+
+fn lines(text: &[u8], prefix: Prefix) -> Vec<Line> {
     let mut out = Vec::new();
     let mut s = 0;
     while s < text.len() {
         let e = memchr::memchr(b'\n', &text[s..]).map_or(text.len(), |i| s + i);
-        out.push(parse(text, s, e));
+        out.push(parse(text, s + prefix(&text[s..e]), e));
         s = e + 1;
     }
     out
@@ -208,7 +251,19 @@ pub(crate) fn scan(text: &[u8], out: &mut Vec<(usize, usize)>) {
     if memchr::memmem::find(text, b"Secret").is_none() {
         return;
     }
-    let ls = lines(text);
+    objects(text, &lines(text, |_| 0), out);
+    for prefix in [diff_sign as Prefix, line_number] {
+        for run in runs_with_prefix(text, prefix) {
+            let from = out.len();
+            objects(&text[run.clone()], &lines(&text[run.clone()], prefix), out);
+            out[from..].iter_mut().for_each(|(s, e)| (*s, *e) = (*s + run.start, *e + run.start));
+        }
+    }
+}
+
+/// The values of the `Secret` objects in the lines `ls` of `text`.
+fn objects(text: &[u8], ls: &[Line], out: &mut Vec<(usize, usize)>) {
+    flow_objects(text, ls, out);
     // The objects already processed: key column -> end line. A later `kind: Secret` line at the same column before that
     // end lies in the same object: no line between them closes the mapping, and a list item at that column would
     // (its dash is left of the column), so its walks would find the same extent and push the same values. Skipping
@@ -217,7 +272,7 @@ pub(crate) fn scan(text: &[u8], out: &mut Vec<(usize, usize)>) {
     // otherwise make the outer mapping be walked again after each of them.
     let mut processed: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     for (i, l) in ls.iter().enumerate() {
-        compact_json(text, l, out);
+        compact_json(&text[l.start..l.end], l.start, out);
         if !is_secret_kind(text, l) {
             continue;
         }
@@ -263,7 +318,13 @@ pub(crate) fn scan(text: &[u8], out: &mut Vec<(usize, usize)>) {
                 if !inner.is_empty() && flow_values(&text[..d.value.1], d.value.0 + 1, 0, out).is_some() {
                     continue;
                 }
-            } else if !(v.is_empty() || v[0] == b'&') {
+            } else if v.first() == Some(&b'&') {
+                let name = v.iter().position(u8::is_ascii_whitespace).unwrap_or(v.len());
+                let at = d.value.0 + blanks(v, name);
+                if text[at..d.value.1].starts_with(b"{") && flow_values(&text[..d.value.1], at + 1, 0, out).is_some() {
+                    continue;
+                }
+            } else if !v.is_empty() {
                 continue;
             }
             values_below(text, &ls[j + 1..last], k, out);
@@ -316,8 +377,7 @@ fn values_below(text: &[u8], block: &[Line], k: usize, out: &mut Vec<(usize, usi
 
 /// An object on one line, as JSON (`kubectl get secret x -o json | jq -c`) or in YAML's flow style: `"kind":"Secret"` and
 /// `"data":{…}` on the same line.
-fn compact_json(text: &[u8], l: &Line, out: &mut Vec<(usize, usize)>) {
-    let s = &text[l.start..l.end];
+fn compact_json(s: &[u8], base: usize, out: &mut Vec<(usize, usize)>) {
     if memchr::memchr(b'{', s).is_none() || !contains_kind_secret(s) {
         return;
     }
@@ -327,24 +387,79 @@ fn compact_json(text: &[u8], l: &Line, out: &mut Vec<(usize, usize)>) {
             from = i + key.len();
             let Some(j) = value_of_key(s, i, from).filter(|j| s.get(*j) == Some(&b'{')) else { continue };
             // Behind the mapping, so that no byte is read twice however deep the mappings are.
-            from = flow_values(s, j + 1, l.start, out).unwrap_or(s.len());
+            from = flow_values(s, j + 1, base, out).unwrap_or(s.len());
         }
     }
+}
+
+/// Objects in braces over several lines whose first line holds more than the brace (`{"kind": "Secret",` and `"data": {…}}` on the
+/// next one). With the brace alone on its line, the keys below it are read like YAML.
+fn flow_objects(text: &[u8], ls: &[Line], out: &mut Vec<(usize, usize)>) {
+    let mut behind = 0;
+    for l in ls {
+        let start = l.start + l.col;
+        if start < behind || matches!(l.kind, Kind::Blank | Kind::Bracket) {
+            continue;
+        }
+        let start = start + if text[start..l.end].starts_with(b"- ") { 2 } else { 0 };
+        if !text[start..l.end].starts_with(b"{") {
+            continue;
+        }
+        let end = behind_brackets(text, start);
+        if end > l.end {
+            compact_json(&text[start..end], start, out);
+            behind = end;
+        }
+    }
+}
+
+/// The position behind the bracket that closes the one at `i`, or the end of the text.
+fn behind_brackets(s: &[u8], mut i: usize) -> usize {
+    let (mut depth, mut before) = (0usize, s[i]);
+    while i < s.len() {
+        match s[i] {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            b'"' => i = closing_quote(s, i),
+            // Where a text starts. Inside one without quotes it is an apostrophe.
+            b'\'' if matches!(before, b'{' | b'[' | b',' | b':') => i = closing_quote(s, i),
+            _ => {}
+        }
+        if s.get(i).is_some_and(|c| !c.is_ascii_whitespace()) {
+            before = s[i];
+        }
+        i += 1;
+        if depth == 0 {
+            break;
+        }
+    }
+    i.min(s.len())
+}
+
+/// The position of the quote that closes the text at `i`, or the end. `\"` in double quotes and `''` in single ones are a quote of
+/// the text itself.
+fn closing_quote(s: &[u8], i: usize) -> usize {
+    let q = s[i];
+    let mut j = i + 1;
+    while j < s.len() && (s[j] != q || q == b'\'' && s.get(j + 1) == Some(&q)) {
+        j += if s[j] == b'\\' && q == b'"' || s[j] == q { 2 } else { 1 };
+    }
+    j.min(s.len())
 }
 
 /// Where the value starts, when `s[i..end]` is a whole key of a mapping on one line, quoted or not.
 fn value_of_key(s: &[u8], i: usize, end: usize) -> Option<usize> {
     let quote = i.checked_sub(1).map(|p| s[p]).filter(|c| matches!(c, b'"' | b'\''));
-    if quote.is_none() && !i.checked_sub(1).is_none_or(|p| matches!(s[p], b'{' | b',' | b' ' | b'\t')) || quote.is_some() && s.get(end) != quote.as_ref() {
+    if quote.is_none() && !i.checked_sub(1).is_none_or(|p| matches!(s[p], b'{' | b',' | b' ' | b'\t' | b'\n')) || quote.is_some() && s.get(end) != quote.as_ref() {
         return None;
     }
     let colon = blanks(s, end + usize::from(quote.is_some()));
     (s.get(colon) == Some(&b':')).then(|| blanks(s, colon + 1))
 }
 
-/// The first position from `i` on that is no space or tab.
+/// The first position from `i` on that is no white space.
 fn blanks(s: &[u8], i: usize) -> usize {
-    i + s[i.min(s.len())..].iter().take_while(|c| matches!(c, b' ' | b'\t')).count()
+    i + s[i.min(s.len())..].iter().take_while(|c| c.is_ascii_whitespace()).count()
 }
 
 fn contains_kind_secret(s: &[u8]) -> bool {
@@ -357,20 +472,10 @@ fn contains_kind_secret(s: &[u8]) -> bool {
     })
 }
 
-/// The values of a mapping on one line, from behind its `{` at `i` on: pushes their ranges (offset by `base`) and returns the
+/// The values of a mapping in braces, from behind its `{` at `i` on: pushes their ranges (offset by `base`) and returns the
 /// position behind its `}`. A brace, a comma or an escaped quote inside a quoted value is part of it, also in a nested one. A
-/// mapping that does not end on the line gives `None`; what is there of its last value is pushed too.
+/// mapping that does not end in `s` gives `None`; what is there of its last value is pushed too.
 fn flow_values(s: &[u8], mut i: usize, base: usize, out: &mut Vec<(usize, usize)>) -> Option<usize> {
-    // The end of a quoted text that starts at `i`: position of the closing quote.
-    let quoted = |i: usize| {
-        let q = s[i];
-        let mut j = i + 1;
-        // `\"` in double quotes and `''` in single ones are a quote of the text itself.
-        while j < s.len() && (s[j] != q || q == b'\'' && s.get(j + 1) == Some(&q)) {
-            j += if s[j] == b'\\' && q == b'"' || s[j] == q { 2 } else { 1 };
-        }
-        j.min(s.len())
-    };
     let mut push = |a: usize, b: usize| {
         let (a, b) = trim(s, a, b);
         if a < b {
@@ -378,12 +483,12 @@ fn flow_values(s: &[u8], mut i: usize, base: usize, out: &mut Vec<(usize, usize)
         }
     };
     loop {
-        while i < s.len() && matches!(s[i], b' ' | b'\t' | b',') {
+        while i < s.len() && (s[i].is_ascii_whitespace() || s[i] == b',') {
             i += 1;
         }
         match s.get(i)? {
             b'}' => return Some(i + 1),
-            b'"' | b'\'' => i = quoted(i) + 1,
+            b'"' | b'\'' => i = closing_quote(s, i) + 1,
             _ => i += memchr::memchr3(b':', b'}', b',', &s[i..])?,
         }
         i = blanks(s, i);
@@ -395,31 +500,15 @@ fn flow_values(s: &[u8], mut i: usize, base: usize, out: &mut Vec<(usize, usize)
         i = blanks(s, i + 1);
         match s.get(i)? {
             b'"' | b'\'' => {
-                let end = quoted(i);
+                let end = closing_quote(s, i);
                 push(i + 1, end);
                 i = end + 1;
             }
             b'{' | b'[' => {
                 // A secret has no nested values; whatever this is, all of it is hidden.
-                let (start, mut depth, mut before) = (i, 0usize, s[i]);
-                while i < s.len() {
-                    match s[i] {
-                        b'{' | b'[' => depth += 1,
-                        b'}' | b']' => depth -= 1,
-                        b'"' => i = quoted(i),
-                        // Where a text starts. Inside one without quotes it is an apostrophe.
-                        b'\'' if matches!(before, b'{' | b'[' | b',' | b':') => i = quoted(i),
-                        _ => {}
-                    }
-                    if s.get(i).is_some_and(|c| !c.is_ascii_whitespace()) {
-                        before = s[i];
-                    }
-                    i += 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                push(start, i.min(s.len()));
+                let start = i;
+                i = behind_brackets(s, i);
+                push(start, i);
             }
             _ => {
                 let end = memchr::memchr2(b',', b'}', &s[i..]).map_or(s.len(), |n| i + n);

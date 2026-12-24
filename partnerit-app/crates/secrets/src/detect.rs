@@ -272,10 +272,19 @@ impl Engine {
     fn line(&self, rule: usize, line: &[u8], base: usize, out: &mut Vec<Hit>) {
         let re = self.rules[rule].re.as_ref().expect("line rule");
         let mut from = 0;
+        let (mut marks, mut restarts) = (None, 0);
         while let Some(caps) = re.captures_at(line, from) {
             let found = out.len();
-            self.accept(rule, line, &caps, base, out);
             let end = caps.get_match().end().max(from + 1);
+            // A match that read a marker's own words (`[REDACTED:password:1],DB_PASSWORD=…`) says nothing about what stands
+            // behind the marker. Each new start may read to the end of the line, so their number is limited.
+            let start = self.value(rule, &caps).map_or(end, |v| v.start());
+            let marks = marks.get_or_insert_with(|| markers(line));
+            if let Some(m) = marks.get(marks.partition_point(|m| m.end <= start)).filter(|m| m.start < start && restarts < MAX_RESTARTS) {
+                (from, restarts) = (m.end, restarts + 1);
+                continue;
+            }
+            self.accept(rule, line, &caps, base, out);
             // A command in backticks that is no value may hold an assignment itself (`` token=`curl -d password=x` ``).
             // The text between two backticks holds no third one, so every part of the line is read at most twice.
             from = match self.value(rule, &caps) {
@@ -316,7 +325,16 @@ impl Engine {
         // `hay` starts at `base` in the text; `accept_range` works on absolute offsets with the hay as the text.
         let (s, e) = (m.start(), m.end());
         let mut hits = Vec::new();
-        self.accept_range(rule, hay, s, e, key, &mut hits);
+        match key.is_some_and(|_| RULES[rule].in_sed() && starts_line(hay, caps)).then(|| word_end(hay, s, e)).flatten() {
+            // What stands in front of the `;` is too short to count alone.
+            Some(end) if e - s < RULES[rule].min_len => self.accept_range(rule, hay, s, end, None, &mut hits),
+            end => {
+                self.accept_range(rule, hay, s, e, key, &mut hits);
+                if let (Some(end), Some(h)) = (end, hits.last_mut().filter(|h| h.range.end == e)) {
+                    h.range.end = end;
+                }
+            }
+        }
         out.extend(hits.into_iter().map(|h| Hit::new(h.rule, h.range.start + base..h.range.end + base)));
     }
 
@@ -335,7 +353,7 @@ impl Engine {
         let limit = text.len().min(e + template::WINDOW);
         let line = memchr::memchr(b'\n', &text[e..limit]).map_or(limit, |i| e + i);
         match template::read(&text[s..line], e - s) {
-            Template::No if is_placeholder(&text[s..e]) => return,
+            Template::No if is_placeholder(&text[s..e]) && !(r.id == "text.secret.redis.password" && crate::placeholder::odd_variable(&text[s..e])) => return,
             Template::No => {}
             Template::Whole => return,
             Template::Literal(len) => e = s + len,
@@ -347,6 +365,27 @@ impl Engine {
         out.push(Hit::new(rule as u16, s..e));
     }
 }
+
+/// Whether the assignment of `caps` is the first thing on its line, as in a file of settings.
+fn starts_line(line: &[u8], caps: &regex::bytes::Captures<'_>) -> bool {
+    caps.name("k").is_some_and(|k| matches!(line[..k.start()].trim_ascii(), b"" | b"export"))
+}
+
+/// The end of the word that a bare value `line[s..e]` belongs to, when it goes on behind a `;` or a quote: in a file of settings these
+/// may be characters of the password (`DB_PASSWORD=ab1;cdef99`). Not before another assignment (`Password=x;Server=y`).
+fn word_end(line: &[u8], s: usize, e: usize) -> Option<usize> {
+    let quoted = s > 0 && matches!(line[s - 1], b'"' | b'\'' | b'`');
+    if quoted || !matches!(line.get(e), Some(b';' | b'"' | b'\'')) {
+        return None;
+    }
+    let more = &line[e..e + line[e..].iter().position(u8::is_ascii_whitespace).unwrap_or(line.len() - e)];
+    let last = more.iter().rposition(|c| !matches!(c, b';' | b'"' | b'\'' | b','))?;
+    let literal = e - s <= 2 && more[0] != b';';
+    (!literal && more.iter().any(u8::is_ascii_alphanumeric) && !more.contains(&b'=')).then_some(e + last + 1)
+}
+
+/// How often a rule starts again behind a marker on one line.
+const MAX_RESTARTS: usize = 64;
 
 /// Takes the markers `[REDACTED:<type>:<n>]` already in the text out of the hits, so that redacting a redacted text changes
 /// nothing (a marker's `:<type>:` would otherwise read as `key: value` to the assignment rules). What a hit holds besides a
@@ -374,12 +413,12 @@ fn cut_markers(text: &[u8], hits: &mut Vec<Hit>, markers: &[Range<usize>]) {
             continue;
         }
         let mut from = h.range.start;
-        for end in inside.iter().map(|m| m.start).chain([h.range.end]) {
+        for (end, next) in inside.iter().map(|m| (m.start, m.end)).chain([(h.range.end, h.range.end)]) {
             // Only separators beside a marker are no value.
             if from < end && text[from..end].iter().any(|c| c.is_ascii_alphanumeric() || *c >= 0x80) {
                 out.push(Hit { range: from..end, ..h.clone() });
             }
-            from = inside.iter().find(|m| m.start == end).map_or(end, |m| m.end);
+            from = next;
         }
     }
     *hits = out;

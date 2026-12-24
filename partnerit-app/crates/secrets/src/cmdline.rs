@@ -1314,12 +1314,12 @@ fn special(name: &str, words: &[(Word, String)], out: &mut Vec<Range<usize>>) {
                 out.extend(w.filter(|w| !w.text().starts_with(b"%")).and_then(|w| literal(behind(&w.chars, b'%')?)));
             }
         }
-        // `-u` is found by `cmdline.curl-user`.
+        // `cmdline.curl-user` finds `-u` too, but only on the line of the program's name.
         "curl" => {
             for (i, (w, t)) in words.iter().enumerate() {
                 let w = match t.as_str() {
-                    "-U" | "--proxy-user" => after(i).map(|w| &w.0),
-                    t if t.starts_with("--proxy-user=") => Some(w),
+                    "-u" | "--user" | "-U" | "--proxy-user" => after(i).map(|w| &w.0),
+                    t if t.starts_with("--proxy-user=") || t.starts_with("--user=") => Some(w),
                     _ => None,
                 };
                 out.extend(w.and_then(|w| literal(behind(&w.chars, b':')?)));

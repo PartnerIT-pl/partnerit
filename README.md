@@ -915,7 +915,7 @@ manages them, GitOps sources, host names, storage classes, EKS clusters, resourc
 its hosts. The pages change nothing, and the server contacts no cluster and no account. An operator sees only the systems they
 may read; the others are counted.
 
-**Secrets.** `partnerit-secrets` has 62 rules for keys, tokens, passwords in configuration, URLs and command lines,
+**Secrets.** `partnerit-secrets` has 64 rules for keys, tokens, passwords in configuration, URLs and command lines,
 Kubernetes `Secret` objects, Cisco and Juniper configurations, SNMP communities, SQL account statements, Redis and
 PowerShell. It also recognises a password given to a program on its standard input (`echo … | sudo -S`, `chpasswd`) or in
 an option that does not say so (`openssl -k`, `ldapsearch -w`, `psexec -p`). Next to them run 505 rules of the [Kingfisher](https://github.com/mongodb/kingfisher) catalog, which know the

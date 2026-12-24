@@ -115,7 +115,7 @@ fn bracketed(v: &[u8], depth: u8) -> bool {
             let inner = trim(v, |c| c == b'(');
             match inner.iter().position(|c| *c == b')') {
                 _ if pattern(v, depth) => true,
-                Some(i) => names(&inner[..i]) && text_ends(&inner[i + 1..], depth),
+                Some(i) => names(&inner[..i]) && !word_with_number(&inner[..i]) && text_ends(&inner[i + 1..], depth),
                 None => open_words(inner) || inner.len() < v.len() && !inner.is_empty() && (placeholder(inner, depth) || cmdlet(inner)),
             }
         }
@@ -159,6 +159,21 @@ fn names(v: &[u8]) -> bool {
     v.len() <= 80
         && v.iter().filter(|c| c.is_ascii_digit()).count() < 4
         && v.split(|c| matches!(c, b' ' | b':' | b'/' | b',' | b'|' | b'=' | b'\'' | b'"')).all(|w| w.is_empty() || w.iter().all(u8::is_ascii_digit) || crate::validate::name_runs(w).is_some())
+}
+
+/// One word with a number of two digits or more behind it, as people make passwords (`Winter24`).
+fn word_with_number(v: &[u8]) -> bool {
+    let letters = v.iter().take_while(|c| c.is_ascii_alphabetic()).count();
+    letters >= 3 && v.len() >= letters + 2 && v[letters..].iter().all(u8::is_ascii_digit)
+}
+
+/// Whether `$name` is no name that people give a variable, but a password: small letters and digits mixed (`$ecretw0rd`). Only for
+/// files that know no variables.
+pub(crate) fn odd_variable(v: &[u8]) -> bool {
+    v.strip_prefix(b"$").is_some_and(|n| {
+        let letters = n.iter().take_while(|c| c.is_ascii_alphabetic()).count();
+        n.iter().all(u8::is_ascii_alphanumeric) && n.iter().any(u8::is_ascii_lowercase) && n[letters..].iter().any(u8::is_ascii_alphabetic)
+    })
 }
 
 /// The first word of a text in brackets that a space cut off: small letters, perhaps with a capital in front, and `-` or `_`.
@@ -311,7 +326,8 @@ fn placeholder(v: &[u8], depth: u8) -> bool {
                 return true;
             }
         }
-        b'!' if v.len() >= 6 && v[1..6].eq_ignore_ascii_case(b"vault") => return true,
+        // The tag as a whole, alone or cut off from its text: `!Vault2026` is a password.
+        b'!' if v.len() >= 6 && v[1..6].eq_ignore_ascii_case(b"vault") && (matches!(v.get(6), None | Some(b' ' | b'|')) || v[6..].eq_ignore_ascii_case(b"-encrypted")) => return true,
         b'=' => {
             let operand = trim(v, |c| matches!(c, b'=' | b'~' | b'>'));
             return only_closers(operand) || matches!(operand[0], b'"' | b'\'' | b'`') || placeholder(operand, depth);

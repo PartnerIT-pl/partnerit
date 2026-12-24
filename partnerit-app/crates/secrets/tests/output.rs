@@ -313,3 +313,34 @@ fn large_outputs() {
         assert!(start.elapsed().as_secs() < 60, "{unit:?}");
     }
 }
+
+/// The start of an answer that a pager or `tail` cut, a table whose cell goes on, a message about a value, and prompts of other shells.
+#[test]
+fn values_without_their_names_in_front() {
+    let k = "[REDACTED:kubernetes-secret:1]";
+    becomes(
+        "kubectl get secret -o yaml | tail -8",
+        &format!("  colour: {VALUE_64}\nkind: Secret\nmetadata:\n  name: db\n"),
+        &format!("  colour: {k}\nkind: Secret\nmetadata:\n  name: db\n"),
+    );
+    let (text, _) = run("kubectl get secret -o yaml | tail -8", &format!("  colour: {VALUE_64}\nkind: Secret\n---\ndata:\n  shape: Zm9vYmFy\nkind: Secret\n"));
+    assert!(!text.contains(VALUE_64) && !text.contains("Zm9v"), "{text}");
+    let (text, _) = run(GET_VALUE, "|  Name         |  db        |\n|  SecretString |  first\nsecond part\nlast  |\n|  VersionId    |  1  |\n");
+    assert!(!text.contains("first") && !text.contains("second") && !text.contains("last") && text.contains("VersionId    |  1"), "{text}");
+    for (line, word) in [("cat: Winter2026: No such file or directory", "Winter2026"), ("bash: winterrain: command not found", "winterrain")] {
+        let (text, _) = run(&format!("{JSONPATH} | base64 -d | xargs cat"), &format!("{line}\n"));
+        assert!(!text.contains(word) && text.contains("not") | text.contains("No such"), "{text}");
+    }
+    stays(JSONPATH, "bash: line 1: kubectl: command not found\n");
+    stays(JSONPATH, "cat: /run/secrets/db: Permission denied\n");
+    for (prompt, next) in [("C:\\Users\\adm>", "C:\\Users>dir"), ("➜  ~ ", "➜  shop ls"), ("shop » ", "shop » ls"), ("$ ", "$ ls")] {
+        let mut c = RedactionContext::with_key([9; 32]);
+        let r = c.redact_screen(&format!("{prompt}{JSONPATH}\n{VALUE_64}\n{next}\nplain text\n"), &|_| None, None);
+        assert_eq!(r.text, format!("{prompt}{JSONPATH}\n{k}\n{next}\nplain text\n"));
+    }
+    // A phrase is known again.
+    let mut c = RedactionContext::with_key([9; 32]);
+    let of = secret_output(JSONPATH, Dialect::Posix).expect("prints a secret");
+    c.redact_output("winter!rain$storm\n", &of);
+    assert!(!c.redact("login shop winter!rain$storm now").text.contains("rain"));
+}

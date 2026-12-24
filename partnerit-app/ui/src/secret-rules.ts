@@ -31,6 +31,8 @@ const KIND_OF_RULE: Record<string, string> = {
   'text.secret.config.docker-auth': 'basic-auth',
   'text.secret.config.wp-config': 'secret',
   'text.secret.config.netrc': 'password',
+  'text.secret.config.directory-password': 'password',
+  'text.secret.config.named-value': 'password',
   'text.secret.shadow.hash': 'password-hash',
   'text.secret.cisco.typed-password': 'password',
   'text.secret.cisco.account-password': 'password',

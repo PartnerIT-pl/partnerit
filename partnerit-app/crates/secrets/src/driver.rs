@@ -107,7 +107,7 @@ fn places(command: &str, shell: CommandShell, rule: RuleId) -> Places {
                 match c.name("v") {
                     Some(v) => {
                         let all = part.start + v.start()..part.start + v.end();
-                        let word = cut_at_outer_quote(command, all.clone(), &quotes);
+                        let word = cut_at_outer_quote(all.clone(), &quotes);
                         // The string around the option ends right behind it, and what stands there may be a value all the same.
                         if word.is_empty() && all.len() > 1 && literal(command, all.start + 1..all.end, rule.as_str()).is_some() {
                             continue;
@@ -206,12 +206,19 @@ fn quote_changes(text: &str, escape: u8) -> Vec<(usize, Option<char>)> {
 }
 
 /// The word `v` up to the quote that closes the string it stands in (`bash -c "TOKEN=abc"`).
-fn cut_at_outer_quote(text: &str, v: Range<usize>, quotes: &[(usize, Option<char>)]) -> Range<usize> {
-    let open = quotes[quotes.partition_point(|(at, _)| *at <= v.start) - 1].1;
-    match open.and_then(|q| text[v.clone()].find(q)) {
-        Some(i) => v.start..v.start + i,
-        None => v,
+fn cut_at_outer_quote(v: Range<usize>, quotes: &[(usize, Option<char>)]) -> Range<usize> {
+    let next = quotes.partition_point(|(at, _)| *at <= v.start);
+    // Only the quote that closes the string: one behind an escape (`` `"value`" ``) belongs to the word.
+    match quotes.get(next).map(|(at, _)| at - 1) {
+        Some(close) if quotes[next - 1].1.is_some() && close < v.end => v.start..close,
+        _ => v,
     }
+}
+
+/// Whether the line up to here names a program that takes properties as `/p:Name=Value`.
+fn builds(before: &str) -> bool {
+    let line = before[before.rfind('\n').map_or(0, |i| i + 1)..].to_ascii_lowercase();
+    ["msbuild", "dotnet", "xbuild"].iter().any(|p| line.contains(p))
 }
 
 /// The literal value in the word `word`, without its quotes; `None` for a reference, an option or a marker.
@@ -241,8 +248,9 @@ fn literal(text: &str, word: Range<usize>, rule: &str) -> Option<Range<usize>> {
     let other = match rule {
         // `mysql -P3306` is the port: the driver's expression does not see the difference.
         "posix.secret.mysql-password" => text[..r.start].ends_with("-P") && v.bytes().all(|b| b.is_ascii_digit()),
-        // `msbuild /p:Configuration=Release`: only behind `/p`, and only a name with a value. A password may have a `=` too.
-        "ps.secret.tool-password-option" => {
+        // `msbuild /p:Configuration=Release`: only of the programs that build, only behind `/p`, and only a name with a value.
+        // A password may have a `=` too.
+        "ps.secret.tool-password-option" if builds(&text[..r.start]) => {
             let option = text[..r.start].trim_end_matches(['"', '\'']).as_bytes();
             let property = option.len() > 2 && option[option.len() - 3..].eq_ignore_ascii_case(b"/p:") || option.ends_with(b"/p=");
             property && v.split_once('=').is_some_and(|(name, value)| name.starts_with(|c: char| c.is_ascii_alphabetic()) && value.contains(|c| c != '=') && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.".contains(&b)) && {
@@ -258,6 +266,16 @@ fn literal(text: &str, word: Range<usize>, rule: &str) -> Option<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_escaped_quote_belongs_to_the_word() {
+        for (text, secret) in [("powershell -Command \"Set-Thing -Password `\"Fk9Q`\"\"", "Fk9Q"), ("tool /p:Fake=Fk9Q", "Fk9Q")] {
+            let red = crate::redact_command(text, &[CommandShell::PowerShell]);
+            assert!(red.withheld || !red.text.contains(secret), "{}", red.text);
+        }
+        let build = "msbuild shop.sln /p:Configuration=Release";
+        assert_eq!(crate::redact_command(build, &[CommandShell::PowerShell]).text, build);
+    }
 
     /// `⟦…⟧` marks the values; the text without the marks is the command.
     fn case(marked: &str, shell: CommandShell) -> (String, Vec<String>) {

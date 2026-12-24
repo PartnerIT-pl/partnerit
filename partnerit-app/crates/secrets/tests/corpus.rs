@@ -238,7 +238,10 @@ fn stream_equals_whole_text_with_one_byte_and_random_chunks() {
         let expected = whole(&text);
         let n = text.len();
         let ones: Vec<usize> = (1..n).collect();
-        assert!(stream(text.as_bytes(), &ones) == expected, "entry {name}: one-byte chunks differ");
+        let got = stream(text.as_bytes(), &ones);
+        let at = got.0.iter().zip(&expected.0).position(|(a, b)| a != b).unwrap_or(0);
+        let near = |b: &[u8]| String::from_utf8_lossy(&b[at.saturating_sub(120)..b.len().min(at + 120)]).into_owned();
+        assert!(got == expected, "entry {name}: one-byte chunks differ:\n{}\n--\n{}", near(&got.0), near(&expected.0));
         for _ in 0..20 {
             let mut cuts = Vec::new();
             let mut at = 0;

@@ -91,7 +91,10 @@ pub(crate) fn screen(text: &str, known: &dyn Fn(&str) -> Option<SecretOutput>, p
     let mut out = Vec::new();
     let mut i = 0;
     while i < all.len() {
-        let Some(at) = prompt(line(i)) else {
+        let shown = prompt(line(i));
+        // A prompt of another form (`C:\Users\adm>kubectl …`, `➜  ~ kubectl …`) is known by the command behind it.
+        let other = other_prompt(line(i)).filter(|at| shown.is_none_or(|s| s > *at) && secret_output_of(&line(i)[*at..]).is_some());
+        let Some(at) = other.or(shown) else {
             i += 1;
             continue;
         };
@@ -117,9 +120,10 @@ pub(crate) fn screen(text: &str, known: &dyn Fn(&str) -> Option<SecretOutput>, p
     out
 }
 
+const TOOLS: [&str; 10] = ["kubectl", "oc", "k ", "aws", "az", "gcloud", "helm", "kubelogin", "authenticator", "gke-"];
+
 /// [`secret_output`], for the many lines of a screen that name none of the tools.
 fn secret_output_of(command: &str) -> Option<SecretOutput> {
-    const TOOLS: [&str; 10] = ["kubectl", "oc", "k ", "aws", "az", "gcloud", "helm", "kubelogin", "authenticator", "gke-"];
     TOOLS.iter().any(|t| command.contains(t)).then(|| secret_output(command, Dialect::Posix)).flatten()
 }
 
@@ -127,6 +131,14 @@ fn secret_output_of(command: &str) -> Option<SecretOutput> {
 fn prompt(line: &str) -> Option<usize> {
     let at = ["$ ", "# ", "% ", "> ", "❯ "].iter().filter_map(|p| line.find(p).map(|i| i + p.len())).min()?;
     (at <= 160 && at < line.len()).then_some(at)
+}
+
+/// Where the first of the tools stands as a word of its own behind a text with a sign that ends prompts, but none of [`prompt`].
+fn other_prompt(line: &str) -> Option<usize> {
+    const SIGNS: [char; 11] = ['>', '»', '➜', '❯', '›', 'λ', '$', '#', '%', '▶', '+'];
+    let words = line.char_indices().filter(|(i, c)| !c.is_whitespace() && line[..*i].ends_with(|b: char| b.is_whitespace() || SIGNS.contains(&b)));
+    let at = words.map(|(i, _)| i).take_while(|i| *i <= 160).find(|i| TOOLS.iter().any(|t| line[*i..].starts_with(t)))?;
+    line[..at].contains(SIGNS).then_some(at)
 }
 
 /// Whether `line` starts with the prompt `shown` again, perhaps in another directory. The continuation prompt alone (its
@@ -138,6 +150,12 @@ fn same_prompt(shown: &str, line: &str) -> bool {
         return false;
     }
     let head = shown.split([':', ' ']).next().unwrap_or("");
+    // `➜  ~ ` and `C:\Users\adm>`: the same sign or drive in front of another directory.
+    let sign = shown.chars().next().filter(|c| matches!(c, '➜' | '»' | '❯' | '›' | 'λ' | '▶'));
+    let drive = |s: &str| s.as_bytes().get(..3).is_some_and(|b| b[0].is_ascii_alphabetic() && b[1..] == *b":\\") && s.contains('>');
+    if sign.is_some_and(|c| line.starts_with(c)) || drive(shown) && drive(line) {
+        return true;
+    }
     line.starts_with(shown) || line == shown.trim_end() || (head.len() >= 3 && head.contains('@') && line.strip_prefix(head).is_some_and(|r| r.starts_with([':', ' '])) && line.contains(['$', '#', '%', '>', '❯']))
 }
 
@@ -186,7 +204,10 @@ struct Reader<'a> {
 impl Reader<'_> {
     fn read(mut self) -> Vec<Hit> {
         let (documents, rest) = self.documents();
-        let rest: Vec<(usize, Range<usize>)> = rest.into_iter().filter(|(_, l)| !self.is_kept(&self.text[l.clone()])).collect();
+        let (kept, rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(_, l)| self.is_kept(&self.text[l.clone()]));
+        for (_, l) in kept {
+            self.found.extend(quoted_words(&self.text[l.clone()]).map(|r| l.start + r.start..l.start + r.end));
+        }
         let named = self.shows_names(&documents, &rest);
         for d in &documents {
             match &self.of.form {
@@ -379,9 +400,16 @@ impl Reader<'_> {
     fn named(&mut self, rest: Vec<(usize, Range<usize>)>, unnamed: bool) {
         // The indentation of a field whose value is on the lines below it.
         let mut below: Option<usize> = None;
+        // In a row of a table whose last cell goes on: up to the line that ends with its border.
+        let mut cell = false;
         for (n, l) in rest {
             let line = &self.text[l.clone()];
             let indent = line.len() - line.trim_start().len();
+            if cell {
+                cell = !line.trim_end().ends_with('|');
+                self.lines.push((n, unquoted(self.text, l)));
+                continue;
+            }
             if below.is_some_and(|b| indent > b) {
                 self.bare((n, l));
                 continue;
@@ -391,6 +419,7 @@ impl Reader<'_> {
                 let r = unquoted(self.text, l.start + at..l.end);
                 // A block, or a quoted or plain text, goes on in the deeper lines below.
                 below = Some(indent);
+                cell = line.trim_start().starts_with('|') && !line.trim_end().ends_with('|');
                 if !matches!(&self.text[r.clone()], "" | "|" | "|-" | "|+" | ">" | ">-") {
                     self.value(r);
                 }
@@ -423,9 +452,13 @@ impl Reader<'_> {
             let name = line.trim().trim_start_matches("- ").trim_end_matches('{').trim_end();
             matches!(name, "data:" | "stringData:" | "\"data\":" | "\"stringData\":")
         };
+        // The text may start in the middle of an object's data: up to its first line that belongs to the object itself, every line
+        // may be a value, whatever stands further down.
+        let object = |line: &str| header(line) || ["apiVersion", "kind", "metadata"].iter().any(|k| line.trim().trim_start_matches(['-', ' ', '"']).strip_prefix(k).is_some_and(|r| r.starts_with([':', '"'])));
+        let first = rest.iter().position(|(_, l)| object(&self.text[l.clone()])).unwrap_or(usize::MAX);
         let headers = rest.iter().any(|(_, l)| header(&self.text[l.clone()]));
         let mut below: Option<usize> = None;
-        for (n, l) in rest {
+        for (i, (n, l)) in rest.into_iter().enumerate() {
             let line = &self.text[l.clone()];
             let indent = line.len() - line.trim_start().len();
             if header(line) {
@@ -436,7 +469,7 @@ impl Reader<'_> {
                 below = None;
             }
             // Behind a header only what is below it holds values; without one the line may come from anywhere.
-            if quotes_object(line) || below.is_some() || (!headers && !is_object_field(line)) {
+            if quotes_object(line) || below.is_some() || ((!headers || i < first) && !is_object_field(line)) {
                 self.bare((n, l));
             }
         }
@@ -567,7 +600,6 @@ fn is_message(line: &str) -> bool {
     ];
     const LABELS: [&str; 14] =
         ["error:", "error ", "fatal:", "warning:", "warning ", "aws: ", "aws:error", "base64: ", "bash: ", "sh: ", "zsh: ", "-bash: ", "kubectl: ", "/bin/sh: "];
-    const CONTAINS: [&str; 4] = ["command not found", "no such file or directory", "permission denied", "token has expired"];
     let t = line.trim().to_ascii_lowercase();
     if t.contains("(\"") || t.contains("map[") || t.contains("\"data\":") {
         return false;
@@ -576,8 +608,28 @@ fn is_message(line: &str) -> bool {
     let b = t.as_bytes();
     let klog = b.len() > 10 && matches!(b[0], b'i' | b'w' | b'e' | b'f') && b[1..5].iter().all(u8::is_ascii_digit) && b[5] == b' ' && t.contains(".go:");
     klog || STARTS.iter().any(|s| t.starts_with(s))
-        || CONTAINS.iter().any(|s| t.contains(s)) && reads_like_a_message(line)
+        || t.contains("token has expired") && reads_like_a_message(line)
+        || ABOUT_WORDS.iter().any(|s| t.contains(s)) && reads_like_a_message(line)
         || LABELS.iter().any(|s| t.starts_with(s)) && reads_like_a_message(line)
+}
+
+/// Messages of a shell or a program about a word that it was given: a value may have been that word (`$(kubectl get secret …)`).
+const ABOUT_WORDS: [&str; 3] = ["command not found", "no such file or directory", "permission denied"];
+
+/// The word that such a message is about (`cat: Winter2026: No such file or directory`), unless it is a path or a known program.
+fn quoted_words(line: &str) -> Option<Range<usize>> {
+    const PROGRAMS: [&str; 34] = [
+        "kubectl", "oc", "k", "aws", "az", "gcloud", "helm", "jq", "yq", "base64", "cat", "grep", "sed", "awk", "xargs", "tee", "openssl", "python", "python3", "bash", "sh",
+        "zsh", "-bash", "sudo", "tr", "cut", "head", "tail", "less", "echo", "pbcopy", "xclip", "error", "warning",
+    ];
+    let end = ABOUT_WORDS.iter().find_map(|m| line.to_ascii_lowercase().find(m))?;
+    let r = trimmed(line, 0..line[..end].trim_end().trim_end_matches(':').len());
+    let start = line[r.clone()].rfind(": ").map_or(r.start, |i| r.start + i + 2);
+    let r = trimmed(line, start..r.end);
+    let word = line[r.clone()].trim_matches(['\'', '"', '`']);
+    let path = ["/", "./", "../", "~/"].iter().any(|p| word.starts_with(p)) && !crate::validate::random_word(word.as_bytes());
+    let place = word.strip_prefix("line ").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
+    (!(word.is_empty() || path || place || PROGRAMS.contains(&word))).then_some(r)
 }
 
 /// Two words or more, one of them such as programs use to say what went wrong, and none that looks random.
@@ -715,7 +767,7 @@ pub(crate) fn can_be_told(v: &[u8]) -> bool {
     (8..=8192).contains(&v.len())
         && !v.iter().any(u8::is_ascii_whitespace)
         && letters
-        && (has(u8::is_ascii_digit) || (has(u8::is_ascii_lowercase) && v[1..].iter().any(u8::is_ascii_uppercase)))
+        && (v.len() >= 12 && has(|c| c.is_ascii_punctuation() && !b"-_.:/,".contains(c)) || has(u8::is_ascii_digit) || (has(u8::is_ascii_lowercase) && v[1..].iter().any(u8::is_ascii_uppercase)))
         && !host
         && !v.starts_with(b"arn:")
         && !(v.starts_with(b"/") && v[1..].contains(&b'/') && !v.contains(&b'+') && !v.contains(&b'='))

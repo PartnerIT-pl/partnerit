@@ -385,6 +385,8 @@ fn has_lines(string: &[u8]) -> bool {
     while let Some(i) = string.get(at..).and_then(|s| memchr::memchr3(b'\\', b'"', b'\n', s)) {
         match &string[at + i..] {
             [b'\\', b'n', ..] => return true,
+            // `escapes` ends the string at the line break here too. Reading on would read the rest again for every line.
+            [b'\\', b'\n', ..] => return false,
             [b'\\', ..] => at += i + 2,
             _ => return false,
         }

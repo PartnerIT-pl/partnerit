@@ -349,3 +349,35 @@ fn the_store_holds_the_original_until_the_decision_the_end_of_the_login_or_the_r
     assert_eq!(store.evidence("n1"), Err(Gone::EarlierRun));
     assert_eq!(marked(&store.get("n1").unwrap().excerpt.unwrap()), "[REDACTED:github-token:1]");
 }
+
+/// A shorter value inside a longer one does not leave the rest of the longer one in an excerpt.
+#[test]
+fn a_value_inside_a_longer_one() {
+    let r = redact("password=Fk9Q-EXAMPLE\nadmin_password=Fk9Q-EXAMPLE-ST2x\nlogin alice Fk9Q-EXAMPLE-ST2x now\n");
+    for h in &r.hits {
+        let shown = serde_json::to_string(&Incident::from_hit(h, occurrence("a"))).unwrap();
+        assert!(!shown.contains("ST2x"), "{shown}");
+    }
+}
+
+/// The edge of an excerpt, or of a long subject, that cuts through the value another field showed.
+#[test]
+fn a_value_cut_at_an_edge() {
+    let pw = "Fk9Q-EXAMPLE-ST2x-Fk9Q-EXAMPLE-ST2x";
+    let t = one();
+    // Every position of the bare value around the edge of the excerpt.
+    for gap in 900..2100 {
+        let mut ctx = RedactionContext::with_key([7; 32]);
+        let mut groups = HitGroups::new();
+        for text in [format!("password={pw}"), format!("T={t} {}{pw}{}", ". ".repeat(gap / 2), " .".repeat(1200))] {
+            for h in ctx.redact(&text).hits {
+                groups.add("f", h);
+            }
+        }
+        let found: Vec<Incident> = groups.into_vec().iter().map(|(_, h, _)| Incident::from_hit(h, occurrence("i"))).collect();
+        assert!(!serde_json::to_string(&found).unwrap().contains("Fk9Q"), "{gap}");
+    }
+    let d = first(&format!("password={pw}\n"));
+    let long = format!("grep {} {pw}", "a ".repeat(240));
+    assert_eq!(d.about(Subject::new(SubjectKind::Command, &long)).incident.subject, None);
+}

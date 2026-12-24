@@ -47,6 +47,8 @@ const MAX_GROWN_BYTES: usize = 2 * MAX_EXCERPT_BYTES;
 const MAX_SHOWN: usize = 200;
 /// How often the edges of an excerpt are moved off something before it is given up.
 const MAX_MOVES: usize = 8;
+/// From how many bytes on the beginning or the end of a value at a cut edge counts as a part of it.
+const MIN_TORN_BYTES: usize = 4;
 /// The most characters of a [`Subject`].
 pub const MAX_SUBJECT_CHARS: usize = 500;
 /// Incidents whose [`Evidence`] is held at once; the oldest goes first.
@@ -236,6 +238,14 @@ impl<'t> Replaced<'t> {
         outside(text).any(|piece| self.spellings().any(|v| memchr::memmem::find(piece.as_bytes(), v).is_some()))
     }
 
+    /// Whether an edge at which `text` was cut (`start`, `end`) shows a part of the value.
+    fn is_torn(&self, text: &str, start: bool, end: bool) -> bool {
+        let text = text.as_bytes();
+        self.spellings().any(|v| {
+            (MIN_TORN_BYTES..v.len().min(text.len() + 1)).any(|n| (start && text.starts_with(&v[v.len() - n..])) || (end && text.ends_with(&v[..n])))
+        })
+    }
+
     /// A place in `text` where one of the spellings stands on both sides of `edge`.
     fn across(&self, text: &str, edge: usize) -> Option<Range<usize>> {
         self.spellings().find_map(|v| {
@@ -256,6 +266,8 @@ pub(crate) fn attach(text: &str, redacted: &str, hits: &mut [RedactedHit]) {
             values.push(Replaced::new(&text.as_bytes()[h.original.clone()], h.marker()));
         }
     }
+    // The longest first: a value that is a part of another one would be replaced inside it and leave the rest of the other.
+    values.sort_by_key(|v| std::cmp::Reverse(v.value.len()));
     let too_many = numbers.len() > MAX_SHOWN;
     let marks = markers(redacted.as_bytes());
     let mut seen = HashSet::new();
@@ -365,7 +377,8 @@ fn command_excerpt(command: &str, range: &Range<usize>) -> Result<Excerpt, Missi
         return Err(Missing::Unreliable);
     }
     let own = red.secrets.iter().find(|m| m.original.start <= range.start && range.start < m.original.end).ok_or(Missing::Unreliable)?;
-    let values: Vec<Replaced<'_>> = red.secrets.iter().take(MAX_SHOWN).map(|m| Replaced::new(&command.as_bytes()[m.original.clone()], m.marker.clone())).collect();
+    let mut values: Vec<Replaced<'_>> = red.secrets.iter().take(MAX_SHOWN).map(|m| Replaced::new(&command.as_bytes()[m.original.clone()], m.marker.clone())).collect();
+    values.sort_by_key(|v| std::cmp::Reverse(v.value.len()));
     let line = 1 + newlines(&red.text.as_bytes()[..own.redacted.start]);
     excerpt(&red.text, own.redacted.clone(), line, &markers(red.text.as_bytes()), &values)
 }
@@ -465,7 +478,7 @@ impl Detected {
     /// or when there were too many secrets to keep the value of each (`crate::HitGroups`).
     pub fn all_about(found: &mut [Detected], subject: Option<Subject>) {
         let too_many = found.iter().any(|d| d.incident.excerpt_missing == Some(Missing::TooMany));
-        let subject = subject.filter(|s| !too_many && !found.iter().filter_map(|d| d.evidence.as_ref()?.secret()).any(|v| v.is_in(&s.text)));
+        let subject = subject.filter(|s| !too_many && !found.iter().filter_map(|d| d.evidence.as_ref()?.secret()).any(|v| v.is_in(&s.text) || s.text.strip_suffix('…').is_some_and(|t| v.is_torn(t, false, true))));
         for d in found {
             d.incident.subject = subject.clone();
         }
@@ -483,7 +496,7 @@ pub(crate) fn compare<T>(groups: &mut [(T, RedactedHit, u32)]) {
         let Ok(e) = &s.excerpt else { continue };
         if too_many {
             s.excerpt = Err(Missing::TooMany);
-        } else if values.iter().any(|v| v.is_in(&e.text)) {
+        } else if values.iter().any(|v| v.is_in(&e.text) || v.is_torn(&e.text, e.cut_start, e.cut_end)) {
             s.excerpt = Err(Missing::Unreliable);
         }
     }
