@@ -485,7 +485,9 @@
       "tab": "Nadal piszesz w terminalu. Ctrl+F6 przenosi klawiaturę tutaj."
     },
     "suUsed": "W tej sesji działały już polecenia, a pozostawiony przez nie program mógłby odczytać to, co wpiszesz. Dla pewności anuluj i poleć agentowi połączyć się ponownie i zapytać od razu.",
-    "riskUsed": "Może to odczytać program w tej sesji"
+    "riskUsed": "Może to odczytać program w tej sesji",
+    "otherServer": "To pytanie dotyczy {asked}, a nie {expected}. Może to być serwer pośredni (ProxyJump) albo inna nazwa tego samego komputera z Twoich ustawień ssh. Podaj hasło lub kod do {asked}.",
+    "riskOther": "ssh podaje inny serwer"
   },
   "approvals": {
     "entry": "Zatwierdzenia",
@@ -2641,7 +2643,12 @@
       "ok": "OK",
       "cancel": "Anuluj",
       "leave": "Opuść stronę",
-      "stay": "Zostań"
+      "stay": "Zostań",
+      "from": {
+        "shown": "Witryna: {site}",
+        "other": "Pyta karta, której teraz nie widać: {site}",
+        "unknown": "Otwartych jest kilka kart i pytać może każda z nich, nie tylko widoczna strona: {site}"
+      }
     },
     "select": {
       "label": "Opcje listy rozwijanej"
@@ -4364,7 +4371,11 @@
       },
       "scroll": "Zadanie i agenci",
       "sentAbout": "Dotyczy {host}. Agent pracuje w swojej karcie.",
-      "show": "Pokaż agenta"
+      "show": "Pokaż agenta",
+      "typed": {
+        "title": "Zadanie czeka na Twój Enter ({agent})",
+        "text": "Podczas wpisywania zadania dotyczącego {host} agent o coś zapytał, dlatego Enter nie został wysłany. Odpowiedz na pytanie w karcie agenta, a potem sprawdź tam zadanie i naciśnij Enter."
+      }
     },
     "vncClear": {
       "title": "Sesja {name} nie jest szyfrowana",

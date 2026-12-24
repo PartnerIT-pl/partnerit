@@ -51,6 +51,7 @@ import { scopeAuditText } from '../workspace-text'
 import Icon, { type IconName } from './ui/Icon.vue'
 import LoadingState from './ui/LoadingState.vue'
 import { uncheckedWhy } from '../incident-text'
+import PlainText from './ui/PlainText.vue'
 import PopoverPanel from './ui/PopoverPanel.vue'
 import StatusBadge from './ui/StatusBadge.vue'
 import { choose, chosen as chosenIn } from '../workspace-scope'
@@ -694,9 +695,9 @@ onBeforeUnmount(() => {
               @click="onRowClick(r.seq)"
             >
               <td :data-label="t('audit.col.time')" class="cell-fixed" data-testid="audit-time" :title="r.ts">{{ when(r.ts) }}</td>
-              <td :data-label="t('audit.col.who')" data-testid="audit-who"><template v-for="p in [whoParts(r)]" :key="r.seq">{{ p.before }}<span v-if="p.id" class="who-id">{{ p.id }}</span>{{ p.after }}</template></td>
+              <td :data-label="t('audit.col.who')" data-testid="audit-who"><template v-for="p in [whoParts(r)]" :key="r.seq"><PlainText :text="p.before" /><span v-if="p.id" class="who-id">{{ p.id }}</span>{{ p.after }}</template></td>
               <td :data-label="t('audit.col.server')" class="audit-place" data-testid="audit-server" :data-empty="!place(r)">
-                <template v-for="p in [place(r)]" :key="r.seq"><template v-if="p"><span v-if="p.word" class="muted">{{ `${p.word} ` }}</span><span :class="{ 'place-whole': p.name.length <= PLACE_WHOLE }">{{ p.name }}</span></template></template>
+                <template v-for="p in [place(r)]" :key="r.seq"><template v-if="p"><span v-if="p.word" class="muted">{{ `${p.word} ` }}</span><span :class="{ 'place-whole': p.name.length <= PLACE_WHOLE }"><PlainText :text="p.name" /></span></template></template>
               </td>
               <td :data-label="t('audit.col.kind')">
                 <span class="kind-cell">
@@ -712,7 +713,7 @@ onBeforeUnmount(() => {
                 </span>
               </td>
               <td :data-label="t('audit.col.summary')" class="summary-cell" data-testid="audit-summary" :data-empty="!summary(r).text">
-                <template v-for="s in [summary(r)]" :key="r.seq"><code v-if="s.code">{{ s.text }}</code><template v-else>{{ s.text }}</template><span v-if="s.note" class="muted">{{ ` ${s.note}` }}</span></template>
+                <template v-for="s in [summary(r)]" :key="r.seq"><code v-if="s.code"><PlainText :text="s.text" lines /></code><PlainText v-else :text="s.text" lines /><span v-if="s.note" class="muted">{{ ` ${s.note}` }}</span></template>
               </td>
               <td :data-label="t('audit.col.outcome')" data-testid="audit-outcome" :data-outcome="outcomeOf(r) ?? ''" :data-empty="!outcomeOf(r)">
                 <StatusBadge v-if="outcomeOf(r)" :tone="OUTCOME[outcomeOf(r)!]?.tone ?? 'neutral'" :icon="OUTCOME[outcomeOf(r)!]?.icon">{{ outcomeText(outcomeOf(r)) }}</StatusBadge>
@@ -724,7 +725,7 @@ onBeforeUnmount(() => {
                 <dl class="record-fields" data-testid="audit-fields">
                   <template v-for="f in fields(r)" :key="f.key">
                     <dt>{{ f.key }}</dt>
-                    <dd :data-field="f.key"><code>{{ f.value }}</code></dd>
+                    <dd :data-field="f.key"><code><PlainText :text="f.value" lines /></code></dd>
                   </template>
                 </dl>
                 <div class="record-raw">
@@ -735,7 +736,7 @@ onBeforeUnmount(() => {
                     <span class="muted" role="status">{{ copied === r.seq ? t('audit.copied') : '' }}</span>
                   </div>
                   <!-- The same record once more, for those who want it as the log holds it. -->
-                  <details><summary>{{ t('audit.json') }}</summary><pre data-testid="audit-json">{{ rawJson(r) }}</pre></details>
+                  <details><summary>{{ t('audit.json') }}</summary><pre data-testid="audit-json"><PlainText :text="rawJson(r)" lines /></pre></details>
                 </div>
               </td>
             </tr>

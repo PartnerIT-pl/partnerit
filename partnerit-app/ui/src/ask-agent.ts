@@ -7,11 +7,13 @@
 // A new agent gets the task once its prompt is ready: the terminal runs, the program has asked for bracketed paste or
 // the core reports it waiting for its first prompt or connected to the application's tools, and the screen has been
 // quiet for a moment. A question of the CLI itself on its screen (a folder-trust question, a permission choice) holds
-// the task back, because the Enter would answer it: the person answers it and the task follows. Whatever stops the task
+// the task back, because the Enter would answer it: the person answers it and the task follows. One that comes up between
+// the paste and the Enter leaves the Enter to the person. Whatever stops the task
 // is said in a notification, with a way to send it anyway where that makes sense.
 import type { IDisposable } from '@xterm/xterm'
 import { AGENT_CLIS, agentChoice, agentClis, cliTone } from './agent-clis'
 import type { AgentCli } from './api'
+import { screenTail, showsQuestion } from './cli-question'
 import { announce, notify, withdraw } from './notify'
 import { showView } from './panels'
 import { agentTabWords } from './agent-name'
@@ -31,13 +33,6 @@ const READY_WAIT_MS = 120_000
 /** The pause between the pasted text and Enter, so a CLI that tells a paste from typing by timing takes Enter as Enter. */
 const ENTER_DELAY_MS = 300
 const POLL_MS = 250
-
-/**
- * A question of the CLI itself in the last lines of its screen: a folder-trust question, a yes/no or a numbered
- * choice. Enter would answer it, so the task waits. A heuristic: it may hold a task back for nothing, never the other
- * way round on a screen these patterns know.
- */
-const QUESTION = [/\btrust\b/i, /\bdo you want\b/i, /\bwould you like\b/i, /\bproceed\?/i, /[([]y\/n[)\]]/i, /(?:^|\s)[❯›>]\s*1[.)]\s/]
 
 /** An agent that runs in a tab of the window and can be given the task. */
 export interface AskTarget {
@@ -91,19 +86,8 @@ export function newAgentWorkspace(ids: string[]): string {
 /** "Fix the login form · Claude Code": how the notifications name the agent, as its tab shows it (agent-name.ts). */
 export const agentName = (t: T, cli: AgentCli, tab: Tab) => agentTabWords(t, tab) || t(`agent.cli.${cli}`)
 
-/** The last non-empty lines of the terminal's visible screen. */
-function screenTail(tab: Tab, n = 12): string[] {
-  const term = tab.session.term
-  const b = term.buffer.active
-  const lines: string[] = []
-  for (let i = b.viewportY; i < b.viewportY + term.rows; i++) {
-    const text = b.getLine(i)?.translateToString(true).trim()
-    if (text) lines.push(text)
-  }
-  return lines.slice(-n)
-}
-
-const asksQuestion = (tab: Tab) => screenTail(tab).some((line) => QUESTION.some((q) => q.test(line)))
+/** A question of the CLI itself on its screen (cli-question.ts): Enter would answer it, so the task waits. */
+const asksQuestion = (tab: Tab, typed?: string) => showsQuestion(screenTail(tab.session.term.buffer.active, tab.session.term.rows), typed)
 const open = (tab: Tab) => workspace.tabs.includes(tab)
 
 /** One request: the words it says and whether its task has gone (a toast's button and the wait must not both send it). */
@@ -135,6 +119,8 @@ function type(tab: Tab, ask: Ask, asked: boolean): void {
       notSent(t, host, t('connect.ask.failed.closed', { agent }))
       return
     }
+    // The CLI has asked something since the paste: Enter would answer it. The text stays where it was typed.
+    if (asksQuestion(tab, text)) return offerEnter(tab, ask, asked)
     tab.session.term.input('\r', true)
     if (workspace.activeKey === tab.key) {
       withdraw(`ask-${host}`)
@@ -156,6 +142,21 @@ function type(tab: Tab, ask: Ask, asked: boolean): void {
 
 function notSent(t: T, host: string, why: string): void {
   notify({ key: `ask-${host}`, tone: 'warning', icon: 'alert', title: t('connect.ask.failed.title'), text: why, testid: 'toast-ask-failed' })
+}
+
+/** The task is in the agent's input and the CLI shows a question: the person answers it and presses Enter themselves. */
+function offerEnter(tab: Tab, ask: Ask, asked: boolean): void {
+  const { t, agent, host } = ask
+  if (asked && workspace.activeKey === tab.key) tab.session.focus()
+  notify({
+    key: `ask-${host}`,
+    tone: 'warning',
+    icon: 'question',
+    title: t('connect.ask.typed.title', { agent }),
+    text: t('connect.ask.typed.text', { host }),
+    testid: 'toast-ask-typed',
+    action: { label: t('connect.ask.show'), testid: 'toast-ask-show', run: () => open(tab) && activate(tab.key) },
+  })
 }
 
 function offerSend(tab: Tab, ask: Ask, kind: 'question' | 'slow'): void {

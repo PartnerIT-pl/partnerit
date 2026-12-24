@@ -31,9 +31,12 @@ import { useI18n } from 'vue-i18n'
 import { asApiError, linkApi, type SshLinkChoice, type SshLinkQuestion } from '../api'
 import { coreLabel, cores } from '../cores'
 import { justShown, shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
+import { plain } from '../excerpt-lines'
+import { anotherAsker, askerOf, destinationParts } from '../ssh-asker'
 import { answered, sshLink } from '../ssh-link'
 import { errorText } from '../text'
 import ApproveButton from './ui/ApproveButton.vue'
+import FieldRisk from './ui/FieldRisk.vue'
 import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
@@ -70,9 +73,15 @@ const hostKey = (q: SshLinkQuestion) => q.kind === 'host_key_unknown' || q.kind 
 /** A keyboard-interactive question that names a code (the server's words, in English or Polish). */
 const asksCode = (q: SshLinkQuestion) => q.kind === 'keyboard_interactive' && /(code|token|otp|verification|kod)/i.test(q.text)
 const kindOf = (q: SshLinkQuestion) => (asksCode(q) ? 'code' : te(`sshLink.kind.${q.kind}`) ? q.kind : 'other')
+/** The server ssh names in its question when it is not the one the window logs in to: one on the way to it (ProxyJump), or
+ *  another name of the same computer (ssh-asker.ts). */
+const other = (q: SshLinkQuestion): string | null => {
+  const asked = askerOf(q.kind, q.text)
+  return asked && anotherAsker(asked, destinationParts(destination(q))) ? plain(`${asked.account}@${asked.host}`) : null
+}
 /** The title: a check or an installation logs in to the computer itself, which is not (yet) a jumphost. */
 const titleOf = (q: SshLinkQuestion) =>
-  installing(q) && te(`sshLink.installKind.${kindOf(q)}`) ? t(`sshLink.installKind.${kindOf(q)}`) : t(`sshLink.kind.${kindOf(q)}`)
+  other(q) ? t(`prompt.kind.${kindOf(q)}`) : installing(q) && te(`sshLink.installKind.${kindOf(q)}`) ? t(`sshLink.installKind.${kindOf(q)}`) : t(`sshLink.kind.${kindOf(q)}`)
 const icon = (q: SshLinkQuestion): IconName => KIND_ICON[kindOf(q)] ?? 'question'
 /** A question of the installation's login, not of a link. */
 const INSTALL_PURPOSE = 'PartnerIT core installation ssh '
@@ -88,7 +97,7 @@ const core = computed(() => {
 })
 const fieldLabel = (q: SshLinkQuestion) => {
   if (asksCode(q)) return t('prompt.field.code')
-  if (q.kind === 'password') return t('sshLink.field.password', { destination: destination(q) })
+  if (q.kind === 'password') return t('sshLink.field.password', { destination: other(q) ?? destination(q) })
   return te(`prompt.field.${q.kind}`) ? t(`prompt.field.${q.kind}`) : t('prompt.answer')
 }
 const asks = (q: SshLinkQuestion) => t(`prompt.asks.${q.kind === 'keyboard_interactive' ? 'server' : q.kind === 'su_password' ? 'su' : 'ssh'}`)
@@ -180,8 +189,10 @@ async function send(id: number, choice: SshLinkChoice): Promise<void> {
           {{ hostKey(current) ? t('prompt.accept') : t('prompt.allow') }}
         </ApproveButton>
       </div>
-      <form v-else class="prompt-form" @submit.prevent="send(current.id, 'text')">
+      <p v-if="other(current)" id="ssh-link-prompt-other" class="message" data-tone="warning" data-testid="ssh-link-prompt-other"><Icon name="alert" /><span>{{ t('prompt.otherServer', { asked: other(current), expected: destination(current) }) }}</span></p>
+      <form v-if="!current.yes_no" class="prompt-form" @submit.prevent="send(current.id, 'text')">
         <FormField id="ssh-link-prompt-field" v-slot="{ describedby }" :label="fieldLabel(current)" label-testid="ssh-link-prompt-label" :note="t('prompt.neverStored')">
+          <FieldRisk v-if="other(current)" :text="t('prompt.riskOther')" />
           <input
             id="ssh-link-prompt-field"
             ref="field"
@@ -194,7 +205,7 @@ async function send(id: number, choice: SshLinkChoice): Promise<void> {
             autocorrect="off"
             spellcheck="false"
             autofocus
-            :aria-describedby="describedby"
+            :aria-describedby="other(current) ? `ssh-link-prompt-other ${describedby}` : describedby"
             :disabled="busy"
           />
         </FormField>

@@ -2656,6 +2656,16 @@
   flex-basis: 100%;
 }
 
+/* Whose page asks: quiet for the page in the picture, a warning when it is, or can be, another one. */
+.web-dialog-from {
+  color: var(--text-muted);
+}
+
+.web-dialog-from[data-tone='warning'] {
+  flex-basis: 100%;
+  color: var(--warning);
+}
+
 .web-strip-end {
   display: inline-flex;
   flex-wrap: wrap;

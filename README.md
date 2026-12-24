@@ -1059,7 +1059,8 @@ login are questions in the window, and their answers never reach the agent. The 
 click, type, select and answer dialogs; a click or a key that presses Delete and the like waits for approval with a
 picture of the element. What counts is the button that is really pressed: the one under the click (also one drawn without
 a button's role, by its text) and the one Enter submits a form with. For an element in a frame of another site the
-question names that site. The approval of a risky answer to a page's dialog shows the text
+question names that site. When you have control and a script of the page opens a dialog, its bar names the site that asks, or, with several tabs
+open, every site that can be asking. The approval of a risky answer to a page's dialog shows the text
 the agent would enter. Secrets on a page are redacted. What you type while you have
 control is not shown to the agents: a field you edited, a rich-text editor included, says only that you edited it, also
 after going back to the page, its text is left out of the names of other elements, and screenshots cover it. A password
@@ -1312,7 +1313,7 @@ has no address, or nothing answered. Check, editing and retiring a way in are in
 password when it connects); added from the Connect dialog, it is chosen there at once. "Ask an agent to find it" sends a prepared task, which you can edit first, to an agent
 running in a tab on any linked core, as if you typed it and pressed Enter; or it starts a new agent on the core in use
 (the CLI and directory last chosen in Start agent) and sends the task when its prompt is ready. A question the CLI itself shows (such as folder trust) holds
-the task until you answer it.
+the task until you answer it; one that comes up while the task is being typed leaves the Enter to you.
 Connect (also Ctrl+Shift+O, from anywhere: pick a host by typing) opens your own session through the core you choose:
 only your keys reach it, and no agent can use it. For a host the registry does not have, type its address in the same
 field (`10.0.0.5`, `admin@web01:2222`, `https://…`): the last row offers to connect to it, and you choose the protocol,
@@ -1375,7 +1376,7 @@ every one. In a window narrower than 1440 px the open incidents are an icon besi
 below 1120 px so are the other buttons there. Incidents is coloured only while an open one is very probably a real secret or has already reached the
 model, a host or a disk. The core in the status bar also says when another core has lost its link. The window follows the system's light or dark appearance and forced colours, and holds its
 layout from 800 × 600 and at twice the default text size. A question of `ssh` or `su` says what is asked and for which
-server; a question about a host key or a certificate has the keyboard on Refuse, which is always the first button. When
+server, also when `ssh` asks for a server on the way (`ProxyJump`); a question about a host key or a certificate has the keyboard on Refuse, which is always the first button. When
 a small window or large text leaves a part of what you decide about out of view (a command, a fingerprint, a warning), the button that
 approves or removes says **Show the rest** and brings that part into view first; refusing works at once. One question is open at a time and stays until you answer it; the others wait, and it says how
 many. When a question closes by itself while you answer it, what you typed is cleared and your keys go nowhere until you press Escape or
@@ -1439,7 +1440,7 @@ keeps the core's `PATH`.
 
 No key decides an approval from outside the panel: Approve has to be reached and pressed on purpose. A character that cannot be seen,
 or that turns the direction of the text, stands as its code (U+202E) in a command and in every text of an agent, a host or a page beside a
-decision.
+decision, and in the audit.
 </details>
 
 ## Architecture

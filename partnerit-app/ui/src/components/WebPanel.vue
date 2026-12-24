@@ -38,6 +38,7 @@ import DesktopEnd from './ui/DesktopEnd.vue'
 import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
+import PlainText from './ui/PlainText.vue'
 import WebDownloads from './WebDownloads.vue'
 import { rowTunnel, tunnelLine } from '../web-ways'
 
@@ -190,8 +191,24 @@ const newPageTab = () => control.value === 'user' && void act(() => api.webUserT
 
 // ---- the page's script dialog
 
+/** The site of an address: its host, with the scheme when it is not https. */
+function siteOf(url: string): string {
+  const u = URL.canParse(url) ? new URL(url) : null
+  return !u || u.origin === 'null' ? url : u.protocol === 'https:' ? u.host : u.origin
+}
+/** Whose question it is: any tab of the session can ask, also one behind the page in the picture. A core that does not say
+ *  which leaves it open as soon as there are several. The tabs are those of the same reading as the dialog. */
+const dialogFrom = computed(() => {
+  const d = dialog.value
+  if (!d) return null
+  const all = page.value?.tabs ?? []
+  const asks = d.tab ? all.find((x) => x.tab === d.tab) : undefined
+  if (d.tab || all.length < 2) return { which: d.tab && !asks?.current ? 'other' : 'shown', site: siteOf(d.url ?? asks?.url ?? all[0]?.url ?? page.value?.url ?? '') }
+  return { which: 'unknown', site: [...new Set(all.map((x) => siteOf(x.url)))].join(', ') }
+})
+
 watch(
-  () => [dialog.value?.kind, dialog.value?.message, control.value] as const,
+  () => [dialog.value?.kind, dialog.value?.message, dialog.value?.tab, control.value] as const,
   async () => {
     if (dialog.value?.kind !== 'prompt' || control.value !== 'user') return
     await nextTick()
@@ -205,7 +222,7 @@ async function answerDialog(accept: boolean): Promise<void> {
   if (!d || control.value !== 'user') return
   const text = d.kind === 'prompt' && accept ? (prompt.value?.value ?? '') : undefined
   if (prompt.value) prompt.value.value = ''
-  if (await act(() => api.webDialogAnswer(props.tab.name, accept, text, core))) desktop.focus()
+  if (await act(() => api.webDialogAnswer(props.tab.name, accept, text, core, d.tab))) desktop.focus()
 }
 
 // ---- the agent's request done in the page
@@ -571,7 +588,8 @@ async function giveBack(): Promise<void> {
       <Icon name="message" />
       <div class="web-strip-text">
         <span :id="`web-dialog-title-${tab.key}`" class="web-strip-label">{{ te(`web.dialog.kind.${dialog.kind}`) ? t(`web.dialog.kind.${dialog.kind}`) : t('web.dialog.kind.other') }}</span>
-        <q v-if="dialog.message" class="web-quote" data-testid="web-dialog-message">{{ dialog.message }}</q>
+        <span v-if="dialogFrom" class="web-dialog-from" data-testid="web-dialog-from" :data-which="dialogFrom.which" :data-tone="dialogFrom.which === 'shown' ? undefined : 'warning'"><PlainText :text="t(`web.dialog.from.${dialogFrom.which}`, { site: dialogFrom.site })" /></span>
+        <q v-if="dialog.message" class="web-quote" data-testid="web-dialog-message"><PlainText :text="dialog.message" lines /></q>
         <span v-if="control !== 'user'" class="muted web-strip-hint">{{ t('web.dialog.agent', { take: keysOf('desktopControl') }) }}</span>
       </div>
       <form v-if="control === 'user'" class="web-strip-end web-dialog-form" @submit.prevent="answerDialog(true)">

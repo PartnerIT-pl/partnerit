@@ -59,7 +59,7 @@ async function answer(how: HostAnswer): Promise<void> {
   <section ref="box" class="handover handover-panel host-question" :aria-labelledby="`${id}-title`" data-testid="host-question" :data-place="place" :data-kind="q.kind">
     <div class="handover-card">
       <component :is="place === 'panel' ? 'h5' : 'h4'" :id="`${id}-title`" class="handover-title"><Icon name="question" /><span>{{ t('hostQuestion.title') }}</span></component>
-      <p v-if="place === 'page'" class="muted handover-where">{{ t('hostQuestion.session', { session: q.session, target: q.target }) }}<template v-if="coreTag(t, q.core)">{{ ' ' }}<span data-testid="host-question-core">{{ t('cores.tag.line', { core: coreTag(t, q.core) }) }}</span></template></p>
+      <p v-if="place === 'page'" class="muted handover-where"><PlainText :text="t('hostQuestion.session', { session: q.session, target: q.target })" /><template v-if="coreTag(t, q.core)">{{ ' ' }}<span data-testid="host-question-core">{{ t('cores.tag.line', { core: coreTag(t, q.core) }) }}</span></template></p>
       <p>{{ t(`hostQuestion.why.${q.kind}`) }}</p>
       <p v-if="q.kind === 'key_changed'" class="message" data-tone="warning" data-testid="host-question-warning"><Icon name="alert" /><span>{{ t('hostQuestion.other') }}</span></p>
       <!-- The two values of a fact stand under each other from the same edge: one differing letter is seen at once. -->
@@ -90,7 +90,7 @@ async function answer(how: HostAnswer): Promise<void> {
           <tr>
             <th scope="row">{{ t('hostQuestion.systems') }}</th>
             <th scope="row">{{ t('hostQuestion.known') }}</th>
-            <td>{{ list(known.systems) || t('hostQuestion.noSystem') }}</td>
+            <td data-testid="host-question-systems"><PlainText :text="list(known.systems) || t('hostQuestion.noSystem')" /></td>
           </tr>
         </tbody>
       </table>
@@ -102,7 +102,7 @@ async function answer(how: HostAnswer): Promise<void> {
             <input v-model="chosen" type="radio" :name="`${id}-which`" :value="c.host_id" @change="missing = false" />
             <span class="choice-text">
               <span><PlainText :text="namesOf(c)" /></span>
-              <span class="muted choice-detail">{{ list(c.addresses) }} · {{ list(c.systems) || t('hostQuestion.noSystem') }}</span>
+              <span class="muted choice-detail"><PlainText :text="`${list(c.addresses)} · ${list(c.systems) || t('hostQuestion.noSystem')}`" /></span>
             </span>
           </label>
           <p v-if="missing" :id="`${id}-missing`" class="field-error" role="alert"><Icon name="alert" />{{ t('hostQuestion.choose') }}</p>

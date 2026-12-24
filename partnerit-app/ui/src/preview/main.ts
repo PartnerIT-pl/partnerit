@@ -426,7 +426,7 @@ const shownDesktop = desktopParam?.startsWith('vnc-')
     ? { kind: 'web' as const, name: F.WEB_NAME, state: desktopParam.slice(4) }
     : { kind: 'rdp' as const, name: 'ai-win-app01', state: desktopParam }
 /** The page states in which the user has control of the web session. */
-const WEB_USER = ['user', 'tabs', 'select', 'dialog', 'asked']
+const WEB_USER = ['user', 'tabs', 'select', 'dialog', 'asked', 'prompt-other', 'prompt-unknown']
 const userControl = shownDesktop.state === 'user' || (shownDesktop.kind === 'web' && WEB_USER.includes(shownDesktop.state ?? ''))
 let sessions: SessionRow[] = empty ? [] : q.get('control') ? structuredClone(F.controlRows[q.get('control')!]) : [...structuredClone(F.sessions), structuredClone(F.webRow)]
 if (q.get('webplace') === 'local') for (const s of sessions) if (s.kind === 'web' && s.web) s.web.placement = 'local'
@@ -435,6 +435,10 @@ if (shownDesktop.kind === 'web') {
   if (shownDesktop.state === 'tabs') web.tabs = [...web.tabs, ...structuredClone(F.webMoreTabs)]
   if (shownDesktop.state === 'dialog') web.dialog = { ...F.webDialogs.confirm }
   if (shownDesktop.state === 'prompt') web.dialog = { ...F.webDialogs.prompt }
+  if (shownDesktop.state?.startsWith('prompt-')) {
+    web.tabs = [...web.tabs, F.webOtherTab]
+    web.dialog = { ...F.webDialogs.other, ...(shownDesktop.state === 'prompt-other' ? { tab: F.webOtherTab.tab, url: F.webOtherTab.url } : {}) }
+  }
 }
 /** Whether a Chromium-family browser is found (`browser=missing`: none). */
 const browserMissing = q.get('browser') === 'missing'
@@ -1077,6 +1081,8 @@ mockIPC(
       case 'terminal_input':
         // A session's view answers as its shell would: with an echo of the typed text.
         workspace.tabs.find((t) => t.view && t.session.id === args.id)?.session.term.write(String(args.data ?? ''))
+        // askq=1: the agent's CLI asks something right after a task was pasted into it.
+        if (q.get('askq') === '1' && String(args.data ?? '').length > 20) workspace.tabs.find((t) => t.agent && t.session.id === args.id)?.session.term.write('\r\nDo you want to run this command?\r\n❯ 1. Yes\r\n  2. No\r\n')
         return null
       case 'terminal_resize':
       case 'terminal_close':

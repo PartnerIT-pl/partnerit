@@ -31,6 +31,7 @@ import { deadlineOf } from '../question-deadlines'
 import TimeLeft from './ui/TimeLeft.vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type PromptChoice, type Question } from '../api'
+import { plain } from '../excerpt-lines'
 import { sessionOf } from '../services'
 import { errorText } from '../text'
 import { declined } from '../connect-attempt'
@@ -40,6 +41,7 @@ import { SETTLE_MS } from '../question-rules'
 import { justShown, waitingQuestions } from '../question-turn'
 import { lastAnswer, shortConversation } from '../ssh-questions'
 import { startHold } from '../keyboard-hold'
+import { anotherAsker, askerOf } from '../ssh-asker'
 import { actOn } from '../typing'
 import ApproveButton from './ui/ApproveButton.vue'
 import FieldRisk from './ui/FieldRisk.vue'
@@ -110,10 +112,16 @@ const title = computed(() => t(`prompt.kind.${kind.value}`))
 const icon = computed<IconName>(() => KIND_ICON[kind.value] ?? 'question')
 const where = computed(() => sessionOf(q.value.session, 'ssh', q.value.core ?? null))
 const account = computed(() => (where.value ? `${where.value.account}@${where.value.host}` : ''))
+/** The server ssh names in its question when it is not the session's: one on the way to it, or its other name (ssh-asker.ts). */
+const other = computed(() => {
+  if (props.answer || !where.value) return null
+  const asked = askerOf(q.value.kind, q.value.text)
+  return asked && anotherAsker(asked, where.value) ? plain(`${asked.account}@${asked.host}`) : null
+})
 const fieldLabel = computed(() => {
   if (props.fieldLabel) return props.fieldLabel
   if (asksCode.value) return t('prompt.field.code')
-  if (q.value.kind === 'password') return account.value ? t('prompt.field.passwordFor', { account: account.value }) : t('prompt.field.password')
+  if (q.value.kind === 'password') return other.value || account.value ? t('prompt.field.passwordFor', { account: other.value ?? plain(account.value) }) : t('prompt.field.password')
   return te(`prompt.field.${q.value.kind}`) ? t(`prompt.field.${q.value.kind}`) : t('prompt.answer')
 })
 /** Whose words are quoted: the server's for its own questions, su's for su, ssh's for the rest. */
@@ -232,9 +240,11 @@ defineExpose({ cancel: () => send('cancel'), first })
     </div>
     <!-- Right above the field and outside the part that scrolls: it is read before anything is typed. -->
     <p v-if="quoted.used" :id="`${idBase}-used`" class="message" data-tone="warning" data-testid="prompt-su-used"><Icon name="alert" /><span>{{ t('prompt.suUsed') }}</span></p>
+    <p v-if="other" :id="`${idBase}-other`" class="message" data-tone="warning" data-testid="prompt-other-server"><Icon name="alert" /><span>{{ t('prompt.otherServer', { asked: other, expected: plain(account) }) }}</span></p>
     <form v-if="!question.yes_no" class="prompt-form" @submit.prevent="send('text')">
       <FormField :id="`${idBase}-field`" v-slot="{ describedby }" :label="fieldLabel" label-testid="prompt-label" :note="answer ? t('cores.install.sudo.neverStored') : t('prompt.neverStored')">
         <FieldRisk v-if="quoted.used" :text="t('prompt.riskUsed')" />
+        <FieldRisk v-else-if="other" :text="t('prompt.riskOther')" />
         <input
           :id="`${idBase}-field`"
           ref="field"
@@ -247,7 +257,7 @@ defineExpose({ cancel: () => send('cancel'), first })
           autocorrect="off"
           spellcheck="false"
           autofocus
-          :aria-describedby="quoted.used ? `${idBase}-used ${describedby}` : describedby"
+          :aria-describedby="quoted.used ? `${idBase}-used ${describedby}` : other ? `${idBase}-other ${describedby}` : describedby"
           :disabled="busy"
         />
       </FormField>

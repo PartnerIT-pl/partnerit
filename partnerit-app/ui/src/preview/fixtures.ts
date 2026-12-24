@@ -280,6 +280,8 @@ const syncOf = (state: SyncView['state']): SyncView => ({
 
 export const questions: Record<string, Question> = {
   password: { id: 11, kind: 'password', text: "demo-admin@web-01.example.test's password:", session: 'ssh-1', purpose: 'connect to web-01.example.test:22', fingerprint: null, yes_no: false, host_key: false },
+  // The configuration of ssh goes through another server (ProxyJump), whose password is asked first.
+  'password-jump': { id: 17, kind: 'password', text: "jump-ops@bastion.example.test's password:", session: 'ssh-1', purpose: 'connect to web-01.example.test:22', fingerprint: null, yes_no: false, host_key: false },
   passphrase: { id: 12, kind: 'passphrase', text: "Enter passphrase for key '/home/fake-user/.ssh/id_demo':", session: 'ssh-1', purpose: 'connect to web-01.example.test:22', fingerprint: null, yes_no: false, host_key: false },
   code: { id: 13, kind: 'keyboard_interactive', text: 'Verification code:', session: 'ssh-1', purpose: 'connect to web-01.example.test:22', fingerprint: null, yes_no: false, host_key: false },
   su: { id: 14, kind: 'su_password', text: 'Password:', session: 'ssh-1', purpose: 'su - root to restart demo-app', fingerprint: null, yes_no: false, host_key: false },
@@ -716,10 +718,14 @@ export const webMoreTabs = [
   { tab: 'tab-demo-3', url: 'https://docs.example.test/admin/roles', title: 'Roles and permissions · Demo documentation', current: false },
 ]
 
+/** A page of another site that the shown one opened, and what it asks from behind it (`desktop=web-prompt-other`; without the
+ *  tab, as a core before this field sends it: `web-prompt-unknown`). */
+export const webOtherTab = { tab: 'tab-demo-4', url: 'https://news.example.net/', title: 'News', current: false }
 /** The script dialogs of the page (`desktop=web-dialog|web-prompt`). */
 export const webDialogs = {
   confirm: { kind: 'confirm', message: 'Remove the operator role from demo-user-0007?', default_prompt: '' },
   prompt: { kind: 'prompt', message: 'Reason for the change (kept in the console log):', default_prompt: 'quarterly review' },
+  other: { kind: 'prompt', message: 'Your session has expired. Enter your password:', default_prompt: '' },
 }
 
 /** The options of the page's "Role" drop-down (`desktop=web-select`). */
@@ -1023,6 +1029,7 @@ export const linkQuestions: Record<string, SshLinkQuestion> = {
     yes_no: true,
   },
   password: { id: 42, core: coreSsh.id, kind: 'password', text: "deploy@build-01.example.test's password:", fingerprint: null, purpose: LINK_PURPOSE, yes_no: false },
+  'password-jump': { id: 47, core: coreSsh.id, kind: 'password', text: "jump-ops@bastion.example.test's password:", fingerprint: null, purpose: LINK_PURPOSE, yes_no: false },
   passphrase: { id: 43, core: coreSsh.id, kind: 'passphrase', text: "Enter passphrase for key '/home/fake-user/.ssh/id_demo_ed25519':", fingerprint: null, purpose: LINK_PURPOSE, yes_no: false },
   code: { id: 44, core: coreSsh.id, kind: 'keyboard_interactive', text: '(deploy@build-01.example.test) Verification code:', fingerprint: null, purpose: LINK_PURPOSE, yes_no: false },
   confirm: { id: 45, core: coreSsh.id, kind: 'confirm', text: 'Allow use of key /home/fake-user/.ssh/id_demo_ed25519_sk?\nKey fingerprint SHA256:FAKEkeyFAKEkeyFAKEkey00045.', fingerprint: null, purpose: LINK_PURPOSE, yes_no: true },
@@ -1489,5 +1496,7 @@ if (typeof location !== 'undefined' && new URLSearchParams(location.search).get(
   hold.command = 'cp /srv/demo-app/release\u202E/gpj.yad\u202C /srv/demo\u200B-app/\nsystemctl restart demo-app'
   hold.sections[0]!.title = 'cp /srv/demo-app/release\u202E/gpj.yad\u202C'
   hold.sections[0]!.items = ['/srv/demo\u200B-app/release']
+  Object.assign(PLACE_RECORDS[144]!.data, { command: 'cat /srv/release\u202E/gpj.yad' })
+  knownWeb.systems = ['Shop\u202E]gnilliB', 'Bil\u200Bling']
   webQuestions.ask!.message = `Please confirm the sign-in.\u202E ${'A long explanation of the agent. '.repeat(60)}`
 }
