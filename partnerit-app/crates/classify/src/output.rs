@@ -18,13 +18,13 @@
 //! rotation. A line that the walk cannot follow but in which [`crate::detect::detect_in`] finds such a command counts too.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;
 
 use crate::cloud::{field_matches, reveals, Form, Found, Reveal};
-use crate::detect::{assignment, detect_command, detect_in, Dialect, DECLARATIONS, RESERVED, SHELLS};
+use crate::detect::{appended, assignment, detect_command, detect_in, Dialect, DECLARATIONS, RESERVED, SHELLS};
 use crate::reading::substitution_spans;
-use crate::shell::{is_redirect_bare, is_redirect_joined, shell_scan, Sep, Token, Word};
+use crate::shell::{is_redirect_bare, is_redirect_joined, shell_scan, unquoted_operator, Sep, Token, Word};
 
 /// What kind of secret a command prints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -74,7 +74,7 @@ pub struct SecretOutput {
 pub fn secret_output(line: &str, dialect: Dialect) -> Option<SecretOutput> {
     let mut w = Walk { windows: dialect == Dialect::Windows, ..Walk::default() };
     let mut found = w.text(line, &[]);
-    if w.seen.is_empty() {
+    if w.seen.is_empty() || w.deep {
         let offered = RefCell::new(Vec::new());
         detect_in(line, dialect, &|words| {
             if let Some(Reveal::Prints(f)) = reveals(words) {
@@ -82,8 +82,10 @@ pub fn secret_output(line: &str, dialect: Dialect) -> Option<SecretOutput> {
             }
             None
         });
-        found = offered.into_inner();
-    } else if w.trace {
+        let deep = w.deep;
+        add(&mut found, offered.into_inner().into_iter().map(|f| if deep { f.text("") } else { f }).collect());
+    }
+    if !w.seen.is_empty() && w.trace {
         found = take(&mut w.seen).into_iter().map(|f| f.text("")).collect();
     }
     add(&mut found, take(&mut w.aside));
@@ -116,7 +118,14 @@ struct Walk {
     variables: BTreeMap<String, String>,
     /// Variables and files of this line that hold a value.
     held: BTreeMap<String, Vec<Found>>,
+    /// By the last part of the name: `p` and `./p` are one file, and where a relative name leads is not known.
     files: BTreeMap<String, Vec<Found>>,
+    /// The functions that the line defines.
+    functions: BTreeSet<String>,
+    /// A part is nested deeper than is followed.
+    deep: bool,
+    /// In the text of `eval` or `source`: what a substitution prints there is code, mostly assignments, not the name of a command.
+    evaluated: bool,
     literals: Vec<String>,
     /// Every command that prints a value, wherever its output goes.
     seen: Vec<Found>,
@@ -143,6 +152,18 @@ enum Target {
     File(String),
 }
 
+/// The key of a file in [`Walk::files`].
+fn file_key(name: &str) -> String {
+    name.trim_end_matches('/').rsplit(['/', '\\']).next().unwrap_or(name).to_string()
+}
+
+/// `NAME[0]=value`, `NAME[key]+=value`: the name of the array and the value.
+fn element(w: &Word) -> Option<(String, String)> {
+    let (name, rest) = w.w.split_once('[')?;
+    let (_, value) = rest.split_once("]=").or_else(|| rest.split_once("]+="))?;
+    assignment(&Word { w: format!("{name}={value}"), q: w.q, quote_start: w.quote_start.map(|q| q.max(name.len() + 1)) })
+}
+
 fn add(to: &mut Vec<Found>, more: Vec<Found>) {
     for f in more {
         if !to.contains(&f) {
@@ -151,10 +172,56 @@ fn add(to: &mut Vec<Found>, more: Vec<Found>) {
     }
 }
 
+/// The redirections that start at `t[i]`, with their targets.
+fn redirection_words(t: &[Token], i: &mut usize) -> Vec<Word> {
+    let mut words = Vec::new();
+    while let Some(Token::Word(w)) = t.get(*i) {
+        let bare = !w.q && (is_redirect_bare(&w.w) || w.w == "<<<");
+        if !(bare || (unquoted_operator(w) && (is_redirect_joined(&w.w) || w.w.starts_with("<<<")))) {
+            break;
+        }
+        *i += 1;
+        words.push(w.clone());
+        if let (true, Some(Token::Word(target))) = (bare, t.get(*i)) {
+            words.push(target.clone());
+            *i += 1;
+        }
+    }
+    words
+}
+
+/// The index behind the group whose body starts at `t[i]`.
+fn group_end(t: &[Token], i: usize, until: Until) -> usize {
+    let mut open = 1;
+    let mut first = true;
+    for (k, token) in t.iter().enumerate().skip(i) {
+        let step = match token {
+            Token::Sep(Sep::Open) if until == Until::Parenthesis => 1,
+            Token::Sep(Sep::Close) if until == Until::Parenthesis => -1,
+            Token::Word(w) if first && !w.q && until == Until::Word => match w.w.as_str() {
+                "{" | "if" | "while" | "until" | "for" | "select" | "case" => 1,
+                "}" | "fi" | "done" | "esac" => -1,
+                _ => 0,
+            },
+            _ => 0,
+        };
+        first = match token {
+            Token::Sep(_) => true,
+            Token::Word(w) => first && !w.q && matches!(w.w.as_str(), "{" | "if" | "while" | "until" | "then" | "do" | "else" | "elif" | "!" | "coproc" | "time"),
+        };
+        open += step;
+        if open == 0 {
+            return k + 1;
+        }
+    }
+    t.len()
+}
+
 impl Walk {
     /// What a command line prints. `input`: what its commands read.
     fn text(&mut self, line: &str, input: &[Found]) -> Vec<Found> {
         if self.depth >= MAX_NESTING {
+            self.deep = true;
             return Vec::new();
         }
         self.depth += 1;
@@ -198,6 +265,7 @@ impl Walk {
         let mut shown = Vec::new();
         // The output of the stage before, when there is one.
         let mut piped: Option<Vec<Found>> = None;
+        self.deep |= self.depth >= MAX_NESTING;
         while *i < t.len() {
             let (stdin, whole) = match &piped {
                 Some(p) => (p.clone(), true),
@@ -252,6 +320,7 @@ impl Walk {
                         *i += 1;
                         if words.len() == 1 && matches!(t.get(*i), Some(Token::Sep(Sep::Close))) {
                             // `name() { … }`
+                            self.functions.insert(words[0].w.to_ascii_lowercase());
                             *i += 1;
                             continue;
                         }
@@ -321,30 +390,21 @@ impl Walk {
 
     fn group_body(&mut self, t: &[Token], i: &mut usize, input: &[Found], until: Until) -> Vec<Found> {
         self.depth += 1;
-        let out = self.list(t, i, input, false, until);
+        // `while read l; do …; done < <(…)`: what stands behind the group is its input.
+        let behind = redirection_words(t, &mut group_end(t, *i, until));
+        let mut input = input.to_vec();
+        if behind.iter().any(|w| w.w.contains('<')) {
+            let (_, _, given) = self.redirections(behind);
+            add(&mut input, given);
+        }
+        let out = self.list(t, i, &input, false, until);
         self.depth -= 1;
         out
     }
 
     /// The redirections behind a group.
     fn redirected(&mut self, t: &[Token], i: &mut usize, out: Vec<Found>) -> Vec<Found> {
-        let mut words = Vec::new();
-        while let Some(Token::Word(w)) = t.get(*i) {
-            if !w.q && (is_redirect_bare(&w.w) || is_redirect_joined(&w.w)) {
-                *i += 1;
-                if is_redirect_bare(&w.w) {
-                    words.push(w.clone());
-                    if let Some(Token::Word(target)) = t.get(*i) {
-                        words.push(target.clone());
-                        *i += 1;
-                    }
-                } else {
-                    words.push(w.clone());
-                }
-            } else {
-                break;
-            }
-        }
+        let words = redirection_words(t, i);
         let (_, target, _) = self.redirections(words);
         self.sent(target, out)
     }
@@ -360,7 +420,7 @@ impl Walk {
             Target::Nowhere => Vec::new(),
             Target::File(name) => {
                 if !out.is_empty() {
-                    self.files.insert(name, out);
+                    self.files.insert(file_key(&name), out);
                 }
                 Vec::new()
             }
@@ -388,12 +448,30 @@ impl Walk {
             let file = if bare { words.next().map(|w| w.w).unwrap_or_default() } else { joined.to_string() };
             if operator.starts_with('<') {
                 input.extend(self.word(&file));
-                input.extend(self.files.get(&file).cloned().unwrap_or_default());
+                input.extend(self.file(&file));
             } else if matches!(from, "" | "1" | "&") {
-                target = if duplicates && file == "2" { self.place("/dev/stderr") } else { self.place(&file) };
+                target = match file.as_str() {
+                    // `>&1` leaves it where it goes; `>&3` is another name for what the line has given it.
+                    "1" if duplicates => target,
+                    "2" if duplicates => self.place("/dev/stderr"),
+                    n if duplicates && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => Target::Aside,
+                    _ => self.place(&file),
+                };
             }
         }
         (kept, target, input)
+    }
+
+    /// What the files hold that `name` stands for: also `*.txt`, whose names are not known.
+    fn file(&self, name: &str) -> Vec<Found> {
+        if self.files.is_empty() {
+            return Vec::new();
+        }
+        let key = file_key(name);
+        match key.split_once(['*', '?', '[']) {
+            Some((start, _)) => self.files.iter().filter(|(file, _)| file.starts_with(start)).take(16).flat_map(|(_, found)| found.clone()).collect(),
+            None => self.files.get(&key).cloned().unwrap_or_default(),
+        }
     }
 
     /// Where an output into the file `name` goes: a redirection, `tee`, `dd of=`.
@@ -406,7 +484,7 @@ impl Walk {
                 Target::Aside
             }
             "/dev/tty" | "/dev/console" => Target::Aside,
-            n if n.starts_with("/dev/pts/") => Target::Aside,
+            n if ["/dev/pts/", "/dev/fd/", "/proc/self/fd/"].iter().any(|dir| n.starts_with(dir)) => Target::Aside,
             _ => Target::File(name.to_string()),
         }
     }
@@ -431,8 +509,18 @@ impl Walk {
             add(&mut out, self.substitution(n));
         }
         for p in w.split('$').skip(1) {
+            let braced = p.starts_with('{');
             let p = p.strip_prefix('{').unwrap_or(p);
+            if p.starts_with(['@', '*']) {
+                add(&mut out, self.held.get("@").cloned().unwrap_or_default());
+                continue;
+            }
             let name: String = p.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':')).collect();
+            // `${NAME:=value}` assigns.
+            if braced && p[name.len()..].starts_with('=') && p.contains(OPEN) {
+                let found = out.clone();
+                self.hold(name.trim_end_matches(':'), found);
+            }
             let name = name.to_ascii_lowercase();
             let name = if name.starts_with("env:") { name.as_str() } else { name.split(':').next().unwrap_or("") };
             add(&mut out, self.held.get(name).cloned().unwrap_or_default());
@@ -458,9 +546,20 @@ impl Walk {
             self.hold(&name, found);
             return Vec::new();
         }
+        // `declare -p`, `export -p` and `export` alone print the variables.
+        if let Some((first, rest)) = words.split_first().filter(|(first, _)| !first.q && DECLARATIONS.contains(&first.w.as_str())) {
+            if (rest.is_empty() && first.w != "local") || rest.iter().any(|w| w.w.starts_with('-') && w.w.contains('p')) {
+                let out = self.held.values().flatten().map(|f| f.clone().text("")).collect();
+                return self.sent(target, out);
+            }
+        }
         let mut at = 0;
         while let Some(w) = words.get(at) {
-            if let Some((name, value)) = assignment(w) {
+            if let Some((name, value)) = appended(w).or_else(|| element(w)) {
+                let mut found = self.held.get(&name.to_ascii_lowercase()).cloned().unwrap_or_default();
+                add(&mut found, self.word(&value));
+                self.hold(&name, found);
+            } else if let Some((name, value)) = assignment(w) {
                 let found = self.word(&value);
                 self.hold(&name, found);
                 self.variables.insert(name, value);
@@ -490,6 +589,12 @@ impl Walk {
             &|text, windows| texts.borrow_mut().push((text.to_string(), windows)),
         );
         let offers = offers.into_inner();
+        // A shell names a command that it does not find: `$(kubectl get secret …)` alone.
+        let called = if self.windows || self.evaluated { Vec::new() } else { self.word(&words[0].w) };
+        if !called.is_empty() {
+            self.errors = true;
+            add(&mut self.aside, called.into_iter().map(|f| f.text("")).collect());
+        }
         let mut out = Vec::new();
         let mut known = false;
         // `bash -xc '…'` shows every command with its values, like `set -x`.
@@ -520,9 +625,10 @@ impl Walk {
                 // `xargs -I% sh -c 'echo %'`: the text does not show where the value goes.
                 add(&mut out, stdin.iter().map(|f| f.clone().text("")).collect());
             }
-            let was = std::mem::replace(&mut self.windows, windows);
+            let evaluates = matches!(words[0].w.as_str(), "eval" | "source" | ".");
+            let was = (std::mem::replace(&mut self.windows, windows), std::mem::replace(&mut self.evaluated, evaluates));
             add(&mut out, self.text(&text, stdin));
-            self.windows = was;
+            (self.windows, self.evaluated) = was;
         }
         if known {
             return out;
@@ -532,7 +638,39 @@ impl Walk {
         let args: Vec<&str> = plain[1..].iter().map(String::as_str).collect();
         let held: Vec<Found> = args.iter().flat_map(|a| self.word(a)).collect();
         let text = |f: Vec<Found>| f.into_iter().map(|f| f.text("")).collect::<Vec<_>>();
+        let all = |walk: &Walk| walk.held.values().flatten().map(|f| f.clone().text("")).collect::<Vec<_>>();
         match name.as_str() {
+            "write-error" | "write-warning" | "write-verbose" | "write-debug" | "write-information" | "throw" if !held.is_empty() => {
+                self.errors = true;
+                return text(held);
+            }
+            // The sent headers are shown with the answer.
+            "curl" if !held.is_empty() && curl_tells(&args) => {
+                self.errors = true;
+                return text(held);
+            }
+            "set" if args.contains(&"--") && !held.is_empty() => {
+                for n in std::iter::once("@".to_string()).chain((1..=args.len().min(9)).map(|n| n.to_string())) {
+                    self.hold(&n, text(held.clone()));
+                }
+                return Vec::new();
+            }
+            // What the function does with its arguments was read where it is defined, without them.
+            _ if self.functions.contains(&name) && !held.is_empty() => return text(held),
+            // The variables reach a program through the environment too.
+            _ if !self.held.is_empty() && reads_environment(&name, &args) => return all(self),
+            "cp" | "mv" | "ln" | "install" => {
+                let found: Vec<Found> = args.iter().flat_map(|a| self.file(a)).collect();
+                if let Some(to) = args.last().filter(|_| !found.is_empty()) {
+                    return match self.place(to) {
+                        Target::File(to) => {
+                            add(self.files.entry(file_key(&to)).or_default(), found);
+                            Vec::new()
+                        }
+                        target => self.sent(target, found),
+                    };
+                }
+            }
             "echo" | "printf" | "print" | "write-output" | "write-host" | "write" | ":" => {
                 if name == ":" {
                     return Vec::new();
@@ -575,7 +713,7 @@ impl Walk {
             let held = text(held);
             for file in args.iter().filter(|a| !held.is_empty() && !a.starts_with('-')) {
                 if let Target::File(file) = self.place(file) {
-                    add(self.files.entry(file).or_default(), held.clone());
+                    add(self.files.entry(file_key(&file)).or_default(), held.clone());
                 }
             }
             return Vec::new();
@@ -583,11 +721,11 @@ impl Walk {
         let mut input = stdin.to_vec();
         add(&mut input, held.clone().into_iter().filter(|_| args.iter().any(|a| a.starts_with(OPEN))).collect());
         for a in &args {
-            add(&mut input, self.files.get(a.strip_prefix("if=").unwrap_or(a)).cloned().unwrap_or_default());
+            add(&mut input, self.file(a.strip_prefix("if=").unwrap_or(a)));
         }
         let reads_files = input.len() > stdin.len();
         // A value among the arguments: `jq -n --arg p "$P" '$p'`, `python3 -c "print('$P')"`, `sed "s/x/$P/" f`.
-        let writes = matches!(name.as_str(), "tee" | "tee-object" | "out-file" | "set-content" | "add-content");
+        let writes = matches!(name.as_str(), "tee" | "sponge" | "tee-object" | "out-file" | "set-content" | "add-content");
         if writes || prints_arguments(&name, &args) {
             add(&mut input, held);
         }
@@ -647,8 +785,40 @@ impl Walk {
 /// Whether a command is a shell that is told to show the commands it runs (`bash -x`, `sh -exc '…'`, `bash -o xtrace`).
 fn traces(offer: &[String]) -> bool {
     let shell = offer.first().is_some_and(|w| SHELLS.contains(&w.rsplit('/').next().unwrap_or(w)));
-    let mut options = offer.iter().skip(1).take_while(|w| w.starts_with(['-', '+']) || *w == "xtrace");
-    shell && options.any(|w| w == "xtrace" || (w.starts_with('-') && !w.starts_with("--") && w.contains('x')))
+    let mut words = offer.iter().skip(1);
+    while let Some(w) = words.next().filter(|w| shell && w.starts_with(['-', '+'])) {
+        let letters = if w.starts_with("--") { "" } else { &w[1..] };
+        if w.starts_with('-') && letters.contains('x') {
+            return true;
+        }
+        // Each `o` and `O` takes a word: `-euo pipefail -xc`.
+        for _ in letters.matches(['o', 'O']) {
+            if words.next().is_some_and(|name| name == "xtrace") && w.starts_with('-') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether `curl` shows the request that it sends: `-v`, `--trace`.
+fn curl_tells(args: &[&str]) -> bool {
+    const VALUED: &str = "AbcCdDeEFhHKmoPQrtTuUwxXyYz";
+    args.iter().any(|a| match a.strip_prefix("--") {
+        Some(long) => long == "verbose" || long.starts_with("trace"),
+        None => a.strip_prefix('-').is_some_and(|letters| letters.chars().take_while(|c| !VALUED.contains(*c)).any(|c| c == 'v')),
+    })
+}
+
+/// Whether a program may print the environment: `envsubst`, a program text that names it, the drive of PowerShell.
+fn reads_environment(name: &str, args: &[&str]) -> bool {
+    let says = |marks: &[&str]| args.iter().any(|a| marks.iter().any(|mark| a.contains(mark)));
+    match name {
+        "envsubst" => true,
+        "get-childitem" | "gci" | "dir" | "ls" | "get-item" | "gi" | "get-content" | "gc" => args.iter().any(|a| a.to_ascii_lowercase().starts_with("env:")),
+        "get-variable" | "gv" => true,
+        _ => prints_arguments(name, args) && says(&["environ", "ENV", "getenv", "process.env", "env.", "env("]),
+    }
 }
 
 /// Whether a program prints what stands in its arguments. Clients (`curl -H`, `psql`) only use it, and a script file may.
@@ -732,7 +902,9 @@ fn behind(name: &str, args: &[&str]) -> Behind {
         "base64" | "base32" | "basenc" | "tr" | "sed" | "gsed" | "awk" | "gawk" | "mawk" | "cut" | "rev" | "fold" | "fmt" | "paste" | "xxd" | "hexdump" | "od" | "strings"
         | "perl" | "python" | "python3" | "ruby" | "node" | "php" | "gunzip" | "zcat" | "gzip" | "iconv" | "dos2unix" | "comm" | "diff" | "join" => Behind::Text,
         // The program in the container reads the input.
-        "docker" | "podman" | "nerdctl" if args.contains(&"run") && (short('i') || has(&["--interactive"])) => Behind::Text,
+        // (`docker compose run` keeps the input open without `-i`.)
+        "docker" | "podman" | "nerdctl" if args.contains(&"run") && (short('i') || args.contains(&"compose") || args.iter().any(|a| a.starts_with("--interactive"))) => Behind::Text,
+        "docker-compose" | "podman-compose" if args.contains(&"run") => Behind::Text,
         "wc" | "cmp" | "true" | "false" | "test" | "[" | "md5sum" | "sha1sum" | "sha224sum" | "sha256sum" | "sha384sum" | "sha512sum" | "b2sum" | "b3sum" | "shasum" | "cksum"
         | "sum" | "sponge" | "split" | "pbcopy" | "xclip" | "xsel" | "wl-copy" | "clip" | "curl" | "wget" | "http" | "psql" | "mysql" | "mariadb" | "redis-cli" | "mongosh"
         | "sqlcmd" | "docker" | "podman" | "nerdctl" | "buildah" | "skopeo" | "crane" | "oras" | "cosign" | "kubectl" | "oc" | "k" | "helm" | "az" | "gcloud" | "aws" | "gh"

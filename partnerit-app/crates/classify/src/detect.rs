@@ -253,7 +253,7 @@ pub(crate) fn assignment(w: &Word) -> Option<(String, String)> {
 }
 
 /// `NAME+=value`: the name and what is appended to its value.
-fn appended(w: &Word) -> Option<(String, String)> {
+pub(crate) fn appended(w: &Word) -> Option<(String, String)> {
     let (name, value) = w.w.split_once("+=")?;
     let plain = Word { w: format!("{name}={value}"), q: w.q, quote_start: w.quote_start.map(|q| q.saturating_sub(1)) };
     assignment(&plain)

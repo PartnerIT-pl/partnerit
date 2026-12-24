@@ -654,3 +654,89 @@ fn values_without_their_names() {
         ],
     );
 }
+
+/// Where a value goes within the line (job-z2lw): the input of a loop, `+=`, files, the environment, functions, error output.
+#[test]
+fn values_on_their_way() {
+    const S: &str = "kubectl get secret db -o jsonpath={.data.p}";
+    let with = |lines: &[&str]| lines.iter().map(|l| l.replace("SECRET", S)).collect::<Vec<_>>();
+    let bare = with(&[
+        "while read -r l; do echo \"$l\"; done < <(SECRET)",
+        "while read -r l; do echo \"$l\"; done <<< \"$(SECRET)\"",
+        "{ cat; } < <(SECRET)",
+        "for k in a b; do OUT+=\"$(SECRET) \"; done; echo \"$OUT\"",
+        "A[0]=$(SECRET); echo \"${A[0]}\"",
+        ": \"${P:=$(SECRET)}\"; echo \"$P\"",
+        "set -- $(SECRET); echo \"$1\"",
+        "set -- $(SECRET); echo \"$@\"",
+        "show() { echo \"$1\"; }; show \"$(SECRET)\"",
+        "SECRET > p; cat ./p",
+        "SECRET > ./p; cat p",
+        "SECRET > p; cat *",
+        "SECRET > p.txt; cat p*",
+        "SECRET > p; cp p q; cat q",
+        "SECRET > p; mv p /tmp/q; cat /tmp/q",
+        "SECRET > p; cp p /dev/stdout",
+        "SECRET | sponge p; cat p",
+        "export P=$(SECRET); python3 -c 'import os; print(os.environ[\"P\"])'",
+        "export P=$(SECRET); node -e 'console.log(process.env.P)'",
+        "export P=$(SECRET); jq -n '$ENV.P'",
+        "export P=$(SECRET); envsubst < app.tmpl",
+        "P=$(SECRET); declare -p P",
+        "export P=$(SECRET); export -p",
+        "SECRET >&1",
+        "{ SECRET >&3; } 3>&1",
+        "SECRET | tee /dev/fd/3",
+        "$(SECRET | base64 -d)",
+        "P=$(SECRET); $P",
+        "bash -euo pipefail -xc 'P=$(SECRET); ./deploy'",
+        "SECRET | docker compose run --rm -T app base64 -d",
+        "SECRET | docker run --interactive=true alpine base64 -d",
+        "P=$(SECRET); curl -v -H \"X-Custom: $P\" https://api.example.com",
+        "P=$(SECRET); curl -sSv -H \"X-Custom: $P\" https://api.example.com",
+    ]);
+    posix("bare", &bare.iter().map(String::as_str).collect::<Vec<_>>());
+    let deep = format!("{S} | wc -c; {}{S}; {}", "{ ".repeat(14), "}; ".repeat(14));
+    posix("bare", &[deep.as_str()]);
+    let nothing = with(&[
+        "while read -r l; do echo \"$l\"; done < names; SECRET | wc -c",
+        "while read -r l; do kubectl apply -f \"$l\"; done < <(SECRET)",
+        "SECRET > p; cat other",
+        "SECRET > p; cp a b; cat b",
+        "SECRET > p; kubectl apply -f p",
+        "P=$(SECRET); python3 -c 'print(1 + 1)'",
+        "P=$(SECRET); curl -s -H \"X-Custom: $P\" https://api.example.com",
+        "P=$(SECRET); curl -so /dev/null -w '%{http_code}' -H \"X-Custom: $P\" https://api.example.com",
+        "P=$(SECRET); export PATH=/opt/bin:$PATH; ./deploy",
+        "show() { echo \"$1\"; }; P=$(SECRET); show ready",
+        "SECRET >/dev/null 2>&1",
+        "bash -euo pipefail -c 'P=$(SECRET); ./deploy'",
+    ]);
+    posix("-", &nothing.iter().map(String::as_str).collect::<Vec<_>>());
+    for line in ["$p = SECRET; Write-Error $p", "$p = SECRET; Write-Warning \"p: $p\"", "$env:P = SECRET; gci env:"] {
+        let line = line.replace("SECRET", S);
+        assert!(secret_output(&line, Dialect::Windows).is_some_and(|o| o.form == OutputForm::Bare), "{line}");
+    }
+    // Standard error holds it too.
+    for line in ["$(SECRET)", "P=$(SECRET); curl -v -H \"X-Custom: $P\" https://api.example.com"] {
+        assert!(secret_output(&line.replace("SECRET", S), Dialect::Posix).is_some_and(|o| o.errors), "{line}");
+    }
+}
+
+/// The work grows with the length of the line.
+#[test]
+fn long_lines_take_bounded_work() {
+    const S: &str = "kubectl get secret db -o jsonpath={.data.p}";
+    let started = std::time::Instant::now();
+    for line in [
+        format!("{}{S}; {}", "{ ".repeat(8_000), "}; ".repeat(8_000)),
+        format!("{S} > p; {}", "cat p*; ".repeat(4_000)),
+        format!("P=$({S}); {}", "echo $P$P; ".repeat(4_000)),
+        "while read l; do echo $l; done < f; ".repeat(2_000),
+        "{ x; } <<< a ".repeat(3_000),
+        format!("A[0]={}", "$(x) ".repeat(6_000)),
+    ] {
+        let _ = secret_output(&line, Dialect::Posix);
+    }
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+}
