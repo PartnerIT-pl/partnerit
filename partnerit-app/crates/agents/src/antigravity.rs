@@ -25,7 +25,7 @@
 //! ([`check_hooks`], [`check_permissions`]; no model call, no hook runs, no MCP server starts).
 
 use crate::{private_dir, write_private, Bridges, LaunchRequest, PreparedLaunch, HOOK_DEADLINE_MS, MCP_SERVER_NAME};
-use partnerit_mcp::antigravity::{discover, discover_person, Allowing, BackgroundOutput, Discovered, BACKGROUND_OUTPUT};
+use partnerit_mcp::antigravity::{discover, discover_person, Allowing, BackgroundOutput, Discovered, BACKGROUND_OUTPUT, TRUSTED_WITHOUT_CODE};
 use partnerit_mcp::bridge::{EMPTY_SUBCOMMAND, MCP_SUBCOMMAND};
 use partnerit_mcp::jsonc::strip_jsonc;
 use partnerit_mcp::CliKind;
@@ -654,6 +654,11 @@ pub(crate) fn prepare(launch: &mut PreparedLaunch, req: &LaunchRequest, dir: &Pa
     if nothing && !unknown.is_empty() {
         // The project does bring something, so the person decides about the folder.
         a[settings_at] = launch_settings(&theirs, None).0.to_string();
+    }
+    if nothing && unknown.is_empty() && !trusted {
+        // agy reads the project's hooks again before each turn, and the trust above was given to a project without any. The hook endpoint looks for new
+        // ones as long as this file names the folder.
+        write_private(&dir.join(TRUSTED_WITHOUT_CODE), req.workdir.to_string_lossy().as_bytes())?;
     }
     if print.is_none() && !(project.is_empty() && unknown.is_empty()) && !trusted {
         warn_about_trust(&mut launch.warnings, &project, &unknown);

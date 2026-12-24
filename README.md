@@ -293,7 +293,8 @@ turns every other answer or a crash into a refusal; the check of prompts also ha
 company gateway (the `AGY_LLM_GATEWAY_…` variables, which reach the agent); a launch of an agent that is not logged in is refused with `agy login`.
 Google Cloud default credentials (`AGY_ADC_AUTH`) are refused. In an interactive launch, agy's own question about a command stays: a command
 that PartnerIT lets through still asks you in agy's screen. A project's own MCP servers do not start in the launch, and a warning names them; in an interactive launch, when the project brings hooks,
-a plugin or agents, agy asks you whether to trust the folder before anything of the project runs. agy's `plan` mode and `strict` tool permission from
+a plugin or agents, agy asks you whether to trust the folder before anything of the project runs. When such files come into a project that had none
+at the start (for example with `git pull`), PartnerIT stops the next turn and asks you to start the agent again. agy's `plan` mode and `strict` tool permission from
 your settings apply in the launch; a mode that lets agy ask less (`auto`, `accept-edits`, `always-proceed`) does not, and a warning says so.
 Codex CLI, OpenCode and Pi get the same MCP server, hooks and instructions, and "Start agent" lists them with their login state.
 
@@ -304,8 +305,8 @@ What a project folder brings for the agent's CLI does not run just because you s
   skills and instructions are copies that PartnerIT checked and made when the session started, so a later change in the project counts from the next session on.
   Links that lead out of the project, files that cannot be read and OpenCode's files above the project are left out too, with a warning. An
   `opencode.json` that cannot be read, or has a placeholder (`{env:…}`, `{file:…}`) in a place where PartnerIT cannot decide what it becomes, ends in a refusal that names the file.
-- Copilot CLI asks you whether to trust the folder when the project brings hooks, plugins, extensions, language or MCP servers, or
-  settings for Copilot that PartnerIT does not know to be harmless; a warning names the files. In any other project PartnerIT answers that question for you.
+- Copilot CLI asks you whether to trust the folder when the project brings hooks, plugins, extensions, language or MCP servers, skills,
+  commands or agents that allow themselves tools (`allowed-tools`), or settings for Copilot that PartnerIT does not know to be harmless; a warning names the files. In any other project PartnerIT answers that question for you.
 - The project's MCP servers are off in Claude Code (unless you approved them in your own settings), Copilot CLI, Codex CLI and OpenCode. One that is
   named like PartnerIT's own server in another case is always off, and Copilot CLI, which cannot turn off only that one, is not started.
 

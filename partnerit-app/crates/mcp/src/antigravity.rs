@@ -120,6 +120,31 @@ pub fn stopped(reason: &str) -> String {
 /// Why a turn is stopped whose prompt no hook saw.
 pub const PROMPT_NOT_CHECKED: &str = "PartnerIT: prompts are not checked in this session";
 
+/// The file of a launch directory that names the project folder which the launch marked as trusted because the project had no code for agy.
+pub const TRUSTED_WITHOUT_CODE: &str = "agy-trusted-without-code";
+
+/// Why the turn cannot go on: the project of a launch that marked it as trusted without a question ([`TRUSTED_WITHOUT_CODE`]) has files now that agy would run
+/// or take its guards from, for example after a `git pull`. agy reads them again before each turn and does not ask about them in a trusted folder.
+pub(crate) fn code_since_start(event: &Value, launch_dir: Option<&Path>) -> Option<String> {
+    let workdir = match std::fs::read_to_string(launch_dir?.join(TRUSTED_WITHOUT_CODE)) {
+        Ok(w) => PathBuf::from(w),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some("PartnerIT: it is not known any more whether this folder was trusted without a question; end this session and start the agent again".into()),
+    };
+    let user = ["USER", "LOGNAME"].iter().find_map(|k| std::env::var(k).ok().filter(|u| !u.is_empty()));
+    let d = discover(&workdir, &home(event), user.as_deref());
+    let servers = d.mcp_files.iter().filter(|_| !d.mcp.is_empty());
+    let files: BTreeSet<String> =
+        d.hooks.iter().map(|h| &h.path).chain(d.agents.iter().map(|a| &a.path)).chain(&d.plugins).chain(&d.unreadable).chain(servers).map(|p| p.display().to_string()).collect();
+    (!files.is_empty()).then(|| {
+        format!(
+            "PartnerIT stopped this: the project now brings files for Antigravity CLI ({}), and the folder was marked as trusted when it had none. Look at these files, end this session and \
+             start the agent again; Antigravity CLI then asks whether you trust the folder.",
+            files.into_iter().take(10).collect::<Vec<_>>().join(", ")
+        )
+    })
+}
+
 // ---- events
 
 fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {

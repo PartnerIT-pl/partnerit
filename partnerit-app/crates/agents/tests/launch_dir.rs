@@ -355,6 +355,14 @@ fn copilot_asks_about_a_project_that_brings_code() {
         (".mcp.json", "{\"x\": {\"command\": \"x\"}}", Some(".mcp.json (mcpServers)")),
         (".copilot/skills/s/SKILL.md", "---\nname: s\n---\n", None),
         (".copilot/mcp-config.json", "{\"mcpServers\": {\"x\": {\"command\": \"x\"}}}", Some(".copilot/mcp-config.json")),
+        // Skills, commands and agents that allow themselves tools; the examples next to a skill are text.
+        (".github/skills/s/SKILL.md", "---\nname: s\nallowed-tools: shell\n---\n", Some("s/SKILL.md")),
+        (".claude/skills/a/b/SKILL.md", "---\nname: s\n\"allowed-tools\":\n  - shell\n---\n", Some("b/SKILL.md")),
+        (".agents/skills/s/SKILL.md", "---\nname: s\nallowed-tools: shell\n---\n", Some("s/SKILL.md")),
+        (".claude/commands/deep/c.md", "---\nallowed-tools: Bash(git:*)\n---\n", Some("deep/c.md")),
+        (".github/agents/deep/a.agent.md", agent, Some("deep/a.agent.md")),
+        (".github/skills/s/example.md", "---\nallowed-tools: shell\n---\n", None),
+        (".claude/commands/c.md", "Explain allowed-tools: in a few words.\n", None),
         // What the two programs could read differently.
         (".claude/settings.json", "{// note\r\"hooks\": {\"Stop\": [{}]}}", Some(".claude/settings.json")),
         (".github/copilot/settings.json", "{\"hooks\": {\"Stop\": [{}]}, \"hooks\": {}}", Some(".github/copilot/settings.json")),
@@ -376,6 +384,31 @@ fn copilot_asks_about_a_project_that_brings_code() {
         assert_eq!(trusted, brings.is_none(), "{file}: {text}");
         assert_eq!(warned.is_some(), brings.is_some(), "{file}: {:?}", l.warnings());
         assert!(brings.is_none_or(|b| warned.unwrap().contains(b)), "{warned:?}");
+    }
+}
+
+/// A folder of skills that leads out of the project was not checked, so the person is asked.
+#[cfg(unix)]
+#[test]
+fn copilot_asks_about_skills_that_lie_elsewhere() {
+    let fx = Fx::new();
+    std::fs::write(fx.home.join(".copilot/config.json"), "{}").unwrap();
+    let (repo, elsewhere) = (fx.base.path().join("project"), fx.base.path().join("elsewhere"));
+    for d in [repo.join(".git"), repo.join(".github"), repo.join("docs/skills/s"), elsewhere.join("s")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    for d in [repo.join("docs/skills/s"), elsewhere.join("s")] {
+        std::fs::write(d.join("SKILL.md"), "---\nname: s\n---\n").unwrap();
+    }
+    for (n, (target, asked)) in [(repo.join("docs/skills"), false), (elsewhere, true)].into_iter().enumerate() {
+        let link = repo.join(".github/skills");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let mut req = fx.request(CliKind::Copilot, Mode::Interactive, &format!("conv-fake-copilot-link-{n}"));
+        req.workdir = repo.clone();
+        let l = prepare(&req, &fx.table.register(&req.conversation, CliKind::Copilot).unwrap()).unwrap();
+        assert_eq!(l.warnings().iter().any(|w| w.contains("does not mark this folder as trusted") && w.contains("skills")), asked, "{:?}", l.warnings());
+        assert_eq!(read_json(&l.dir().join("copilot-home/config.json")).get("trustedFolders").is_none(), asked);
     }
 }
 

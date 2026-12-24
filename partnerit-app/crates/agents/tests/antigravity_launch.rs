@@ -479,10 +479,14 @@ fn a_folder_is_trusted_only_when_it_brings_nothing() {
     let trusted = |l: &PreparedLaunch| settings(l).get("trustedWorkspaces").cloned();
     for file in ["/.agents/hooks.json", "_agent/agents/x.md", "/.agent/plugins/p/plugin.json", ".agents/mcp_config.json", "/.agents/rules/x.md"] {
         let fx = Fx::new();
-        assert!(trusted(&fx.interactive().unwrap()).is_some());
+        // The hook endpoint learns which folder was trusted for having nothing.
+        let marker = |l: &PreparedLaunch| std::fs::read_to_string(l.dir().join(partnerit_mcp::antigravity::TRUSTED_WITHOUT_CODE)).ok();
+        let l = fx.interactive().unwrap();
+        assert!(trusted(&l).is_some());
+        assert_eq!(marker(&l).as_deref(), fx.work.to_str());
         fx.put(file, "{}");
         let l = fx.interactive().unwrap();
-        assert_eq!(trusted(&l), None, "{file}");
+        assert_eq!((trusted(&l), marker(&l)), (None, None), "{file}");
         assert!(warns(&l, &["whether you trust the folder", "agent", "turns on none of them"]) == file.ends_with("mcp_config.json"), "{file}: {:?}", l.warnings());
         assert!(warns(&l, &["whether you trust the folder", "agent", "also turns on what the project brings"]) != file.ends_with("mcp_config.json"), "{file}: {:?}", l.warnings());
         // agy does not ask when the person trusts this very folder; a trusted parent does not count.

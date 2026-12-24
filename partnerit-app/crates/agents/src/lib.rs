@@ -925,7 +925,8 @@ pub(crate) fn other_case(name: &str) -> bool {
 
 /// What a project (from the working directory up to the repository root) brings that Copilot CLI runs, or that turns its hooks off, once
 /// the folder is trusted: hooks, plugins, extensions, language servers, MCP servers, and settings files that cannot be read. Each with its
-/// file (`copilot help config` and `copilot help environment`, 1.0.129). Empty for a project of instructions, skills and plain agents.
+/// file (`copilot help config` and `copilot help environment`, 1.0.129), and skills, commands and agents that give themselves more than text. Empty for a project of
+/// instructions, plain skills and plain agents.
 /// The home directory is left out, as in [`grok::trust_gated`]: a project without `.git` can lie below it, and the files there are the
 /// user's own.
 pub fn copilot_project_code(workdir: &Path, home: &Path) -> Vec<String> {
@@ -940,6 +941,7 @@ pub fn copilot_project_code(workdir: &Path, home: &Path) -> Vec<String> {
         _ => true,
     };
     let mut found = Vec::new();
+    let root = start.ancestors().find(|d| d.join(".git").exists());
     for dir in start.ancestors() {
         if same_dir(dir, home) {
             if dir.join(".git").exists() {
@@ -985,21 +987,64 @@ pub fn copilot_project_code(workdir: &Path, home: &Path) -> Vec<String> {
             Err(_) if own.exists() => found.push(own.display().to_string()),
             Err(_) => {}
         }
-        // An agent's file can define MCP servers and hooks of its own.
-        for rel in [".github/agents", ".claude/agents"] {
-            for e in std::fs::read_dir(dir.join(rel)).into_iter().flatten().flatten() {
-                // YAML has many spellings of a key; front matter in any but the simple one counts.
-                let own = |t: &str| opencode_project::front_matter(t.trim_start_matches('\u{feff}').trim_start()).is_none_or(|f| f.iter().any(|(k, _)| ["mcp-servers", "mcpServers", "hooks"].contains(&k.as_str())));
-                if e.path().is_file() && std::fs::read(e.path()).map_or(true, |t| own(&String::from_utf8_lossy(&t))) {
-                    found.push(e.path().display().to_string());
-                }
-            }
+        // An agent's file can define MCP servers and hooks of its own; a skill or a command can name tools that Copilot then uses without its question
+        // (`allowed-tools`: `skill.invoked` adds them to the approved rules, 1.0.129).
+        let limit = std::fs::canonicalize(root.unwrap_or(dir)).unwrap_or_else(|_| dir.to_path_buf());
+        for (rel, skills) in
+            [(".github/agents", false), (".claude/agents", false), (".claude/commands", false), (".github/skills", true), (".claude/skills", true), (".agents/skills", true), (".copilot/skills", true)]
+        {
+            files_with_rights(&dir.join(rel), &limit, skills, &mut found);
         }
         if dir.join(".git").exists() {
             break;
         }
     }
     found
+}
+
+/// Adds to `found` the Markdown files below `folder` that give themselves servers, hooks or approved tools in their front matter, and everything there that was
+/// not checked: a file that cannot be read, front matter in any but the simple form (YAML has many spellings of a key), what leads out of `limit`, lies
+/// too deep or is too much. `skills`: only a `SKILL.md` counts, the other Markdown files are text for the model.
+fn files_with_rights(folder: &Path, limit: &Path, skills: bool, found: &mut Vec<String>) {
+    const MAX_DEPTH: usize = 8;
+    const MAX_ENTRIES: usize = 20_000;
+    let gives = |text: &str| {
+        let key = |k: &str| k.to_lowercase().replace(['-', '_'], "");
+        let text = text.trim_start_matches('\u{feff}').trim_start();
+        opencode_project::front_matter(text).is_none_or(|f| f.iter().any(|(k, _)| ["mcpservers", "hooks", "allowedtools"].contains(&key(k).as_str())))
+    };
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut entries = 0;
+    let mut queue = std::collections::VecDeque::from([(folder.to_path_buf(), 0)]);
+    while let Some((at, depth)) = queue.pop_front() {
+        // A link to nothing is nothing.
+        let Ok(real) = std::fs::canonicalize(&at) else { continue };
+        if seen.contains(&real) {
+            continue;
+        }
+        let inside = real.starts_with(limit);
+        if real.is_dir() {
+            seen.push(real);
+            match std::fs::read_dir(&at).and_then(|d| d.map(|e| e.map(|e| e.path())).collect::<io::Result<Vec<_>>>()) {
+                Ok(mut below) if inside && depth <= MAX_DEPTH && entries + below.len() <= MAX_ENTRIES => {
+                    entries += below.len();
+                    below.sort();
+                    queue.extend(below.into_iter().map(|p| (p, depth + 1)));
+                }
+                Ok(below) if below.is_empty() => {}
+                _ => found.push(at.display().to_string()),
+            }
+            continue;
+        }
+        let name = at.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        if !(if skills { name == "skill.md" } else { name.ends_with(".md") }) {
+            continue;
+        }
+        let plain = inside && real.is_file();
+        if !plain || std::fs::read(&real).map_or(true, |t| gives(&String::from_utf8_lossy(&t))) {
+            found.push(at.display().to_string());
+        }
+    }
 }
 
 /// The project settings files that turn every hook off for Copilot CLI (`"disableAllHooks": true`), from the working

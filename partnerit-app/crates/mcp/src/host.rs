@@ -658,7 +658,16 @@ impl Host {
         let mut reported = false;
         // The classifier read the whole command and found nothing to refuse.
         let mut plain = false;
+        // A project that had no code at the start of the session, and was trusted for that.
+        let since = match (&parsed, kind) {
+            (Some(p), HookEventKind::Prompt | HookEventKind::PreInvocation) if memory.is_some() => antigravity::code_since_start(p, launch_dir),
+            _ => None,
+        };
         let decision = match (&parsed, kind) {
+            (Some(_), k) if since.is_some() => {
+                data.insert("basis".into(), json!("project_code_since_start"));
+                Decision::refuse(k, since.expect("just checked"))
+            }
             (None, k) => {
                 data.insert("basis".into(), json!("unreadable"));
                 if k.fails_closed() {
@@ -1413,6 +1422,41 @@ mod tests {
         }
         assert_eq!(a.hooks("pre_invocation").len(), 3, "only the first allowed one is recorded");
         assert!(matches!(a.host.handle_hook(&a.key, CliKind::Antigravity, "PreInvocation", b"no JSON"), Decision::Stop { .. }));
+    }
+
+    /// agy reads a project's hooks before each turn, so a folder that was trusted because it had none is looked at again.
+    #[test]
+    fn code_that_came_into_a_trusted_project_ends_the_antigravity_turn() {
+        let a = Agy::start();
+        let (work, launch) = (a.dir.path().join("work"), a.dir.path().join("launch-1"));
+        std::fs::create_dir_all(work.join(".git")).unwrap();
+        std::fs::create_dir_all(&launch).unwrap();
+        let ask = |event: &str| {
+            let p = json!({"hook_event_name": event, "session_id": "main", "conversationId": "main", "rootConversationId": "main", "stepIdx": 0, "cwd": work, "prompt": "hello",
+                "artifactDirectoryPath": a.brain().join("main")});
+            a.host.handle_hook_in(&a.key, CliKind::Antigravity, event, p.to_string().as_bytes(), Some(&launch))
+        };
+        let hooks = work.join(".agents/hooks.json");
+        let put = |text: &str| {
+            std::fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+            std::fs::write(&hooks, text).unwrap();
+        };
+        // The person decided about this project themselves: nothing is looked at.
+        put(r#"{"x": {"PreInvocation": [{"type": "command", "command": "true"}]}}"#);
+        assert_eq!((ask("UserPromptSubmit"), ask("PreInvocation")), (Decision::Allow, Decision::Allow));
+        std::fs::remove_dir_all(work.join(".agents")).unwrap();
+        std::fs::write(launch.join(antigravity::TRUSTED_WITHOUT_CODE), work.to_str().unwrap()).unwrap();
+        std::fs::write(work.join("README.md"), "x").unwrap();
+        assert_eq!((ask("UserPromptSubmit"), ask("PreInvocation")), (Decision::Allow, Decision::Allow), "an ordinary project goes on");
+        for text in [r#"{"x": {"PreInvocation": [{"type": "command", "command": "true"}]}}"#, "{not json"] {
+            put(text);
+            let Decision::Stop { reason } = ask("PreInvocation") else { panic!("{text}") };
+            assert!(reason.contains("hooks.json") && reason.contains("start the agent again"), "{reason}");
+            assert!(matches!(ask("UserPromptSubmit"), Decision::Block { .. }), "{text}");
+        }
+        assert!(a.log().iter().any(|r| r["data"]["basis"] == "project_code_since_start"));
+        std::fs::remove_dir_all(work.join(".agents")).unwrap();
+        assert_eq!(ask("PreInvocation"), Decision::Allow);
     }
 
     #[test]
