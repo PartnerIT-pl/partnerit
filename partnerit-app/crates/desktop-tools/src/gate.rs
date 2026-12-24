@@ -170,14 +170,43 @@ impl Gate {
         Fail::new(code::BLOCKED, "blocked", b.message(call.transport, call.what)).with("session", json!(ctx.name()))
     }
 
-    /// An earlier hold of exactly this call that is still open, as the held result.
+    /// An earlier hold of exactly this call that is still open and covers the session as it is now, as the held result. `None`:
+    /// the call needs a hold of its own.
     pub fn existing(&self, call: &GateCall<'_>) -> Option<Fail> {
         let a = self.approvals.get()?;
         let st = a.existing(&call.exact(), call.who.as_str(), Some(&call.ctx.session_key()))?;
+        if !self.covers(a, call, &st) {
+            return None;
+        }
         if let Some(w) = call.secret {
             w.held(true);
         }
         Some(held(&call.ctx.name(), &st))
+    }
+
+    /// Whether an approval of the open hold `st` lets this call through, that is, whether [`Gate::redeem`] will find the
+    /// session's input count that it asks for. Input that was sent after the hold changes the count, and an approval given then
+    /// would be withdrawn at its first use. The call that comes again asks for the session as it is now:
+    /// - nobody has decided about the hold yet: the decision will be about this state, so the hold takes its count. The question
+    ///   itself is the same, because GUI input is not measured;
+    /// - `exec`: the report was measured in the earlier state, so the call is measured and held anew;
+    /// - an approval given already was for the earlier state: the call is held anew.
+    fn covers(&self, a: &Approvals, call: &GateCall<'_>, st: &ApprovalStatus) -> bool {
+        let (id, now) = (st.id.as_str(), call.ctx.sends());
+        let mut markers = self.markers.lock().unwrap_or_else(|p| p.into_inner());
+        if markers.get(id) == Some(&now) {
+            return true;
+        }
+        if st.state != ApprovalState::Pending || call.tool == "exec" {
+            return false;
+        }
+        markers.insert(id.to_string(), now);
+        // Decided in the meantime: that was about the earlier state, and no count is its own.
+        let pending = a.status(call.who.as_str(), id).is_some_and(|s| s.state == ApprovalState::Pending);
+        if !pending {
+            markers.remove(id);
+        }
+        pending
     }
 
     /// The hold item of GUI input: not measurable, with the clicked label and the age of the last screenshot.

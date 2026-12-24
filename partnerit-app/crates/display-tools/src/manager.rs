@@ -79,8 +79,8 @@ struct ToolSession {
     programs: AtomicUsize,
     /// The count of the person's inputs that the session's own count already covers.
     person_inputs: AtomicU64,
-    /// Where the pointer was when a call was held, by the approval's id.
-    held_at: Mutex<HashMap<String, (u16, u16)>>,
+    /// Where the pointer was when a call was held, by the approval's id, with the session's input count of then.
+    held_at: Mutex<HashMap<String, (u64, u16, u16)>>,
     /// The conversation's agent has ended: the display may go on for the person, the tools do not reach it.
     released: AtomicBool,
     /// The reason the tools give before they end the session themselves (`tmux_display_close`).
@@ -590,10 +590,15 @@ impl DisplayManager {
             let call = GateCall { transport: transport(), ctx: &s.ctx, who, tool, field, text: &text, sent: Some(intent.sent()), approval, what, shells: ANY_SHELL, secret: secret.as_ref() };
             let age = s.last_screenshot.lock().unwrap_or_else(|p| p.into_inner()).map(|t| t.elapsed().as_secs());
             let server = format!("display session {} ({})", s.name(), s.desktop.label);
-            let at = s.desktop.vnc.pointer();
             if let Err(f) = self.gate.gui(&self.audit, &call, block, || false, Some(server), age, &mut sh).await {
                 if let Some(id) = f.data.get("approval").and_then(Value::as_str) {
-                    s.held_at.lock().unwrap_or_else(|p| p.into_inner()).entry(id.to_string()).or_insert((at.x, at.y));
+                    // A call that comes again after other input is about the desktop as it is now (`Gate::existing`), the pointer
+                    // included. Without other input the pointer only went to the approvals.
+                    let (at, sends) = (s.desktop.vnc.pointer(), s.ctx.sends());
+                    let mut held_at = s.held_at.lock().unwrap_or_else(|p| p.into_inner());
+                    if held_at.get(id).is_none_or(|h| h.0 != sends) {
+                        held_at.insert(id.to_string(), (sends, at.x, at.y));
+                    }
                 }
                 return Err(f);
             }
@@ -608,7 +613,7 @@ impl DisplayManager {
                 w.ran();
             }
             let held_at = approval.and_then(|id| s.held_at.lock().unwrap_or_else(|p| p.into_inner()).remove(id));
-            if let (Some((x, y)), "type" | "key") = (held_at, tool) {
+            if let (Some((_, x, y)), "type" | "key") = (held_at, tool) {
                 // A display has no window manager, so the keys go to the window under the pointer. The person's moves do not
                 // withdraw an approval (the pointer crosses the display on its way to the approvals), so they are undone.
                 let at = s.desktop.vnc.pointer();

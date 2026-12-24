@@ -301,7 +301,7 @@ mod tests {
         }
     }
 
-    /// job-6gq4: a display has the same guard as the other desktops, for a line in pieces and for an input that waits, and an
+    /// job-6gq4, job-hg7x: a display has the same guard as the other desktops, for a line in pieces and for an input that waits, and an
     /// approval does not outlive what the person types into the same display.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_line_is_judged_whole_and_the_persons_input_ends_an_approval() {
@@ -358,5 +358,67 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!(keys.lock().unwrap().len() > 3);
         assert_eq!(pointer.lock().unwrap().last(), Some(&(0, 9, 8)));
+
+        // The agent repeats a waiting call after the person used the display: the same question, now about the desktop as it is,
+        // so the approval that follows lets the text through, to the window under the pointer of then.
+        let held = |r: Result<Value, Fail>| {
+            let f = r.unwrap_err();
+            assert_eq!(f.kind, "held_for_approval", "{}", f.message);
+            f.data["approval"].as_str().unwrap().to_string()
+        };
+        let third = "rm -rf /srv/third\n";
+        let id = held(mgr.type_text(&who, third, None).await);
+        vnc.input_from_user(&[MouseMove { x: 21, y: 22 }]).await.unwrap();
+        vnc.input_from_user(&click).await.unwrap();
+        assert_eq!(held(mgr.type_text(&who, third, None).await), id);
+        assert_eq!(panel.pending().len(), 1);
+        // Only the way of the pointer to the approvals: nothing changes.
+        vnc.input_from_user(&[MouseMove { x: 50, y: 40 }]).await.unwrap();
+        assert_eq!(held(mgr.type_text(&who, third, None).await), id);
+        panel.decide(&ApprovalId::from(id.as_str()), PanelDecision::Approve).unwrap();
+        mgr.type_text(&who, third, Some(&id)).await.unwrap_or_else(|f| panic!("{}", f.message));
+        assert_eq!(pointer.lock().unwrap().last(), Some(&(0, 21, 22)));
+
+        // An approval that was given before the person used the display is not extended: the repeated call is a new question.
+        let fourth = "rm -rf /srv/fourth\n";
+        let old = held(mgr.type_text(&who, fourth, None).await);
+        panel.decide(&ApprovalId::from(old.as_str()), PanelDecision::Approve).unwrap();
+        vnc.input_from_user(&click).await.unwrap();
+        let new = held(mgr.type_text(&who, fourth, None).await);
+        assert_ne!(new, old);
+        panel.decide(&ApprovalId::from(new.as_str()), PanelDecision::Approve).unwrap();
+        assert_eq!(mgr.type_text(&who, fourth, Some(&old)).await.unwrap_err().kind, "session_changed");
+        mgr.type_text(&who, fourth, Some(&new)).await.unwrap_or_else(|f| panic!("{}", f.message));
+    }
+
+    /// job-hg7x, the shared gate: the report of a command (`exec` of the RDP tools) is measured, so after other input the
+    /// repeated call is a new question and not the old report.
+    #[tokio::test]
+    async fn a_measured_command_is_held_anew_after_other_input() {
+        use partnerit_approvals::{Approvals, Config};
+        use partnerit_desktop_tools::ctx::{DesktopCtx, Transport};
+        use partnerit_desktop_tools::gate::{Gate, GateCall};
+        use partnerit_desktop_tools::guard::{Block, POWERSHELL};
+        use partnerit_desktop_tools::shield::Shield;
+        let dir = tempfile::tempdir().unwrap();
+        let audit =
+            Arc::new(Writer::open(&dir.path().join("audit.jsonl"), WriterConfig { device_id: "device-test-display-tools".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
+        let (approvals, _panel) = Approvals::new(audit.clone(), Config::new(Arc::new(partnerit_secrets::AuditRedactor), None));
+        let gate = Gate::new();
+        gate.set(approvals);
+        let ctx = DesktopCtx::new(Transport::Rdp, 1, "ai-fake", None, "win.example.test");
+        let who = ConversationId::native("conversation-measured").unwrap();
+        let held = async |tool: &'static str| {
+            let call = GateCall { transport: Transport::Rdp, ctx: &ctx, who: &who, tool, field: "command", text: "Remove-Item x -Recurse", sent: None, approval: None, what: "sent", shells: POWERSHELL, secret: None };
+            let block = Block::NeedsApproval { rule: None, risks: vec!["deletes files".into()] };
+            let mut sh = Shield::new(None, Default::default(), Default::default(), "tmux_rdp_exec");
+            let f = gate.gui(&audit, &call, Some(block), || false, None, None, &mut sh).await.unwrap_err();
+            f.data["approval"].as_str().unwrap().to_string()
+        };
+        let (command, typed) = (held("exec").await, held("type").await);
+        assert_eq!((held("exec").await, held("type").await), (command.clone(), typed.clone()));
+        ctx.note_send();
+        assert_eq!(held("type").await, typed);
+        assert_ne!(held("exec").await, command);
     }
 }
