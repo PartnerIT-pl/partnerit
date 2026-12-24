@@ -51,12 +51,12 @@ runs:
       with:
         toolchain: stable
 
-    # A run of a tag saves its cache under the tag's own ref, which no later run can read (a run restores the caches of its
-    # ref and of the default branch), so only the runs on main (development builds) save: they keep the cache that the
-    # tag runs restore fresh, and the tag runs skip a 1 GB upload and do not push useful caches out of the 10 GB limit.
+    # Only development builds use the cache. It holds compiled dependencies and the programs of ~/.cargo/bin as an earlier
+    # run left them, so a build whose files are published starts without it: what goes into a release comes from the
+    # sources and the pinned downloads of its own run. That costs the release run the time to compile the dependencies.
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: ${{ github.event_name != 'push' && inputs.publish != 'true' }}
       with:
-        save-if: ${{ github.event_name != 'push' }}
         workspaces: |
           partnerit-app
           partnerit-core
@@ -126,7 +126,7 @@ runs:
         cargo tauri --version
 
     # The terminal core's .deb and .rpm are made by cargo-deb and cargo-generate-rpm (Linux only). The cache action
-    # keeps ~/.cargo/bin between runs, so they are compiled only when the cache is cold.
+    # keeps ~/.cargo/bin between development builds; a release compiles them.
     - name: Packaging tools for the core
       if: ${{ startsWith(inputs.os, 'linux') && contains(inputs.only, 'core') }}
       shell: bash

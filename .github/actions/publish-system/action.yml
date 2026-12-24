@@ -49,6 +49,8 @@ runs:
         set -eu
         printf '%s\n' "$SUMS" > "files/SHA256SUMS-$OS"
         scripts/checksums.sh verify files "SHA256SUMS-$OS"
+        # And only kinds of files that this system makes: the list comes from the build job too.
+        scripts/checksums.sh names files "$OS"
         # The lists of the files as built are done with (verify leaves files of that name out): SHA256SUMS-<os> is written
         # again below, from the final bytes.
         rm -f files/SHA256SUMS*

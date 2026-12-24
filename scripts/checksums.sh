@@ -14,6 +14,11 @@
 #       Checks that the checksum files <name>... in <dir> verify (sha256sum -c) and that every file in <dir> except the
 #       checksum files is named in exactly one of them, once: a changed, a missing and an added file all fail. Tested by
 #       scripts/test-checksums.sh; usable on a downloaded release.
+#   scripts/checksums.sh names <dir> <os>
+#       Checks that <dir> holds only files that a build of <os> (linux, linux-arm64, macos, windows) makes, by the form of
+#       their names, and no directory. The workflow asks before it signs and uploads what a build job made: each system
+#       hands on its own kinds of files, so none adds or replaces a package of another system. A new kind of release file
+#       gets its line here.
 #
 # Which file covers which asset (the format is the one of sha256sum, so users run sha256sum -c SHA256SUMS-<os>):
 #   SHA256SUMS            the files built on the machine that runs scripts/release.sh --local (none in a release made by the workflow)
@@ -75,5 +80,25 @@ case "$cmd" in
     echo "OK: $(wc -l <"$all" | tr -d ' ') assets, each in exactly one of: $*"
     rm -f "$all" "$covered"
     ;;
-  *) die "usage: checksums.sh write|merge|verify ..." ;;
+  names)
+    [ $# -eq 2 ] || die "usage: names <dir> <os>"
+    dir="$1"; os="$2"; v='v?[0-9]+\.[0-9]+\.[0-9]+([-~._]?[A-Za-z][0-9A-Za-z.~-]*)?(-[0-9]+)?'
+    [ -d "$dir" ] || die "no such directory: $dir"
+    linux() { printf '%s' "partnerit(-core)?_${v}_$1\.deb|partnerit(-core)?-${v}\.$2\.rpm|partnerit_${v}_$3\.AppImage|partnerit(-core)?-${v}-$2\.pkg\.tar\.zst"; }
+    case "$os" in
+      linux) allowed="$(linux amd64 x86_64 amd64)" ;;
+      linux-arm64) allowed="$(linux arm64 aarch64 aarch64)" ;;
+      macos) allowed="PartnerIT_${v}_[0-9a-z_]+\.dmg|partnerit-core-${v}-(x86_64|aarch64)-apple-darwin\.tar\.gz" ;;
+      windows) allowed="PartnerIT_${v}_x64-setup\.exe|PartnerIT_${v}_x64_[A-Za-z-]+\.msi|partnerit-core-${v}-x86_64-pc-windows-msvc\.zip" ;;
+      *) die "unknown system: $os" ;;
+    esac
+    n=0
+    while IFS= read -r -d '' f; do
+      f="${f#./}"
+      [[ "$f" != *$'\n'* && "$f" =~ ^($allowed)$ && -f "$dir/$f" && ! -L "$dir/$f" ]] || die "$(printf '%q' "$f") is not a file that a build of $os makes"
+      n=$((n + 1))
+    done < <(cd "$dir" && find . -mindepth 1 ! -name 'SHA256SUMS*' -print0)
+    echo "OK: $n file(s), each of a kind that a build of $os makes"
+    ;;
+  *) die "usage: checksums.sh write|merge|verify|names ..." ;;
 esac

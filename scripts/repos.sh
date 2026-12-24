@@ -159,17 +159,20 @@ sign_rpm_files() { # <rpm>...
 
 # Fails unless the rpm carries a valid signature of the project key.
 check_rpm_signed() { # <rpm>
-  local db="$TMP/rpmdb" out
+  local db="$TMP/rpmdb" out result
   if [ ! -d "$db" ]; then
     mkdir -p "$db"
     gpg --batch --armor --export "$FPR" >"$TMP/public.asc"
     rpmkeys --dbpath "$db" --import "$TMP/public.asc" >/dev/null 2>&1 || die "cannot import the public key into a temporary rpm database"
   fi
-  out="$(rpmkeys --dbpath "$db" --checksig "$1" 2>&1)" || true
+  # The result is the text after "<file>: ", so the name of the file is no part of what is compared.
+  result="$(rpmkeys --dbpath "$db" --checksig "$1" 2>"$TMP/checksig.err")" || true
+  out="$result $(cat "$TMP/checksig.err")"
+  result="${result#"$1: "}"
   # A signed package prints "digests signatures OK"; an unsigned one only "digests OK"; a wrong key or a bad signature NOKEY or NOT OK.
-  case "$out" in
+  case "$result" in
+    "digests signatures OK") ;;
     *"NOT OK"*|*NOKEY*) die "${1##*/} carries a signature that is not the project key's ($out)" ;;
-    *"signatures OK"*) ;;
     *) die "${1##*/} is not signed with the project key ($out). Sign it with 'scripts/repos.sh sign-rpms <dir>' before it is uploaded to the release" ;;
   esac
 }
@@ -178,12 +181,12 @@ check_rpm_signed() { # <rpm>
 # A .deb has no signature of its own that apt would check: apt trusts the checksum in the signed index. So what enters the
 # index must be what the release's signed checksum files name.
 VERIFIED_SUMS=""
-load_verified_sums() { # <assets>: collects the lines of its SHA256SUMS* files that carry the project's signature
+load_verified_sums() { # <assets>: collects the lines of the checksum files that carry the project's signature, of the systems that make a .deb only
   local f
   VERIFIED_SUMS="$TMP/verified-sums"
   : >"$VERIFIED_SUMS"
-  for f in "$1"/SHA256SUMS*; do
-    [ -f "$f" ] && [ "${f%.asc}" = "$f" ] || continue
+  for f in "$1"/SHA256SUMS "$1"/SHA256SUMS-linux "$1"/SHA256SUMS-linux-arm64; do
+    [ -f "$f" ] || continue
     if [ ! -f "$f.asc" ]; then echo "  ${f##*/} has no signature (${f##*/}.asc): it is not read" >&2; continue; fi
     signed_by_project "$f.asc" "$f" || die "${f##*/}: its signature ${f##*/}.asc is not a valid one of the project key"
     cat "$f" >>"$VERIFIED_SUMS"
@@ -235,7 +238,16 @@ check_state() { # <pages>
   else
     echo "  earlier state, apt: none"
   fi
-  for f in "$pages"/rpm/noarch/*.rpm; do [ ! -e "$f" ] || check_rpm_signed "$f"; done
+  # Every file there, not only what *.rpm matches: update_rpm_repo indexes this folder.
+  : >"$TMP/noarch-files"
+  [ ! -d "$pages/rpm/noarch" ] || find "$pages/rpm/noarch" -mindepth 1 -print0 >"$TMP/noarch-files"
+  while IFS= read -r -d '' f; do
+    case "${f#"$pages/rpm/noarch/"}" in
+      */*|.*|*[!A-Za-z0-9._-]*) die "rpm/noarch of the earlier state holds an unexpected file: $(printf '%q' "${f##*/}")" ;;
+      *.rpm) [ -f "$f" ] && [ ! -L "$f" ] || die "rpm/noarch/${f##*/} of the earlier state is not a file"; check_rpm_signed "$f" ;;
+      *) die "rpm/noarch of the earlier state holds an unexpected file: ${f##*/}" ;;
+    esac
+  done <"$TMP/noarch-files"
   for arch in $RPM_ARCHES; do
     repo="$pages/rpm/$arch"
     [ -d "$repo/repodata" ] || { echo "  earlier state, rpm $arch: none"; continue; }

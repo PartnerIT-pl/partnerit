@@ -77,6 +77,26 @@ expect_fail "an added file is refused" "$SUMS" verify "$h" SHA256SUMS-macos
 hand sh -c ": >'$W/list'"
 expect_fail "an empty list is refused" "$SUMS" verify "$h" SHA256SUMS-macos
 
+echo "== each system hands on its own kinds of files only"
+kinds() { rm -rf "$W/kinds"; mkdir "$W/kinds"; for k in "$@"; do echo x >"$W/kinds/$k"; done; }
+kinds partnerit_0.3.0_amd64.deb partnerit-core_0.3.0_amd64.deb partnerit-0.3.0-1.x86_64.rpm partnerit-core-0.3.0-1.x86_64.rpm partnerit_0.3.0_amd64.AppImage partnerit-0.3.0-1-x86_64.pkg.tar.zst partnerit-core-0.3.0-1-x86_64.pkg.tar.zst
+check "the files of linux" "$SUMS" names "$W/kinds" linux
+expect_fail "are not those of linux-arm64" "$SUMS" names "$W/kinds" linux-arm64
+kinds partnerit_0.3.0-rc.1_amd64.deb partnerit-core_0.3.0~rc.1_amd64.deb partnerit-0.3.0-rc.1-1.x86_64.rpm partnerit-core-0.3.0~rc.1-1.x86_64.rpm partnerit-core-0.3.0_rc.1-1-x86_64.pkg.tar.zst partnerit-0.3.0_rc.1-1-x86_64.pkg.tar.zst
+check "the files of a trial version" "$SUMS" names "$W/kinds" linux
+kinds partnerit_0.3.0_arm64.deb partnerit-core_0.3.0_arm64.deb partnerit-0.3.0-1.aarch64.rpm partnerit-core-0.3.0-1.aarch64.rpm partnerit_0.3.0_aarch64.AppImage
+check "the files of linux-arm64" "$SUMS" names "$W/kinds" linux-arm64
+kinds PartnerIT_0.3.0_aarch64.dmg partnerit-core-v0.3.0-aarch64-apple-darwin.tar.gz
+check "the files of macos" "$SUMS" names "$W/kinds" macos
+echo x >"$W/kinds/partnerit-core_99.0.0_amd64.deb"
+expect_fail "a .deb from macos is refused" "$SUMS" names "$W/kinds" macos
+kinds PartnerIT_0.3.0_x64-setup.exe partnerit-core-v0.3.0-x86_64-pc-windows-msvc.zip
+check "the files of windows" "$SUMS" names "$W/kinds" windows
+ln -s /etc/hostname "$W/kinds/PartnerIT_0.3.1_x64-setup.exe"
+expect_fail "a link is refused" "$SUMS" names "$W/kinds" windows
+rm "$W/kinds/PartnerIT_0.3.1_x64-setup.exe"; mkdir "$W/kinds/sub"
+expect_fail "a folder is refused" "$SUMS" names "$W/kinds" windows
+
 echo "== a list made on Windows (Git Bash marks every file as binary)"
 mkdir "$W/bin"; printf '#!/bin/sh\ncase "$1" in -c) exec %s "$@" ;; esac\n%s "$@" | sed "s/  / */"\n' "$(command -v sha256sum)" "$(command -v sha256sum)" >"$W/bin/sha256sum"; chmod +x "$W/bin/sha256sum"
 hand true
