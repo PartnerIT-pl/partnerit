@@ -95,6 +95,8 @@ pub struct AuthRequest {
     pub realm: String,
     /// The challenge came from a proxy.
     pub proxy: bool,
+    /// The tab's own document asks, not something that a page loads.
+    pub document: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

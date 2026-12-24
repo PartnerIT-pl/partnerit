@@ -1868,7 +1868,7 @@ impl WebManager {
             return;
         }
         let _open = person::QuestionOpen::new(s);
-        let q = AuthQuestion { session: s.name(), purpose: s.purpose.clone(), origin: a.origin.clone(), url: a.url.clone(), realm: a.realm.clone(), scheme: a.scheme.clone(), proxy: a.proxy, tunnel: if a.proxy { None } else { s.reached_through(&a.origin) } };
+        let q = AuthQuestion { session: s.name(), purpose: s.purpose.clone(), origin: a.origin.clone(), url: a.url.clone(), realm: a.realm.clone(), scheme: a.scheme.clone(), proxy: a.proxy, page_origin: Some(s.origin_of_tab(&a.tab)).filter(|p| !a.proxy && !a.document && *p != a.origin), tunnel: if a.proxy { None } else { s.reached_through(&a.origin) } };
         let outcome = match self.ask(self.responder.auth(q)).await {
             Some(AuthAnswer::Provide { username, password }) => {
                 s.ctx.note_send();

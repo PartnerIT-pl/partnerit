@@ -93,7 +93,7 @@
 //! ## Script dialogs
 //!
 //! A script dialog (`alert`, `confirm`, `prompt`, `beforeunload`) is not in the picture either. The session's row
-//! carries `web.dialog` `{kind, message, default_prompt}` while one is open; `web_dialog_answer({name, accept, text?})`
+//! carries `web.dialog` `{number, origin?, kind, message, default_prompt}` while one is open; `web_dialog_answer({name, number?, accept, text?})`
 //! answers it (the user's `text` is for `prompt`). Refused with `not_paused` unless the user has control, with
 //! `no_dialog` when none is open. The text is not recorded.
 
@@ -112,6 +112,9 @@ use std::time::Duration;
 
 /// Longest text of one `text` input event.
 const MAX_TEXT: usize = 4096;
+/// The options of a drop-down list the window draws, and the length of one: a page can have any number of them.
+const MAX_OPTIONS: usize = 1000;
+const OPTION_CHARS: usize = 200;
 /// Most events of one `web_view_input` call.
 const MAX_EVENTS: usize = 1024;
 /// The largest viewport the page may ask for.
@@ -317,7 +320,10 @@ pub struct BoundsView {
 pub struct SelectView {
     pub reference: String,
     pub multiple: bool,
+    /// The first [`MAX_OPTIONS`].
     pub options: Vec<SelectOptionView>,
+    /// How many are not listed.
+    pub more: usize,
     pub bounds: Option<BoundsView>,
 }
 
@@ -334,10 +340,18 @@ pub async fn select_options(mgr: &WebManager, name: &str) -> Result<Option<Selec
     let s = session_under_user_control(mgr, name)?;
     let tab = s.current_tab();
     let info = s.web().focused_select(&tab).await.map_err(web_error)?;
+    let said = |text: &str, max: usize| crate::sessions::page_text(text, max, |t| s.web().without_secrets(t));
     Ok(info.map(|i| SelectView {
         reference: i.reference,
         multiple: i.multiple,
-        options: i.options.into_iter().enumerate().map(|(index, o)| SelectOptionView { index, label: o.label, value: o.value, selected: o.selected, disabled: o.disabled }).collect(),
+        more: i.options.len().saturating_sub(MAX_OPTIONS),
+        options: i
+            .options
+            .into_iter()
+            .enumerate()
+            .take(MAX_OPTIONS)
+            .map(|(index, o)| SelectOptionView { index, label: said(&o.label, OPTION_CHARS), value: said(&o.value, OPTION_CHARS), selected: o.selected, disabled: o.disabled })
+            .collect(),
         bounds: i.bounds.map(|(x, y, width, height)| BoundsView { x, y, width, height }),
     }))
 }
@@ -355,9 +369,9 @@ pub fn open_dialog(s: &Session) -> Option<(String, partnerit_web::DialogInfo)> {
 }
 
 /// The user's answer to a script dialog (the user has control). The text of a prompt is not kept.
-pub fn dialog_answer(mgr: &WebManager, name: &str, accept: bool, text: Option<&str>) -> Result<(), ApiError> {
+pub fn dialog_answer(mgr: &WebManager, name: &str, number: Option<u64>, accept: bool, text: Option<&str>) -> Result<(), ApiError> {
     let s = session_under_user_control(mgr, name)?;
-    let (tab, _) = open_dialog(&s).ok_or_else(|| ApiError::with("session_failed", json!({"kind": "no_dialog", "detail": "No script dialog is open."})))?;
+    let (tab, _) = open_dialog(&s).filter(|(_, d)| number.is_none_or(|n| n == d.number)).ok_or_else(|| ApiError::with("session_failed", json!({"kind": "no_dialog", "detail": "The script dialog that was shown is not open any more."})))?;
     s.web().answer_dialog(&tab, accept, text).map_err(web_error)
 }
 
@@ -422,9 +436,9 @@ pub async fn web_select_choose(services: &Arc<Services>, name: String, reference
     select_choose(&r.web.mgr, &name, &reference, index).await
 }
 
-pub async fn web_dialog_answer(services: &Arc<Services>, name: String, accept: bool, text: Option<String>) -> Result<(), ApiError> {
+pub async fn web_dialog_answer(services: &Arc<Services>, name: String, number: Option<u64>, accept: bool, text: Option<String>) -> Result<(), ApiError> {
     let r = services.require()?;
-    dialog_answer(&r.web.mgr, &name, accept, text.as_deref())
+    dialog_answer(&r.web.mgr, &name, number, accept, text.as_deref())
 }
 
 #[cfg(test)]

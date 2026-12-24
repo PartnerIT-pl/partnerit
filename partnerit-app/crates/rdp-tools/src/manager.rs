@@ -1375,7 +1375,8 @@ impl RdpManager {
             "type" => "tmux_rdp_type",
             _ => "tmux_rdp_key",
         });
-        let secret = partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, &format!("tmux_rdp_{tool}"), field, &intent.secret_text(&s.ctx), approval, partnerit_desktop_tools::guard::POWERSHELL);
+        let watch = || partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, &format!("tmux_rdp_{tool}"), field, &intent.secret_text(&s.ctx), approval, partnerit_desktop_tools::guard::POWERSHELL);
+        let mut secret = watch();
         let r = async {
             // Typed text goes one character at a time (`partnerit_rdp::TYPE_DELAY`, job-yd4.3): the reservation covers it.
             let typing = if tool == "type" { partnerit_rdp::TYPE_DELAY.checked_mul(u32::try_from(intent.sent().chars().count()).unwrap_or(u32::MAX)).unwrap_or(Duration::MAX) } else { Duration::ZERO };
@@ -1391,6 +1392,9 @@ impl RdpManager {
             self.not_paused(&s)?;
             if g.is_some() {
                 judged = intent.judge(&s.ctx);
+                if secret.is_none() {
+                    secret = watch();
+                }
                 if approval.is_none() && matches!(judged.block, Some(Block::NeedsApproval { .. })) {
                     g = None;
                 }

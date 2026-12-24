@@ -916,7 +916,8 @@ impl Agents {
             // The conversation's desktop: on a link that is not local, its display session, started before the CLI.
             let graphics = self.graphical_env(&conversation).await;
             display_warning = graphics.warning();
-            let warnings: Vec<String> = prepared.warnings().iter().cloned().chain(display_warning.clone()).collect();
+            // They quote names from a project's files.
+            let warnings: Vec<String> = prepared.warnings().iter().cloned().chain(display_warning.clone()).map(|w| one_line(&w)).collect();
             for w in &warnings {
                 eprintln!("[PartnerIT] agent launch: {w}");
             }
@@ -1317,9 +1318,20 @@ pub fn agents_ended(services: &Arc<crate::services::Services>) -> Vec<AgentEnded
     services.running().map(|r| r.agents.ended_by_itself()).unwrap_or_default()
 }
 
+/// A text on one line, with the characters that are not seen, or that turn the direction of the text, written out.
+fn one_line(text: &str) -> String {
+    let hidden = |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    text.chars().map(|c| if hidden(c) { c.escape_unicode().to_string() } else { c.to_string() }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_warning_is_one_line_of_visible_characters() {
+        assert_eq!(one_line("server \u{1b}[2J\nżółw\u{202e}x"), "server \\u{1b}[2J\\u{a}żółw\\u{202e}x");
+    }
 
     #[test]
     fn a_start_request_tells_no_workspace_from_no_word_about_it() {

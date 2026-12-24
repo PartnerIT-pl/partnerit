@@ -567,7 +567,8 @@ impl DisplayManager {
             Err(f) => return self.done(self.bare_shield(who, tool_name(tool)), Err(f)),
         };
         let mut sh = self.shield(&s, who, tool_name(tool));
-        let secret = partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, &format!("tmux_display_{tool}"), field, &intent.secret_text(&s.ctx), approval, ANY_SHELL);
+        let watch = || partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, &format!("tmux_display_{tool}"), field, &intent.secret_text(&s.ctx), approval, ANY_SHELL);
+        let mut secret = watch();
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(30))?;
             // Also for a call that is only held: the approval's marker covers what the person did before it.
@@ -580,8 +581,11 @@ impl DisplayManager {
             if !holds(&judged) {
                 lock = Some(self.action(&s).await?);
                 self.still(&s, who)?;
-                // The call before this one may have left a line this one completes.
+                // The call before this one may have left a line this one completes, also a line with a secret.
                 judged = intent.judge(&s.ctx);
+                if secret.is_none() {
+                    secret = watch();
+                }
                 if holds(&judged) {
                     lock = None;
                 }
@@ -590,6 +594,7 @@ impl DisplayManager {
             let call = GateCall { transport: transport(), ctx: &s.ctx, who, tool, field, text: &text, sent: Some(intent.sent()), approval, what, shells: ANY_SHELL, secret: secret.as_ref() };
             let age = s.last_screenshot.lock().unwrap_or_else(|p| p.into_inner()).map(|t| t.elapsed().as_secs());
             let server = format!("display session {} ({})", s.name(), s.desktop.label);
+            let person = s.person_inputs.load(Ordering::SeqCst);
             if let Err(f) = self.gate.gui(&self.audit, &call, block, || false, Some(server), age, &mut sh).await {
                 if let Some(id) = f.data.get("approval").and_then(Value::as_str) {
                     // A call that comes again after other input is about the desktop as it is now (`Gate::existing`), the pointer
@@ -607,6 +612,10 @@ impl DisplayManager {
                 None => self.action(&s).await?,
             };
             self.still(&s, who)?;
+            // The approval was for the desktop before the person's input that came while the gate looked at it.
+            if approval.is_some() && s.person_inputs.load(Ordering::SeqCst) != person {
+                return Err(Fail::new(code::BLOCKED, "session_changed", format!("The person used display session '{}' at the moment this input was to be sent, so the approval does not cover the desktop as it is now. Nothing was sent. Take a screenshot, then call again without `approval`.", s.name())).with("session", json!(s.name())));
+            }
             let sending = intent.sending_all(&s.ctx, approval.map(|_| text.as_str()));
             s.ctx.note_send();
             if let Some(w) = &secret {

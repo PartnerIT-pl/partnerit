@@ -180,6 +180,8 @@ pub struct AuthQuestion {
     /// `basic`, `digest`, `ntlm`, `negotiate`.
     pub scheme: String,
     pub proxy: bool,
+    /// The site of the page, when the login is asked by another one it loads something from.
+    pub page_origin: Option<String>,
     /// As [`SecretQuestion::tunnel`].
     pub tunnel: Option<ReachedThrough>,
 }

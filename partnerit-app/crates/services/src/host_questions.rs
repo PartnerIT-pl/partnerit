@@ -57,7 +57,7 @@ use crate::rt;
 use crate::services::{core_ref, observe_one, Running, Services};
 use partnerit_audit::{Context, Event};
 use partnerit_kb_tools::FarEnd;
-use partnerit_systems::{Evidence, Host, Lookup, Registry};
+use partnerit_systems::{Evidence, Fingerprint, Host, Lookup, Registry};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
@@ -70,6 +70,8 @@ const SPLIT: &str = "host_address_split";
 pub struct Reported {
     pub machine_name: Option<String>,
     pub address: String,
+    /// The keys and certificates it showed. For `key_changed` the answer `same_machine` adds them to the record.
+    pub fingerprints: Vec<Fingerprint>,
 }
 
 /// A record the question is about.
@@ -81,6 +83,8 @@ pub struct Candidate {
     pub machine_name: Option<String>,
     pub addresses: Vec<String>,
     pub systems: Vec<String>,
+    /// The keys and certificates the record has.
+    pub fingerprints: Vec<Fingerprint>,
 }
 
 /// One open question.
@@ -126,7 +130,7 @@ pub struct Split {
 
 fn candidate(registry: &Registry, h: &Host) -> Candidate {
     let systems = registry.systems_of(&h.id).map(|v| v.into_iter().map(|s| s.name).collect()).unwrap_or_default();
-    Candidate { host_id: h.id.clone(), short_id: h.short_id(), name: h.shown_name().map(str::to_string), machine_name: h.machine_name.clone(), addresses: h.addresses.iter().map(|a| a.address.clone()).collect(), systems }
+    Candidate { host_id: h.id.clone(), short_id: h.short_id(), name: h.shown_name().map(str::to_string), machine_name: h.machine_name.clone(), addresses: h.addresses.iter().map(|a| a.address.clone()).collect(), systems, fingerprints: h.fingerprints.clone() }
 }
 
 /// The question a lookup is, with the record ids it names; `None` for a certain or an unknown machine.
@@ -190,7 +194,7 @@ pub fn questions(running: &Running, registry: &Registry) -> Vec<HostQuestion> {
             target: row.target,
             kind,
             evidence: shown(&evidence, kind, &hosts),
-            reported: Reported { machine_name: evidence.machine_name.clone(), address: evidence.address.clone() },
+            reported: Reported { machine_name: evidence.machine_name.clone(), address: evidence.address.clone(), fingerprints: evidence.fingerprints.clone() },
             candidates: hosts.iter().map(|h| candidate(registry, h)).collect(),
         });
     }

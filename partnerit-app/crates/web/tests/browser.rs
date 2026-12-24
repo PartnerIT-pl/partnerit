@@ -746,7 +746,7 @@ async fn dialogs_auth_file_chooser_and_download_are_answered() {
             _ => None,
         })
         .await;
-    assert_eq!((a.scheme.as_str(), a.realm.as_str(), a.proxy), ("basic", "partnerit-test", false));
+    assert_eq!((a.scheme.as_str(), a.realm.as_str(), a.proxy, a.document), ("basic", "partnerit-test", false, true));
     assert_eq!(a.origin, format!("http://127.0.0.1:{}", h.c.http));
     h.ws.answer_auth(a.id, AuthAnswer::Provide { username: "admin".into(), password: "FAKE-password-123".into() }).unwrap();
     let n = nav.await.unwrap().unwrap();

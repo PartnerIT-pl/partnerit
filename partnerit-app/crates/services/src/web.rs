@@ -774,7 +774,7 @@ mod tests {
         let select_at = centre(s.web().bounds(&select_ref).await.unwrap());
         let confirm_at = centre(s.web().bounds(&confirm_ref).await.unwrap());
         assert_eq!(crate::web_view::select_options(&layer.mgr, &name).await.unwrap_err().data["kind"], "not_paused");
-        assert_eq!(crate::web_view::dialog_answer(&layer.mgr, &name, true, None).unwrap_err().data["kind"], "not_paused");
+        assert_eq!(crate::web_view::dialog_answer(&layer.mgr, &name, None, true, None).unwrap_err().data["kind"], "not_paused");
         assert!(layer.mgr.pause_by_user(&name, "user-test").await);
         let click_at = |p: (f64, f64)| {
             [
@@ -802,8 +802,11 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
         assert_eq!((dialog.kind.as_str(), dialog.message.as_str()), ("confirm", "Really?"));
-        crate::web_view::dialog_answer(&layer.mgr, &name, true, None).unwrap();
-        assert_eq!(crate::web_view::dialog_answer(&layer.mgr, &name, true, None).unwrap_err().data["kind"], "no_dialog");
+        // An answer to another dialog than the open one reaches none.
+        let shown = crate::web_view::open_dialog(&layer.mgr.session(&name).unwrap()).unwrap().1.number;
+        assert_eq!(crate::web_view::dialog_answer(&layer.mgr, &name, Some(shown + 1), true, None).unwrap_err().data["kind"], "no_dialog");
+        crate::web_view::dialog_answer(&layer.mgr, &name, Some(shown), true, None).unwrap();
+        assert_eq!(crate::web_view::dialog_answer(&layer.mgr, &name, None, true, None).unwrap_err().data["kind"], "no_dialog");
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(layer.mgr.resume_by_user(&name).await.is_some());
         let snap = layer.mgr.snapshot(&who, Some(&name)).await.unwrap();

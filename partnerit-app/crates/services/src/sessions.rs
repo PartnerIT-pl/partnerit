@@ -140,7 +140,7 @@ fn remote_text(text: &str) -> String {
 
 /// A text of a page for a row: `typed` takes out what the person typed as a secret in the session (a page may repeat it),
 /// then what looks like a secret by itself goes. Cut only after that: the part of a secret before a cut is found by neither.
-fn page_text(text: &str, max: usize, typed: impl Fn(&str) -> String) -> String {
+pub(crate) fn page_text(text: &str, max: usize, typed: impl Fn(&str) -> String) -> String {
     crate::handover::cut(&partnerit_secrets::redact(&typed(text)).text, max)
 }
 
@@ -226,6 +226,10 @@ pub struct WebTabView {
 /// A script dialog waiting for an answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WebDialogView {
+    /// The answer names it, so that it does not reach another dialog.
+    pub number: u64,
+    /// The site that opened it, when it is not the page the person sees.
+    pub origin: Option<String>,
     /// `alert`, `confirm`, `prompt` or `beforeunload`.
     pub kind: String,
     pub message: String,
@@ -671,7 +675,9 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
                     title: said(&t.title, TAB_TEXT_CHARS),
                 })
                 .collect();
-            let dialog = crate::web_view::open_dialog(s).map(|(_, d)| WebDialogView {
+            let dialog = crate::web_view::open_dialog(s).map(|(tab, d)| WebDialogView {
+                number: d.number,
+                origin: partnerit_web::origin_of(&d.url).filter(|o| tab != current || *o != i.origin).map(|o| said(&o, REMOTE_TEXT_CHARS)),
                 kind: d.kind,
                 message: said(&d.message, REMOTE_TEXT_CHARS),
                 default_prompt: said(&d.default_prompt, REMOTE_TEXT_CHARS),

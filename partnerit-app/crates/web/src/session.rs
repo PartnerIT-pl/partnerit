@@ -1158,6 +1158,7 @@ fn handle(ws: &WebSession, ev: Event) {
                 st.auth.insert(id, (s.clone(), rid));
                 AuthRequest {
                     id,
+                    document: str_of(p, "resourceType") == "Document" && str_of(p, "frameId") == tab,
                     tab,
                     url: cut_address(&origin_and_path(str_of(&p["request"], "url"))),
                     origin: str_of(ch, "origin").to_owned(),

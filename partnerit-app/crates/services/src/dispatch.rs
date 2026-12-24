@@ -689,12 +689,14 @@ impl Commands {
                 #[derive(Deserialize)]
                 struct A {
                     name: String,
+                    #[serde(default)]
+                    number: Option<u64>,
                     accept: bool,
                     #[serde(default)]
                     text: Option<String>,
                 }
                 let a: A = args(raw)?;
-                done(web_view::web_dialog_answer(s, a.name, a.accept, a.text).await)
+                done(web_view::web_dialog_answer(s, a.name, a.number, a.accept, a.text).await)
             }
 
             // ---- audit, synchronisation, registry, knowledge base, incidents

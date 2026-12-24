@@ -1199,7 +1199,8 @@ impl VncManager {
             "type" => "tmux_vnc_type",
             _ => "tmux_vnc_key",
         });
-        let secret = partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, &format!("tmux_vnc_{tool}"), field, &intent.secret_text(&s.ctx), approval, ANY_SHELL);
+        let watch = || partnerit_desktop_tools::gate::watch(&s.ctx, &self.incidents, who, &format!("tmux_vnc_{tool}"), field, &intent.secret_text(&s.ctx), approval, ANY_SHELL);
+        let mut secret = watch();
         let r = async {
             let t = self.lease(&s, who, Duration::from_secs(30))?;
             self.connected(&s)?;
@@ -1213,6 +1214,9 @@ impl VncManager {
             self.not_paused(&s)?;
             if g.is_some() {
                 judged = intent.judge(&s.ctx);
+                if secret.is_none() {
+                    secret = watch();
+                }
                 if approval.is_none() && matches!(judged.block, Some(Block::NeedsApproval { .. })) {
                     g = None;
                 }

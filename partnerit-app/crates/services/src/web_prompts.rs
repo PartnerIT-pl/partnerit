@@ -97,7 +97,8 @@ pub struct WebQuestionView {
     pub session: String,
     pub purpose: String,
     pub origin: String,
-    /// `secret`, `file_chooser`: the field is in a frame of `origin` inside a page of this origin.
+    /// `secret`, `file_chooser`: the field is in a frame of `origin` inside a page of this origin. `auth`: a page of this origin
+    /// loads something from `origin`, which asks for the login.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_origin: Option<String>,
     /// `secret`, `file_chooser`: the frame, or without `page_origin` the page itself, is sandboxed; `origin` only says where
@@ -591,6 +592,7 @@ impl WebResponder for WindowWebPrompts {
             realm: Some(q.realm),
             scheme: Some(q.scheme),
             proxy: Some(q.proxy),
+            page_origin: q.page_origin,
             tunnel: q.tunnel.map(Into::into),
             ..WebQuestionView::default()
         };
@@ -724,6 +726,7 @@ mod tests {
             realm: "partnerit-test".into(),
             scheme: "basic".into(),
             proxy: false,
+            page_origin: None,
             tunnel: None,
         }
     }
@@ -769,6 +772,8 @@ mod tests {
         let _c = p.file_chooser(FileQuestion { session: "ai-web-panel".into(), origin: "https://login.example.test".into(), page_origin: Some("https://panel.example.test".into()), sandboxed: true, multiple: false, tunnel: None });
         let v2 = serde_json::to_value(p.view()).unwrap();
         assert_eq!((v2["questions"][2]["page_origin"].as_str(), v2["questions"][2]["sandboxed"].as_bool()), (Some("https://panel.example.test"), Some(true)));
+        let _d = p.auth(AuthQuestion { page_origin: Some("https://portal.example.test".into()), ..auth() });
+        assert_eq!(serde_json::to_value(p.view()).unwrap()["questions"][3]["page_origin"], "https://portal.example.test");
         let q = &v["questions"][1];
         assert_eq!((q["origin"].as_str(), q["page_origin"].as_str(), q["sandboxed"].as_bool()), (Some("https://login.example.test"), Some("https://panel.example.test"), Some(true)));
     }
