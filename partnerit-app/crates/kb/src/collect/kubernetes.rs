@@ -305,9 +305,10 @@ fn workload_template() -> String {
 
 // ---- names
 
-/// A DNS name of at most 253 characters, as Kubernetes names objects.
+/// A name as Kubernetes gives it to an object. It starts and ends with a letter or a digit, so a name from the cluster that
+/// stands alone among the arguments of `kubectl` is never read as an option.
 fn object_name(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 253 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-.".contains(&b))
+    crate::access::valid_kubernetes_name(s)
 }
 
 fn word(s: &str, also: &[u8], max: usize) -> bool {

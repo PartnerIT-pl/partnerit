@@ -239,6 +239,37 @@ async fn a_google_cloud_project_of_the_same_name_is_no_aws_profile() {
     assert!(w.audit("ssm_forward_opened").is_empty());
 }
 
+/// An entry an agent wrote says what the agent thinks; a forward goes only through a profile that this core checked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_profile_that_only_an_agent_linked_carries_no_forward() {
+    if std::process::Command::new("python3").arg("--version").output().is_err() {
+        println!("SKIP: no python3 for the aws stand-in");
+        return;
+    }
+    let w = world().await;
+    let account = w.layer.link_profile(Asker::Person, &ProfileLink { profile: "shop-sso", ..ProfileLink::default() }).await.unwrap_or_else(|r| panic!("{r:?}")).record;
+    let (core, config) = (w.layer.core_label().0, "~/.aws/config");
+    let id = partnerit_kb::binding_id(&core, config, "lab");
+    let write = |key: String, value: String| {
+        let args = serde_json::json!({"host": account.id, "subject": "service", "key": key, "value": value, "basis": "a test", "protocol": "other"});
+        let host = w._host.clone();
+        async move {
+            let (text, is_error) = host.call_tool_direct(&conv(93), partnerit_mcp::CliKind::Claude, "kb_fact", args.as_object().cloned()).await;
+            assert!(!is_error, "{text}");
+        }
+    };
+    for (field, value) in [("core", core.as_str()), ("config", config), ("profile", "lab")] {
+        write(format!("access.cloud[{id}].{field}"), value.into()).await;
+    }
+    let r = w.layer.open_ssm_forward(ForwardBy::Agent(&conv(93)), &req("lab", None)).await.err().expect("refused");
+    assert!(r.code == "not_linked" && r.message.contains("kb_add_cloud_account"), "{r:?}");
+    assert!(!w.path("state/ssm-log").exists(), "no aws ran");
+    // A region an agent suggests for the checked profile does not end its link.
+    let own = w.layer.linked_profiles().into_iter().find(|l| l.profile == "shop-sso").unwrap().binding;
+    write(format!("access.cloud[{own}].region"), "eu-west-1".into()).await;
+    assert!(w.layer.linked_profiles().iter().any(|l| l.profile == "shop-sso" && l.state.as_deref() == Some("ok")));
+}
+
 /// Another account of this computer takes the local port between the core's choice and the CLI's `listen` (job-2hcv).
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

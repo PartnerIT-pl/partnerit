@@ -250,6 +250,11 @@ fn the_owners_name_the_objects_to_read() {
     assert_eq!(t("flux:apps/shop"), Some(("apps", "shop", vec!["shop".into()])));
     assert_eq!(t("argocd:team_billing"), Some(("team", "billing", vec!["shop".into()])));
     assert_eq!(targets.len(), 3, "Helm releases name no object, and a name of another form is not read");
+    // The names come from the cluster and stand among the arguments of kubectl: what could be an option is no name.
+    let options: Vec<(String, String)> = ["argocd:-a", "argocd:--v", "argocd:team_-o", "flux:apps/--v", "argocd:shop-", "argocd:.shop"].iter().map(|o| ("shop".to_string(), o.to_string())).collect();
+    assert_eq!(k8s::gitops_targets(&options), (vec![], 0));
+    let k = k8s::parse_kustomization("\"shop\"\t\"./apps\"\t\"GitRepository\"\t\"--v\"\t\"\"\t\n", "shop", "apps");
+    assert!(k.expect("the kustomization is read").source.is_none(), "nor is the name of a source");
     let many: Vec<(String, String)> = (0..25).map(|i| ("shop".to_string(), format!("argocd:app{i:02}"))).collect();
     let (targets, left_out) = k8s::gitops_targets(&many);
     assert_eq!((targets.len(), left_out), (k8s::MAX_GITOPS, 15));

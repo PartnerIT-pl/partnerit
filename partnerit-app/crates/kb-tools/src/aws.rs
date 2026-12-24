@@ -391,12 +391,13 @@ impl KnowledgeLayer {
     }
 
     /// The bindings of this core on an account record. `gone`: those whose profile left the files instead of the current
-    /// ones. What the person retired is in neither list.
+    /// ones. What the person retired is in neither list, and neither is an entry whose profile or file rests on an agent's fact
+    /// or on another core's: no check of this core and no person said that this profile reaches the account.
     pub(crate) fn own_profile_bindings(&self, record: &Host, gone: bool) -> Vec<AccessEntry> {
         let Some(core) = self.core.get() else { return Vec::new() };
         let mine = format!("({})", core.instance);
         let mut list = self.kb.access_entries(&record.id, &record.systems, false);
-        list.retain(|e| e.protocol == "cloud" && e.outdated.is_some() == gone && e.binding.as_ref().is_some_and(|b| b.core.as_deref().is_some_and(|c| c.ends_with(&mine)) && b.profile.is_some() && b.config.is_some()));
+        list.retain(|e| e.protocol == "cloud" && e.outdated.is_some() == gone && e.binding.as_ref().is_some_and(|b| b.core.as_deref().is_some_and(|c| c.ends_with(&mine)) && b.profile.is_some() && b.config.is_some()) && e.settled(&["core", "config", "profile"]));
         list
     }
 

@@ -316,7 +316,7 @@ pub struct LinkedContext {
     /// How a command for it starts: `kubectl --context prod`, with `--kubeconfig` when `kubectl` would not read the file by
     /// itself.
     pub command: String,
-    /// See the module; `None` only when an agent or the person wrote the entry and no check has run.
+    /// See the module; `None` only when the person wrote the entry and no check has run.
     pub state: Option<String>,
     pub verified_at: Option<String>,
     pub identity: Option<String>,
@@ -435,13 +435,22 @@ impl KnowledgeLayer {
     }
 
     /// The bindings of this core on a cluster record. `gone`: those whose context left the file instead of the current ones.
-    /// What the person retired is in neither list.
+    /// What the person retired is in neither list, and neither is an entry whose context or file rests on an agent's fact or on
+    /// another core's: no check of this core and no person said that this context reaches the cluster.
     pub(crate) fn own_bindings(&self, record: &Host, gone: bool) -> Vec<AccessEntry> {
         let Some(core) = self.core.get() else { return Vec::new() };
         let mine = format!("({})", core.instance);
         let mut list = self.kb.access_entries(&record.id, &record.systems, false);
-        list.retain(|e| e.protocol == "k8s" && e.outdated.is_some() == gone && e.binding.as_ref().is_some_and(|b| b.core.as_deref().is_some_and(|c| c.ends_with(&mine)) && b.context.is_some() && b.config.is_some()));
+        list.retain(|e| e.protocol == "k8s" && e.outdated.is_some() == gone && e.binding.as_ref().is_some_and(|b| b.core.as_deref().is_some_and(|c| c.ends_with(&mine)) && b.context.is_some() && b.config.is_some()) && e.settled(&["core", "config", "context"]));
         list
+    }
+
+    /// Whether the person knows this configuration file: it is one the core searches, or a context of it is linked. `kubectl`
+    /// runs the credential plugin a file names, so a file that only an agent named is not used.
+    pub(crate) fn known_config(&self, config: &str) -> bool {
+        let Some(setup) = self.kube_setup() else { return false };
+        let Some(path) = setup.path_of(config) else { return false };
+        setup.files.contains(&path) || self.clusters().iter().flat_map(|c| self.own_bindings(c, false)).any(|e| e.binding.and_then(|b| b.config).and_then(|c| setup.path_of(&c)).is_some_and(|p| p == path))
     }
 
     /// Every cluster of the registry, for the application's own work and the person; an agent gets [`Self::clusters_in`].
@@ -467,7 +476,8 @@ impl KnowledgeLayer {
         self.discover_also(by, None).await
     }
 
-    /// [`KnowledgeLayer::discover_contexts`] with one more file (absolute or `~/...`), which an agent or the person named.
+    /// [`KnowledgeLayer::discover_contexts`] with one more file (absolute or `~/...`), which the person named, or an agent when it is
+    /// a [`Self::known_config`].
     pub(crate) async fn discover_also(&self, by: Asker<'_>, also: Option<&str>) -> Contexts {
         let Some(setup) = self.kube_setup() else { return Contexts::default() };
         let one = self.kube.discovering.lock().await;

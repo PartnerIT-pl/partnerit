@@ -289,7 +289,7 @@ impl KnowledgeLayer {
     /// Checks one context that is or was linked to `cluster`, and writes what came of it.
     async fn verify(&self, run: &mut Run<'_>, cluster: &Host, c: &Named, stored_server: Option<&str>) -> ContextCheck {
         let by = run.by;
-        // An entry without a server was written by an agent or a person and never checked: nothing moved.
+        // An entry without a server was written by the person and never checked: nothing moved.
         let same_server = stored_server.is_none() || stored_server == c.context.server.as_deref();
         let result = |record: &Host, state, message| {
             if state != "ok" {
@@ -464,6 +464,11 @@ impl KnowledgeLayer {
     pub async fn link_context(&self, by: Asker<'_>, req: &LinkRequest<'_>) -> Result<Linked, Refusal> {
         if self.kube_setup().is_none() {
             return Err(Refusal::new("unavailable", "This core has no access to kubeconfig files."));
+        }
+        if let (Asker::Agent(_), Some(file)) = (by, req.config) {
+            if !self.known_config(file) {
+                return Err(Refusal::new("unknown_kubeconfig", format!("The user has not added the file {:?} to PartnerIT, so it was neither read nor used. Nothing was contacted. Ask the user: when they want it, they add the file to KUBECONFIG in their shell's profile and start the core again. Without `kubeconfig` the core uses the files kb_targets lists.", clean(file))));
+            }
         }
         self.discover_also(by, req.config).await;
         let mut scope = scope_by(by);

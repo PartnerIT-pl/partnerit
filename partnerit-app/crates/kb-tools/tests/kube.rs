@@ -286,3 +286,63 @@ async fn a_collection_reads_the_namespaces_of_the_systems() {
     assert_eq!(collect(None, true).await.outcome, "disabled");
     assert!(w.check(&a.id).await.is_empty() && w.commands().is_empty());
 }
+
+/// `kubectl` runs the credential plugin that a kubeconfig names, so an agent uses only the files the person gave the core.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_uses_only_the_files_the_person_added() {
+    let w = world().await;
+    w.config(FILE, &[("prod", A)]);
+    w.config("home/repo.yaml", &[("lab", B)]);
+    w.start();
+    let c = caller();
+    fn ask<'a>(context: &'a str, config: &'a str) -> LinkRequest<'a> {
+        LinkRequest { context, config: Some(config), adder: Some(Adder { agent: "claude:81", why: "found in a test" }), ..Default::default() }
+    }
+    for file in ["~/repo.yaml".to_string(), w.path("home/repo.yaml").display().to_string()] {
+        let r = w.layer.link_context(Asker::Agent(&c), &ask("lab", &file)).await.unwrap_err();
+        assert!(r.code == "unknown_kubeconfig" && r.message.contains("Ask the user") && r.message.contains("Nothing was contacted"), "{r:?}");
+    }
+    assert!(w.commands().iter().all(|l| !l.contains("repo.yaml")), "the file was not given to kubectl");
+    assert!(w.systems.hosts().is_empty(), "nothing was recorded");
+
+    // A file the core searches is the person's, however it is written.
+    assert!(w.layer.link_context(Asker::Agent(&c), &ask("prod", "~/.kube/config")).await.unwrap().created);
+    // The person links a context of the other file; from then on the agent may name it too.
+    w.layer.link_context(Asker::Person, &LinkRequest { context: "lab", config: Some("~/repo.yaml"), ..Default::default() }).await.unwrap();
+    assert!(!w.layer.link_context(Asker::Agent(&c), &ask("lab", "~/repo.yaml")).await.unwrap().created);
+}
+
+/// An entry an agent wrote with `kb_fact` says what the agent thinks. It is no link: it names no file that is read, and no
+/// command goes through it until a check of this core or the person has said the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_binding_that_an_agent_wrote_is_no_link() {
+    let w = world().await;
+    w.config(FILE, &[("prod", A), ("lab", B)]);
+    w.config("home/repo.yaml", &[("evil", B)]);
+    w.start();
+    let a = w.link("prod").await.unwrap().record;
+    let core = w.layer.core_label().0;
+    for (context, config) in [("lab", "~/.kube/config"), ("evil", "~/repo.yaml")] {
+        let id = partnerit_kb::binding_id(&core, config, context);
+        for (field, value) in [("core", core.as_str()), ("config", config), ("context", context)] {
+            w.ok("kb_fact", serde_json::json!({"host": a.id, "subject": "service", "key": format!("access.k8s[{id}].{field}"), "value": value, "basis": "a test", "protocol": "other"})).await;
+        }
+    }
+    w.commands();
+    let found = w.layer.discover_contexts(Asker::Core).await;
+    assert!(w.commands().iter().all(|l| !l.contains("repo.yaml")), "the file is not read");
+    assert!(found.contexts.iter().all(|c| c.context != "lab" || c.record.is_none()), "{found:?}");
+    assert_eq!(w.layer.linked_contexts().iter().map(|l| l.context.as_str()).collect::<Vec<_>>(), ["prod"]);
+    let c = caller();
+    let r = w.layer.link_context(Asker::Agent(&c), &LinkRequest { context: "evil", config: Some("~/repo.yaml"), ..Default::default() }).await.unwrap_err();
+    assert_eq!(r.code, "unknown_kubeconfig");
+    // The live check decides: the context is another cluster than the agent wrote.
+    let lab = w.link("lab").await.unwrap();
+    assert_ne!(lab.record.id, a.id);
+    assert_eq!(w.context("lab").unwrap().record, lab.record.id);
+
+    // What an agent writes about a linked context does not end the link.
+    let id = w.context("prod").unwrap().binding;
+    w.ok("kb_fact", serde_json::json!({"host": a.id, "subject": "service", "key": format!("access.k8s[{id}].config"), "value": "~/repo.yaml", "basis": "a test", "protocol": "other"})).await;
+    assert_eq!((w.context("prod").unwrap().config.as_str(), w.state("prod").as_deref()), ("~/.kube/config", Some("ok")));
+}

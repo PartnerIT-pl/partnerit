@@ -723,7 +723,9 @@ on Windows these are the account's own variables.
 the cluster who it is (version, the identifier of the namespace `kube-system`, the public certificate, the account's name),
 so two contexts of one cluster become one record. The agent also says which namespaces belong to which system
 (`kb_set_scope`). You are not asked: a new cluster shows as a notification, and every step is in the audit log. An agent only
-adds. When the core cannot tell whether a cluster is the recorded one (rebuilt, restored, a reused address), the agent is
+adds, and only from the files above or a file you have linked a context of: `kubectl` runs the login program a file names, so
+for any other file the agent is told to ask you to add it to `KUBECONFIG`. What an agent notes about a context by itself is
+no link. When the core cannot tell whether a cluster is the recorded one (rebuilt, restored, a reused address), the agent is
 refused and told to ask you.
 
 **Clusters and accounts in the Systems view.** A cluster or an AWS account stands in the list like a host, with its own icon,

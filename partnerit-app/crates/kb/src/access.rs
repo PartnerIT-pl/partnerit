@@ -751,6 +751,15 @@ pub struct AccessEntry {
     pub binding: Option<AccessBinding>,
 }
 
+impl AccessEntry {
+    /// Whether each of these fields has a value, and the value shown is one the person wrote on this core or this core read
+    /// itself: not an agent's, not another core's.
+    pub fn settled(&self, fields: &[&str]) -> bool {
+        // The value that is shown stands first among the sources of its field.
+        fields.iter().all(|f| self.sources.iter().find(|s| s.field == *f).is_some_and(|s| s.kind == SourceKind::Person || s.confidence == Some(Confidence::Read)))
+    }
+}
+
 /// One candidate for a field: the fact's data, in the order of precedence.
 struct Candidate {
     field: String,
