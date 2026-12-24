@@ -36,7 +36,8 @@
 //!
 //! The gate reports its events while its lock is held, so its observer only queues them; the service writes them
 //! after each gate call ([`Approvals::flush`]) and before it acts on the result: a redemption whose record cannot be
-//! written is refused, so nothing runs without its record. Typed `partnerit-audit` events where they exist, custom kinds for
+//! written is refused, so nothing runs without its record. That holds whichever caller's flush wrote the record: the
+//! failure is kept for the call that caused the event (`flush_of`). Typed `partnerit-audit` events where they exist, custom kinds for
 //! the rest:
 //!
 //! | kind | when | data |
@@ -284,6 +285,9 @@ pub struct Approvals {
     deciding: Mutex<()>,
     /// Serialises the writing of queued events, so they reach the log in the order the gate produced them.
     flushing: Mutex<()>,
+    /// The holds whose `approval_requested` or `approval_used` record could not be written, until the call that caused
+    /// it asks ([`Approvals::flush_of`]).
+    unwritten: Mutex<HashMap<ApprovalId, AuditFailed>>,
     /// Bumped after every flush that wrote something: the panel's notification.
     changed: watch::Sender<u64>,
 }
@@ -325,6 +329,7 @@ impl Approvals {
             meta: Mutex::new(HashMap::new()),
             deciding: Mutex::new(()),
             flushing: Mutex::new(()),
+            unwritten: Mutex::new(HashMap::new()),
             changed: watch::Sender::new(0),
         });
         if tokio::runtime::Handle::try_current().is_ok() {
@@ -387,9 +392,26 @@ impl Approvals {
     }
 
     /// Writes the queued gate events to the audit log, in order, and notifies the panel. Callers flush after every
-    /// gate call; the timer flushes time-outs.
+    /// gate call; the timer flushes time-outs. The result covers the events this call found in the queue; a caller that
+    /// must know about the record of its own event asks [`Approvals::flush_of`].
     pub fn flush(&self) -> Result<(), AuditFailed> {
         let _order = self.flushing.lock().unwrap_or_else(|p| p.into_inner());
+        self.write_queued()
+    }
+
+    /// [`Approvals::flush`] for the call that registered or redeemed the hold `id`: also an error when another caller's
+    /// flush (the timer's, a waiting agent's) took the event from the queue and could not write its record. That flush
+    /// is over when this one gets the lock, so its failure is known here.
+    fn flush_of(&self, id: &ApprovalId) -> Result<(), AuditFailed> {
+        let flushed = self.flush();
+        match self.unwritten.lock().unwrap_or_else(|p| p.into_inner()).remove(id) {
+            Some(failed) => Err(failed),
+            None => flushed,
+        }
+    }
+
+    /// The work of [`Approvals::flush`]; the caller holds `flushing`.
+    fn write_queued(&self) -> Result<(), AuditFailed> {
         let events: Vec<GateEvent> = std::mem::take(&mut *self.queue.0.lock().unwrap_or_else(|p| p.into_inner()));
         if events.is_empty() {
             return Ok(());
@@ -402,6 +424,10 @@ impl Approvals {
                 }
             }
             if let Err(err) = self.write_event(e) {
+                // Only these two have a call that collects the failure (`flush_of`).
+                if matches!(e.kind, GateEventKind::Requested | GateEventKind::Used) {
+                    self.unwritten.lock().unwrap_or_else(|p| p.into_inner()).insert(e.id.clone(), err.clone());
+                }
                 failed.get_or_insert(err);
             }
         }
@@ -475,7 +501,7 @@ impl Approvals {
         // The gate only queues its event; the metadata is stored before the flush writes the record that needs it.
         let id = self.gate.hold(self.request(spec, report), &spec.exact);
         self.remember(&id, spec, None);
-        self.flush()?;
+        self.flush_of(&id)?;
         Ok(self.gate.status(&id).expect("just registered"))
     }
 
@@ -500,7 +526,7 @@ impl Approvals {
         }
         let id = self.gate.hold_measuring(self.request(spec, Report::default()), &spec.exact, agent_text::MEASURING);
         self.remember(&id, spec, cwd.clone());
-        let flushed = self.flush();
+        let flushed = self.flush_of(&id);
         let item = HoldItem::Local { command: command.to_string(), risks };
         let display = spec.display.clone();
         match (cwd, tokio::runtime::Handle::try_current()) {
@@ -563,11 +589,13 @@ impl Approvals {
     /// with the text for the agent, and the refusal is recorded. `Ok` only after the record of the use is written.
     pub fn redeem(&self, id: &str, exact: &str, conversation: &str, session: Option<&str>) -> Result<(), String> {
         let aid = ApprovalId::from(id);
-        let r = self.gate.redeem(&aid, exact, conversation, session);
-        let flushed = self.flush();
-        match r {
-            Ok(()) => flushed.map_err(|e| format!("Approval {id} could not be used: {e}. The command was NOT run.")),
-            Err(err) => Err(self.refused(id, conversation, session, &err)),
+        match self.gate.redeem(&aid, exact, conversation, session) {
+            Ok(()) => self.flush_of(&aid).map_err(|e| format!("Approval {id} could not be used: {e}. The command was NOT run.")),
+            Err(err) => {
+                // Not `flush_of`: a missing record of this approval's use belongs to the call that used it.
+                let _ = self.flush();
+                Err(self.refused(id, conversation, session, &err))
+            }
         }
     }
 
@@ -610,7 +638,7 @@ impl Approvals {
         for s in candidates.into_iter().filter(|s| s.state == State::Approved && !s.used) {
             if self.gate.redeem(&s.id, exact, conversation, session).is_ok() {
                 // No record, no run.
-                return self.flush().ok().map(|_| s.id);
+                return self.flush_of(&s.id).ok().map(|_| s.id);
             }
         }
         let _ = self.flush();
@@ -816,4 +844,91 @@ fn shown(mut report: Report, display: &str) -> Report {
         s.command = display.to_string();
     }
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use partnerit_audit::{Redacted, WriterConfig};
+
+    struct NoRedaction;
+
+    impl Redactor for NoRedaction {
+        fn redact(&self, text: &str) -> Redacted {
+            Redacted { text: text.to_string(), hits: Vec::new() }
+        }
+    }
+
+    fn service(dir: &std::path::Path) -> (Arc<Approvals>, Panel) {
+        let audit = Writer::open(dir.join("audit.jsonl"), WriterConfig { device_id: "device-test".into() }, Arc::new(NoRedaction), Arc::new(partnerit_audit::SystemClock)).unwrap();
+        // Outside a tokio runtime, so no timer flushes behind the test's back.
+        Approvals::new(Arc::new(audit), Config::new(Arc::new(NoRedaction), Some("user-test".into())))
+    }
+
+    /// The text of a hold whose records with the command in them do not fit into the audit log.
+    fn unwritable(cmd: &str) -> HoldSpec {
+        HoldSpec {
+            display: "x".repeat(partnerit_audit::MAX_LINE_LEN),
+            exact: cmd.into(),
+            conversation: "conv".into(),
+            session: None,
+            origin: "ssh run".into(),
+            forced: false,
+            rule: None,
+            risks: Vec::new(),
+            incident: None,
+        }
+    }
+
+    /// Runs `call` so that another caller's flush takes the event it queues, before its own flush can.
+    fn flushed_by_another<T: Send + 'static>(svc: &Arc<Approvals>, call: impl FnOnce(&Approvals) -> T + Send + 'static) -> T {
+        let order = svc.flushing.lock().unwrap();
+        let theirs = svc.clone();
+        let caller = std::thread::spawn(move || call(&theirs));
+        while svc.queue.0.lock().unwrap().is_empty() {
+            assert!(!caller.is_finished(), "the call queued no event");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(svc.write_queued().is_err(), "the record was written: this test proves nothing");
+        drop(order);
+        caller.join().unwrap()
+    }
+
+    fn approved(svc: &Approvals, panel: &Panel, cmd: &str) -> ApprovalId {
+        assert!(svc.hold(&unwritable(cmd), Report::default()).is_err());
+        let id = panel.pending().pop().unwrap().id;
+        panel.decide(&id, PanelDecision::Approve).unwrap();
+        id
+    }
+
+    #[test]
+    fn a_use_whose_record_another_flush_could_not_write_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (svc, panel) = service(dir.path());
+        let id = approved(&svc, &panel, "one");
+        let refused = flushed_by_another(&svc, move |s| s.redeem(id.as_str(), "one", "conv", None));
+        assert!(refused.as_ref().is_err_and(|e| e.contains("audit log") && e.contains("NOT run")), "{refused:?}");
+
+        approved(&svc, &panel, "two");
+        assert_eq!(flushed_by_another(&svc, |s| s.redeem_matching("two", "conv", None)), None);
+        assert!(svc.unwritten.lock().unwrap().is_empty(), "a failure nobody collects stays");
+    }
+
+    #[test]
+    fn a_refused_second_use_does_not_take_the_first_one_s_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (svc, panel) = service(dir.path());
+        let id = approved(&svc, &panel, "one");
+        svc.gate.redeem(&id, "one", "conv", None).unwrap();
+        assert!(svc.redeem(id.as_str(), "one", "conv", None).is_err());
+        assert!(svc.flush_of(&id).is_err());
+    }
+
+    #[test]
+    fn a_hold_says_that_another_flush_could_not_write_its_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let (svc, _panel) = service(dir.path());
+        let held = flushed_by_another(&svc, |s| s.hold(&unwritable("one"), Report::default()).map(|_| ()));
+        assert!(matches!(held, Err(HoldError::Audit(_))), "{held:?}");
+    }
 }
