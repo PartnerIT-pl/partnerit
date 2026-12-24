@@ -115,7 +115,7 @@ pub(crate) fn cut_tail(ctx: &SessionCtx, sink: &SinkSlot, field: &str, lines: &[
             found.push(d);
         }
         Detected::all_about(&mut found, subject());
-        found.into_iter().for_each(|d| sink.record(d));
+        sink.record_all(found);
     }
     kept.iter().map(|&i| red[i].to_string()).collect()
 }
@@ -269,6 +269,28 @@ mod tests {
         // Long lines that are no key, and a short log of one key's body, are shown.
         let plain = format!("{}\n--- status: FINISHED rc=0\n", body[..30].join("\n"));
         assert!(job_log(&mut shield(), None, &plain, 40, true).contains(&body[29]));
+    }
+
+    /// The cut of the terminal reports as a tool result does: all in one call, and each secret once for the session's life.
+    #[test]
+    fn a_cut_of_the_terminal_reports_its_secrets_together_and_once() {
+        struct Calls(std::sync::Mutex<Vec<usize>>);
+        impl partnerit_secrets::IncidentSink for Calls {
+            fn record(&self, _: partnerit_secrets::Incident) {
+                self.0.lock().unwrap().push(1);
+            }
+            fn record_all(&self, detected: Vec<Detected>) {
+                self.0.lock().unwrap().push(detected.len());
+            }
+        }
+        let calls = std::sync::Arc::new(Calls(Default::default()));
+        let sink = SinkSlot::new(calls.clone());
+        let ctx = SessionCtx::with_uid(1, "uid-fake".into(), "ai-fake", None, "a.example.test");
+        let lines: Vec<String> = (0..5).map(|i| format!("password=Fk9Q-EXAMPLE-CT{i}")).collect();
+        for _ in 0..2 {
+            assert!(!cut_tail(&ctx, &sink, "reason", &lines, 5).concat().contains("Fk9Q"));
+        }
+        assert_eq!(*calls.0.lock().unwrap(), [5]);
     }
 
     #[test]

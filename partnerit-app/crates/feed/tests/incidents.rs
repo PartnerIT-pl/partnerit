@@ -43,6 +43,31 @@ fn incident(id: &str) -> Incident {
     }
 }
 
+/// One result with many secrets: one write of the store, an item of the queue and an audit record for each incident.
+#[test]
+fn the_incidents_of_one_result_go_on_together() {
+    use partnerit_audit::{SystemClock, Writer, WriterConfig};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let queue = queue_in(dir.path());
+    let log = dir.path().join("audit.jsonl");
+    let writer = Arc::new(Writer::open(&log, WriterConfig { device_id: "device-fake".into() }, Arc::new(partnerit_secrets::AuditRedactor), Arc::new(SystemClock)).unwrap());
+    let store = Arc::new(partnerit_secrets::IncidentStore::open(dir.path().join("incidents.json"), Some(writer)).unwrap());
+    // The listener is called once for each write.
+    let writes = Arc::new(AtomicUsize::new(0));
+    let w = writes.clone();
+    store.set_listener(move || {
+        w.fetch_add(1, Ordering::SeqCst);
+    });
+    let sink = QueueSink::new(queue.clone(), store.clone());
+    sink.record_all((0..101).map(|n| incident(&format!("inc-fake-{n}")).into()).collect());
+    assert_eq!((writes.load(Ordering::SeqCst), store.len()), (1, 101));
+    let ids: Vec<String> = items(&queue, Stream::Incidents).iter().map(|i| i["incident_id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ids, (0..101).map(|n| format!("inc-fake-{n}")).collect::<Vec<_>>());
+    let records = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(records.lines().filter(|l| l.contains("\"kind\":\"secret_detected\"")).count(), 101);
+}
+
 #[test]
 fn an_incident_is_enqueued_and_then_forwarded() {
     let dir = tempfile::tempdir().unwrap();

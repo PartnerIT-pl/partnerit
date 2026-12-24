@@ -13,7 +13,7 @@
 //!   (`{"state":"open","by":…,"at":…}`: who took it back and when). The newest of these items is the incident's state, also
 //!   on a server of an earlier version.
 //!
-//! There is no cursor: the sink is called once per incident, and a repeated state item says the same again.
+//! There is no cursor: each incident reaches the sink once, and a repeated state item says the same again.
 //! An incident holds no detected secret by construction. Its free text (`agent_tool`, `subject`, `excerpt`) and the names that a
 //! tool chose (`location.field`, `location.origin.tool`) are scanned all the
 //! same: where something is found, that text is left out of the item, and the incident goes. The server's own check still looks
@@ -153,5 +153,13 @@ impl IncidentSink for QueueSink {
     fn record_detected(&self, detected: Detected) {
         let _ = self.enqueue(&detected.incident.id, &Self::incident_payload(&detected.incident));
         self.inner.record_detected(detected);
+    }
+
+    /// The incidents of one carrier: an item for each, and one call of the wrapped sink, which writes them together.
+    fn record_all(&self, detected: Vec<Detected>) {
+        for d in &detected {
+            let _ = self.enqueue(&d.incident.id, &Self::incident_payload(&d.incident));
+        }
+        self.inner.record_all(detected);
     }
 }

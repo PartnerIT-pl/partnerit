@@ -65,6 +65,15 @@ impl SinkSlot {
         let sink = self.0.read().unwrap_or_else(|p| p.into_inner()).clone();
         sink.record_detected(d.into());
     }
+
+    /// The incidents of one result, in one call of the sink: the store writes its whole file for each call.
+    pub fn record_all(&self, detected: Vec<Detected>) {
+        if detected.is_empty() {
+            return;
+        }
+        let sink = self.0.read().unwrap_or_else(|p| p.into_inner()).clone();
+        sink.record_all(detected);
+    }
 }
 
 /// A secret in a tool result reached neither the model nor a disk of the application through it (it is replaced
@@ -215,7 +224,7 @@ impl<C: ShieldCtx> Shield<C> {
             found.push(d);
         }
         Detected::all_about(&mut found, subject());
-        found.into_iter().for_each(|d| sink.record(d));
+        sink.record_all(found);
     }
 }
 
@@ -343,6 +352,30 @@ mod tests {
         let got = sink.0.lock().unwrap();
         assert_eq!(got.last().unwrap().where_.host.as_deref(), Some("fixed"));
         assert_eq!(got.last().unwrap().reached, TOOL_RESULT_REACH);
+    }
+
+    /// The store writes its whole file for each call of the sink.
+    #[test]
+    fn the_incidents_of_one_result_reach_the_sink_in_one_call() {
+        struct Calls(Mutex<Vec<usize>>);
+        impl IncidentSink for Calls {
+            fn record(&self, _: Incident) {
+                self.0.lock().unwrap().push(1);
+            }
+            fn record_all(&self, detected: Vec<Detected>) {
+                self.0.lock().unwrap().push(detected.len());
+            }
+        }
+        let (ctx, _, slot) = setup(false);
+        let calls = Arc::new(Calls(Mutex::default()));
+        slot.set(calls.clone());
+        let mut sh = Shield::new(Some(ctx.clone()), Who::default(), Where::default(), "tmux_x_run");
+        sh.text("output", &(0..150).map(|i| format!("password=Fk9Q-EXAMPLE-ST{i}\n")).collect::<String>());
+        sh.text("error", &token());
+        sh.finish(&slot);
+        // A result without a secret is no call.
+        Shield::new(Some(ctx), Who::default(), Where::default(), "tmux_x_run").finish(&slot);
+        assert_eq!(*calls.0.lock().unwrap(), [partnerit_secrets::MAX_GROUPS + 1]);
     }
 
     #[tokio::test]

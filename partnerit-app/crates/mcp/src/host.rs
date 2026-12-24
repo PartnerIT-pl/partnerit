@@ -301,9 +301,7 @@ impl Host {
             return;
         }
         let sink = self.incidents.read().unwrap_or_else(|p| p.into_inner()).clone();
-        for d in incidents {
-            sink.record_detected(d);
-        }
+        sink.record_all(incidents);
     }
 
     fn who(&self, conversation: &ConversationId) -> partnerit_secrets::Who {
@@ -1192,6 +1190,29 @@ mod tests {
             }
         }
         assert_eq!(finished, vec![(Some(STATUS_TOOL.to_string()), true), (None, false)]);
+    }
+
+    /// The incidents of one hook payload reach the sink in one call: the store writes its whole file for each.
+    #[test]
+    fn the_incidents_of_one_payload_are_handed_on_together() {
+        struct Calls(std::sync::Mutex<Vec<usize>>);
+        impl IncidentSink for Calls {
+            fn record(&self, _: partnerit_secrets::Incident) {
+                self.0.lock().unwrap().push(1);
+            }
+            fn record_all(&self, detected: Vec<Detected>) {
+                self.0.lock().unwrap().push(detected.len());
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let host = host(dir.path());
+        let calls = Arc::new(Calls(Default::default()));
+        host.set_incident_sink(calls.clone());
+        let launch = host.register_launch(&ConversationId::native("conv-fake-many").unwrap(), CliKind::Claude).unwrap();
+        let output: String = (0..150).map(|i| format!("password=Fk9Q-EXAMPLE-HK{i}\n")).collect();
+        let p = json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "call_fake", "tool_input": {"command": "cat x"}, "tool_response": {"stdout": output, "stderr": ""}});
+        host.handle_hook(launch.hook_key(), CliKind::Claude, "PostToolUse", p.to_string().as_bytes());
+        assert_eq!(*calls.0.lock().unwrap(), [partnerit_secrets::MAX_GROUPS + 1]);
     }
 
     /// A secret on the line of a shell command, with every CLI: the decision is the one without it, one incident says what became of
