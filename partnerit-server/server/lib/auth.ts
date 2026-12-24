@@ -43,6 +43,10 @@ const DISABLED_PATHS = [
   '/sign-up/email', // no public sign-up: administrators create users
   '/request-password-reset', // no e-mail is sent; invitation links are issued by administrators
   '/two-factor/disable', // TOTP is mandatory
+  // A session and the password would read the secret of an account that has TOTP, or give it new backup codes, and with them
+  // a second factor of its own. The pages need neither: setup uses `enable` (which refuses an account that is enrolled) and `verify-totp`.
+  '/two-factor/get-totp-uri',
+  '/two-factor/generate-backup-codes',
   '/oauth2/register', // dynamic registration is replaced by /device/register
   '/oauth2/consent', // every device is created with skip_consent, and a consent POST would accept any fresher session
   '/oauth2/continue', // the post-login page does not use it; it could only resume a flow with a session that already exists

@@ -162,6 +162,9 @@ fg_run "${LIM[@]}" npx tsx tests/isolation-unit.ts
 # Text the models cut is cut at whole characters: a label cut inside a surrogate pair is folded, and a rebuild replays it.
 fg_run "${LIM[@]}" npx tsx tests/text-cut-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
+# The routes of the authentication library a session reaches: the TOTP secret and new backup codes stay closed, and the setup still works.
+fg_run "${LIM[@]}" npx tsx tests/auth-routes-unit.ts
+[ $? -eq 0 ] || FAILS=$((FAILS+1))
 # Access entries: the check of a fact of the family access.*, the person's and an agent's fact of one key, and the entries on the read side.
 fg_run "${LIM[@]}" npx tsx tests/access-unit.ts
 [ $? -eq 0 ] || FAILS=$((FAILS+1))
