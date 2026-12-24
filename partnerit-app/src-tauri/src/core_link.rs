@@ -514,6 +514,36 @@ impl Inner {
     }
 }
 
+/// The events of a core that the window passes to the page as they are. Every other name is refused: the page also
+/// listens for events the window makes itself (a question of a link, a core that is not linked, an update, an
+/// installation), and those come from the window only. The core's `auth` and `rdp-prompts` events are read by the window
+/// (`CoreLink::run`), which tells the page what they mean. The names are the `EVENT` constants of `crates/services` and
+/// `partnerit-core`; a test compares them.
+pub(crate) const CORE_EVENTS: &[&str] = &[
+    "agent_ended",
+    "agents",
+    "approvals",
+    "approvals-ended",
+    "display_sessions",
+    "incidents",
+    "issues_changed",
+    "kb_changed",
+    partnerit_link::LINK_QUALITY_EVENT,
+    "registry_host_observed",
+    "registry_system_added",
+    "session-handover-outcome",
+    "sessions",
+    "sessions-prompts",
+    "ssh-prompts",
+    "sync",
+    "tools-status",
+    "user-open-attempt",
+    "vnc-prompts",
+    "web-download",
+    "web-prompts",
+    "workspaces-changed",
+];
+
 /// The core's command that ends everything it runs and stops it (`partnerit-core/src/requests.rs`).
 pub(crate) const END_ALL_AND_STOP: &str = "core_end_all_and_stop";
 
@@ -1184,6 +1214,7 @@ impl CoreLink {
                 self.saw_event(generation, events.seq);
                 let me = Arc::downgrade(self);
                 tauri::async_runtime::spawn(async move {
+                    let mut unknown = std::collections::BTreeSet::new();
                     while let Some(item) = events.recv().await {
                         let Some(me) = me.upgrade() else { return };
                         match item {
@@ -1196,8 +1227,13 @@ impl CoreLink {
                                     // The page keeps one RDP question list per core: the window's own questions of
                                     // this core go with the core's (`rdp_link::RdpPrompts`).
                                     me.shared.rdp().prompts().core_event(&me.core, &payload);
-                                } else {
+                                } else if CORE_EVENTS.contains(&name.as_str()) {
                                     me.emit(&name, payload);
+                                } else {
+                                    // One line per name and link: the core decides how many it sends.
+                                    if unknown.len() < 16 && unknown.insert(name.clone()) {
+                                        eprintln!("[PartnerIT] an event of the core {} is not passed to the page: {:?}", me.core, name.chars().take(64).collect::<String>());
+                                    }
                                 }
                             }
                             // The window read too slowly, or the core emitted events while the link was down: the page
@@ -1573,6 +1609,34 @@ pub fn stop_core(places: &Places) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The list of a core's events is the services' and the core's own, whole: a new one that is not listed would not
+    /// reach the page.
+    #[test]
+    fn the_events_of_a_core_are_the_ones_its_code_names() {
+        let mut named = std::collections::BTreeSet::new();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut dirs = vec![root.join("crates/services/src"), root.join("../partnerit-core/src")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    for line in std::fs::read_to_string(&path).unwrap().lines() {
+                        let Some((name, value)) = line.trim().strip_prefix("pub const ").and_then(|l| l.split_once(": &str = \"")) else { continue };
+                        if name.ends_with("EVENT") {
+                            named.insert(value.split('"').next().unwrap().to_string());
+                        }
+                    }
+                }
+            }
+        }
+        named.insert(partnerit_link::LINK_QUALITY_EVENT.into());
+        let mut passed: std::collections::BTreeSet<String> = CORE_EVENTS.iter().map(|e| e.to_string()).collect();
+        passed.extend([crate::app_state::AUTH_EVENT.to_string(), crate::rdp_link::PROMPTS_EVENT.to_string()]);
+        assert_eq!(passed, named);
+    }
 
     #[test]
     fn a_local_core_s_program_is_replaced_by_another_file_at_its_path() {

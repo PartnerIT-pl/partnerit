@@ -196,12 +196,19 @@ pub(crate) mod tests {
         let displays = json!([{ "name": "display-1", "owner": "person" }]);
         let ui = b.services().ui().clone();
         partnerit_services::ui::emit(&*ui, "agent_ended", &ended);
+        // Names of the window's own events, and one nobody knows: the page hears them from the window only.
+        for own in ["core-question", "core-events-missed", "core-refused-steps", "app-update-status", "cores-changed", "app-state", "file-transfer", "ssh-link-prompt", "windows-session", "unknown"] {
+            partnerit_services::ui::emit(&*ui, own, json!({ "id": "q1" }));
+        }
         partnerit_services::ui::emit(&*ui, "display_sessions", &displays);
         rt::block_on(async {
             until("B's agent_ended and display_sessions", || events_of(&log, "agent_ended", &b_id) > 0 && events_of(&log, "display_sessions", &b_id) > 0).await;
             let find = |event: &str| lock(&log).iter().find(|(e, p)| e == event && p["core"] == b_id.as_str()).cloned().unwrap().1;
             assert_eq!(find("agent_ended"), json!({ "core": b_id, "payload": ended }), "the payload is passed unchanged inside the envelope");
             assert_eq!(find("display_sessions"), json!({ "core": b_id, "payload": displays }));
+            // Events come in order: `display_sessions` was sent after the others.
+            let passed: Vec<_> = lock(&log).iter().filter(|(_, p)| p["payload"]["id"] == "q1").map(|(e, _)| e.clone()).collect();
+            assert!(passed.is_empty(), "a core's event under the window's own name reached the page: {passed:?}");
             assert_eq!(events_of(&log, "agent_ended", &a_id) + events_of(&log, "display_sessions", &a_id), 0, "the active core said nothing");
         });
         links.end(&a_id);
@@ -392,7 +399,7 @@ pub(crate) mod tests {
             assert_eq!(pending["questions"].as_array().unwrap().len(), 2, "the page's pending list has both: {pending}");
 
             // The core's question is answered through the link: its tool gets the password, the window's stays.
-            assert!(crate::rdp_link::window_command(&prompts, "rdp_prompt_answer", &mut json!({ "id": core_q, "choice": "text", "value": "x" })).is_none(), "the core's id goes to the core");
+            assert!(crate::rdp_link::window_command(&prompts, Some(&id), "rdp_prompt_answer", &mut json!({ "id": core_q, "choice": "text", "value": "x" })).is_none(), "the core's id goes to the core");
             assert!(link.answer_queue("rdp", &json!(core_q), "text", Some(partnerit_link::Secret::new("fake-rdp-password-core"))).await.unwrap(), "the link has the core's question");
             match core_asks.await.unwrap() {
                 PasswordAnswer::Password(p) => assert_eq!(p.expose(), "fake-rdp-password-core"),
@@ -403,7 +410,7 @@ pub(crate) mod tests {
 
             // The window's question is answered in the window: its logon gets the password.
             let mut args = json!({ "id": window_q, "choice": "text", "value": "fake-rdp-password-window" });
-            crate::rdp_link::window_command(&prompts, "rdp_prompt_answer", &mut args).unwrap().unwrap();
+            crate::rdp_link::window_command(&prompts, Some(&id), "rdp_prompt_answer", &mut args).unwrap().unwrap();
             match window_asks.await {
                 partnerit_rdp::CredentialAnswer::Provided(c) => assert_eq!(c.password.expose(), "fake-rdp-password-window"),
                 partnerit_rdp::CredentialAnswer::Cancel => panic!("the window's logon got a cancel"),
