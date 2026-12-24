@@ -24,7 +24,7 @@
 //! process (`QueryFullProcessImageNameW`). The wire format is the same.
 
 use crate::host::Host;
-use crate::launch::CliKind;
+use crate::launch::{Alive, CliKind};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, DiscoverResult, Implementation, InitializeRequestParams,
     InitializeResult, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -334,11 +334,18 @@ where
                     }
                     reply(&mut write, answer).await;
                 }
-                Ok((conversation, cli)) => {
+                Ok((conversation, cli, launch)) => {
                     reply(&mut write, json!({"ok": true})).await;
-                    let handler = McpConnection { host: host.clone(), conversation, cli };
-                    if let Ok(running) = handler.serve((reader, write)).await {
-                        let _ = running.waiting().await;
+                    let handler = McpConnection { host: host.clone(), conversation, cli, launch: launch.clone() };
+                    let serve = async {
+                        if let Ok(running) = handler.serve((reader, write)).await {
+                            let _ = running.waiting().await;
+                        }
+                    };
+                    // The program or its bridge can outlive the launch. Dropping the service closes the connection; a call that runs already goes on to its end.
+                    tokio::select! {
+                        _ = serve => {}
+                        _ = launch.end() => {}
                     }
                 }
             }
@@ -425,6 +432,19 @@ struct McpConnection {
     host: Arc<Host>,
     conversation: partnerit_identity::ConversationId,
     cli: CliKind,
+    launch: Alive,
+}
+
+impl McpConnection {
+    /// A request came on this connection. An error when its launch has ended: neither a tool nor the state of a later launch of the same conversation is
+    /// for it.
+    fn arrived(&self) -> Result<(), McpError> {
+        if self.launch.ended() {
+            return Err(McpError::invalid_request("PartnerIT: this agent's launch has ended, so its tools no longer work and nothing was done. Ask the user to start the agent again from the application.", None));
+        }
+        self.host.on_initialized(&self.conversation);
+        Ok(())
+    }
 }
 
 impl ServerHandler for McpConnection {
@@ -442,12 +462,12 @@ impl ServerHandler for McpConnection {
     ) -> Result<InitializeResult, McpError> {
         context.peer.set_peer_info(request.clone());
         let result = self.negotiate_initialize(&request)?;
-        self.host.on_initialized(&self.conversation);
+        self.arrived()?;
         Ok(result)
     }
 
     async fn discover(&self, _context: RequestContext<RoleServer>) -> Result<DiscoverResult, McpError> {
-        self.host.on_initialized(&self.conversation);
+        self.arrived()?;
         Ok(DiscoverResult::from_server_info(self.supported_protocol_versions().into_owned(), self.get_info()))
     }
 
@@ -456,7 +476,7 @@ impl ServerHandler for McpConnection {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        self.host.on_initialized(&self.conversation);
+        self.arrived()?;
         let tools = self
             .host
             .registry()
@@ -475,7 +495,7 @@ impl ServerHandler for McpConnection {
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        self.host.on_initialized(&self.conversation);
+        self.arrived()?;
         // Images a handler attached go after the text block of a successful result (work package 2.2, crate::images).
         let ((text, is_error), images) =
             crate::images::collect_images(self.host.call_tool(&self.conversation, self.cli, &request.name, request.arguments)).await;

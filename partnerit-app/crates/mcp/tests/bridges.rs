@@ -1757,6 +1757,31 @@ async fn a_reconnect_with_the_used_token_gets_a_clear_error_and_is_recorded() {
     assert_eq!(calls, 1, "the refused connection reached no tool");
 }
 
+/// The connection of a launch ends with it, although its bridge still runs, and so also when the same conversation is started again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_ends_with_its_launch() {
+    let app = App::start(PeerCheck::default());
+    let (conv, token, _) = app.launch("conv-fake-ends-1", CliKind::Claude);
+    let mut old = Bridge::spawn(&app.socket(), &token);
+    old.handshake().await;
+    assert!(!old.call(2, "partnerit_status", json!({})).await.0);
+    app.host.end_launch(&conv);
+    let (_, token, _) = app.launch("conv-fake-ends-1", CliKind::Claude);
+    let mut new = Bridge::spawn(&app.socket(), &token);
+    new.handshake().await;
+    // Whatever the old bridge still sends, no answer but the end or an error comes back.
+    let call = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"partnerit_status","arguments":{}}});
+    let _ = old.stdin.write_all(format!("{call}\n").as_bytes()).await;
+    let _ = old.stdin.flush().await;
+    let mut rest = String::new();
+    tokio::time::timeout(Duration::from_secs(10), old.stdout.read_to_string(&mut rest)).await.expect("the old connection is closed").unwrap();
+    assert!(!rest.contains("\"result\""), "{rest}");
+    assert!(!new.call(2, "partnerit_status", json!({})).await.0, "the new launch is not disturbed");
+    new.finish().await;
+    let calls = app.records().iter().filter(|r| matches!(r.event, Event::ToolCallStarted { .. })).count();
+    assert_eq!(calls, 2, "one of each launch while it ran");
+}
+
 /// job-8vg.25: the hook bridge's watchdog fires when the CLI keeps stdin open and never closes it (the bridge reads
 /// the event to its end): the deny is printed once the deadline passes, not when the CLI ends.
 #[tokio::test(flavor = "multi_thread")]

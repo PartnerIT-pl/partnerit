@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Mutex;
+use tokio::sync::watch;
 
 /// Which agent CLI a launch runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -208,6 +209,23 @@ struct Launch {
     workspace: Option<String>,
     /// The hosts outside the workspace the person allowed. They end with the launch.
     granted: BTreeSet<String>,
+    /// Lives as long as the launch: what waits on its other side ([`Alive`]) sees the end.
+    alive: watch::Sender<()>,
+}
+
+/// Tells whether the launch that claimed a token still runs. A later launch of the same conversation is another one.
+#[derive(Debug, Clone)]
+pub(crate) struct Alive(watch::Receiver<()>);
+
+impl Alive {
+    pub fn ended(&self) -> bool {
+        self.0.has_changed().is_err()
+    }
+
+    /// Waits until the launch ends.
+    pub async fn end(mut self) {
+        while self.0.changed().await.is_ok() {}
+    }
 }
 
 /// Active launches, by conversation.
@@ -271,6 +289,7 @@ impl LaunchTable {
                 directory: None,
                 workspace,
                 granted: BTreeSet::new(),
+                alive: watch::Sender::new(()),
             },
         );
         Ok(secrets)
@@ -329,8 +348,8 @@ impl LaunchTable {
         Some(l.directory.replace(directory.to_string()))
     }
 
-    /// Consumes an MCP token.
-    pub(crate) fn claim_token(&self, token: &str) -> Result<(ConversationId, CliKind), Refusal> {
+    /// Consumes an MCP token. What it opens ends with the launch.
+    pub(crate) fn claim_token(&self, token: &str) -> Result<(ConversationId, CliKind, Alive), Refusal> {
         let d = digest(token);
         let mut map = self.lock();
         for (conv, l) in map.iter_mut() {
@@ -339,7 +358,7 @@ impl LaunchTable {
                     return Err(Refusal::AlreadyUsed);
                 }
                 l.token_used = true;
-                return Ok((conv.clone(), l.cli));
+                return Ok((conv.clone(), l.cli, Alive(l.alive.subscribe())));
             }
         }
         Err(Refusal::Unknown)
@@ -412,9 +431,10 @@ mod tests {
         assert_eq!(s.mcp_token().len(), 64);
         assert_ne!(s.mcp_token(), s.hook_key());
         assert!(format!("{s:?}").find(s.mcp_token()).is_none());
-        assert_eq!(t.claim_token("0".repeat(64).as_str()), Err(Refusal::Unknown));
-        assert_eq!(t.claim_token(s.mcp_token()), Ok((c.clone(), CliKind::Claude)));
-        assert_eq!(t.claim_token(s.mcp_token()), Err(Refusal::AlreadyUsed));
+        assert_eq!(t.claim_token("0".repeat(64).as_str()).unwrap_err(), Refusal::Unknown);
+        let (conversation, cli, alive) = t.claim_token(s.mcp_token()).unwrap();
+        assert_eq!((conversation, cli, alive.ended()), (c.clone(), CliKind::Claude, false));
+        assert_eq!(t.claim_token(s.mcp_token()).unwrap_err(), Refusal::AlreadyUsed);
         assert_eq!(t.by_hook_key(s.hook_key()), Some((c.clone(), CliKind::Claude)));
         assert_eq!(t.by_hook_key(s.hook_key()), Some((c.clone(), CliKind::Claude)));
         assert!(t.by_hook_key(s.mcp_token()).is_none());
