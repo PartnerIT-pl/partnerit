@@ -65,9 +65,14 @@ try {
   const enableBody = (() => { try { return JSON.parse(enable.text) as { totpURI?: string; backupCodes?: string[] } } catch { return {} } })()
   const secret = enableBody.totpURI ? (new URL(enableBody.totpURI).searchParams.get('secret') ?? '') : ''
   check(enable.status === 200 && secret.length > 0 && (enableBody.backupCodes?.length ?? 0) > 0, 'an account without TOTP gets its secret and backup codes from the setup call', `${enable.status} ${enable.text.slice(0, 80)}`)
+  // A second session made with the password alone, while the account still has no second factor.
+  const other = await call('', '/sign-in/email', { email: EMAILS[1]!, password: PASSWORD })
+  const visible = async (cookie: string) => (await (await auth.handler(new Request(`${env.baseUrl}/api/auth/get-session`, { headers: { cookie } }))).text()).includes('"email"')
+  check(await visible(other.cookie) && await visible(signed.cookie), 'before the set-up is finished both sessions made with the password are live')
   const verify = await call(signed.cookie, '/two-factor/verify-totp', { code: totp(secret) })
   const [enabled] = await db.select({ on: user.twoFactorEnabled }).from(user).where(eq(user.email, EMAILS[1]!))
   check(verify.status === 200 && enabled?.on === true, 'and the first code finishes the setup', `${verify.status} ${enabled?.on}`)
+  check(!(await visible(other.cookie)) && await visible(verify.cookie), 'finishing the set-up ends the other sessions made before it; the one that finished it lives', `${await visible(other.cookie)} ${await visible(verify.cookie)}`)
 } finally {
   for (const email of EMAILS) await db.delete(user).where(eq(user.email, email))
   await pool.end()

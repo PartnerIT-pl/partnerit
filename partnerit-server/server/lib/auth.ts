@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
-import { APIError, createAuthEndpoint, createAuthMiddleware } from 'better-auth/api'
+import { APIError, createAuthEndpoint, createAuthMiddleware, getSessionFromCtx } from 'better-auth/api'
 import { admin, jwt, twoFactor } from 'better-auth/plugins'
 import { getOAuthProviderApi, oauthProvider, type OAuthOptions, type Scope } from '@better-auth/oauth-provider'
 import { z } from 'zod'
@@ -32,12 +32,15 @@ import { withdrawOpenCodes } from './delegation-records'
 import { DEFAULT_REDIRECT_URIS, normalizeLoopbackRedirects } from './loopback'
 import { issuedBeforeFloor, revokeRefreshTokens, voidIssuedTokens } from './revocation'
 import { deleteWindowKeysOfUser, isWindowKey, registerWindowKey } from './window-keys'
-import { eq } from 'drizzle-orm'
+import { and, eq, ne } from 'drizzle-orm'
 
 /** Collects the password-reset token that better-auth hands to `sendResetPassword`; used to build invitation links. */
 export const invitationSink = new AsyncLocalStorage<{ token?: string }>()
 
 /** Better Auth routes that must not be reachable over HTTP. Internal `auth.api` calls from our own routes are not affected. */
+/** The requests of `verify-totp` made by a session of an account that had no TOTP yet: the set-up (see `hooks` of `createAuth`). */
+const settingUp = new WeakSet<Request>()
+
 const DISABLED_PATHS = [
   '/token', // the JWT plugin's session-token endpoint; the desktop application uses the OAuth token endpoint only
   '/sign-up/email', // no public sign-up: administrators create users
@@ -339,6 +342,22 @@ export function createAuth(db: Db, env: Env, options: AuthOptions = {}) {
     secret: env.authSecret,
     baseURL: env.baseUrl,
     disabledPaths: DISABLED_PATHS,
+    hooks: {
+      // The first code that finishes the TOTP set-up replaces the session that made it; every other session of the account was
+      // made with the password alone, before the account had a second factor, and ends here.
+      before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path !== '/two-factor/verify-totp' || !ctx.request) return
+        const session = await getSessionFromCtx(ctx)
+        if (session && session.user.twoFactorEnabled !== true) settingUp.add(ctx.request)
+      }),
+      after: createAuthMiddleware(async (ctx) => {
+        if (ctx.path !== '/two-factor/verify-totp' || !ctx.request || !settingUp.has(ctx.request)) return
+        const kept = ctx.context.newSession
+        if (!kept || ctx.context.returned instanceof APIError) return
+        const [{ twoFactorEnabled } = { twoFactorEnabled: false }] = await db.select({ twoFactorEnabled: schema.user.twoFactorEnabled }).from(schema.user).where(eq(schema.user.id, kept.user.id))
+        if (twoFactorEnabled === true) await db.delete(schema.session).where(and(eq(schema.session.userId, kept.user.id), ne(schema.session.token, kept.session.token)))
+      }),
+    },
     session: { expiresIn: 12 * 3600, updateAge: 3600 },
     advanced: {
       useSecureCookies,
