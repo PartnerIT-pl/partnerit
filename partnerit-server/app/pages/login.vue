@@ -22,13 +22,14 @@ const passwordField = ref<HTMLInputElement | null>(null)
 const codeField = ref<HTMLInputElement | null>(null)
 const againButton = ref<HTMLButtonElement | null>(null)
 const emailField = ref<HTMLInputElement | null>(null)
+const toPages = ref<HTMLAnchorElement | null>(null)
 
 // While the desktop application waits for an authorization, show which device asks (taken from the signed query, so
 // the page cannot be asked about arbitrary devices). The server renders it, so it is in the page as delivered. The query is
 // read once, here: what the notice names is what the form sends, and without a named device the form is not there.
 const oauthQuery = queryOf(useRoute().fullPath)
 const { data: asking, error: unnamed, refresh } = oauthQuery
-  ? await useFetch<{ name: string; registeredAt: string; enrolled: boolean }>('/api/device-info', { query: { oauth_query: oauthQuery }, key: 'device-info' })
+  ? await useFetch<{ name: string; registeredAt: string; enrolled: boolean }>('/api/device-info', { query: { oauth_query: oauthQuery }, key: 'device-info', timeout: 10_000 })
   : { data: ref(null), error: ref(null), refresh: async () => {} }
 /** The query names no device: `link` when the server refused it, `server` when the server did not say. */
 const blocked = computed(() => (!oauthQuery || asking.value ? null : [400, 404].includes(statusOf(unnamed.value)) ? 'link' : 'server'))
@@ -56,14 +57,17 @@ function next(data: { url?: string; twoFactorRedirect?: boolean }) {
   else window.location.href = '/admin'
 }
 
-/** Asks again which device waits; the form comes back with the answer. */
+/** Asks again which device waits; the form comes back with the answer. A failure is said beside the button, which keeps the focus. */
 async function askAgain() {
   if (busy.value) return
+  error.value = ''
   busy.value = true
   await refresh()
   busy.value = false
+  if (blocked.value === 'server') error.value = t('login.askFailedAgain')
   await nextTick()
-  emailField.value?.focus()
+  // The button is gone in both other cases: the form is back, or the server refused the link.
+  ;(emailField.value ?? toPages.value)?.focus()
 }
 
 async function submitPassword() {
@@ -134,9 +138,13 @@ async function startAgain() {
     <AppIcon name="alert" />
     <h2 id="login-blocked" class="notice-title">{{ blocked === 'link' ? t('login.linkTitle') : t('state.error.title') }}</h2>
     <p>{{ blocked === 'link' ? t('login.linkText') : t('login.askFailed') }}</p>
-    <p v-if="blocked === 'server'"><button type="button" class="button" :aria-disabled="busy" @click="askAgain">{{ t('common.retry') }}</button></p>
+    <template v-if="blocked === 'server'">
+      <!-- Always in the page, so that a message put into it is announced. -->
+      <div class="form-alert" role="alert"><p v-if="error" data-error>{{ error }}</p></div>
+      <p><button type="button" class="button" data-action="ask-again" :aria-disabled="busy" @click="askAgain">{{ busy ? t('login.asking') : t('common.retry') }}</button></p>
+    </template>
     <!-- A new page load: the query of this one stays with it. -->
-    <p v-else><a href="/login">{{ t('login.toPages') }}</a></p>
+    <p v-else><a ref="toPages" href="/login">{{ t('login.toPages') }}</a></p>
   </section>
   <p v-else class="muted">{{ t('login.forBrowser') }}</p>
 

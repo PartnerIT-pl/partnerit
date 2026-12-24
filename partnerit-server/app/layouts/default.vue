@@ -91,7 +91,7 @@ watch(() => route.fullPath, closePanels)
             <AppIcon name="alert" />
             <p>{{ t('shell.signOutFailed') }}</p>
           </div>
-          <button ref="signOutButton" type="button" class="button account-sign-out" data-action="sign-out" :aria-disabled="leaving" @click="signOut">{{ t('shell.signOut') }}</button>
+          <button ref="signOutButton" type="button" class="button account-sign-out" data-action="sign-out" :aria-disabled="leaving" @click="signOut">{{ leaving ? t('shell.signingOut') : t('shell.signOut') }}</button>
         </div>
       </div>
     </header>

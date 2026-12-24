@@ -22,7 +22,7 @@ const kindOf = (kind: string) => (props.entry.binding && (kind === 'connection' 
           <template v-if="winners.has(source.fact_id)">, {{ t('knowledge.access.wins') }}</template>
           <template v-if="source.gone_at">, {{ t('knowledge.access.outdated', { when: utcTime(source.gone_at, false) }) }}</template>
         </span>
-        <span v-if="source.basis" class="cell-sub"><span class="fact-value">{{ source.basis }}</span></span>
+        <span v-if="source.basis" class="cell-sub"><FactValue :value="source.basis" /></span>
       </li>
     </ul>
   </details>

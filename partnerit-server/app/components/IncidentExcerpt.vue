@@ -20,6 +20,9 @@ const label = computed(() => {
 const missing = computed(() => {
   const why = props.incident.excerpt_missing
   if (mayBeTheRest(props.incident)) return t('incidents.tooManyRest', { count: n(props.incident.occurrences ?? 0) })
+  // A secret by its rule, not an output that could not be checked: a command in the background that had not ended
+  // (partnerit-app/crates/mcp/src/secret_hooks.rs, `early`).
+  if (why === 'not_checked' && !isUnchecked(props.incident)) return t('incidents.notSeen')
   return t(`incidents.missing.${!why ? 'old' : te(`incidents.missing.${why}`) ? why : 'other'}`)
 })
 </script>

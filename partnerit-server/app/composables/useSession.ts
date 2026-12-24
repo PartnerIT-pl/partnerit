@@ -18,6 +18,9 @@ export type SessionState = 'unknown' | 'signed-in' | 'leaving' | 'failed'
 
 let pending: Promise<Me | null> | null = null
 
+/** How long a sign-out waits for the server: a connection that hangs would otherwise keep the button busy for minutes. */
+const SIGN_OUT_MS = 10_000
+
 export function useSession() {
   const me = useState<Me | null>('session-me', () => null)
   const state = useState<SessionState>('session-state', () => 'unknown')
@@ -69,11 +72,13 @@ export function useSession() {
   }
 
   /**
-   * Ends the session. False when the server did not confirm it: the session is still valid, so the visitor stays signed in on
-   * the page they are on, and the caller says so. A 401 means there is no session any more.
+   * Ends the session. False when the server did not confirm it, or not in time: the session may still be valid, so the visitor
+   * stays on the page they are on, and the caller says so. A 401 means there is no session any more.
    */
   async function signOut(): Promise<boolean> {
-    const answer = await fetch('/api/auth/sign-out', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => null)
+    const answer = await fetch('/api/auth/sign-out', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(SIGN_OUT_MS),
+    }).catch(() => null)
     if (!answer || (!answer.ok && answer.status !== 401)) return false
     me.value = null
     state.value = 'leaving'

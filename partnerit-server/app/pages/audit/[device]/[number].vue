@@ -65,7 +65,7 @@ const prevHash = computed(() => (typeof data.value?.payload?.prev === 'string' ?
             <dt>{{ t('audit.outcome') }}</dt>
             <dd><StateBadge v-if="record.outcome" group="outcome" :value="record.outcome" /><NoValue v-else /></dd>
             <dt>{{ t('audit.tool') }}</dt>
-            <dd><code v-if="record.tool">{{ record.tool }}</code><NoValue v-else /></dd>
+            <dd><code v-if="record.tool" dir="ltr"><PlainText :text="record.tool" /></code><NoValue v-else /></dd>
             <dt>{{ t('audit.timeLong') }}</dt>
             <dd><TimeUtc :value="record.ts" zone /></dd>
             <dt>{{ t('common.received') }}</dt>

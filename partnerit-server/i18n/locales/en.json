@@ -48,7 +48,8 @@
     "roles": "Roles",
     "noRole": "none",
     "signOut": "Sign out",
-    "signOutFailed": "You are still signed in: the server did not answer or reported an error. Try again."
+    "signingOut": "Signing out...",
+    "signOutFailed": "The server did not confirm the sign-out: it did not answer or reported an error. You may still be signed in. Try again."
   },
   "language": {
     "legend": "Language of these pages",
@@ -157,6 +158,8 @@
     "linkTitle": "This sign-in link does not work",
     "linkText": "It has expired or is incomplete. Go back to the application and start signing in again.",
     "askFailed": "The page could not check which device asks to sign you in. Check the connection and try again.",
+    "askFailedAgain": "This attempt failed too. Wait a moment and try again.",
+    "asking": "Checking...",
     "toPages": "Sign in to the pages of this server"
   },
   "setup": {
@@ -426,6 +429,7 @@
     "uncheckedFound": "The output that was not checked",
     "uncheckedReached": "What the output reached",
     "tooManyRest": "There is no text to show: it held too many secrets. PartnerIT records the first 100 different secrets of a text one by one and all the others as one incident. This may be that one, so its number of finds ({count}) can cover several secrets. Check the whole text, not one value.",
+    "notSeen": "There is no text to show: the command ran in the background, and PartnerIT did not see its output.",
     "refusedBy": "rule",
     "refusedTitle": "The server refused this upload",
     "refusedText": "The uploaded incident itself held something shaped like a secret, so the server stored nothing of it but its identifier. The rule it broke:",

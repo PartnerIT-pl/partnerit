@@ -1,5 +1,6 @@
 <script setup lang="ts">
 // The notes of a document: what a person or an agent observed or concluded, on what basis, and what it refers to.
+// An agent may have written it, so FactValue draws the texts: a character that is not seen stands as its code.
 import type { Note } from '~/utils/api-types'
 
 defineProps<{ notes: Note[]; empty: string }>()
@@ -16,16 +17,16 @@ const label = useLabel()
         <span v-if="note.author">{{ note.author }}</span>
         <span class="muted"><TimeUtc :value="note.created_at" minutes zone /></span>
       </p>
-      <p v-if="note.text" class="fact-value">{{ note.text }}</p>
+      <p v-if="note.text"><FactValue :value="note.text" /></p>
       <p v-else class="muted">{{ t('knowledge.noteWithoutText') }}</p>
       <dl v-if="note.basis || note.refs?.length" class="note-facts">
         <template v-if="note.basis">
           <dt>{{ t('knowledge.basis') }}</dt>
-          <dd class="fact-value">{{ note.basis }}</dd>
+          <dd><FactValue :value="note.basis" /></dd>
         </template>
         <template v-if="note.refs?.length">
           <dt>{{ t('knowledge.refs') }}</dt>
-          <dd><span class="tags"><code v-for="ref in note.refs" :key="ref" class="tag">{{ ref }}</code></span></dd>
+          <dd><span class="tags"><code v-for="ref in note.refs" :key="ref" class="tag" dir="ltr"><PlainText :text="ref" /></code></span></dd>
         </template>
       </dl>
     </li>

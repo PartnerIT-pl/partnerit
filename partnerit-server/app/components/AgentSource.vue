@@ -31,7 +31,7 @@ const author = computed(() => {
       <summary>{{ t('knowledge.agentDetails') }}</summary>
       <dl class="agent-details">
         <dt>{{ t('knowledge.basis') }}</dt>
-        <dd class="fact-value">{{ agent.basis }}</dd>
+        <dd><FactValue :value="agent.basis" /></dd>
         <dt>{{ t('knowledge.agentAuthor') }}</dt>
         <dd>
           <span class="cell-lines">

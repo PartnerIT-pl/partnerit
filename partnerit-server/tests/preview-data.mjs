@@ -263,6 +263,12 @@ const incidentsA = [
     user: 'operator-a', conversation: 'conv-a-05', system: S1, host: H(1), session: 'sess-a-03', at: '2026-12-07T16:15:00.000Z', route: 'tool_result', origin: { kind: 'tool_call', tool: 'read\u202Eelif_' },
     rule: 'text.secret.token', type: 'token', model: 'no', reachedHost: 'no', disk: 'unknown', occurrences: 1284, context: { excerpt_missing: 'too_many' },
   }),
+  // A command in the background that had not ended (crates/mcp/src/secret_hooks.rs, `early`): a secret by its rule, and no output was seen.
+  incident('inc-a-ctx-background', {
+    user: 'operator-a', conversation: 'conv-a-05', system: S1, host: H(1), session: 'sess-a-03', at: '2026-12-07T16:16:00.000Z', route: 'antigravity_tool', origin: { kind: 'agent_hook', tool: 'run_command' },
+    rule: 'text.secret.output.token', type: 'token', model: 'unknown', reachedHost: 'no', disk: 'unknown', occurrences: 1,
+    context: { agent_tool: 'run_command', subject: { kind: 'command', text: 'kubectl create token deployer' }, excerpt_missing: 'not_checked' },
+  }),
   unchecked('inc-a-unreadable', 'operator-a', '2026-12-07T15:41:00.000Z', 'yes', 'hook.unchecked.unreadable'),
   { v: 1, kind: 'incident', incident_id: 'inc-a-refused', id: 'inc-a-refused', access_token: TOKEN_VALUE },
 ]
@@ -311,7 +317,7 @@ function workingDays(user, prefix, days, callsPerDay) {
 // Device A: one record whose `prev` is wrong (number 4) and one record the intake refuses (the last one).
 const auditA = auditChain(devA, [
   ...workingDays('operator-a', 'a', 1, 6),
-  { ts: '2026-11-25T08:31:00.000Z', user: 'operator-a', conversation: 'conv-a-02', system: S1, host: H(1), session: 'sess-a-01', kind: 'tool_call_started', data: { tool: 'tmux_ssh_run', call_id: 'call-a-y', arguments_summary: 'rm -rf /srv/old \u202E# tset yrd\u200B', 'שם': 'ערך' } },
+  { ts: '2026-11-25T08:31:00.000Z', user: 'operator-a', conversation: 'conv-a-02', system: S1, host: H(1), session: 'sess-a-01', kind: 'tool_call_started', data: { tool: 'read\u202Eelif_', call_id: 'call-a-y', arguments_summary: 'rm -rf /srv/old \u202E# tset yrd\u200B', 'שם': 'ערך' } },
   { ts: '2026-11-25T08:32:00.000Z', user: 'operator-a', conversation: 'conv-a-02', system: S1, host: H(1), session: 'sess-a-01', kind: 'tool_call_started', data: { tool: 'tmux_ssh_run', call_id: 'call-a-x', arguments_summary: `curl -H "Authorization: ${BEARER}" https://svc.example.test` } },
 ], { breakAt: 4 })
 // A record the application withheld itself (crates/feed/src/audit.rs): a stub with the reason and no data.
@@ -399,7 +405,7 @@ const kbA = knowledge([
   added(S1, 14, H(2), 'svc.postgresql.version', '17.2', '2026-11-21T12:03:00Z', { command: 'psql --version', collector: 'linux.services' }),
   [S1, 'host_placed', { document_id: `host:${H(9)}`, host_id: H(9), from_system_id: NIL }, '2026-11-22T08:00:00Z'],
   [S1, 'note_added', { document_id: `system:${S1}`, note_id: 'note-1', note: { id: 'note-1', document_id: `system:${S1}`, kind: 'observation', text: 'Backups run at night and take about forty minutes.', basis: 'systemctl list-timers backup.timer', author: 'operator-a', created_at: '2026-11-22T09:00:00Z', refs: ['svc.backup.schedule'] } }, '2026-11-22T09:00:00Z'],
-  [S1, 'note_added', { document_id: `system:${S1}`, note_id: 'note-2', note: { id: 'note-2', document_id: `system:${S1}`, kind: 'conclusion', text: 'The web host can be restarted during the day; the database host only in the maintenance window.', basis: 'agreed with the owner of the system', author: 'operator-a', created_at: '2026-11-23T09:00:00Z', refs: [] } }, '2026-11-23T09:00:00Z'],
+  [S1, 'note_added', { document_id: `system:${S1}`, note_id: 'note-2', note: { id: 'note-2', document_id: `system:${S1}`, kind: 'conclusion', text: 'The web host can be restarted during the day; the database host only in the maintenance window.\u200B', basis: 'agreed with \u202Erenwo eht', author: 'operator-a', created_at: '2026-11-23T09:00:00Z', refs: [] } }, '2026-11-23T09:00:00Z'],
   [S1, 'document_regenerated', { document_id: `system:${S1}`, sha256: sha('preview document version 1'), bytes: 1840 }, '2026-11-23T09:05:00Z'],
   [S1, 'document_regenerated', { document_id: `system:${S1}`, sha256: sha('preview document version 2'), bytes: 2312 }, '2026-12-02T09:05:00Z'],
   [S1, 'document_regenerated', { document_id: `system:${S1}`, sha256: sha('preview document version 2'), bytes: 2312 }, '2026-12-03T09:05:00Z'],
@@ -408,7 +414,7 @@ const kbA = knowledge([
   agentAdded(S1, 40, H(1), 'svc.backup.schedule', '03:00 daily', '2026-12-05T10:15:00Z', { basis: 'systemctl list-timers backup.timer shows the next run at 03:00; the timer was changed on 2026-12-04', subject: 'service' }),
   agentAdded(S1, 41, H(1), 'hw.cpu.count', 8, '2026-12-05T10:16:00Z', { basis: 'nproc', subject: 'hardware' }),
   agentAdded(S1, 42, H(2), 'svc.postgresql.role', 'primary, streams to db2', '2026-12-05T11:02:00Z', { basis: 'pg_stat_replication lists one standby (db2) in streaming state', session: 'ai-db1', author: 'copilot:5d90c3aa-preview' }),
-  agentAdded(S1, 43, H(1), 'app.billing.config_path', '/etc/billing/billing.toml', '2026-12-05T10:20:00Z', { basis: 'the unit file of billing.service', channel: 'rdp', session: null, subject: 'application' }),
+  agentAdded(S1, 43, H(1), 'app.billing.config_path', '/etc/billing/billing.toml', '2026-12-05T10:20:00Z', { basis: 'the unit file \u202Eecivres.gnillib', channel: 'rdp', session: null, subject: 'application' }),
 ])
 const kbRefused = [{ seq: kbA.length + 1, at: '2026-12-04T09:00:00Z', system_id: S1, kind: 'note_added', document_id: `system:${S1}`, note_id: 'note-3', note: { id: 'note-3', document_id: `system:${S1}`, kind: 'conclusion', text: `Token is ${BEARER}`, basis: 'x', author: 'operator-a', created_at: '2026-12-04T09:00:00Z' } }]
 const kbB = knowledge([

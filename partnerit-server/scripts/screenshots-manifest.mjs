@@ -98,6 +98,26 @@ export const shots = [
     },
   },
   { name: 'login-link-refused', path: '/login?client_id=partnerit_dev_x&sig=wrong', role: null, variants: ['light', 'dark', 'small', 'scale', 'pl'] },
+  // The server did not say which device asks, and does not say it the second time either.
+  {
+    name: 'login-ask-failed',
+    path: '/login',
+    role: null,
+    variants: ['light', 'dark', 'small', 'scale', 'pl'],
+    async steps(page) {
+      await page.evaluate(`(() => {
+        window.fetch = async () => new Response('{}', { status: 503, headers: { 'content-type': 'application/json' } })
+        const { $router } = document.getElementById('__nuxt').__vue_app__.config.globalProperties
+        $router.push('/setup').then(() => $router.push('/login?client_id=partnerit_dev_x&sig=x'))
+        return true
+      })()`)
+      await page.waitFor(`document.querySelector('[data-action="ask-again"]')`, 'the button')
+      await page.focus('[data-action="ask-again"]')
+      await page.press('Enter')
+      await page.waitFor(`document.querySelector('[data-blocked] [data-error]')`, 'the second failure')
+      if (!(await page.evaluate(`document.activeElement?.dataset.action === 'ask-again'`))) throw new Error('the button lost the focus')
+    },
+  },
   { name: 'login-code', path: '/login', role: null, variants: MAIN, steps: (page, context) => toCodeStep(page, context) },
   {
     name: 'login-wrong-code',
@@ -236,6 +256,22 @@ export const shots = [
       if (where !== 'ok') throw new Error(where)
     },
   },
+  // The server has not answered the sign-out yet: the button says so.
+  {
+    name: 'shell-signing-out',
+    path: '/incidents',
+    role: 'lead',
+    variants: ['light', 'dark', 'pl', 'scale'],
+    full: false,
+    keyboard: false,
+    async steps(page) {
+      await page.click('.account-toggle')
+      await page.evaluate('window.fetch = () => new Promise(() => {}); true')
+      await page.focus('[data-action="sign-out"]')
+      await page.press('Enter')
+      await page.waitFor(`document.querySelector('[data-action="sign-out"][aria-disabled="true"]')`, 'the busy button')
+    },
+  },
   { name: 'home-operator', path: '/', role: 'operatorA', variants: ONE, ready: `location.pathname === '/incidents'` },
   { name: 'home-admin', path: '/admin', role: 'admin', variants: ONE, ready: `location.pathname === '/admin/users'` },
   { name: 'home-signed-out', path: '/', role: null, variants: ONE, ready: `location.pathname === '/login'` },
@@ -258,6 +294,7 @@ export const shots = [
   { name: 'incident-unchecked', path: incident('rule=hook.unchecked.too-large'), role: 'manager', variants: MAIN },
   { name: 'incident-unreadable', path: incident('rule=hook.unchecked.unreadable'), role: 'manager', variants: ['light', 'dark', 'small', 'scale', 'pl'] },
   { name: 'incident-rest', path: incident('conversation=conv-a-05', (row) => row.incident_id === 'inc-a-ctx-rest'), role: 'manager', variants: ['light', 'dark', 'small', 'scale', 'pl'] },
+  { name: 'incident-background', path: incident('conversation=conv-a-05', (row) => row.incident_id === 'inc-a-ctx-background'), role: 'manager', variants: ['light', 'pl'] },
   { name: 'incident-refused', path: incident('state=rejected'), role: 'manager', variants: STATE },
   { name: 'incident-format-valid', path: incident('rule=text.secret.token', (row) => row.format === 'valid'), role: 'manager', variants: [...STATE, 'pl', 'pl-dark'] },
   { name: 'incident-format-invalid', path: incident('rule=text.secret.token', (row) => row.format === 'invalid'), role: 'manager', variants: ['light', 'pl'] },

@@ -48,7 +48,8 @@
     "roles": "Role",
     "noRole": "brak",
     "signOut": "Wyloguj",
-    "signOutFailed": "Wylogowanie nie powiodło się i sesja nadal trwa: serwer nie odpowiedział albo zgłosił błąd. Spróbuj ponownie."
+    "signingOut": "Wylogowywanie...",
+    "signOutFailed": "Serwer nie potwierdził wylogowania: nie odpowiedział albo zgłosił błąd. Sesja może nadal trwać. Spróbuj ponownie."
   },
   "language": {
     "legend": "Język tych stron",
@@ -157,6 +158,8 @@
     "linkTitle": "Ten link do logowania nie działa",
     "linkText": "Link wygasł albo jest niepełny. Wróć do aplikacji i zacznij logowanie od nowa.",
     "askFailed": "Nie udało się sprawdzić, które urządzenie prosi o zalogowanie. Sprawdź połączenie i spróbuj ponownie.",
+    "askFailedAgain": "Ta próba też się nie powiodła. Odczekaj chwilę i spróbuj ponownie.",
+    "asking": "Sprawdzanie...",
     "toPages": "Zaloguj się do stron tego serwera"
   },
   "setup": {
@@ -426,6 +429,7 @@
     "uncheckedFound": "Wynik, którego nie sprawdzono",
     "uncheckedReached": "Dokąd dotarł wynik",
     "tooManyRest": "Nie ma fragmentu: tekst zawierał zbyt wiele sekretów. PartnerIT zapisuje osobno 100 pierwszych różnych sekretów z jednego tekstu, a wszystkie pozostałe jako jeden incydent. To może być właśnie on, więc liczba wystąpień ({count}) może obejmować kilka sekretów. Sprawdź cały tekst, a nie jedną wartość.",
+    "notSeen": "Nie ma fragmentu: polecenie działało w tle i PartnerIT nie widział jego wyniku.",
     "refusedBy": "reguła",
     "refusedTitle": "Serwer odrzucił to przesłanie",
     "refusedText": "W samym przesłanym incydencie było coś, co wygląda jak sekret, dlatego serwer nie zapisał z niego nic poza identyfikatorem. Złamana reguła:",

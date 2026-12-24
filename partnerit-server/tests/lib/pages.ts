@@ -44,8 +44,8 @@ const components: Record<string, any> = {}
 for (const file of readdirSync(join(APP, 'components'))) components[basename(file, '.vue')] = await load(`components/${file}`, true)
 const NuxtLink = { props: ['to'], template: '', render(this: any) { return vue.h('a', this.$slots.default?.()) } }
 
-/** The HTML of a component (`JsonBlock`) or of a page (`pages/login.vue`), without the comments that Vue leaves between parts. */
-export async function render(name: string, props: Record<string, unknown> = {}, locale: 'en' | 'pl' = 'en'): Promise<string> {
+/** The HTML of a component (`JsonBlock`) or of a page (`pages/login.vue`), without the comments that Vue leaves between parts. `stubs` stand in for components it uses. */
+export async function render(name: string, props: Record<string, unknown> = {}, locale: 'en' | 'pl' = 'en', stubs: Record<string, any> = {}): Promise<string> {
   const i18n = createI18n({ legacy: false, locale, messages, missingWarn: false, fallbackWarn: false })
   provide({ useI18n: () => i18n.global })
   const root = name.endsWith('.vue') ? await load(name, true) : components[name]
@@ -55,7 +55,7 @@ export async function render(name: string, props: Record<string, unknown> = {}, 
   // A template that names a function of app/utils finds it here; the build would import it.
   Object.assign(app.config.globalProperties, utils)
   app.component('NuxtLink', NuxtLink)
-  for (const [key, component] of Object.entries(components)) app.component(key, component)
+  for (const [key, component] of Object.entries({ ...components, ...stubs })) app.component(key, component)
   return (await renderToString(app)).replace(/<!--.*?-->/g, '')
 }
 

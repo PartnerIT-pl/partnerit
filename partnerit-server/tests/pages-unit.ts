@@ -29,12 +29,12 @@ const HIDDEN = /[\u202A-\u202E\u2066-\u2069\u200B-\u200F]/
 {
   const location = { href: 'https://server.example.test/incidents' }
   const state: Record<string, any> = {}
-  let answer: () => Promise<unknown> = async () => ({ ok: true, status: 200 })
+  let answer: (init?: any) => Promise<unknown> = async () => ({ ok: true, status: 200 })
   provide({ useState: (key: string, init: () => unknown) => (state[key] ??= ref(init())), useRouter: () => ({ replace: async () => {} }), window: { location } })
   const { useSession } = await import('../app/composables/useSession')
   const real = globalThis.fetch
-  globalThis.fetch = (() => answer()) as never
-  const attempt = async (given: () => Promise<unknown>) => {
+  globalThis.fetch = ((_: string, init: any) => answer(init)) as never
+  const attempt = async (given: (init?: any) => Promise<unknown>) => {
     answer = given
     const session = useSession()
     session.me.value = { id: 'u', name: 'N', email: 'n@example.invalid', roles: [] } as never
@@ -46,6 +46,16 @@ const HIDDEN = /[\u202A-\u202E\u2066-\u2069\u200B-\u200F]/
   for (const [name, given] of [['an answer 500', async () => ({ ok: false, status: 500 })], ['an answer 403', async () => ({ ok: false, status: 403 })], ['no answer', async () => { throw new TypeError('fetch failed') }]] as const) {
     const r = await attempt(given)
     check(r.done === false && r.at.endsWith('/incidents') && r.state === 'signed-in' && r.me, `a sign-out with ${name} leaves the visitor signed in on their page and says so`, JSON.stringify(r))
+  }
+  {
+    // A connection that hangs: the request ends only through its signal, whose time is made short here.
+    const timeout = AbortSignal.timeout
+    let asked = 0
+    AbortSignal.timeout = (ms) => { asked = ms; return timeout.call(AbortSignal, 5) }
+    const hangs = (init: any) => new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(init.signal.reason)))
+    const r = await Promise.race([attempt(hangs), new Promise<null>((resolve) => setTimeout(() => resolve(null), 500))])
+    check(r?.done === false && r.state === 'signed-in' && asked > 0 && asked <= 15_000, 'a sign-out that is never answered ends after some seconds, as a failed one', JSON.stringify(r))
+    AbortSignal.timeout = timeout
   }
   for (const [name, status] of [['accepted', 200], ['of a session that is gone (401)', 401]] as const) {
     const r = await attempt(async () => ({ ok: status === 200, status }))
@@ -59,13 +69,15 @@ const HIDDEN = /[\u202A-\u202E\u2066-\u2069\u200B-\u200F]/
   const QUERY = 'client_id=partnerit_dev_1&state=a?b=c&sig=x%2By'
   const asked: string[] = []
   const sent: Array<Record<string, unknown>> = []
+  let waits: number | undefined
+  let again = async (_data: any, _error: any) => {}
   const DEVICE = { name: 'WS-01', registeredAt: '2026-12-01T10:00:00.000Z', enrolled: true }
   const open = (fullPath: string, device: unknown, status = 400) => {
     asked.length = sent.length = 0
     provide({
       definePageMeta: () => {}, useHead: () => {}, onMounted: () => {}, useRoute: () => ({ fullPath }), statusOf: (e: any) => e?.statusCode ?? 0,
       window: { location: { search: `?${fullPath.split('#')[0]!.split('?').slice(1).join('?')}`, href: '' } },
-      useFetch: async (_: string, o: any) => { asked.push(o.query.oauth_query); return { data: ref(device), error: ref(device ? null : { statusCode: status }), refresh: async () => {} } },
+      useFetch: async (_: string, o: any) => { asked.push(o.query.oauth_query); waits = o.timeout; const [data, error] = [ref(device), ref(device ? null : { statusCode: status })]; return { data, error, refresh: () => again(data, error) } },
       useI18n: () => ({ t: (key: string) => key }),
     })
   }
@@ -92,6 +104,22 @@ const HIDDEN = /[\u202A-\u202E\u2066-\u2069\u200B-\u200F]/
   open(`/login?${QUERY}`, null, 503)
   html = await render('pages/login.vue')
   check(html.includes(state.error.title) && html.includes(login.askFailed) && html.includes('<button') && !html.includes('<form'), 'when the server did not say which device asks, the page offers to try again and has no form', html)
+  check(/<section[^>]*data-blocked="server".*<div[^>]*role="alert"[^>]*><\/div>.*<\/section>/s.test(html), 'the place for a second failure is in the page before there is one', html)
+  {
+    open(`/login?${QUERY}`, null, 503)
+    page = await setupOf('pages/login.vue')
+    const failed = 'login.askFailedAgain'
+    await page.askAgain()
+    check(page.error.value === failed && !page.busy.value && waits! > 0, 'a second failure is said, and the wait for an answer has an end', JSON.stringify([page.error.value, waits]))
+    let during = ''
+    again = async () => { during = `${page.busy.value}/${page.error.value}` }
+    await page.askAgain()
+    check(during === 'true/' && page.error.value === failed, 'the message goes while the page asks and comes back, so a third failure is said again', during)
+    again = async (data, error) => { data.value = DEVICE; error.value = null }
+    await page.askAgain()
+    check(page.error.value === '' && page.blocked.value === null, 'an answer brings the form without the old message', page.error.value)
+    again = async () => {}
+  }
   open(`/login?${QUERY}`, DEVICE)
   html = await render('pages/login.vue')
   check(html.includes('WS-01') && html.includes('<form') && !html.includes('data-blocked'), 'a named device is shown above the form', html)
@@ -116,6 +144,19 @@ const detail = (incident: unknown, locale: 'en' | 'pl' = 'en') => {
   check(said === 'Narzędzie Bash wykonało polecenie id', 'the sentence about a tool reads as before', said)
 }
 
+// ---- the audit: the tool's name ----
+{
+  const record = { number: 1, seq: null, tool: `read${RLO}elif_`, device: { id: 'd', name: 'D' }, system: null, host: null }
+  const list = { apiQuery: ref({}), values: ref({}), cleared: ref(null), active: ref([]) }
+  const stub = { template: '', render: () => null }
+  provide({ useListQuery: () => list, useDevices: () => ref([]), useDirectory: () => ({ systemOptions: ref([]), targetKind: () => null }), useRoute: () => ({ params: { device: 'd', number: '1' }, query: {}, path: '/audit' }) })
+  provide({ useApi: () => ({ data: ref({ record, payload: null, chain_break: null, items: [record], total: 1, page: 1, limit: 50 }), state: ref('ready'), detail: ref(''), busy: ref(false), reload: () => {} }) })
+  for (const [name, file] of [['list', 'pages/audit/index.vue'], ['record', 'pages/audit/[device]/[number].vue']] as const) {
+    const html = await render(file, {}, 'en', { FilterForm: stub, SortHeader: stub, ListPagination: stub })
+    check(!HIDDEN.test(html) && textOf(html).includes('readU+202Eelif_'), `the name of a tool in the audit ${name} shows a direction mark as its code`, html)
+  }
+}
+
 // ---- the values of facts ----
 {
   const ODD = { a: `x${RLO}`, b: [1, { c: 2 }] }
@@ -131,6 +172,18 @@ const detail = (incident: unknown, locale: 'en' | 'pl' = 'en') => {
   check(!HIDDEN.test(await render('FactValue', { value: `a${RLO}b` })) && !HIDDEN.test(await render('FactValue', { value: [`a${RLO}b`] })) && !HIDDEN.test(await render('ContentValue', { fact: fact(`helm:a${RLO}b`), as: 'manager' })), 'a direction mark in the text of a fact stands as its code')
 }
 
+// ---- what an agent wrote beside a value ----
+{
+  const text = `from${RLO}x${ZERO}`
+  const agent = { basis: text, author: 'claude:1', channel: 'ssh', session: null, recorded_at: null, device: null, uploaded_by: null }
+  const note = { note_id: 'n', kind: null, text, basis: text, refs: [text], author: 'a', created_at: null }
+  const source = { fact_id: 'f', field: 'user', value: 'x', kind: 'agent', author: 'claude:1', basis: text, date: null }
+  for (const [name, props, times] of [['AgentSource', { agent }, 1], ['NotesList', { notes: [note], empty: '' }, 3], ['AccessSources', { entry: { sources: [source], binding: null } }, 1]] as const) {
+    const html = await render(name, props)
+    check(!HIDDEN.test(html) && html.split('U+202E').length === times + 1, `${name} shows the hidden characters of what an agent wrote as their codes`, html)
+  }
+}
+
 // ---- incidents that are not one secret ----
 for (const locale of ['en', 'pl'] as const) {
   const { incidents } = messages[locale]
@@ -140,8 +193,10 @@ for (const locale of ['en', 'pl'] as const) {
   check(!(await many({ occurrences: 1 })).includes(rest) && !(await many({ occurrences: 7, subject: { kind: 'command', text: 'env' } })).includes(rest), `one that cannot does not (${locale})`)
   for (const [rule, title, text] of [['hook.unchecked.too-large', 'uncheckedLarge', 'uncheckedLargeText'], ['hook.unchecked.unreadable', 'uncheckedUnread', 'uncheckedUnreadText'], ['hook.unchecked.newer', 'unchecked', 'uncheckedText']] as const) {
     const said = textOf(await detail(row({ rule, secret_type: 'unchecked', excerpt_missing: 'not_checked' }), locale))
-    check([title, text, 'uncheckedNext', 'uncheckedReached'].every((key) => said.includes(incidents[key])) && !said.includes(incidents.neverSecret), `${rule} says what happened and what to do (${locale})`, said)
+    check(!said.includes(incidents.notSeen) && [title, text, 'uncheckedNext', 'uncheckedReached'].every((key) => said.includes(incidents[key])) && !said.includes(incidents.neverSecret), `${rule} says what happened and what to do (${locale})`, said)
   }
+  const background = textOf(await render('IncidentExcerpt', { incident: row({ rule: 'text.secret.output.token', excerpt_missing: 'not_checked', subject: { kind: 'command', text: 'kubectl create token x' } }) }, locale))
+  check(background.includes(incidents.notSeen) && !background.includes(incidents.missing.not_checked), `a command in the background whose output nobody saw is not called too large or unreadable (${locale})`, background)
 }
 
 // ---- an empty list ----
