@@ -106,6 +106,9 @@
 //                         control, the user has control, or the session has just ended
 //   holds=cluster|clusters   a kubectl command on a production cluster whose context may have moved; a line that deletes on
 //                         a cluster PartnerIT does not know and on an AWS account
+//   turn=held|calm|tab    a password question that went away while its answer was typed; one that waits while the person
+//                         types, offered in a notification, in the dialog connect= has open, or shown on its tab
+//   settling=1            the buttons that approve look as they do in the moment before they take a press
 //   unseen=1              with a held command, handover= or dialog=web-ask: the agent's texts have characters that are not
 //                         seen or turn the direction of the text, and are long
 //   holds=rdp             one command held from an RDP session
@@ -258,6 +261,7 @@ import { forceFallback, forceMissing, type Feature } from '../features'
 import { setupI18n } from '../i18n'
 import { trackInputModality } from '../input-modality'
 import { trackTyping } from '../typing'
+import { turn } from '../question-turn'
 import { openAgentTab, openDesktopTab, openPersonView, openSessionTab, workspace, activate } from '../workspace'
 import { openSide, showView, ui } from '../panels'
 import { downloadKey, files as fileStore, transferKey } from '../files'
@@ -1914,6 +1918,33 @@ async function workspaceScenario(): Promise<void> {
     }
   }
   if (toast === 'ended-many') await endsMany()
+  const turned = q.get('turn')
+  if (turned === 'held') {
+    prompts = F.prompts('password')
+    void emit('ssh-prompts', prompts, askCore ?? undefined)
+    await until(() => document.querySelector('[data-testid=prompt-field]'))
+    type('prompt-field', 'fake-password-0001')
+    prompts = { questions: [], notices: [] }
+    void emit('ssh-prompts', prompts, askCore ?? undefined)
+    await until(() => document.querySelector('[data-testid=keyboard-hold][open]'))
+  }
+  if (turned === 'calm' || turned === 'tab') {
+    await new Promise((r) => setTimeout(r, 300))
+    if (turned === 'calm') {
+      rdpPrompts = [F.rdpQuestions.password]
+      void emit('rdp-prompts', { questions: rdpPrompts }, askCore ?? undefined)
+    } else {
+      prompts = placed(F.prompts('password'), 'agent')
+      void emit('ssh-prompts', prompts, askCore ?? undefined)
+    }
+    await until(() => turn.key !== null)
+    turn.calm = true
+  }
+  if (q.get('settling') === '1')
+    for (const b of document.querySelectorAll<HTMLElement>('[data-testid=hold-approve], [data-testid=handover-grant], [data-testid$=prompt-accept]')) {
+      b.setAttribute('aria-disabled', 'true')
+      b.dataset.settling = 'true'
+    }
   if (toast === 'sync') void emit('sync', F.sync('offline'))
   if (toast === 'notice') {
     prompts = placed(F.notices)

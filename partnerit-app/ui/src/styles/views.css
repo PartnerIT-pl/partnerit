@@ -4390,10 +4390,6 @@
   overflow-wrap: anywhere;
 }
 
-.handover-quote > p {
-  margin: 0;
-}
-
 /* What an agent wrote about its request (ui/AgentText.vue): a long text scrolls in its own box. */
 .agent-text {
   max-block-size: 7.5rem;
