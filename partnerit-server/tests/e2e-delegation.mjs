@@ -274,5 +274,10 @@ refusal('a delegation signed by a revoked key: 401 window_key_revoked', await de
 await login({ deviceId: await register('core-after-revoke'), email: alice.email, secret: alice.secret, windowKey: WK.pub })
 check(sql(`select revoked_at is not null from window_key where user_id = '${cA.sub}' and public_key = '${WK.pub}'`) === 't', 'a login with the revoked key does not make it usable again')
 
+// The revocation withdrew alice's open grants. One of the other user stays open for the clean-up that e2e-delegation.sh checks.
+await renew(bobCore)
+const left = await delegate(bobCore.tokens.access_token, await register('core-left-open'), pkce().challenge)
+check(left.status === 200, 'revoking a key of one user leaves the grants of another alone', `${left.status} ${left.text.slice(0, 100)}`)
+
 console.log(fails === 0 ? 'ALL PASSED' : `${fails} FAILED`)
 process.exit(fails === 0 ? 0 : 1)
