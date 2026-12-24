@@ -8,5 +8,6 @@ import { listFacts } from '../../../../../lib/manager/knowledge'
 //   limit (1 to 200; default 50).
 // Answer: {"v":1, "items":[fact...], page, limit, total, sort, order}; a fact is described in GET .../systems/<id>.
 // A fact also carries host_name (the registry's machine name of its host; null when unknown or not readable by the caller) and
-// current (true for the current version of its host and key; with history=1 older versions have false).
+// current (true for the current version of its host and key; with history=1 older versions have false). other_reporter (of the fact,
+// and of the agent's fact in `agent`) is true when its uploaded_by reported neither the host nor the system first.
 export default defineEventHandler((event) => manage(event, (scope) => listFacts(scope, pathParam(event, 'system'), getQuery(event))))

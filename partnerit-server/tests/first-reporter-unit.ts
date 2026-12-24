@@ -43,6 +43,9 @@ async function put(tx: any, who: string, stream: string, kind: string, payload: 
 const fact = (id: string, system: string, host: string, key: string, value: unknown, at: string) => ({
   at, system_id: system, fact_id: id, host_id: host, fact: { id, host_id: host, key, value, collector: 'linux.identity', command: `read ${key}`, collected_at: at, confidence: 'read' },
 })
+const agentFact = (id: string, system: string, host: string, key: string, value: unknown, at: string) => ({
+  at, system_id: system, fact_id: id, host_id: host, fact: { id, system_id: system, host_id: host, key, value, subject: 'service', protocol: 'ssh', session: 's', basis: 'fake', author: 'claude:conv-1', recorded_at: at },
+})
 const T = (minute: number) => `2026-12-20T10:${String(minute).padStart(2, '0')}:00Z`
 
 try {
@@ -104,6 +107,12 @@ try {
     check(row('net.hostname')?.value === 'alice.example.test' && row('net.hostname')?.other_reporter === false, 'a manager sees the first reporter\'s value as the current one', JSON.stringify(row('net.hostname')))
     check(row('os.name')?.value === 'Rocky', 'and the fact somebody else reported gone')
     check(row('only.bob')?.other_reporter === true && row('only.bob')?.uploaded_by?.id === BOB, 'a key only another user stated is marked with its sender', JSON.stringify(row('only.bob')))
+    // The agent's value beside a collector's may be another person's: it has a mark of its own.
+    const said = (who: string, id: string, key: string, value: unknown) => put(tx, who, 'kb', 'agent_fact_added', agentFact(id, S, H, key, value, T(40)))
+    for (const item of [await said(BOB, 'fr-a1', 'os.name', 'Alma'), await said(ALICE, 'fr-a2', 'only.bob', 'no'), await said(BOB, 'fr-a3', 'agent.bob', 'x')]) await applyItems(tx as never, [item])
+    const beside = await listFacts({ db: tx as never, userId: 'user-of-fr-manager', all: true }, S, {})
+    const marks = ['os.name', 'only.bob', 'agent.bob'].map((key) => { const f = beside.items.find((x: any) => x.key === key) as any; return [f?.conflict, f?.other_reporter, f?.agent?.other_reporter, f?.agent?.uploaded_by?.id] })
+    check(JSON.stringify(marks) === JSON.stringify([[true, false, true, BOB], [true, true, false, ALICE], [false, true, true, BOB]]), 'an agent\'s value beside a collected one is marked by its own sender', JSON.stringify(marks))
     const mine = await listFacts({ db: tx as never, userId: BOB, all: false }, S, {})
     check(mine.items.every((f: any) => f.uploaded_by?.id === BOB), 'an operator still sees only their own facts')
 

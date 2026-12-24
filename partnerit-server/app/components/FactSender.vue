@@ -4,9 +4,9 @@
 // A cell made of several facts names each sender once. A list whose values all have one sender says it above (SenderHint.vue) and
 // gives `sender-said`.
 import type { Ref } from 'vue'
-import type { Fact } from '~/utils/api-types'
+import type { Sent } from '~/utils/knowledge'
 
-const props = defineProps<{ facts: (Fact | undefined)[] }>()
+const props = defineProps<{ facts: (Sent | undefined)[] }>()
 const { t } = useI18n()
 const said = inject<Ref<boolean>>('sender-said', ref(false))
 const senders = computed(() => said.value ? [] : [...new Map(props.facts.flatMap((fact) => (fact?.other_reporter && fact.uploaded_by ? [[fact.uploaded_by.id, fact.uploaded_by] as const] : []))).values()])

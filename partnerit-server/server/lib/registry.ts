@@ -15,7 +15,7 @@
 //    `Registry::clones`): an unnamed record may only not be named yet. The registry has no revoked or expired
 //    fingerprints, so every stored fingerprint counts. A record the caller may not read (`refNamesOf`) is counted but
 //    named only as `{hidden: true}`.
-// The list for the pages (`listRegistry`) names another system, and a record in it, only to a caller who may read that system;
+// The answers for the pages (`listRegistry`, and `systemDetail` in manager/knowledge.ts) name another system, and a record in it, only to a caller who may read that system;
 // the others are counted (`hidden_systems` of a host, `hidden` of a collision), so an operator learns that there is one and not which.
 //
 // Device answers (lookup, download) are versioned (`v: 1`) and bounded. Stored payloads passed the intake's secret
@@ -195,6 +195,32 @@ export async function duplicateOf(scope: Scope, hostIds: string[]): Promise<(hos
   const names = await refNamesOf(scope, [], rows.map((r) => r.otherId))
   const folded = foldDuplicates(rows, (id) => names.host(id))
   return (hostId) => folded.get(hostId) ?? []
+}
+
+/**
+ * Where else the machines of `hostIds` are, as the caller may read it: `of(host, shared)` gives every system of the host (in the
+ * order the placements were made) and the other records of the same machine (`shared` of its system's collision), both only for
+ * systems the caller may read, and `hidden_systems`, how many others there are, each counted once: no id and no record in them.
+ * `mayRead` also answers for `more`, further systems the caller asks about.
+ */
+export async function placesOf(scope: Scope, hostIds: string[], shared: readonly Shared[], more: readonly string[] = []) {
+  const rows = hostIds.length
+    ? await scope.db.select().from(registryPlacement).where(and(eq(registryPlacement.assigned, true), inArray(registryPlacement.hostId, hostIds))).orderBy(asc(registryPlacement.at), asc(registryPlacement.item), asc(registryPlacement.systemId))
+    : []
+  const readable = await readableAmong(scope, [...rows.map((p) => p.systemId), ...shared.map((x) => x.other_system_id), ...more])
+  const mayRead = (systemId: string) => readable.has(systemId)
+  return {
+    mayRead,
+    of: (hostId: string, sharedHere: readonly Shared[]) => {
+      const systems = rows.filter((p) => p.hostId === hostId).map((p) => p.systemId)
+      const others = sharedHere.filter((x) => x.host_id === hostId)
+      return {
+        system_ids: systems.filter(mayRead),
+        shared: others.filter((x) => mayRead(x.other_system_id)),
+        hidden_systems: new Set([...systems, ...others.map((x) => x.other_system_id)].filter((id) => !mayRead(id))).size,
+      }
+    },
+  }
 }
 
 /** A collision is a prefix used by another system; a machine in several systems is information only. */
@@ -583,12 +609,8 @@ export async function listRegistry(scope: Scope, query: Query) {
   ])
   const hostIds = [...new Set(placed.map((r) => r.host.hostId))]
   const [info, clones, placements, marks] = await Promise.all([hostsOf(scope.db, hostIds), duplicateOf(scope, hostIds), placementsOf(scope.db, hostIds), recordMarks(scope.db, hostIds)])
-  // Every system of each host, in the order the placements were made.
-  const placementRows = hostIds.length
-    ? await scope.db.select().from(registryPlacement).where(and(eq(registryPlacement.assigned, true), inArray(registryPlacement.hostId, hostIds))).orderBy(asc(registryPlacement.at), asc(registryPlacement.item), asc(registryPlacement.systemId))
-    : []
-  const mayRead = await readableAmong(scope, [...placementRows.map((p) => p.systemId), ...[...collisions.values()].flatMap((c) => [...c.prefix, ...c.shared.map((x) => x.other_system_id)])])
-  const systemsOf = (hostId: string) => placementRows.filter((p) => p.hostId === hostId).map((p) => p.systemId)
+  const found = [...collisions.values()]
+  const places = await placesOf(scope, hostIds, found.flatMap((c) => c.shared), found.flatMap((c) => c.prefix))
   const who = await namesOf(scope.db, rows.map((r) => r.createdUserId), rows.map((r) => r.createdDeviceId))
   const workspaceOf = await effectiveOf(scope.db, rows.map((r) => r.workspaceId))
   // Whether the caller can open the knowledge page of the system: it has a record in the knowledge base that they may read
@@ -615,10 +637,9 @@ export async function listRegistry(scope: Scope, query: Query) {
         hosts: placed.filter((x) => x.systemId === r.systemId).map(({ host: h }) => {
           const x = info(h.hostId)
           const here = placements.get(h.hostId)?.find((q) => q.systemId === r.systemId)
+          const { system_ids, hidden_systems } = places.of(h.hostId, c.shared)
           return {
-            host_id: h.hostId, machine_name: x.machine_name, given_name: x.given_name, addresses: x.addresses, fingerprints: x.fingerprints, reachable_from: x.reachable_from, last_seen_at: iso(h.lastSeenAt), system_ids: systemsOf(h.hostId).filter((id) => mayRead.has(id)),
-            // The other systems of this machine that the caller may not read, each counted once: no id and no record in them.
-            hidden_systems: new Set([...systemsOf(h.hostId), ...c.shared.filter((y) => y.host_id === h.hostId).map((y) => y.other_system_id)].filter((id) => !mayRead.has(id))).size,
+            host_id: h.hostId, machine_name: x.machine_name, given_name: x.given_name, addresses: x.addresses, fingerprints: x.fingerprints, reachable_from: x.reachable_from, last_seen_at: iso(h.lastSeenAt), system_ids, hidden_systems,
             duplicate_of: clones(h.hostId),
             // A cluster or an account (`host` for a machine): its part of this system and the mark "production".
             kind: x.kind, provider: x.provider, identity: x.identity, authorities: x.authorities,
@@ -627,8 +648,8 @@ export async function listRegistry(scope: Scope, query: Query) {
           }
         }),
         // `hosts` stays in the answer, always empty, for the pages that read it until package 1tm.5.
-        collision: collided(c) ? { hosts: [], prefix: c.prefix.filter((id) => mayRead.has(id)), hidden: c.prefix.filter((id) => !mayRead.has(id)).length } : null,
-        shared: c.shared.filter((x) => mayRead.has(x.other_system_id)),
+        collision: collided(c) ? { hosts: [], prefix: c.prefix.filter(places.mayRead), hidden: c.prefix.filter((id) => !places.mayRead(id)).length } : null,
+        shared: c.shared.filter((x) => places.mayRead(x.other_system_id)),
       }
     }),
     total,

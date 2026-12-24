@@ -16,7 +16,7 @@ import { ACCESS_PREFIX, groupAccess, isConnectionCollector, type AccessEntry, ty
 import { isRecord } from '../models/util'
 import { statedBy } from '../stated-by'
 import { systemIn, workspaceParam } from '../workspaces'
-import { collisionsOf, duplicateOf, hostInSystem, hostsOf, placedAnywhere, placedIn, registryOf } from '../registry'
+import { collisionsOf, duplicateOf, hostInSystem, hostsOf, placedAnywhere, placedIn, placesOf, registryOf } from '../registry'
 import { isProduction, outsideScope, placementsOf, recordMarks, scopesIn, valueInScope } from '../clusters'
 import { namesOf, NotFound, own, readableSystemIds, refNamesOf, type Scope } from './common'
 import { contains, flag, iso, known, listParams, pageOf, text, type Query } from './params'
@@ -369,7 +369,11 @@ export async function listFacts(scope: Scope, systemId: string, query: Query, de
     return !s ? row : { ...row, value: valueInScope(row.key, row.value, s), collected_value: valueInScope(row.key, row.collected_value, s), agent: row.agent ? { ...row.agent, value: valueInScope(row.key, row.agent.value, s) } : null }
   }
   return pageOf(
-    entries.map((e) => ({ ...reduced(e.fact ? presentFact(e.fact, who, refs, currentIds ? currentIds.has(e.fact.factId) : true, e.agent) : presentAgentOnly(e.agent!, who, refs)), other_reporter: otherReporter((e.fact ?? e.agent)!) })),
+    entries.map((e) => {
+      const row = reduced(e.fact ? presentFact(e.fact, who, refs, currentIds ? currentIds.has(e.fact.factId) : true, e.agent) : presentAgentOnly(e.agent!, who, refs))
+      // The agent's value may come from another person than the collector's beside it: each has its own mark.
+      return { ...row, agent: row.agent && e.agent ? { ...row.agent, other_reporter: otherReporter(e.agent) } : null, other_reporter: otherReporter((e.fact ?? e.agent)!) }
+    }),
     total,
     page,
   )
@@ -427,12 +431,10 @@ export async function systemDetail(scope: Scope, systemId: string, query: Query)
   const registry = (await registryOf(scope.db, [systemId]))(systemId)
   const hostIds = hostRows.map((h) => h.hostId)
   const [hostInfo, clones, placed, marks] = await Promise.all([hostsOf(scope.db, hostIds), duplicateOf(scope, hostIds), placementsOf(scope.db, hostIds, [systemId]), recordMarks(scope.db, hostIds)])
-  // Every system of each host (in the order the placements were made) and the other records of the same machine in other
-  // systems: what the page's "also in" column shows. One query each, for all hosts at once.
-  const placements = hostIds.length
-    ? await scope.db.select().from(registryPlacement).where(and(eq(registryPlacement.assigned, true), inArray(registryPlacement.hostId, hostIds))).orderBy(asc(registryPlacement.at), asc(registryPlacement.item), asc(registryPlacement.systemId))
-    : []
+  // Every system of each host and the other records of the same machine in other systems, as far as the caller may read them:
+  // what the page's "also in" column shows. One query each, for all hosts at once.
   const shared = hostIds.length ? ((await collisionsOf(scope.db, [systemId], { shared: true })).get(systemId)?.shared ?? []) : []
+  const places = await placesOf(scope, hostIds, shared)
   const documents = new Map<string, { document_id: string; versions: number; notes: number; latest: { version: number; at: string | null; sha256: string | null; bytes: number | null } }>()
   for (const v of versions) {
     documents.set(v.documentId, {
@@ -461,8 +463,7 @@ export async function systemDetail(scope: Scope, systemId: string, query: Query)
       authorities: hostInfo(h.hostId).authorities,
       scope: hostInfo(h.hostId).kind === 'host' ? null : (placed.get(h.hostId)?.[0]?.scope ?? { namespaces: [], regions: [], tags: {}, resource_groups: [] }),
       production: hostInfo(h.hostId).kind === 'host' ? null : { record: marks.get(h.hostId) ?? null, placement: placed.get(h.hostId)?.[0]?.mark ?? null, confirmed: isProduction(marks.get(h.hostId) ?? null, placed.get(h.hostId)?.[0]?.mark) },
-      system_ids: placements.filter((p) => p.hostId === h.hostId).map((p) => p.systemId),
-      shared: shared.filter((x) => x.host_id === h.hostId),
+      ...places.of(h.hostId, shared),
       duplicate_of: clones(h.hostId),
     })),
     // The first page of the current facts; GET .../systems/<id>/facts pages and filters them.

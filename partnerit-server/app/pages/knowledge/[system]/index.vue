@@ -9,7 +9,7 @@
 // The ways into the hosts (the access entries: SSH, RDP, VNC and web panels) are listed in their own section, read-only
 // (GET .../systems/<system>/access), each with its sources and the marks of a conflict, an outdated or an unconfirmed entry.
 // A host may be in several systems: the other systems of each host (`system_ids`, `shared`) come in the system's own
-// answer and are shown as information, "also in". A Kubernetes cluster or a cloud account is no machine: it stands in a
+// answer and are shown as information, "also in"; those the reader may not read are only counted (`hidden_systems`). A Kubernetes cluster or a cloud account is no machine: it stands in a
 // section of its own with the part this system has of it, what it holds in tables (RecordContents.vue), and the
 // contexts and profiles of the cores that reach it apart from the ways into machines. The collision badge means only that another system uses the prefix.
 import type { Fact, HostAccess, Page, SystemDetail } from '~/utils/api-types'
@@ -66,6 +66,7 @@ const nameOfFact = (key: string, hostId: string | null) => {
 const withState = computed(() => list.values.value.history !== '' || list.values.value.include_gone !== '')
 const superseded = computed(() => new Set((facts.data.value?.items ?? []).map((fact) => fact.supersedes).filter(Boolean)))
 
+const hiddenSystems = (hostId: string): number => data.value?.hosts.find((h) => h.host_id === hostId)?.hidden_systems ?? 0
 function otherSystems(hostId: string): AlsoIn[] {
   const host = data.value?.hosts.find((h) => h.host_id === hostId)
   return host ? alsoIn({ system_id: id.value, shared: host.shared }, { host_id: host.host_id, system_ids: host.system_ids }) : []
@@ -143,11 +144,12 @@ function otherSystems(hostId: string): AlsoIn[] {
                   <NuxtLink :to="list.location({ host: host.host_id, page: 1 })">{{ n(host.current_facts) }}</NuxtLink>
                 </td>
                 <td :data-label="t('knowledge.alsoInColumn')">
-                  <ul v-if="otherSystems(host.host_id).length" class="plain-list" data-also-in>
+                  <ul v-if="otherSystems(host.host_id).length || hiddenSystems(host.host_id)" class="plain-list" data-also-in>
                     <li v-for="other in otherSystems(host.host_id)" :key="`${other.system_id}/${other.other_host_id ?? ''}`">
                       <NuxtLink :to="systemPage(other.system_id)">{{ systemName(other.system_id) ?? t('knowledge.otherSystem') }}</NuxtLink>
                       <span v-if="other.other_host_id" class="cell-sub">{{ t('knowledge.asHost') }} <CopyValue :value="other.other_host_id" :what="t('common.hostId')" short width="8rem" /></span>
                     </li>
+                    <li v-if="hiddenSystems(host.host_id)" class="muted" data-hidden>{{ t('knowledge.alsoInHidden', { n: n(hiddenSystems(host.host_id)) }) }}</li>
                   </ul>
                   <NoValue v-else />
                 </td>
@@ -187,12 +189,13 @@ function otherSystems(hostId: string): AlsoIn[] {
                 <td :data-label="t('knowledge.records.productionColumn')"><RecordProduction :record="record.production?.record ?? null" :placement="record.production?.placement" /></td>
                 <td class="num" :data-label="t('knowledge.facts')"><NuxtLink :to="list.location({ host: record.host_id, page: 1 })">{{ n(record.current_facts) }}</NuxtLink></td>
                 <td :data-label="t('knowledge.alsoInColumn')">
-                  <ul v-if="otherSystems(record.host_id).length" class="plain-list" data-also-in>
+                  <ul v-if="otherSystems(record.host_id).length || hiddenSystems(record.host_id)" class="plain-list" data-also-in>
                     <li v-for="other in otherSystems(record.host_id)" :key="`${other.system_id}/${other.other_host_id ?? ''}`">
                       <NuxtLink v-if="systemName(other.system_id)" :to="systemPage(other.system_id)">{{ systemName(other.system_id) }}</NuxtLink>
                       <template v-else>{{ t('knowledge.otherSystem') }}</template>
                       <span v-if="other.other_host_id" class="cell-sub">{{ t('knowledge.asRecord') }} <NuxtLink :to="recordPage(other.other_host_id)">{{ hostName(other.other_host_id) ?? t('knowledge.otherRecord') }}</NuxtLink></span>
                     </li>
+                    <li v-if="hiddenSystems(record.host_id)" class="muted" data-hidden>{{ t('knowledge.alsoInHidden', { n: n(hiddenSystems(record.host_id)) }) }}</li>
                   </ul>
                   <NoValue v-else />
                 </td>
@@ -272,7 +275,7 @@ function otherSystems(hostId: string): AlsoIn[] {
                         <dt>{{ t('knowledge.collectorSays') }}</dt>
                         <dd><FactValue :value="fact.collected_value ?? fact.value" /><FactSender :facts="[fact]" /></dd>
                         <dt>{{ t('knowledge.agentSays') }}</dt>
-                        <dd><FactValue :value="fact.agent.value" /></dd>
+                        <dd><FactValue :value="fact.agent.value" /><FactSender :facts="[fact.agent]" /></dd>
                       </dl>
                     </div>
                     <template v-else><FactValue :value="fact.value" /><FactSender :facts="[fact]" /></template>

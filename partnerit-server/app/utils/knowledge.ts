@@ -28,10 +28,13 @@ export function documentSubject(id: string): { kind: 'system' | 'host' | 'area' 
   return kind === 'system' || kind === 'host' || kind === 'area' ? { kind, id: id.slice(at + 1) } : { kind: 'other', id }
 }
 
-/** The one person who sent all of these values when that is not the first reporter of any, so that a list says it once; null otherwise. */
-export function oneSender(facts: readonly Pick<Fact, 'other_reporter' | 'uploaded_by'>[]): Named | null {
+/** Who sent a value: a fact, or the agent's fact beside a collector's. */
+export type Sent = Pick<Fact, 'other_reporter' | 'uploaded_by'>
+
+/** The one person who sent all of these values, an agent's beside a collector's included, when that is not the first reporter of any, so that a list says it once; null otherwise. */
+export function oneSender(facts: readonly (Sent & Pick<Fact, 'agent'>)[]): Named | null {
   const who = facts[0]?.uploaded_by ?? null
-  return facts.length > 1 && facts.every((fact) => fact.other_reporter && fact.uploaded_by?.id === who?.id) ? who : null
+  return facts.length > 1 && facts.every((fact) => [fact, fact.agent ?? fact].every((sent) => sent.other_reporter && sent.uploaded_by?.id === who?.id)) ? who : null
 }
 
 /** A size in bytes as people read it; the exact number of bytes stays next to it where it matters. */

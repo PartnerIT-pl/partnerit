@@ -395,6 +395,17 @@ await inRollback(async (tx) => {
   const [m2, mx] = [await rowOf(S2), await rowOf(SX)]
   check(m2?.shared.map((x: any) => x.other_system_id).sort().join() === [S1, S3, SY].sort().join() && m2.shared.every((x: any) => x.other_host_id === HK7) && m2.hosts[0].hidden_systems === 0 && mx?.collision?.prefix.join() === S3 && mx.collision.hidden === 0,
     'a manager reads every identifier', JSON.stringify([m2, mx?.collision]))
+  // The page of one system, one click further: the same identifiers, by the same rule. His host is placed in her system too.
+  await applyItems(tx, await store(tx, [
+    factAdded('dev-fold-y', S2, HK8, 'fold-ops-f8', '2026-12-09T09:22:00Z'),
+    regItem('dev-fold-y', 'host_assigned', '2026-12-09T09:23:00Z', { host_id: HK8, system_id: S3 }),
+  ]))
+  const page = async (who: typeof scope) => (await systemDetail(who, S2, {})).hosts.find((h) => h.host_id === HK8)
+  const [opened, whole] = [await systemDetail(bob, S2, {}), await page(scope)]
+  const own = opened.hosts[0]
+  check(opened.hosts.length === 1 && ![S1, S3, SY, HK7].some((id) => JSON.stringify(opened).includes(id)), 'the page of a system gives an operator no identifier of a system or a host they may not read', JSON.stringify(opened.hosts))
+  check(own?.hidden_systems === 3 && own.shared.length === 0 && own.system_ids.join() === S2, 'and counts those systems, one that holds both records once', JSON.stringify(own))
+  check(whole?.hidden_systems === 0 && whole.system_ids.join() === [S2, S3].join() && [S1, SY].every((id) => whole.shared.some((x) => x.other_system_id === id && x.other_host_id === HK7)), 'a manager reads them there too', JSON.stringify(whole))
 })
 await inRollback(async (tx) => {
   const dbx = tx as unknown as Db

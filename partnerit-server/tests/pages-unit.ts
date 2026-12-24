@@ -317,6 +317,44 @@ for (const [locale, words] of [['en', 'Sent by Bob, not by the first reporter'],
   const all = messages[locale].knowledge.sentByAll.replace('{who}', 'Bob')
   const above = async (facts: unknown[]) => textOf(await render('SenderHint', { facts }, locale))
   check((await above([his, his])).includes(all) && !(await above([his, hers])).includes(all) && (await above([his, hers])).includes(messages[locale].knowledge.sentByHint) && (await above([hers])) === '', `a list of one other sender's values says it once, a mixed one explains the notes, the usual one says nothing (${locale})`)
+  // An agent's value beside a collected one: each names its own sender.
+  const agent = (more: Record<string, unknown>) => ({ value: 'w', author: 'claude:1', basis: 'b', channel: 'ssh', session: null, recorded_at: null, device: null, ...more })
+  const [bobs, anns] = [agent({ other_reporter: true, uploaded_by: { id: 'b', name: 'Bob' } }), agent({ other_reporter: false, uploaded_by: { id: 'a', name: 'Ann' } })]
+  const mixed = { ...hers, conflict: true, agent: bobs }
+  const reverse = { ...his, conflict: true, agent: anns }
+  const same = { ...his, conflict: true, agent: bobs }
+  const hint = messages[locale].knowledge.sentByHint
+  const [cell, turned] = [textOf(await render('ContentValue', { fact: mixed }, locale)), textOf(await render('ContentValue', { fact: reverse }, locale))]
+  check(cell.split(words).length === 2 && cell.indexOf(words) > cell.indexOf(messages[locale].knowledge.contents.agentValue), `an agent's value of another sender names them beside it (${locale})`, cell)
+  check(turned.split(words).length === 2 && turned.indexOf(words) < turned.indexOf(messages[locale].knowledge.contents.agentValue), `and only the collected value does when that one is theirs (${locale})`, turned)
+  check((await above([hers, mixed])) === hint && (await above([his, reverse])) === hint && (await above([his, same])).includes(all), `the sentence above counts the agents' values (${locale})`, await above([his, reverse]))
+}
+
+// ---- the page of one system: other systems the reader may not read, and two senders of one key ----
+{
+  const none = { template: '', render: () => null }
+  const list = { apiQuery: ref({}), values: ref({ history: '', include_gone: '' }), cleared: ref(null), active: ref([]), location: () => '/' }
+  provide({ useRoute: () => ({ params: { system: 's' }, query: {}, path: '/knowledge/s' }), useListQuery: () => list, useWorkspaces: () => ({ any: ref(false), path: () => null }), useDirectory: () => ({ systemName: () => null, systemWords: () => null, hostName: () => null, targetKind: () => null }) })
+  const part = { scope: { namespaces: [], regions: [], tags: {}, resource_groups: [] }, production: null }
+  const record = (id: string, more: object) => ({ host_id: id, kind: 'host', machine_name: id, addresses: [], fingerprints: [], first_seen_at: null, last_seen_at: null, current_facts: 1, system_ids: ['s'], shared: [], ...more })
+  const agent = { fact_id: 'a', value: 'w', author: 'claude:1', basis: 'b', channel: 'ssh', session: null, recorded_at: null, device: null, uploaded_by: { id: 'b', name: 'Bob' }, other_reporter: true }
+  const fact = { fact_id: 'f', host_id: 'm', key: 'k', value: 'v', collected_value: 'v', source: 'collected', conflict: true, agent, uploaded_by: { id: 'a', name: 'Ann' }, other_reporter: false }
+  for (const locale of ['en', 'pl'] as const) {
+    const { knowledge } = messages[locale]
+    const show = async (more: object, facts: unknown[] = []) => {
+      const hosts = [record('m', more), record('c', { kind: 'cluster', provider: null, ...part, ...more })]
+      const answer = { system: { system_id: 's', name: 'S', areas: [], hosts: 1, records: 1 }, hosts, documents: [], items: facts, total: facts.length, page: 1, limit: 50 }
+      provide({ useApi: (request: () => { path: string }) => ({ data: ref(request().path.endsWith('/access') ? { hosts: [] } : answer), state: ref('ready'), detail: ref(null), busy: ref(false), reload: () => {} }) })
+      return render('pages/knowledge/[system]/index.vue', {}, locale, { FilterForm: none, SortHeader: none, ListPagination: none, RecordContents: none })
+    }
+    const said = knowledge.alsoInHidden.replace('{n}', '2')
+    const hidden = textOf(await show({ hidden_systems: 2 }))
+    check(hidden.split(said).length === 3, `the page of a system counts the systems the reader may not read, for a machine and for a cluster (${locale})`, hidden)
+    check(!(await show({ hidden_systems: 0 })).includes('data-hidden') && !(await show({})).includes('data-hidden'), `and says nothing where there are none (${locale})`)
+    const sides = textOf(await show({}, [fact]))
+    const words = knowledge.sentBy.replace('{who}', 'Bob')
+    check(sides.split(words).length === 2 && sides.indexOf(words) > sides.indexOf(knowledge.agentSays) && sides.includes(knowledge.sentByHint), `an agent's value beside the collector's names its sender on the page (${locale})`, sides.slice(sides.indexOf(knowledge.sentByHint)))
+  }
 }
 
 // ---- the registry and the downloads of an operator ----

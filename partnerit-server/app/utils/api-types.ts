@@ -290,6 +290,8 @@ export interface HostRow extends TargetFields {
   system_ids?: string[]
   /** Other records of the same machine placed in other systems (information, not a collision). */
   shared?: RegistryShared[]
+  /** How many other systems hold this machine that the reader may not read; absent from an older server. */
+  hidden_systems?: number
   /** Clones: records with the same SSH host key or RDP certificate under another machine name; absent from an older server. */
   duplicate_of?: DuplicateOf[]
 }
@@ -312,6 +314,8 @@ export interface AgentFact {
   /** The core that uploaded it; it may be another core than the one of the collected fact. */
   device: Named | null
   uploaded_by: Named | null
+  /** As `other_reporter` of a fact, for the person who sent this one. */
+  other_reporter?: boolean
 }
 
 export type FactValueType = string | number | boolean | string[] | null
