@@ -22,6 +22,8 @@ use crate::target::Target;
 use crate::wire::{parse_version, SecurityTranscript, Stream, Tap};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+/// The characters of a server's name that are kept.
+const MAX_NAME: usize = 200;
 
 /// The security type the connection used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,7 +288,8 @@ pub(crate) async fn connect_with(
     let (maj, min) = transcript.version.unwrap_or(version);
     let info = ConnectInfo {
         target: target.clone(),
-        server_name: client.server_name().to_owned(),
+        // Its length is the server's to choose, and the name goes into rows, records and results.
+        server_name: client.server_name().chars().take(MAX_NAME).collect(),
         width,
         height,
         rfb_version: format!("{maj}.{min}"),
