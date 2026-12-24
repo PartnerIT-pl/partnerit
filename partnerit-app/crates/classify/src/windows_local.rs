@@ -17,7 +17,7 @@
 use std::cell::RefCell;
 
 use partnerit_patterns::powershell::{addition_pattern, destructive_pattern_any, DestructiveKind};
-use partnerit_patterns::ps_lex::{for_both_readings, groups};
+use partnerit_patterns::ps_lex::{for_both_readings, groups, without_blocks};
 use partnerit_patterns::RuleId;
 
 use crate::detect::{detect_risks, windows_program_name, Dialect};
@@ -28,7 +28,9 @@ use crate::powershell::{ps_args, ps_cmd, ps_cmd_index, ps_param, ps_units, stage
 pub(crate) fn add_windows_risks(risks: &mut Vec<PosixRisk>, line: &str) {
     let mut direct = Vec::new();
     let nested = groups(line).unwrap_or_default();
-    for unit in std::iter::once(line).chain(nested.iter().map(String::as_str)).flat_map(ps_units).filter(|unit| !unit.exempt) {
+    // The words behind a block belong to the command in front of it.
+    let outer = without_blocks(line);
+    for unit in std::iter::once(line).chain(nested.iter().map(String::as_str)).chain(outer.as_deref()).flat_map(ps_units).filter(|unit| !unit.exempt) {
         let Some(risk) = unit_risk(unit.stage, unit.piped, unit.left) else { continue };
         let words = |risk: &PsRisk| stage_text(risk.stage());
         if !direct.iter().map(words).any(|known| known.contains(&words(&risk))) {

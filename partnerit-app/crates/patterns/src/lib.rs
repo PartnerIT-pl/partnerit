@@ -383,7 +383,7 @@ pub mod posix {
 /// PowerShell text sent to a remote desktop (`rdp.sh exec|type`).
 pub mod powershell {
     use super::*;
-    use crate::ps_lex::{braced_variable_at, comment_at, continuation_at, decode_encoded, groups, is_space, is_typographic_quote, literal_at, other_reading, outer_commands, plain_dashes, shell_option, typed_lines, words_before_command, ShellOption};
+    use crate::ps_lex::{braced_variable_at, comment_at, continuation_at, decode_encoded, doubtful, groups, is_space, is_typographic_quote, literal_at, other_reading, outer_commands, plain_dashes, shell_option, ShellOption, typed_lines, without_blocks, words_before_command};
 
     /// What a destructive expression is about (the `kind` of `RDP_DESTRUCTIVE` in blast-radius).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -588,6 +588,8 @@ pub mod powershell {
             depth: usize,
             /// After a `<#` that may or may not start a comment.
             doubt: bool,
+            /// The open blocks, and whether each is one of `ForEach-Object`, which runs it for what the pipeline gives it.
+            blocks: Vec<bool>,
             out: Vec<Command>,
         }
         impl Cut {
@@ -606,9 +608,20 @@ pub mod powershell {
                 }
                 self.has_word = true;
             }
+            /// The command stands in a block of `ForEach-Object` and uses a variable: it gets what the pipeline finds, like one
+            /// behind the `|`.
+            fn fed(&self) -> bool {
+                self.blocks.contains(&true) && self.text.contains('$')
+            }
+            /// The command in front of a `{` runs the block for each object.
+            fn repeats(&self) -> bool {
+                let name = split_word(command_start(self.text.trim_matches(is_space))).0.to_ascii_lowercase();
+                let name = name.rsplit('\\').next().unwrap_or_default();
+                name == "foreach-object" || (self.piped && matches!(name, "%" | "foreach")) || matches!(name, "-process" | "-parallel")
+            }
             fn finish(&mut self, next_piped: bool) {
                 if self.has_word {
-                    self.out.push(Command { text: self.text.trim_matches(is_space).to_string(), bare: self.bare.trim_matches(is_space).to_string(), piped: self.piped });
+                    self.out.push(Command { text: self.text.trim_matches(is_space).to_string(), bare: self.bare.trim_matches(is_space).to_string(), piped: self.piped || self.fed() });
                 }
                 self.text.clear();
                 self.bare.clear();
@@ -657,7 +670,13 @@ pub mod powershell {
                 // PowerShell goes on with the pipeline, or with the list, on the next line.
                 cut.own(" ");
             } else if matches!(c, '\n' | '\r' | ';' | '{' | '}') {
+                let repeats = c == '{' && cut.repeats();
                 cut.finish(false);
+                match c {
+                    '{' => cut.blocks.push(repeats),
+                    '}' => drop(cut.blocks.pop()),
+                    _ => {}
+                }
             } else if (c == '&' && t.get(i + 1) == Some(&'&')) || (c == '|' && t.get(i + 1) == Some(&'|')) {
                 cut.finish(false);
                 i += 1;
@@ -793,15 +812,28 @@ pub mod powershell {
         let words: Vec<String> = spaced.split(is_space).filter(|w| !w.is_empty()).map(str::to_ascii_lowercase).collect();
         // What `cmd /c` runs is checked on its own.
         let shutdown = split_word(canonical.trim_start_matches("| ")).0.eq_ignore_ascii_case("shutdown") || matches!(inner_text(canonical), Inner::Text(..));
+        // A program takes the word for an argument of its own (`psql -c "…" -L -WhatIf`).
+        let name = split_word(canonical.trim_start_matches("| ")).0.to_ascii_lowercase();
+        let cmdlet = is_cmdlet(&name) || matches!(inner_text(canonical), Inner::Text(..));
         let end = words.iter().position(|w| w == "--").unwrap_or(words.len());
         (0..end).any(|i| {
             let before = i.checked_sub(1).map_or("", |k| words[k].as_str());
             match words[i].as_str() {
-                "-whatif" => before != ",",
+                "-whatif" => cmdlet && before != ",",
                 "/a" => shutdown && !before.ends_with([',', '>']) && !matches!(before, "/c" | "/d" | "/m" | "/t" | "-c" | "-d" | "-m" | "-t"),
                 _ => false,
             }
         })
+    }
+
+    /// Whether a command word in lower case is a command of PowerShell, which knows `-WhatIf`: `Verb-Noun`, or an alias of one that
+    /// changes something.
+    pub fn is_cmdlet(name: &str) -> bool {
+        const ALIASES: [&str; 26] = [
+            "ri", "rm", "rmdir", "rd", "del", "erase", "rp", "sp", "si", "sc", "clc", "cli", "clp", "ni", "md", "mkdir", "mi", "move", "mv", "rni", "ren", "cp", "copy", "kill", "spps", "spsv",
+        ];
+        // (In the reading for `cmd.exe` a brace is written `?`: `& { Stop-Service x -WhatIf }`.)
+        !name.contains(|c: char| c.is_alphanumeric()) || (name.contains('-') && !name.starts_with('-') && !name.ends_with(".exe")) || ALIASES.contains(&name)
     }
 
     fn is_cmd_removal_name(name: &str) -> bool {
@@ -897,6 +929,11 @@ pub mod powershell {
                     }
                 }
                 "iex" | "invoke-expression" => {
+                    // `-Command:'…'`
+                    if let Some(at) = lw.find(':').filter(|&at| at >= 2 && "-command".starts_with(&lw[..at])) {
+                        let value = plain_dashes(from)[at + 1..].to_string();
+                        return if value.starts_with(['\'', '"']) { text(&value) } else { Inner::None };
+                    }
                     if lw.len() >= 2 && "-command".starts_with(&lw) {
                         continue;
                     }
@@ -930,6 +967,8 @@ pub mod powershell {
     /// - the commands of `cmd /c …`, `powershell -Command …`, `-EncodedCommand …` and `Invoke-Expression '…'`; one that cannot be
     ///   read is refused ([`PS_UNREAD_RULE`]);
     /// - a command behind an assignment or behind `if exist …` ([`command_start`]);
+    /// - a command in the block of `ForEach-Object` that uses what the pipeline gives it (`… | % { Remove-Item $_ }`), and the
+    ///   words of a command behind a block among its arguments ([`without_blocks`]);
     /// - the forms of the port's own expressions (`data/port-patterns.tsv`: `spsv`,
     ///   `-StartupType:Disabled`, `rd /s`, …).
     ///
@@ -952,7 +991,8 @@ pub mod powershell {
 
     /// [`destructive_hit`] for a text that is handed to PowerShell itself: the lines of a string are text there.
     pub fn exec_destructive_hit(text: &str) -> Option<RuleId> {
-        if !is_allowed_exception(text) {
+        // Deliberate difference: a release in a text that may be read in two ways ([`doubtful`]) counts for nothing.
+        if !is_allowed_exception(text) || doubtful(text) {
             if let Some(rule) = driver_destructive_hit(text) {
                 return Some(rule);
             }
@@ -962,6 +1002,7 @@ pub mod powershell {
         commands_hit(text, 0)
             .or_else(|| text.contains(is_typographic_quote).then(|| commands_hit(&text.replace(is_typographic_quote, "?"), 0)).flatten())
             .or_else(|| commands_hit(&other_reading(text)?, 0))
+            .or_else(|| commands_hit(&without_blocks(text)?, 0))
     }
 
     /// The commands of a text and those in its parentheses, each with its own words ([`outer_commands`], [`groups`]).

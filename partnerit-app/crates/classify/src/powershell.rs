@@ -3,8 +3,8 @@
 //! (`blast-radius.mjs:859-1064`). Enough to pull commands and arguments out of a line; it does not
 //! evaluate anything.
 
-use partnerit_patterns::powershell::{destructive_pattern_any, DestructiveKind};
-use partnerit_patterns::ps_lex::{braced_variable_at, comment_at, continuation_at, groups, is_dash, is_space, literal_at, other_reading, outer_commands, plain_dashes, without_groups, words_before_command};
+use partnerit_patterns::powershell::{destructive_pattern_any, is_cmdlet, DestructiveKind};
+use partnerit_patterns::ps_lex::{braced_variable_at, comment_at, continuation_at, doubtful, groups, is_dash, is_space, literal_at, other_reading, outer_commands, plain_dashes, without_blocks, without_groups, words_before_command};
 use partnerit_patterns::RuleId;
 
 use crate::cloud::CloudRisk;
@@ -152,12 +152,19 @@ pub fn ps_scan(text: &str) -> Vec<PsToken> {
 /// Deliberate difference: a pipeline goes on after a line end behind `|` or a comma, and on a line that starts with `|`, as in
 /// PowerShell. In the original the command on the next line was one of its own, without what feeds it.
 pub fn ps_statements(text: &str) -> Vec<Vec<Stage>> {
+    statements_in_blocks(text).into_iter().map(|(stages, _)| stages).collect()
+}
+
+/// [`ps_statements`], and whether each stands in a block that `ForEach-Object` runs for what the pipeline gives it.
+fn statements_in_blocks(text: &str) -> Vec<(Vec<Stage>, bool)> {
     let mut statements = Vec::new();
+    // The open blocks, and whether each is one of `ForEach-Object`.
+    let mut blocks: Vec<bool> = Vec::new();
     let mut stages: Vec<Stage> = Vec::new();
     let mut words: Stage = Vec::new();
-    let finish = |stages: &mut Vec<Stage>, statements: &mut Vec<Vec<Stage>>| {
+    let finish = |stages: &mut Vec<Stage>, statements: &mut Vec<(Vec<Stage>, bool)>, blocks: &[bool]| {
         if stages.iter().any(|s| !s.is_empty()) {
-            statements.push(stages.drain(..).filter(|s| !s.is_empty()).collect());
+            statements.push((stages.drain(..).filter(|s| !s.is_empty()).collect(), blocks.contains(&true)));
         }
         stages.clear();
     };
@@ -166,11 +173,18 @@ pub fn ps_statements(text: &str) -> Vec<Vec<Stage>> {
     for t in ps_scan(text) {
         match t {
             PsToken::Sep(PsSep::Newline) if (words.is_empty() && (line_end || !stages.is_empty())) || words.last() == Some(&PsToken::Comma) => continue,
-            PsToken::Sep(PsSep::Pipe) if line_end && words.is_empty() && stages.is_empty() => stages = statements.pop().unwrap_or_default(),
+            PsToken::Sep(PsSep::Pipe) if line_end && words.is_empty() && stages.is_empty() => stages = statements.pop().map(|(stages, _)| stages).unwrap_or_default(),
             PsToken::Sep(PsSep::Pipe) => stages.push(std::mem::take(&mut words)),
             PsToken::Sep(sep) => {
+                let name = ps_cmd(&words);
+                let repeats = sep == PsSep::Open && (matches!(name.as_str(), "foreach-object" | "-process" | "-parallel") || (matches!(name.as_str(), "%" | "foreach") && !stages.is_empty()));
                 stages.push(std::mem::take(&mut words));
-                finish(&mut stages, &mut statements);
+                finish(&mut stages, &mut statements, &blocks);
+                match sep {
+                    PsSep::Open => blocks.push(repeats),
+                    PsSep::Close => drop(blocks.pop()),
+                    _ => {}
+                }
                 line_end = sep == PsSep::Newline;
                 continue;
             }
@@ -179,7 +193,7 @@ pub fn ps_statements(text: &str) -> Vec<Vec<Stage>> {
         line_end = false;
     }
     stages.push(words);
-    finish(&mut stages, &mut statements);
+    finish(&mut stages, &mut statements, &blocks);
     statements
 }
 
@@ -435,7 +449,10 @@ pub(crate) fn stage_is_exempt(stage: &[PsToken]) -> bool {
     let cmd = ps_cmd(stage);
     let value_of = |before: &str| before == "," || before.ends_with('>') || matches!(before, "/c" | "/d" | "/m" | "/t" | "-c" | "-d" | "-m" | "-t");
     let abort = (cmd == "shutdown" || cmd.ends_with("\\shutdown") || cmd.ends_with("/shutdown")) && own.iter().any(|(w, before)| w == "/a" && !value_of(before));
-    (whatif && PsRisk::cmd_recursive(stage).is_none()) || abort
+    // Deliberate difference: only commands of PowerShell know `-WhatIf`; a program takes it for an argument of its own.
+    let name = cmd.rsplit(['\\', '/']).next().unwrap_or(&cmd);
+    let cmdlet = is_cmdlet(name) || matches!(name.trim_end_matches(".exe"), "powershell" | "pwsh");
+    (whatif && cmdlet && PsRisk::cmd_recursive(stage).is_none()) || abort
 }
 
 /// A stage cut at each unquoted `&` word that follows a command word (PowerShell 7's background
@@ -461,7 +478,7 @@ fn split_background(stage: &[PsToken]) -> Vec<Stage> {
 pub(crate) struct Unit {
     /// Its words, from the command word on ([`command_stage`]).
     pub stage: Stage,
-    /// It stands behind a `|`.
+    /// It stands behind a `|`, or gets what a pipeline finds in a block of `ForEach-Object`.
     pub piped: bool,
     /// The stage before it in the pipeline.
     pub left: Option<Stage>,
@@ -474,13 +491,17 @@ pub(crate) struct Unit {
 pub(crate) fn ps_units(text: &str) -> Vec<Unit> {
     let cut = |text: &str| {
         let mut units = Vec::new();
-        for stages in ps_statements(text) {
+        for (stages, repeated) in statements_in_blocks(text) {
             for (s, stage) in stages.iter().enumerate() {
                 for (k, part) in split_background(stage).into_iter().enumerate() {
                     let piped = s > 0 && k == 0;
                     // What feeds a piped stage is the last command of the stage before it.
                     let left = if piped { split_background(&stages[s - 1]).pop() } else { None };
                     let stage = command_stage(part);
+                    // Deliberate difference: a command in the block of `ForEach-Object` that uses a variable gets what the pipeline
+                    // finds, like one behind the `|`. (With `-Recurse` or `-Force` it is a removal of its own, as in the original.)
+                    let flagged = || ps_param(&ps_args(&stage), &["recurse"]).is_some() || ps_param(&ps_args(&stage), &["force"]).is_some();
+                    let piped = piped || (repeated && !flagged() && stage.iter().any(|t| matches!(t, PsToken::Word(w) if w.w.contains('$'))));
                     units.push(Unit { exempt: stage_is_exempt(&stage), stage, piped, left });
                 }
             }
@@ -579,6 +600,16 @@ pub fn ps_classify(text: &str) -> Vec<PsRisk> {
     let mut risks = classify_nested(text);
     if let Some(other) = other_reading(text) {
         add_unknown(&mut risks, classify_nested(&other));
+    }
+    // Deliberate difference: the words behind a block belong to the command in front of it.
+    if let Some(outer) = without_blocks(text) {
+        add_unknown(&mut risks, classify_nested(&outer));
+    }
+    // Deliberate difference: when the ends of the strings are not certain, each piece is read as a command, and nothing is released.
+    if doubtful(text) {
+        for piece in text.split(['\n', '\r', ';', '|', '&', '{', '}']).filter(|piece| !piece.trim().is_empty()) {
+            add_unknown(&mut risks, classify_flat(piece, false));
+        }
     }
     risks
 }

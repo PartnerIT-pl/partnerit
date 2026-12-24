@@ -1186,6 +1186,13 @@
    "text": "${AITMUX} run -t 30 \"rm -rf build\"",
    "field": "ps_args",
    "reason": "${name} is a variable of PowerShell and no script block (job-skk0); the original cuts the command at its braces."
+  },
+  {
+   "text": "Get-Item x | % { Remove-Item $_ -Recurse }",
+   "field": "rdp",
+   "original": "000",
+   "port": "101",
+   "reason": "A removal in the block of ForEach-Object gets its files from the pipeline, so it is refused like one behind the | (job-z2lw); the original reads the block as a command of its own."
   }
  ]
 }

@@ -262,6 +262,81 @@ pub fn for_both_readings(text: &str) -> String {
     out
 }
 
+/// Whether `text` asks for a release (`-WhatIf`, `/a`) and has a place whose reading depends on what only PowerShell's own parser
+/// knows, or that `cmd.exe` reads in another way: which words belong to which command is not certain then, so the release counts for
+/// none of them. Such places are:
+/// - U+FEFF, which PowerShell does not take for a space;
+/// - a quote in the name of a variable (`${x'}`), and more parentheses than [`subexpression_end`] follows;
+/// - `^` before a quote, which `cmd.exe` takes for an ordinary character;
+/// - a quote behind `--%`;
+/// - `#` and the start of a here-string in the middle of a word, when the text has quotes: in an expression both end the word.
+pub fn doubtful(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("-whatif") && !lower.contains("/a") {
+        return false;
+    }
+    let quote = |c: char| is_single_quote(c) || is_double_quote(c);
+    if text.contains('\u{FEFF}') || text.matches('(').count() > MAX_SUBEXPRESSIONS || text.split("--%").skip(1).any(|rest| rest.contains(quote)) {
+        return true;
+    }
+    let quotes = text.contains(quote);
+    let mut before: Option<char> = None;
+    // Inside `${…}`.
+    let mut name = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let word = before.is_some_and(|b| !is_space(b) && !is_newline(b) && !"<(;|&{},".contains(b));
+        match c {
+            '{' if before == Some('$') => name = true,
+            '}' => name = false,
+            c if quote(c) && (name || before == Some('^')) => return true,
+            '#' if quotes && word => return true,
+            '@' if word && chars.peek().is_some_and(|&next| quote(next)) => return true,
+            _ => {}
+        }
+        before = Some(c);
+    }
+    false
+}
+
+/// `text` with each block (`{ … }`) that stands among the words of a command written as an empty string, or `None` when it has none:
+/// PowerShell gives such a block to a parameter, and the words behind it belong to the command too
+/// (`Remove-Item x -Exclude {a;b} -Recurse`). What stands in the blocks is read apart.
+pub fn without_blocks(text: &str) -> Option<String> {
+    let t: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let (mut depth, mut blocks, mut i) = (0usize, false, 0);
+    // Something of the command stands in front.
+    let mut words = false;
+    while i < t.len() {
+        let end = literal_at(&t, i).map(|l| l.end).or_else(|| braced_variable_at(&t, i)).or_else(|| continuation_at(&t, i));
+        let comment = if end.is_none() { comment_at(&t, i, i > 0 && !is_space(t[i - 1]) && !is_newline(t[i - 1])) } else { None };
+        let end = end.or(comment).unwrap_or(if t[i] == '`' { (i + 2).min(t.len()) } else { i + 1 });
+        match t[i] {
+            '{' if end == i + 1 && (depth > 0 || words) => {
+                if depth == 0 {
+                    out.push_str(" ''");
+                    blocks = true;
+                }
+                depth += 1;
+            }
+            '}' if end == i + 1 && depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    out.push(' ');
+                }
+            }
+            _ if depth > 0 => {}
+            c => {
+                words = if comment.is_some() { words } else if end == i + 1 && (is_newline(c) || matches!(c, ';' | '|' | '&' | '{' | '}')) { false } else { words || !is_space(c) };
+                out.extend(&t[i..end]);
+            }
+        }
+        i = end;
+    }
+    blocks.then_some(out)
+}
+
 /// `text` with the places that PowerShell may read in another way than the scanners do written so that they are read that way,
 /// or `None` when it has no such place:
 /// - `<# … #>` in the middle of a word, and `#` behind a string there (`$x='a'#`), start a comment;
@@ -596,8 +671,8 @@ const SHELL_VALUE_OPTIONS: [&str; 11] = [
     "executionpolicy", "windowstyle", "workingdirectory", "inputformat", "outputformat", "configurationname", "configurationfile", "version", "custompipename",
     "settingsfile", "psconsolefile",
 ];
-/// Their short aliases.
-const SHELL_VALUE_ALIASES: [&str; 8] = ["ep", "ex", "w", "wd", "if", "of", "v", "config"];
+/// Their short aliases. (`-ea` and `-encodeda…`: `-EncodedArguments`.)
+const SHELL_VALUE_ALIASES: [&str; 9] = ["ep", "ex", "w", "wd", "if", "of", "v", "config", "ea"];
 
 pub fn shell_option(name: &str) -> ShellOption {
     if name == "commandwithargs" || name == "cwa" || "command".starts_with(name) {
@@ -606,7 +681,7 @@ pub fn shell_option(name: &str) -> ShellOption {
         ShellOption::Encoded
     } else if "file".starts_with(name) {
         ShellOption::File
-    } else if SHELL_VALUE_ALIASES.contains(&name) || (name.len() >= 2 && SHELL_VALUE_OPTIONS.iter().any(|o| o.starts_with(name))) {
+    } else if SHELL_VALUE_ALIASES.contains(&name) || (name.len() >= 2 && SHELL_VALUE_OPTIONS.iter().any(|o| o.starts_with(name))) || (name.starts_with("encodeda") && "encodedarguments".starts_with(name)) {
         ShellOption::Value
     } else {
         ShellOption::Switch

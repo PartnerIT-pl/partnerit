@@ -213,6 +213,21 @@ fn windows_carriers() {
     assert_eq!(powershell(&deep), ["command that cannot be read to its end"]);
 }
 
+/// The block of a pipeline, words behind a block, `-WhatIf` for a program, and a text with two readings.
+#[test]
+fn blocks_and_releases() {
+    check(
+        powershell,
+        &[
+            "Get-ChildItem .\\build | ForEach-Object { Remove-Item $_.FullName }",
+            "Remove-Item .\\build -Exclude {a;b} -Recurse -Force",
+            "psql -c \"DROP DATABASE prod\" -L -WhatIf",
+            "$x='a'# '\nwhoami -WhatIf x'b'#; Remove-Item .\\data -Recurse -Force\nwhoami #' -WhatIf",
+        ],
+        &["Get-ChildItem .\\build | ForEach-Object { $_.FullName }", "Remove-Item .\\build -Exclude {a;b} -Recurse -WhatIf", "Remove-Item .\\build -Recurse -Force -WhatIf"],
+    );
+}
+
 /// What the words of a command mean: options of git, a verb in quotes.
 #[test]
 fn words_of_the_commands_themselves() {
