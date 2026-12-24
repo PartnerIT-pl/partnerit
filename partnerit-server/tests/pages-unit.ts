@@ -1,7 +1,8 @@
 // Unit checks of the server's pages: text of other people is shown with its invisible characters as codes and its direction kept to
 // itself (JsonBlock, the values of facts, the name of a tool), a sign-out the server did not confirm keeps the visitor where they
 // are, the sign-in page names the device of the very query it sends, a value of an unexpected shape is shown whole, and the
-// texts of incidents that were not checked, or stand for several secrets, say so. No server and no browser. Run as
+// texts of incidents that were not checked, or stand for several secrets, say so; a step of the sign-in or the set-up that the
+// server did not answer can be repeated, also when the server had done it. No server and no browser. Run as
 // `npx tsx tests/pages-unit.ts`.
 import { ref } from 'vue'
 import { messages, provide, render, setupOf, textOf } from './lib/pages'
@@ -123,6 +124,108 @@ const HIDDEN = /[\u202A-\u202E\u2066-\u2069\u200B-\u200F]/
   open(`/login?${QUERY}`, DEVICE)
   html = await render('pages/login.vue')
   check(html.includes('WS-01') && html.includes('<form') && !html.includes('data-blocked'), 'a named device is shown above the form', html)
+}
+
+// ---- the sign-in and the set-up: a server that does not answer ----
+{
+  const real = globalThis.fetch
+  const timeout = AbortSignal.timeout
+  let waits = 0
+  AbortSignal.timeout = (ms) => { waits = ms; return timeout.call(AbortSignal, 5) }
+  type Answer = 'hangs' | 'body hangs' | { status?: number; body?: Record<string, unknown> }
+  let asked: string[] = []
+  let answers: Array<[string, Answer]> = []
+  const until = (signal?: AbortSignal) => new Promise<never>((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason)))
+  globalThis.fetch = (async (path: string, init: any) => {
+    asked.push(path.split('/').pop()!)
+    const at = answers.findIndex(([name]) => path.endsWith(name))
+    if (at < 0) return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) }
+    const [, answer] = answers.splice(at, 1)[0]!
+    if (answer === 'hangs') return until(init.signal)
+    if (answer === 'body hangs') return { ok: true, status: 200, headers: new Headers(), json: () => until(init.signal) }
+    return { ok: (answer.status ?? 200) < 400, status: answer.status ?? 200, headers: new Headers(), json: async () => answer.body ?? {} }
+  }) as never
+  const within = <T>(work: Promise<T>) => Promise.race([work, new Promise<'still busy'>((resolve) => setTimeout(() => resolve('still busy'), 500))])
+  const refused = (code: string): Answer => ({ status: 401, body: { code } })
+  const location = { href: '' }
+  const QUERY = 'client_id=partnerit_dev_1&sig=x'
+  const page = async (file: string, fullPath: string, query: Record<string, string> = {}) => {
+    asked = []
+    location.href = ''
+    provide({
+      definePageMeta: () => {}, useHead: () => {}, onMounted: () => {}, useRoute: () => ({ fullPath, query }), window: { location },
+      useFetch: async () => ({ data: ref({ name: 'WS-01', registeredAt: '2026-12-01T10:00:00.000Z', enrolled: true }), error: ref(null), refresh: async () => {} }),
+      useI18n: () => ({ t: (key: string) => key }),
+    })
+    return setupOf(file)
+  }
+  for (const hang of ['hangs', 'body hangs'] as const) {
+    const login = await page('pages/login.vue', '/login')
+    answers = [['/email', hang]]
+    let end = await within(login.submitPassword())
+    check(end !== 'still busy' && !login.busy.value && login.error.value === 'login.noAnswer' && login.stage.value === 'password' && location.href === '' && waits > 0 && waits <= 20_000, `a password that is not answered (${hang}) ends with a message and a free button`, JSON.stringify([end, login.error.value, location.href, waits]))
+    answers = [['/email', { body: { twoFactorRedirect: true } }], ['/verify-totp', hang], ['/verify-totp', refused('INVALID_TWO_FACTOR_COOKIE')]]
+    await login.submitPassword()
+    end = await within(login.submitCode())
+    check(end !== 'still busy' && !login.busy.value && login.error.value === 'login.noAnswer' && !login.expired.value && location.href === '', `so does a code (${hang})`, JSON.stringify([end, login.error.value, location.href]))
+    await login.submitCode()
+    check(login.expired.value && login.error.value === 'login.stepExpired', 'a code the server had accepted after all leads back to the password', login.error.value)
+  }
+  {
+    const login = await page('pages/login.vue', `/login?${QUERY}`)
+    answers = [['/email', { body: { twoFactorRedirect: true } }], ['/verify-totp', 'hangs'], ['/verify-totp', { body: { token: 'fake' } }]]
+    await login.submitPassword()
+    await within(login.submitCode())
+    await login.submitCode()
+    check(login.expired.value && location.href === '', 'for a waiting application a session without the way back starts again, and does not end at the pages of the server', location.href)
+  }
+  const URI = { body: { totpURI: 'otpauth://totp/x?secret=ABCD' } }
+  const invited = async () => {
+    const setup = await page('pages/setup.vue', '/setup', { token: 'fake', email: 'a@example.invalid' })
+    setup.password.value = setup.repeat.value = 'fake-password-1'
+    return setup
+  }
+  {
+    const setup = await invited()
+    answers = [['/reset-password', 'hangs']]
+    const end = await within(setup.setPassword())
+    check(end !== 'still busy' && !setup.busy.value && setup.error.value === 'login.noAnswer' && setup.stage.value === 'password', 'a new password that is not answered ends with a message and a free button', JSON.stringify([end, setup.error.value]))
+    answers = [['/reset-password', refused('INVALID_TOKEN')], ['/enable', URI]]
+    await setup.setPassword()
+    check(setup.stage.value === 'verify' && !setup.linkDead.value && setup.error.value === '', 'when the server had set it, the next attempt goes on with the second factor', JSON.stringify([setup.stage.value, setup.error.value]))
+  }
+  {
+    const setup = await invited()
+    answers = [['/reset-password', 'hangs']]
+    await within(setup.setPassword())
+    answers = [['/reset-password', refused('INVALID_TOKEN')], ['/email', refused('INVALID_EMAIL_OR_PASSWORD')]]
+    await setup.setPassword()
+    check(setup.stage.value === 'enrol' && !setup.linkDead.value && setup.error.value === 'setup.linkUsed', 'with another password than the one that was set, the page says so and asks for that one', JSON.stringify([setup.stage.value, setup.error.value]))
+    const first = await invited()
+    answers = [['/reset-password', refused('INVALID_TOKEN')]]
+    await first.setPassword()
+    check(first.linkDead.value && first.error.value === 'setup.invalidLink' && asked.length === 1, 'an invitation refused at the first attempt is still a dead link', JSON.stringify([first.error.value, asked]))
+  }
+  {
+    const setup = await invited()
+    answers = [['/enable', 'hangs']]
+    await within(setup.setPassword())
+    check(setup.stage.value === 'enrol' && setup.error.value === 'login.noAnswer', 'after the password is set, an unanswered step does not send the used invitation again', setup.stage.value)
+    answers = [['/enable', URI]]
+    await setup.enrol()
+    setup.code.value = '123456'
+    answers = [['/verify-totp', 'hangs']]
+    await within(setup.verify())
+    check(setup.stage.value === 'verify' && !setup.busy.value && setup.error.value === 'login.noAnswer', 'an unanswered code of the set-up ends with a message and a free button', setup.error.value)
+    answers = [['/verify-totp', refused('INVALID_TWO_FACTOR_COOKIE')], ['/email', { body: { twoFactorRedirect: true } }], ['/sign-out', 'hangs']]
+    await within(setup.verify())
+    check(setup.stage.value === 'verify' && setup.error.value === 'setup.signOutFailed', 'a sign-out that is not answered is said', setup.error.value)
+    asked = []
+    await setup.verify()
+    check(setup.stage.value === 'done' && asked.join() === 'sign-out', 'an account whose code the server had accepted is ready, and the code is not sent again', JSON.stringify([setup.stage.value, asked]))
+  }
+  AbortSignal.timeout = timeout
+  globalThis.fetch = real
 }
 
 // ---- incidents: the tool's name ----

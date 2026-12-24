@@ -24,21 +24,21 @@ const invited = Boolean(token)
 /** The server said that the invitation link no longer works. */
 const linkDead = ref(false)
 const codeField = ref<HTMLInputElement | null>(null)
+const currentField = ref<HTMLInputElement | null>(null)
 const doneTitle = ref<HTMLElement | null>(null)
 /** The key as people type it: in groups of four. The copy button gives the key without the spaces. */
 const grouped = computed(() => secret.value.replace(/(.{4})(?=.)/g, '$1 '))
 
 onMounted(() => useSession().forget())
 
-async function call(path: string, body: Record<string, unknown>) {
-  const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    const refusal = authRefusal(res, data, 'setup.failed')
-    throw new AuthError(t(refusal.key, refusal.params), refusal.code)
-  }
-  return data
-}
+const call = (path: string, body: Record<string, unknown>) => authPost(path, body, 'setup.failed', t)
+const codeOf = (error: unknown) => (error as AuthError).code
+
+// A step the server did not answer may be done all the same: the invitation is then used, or the second factor is on. The next
+// attempt finds that out instead of ending at a refusal the person can do nothing about.
+let passwordSent = false
+let codeSent = false
+let verified = false
 
 async function run(action: () => Promise<void>) {
   if (busy.value) return
@@ -49,7 +49,7 @@ async function run(action: () => Promise<void>) {
   } catch (e) {
     error.value = (e as Error).message
     // An invitation that was used or has expired cannot be made to work by typing again: the form goes away.
-    if ((e as AuthError).code === LINK_INVALID) linkDead.value = true
+    if (codeOf(e) === LINK_INVALID) linkDead.value = true
   } finally {
     busy.value = false
   }
@@ -58,8 +58,23 @@ async function run(action: () => Promise<void>) {
 const setPassword = () =>
   run(async () => {
     if (password.value !== repeat.value) throw new Error(t('setup.differ'))
-    await call('/api/auth/reset-password', { token, newPassword: password.value })
-    await startEnrolment()
+    let earlier = false
+    try {
+      await call('/api/auth/reset-password', { token, newPassword: password.value })
+    } catch (e) {
+      earlier = passwordSent && codeOf(e) === LINK_INVALID
+      if (codeOf(e) === NO_ANSWER) passwordSent = true
+      if (!earlier) throw e
+    }
+    try {
+      await startEnrolment()
+    } catch (e) {
+      // The invitation is used, so the way on is the form that asks for the password that is set.
+      stage.value = 'enrol'
+      await nextTick()
+      currentField.value?.focus()
+      throw earlier && codeOf(e) === WRONG_CREDENTIALS ? new Error(t('setup.linkUsed')) : e
+    }
   })
 
 async function startEnrolment() {
@@ -83,16 +98,31 @@ async function startEnrolment() {
 
 const enrol = () => run(startEnrolment)
 
+async function confirmCode() {
+  const send = () => call('/api/auth/two-factor/verify-totp', { code: code.value.replace(/\s+/g, '') })
+  try {
+    await send()
+  } catch (e) {
+    if (codeOf(e) === NO_ANSWER) codeSent = true
+    // The server ends the session of the set-up when it accepts the code. An account that is now asked for a code has its second factor.
+    if (!codeSent || codeOf(e) !== STEP_EXPIRED) throw e
+    const signedIn = await call('/api/auth/sign-in/email', { email: email.value, password: password.value })
+    if (!signedIn.twoFactorRedirect) await send()
+  }
+}
+
 const verify = () =>
   run(async () => {
     try {
-      await call('/api/auth/two-factor/verify-totp', { code: code.value.replace(/\s+/g, '') })
+      if (!verified) await confirmCode()
+      verified = true
     } catch (e) {
       codeField.value?.focus()
       codeField.value?.select()
       throw e
     }
-    await call('/api/auth/sign-out', {})
+    // The code is accepted once: a second attempt only ends the session.
+    await call('/api/auth/sign-out', {}).catch(() => { throw new Error(t('setup.signOutFailed')) })
     password.value = ''
     repeat.value = ''
     secret.value = ''
@@ -148,7 +178,7 @@ const verify = () =>
     <div class="field">
       <label for="setup-password">{{ t('setup.currentPassword') }}</label>
       <div class="input-row">
-        <input id="setup-password" v-model="password" class="input" name="password" :type="shown ? 'text' : 'password'" autocomplete="current-password" autocapitalize="none" spellcheck="false" required />
+        <input id="setup-password" ref="currentField" v-model="password" class="input" name="password" :type="shown ? 'text' : 'password'" autocomplete="current-password" autocapitalize="none" spellcheck="false" required />
         <button type="button" class="button button-icon" :aria-pressed="shown" :aria-label="t('login.showPassword')" :title="t('login.showPassword')" @click="shown = !shown"><AppIcon :name="shown ? 'eye-off' : 'eye'" /></button>
       </div>
     </div>

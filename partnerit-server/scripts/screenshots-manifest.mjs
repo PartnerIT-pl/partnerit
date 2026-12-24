@@ -118,6 +118,25 @@ export const shots = [
       if (!(await page.evaluate(`document.activeElement?.dataset.action === 'ask-again'`))) throw new Error('the button lost the focus')
     },
   },
+  // The server takes the password and never answers: the time limit ends the wait.
+  {
+    name: 'login-no-answer',
+    path: '/login',
+    role: null,
+    variants: ['light', 'small', 'pl'],
+    async steps(page, context) {
+      await page.evaluate(`(() => {
+        const limit = AbortSignal.timeout
+        AbortSignal.timeout = () => limit.call(AbortSignal, 200)
+        window.fetch = (_, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)))
+        return true
+      })()`)
+      await page.fill('#login-email', email(context, 'manager'))
+      await page.fill('#login-password', 'not-the-password')
+      await page.press('Enter')
+      await page.waitFor(`document.querySelector('[data-error]') && document.querySelector('[type="submit"]').getAttribute('aria-disabled') === 'false'`, 'the message and the free button')
+    },
+  },
   { name: 'login-code', path: '/login', role: null, variants: MAIN, steps: (page, context) => toCodeStep(page, context) },
   {
     name: 'login-wrong-code',

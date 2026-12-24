@@ -38,19 +38,7 @@ const registeredAt = computed(() => (asking.value ? asking.value.registeredAt.sl
 // A view of the signed-in area may have left what it knew about the session in memory; this page starts without it.
 onMounted(() => useSession().forget())
 
-async function post(path: string, body: Record<string, unknown>) {
-  const res = await fetch(path, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(oauthQuery ? { ...body, oauth_query: oauthQuery } : body),
-  })
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    const refusal = authRefusal(res, data, 'login.failed')
-    throw new AuthError(t(refusal.key, refusal.params), refusal.code)
-  }
-  return data
-}
+const post = (path: string, body: Record<string, unknown>) => authPost(path, oauthQuery ? { ...body, oauth_query: oauthQuery } : body, 'login.failed', t)
 
 function next(data: { url?: string; twoFactorRedirect?: boolean }) {
   if (data.url) window.location.href = data.url
@@ -98,7 +86,11 @@ async function submitCode() {
   error.value = ''
   busy.value = true
   try {
-    next(await post('/api/auth/two-factor/verify-totp', { code: code.value.replace(/\s+/g, '') }))
+    const data = await post('/api/auth/two-factor/verify-totp', { code: code.value.replace(/\s+/g, '') })
+    // The code of an earlier attempt whose answer did not arrive was accepted: there is a session, and the address that leads
+    // back to the application was in that answer. A new sign-in gives another one.
+    if (oauthQuery && !data.url) throw new AuthError(t('login.stepExpired'), STEP_EXPIRED)
+    next(data)
   } catch (e) {
     error.value = (e as Error).message
     expired.value = (e as AuthError).code === STEP_EXPIRED
