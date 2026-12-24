@@ -71,8 +71,8 @@ const ENDED_KEPT: usize = 16;
 /// guarded. The test driver has no such wait (it reads the guard state when its run ends); 30 s is the hook timeout
 /// the launch configures (`partnerit_agents::HOOK_TIMEOUT_S`). It counts from the start, except for an interactive
 /// Copilot CLI launch without a first prompt: Copilot reports its session start only with the user's first prompt, so
-/// the wait counts from that prompt ([`deadline_waits_for_prompt`], job-8vg.24); Codex CLI does the same. The launch no longer asks the
-/// folder-trust question (`partnerit_agents::copilot_config_trusting`).
+/// the wait counts from that prompt ([`deadline_waits_for_prompt`], job-8vg.24); Codex CLI does the same. The launch asks
+/// Copilot's folder-trust question only for a project that brings code of its own.
 pub const GUARD_WAIT: Duration = Duration::from_secs(partnerit_agents::HOOK_TIMEOUT_S);
 
 /// Longest wait for a killed program's pid to go.

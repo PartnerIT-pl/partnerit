@@ -48,6 +48,7 @@ const WARNINGS: [RegExp, string][] = [
   [/^your Codex rules file (?<path>.+) has the name of the application's own rules file and is not loaded in this launch$/s, 'codexRulesFileName'],
   [/^the project's Codex configuration defines MCP servers \((?<servers>.+)\); they are turned off in this launch$/s, 'codexProjectServers'],
   [/^the project's Codex configuration (?<path>.+) could not be read, so its MCP servers are not turned off; Codex CLI may load them$/s, 'codexProjectUnread'],
+  [/^the MCP server (?<name>.+) has a url in one Codex configuration and a command in another/s, 'codexServerBoth'],
   // OpenCode (crates/agents/src/opencode.rs and opencode_project.rs)
   [/^your OpenCode configuration file (?<path>.+) could not be read \((?<why>.*)\), so this launch runs without it$/s, 'opencodeConfigUnread'],
   [/^this launch leaves out settings of the project's OpenCode configuration file (?<path>.+?), because they can start programs or change what PartnerIT's guards see: (?<settings>.+)$/s, 'opencodeSettingsOut'],
@@ -87,7 +88,7 @@ const REFUSALS: [RegExp, string][] = [
   [/^Codex would not run the application's guard hooks \((?<problems>.*?)\), and it skips such hooks without a word.*?\(Codex CLI (?<version>[^)]+)\);.*?turns it off\.(?: Codex said: (?<notes>.*))?$/s, 'codexHooks'],
   [/^the launch was refused because PartnerIT could not check that Codex will run its guard hooks: (?<why>.*)\. Check that Codex CLI is installed and works/s, 'codexHookCheck'],
   [/^the project's (?<path>.+) defines an MCP server named (?<name>\S+), which is the name of PartnerIT's own, so PartnerIT does not start Codex CLI here/s, 'codexMcpTaken'],
-  [/^the project defines an MCP server named (?<name>.+), like PartnerIT's own, and Copilot CLI cannot turn off only that one.*project's (?<file>\S+) or (?<other>\S+)$/s, 'copilotMcpTaken'],
+  [/^the project defines an MCP server named (?<name>.+), like PartnerIT's own, and Copilot CLI cannot turn off only that one.*project's (?<file>\S+), (?<other>\S+) or (?<third>\S+)$/s, 'copilotMcpTaken'],
   [/^the project's OpenCode configuration file (?<path>.+) could not be read \((?<why>.*?)\), so PartnerIT cannot tell what it would turn on/s, 'opencodeProjectUnread'],
   [/^the project's OpenCode configuration is too large for a launch from PartnerIT.* in (?<directory>\S+)$/s, 'opencodeProjectTooLarge'],
   [/^a policy of your organisation \((?<setting>allow_managed_hooks_only), in (?<place>.+?)\) lets Grok Build run only the organisation's own hooks/s, 'grokPolicy'],
@@ -209,6 +210,13 @@ const isPath = (place: string): boolean => /^(?:[/~\\]|[A-Za-z]:)/.test(place)
  * parts (literals as code). Null for a detail the page does not know (the generic error shows it).
  */
 export function refusalTexts(t: T, detail: string): { text: string; fix: CodePart[] } | null {
+  // Codex CLI: the servers it may refuse the whole configuration for, said after the refusal.
+  const [said = '', cause] = detail.split(' The cause may be this: ')
+  if (cause !== undefined) {
+    const shown = refusalTexts(t, said)
+    const parts = cause.split('; the MCP server ').flatMap((c, i) => [{ text: ' ' }, ...warningParts(t, i ? `the MCP server ${c}` : c)])
+    return shown && { text: shown.text, fix: [...shown.fix, ...parts] }
+  }
   const m = match(REFUSALS, detail)
   if (!m) return null
   const g = m.groups
@@ -226,7 +234,7 @@ export function refusalTexts(t: T, detail: string): { text: string; fix: CodePar
     case 'codexMcpTaken':
       return { text: t('agent.refusal.codexMcpTaken', { name: g.name }), fix: codeParts(t, 'agent.refusal.codexMcpTakenFix', { path: g.path }) }
     case 'copilotMcpTaken':
-      return { text: t('agent.refusal.copilotMcpTaken', { name: g.name }), fix: codeParts(t, 'agent.refusal.copilotMcpTakenFix', { file: g.file, other: g.other }) }
+      return { text: t('agent.refusal.copilotMcpTaken', { name: g.name }), fix: codeParts(t, 'agent.refusal.copilotMcpTakenFix', { file: g.file, other: g.other, third: g.third }) }
     case 'opencodeProjectUnread':
       return { text: t('agent.refusal.opencodeProjectUnread', { why: g.why }), fix: codeParts(t, 'agent.refusal.opencodeProjectUnreadFix', { path: g.path }) }
     case 'opencodeProjectTooLarge':

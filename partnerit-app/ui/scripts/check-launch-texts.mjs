@@ -88,6 +88,17 @@ const refusals = []
   }
 }
 if (refusals.length < 4) fail(`only ${refusals.length} refusals were read from codex.rs`)
+// The servers that Codex may refuse the whole configuration for: a warning, and the cause after a refusal.
+{
+  const at = codex.indexOf('"the MCP server {name} has a url')
+  const cause = at >= 0 ? filled(literal(codex, at)) : ''
+  if (!cause || !read('agents/src/lib.rs').includes('{e} The cause may be this: {}') || !known('warning', warningKey(cause))) fail(`codex.rs: the page does not know the warning "${cause}"`)
+  for (const [, text] of refusals.slice(1)) {
+    const shown = refusalTexts((key) => key, `${text} The cause may be this: ${cause}; ${cause}`)
+    const parts = shown?.fix.filter((p) => p.text.includes('codexServerBoth')).length
+    if (parts !== 2) fail(`codex.rs: the cause after a refusal is shown ${parts} times, not twice`)
+  }
+}
 for (const [want, text] of refusals) {
   const key = refusalKey(text)
   if (key !== want || !known('refusal', key)) fail(`codex.rs: the refusal "${text.slice(0, 80)}…" is known as ${key}, not ${want}`)
@@ -108,7 +119,7 @@ const words = (parts) => parts.map((p) => p.text).join('')
   const FILE = '/home/fake-user/projects/demo, two (old)/config'
   for (const [file, start, want, says] of [
     ['agents/src/codex.rs', "the project's {} defines an MCP server named {name}", 'codexMcpTaken', ['partnerit', FILE]],
-    ['agents/src/lib.rs', 'the project defines an MCP server named {name}, like PartnerIT\'s own, and Copilot CLI', 'copilotMcpTaken', ['partnerit', '.mcp.json', '.github/mcp.json']],
+    ['agents/src/lib.rs', 'the project defines an MCP server named {name}, like PartnerIT\'s own, and Copilot CLI', 'copilotMcpTaken', ['partnerit', '.mcp.json', '.github/mcp.json', '.copilot/mcp-config.json']],
     ['agents/src/opencode_project.rs', "the project's OpenCode configuration file {} could not be read", 'opencodeProjectUnread', [SAMPLE.why, FILE]],
     ['agents/src/opencode_project.rs', "the project's OpenCode configuration is too large", 'opencodeProjectTooLarge', ['.opencode']],
   ]) {
