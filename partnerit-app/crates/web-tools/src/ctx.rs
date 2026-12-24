@@ -62,8 +62,13 @@ pub fn record_with(audit: &Writer, context: &Context, session: &str, kind: &str,
     partnerit_desktop_tools::ctx::record_with(audit, context, session, kind, cut_texts(data))
 }
 
-/// A text of a page for a record: at most `max` characters, with how many are missing.
+/// A text of a page for a record: at most `max` characters, with how many are missing. Secrets are taken out before the cut,
+/// because the audit log would not recognise half of one.
 pub(crate) fn cut_text(text: String, max: usize) -> String {
+    if text.char_indices().nth(max).is_none() {
+        return text;
+    }
+    let text = partnerit_secrets::redact(&text).text;
     match text.char_indices().nth(max) {
         Some((i, _)) => format!("{}… ({} characters more)", &text[..i], text[i..].chars().count()),
         None => text,
@@ -85,4 +90,16 @@ pub type WebCtx = partnerit_desktop_tools::DesktopCtx;
 /// The context of a new web session: key `web-<uid>`, the starting page's origin as the host.
 pub fn new_ctx(id: u64, name: &str, user_id: Option<String>, origin: &str) -> WebCtx {
     WebCtx::new(Transport::Web, id, name, user_id, origin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_secret_at_the_cut_is_taken_out_first() {
+        let secret = format!("ghp_{}", "F4ke".repeat(9));
+        let cut = cut_text(format!("{} {secret} rest", "a".repeat(30)), 45);
+        assert!(!cut.contains("ghp_F4ke") && cut.contains("characters more"), "{cut}");
+    }
 }

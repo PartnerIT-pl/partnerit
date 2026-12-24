@@ -469,6 +469,7 @@ fn done(r: Result<Value, Fail>) -> Value {
 
 const LINES: Pages = &[("/", "<!doctype html><title>Terminal</title><textarea aria-label=Terminal></textarea>\
     <form onsubmit='return false'><input aria-label=Name><input aria-label=City list=cities><datalist id=cities><option>Bern<option>Basel</datalist><button id=save>Save</button></form>\
+    <input aria-label=Recall onkeydown=\"if(event.key=='ArrowUp')this.value='rm -rf /srv/x'\">\
     <div role=textbox contenteditable aria-label=Editor></div><ul role=listbox tabindex=0 aria-label=Hosts><li role=option>web01</ul>{log}")];
 
 /// A terminal of a page is judged as one on a desktop: the editing keys are applied, a line whose text is not known asks at
@@ -498,6 +499,7 @@ async fn a_line_edited_with_keys_is_judged_at_its_end() {
         // The history of a shell.
         done(key(&t, "ArrowUp").await);
         assert!(fx.held(key(&t, "Enter").await).contains("<Up>"));
+        assert!(fx.held(key(&t, "Meta+Enter").await).contains("<Up>"));
     }
     fx.m.end_all("test finished").await;
 }
@@ -573,6 +575,11 @@ async fn an_input_is_judged_by_its_value() {
     done(fx.m.key(&fx.who, None, "Control+ArrowLeft", Some(&n), None).await);
     done(fx.m.key(&fx.who, None, "Home", Some(&n), None).await);
     fx.held(fx.m.key(&fx.who, None, "r", Some(&n), None).await);
+    // The page may put a text there: the person reads it.
+    let c = fx.reference("textbox \"Recall\"").await;
+    done(fx.m.key(&fx.who, None, "ArrowUp", Some(&c), None).await);
+    let shown = fx.held(fx.m.key(&fx.who, None, "Enter", Some(&c), None).await);
+    assert!(shown.contains("with the text \"rm -rf /srv/x\""), "{shown}");
     fx.m.end_all("test finished").await;
 }
 

@@ -189,7 +189,8 @@ const LOCKED: Pages = &[(
 #[tokio::test(flavor = "multi_thread")]
 async fn an_editor_that_is_locked_and_a_field_that_is_hidden_stay_withheld() {
     let Some(fx) = fx(LOCKED, "/").await else { return };
-    let places = [at(&fx, &fx.reference("textbox \"Rich\"").await).await, at(&fx, &fx.reference("textbox \"Hidden\"").await).await];
+    let rich = fx.reference("textbox \"Rich\"").await;
+    let places = [at(&fx, &rich).await, at(&fx, &fx.reference("textbox \"Hidden\"").await).await];
     assert!(fx.m.pause_by_user(&fx.s.name(), "user-test").await);
     for (p, text) in places.into_iter().zip(["FAKE-editor", "FAKE-hidden"]) {
         click_and_type(&fx, p, text);
@@ -198,6 +199,10 @@ async fn an_editor_that_is_locked_and_a_field_that_is_hidden_stay_withheld() {
     fx.m.resume_by_user(&fx.s.name()).await.unwrap();
     let seen = fx.seen().await;
     assert!(!seen.contains("FAKE") && seen.contains("button \\\"[withheld]\\\""), "{seen}");
+    // Nor does a click on it.
+    let v = fx.m.click(&fx.who, None, &rich, None).await.unwrap_or_else(|f| panic!("{} {}", f.kind, f.message));
+    let recorded = fx.audit().into_iter().rfind(|r| r["kind"] == "web_click").unwrap();
+    assert!(!format!("{v}{recorded}").contains("FAKE"), "{v} {recorded}");
 }
 
 const ADDRESS: Pages = &[

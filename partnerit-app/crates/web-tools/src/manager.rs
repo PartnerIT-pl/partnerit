@@ -1901,7 +1901,7 @@ impl WebManager {
         };
         let to = field.map(|x| Self::destination(s, &f.tab, &x)).unwrap_or_else(|| (s.origin_of_tab(&f.tab), None, false));
         let (origin, page_origin, sandboxed) = to.clone();
-        let tunnel = s.reached_through(&origin);
+        let tunnel = s.document_through(&origin, page_origin.as_deref());
         let q = FileQuestion { session: s.name(), origin, page_origin, sandboxed, multiple: f.multiple, tunnel };
         let (files, outcome) = match self.ask(self.responder.file_chooser(q)).await {
             Some(FileAnswer::Files(v)) if !v.is_empty() => (v, "allowed"),
@@ -1996,7 +1996,7 @@ impl WebManager {
         let field = s.web.field_state(&el.reference).await;
         let to = field.as_ref().ok().map(|f| Self::destination(s, &el.tab, f));
         let asked = field.is_ok();
-        let question = |(origin, page_origin, sandboxed): Destination| SecretQuestion { session: s.name(), purpose: s.purpose.clone(), tunnel: s.reached_through(&origin), origin, page_origin, sandboxed, kind, role: el.role.clone(), name: el.name.clone(), reference: el.reference.clone() };
+        let question = |(origin, page_origin, sandboxed): Destination| SecretQuestion { session: s.name(), purpose: s.purpose.clone(), tunnel: s.document_through(&origin, page_origin.as_deref()), origin, page_origin, sandboxed, kind, role: el.role.clone(), name: el.name.clone(), reference: el.reference.clone() };
         let outcome = match field {
             // The field is gone already: nothing to ask for.
             Err(_) => "failed",
@@ -2516,7 +2516,7 @@ impl WebManager {
             let page = shown_place(&s, &el.tab, &to);
             let n = text.chars().count();
             let input = s.typing(&el, text, clear);
-            let block = self.judge_line(&s, &el, &input).await.block;
+            let block = self.judge_line(&s, &el, &input).await.0;
             let after = input.after();
             let call = GateCall {
                 tool: "type",
@@ -2678,9 +2678,14 @@ impl WebManager {
             }
             let input = target.as_ref().map(|el| s.pressing(el, &kp));
             let before = input.as_ref().map(lines::LineInput::after).unwrap_or_default();
+            let mut ends = before.clone();
             if let (Some(el), Some(input)) = (&target, &input) {
-                let line = self.judge_line(&s, el, input).await.block;
-                let unknown = lines::not_known(&line);
+                let (line, value) = self.judge_line(&s, el, input).await;
+                let unknown = match value {
+                    Some(v) if line.is_some() => format!(" with the text {}", serde_json::to_string(&written(&v, ANY_SHELL)).unwrap_or_default()),
+                    _ => lines::not_known(&line).to_string(),
+                };
+                ends = format!("{before}{unknown}");
                 block = match (block, line) {
                     (None, Some(b)) => {
                         display = format!("press {key}{before}{unknown} in {} on {page}", describe_el(el));
@@ -2698,7 +2703,7 @@ impl WebManager {
                 tool: "key",
                 field: "key",
                 text: "",
-                exact: exact("key", &bound_origin(&to), target.as_ref(), &format!("{name_of_key}\n{}\n{before}", also_text(&act))),
+                exact: exact("key", &bound_origin(&to), target.as_ref(), &format!("{name_of_key}\n{}\n{ends}", also_text(&act))),
                 display,
                 picture,
                 action,

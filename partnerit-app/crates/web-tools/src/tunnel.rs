@@ -332,12 +332,14 @@ impl WebThrough {
 
     /// Where it will lead for a page at `host` (as [`partnerit_web::route::url_authority`] gives it) and `port`, as [`Tunnel`]
     /// names it once it is open; `None` when `to` of an SSH tunnel is no destination, which its opener refuses.
+    /// The context of a cluster is named with its file when the caller gave one: two files may have a context of one name.
     pub(crate) fn end(&self, host: &str, port: u16) -> Option<ReachedThrough> {
         let (kind, through, remote) = match self {
             WebThrough::Ssh(v) => {
                 let (h, p) = forward_destination(v.to.as_deref(), host, port).ok()?;
                 ("ssh", v.label(), if h.contains(':') { format!("[{h}]:{p}") } else { format!("{h}:{p}") })
             }
+            WebThrough::Kubernetes(WebKube { context, kubeconfig: Some(file), .. }) => ("kubernetes", format!("{context} ({file})"), self.core_forward()?.2),
             _ => self.core_forward().map(|(kind, through, remote)| (kind, through.to_string(), remote))?,
         };
         Some(ReachedThrough { kind, through, remote })
@@ -351,7 +353,8 @@ impl WebThrough {
             WebThrough::Ssh(v) => forward_destination(v.to.as_deref(), host, port).is_ok_and(|(h, p)| same(&h, p)),
             WebThrough::AwsSsm(s) => s.remote_host.as_deref().is_some_and(|h| same(h, s.port)),
             WebThrough::Kubernetes(k) => {
-                let inside = |name: &str| host.strip_prefix(&format!("{name}.{}", k.namespace)).is_some_and(|rest| rest.is_empty() || rest == ".svc" || rest.starts_with(".svc."));
+                // `<service>.<namespace>` alone can be a name of the internet too.
+                let inside = |name: &str| host.strip_prefix(&format!("{name}.{}.svc", k.namespace)).is_some_and(|rest| rest.is_empty() || rest == ".cluster.local");
                 k.port == port && k.service.as_deref().is_some_and(inside)
             }
             WebThrough::GcpIap(i) => i.port == port && [String::new(), format!(".c.{}.internal", i.project), format!(".{}.c.{}.internal", i.zone, i.project)].iter().any(|d| host == format!("{}{d}", i.instance)),
@@ -509,9 +512,11 @@ mod tests {
         assert_eq!(ssh(Some("localhost:8443")).end("panel.example.test", 443).unwrap().remote, "localhost:8443");
         assert_eq!(ssh(Some("a b")).end("panel.example.test", 443), None);
         let kube = WebThrough::Kubernetes(WebKube { context: "demo".into(), namespace: "shop".into(), service: Some("grafana".into()), port: 3000, ..Default::default() });
-        for (host, port, named) in [("grafana.shop", 3000, true), ("grafana.shop.svc", 3000, true), ("grafana.shop.svc.cluster.local", 3000, true), ("grafana.shop.svc", 80, false), ("grafana.shopping", 3000, false), ("grafana.example.test", 3000, false)] {
+        for (host, port, named) in [("grafana.shop", 3000, false), ("grafana.shop.svc.example.test", 3000, false), ("grafana.shop.svc", 3000, true), ("grafana.shop.svc.cluster.local", 3000, true), ("grafana.shop.svc", 80, false), ("grafana.shopping", 3000, false), ("grafana.example.test", 3000, false)] {
             assert_eq!(kube.named_by(host, port), named, "{host}:{port}");
         }
+        let of = |file: Option<&str>| WebThrough::Kubernetes(WebKube { context: "demo".into(), kubeconfig: file.map(str::to_string), service: Some("grafana".into()), port: 3000, ..Default::default() }).end("panel.example.test", 3000).unwrap();
+        assert!(of(Some("/a")) != of(Some("/b")) && of(Some("/a")) != of(None) && of(None).through == "demo");
         let ssm = |remote: Option<&str>| WebThrough::AwsSsm(WebSsm { profile: "p".into(), target: "i-0123456789abcdef0".into(), port: 443, remote_host: remote.map(str::to_string) });
         assert!(ssm(Some("lb.example.test")).named_by("lb.example.test", 443));
         assert!(!ssm(Some("db.example.test")).named_by("lb.example.test", 443) && !ssm(None).named_by("lb.example.test", 443));

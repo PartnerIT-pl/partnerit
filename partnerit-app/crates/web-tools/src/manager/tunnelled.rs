@@ -297,9 +297,22 @@ impl Session {
         t.routes.find(&host, port).map(|_| t.end())
     }
 
-    /// What a certificate of the origin is remembered under in this session.
+    /// [`Session::reached_through`] for a document in a page: one without an address of its own (`srcdoc`) came with the page.
+    pub(crate) fn document_through(&self, origin: &str, page: Option<&str>) -> Option<ReachedThrough> {
+        let of = if url_authority(origin).is_some() { origin } else { page.unwrap_or(origin) };
+        self.reached_through(of)
+    }
+
+    /// What a certificate of the origin is remembered under in this session. For a cluster its record counts too: the contexts
+    /// of two files may have one name.
     pub(crate) fn certificate_key(&self, origin: &str) -> String {
-        crate::certs::key(origin, self.reached_through(origin).as_ref())
+        let mut end = self.reached_through(origin);
+        if let (Some(e), Some(t)) = (&mut end, &self.tunnel) {
+            if let Some(record) = t.tunnel.record().filter(|_| e.kind == "kubernetes") {
+                e.through = format!("{} {record}", e.through);
+            }
+        }
+        crate::certs::key(origin, end.as_ref())
     }
 
     pub(crate) fn tunnel_info(&self) -> Option<TunnelInfo> {

@@ -295,6 +295,9 @@ impl Withheld {
         // Its own content is in a name only when the name is made of it; a label around a field leaves the field out.
         for f in own.into_iter().filter(|b| self.texts.contains_key(b)) {
             self.hide(&chars, &mut hidden, f);
+            if self.spent.get() > MAX_COMPARISONS {
+                return WITHHELD.into();
+            }
         }
         for f in fields.into_iter().filter(|f| Some(*f) != own) {
             let empty = self.texts.get(&f).is_none_or(|t| t.is_empty());

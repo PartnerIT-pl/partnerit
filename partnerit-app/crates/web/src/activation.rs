@@ -255,6 +255,9 @@ impl WebSession {
                 continue;
             }
             said.push(text);
+            // The page can make an editor a plain element again: what the person typed there stays out of what is shown.
+            let made_of_content = json!({"backendDOMNodeId": b, "name": {"value": shown}});
+            let shown = self.name_without_typed(&RefTarget { backend: b, ..rt.clone() }, &made_of_content).await?;
             let (name, judged) = self.name_and_judged(whole, shown);
             also.push(ElementInfo { name, judged, ..self.describe(&r).await? });
         }

@@ -13,7 +13,7 @@
 
 use super::*;
 use partnerit_desktop_tools::keys::{KeyCombo, KeyName, Mod};
-use partnerit_desktop_tools::line::{DesktopLine, Judged, Stroke, Strokes, LINE_UNKNOWN};
+use partnerit_desktop_tools::line::{DesktopLine, Stroke, Strokes, LINE_UNKNOWN};
 
 /// The elements whose unfinished lines are kept.
 const MAX_LINES: usize = 32;
@@ -97,7 +97,7 @@ pub(super) fn nothing_sent(e: &WebError) -> bool {
 /// The name of a key on a desktop.
 fn combo(k: &KeyPress) -> KeyCombo {
     use partnerit_web::input::{ALT, CTRL, META, SHIFT};
-    let modifiers = [(CTRL, Mod::Ctrl), (ALT, Mod::Alt), (SHIFT, Mod::Shift), (META, Mod::Win)].into_iter().filter(|(b, _)| k.modifiers & b != 0).map(|(_, m)| m).collect();
+    let modifiers: Vec<Mod> = [(CTRL, Mod::Ctrl), (ALT, Mod::Alt), (SHIFT, Mod::Shift), (META, Mod::Win)].into_iter().filter(|(b, _)| k.modifiers & b != 0).map(|(_, m)| m).collect();
     let key = match k.key.as_str() {
         "Enter" => KeyName::Enter,
         "Escape" => KeyName::Esc,
@@ -122,12 +122,18 @@ fn combo(k: &KeyPress) -> KeyCombo {
             _ => KeyName::Menu,
         },
     };
+    // No window manager takes the key before the page: a terminal there reads Meta+Enter as Enter.
+    let modifiers = match key {
+        KeyName::Char(_) => modifiers,
+        _ => modifiers.into_iter().filter(|m| *m != Mod::Win).collect(),
+    };
     KeyCombo { modifiers, key }
 }
 
-/// Whether Enter there may end a line whatever the agent typed: a text area or an editor of the page's own.
+/// Whether Enter there may end a line whatever the agent typed: a text area, an editor of the page's own, or a picture that a
+/// console is drawn on.
 fn takes_text(el: &ElementInfo) -> bool {
-    el.tag == "textarea" || matches!(el.role.as_str(), "textbox" | "searchbox") && el.tag != "input"
+    matches!(el.tag.as_str(), "textarea" | "canvas") || matches!(el.role.as_str(), "textbox" | "searchbox") && el.tag != "input"
 }
 
 impl Session {
@@ -194,24 +200,24 @@ impl Session {
 }
 
 impl WebManager {
-    /// The gate's decision about an input with the line it continues.
-    pub(super) async fn judge_line(&self, s: &Session, el: &ElementInfo, input: &LineInput) -> Judged {
+    /// The gate's decision about an input with the line it continues, and the field's text where that decided.
+    pub(super) async fn judge_line(&self, s: &Session, el: &ElementInfo, input: &LineInput) -> (Option<Block>, Option<String>) {
         let line = input.line();
         let j = line.judge_text(&input.strokes, ANY_SHELL, guard::decide_text);
         let own = || input.raw.as_deref().and_then(guard::decide_text);
         match &j.block {
-            None => Judged { block: own(), ..j },
+            None => (own(), None),
             Some(Block::NeedsApproval { rule: None, risks }) if *risks == [LINE_UNKNOWN] => {
                 if el.tag == "input" {
                     // What it holds is known after all, unless the person typed there.
                     if let Ok(Some(value)) = s.web.input_value(&el.reference).await {
-                        return Judged { block: guard::decide_text(&format!("{value}\n")), ..j };
+                        return (guard::decide_text(&format!("{value}\n")), Some(value));
                     }
                 }
                 let asks = takes_text(el) || line.has_text();
-                Judged { block: j.block.clone().filter(|_| asks), ..j }
+                (j.block.filter(|_| asks), None)
             }
-            _ => j,
+            _ => (j.block, None),
         }
     }
 }
