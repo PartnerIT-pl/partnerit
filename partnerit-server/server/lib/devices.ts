@@ -20,10 +20,19 @@ export async function cleanupAbandonedDevices(db: Db): Promise<number> {
   })
 }
 
-/** Removes the oldest unfinished registration (and its OAuth client) of the client address that holds the most of them. */
+/** How long a new registration is spared while an older one can make room: a person is probably logging in with it. */
+const FRESH_MS = 10 * 60 * 1000
+
+/**
+ * Removes the oldest unfinished registration (and its OAuth client) of the client address that holds the most of them; one of the
+ * last FRESH_MS only when there is no older one.
+ */
 async function dropOldestOfLargestSource(db: Db): Promise<void> {
   await db.transaction(async (tx) => {
-    const pending = and(isNull(device.userId), isNull(device.firstSeenAt))
+    const unfinished = and(isNull(device.userId), isNull(device.firstSeenAt))
+    const old = and(unfinished, lt(device.createdAt, new Date(Date.now() - FRESH_MS)))
+    const [anyOld] = await tx.select({ clientId: device.clientId }).from(device).where(old).limit(1)
+    const pending = anyOld ? old : unfinished
     const [source] = await tx.select({ from: device.registeredFrom }).from(device).where(pending).groupBy(device.registeredFrom).orderBy(desc(count()), asc(min(device.createdAt))).limit(1)
     if (!source) return
     const [oldest] = await tx.select({ clientId: device.clientId }).from(device)

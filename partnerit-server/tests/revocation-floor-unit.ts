@@ -12,7 +12,7 @@ import { RESOURCE_ID } from '../server/lib/constants'
 import { AuthFailure, authenticateBearer, KeyCache } from '../server/lib/resource-auth'
 import { endLogins, issuedBeforeFloor, ROTATION_MS, voidIssuedTokens } from '../server/lib/revocation'
 import { registerWindowKey, windowKeyState } from '../server/lib/window-keys'
-import { device, oauthClient, oauthRefreshToken, tokenFloor, user, verification, windowKey } from '../server/db/schema'
+import { device, oauthClient, oauthRefreshToken, tokenFloor, user, verification, windowKey, deviceDelegation } from '../server/db/schema'
 
 let fails = 0
 const check = (ok: boolean, message: string, detail = '') => {
@@ -118,9 +118,18 @@ try {
   const ending = endLogins(db, created.id)
   await sleep(ROTATION_MS / 2)
   await db.insert(oauthRefreshToken).values(token())
+  // A delegation that was under way writes its code now, and a ticket's moment lies behind the first floor.
+  const codeHash = `rfu-${randomUUID()}`
+  await db.insert(verification).values({ id: randomUUID(), identifier: codeHash, value: '{}', expiresAt: new Date(Date.now() + 60_000) })
+  await db.insert(deviceDelegation).values({ id: randomUUID(), fromClientId: DEVICE, toClientId: DEVICE, userId: created.id, codeHash, sessionId: 'rfu-none' })
+  const underWay = Date.now()
   const ended = await ending
   const tokens = await db.select().from(oauthRefreshToken).where(eq(oauthRefreshToken.clientId, DEVICE))
   check(ended === 2 && tokens.length === 2 && tokens.every((t) => t.revoked !== null), 'a refresh token written while the logins are being ended is revoked too', `${ended} of ${tokens.length}`)
+
+  check((await db.select().from(verification).where(eq(verification.identifier, codeHash))).length === 0, 'a delegation code written meanwhile is withdrawn')
+  const [last] = await db.select().from(tokenFloor).where(eq(tokenFloor.userId, created.id))
+  check(!!last && last.validFrom.getTime() > underWay, 'the floor ends behind what was issued meanwhile')
 
   // ---- the library's user-info route ----
   let userinfo: any = null
@@ -135,6 +144,7 @@ try {
   await db.delete(windowKey).where(eq(windowKey.userId, (await db.select({ id: user.id }).from(user).where(eq(user.email, EMAIL)))[0]?.id ?? ''))
   const [row] = await db.select({ id: user.id }).from(user).where(eq(user.email, EMAIL))
   if (row) await db.delete(tokenFloor).where(eq(tokenFloor.userId, row.id))
+  await db.delete(deviceDelegation).where(eq(deviceDelegation.fromClientId, DEVICE))
   await db.delete(oauthClient).where(eq(oauthClient.clientId, DEVICE))
   await db.delete(device).where(eq(device.clientId, DEVICE))
   await db.delete(user).where(eq(user.email, EMAIL))

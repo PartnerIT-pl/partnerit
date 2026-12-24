@@ -30,7 +30,6 @@ import { ACCOUNT_MAX, checkLabel, HOST_MAX, LabelError } from './device-labels'
 import { addressKey, canRegisterAnotherDevice, revokeDevicesOfUser, REVOKED_BY_USER_DELETION } from './devices'
 import { delegateEndpoint } from './delegation'
 import { retireTokensEndpoint } from './retire-tokens'
-import { withdrawOpenCodes } from './delegation-records'
 import { DEFAULT_REDIRECT_URIS, normalizeLoopbackRedirects } from './loopback'
 import { endLogins, issuedBeforeFloor, revokeRefreshTokens } from './revocation'
 import { rebuildModels } from './models/rebuild'
@@ -392,7 +391,6 @@ export function createAuth(db: Db, env: Env, options: AuthOptions = {}) {
           // Banning only ends browser sessions; the refresh tokens of the OAuth provider would stay valid (see docs/spikes/oauth.md).
           after: async (updated) => {
             if ((updated as { banned?: boolean } | null)?.banned === true && updated) {
-              await withdrawOpenCodes(db, { userId: updated.id })
               // Nothing issued so far may come back to life when the ban is lifted.
               await endLogins(db, updated.id)
             }

@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { Db } from './db'
 import { oauthRefreshToken, tokenFloor } from '../db/schema'
+import { withdrawOpenCodes } from './delegation-records'
 
 /**
  * Revokes the refresh tokens of a user, of a device (OAuth client), or of both at once. The access tokens already issued
@@ -44,15 +45,19 @@ export function issuedBeforeFloor(issuedAt: number, validFrom: Date | null | und
 export const ROTATION_MS = 500
 
 /**
- * Ends every login of a user: the access tokens and window keys (`voidIssuedTokens`) and the refresh tokens, both once more after
- * ROTATION_MS, so that a refresh that was under way leaves no token behind. Browser sessions and open delegation codes are
- * ended by the caller, before this. Returns the number of refresh tokens revoked.
+ * Ends every login of a user: the access tokens and window keys (`voidIssuedTokens`), the open delegation codes and the refresh
+ * tokens, all once more after ROTATION_MS, so that a refresh or a delegation that was under way leaves nothing behind. The codes go after
+ * the floor: a delegation that writes its code later sees the floor and withdraws it itself. Browser sessions are ended by the caller,
+ * before this. Returns the number of refresh tokens revoked.
  */
 export async function endLogins(db: Db, userId: string): Promise<number> {
-  await voidIssuedTokens(db, userId)
-  const revoked = await revokeRefreshTokens(db, { userId })
+  const end = async () => {
+    await voidIssuedTokens(db, userId)
+    await withdrawOpenCodes(db, { userId })
+    return revokeRefreshTokens(db, { userId })
+  }
+  const revoked = await end()
   await sleep(ROTATION_MS)
-  const late = await revokeRefreshTokens(db, { userId })
-  if (late > 0) await voidIssuedTokens(db, userId)
-  return revoked + late
+  // The floor moves in any case: the ticket of a rotation can be younger than the first floor although its refresh token was already seen.
+  return revoked + await end()
 }

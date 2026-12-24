@@ -50,6 +50,12 @@ try {
     const left = await tx.select({ id: device.clientId }).from(device).where(like(device.clientId, 'pdu_%'))
     check(left.length === MAX_PENDING_DEVICES - 1 && left.some((r) => r.id === 'pdu_none_0'), 'one entry made room, not that of a small source', String(left.length))
     check(!left.some((r) => r.id === 'pdu_a_0'), 'the oldest entry of a largest source is the one that went')
+    // A registration of the last minutes is spared while an older one can make room, also one of a smaller source.
+    await fill(A, 1, 'a-again')
+    await tx.update(device).set({ createdAt: new Date(Date.now() - 20 * 60_000) }).where(eq(device.clientId, 'pdu_none_0'))
+    check(await canRegisterAnotherDevice(tx as never, B), 'at the global cap an old entry makes room')
+    const now = await tx.select({ id: device.clientId }).from(device).where(like(device.clientId, 'pdu_%'))
+    check(!now.some((r) => r.id === 'pdu_none_0') && now.some((r) => r.id === 'pdu_a_1'), 'the old entry went, the fresh ones of the largest source stay')
     throw new Rollback()
   })
 } catch (error) {
