@@ -55,6 +55,8 @@ const seen = { notes: {} as Record<string, string | null>, facts: {} as Record<s
 try {
   await db.transaction(async (tx) => {
     const items = [
+      // The person's core is the first to report the host, so the host is placed in the system by its owner.
+      await put(tx, 'alice-dev-1', 'fact_added', { seq: 0, at: '2026-12-12T09:00:00Z', system_id: SYS, fact_id: 'au-f0', host_id: HOST, fact: { id: 'au-f0', host_id: HOST, key: 'net.hostname', value: 'srv.example.test', collector: 'linux.identity', command: 'read', collected_at: '2026-12-12T09:00:00Z', confidence: 'read' } }),
       await put(tx, 'alice-dev-1', 'note_added', note(NOTES[0]!, `user:${ALICE}`)),
       await put(tx, 'bob-dev', 'note_added', note(NOTES[1]!, `user:${ALICE}`)),
       await put(tx, 'bob-dev', 'note_added', note(NOTES[2]!, `user:${BOB}`)),

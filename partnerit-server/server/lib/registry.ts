@@ -436,10 +436,14 @@ export async function describe(db: Db, who: { userId: string; deviceId: string }
   const scopes = await scopesIn(db, systemId)
   const [placed, marks, outside] = await Promise.all([placementsOf(db, ids, [systemId]), recordMarks(db, ids), outsideScope(db, scopes, kbFact.hostId, kbFact.key)])
   const outsideAgent = await outsideScope(db, scopes, kbAgentFact.hostId, kbAgentFact.key)
+  // The current fact of a (host, key) is the latest one stated by the user who reported the host first or by the one who reported
+  // the system first: a fact an item of another user names the host with is theirs to read, not what the others' cores take
+  // over in its place.
+  const statedByOwner = sql`exists (select 1 from record_owner o where ${kbFact.userId} = o.user_id and ((o.kind = 'host' and o.record_id = ${kbFact.hostId}) or (o.kind = 'system' and lower(o.record_id) = ${systemId})))`
   const current = db
     .selectDistinctOn([kbFact.hostId, kbFact.key], getTableColumns(kbFact))
     .from(kbFact)
-    .where(and(ids.length ? inArray(kbFact.hostId, ids) : sql`false`, outside ? not(outside) : undefined))
+    .where(and(ids.length ? inArray(kbFact.hostId, ids) : sql`false`, outside ? not(outside) : undefined, statedByOwner))
     .orderBy(kbFact.hostId, kbFact.key, desc(kbFact.collectedAt), desc(kbFact.itemId))
     .as('current_fact')
   const [facts, [factTotal]] = await Promise.all([

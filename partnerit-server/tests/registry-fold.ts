@@ -11,6 +11,7 @@ import { applyItems, earliestGone } from '../server/lib/models/apply'
 import { rebuildModels } from '../server/lib/models/rebuild'
 import { applyRegistry } from '../server/lib/models/registry'
 import { collisionsOf, describe, listRegistry, lookup, parseLookup } from '../server/lib/registry'
+import { applyOwners } from '../server/lib/models/apply'
 import { listAudit } from '../server/lib/manager/audit'
 import { incidentSummary, listIncidents } from '../server/lib/manager/incidents'
 import { listIssues } from '../server/lib/manager/issues'
@@ -44,10 +45,12 @@ const FP = 'SHA256:Zm9sZC10ZXN0LWZpbmdlcnByaW50LW9ubHktZmFrZQ'
 const systems = [S1, S2, S3]
 const hosts = [H1, H2, H3, H4, H5]
 
+// The stations of one person ("-a" and "-b" of a name) share the account: only the user who reported a host first places it in a system.
+const personOf = (device: string) => `user-of-${device.replace(/^dev-(a|b)$/, 'dev').replace(/^dev-fold-(old2|old|new|reg)$/, 'dev-fold').replace(/^dev-del-(stale|new)$/, 'dev-del-a')}`
 let id = 900_000_000
 // The received time is later than every time the fixture items carry: a time ahead of it counts as the time of receipt (server/lib/models/util.ts whenBy).
 const item = (device: string, number: number, kind: string, payload: Record<string, unknown>, extra: Partial<ModelItem> = {}): ModelItem => ({
-  id: ++id, deviceId: device, userId: `user-of-${device}`, stream: 'registry', number, sha256: 'a'.repeat(64), receivedAt: new Date('2027-01-01T00:00:00Z'),
+  id: ++id, deviceId: device, userId: personOf(device), stream: 'registry', number, sha256: 'a'.repeat(64), receivedAt: new Date('2027-01-01T00:00:00Z'),
   kind, subject: (payload.host_id ?? payload.system_id) as string, object: null, payload: { kind, ...payload }, rejectedRule: null, ...extra,
 })
 const fp = { kind: 'ssh-host-key', algorithm: 'ED25519', value: FP }
@@ -99,12 +102,14 @@ const b = [
   item('dev-b', 18, 'host_reached', { at: '2026-12-07T09:00:00Z', host_id: H1, instance: 'core-aaaa', core_host: 'jump1-stale', account: 'ann' }),
 ]
 
+const applyRegistryOwned = async (conn: Parameters<typeof applyRegistry>[0], items: ModelItem[]) => { await applyOwners(conn, items); await applyRegistry(conn, items) }
+
 class Rollback extends Error {}
 async function run(order: ModelItem[][]): Promise<{ rows: string; described: string; collisions: Awaited<ReturnType<typeof collisionsOf>> }> {
   let out: { rows: string; described: string; collisions: Awaited<ReturnType<typeof collisionsOf>> } | undefined
   try {
     await db.transaction(async (tx) => {
-      for (const batch of order) await applyRegistry(tx, batch)
+      for (const batch of order) await applyRegistryOwned(tx, batch)
       const rows = {
         systems: await tx.select().from(registrySystem).where(inArray(registrySystem.systemId, systems)).orderBy(registrySystem.systemId),
         hosts: await tx.select().from(registryHost).where(inArray(registryHost.hostId, hosts)).orderBy(registryHost.hostId),
@@ -229,7 +234,7 @@ async function store(tx: any, drafts: Draft[]): Promise<ModelItem[]> {
     const number = (counters.get(key) ?? 0) + 1
     counters.set(key, number)
     const [row] = await tx.insert(syncItem).values({
-      deviceId: d.device, userId: `user-of-${d.device}`, stream: d.stream, number, sha256: 'b'.repeat(64), kind: d.kind,
+      deviceId: d.device, userId: personOf(d.device), stream: d.stream, number, sha256: 'b'.repeat(64), kind: d.kind,
       subject: String(d.payload.system_id ?? d.payload.host_id), payload: { kind: d.kind, ...d.payload },
     }).returning()
     out.push(row as ModelItem)
@@ -242,7 +247,7 @@ async function snapshot(tx: any): Promise<{ text: string; placements: any[]; not
     .from(registryPlacement).where(inArray(registryPlacement.hostId, allKbHosts)).orderBy(registryPlacement.hostId, registryPlacement.systemId)
   const notes = await tx.select({ noteId: kbNote.noteId, systemId: kbNote.systemId }).from(kbNote).where(inArray(kbNote.noteId, noteIds)).orderBy(kbNote.noteId)
   const hostRows = await tx.select({ hostId: kbHost.hostId }).from(kbHost).where(inArray(kbHost.hostId, allKbHosts)).orderBy(kbHost.hostId)
-  const users = await tx.select().from(kbSystemUser).where(and(eq(kbSystemUser.userId, 'user-of-dev-fold-reg'), inArray(kbSystemUser.systemId, [S1, S3]))).orderBy(kbSystemUser.systemId)
+  const users = await tx.select().from(kbSystemUser).where(and(eq(kbSystemUser.userId, 'user-of-dev-fold'), inArray(kbSystemUser.systemId, [S1, S3]))).orderBy(kbSystemUser.systemId)
   return { text: JSON.stringify({ placements, notes, hostRows, users }), placements, notes, hosts: hostRows, users }
 }
 
@@ -473,7 +478,7 @@ await inRollback(async (tx) => {
     const system = typeof payload.system_id === 'string' ? payload.system_id : null
     const subject = stream === 'beads' ? String(payload.database_id) : stream === 'registry' ? (host ?? system) : system
     const object = stream === 'registry' ? (host ? system : null) : stream === 'kb' ? String(payload.fact_id ?? payload.document_id) : null
-    const [row] = await tx.insert(syncItem).values({ deviceId: device, userId: `user-of-${device}`, stream, number, sha256: 'c'.repeat(64), kind, subject, object, payload: { kind, ...payload } }).returning()
+    const [row] = await tx.insert(syncItem).values({ deviceId: device, userId: personOf(device), stream, number, sha256: 'c'.repeat(64), kind, subject, object, payload: { kind, ...payload } }).returning()
     return row as ModelItem
   }
   const beadsEvent = (database: string, issue: string, seq: number) => ({ database_id: database, kind: 'event', seq, op: 'create', issue_id: issue, scope: 'system', prefix: 'del', record: { issue: { title: `fake ${issue}` } } })
@@ -568,7 +573,7 @@ await inRollback(async (tx) => {
   await inRollback(async (tx) => {
     const conn = tx as unknown as Db
     const hostsOf = async () => (await describe(conn, { userId: 'user-of-manager', deviceId: 'dev-added' }, SA, {})).hosts as any[]
-    await applyRegistry(tx, [
+    await applyRegistryOwned(tx, [
       item('dev-added', 1, 'system_created', { at: '2026-12-16T10:00:00Z', system_id: SA, name: 'Added by an agent', prefix: 'added', area: null, created_by: 'claude:conv-fake' }),
       item('dev-added', 2, 'host_created', { at: '2026-12-16T10:01:00Z', host_id: HA, machine_name: null, address: 'added01.example.test:22', fingerprints: [] }),
       item('dev-added', 3, 'host_assigned', { at: '2026-12-16T10:02:00Z', host_id: HA, system_id: SA }),
@@ -576,7 +581,7 @@ await inRollback(async (tx) => {
     const before = await hostsOf()
     check(before.length === 1 && before[0].host_id === HA && before[0].fingerprints.length === 0 && JSON.stringify(before[0].addresses).includes('added01.example.test:22'), 'a host without fingerprints is stored and listed in its system', JSON.stringify(before))
     check((await lookup(conn, ask)).systems.length === 0, 'and no lookup by a fingerprint finds it')
-    await applyRegistry(tx, [
+    await applyRegistryOwned(tx, [
       item('dev-added', 4, 'host_fingerprints_added', { at: '2026-12-16T11:00:00Z', host_id: HA, fingerprints: [fake] }),
       item('dev-added', 5, 'host_name_set', { at: '2026-12-16T11:00:00Z', host_id: HA, machine_name: 'added01' }),
     ])
@@ -606,7 +611,7 @@ await inRollback(async (tx) => {
   // Another station adopted the system before the edit and uploads later, or earlier.
   const other = [item('dev-edit-b', 1, 'system_adopted', { at: '2026-12-16T09:00:00Z', system_id: SE, name: 'Edited', prefix: 'old', area: 'one', created_by: 'bob' })]
   const look = (order: ModelItem[][]) => inRollback(async (tx) => {
-    for (const batch of order) await applyRegistry(tx, batch)
+    for (const batch of order) await applyRegistryOwned(tx, batch)
     const [s] = await tx.select().from(registrySystem).where(eq(registrySystem.systemId, SE))
     const [h] = (await describe(tx as unknown as Db, { userId: 'user-of-manager', deviceId: 'dev-edit-x' }, SE, {})).hosts as any[]
     return { s, h }
@@ -626,17 +631,17 @@ await inRollback(async (tx) => {
   const SL = 'f01d0000-0000-4000-8000-000000000122'
   const many = Array.from({ length: 20 }, (_, i) => `g${i}`)
   const rows = await inRollback(async (tx) => {
-    await applyRegistry(tx, [
+    await applyRegistryOwned(tx, [
       item('dev-groups', 1, 'system_created', { at: '2026-12-22T10:00:00Z', system_id: SG, name: 'Grouped', prefix: 'grp', areas: ['retail', 'eu', 'retail', 'Not One', 5], created_by: 'ann' }),
       item('dev-groups', 2, 'system_created', { at: '2026-12-22T10:00:01Z', system_id: SL, name: 'Legacy', prefix: 'leg', area: 'finance', created_by: 'ann' }),
       item('dev-groups', 3, 'system_area_set', { at: '2026-12-22T10:01:00Z', system_id: SL, area: 'office' }),
     ])
     const a = (await tx.select().from(registrySystem).where(eq(registrySystem.systemId, SG)))[0]
     const b = (await tx.select().from(registrySystem).where(eq(registrySystem.systemId, SL)))[0]
-    await applyRegistry(tx, [item('dev-groups', 4, 'system_area_set', { at: '2026-12-22T10:02:00Z', system_id: SG, areas: many })])
+    await applyRegistryOwned(tx, [item('dev-groups', 4, 'system_area_set', { at: '2026-12-22T10:02:00Z', system_id: SG, areas: many })])
     const c = (await tx.select().from(registrySystem).where(eq(registrySystem.systemId, SG)))[0]
     // An item that names neither field changes nothing.
-    await applyRegistry(tx, [item('dev-groups', 5, 'system_area_set', { at: '2026-12-22T10:03:00Z', system_id: SG })])
+    await applyRegistryOwned(tx, [item('dev-groups', 5, 'system_area_set', { at: '2026-12-22T10:03:00Z', system_id: SG })])
     const d = (await tx.select().from(registrySystem).where(eq(registrySystem.systemId, SG)))[0]
     return { a, b, c, d }
   })
@@ -721,10 +726,11 @@ await inRollback(async (tx) => {
   check(aboutDeleted.length === 1 && aboutDeleted[0]!.includes('host_deleted') && w.items.filter((x) => x.includes('"purged":true')).length === 13, 'the stored items about the record are emptied, except the deletion', JSON.stringify(w.items))
   for (const [name, other] of [
     ['item by item', await play([before, deletion, offline, again], 'single')],
-    ['the offline station first', await play([offline, before, deletion, again], 'whole')],
+    // The other station's items come after the record exists: the one who reported a record first (the lower item id) is the one who places it.
+    ['the offline station before the deletion', await play([before, offline, deletion, again], 'whole')],
     ['the deletion first', await play([deletion, offline, again, before], 'single')],
     ['rebuilt', await play([before, deletion, offline, again], 'whole', true)],
-    ['rebuilt from the other order', await play([offline, before, deletion, again], 'single', true)],
+    ['rebuilt from the other order', await play([before, offline, deletion, again], 'single', true)],
   ] as const) {
     check(JSON.stringify(other) === JSON.stringify(w), `the rows and the emptied items do not depend on the order, the batches, nor a rebuild (${name})`, `${JSON.stringify(w)}\n${JSON.stringify(other)}`)
   }
@@ -828,7 +834,7 @@ await inRollback(async (tx) => {
         .map((r: typeof registryHost.$inferSelect) => [r.hostId, r.workspaceId, r.workspaceAt, r.workspaceItem]),
     })
   const play = (order: ModelItem[][]) => inRollback(async (tx) => {
-    for (const batch of order) await applyRegistry(tx, batch)
+    for (const batch of order) await applyRegistryOwned(tx, batch)
     return dump(tx)
   })
   const forward = await play([x, y])
@@ -872,7 +878,7 @@ await inRollback(async (tx) => {
   // ---- the tree, the filters and the download over the folded rows ----
   const scopeOf = (tx: any) => ({ db: tx as Db, userId: 'user-of-manager', all: true })
   await inRollback(async (tx) => {
-    await applyRegistry(tx, [...x, ...y])
+    await applyRegistryOwned(tx, [...x, ...y])
     const db = tx as Db
     check(JSON.stringify((await workspaceFilter(db, WA)).ids) === JSON.stringify([WA, WB, WC, WD].filter((i) => i !== WD).sort()),
       'the scope of a workspace is itself, the workspaces below it and the deleted ones that led into it', JSON.stringify((await workspaceFilter(db, WA)).ids))

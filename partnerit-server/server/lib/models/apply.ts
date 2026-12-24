@@ -13,7 +13,7 @@ import { and, asc, eq, getTableColumns, inArray, isNull, lt, sql } from 'drizzle
 import type { NodePgQueryResultHKT } from 'drizzle-orm/node-postgres'
 import type { PgDatabase, PgTable } from 'drizzle-orm/pg-core'
 import type * as schema from '../../db/schema'
-import { auditRecord, beadsDatabase, beadsIssue, incident, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, syncItem } from '../../db/schema'
+import { auditRecord, beadsDatabase, beadsIssue, incident, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, recordOwner, syncItem } from '../../db/schema'
 import { foldAudit } from './audit'
 import { applyEvent, applyExport, completeExport, eventOf, newIssue, systemOf, type DatabaseState, type IssueState } from './beads'
 import { foldIncident, type IncidentRow } from './incidents'
@@ -41,6 +41,8 @@ export async function applyItems(conn: Conn, items: ModelItem[]): Promise<void> 
   await applyAudit(conn, of('audit'))
   await applyLaunchWorkspaces(conn, of('audit'))
   await applyBeads(conn, of('beads'))
+  // Before the two streams: what a deletion in the registry purges is purged after the owners are stored.
+  await applyOwners(conn, items)
   await applyKb(conn, of('kb'))
   await applyRegistry(conn, of('registry'))
   // A system with a tombstone keeps no rows: also not when the items about it arrive after the deletion (a core that
@@ -56,6 +58,44 @@ export async function applyItems(conn: Conn, items: ModelItem[]): Promise<void> 
     await purgeHosts(conn, [...now], null)
     const late = about.filter((item) => item.kind !== 'host_deleted' && gone.has(hosts.get(item.id) ?? '') && !now.has(hosts.get(item.id)!))
     await purgeHosts(conn, [...new Set(late.map((item) => hosts.get(item.id)!))], late.map((item) => item.id))
+  }
+}
+
+/**
+ * The first reporter of each system and host record the items of the `kb` and `registry` streams name (`record_owner`): the user
+ * of the item with the smallest id wins, whichever is folded first, so the rows do not depend on the order of the folds. Naming a
+ * record gives its sender no right to read it; only the first reporter has one from the item (see `recordOwner`).
+ */
+export async function applyOwners(conn: Conn, items: ModelItem[]): Promise<void> {
+  const first = new Map<string, { kind: string; recordId: string; userId: string; item: number }>()
+  const offer = (kind: string, recordId: string | null, item: ModelItem) => {
+    if (!recordId || (kind === 'system' && recordId === NIL)) return
+    const key = `${kind}${sep}${recordId}`
+    const known = first.get(key)
+    if (!known || item.id < known.item) first.set(key, { kind, recordId, userId: item.userId, item: item.id })
+  }
+  // The "no system" bucket (the nil identifier) holds each user's own unplaced facts and is no secret: whoever uploads to it lists it.
+  const unplaced = new Set<string>()
+  for (const item of items) {
+    if (item.rejectedRule || (item.stream !== 'kb' && item.stream !== 'registry')) continue
+    const p = payloadOf(item)
+    if (item.stream === 'kb' && clip(p.system_id) === NIL) unplaced.add(item.userId)
+    // A workspace item names its workspace in `system_id` (for an older server), which is no system.
+    if (!(item.stream === 'registry' && item.kind?.startsWith('workspace_'))) offer('system', clip(p.system_id), item)
+    offer('host', hostOf(p), item)
+  }
+  const o = recordOwner
+  for (const part of chunks([...first.values()])) {
+    await conn.insert(recordOwner).values(part).onConflictDoUpdate({
+      target: [o.kind, o.recordId],
+      set: { userId: sql`case when excluded."item" < ${o.item} then excluded."user_id" else ${o.userId} end`, item: sql`least(${o.item}, excluded."item")` },
+    })
+  }
+  for (const userId of unplaced) await conn.insert(kbSystemUser).values({ systemId: NIL, userId }).onConflictDoNothing()
+  // The right to read a system is its first reporter's alone; the pair is kept for as long as the owner row names the user.
+  const systems = [...first.values()].filter((r) => r.kind === 'system').map((r) => r.recordId)
+  for (const part of chunks(systems)) {
+    await conn.execute(sql`insert into kb_system_user (system_id, user_id) select record_id, user_id from record_owner where kind = 'system' and record_id in (${sql.join(part.map((id) => sql`${id}`), sql`, `)}) on conflict do nothing`)
   }
 }
 
@@ -236,7 +276,6 @@ async function applyNoteVersion(conn: Conn, row: NoteRow): Promise<void> {
  */
 async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
   const systems = new Map<string, { first: Date; last: Date }>()
-  const users = new Map<string, { systemId: string; userId: string }>()
   const hosts = new Map<string, { first: Date; last: Date }>()
   const placements: PlacementWrite[] = []
   const moves: Array<{ hostId: string; systemId: string; fromSystemId: string; deviceId: string; item: number }> = []
@@ -255,12 +294,11 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
     const seen = at ?? item.receivedAt
     const system = systems.get(systemId)
     systems.set(systemId, { first: system && system.first < seen ? system.first : seen, last: system && system.last > seen ? system.last : seen })
-    users.set(systemId + sep + item.userId, { systemId, userId: item.userId })
     const touchHost = (hostId: string | null, fromFact: boolean) => {
       if (!hostId) return
       const known = hosts.get(hostId)
       hosts.set(hostId, { first: known && known.first < seen ? known.first : seen, last: known && known.last > seen ? known.last : seen })
-      if (fromFact && systemId !== NIL) placements.push({ hostId, systemId, assigned: true, at: EPOCH, item: item.id })
+      if (fromFact && systemId !== NIL) placements.push({ hostId, systemId, assigned: true, at: EPOCH, item: item.id, userId: item.userId })
     }
     const fact = isRecord(p.fact) ? p.fact : null
     switch (item.kind) {
@@ -327,8 +365,8 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
         if (!hostId) break
         const from = clip(p.from_system_id)
         const time = at ?? EPOCH
-        if (systemId !== NIL) placements.push({ hostId, systemId, assigned: true, at: time, item: item.id })
-        if (from && from !== NIL && from !== systemId) placements.push({ hostId, systemId: from, assigned: false, at: time, item: item.id })
+        if (systemId !== NIL) placements.push({ hostId, systemId, assigned: true, at: time, item: item.id, userId: item.userId })
+        if (from && from !== NIL && from !== systemId) placements.push({ hostId, systemId: from, assigned: false, at: time, item: item.id, userId: item.userId })
         // The notes the device wrote for the host in the system it left (or, from nil, while the host had none) follow the host.
         if (systemId !== NIL && from !== systemId) moves.push({ hostId, systemId, fromSystemId: from && from !== NIL ? from : NIL, deviceId: item.deviceId, item: item.id })
         break
@@ -341,7 +379,6 @@ async function applyKb(conn: Conn, items: ModelItem[]): Promise<void> {
       set: { firstSeenAt: sql`least(${kbSystem.firstSeenAt}, excluded.first_seen_at)`, lastSeenAt: sql`greatest(${kbSystem.lastSeenAt}, excluded.last_seen_at)` },
     })
   }
-  for (const part of chunks([...users.values()])) await conn.insert(kbSystemUser).values(part).onConflictDoNothing()
   for (const [hostId, host] of hosts) {
     await conn
       .insert(kbHost)

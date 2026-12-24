@@ -2,7 +2,7 @@
 import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm'
 import type { PgColumn } from 'drizzle-orm/pg-core'
 import type { Db } from '../db'
-import { device, kbFact, kbSystemUser, registryHost, registryPlacement, registrySystem, user } from '../../db/schema'
+import { device, kbSystemUser, recordOwner, registryHost, registryPlacement, registrySystem, user } from '../../db/schema'
 
 /** Managers and administrators see everything; an operator sees what they uploaded themselves. */
 export interface Scope {
@@ -43,26 +43,28 @@ export async function namesOf(db: Db, userIds: Iterable<string | null>, deviceId
   }
 }
 
-/** The systems of the registry the caller may read: all for a manager; for an operator those they created or uploaded knowledge about. */
+/**
+ * The systems of the registry the caller may read: all for a manager; for an operator those whose first reporter they are
+ * (`kb_system_user` is filled only for it, see `applyOwners` in server/lib/models/apply.ts). An item names a system by its
+ * fields alone, so naming one, or placing a host in it, gives its sender no right to read it.
+ */
 export const registryVisible = (scope: Scope): SQL | undefined =>
-  scope.all
-    ? undefined
-    : or(
-      eq(registrySystem.createdUserId, scope.userId),
-      inArray(registrySystem.systemId, scope.db.select({ id: kbSystemUser.systemId }).from(kbSystemUser).where(eq(kbSystemUser.userId, scope.userId))),
-    )
+  scope.all ? undefined : inArray(registrySystem.systemId, scope.db.select({ id: kbSystemUser.systemId }).from(kbSystemUser).where(eq(kbSystemUser.userId, scope.userId)))
 
-/** The host records the caller may read the name of: all for a manager; for an operator those they uploaded facts about or last saw, and those placed in a system they may read. */
+/**
+ * The host records the caller may read the name of: all for a manager; for an operator the records they reported first
+ * (`record_owner`), and those placed (by their first reporter) in a system the caller may read. Naming a host, giving it a fact or
+ * placing it in a system of one's own gives no right to it.
+ */
 export const hostRecordsVisible = (scope: Scope): SQL | undefined =>
   scope.all
     ? undefined
     : or(
-      eq(registryHost.lastSeenUserId, scope.userId),
-      inArray(registryHost.hostId, scope.db.select({ id: kbFact.hostId }).from(kbFact).where(eq(kbFact.userId, scope.userId))),
+      inArray(registryHost.hostId, scope.db.select({ id: recordOwner.recordId }).from(recordOwner).where(and(eq(recordOwner.kind, 'host'), eq(recordOwner.userId, scope.userId)))),
       inArray(
         registryHost.hostId,
         scope.db.select({ id: registryPlacement.hostId }).from(registryPlacement)
-          .where(and(eq(registryPlacement.assigned, true), inArray(registryPlacement.systemId, scope.db.select({ id: registrySystem.systemId }).from(registrySystem).where(registryVisible(scope))))),
+          .where(and(eq(registryPlacement.assigned, true), inArray(registryPlacement.systemId, scope.db.select({ id: kbSystemUser.systemId }).from(kbSystemUser).where(eq(kbSystemUser.userId, scope.userId))))),
       ),
     )
 

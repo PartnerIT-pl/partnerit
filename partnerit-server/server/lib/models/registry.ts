@@ -39,7 +39,7 @@
 // a prefix used twice as a collision, and one machine placed in several systems as information (server/lib/registry.ts).
 import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
 import {
-  beadsDatabase, beadsIssue, deletionAccepted, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, registryAddress, registryAuthority, registryFingerprint, registryHost, registryHostDeleted,
+  beadsDatabase, beadsIssue, deletionAccepted, kbAgentFact, kbDocumentVersion, kbFact, kbFactGone, kbHost, kbNote, kbSystem, kbSystemUser, recordOwner, registryAddress, registryAuthority, registryFingerprint, registryHost, registryHostDeleted,
   registryLaunchWorkspace, registryPlacement, registryProduction, registryReach, registryScope,
   registrySystem, registrySystemDeleted, registryWorkspace, registryWorkspaceDeleted, syncItem, user,
 } from '../../db/schema'
@@ -335,6 +335,8 @@ export interface PlacementWrite {
   assigned: boolean
   at: Date
   item: number
+  /** The user of the item: who placed the host, or took it out. */
+  userId: string
 }
 
 /** The row of a write: an unassignment also records when the placement ended (the latest one counts). */
@@ -345,7 +347,15 @@ type Reduced = PlacementWrite & { endedAt: Date | null; endedItem: number | null
  * arrival. Several writes of one pair in `rows` are reduced to the latest first (an upsert may not touch a row twice).
  * Shared by this fold and the knowledge-base fold (old stations place hosts through their facts).
  */
-export async function upsertPlacements(conn: Conn, rows: PlacementWrite[]): Promise<void> {
+export async function upsertPlacements(conn: Conn, writes: PlacementWrite[]): Promise<void> {
+  // Only the user who reported a host first places it in a system or takes it out: an item of anybody else about a record
+  // they only name (their own system, or somebody else's) does not move it. The first reporter is the same at intake and in a rebuild.
+  const owners = new Map<string, string>()
+  const hostIds = [...new Set(writes.map((w) => w.hostId))]
+  for (let i = 0; i < hostIds.length; i += 400) {
+    for (const o of await conn.select({ id: recordOwner.recordId, userId: recordOwner.userId }).from(recordOwner).where(and(eq(recordOwner.kind, 'host'), inArray(recordOwner.recordId, hostIds.slice(i, i + 400))))) owners.set(o.id, o.userId)
+  }
+  const rows = writes.filter((w) => owners.get(w.hostId) === w.userId)
   const latest = new Map<string, Reduced>()
   const after = (a: { at: Date; item: number }, b: { at: Date; item: number }) => a.at > b.at || (a.at.getTime() === b.at.getTime() && a.item > b.item)
   for (const row of rows) {
@@ -364,7 +374,7 @@ export async function upsertPlacements(conn: Conn, rows: PlacementWrite[]): Prom
   for (let i = 0; i < all.length; i += 400) {
     await conn
       .insert(registryPlacement)
-      .values(all.slice(i, i + 400))
+      .values(all.slice(i, i + 400).map(({ userId: _userId, ...row }) => row))
       .onConflictDoUpdate({
         target: [p.hostId, p.systemId],
         set: {
@@ -605,11 +615,9 @@ export async function applyRegistry(conn: Conn, items: ModelItem[]): Promise<voi
         // emptied by `purgeHosts` has no host any more; what it says about the system is the same as at intake.
         if (hostId) {
           await upsertHost(conn, hostRow({}))
-          await upsertPlacements(conn, [{ hostId, systemId, assigned: item.kind === 'host_assigned', at, item: item.id }])
+          await upsertPlacements(conn, [{ hostId, systemId, assigned: item.kind === 'host_assigned', at, item: item.id, userId: item.userId }])
         }
         await upsertSystem(conn, systemSeen(systemId, at))
-        // The system's visibility for the uploader no longer comes from facts (they carry no system): an assignment is the sign.
-        if (item.kind === 'host_assigned') await conn.insert(kbSystemUser).values({ systemId, userId: item.userId }).onConflictDoNothing()
         break
     }
   }
@@ -781,6 +789,7 @@ async function purgeSystemsOfAll(conn: Conn, systemIds: string[]): Promise<void>
   await conn.delete(kbDocumentVersion).where(inArray(kbDocumentVersion.systemId, systemIds))
   await conn.delete(kbSystemUser).where(inArray(kbSystemUser.systemId, systemIds))
   await conn.delete(kbSystem).where(inArray(kbSystem.systemId, systemIds))
+  await conn.delete(recordOwner).where(and(eq(recordOwner.kind, 'system'), inArray(recordOwner.recordId, systemIds)))
   await conn.delete(registryPlacement).where(inArray(registryPlacement.systemId, systemIds))
   await conn.delete(registryScope).where(inArray(registryScope.systemId, systemIds))
   await conn.delete(registryProduction).where(inArray(registryProduction.systemId, systemIds))
@@ -856,7 +865,7 @@ async function restorePlacements(conn: Conn, of: { systemId: string } | { hostId
     const systemId = clip(payload.system_id)
     if (!hostId || !systemId || !pairs.has(`${hostId}\u0000${systemId}`)) continue
     if (item.kind === 'host_unassigned' && userIds.includes(item.userId)) continue
-    writes.push({ hostId, systemId, assigned: item.kind === 'host_assigned', at: whenBy(payload.at, item) ?? item.receivedAt, item: item.id })
+    writes.push({ hostId, systemId, assigned: item.kind === 'host_assigned', at: whenBy(payload.at, item) ?? item.receivedAt, item: item.id, userId: item.userId })
   }
   await conn.delete(p).where(and(inScope, or(inArray(p.item, ids), inArray(p.endedItem, ids))))
   await upsertPlacements(conn, writes)
@@ -948,6 +957,7 @@ async function purgeHostsOfAll(conn: Conn, hostIds: string[], items: number[] | 
   await conn.delete(kbNote).where(inArray(kbNote.documentId, documents))
   await conn.delete(kbDocumentVersion).where(inArray(kbDocumentVersion.documentId, documents))
   await conn.delete(kbHost).where(inArray(kbHost.hostId, hostIds))
+  await conn.delete(recordOwner).where(and(eq(recordOwner.kind, 'host'), inArray(recordOwner.recordId, hostIds)))
   for (const table of [registryPlacement, registryScope, registryProduction, registryAuthority, registryReach, registryAddress, registryFingerprint, registryHost]) await conn.delete(table).where(inArray(table.hostId, hostIds))
   await conn.update(syncItem).set({ payload: sql`jsonb_strip_nulls(jsonb_build_object('purged', true, 'at', ${p}->'at', 'system_id', ${p}->'system_id'))` }).where(about)
 }

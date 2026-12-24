@@ -47,7 +47,7 @@ export function agentFactRow(item: ModelItem, p: Record<string, unknown>, system
   return {
     person, hostId, systemId, key, factId, itemId: item.id, deviceId: item.deviceId, userId: item.userId,
     subject: typeof fact.subject === 'string' && SUBJECT.test(fact.subject) ? fact.subject : null,
-    value: { v: value }, basis, channel, session: clip(fact.session, 64), author: authorOf(author, item.userId), recordedAt: whenBy(fact.recorded_at, item) ?? seen,
+    value: { v: value }, basis, channel, session: clip(fact.session, 64), author: authorOf(author, item.userId) ?? author, recordedAt: whenBy(fact.recorded_at, item) ?? seen,
   }
 }
 

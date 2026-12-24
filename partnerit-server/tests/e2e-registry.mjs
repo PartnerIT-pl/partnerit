@@ -295,7 +295,7 @@ const regNow = await get('mgr', '/api/manager/knowledge/registry?limit=200')
 const regRow = (id) => regNow.data?.items?.find((r) => r.system_id === id)
 check(regRow(S)?.knowledge === true && regRow(S4)?.knowledge === false, 'a registry row says whether knowledge exists for the system', JSON.stringify([regRow(S)?.knowledge, regRow(S4)?.knowledge]))
 const regOpB = (await get('b', '/api/manager/knowledge/registry?limit=200')).data?.items
-check(regOpB?.length > 0 && regOpB.filter((r) => r.knowledge).map((r) => r.system_id).join() === S, 'an operator is told there is knowledge only where they may read it (the system they adopted, not the ones that have none)', JSON.stringify(regOpB?.map((r) => [r.system_id.slice(-2), r.knowledge])))
+check(regOpB?.length > 0 && regOpB.every((r) => r.knowledge === false) && !regOpB.some((r) => r.system_id === S), 'an operator who only adopted a system (it was reported first by another account) neither reads it nor is told there is knowledge in it', JSON.stringify(regOpB?.map((r) => [r.system_id.slice(-2), r.knowledge])))
 const byName = async (q) => (await get('mgr', `/api/manager/knowledge/systems?q=${q}`)).data?.items?.map((r) => r.system_id).join()
 check((await byName('billing')) === S && (await byName('BIL')) === S, 'the system search matches the name and the prefix, not only the identifier', `${await byName('billing')} ${await byName('BIL')}`)
 
