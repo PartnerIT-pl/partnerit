@@ -15,7 +15,7 @@
 // The question is quoted as ssh gave it (English, untranslated) under "ssh asks:" or "The server asks:".
 // Closing the dialog (Escape) is Cancel: ssh's login then fails and the link says why. A question ssh withdraws closes
 // the dialog. While a question of the link is open, the window's other questions (a terminal's password, an RDP
-// certificate, …) wait: the link comes first, and two blocking dialogs never stack.
+// certificate, …) wait, and one that was open already is answered first (question-turn.ts).
 //
 // The login of the installation of a core (CoreInstall.vue, src-tauri/src/core_install) asks through the same endpoint,
 // under `install:<host>` with the purpose `PartnerIT core installation ssh <destination>`: its questions say that the
@@ -30,6 +30,7 @@ import TimeLeft from './ui/TimeLeft.vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, linkApi, type SshLinkChoice, type SshLinkQuestion } from '../api'
 import { coreLabel, cores } from '../cores'
+import { shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
 import { answered, sshLink } from '../ssh-link'
 import { errorText } from '../text'
 import FormField from './ui/FormField.vue'
@@ -41,10 +42,9 @@ import ScrollArea from './ui/ScrollArea.vue'
 const AGAIN_MS = 20_000
 
 const { t, te } = useI18n()
-const current = computed(() => sshLink.questions[0] ?? null)
+const current = computed(() => shownDialog('link', sshLink.questions))
 /** When the core ends this question by itself (question-deadlines.ts); null without a limit. */
 const until = computed(() => (current.value ? deadlineOf('sshlink', '', current.value?.id ?? '') : null))
-const waiting = computed(() => Math.max(0, sshLink.questions.length - 1))
 const field = ref<HTMLInputElement | null>(null)
 const problem = ref<string | null>(null)
 /** The question whose answer is on its way (per question, as in PasswordDialog.vue). */
@@ -130,6 +130,7 @@ async function send(id: number, choice: SshLinkChoice): Promise<void> {
   <ModalDialog
     v-if="current"
     :key="current.id"
+    :question="turnKey('link', current)"
     labelledby="ssh-link-prompt-title"
     describedby="ssh-link-prompt-intro"
     @cancel="send(current.id, 'cancel')"

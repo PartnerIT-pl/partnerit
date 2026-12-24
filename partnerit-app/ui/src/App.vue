@@ -8,6 +8,7 @@ import { initFiles } from './files'
 import { initDisplays } from './display'
 import { resetInboxView } from './inbox'
 import { clearToasts, live } from './notify'
+import { offerWaiting } from './question-turn'
 import { connectAsks, connectKey, initConnectAsks, resetConnectAsks, type ConnectQuestion } from './workspace-questions'
 import { closeAgentStart, openSide, showView, ui } from './panels'
 import { app, initAppState } from './state'
@@ -15,6 +16,7 @@ import { errorText } from './text'
 import { activate, personTabOf, resetWorkspace } from './workspace'
 import { activeCore, coreLabel, initCores } from './cores'
 import { watchControl } from './control-notice'
+import KeyboardHold from './components/KeyboardHold.vue'
 import CoreLinkFailed from './components/CoreLinkFailed.vue'
 import CoreQuestionDialog from './components/CoreQuestionDialog.vue'
 import CoreSetup from './components/CoreSetup.vue'
@@ -64,6 +66,9 @@ const linkFailed = computed(() => {
   if (s?.core?.state !== 'failed') return false
   return s.screen === 'starting' || (s.screen === 'login' && !s.core.reconnect)
 })
+
+// A question that waits for the person to stop typing (question-turn.ts) is offered in a notification.
+offerWaiting(t, te)
 
 onMounted(async () => {
   // Following the desktop theme is optional: a failure here must not stop the window.
@@ -206,6 +211,8 @@ watch(
   <RdpPromptDialog v-if="app.state" />
   <VncPromptDialog v-if="app.state?.screen === 'workspace'" />
   <WebPromptDialog v-if="app.state?.screen === 'workspace'" />
+  <!-- The keyboard after a question that closed by itself. -->
+  <KeyboardHold />
   <!-- The settings open from the workspace (the Menu of the top bar and the work mode in the status bar) and from the login screen. -->
   <SettingsDialog v-if="ui.settingsOpen && app.state" @close="ui.settingsOpen = false" />
   <!-- The dialogs of an update: opened from the status bar and from the screen of a failed link (UpdateDialogs.vue). -->

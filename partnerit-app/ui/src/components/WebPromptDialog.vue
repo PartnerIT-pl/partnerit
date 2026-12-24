@@ -50,8 +50,7 @@ import { pickFiles } from '../dialogs'
 import { cancelTransfer, doneShare, newTransfer, putFile, transferOf } from '../files'
 import { declined } from '../connect-attempt'
 import { services } from '../services'
-import { linkAsking } from '../ssh-link'
-import { sshQuestionInView } from '../ssh-questions'
+import { shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
 import { errorText, formatSize } from '../text'
 import { openDesktopTab } from '../workspace'
 import FormField from './ui/FormField.vue'
@@ -62,15 +61,10 @@ import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
 const { t, te } = useI18n()
-// A question of ssh for the core's link, then an SSH, RDP or VNC question goes first. An agent's request the user is
-// doing in the page waits in the page's tab.
-const queue = computed(() => services.webPrompts.filter((q) => !services.askInPage.includes(itemKey(q.core, q.id))))
-const current = computed(() =>
-  linkAsking() || sshQuestionInView.value || services.rdpPrompts.length || services.vncPrompts.length ? null : (queue.value[0] ?? null),
-)
+// The window's questions take turns (question-turn.ts): the shown one stays, whatever arrives meanwhile.
+const current = computed(() => shownDialog('web', services.webPrompts))
 /** When the core ends this question by itself (question-deadlines.ts); null without a limit. */
 const until = computed(() => (current.value ? deadlineOf('web', current.value?.core, current.value?.id ?? '') : null))
-const waiting = computed(() => Math.max(0, queue.value.length - 1))
 const field = ref<HTMLInputElement | null>(null)
 const account = ref<HTMLInputElement | null>(null)
 const problem = ref<string | null>(null)
@@ -357,6 +351,7 @@ async function doInPage(q: WebQuestion): Promise<void> {
   <ModalDialog
     v-if="current"
     :key="currentKey!"
+    :question="turnKey('web', current)"
     labelledby="web-prompt-title"
     :describedby="changed ? 'web-prompt-changed' : differs ? 'web-prompt-differs' : isolated ? 'web-prompt-text web-prompt-isolated' : 'web-prompt-text'"
     @cancel="dismiss()"

@@ -13,7 +13,7 @@ import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { asApiError, coresApi, type CoreQuestion } from '../api'
 import { coreErrorText, coreRow, cores, itemKey, namedText } from '../cores'
-import { linkAsking } from '../ssh-link'
+import { CORE_KINDS, shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
@@ -21,12 +21,8 @@ import TimeLeft from './ui/TimeLeft.vue'
 
 const { t, te } = useI18n()
 
-/** The kinds this dialog knows how to ask. */
-const SHOWN = ['pairing']
-
-// A question of ssh for the core's link goes first (SshLinkPromptDialog.vue): two blocking dialogs never stack.
-const current = computed(() => (linkAsking() ? null : (cores.questions.find((q) => SHOWN.includes(q.kind)) ?? null)))
-const waiting = computed(() => cores.questions.filter((q) => SHOWN.includes(q.kind)).length - 1)
+// The window's questions take turns (question-turn.ts): two blocking dialogs never stack.
+const current = computed(() => shownDialog('core', cores.questions.filter((q) => CORE_KINDS.includes(q.kind))))
 const sending = ref<string | null>(null)
 const problem = ref<string | null>(null)
 const declineButton = ref<HTMLButtonElement | null>(null)
@@ -69,6 +65,7 @@ function forget(answered: CoreQuestion): void {
   <ModalDialog
     v-if="current"
     :key="itemKey(current.core, current.id)"
+    :question="turnKey('core', current)"
     labelledby="core-question-title"
     describedby="core-question-text"
     @cancel="answer(current, 'decline')"

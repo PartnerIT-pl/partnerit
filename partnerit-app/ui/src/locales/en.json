@@ -452,7 +452,13 @@
       "show": "Show the question",
       "showTab": "Show the tab"
     },
-    "noticeFrom": "{who}, session {session}"
+    "noticeFrom": "{who}, session {session}",
+    "calm": {
+      "title": "A question waits for you: {kind}",
+      "how": "It opens when you stop typing. Ctrl+F6 opens it now.",
+      "open": "Open the question",
+      "tab": "You are still typing in the terminal. Ctrl+F6 moves the keyboard here."
+    }
   },
   "approvals": {
     "entry": "Approvals",
@@ -3278,7 +3284,8 @@
         "rdp": "over RDP"
       },
       "waiting": "More questions after this one: {n}",
-      "scroll": "The pairing question"
+      "scroll": "The pairing question",
+      "short": "A pairing to confirm"
     },
     "failed": {
       "title": "The PartnerIT core could not be linked",
@@ -4231,7 +4238,9 @@
         "closed": "The agent ({agent}) ended, or its tab was closed, before the task could be sent.",
         "start": "The agent ({agent}) did not start; its tab says why."
       },
-      "scroll": "The task and the agents"
+      "scroll": "The task and the agents",
+      "sentAbout": "It is about {host}. The agent works in its own tab.",
+      "show": "Show the agent"
     },
     "vncClear": {
       "title": "{name} is not encrypted",
@@ -5444,5 +5453,12 @@
     "all": "To choose from: {total}",
     "count": "Matches: {n} of {total}",
     "none": "Nothing matches “{text}”."
+  },
+  "keyboardHold": {
+    "question": "The question has closed",
+    "form": "The form has closed",
+    "typed": "What you typed was cleared and not sent anywhere. Keys do nothing until you continue.",
+    "text": "Keys do nothing for a moment, so that nothing you type lands somewhere else.",
+    "end": "Continue"
   }
 }

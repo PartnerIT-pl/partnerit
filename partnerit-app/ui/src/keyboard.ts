@@ -3,7 +3,8 @@
 // The terminal keeps its keys: Tab, Escape, the function keys and every Ctrl or Alt combination a program uses go to
 // the program. The window takes only what terminal emulators conventionally leave free: Ctrl+Shift with a letter,
 // Ctrl+Page Up/Down and Ctrl+F6. Outside a terminal, F6 also moves between the regions of the window (tab strip,
-// toolbar, side panel, main area, status bar), as in other desktop applications. Escape closes the overlay
+// toolbar, side panel, main area, status bar), as in other desktop applications; a question that waits for the
+// person to stop typing (question-turn.ts) comes first. Escape closes the overlay
 // that has the keyboard and gives it back to where it came from (or to the terminal). No shortcut decides an approval.
 // While a modal dialog is open, no shortcut runs: the dialog has the keyboard.
 import { closeTabByPerson } from './agent-programs'
@@ -12,6 +13,7 @@ import { side, toggleSide, toggleView, ui, view } from './panels'
 import { syncShown } from './services'
 import { connectFromHere } from './access'
 import { heldShortcut } from './held-shortcut'
+import { openQuestion, turn } from './question-turn'
 
 export interface Shortcut {
   id: string
@@ -120,6 +122,8 @@ function enter(r: Region): boolean {
 }
 
 export function moveRegion(step: 1 | -1): void {
+  // A question that has left the keyboard to what the person types comes first (question-turn.ts).
+  if (turn.calm) return openQuestion()
   const here = (document.activeElement as HTMLElement | null)?.closest('[data-region]')?.getAttribute('data-region') as Region | null
   let i = here ? REGIONS.indexOf(here) : -1
   for (let n = 0; n < REGIONS.length; n++) {

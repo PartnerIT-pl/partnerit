@@ -15,7 +15,7 @@ import LinkState from './LinkState.vue'
 import LoadingState from './ui/LoadingState.vue'
 import PathText from './ui/PathText.vue'
 import TabQuestion from './TabQuestion.vue'
-import { currentQuestion, currentTab } from '../ssh-questions'
+import { calmOn, questionOn } from '../question-turn'
 import { itemKey } from '../cores'
 import { cancelAttempt, isRunning, phaseOf } from '../connect-attempt'
 import { delegated, personRow, personTypes, questionFor } from '../person-sessions'
@@ -69,8 +69,10 @@ const viewed = computed(() => (props.tab.view ? sessionOf(props.tab.view, 'ssh',
 const paused = computed(() => Boolean(viewed.value?.paused))
 // What the core answered when the control could not change hands, also by the shortcut (workspace.ts).
 const problem = computed(() => (session.state.problem ? errorText(t, te, session.state.problem) : null))
-// The question of ssh that this tab's session caused, when it is the one shown (ssh-questions.ts): over the terminal.
-const asked = computed(() => (currentTab.value === props.tab ? currentQuestion.value : null))
+// The question of ssh that this tab's session caused, when it is its turn (question-turn.ts): over the terminal, which
+// waits for the answer unless the person is typing in it.
+const asked = computed(() => questionOn(props.tab))
+const inert = computed(() => Boolean(asked.value) && !calmOn(props.tab))
 // An agent launch the core refused for its CLI: what to do on the core's computer, under the refusal. A refusal of the
 // launch's preparation that the page knows (launch-texts.ts: Codex's keyring login, the guard hooks of Codex, Grok Build and Antigravity CLI) says itself
 // in the place of the generic error, with what to do under it.
@@ -321,7 +323,7 @@ watch(
         ref="host"
         class="term-host"
         :class="{ fixed: keepsSize }"
-        :inert="asked ? true : undefined"
+        :inert="inert || undefined"
         :tabindex="scrolls ? 0 : undefined"
         :role="scrolls ? 'group' : undefined"
         :aria-label="scrolls ? t('sessions.view.frame', { name: tab.view ?? personName ?? '' }) : undefined"

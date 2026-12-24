@@ -452,7 +452,13 @@
       "show": "Pokaż pytanie",
       "showTab": "Pokaż kartę"
     },
-    "noticeFrom": "{who}, sesja {session}"
+    "noticeFrom": "{who}, sesja {session}",
+    "calm": {
+      "title": "Czeka na Ciebie pytanie: {kind}",
+      "how": "Otworzy się, gdy przestaniesz pisać. Ctrl+F6 otwiera je od razu.",
+      "open": "Otwórz pytanie",
+      "tab": "Nadal piszesz w terminalu. Ctrl+F6 przenosi klawiaturę tutaj."
+    }
   },
   "approvals": {
     "entry": "Zatwierdzenia",
@@ -3278,7 +3284,8 @@
         "rdp": "przez RDP"
       },
       "waiting": "Kolejne pytania w kolejce: {n}",
-      "scroll": "Treść pytania o parowanie"
+      "scroll": "Treść pytania o parowanie",
+      "short": "Parowanie do potwierdzenia"
     },
     "failed": {
       "title": "Nie udało się połączyć z rdzeniem PartnerIT",
@@ -4231,7 +4238,9 @@
         "closed": "Agent ({agent}) zakończył pracę albo jego kartę zamknięto, zanim można było wysłać zadanie.",
         "start": "Agent ({agent}) się nie uruchomił; powód jest w jego karcie."
       },
-      "scroll": "Zadanie i agenci"
+      "scroll": "Zadanie i agenci",
+      "sentAbout": "Dotyczy {host}. Agent pracuje w swojej karcie.",
+      "show": "Pokaż agenta"
     },
     "vncClear": {
       "title": "Sesja {name} nie jest szyfrowana",
@@ -5444,5 +5453,12 @@
     "all": "Do wyboru: {total}",
     "count": "Pasuje: {n} z {total}",
     "none": "Nic nie pasuje do „{text}”."
+  },
+  "keyboardHold": {
+    "question": "Pytanie zostało zamknięte",
+    "form": "Formularz został zamknięty",
+    "typed": "Wpisany tekst został skasowany i nigdzie nie trafił. Klawisze nie działają, dopóki nie wybierzesz „Kontynuuj”.",
+    "text": "Klawisze przez chwilę nie działają, żeby nic z tego, co piszesz, nie trafiło w inne miejsce.",
+    "end": "Kontynuuj"
   }
 }

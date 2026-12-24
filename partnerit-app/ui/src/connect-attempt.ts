@@ -14,7 +14,7 @@
 //
 // Where an attempt is shown: SSH on its tab (TerminalPanel.vue: the bar with Cancel, ssh's question over the terminal);
 // RDP, VNC and web in the Connect dialog (connect-run.ts), which steps aside for the attempt's question
-// (`questionCovers` in ssh-questions.ts).
+// (`questionCovers` in question-turn.ts).
 import { computed, reactive, watch } from 'vue'
 import { listenCore, type Question, type RdpQuestion, type VncQuestion, type WebQuestion } from './api'
 import { personApi, personRow, type PersonKind } from './person-sessions'

@@ -6,11 +6,19 @@
 // On unmount the dialog is closed first, so the browser returns focus; if focus is still lost (the element it came
 // from is gone), it goes to the terminal that is shown. No role, no aria-modal, no focus trap, no Escape handler of
 // our own: the platform does all of that.
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+//
+// A dialog that goes away by itself while the person types in it does not hand their keys to what is under it: the
+// keyboard rests first (keyboard-hold.ts; a question's own turn does the same in question-turn.ts). And a question that
+// waits for the person to stop typing in this dialog is offered at its top, since a notification under it is not seen.
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { has } from '../../features'
+import { giveBack, hold, startHold } from '../../keyboard-hold'
 import { modalClosed } from '../../notify'
+import { calmWords, openers, openQuestion, waitsCalmly } from '../../question-turn'
 import { watchScrollEnds } from '../../scroll-ends'
-import { focusActiveTerminal } from '../../workspace'
+import { actOn, isTextField, sinceKey } from '../../typing'
+import Icon from './Icon.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -24,8 +32,10 @@ const props = withDefaults(
      *  and no close request reaches it. Chromium gives one Escape to every dialog opened since the last key or click, so
      *  without that the Escape meant for the upper one closed this one too. */
     under?: boolean
+    /** A question of the window: its key in the turn of the questions (question-turn.ts). */
+    question?: string
   }>(),
-  { closedby: 'closerequest', describedby: undefined, wide: false, under: false },
+  { closedby: 'closerequest', describedby: undefined, wide: false, under: false, question: undefined },
 )
 const emit = defineEmits<{
   /** The user asked to close (Escape, a click outside with `any`). */
@@ -34,7 +44,9 @@ const emit = defineEmits<{
   dismissed: []
 }>()
 
+const { t, te } = useI18n()
 const el = ref<HTMLDialogElement | null>(null)
+const calm = computed(() => (waitsCalmly.value && !props.question && !props.under ? calmWords(t, te) : null))
 let opener: Element | null = null
 let leaving = false
 let pressedOutside = false
@@ -43,6 +55,7 @@ let stopWatching: (() => void) | null = null
 onMounted(() => {
   const d = el.value!
   opener = document.activeElement
+  openers.set(d, opener)
   if (typeof d.showModal === 'function') {
     // showModal refuses (InvalidStateError) a dialog in a state it cannot open from; a dialog that is mounted but not
     // shown would leave its question set and invisible (job-4sh4). Tried once more after the next frame, then shown
@@ -89,16 +102,18 @@ onBeforeUnmount(() => {
   leaving = true
   stopWatching?.()
   const d = el.value
+  const now = document.activeElement
+  const act = actOn(d)
+  if (d && !props.question && !hold.active && d.contains(now) && isTextField(now) && !act.acted && act.typed && sinceKey() < 1500) {
+    startHold({ typed: true, what: 'form', back: opener })
+  }
   if (d?.open) d.close()
   modalClosed()
   const back = opener
   requestAnimationFrame(() => {
     const now = document.activeElement
     if (now && now !== document.body) return
-    // The page's body is not a place to come back to: the dialog was opened while nothing had the keyboard.
-    const usable = back instanceof HTMLElement && back !== document.body && back.isConnected && !back.closest('[inert], [hidden]') && back.getClientRects().length > 0
-    if (usable) back.focus()
-    else focusActiveTerminal()
+    giveBack(back)
   })
 })
 </script>
@@ -111,11 +126,17 @@ onBeforeUnmount(() => {
     :aria-labelledby="labelledby"
     :aria-describedby="describedby"
     :closedby="under ? 'none' : closedby"
+    :data-question="question"
     @cancel="onCancel"
     @close="onClose"
     @pointerdown="onPointerDown"
     @pointerup="onPointerUp"
   >
+    <div v-if="calm" class="modal-notice" role="alert" data-testid="question-notice">
+      <Icon name="question" />
+      <p><strong>{{ t('prompt.calm.title', { kind: calm.title }) }}</strong><span v-if="calm.about"> {{ calm.about }}</span></p>
+      <button type="button" class="btn btn-sm" data-testid="question-notice-open" @click="openQuestion()">{{ t('prompt.calm.open') }}</button>
+    </div>
     <slot />
   </dialog>
 </template>

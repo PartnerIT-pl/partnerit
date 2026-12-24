@@ -21,8 +21,7 @@ import { useI18n } from 'vue-i18n'
 import { api, asApiError, type VncChoice, type VncQuestion } from '../api'
 import { declined } from '../connect-attempt'
 import { services } from '../services'
-import { linkAsking } from '../ssh-link'
-import { sshQuestionInView } from '../ssh-questions'
+import { shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
 import { errorText } from '../text'
 import FormField from './ui/FormField.vue'
 import Icon from './ui/Icon.vue'
@@ -31,13 +30,10 @@ import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
 
 const { t, te } = useI18n()
-// A question of ssh for the core's link, an SSH or an RDP question goes first; the VNC question waits until none is open.
-const current = computed(() =>
-  linkAsking() || sshQuestionInView.value || services.rdpPrompts.length ? null : (services.vncPrompts[0] ?? null),
-)
+// The window's questions take turns (question-turn.ts): the shown one stays, whatever arrives meanwhile.
+const current = computed(() => shownDialog('vnc', services.vncPrompts))
 /** When the core ends this question by itself (question-deadlines.ts); null without a limit. */
 const until = computed(() => (current.value ? deadlineOf('vnc', current.value?.core, current.value?.id ?? '') : null))
-const waiting = computed(() => Math.max(0, services.vncPrompts.length - 1))
 const field = ref<HTMLInputElement | null>(null)
 const problem = ref<string | null>(null)
 /** The question whose answer is on its way (per question, as in PasswordDialog.vue). */
@@ -87,6 +83,7 @@ async function send(key: string, choice: VncChoice): Promise<void> {
   <ModalDialog
     v-if="current"
     :key="currentKey!"
+    :question="turnKey('vnc', current)"
     labelledby="vnc-prompt-title"
     describedby="vnc-prompt-text"
     @cancel="send(currentKey!, 'cancel')"

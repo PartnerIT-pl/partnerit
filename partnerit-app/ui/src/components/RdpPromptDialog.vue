@@ -31,8 +31,7 @@ import { useI18n } from 'vue-i18n'
 import { api, asApiError, type RdpChoice, type RdpQuestion } from '../api'
 import { declined } from '../connect-attempt'
 import { services } from '../services'
-import { linkAsking } from '../ssh-link'
-import { sshQuestionInView } from '../ssh-questions'
+import { shownDialog, turnKey, waitingQuestions as waiting } from '../question-turn'
 import { errorText } from '../text'
 import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
@@ -42,12 +41,10 @@ import { windowsSession, windowsSessionOffered } from '../windows-session'
 import ScrollArea from './ui/ScrollArea.vue'
 
 const { t, te } = useI18n()
-// A question of ssh for the core's link or an SSH question on screen goes first; the RDP question waits until none is
-// shown (an SSH question waiting on a tab the person is not looking at holds nothing back: ssh-questions.ts).
-const current = computed(() => (linkAsking() || sshQuestionInView.value ? null : (services.rdpPrompts[0] ?? null)))
+// The window's questions take turns (question-turn.ts): the shown one stays, whatever arrives meanwhile.
+const current = computed(() => shownDialog('rdp', services.rdpPrompts))
 /** When the core ends this question by itself (question-deadlines.ts); null without a limit. */
 const until = computed(() => (current.value ? deadlineOf('rdp', current.value?.core, current.value?.id ?? '') : null))
-const waiting = computed(() => Math.max(0, services.rdpPrompts.length - 1))
 const field = ref<HTMLInputElement | null>(null)
 const problem = ref<string | null>(null)
 /** The question whose answer is on its way (per question, as in PasswordDialog.vue). */
@@ -107,6 +104,7 @@ async function send(key: string, choice: RdpChoice): Promise<void> {
   <ModalDialog
     v-if="current"
     :key="currentKey!"
+    :question="turnKey('rdp', current)"
     labelledby="rdp-prompt-title"
     :describedby="current.kind === 'certificate_changed' ? 'rdp-prompt-changed' : 'rdp-prompt-text'"
     @cancel="send(currentKey!, 'cancel')"

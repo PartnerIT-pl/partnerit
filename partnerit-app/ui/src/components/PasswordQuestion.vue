@@ -26,7 +26,7 @@
 // A question of the same kind for the same session that arrives right after an answer was sent is what `ssh` does
 // after a wrong password. It is a new question with an empty field, and it says so; only the fact that an answer was
 // sent is remembered for that, never the answer.
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { deadlineOf } from '../question-deadlines'
 import TimeLeft from './ui/TimeLeft.vue'
 import { useI18n } from 'vue-i18n'
@@ -35,7 +35,10 @@ import { sessionOf } from '../services'
 import { errorText } from '../text'
 import { declined } from '../connect-attempt'
 import { coreTag, itemKey } from '../cores'
-import { lastAnswer, shortConversation, waitingQuestions } from '../ssh-questions'
+import { waitingQuestions } from '../question-turn'
+import { lastAnswer, shortConversation } from '../ssh-questions'
+import { startHold } from '../keyboard-hold'
+import { actOn } from '../typing'
 import FormField from './ui/FormField.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import ScrollArea from './ui/ScrollArea.vue'
@@ -58,8 +61,10 @@ const props = withDefaults(
     idBase?: string
     /** When the question ends by itself, for a question that is not a core's ssh question (with `answer`). */
     until?: number | null
+    /** On the session's tab: the keyboard is still in the terminal (question-turn.ts). */
+    calm?: boolean
   }>(),
-  { asker: undefined, answer: undefined, facts: undefined, fieldLabel: undefined, idBase: 'prompt', until: undefined },
+  { calm: false, asker: undefined, answer: undefined, facts: undefined, fieldLabel: undefined, idBase: 'prompt', until: undefined },
 )
 const { t, te } = useI18n()
 const q = computed(() => props.question)
@@ -142,11 +147,19 @@ function first(): HTMLElement | null {
   return field.value ?? refuse.value
 }
 
+// A question of a view (an installation's) that goes away by itself while the person types in it: no question of the
+// window's turn, so its keyboard is kept here.
+const root = ref<HTMLElement | null>(null)
+onBeforeUnmount(() => {
+  const act = actOn(root.value)
+  if (props.answer && !act.acted && root.value?.contains(document.activeElement)) startHold({ typed: act.typed, what: 'question', back: null })
+})
+
 defineExpose({ cancel: () => send('cancel'), first })
 </script>
 
 <template>
-  <div class="prompt-question" data-testid="prompt-dialog" :data-kind="question.kind" :data-place="asker ? 'tab' : 'workspace'">
+  <div ref="root" class="prompt-question" data-keys data-testid="prompt-dialog" :data-kind="question.kind" :data-place="asker ? 'tab' : 'workspace'">
     <!-- The heading stays in view; what is under it scrolls when the room is small (views.css). -->
     <div class="modal-head prompt-head">
       <Icon :name="icon" />
@@ -154,6 +167,7 @@ defineExpose({ cancel: () => send('cancel'), first })
         <h2 :id="`${idBase}-title`" data-testid="prompt-title">{{ title }}</h2>
         <!-- On the session's tab: whose ssh asks, in the tab's own words. -->
         <p v-if="asker" class="prompt-asker" data-testid="prompt-asker">{{ asker }}</p>
+        <p v-if="calm" class="prompt-calm" data-testid="prompt-calm"><Icon name="keyboard" />{{ t('prompt.calm.tab') }}</p>
       </div>
     </div>
     <div class="modal-body prompt">

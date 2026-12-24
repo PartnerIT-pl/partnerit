@@ -255,6 +255,7 @@ import { itemKey } from '../cores'
 import { forceFallback, forceMissing, type Feature } from '../features'
 import { setupI18n } from '../i18n'
 import { trackInputModality } from '../input-modality'
+import { trackTyping } from '../typing'
 import { openAgentTab, openDesktopTab, openPersonView, openSessionTab, workspace, activate } from '../workspace'
 import { openSide, showView, ui } from '../panels'
 import { downloadKey, files as fileStore, transferKey } from '../files'
@@ -2285,6 +2286,21 @@ async function scenario(): Promise<void> {
       rdpPrompts = []
       void emit('rdp-prompts', { questions: rdpPrompts }, askCore ?? undefined)
     },
+    /** One more question of ssh, beside the ones there are. */
+    askAlso: (kind: string, asker: string | null = null) => {
+      const more = placed(F.prompts(kind), asker).questions.map((x) => ({ ...x, id: x.id + 1000 + calls.length * 100 }))
+      prompts = { ...prompts, questions: [...prompts.questions, ...more] }
+      void emit('ssh-prompts', prompts, askCore ?? undefined)
+    },
+    /** A web session asks (a key of F.webQuestions); each call is a new question. */
+    askWeb: (kind: string) => {
+      webPrompts = [{ ...F.webQuestions[kind], id: F.webQuestions[kind].id + calls.length * 100 }]
+      void emit('web-prompts', { questions: webPrompts }, askCore ?? undefined)
+    },
+    withdrawWeb: () => {
+      webPrompts = []
+      void emit('web-prompts', { questions: webPrompts }, askCore ?? undefined)
+    },
     /** What the desktop view sent, as counts by kind. */
     desktopInput: D.inputSeen,
     desktopPointer: D.pointerSeen,
@@ -2301,6 +2317,7 @@ async function scenario(): Promise<void> {
 }
 
 trackInputModality()
+trackTyping()
 
 setupI18n().then(async (i18n) => {
   if (displayWindow) {

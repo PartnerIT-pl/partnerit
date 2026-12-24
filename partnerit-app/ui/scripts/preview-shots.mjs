@@ -6,7 +6,8 @@
 // Usage (from partnerit-app/ui, under the memory cap):
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs [--only <substring>] [--keys <substring>] [--no-shots] [--no-keys]
 //   (--only keeps the screenshots whose name contains the text, or one of several separated by
-//   commas, --keys the groups of keyboard checks whose title does; a text that matches no group is a failure)
+//   commas, --keys the groups of keyboard checks whose title does; a text that matches no group is a failure; --mode keeps
+//   one of their three modes, for a quick look while something is being changed)
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --readme [--only <substring>]
 //   (takes the pictures of the README again, README_PICTURES below, light and dark, straight into branding/)
 //   ../../scripts/run-limited.sh node scripts/preview-shots.mjs --eval '<query>' '<expression>' [--width N] [--height N] [--scale N] [--dark] [--forced] [--scrollbars] [--shot <name>]
@@ -31,6 +32,7 @@ const branding = join(ui, '..', '..', 'branding')
 const args = process.argv.slice(2)
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null
 const readme = args.includes('--readme')
+const onlyMode = args.includes('--mode') ? args[args.indexOf('--mode') + 1] : null
 const onlyKeys = args.includes('--keys') ? args[args.indexOf('--keys') + 1] : null
 /** A port nobody listens on now: the system picks it for a moment's listener, which closes before Vite binds it. */
 async function freePort() {
@@ -1687,6 +1689,7 @@ async function group(mode, title, fn) {
 }
 
 async function keyChecks(mode, extra) {
+  if (onlyMode && !mode.includes(onlyMode)) return
   await setup({})
 
   // The bar's menu of tools, what stands beside it, and that the keyboard always comes back to something in view.
@@ -2926,6 +2929,172 @@ async function keyChecks(mode, extra) {
     ok(!(await evaluate(`Boolean(document.querySelector('dialog:modal'))`)), 'a question asked before its tab started is shown on the tab, not in the workspace dialog', 'a modal dialog is open')
   })
 
+  // The turn of the questions and the keyboard (question-turn.ts, keyboard-hold.ts, typing.ts; job-9fpc). Real keys: what is
+  // typed into a question's field reaches nothing else, whatever happens to the question meanwhile.
+  await group(mode, 'a question that goes away while its answer is typed', async (ok) => {
+    const inTerminal = () => evaluate(`Boolean(document.activeElement?.closest('.xterm'))`)
+    const field = (id) => `document.querySelector('[data-testid=${id}]')`
+    const answers = () => evaluate(`window.__preview.calls.filter((c) => /prompt_answer$/.test(c.cmd)).length`)
+    const cases = [
+      ['ssh', 'tab=1', `ask('password')`, `withdraw()`, 'prompt-field'],
+      ['ssh, on the tab', 'tab=2', `ask('password', 0, 'agent')`, `withdraw()`, 'prompt-field'],
+      ['su', 'tab=1', `ask('su')`, `withdraw()`, 'prompt-field'],
+      ['the link', 'tab=1', `askLink('password')`, `withdrawLink()`, 'ssh-link-prompt-field'],
+      ['RDP', 'tab=1', `askRdp('password')`, `withdrawRdp()`, 'rdp-prompt-field'],
+      ['VNC', 'tab=1', `askVnc('password')`, `withdrawVnc()`, 'vnc-prompt-field'],
+      ['a page', 'tab=1', `askWeb('password')`, `withdrawWeb()`, 'web-prompt-field'],
+    ]
+    for (const [name, query, ask, gone, id] of cases) {
+      await open(`${query}${extra}`)
+      await evaluate(`[...document.querySelectorAll('.xterm-helper-textarea')].find((e) => e.closest('[role=tabpanel]')?.checkVisibility())?.focus()`)
+      await evaluate(`window.__preview.${ask}`)
+      await waitFor(`${field(id)} && ${field(id)} === document.activeElement`)
+      await key('A')
+      const [writes, sent] = [await count('terminal_input'), await answers()]
+      await evaluate(`window.__preview.${gone}`)
+      await key('S')
+      await key('Enter')
+      await sleep(300)
+      ok((await count('terminal_input')) === writes && (await answers()) === sent, `${name}: the keys after the question is gone reach neither a terminal nor another question`, `${writes} -> ${await count('terminal_input')} writes, ${sent} -> ${await answers()} answers`)
+      await sleep(2000)
+      ok(!(await inTerminal()) && (await shown('keyboard-hold')), `${name}: and the keyboard comes back only when the person says so`, await active())
+      await key('Escape')
+      await sleep(200)
+      ok((await inTerminal()) && !(await shown('keyboard-hold')), `${name}: Escape gives it back to the terminal`, await active())
+      await key('A')
+      ok((await count('terminal_input')) > writes, `${name}: where keys are typed again`, 'nothing written')
+    }
+    // Nothing was typed: a short pause without keys gives the keyboard back by itself.
+    await open(`tab=1${extra}`)
+    await evaluate(`document.querySelector('.xterm-helper-textarea').focus()`)
+    await evaluate(`window.__preview.askRdp('password')`)
+    await waitFor(`${field('rdp-prompt-field')} === document.activeElement`)
+    await sleep(1600)
+    await evaluate(`window.__preview.withdrawRdp()`)
+    await sleep(100)
+    ok((await shown('keyboard-hold')) && !(await inTerminal()), 'a question nobody was answering leaves the keyboard at rest first', await active())
+    await waitFor(`!document.querySelector('[data-testid=keyboard-hold][open]')`, 4000).catch(() => {})
+    ok(await inTerminal(), 'and after a short pause without keys the terminal has it', await active())
+    // An answered question gives it back at once, and the Enter that sent it, held down, reaches nothing.
+    await evaluate(`window.__preview.askRdp('password')`)
+    await sleep(400)
+    await key('A')
+    const before = await count('terminal_input')
+    const enter = (autoRepeat) => page('Input.dispatchKeyEvent', { type: 'keyDown', windowsVirtualKeyCode: 13, key: 'Enter', code: 'Enter', text: '\r', autoRepeat })
+    await enter(false)
+    await waitFor(`document.activeElement?.closest('.xterm')`, 1000).catch(() => {})
+    ok((await inTerminal()) && !(await shown('keyboard-hold')), 'an answered question gives the keyboard back at once', await active())
+    for (let i = 0; i < 3; i++) await enter(true)
+    await page('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 13, key: 'Enter', code: 'Enter' })
+    await sleep(200)
+    ok((await count('terminal_input')) === before, 'and the Enter that sent the answer, held down, is not typed into the terminal', `${before} -> ${await count('terminal_input')}`)
+  })
+
+  await group(mode, 'the questions take turns', async (ok) => {
+    const value = (id) => evaluate(`document.querySelector('[data-testid=${id}]')?.value ?? null`)
+    const waits = (id) => evaluate(`document.querySelector('[data-testid=${id}]')?.textContent.trim() ?? null`)
+    // An RDP password is being typed: a question of ssh, one of the link and one for the tab arrive and wait.
+    await open(`tab=2${extra}`)
+    await evaluate(`window.__preview.askRdp('password')`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt-field]') === document.activeElement`)
+    await key('A')
+    await evaluate(`window.__preview.ask('password')`)
+    await evaluate(`window.__preview.askAlso('password', 'agent')`)
+    await evaluate(`window.__preview.askLink('password')`)
+    await sleep(400)
+    await key('S')
+    ok((await active()) === 'rdp-prompt-field' && (await value('rdp-prompt-field')) === 'as', 'the question being answered stays, with the keyboard and what was typed', `${await active()} ${(await value('rdp-prompt-field'))?.length}`)
+    ok(!(await shown('prompt-dialog')) && !(await shown('ssh-link-prompt')) && !(await shown('keyboard-hold')), 'the others are not shown over it', 'another question is shown')
+    ok(/3/.test((await waits('rdp-prompt-waiting')) ?? ''), 'and it says how many wait', await waits('rdp-prompt-waiting'))
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=ssh-link-prompt-field]') === document.activeElement`, 3000).catch(() => {})
+    ok((await active()) === 'ssh-link-prompt-field', 'once it is answered the next one is shown, the link first', await active())
+    await key('Escape')
+    await waitFor(`document.querySelector('[data-testid=prompt-field]') === document.activeElement`, 3000).catch(() => {})
+    ok(await evaluate(`Boolean(document.querySelector('[data-testid=panel-2] [data-testid=prompt-dialog][data-place=tab]'))`), 'then the one on the tab being looked at', 'elsewhere')
+    // A dialog's question is being answered and one for this tab arrives.
+    await open(`tab=2${extra}`)
+    await evaluate(`window.__preview.ask('password')`)
+    await waitFor(`document.querySelector('[data-testid=prompt-field]') === document.activeElement`)
+    await key('A')
+    await evaluate(`window.__preview.askAlso('password', 'agent')`)
+    await sleep(400)
+    await key('S')
+    ok((await value('prompt-field')) === 'as' && (await evaluate(`Boolean(document.querySelector('dialog:modal [data-testid=prompt-field]'))`)), 'a question of ssh for this tab does not replace the one in the dialog', `${(await value('prompt-field'))?.length}`)
+    // The one being answered goes: the next waits until the keyboard has been taken back.
+    await evaluate(`window.__preview.askRdp('password')`)
+    await evaluate(`window.__preview.withdraw()`)
+    await key('A')
+    await sleep(300)
+    ok((await shown('keyboard-hold')) && !(await shown('rdp-prompt')) && /1/.test((await waits('keyboard-hold-waiting')) ?? ''), 'after a question that went away the next one waits too, and is counted', `${await active()} ${await waits('keyboard-hold-waiting')}`)
+    await key('Escape')
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt-field]') === document.activeElement`, 3000).catch(() => {})
+    ok((await active()) === 'rdp-prompt-field' && (await value('rdp-prompt-field')) === '', 'then it opens with an empty field', await active())
+  })
+
+  await group(mode, 'a question while the person types elsewhere', async (ok) => {
+    const inTerminal = () => evaluate(`Boolean(document.activeElement?.closest('.xterm'))`)
+    const focusTerminal = (n) => evaluate(`document.querySelector('[data-testid=panel-${n}] .xterm-helper-textarea')?.focus()`)
+    for (const [name, ask, prompt, focused] of [
+      ['RDP', `askRdp('password')`, 'rdp-prompt', 'rdp-prompt-field'],
+      ['VNC', `askVnc('password')`, 'vnc-prompt', 'vnc-prompt-field'],
+      ['a page', `askWeb('auth')`, 'web-prompt', 'web-prompt-account'],
+      ['a new site', `askWeb('origin')`, 'web-prompt', 'web-prompt-refuse'],
+      ['ssh without a tab', `ask('password')`, 'prompt-dialog', 'prompt-field'],
+    ]) {
+      await open(`tab=1${extra}`)
+      await focusTerminal(1)
+      await key('A')
+      const before = await count('terminal_input')
+      await evaluate(`window.__preview.${ask}`)
+      await sleep(300)
+      await key('S')
+      ok((await inTerminal()) && (await count('terminal_input')) > before && !(await shown(prompt)), `${name}: the keyboard stays in the terminal the person types in`, `${await active()}`)
+      ok(await shown('toast-question'), `${name}: a notification says that a question waits`, 'none')
+      ok((await evaluate(`document.querySelector('[data-testid=live-assertive]').textContent.trim().length`)) > 0, `${name}: and it is announced`, 'the region is empty')
+      await key('F6', CTRL)
+      await waitFor(`document.activeElement?.dataset.testid === '${focused}'`, 3000).catch(() => {})
+      ok((await active()) === focused && !(await shown('toast-question')), `${name}: Ctrl+F6 opens it, with the keyboard`, await active())
+    }
+    // On the agent's own tab: shown over the terminal, which keeps the keyboard and is not inert.
+    await open(`tab=2${extra}`)
+    await focusTerminal(2)
+    await key('A')
+    await evaluate(`window.__preview.ask('password', 0, 'agent')`)
+    await sleep(300)
+    const before = await count('terminal_input')
+    await key('S')
+    ok((await inTerminal()) && (await count('terminal_input')) > before && (await shown('prompt-calm')), 'on the tab: the question is shown and the terminal keeps the keyboard', await active())
+    await key('F6', CTRL)
+    await sleep(200)
+    ok((await active()) === 'prompt-field' && !(await shown('prompt-calm')), 'on the tab: Ctrl+F6 moves the keyboard to it', await active())
+    await key('Escape')
+    await sleep(300)
+    // Enter ends what was typed to the agent: its question takes the keyboard after a short pause, without another key.
+    await key('A')
+    await key('Enter')
+    await evaluate(`window.__preview.ask('password', 0, 'agent')`)
+    await sleep(300)
+    ok(await inTerminal(), 'on the tab: right after Enter the terminal still has the keyboard', await active())
+    await waitFor(`document.activeElement?.dataset.testid === 'prompt-field'`, 3000).catch(() => {})
+    ok((await active()) === 'prompt-field', 'on the tab: and after a short pause the question has it', await active())
+    // In a form of the window: the question is offered inside it.
+    await open(`tab=1${extra}`)
+    await key('O', CTRL | SHIFT)
+    await waitFor(`document.activeElement?.matches('dialog input')`)
+    await key('A')
+    await evaluate(`window.__preview.askRdp('password')`)
+    await sleep(300)
+    await key('S')
+    ok((await evaluate(`document.activeElement?.value`)) === 'as' && !(await shown('rdp-prompt')) && (await shown('question-notice')), 'in a dialog: what is typed stays there, and the dialog says that a question waits', await active())
+    await evaluate(`document.querySelector('[data-testid=question-notice-open]').click()`)
+    await waitFor(`document.activeElement?.dataset.testid === 'rdp-prompt-field'`, 3000).catch(() => {})
+    ok((await active()) === 'rdp-prompt-field', 'in a dialog: its button opens the question', await active())
+    await key('Escape')
+    await sleep(300)
+    ok((await evaluate(`document.activeElement?.value`)) === 'as', 'in a dialog: and then the form is back as it was', await active())
+  })
+
   // RDP (work package 2.3): the questions of a connection. A certificate has exactly two buttons and Refuse has the
   // keyboard; a changed one makes Refuse the primary button; the password field is the only field, masked, and its
   // value is in nothing the page records. An SSH question goes first: the RDP question waits until it is answered.
@@ -3026,19 +3195,26 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=ssh-link-notice]')`, 3000)
     ok(await evaluate(`document.querySelector('[data-testid=ssh-link-notice]').closest('[role=status]') !== null`), 'the notice is shown in a status region', 'no status region')
     ok(await evaluate(`Boolean(document.querySelector('[data-testid=ssh-link-notice]').textContent.includes('Confirm user presence'))`), "it quotes ssh's words", 'other words')
+    // The question withdrawn above leaves the keyboard at rest for a moment first (keyboard-hold.ts).
+    await waitFor(`!document.querySelector('[data-testid=keyboard-hold][open]')`, 4000).catch(() => {})
     ok(!(await evaluate(`Boolean(document.querySelector('dialog[open]'))`)), 'the notice blocks nothing', 'a dialog opened')
 
-    // Over the workspace while the link is linked again: a terminal's question waits while ssh asks for the link.
+    // Over the workspace while the link is linked again: of the questions that wait, the link's is taken first; the one
+    // that is open is answered before it (question-turn.ts).
     await open(`tab=1&cores=ssh&link=reconnecting${extra}`)
+    await evaluate(`window.__preview.askRdp('unknown')`)
+    await waitFor(`document.querySelector('[data-testid=rdp-prompt]')`)
     await evaluate(`window.__preview.ask('password')`)
-    await waitFor(`document.querySelector('[data-testid=prompt-dialog]')`)
     await evaluate(`window.__preview.askLink('confirm')`)
+    await sleep(300)
+    ok((await active()) === 'rdp-prompt-reject' && !(await shown('ssh-link-prompt')), 'a question that is open stays when ssh asks for the link', await active())
+    await key('Escape')
     await waitFor(`document.querySelector('[data-testid=ssh-link-prompt]')`, 3000)
     await sleep(150)
     ok(!(await evaluate(`Boolean(document.querySelector('[data-testid=prompt-dialog]'))`)) && (await active()) === 'ssh-link-prompt-refuse', "the terminal's question waits, the link's opens with Deny focused", await active())
     await key('Escape')
     await waitFor(`document.querySelector('[data-testid=prompt-field]') === document.activeElement`, 3000)
-    ok(true, "after Escape the terminal's question comes back with its field focused")
+    ok(true, "after Escape the terminal's question comes next with its field focused")
     await key('Escape')
     await waitFor(`!document.querySelector('[data-testid=prompt-dialog]')`, 3000)
 
@@ -5294,6 +5470,25 @@ async function keyChecks(mode, extra) {
     await waitFor(`!document.querySelector('[data-testid=toast-ask-starting]')`, 8000).catch(() => {})
     ok((await input()) > started, 'once its prompt is ready the task is typed with Enter', 'nothing typed')
     ok(!(await shown('toast-ask-failed')), 'and nothing failed', 'a failure was shown')
+
+    // The person goes on elsewhere while the agent starts: the task goes to the agent, the shown tab and the keyboard stay.
+    await open(`ask=web01&tab=1${extra}`)
+    await waitFor(`document.querySelector('[data-testid=ask-agent-dialog]')`)
+    await sleep(200)
+    for (let i = 0; i < agents; i++) await key('ArrowDown')
+    await evaluate(`document.querySelector('[data-testid=ask-ok]').focus()`)
+    await key('Enter')
+    await sleep(200)
+    await key('PageUp', CTRL)
+    await sleep(100)
+    const mine = await evaluate(`document.querySelector('[role=tab][aria-selected=true]')?.dataset.key ?? ''`)
+    const unsent = await input()
+    await waitFor(`document.querySelector('[data-testid=toast-ask-sent]')`, 8000).catch(() => {})
+    ok((await input()) > unsent, 'a task that is ready later is still typed into its agent', 'nothing typed')
+    ok((await evaluate(`document.querySelector('[role=tab][aria-selected=true]')?.dataset.key ?? ''`)) === mine && (await active()) === 'xterm-helper-textarea', 'the shown tab and the keyboard stay where the person is', await active())
+    await evaluate(`document.querySelector('[data-testid=toast-ask-show]')?.click()`)
+    await sleep(150)
+    ok((await evaluate(`document.querySelector('[role=tab][aria-selected=true]')?.dataset.key ?? ''`)) !== mine, 'and the notification leads to the agent', 'the same tab')
 
     // An agent whose tab runs on another core (a jumphost) has the same terminal id as one of the shown core: the task
     // goes to the tab chosen, not to the shown core's terminal of that id.

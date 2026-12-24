@@ -1340,7 +1340,12 @@ every one. In a window narrower than 1440 px the open incidents are an icon besi
 below 1120 px so are the other buttons there. Incidents is coloured only while an open one is very probably a real secret or has already reached the
 model, a host or a disk. The core in the status bar also says when another core has lost its link. The window follows the system's light or dark appearance and forced colours, and holds its
 layout from 800 × 600 and at twice the default text size. A question of `ssh` or `su` says what is asked and for which
-server; a question about a host key or a certificate has the keyboard on Refuse, which is always the first button. It runs in the system's WebView: WebKitGTK on Linux and WebView2 on Windows.
+server; a question about a host key or a certificate has the keyboard on Refuse, which is always the first button. One question is open at a time and stays until you answer it; the others wait, and it says how
+many. When a question closes by itself while you answer it, what you typed is cleared and your keys go nowhere until you press Escape or
+Continue. If you had typed nothing, they work again after a moment. A question that you did not cause, for example an agent's connection asking
+for a password, does not take the keyboard while you type: a notification, or a line in the dialog you type in, offers it, Ctrl+F6
+opens it, and it opens by itself 10 seconds after your last key. The window runs in the system's WebView: WebKitGTK on Linux and
+WebView2 on Windows.
 
 Terminals, commands and paths use one monospace font: Cascadia Mono on Windows, DejaVu Sans Mono or Liberation Mono on
 Linux, the system's own on macOS. The window contains Cascadia Mono for a Windows that lacks it. The terminal draws
@@ -1388,7 +1393,7 @@ keeps the core's `PATH`.
 | Ctrl+Shift+O | Connect to a host: the host shown or focused in the Systems view, or one you pick by typing, or a new address |
 | Ctrl+Shift+D | In the tab of a session that agents use (SSH, remote desktop, web page): take control, or give it back to the agents. In your own terminals the key goes to the program |
 | Ctrl+Alt+End, Alt+Home, Alt+Page Up, Alt+Page Down | While you control a remote desktop: Ctrl+Alt+Del, the Start menu, switch programs |
-| Ctrl+F6, Ctrl+Shift+F6 | Next or previous part of the window |
+| Ctrl+F6, Ctrl+Shift+F6 | Next or previous part of the window; first, a question that waits while you type |
 | F6, Shift+F6 | The same, when the keyboard is not in a terminal |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy and paste in a terminal |
 | Ctrl+Shift+? | The list of shortcuts |

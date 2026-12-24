@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The questions of `ssh` and `su` in the workspace (ssh-questions.ts decides where each one is shown):
+// The questions of `ssh` and `su` in the workspace (ssh-questions.ts decides where each one is shown, question-turn.ts when):
 //   - a question whose session has an open tab is shown on that tab (TabQuestion.vue). When the person is not looking at
 //     that tab, the tab is marked (TerminalWorkspace.vue) and a notification here names who asks and offers to show the
 //     question; nothing covers the other work meanwhile;
@@ -8,13 +8,15 @@
 //     the question, so a question asked again is a new dialog and a withdrawn one closes it; focus then goes back, or to
 //     the terminal.
 // The security-key notices do not block; they are shown in the notifications region (ToastRegion.vue).
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { itemKey } from '../cores'
 import { announce, notify, withdraw } from '../notify'
 import { showView } from '../panels'
-import { askerName, currentQuestion, currentTab, lookedAt } from '../ssh-questions'
-import { activate } from '../workspace'
+import { awayQuestion, questionOn, shownDialog, turnKey } from '../question-turn'
+import { services } from '../services'
+import { askerName, tabOfAsker } from '../ssh-questions'
+import { activate, activeTab } from '../workspace'
 import ModalDialog from './ui/ModalDialog.vue'
 import PasswordQuestion from './PasswordQuestion.vue'
 
@@ -29,15 +31,15 @@ const kindTitle = (kind: string) => (te(`prompt.kind.${kind}`) ? t(`prompt.kind.
 let offered: string | null = null
 watch(
   () => {
-    const q = currentQuestion.value
-    const tab = currentTab.value
-    return q && tab && !lookedAt(tab) ? `${itemKey(q.core, q.id)}@${tab.key}` : null
+    const q = awayQuestion.value
+    const tab = q && tabOfAsker(q)
+    return q && tab ? `${itemKey(q.core, q.id)}@${tab.key}` : null
   },
   (now) => {
     if (now === offered) return
     offered = now
-    const q = currentQuestion.value
-    const tab = currentTab.value
+    const q = awayQuestion.value
+    const tab = q && tabOfAsker(q)
     if (!now || !q || !tab) {
       withdraw(TOAST)
       return
@@ -68,26 +70,35 @@ watch(
   { immediate: true },
 )
 
-// A question that appears on the tab being looked at is said once for a screen reader; its controls take the keyboard.
+// A question that appears on the tab being looked at is said once for a screen reader; its controls take the keyboard,
+// unless the person is typing in that tab (question-turn.ts).
+const onTab = computed(() => {
+  const tab = activeTab()
+  const q = tab && awayQuestion.value === null ? questionOn(tab) : null
+  return q && tab ? { q, tab } : null
+})
 watch(
-  () => (currentQuestion.value && currentTab.value && lookedAt(currentTab.value) ? itemKey(currentQuestion.value.core, currentQuestion.value.id) : null),
+  () => (onTab.value ? itemKey(onTab.value.q.core, onTab.value.q.id) : null),
   (key, before) => {
-    if (key && key !== before && currentQuestion.value && currentTab.value) {
-      announce(t('prompt.tab.announce', { who: askerName(t, currentTab.value), kind: kindTitle(currentQuestion.value.kind) }), 'assertive')
+    if (key && key !== before && onTab.value) {
+      announce(t('prompt.tab.announce', { who: askerName(t, onTab.value.tab), kind: kindTitle(onTab.value.q.kind) }), 'assertive')
     }
   },
 )
+
+const current = computed(() => shownDialog('ssh', services.prompts.questions))
 </script>
 
 <template>
   <ModalDialog
-    v-if="currentQuestion && !currentTab"
-    :key="itemKey(currentQuestion.core, currentQuestion.id)"
+    v-if="current"
+    :key="itemKey(current.core, current.id)"
+    :question="turnKey('ssh', current)"
     labelledby="prompt-title"
     describedby="prompt-text"
     @cancel="body?.cancel()"
     @dismissed="body?.cancel()"
   >
-    <PasswordQuestion ref="body" :question="currentQuestion" />
+    <PasswordQuestion ref="body" :question="current" />
   </ModalDialog>
 </template>

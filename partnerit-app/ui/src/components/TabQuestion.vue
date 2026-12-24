@@ -8,11 +8,14 @@
 // inert meanwhile (TerminalPanel.vue); whatever would give the keyboard to that terminal (choosing the tab, the
 // notification's "Show the question", closing an overlay) gives it to the question (terminal-session.ts `keyboardTo`).
 // When the question appears on the tab being looked at, it takes the keyboard from the terminal or from nowhere, never
-// from the tab strip, a side panel or a dialog. Escape is Cancel. Once it is answered or withdrawn, the keyboard goes
-// back to the terminal.
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+// from the tab strip, a side panel or a dialog. While the person types in the terminal, a question that is not of their own
+// making leaves them the keyboard and says how to come to it (`calm`, question-turn.ts); the terminal is not inert then.
+// Escape is Cancel. Once it is answered, the keyboard goes back to the terminal; when it goes away by itself,
+// the keyboard rests first (keyboard-hold.ts).
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Question } from '../api'
+import { calmOn, openQuestion, turnKey } from '../question-turn'
 import { watchScrollEnds } from '../scroll-ends'
 import { askerName, lookedAt } from '../ssh-questions'
 import { focusActiveTerminal, type Tab } from '../workspace'
@@ -31,6 +34,9 @@ const asker = () => {
   return props.tab.person ? t('prompt.place.person', { session }) : t('prompt.place.session', { session })
 }
 
+/** The keyboard stays in the terminal until the person stops typing or comes here. */
+const calm = computed(() => calmOn(props.tab))
+
 /** The keyboard is in this tab's panel or nowhere: the question may take it. */
 function free(): boolean {
   const now = document.activeElement
@@ -43,7 +49,7 @@ function takeKeyboard(): void {
   // After the frame in which the terminal may take the keyboard for a tab that has just been shown (TerminalPanel.vue).
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
-      if (!el.value || !lookedAt(props.tab) || !free()) return
+      if (!el.value || calm.value || !lookedAt(props.tab) || !free()) return
       body.value?.first()?.focus()
     }),
   )
@@ -65,12 +71,16 @@ watch(
     if (seen) takeKeyboard()
   },
 )
+watch(calm, (on) => {
+  if (!on) takeKeyboard()
+})
 
 onBeforeUnmount(() => {
   stopWatching?.()
   if (props.tab.session.keyboardTo) props.tab.session.keyboardTo = null
   const had = Boolean(el.value?.contains(document.activeElement))
   if (!had) return
+  // Under the dialog that holds the keyboard for now, nothing takes it.
   requestAnimationFrame(() => {
     const now = document.activeElement
     if (now && now !== document.body) return
@@ -97,9 +107,12 @@ function onKey(e: KeyboardEvent): void {
     aria-describedby="prompt-text"
     data-testid="tab-question"
     :data-tab="tab.key"
+    :data-question="turnKey('ssh', question)"
+    :data-calm="calm || undefined"
     @keydown="onKey"
+    @focusin="calm && openQuestion()"
     @mousedown.stop
   >
-    <PasswordQuestion ref="body" :question="question" :asker="asker()" />
+    <PasswordQuestion ref="body" :question="question" :asker="asker()" :calm="calm" />
   </dialog>
 </template>

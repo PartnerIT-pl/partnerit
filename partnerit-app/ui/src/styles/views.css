@@ -2167,6 +2167,14 @@
   overflow-wrap: anywhere;
 }
 
+.prompt-calm {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
 /* The terminal waits under the question: it is inert, and dimmed a little so the question reads as what is current. */
 .term-host[inert] {
   opacity: 0.55;
