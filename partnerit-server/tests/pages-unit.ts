@@ -247,9 +247,10 @@ const detail = (incident: unknown, locale: 'en' | 'pl' = 'en') => {
   check(said === 'Narzędzie Bash wykonało polecenie id', 'the sentence about a tool reads as before', said)
 }
 
-// ---- the audit: the tool's name ----
+// ---- the audit: what the application and the agent named ----
 {
-  const record = { number: 1, seq: null, tool: `read${RLO}elif_`, device: { id: 'd', name: 'D' }, system: null, host: null }
+  const said = Object.fromEntries(['user', 'server', 'session', 'conversation'].map((name) => [name, `${name}${RLO}x`]))
+  const record = { ...said, number: 1, seq: null, tool: `read${RLO}elif_`, device: { id: 'd', name: 'D' }, system: null, host: null }
   const list = { apiQuery: ref({}), values: ref({}), cleared: ref(null), active: ref([]) }
   const stub = { template: '', render: () => null }
   provide({ useListQuery: () => list, useDevices: () => ref([]), useDirectory: () => ({ systemOptions: ref([]), targetKind: () => null }), useRoute: () => ({ params: { device: 'd', number: '1' }, query: {}, path: '/audit' }) })
@@ -257,6 +258,8 @@ const detail = (incident: unknown, locale: 'en' | 'pl' = 'en') => {
   for (const [name, file] of [['list', 'pages/audit/index.vue'], ['record', 'pages/audit/[device]/[number].vue']] as const) {
     const html = await render(file, {}, 'en', { FilterForm: stub, SortHeader: stub, ListPagination: stub })
     check(!HIDDEN.test(html) && textOf(html).includes('readU+202Eelif_'), `the name of a tool in the audit ${name} shows a direction mark as its code`, html)
+    const names = name === 'list' ? ['user', 'server'] : Object.keys(said)
+    check(names.every((field) => textOf(html).includes(`${field}U+202Ex`)), `so do ${names.join(', ')}`, html)
   }
 }
 
@@ -278,10 +281,10 @@ const detail = (incident: unknown, locale: 'en' | 'pl' = 'en') => {
 // ---- what an agent wrote beside a value ----
 {
   const text = `from${RLO}x${ZERO}`
-  const agent = { basis: text, author: 'claude:1', channel: 'ssh', session: null, recorded_at: null, device: null, uploaded_by: null }
-  const note = { note_id: 'n', kind: null, text, basis: text, refs: [text], author: 'a', created_at: null }
-  const source = { fact_id: 'f', field: 'user', value: 'x', kind: 'agent', author: 'claude:1', basis: text, date: null }
-  for (const [name, props, times] of [['AgentSource', { agent }, 1], ['NotesList', { notes: [note], empty: '' }, 3], ['AccessSources', { entry: { sources: [source], binding: null } }, 1]] as const) {
+  const agent = { basis: text, author: 'claude:1', channel: 'ssh', session: text, recorded_at: null, device: null, uploaded_by: null }
+  const note = { note_id: 'n', kind: null, text, basis: text, refs: [text], author: text, created_at: null }
+  const source = { fact_id: 'f', field: 'user', value: 'x', kind: 'agent', author: text, basis: text, date: null }
+  for (const [name, props, times] of [['AgentSource', { agent }, 2], ['NotesList', { notes: [note], empty: '' }, 4], ['AccessSources', { entry: { sources: [source], binding: null } }, 2]] as const) {
     const html = await render(name, props)
     check(!HIDDEN.test(html) && html.split('U+202E').length === times + 1, `${name} shows the hidden characters of what an agent wrote as their codes`, html)
   }

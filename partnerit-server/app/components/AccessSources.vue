@@ -17,7 +17,7 @@ const kindOf = (kind: string) => (props.entry.binding && (kind === 'connection' 
       <li v-for="source in entry.sources" :key="source.fact_id">
         <code>{{ source.field }}</code> <FactValue :value="source.value" />
         <span class="cell-sub">
-          {{ kindOf(source.kind) }}<template v-if="source.kind === 'person' || source.kind === 'agent'"> ({{ source.author }})</template>,
+          {{ kindOf(source.kind) }}<template v-if="source.kind === 'person' || source.kind === 'agent'"> (<bdi><PlainText :text="source.author ?? ''" /></bdi>)</template>,
           <TimeUtc :value="source.date" minutes />
           <template v-if="winners.has(source.fact_id)">, {{ t('knowledge.access.wins') }}</template>
           <template v-if="source.gone_at">, {{ t('knowledge.access.outdated', { when: utcTime(source.gone_at, false) }) }}</template>

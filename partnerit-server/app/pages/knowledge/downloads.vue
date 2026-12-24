@@ -7,16 +7,20 @@ import type { DownloadRow, Page } from '~/utils/api-types'
 const { t, n } = useI18n()
 const devices = useDevices()
 const { systemOptions } = useDirectory()
+const { me, everybody } = useSession()
+/** What the list holds is said once the reader's role is known. */
+const lead = computed(() => [t('knowledge.downloadsLead'), me.value && t(everybody.value ? 'knowledge.downloadsAll' : 'knowledge.downloadsOwn')].filter(Boolean).join(' '))
+const empty = computed(() => t(everybody.value ? 'knowledge.downloadsEmpty' : 'knowledge.downloadsEmptyOwn'))
 const list = useListQuery({ filters: ['system', 'device'], sorts: ['at'], defaultSort: 'at', defaultOrder: 'desc', descendingFirst: ['at'] })
 const { data, state, detail, busy, reload } = useApi<Page<DownloadRow>>(() => ({ path: '/api/manager/knowledge/downloads', query: list.apiQuery.value }), {
-  announce: (page) => (page.total ? t('knowledge.downloadsFound', { count: n(page.total) }) : t('knowledge.downloadsEmpty')),
+  announce: (page) => (page.total ? t('knowledge.downloadsFound', { count: n(page.total) }) : empty.value),
 })
 const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VIEWS.map((view) => ({ to: view.to, label: t(view.label) })) }))
 </script>
 
 <template>
   <div class="page">
-    <PageHead :title="t('knowledge.downloadsTitle')" :section="section" :lead="t('knowledge.downloadsLead')" />
+    <PageHead :title="t('knowledge.downloadsTitle')" :section="section" :lead="lead" />
 
     <FilterForm :list="list" :label="t('knowledge.downloadsFilters')">
       <template #default="{ form }">
@@ -48,7 +52,7 @@ const section = computed(() => ({ label: t('nav.knowledge'), views: KNOWLEDGE_VI
           </tbody>
         </table>
       </div>
-      <ListEmpty v-else-if="data.total === 0" :list="list" :empty="t('knowledge.downloadsEmpty')" :hint="t('knowledge.downloadsLead')" />
+      <ListEmpty v-else-if="data.total === 0" :list="list" :empty="empty" :hint="lead" />
       <ListPagination :list="list" :total="data.total" :page="data.page" :limit="data.limit" :shown="data.items.length" />
       <p class="muted">{{ t('common.timesUtc') }}</p>
     </template>

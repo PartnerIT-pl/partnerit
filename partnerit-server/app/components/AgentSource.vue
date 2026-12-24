@@ -25,7 +25,7 @@ const author = computed(() => {
   <div class="agent-source" data-agent-fact :data-channel="agent.channel">
     <span class="state-text"><AppIcon name="user" /><span>{{ byPerson ? (also ? t('knowledge.personAlso') : t('knowledge.personRecorded')) : also ? t('knowledge.agentAlso') : t('knowledge.agentRecorded') }}</span></span>
     <span class="cell-sub">
-      {{ t('knowledge.agentChannel', { channel }) }}<template v-if="agent.session">, {{ t('knowledge.agentSession') }} <code>{{ agent.session }}</code></template>
+      {{ t('knowledge.agentChannel', { channel }) }}<template v-if="agent.session">, {{ t('knowledge.agentSession') }} <code dir="ltr"><PlainText :text="agent.session" /></code></template>
     </span>
     <details class="disclosure">
       <summary>{{ t('knowledge.agentDetails') }}</summary>

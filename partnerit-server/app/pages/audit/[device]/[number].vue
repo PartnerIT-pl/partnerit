@@ -79,19 +79,19 @@ const prevHash = computed(() => (typeof data.value?.payload?.prev === 'string' ?
           <h2 id="record-where">{{ t('audit.place') }}</h2>
           <dl>
             <dt>{{ t('audit.user') }}</dt>
-            <dd><template v-if="record.user">{{ record.user }}</template><NoValue v-else /></dd>
+            <dd><bdi v-if="record.user"><PlainText :text="record.user" /></bdi><NoValue v-else /></dd>
             <dt>{{ t('common.system') }}</dt>
             <dd><SystemRef :id="record.system" :name="record.system_name" /></dd>
             <dt>{{ targetKind(record.host) ? t(`knowledge.kind.${targetKind(record.host)}`) : t('common.host') }}</dt>
             <dd><HostRef :id="record.host" :name="record.host_name" /></dd>
             <dt>{{ t('audit.server') }}</dt>
-            <dd><code v-if="record.server">{{ record.server }}</code><NoValue v-else /></dd>
+            <dd><code v-if="record.server" dir="ltr"><PlainText :text="record.server" /></code><NoValue v-else /></dd>
             <dt>{{ t('audit.session') }}</dt>
-            <dd><code v-if="record.session">{{ record.session }}</code><NoValue v-else /></dd>
+            <dd><code v-if="record.session" dir="ltr"><PlainText :text="record.session" /></code><NoValue v-else /></dd>
             <dt>{{ t('audit.conversation') }}</dt>
             <dd>
               <template v-if="record.conversation">
-                <code>{{ record.conversation }}</code>
+                <code dir="ltr"><PlainText :text="record.conversation" /></code>
                 <NuxtLink class="cell-sub" :to="{ path: '/audit', query: { conversation: record.conversation, device } }">{{ t('audit.sameConversation') }}</NuxtLink>
               </template>
               <NoValue v-else />

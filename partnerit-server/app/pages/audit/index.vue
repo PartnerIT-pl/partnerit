@@ -85,9 +85,9 @@ const detailOf = (row: AuditRow) => `/audit/${segment(row.device?.id ?? '')}/${r
                 <NoValue v-if="!row.kind && !row.withheld && !row.rejected_rule" />
               </td>
               <td :data-label="t('audit.outcome')"><StateBadge v-if="row.outcome" group="outcome" :value="row.outcome" plain /><NoValue v-else /></td>
-              <td class="cell-text" :data-label="t('audit.user')"><template v-if="row.user">{{ row.user }}</template><NoValue v-else /></td>
+              <td class="cell-text" :data-label="t('audit.user')"><bdi v-if="row.user"><PlainText :text="row.user" /></bdi><NoValue v-else /></td>
               <td :data-label="t('audit.tool')"><code v-if="row.tool" dir="ltr"><PlainText :text="row.tool" /></code><NoValue v-else /></td>
-              <td :data-label="t('audit.server')"><code v-if="row.server">{{ row.server }}</code><NoValue v-else /></td>
+              <td :data-label="t('audit.server')"><code v-if="row.server" dir="ltr"><PlainText :text="row.server" /></code><NoValue v-else /></td>
               <td :data-label="t('common.system')"><SystemRef :id="row.system" :name="row.system_name" :with-id="false" /></td>
               <td :data-label="t('common.device')">
                 <NamedRef :value="row.device" :what="t('common.deviceId')" />

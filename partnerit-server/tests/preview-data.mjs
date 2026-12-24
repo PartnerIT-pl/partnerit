@@ -317,7 +317,7 @@ function workingDays(user, prefix, days, callsPerDay) {
 // Device A: one record whose `prev` is wrong (number 4) and one record the intake refuses (the last one).
 const auditA = auditChain(devA, [
   ...workingDays('operator-a', 'a', 1, 6),
-  { ts: '2026-11-25T08:31:00.000Z', user: 'operator-a', conversation: 'conv-a-02', system: S1, host: H(1), session: 'sess-a-01', kind: 'tool_call_started', data: { tool: 'read\u202Eelif_', call_id: 'call-a-y', arguments_summary: 'rm -rf /srv/old \u202E# tset yrd\u200B', 'שם': 'ערך' } },
+  { ts: '2026-11-25T08:31:00.000Z', user: 'operator-a\u200B', conversation: 'conv-a-02', system: S1, host: H(1), session: 'sess-a-\u202E10', kind: 'tool_call_started', data: { tool: 'read\u202Eelif_', call_id: 'call-a-y', arguments_summary: 'rm -rf /srv/old \u202E# tset yrd\u200B', 'שם': 'ערך' } },
   { ts: '2026-11-25T08:32:00.000Z', user: 'operator-a', conversation: 'conv-a-02', system: S1, host: H(1), session: 'sess-a-01', kind: 'tool_call_started', data: { tool: 'tmux_ssh_run', call_id: 'call-a-x', arguments_summary: `curl -H "Authorization: ${BEARER}" https://svc.example.test` } },
 ], { breakAt: 4 })
 // A record the application withheld itself (crates/feed/src/audit.rs): a stub with the reason and no data.
@@ -477,9 +477,9 @@ await send(devA, 'registry', registryRefused)
 await send(devB, 'registry', registryB)
 // A device downloads the description of a system another station made (the attach of the application): the server
 // records who downloaded which system, from which device and when.
-for (const [dev, system] of [[devB, S1], [devA2, S2]]) {
-  must(await http('GET', `/api/sync/registry/systems/${system}`, { headers: { authorization: `Bearer ${dev.token}` } }), `download of ${system}`)
-}
+const download = async (dev, system) => must(await http('GET', `/api/sync/registry/systems/${system}`, { headers: { authorization: `Bearer ${dev.token}` } }), `download of ${system}`)
+await download(devB, S1)
+await download(devA2, S2)
 await send(devA, 'incidents', incidentsA)
 await send(devA2, 'incidents', incidentsA2)
 await send(devB, 'incidents', incidentsB)
@@ -521,6 +521,8 @@ let factNumber = 0
 const seen = (system, host, collector, command, at, values) => Object.entries(values).map(([key, value]) => {
   const id = `f01d0000-0000-4000-8000-00000001${pad(++factNumber, 4)}`
   return [system, 'fact_added', { fact_id: id, host_id: host, fact: { id, host_id: host, key, value, collector, command, collected_at: at, confidence: 'read' } }, at]
+// Attaching to the system downloads its description, and with that operator B may read it.
+await download(devB, BILLING)
 })
 const way = (protocol, id, host, at, values) => seen(NIL, host, protocol === 'k8s' ? 'connection.k8s' : 'connection.cloud', protocol === 'k8s' ? 'kubectl config view' : 'aws sts get-caller-identity', at, Object.fromEntries(Object.entries(values).map(([field, value]) => [`access.${protocol}[${id}].${field}`, value])))
 const K1 = '2026-12-16T09:40:00.000Z'

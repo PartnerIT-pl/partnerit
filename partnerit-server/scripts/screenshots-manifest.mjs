@@ -377,6 +377,7 @@ export const shots = [
   { name: 'registry-operator', path: '/knowledge/registry', role: 'operatorB', variants: ONE },
   { name: 'downloads', path: '/knowledge/downloads', role: 'manager', variants: MAIN },
   { name: 'system', path: system('s1'), role: 'manager', variants: MAIN },
+  { name: 'downloads-operator', path: '/knowledge/downloads', role: 'operatorB', variants: ['light', 'small', 'pl'] },
   // The agents' facts beside the collected ones (job-4lj.79): the first "Basis and author" is opened from the keyboard
   // (focus, Enter), with the conflict mark of the backup schedule in view.
   {
