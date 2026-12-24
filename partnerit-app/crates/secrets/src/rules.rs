@@ -65,10 +65,12 @@ pub(crate) enum Check {
     ConnectionString,
     /// A `.pgpass` password: not the tail of a colon-separated hex fingerprint (`AB:12:CD:…`, a public value).
     Pgpass,
-    /// A literal in an administrator's command or device configuration: not prose around the command, not a PowerShell
-    /// expression, not code that builds the statement, and not the words `username and password` read as a command
+    /// A literal in an administrator's command or device configuration: not prose around the command, not a variable of
+    /// PowerShell, not code that builds the statement, and not the words `username and password` read as a command
     /// (see `validate::admin_literal`).
     AdminLiteral,
+    /// [`Check::AdminLiteral`] in a command of Windows: not any expression of PowerShell either (`$args[0]`).
+    PowerShellLiteral,
     /// The value of an option for a password: not where openssl finds it (`-password env:PW`, `file:`, `fd:`).
     OptionPassword,
     /// [`Check::AdminLiteral`], and not a prompt or the name of the setting (see `validate::redis_prompt_or_name`).
@@ -802,7 +804,7 @@ pub(crate) static RULES: &[Rule] = &[
         &["net use", "net.exe use"],
         r#"(?i)\bnet(?:\.exe)? use [^\n|]*?/u(?:ser)?:\S+\s+(?:"([^"]+)"|([^\s/*"][^\s]*))"#,
         // As for `net user`: `$cred.Password` and the words of a sentence are no password.
-        Check::AdminLiteral,
+        Check::PowerShellLiteral,
     ),
     line(
         "text.secret.windows.net-use-share",
@@ -815,7 +817,7 @@ pub(crate) static RULES: &[Rule] = &[
             r#"(?i)\bnet(?:\.exe)? {1,2}use\s+(?:(?:[a-z]:|\*)\s+)?(?:"\\\\[^"\n]+"|'\\\\[^'\n]+'|\\\\[^\s"']+)"#,
             r#"(?:\s+/[^\s"]+)*\s+(?:"([^"]+)"|'([^']+)'|([^\s/*"'|&;<>()][^\s"'|&;<>]*))"#
         ),
-        Check::AdminLiteral,
+        Check::PowerShellLiteral,
     ),
     line(
         "text.secret.windows.net-user",
@@ -825,7 +827,7 @@ pub(crate) static RULES: &[Rule] = &[
         // net.exe takes options (`/add`, `/domain`, `/comment:"…"`) in any place, also before the name and the password.
         // `|`, `&`, `>` and `<` end the command.
         r#"(?i)\bnet1?(?:\.exe)? {1,2}user(?:\s+/[a-z]+(?::(?:"[^"]*"|[^\s"]*))?)*\s+(?:"[^"]+"|[^\s/"|&<>][^\s"|&<>]*)(?:\s+/[a-z]+(?::(?:"[^"]*"|[^\s"]*))?)*\s+(?:"([^"]+)"|([^\s/*"|&<>][^\s]*))"#,
-        Check::AdminLiteral,
+        Check::PowerShellLiteral,
     ),
     line(
         "text.secret.windows.secure-string",
@@ -840,7 +842,7 @@ pub(crate) static RULES: &[Rule] = &[
             r#"|convertto-securestring(?:\s+-f[a-z]*)?\s+-asp[a-z]*(?::\$true)?(?:\s+-f[a-z]*)?(?:(?:\s+-s[a-z]*(?::\s*|\s+)|\s+)(?:'((?:[^']|'')+)'|"((?:[^"`]|`.|"")+)")|\s+-s[a-z]*(?::\s*|\s+)([^\s"'$(@{|;,&<>`-][^\s"'|;,)]*))"#,
             r#"|(?:'((?:[^']|'')+)'|"((?:[^"`]|`.|"")+)")\s*\|\s*convertto-securestring(?:\s+-f[a-z]*)?\s+-asp)"#
         ),
-        Check::AdminLiteral,
+        Check::PowerShellLiteral,
     ),
     line(
         "text.secret.windows.cmdkey",
@@ -848,7 +850,7 @@ pub(crate) static RULES: &[Rule] = &[
         "The /pass: password of cmdkey (Windows Credential Manager).",
         &["cmdkey"],
         r#"(?i)\bcmdkey(?:\.exe)?["']?\s[^\n|]*?[/-]p(?:ass)?:(?:"([^"]+)"|'([^']+)'|([^\s"'|&;]+))"#,
-        Check::AdminLiteral,
+        Check::PowerShellLiteral,
     ),
     line(
         "text.secret.windows.set-password",
@@ -859,7 +861,7 @@ pub(crate) static RULES: &[Rule] = &[
             r#"(?i)(?:\.setpassword\(\s*(?:'([^']+)'|"([^"$]+)")\s*\)|["']setpassword["']\s*,\s*@?\(?\s*(?:'([^']+)'|"([^"$]+)")"#,
             r#"|\bnetworkcredential(?:\(|\s*-argumentlist\s+|\]::new\()\s*(?:'[^']*'|"[^"]*"|[^\s,"'()]+)\s*,\s*(?:'([^']+)'|"([^"$]+)"))"#
         ),
-        Check::AdminLiteral,
+        Check::PowerShellLiteral,
     ),
     // --- Command lines seen in output (ps, history, scripts, crontab) ------------------------------------------
     line(

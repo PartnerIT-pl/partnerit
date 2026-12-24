@@ -18,11 +18,10 @@ pub(crate) fn passes(check: Check, value: &[u8], key: Option<&[u8]>) -> bool {
         // Not a member of an object (`token = t_1.CancellationToken`), which `config.token` drops as well.
         Check::Entropy => high_entropy(key.unwrap_or(value)) && !(value.contains(&b'.') && code_shape(value)),
         Check::ConfigPassword => {
-            !nsswitch_source(value)
-                && !system_path(&plain_slashes(value))
+            !system_path(&plain_slashes(value))
                 && !variable_reference(value)
                 && !key.map(|k| Assignment::of(k, value)).is_some_and(|a| {
-                    a.key.eq_ignore_ascii_case(b"nopasswd") || no_value(a.key, value) || source_code(&a, value, true) || a.names_no_value(value)
+                    a.key.eq_ignore_ascii_case(b"nopasswd") || nsswitch_source(&a, value) || no_value(a.key, value) || source_code(&a, value, true) || a.names_no_value(value)
                 })
         }
         Check::Pgpass => !hex_fingerprint_tail(value),
@@ -41,7 +40,8 @@ pub(crate) fn passes(check: Check, value: &[u8], key: Option<&[u8]>) -> bool {
                 })
         }
         Check::RedisAnswer => admin_literal(value) && !redis_prompt_or_name(value),
-        Check::OptionPassword => ![&b"env:"[..], b"file:", b"fd:"].iter().any(|p| value.starts_with(p)),
+        Check::OptionPassword => !text_file(value) && ![&b"env:"[..], b"file:", b"fd:"].iter().any(|p| value.starts_with(p)),
+        Check::PowerShellLiteral => admin_literal(value) && !powershell_expression(value),
         Check::AdminLiteral => {
             admin_literal(value) && !key.is_some_and(is_username_prose) && (key != Some(&b"6"[..]) || cisco_type6(value))
         }
@@ -79,17 +79,19 @@ pub(crate) fn entropy(v: &[u8]) -> f64 {
     }).sum()
 }
 
-/// A random-looking credential: 20 to 1024 bytes, at least 3.5 bits per byte, letters and digits, not a UUID, not a
-/// path. The threshold keeps words, dotted names and paths out; random base64, hex of 32+ characters and API keys
-/// are above it.
+/// A random-looking credential: 20 bytes or more, letters and digits, not a UUID, not a path, and enough bits per byte: 3.5, which
+/// keeps words, dotted names and paths out and lets random base64 and API keys through. Hexadecimal digits alone have at most
+/// 4 bits, and nearly one random key of 32 in five stays below 3.5; no word, name or path is made of them alone, so there 2.6 is
+/// enough (one random value of 20 in some 4,000 is below, of 32 fewer than one in 100,000). A longer value is judged by its first kilobyte.
 pub(crate) fn high_entropy(v: &[u8]) -> bool {
-    (20..=1024).contains(&v.len())
+    let least = if v.iter().all(u8::is_ascii_hexdigit) { 2.6 } else { 3.5 };
+    v.len() >= 20
         && v.iter().any(u8::is_ascii_alphabetic)
         && v.iter().any(u8::is_ascii_digit)
         && !is_uuid(v)
         && !path_like(v)
         && !option(v)
-        && entropy(v) >= 3.5
+        && entropy(&v[..v.len().min(1024)]) >= least
 }
 
 fn is_uuid(v: &[u8]) -> bool {
@@ -144,7 +146,7 @@ fn plain_slashes(v: &[u8]) -> Cow<'_, [u8]> {
 /// each made of at most four runs. A run is two or more lower-case letters, a capital and lower-case letters, two or more
 /// capitals; digits may end one of them. A word may also be a number, or one letter with up to two digits (`v1`). Random
 /// text (`k3Jf9`) breaks this soon. Returns the number of runs, `None` for anything else.
-fn name_runs(segment: &[u8]) -> Option<usize> {
+pub(crate) fn name_runs(segment: &[u8]) -> Option<usize> {
     let (mut words, mut total) = (0, 0);
     for word in segment.split(|c| matches!(c, b'.' | b'_' | b'-' | b'@' | b'$' | b'{' | b'}' | b'%')).filter(|w| !w.is_empty()) {
         words += 1;
@@ -231,6 +233,11 @@ fn key_reference(v: &[u8]) -> bool {
     variable || file || pkcs11 || named
 }
 
+/// A text file named by small letters (`-passphrase passphrase.txt`).
+fn text_file(v: &[u8]) -> bool {
+    v.strip_suffix(b".txt").is_some_and(|n| !n.is_empty() && n.iter().all(|c| c.is_ascii_lowercase() || matches!(c, b'_' | b'-' | b'.' | b'/')))
+}
+
 /// Whether `r` is a Go type followed by `=` (`Token = …`, `*pkg.Token = …`, `[]byte = …`): the rest of `var name Type = …`.
 fn go_type_then_assignment(r: &[u8]) -> bool {
     let n = r.iter().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'*' | b'[' | b']')).count();
@@ -260,7 +267,7 @@ impl<'a> Assignment<'a> {
         let pointer = k.starts_with(b"*");
         let (mut rest, mut declared) = (&k[usize::from(pointer)..], false);
         while let Some(i) = rest.iter().position(u8::is_ascii_whitespace) {
-            if !KEYWORDS.iter().any(|w| rest[..i].eq_ignore_ascii_case(w)) {
+            if !KEYWORDS.contains(&&rest[..i]) {
                 break;
             }
             (rest, declared) = (rest[i..].trim_ascii_start(), true);
@@ -277,6 +284,9 @@ impl<'a> Assignment<'a> {
         let rest = rest.strip_prefix(b"\"").or_else(|| rest.strip_prefix(b"'")).unwrap_or(rest).trim_ascii_start();
         let colon = go || rest.starts_with(b":") && !rest.starts_with(b":=");
         let separator = rest.iter().take_while(|c| matches!(c, b':' | b'=' | b'>')).count();
+        // A bare value may start with one of these itself (`token==other`).
+        let own = value.iter().take_while(|c| matches!(c, b':' | b'=' | b'>')).count();
+        let separator = separator.saturating_sub(own).max(separator.min(1));
         // After `:` the value itself may start with `:` (`password: :x`), but not without a space in between.
         let rest = rest[if go { 0 } else if colon { 1 } else { separator.min(2) }..].trim_ascii_start();
         // `password: Summer = "Summer"`: the type is not the value. Behind a bare value after `:` stands at most a comment.
@@ -333,13 +343,29 @@ fn source_code(a: &Assignment<'_>, v: &[u8], password: bool) -> bool {
     if !a.bare {
         return false;
     }
-    // `*token = value;` writes through a pointer. Without quotes it is no declaration of a C string.
-    if a.pointer {
-        return true;
+    // `*token = value;` writes through a pointer: an expression of names, or a number. `*Password: x` and `*password=Summer2024`
+    // are text with a mark in front.
+    if a.pointer && !a.colon {
+        let v = trim_statement(v);
+        let expression = Path::read(without_operators(v)).is_some_and(|p| {
+            continues_as_code(p.rest) && !(p.names == 1 && p.rest.is_empty() && p.last.iter().any(u8::is_ascii_digit))
+        });
+        if expression || v.iter().all(u8::is_ascii_digit) {
+            return true;
+        }
     }
     let member = a.key.starts_with(b"self.") || a.key.starts_with(b"this.");
     // `let token = parser`, `pub token: Token`, `this.token = token`: no language here has a bare literal of letters.
-    if (a.declared || member) && Path::read(without_operators(v)).is_some() {
+    // What stands behind the names must be code too, and one word with a digit behind `:` is as well a value in prose
+    // (`static password: Summer2024`).
+    if (a.declared || member)
+        && Path::read(without_operators(v)).is_some_and(|p| {
+            continues_as_code(p.rest) && !(a.colon && p.names == 1 && p.last.iter().any(u8::is_ascii_digit))
+        })
+    {
+        return true;
+    }
+    if names_of_code(a, v) {
         return true;
     }
     // The end of the call, list or block around the assignment: `f(password=None):`.
@@ -348,6 +374,102 @@ fn source_code(a: &Assignment<'_>, v: &[u8], password: bool) -> bool {
         return true;
     }
     code_shape(v) || a.colon && type_name(inner, password)
+}
+
+/// `v` without the `;` that ends a statement.
+fn trim_statement(v: &[u8]) -> &[u8] {
+    v.strip_suffix(b";").unwrap_or(v)
+}
+
+/// Whether `rest`, what follows the names at the start of a value, is the syntax of an expression: nothing, a call or an index
+/// ([`bracket_of_code`]), the end of the text around it, or an operator between two operands.
+fn continues_as_code(rest: &[u8]) -> bool {
+    let rest = trim_statement(rest);
+    trim_closers(rest).is_empty()
+        || match rest[0] {
+            b'(' | b'[' => bracket_of_code(rest),
+            b'<' | b'{' | b'.' => true,
+            // `!=`, `==`, `||`, `&&`, `+x`, `, y`, `)?`.
+            b'!' | b'=' | b'|' | b'&' | b'+' | b'-' | b'*' | b'?' | b',' | b')' | b']' | b'}' | b':' | b'/' => {
+                let operand = rest.iter().take(3).take_while(|c| !c.is_ascii_alphanumeric() && **c != b'_').count();
+                operand == rest.len() || operand > 1 && rest[0] != b'!' || rest.starts_with(b"!=")
+                    || rest[0] != b'!' && Path::read(&rest[operand..]).is_some_and(|p| {
+                        continues_as_code(p.rest) && !p.last.iter().any(u8::is_ascii_digit)
+                    })
+            }
+            _ => false,
+        }
+}
+
+/// Whether `rest`, which starts with `(` or `[`, goes on like the arguments of a call or an index: it ends there (a quote or a
+/// space cut the value off), it is closed at once, or its first argument is a name or a small number followed by more code.
+fn bracket_of_code(rest: &[u8]) -> bool {
+    let inner = &rest[1..];
+    let argument = &inner[inner.iter().take_while(|c| matches!(c, b'&' | b'*' | b'$' | b'(' | b'[')).count()..];
+    let Some(first) = argument.first() else { return true };
+    if matches!(first, b')' | b']' | b'{') {
+        return true;
+    }
+    // A slice (`[:-1]`, `[2:]`).
+    if rest[0] == b'[' && inner.iter().position(|c| *c == b']').is_some_and(|i| {
+        inner[..i].contains(&b':') && i <= 8 && inner[..i].iter().all(|c| c.is_ascii_digit() || matches!(c, b':' | b'-'))
+    }) || inner.starts_with(b"-1]") {
+        return true;
+    }
+    let digits = argument.iter().take_while(|c| c.is_ascii_digit()).count();
+    if digits > 0 {
+        return digits <= 3 && argument.get(digits).is_none_or(|c| matches!(c, b')' | b']' | b','));
+    }
+    Path::read(argument).is_some_and(|p| continues_as_code(p.rest))
+}
+
+/// The other shapes of an expression that a bare value may have, whatever stands before the key:
+/// - a call or an index of a name (`getenv(`, `os.environ[`, `input()`);
+/// - names in small letters joined by dots (`settings.db_password`), unless the key is written as a variable of the environment is
+///   (`DB_PASSWORD=correct.horse.battery`);
+/// - the same behind an opening bracket or a cast (`(self.token`, `[args.token]`, `(char*)malloc(`);
+/// - what a pointer or an alias names (`*other`, `*default_token` of YAML);
+/// - a comparison (`==other`) or a version (`==1.2.0`);
+/// - a function of C++ (`[&](const`).
+fn names_of_code(a: &Assignment<'_>, v: &[u8]) -> bool {
+    let v = trim_statement(v);
+    let plain = |n: &[u8]| !n.is_empty() && n.iter().all(|c| c.is_ascii_lowercase() || *c == b'_');
+    if let Some(operand) = v.strip_prefix(b"=") {
+        let operand = operand.strip_prefix(b"=").unwrap_or(operand);
+        return Path::read(operand).is_some_and(|p| continues_as_code(p.rest) && !p.last.iter().any(u8::is_ascii_digit))
+            || operand.contains(&b'.') && operand.iter().all(|c| c.is_ascii_digit() || *c == b'.');
+    }
+    if let Some(name) = v.strip_prefix(b"*") {
+        return plain(name.strip_prefix(b"*").unwrap_or(name));
+    }
+    if v.starts_with(b"[&](") || v.starts_with(b"[=](") {
+        return true;
+    }
+    let inner = &v[v.iter().take_while(|c| matches!(c, b'(' | b'[')).count()..];
+    let bracketed = inner.len() < v.len();
+    if bracketed {
+        // A cast: a type, `*`, the closing bracket and what is cast.
+        if let Some(i) = inner.iter().position(|c| *c == b')') {
+            let kind = &inner[..i - inner[..i].iter().rev().take_while(|c| **c == b'*').count()];
+            let cast = &inner[i + 1..];
+            if v[0] == b'(' && Path::read(kind).is_some_and(|p| p.rest.is_empty() && !p.last.iter().any(u8::is_ascii_uppercase))
+                && (is_placeholder(cast) || Path::read(cast.strip_prefix(b"$").unwrap_or(cast)).is_some_and(|p| continues_as_code(p.rest)))
+            {
+                return true;
+            }
+        }
+    }
+    let Some(path) = Path::read(inner) else { return false };
+    let environment = !bracketed && !a.key.iter().any(u8::is_ascii_lowercase);
+    // `Pass(word` in the environment: with a capital in front only what is closed, or cut off right behind the bracket.
+    let call = matches!(path.rest.first(), Some(b'(' | b'[')) && bracket_of_code(path.rest)
+        && (!environment || path.names > 1 || path.member || path.rest.len() == 1 || path.rest.ends_with(b")"));
+    // A constant or a type with its bracket: `(SEC_ERROR_BASE`, `(uint8_t`.
+    let constant = bracketed && path.names == 1 && path.rest.is_empty() && path.last.contains(&b'_') && name_runs(path.last).is_some();
+    let dotted = path.names >= 2
+        && !environment
+        && inner[..inner.len() - path.rest.len()].iter().all(|c| c.is_ascii_lowercase() || matches!(c, b'_' | b'.' | b'?' | b'-' | b'>' | b':'));
+    call || constant || dotted && continues_as_code(path.rest) || bracketed && path.names >= 2 && path.member && continues_as_code(path.rest)
 }
 
 /// Whether the text between backticks, with white space in it, holds a credential. Most are a command (`` `cat /run/pw` ``)
@@ -629,13 +751,14 @@ fn no_value(key: &[u8], v: &[u8]) -> bool {
     key.starts_with(b"-") && option(v) || usage || variable || is_word(v)
 }
 
-/// `nsswitch.conf` sources: `passwd: files` is a database lookup order, not a password.
-fn nsswitch_source(v: &[u8]) -> bool {
+/// `nsswitch.conf` sources: `passwd: files` is a database lookup order, not a password. Only behind that file's own keys: under
+/// any other name the same word is a weak password.
+fn nsswitch_source(a: &Assignment<'_>, v: &[u8]) -> bool {
     const SOURCES: &[&[u8]] = &[
         b"files", b"compat", b"db", b"nis", b"nisplus", b"ldap", b"sss", b"systemd", b"winbind", b"cache", b"hesiod", b"dns",
         b"mdns", b"mymachines", b"extrausers", b"altfiles",
     ];
-    SOURCES.iter().any(|s| v.eq_ignore_ascii_case(s))
+    a.colon && a.bare && (a.key == b"passwd" || a.key == b"passwd_compat") && SOURCES.contains(&v)
 }
 
 /// The rest of a certificate or key fingerprint (`AB:12:CD:…`, hex pairs joined by colons) that the `.pgpass` pattern reads
@@ -646,25 +769,36 @@ fn hex_fingerprint_tail(v: &[u8]) -> bool {
     })
 }
 
-/// A key that names another object holding the secret: Helm's `existingSecret` (`secretName`-like keys end elsewhere), the
-/// `token=` of a PKCS#11 URI, and the settings with which systemd passes a credential on by its name
-/// (`ImportCredential=`, `LoadCredential=`, `--load-credential=`). `SetCredential=<name>:<value>` does hold the secret,
-/// but only with something behind the colon.
+/// A key that names another object holding the secret: Helm's `existingSecret` and the names of the keys in it
+/// (`existingSecretPasswordKey`), the `token=` of a PKCS#11 URI, and the settings with which systemd passes a credential on by
+/// its name (`ImportCredential=`, `LoadCredential=`, `--load-credential=`). `SetCredential=<name>:<value>` does hold the secret,
+/// but only with something behind the colon. The keys are compared as a whole: `asset_credential` and `existing_token` hold the
+/// value itself.
 fn names_other_object(k: &[u8], v: &[u8]) -> bool {
-    const BY_NAME: &[&str] = &["importcredential", "loadcredential", "conditioncredential", "assertcredential", "passcredential"];
-    if k.len() >= 8 && k[..8].eq_ignore_ascii_case(b"existing") || k.len() > 7 && k[..7].eq_ignore_ascii_case(b"pkcs11:") {
+    const BY_NAME: &[&[u8]] = &[
+        b"importcredential", b"loadcredential", b"loadcredentialencrypted", b"conditioncredential", b"assertcredential", b"passcredential",
+    ];
+    if k.len() > 7 && k[..7].eq_ignore_ascii_case(b"pkcs11:") {
         return true;
     }
-    let word: String = k.iter().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase() as char).collect();
-    let word = word.strip_suffix('s').unwrap_or(&word);
-    BY_NAME.iter().any(|n| word.ends_with(n))
-        || word.ends_with("setcredential") && v.iter().position(|c| *c == b':').is_none_or(|i| i + 1 == v.len())
+    // `systemd.set_credential=` on the kernel's command line, `redis.auth.existingSecret=` behind `helm --set`.
+    let last = k.rsplit(|c| *c == b'.').next().unwrap_or(k);
+    if last.starts_with(b"existingSecret") || last.starts_with(b"existing_secret") || last.starts_with(b"existing-secret") {
+        // The name of an object (`shop-db-7k2m9f5h`) or of a key in it (`REDIS_PASSWORD`).
+        let object = v.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'.'));
+        return object || name_runs(v).is_some();
+    }
+    let word: Vec<u8> = last.iter().filter(|c| c.is_ascii_alphanumeric()).map(u8::to_ascii_lowercase).collect();
+    let word = word.strip_suffix(b"s").unwrap_or(&word);
+    BY_NAME.contains(&word) || word == b"setcredential" && v.iter().position(|c| *c == b':').is_none_or(|i| i + 1 == v.len())
 }
 
 /// A literal value in an administrator's command or device configuration, as opposed to:
 /// - a word of the sentence around the command ("enable secret command", "enable password authentication"), or the
 ///   `WORD` / `LINE` of Cisco's command help;
-/// - a PowerShell expression (`$env:PW`, `$cred.Password`, `$args[0]`); a plain `$name` is already a placeholder;
+/// - a PowerShell expression (`$env:PW`, `$cred.Password`); a plain `$name` is already a placeholder. The `windows.*` rules, which
+///   read PowerShell, excuse more of them ([`powershell_expression`]); elsewhere a password may start with `$` and go on with
+///   anything ([`variable_reference`]);
 /// - code that builds the statement (`"IDENTIFIED BY '" + pw + "'"`: the text between the quotes is `" + pw + "`).
 ///
 /// Weak passwords (`cisco`, `public`, `password`) are not on the list: they are real credentials on a real device.
@@ -678,7 +812,7 @@ fn admin_literal(v: &[u8]) -> bool {
     let word = v.strip_suffix(b".").or_else(|| v.strip_suffix(b",")).unwrap_or(v);
     let concatenation = v.len() >= 2 && matches!(v[0], b'"' | b'\'') && v[v.len() - 1] == v[0];
     // `COMMUNITY` in capitals is the usage line of `com2sec` in its manual page.
-    !PROSE.iter().any(|w| word.eq_ignore_ascii_case(w)) && v != b"COMMUNITY" && !powershell_expression(v) && !concatenation
+    !PROSE.iter().any(|w| word.eq_ignore_ascii_case(w)) && v != b"COMMUNITY" && !variable_reference(v) && !concatenation
 }
 
 /// `$name` followed by a member, a scope or an index: `$cred.Password`, `$env:PW`, `$args[0]`.

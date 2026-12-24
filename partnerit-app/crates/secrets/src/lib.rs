@@ -20,10 +20,10 @@
 //!
 //! # Placeholders
 //!
-//! Values that are not secrets are listed in `placeholder.rs` (module documentation there): values starting with
-//! `[ ( ) < *` or `.*`-style patterns (the `sed`/`grep` masking exception of `tmux.sh`), variable references
+//! Values that are not secrets are listed in `placeholder.rs` (module documentation there), each as a whole value:
+//! `<password>`-style names in brackets, patterns of a `sed` or `grep` that masks (`[^ ]*`, `.*`), variable references
 //! (`${VAR}`, `$(cmd)`, `$VAR`, `%s`, `%VAR%`, `{{ x }}`), masks (`xxxxx`, `****`), words such as `null`, `true`,
-//! `redacted`, `<password>`-style values, code (`getenv(`), and the example credentials providers print in their
+//! `redacted`, a value without quotes that reads as code (`getenv(`, `validate.rs`), and the example credentials providers print in their
 //! documentation ([`documented_example`]: AWS `…EXAMPLE`, the keys of the Azure emulators). Default and weak passwords (`changeme`, `password`)
 //! are reported.
 //!
@@ -117,7 +117,7 @@
 //! | `config.password` | password | `password=…`, `DB_PASS: …`, `"password": "…"`, `$db_password = '…'`; here and in the next two rules also literals of source code behind a type (`PASSWORD: &str = "…"`, `password string = "…"`, `char password[] = "…"`) or with a prefix (`b"…"`, `r#"…"#`, `` `…` ``; between backticks with white space a command or a template is told from a literal, see `validate::spaced_literal`) | a variable assigned a literal that is not a password (`passwd: files`, sudoers' `NOPASSWD:`, names of variables and about 200 words of documentation and code as whole values are excluded, and so are bare values with the shape of source code: types, paths, calls, members; also for the next two rules. One bare word stays reported) |
 //! | `config.secret` | secret | `secret_key=…`, `client_secret: …`, `private_key=…`, `client-key-data: …`, `credentials=…` | a key that names a secret object (`existingSecret`, systemd's `ImportCredential=`, paths, key file names and PKCS#11 URIs are excluded) |
 //! | `config.token` | token | `TOKEN=…`, `api_key: …`, `_authToken=…`, `X-Auth-Token: …` | a key ending in `token` with a non-secret value |
-//! | `keyword.high-entropy` | token | a 20+ character string with ≥ 3.5 bits/character, letters and digits, right after a credential keyword (`--token abc…`, `secret: …`) | an identifier or digest printed right after such a keyword |
+//! | `keyword.high-entropy` | token | a 20+ character string with ≥ 3.5 bits/character (≥ 2.6 when it is hexadecimal), letters and digits, right after a credential keyword (`--token abc…`, `secret: …`) | an identifier or digest printed right after such a keyword |
 //!
 //! # Speed and linear time
 //!

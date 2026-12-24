@@ -173,9 +173,15 @@ pub fn negatives() -> Vec<Negative> {
     entries(data).into_iter().map(|(name, body)| Negative { name, text: expand(&body) }).collect()
 }
 
-/// Every corpus text (positives and negatives).
+/// Output of everyday tools, in which nothing is a secret.
+pub fn ordinary() -> Vec<Negative> {
+    let data = include_str!("../fixtures/ordinary.txt");
+    entries(data).into_iter().map(|(name, body)| Negative { name, text: expand(&body) }).collect()
+}
+
+/// Every corpus text (positives, negatives and ordinary output).
 pub fn all_texts() -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = positives().into_iter().map(|p| (p.name, p.text)).collect();
-    v.extend(negatives().into_iter().map(|n| (n.name, n.text)));
+    v.extend(negatives().into_iter().chain(ordinary()).map(|n| (n.name, n.text)));
     v
 }

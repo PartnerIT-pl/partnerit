@@ -2,24 +2,25 @@
 //!
 //! Applied to the captured value of every rule (after trimming). The list, exactly:
 //!
-//! 1. Starts with `[`, `(`, `)`, `<` or `*`, or with `.` followed by `*`, `+`, `?` or `{`. Port of the exception in
-//!    `SECRET_PATTERNS` of `tmux.sh` (lines 819-829 of the original): such a value is a regular expression or a
-//!    placeholder, typically a `sed`/`grep` pattern that masks passwords (`s/password=[^ ]*/password=<HIDDEN>/`), and
-//!    refusing it taught the agent to read files without masking. This also covers `<password>`, `****`,
-//!    `*SENSITIVE*DATA*DELETED*` (Windows setup logs) and this crate's own marker `[REDACTED:<type>:<n>]`, so redacting
-//!    a redacted text changes nothing.
+//! 1. A text that is, as a whole, a placeholder or a piece of a regular expression ([`bracketed`]): `<password>`, a tag, this
+//!    crate's own marker `[REDACTED:<type>:<n>]` (so redacting a redacted text changes nothing), `[hidden by policy]`,
+//!    `(none)`, `[^ ]*`, `(\S+)`, `.*`, and the first word of such a text where the value ends at a space (`<set to the key …>`).
+//!    `SECRET_PATTERNS` of `tmux.sh` (lines 819-829 of the original) excuses every value that starts with `[`, `(`, `)`, `<`
+//!    or `*`, for the sake of `sed` and `grep` patterns that mask passwords. Here the first character is not enough: this
+//!    list judges the content of files too, where a password may start with any character.
 //! 2. A reference to a variable or a template: `${…}`, `$(…)`, `$NAME`, `$section::name`, `$object->member` (the whole value), `%s`, `%d`, `%v`, `%(name)s`, `%NAME%`,
 //!    `{{ … }}`, `{% … %}`, `{}`, `{name}`, `{one|other}`, `#{…}`, Ansible `!vault`, sops `ENC[…]`.
 //! 3. A mask: the same one of `x X * # . - ? •` repeated three or more times (`xxxxx`, `########`), also with the
-//!    padding of base64 (`xxxxx=`).
+//!    padding of base64 (`xxxxx=`); `*` alone, four or more `*` with up to four last characters (`****************AB12`), and
+//!    capitals between `*` (`*SENSITIVE*DATA*DELETED*`, Windows setup logs).
 //! 4. One of these words, ignoring case: `redacted`, `hidden`, `masked`, `removed`, `omitted`, `data+omitted`,
 //!    `null`, `none`, `nil`, `undefined`, `true`, `false`, `yes`, `no`, `on`, `off`, `required`, `optional`, `str`,
 //!    `string`, `bytes`, `secretstr`, `int`, `env`, `prompt`, `stdin`, `put your unique phrase here` (the
 //!    `wp-config-sample.php` default); several of these words joined by `|` (`on|off` in usage text); one HTML entity
 //!    (`&quot`: the value behind it is found in the decoded copy of a whole text); or a value starting with `your_` / `your-` (`your_api_key_here`).
-//! 5. Code rather than a value: starts with `=` (a comparison `==`), a call or index on an identifier (`getenv(`,
-//!    `os.environ[`), a dotted lower-case identifier (`settings.db_password`), or the PowerShell cmdlet that supplies
-//!    the value (`$password = ConvertTo-SecureString …`, `$password = Read-Host`; the literal after it has its own rule).
+//! 5. A comparison (`==`, `=~`, `==null`), or the PowerShell cmdlet that supplies the value (`$password = ConvertTo-SecureString …`,
+//!    `$password = Read-Host`; the literal after it has its own rule). Other code (`getenv(`, `settings.db_password`) counts only
+//!    where the value has no quotes: `validate::source_code`.
 //! 6. An example value that a provider publishes in its own documentation ([`documented_example`]).
 //!
 //! The assignment rules (`config.*`) also drop a value that is, as a whole, a word of documentation or code ([`is_word`]).
@@ -66,13 +67,151 @@ pub fn documented_example(value: &[u8]) -> bool {
     key_id || secret_key
 }
 
+/// `v` without the bytes at its start that `f` accepts.
+fn trim(v: &[u8], f: fn(u8) -> bool) -> &[u8] {
+    &v[v.iter().take_while(|c| f(**c)).count()..]
+}
+
+/// Nothing but what closes the text around a value: brackets, quotes and punctuation.
+fn only_closers(v: &[u8]) -> bool {
+    v.iter().all(|c| matches!(c, b')' | b']' | b'}' | b'>' | b'"' | b'\'' | b'`' | b',' | b';' | b':' | b'.' | b'?' | b'/' | b'\\' | b'|'))
+}
+
+/// A value that starts with a bracket (or `.` of a regular expression) and is, as a whole, no credential.
+fn bracketed(v: &[u8]) -> bool {
+    match v[0] {
+        b'<' => {
+            // `<password>`, `</label><input`, `<HIDDEN>/g`: names in angle brackets, then a delimiter. An open one ends with the value.
+            let mut rest = v;
+            while let Some(inner) = rest.strip_prefix(b"<") {
+                let inner = inner.strip_prefix(b"/").unwrap_or(inner);
+                match inner.iter().position(|c| *c == b'>') {
+                    Some(i) if names(&inner[..i]) => rest = &inner[i + 1..],
+                    Some(_) => return false,
+                    None => return open_words(inner.split(|c| matches!(c, b' ' | b'=')).next().unwrap_or(inner)) && !inner.iter().any(u8::is_ascii_digit),
+                }
+                // `<strong>****</strong>`
+                let text = rest.iter().position(|c| *c == b'<').unwrap_or(0);
+                if text > 0 && is_placeholder(&rest[..text]) {
+                    rest = &rest[text..];
+                }
+            }
+            delimited(rest)
+        }
+        b'[' => match v.iter().position(|c| *c == b']') {
+            _ if pattern(v) => true,
+            Some(i) => names(&v[1..i]) && (delimited(&v[i + 1..]) || v[i + 1] == b'('),
+            None => open_words(&v[1..]),
+        },
+        b'(' => {
+            let inner = trim(v, |c| c == b'(');
+            match inner.iter().position(|c| *c == b')') {
+                _ if pattern(v) => true,
+                Some(i) => names(&inner[..i]) && delimited(&inner[i + 1..]),
+                None => open_words(inner) || inner.len() < v.len() && !inner.is_empty() && (is_placeholder(inner) || cmdlet(inner)),
+            }
+        }
+        // What closes the text in front: `(password=)[^ ]*`.
+        b')' => {
+            let rest = trim(v, |c| c == b')');
+            only_closers(rest) || is_placeholder(rest)
+        }
+        b'.' => pattern(v),
+        _ => false,
+    }
+}
+
+/// Behind a closed bracket: the end, or what separates it from the text that follows.
+fn delimited(v: &[u8]) -> bool {
+    v.first().is_none_or(|c| matches!(c, b'/' | b'\\' | b'"' | b'\'' | b'`' | b',' | b';' | b':' | b'.' | b')' | b']' | b'}' | b'>' | b'<' | b'|' | b'&' | b'@'))
+}
+
+/// Words as people write them between brackets, not a random value and not a word with a year (`crate::validate::name_runs`).
+fn names(v: &[u8]) -> bool {
+    v.len() <= 80
+        && v.iter().filter(|c| c.is_ascii_digit()).count() < 4
+        && v.split(|c| matches!(c, b' ' | b':' | b'/' | b',' | b'|' | b'=' | b'\'' | b'"')).all(|w| w.is_empty() || w.iter().all(u8::is_ascii_digit) || crate::validate::name_runs(w).is_some())
+}
+
+/// The first word of a text in brackets that a space cut off: small letters, perhaps with a capital in front, and `-` or `_`.
+fn open_words(v: &[u8]) -> bool {
+    let word = v.strip_suffix(b",").or_else(|| v.strip_suffix(b":")).unwrap_or(v);
+    word.iter().enumerate().all(|(i, c)| c.is_ascii_lowercase() || matches!(c, b'_' | b'-') || i == 0 && c.is_ascii_uppercase())
+}
+
+/// `Verb-Noun`, a command of PowerShell.
+fn cmdlet(v: &[u8]) -> bool {
+    let word = |w: &[u8]| w.len() > 1 && w[0].is_ascii_uppercase() && w.iter().all(u8::is_ascii_alphabetic);
+    v.iter().position(|c| *c == b'-').is_some_and(|i| word(&v[..i]) && word(&v[i + 1..]))
+}
+
+/// A regular expression that matches a value: character classes, escapes, groups and quantifiers, and no text of its own. It may
+/// end early, where a quote or a space inside a class ends the value (`[^`), or go on behind the `/` of a `sed` command.
+fn pattern(v: &[u8]) -> bool {
+    let (mut i, mut found) = (0, false);
+    while i < v.len() {
+        match v[i] {
+            b'[' => {
+                let first = i + 1 + usize::from(v.get(i + 1) == Some(&b'^'));
+                let class = &v[first.min(v.len())..];
+                // `]` as the first character of a class is one of its characters; `[:alnum:]` holds one.
+                let mut end = usize::from(class.first() == Some(&b']'));
+                while end < class.len() && class[end] != b']' {
+                    end += if class[end..].starts_with(b"[:") {
+                        class[end..].windows(2).position(|w| w == b":]").map_or(1, |n| n + 2)
+                    } else {
+                        1 + usize::from(class[end] == b'\\')
+                    };
+                }
+                let own = &class[..end.min(class.len())];
+                let negated = first > i + 1;
+                if end >= class.len() {
+                    return negated && !own.iter().any(u8::is_ascii_alphanumeric);
+                }
+                let range = own.windows(3).any(|w| w[1] == b'-' && w[0].is_ascii_alphanumeric() && w[2].is_ascii_alphanumeric());
+                if !(negated && own.len() <= 12 || range || own.contains(&b'\\') || own.starts_with(b"[:")) {
+                    return false;
+                }
+                found = true;
+                i = first + end + 1;
+            }
+            b'\\' => {
+                found |= v.get(i + 1).is_some_and(|c| matches!(c, b'S' | b's' | b'w' | b'W' | b'd' | b'D'));
+                i += 2;
+            }
+            b'.' if matches!(v.get(i + 1), Some(b'*' | b'+' | b'?' | b'{')) => {
+                found = true;
+                i += 1;
+            }
+            b'{' => match v[i..].iter().position(|c| *c == b'}') {
+                Some(n) if v[i + 1..i + n].iter().all(|c| c.is_ascii_digit() || *c == b',') => i += n + 1,
+                _ => return false,
+            },
+            b'(' if v[i..].starts_with(b"(?") => {
+                // `(?:`, `(?=`, `(?P<name>`, `(?i)`.
+                found = true;
+                i += 2 + v[i + 2..].iter().take_while(|c| c.is_ascii_alphabetic() || matches!(c, b'<' | b'>' | b'_' | b'=' | b'!' | b':')).count();
+            }
+            b'/' if found => return true,
+            // The next alternative: `password=.*|token=.+`.
+            b'|' if found && v[i + 1..].first().is_some_and(u8::is_ascii_lowercase) => {
+                let name = v[i + 1..].iter().take_while(|c| c.is_ascii_lowercase() || **c == b'_').count();
+                if !matches!(v.get(i + 1 + name), Some(b'=' | b':')) {
+                    return false;
+                }
+                i += name + 2;
+            }
+            b'(' | b')' | b'*' | b'+' | b'?' | b'|' | b'^' | b'$' | b'.' | b'"' | b'\'' | b',' | b';' | b'&' => i += 1,
+            _ => return false,
+        }
+    }
+    found
+}
+
 pub(crate) fn is_placeholder(v: &[u8]) -> bool {
     let Some(&first) = v.first() else { return true };
-    // 1. The first-character exception of tmux.sh.
-    if matches!(first, b'[' | b'(' | b')' | b'<' | b'*') {
-        return true;
-    }
-    if first == b'.' && matches!(v.get(1), Some(b'*' | b'+' | b'?' | b'{')) {
+    // 1. Placeholders and patterns, as a whole.
+    if bracketed(v) {
         return true;
     }
     // 2. Variables and templates.
@@ -109,7 +248,10 @@ pub(crate) fn is_placeholder(v: &[u8]) -> bool {
         b'#' if v.get(1) == Some(&b'{') => return true,
         b'!' if v.len() >= 6 && v[1..6].eq_ignore_ascii_case(b"vault") => return true,
         b'E' if v.starts_with(b"ENC[") => return true,
-        b'=' => return true,
+        b'=' => {
+            let operand = trim(v, |c| matches!(c, b'=' | b'~' | b'>'));
+            return only_closers(operand) || matches!(operand[0], b'"' | b'\'' | b'`') || is_placeholder(operand);
+        }
         _ => {}
     }
     // 3. Masks.
@@ -123,6 +265,16 @@ pub(crate) fn is_placeholder(v: &[u8]) -> bool {
             if c0 == '\u{2022}' && s.chars().count() >= 3 && s.chars().all(|c| c == c0) {
                 return true;
             }
+        }
+    }
+    if first == b'*' {
+        let shown = trim(v, |c| c == b'*');
+        let stars = v.len() - shown.len();
+        if only_closers(shown) || stars >= 4 && shown.len() <= 4 && shown.iter().all(u8::is_ascii_alphanumeric) {
+            return true;
+        }
+        if v.len() > 4 && v.ends_with(b"*") && v.iter().all(|c| c.is_ascii_uppercase() || *c == b'*') {
+            return true;
         }
     }
     // 4. Words.
@@ -166,7 +318,7 @@ pub(crate) fn is_placeholder(v: &[u8]) -> bool {
         return true;
     }
     // 5. Code.
-    if CMDLETS.iter().any(|c| v.eq_ignore_ascii_case(c)) || is_identifier_call(v) || is_dotted_identifier(v) {
+    if CMDLETS.iter().any(|c| v.eq_ignore_ascii_case(c)) {
         return true;
     }
     // 6. Documented example values.
@@ -231,30 +383,6 @@ fn is_member(v: &[u8]) -> bool {
     v.windows(2).position(|w| w == b"::" || w == b"->").is_some_and(|i| name(&v[..i]) && name(&v[i + 2..]))
 }
 
-/// `name(`… or `name[`… where name is an identifier, possibly dotted (`os.environ[`, `getenv(`).
-fn is_identifier_call(v: &[u8]) -> bool {
-    if !(v[0].is_ascii_alphabetic() || v[0] == b'_') {
-        return false;
-    }
-    match v.iter().position(|c| *c == b'(' || *c == b'[') {
-        Some(i) => v[..i].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'.'),
-        None => false,
-    }
-}
-
-/// `a.b` or `a.b.c` made of lower-case letters and `_` only.
-fn is_dotted_identifier(v: &[u8]) -> bool {
-    let parts = v.split(|c| *c == b'.');
-    let mut n = 0;
-    for p in parts {
-        if p.is_empty() || !p.iter().all(|c| c.is_ascii_lowercase() || *c == b'_') {
-            return false;
-        }
-        n += 1;
-    }
-    n >= 2
-}
-
 #[cfg(test)]
 mod tests {
     use super::{DOCUMENTED, NAMES, documented_example, is_placeholder, is_word};
@@ -264,12 +392,19 @@ mod tests {
         for p in [
             "<password>", "****", "${DB_PASS}", "$(cat /run/x)", "$PASS", "%s", "%(pw)s", "%DBPASS%", "{{ vault_pw }}", "{}", "{0}",
             "xxxxx", "XXXXXXXX", "xxxxxx==", "########", "[REDACTED:password:1]", "[^ ]*", ".*", "null", "False", "!vault", "ENC[AES256_GCM,data:x]",
-            "getenv(", "Read-Host", "ConvertTo-SecureString", "os.environ[", "settings.db_password", "==", "your_token_here", "*SENSITIVE*DATA*DELETED*", "•••",
+            "Read-Host", "ConvertTo-SecureString", "==", "=", "=~", "==null", "=\"", "your_token_here", "*SENSITIVE*DATA*DELETED*", "•••",
             "$insta::secret", "$self->token", "on|off", "{all|private}", "&quot",
+            "<your password>", "<set", "<none>", "</label><input", "<HIDDEN>/g", "[hidden]", "[HIDDEN-by-policy-7]", "[", "[]", "[db,", "[tokens](docs/x)", "(none)",
+            "(known", "(sensitive", "(Get-Secret", "(Get-VaultItem", "($env", ")", "))", ")[^ ]*", "(.*)", "(\\S+)", "([^\"]+)", "([^", "(?P<pw>[^&]+)", "[^&]*&",
+            "[A-Za-z0-9]+", "[[:alnum:]_]{8,}", "[^ ]*/password=<HIDDEN>/", ".{8,}$", "*", "**", "****************AB12", "*)", "<b>****</b>", "</b><font color=", "[1..10]</dt>", "=`a`||b", ".*|token=.+",
         ] {
             assert!(is_placeholder(p.as_bytes()), "{p} should be a placeholder");
         }
-        for s in ["changeme", "password", "Fk9Q-EXAMPLE-7zW3", "{SSHA}Zm9vYmFy", "$6$salt$hash", "$y$j9T$salt$hash", "x9", "a.b9", "$a::9b", "$ab->", "on|Zx8", "&quote", "a|b"] {
+        for s in ["changeme", "password", "Fk9Q-EXAMPLE-7zW3", "{SSHA}Zm9vYmFy", "$6$salt$hash", "$y$j9T$salt$hash", "x9", "a.b9", "$a::9b", "$ab->", "on|Zx8", "&quote", "a|b",
+            // A password may start with any character, and look like code.
+            "[Fk9Q!x", "[Fk9Q7z]", "[a]Fk9Q", "(Fk9Q", "(fk9Q)", "(Summer2024)", ")Fk9Q", "<Fk9Q", "<Fk9Q7z>", "<b>Fk9Q</b>", "<b>Fk9Q7z</b", "*Fk9Q7z", "****Fk9Q7z", "*fake*word", "=Fk9Q7z", "==Fk9Q",
+            ".*Fk9Q", ".+fake", "[^x]fake", "Zima2026(!x", "Admin[2026]", "correct.horse.battery", "getenv(", "settings.db_password",
+        ] {
             assert!(!is_placeholder(s.as_bytes()), "{s} should not be a placeholder");
         }
     }
