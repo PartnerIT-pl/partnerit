@@ -5,7 +5,7 @@
 //! The rule is the Unix socket's (a 0700 directory and a 0600 socket: only this user, only this machine), kept this
 //! way:
 //! - Every pipe and event has a DACL with one entry, full access for the user this process runs as, and inherits
-//!   nothing (SDDL `D:P(A;;GA;;;<user SID>)`, [`OwnerOnly`]). The default DACL of a named pipe would also give read
+//!   nothing (SDDL `O:<user SID>D:P(A;;GA;;;<user SID>)`, [`OwnerOnly`]). The default DACL of a named pipe would also give read
 //!   access to Everyone and to the anonymous account. Processes of the same user at a lower integrity level (a
 //!   sandboxed browser) cannot write to it either, by the default mandatory label, and app containers are not granted
 //!   by the user's SID alone.
@@ -18,6 +18,8 @@
 //! - The server accepts only clients whose process runs as this user ([`Listener::accept`]; the counterpart of
 //!   `SO_PEERCRED`), and a client talks only to a server whose process runs as this user ([`connect`],
 //!   [`PipeFile::open`]). A process whose user cannot be read (one of a higher integrity level) is refused.
+//! - A client also checks who owns the pipe itself. The process id the system names is the one that created the pipe, and
+//!   it can belong to another process once that one ended; the owner of the pipe stays the one who made it.
 //!
 //! None of this protects against a hostile program of the same user (plan, "Protection limits").
 //!
@@ -40,8 +42,14 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALREADY_EXISTS, HANDLE, HLOCAL, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
-use windows_sys::Win32::Security::{EqualSid, GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
+};
+use windows_sys::Win32::Security::{
+    EqualSid, GetTokenInformation, IsWellKnownSid, TokenUser, WinBuiltinAdministratorsSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+};
+use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, OpenEventW, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
     INFINITE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -141,6 +149,57 @@ pub fn process_is_this_user(pid: u32) -> io::Result<bool> {
     Ok(unsafe { EqualSid(this_user()?.sid(), theirs.sid()) } != 0)
 }
 
+/// Whether a pipe owned by `owner` is one of this user's servers. The owner is this user ([`OwnerOnly`] names it), or the
+/// administrators: the pipe of an elevated process made by a version before 0.3.0 has them as its owner, which is the
+/// system's default there, and nobody can give an object to them without being one.
+///
+/// # Safety
+/// `owner` is a valid SID.
+unsafe fn is_our_owner(owner: PSID) -> io::Result<bool> {
+    Ok(EqualSid(this_user()?.sid(), owner) != 0 || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0)
+}
+
+/// Whether the pipe behind the client's handle `pipe` belongs to this user ([`is_our_owner`]).
+fn pipe_is_ours(pipe: HANDLE) -> io::Result<bool> {
+    let mut owner: PSID = std::ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: a valid handle opened with GENERIC_READ (which has READ_CONTROL) and out-parameters; `owner` points into
+    // `sd`, which the call allocates and which is freed after its last use.
+    unsafe {
+        let rc = GetSecurityInfo(pipe, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut sd);
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(rc as i32));
+        }
+        let ours = if owner.is_null() { Ok(false) } else { is_our_owner(owner) };
+        LocalFree(sd as HLOCAL);
+        ours
+    }
+}
+
+/// The process id of the server behind the client's handle `pipe`.
+pub(crate) fn server_of(pipe: HANDLE) -> io::Result<u32> {
+    let mut pid = 0u32;
+    // SAFETY: a valid pipe handle and an out-parameter.
+    if unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pid)
+}
+
+/// The checks of a client that just opened the pipe `name`, before it sends anything: the pipe belongs to this user and its
+/// server runs as this user. What cannot be read is refused. Gives the server's process id.
+pub(crate) fn check_server(pipe: HANDLE, name: &str) -> io::Result<u32> {
+    let refused = |what: &str| io::Error::new(io::ErrorKind::PermissionDenied, format!("{what} {name} does not belong to this user"));
+    if !pipe_is_ours(pipe).unwrap_or(false) {
+        return Err(refused("the pipe"));
+    }
+    let pid = server_of(pipe)?;
+    if !process_is_this_user(pid).unwrap_or(false) {
+        return Err(refused("the process serving"));
+    }
+    Ok(pid)
+}
+
 /// The executable of process `pid`.
 pub fn process_image(pid: u32) -> io::Result<PathBuf> {
     // SAFETY: plain arguments; the handle is owned below.
@@ -154,7 +213,8 @@ pub fn process_image(pid: u32) -> io::Result<PathBuf> {
     Ok(PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
 }
 
-/// A security descriptor that gives full access to this user only and inherits nothing.
+/// A security descriptor that belongs to this user (also when the process is elevated, where the default owner is the
+/// administrators' group), gives full access to this user only and inherits nothing.
 pub struct OwnerOnly(PSECURITY_DESCRIPTOR);
 
 // SAFETY: the descriptor is plain memory that is only read after it is made, and freed once.
@@ -170,7 +230,8 @@ impl Drop for OwnerOnly {
 
 impl OwnerOnly {
     pub fn new() -> io::Result<OwnerOnly> {
-        let sddl = wide(format!("D:P(A;;GA;;;{})", user_sid_string()?));
+        let sid = user_sid_string()?;
+        let sddl = wide(format!("O:{sid}D:P(A;;GA;;;{sid})"));
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: a NUL-terminated string; the call allocates the descriptor.
         if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) } == 0 {
@@ -261,6 +322,29 @@ mod tests {
         assert!(process_is_this_user(std::process::id()).unwrap());
         assert!(user_sid_string().unwrap().starts_with("S-1-"));
         assert!(process_image(std::process::id()).unwrap().is_file());
+    }
+
+    #[test]
+    fn a_pipe_of_another_account_is_not_ours() {
+        use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+        let ours = |sid: &str| {
+            let mut p: PSID = std::ptr::null_mut();
+            // SAFETY: a NUL-terminated string; the call allocates the SID, freed after its last use.
+            unsafe {
+                assert_ne!(ConvertStringSidToSidW(wide(sid).as_ptr(), &mut p), 0, "{sid}");
+                let r = is_our_owner(p).unwrap();
+                LocalFree(p as HLOCAL);
+                r
+            }
+        };
+        assert!(ours(&user_sid_string().unwrap()));
+        // The administrators: a server of a version before 0.3.0 that runs elevated.
+        assert!(ours("S-1-5-32-544"));
+        // Another account of this computer, the users' group, everyone, the network service.
+        let me = user_sid_string().unwrap();
+        for other in [format!("{}-4242", me.rsplit_once('-').unwrap().0).as_str(), "S-1-5-32-545", "S-1-1-0", "S-1-5-20"] {
+            assert!(!ours(other), "{other}");
+        }
     }
 
     #[test]

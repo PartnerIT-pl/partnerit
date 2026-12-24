@@ -1,13 +1,13 @@
 //! The asynchronous server and client (tokio).
 
-use crate::{check_name, process_is_this_user, raw, OwnerOnly};
+use crate::{check_name, check_server, process_is_this_user, raw, OwnerOnly};
 use std::ffi::{c_void, OsStr};
 use std::io;
 use std::time::{Duration, Instant};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions};
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY};
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
+use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
 
 /// How long a client waits while every instance of the pipe is busy (the server makes the next one at once).
 const BUSY_WAIT: Duration = Duration::from_secs(5);
@@ -80,15 +80,10 @@ pub fn client_pid(p: &NamedPipeServer) -> io::Result<u32> {
 
 /// The process id of the server of a client's pipe.
 pub fn server_pid(p: &NamedPipeClient) -> io::Result<u32> {
-    let mut pid = 0u32;
-    // SAFETY: a valid pipe handle and an out-parameter.
-    if unsafe { GetNamedPipeServerProcessId(raw(p), &mut pid) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(pid)
+    crate::server_of(raw(p))
 }
 
-/// Connects to the pipe `name` and checks that its server runs as this user; gives the server's process id. Waits a
+/// Connects to the pipe `name` and checks that it and its server are this user's; gives the server's process id. Waits a
 /// little while every instance is busy.
 pub async fn connect(name: &str) -> io::Result<(NamedPipeClient, u32)> {
     let deadline = Instant::now() + BUSY_WAIT;
@@ -99,10 +94,7 @@ pub async fn connect(name: &str) -> io::Result<(NamedPipeClient, u32)> {
             Err(e) => return Err(e),
         }
     };
-    let pid = server_pid(&client)?;
-    if !process_is_this_user(pid).unwrap_or(false) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("the process serving {name} does not run as this user")));
-    }
+    let pid = check_server(raw(&client), name)?;
     Ok((client, pid))
 }
 
@@ -125,6 +117,8 @@ mod tests {
         });
         let (mut c, pid) = connect(&name).await.unwrap();
         assert_eq!(pid, std::process::id());
+        // The pipe names this user as its owner, whatever the default owner of this process is.
+        assert!(crate::pipe_is_ours(raw(&c)).unwrap());
         c.write_all(b"hello").await.unwrap();
         let mut b = [0u8; 5];
         c.read_exact(&mut b).await.unwrap();

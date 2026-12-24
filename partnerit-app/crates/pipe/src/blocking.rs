@@ -6,7 +6,7 @@
 //!
 //! A named pipe has no half-close: a client that has nothing more to send can only close the whole connection.
 
-use crate::{owned, process_is_this_user, raw, wide};
+use crate::{check_server, owned, raw, wide};
 use std::io::{self, Read, Write};
 use std::os::windows::io::OwnedHandle;
 use std::sync::Mutex;
@@ -16,7 +16,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
+use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
 
 /// How long [`PipeFile::open`] waits while every instance of the pipe is busy.
@@ -30,7 +30,7 @@ pub struct PipeFile {
 }
 
 impl PipeFile {
-    /// Opens the pipe `name` and checks that its server runs as this user. The server cannot act as this process
+    /// Opens the pipe `name` and checks that it and its server are this user's. The server cannot act as this process
     /// (identification level only).
     pub fn open(name: &str) -> io::Result<PipeFile> {
         let w = wide(name);
@@ -57,14 +57,7 @@ impl PipeFile {
                 Err(e) => return Err(e),
             }
         };
-        let mut pid = 0u32;
-        // SAFETY: a valid pipe handle and an out-parameter.
-        if unsafe { GetNamedPipeServerProcessId(raw(&handle), &mut pid) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if !process_is_this_user(pid).unwrap_or(false) {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("the process serving {name} does not run as this user")));
-        }
+        check_server(raw(&handle), name)?;
         Ok(PipeFile { handle, read_timeout: Mutex::new(None), write_timeout: Mutex::new(None) })
     }
 
