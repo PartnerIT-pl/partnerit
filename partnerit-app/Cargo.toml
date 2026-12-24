@@ -9,6 +9,11 @@ license = "AGPL-3.0-only"
 publish = false
 
 # The emulator parses every byte a program prints; unoptimised it is slower than a flood of output.
+# Backtraces keep their lines. The full debug information made each test program hundreds of megabytes, and linking them took
+# most of the time of a test run.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package.vt100]
 opt-level = 3
 
