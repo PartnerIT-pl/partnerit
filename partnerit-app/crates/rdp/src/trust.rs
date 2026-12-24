@@ -48,8 +48,9 @@ pub type TrustFuture = Pin<Box<dyn Future<Output = TrustAnswer> + Send>>;
 /// The caller's trust decision. Asked for a certificate whose chain does not validate for the host name, and for one
 /// that differs from the certificate known for the host.
 pub trait TrustDecision: Send + Sync {
-    /// The fingerprint known for this host and port, if any.
-    fn known(&self, target: &Target) -> Option<Fingerprint>;
+    /// The fingerprint known for this host and port, if any. An error (the store cannot be read) ends the attempt: a known
+    /// certificate must not turn into an unknown one.
+    fn known(&self, target: &Target) -> Result<Option<Fingerprint>, String>;
     /// Asks the human. Dropped when the connection attempt ends first.
     fn ask(&self, question: TrustQuestion) -> TrustFuture;
     /// Remembers an accepted fingerprint for this host and port.
@@ -85,70 +86,107 @@ pub(crate) async fn decide(
     subject: Option<String>,
     prompt_timeout: Duration,
 ) -> Result<TrustOutcome, ConnectError> {
-    let known = trust.known(target);
-    if chain_valid && known.is_none_or(|k| k == presented) {
-        return Ok(TrustOutcome::Chain);
-    }
-    if known == Some(presented) {
-        return Ok(TrustOutcome::Known);
-    }
-    let question = TrustQuestion { target: target.clone(), presented, known, subject, chain_valid };
-    let answer = tokio::time::timeout(prompt_timeout, trust.ask(question)).await.unwrap_or(TrustAnswer::Cancel);
-    match (answer, known) {
-        (TrustAnswer::Accept, None) => {
-            trust.remember(target, &presented);
-            Ok(TrustOutcome::AcceptedNew)
+    let stored = || trust.known(target).map_err(ConnectError::InvalidOptions);
+    let mut known = stored()?;
+    loop {
+        if chain_valid && known.is_none_or(|k| k == presented) {
+            return Ok(TrustOutcome::Chain);
         }
-        (TrustAnswer::Accept, Some(_)) => {
-            trust.remember(target, &presented);
-            Ok(TrustOutcome::AcceptedChange)
+        if known == Some(presented) {
+            return Ok(TrustOutcome::Known);
         }
-        (TrustAnswer::Reject, None) => Err(ConnectError::CertificateNotTrusted { fingerprint: presented }),
-        (TrustAnswer::Reject, Some(known)) => Err(ConnectError::CertificateChanged { known, presented }),
-        (TrustAnswer::Cancel, _) => Err(ConnectError::Cancelled),
+        let question = TrustQuestion { target: target.clone(), presented, known, subject: subject.clone(), chain_valid };
+        let answer = tokio::time::timeout(prompt_timeout, trust.ask(question)).await.unwrap_or(TrustAnswer::Cancel);
+        match (answer, known) {
+            (TrustAnswer::Accept, _) => {
+                // Another connection may have been answered meanwhile: this answer was given to a question that is no
+                // longer the right one, so it is asked again.
+                let now = stored()?;
+                if now != known {
+                    known = now;
+                    continue;
+                }
+                trust.remember(target, &presented);
+                return Ok(if known.is_none() { TrustOutcome::AcceptedNew } else { TrustOutcome::AcceptedChange });
+            }
+            (TrustAnswer::Reject, None) => return Err(ConnectError::CertificateNotTrusted { fingerprint: presented }),
+            (TrustAnswer::Reject, Some(known)) => return Err(ConnectError::CertificateChanged { known, presented }),
+            (TrustAnswer::Cancel, _) => return Err(ConnectError::Cancelled),
+        }
     }
 }
 
-/// Known certificates in a text file, one `host:port SHA256:<hex>` line per server. Written atomically (temporary file
-/// and rename). Public data only: fingerprints are not secrets.
+/// Known certificates in a text file, one `host:port SHA256:<hex>` line per server. Written atomically (a temporary file of
+/// its own and a rename), one change at a time in this process, whoever opened the file. Public data only: fingerprints
+/// are not secrets.
 #[derive(Debug)]
 pub struct KnownHostsFile {
     path: PathBuf,
-    lock: Mutex<()>,
+}
+
+/// Every connection has its own [`KnownHostsFile`] of the same path, so the lock is not in it.
+static CHANGES: Mutex<()> = Mutex::new(());
+
+/// A server is one entry in every spelling of its name: the case and the dot at the end do not matter to the network either.
+fn key(label: &str) -> String {
+    let (host, port) = label.rsplit_once(':').unwrap_or((label, ""));
+    format!("{}:{port}", host.trim_end_matches('.').to_ascii_lowercase())
 }
 
 impl KnownHostsFile {
     pub fn new(path: impl Into<PathBuf>) -> KnownHostsFile {
-        KnownHostsFile { path: path.into(), lock: Mutex::new(()) }
+        KnownHostsFile { path: path.into() }
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    fn read(&self) -> BTreeMap<String, Fingerprint> {
-        let Ok(text) = std::fs::read_to_string(&self.path) else { return BTreeMap::new() };
+    /// No file means that nothing is known. Any other failure is one, and so is a line that says nothing: written back, the file
+    /// would lose what could not be read.
+    fn read(&self) -> io::Result<BTreeMap<String, Fingerprint>> {
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(e) => return Err(e),
+        };
         text.lines()
-            .filter_map(|l| {
-                let (host, fp) = l.trim().split_once(' ')?;
-                Some((host.to_owned(), Fingerprint::parse(fp)?))
+            .enumerate()
+            .filter(|(_, l)| !l.trim().is_empty())
+            .map(|(n, l)| {
+                l.trim()
+                    .split_once(' ')
+                    .and_then(|(host, fp)| Some((key(host), Fingerprint::parse(fp)?)))
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("line {} is not a server and a fingerprint", n + 1)))
             })
             .collect()
     }
 
-    pub fn get(&self, target: &Target) -> Option<Fingerprint> {
-        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
-        self.read().get(&target.label()).copied()
+    pub fn get(&self, target: &Target) -> io::Result<Option<Fingerprint>> {
+        let _g = CHANGES.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(self.read()?.get(&key(&target.label())).copied())
+    }
+
+    /// [`KnownHostsFile::get`] for a [`TrustDecision`]: the error says what to do.
+    pub fn known(&self, target: &Target) -> Result<Option<Fingerprint>, String> {
+        self.get(target).map_err(|e| {
+            format!("the file of the known RDP certificates, {}, could not be read ({e}). The server's certificate was not checked and nothing was sent. Repair the file, or remove it to be asked about every server again", self.path.display())
+        })
     }
 
     pub fn set(&self, target: &Target, fingerprint: &Fingerprint) -> io::Result<()> {
-        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut all = self.read();
-        all.insert(target.label(), *fingerprint);
+        static TEMPORARY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let _g = CHANGES.lock().unwrap_or_else(|p| p.into_inner());
+        let mut all = self.read()?;
+        all.insert(key(&target.label()), *fingerprint);
         let text: String = all.iter().map(|(h, f)| format!("{h} {f}\n")).collect();
-        let tmp = self.path.with_extension("tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &self.path)
+        let n = TEMPORARY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = self.path.with_extension(format!("{}-{n}.tmp", std::process::id()));
+        let written = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &self.path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        written
     }
 }
 
@@ -167,8 +205,8 @@ impl FileTrust {
 }
 
 impl TrustDecision for FileTrust {
-    fn known(&self, target: &Target) -> Option<Fingerprint> {
-        self.file.get(target)
+    fn known(&self, target: &Target) -> Result<Option<Fingerprint>, String> {
+        self.file.known(target)
     }
 
     fn ask(&self, question: TrustQuestion) -> TrustFuture {
@@ -209,9 +247,9 @@ pub(crate) mod tests {
     }
 
     impl TrustDecision for Scripted {
-        fn known(&self, target: &Target) -> Option<Fingerprint> {
+        fn known(&self, target: &Target) -> Result<Option<Fingerprint>, String> {
             self.known_calls.fetch_add(1, Ordering::SeqCst);
-            self.store.lock().unwrap().get(&target.label()).copied()
+            Ok(self.store.lock().unwrap().get(&target.label()).copied())
         }
         fn ask(&self, question: TrustQuestion) -> TrustFuture {
             self.asked.fetch_add(1, Ordering::SeqCst);
@@ -235,7 +273,7 @@ pub(crate) mod tests {
         // Chain valid: no question, nothing stored.
         let s = Scripted::new(TrustAnswer::Reject);
         assert_eq!(decide(&s, &t(), a, true, None, d).await, Ok(TrustOutcome::Chain));
-        assert_eq!((s.asked.load(Ordering::SeqCst), s.known(&t())), (0, None));
+        assert_eq!((s.asked.load(Ordering::SeqCst), s.known(&t())), (0, Ok(None)));
         // Chain valid and the same certificate known: no question.
         s.remember(&t(), &a);
         assert_eq!(decide(&s, &t(), a, true, None, d).await, Ok(TrustOutcome::Chain));
@@ -244,12 +282,12 @@ pub(crate) mod tests {
         assert_eq!(decide(&s, &t(), b, true, None, d).await, Err(ConnectError::CertificateChanged { known: a, presented: b }));
         let q = s.last.lock().unwrap().clone().unwrap();
         assert_eq!((q.known, q.presented, q.chain_valid), (Some(a), b, true));
-        assert_eq!(s.known(&t()), Some(a), "a refused change keeps the known certificate");
+        assert_eq!(s.known(&t()), Ok(Some(a)), "a refused change keeps the known certificate");
         // The same, accepted: the new certificate is remembered.
         let s = Scripted::new(TrustAnswer::Accept);
         s.remember(&t(), &a);
         assert_eq!(decide(&s, &t(), b, true, None, d).await, Ok(TrustOutcome::AcceptedChange));
-        assert_eq!(s.known(&t()), Some(b));
+        assert_eq!(s.known(&t()), Ok(Some(b)));
         // Unknown, accepted: remembered; the second time no question.
         let s = Scripted::new(TrustAnswer::Accept);
         assert_eq!(decide(&s, &t(), a, false, None, d).await, Ok(TrustOutcome::AcceptedNew));
@@ -263,7 +301,7 @@ pub(crate) mod tests {
         let s = Scripted::new(TrustAnswer::Accept);
         s.remember(&t(), &a);
         assert_eq!(decide(&s, &t(), b, false, None, d).await, Ok(TrustOutcome::AcceptedChange));
-        assert_eq!(s.known(&t()), Some(b));
+        assert_eq!(s.known(&t()), Ok(Some(b)));
         // Unknown, rejected; cancelled.
         assert_eq!(
             decide(&Scripted::new(TrustAnswer::Reject), &t(), a, false, None, d).await,
@@ -277,11 +315,72 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let f = KnownHostsFile::new(dir.path().join("known_rdp"));
         let a = Fingerprint::of_der(b"a");
-        assert_eq!(f.get(&t()), None);
+        assert_eq!(f.get(&t()).unwrap(), None);
         f.set(&t(), &a).unwrap();
         f.set(&Target::new("other", 3389).unwrap(), &Fingerprint::of_der(b"b")).unwrap();
-        assert_eq!(KnownHostsFile::new(f.path()).get(&t()), Some(a));
+        assert_eq!(KnownHostsFile::new(f.path()).get(&t()).unwrap(), Some(a));
         let text = std::fs::read_to_string(f.path()).unwrap();
         assert!(text.contains("127.0.0.1:33890 SHA256:"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_read_is_not_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_rdp");
+        let (a, d) = (Fingerprint::of_der(b"a"), Duration::from_secs(1));
+        for broken in [&b"127.0.0.1:33890 SHA256:short\n"[..], b"\xff\xfe"] {
+            std::fs::write(&path, broken).unwrap();
+            let t1 = FileTrust::new(KnownHostsFile::new(&path), |_| Box::pin(async { panic!("asked as if the server were new") }));
+            for chain in [true, false] {
+                let e = decide(&t1, &t(), a, chain, None, d).await.unwrap_err();
+                assert!(e.to_string().contains("known_rdp"), "{e}");
+            }
+            assert!(t1.file.set(&t(), &a).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), broken, "kept as it was");
+        }
+    }
+
+    #[test]
+    fn one_server_is_one_entry_and_connections_do_not_lose_each_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_rdp");
+        let of = |h: &str| Target::new(h, 3389).unwrap();
+        let (a, b) = (Fingerprint::of_der(b"a"), Fingerprint::of_der(b"b"));
+        std::fs::write(&path, format!("SRV01.example.test:3389 {a}\n")).unwrap();
+        for name in ["srv01.example.test", "srv01.example.test.", "Srv01.Example.Test"] {
+            assert_eq!(KnownHostsFile::new(&path).get(&of(name)).unwrap(), Some(a), "{name}");
+        }
+        KnownHostsFile::new(&path).set(&of("srv01.EXAMPLE.test."), &b).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("srv01.example.test:3389 {b}\n"));
+        std::thread::scope(|s| {
+            for i in 0..16 {
+                let path = &path;
+                s.spawn(move || KnownHostsFile::new(path).set(&of(&format!("host{i}")), &a).unwrap());
+            }
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 17);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no temporary file is left");
+    }
+
+    /// The certificate was pinned by another connection while this question was open.
+    #[tokio::test]
+    async fn an_answer_to_an_old_question_is_asked_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_rdp");
+        let (a, b) = (Fingerprint::of_der(b"a"), Fingerprint::of_der(b"b"));
+        let questions = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let (q, p) = (questions.clone(), path.clone());
+        let trust = FileTrust::new(KnownHostsFile::new(&path), move |question| {
+            q.lock().unwrap().push(question.known);
+            let first = q.lock().unwrap().len() == 1;
+            if first {
+                KnownHostsFile::new(&p).set(&t(), &a).unwrap();
+            }
+            Box::pin(async move { if first { TrustAnswer::Accept } else { TrustAnswer::Reject } })
+        });
+        let r = decide(&trust, &t(), b, false, None, Duration::from_secs(1)).await;
+        assert_eq!(r, Err(ConnectError::CertificateChanged { known: a, presented: b }));
+        assert_eq!(*questions.lock().unwrap(), [None, Some(a)]);
+        assert_eq!(trust.file.get(&t()).unwrap(), Some(a));
     }
 }

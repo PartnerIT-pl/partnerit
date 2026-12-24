@@ -29,19 +29,22 @@ pub const LINK_MESSAGE_MAX: usize = 64 * 1024;
 /// The link's own flow control keeps an honest core far below this: it has at most 256 KiB in flight on each of its
 /// channels (`partnerit-link`, `flow::WINDOW`), so 128 MiB is 512 channels whose data all waits at once.
 pub(crate) const LINK_WAITING_MAX: usize = 128 * 1024 * 1024;
+/// What an event counts besides its bytes: its place in the queue and its allocation, so that empty and tiny messages are
+/// bounded too.
+const EVENT_COST: usize = 128;
 
 /// What happened on the link channel.
 #[derive(Debug)]
 pub(crate) enum LinkEvent {
     /// The server created the channel (the process in the session opened it).
-    Opened,
+    Opened(#[expect(dead_code, reason = "held for its count")] Waiting),
     /// One whole DVC message.
     Data(Waiting),
     /// The server closed the channel (the process in the session closed it, or ended).
-    Closed,
+    Closed(#[expect(dead_code, reason = "held for its count")] Waiting),
 }
 
-/// A message on its way to the reader, counted until it is dropped.
+/// An event on its way to the reader, counted until it is dropped.
 #[derive(Debug)]
 pub(crate) struct Waiting {
     bytes: Vec<u8>,
@@ -50,27 +53,38 @@ pub(crate) struct Waiting {
 
 impl Waiting {
     fn new(bytes: Vec<u8>, waiting: &Arc<AtomicUsize>) -> Waiting {
-        waiting.fetch_add(bytes.len(), Ordering::SeqCst);
+        waiting.fetch_add(bytes.len() + EVENT_COST, Ordering::SeqCst);
         Waiting { bytes, waiting: waiting.clone() }
     }
 }
 
 impl Drop for Waiting {
     fn drop(&mut self) {
-        self.waiting.fetch_sub(self.bytes.len(), Ordering::SeqCst);
+        self.waiting.fetch_sub(self.bytes.len() + EVENT_COST, Ordering::SeqCst);
     }
 }
 
 pub(crate) struct LinkDvc {
     tx: mpsc::UnboundedSender<LinkEvent>,
+    /// What waits in `tx`, of every opening of the channel on this connection.
     waiting: Arc<AtomicUsize>,
     /// The bound was passed: the link was ended, and nothing of this opening of the channel is delivered any more.
     ended: bool,
 }
 
 impl LinkDvc {
-    pub(crate) fn new(tx: mpsc::UnboundedSender<LinkEvent>) -> LinkDvc {
-        LinkDvc { tx, waiting: Arc::default(), ended: false }
+    /// `waiting`: one count for the connection, as `tx` is one queue for it.
+    pub(crate) fn new(tx: mpsc::UnboundedSender<LinkEvent>, waiting: Arc<AtomicUsize>) -> LinkDvc {
+        LinkDvc { tx, waiting, ended: false }
+    }
+
+    fn full(&self, more: usize) -> bool {
+        self.waiting.load(Ordering::SeqCst) + more + EVENT_COST > LINK_WAITING_MAX
+    }
+
+    fn end(&mut self) {
+        self.ended = true;
+        let _ = self.tx.send(LinkEvent::Closed(Waiting::new(Vec::new(), &self.waiting)));
     }
 }
 
@@ -83,8 +97,11 @@ impl DvcProcessor for LinkDvc {
 
     fn start(&mut self, channel_id: u32) -> PduResult<Vec<DvcMessage>> {
         tracing::info!(target: "partnerit_rdp", "the link channel was opened by the server (id {channel_id})");
-        self.ended = false;
-        let _ = self.tx.send(LinkEvent::Opened);
+        // While the queue is full an opening is not even announced: nobody would get to it.
+        self.ended = self.full(0);
+        if !self.ended {
+            let _ = self.tx.send(LinkEvent::Opened(Waiting::new(Vec::new(), &self.waiting)));
+        }
         Ok(Vec::new())
     }
 
@@ -92,11 +109,10 @@ impl DvcProcessor for LinkDvc {
         if self.ended {
             return Ok(Vec::new());
         }
-        if self.waiting.load(Ordering::SeqCst) + payload.len() > LINK_WAITING_MAX {
+        if self.full(payload.len()) {
             // Dropping a part of the stream would corrupt it, so the link ends, as when the channel closes.
             tracing::warn!(target: "partnerit_rdp", "the link channel sent more than {LINK_WAITING_MAX} bytes that were not read yet: the link ends");
-            self.ended = true;
-            let _ = self.tx.send(LinkEvent::Closed);
+            self.end();
             return Ok(Vec::new());
         }
         let _ = self.tx.send(LinkEvent::Data(Waiting::new(payload.to_vec(), &self.waiting)));
@@ -105,7 +121,9 @@ impl DvcProcessor for LinkDvc {
 
     fn close(&mut self, channel_id: u32) {
         tracing::info!(target: "partnerit_rdp", "the link channel was closed by the server (id {channel_id})");
-        let _ = self.tx.send(LinkEvent::Closed);
+        if !self.ended {
+            self.end();
+        }
     }
 }
 
@@ -170,9 +188,9 @@ where
                         break;
                     }
                 }
-                Some(LinkEvent::Closed) | None => break,
+                Some(LinkEvent::Closed(_)) | None => break,
                 // A second open on the same connection starts another link; this stream belonged to the first.
-                Some(LinkEvent::Opened) => {
+                Some(LinkEvent::Opened(_)) => {
                     opened = true;
                     break;
                 }
@@ -238,14 +256,18 @@ mod tests {
         let sent = sent.lock().unwrap().clone();
         assert!(sent.iter().all(|m| m.len() <= LINK_MESSAGE_MAX), "{:?}", sent.iter().map(Vec::len).collect::<Vec<_>>());
         assert_eq!(sent.concat(), big);
-        tx.send(LinkEvent::Closed).unwrap();
+        tx.send(LinkEvent::Closed(event())).unwrap();
         let mut rest = Vec::new();
         assert_eq!(stream.read_to_end(&mut rest).await.unwrap(), 0, "the stream ends when the channel closes");
         // The events come back for the next stream, and the channel's next open reaches them.
         let mut back = back_rx.await.expect("the events come back");
         assert!(!back.opened);
-        tx.send(LinkEvent::Opened).unwrap();
-        assert!(matches!(back.rx.recv().await, Some(LinkEvent::Opened)));
+        tx.send(LinkEvent::Opened(event())).unwrap();
+        assert!(matches!(back.rx.recv().await, Some(LinkEvent::Opened(_))));
+    }
+
+    fn event() -> Waiting {
+        Waiting::new(Vec::new(), &Arc::default())
     }
 
     fn data(b: &[u8]) -> LinkEvent {
@@ -255,9 +277,9 @@ mod tests {
     #[tokio::test]
     async fn messages_nobody_reads_are_bounded_and_end_the_link() {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut dvc = LinkDvc::new(tx);
+        let mut dvc = LinkDvc::new(tx, Arc::default());
         dvc.start(1).unwrap();
-        assert!(matches!(rx.recv().await, Some(LinkEvent::Opened)));
+        assert!(matches!(rx.recv().await, Some(LinkEvent::Opened(_))));
         // Read messages are not counted: more than the bound goes through.
         let message = vec![0u8; 1024 * 1024];
         for _ in 0..2 * LINK_WAITING_MAX / message.len() {
@@ -266,19 +288,49 @@ mod tests {
         }
         assert_eq!(dvc.waiting.load(Ordering::SeqCst), 0);
         // Pretend that all but one message of the bound waits already.
-        dvc.waiting.store(LINK_WAITING_MAX - message.len(), Ordering::SeqCst);
+        dvc.waiting.store(LINK_WAITING_MAX - message.len() - EVENT_COST, Ordering::SeqCst);
         for _ in 0..3 {
             dvc.process(1, &message).unwrap();
         }
         assert!(matches!(rx.recv().await, Some(LinkEvent::Data(_))));
-        assert!(matches!(rx.recv().await, Some(LinkEvent::Closed)));
+        assert!(matches!(rx.recv().await, Some(LinkEvent::Closed(_))));
         assert!(rx.try_recv().is_err(), "nothing is delivered after the end");
         // The channel's next opening starts a new link.
         dvc.waiting.store(0, Ordering::SeqCst);
         dvc.start(1).unwrap();
         dvc.process(1, b"again").unwrap();
-        assert!(matches!(rx.recv().await, Some(LinkEvent::Opened)));
+        assert!(matches!(rx.recv().await, Some(LinkEvent::Opened(_))));
         assert!(matches!(rx.recv().await, Some(LinkEvent::Data(_))));
+    }
+
+    /// The queue is one for the connection, so its bound is too: opening the channel again, and events without bytes, count.
+    #[test]
+    fn every_opening_and_every_event_counts_against_one_bound() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let message = vec![0u8; 1024 * 1024];
+        for id in 0..100 {
+            let mut dvc = LinkDvc::new(tx.clone(), waiting.clone());
+            dvc.start(id).unwrap();
+            for _ in 0..4 {
+                dvc.process(id, &message).unwrap();
+            }
+            dvc.close(id);
+        }
+        assert!(waiting.load(Ordering::SeqCst) <= LINK_WAITING_MAX + EVENT_COST, "{}", waiting.load(Ordering::SeqCst));
+        let mut events = 0;
+        while rx.try_recv().is_ok() {
+            events += 1;
+        }
+        assert!(events < 400, "{events}");
+        assert_eq!(waiting.load(Ordering::SeqCst), 0);
+        let mut dvc = LinkDvc::new(tx, waiting.clone());
+        dvc.start(1).unwrap();
+        let n = (0..LINK_WAITING_MAX).find(|_| {
+            dvc.process(1, b"").unwrap();
+            dvc.ended
+        });
+        assert!(n.is_some_and(|n| n <= LINK_WAITING_MAX / EVENT_COST), "{n:?}");
     }
 
     #[tokio::test]
@@ -286,7 +338,7 @@ mod tests {
         let (tx, rx) = mpsc::unbounded_channel();
         let (back_tx, back_rx) = tokio::sync::oneshot::channel();
         let mut stream = bridge(rx, |_| Box::pin(async { true }), Box::new(move |e| drop(back_tx.send(e))));
-        tx.send(LinkEvent::Opened).unwrap();
+        tx.send(LinkEvent::Opened(event())).unwrap();
         let mut rest = Vec::new();
         assert_eq!(stream.read_to_end(&mut rest).await.unwrap(), 0);
         assert!(back_rx.await.unwrap().opened, "the open that ended this stream starts the next one");

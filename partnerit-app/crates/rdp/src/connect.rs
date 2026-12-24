@@ -489,6 +489,13 @@ async fn finalize(
     }
 }
 
+fn no_clear_text(leftover: &[u8]) -> Result<(), ConnectError> {
+    if leftover.is_empty() {
+        return Ok(());
+    }
+    Err(ConnectError::Protocol(format!("{} bytes came before the encryption was set up; the connection was ended and no credential was sent", leftover.len())))
+}
+
 async fn attempt(
     target: &Target,
     options: &ConnectOptions,
@@ -516,7 +523,8 @@ async fn attempt(
         // A factory, not a one-time channel: the core closes the channel after a refused handshake and opens it
         // again on the same connection, and a one-time listener would refuse the second open. The factory also
         // keeps a sender for the life of the connection, so the events end only when the connection does.
-        drdynvc = drdynvc.with_dynamic_channel_factory(crate::link::LINK_CHANNEL, move || crate::link::LinkDvc::new(link_tx.clone()));
+        let link_waiting = Arc::<std::sync::atomic::AtomicUsize>::default();
+        drdynvc = drdynvc.with_dynamic_channel_factory(crate::link::LINK_CHANNEL, move || crate::link::LinkDvc::new(link_tx.clone(), link_waiting.clone()));
     }
     connector = connector.with_static_channel(drdynvc);
     if options.clipboard {
@@ -544,6 +552,9 @@ async fn attempt(
         return Err(ConnectError::NlaNotOffered { selected: format!("{selected_protocol:?}") });
     }
     let (stream, leftover) = framed.into_inner();
+    // The server has nothing to say between its answer and the client's TLS greeting. Whatever came anyway came in the clear,
+    // from anybody on the way: it must not be read as if it had come through TLS.
+    no_clear_text(&leftover)?;
     let upgraded = staged(Stage::Negotiation, limit, tls::upgrade(stream, &target.host))
         .await?
         .map_err(|e| ConnectError::Tls(e.to_string()))?;
@@ -595,7 +606,7 @@ async fn attempt(
     connector.config.domain = creds.domain.clone();
 
     let _upgraded_marker = ironrdp_tokio::mark_as_upgraded(should_upgrade, &mut connector);
-    let mut framed = TokioFramed::new_with_leftover(upgraded.stream, leftover);
+    let mut framed = TokioFramed::new(upgraded.stream);
     let result = staged(Stage::Finalization, limit, finalize(&mut connector, &mut framed, &target.host, cert.public_key)).await;
     // Every path, also an error or a timeout: the connector's copy of the password is zeroed.
     scrub(&mut connector);
@@ -721,6 +732,38 @@ mod tests {
         assert!(matches!(bad.validate(), Err(ConnectError::InvalidOptions(_))));
         let bad = ConnectOptions { client_name: "a\nb".into(), ..ConnectOptions::default() };
         assert!(bad.validate().is_err());
+    }
+
+    /// Bytes behind the server's answer, before TLS: nothing of them is taken for the server's words.
+    #[tokio::test]
+    async fn clear_text_before_the_encryption_ends_the_attempt() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        struct Never;
+        impl CredentialSource<CredentialRequest, CredentialAnswer> for Never {
+            fn credentials(&self, _: CredentialRequest) -> crate::CredentialFuture {
+                panic!("a credential was asked for")
+            }
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = Target::new("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut head = [0u8; 4];
+            s.read_exact(&mut head).await.unwrap();
+            let mut rest = vec![0; usize::from(u16::from_be_bytes([head[2], head[3]])) - 4];
+            s.read_exact(&mut rest).await.unwrap();
+            // X.224 Connection Confirm with RDP_NEG_RSP: TLS; then what somebody on the way added.
+            let mut answer = vec![3, 0, 0, 19, 14, 0xd0, 0, 0, 0x12, 0x34, 0, 2, 0, 8, 0, 1, 0, 0, 0];
+            answer.extend_from_slice(&[3, 0, 0, 11, 6, 0xd0, 0, 0, 0, 0, 0]);
+            s.write_all(&answer).await.unwrap();
+            let mut more = Vec::new();
+            let _ = s.read_to_end(&mut more).await;
+            more
+        });
+        let trust = trust::tests::Scripted::new(crate::TrustAnswer::Accept);
+        let e = connect(&target, &ConnectOptions::default(), &Never, &trust).await.unwrap_err();
+        assert!(matches!(&e, ConnectError::Protocol(m) if m.contains("before the encryption")), "{e}");
+        assert!(server.await.unwrap().is_empty(), "not even a TLS greeting was sent");
     }
 
     #[test]

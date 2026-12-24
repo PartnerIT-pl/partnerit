@@ -145,6 +145,11 @@ struct Rect {
 }
 
 impl Rect {
+    /// The server gives the four edges; a rectangle whose right edge is left of its left one has no pixels.
+    fn is_upright(self) -> bool {
+        self.right >= self.left && self.bottom >= self.top
+    }
+
     fn union(self, o: Rect) -> Rect {
         Rect { left: self.left.min(o.left), top: self.top.min(o.top), right: self.right.max(o.right), bottom: self.bottom.max(o.bottom) }
     }
@@ -231,7 +236,7 @@ impl DamageStream {
 
 fn copy_region(img: &DecodedImage, r: Rect) -> Option<Region> {
     let (w, h) = (img.width(), img.height());
-    if w == 0 || h == 0 || r.left >= w || r.top >= h {
+    if w == 0 || h == 0 || r.left >= w || r.top >= h || !r.is_upright() {
         return None;
     }
     let right = r.right.min(w - 1);
@@ -570,9 +575,9 @@ impl Session {
             tokio::time::timeout(wait, async {
                 loop {
                     match events.recv().await {
-                        Some(LinkEvent::Opened) => return true,
+                        Some(LinkEvent::Opened(_)) => return true,
                         // What a channel opened and closed before the caller asked carried belongs to no link.
-                        Some(LinkEvent::Data(_) | LinkEvent::Closed) => {}
+                        Some(LinkEvent::Data(_) | LinkEvent::Closed(_)) => {}
                         None => return false,
                     }
                 }
@@ -1026,6 +1031,16 @@ struct PendingResize {
     waiting: Vec<oneshot::Sender<Result<(), SessionError>>>,
 }
 
+/// How long the server may take to answer in the middle of a reactivation, and to take one message. The probe of
+/// [`Liveness`] cannot run meanwhile: these steps are the session's own task.
+const REACTIVATE_WAIT: Duration = Duration::from_secs(30);
+const WRITE_WAIT: Duration = Duration::from_secs(60);
+
+/// A step that needs the server, bounded: a server that went silent in it ends the session.
+async fn answered_within<T>(wait: Duration, step: impl std::future::Future<Output = Result<T, EndReason>>) -> Result<T, EndReason> {
+    tokio::time::timeout(wait, step).await.unwrap_or(Err(EndReason::NotAnswering(wait)))
+}
+
 impl Runner {
     async fn run(mut self) {
         let _live = LiveGuard;
@@ -1092,7 +1107,7 @@ impl Runner {
     }
 
     async fn write(&mut self, frame: &[u8]) -> Result<(), EndReason> {
-        self.framed.write_all(frame).await.map_err(|e| EndReason::ConnectionLost(format!("write: {e}")))
+        answered_within(WRITE_WAIT, async { self.framed.write_all(frame).await.map_err(|e| EndReason::ConnectionLost(format!("write: {e}"))) }).await
     }
 
     async fn on_pdu(&mut self, action: Action, payload: &[u8]) -> Result<(), EndReason> {
@@ -1139,7 +1154,7 @@ impl Runner {
                     p.shape = Some(Arc::new(shape));
                 }
                 ActiveStageOutput::Terminate(reason) => return Err(EndReason::from_server(&reason, self.shutdown_sent)),
-                ActiveStageOutput::DeactivateAll => self.reactivate().await?,
+                ActiveStageOutput::DeactivateAll => answered_within(REACTIVATE_WAIT, self.reactivate()).await?,
                 ActiveStageOutput::SaveSessionInfo { logon_complete: true } => {
                     self.shared.logged_on.store(true, Ordering::SeqCst);
                     // The logon finished: a dialog that held it is over.
@@ -1185,6 +1200,9 @@ impl Runner {
             return;
         }
         let r = Rect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+        if !r.is_upright() {
+            return;
+        }
         if self.coverage.add(r) {
             self.shared.painted.fetch_add(1, Ordering::SeqCst);
         }
@@ -1619,6 +1637,24 @@ mod tests {
 
     fn pending(q: &DamageQueue) -> Vec<Rect> {
         q.state.lock().unwrap().rects.clone()
+    }
+
+    #[test]
+    fn a_rectangle_without_pixels_is_no_region() {
+        let img = new_image(64, 48).unwrap();
+        for r in [rect(10, 10, 5, 20), rect(10, 10, 20, 5), rect(63, 47, 0, 0), rect(64, 0, 70, 5)] {
+            assert!(copy_region(&img, r).is_none(), "{r:?}");
+        }
+        let one = copy_region(&img, rect(63, 47, 900, 900)).unwrap();
+        assert_eq!((one.width, one.height, one.rgba.len()), (1, 1, 4));
+    }
+
+    #[tokio::test]
+    async fn a_step_the_server_never_finishes_ends_the_session() {
+        let short = Duration::from_millis(50);
+        let r = answered_within(short, std::future::pending::<Result<(), EndReason>>()).await;
+        assert_eq!(r, Err(EndReason::NotAnswering(short)));
+        assert_eq!(answered_within(REACTIVATE_WAIT, async { Ok(1) }).await, Ok(1));
     }
 
     #[test]

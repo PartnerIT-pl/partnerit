@@ -219,8 +219,8 @@ impl TestTrust {
 }
 
 impl TrustDecision for TestTrust {
-    fn known(&self, target: &Target) -> Option<Fingerprint> {
-        self.store.lock().unwrap().get(&target.label()).copied()
+    fn known(&self, target: &Target) -> Result<Option<Fingerprint>, String> {
+        Ok(self.store.lock().unwrap().get(&target.label()).copied())
     }
     fn ask(&self, question: TrustQuestion) -> TrustFuture {
         self.asked.fetch_add(1, Ordering::SeqCst);

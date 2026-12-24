@@ -148,8 +148,8 @@ impl TestTrust {
 }
 
 impl TrustDecision for TestTrust {
-    fn known(&self, target: &Target) -> Option<Fingerprint> {
-        self.store.lock().unwrap().get(&target.label()).copied()
+    fn known(&self, target: &Target) -> Result<Option<Fingerprint>, String> {
+        Ok(self.store.lock().unwrap().get(&target.label()).copied())
     }
     fn ask(&self, question: TrustQuestion) -> TrustFuture {
         self.asked.fetch_add(1, Ordering::SeqCst);
@@ -348,7 +348,7 @@ async fn first_connection(c: &Ctx) {
     assert!(!q.chain_valid, "the VM's certificate has no chain to the system's roots");
     assert_eq!(q.presented, info.fingerprint);
     assert_eq!(info.trust, TrustOutcome::AcceptedNew);
-    assert_eq!(c.trust.known(&c.target), Some(info.fingerprint), "the accepted certificate is remembered");
+    assert_eq!(c.trust.known(&c.target), Ok(Some(info.fingerprint)), "the accepted certificate is remembered");
     println!(
         "ok   asked about an unknown certificate (subject {:?}, chain valid: {}), accepted and pinned: {}; NLA {}, {} {}",
         q.subject, q.chain_valid, info.fingerprint, info.nla, info.tls_version, info.tls_cipher
@@ -440,7 +440,7 @@ async fn series(c: &Ctx, n: usize) -> Vec<Row> {
 
 async fn changed_certificate(c: &Ctx) {
     step("a different pin: asked as changed, refused");
-    let presented = c.trust.known(&c.target).expect("pinned");
+    let presented = c.trust.known(&c.target).unwrap().expect("pinned");
     let other = Fingerprint([0x42; 32]);
     c.trust.store.lock().unwrap().insert(c.target.label(), other);
     *c.trust.answer.lock().unwrap() = TrustAnswer::Reject;

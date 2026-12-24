@@ -57,14 +57,17 @@ pub(crate) struct Limits {
     update: usize,
     /// Bytes of the unfinished message of each static channel.
     messages: HashMap<u16, usize>,
-    /// The start of the unfinished message of the dynamic channels' static channel.
+    /// The start of the unfinished message of the dynamic channels' static channel, and its length so far.
     head: Vec<u8>,
+    dynamic_len: usize,
+    /// The unfinished messages of the dynamic channels: the announced length and what came of it.
+    unfinished: HashMap<u32, (usize, usize)>,
     pointers: Vec<Weak<DecodedPointer>>,
 }
 
 impl Limits {
     pub(crate) fn new(io_channel: u16, message_channel: Option<u16>, dynamic: Option<u16>) -> Limits {
-        Limits { not_virtual: [Some(io_channel), message_channel], dynamic, update: 0, messages: HashMap::new(), head: Vec::new(), pointers: Vec::new() }
+        Limits { not_virtual: [Some(io_channel), message_channel], dynamic, update: 0, messages: HashMap::new(), head: Vec::new(), dynamic_len: 0, unfinished: HashMap::new(), pointers: Vec::new() }
     }
 
     /// The I/O channel after a reactivation.
@@ -120,15 +123,20 @@ impl Limits {
         if self.dynamic == Some(channel) {
             if first || !begun {
                 self.head.clear();
+                self.dynamic_len = 0;
             }
             let had = self.head.len();
             // Command, channel id and length of a DYNVC_DATA_FIRST: 1 + 4 + 4 bytes.
             self.head.extend_from_slice(&chunk[..chunk.len().min(9 - had)]);
+            self.dynamic_len += chunk.len();
             // Judged once, with the chunk that completes the header.
             if let Some(length) = first_length(&self.head).filter(|_| first_length(&self.head[..had]).is_none()) {
                 if length > MAX_MESSAGE {
                     return Err(too_large(length));
                 }
+            }
+            if last || (!first && !begun) {
+                self.dynamic_part()?;
             }
         }
         if last || (!first && !begun) {
@@ -140,6 +148,37 @@ impl Limits {
         let held: usize = self.messages.values().sum();
         if held > MAX_MESSAGE {
             return Err(too_large(held));
+        }
+        Ok(())
+    }
+
+    /// A whole message of the dynamic channels' static channel: a part of a dynamic channel's message. IronRDP keeps the parts
+    /// of each channel until its last one, so the messages still unfinished count together, by the length they announced.
+    fn dynamic_part(&mut self) -> Result<(), String> {
+        let Some((command, id, header)) = dynamic_header(&self.head) else { return Ok(()) };
+        let came = self.dynamic_len.saturating_sub(header);
+        match command {
+            DATA_FIRST => {
+                let length = first_length(&self.head).unwrap_or(0);
+                self.unfinished.insert(id, (length, came));
+            }
+            DATA => {
+                if let Some((_, had)) = self.unfinished.get_mut(&id) {
+                    *had += came;
+                }
+            }
+            CLOSE => {
+                self.unfinished.remove(&id);
+            }
+            // The compressed forms do not say how much came: judged one by one, by the announced length above.
+            _ => {}
+        }
+        if self.unfinished.get(&id).is_some_and(|(length, had)| had >= length) {
+            self.unfinished.remove(&id);
+        }
+        let held: usize = self.unfinished.values().map(|(length, _)| length).sum();
+        if held > MAX_MESSAGE {
+            return Err(format!("the server began messages of {held} bytes on its dynamic channels and finished none of them; this client takes at most {MAX_MESSAGE}"));
         }
         Ok(())
     }
@@ -168,6 +207,32 @@ fn too_large(bytes: usize) -> String {
     format!("the server sent a channel message of {bytes} bytes; this client takes at most {MAX_MESSAGE}")
 }
 
+/// Commands of a dynamic channel's PDU (MS-RDPEDYC 2.2.1.1).
+const DATA_FIRST: u8 = 2;
+const DATA: u8 = 3;
+const CLOSE: u8 = 4;
+
+/// The size of a field whose two bits say so (MS-RDPEDYC 2.2.1.1).
+fn field(bits: u8) -> usize {
+    match bits & 3 {
+        0 => 1,
+        1 => 2,
+        _ => 4,
+    }
+}
+
+fn number(bytes: &[u8]) -> usize {
+    bytes.iter().rev().fold(0, |n, b| n << 8 | usize::from(*b))
+}
+
+/// The command, the channel id and the length of the header of a dynamic channel's PDU.
+fn dynamic_header(head: &[u8]) -> Option<(u8, u32, usize)> {
+    let b = *head.first()?;
+    let at = 1 + field(b);
+    let id = u32::try_from(number(head.get(1..at)?)).ok()?;
+    Some((b >> 4, id, if b >> 4 == DATA_FIRST { at + field(b >> 2) } else { at }))
+}
+
 /// The whole length a dynamic channel's message announces in its first part (MS-RDPEDYC 2.2.3.1 and 2.2.3.3), when `head`
 /// starts such a part and holds the length.
 fn first_length(head: &[u8]) -> Option<usize> {
@@ -176,14 +241,8 @@ fn first_length(head: &[u8]) -> Option<usize> {
     if !matches!(b >> 4, 2 | 6) {
         return None;
     }
-    let size = |bits: u8| match bits & 3 {
-        0 => 1,
-        1 => 2,
-        _ => 4,
-    };
-    let at = 1 + size(b);
-    let bytes = head.get(at..at + size(b >> 2))?;
-    Some(bytes.iter().rev().fold(0, |n, b| n << 8 | usize::from(*b)))
+    let at = 1 + field(b);
+    Some(number(head.get(at..at + field(b >> 2))?))
 }
 
 #[cfg(test)]
@@ -289,6 +348,33 @@ mod tests {
         // DYNVC_DATA has no length: its bytes are only data.
         whole(&[0x38, 7, 0xff, 0xff, 0xff, 0xff, 0xff]).unwrap();
         assert_eq!(first_length(&[0x64, 7, 0x34, 0x12]), Some(0x1234));
+    }
+
+    #[test]
+    fn the_unfinished_messages_of_all_dynamic_channels_are_bounded_together() {
+        let whole = ChannelControlFlags::FLAG_FIRST | ChannelControlFlags::FLAG_LAST;
+        let send = |l: &mut Limits, m: &[u8]| l.frame(Action::X224, &chunk(DYNAMIC, m.len() as u32, whole, m));
+        let first = |id: u8, length: u32, data: &[u8]| [&[0x28, id][..], &length.to_le_bytes(), data].concat();
+        let next = |id: u8, data: &[u8]| [&[0x30, id][..], data].concat();
+        const THIRD: u32 = (MAX_MESSAGE / 3) as u32;
+        let mut l = limits();
+        for id in 0..3 {
+            send(&mut l, &first(id, THIRD, b"data")).unwrap();
+        }
+        let e = send(&mut l, &first(3, THIRD, b"data")).unwrap_err();
+        assert!(e.contains("dynamic channels"), "{e}");
+        // Finished and closed ones do not count.
+        let mut l = limits();
+        for id in 0..250 {
+            send(&mut l, &first(id, 10, b"01234")).unwrap();
+            assert_eq!(l.unfinished.len(), 1);
+            send(&mut l, &next(id, b"56789")).unwrap();
+            assert!(l.unfinished.is_empty());
+            send(&mut l, &first(id, THIRD, b"data")).unwrap();
+            send(&mut l, &[0x40, id]).unwrap();
+            send(&mut l, &next(id, b"one part")).unwrap();
+        }
+        assert!(l.unfinished.is_empty());
     }
 
     #[test]

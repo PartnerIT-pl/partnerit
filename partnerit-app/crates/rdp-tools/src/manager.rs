@@ -2156,8 +2156,8 @@ struct Trust {
 }
 
 impl TrustDecision for Trust {
-    fn known(&self, target: &Target) -> Option<Fingerprint> {
-        self.store.get(target)
+    fn known(&self, target: &Target) -> Result<Option<Fingerprint>, String> {
+        self.store.known(target)
     }
 
     fn ask(&self, question: TrustQuestion) -> TrustFuture {

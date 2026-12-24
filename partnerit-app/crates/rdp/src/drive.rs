@@ -33,6 +33,8 @@
 //!   So the traversal the issue asked for is the backend's; this crate keeps the name check as an early refusal and
 //!   tests that a swap after it is still refused (`a_link_swapped_in_after_the_check_is_not_followed`). The Windows
 //!   backend is not built here (see `native_backend`);
+//! - what the directory may hold is bounded ([`MAX_HELD`], [`MAX_ENTRIES`]): beyond it the session gets `STATUS_DISK_FULL`, as
+//!   from a full disk, and what it deletes makes room again;
 //! - a read-only option: anything that would create, change, rename or delete is refused with `STATUS_ACCESS_DENIED`;
 //! - the "user logged on" message of the channel is recorded: on a server without NLA it is the evidence of a logon
 //!   (xrdp's channel server runs only inside a logged-on session).
@@ -141,6 +143,7 @@ struct Drive {
     name: String,
     root: PathBuf,
     read_only: bool,
+    room: Room,
     inner: Box<dyn RdpdrBackend>,
 }
 
@@ -193,7 +196,7 @@ impl DriveBackend {
             Some(o) => {
                 let root = o.validate()?;
                 let inner = native_backend(&root, &o.name, o.read_only)?;
-                Some(Drive { name: o.name.clone(), root, read_only: o.read_only, inner })
+                Some(Drive { name: o.name.clone(), root, read_only: o.read_only, room: Room::default(), inner })
             }
         };
         Ok(DriveBackend { drive, shared })
@@ -202,7 +205,7 @@ impl DriveBackend {
     #[cfg(test)]
     fn with_inner(root: PathBuf, read_only: bool, inner: Box<dyn RdpdrBackend>) -> DriveBackend {
         DriveBackend {
-            drive: Some(Drive { name: DEFAULT_DRIVE_NAME.into(), root, read_only, inner }),
+            drive: Some(Drive { name: DEFAULT_DRIVE_NAME.into(), root, read_only, room: Room::default(), inner }),
             shared: DriveShared::new(true),
         }
     }
@@ -334,6 +337,58 @@ fn write_access() -> DesiredAccess {
 /// can be taken for the end of the file, and the copy would be short without anyone noticing.
 const MAX_READ: u32 = 1024 * 1024;
 
+/// The most bytes and files the server may keep in the directory. It often lies on a file system in memory
+/// (`XDG_RUNTIME_DIR`), which every program of the account shares; the drive is for scripts, their output and the files an agent
+/// hands over, and 1 GiB is far above those.
+const MAX_HELD: u64 = 1024 * 1024 * 1024;
+const MAX_ENTRIES: u64 = 20_000;
+/// How long a full directory is taken to be full before it is measured again.
+const MEASURE_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What the directory holds: measured when the count reaches a bound, and counted between two measurements. The count only
+/// grows (a file written twice counts twice), so the measurement is what decides.
+#[derive(Debug, Default)]
+struct Room {
+    bytes: u64,
+    entries: u64,
+    measured: Option<std::time::Instant>,
+}
+
+impl Room {
+    /// Whether `bytes` more and `entries` more fit; they are counted then.
+    fn take(&mut self, root: &Path, bytes: u64, entries: u64) -> bool {
+        let fits = |s: &Room| s.bytes.saturating_add(bytes) <= MAX_HELD && s.entries.saturating_add(entries) <= MAX_ENTRIES;
+        if self.measured.is_none() || (!fits(self) && self.measured.is_some_and(|t| t.elapsed() >= MEASURE_AFTER)) {
+            (self.bytes, self.entries) = (0, 0);
+            measure(root, self);
+            self.measured = Some(std::time::Instant::now());
+        }
+        if !fits(self) {
+            return false;
+        }
+        self.bytes += bytes;
+        self.entries += entries;
+        true
+    }
+}
+
+/// Adds up the directory; stops where it is over a bound anyway.
+fn measure(dir: &Path, room: &mut Room) {
+    let Ok(all) = std::fs::read_dir(dir) else { return };
+    for e in all.filter_map(Result::ok) {
+        if room.entries > MAX_ENTRIES || room.bytes > MAX_HELD {
+            return;
+        }
+        room.entries += 1;
+        let Ok(m) = e.metadata() else { continue };
+        if m.is_dir() {
+            measure(&e.path(), room);
+        } else {
+            room.bytes = room.bytes.saturating_add(m.len());
+        }
+    }
+}
+
 /// The refusal of a request, as the answer type its major function needs.
 fn refuse(req: &ServerDriveIoRequest, status: NtStatus) -> Option<SvcMessage> {
     let pdu = match req {
@@ -366,7 +421,7 @@ fn refuse(req: &ServerDriveIoRequest, status: NtStatus) -> Option<SvcMessage> {
 
 impl Drive {
     /// The status to refuse a request with, or `None` to serve it.
-    fn check(&self, req: &mut ServerDriveIoRequest) -> Option<NtStatus> {
+    fn check(&mut self, req: &mut ServerDriveIoRequest) -> Option<NtStatus> {
         if matches!(req, ServerDriveIoRequest::DeviceReadRequest(r) if r.length > MAX_READ) {
             return Some(NtStatus::INVALID_PARAMETER);
         }
@@ -382,7 +437,19 @@ impl Drive {
             return Some(status);
         }
         if !self.read_only {
-            return None;
+            // (what it adds, the length the file would have, new entries)
+            let (more, length, entries) = match &*req {
+                ServerDriveIoRequest::DeviceWriteRequest(r) => (r.write_data.len() as u64, r.offset.saturating_add(r.write_data.len() as u64), 0),
+                ServerDriveIoRequest::ServerCreateDriveRequest(r) if r.create_disposition != CreateDisposition::FILE_OPEN && r.create_disposition != CreateDisposition::FILE_OVERWRITE => (0, 0, 1),
+                ServerDriveIoRequest::ServerDriveSetInformationRequest(r) => match &r.set_buffer {
+                    FileInformationClass::EndOfFile(e) => (0, u64::try_from(e.end_of_file).unwrap_or(0), 0),
+                    FileInformationClass::Allocation(a) => (0, u64::try_from(a.allocation_size).unwrap_or(0), 0),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            let fits = length <= MAX_HELD && self.room.take(&self.root, more, entries);
+            return (!fits).then_some(NtStatus::DISK_FULL);
         }
         match req {
             ServerDriveIoRequest::ServerCreateDriveRequest(r) => {
@@ -661,6 +728,58 @@ mod tests {
             assert_eq!((rd_u32(&b, 12).map(NtStatus::from), rd_u32(&b, 16)), (Some(NtStatus::INVALID_PARAMETER), Some(0)));
         }
         assert_eq!(*lengths.lock().unwrap(), [0, 4096, 64 * 1024, MAX_READ]);
+    }
+
+    /// The session gets as much room as the bound says, and gets it back when it deletes.
+    #[test]
+    fn what_the_session_keeps_on_the_drive_is_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut room = Room::default();
+        let old = |r: &mut Room| r.measured = Some(std::time::Instant::now() - 2 * MEASURE_AFTER);
+        // One file rewritten without end: only what it holds counts.
+        std::fs::write(root.join("a"), "12345").unwrap();
+        for _ in 0..10 {
+            assert!(room.take(&root, MAX_HELD / 2, 0));
+            old(&mut room);
+        }
+        // A directory that is full.
+        let big = std::fs::File::create(root.join("big")).unwrap();
+        big.set_len(MAX_HELD - 5).unwrap();
+        let mut room = Room::default();
+        assert!(room.take(&root, 0, 0) && !room.take(&root, 1, 0));
+        old(&mut room);
+        assert!(!room.take(&root, 1, 0));
+        std::fs::remove_file(root.join("big")).unwrap();
+        old(&mut room);
+        assert!(room.take(&root, 1, 0));
+        // Files count too.
+        let mut room = Room { entries: MAX_ENTRIES, measured: Some(std::time::Instant::now()), ..Room::default() };
+        assert!(!room.take(&root, 0, 1));
+
+        // The requests.
+        let mut d = backend(dir.path(), false);
+        let (status, f) = open(&mut d, r"\new.txt", DesiredAccess::GENERIC_WRITE, CreateDisposition::FILE_CREATE);
+        assert_eq!(status, 0);
+        let write = |offset, d: &mut DriveBackend| {
+            let w = DeviceWriteRequest { device_io_request: io(f, 6, MajorFunction::Write), offset, write_data: b"x".to_vec() };
+            NtStatus::from(rd_u32(&bytes(d.handle_drive_io_request(ServerDriveIoRequest::DeviceWriteRequest(w))), 12).unwrap())
+        };
+        assert_eq!(write(0, &mut d), NtStatus::SUCCESS);
+        assert_eq!(write(MAX_HELD, &mut d), NtStatus::DISK_FULL, "beyond the bound at once");
+        let set = ServerDriveSetInformationRequest {
+            device_io_request: io(f, 7, MajorFunction::SetInformation),
+            set_buffer: FileInformationClass::EndOfFile(FileEndOfFileInformation { end_of_file: i64::MAX }),
+        };
+        let b = bytes(d.handle_drive_io_request(ServerDriveIoRequest::ServerDriveSetInformationRequest(set)));
+        assert_eq!(NtStatus::from(rd_u32(&b, 12).unwrap()), NtStatus::DISK_FULL);
+        d.drive.as_mut().unwrap().room = Room { bytes: MAX_HELD, entries: MAX_ENTRIES, measured: Some(std::time::Instant::now()) };
+        assert_eq!(write(1, &mut d), NtStatus::DISK_FULL);
+        let (status, _) = open(&mut d, r"\more.txt", DesiredAccess::GENERIC_WRITE, CreateDisposition::FILE_CREATE);
+        assert_eq!(NtStatus::from(status), NtStatus::DISK_FULL);
+        let (status, _) = open(&mut d, r"\new.txt", READ, CreateDisposition::FILE_OPEN);
+        assert_eq!(status, 0, "what is there can be read");
+        assert_eq!(std::fs::metadata(root.join("new.txt")).unwrap().len(), 1);
     }
 
     /// A file larger than one read comes whole through many reads.

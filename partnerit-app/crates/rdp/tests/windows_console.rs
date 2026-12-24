@@ -34,8 +34,8 @@ fn env(name: &str) -> Option<String> {
 struct AcceptAll(Mutex<Option<Fingerprint>>);
 
 impl TrustDecision for AcceptAll {
-    fn known(&self, _target: &Target) -> Option<Fingerprint> {
-        *self.0.lock().unwrap()
+    fn known(&self, _target: &Target) -> Result<Option<Fingerprint>, String> {
+        Ok(*self.0.lock().unwrap())
     }
     fn ask(&self, _question: TrustQuestion) -> TrustFuture {
         Box::pin(async { TrustAnswer::Accept })
