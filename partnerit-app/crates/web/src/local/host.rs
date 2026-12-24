@@ -187,14 +187,11 @@ impl WindowHost {
             let mut framer = Framer::default();
             while let Some(item) = receiver.recv().await {
                 match item {
-                    StreamItem::Data(bytes) => match framer.push(&bytes) {
-                        Ok(records) => {
-                            for r in records {
-                                down_bridge.from_core(generation, &r);
-                            }
+                    StreamItem::Data(bytes) => {
+                        for r in framer.push(&bytes) {
+                            down_bridge.from_core(generation, &r);
                         }
-                        Err(_) => return false,
-                    },
+                    }
                     StreamItem::Closed(CloseReason::Closed(Some(v))) if v.get("ended").and_then(Value::as_bool) == Some(true) => return true,
                     StreamItem::Closed(_) => return false,
                     _ => {}

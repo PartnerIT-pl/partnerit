@@ -289,3 +289,44 @@ async fn an_xhtml_page_is_judged_like_an_html_one() {
     assert!(fx.held(fx.m.key(&fx.who, None, "Enter", Some(&user), None).await).contains("Delete"));
     fx.m.end_all("test finished").await;
 }
+
+/// A page that navigates all the time writes a bounded number of records, and the log says how many are missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pages_records_are_bounded_and_counted() {
+    let Some(fx) = fx(&[("/", "<!doctype html><title>One</title><p>x</p>")], "/").await else { return };
+    let long = format!("http://127.0.0.1/{}", "a".repeat(20_000));
+    for _ in 0..500 {
+        fx.m.on_event(&fx.s, SessionEvent::Navigation(partnerit_web::NavigationRequest {
+            id: 1, tab: fx.s.current_tab(), url: long.clone(), origin: "http://127.0.0.1".into(), top_level: true, frame_id: String::new(), cause: None, redirect: false, question: false,
+        }));
+    }
+    fx.m.end_all("test finished").await;
+    let audit = fx.audit();
+    let of_page: Vec<&Value> = audit.iter().filter(|r| r["kind"] == "web_navigated" && r["data"]["by"] == "page").collect();
+    assert_eq!(of_page.len(), PAGE_RECORDS + 1);
+    assert_eq!(of_page.last().unwrap()["data"]["left_out"], 500 - PAGE_RECORDS);
+    assert!(of_page.iter().all(|r| r.to_string().len() < 3000));
+}
+
+/// Questions of a page above the limit are declined; the open ones stay, and their end makes room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pages_open_questions_are_bounded() {
+    let Some(fx) = fx(&[("/", "<!doctype html><title>One</title><p>x</p>")], "/").await else { return };
+    let (stop, open) = (Arc::new(tokio::sync::Notify::new()), Arc::new(AtomicUsize::new(0)));
+    let declined = Arc::new(AtomicUsize::new(0));
+    for _ in 0..100 {
+        let (stop, open, declined) = (stop.clone(), open.clone(), declined.clone());
+        fx.m.page_question(&fx.s, move |_, _| async move {
+            open.fetch_add(1, Ordering::SeqCst);
+            stop.notified().await;
+        }, move |_| async move {
+            declined.fetch_add(1, Ordering::SeqCst);
+        });
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!((open.load(Ordering::SeqCst), declined.load(Ordering::SeqCst)), (MAX_PAGE_QUESTIONS, 100 - MAX_PAGE_QUESTIONS));
+    stop.notify_waiters();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(fx.s.page_questions.load(Ordering::SeqCst), 0);
+    fx.m.end_all("test finished").await;
+}

@@ -16,7 +16,7 @@
 //! | kind | when | data |
 //! |---|---|---|
 //! | `web_opened` + `session_opened` | `tmux_web_open` started the browser | url, origin, purpose, browser, version |
-//! | `web_navigated` | a top-level document was requested (agent or page) | url, cause, redirect, by |
+//! | `web_navigated` | a top-level document was requested (agent or page) | url (cut when long), cause, redirect, by; `left_out`: how many records of the page above 60 a minute are only counted |
 //! | `web_origin_allowed` / `web_origin_refused` | the starting origin, or the user's answer about a new one | origin, by (`agent`, `user`, `timeout`), cause, top_level |
 //! | `web_click`, `web_key` | an agent's click or key | tab, origin (of the element's own document), `page_origin` for a frame of another site, role, name (key: the key), `activates`: the elements it acted on besides (role, name) |
 //! | `web_text` | an agent typed into a field | role, name, length (never the text) |

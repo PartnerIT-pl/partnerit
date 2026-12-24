@@ -36,12 +36,32 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, watch};
 
 /// The most bytes of the browser's messages held while the core's stream is detached.
 pub const BUFFER_LIMIT: usize = 16 * 1024 * 1024;
+/// The most bytes that wait for an attached stream of the core, a message in one piece aside: a page that makes the browser
+/// say more than the link carries ends its session, not the window. The screencast's frames are dropped first.
+pub const STREAM_LIMIT: usize = 64 * 1024 * 1024;
+
+/// The browser's records for the core, as [`Bridge::attach`] gives them.
+pub struct ToCore {
+    rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    waiting: Arc<AtomicUsize>,
+    /// The size of the record given out last: it counts until the next one is asked for.
+    given: usize,
+}
+
+impl ToCore {
+    pub async fn recv(&mut self) -> Option<Vec<u8>> {
+        self.waiting.fetch_sub(std::mem::take(&mut self.given), Ordering::Relaxed);
+        let r = self.rx.recv().await;
+        self.given = r.as_ref().map_or(0, Vec::len);
+        r
+    }
+}
 
 /// The switches of the local mode, after those of every start (`browser.rs`). `port` is the session's proxy.
 pub fn local_switches(port: u16) -> Vec<String> {
@@ -85,6 +105,8 @@ struct BridgeState {
     generation: u64,
     held: VecDeque<Vec<u8>>,
     held_bytes: usize,
+    /// Bytes sent to `out` that its stream has not taken yet.
+    waiting_bytes: Arc<AtomicUsize>,
     /// The proxy challenges already answered (a second challenge of the same request is cancelled, not looped).
     answered: HashSet<String>,
     ended: bool,
@@ -113,7 +135,7 @@ fn record(v: &Value) -> Vec<u8> {
 impl Bridge {
     fn new(gate: Gate, credential: Arc<Credential>, to_pipe: std::sync::mpsc::Sender<Vec<u8>>) -> Arc<Bridge> {
         Arc::new(Bridge {
-            st: Mutex::new(BridgeState { out: None, generation: 0, held: VecDeque::new(), held_bytes: 0, answered: HashSet::new(), ended: false, waiting: HashMap::new() }),
+            st: Mutex::new(BridgeState { out: None, generation: 0, held: VecDeque::new(), held_bytes: 0, waiting_bytes: Arc::default(), answered: HashSet::new(), ended: false, waiting: HashMap::new() }),
             to_pipe: Mutex::new(Some(to_pipe)),
             gate,
             credential,
@@ -124,19 +146,20 @@ impl Bridge {
 
     /// The core's stream attaches: the records for the core come out of the returned receiver (the held ones first).
     /// `None` once the session has ended.
-    pub fn attach(&self) -> Option<(u64, mpsc::UnboundedReceiver<Vec<u8>>)> {
+    pub fn attach(&self) -> Option<(u64, ToCore)> {
         let mut st = lock(&self.st);
         if st.ended {
             return None;
         }
         st.generation += 1;
         let (tx, rx) = mpsc::unbounded_channel();
+        let waiting = Arc::new(AtomicUsize::new(std::mem::take(&mut st.held_bytes)));
         for r in std::mem::take(&mut st.held) {
             let _ = tx.send(r);
         }
-        st.held_bytes = 0;
         st.out = Some((st.generation, tx));
-        Some((st.generation, rx))
+        st.waiting_bytes = waiting.clone();
+        Some((st.generation, ToCore { rx, waiting, given: 0 }))
     }
 
     /// The stream of generation `generation` ended.
@@ -219,6 +242,15 @@ impl Bridge {
             return;
         }
         if let Some((_, tx)) = &st.out {
+            if st.waiting_bytes.load(Ordering::Relaxed) > STREAM_LIMIT {
+                if !droppable {
+                    drop(st);
+                    tracing::warn!("the browser says more than the link to the core carries: the local browser's session ends");
+                    self.end();
+                }
+                return;
+            }
+            st.waiting_bytes.fetch_add(rec.len(), Ordering::Relaxed);
             match tx.send(rec) {
                 Ok(()) => return,
                 Err(e) => rec = e.0,
@@ -440,8 +472,7 @@ impl LocalBrowser {
                         Ok(0) | Err(_) => break,
                         Ok(n) => n,
                     };
-                    let Ok(records) = framer.push(&chunk[..n]) else { break };
-                    for r in records {
+                    for r in framer.push(&chunk[..n]) {
                         reader_bridge.from_browser(r);
                     }
                 }
@@ -589,7 +620,7 @@ mod tests {
         assert!(pipe.try_recv().is_err(), "a detached stream's commands are dropped");
         let (_g2, mut c2) = b.attach().unwrap();
         assert_eq!(json_of(&c2.recv().await.unwrap())["method"], "Page.loadEventFired");
-        assert!(c2.try_recv().is_err(), "the picture was dropped while detached");
+        assert!(c2.rx.try_recv().is_err(), "the picture was dropped while detached");
     }
 
     #[tokio::test]
@@ -647,5 +678,25 @@ mod tests {
         let p: Value = serde_json::from_str(&local_preferences()).unwrap();
         assert_eq!(p["webrtc"]["ip_handling_policy"], "disable_non_proxied_udp");
         assert_eq!(p["credentials_enable_service"], false);
+    }
+
+    /// What the core does not take from an attached stream is bounded too: frames are dropped, then the session ends.
+    #[tokio::test]
+    async fn a_stream_the_core_does_not_read_ends_the_session() {
+        let (_dir, b, _pipe) = bridge();
+        let (_, mut core) = b.attach().unwrap();
+        let event = |method: &str| format!("{{\"method\":\"{method}\",\"params\":{{\"x\":\"{}\"}}}}", "a".repeat(8 << 20)).into_bytes();
+        for _ in 0..4 {
+            b.from_browser(event("Page.frameNavigated"));
+            assert!(core.recv().await.is_some());
+        }
+        for _ in 0..7 {
+            b.from_browser(event("Page.frameNavigated"));
+        }
+        assert!(!b.is_ended());
+        b.from_browser(event("Page.screencastFrame"));
+        assert!(!b.is_ended(), "a frame is dropped");
+        b.from_browser(event("Page.frameNavigated"));
+        assert!(b.is_ended());
     }
 }

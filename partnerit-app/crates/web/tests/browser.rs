@@ -1236,3 +1236,21 @@ async fn back_during_a_page_swap_goes_back() {
     }
     h.finish().await;
 }
+
+/// A page that asks for one new site after another holds one request a frame, and only so many questions are open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_cannot_hold_requests_without_end() {
+    skip_without_browser!();
+    let h = H::new(Nav::Manual).await;
+    let port = serve_page("<!doctype html><title>Frames</title><script>for(let i=0;i<120;i++){const f=document.createElement('iframe');f.src='http://127.0.0.1:'+(2000+i)+'/';document.documentElement.append(f)}</script>");
+    h.ws.decide_origin(&format!("http://127.0.0.1:{port}"), true);
+    let questions = || h.events_since(0).iter().filter(|e| matches!(e, SessionEvent::Navigation(n) if n.question)).count();
+    let _ = h.ws.navigate(&h.tab, &format!("http://127.0.0.1:{port}/"), Duration::from_secs(5)).await;
+    let until = Instant::now() + Duration::from_secs(20);
+    while questions() < 50 && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(questions(), 50);
+    h.finish().await;
+}

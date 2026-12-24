@@ -108,7 +108,24 @@ pub(crate) struct TargetSession {
 struct Held {
     session: String,
     request: String,
+    /// The frame that asked: it holds one request, the last.
+    frame: String,
     top: Option<(String, String)>,
+}
+
+/// The questions of one kind open at once in a session, and the requests that wait for them. A page that asks for more is
+/// refused; an administration panel with its frames needs a few.
+const MAX_QUESTIONS: usize = 50;
+const MAX_HELD: usize = 200;
+/// The certificate errors that wait for one reading, and the readings at once.
+const MAX_WAITING: usize = 200;
+const CERTIFICATE_READS: usize = 4;
+/// The longest address of a page's request kept with a question or told to the owner.
+const MAX_ADDRESS: usize = 2048;
+
+/// The beginning of an address: enough to show it and to compare it with another one cut the same way.
+fn cut_address(url: &str) -> String {
+    url.chars().take(MAX_ADDRESS).collect()
 }
 
 struct NavQuestion {
@@ -138,6 +155,8 @@ pub(crate) struct State {
     certs: HashMap<(String, String), bool>,
     cert_questions: HashMap<u64, CertQuestion>,
     cert_by_key: HashMap<(String, Option<String>), u64>,
+    /// The certificate errors by the origin whose certificate is being read for them: one reading answers them all.
+    cert_reading: HashMap<String, Vec<i64>>,
     /// Origins whose page came with another certificate than the one decided on (job-ppmv): their certificate errors
     /// are refused without a question until the certificate the browser received is accepted.
     cert_blocked: HashSet<String>,
@@ -168,6 +187,7 @@ pub(crate) struct Inner {
     download_dir: PathBuf,
     /// The tunnelled origins (job-vygv): their certificate is read through the tunnel.
     routes: crate::route::Routes,
+    cert_reads: tokio::sync::Semaphore,
     st: Mutex<State>,
     events: mpsc::Sender<SessionEvent>,
     ended: watch::Sender<Option<EndReason>>,
@@ -237,6 +257,7 @@ impl WebSession {
             user_agent: OnceLock::new(),
             download_dir,
             routes: opts.routes.clone(),
+            cert_reads: tokio::sync::Semaphore::new(CERTIFICATE_READS),
             st: Mutex::new(State::default()),
             events: tx,
             ended: watch::channel(None).0,
@@ -1012,7 +1033,7 @@ fn handle(ws: &WebSession, ev: Event) {
             if st.frame_reasons.len() > 1000 {
                 st.frame_reasons.clear();
             }
-            st.frame_reasons.insert(str_of(p, "frameId").to_owned(), (str_of(p, "url").to_owned(), str_of(p, "reason").to_owned()));
+            st.frame_reasons.insert(str_of(p, "frameId").to_owned(), (cut_address(str_of(p, "url")), str_of(p, "reason").to_owned()));
         }
         "Page.fileChooserOpened" => {
             let Some(s) = from else { return };
@@ -1049,7 +1070,7 @@ fn handle(ws: &WebSession, ev: Event) {
                 AuthRequest {
                     id,
                     tab,
-                    url: origin_and_path(str_of(&p["request"], "url")),
+                    url: cut_address(&origin_and_path(str_of(&p["request"], "url"))),
                     origin: str_of(ch, "origin").to_owned(),
                     scheme: str_of(ch, "scheme").to_owned(),
                     realm: str_of(ch, "realm").to_owned(),
@@ -1071,7 +1092,7 @@ fn handle(ws: &WebSession, ev: Event) {
             inner.emit(SessionEvent::DownloadStarted {
                 id: guid,
                 tab,
-                url: origin_and_path(str_of(p, "url")),
+                url: cut_address(&origin_and_path(str_of(p, "url"))),
                 suggested_name: str_of(p, "suggestedFilename").to_owned(),
             });
         }
@@ -1158,6 +1179,7 @@ fn tab_gone(ws: &WebSession, tab: &str) {
             return;
         }
         st.sessions.retain(|_, s| s.tab != tab);
+        st.refs.retire_tab(tab);
     }
     Inner::bump(&inner.tabs_seq);
     inner.emit(SessionEvent::TabClosed { tab: tab.to_owned() });
@@ -1324,16 +1346,28 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
     let redirect = p.get("redirectedRequestId").is_some();
     let origin = origin_of(&url).unwrap_or_else(|| "invalid:".into());
     let id = inner.id();
-    let (req, decision, held) = {
+    let mut given_up: Vec<Held> = Vec::new();
+    let judged = 'judge: {
         let mut st = inner.st();
         let st = &mut *st;
         let Some(tab) = st.sessions.get(s).map(|t| t.tab.clone()) else {
             // Not a tab's own document: the refusal takes no lock of the state.
-            ws.release_request(&Held { session: s.to_owned(), request: rid, top: None }, false);
+            ws.release_request(&Held { session: s.to_owned(), request: rid, frame: frame_id, top: None }, false);
             return;
         };
         let top_level = frame_id == tab;
-        let held = Held { session: s.to_owned(), request: rid.clone(), top: top_level.then(|| (tab.clone(), url.clone())) };
+        let short = cut_address(&url);
+        let held = Held { session: s.to_owned(), request: rid.clone(), frame: frame_id.clone(), top: top_level.then(|| (tab.clone(), short.clone())) };
+        // The frame's request before this one waits for nothing any more: the browser gave it up for this one.
+        for q in st.nav_questions.values_mut() {
+            q.held.retain(|h| {
+                let old = h.frame == held.frame && h.session == held.session;
+                if old {
+                    given_up.push(Held { top: None, session: h.session.clone(), request: h.request.clone(), frame: h.frame.clone() });
+                }
+                !old
+            });
+        }
         let mut cause = None;
         if redirect {
             cause = Some("redirect".to_owned());
@@ -1348,30 +1382,38 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
         }
         if cause.is_none() {
             if let Some((u, reason)) = st.frame_reasons.remove(&frame_id) {
-                if u.trim_end_matches('/') == url.trim_end_matches('/') {
+                if u.trim_end_matches('/') == short.trim_end_matches('/') {
                     cause = Some(reason);
                 }
             }
         }
         let decision = st.origins.get(&origin).copied();
-        let mut req = NavigationRequest { id, tab, url: url.clone(), origin: origin.clone(), top_level, frame_id, cause, redirect, question: decision.is_none() };
+        let req = NavigationRequest { id, tab, url: short, origin: origin.clone(), top_level, frame_id, cause, redirect, question: decision.is_none() };
         if decision.is_none() {
             if let Some(q) = st.nav_by_origin.get(&origin).copied() {
                 // A question about this origin is open: the request waits for the same answer.
-                if let Some(nq) = st.nav_questions.get_mut(&q) {
-                    nq.held.push(held);
+                match st.nav_questions.get_mut(&q) {
+                    Some(nq) if nq.held.len() < MAX_HELD => nq.held.push(held),
+                    _ => given_up.push(held),
                 }
-                return;
+                break 'judge None;
+            }
+            if st.nav_questions.len() >= MAX_QUESTIONS {
+                tracing::warn!("a page asks for more new sites than may wait for an answer: refused");
+                given_up.push(held);
+                break 'judge None;
             }
             st.nav_by_origin.insert(origin.clone(), id);
             st.nav_questions.insert(id, NavQuestion { origin: origin.clone(), held: vec![held] });
-            req.url = url;
-            (req, decision, None)
+            Some((req, decision, None))
         } else {
-            req.url = url;
-            (req, decision, Some(held))
+            Some((req, decision, Some(held)))
         }
     };
+    for h in given_up {
+        ws.release_request(&h, false);
+    }
+    let Some((req, decision, held)) = judged else { return };
     match decision {
         Some(allow) => {
             if let Some(h) = held {
@@ -1397,6 +1439,27 @@ fn paused(ws: &WebSession, s: &str, p: &Value) {
 
 async fn certificate_error(ws: WebSession, event: i64, url: String, error: String) {
     let origin = origin_of(&url).unwrap_or_default();
+    {
+        let mut st = ws.inner.st();
+        let readings = st.cert_reading.len();
+        match st.cert_reading.get_mut(&origin) {
+            // The certificate of this origin is being read: its answer is for this error too.
+            Some(w) if w.len() < MAX_WAITING => {
+                w.push(event);
+                return;
+            }
+            None if readings < MAX_QUESTIONS => {
+                st.cert_reading.insert(origin.clone(), vec![event]);
+            }
+            _ => {
+                drop(st);
+                tracing::warn!("a page causes more certificate errors than may wait: refused");
+                ws.answer_cert_event(event, false);
+                return;
+            }
+        }
+    }
+    let reading = ws.inner.cert_reads.acquire().await;
     let fingerprint = match host_port(&origin) {
         // A tunnelled origin's certificate is read through the same tunnel as the browser's (job-vygv).
         Some((host, port)) => {
@@ -1408,33 +1471,40 @@ async fn certificate_error(ws: WebSession, event: i64, url: String, error: Strin
         }
         None => None,
     };
+    drop(reading);
     let inner = &ws.inner;
     let id = inner.id();
     let q = {
         let mut st = inner.st();
+        let events = st.cert_reading.remove(&origin).unwrap_or_default();
         if st.cert_blocked.contains(&origin) {
             drop(st);
             tracing::info!("a certificate error of {origin} refused: its page came with another certificate than the one checked");
-            ws.answer_cert_event(event, false);
+            events.iter().for_each(|e| ws.answer_cert_event(*e, false));
             return;
         }
         if let Some(fp) = &fingerprint {
             if let Some(accept) = st.certs.get(&(origin.clone(), fp.clone())).copied() {
                 drop(st);
-                ws.answer_cert_event(event, accept);
+                events.iter().for_each(|e| ws.answer_cert_event(*e, accept));
                 return;
             }
         }
         let key = (origin.clone(), fingerprint.clone());
         if let Some(q) = st.cert_by_key.get(&key).copied() {
-            if let Some(cq) = st.cert_questions.get_mut(&q) {
-                cq.events.push(event);
+            if let Some(cq) = st.cert_questions.get_mut(&q).filter(|cq| cq.events.len() < MAX_WAITING) {
+                cq.events.extend(events);
                 return;
             }
         }
+        if st.cert_questions.len() >= MAX_QUESTIONS {
+            drop(st);
+            events.iter().for_each(|e| ws.answer_cert_event(*e, false));
+            return;
+        }
         st.cert_by_key.insert(key, id);
-        st.cert_questions.insert(id, CertQuestion { origin: origin.clone(), fingerprint: fingerprint.clone(), events: vec![event], mismatch: false });
-        CertificateQuestion { id, url: origin_and_path(&url), origin, error, fingerprint }
+        st.cert_questions.insert(id, CertQuestion { origin: origin.clone(), fingerprint: fingerprint.clone(), events, mismatch: false });
+        CertificateQuestion { id, url: cut_address(&origin_and_path(&url)), origin, error, fingerprint }
     };
     if !inner.emit(SessionEvent::Certificate(q)) {
         let _ = ws.answer_certificate(id, false);
@@ -1503,7 +1573,7 @@ fn page_security_state(ws: &WebSession, s: String, p: &Value) {
                 st.cert_by_key.insert(key, id);
                 st.cert_questions.insert(id, CertQuestion { origin: origin.clone(), fingerprint: Some(received.clone()), events: Vec::new(), mismatch: true });
             }
-            (!asked).then(|| CertificateQuestion { id, url: origin_and_path(&url), origin: origin.clone(), error: CERT_DIFFERS_FROM_CHECK.into(), fingerprint: Some(received.clone()) })
+            (!asked).then(|| CertificateQuestion { id, url: cut_address(&origin_and_path(&url)), origin: origin.clone(), error: CERT_DIFFERS_FROM_CHECK.into(), fingerprint: Some(received.clone()) })
         };
         tracing::warn!("the page of {origin} came with another certificate than the one checked; the tab is emptied and the origin's certificate errors refused");
         inner.conn.post("Page.navigate", json!({"url": "about:blank"}), Some(&s));

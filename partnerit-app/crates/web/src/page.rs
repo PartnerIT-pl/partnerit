@@ -26,7 +26,10 @@ impl WebSession {
     /// Where a reference points, if it is still usable.
     pub(crate) fn resolve(&self, reference: &str) -> Result<RefTarget> {
         let st = self.inner.st();
-        let rt = st.refs.get(reference).cloned().ok_or_else(|| WebError::UnknownReference(reference.to_owned()))?;
+        let rt = st.refs.get(reference).cloned().ok_or_else(|| match st.refs.was_given(reference) {
+            true => WebError::StaleReference(reference.to_owned()),
+            false => WebError::UnknownReference(reference.to_owned()),
+        })?;
         if !st.tabs.contains_key(&rt.tab) {
             return Err(WebError::TargetGone(rt.tab));
         }
@@ -222,7 +225,10 @@ impl WebSession {
             for (fi, (fid, parent)) in frames.into_iter().enumerate() {
                 let params = if fi == 0 { json!({}) } else { json!({"frameId": fid}) };
                 let nodes = match c.call("Accessibility.getFullAXTree", params, Some(s)).await {
-                    Ok(v) => v["nodes"].as_array().cloned().unwrap_or_default(),
+                    Ok(mut v) => match v["nodes"].take() {
+                        Value::Array(a) => a,
+                        _ => Vec::new(),
+                    },
                     Err(WebError::Protocol(..)) if fi > 0 => continue,
                     Err(WebError::TargetGone(_)) if si > 0 => continue,
                     Err(e) => return Err(e),

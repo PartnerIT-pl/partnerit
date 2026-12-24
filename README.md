@@ -994,7 +994,8 @@ control is not shown to the agents: a field you edited, a rich-text editor inclu
 after going back to the page, its text is left out of the names of other elements, and screenshots cover it. A page that
 draws the text itself, as a terminal or a code editor in the page does, still shows what you typed there. An accepted certificate is checked again against the certificate the
 browser itself received once the page loads; when they differ, the tab is emptied and you are asked about the
-browser's certificate. "Show" opens the page in a tab where you can take control. On a Windows
+browser's certificate. A page that navigates by itself all the time gets at most 60 audit records a minute, and one
+more says how many were left out. "Show" opens the page in a tab where you can take control. On a Windows
 core the browser starts too (Chrome or Edge); the browser and its helpers end with the session or with the core.
 
 **A panel behind an SSH host** (what you would reach with `ssh -L`): `tmux_web_open` takes `via`, the SSH account and

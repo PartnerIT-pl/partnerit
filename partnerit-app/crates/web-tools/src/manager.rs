@@ -146,6 +146,31 @@ pub struct KeptDownload {
 /// Told, with the session's name, when a kept download has finished.
 pub type DownloadListener = Arc<dyn Fn(&str, &KeptDownload) + Send + Sync>;
 
+/// Records a page causes by itself (a navigation, a download), in one [`PAGE_RECORDS_PER`]: the first ones are written, the
+/// others counted in one record. A page can navigate as often as it likes, and each record is a write to the disk.
+const PAGE_RECORDS: usize = 60;
+const PAGE_RECORDS_PER: Duration = Duration::from_secs(60);
+/// The questions a page may have open at once besides those about new sites and certificates, which the library limits.
+const MAX_PAGE_QUESTIONS: usize = 20;
+/// The longest address in a record.
+const MAX_RECORDED_ADDRESS: usize = 1000;
+
+/// An address for a record: origin and path, cut when it is long (a record above the audit log's limit is not written).
+fn recorded_address(url: &str) -> String {
+    let a = origin_and_path(url);
+    match a.char_indices().nth(MAX_RECORDED_ADDRESS) {
+        Some((i, _)) => format!("{}… ({} characters more)", &a[..i], a[i..].chars().count()),
+        None => a,
+    }
+}
+
+/// The records a page caused lately.
+struct PageRecords {
+    since: Instant,
+    written: usize,
+    left_out: usize,
+}
+
 /// The most edited fields a snapshot describes that were not described before.
 const MAX_EDITS_DESCRIBED: usize = 50;
 
@@ -199,6 +224,9 @@ pub struct Session {
     passage: Passage,
     /// The origin it was opened with: what the gate judges. The person answers for every other one.
     opened_origin: String,
+    page_records: Mutex<PageRecords>,
+    /// Downloads, HTTP logins and file questions of the page open now.
+    page_questions: AtomicUsize,
     /// Questions about the page open now (a new origin, a certificate, an HTTP login): a hand-over waits for none.
     questions_open: AtomicUsize,
     /// The SSH tunnel the panel is reached through (`via`, job-vygv, `tunnelled.rs`); `None` for a direct session.
@@ -1403,6 +1431,8 @@ impl WebManager {
                 Opener::Person(_) => Passage::of_person(),
             },
             opened_origin: origin.to_string(),
+            page_records: Mutex::new(PageRecords { since: Instant::now(), written: 0, left_out: 0 }),
+            page_questions: AtomicUsize::new(0),
             questions_open: AtomicUsize::new(0),
             tunnel,
         });
@@ -1508,6 +1538,58 @@ impl WebManager {
         record_with(&self.audit, &ctx, &s.name(), kind, data);
     }
 
+    /// A record the page caused by itself, at most [`PAGE_RECORDS`] in a [`PAGE_RECORDS_PER`].
+    fn record_of_page(&self, s: &Session, ctx: &partnerit_audit::Context, kind: &str, data: Value) {
+        let mut r = s.page_records.lock().unwrap_or_else(|p| p.into_inner());
+        if r.since.elapsed() >= PAGE_RECORDS_PER {
+            self.left_out_records(s, &mut r);
+            (r.since, r.written) = (Instant::now(), 0);
+        }
+        if r.written >= PAGE_RECORDS {
+            r.left_out += 1;
+            return;
+        }
+        r.written += 1;
+        drop(r);
+        record_with(&self.audit, ctx, &s.name(), kind, data);
+    }
+
+    /// The count of the records left out, in their place.
+    fn left_out_records(&self, s: &Session, r: &mut PageRecords) {
+        let n = std::mem::take(&mut r.left_out);
+        if n > 0 {
+            self.record_actor(s, "web_navigated", json!({"by": "page", "left_out": n, "within_s": r.since.elapsed().as_secs()}));
+        }
+    }
+
+    /// Runs one of the page's own questions, or `decline` when too many are open.
+    fn page_question<Q, D>(&self, s: &Arc<Session>, ask: impl FnOnce(Arc<WebManager>, Arc<Session>) -> Q, decline: impl FnOnce(Arc<Session>) -> D)
+    where
+        Q: std::future::Future<Output = ()> + Send + 'static,
+        D: std::future::Future<Output = ()> + Send + 'static,
+    {
+        struct Open(Arc<Session>);
+        impl Drop for Open {
+            fn drop(&mut self) {
+                self.0.page_questions.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let Some(m) = self.me.upgrade() else { return };
+        let open = s.page_questions.fetch_add(1, Ordering::SeqCst);
+        let guard = Open(s.clone());
+        if open >= MAX_PAGE_QUESTIONS {
+            drop(guard);
+            eprintln!("[PartnerIT] a page asks more questions than may be open: declined");
+            s.spawn(decline(s.clone()));
+            return;
+        }
+        let q = ask(m, s.clone());
+        s.spawn(async move {
+            let _open = guard;
+            q.await;
+        });
+    }
+
     fn on_event(&self, s: &Arc<Session>, e: SessionEvent) {
         match e {
             SessionEvent::TabOpened { tab, opener, .. } => {
@@ -1538,8 +1620,14 @@ impl WebManager {
                         s.spawn(async move { m.ask_origin(&s2, n).await });
                     }
                 } else if n.top_level {
-                    let by = if n.cause.as_deref() == Some("api") { self.actor_label(s) } else { "page" };
-                    self.record_actor(s, "web_navigated", json!({"url": origin_and_path(&n.url), "cause": n.cause, "redirect": n.redirect, "by": by}));
+                    let api = n.cause.as_deref() == Some("api");
+                    let data = json!({"url": recorded_address(&n.url), "cause": n.cause, "redirect": n.redirect, "by": if api { self.actor_label(s) } else { "page" }});
+                    if api {
+                        self.record_actor(s, "web_navigated", data);
+                    } else {
+                        let ctx = if s.paused() { s.ctx.user_context() } else { s.ctx.audit_context() };
+                        self.record_of_page(s, &ctx, "web_navigated", data);
+                    }
                 }
             }
             SessionEvent::Dialog(d) => {
@@ -1548,23 +1636,25 @@ impl WebManager {
             }
             SessionEvent::DialogClosed { .. } => self.bump(),
             SessionEvent::Auth(a) => {
-                if let Some(m) = self.me.upgrade() {
-                    let s2 = s.clone();
-                    s.spawn(async move { m.ask_auth(&s2, a).await });
-                }
+                let id = a.id;
+                self.page_question(s, |m, s| async move { m.ask_auth(&s, a).await }, |s| async move {
+                    let _ = s.web.answer_auth(id, partnerit_web::AuthAnswer::Cancel);
+                });
             }
             SessionEvent::FileChooser(f) => {
-                if let Some(m) = self.me.upgrade() {
-                    let s2 = s.clone();
-                    s.spawn(async move { m.ask_file(&s2, f).await });
-                }
+                let id = f.id;
+                self.page_question(s, |m, s| async move { m.ask_file(&s, f).await }, |s| async move {
+                    let _ = s.web.answer_file_chooser(id, &[]).await;
+                });
             }
             SessionEvent::DownloadStarted { id, url, suggested_name, .. } => {
                 s.download_names.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), (suggested_name.clone(), 0));
-                if let Some(m) = self.me.upgrade() {
-                    let s2 = s.clone();
-                    s.spawn(async move { m.ask_download(&s2, id, url, suggested_name).await });
-                }
+                let declined = id.clone();
+                self.page_question(s, |m, s| async move { m.ask_download(&s, id, url, suggested_name).await }, |s| async move {
+                    s.download_names.lock().unwrap_or_else(|p| p.into_inner()).remove(&declined);
+                    s.refused_downloads.lock().unwrap_or_else(|p| p.into_inner()).insert(declined.clone());
+                    let _ = s.web.cancel_download(&declined).await;
+                });
             }
             SessionEvent::DownloadFinished { id, completed, path, size } => {
                 let refused = s.refused_downloads.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
@@ -1586,7 +1676,7 @@ impl WebManager {
                 } else {
                     path
                 };
-                record_with(&self.audit, &self.context_now(s), &s.name(), "web_download", json!({"outcome": if refused { "removed" } else if completed { "completed" } else { "failed" }}));
+                self.record_of_page(s, &self.context_now(s), "web_download", json!({"outcome": if refused { "removed" } else if completed { "completed" } else { "failed" }}));
                 if let (false, true, Some(p)) = (refused, completed, path) {
                     // A small download can finish before the user has answered: it waits for the answer.
                     let decided = s.download_decisions.lock().unwrap_or_else(|p| p.into_inner()).get(&id).copied();
@@ -1642,10 +1732,10 @@ impl WebManager {
         };
         let _ = s.web.answer_navigation(n.id, allow);
         let kind = if allow { "web_origin_allowed" } else { "web_origin_refused" };
-        record_with(&self.audit, &s.ctx.user_context(), &s.name(), kind, json!({"origin": n.origin, "by": by, "cause": n.cause, "top_level": n.top_level, "url": origin_and_path(&n.url)}));
+        record_with(&self.audit, &s.ctx.user_context(), &s.name(), kind, json!({"origin": n.origin, "by": by, "cause": n.cause, "top_level": n.top_level, "url": recorded_address(&n.url)}));
         if allow && n.top_level {
             let by = if n.cause.as_deref() == Some("api") { self.actor_label(s) } else { "page" };
-            self.record_actor(s, "web_navigated", json!({"url": origin_and_path(&n.url), "cause": n.cause, "redirect": n.redirect, "by": by}));
+            self.record_actor(s, "web_navigated", json!({"url": recorded_address(&n.url), "cause": n.cause, "redirect": n.redirect, "by": by}));
         }
     }
 
@@ -1911,6 +2001,7 @@ impl WebManager {
         if let Some(t) = &s.local_token {
             self.local.forget(t);
         }
+        self.left_out_records(s, &mut s.page_records.lock().unwrap_or_else(|p| p.into_inner()));
         let mut ended = json!({"code": code, "reason": reason});
         if s.tunnel.is_some() {
             ended["tunnelled"] = json!(true);

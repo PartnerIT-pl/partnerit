@@ -22,12 +22,41 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 
 /// Events the reader may have queued for the consumer before it waits.
 pub const EVENT_QUEUE: usize = 1024;
+/// The size of the events queued before the reader waits, in bytes of the browser's messages.
+const EVENT_BYTES: usize = 64 * 1024 * 1024;
+
+/// The size of the events that wait for the consumer.
+#[derive(Debug, Default)]
+struct Queued {
+    bytes: Mutex<usize>,
+    less: Condvar,
+}
+
+/// One event's part of [`Queued`], given back when the event is dropped.
+#[derive(Debug)]
+struct Share(Arc<Queued>, usize);
+
+impl Queued {
+    /// Waits until the queue has room; one event always has.
+    fn share(self: &Arc<Queued>, bytes: usize) -> Share {
+        let mut b = self.less.wait_while(lock(&self.bytes), |b| *b > 0 && *b + bytes > EVENT_BYTES).unwrap_or_else(|p| p.into_inner());
+        *b += bytes;
+        Share(self.clone(), bytes)
+    }
+}
+
+impl Drop for Share {
+    fn drop(&mut self) {
+        *lock(&self.0.bytes) -= self.1;
+        self.0.less.notify_one();
+    }
+}
 
 /// An event from the browser.
 #[derive(Debug, Clone)]
@@ -36,6 +65,7 @@ pub struct Event {
     pub params: Value,
     /// The target session it came from; `None` for the browser itself.
     pub session: Option<String>,
+    _share: Arc<Share>,
 }
 
 type Reply = std::result::Result<Value, (String, i64)>;
@@ -229,13 +259,7 @@ impl Source {
                     Ok(0) | Err(_) => return None,
                     Ok(n) => n,
                 };
-                match framer.push(&chunk[..n]) {
-                    Ok(r) => Some(r),
-                    Err(e) => {
-                        tracing::warn!(bytes = e.0, "the browser sent a message above the limit; closing the connection");
-                        None
-                    }
-                }
+                Some(framer.push(&chunk[..n]))
             }
             Source::Window(r) => match r.0.blocking_recv()? {
                 Inbound::Record(rec) => Some(vec![rec]),
@@ -251,6 +275,7 @@ impl Source {
 fn read_loop(mut source: Source, conn: std::sync::Weak<Connection>, events: mpsc::Sender<Event>) {
     let mut framer = Framer::default();
     let mut chunk = vec![0u8; 1 << 16];
+    let queued = Arc::new(Queued::default());
     loop {
         let detached = || {
             if let Some(c) = conn.upgrade() {
@@ -284,6 +309,7 @@ fn read_loop(mut source: Source, conn: std::sync::Weak<Connection>, events: mpsc
                 method,
                 params: v.get_mut("params").map(Value::take).unwrap_or(Value::Null),
                 session: v.get("sessionId").and_then(Value::as_str).map(str::to_owned),
+                _share: Arc::new(queued.share(raw.len())),
             };
             // Backpressure: waits while the consumer's queue is full. A consumer that has gone away is fine.
             let _ = events.blocking_send(ev);
@@ -313,7 +339,7 @@ mod tests {
                     Ok(0) | Err(_) => return,
                     Ok(n) => n,
                 };
-                for raw in framer.push(&buf[..n]).unwrap() {
+                for raw in framer.push(&buf[..n]) {
                     let v: Value = serde_json::from_slice(&raw).unwrap();
                     let id = v["id"].as_u64().unwrap();
                     let method = v["method"].as_str().unwrap().to_owned();

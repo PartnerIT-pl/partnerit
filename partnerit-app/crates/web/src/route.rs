@@ -65,8 +65,23 @@ impl LocalEnd {
 }
 
 /// A blocking stream (a Unix socket or a TCP connection).
-pub trait ReadWrite: std::io::Read + std::io::Write + Send {}
-impl<T: std::io::Read + std::io::Write + Send> ReadWrite for T {}
+pub trait ReadWrite: std::io::Read + std::io::Write + Send {
+    /// How long the next read or write may wait.
+    fn wait_at_most(&self, time: Duration) -> std::io::Result<()>;
+}
+
+impl ReadWrite for std::net::TcpStream {
+    fn wait_at_most(&self, time: Duration) -> std::io::Result<()> {
+        self.set_read_timeout(Some(time)).and_then(|()| self.set_write_timeout(Some(time)))
+    }
+}
+
+#[cfg(unix)]
+impl ReadWrite for std::os::unix::net::UnixStream {
+    fn wait_at_most(&self, time: Duration) -> std::io::Result<()> {
+        self.set_read_timeout(Some(time)).and_then(|()| self.set_write_timeout(Some(time)))
+    }
+}
 
 /// One tunnelled `host:port`: the host as the URL names it (lower case, an IPv6 literal without brackets), the port
 /// the URL implies.

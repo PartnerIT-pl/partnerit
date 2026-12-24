@@ -19,6 +19,7 @@ use crate::error::SecretKind;
 use serde_json::Value;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// Roles that only wrap other content.
 const SKIP_ROLES: &[&str] = &["none", "generic", "InlineTextBox", "LineBreak", "presentation"];
@@ -26,6 +27,14 @@ const SKIP_ROLES: &[&str] = &["none", "generic", "InlineTextBox", "LineBreak", "
 const FLAGS: &[&str] = &["checked", "expanded", "focused", "disabled", "selected", "required", "readonly"];
 /// The longest name or value shown, in characters.
 const MAX_TEXT: usize = 2000;
+/// The text of a page stops at this size; the tools show a fraction of it.
+const MAX_PAGE: usize = 4 * 1024 * 1024;
+/// The deepest indent. Deeper elements are shown at this one.
+const MAX_INDENT: usize = 100;
+/// The references kept. A page that makes new elements all the time loses the oldest half.
+const MAX_REFERENCES: usize = 400_000;
+/// The pairs of a withheld field and an element around it that are kept; past it no name made of content is shown.
+const MAX_AROUND: usize = 2_000_000;
 
 /// Where a reference points.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -48,6 +57,20 @@ pub struct RefTable {
 }
 
 impl RefTable {
+    /// Whether a reference that is not in the table was given once: its element or its document is gone.
+    pub fn was_given(&self, reference: &str) -> bool {
+        reference.strip_prefix('e').and_then(|n| n.parse::<u64>().ok()).is_some_and(|n| n >= 1 && n <= self.next && reference == format!("e{n}"))
+    }
+
+    /// Makes room before a page is read: the oldest references go when there are too many.
+    fn make_room(&mut self) {
+        if self.by_ref.len() > MAX_REFERENCES {
+            let from = self.next - (MAX_REFERENCES / 2) as u64;
+            self.by_ref.retain(|r, _| r[1..].parse::<u64>().is_ok_and(|n| n > from));
+            self.by_key.retain(|_, r| self.by_ref.contains_key(r));
+        }
+    }
+
     /// The reference of an element, made on first sight.
     pub fn reference(&mut self, tab: &str, session: &str, epoch: u64, backend: i64) -> String {
         let key = (session.to_owned(), epoch, backend);
@@ -65,9 +88,17 @@ impl RefTable {
         self.by_ref.get(reference)
     }
 
-    /// Forgets the references of a document generation that has been replaced (they stay known as stale).
+    /// Forgets the references of a document generation that has been replaced ([`RefTable::was_given`] tells them from
+    /// ones never given).
     pub fn retire(&mut self, session: &str, epoch: u64) {
         self.by_key.retain(|(s, e, _), _| !(s == session && *e == epoch));
+        self.by_ref.retain(|_, t| !(t.session == session && t.epoch == epoch));
+    }
+
+    /// Forgets the references of a tab that is gone.
+    pub fn retire_tab(&mut self, tab: &str) {
+        self.by_ref.retain(|_, t| t.tab != tab);
+        self.by_key.retain(|_, r| self.by_ref.contains_key(r));
     }
 }
 
@@ -103,6 +134,7 @@ pub(crate) struct Withheld {
     texts: HashMap<i64, Vec<String>>,
     /// The withheld fields inside each element that has some.
     inside: HashMap<i64, Vec<i64>>,
+    around: usize,
     spent: Cell<usize>,
 }
 
@@ -144,7 +176,7 @@ impl Withheld {
         for (n, b) in fields {
             let mut above = Vec::new();
             let mut cur = s(n, &["nodeId"]).unwrap_or_default();
-            while let Some(p) = parents.get(cur).filter(|_| above.len() < nodes.len()) {
+            while let Some(p) = parents.get(cur).filter(|_| above.len() < nodes.len() && w.around + above.len() <= MAX_AROUND) {
                 above.extend(by_id.get(p).and_then(|n| backend_of(n)));
                 cur = p;
             }
@@ -173,6 +205,7 @@ impl Withheld {
             under.extend(children_of(c));
         }
         texts.retain(|t| !t.trim().is_empty());
+        self.around += above.len();
         self.texts.insert(field, texts);
         for a in above {
             self.inside.entry(a).or_default().push(field);
@@ -192,6 +225,9 @@ impl Withheld {
         let name = s(n, &["name", "value"]).unwrap_or_default();
         if name.is_empty() || self.texts.is_empty() || !Self::made_of_content(n) {
             return name.to_owned();
+        }
+        if self.around > MAX_AROUND {
+            return WITHHELD.into();
         }
         let own = backend_of(n);
         let source = name_source(n);
@@ -279,6 +315,8 @@ pub struct Rendered {
     pub elements: usize,
     /// The elements whose name or value had a text `scrub` replaced, by (session, backend).
     pub scrubbed: Vec<(String, i64)>,
+    /// The bytes of the lines.
+    size: usize,
 }
 
 /// What a page may not show, as the session knows it.
@@ -319,8 +357,9 @@ fn mark_of(n: &Value, session: &str, hidden: &Hidden<'_>) -> Option<FieldMark> {
 
 /// Renders the trees from `trees[0]` down, without what is `hidden`.
 pub(crate) fn render(trees: &[Tree], tab: &str, refs: &mut RefTable, hidden: &Hidden<'_>) -> Rendered {
+    refs.make_room();
     let mut out = Vec::new();
-    let mut r = Rendered { text: String::new(), elements: 0, scrubbed: Vec::new() };
+    let mut r = Rendered { text: String::new(), elements: 0, scrubbed: Vec::new(), size: 0 };
     if let Some(t) = trees.first() {
         render_tree(trees, 0, t.nodes.first(), 0, "", tab, refs, hidden, &mut out, &mut r, &mut vec![0]);
     }
@@ -346,12 +385,15 @@ fn render_tree(
     let by_id: HashMap<&str, &Value> = tree.nodes.iter().filter_map(|n| Some((s(n, &["nodeId"])?, n))).collect();
     let marked: HashSet<i64> = tree.nodes.iter().filter(|n| mark_of(n, &tree.session, hidden).is_some()).filter_map(backend_of).collect();
     let withheld = Withheld::of_tree(&by_id, &tree.nodes, &|b| marked.contains(&b));
-    // Iterative walk: (node, depth, the text of the nearest shown ancestor).
-    let mut stack: Vec<(&Value, usize, String)> = Vec::new();
+    // Iterative walk: (node, depth, the text of the nearest shown ancestor, shared by all its children).
+    let mut stack: Vec<(&Value, usize, Rc<str>)> = Vec::new();
     if let Some(r) = root {
-        stack.push((r, depth, parent_text.to_owned()));
+        stack.push((r, depth, parent_text.into()));
     }
     while let Some((n, d, ptext)) = stack.pop() {
+        if done.size > MAX_PAGE {
+            return;
+        }
         let role = s(n, &["role", "value"]).unwrap_or_default();
         let name = withheld.name(n);
         let backend = backend_of(n);
@@ -382,7 +424,7 @@ fn render_tree(
                 }
                 None => quoted(t),
             };
-            let mut line = format!("{}- {} {}", "  ".repeat(d), role, shown(&name));
+            let mut line = format!("{}- {} {}", "  ".repeat(d.min(MAX_INDENT)), role, shown(&name));
             match m {
                 Some(FieldMark::Secret(k)) => line.push_str(&format!(" {}", k.as_str())),
                 Some(FieldMark::EditedByUser) => line.push_str(" edited-by-user"),
@@ -405,11 +447,16 @@ fn render_tree(
                 line.push_str(&format!(" [ref={r}]"));
                 done.elements += 1;
             }
+            done.size += line.len() + 1;
+            if done.size > MAX_PAGE {
+                out.push("- (the page goes on: its text is too long to be shown whole)".into());
+                return;
+            }
             out.push(line);
             child_depth = d + 1;
             child_text = match (&m, raw_value.as_deref()) {
-                (None, Some(v)) if !v.is_empty() => v.to_owned(),
-                _ => name,
+                (None, Some(v)) if !v.is_empty() => v.into(),
+                _ => name.into(),
             };
         }
         // Nothing under a secret or edited field: its text children repeat the value.
@@ -522,8 +569,37 @@ mod tests {
         let trees3 = vec![Tree { session: "S".into(), epoch: 2, nodes: login_tree(), frames: HashMap::new() }];
         let c = render(&trees3, "T", &mut refs, &marks).text;
         assert!(c.contains("[ref=e8]") && !c.contains("[ref=e1]"));
-        let old = refs.get("e7").unwrap();
-        assert_eq!((old.epoch, old.backend), (1, 21));
+        assert!(refs.get("e7").is_none() && refs.was_given("e7"), "stale, not unknown");
+        assert!(!refs.was_given("e99") && !refs.was_given("e0") && !refs.was_given("e07") && !refs.was_given("x"));
+        refs.retire_tab("T");
+        assert!(refs.by_ref.is_empty() && refs.by_key.is_empty());
+    }
+
+    #[test]
+    fn a_page_with_new_elements_all_the_time_does_not_grow_the_table() {
+        let mut refs = RefTable::default();
+        for b in 0..=MAX_REFERENCES as i64 {
+            refs.reference("T", "S", 1, b);
+        }
+        refs.make_room();
+        assert_eq!((refs.by_ref.len(), refs.by_key.len()), (MAX_REFERENCES / 2, MAX_REFERENCES / 2));
+        assert!(refs.get("e1").is_none() && refs.was_given("e1") && refs.get(&format!("e{}", MAX_REFERENCES + 1)).is_some());
+    }
+
+    /// A long name with many children, and many levels: the work and the text stay in proportion to the page.
+    #[test]
+    fn a_page_of_any_shape_takes_bounded_memory() {
+        let n = 20_000;
+        let ids: Vec<String> = (2..n + 2).map(|i| i.to_string()).collect();
+        let kids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let mut nodes = vec![node("1", "group", &"g".repeat(2_000_000), 1, &kids)];
+        nodes.extend(ids.iter().enumerate().map(|(i, id)| node(id, "StaticText", &"t".repeat(1000), i as i64 + 2, &[])));
+        // (Copies of the name for the children would be 40 GB.)
+        let r = render(&[Tree { session: "S".into(), epoch: 0, nodes, frames: HashMap::new() }], "T", &mut RefTable::default(), &|_, _| None);
+        assert!(r.text.len() < MAX_PAGE + 100 && r.text.ends_with("shown whole)"), "{}", r.text.len());
+        let nodes: Vec<Value> = (0..n).map(|i| node(&i.to_string(), "group", "x", i, &[&(i + 1).to_string()])).collect();
+        let r = render(&[Tree { session: "S".into(), epoch: 0, nodes, frames: HashMap::new() }], "T", &mut RefTable::default(), &|_, _| None);
+        assert!(r.text.len() < n as usize * (2 * MAX_INDENT + 40));
     }
 
     #[test]

@@ -76,7 +76,7 @@ async fn a_local_browser_opens_a_page_through_its_relays() {
     tokio::spawn(async move {
         let mut f = Framer::default();
         while let Some(r) = to_window.recv().await {
-            for rec in f.push(&r).unwrap() {
+            for rec in f.push(&r) {
                 if std::env::var_os("TRACE_LOCAL").is_some() { eprintln!("core> {}", String::from_utf8_lossy(&rec).chars().take(300).collect::<String>()); }
                 b.from_core(bgen, &rec);
             }
@@ -86,7 +86,7 @@ async fn a_local_browser_opens_a_page_through_its_relays() {
     tokio::spawn(async move {
         let mut f = Framer::default();
         while let Some(r) = to_core.recv().await {
-            for rec in f.push(&r).unwrap() {
+            for rec in f.push(&r) {
                 if std::env::var_os("TRACE_LOCAL").is_some() { eprintln!("<win {}", String::from_utf8_lossy(&rec).chars().take(300).collect::<String>()); }
                 c.deliver(cgen, rec).await;
             }

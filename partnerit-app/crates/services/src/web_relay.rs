@@ -98,16 +98,13 @@ pub async fn cdp(services: &Arc<Services>, open: OpenStream) {
         let mut browser_ended = false;
         'read: while let Some(item) = receiver.recv().await {
             match item {
-                StreamItem::Data(b) => match framer.push(&b) {
-                    Ok(records) => {
-                        for rec in records {
-                            if !ch.deliver(generation, rec).await {
-                                break 'read;
-                            }
+                StreamItem::Data(b) => {
+                    for rec in framer.push(&b) {
+                        if !ch.deliver(generation, rec).await {
+                            break 'read;
                         }
                     }
-                    Err(_) => break,
-                },
+                }
                 StreamItem::Closed(partnerit_link::CloseReason::Closed(Some(v))) if v.get("browser_ended").and_then(|b| b.as_bool()) == Some(true) => {
                     browser_ended = true;
                     break;
