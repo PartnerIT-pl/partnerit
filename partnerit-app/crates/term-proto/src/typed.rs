@@ -19,8 +19,10 @@
 //!   what makes a shell run the line. In the same call it is refused: the application has not seen the line
 //!   ([`LineUnknown::SameCall`]). In a later call the line shown on the screen is judged with the input, and when the
 //!   terminal has not shown a reaction to the editing keys, the line end is refused ([`LineUnknown::NotShown`]).
+//! - The key after `C-v` or `C-q` may stand in the line as a character, so it neither empties the line nor ends it for sure.
 //! - A full-screen program (the alternate screen) reads editing keys as its own commands (`Escape :wq Enter` in vim), so
-//!   the refusals do not apply there, unless the text left of the cursor ends like a shell prompt (tmux on the server).
+//!   the refusals do not apply there, unless the cursor's line is a shell prompt, or was one before the text on it was typed
+//!   (tmux on the server).
 //! - A command of the session itself (`run`, a probe) clears the line before it types, so nothing is pending after it.
 //!
 //! Ordinary use does not meet the refusals: an answer (`y`, `Enter`), a pager's keys, `C-c`, and arrows in a menu followed
@@ -81,6 +83,7 @@ pub struct TypedInput {
     pub(crate) bytes: Vec<u8>,
     shown: String,
     pending: String,
+    continues: bool,
     readings: Vec<Reading>,
     pub(crate) unknown: Option<LineUnknown>,
 }
@@ -94,6 +97,16 @@ impl TypedInput {
     /// The unfinished line with this input, when earlier calls left one: `None` when the input stands alone.
     pub fn continued(&self) -> Option<String> {
         (!self.pending.is_empty()).then(|| format!("{}{}", self.pending, self.shown))
+    }
+
+    /// The unfinished line that earlier calls left, as they typed it.
+    pub fn pending(&self) -> &str {
+        &self.pending
+    }
+
+    /// Whether this input adds to that line (an interrupt alone does not).
+    pub fn continues_line(&self) -> bool {
+        !self.pending.trim().is_empty() && self.continues
     }
 
     /// What the guard judges: the input alone first, then with more and more of what stands before it.
@@ -167,12 +180,21 @@ pub(crate) struct TypedLine {
     edited: Pieces,
     /// An editing key changed the line in a way that is not known.
     pub(crate) unknown: bool,
+    /// The last key was `C-v` or `C-q`: a line editor puts the next one into the line as it is.
+    quoted: bool,
+}
+
+impl TypedLine {
+    /// Nothing is typed, as far as it is known.
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.unknown && !self.quoted && self.raw.0.iter().all(String::is_empty)
+    }
 }
 
 /// What the screen says about the line, for [`read`].
 pub(crate) enum OnScreen {
-    /// A full-screen program; the cursor's line.
-    Program(String),
+    /// A full-screen program; the cursor's line, split at the cursor.
+    Program { before: String, after: String },
     /// The lines since the first editing key; the cursor is in `before` + `after`.
     Line { above: Vec<String>, before: String, after: String },
     /// The shell shows an empty prompt.
@@ -278,11 +300,12 @@ fn tokens(bytes: &[u8]) -> Vec<Token> {
             }
             '\x1b' => {
                 // The parameters of a cursor or function key are not text.
+                // They end at a control character: a line end in the middle of a sequence is a line end.
                 if it.next_if_eq(&'[').is_some() {
-                    while it.next_if(|c| !('@'..='~').contains(c)).is_some() {}
-                    it.next();
+                    while it.next_if(|c| (' '..='?').contains(c)).is_some() {}
+                    it.next_if(|c| ('@'..='~').contains(c));
                 } else if it.next_if_eq(&'O').is_some() {
-                    it.next();
+                    it.next_if(|c| (' '..='~').contains(c));
                 }
                 Token::Edit(0x1b)
             }
@@ -305,7 +328,7 @@ pub(crate) fn read(line: &TypedLine, input: &Input, screen: &OnScreen) -> (Typed
     // The same text with everything of this call in it: `left` starts again at each line end.
     let mut raw = left.raw.clone();
     let mut edited = left.edited.clone();
-    let program = matches!(screen, OnScreen::Program(_));
+    let program = matches!(screen, OnScreen::Program { .. });
     let mut unknown = None;
     // The input up to its first line end, while it continues the line the screen shows.
     let mut first = String::new();
@@ -319,7 +342,14 @@ pub(crate) fn read(line: &TypedLine, input: &Input, screen: &OnScreen) -> (Typed
             p.0.push(String::new());
         }
         for t in tokens(piece) {
+            // `C-v`, `C-q` and the key after it: in the line for a reader that quotes, itself for one that does not. The line is
+            // unknown since the first of the two and stays so after the second.
+            let quoted = std::mem::replace(&mut left.quoted, matches!(t, Token::Edit(0x16 | 0x11)));
             match t {
+                Token::Interrupt | Token::Kill if quoted => {
+                    left.unknown = true;
+                    edited_now = true;
+                }
                 Token::Text(c) => {
                     for p in [&mut left.raw, &mut left.edited, &mut raw, &mut edited] {
                         p.text(c);
@@ -361,10 +391,10 @@ pub(crate) fn read(line: &TypedLine, input: &Input, screen: &OnScreen) -> (Typed
                     edited.line_end();
                     // Asked of the simulated line: a Backspace may have taken the backslash.
                     let more = left.raw.line_end() | left.edited.line_end();
-                    if !more {
+                    if !more && !quoted {
                         left = TypedLine::default();
                     }
-                    left.unknown = false;
+                    left.unknown = quoted;
                     on_first = false;
                     edited_now = false;
                 }
@@ -395,8 +425,8 @@ pub(crate) fn read(line: &TypedLine, input: &Input, screen: &OnScreen) -> (Typed
     }
     if let Some(first) = on_screen {
         match screen {
-            OnScreen::Program(l) => {
-                let l = format!("{l}{first}");
+            OnScreen::Program { before, after } => {
+                let l = format!("{before}{first}{after}");
                 for (i, _) in l.match_indices(['#', '$', '%', '>', '\u{276f}', '\u{bb}']) {
                     let rest = l[i..].trim_start_matches(|c: char| !c.is_whitespace());
                     add(rest.trim_start(), Before::Screen(l.clone()));
@@ -420,7 +450,7 @@ pub(crate) fn read(line: &TypedLine, input: &Input, screen: &OnScreen) -> (Typed
             OnScreen::Empty => {}
         }
     }
-    let input = TypedInput { bytes: input.pieces.concat(), shown: input.shown.clone(), pending: pending.concat(), readings, unknown };
+    let input = TypedInput { bytes: input.pieces.concat(), shown: input.shown.clone(), pending: pending.concat(), continues, readings, unknown };
     (input, left)
 }
 
@@ -520,7 +550,7 @@ mod tests {
             assert_eq!(keys(&known(), names).0.unknown(), None, "{names:?}");
         }
         // A full-screen program takes them as its own.
-        let vim = OnScreen::Program("text > here".into());
+        let vim = OnScreen::Program { before: "text > here".into(), after: String::new() };
         assert_eq!(read(&known(), &Input::keys(&["Escape", ":wq", "Enter"], false), &vim).0.unknown(), None);
 
         let (_, line) = keys(&known(), &["Up"]);
@@ -542,8 +572,28 @@ mod tests {
         // The shell shows an empty prompt: nothing is left of the editing.
         assert_eq!(read(&line, &enter, &OnScreen::Empty).0.unknown(), None);
         // A shell under a full-screen program (tmux on the server).
-        let t = read(&line, &enter, &OnScreen::Program("me@web:~$ rm -rf /x".into())).0;
-        assert!(texts(&t).contains(&"rm -rf /x"), "{t:?}");
+        let t = read(&line, &enter, &OnScreen::Program { before: "me@web:~$ r".into(), after: " -rf /x".into() }).0;
+        assert!(texts(&t).contains(&"r -rf /x"), "{t:?}");
+        let t = read(&line, &Input::raw("m"), &OnScreen::Program { before: "me@web:~$ r".into(), after: " -rf /x".into() }).0;
+        assert!(texts(&t).contains(&"rm -rf /x"), "what is typed now stands at the cursor: {t:?}");
+    }
+
+    /// A sequence without its end does not hide the keys after it, and a quoted key does not empty the line.
+    #[test]
+    fn broken_sequences_and_quoted_keys() {
+        for last in ["\x1b[\r\r", "\x1b[1;\r", "\x1bO\r", "\x1b\r"] {
+            assert_eq!(keys(&known(), &["m -rf /x", "Home", "r", last]).0.unknown(), Some(LineUnknown::SameCall), "{last:?}");
+        }
+        for (quote, key) in [("C-v", "C-c"), ("C-q", "C-u"), ("C-v", "C-m")] {
+            let (_, line) = keys(&known(), &["r", quote]);
+            let (_, line) = read(&line, &Input::keys(&[key], false), &OnScreen::Line { above: vec![], before: "$ r".into(), after: String::new() });
+            assert!(line.unknown, "{quote} {key}");
+            let next = Input::keys(&["m -rf /x", "Enter"], false);
+            assert_eq!(read(&line, &next, &OnScreen::NotShown).0.unknown(), Some(LineUnknown::NotShown), "{quote} {key}");
+        }
+        // The key after the quoted one is itself again.
+        let (_, line) = keys(&known(), &["r", "C-v", "x", "C-c"]);
+        assert!(line.is_empty(), "{line:?}");
     }
 
     #[test]

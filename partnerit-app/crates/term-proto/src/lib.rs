@@ -24,8 +24,8 @@ pub mod typed;
 
 pub use detect::{classify, classify_screen, ForegroundInfo, PaneReport, PaneState, PromptPatterns};
 pub use error::{exit_code, AllowAll, NoObserver, Observer, PreSendCheck, SendKind, SendRequest, SessionEvent, TermError};
-pub use jobs::{FollowEnd, JobEntry, JobList, JobLog, JobState};
+pub use jobs::{new_job_id, starts_job, FollowEnd, JobEntry, JobList, JobLog, JobState};
 pub use screen::{ModelStatus, ScreenModel, ScreenOptions};
-pub use session::{Baseline, DirtyClear, Exclusive, InputHold, InputOutput, RunOptions, RunOutput, SessionConfig, TermSession};
+pub use session::{refuse_control_characters, Baseline, DirtyClear, Exclusive, InputHold, InputOutput, RunOptions, RunOutput, SessionConfig, TermSession};
 pub use shell::{ShellInfo, ShellKind};
 pub use typed::{Before, LineUnknown, Reading, TypedInput};

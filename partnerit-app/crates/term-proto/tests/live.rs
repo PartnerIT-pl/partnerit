@@ -747,6 +747,18 @@ async fn the_check_sees_the_line_that_enter_runs() {
     assert!(seen("echo one"), "{judged:?}", judged = judged.0);
     settled().await;
 
+    // A line that ends like a prompt is not an empty prompt.
+    s.keys(&["cho two #"], None).await.unwrap();
+    s.keys(&["Home", "e"], None).await.unwrap();
+    s.keys(&["Enter"], None).await.unwrap();
+    assert!(seen("echo two #"), "{judged:?}", judged = judged.0);
+    settled().await;
+    // Nothing is left of editing that was taken back: the prompt is the one from before.
+    s.keys(&["x"], None).await.unwrap();
+    s.keys(&["Left", "Delete"], None).await.unwrap();
+    s.keys(&["Enter"], None).await.unwrap();
+    settled().await;
+
     // Keys that a program without a line editor only echoes: the shell will read them later, so Enter is refused.
     s.send_raw("sleep 2", None).await.unwrap();
     s.keys(&["Up"], None).await.unwrap();
@@ -763,6 +775,58 @@ async fn the_check_sees_the_line_that_enter_runs() {
     assert!(judged.0.lock().unwrap().is_empty(), "{judged:?}", judged = judged.0);
 
     assert_eq!(s.keys(&vec!["x"; 257], None).await.unwrap_err().exit_code(), exit_code::USAGE);
+
+    // `run` types its command too: a character that is a key there would change what runs.
+    for cmd in ["rx\x7fm -rf /tmp/partnerit-x", "echo ok # \x15git reset --hard", "echo a\tb", "echo a\rb", "echo \x1b[A", "echo \u{9b}A"] {
+        let e = s.run(cmd, Default::default()).await.unwrap_err();
+        assert_eq!(e.exit_code(), exit_code::USAGE, "{cmd:?}: {e}");
+        assert!(e.to_string().contains("Nothing was sent"), "{e}");
+    }
+    assert_eq!(run(&s, "printf 'a\\tb\\n'\necho two").await.output, "a\tb\ntwo\n");
+    drop(s);
+    fx.finish().await;
+}
+
+/// A shell in a full-screen program (tmux, screen): the line is judged there as at the terminal's own prompt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shell_on_the_alternate_screen_is_judged_too() {
+    let fx = Fx::new().await;
+    let judged = std::sync::Arc::new(Judged::default());
+    let mut cfg = test_config();
+    cfg.pre_send = judged.clone();
+    let s = fx.session(BASH, Some("$ "), cfg).await;
+    s.send_raw("printf '\\033[?1049h\\033[H'", None).await.unwrap();
+    assert!(wait_for(Duration::from_secs(5), || s.pane_state().alternate_screen.then_some(())).await.is_some());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    s.keys(&["cho three"], None).await.unwrap();
+    let e = s.keys(&["Home", "e", "Enter"], None).await.unwrap_err();
+    assert!(matches!(e, TermError::LineUnknown { .. }), "{e}");
+    s.keys(&["Home"], None).await.unwrap();
+    s.keys(&["e", "Enter"], None).await.unwrap();
+    assert!(judged.0.lock().unwrap().iter().any(|r| r == "echo three"), "{:?}", judged.0);
+    drop(s);
+    fx.finish().await;
+}
+
+/// The files of a job hold its command and all it prints: other accounts of the server do not get to them.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_jobs_directory_is_the_accounts_own() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fx::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let jobs = dir.path().join("jobs");
+    std::fs::create_dir(&jobs).unwrap();
+    std::fs::set_permissions(&jobs, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cfg = test_config();
+    cfg.jobs_dir = jobs.to_str().unwrap().into();
+    let s = fx.session(BASH, Some("$ "), cfg).await;
+    let me = partnerit_identity::ConversationId::native("partnerit-test-jobs-0001").unwrap();
+    let id = s.job_start(&me, "umask; touch made-by-the-job", false).await.unwrap();
+    s.job_wait(&me, &id, Some(Duration::from_secs(10))).await.unwrap();
+    assert_eq!(std::fs::metadata(&jobs).unwrap().permissions().mode() & 0o777, 0o700);
+    let shell = run(&s, "umask; rm -f made-by-the-job").await.output;
+    assert_eq!(s.job_log(&me, &id, 5).await.unwrap().text.lines().next(), shell.lines().next(), "the job has the account's own umask");
     drop(s);
     fx.finish().await;
 }

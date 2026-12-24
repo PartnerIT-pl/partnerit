@@ -36,9 +36,8 @@ use serde_json::Value;
 pub(crate) use partnerit_tool_common::shield::{cut_redacted, subject, CallInfo, ShieldCtx, SinkSlot, ToolFail, CALL, TOOL_RESULT_REACH};
 
 /// Extra log lines read above the asked window: a 4096-bit RSA key in PEM or OpenSSH form is about 50 lines, so its
-/// `BEGIN` line is inside the lead when the window starts in its body. A block that starts further up is not seen
-/// with its first line (see the report of work package 6.2); its marker-less body lines then pass unless another rule
-/// catches them.
+/// `BEGIN` line is inside the lead when the window starts in its body. A window that starts inside a longer block has no first
+/// line to know it by: [`inside_a_key`].
 pub const LOG_LEAD_LINES: usize = 64;
 /// Extra screen lines read above the asked window (in memory, so generous). Also the history read above the screen
 /// for a cut of the last lines ([`cut_tail`]).
@@ -155,6 +154,27 @@ pub(crate) fn screen(sh: &mut Shield, field: &str, raw: &str, n: usize) -> Strin
     out
 }
 
+/// How many lines at the start of `text` belong to a key block whose first line is above it: up to an end line without its
+/// beginning, or, when the block goes on through the whole lead, as long as the lines look like its body. `full`: the
+/// window is as long as was asked for, so there may be more above it.
+fn inside_a_key(text: &str, full: bool) -> usize {
+    if !full {
+        return 0;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    if let Some(i) = lines.iter().position(|l| l.contains("-----") && l.contains(" PRIVATE KEY")) {
+        if lines[i].contains("-----END ") {
+            return i + 1;
+        }
+    }
+    let body = |l: &&&str| {
+        let l = l.trim();
+        l.len() >= 60 && l.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    };
+    let n = lines.iter().take_while(body).count();
+    if n >= LOG_LEAD_LINES.min(lines.len()) { n } else { 0 }
+}
+
 /// A job log window read with [`LOG_LEAD_LINES`] more lines: `raw` is the text of `partnerit-term-proto`'s `job_log` (the
 /// log's tail, then `--- status: ...`, glued to the last line when the log has no final newline). Returns the
 /// redacted last `n` lines and the status line; the unfinished last line of a running job is withheld. `of`: what the job's
@@ -171,6 +191,9 @@ pub(crate) fn job_log(sh: &mut Shield, of: Option<&SecretOutput>, raw: &str, n: 
     };
     let withheld = !partial.is_empty() && !finished;
     let shown = if withheld { complete } else { body };
+    // A detector knows a key by its first line.
+    let key = inside_a_key(shown, body.lines().count() >= n + LOG_LEAD_LINES);
+    let shown = &shown[shown.split_inclusive('\n').take(key).map(str::len).sum::<usize>()..];
     let red = match (sh.session().cloned(), of) {
         (Some(ctx), Some(of)) => sh.redacted("log", ctx.redact_as(of, shown)),
         _ => sh.text("log", shown),
@@ -178,6 +201,9 @@ pub(crate) fn job_log(sh: &mut Shield, of: Option<&SecretOutput>, raw: &str, n: 
     let mut out = last_lines(&red, n);
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
+    }
+    if key > LOG_LEAD_LINES {
+        out.insert_str(0, "(the lines above are left out: the window starts inside what looks like a private key)\n");
     }
     if withheld {
         out.push_str("(the last line of the log is still being written; it is shown once it is complete or the job has ended)\n");
@@ -224,6 +250,25 @@ mod tests {
         let out = job_log(&mut sh, None, &raw, 5, true);
         assert!(body.iter().all(|l| !out.contains(l.as_str())), "{out}");
         assert!(out.contains("[REDACTED:private-key:1]"), "{out}");
+    }
+
+    /// A key longer than the lead: the window has its body, and perhaps its end, but not its first line.
+    #[test]
+    fn a_window_inside_a_long_key_shows_nothing_of_it() {
+        let dashes = "-".repeat(5);
+        let body: Vec<String> = (0..200).map(|i| format!("{}{i:04}", "QUFBQUZha2VFeGFtcGxlS2V5Qm9keUxpbmU".repeat(2))[10..].to_string()).collect();
+        let whole = format!("start\n{dashes}BEGIN RSA PRIVATE KEY{dashes}\n{}\n{dashes}END RSA PRIVATE KEY{dashes}\nafter\nlast\n", body.join("\n"));
+        let lines: Vec<&str> = whole.lines().collect();
+        for (end, n) in [(lines.len(), 5), (lines.len(), 40), (120, 10), (120, 40)] {
+            let raw = format!("{}\n--- status: FINISHED rc=0\n", lines[end - n - LOG_LEAD_LINES..end].join("\n"));
+            let out = job_log(&mut shield(), None, &raw, n, true);
+            assert!(body.iter().all(|l| !out.contains(l.as_str())), "{end} {n}: {out}");
+            assert_eq!(out.contains("after\nlast\n"), end == lines.len(), "{out}");
+            assert!(out.contains("inside what looks like a private key"), "{out}");
+        }
+        // Long lines that are no key, and a short log of one key's body, are shown.
+        let plain = format!("{}\n--- status: FINISHED rc=0\n", body[..30].join("\n"));
+        assert!(job_log(&mut shield(), None, &plain, 40, true).contains(&body[29]));
     }
 
     #[test]

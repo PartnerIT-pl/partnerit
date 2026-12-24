@@ -536,6 +536,12 @@ async fn su_cases() {
     assert!(f.message.contains("authentication failed"), "{}", f.message);
     ready_as(&m.status(&c, None).await.unwrap(), &tester);
     assert_eq!(su_outcomes(&fx).last().map(String::as_str), Some("authentication_failed"));
+    // The person is told when commands ran in the session before; and the question has the session's present name, not the
+    // one it was opened with.
+    let question = || script.asked.lock().unwrap().iter().filter(|(k, _)| *k == PromptKind::SuPassword).last().unwrap().1.clone();
+    assert!(!question().contains("Commands already ran"), "{}", question());
+    let named = |fx: &Fx| fx.audit_records("askpass_prompt").last().unwrap()["data"]["session"].as_str().unwrap_or_default().to_string();
+    assert_eq!(named(&fx), s(&v, "session"), "{:?}", fx.audit_records("askpass_prompt"));
     assert_eq!(s(&m.run(&c, None, "id -un", None, None).await.unwrap(), "output").trim(), "tester");
     // Every question so far (the login password, su's password) is recorded with the conversation that caused it.
     let questions = fx.audit_records("askpass_prompt");
@@ -547,6 +553,7 @@ async fn su_cases() {
     // A second attempt works; the identity the tools report is root's.
     script.push(PromptKind::SuPassword, Answer::Text(ROOT_PASSWORD));
     let v = m.su(&c, None, "root", Some("test"), None).await.unwrap();
+    assert!(question().contains("Commands already ran in this session"), "{}", question());
     assert_eq!(s(&v, "su"), "OK", "{v}");
     let root = s(&v, "identity");
     assert!(root.starts_with("0:root@"), "{v}");

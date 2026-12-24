@@ -38,6 +38,7 @@ use crate::screen::{ModelStatus, ScreenModel, ScreenOptions};
 use crate::shell::{parse_version, shell_key, ShellInfo, ShellKind, PROBE, SILENCE_HISTORY};
 use crate::typed::{read, too_many_keys, Input, OnScreen, TypedInput, TypedLine, MAX_KEYS};
 use partnerit_core_client::{AttachedTerminal, Client, Output, Repainter, Subscription};
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -204,6 +205,8 @@ impl Snapshot {
 
 /// How an exchange failed, before it is turned into a [`TermError`].
 enum ExecFail {
+    /// Nothing was typed ([`TermError::TurnOver`]).
+    TurnOver,
     Timeout,
     Proto(String),
     Gone(String),
@@ -237,15 +240,30 @@ impl Drop for TermSession {
 /// Holds the terminal's lock for one operation.
 pub(crate) struct Locked<'a>(#[allow(dead_code)] tokio::sync::MutexGuard<'a, ()>);
 
+tokio::task_local! {
+    /// The turn the current call began in ([`TermSession::in_turn`]).
+    static TURN: u64;
+}
+
 /// What decides, at the moment of typing, whether `keys` and `send-raw` may type, and what their input means.
 #[derive(Default)]
 struct InputGate {
     /// How many [`InputHold`]s exist.
     held: u32,
+    /// Counts the times the terminal went from one user of it to another ([`TermSession::end_turn`]).
+    turn: u64,
     /// What `keys` and `send-raw` typed since the last line end ([`crate::typed`]).
     line: TypedLine,
+    /// The prompt that stood on the cursor's line before the first text of `line` was typed.
+    prompt: Option<String>,
     /// Set while `line` is unknown.
     edit: Option<LineEdit>,
+}
+
+impl InputGate {
+    fn turn_over(&self) -> bool {
+        TURN.try_with(|t| *t != self.turn).unwrap_or(false)
+    }
 }
 
 /// Longest part of the screen judged as one edited line, in lines.
@@ -420,6 +438,21 @@ impl TermSession {
         self.with_model(|m| Baseline { generation: m.generation(), line: m.line_now() })
     }
 
+    /// The point after everything the person typed and saw: the free prompt they left, or below the line they left unfinished.
+    pub fn baseline_after_person(&self) -> Baseline {
+        self.with_model(|m| Baseline { generation: m.generation(), line: m.line_now() + u64::from(!self.is_free(m)) })
+    }
+
+    /// Takes what stands above `b` out of the text this session can return ([`ScreenModel::forget_before`]); the result is
+    /// `b` as the lines are numbered after that.
+    pub fn forget_before(&self, b: Baseline) -> Baseline {
+        let mut m = self.shared.model.lock().unwrap();
+        if m.generation() != b.generation {
+            return b;
+        }
+        Baseline { generation: b.generation, line: m.forget_before(b.line) }
+    }
+
     /// Resizes the terminal and the model together.
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), TermError> {
         self.attached.resize(cols, rows).map_err(|e| TermError::TerminalGone { reason: e.to_string() })?;
@@ -592,6 +625,9 @@ impl TermSession {
         {
             // No `keys` or `send-raw` between the two; and nothing of what they typed is left after them.
             let mut gate = self.input();
+            if gate.turn_over() {
+                return Err(ExecFail::TurnOver);
+            }
             send(b"\x15")?;
             send(&text)?;
             gate.line = TypedLine::default();
@@ -610,7 +646,7 @@ impl TermSession {
                     }));
                 }
                 let now = m.line_now();
-                let (lines, first) = m.lines_from(scan_from);
+                let (lines, first) = m.line_starts_from(scan_from);
                 for (i, l) in lines.iter().enumerate() {
                     let abs = first + i as u64;
                     if abs >= now {
@@ -647,6 +683,7 @@ impl TermSession {
     /// Port of `read_meta_or_die`'s failure branches: what a failed exchange means for the terminal.
     fn exec_error(&self, f: ExecFail, what: &str) -> TermError {
         match f {
+            ExecFail::TurnOver => TermError::TurnOver,
             ExecFail::Timeout => {
                 self.mark_dirty("timeout: the command did not return to the prompt");
                 TermError::Timeout { what: what.to_string(), blocked: true }
@@ -694,6 +731,7 @@ impl TermSession {
         let parsed = match self.pane_exec(lock, PROBE, self.cfg.probe_timeout).await {
             Ok(p) => p,
             Err(ExecFail::Gone(r)) => return Err(TermError::TerminalGone { reason: r }),
+            Err(ExecFail::TurnOver) => return Err(TermError::TurnOver),
             Err(_) => {
                 self.mark_dirty("shell detection failed: probably fish/csh/tcsh");
                 return Err(TermError::UnsupportedShell);
@@ -782,6 +820,39 @@ impl TermSession {
         InputHold(self)
     }
 
+    /// The current turn, for [`TermSession::in_turn`].
+    pub fn turn(&self) -> u64 {
+        self.input().turn
+    }
+
+    /// The terminal goes to somebody else (the person paused the agents or took the session back): every call that began
+    /// before types nothing more. An input that was being typed is out when this returns.
+    pub fn end_turn(&self) {
+        self.input().turn += 1;
+    }
+
+    /// Runs `call`, which began in `turn`: what it would type after the turn's end is refused with [`TermError::TurnOver`],
+    /// in one step with the typing. The checks of the layer above come before the waits (for the lock, a free prompt, a
+    /// background job), and the person may take the terminal during any of them.
+    ///
+    /// Deliberate difference from the original, where the person's pause was only a request to the agents.
+    pub async fn in_turn<T>(&self, turn: u64, call: impl Future<Output = T>) -> T {
+        TURN.scope(turn, call).await
+    }
+
+    fn refuse_turn_over(&self, gate: &InputGate) -> Result<(), TermError> {
+        if !gate.turn_over() {
+            return Ok(());
+        }
+        self.cfg.observer.event(&SessionEvent::Refused { reason: "the user took the terminal over while the call was waiting" });
+        Err(TermError::TurnOver)
+    }
+
+    /// [`TermError::TurnOver`] for a sequence the layer above types itself, before its first byte.
+    pub fn refuse_after_turn(&self) -> Result<(), TermError> {
+        self.refuse_turn_over(&self.input())
+    }
+
     /// Whether `keys` and `send_raw` are refused now.
     pub fn input_held(&self) -> bool {
         self.input().held > 0
@@ -829,12 +900,14 @@ impl TermSession {
         if cmd.trim().is_empty() {
             return Err(TermError::Usage("`command` is empty: run needs a command to type into the terminal. Nothing was sent. Give the command line.".into()));
         }
+        refuse_control_characters(cmd)?;
         self.check_send(SendKind::Run, cmd, opts.force)?;
         let lock = self.lock().await?;
         self.require_live().await?;
         self.require_clean()?;
         self.require_free_prompt().await?;
         let mut notes = self.require_shell(&lock).await?;
+        self.refuse_after_turn()?;
         self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Run, text: cmd, line: None });
         let p = self.exec_checked(&lock, cmd, opts.timeout.unwrap_or(self.cfg.default_timeout)).await?;
         notes.extend(self.note_shell_change(&p.shell));
@@ -894,6 +967,7 @@ impl TermSession {
     pub fn line_changed_by_person(&self) {
         let mut gate = self.input();
         gate.line.unknown = true;
+        gate.prompt = None;
         gate.edit = Some(self.with_model(|m| LineEdit { before: Snapshot::of(m), shown: true, generation: m.generation(), line: m.line_now(), echoes: Vec::new() }));
     }
 
@@ -905,12 +979,22 @@ impl TermSession {
         })
     }
 
+    /// The prompt on the screen, when the cursor stands at one and nothing is right of it: of the shell, or of a shell inside
+    /// a full-screen program (tmux on the server).
+    fn prompt_shown(&self, m: &ScreenModel) -> Option<String> {
+        if m.alternate_screen() {
+            let (before, after) = m.cursor_line();
+            return Some(before).filter(|b| after.trim().is_empty() && ends_like_a_prompt(b));
+        }
+        self.is_free(m).then(|| m.prompt_line().trim_end().to_string())
+    }
+
     /// The line the cursor is on, as far as the screen can tell it.
     fn line_on_screen(&self, m: &ScreenModel, gate: &InputGate) -> OnScreen {
-        static PROMPT_END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"[#$%>\x{276f}\x{bb}]\s+$").expect("prompt end"));
         let (before, after) = m.cursor_line();
-        if m.alternate_screen() && !PROMPT_END.is_match(&before) {
-            return OnScreen::Program(before + &after);
+        let prompt = self.prompt_shown(m);
+        if m.alternate_screen() && !ends_like_a_prompt(&before) && !gate.prompt.as_ref().is_some_and(|p| before.starts_with(p.as_str())) {
+            return OnScreen::Program { before, after };
         }
         let Some(e) = &gate.edit else { return OnScreen::NotShown };
         // A program that reads no line editor's keys echoes them in caret form: a shell will read them later, and what they
@@ -919,7 +1003,8 @@ impl TermSession {
         if !m.is_live() || m.generation() != e.generation || !(e.shown || e.before.differs(m)) || unread {
             return OnScreen::NotShown;
         }
-        if self.is_free(m) {
+        // The same prompt as before the typing began. A line only shaped like a prompt (`rm -rf x #`) is judged as text.
+        if prompt.is_some() && prompt == gate.prompt {
             return OnScreen::Empty;
         }
         let from = e.line.min(m.line_now());
@@ -936,6 +1021,10 @@ impl TermSession {
     fn type_input(&self, kind: SendKind, input: impl FnOnce(&ScreenModel) -> Input) -> Result<Snapshot, TermError> {
         let mut gate = self.input();
         self.refuse_held(&gate)?;
+        self.refuse_turn_over(&gate)?;
+        if gate.line.is_empty() {
+            gate.prompt = self.with_model(|m| self.prompt_shown(m));
+        }
         let (typed, left, echoes, before) = self.reading(&gate, input);
         self.refuse_unknown(&typed)?;
         self.check_request(&SendRequest { kind, text: typed.shown(), typed: Some(&typed), force: false })?;
@@ -998,6 +1087,24 @@ impl TermSession {
         let before = self.type_input(SendKind::Raw, |_| Input::raw(text))?;
         Ok(self.after_input(&before, self.cfg.raw_wait, 20, baseline).await)
     }
+}
+
+/// The text left of the cursor on a full-screen program's line, when a shell runs in it.
+fn ends_like_a_prompt(before: &str) -> bool {
+    static PROMPT_END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"[#$%>\x{276f}\x{bb}]\s+$").expect("prompt end"));
+    PROMPT_END.is_match(before)
+}
+
+/// `run` types its command into the shell's line editor, where a control character is a key: Backspace and `C-u` take back what
+/// stands before them, Tab completes. What runs would not be the text that was judged and approved, so it is refused.
+/// Deliberate difference from the original, which typed them.
+pub fn refuse_control_characters(cmd: &str) -> Result<(), TermError> {
+    let Some(c) = cmd.chars().find(|c| c.is_control() && *c != '\n') else { return Ok(()) };
+    Err(TermError::Usage(format!(
+        "`command` holds the control character U+{:04X}{}. The command is typed into the shell like keys, so that character would change the line instead of being part of it. Nothing was sent. Write it as an escape (for example printf '\\t', or $'\\t' in bash), use spaces, or start the command with tmux_ssh_start, which sends it as it is.",
+        c as u32,
+        if c == '\t' { " (a tab)" } else { "" }
+    )))
 }
 
 fn is_blank(l: &str) -> bool {

@@ -146,12 +146,25 @@ impl JobOutputs {
         self.0.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(j, _)| j == job).map(|(_, o)| o.clone())
     }
 
-    /// What a command prints that names the log of such a job. Not the line that starts the job, the only one
-    /// that names its script: it writes the log.
+    /// What a command prints that names the log of such a job, also by a pattern. Not the application's own line that starts
+    /// the job: it writes the log.
     pub(crate) fn read_by(&self, command: &str) -> Option<SecretOutput> {
-        let named = |j: &String| command.contains(&format!("{j}.log")) && !command.contains(&format!("{j}.sh"));
+        let named = |j: &String| (command.contains(&format!("{j}.log")) || names_by_pattern(command, j)) && !partnerit_term_proto::starts_job(command, j);
         self.0.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(j, _)| named(j)).map(|(_, o)| o.clone())
     }
+}
+
+/// Whether a word of `command` is a pattern of file names that the log of `job` may match: its fixed start is a start of the
+/// name (`*.log`, `job-1*`). In another directory it matches other files, so a pattern with a path counts only when the path
+/// ends in a directory of jobs; more than needed may be withheld then, never less.
+fn names_by_pattern(command: &str, job: &str) -> bool {
+    let log = format!("{job}.log");
+    command.split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '"' | '\'')).any(|w| {
+        let (dir, name) = w.rsplit_once('/').map_or(("", w), |(d, n)| (d, n));
+        let Some(fixed) = name.find(['*', '?', '[']) else { return false };
+        let end = name.rsplit(['*', '?', ']']).next().unwrap_or("");
+        log.starts_with(&name[..fixed]) && log.ends_with(end) && (dir.is_empty() || dir.ends_with("jobs") || fixed > 3)
+    })
 }
 
 /// The tool and label of a command sent on an agent's behalf by another layer (work package 4.2).
@@ -315,12 +328,15 @@ impl SessionCtx {
         self.redaction.lock().unwrap_or_else(|p| p.into_inner()).redact_screen(text, &known, page)
     }
 
-    /// Keeps what a typed command prints ([`SessionCtx::prints`]). Text sent to a full-screen program is no command.
+    /// Keeps what a typed command prints ([`SessionCtx::prints`]). Text sent to a full-screen program is no command, and
+    /// neither are keys without a line end after text.
     fn note_prints(&self, kind: SendKind, text: &str) {
-        let answer = kind == SendKind::Raw && self.screen.get().is_some_and(|s| (s.page)().is_some());
-        if kind == SendKind::Keys || answer {
-            return;
-        }
+        let answer = matches!(kind, SendKind::Raw | SendKind::Keys) && self.screen.get().is_some_and(|s| (s.page)().is_some());
+        let line = match kind {
+            SendKind::Keys => text.split("<Enter>").next().map(str::trim).filter(|l| !l.is_empty() && text.contains("<Enter>")),
+            _ => Some(text),
+        };
+        let Some(text) = line.filter(|_| !answer) else { return };
         let prints = if kind == SendKind::Start { None } else { secret_output(text, Dialect::Posix).or_else(|| self.screen.get().and_then(|s| s.jobs.read_by(text))) };
         *self.prints.lock().unwrap_or_else(|p| p.into_inner()) = prints;
     }

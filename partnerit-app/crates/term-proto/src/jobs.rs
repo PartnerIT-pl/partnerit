@@ -36,7 +36,9 @@ pub const MAX_B64: usize = 8000;
 /// push the start marker out.
 pub const FOLLOW_CHUNK_LINES: usize = 400;
 
-const START_TPL: &str = r#"command -v bash >/dev/null 2>&1 || { printf "%s\n" "bash was not found on the server: background jobs run in bash, so nothing was started. Run the work with run, or ask the user to install bash."; false; } && mkdir -p "@JOBS@" && printf %s "@WL@" > "@JOBS@/@ID@.wl" && printf %s "@B64@" | base64 -d > "@JOBS@/@ID@.sh" && { __ai_S=setsid; command -v setsid >/dev/null 2>&1 || __ai_S=""; $__ai_S nohup bash -c 'printf "%s\n" $$ > "@JOBS@/@ID@.pid"; bash "@JOBS@/@ID@.sh"; printf %s $? > "@JOBS@/@ID@.rc"' > "@JOBS@/@ID@.log" 2>&1 < /dev/null & unset __ai_S; sleep 0.5; }"#;
+/// Deliberate difference from the original: the directory is closed to other accounts of the server, because the files hold
+/// the command and all it prints. Not by a `umask`: it would reach the job, whose own files are the user's matter.
+const START_TPL: &str = r#"command -v bash >/dev/null 2>&1 || { printf "%s\n" "bash was not found on the server: background jobs run in bash, so nothing was started. Run the work with run, or ask the user to install bash."; false; } && mkdir -p "@JOBS@" && chmod 700 "@JOBS@" && printf %s "@WL@" > "@JOBS@/@ID@.wl" && printf %s "@B64@" | base64 -d > "@JOBS@/@ID@.sh" && { __ai_S=setsid; command -v setsid >/dev/null 2>&1 || __ai_S=""; $__ai_S nohup bash -c 'printf "%s\n" $$ > "@JOBS@/@ID@.pid"; bash "@JOBS@/@ID@.sh"; printf %s $? > "@JOBS@/@ID@.rc"' > "@JOBS@/@ID@.log" 2>&1 < /dev/null & unset __ai_S; sleep 0.5; }"#;
 
 /// `JOB_STATUS_TPL`: one status line. A finished job carries `time=<s>` measured on the far side (mtime of
 /// `<id>.pid` at start to mtime of `<id>.rc` at the end, one clock; GNU or BSD `stat`).
@@ -192,6 +194,17 @@ fn base64(data: &[u8]) -> String {
 
 /// `rj`: puts the jobs directory into a template. A placeholder, not interpolation: `$HOME` must expand on the far
 /// side.
+/// The id of a job that is about to be started.
+pub fn new_job_id() -> String {
+    format!("job-{}", new_id())
+}
+
+/// Whether `line` is the line this module types to start `job`: it names the job's log because it writes it. A command
+/// that only mentions the job's files is not one.
+pub fn starts_job(line: &str, job: &str) -> bool {
+    line.contains(&START_TPL[..START_TPL.find("; }").unwrap_or(0)]) && line.contains(&format!("/{job}.wl\" && printf %s \""))
+}
+
 fn fill(tpl: &str, dir: &str, pairs: &[(&str, &str)]) -> String {
     let mut s = tpl.to_string();
     for (k, v) in pairs {
@@ -225,6 +238,13 @@ impl TermSession {
 
     /// Port of `cmd_start`: starts `cmd` in the background and returns the job id.
     pub async fn job_start(&self, owner: &ConversationId, cmd: &str, force: bool) -> Result<String, TermError> {
+        let id = new_job_id();
+        self.job_start_as(owner, &id, cmd, force).await.map(|()| id)
+    }
+
+    /// [`TermSession::job_start`] with an id made before ([`new_job_id`]): the job may run although the start ended with an
+    /// error (a timeout), and then only the caller knows which command its log belongs to.
+    pub async fn job_start_as(&self, owner: &ConversationId, id: &str, cmd: &str, force: bool) -> Result<(), TermError> {
         if cmd.trim().is_empty() {
             return Err(TermError::Usage("`command` is empty: start needs a command to run in the background. Nothing was started. Give the command line.".into()));
         }
@@ -240,14 +260,14 @@ impl TermSession {
             )));
         }
         let lock = self.lock().await?;
-        let id = format!("job-{}", new_id());
+        self.refuse_after_turn()?;
         self.cfg.observer.event(&SessionEvent::Sent { kind: SendKind::Start, text: cmd, line: None });
-        let tpl = fill(START_TPL, &self.cfg.jobs_dir, &[("@B64@", &b64), ("@WL@", owner.as_str()), ("@ID@", &id)]);
+        let tpl = fill(START_TPL, &self.cfg.jobs_dir, &[("@B64@", &b64), ("@WL@", owner.as_str()), ("@ID@", id)]);
         let p = self.exec_internal(&lock, &tpl).await?;
         if p.exit_code != 0 {
             return Err(TermError::JobStartFailed { rc: p.exit_code, output: p.output });
         }
-        Ok(id)
+        Ok(())
     }
 
     /// Port of `cmd_jobs`: the caller's jobs and their state; other conversations' jobs only counted.

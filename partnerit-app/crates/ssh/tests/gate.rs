@@ -623,6 +623,14 @@ async fn typed_input_is_judged_as_the_terminal_receives_it() {
     let id = id_of(&err_of(m.send_raw(&c1, None, "m -rf /tmp/partnerit-typed/c", None).await, "held_for_approval"));
     panel.decide(&id, PanelDecision::Approve).unwrap();
     m.keys(&c1, None, &keys(&["C-u"]), None).await.unwrap();
+    // The new text needs the approval by itself: the harmless start of the line is shown, and the approval is for it too.
+    let rest = "rm -rf /tmp/partnerit-typed/c";
+    m.keys(&c1, None, &keys(&["cd /tmp && "]), None).await.unwrap();
+    let id2 = id_of(&err_of(m.send_raw(&c1, None, rest, None).await, "held_for_approval"));
+    assert!(shown(&id2).starts_with("cd /tmp && rm -rf"), "{}", shown(&id2));
+    panel.decide(&id2, PanelDecision::Approve).unwrap();
+    m.keys(&c1, None, &keys(&["C-u"]), None).await.unwrap();
+    err_of(m.send_raw(&c1, None, rest, Some(id2.as_str())).await, "approval_not_valid");
     err_of(m.send_raw(&c1, None, "m -rf /tmp/partnerit-typed/c", Some(id.as_str())).await, "approval_not_valid");
     assert!(exists(&sshd, "/tmp/partnerit-typed/c/f"));
 

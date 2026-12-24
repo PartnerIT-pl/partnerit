@@ -98,6 +98,9 @@ impl Default for ScreenOptions {
     }
 }
 
+/// How much of a line [`ScreenModel::line_starts_from`] gives of the part above the screen.
+const LINE_START: usize = 4096;
+
 /// Whether the model reflects the terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelStatus {
@@ -497,8 +500,12 @@ impl ScreenModel {
     }
 
     fn visible(&self) -> Visible {
+        self.visible_with(&self.parser.callbacks().pending)
+    }
+
+    /// `pending`: the part of the first line that has left the screen.
+    fn visible_with(&self, pending: &str) -> Visible {
         let screen = self.parser.screen();
-        let pending = &self.parser.callbacks().pending;
         let (crow, _) = screen.cursor_position();
         let mut lines: Vec<String> = Vec::new();
         let mut cursor_line = 0;
@@ -628,10 +635,55 @@ impl ScreenModel {
     /// `from` is older than the log reaches, the result starts at [`ScreenModel::oldest_line`]; the second value is
     /// the number of the first returned line.
     pub fn lines_from(&self, from: u64) -> (Vec<String>, u64) {
+        self.lines_with(from, self.visible())
+    }
+
+    /// [`ScreenModel::lines_from`] for a caller that asks after every change of the screen and knows the line it looks for by
+    /// its start: of a line whose start has left the screen only the first [`LINE_START`] bytes are copied, because an
+    /// unfinished line may be megabytes long.
+    pub fn line_starts_from(&self, from: u64) -> (Vec<String>, u64) {
+        let pending = &self.parser.callbacks().pending;
+        let cut = (0..=LINE_START.min(pending.len())).rev().find(|i| pending.is_char_boundary(*i)).unwrap_or(0);
+        self.lines_with(from, self.visible_with(&pending[..cut]))
+    }
+
+    /// Takes everything above line `line` out of the model: the log, and the text on the screen, which becomes blank
+    /// rows. Returns the line's number after that (a wrapped line above it is now several blank ones). For what the person did before an agent got the terminal: the lines are
+    /// known by their place on the screen, and a program can move rows down past any line. The terminal itself keeps them,
+    /// and a repaint brings them back ([`ScreenModel::first_line_after_repaint`] says where the later ones begin).
+    pub fn forget_before(&mut self, line: u64) -> u64 {
+        while self.oldest_line() < line {
+            let Some(old) = self.log.pop_front() else { break };
+            self.log_bytes -= old.len();
+        }
+        // On the alternate screen the rows are a program's, and the ones below it cannot be reached.
+        if line <= self.log_total || self.alternate_screen() {
+            return line;
+        }
+        let now = self.line_now();
+        let (row, col) = self.parser.screen().cursor_position();
+        let above = {
+            let screen = self.parser.screen();
+            let mut at = self.log_total;
+            (0..self.rows)
+                .take_while(|r| {
+                    let of_row = at;
+                    at += u64::from(!screen.row_wrapped(*r));
+                    of_row < line
+                })
+                .count()
+        };
+        let mut out: String = (1..=above).map(|r| format!("\x1b[{r};1H\x1b[2K")).collect();
+        out.push_str(&format!("\x1b[{};{}H", row + 1, col + 1));
+        self.parser.process(out.as_bytes());
+        self.parser.callbacks_mut().pending.clear();
+        line + (self.line_now() - now)
+    }
+
+    fn lines_with(&self, from: u64, vis: Visible) -> (Vec<String>, u64) {
         let start = from.max(self.oldest_line());
         let skip = (start - self.oldest_line()) as usize;
         let mut out: Vec<String> = self.log.iter().skip(skip).cloned().collect();
-        let vis = self.visible();
         let vis_skip = start.saturating_sub(self.log_total) as usize;
         out.extend(vis.lines.into_iter().skip(vis_skip));
         (out, start)
@@ -817,6 +869,33 @@ mod tests {
         assert!(!m.alternate_screen());
         let (lines, _) = m.lines_from(0);
         assert!(lines.iter().all(|l| !l.starts_with("page")), "{lines:?}");
+    }
+
+    /// What the person did before an agent got the terminal: no sequence of a later program brings it under the baseline.
+    #[test]
+    fn forgotten_lines_do_not_come_back() {
+        for (before, text) in [("secret-1\r\nsecret-2\r\nsecret-3\r\n$ ", 3), ("secret that is longer than the row\r\nsecret\r\n$ ", 2), ("a\r\nb\r\nsecret\r\nc\r\nsecret\r\nd\r\nsecret-7\r\n$ ", 7)] {
+            let mut m = model(20, 6, before.as_bytes());
+            assert_eq!(m.line_now(), text, "{before:?}");
+            let from = m.forget_before(m.line_now());
+            assert_eq!((from, m.lines_from(from).0[0].as_str()), (m.line_now(), "$ "), "{before:?}");
+            assert_eq!(m.cursor_line().0, "$ ");
+            m.feed(b"run\r\nout\r\n\x1b[H\x1b[4L\x1b[3T\x1b[999;1H$ ");
+            let (all, _) = m.lines_from(0);
+            assert!(!all.concat().contains("secret") && all.concat().contains("$ "), "{all:?}");
+        }
+        // Lines the person shares stay.
+        let mut m = model(20, 6, b"secret\r\nshared\r\n$ ");
+        let from = m.forget_before(1);
+        assert_eq!(m.lines_from(from).0[..2], ["shared", "$ "]);
+    }
+
+    #[test]
+    fn the_start_of_a_long_unfinished_line_is_enough_to_look_for_a_marker() {
+        let mut m = model(20, 4, "x".repeat(100_000).as_bytes());
+        assert!(m.lines_from(0).0[0].len() == 100_000 && m.line_starts_from(0).0[0].len() < 5_000);
+        m.feed(b"\r\nnext\r\n");
+        assert_eq!(m.line_starts_from(1).0, m.lines_from(1).0);
     }
 
     #[test]

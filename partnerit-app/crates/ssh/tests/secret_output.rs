@@ -124,3 +124,41 @@ async fn a_value_only_its_command_tells_is_hidden_on_every_path() {
     assert!(incidents.iter().all(|i| i.contains(r#""model":"no""#)), "{incidents:#?}");
     fx.finish().await;
 }
+
+/// A start that ended with an error may have started the job: its log is known by its command all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn jobs_and_keys_are_known_by_their_command_too() {
+    let Some(sshd) = Sshd::start("jobs_and_keys_are_known") else { return };
+    let script = Script::new();
+    // The line that starts a job takes half a second.
+    let fx = Fx::new(script.clone(), |s| s.term.job_timeout = Duration::from_millis(400)).await;
+    let m = fx.mgr().clone();
+    let c = conv(2);
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    sshd.exec(TOOLS);
+    m.connect(&c, Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap(), None, false, None).await.unwrap();
+    err_of(m.start(&c, None, "kubectl get secret db -o jsonpath={.data.p} | base64 -d; echo", None).await, "timeout");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    m.keys(&c, None, &["C-u".to_string()], None).await.unwrap();
+    let jobs = m.jobs(&c, None).await.unwrap();
+    let job = jobs["jobs"][0]["job"].as_str().unwrap_or_else(|| panic!("{jobs}")).to_string();
+    let v = m.log(&c, None, &job, 50).await.unwrap();
+    assert!(!v.to_string().contains(VALUE) && v["log"].as_str().unwrap().contains("[REDACTED:kubernetes-secret:"), "{v}");
+
+    // Also when a command names the job's script, or the log by a pattern. Several files in one answer: each part of it has
+    // its own marker.
+    let dir = "$HOME/.ai-jobs";
+    for cmd in [format!("cat {dir}/{job}.sh {dir}/{job}.log | tail -n 1"), format!("cat {dir}/*.log"), format!("(cd {dir} && tail -n 5 {}*)", &job[..8])] {
+        let v = m.run(&c, None, &cmd, None, None).await.unwrap();
+        assert!(!v.to_string().contains(VALUE) && v["output"].as_str().unwrap().contains("[REDACTED:kubernetes-secret:"), "{cmd}: {v}");
+    }
+
+    // Keys that run a line are followed like `send_raw`: on a full-screen program's page no command line tells.
+    m.keys(&c, None, &[format!("kubectl get secret db -o jsonpath={{.data.p}} | base64 -d | (printf '\\033[?1049h\\033[H'; cat; sleep 4; printf '\\033[?1049l')"), "Enter".into()], None).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let v = m.capture(&c, None, 20).await.unwrap();
+    assert_eq!(v["alternate_screen"], true, "{v}");
+    assert!(!v.to_string().contains(VALUE) && v.to_string().contains("[REDACTED:kubernetes-secret:"), "{v}");
+    fx.finish().await;
+}

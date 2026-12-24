@@ -165,10 +165,20 @@ async fn a_person_session_is_held_by_the_person_and_handed_over_only_on_request(
     let f = err_of(m.disconnect(&c1, Some(&name)).await, "person_session");
     assert!(f.message.contains("tmux_ssh_release"), "{}", f.message);
 
-    // ---- take back: the delegate's next call is refused and says so; the person types again.
+    // ---- take back: the delegate's next call is refused and says so; the person types again. A call at work ends without
+    // what the person typed.
+    let reads = {
+        let (m, c, n) = (m.clone(), c1.clone(), name.clone());
+        tokio::spawn(async move { m.run(&c, Some(&n), "while read -r l; do [ \"$l\" = end ] && break; done", Some(Duration::from_secs(30)), None).await })
+    };
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(m.take_back(&name, "partnerit-test-user"), Ok(c1.clone()));
     assert_eq!(m.take_back(&name, "partnerit-test-user"), Err(CustodyError::NotDelegated));
     assert_eq!(fx.audit_records("session_taken_back").len(), 1);
+    m.window_input(id, format!("{MARKER}\rend\r").as_bytes(), FRAME).unwrap();
+    let f = err_of(reads.await.unwrap(), "user_took_over");
+    assert!(!f.message.contains(MARKER) && f.message.contains("not yours any more"), "{}", f.message);
+    until("a free prompt", || info(&m, &name).state == "READY").await;
     let f = err_of(m.run(&c1, Some(&name), "true", None, None).await, "person_session_open");
     assert!(f.message.contains("took session"), "{}", f.message);
     // Job-w646.17: the call without a session name is told the same, not "no_session".

@@ -48,6 +48,7 @@ use partnerit_term_proto::{Baseline, ModelStatus, PaneState, PromptPatterns, Run
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -159,6 +160,9 @@ pub struct Fail {
     pub pending: Option<partnerit_mcp::pending::Note>,
 }
 
+/// A call that began before the person took the terminal, and typed nothing ([`SshManager::in_turn`]).
+const TURN_OVER: &str = "user_took_over";
+
 impl Fail {
     pub fn new(code: i32, kind: &'static str, message: impl Into<String>) -> Fail {
         Fail { code, kind, message: message.into(), data: json!({}), pending: None }
@@ -184,6 +188,7 @@ impl Fail {
             TermError::Protocol { .. } => "protocol_error",
             TermError::Locked { .. } => "locked",
             TermError::InputHeld => "password_question_open",
+            TermError::TurnOver => TURN_OVER,
             TermError::LineUnknown { .. } => "line_not_seen",
             TermError::NotOwner { .. } => "not_owner",
             TermError::JobStartFailed { .. } => "job_start_failed",
@@ -315,6 +320,10 @@ pub struct SshSession {
     /// Set by `resume`: the next successful sending call tells the agent that the user had the session and that the
     /// prompt check ran.
     resumed_notice: AtomicBool,
+    /// Counts the inputs of the window ([`SshManager::window_input`]), and what the count was at the last pause: what the
+    /// person types and what the terminal answers is not for the agents.
+    person_inputs: AtomicU64,
+    inputs_at_pause: AtomicU64,
     /// Serialises the operations that type a `run`-kind line into the terminal or depend on the session's per-send
     /// state (job-4lj.137); taken through [`SshManager::operation`]. See there.
     ops: tokio::sync::Mutex<()>,
@@ -345,6 +354,11 @@ impl SshSession {
 
     pub fn name(&self) -> String {
         self.ctx.name()
+    }
+
+    /// Whether the person has typed into the terminal since they paused the agents.
+    fn typed_in_pause(&self) -> bool {
+        self.paused().is_some() && self.person_inputs.load(Ordering::SeqCst) != self.inputs_at_pause.load(Ordering::SeqCst)
     }
 
     pub fn phase(&self) -> Phase {
@@ -426,7 +440,8 @@ impl SshSession {
     /// nothing without one (design job-w646.1, 7.5: `status`'s last line, the failure texts and the `gone` lines are
     /// cut from the baseline there). No counterpart in the original, which quoted the pane as it was.
     fn screen_lines(&self) -> Vec<String> {
-        if self.person.is_some() {
+        // Also of an agent's session in which the person typed during a pause.
+        if self.person.is_some() || self.term.is_person_origin() {
             return self.person_lines();
         }
         self.term.with_model(lead_lines)
@@ -461,7 +476,8 @@ fn lead_lines(m: &partnerit_term_proto::ScreenModel) -> Vec<String> {
 
 /// The last non-blank lines of a terminal's model, at most `n`.
 fn model_tail(m: &partnerit_term_proto::ScreenModel, n: usize) -> Vec<String> {
-    let (lines, _) = m.lines_from(m.oldest_line());
+    // Not the whole history: this is asked after every change of the screen while a login is watched.
+    let (lines, _) = m.lines_from(m.log_total().saturating_sub(10 * n as u64));
     let lines: Vec<String> = lines.into_iter().filter(|l| !l.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(n)..].to_vec()
 }
@@ -1000,6 +1016,7 @@ impl SshManager {
         let acq = self.book.leases().takeover(&s.id(), who, consent, s.term.baseline().line)?;
         *s.baseline.lock().unwrap_or_else(|p| p.into_inner()) = Some((who.clone(), s.term.baseline()));
         s.ctx.set_actor(who);
+        s.term.end_turn();
         if acq.forced || acq.previous_holder.is_some() {
             event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.clone() });
         }
@@ -1009,8 +1026,9 @@ impl SshManager {
     // ---- the user's pause (work package 1.9: the counterpart of `ai-sesje`'s "pause / resume")
 
     /// The user takes the keyboard: from now on every tool that would send something to the session is refused with
-    /// `paused_by_user` before anything is sent, until [`SshManager::resume`]. Read-only tools keep working and show the
-    /// pause. The lease is not changed. `by` is the logged-in user of the window; the record names no conversation.
+    /// `paused_by_user` before anything is sent, until [`SshManager::resume`]; a call that is already waiting types nothing
+    /// more ([`SshManager::in_turn`]). Read-only tools keep working and show the pause; the screen only until the person
+    /// types, because the terminal shows what they type. The lease is not changed. `by` is the logged-in user of the window; the record names no conversation.
     /// Returns `false` when the session was already paused (nothing changes, nothing is recorded).
     pub fn pause(&self, name: &str, by: &str) -> Result<bool, Fail> {
         let s = self.named(name)?;
@@ -1024,8 +1042,10 @@ impl SshManager {
             if p.is_some() {
                 return Ok(false);
             }
+            s.inputs_at_pause.store(s.person_inputs.load(Ordering::SeqCst), Ordering::SeqCst);
             *p = Some(Paused { by: by.to_string(), since_ms: now_ms() });
         }
+        s.term.end_turn();
         // An approval measured before the pause no longer matches the session (see `resume`).
         s.ctx.note_send();
         record_by_user(&self.audit, &s.ctx, "ssh_session_paused", json!({"by": by}));
@@ -1040,6 +1060,17 @@ impl SshManager {
     /// measured. Returns `false` when the session was not paused.
     pub fn resume(&self, name: &str, by: &str) -> Result<bool, Fail> {
         let s = self.named(name)?;
+        if s.paused().is_none() {
+            return Ok(false);
+        }
+        if s.typed_in_pause() {
+            // What the person typed, and what the terminal answered, stays theirs also after the pause.
+            s.term.mark_person_origin();
+            let after = s.term.forget_before(s.term.baseline_after_person());
+            if let Some((_, b)) = &mut *s.baseline.lock().unwrap_or_else(|p| p.into_inner()) {
+                *b = after;
+            }
+        }
         if s.paused.lock().unwrap_or_else(|p| p.into_inner()).take().is_none() {
             return Ok(false);
         }
@@ -1050,6 +1081,43 @@ impl SshManager {
         s.resumed_notice.store(true, Ordering::SeqCst);
         record_by_user(&self.audit, &s.ctx, "ssh_session_resumed", json!({"by": by}));
         Ok(true)
+    }
+
+    /// Runs one call of `who`, for which the pause and the lease are checked inside `call`, and checks at its end that the
+    /// person did not take the session over meanwhile. A call can wait for minutes: for another call, for a login, for its
+    /// own command, for a job. What it would type after that is refused where it is typed ([`TermSession::in_turn`]); what it
+    /// read may hold what the person typed, so it is not returned.
+    async fn in_turn<T>(&self, s: &Arc<SshSession>, who: &ConversationId, tool: &'static str, call: impl Future<Output = Result<T, Fail>>) -> Result<T, Fail> {
+        // Before the checks inside `call`: a pause that comes between them and this is seen.
+        let (turn, inputs) = (s.term.turn(), s.person_inputs.load(Ordering::SeqCst));
+        let r = s.term.in_turn(turn, call).await;
+        // These quote nothing of the terminal, and say themselves that nothing was sent.
+        const OWN: [&str; 8] = ["paused_by_user", "person_session_open", "held_by_other_conversation", "held_for_approval", "approval_not_valid", "session_changed", "blocked", "usage"];
+        if matches!(&r, Err(f) if OWN.contains(&f.kind)) {
+            return r;
+        }
+        let unsent = matches!(&r, Err(f) if f.kind == TURN_OVER);
+        let typed = s.person_inputs.load(Ordering::SeqCst) != inputs;
+        let lost = s.term.turn() != turn && self.book.leases().check(&s.id(), who).is_err();
+        if unsent {
+            self.refuse_if_paused(s, who, tool)?;
+            self.book.leases().check(&s.id(), who).map_err(|e| self.busy(s, who, e))?;
+            return r;
+        }
+        if !typed && !lost {
+            return r;
+        }
+        record(&self.audit, &s.ctx_for(who), "ssh_result_withheld", json!({"tool": tool, "paused": s.paused().is_some(), "lost": lost}));
+        Err(Fail::new(
+            code::NOT_OWNER,
+            TURN_OVER,
+            format!(
+                "The user took session '{}' over while this call was at work. What the call had typed before that may have run to its end; its output is not shown, because the terminal also shows what the user typed. Do not repeat it before you know its effect: {}.",
+                s.name(),
+                if lost { "the session is not yours any more, so ask the user" } else { "check it when the user has handed the session back" }
+            ),
+        )
+        .with("session", json!(s.name())))
     }
 
     fn named(&self, name: &str) -> Result<Arc<SshSession>, Fail> {
@@ -1064,7 +1132,7 @@ impl SshManager {
             code::NOT_OWNER,
             "paused_by_user",
             format!(
-                "session={} state=PAUSED_BY_USER\nThe user has taken over session '{}' and has the keyboard: NOTHING was sent. Do not look for another route to this host (no twin session, no other tool, no shell of your own) and do not try to take the session back. Wait and try again later; the tools that only read the screen (status, sessions, capture) still work; the job tools (jobs, log, wait) type into the terminal and are refused too. If you need the session now, tell the user.",
+                "session={} state=PAUSED_BY_USER\nThe user has taken over session '{}' and has the keyboard: NOTHING was sent. Do not look for another route to this host (no twin session, no other tool, no shell of your own) and do not try to take the session back. Wait and try again later; the tools that only read (status, sessions, and capture until the user types) still work; the job tools (jobs, log, wait) type into the terminal and are refused too. If you need the session now, tell the user.",
                 s.name(),
                 s.name()
             ),
@@ -1098,7 +1166,7 @@ impl SshManager {
     fn show_paused(&self, s: &SshSession, mut v: Value) -> Value {
         if s.paused().is_some() {
             v["paused_by_user"] = json!(true);
-            v["paused_note"] = json!(format!("The user has paused the agents on session '{}': reading works, nothing can be sent until the user hands it back.", s.name()));
+            v["paused_note"] = json!(format!("The user has paused the agents on session '{}': status works, and capture until the user types; nothing can be sent until the user hands it back.", s.name()));
         }
         v
     }
@@ -1328,6 +1396,8 @@ impl SshManager {
             created_ms: now_ms(),
             paused: Mutex::new(None),
             resumed_notice: AtomicBool::new(false),
+            person_inputs: AtomicU64::new(0),
+            inputs_at_pause: AtomicU64::new(0),
             ops: tokio::sync::Mutex::new(()),
             person: None,
             passage: Passage::opened_by(who, &self.gate),
@@ -1673,6 +1743,9 @@ impl SshManager {
                 }
                 record(&self.audit, &s.ctx, "ssh_session_renamed", json!({"from": cur, "to": new}));
                 s.ctx.rename(&new);
+                if let Some(l) = s.launch.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+                    l.rename(&new);
+                }
                 let mut l = BTreeMap::new();
                 l.insert("partnerit.session".to_string(), new.clone());
                 let _ = self.client.label(&s.address, &l).await;
@@ -1804,7 +1877,9 @@ impl SshManager {
         let s = self.resolve(who, name)?;
         let mut sh = self.shield(&s, who, "tmux_ssh_run");
         let watch = self.watch(&s, who, SendKind::Run, command, approval);
-        let r = self.run_on(&s, who, command, timeout, approval, &mut sh, &watch).await;
+        // Before the gate: nobody is asked about a command that is not going to be typed.
+        partnerit_term_proto::refuse_control_characters(command).map_err(|e| self.term_error(&s, e).with("session", json!(s.name())))?;
+        let r = self.in_turn(&s, who, "tmux_ssh_run", self.run_on(&s, who, command, timeout, approval, &mut sh, &watch)).await;
         let r = SecretCommand::answer(watch, r);
         self.done(sh, r).map(|v| self.after_send(&s, v))
     }
@@ -1917,7 +1992,7 @@ impl SshManager {
     /// are redacted and their incidents recorded under `tool`, as for the tools.
     pub async fn run_labelled(&self, who: &ConversationId, name: &str, command: &str, timeout: Duration, tool: &'static str, label: &str) -> Result<LabelledOutput, Fail> {
         let s = self.resolve(who, Some(name))?;
-        let r = async {
+        let r = self.in_turn(&s, who, tool, async {
             // These commands are the application's own: one with a secret is a defect, not an agent's choice.
             if let Some(found) = crate::guard::secret_in(command) {
                 let b = Block::Secret(found.rule.clone());
@@ -1950,7 +2025,7 @@ impl SshManager {
                 }
                 Err(e) => Err(self.term_fail(&s, e).await),
             }
-        }
+        })
         .await;
         match r {
             Ok(o) => Ok(o),
@@ -2113,7 +2188,14 @@ impl SshManager {
         let s = self.resolve(who, name)?;
         let sh = self.shield(&s, who, "tmux_ssh_status");
         let r = self.status_on(&s, who).await;
-        self.done(sh, r).map(|v| self.show_paused(&s, v))
+        self.done(sh, r).map(|mut v| {
+            if s.typed_in_pause() {
+                if let Some(m) = v.as_object_mut() {
+                    m.remove("last_line");
+                }
+            }
+            self.show_paused(&s, v)
+        })
     }
 
     async fn status_on(&self, s: &Arc<SshSession>, who: &ConversationId) -> Result<Value, Fail> {
@@ -2235,8 +2317,13 @@ impl SshManager {
         let mut sh = self.shield(&s, who, "tmux_ssh_capture");
         let r = async {
             let _t = self.lease(&s, who, Duration::from_secs(10))?;
+            let raw = s.term.capture(lines + crate::shield::SCREEN_LEAD_LINES, s.baseline_for(who));
+            // After the read: what the person types is on the screen only after it was counted.
+            if s.typed_in_pause() {
+                self.refuse_if_paused(&s, who, "tmux_ssh_capture")?;
+            }
             // Read with a lead-in and redacted as a whole, so a key block cut by the window's top is still seen.
-            match s.term.capture(lines + crate::shield::SCREEN_LEAD_LINES, s.baseline_for(who)) {
+            match raw {
                 Ok(raw) => {
                     let screen = crate::shield::screen(&mut sh, "screen", &raw, lines);
                     Ok(json!({"session": s.name(), "screen": screen, "alternate_screen": s.term.with_model(|m| m.alternate_screen())}))
@@ -2263,7 +2350,7 @@ impl SshManager {
         let mut sh = self.shield(&s, who, "tmux_ssh_keys");
         let typed = s.term.typed_keys(keys);
         let watch = self.watch_typed(&s, who, SendKind::Keys, &typed, approval);
-        let r = async {
+        let r = self.in_turn(&s, who, "tmux_ssh_keys", async {
             self.refuse_if_paused(&s, who, "tmux_ssh_keys")?;
             // At once, before the approval gate could wait for the operation that asks for the password.
             s.term.refuse_if_held().map_err(|e| self.term_error(&s, e).with("session", json!(s.name())))?;
@@ -2286,7 +2373,7 @@ impl SshManager {
                 }
                 Err(e) => Err(self.term_fail(&s, e).await),
             }
-        }
+        })
         .await;
         let r = SecretCommand::answer(watch, r);
         self.done(sh, r).map(|v| self.after_send(&s, v))
@@ -2298,7 +2385,7 @@ impl SshManager {
         let mut sh = self.shield(&s, who, "tmux_ssh_send_raw");
         let typed = s.term.typed_raw(text);
         let watch = self.watch_typed(&s, who, SendKind::Raw, &typed, approval);
-        let r = async {
+        let r = self.in_turn(&s, who, "tmux_ssh_send_raw", async {
             self.refuse_if_paused(&s, who, "tmux_ssh_send_raw")?;
             // At once, before the approval gate could wait for the operation that asks for the password.
             s.term.refuse_if_held().map_err(|e| self.term_error(&s, e).with("session", json!(s.name())))?;
@@ -2321,7 +2408,7 @@ impl SshManager {
                 }
                 Err(e) => Err(self.term_fail(&s, e).await),
             }
-        }
+        })
         .await;
         let r = SecretCommand::answer(watch, r);
         self.done(sh, r).map(|v| self.after_send(&s, v))
@@ -2332,7 +2419,7 @@ impl SshManager {
         let s = self.resolve(who, name)?;
         let mut sh = self.shield(&s, who, "tmux_ssh_start");
         let watch = self.watch(&s, who, SendKind::Start, command, approval);
-        let r = self.start_on(&s, who, command, approval, &mut sh, &watch).await;
+        let r = self.in_turn(&s, who, "tmux_ssh_start", self.start_on(&s, who, command, approval, &mut sh, &watch)).await;
         let r = SecretCommand::answer(watch, r);
         self.done(sh, r).map(|v| self.after_send(&s, v))
     }
@@ -2344,12 +2431,14 @@ impl SshManager {
         self.ensure_ready(&s).await?;
         let op = self.operation(&s).await?;
         self.approval_gate(&s, who, SendKind::Start, Proposed::Command(command), approval, sh, watch).await?;
-        let r = s.term.job_start(who, command, false).await;
+        // Before the job runs: a start that ends with an error may have started it, and its log is then read by its id.
+        let job = partnerit_term_proto::new_job_id();
+        self.job_outputs.add(&job, command);
+        let r = s.term.job_start_as(who, &job, command, false).await;
         s.ctx.set_permit(None);
         drop(op);
         match r {
-            Ok(job) => {
-                self.job_outputs.add(&job, command);
+            Ok(()) => {
                 self.jobs.lock().unwrap_or_else(|p| p.into_inner()).push(JobRecord {
                     job: job.clone(),
                     session: s.name(),
@@ -2376,7 +2465,7 @@ impl SshManager {
         // types: refused while paused, like the sending tools.
         self.refuse_if_paused(&s, who, "tmux_ssh_jobs")?;
         let sh = self.shield(&s, who, "tmux_ssh_jobs");
-        let r = self.jobs_on(&s, who).await;
+        let r = self.in_turn(&s, who, "tmux_ssh_jobs", self.jobs_on(&s, who)).await;
         self.done(sh, r)
     }
 
@@ -2407,7 +2496,7 @@ impl SshManager {
         let s = self.resolve(who, name)?;
         self.refuse_if_paused(&s, who, "tmux_ssh_log")?;
         let mut sh = self.shield(&s, who, "tmux_ssh_log");
-        let r = async {
+        let r = self.in_turn(&s, who, "tmux_ssh_log", async {
             let _t = self.lease(&s, who, self.settings.term.job_timeout)?;
             self.ensure_ready(&s).await?;
             match s.term.job_log(who, job, lines + crate::shield::LOG_LEAD_LINES).await {
@@ -2436,7 +2525,7 @@ impl SshManager {
                 }
                 Err(e) => Err(self.term_fail(&s, e).await),
             }
-        }
+        })
         .await;
         self.done(sh, r).map(|v| self.show_paused(&s, v))
     }
@@ -2446,7 +2535,7 @@ impl SshManager {
         let s = self.resolve(who, name)?;
         self.refuse_if_paused(&s, who, "tmux_ssh_wait")?;
         let sh = self.shield(&s, who, "tmux_ssh_wait");
-        let r = self.wait_on(&s, who, job, timeout).await;
+        let r = self.in_turn(&s, who, "tmux_ssh_wait", self.wait_on(&s, who, job, timeout)).await;
         self.done(sh, r)
     }
 
@@ -2477,7 +2566,7 @@ impl SshManager {
     pub async fn stop(&self, who: &ConversationId, name: Option<&str>, job: &str) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
         let sh = self.shield(&s, who, "tmux_ssh_stop");
-        let r = self.stop_on(&s, who, job).await;
+        let r = self.in_turn(&s, who, "tmux_ssh_stop", self.stop_on(&s, who, job)).await;
         self.done(sh, r).map(|v| self.after_send(&s, v))
     }
 
@@ -2504,7 +2593,7 @@ impl SshManager {
     pub async fn clean(&self, who: &ConversationId, name: Option<&str>) -> Result<Value, Fail> {
         let s = self.resolve(who, name)?;
         let sh = self.shield(&s, who, "tmux_ssh_clean");
-        let r = self.clean_on(&s, who).await;
+        let r = self.in_turn(&s, who, "tmux_ssh_clean", self.clean_on(&s, who)).await;
         self.done(sh, r).map(|v| self.after_send(&s, v))
     }
 
@@ -2641,7 +2730,7 @@ impl SshManager {
         }
         self.refuse_if_paused(&s, who, "tmux_ssh_su")?;
         let sh = self.shield(&s, who, "tmux_ssh_su");
-        let r = self.su_on(&s, who, account, purpose, wait).await;
+        let r = self.in_turn(&s, who, "tmux_ssh_su", self.su_on(&s, who, account, purpose, wait)).await;
         self.done(sh, r).map(|v| self.after_send(&s, v))
     }
 
@@ -2676,6 +2765,8 @@ impl SshManager {
         if id.starts_with("0:") && account == "root" {
             return Ok(json!({"session": s.name(), "su": "ALREADY", "identity": id, "message": "the session already runs as root"}));
         }
+        // Asked before the probe's own effects: the person types the password into a shell that ran other commands before.
+        let used = s.ctx.sends() > 0;
         let ex = match s.term.exclusive().await {
             Ok(x) => x,
             Err(e) => return Err(self.term_fail(&s, e).await),
@@ -2712,6 +2803,7 @@ impl SshManager {
         let since = |m: &partnerit_term_proto::ScreenModel| m.lines_from(base).0;
         // `su` types without a `Sent` event: counted here (it changes the session's account and directory).
         s.ctx.note_send();
+        s.term.refuse_after_turn().map_err(|e| self.term_error(&s, e))?;
         send(b"\x15")?;
         send(format!("{}\r", crate::su::line(&shell, program, account)).as_bytes())?;
 
@@ -2763,8 +2855,10 @@ impl SshManager {
 
         // 2) The window. A cancel (or no window) interrupts su.
         let text = format!(
-            "Password of account {account} on server {host} (su - in session {}){}",
+            "Password of account {account} on server {host} (su - in session {}){}{}",
             s.name(),
+            // What `su.rs` cannot rule out is the person's to judge. The original did not say it.
+            if used { ". Commands already ran in this session, and a program they left there could read what you type: for certainty cancel, and let the agent connect again and ask first" } else { "" },
             purpose.map(|p| format!(" - {p}")).unwrap_or_default()
         );
         // The launch stays registered while the terminal lives; `watch_end` drops it when the terminal closes, which

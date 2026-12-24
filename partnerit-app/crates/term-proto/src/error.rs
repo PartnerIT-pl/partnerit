@@ -75,6 +75,10 @@ pub enum TermError {
     #[error("REFUSED: this terminal is held while the user answers a password question in the application, so nothing else may be typed into it. NOTHING was sent. The user can answer or cancel the question; when the call that asked for the password has returned, call again. Reading the screen (capture, status) still works.")]
     InputHeld,
 
+    /// The call began while its caller had the terminal; the person has had it since ([`crate::TermSession::in_turn`]).
+    #[error("REFUSED: the user took this terminal over while the call was waiting. NOTHING was sent.")]
+    TurnOver,
+
     /// `keys` or `send-raw` would end a line the application cannot tell ([`crate::typed`]).
     #[error("{}", line_unknown_message(*.why))]
     LineUnknown { why: LineUnknown },
@@ -97,6 +101,7 @@ impl TermError {
             TermError::Usage(_) => USAGE,
             TermError::Protocol { .. } => PROTOCOL,
             TermError::Locked { .. } | TermError::InputHeld => LOCKED,
+            TermError::TurnOver => NOT_OWNER,
             TermError::NotOwner { .. } => NOT_OWNER,
             TermError::JobStartFailed { .. } => JOB_START_FAILED,
         }

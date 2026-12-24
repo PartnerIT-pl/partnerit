@@ -259,6 +259,8 @@ impl SshManager {
             created_ms: now_ms(),
             paused: Mutex::new(None),
             resumed_notice: AtomicBool::new(false),
+            person_inputs: AtomicU64::new(0),
+            inputs_at_pause: AtomicU64::new(0),
             ops: tokio::sync::Mutex::new(()),
             person: Some(PersonState {
                 by: o.by.clone(),
@@ -298,7 +300,10 @@ impl SshManager {
     /// Reads the fingerprints the session's host presented and compares them with the expected ones.
     async fn read_person_fingerprints(&self, s: &SshSession, p: &PersonState) -> (Vec<String>, bool) {
         let fingerprints = self.accepted_fingerprints(&s.target).await;
-        let differs = !p.expect.is_empty() && !fingerprints.is_empty() && !fingerprints.iter().any(|f| p.expect.iter().any(|e| *e == f.value));
+        // The known-hosts files hold every key of the name, not the one of this connection. A key the person accepted now is
+        // that one; a key that `ssh` found there is one of the listed.
+        let accepted = s.launch.lock().unwrap_or_else(|x| x.into_inner()).as_ref().and_then(|l| l.accepted_key());
+        let differs = host_differs(&p.expect, accepted.as_deref(), &fingerprints);
         p.host_differs.store(differs, Ordering::SeqCst);
         let shown = fingerprints.iter().map(|f| f.to_string()).collect();
         *p.fingerprints.lock().unwrap_or_else(|x| x.into_inner()) = Some(fingerprints);
@@ -390,6 +395,7 @@ impl SshManager {
             p.handed_notice.store(false, Ordering::SeqCst);
         }
         s.ctx.note_send();
+        s.term.end_turn();
         s.term.forget_shell();
     }
 
@@ -437,6 +443,8 @@ impl SshManager {
     pub fn window_input(&self, id: u64, data: &[u8], frame: usize) -> Result<(), WindowInputError> {
         let s = self.by_id(id).ok_or(WindowInputError::NoSession)?;
         let send = |s: &SshSession| -> Result<(), WindowInputError> {
+            // Counted before it is on the screen ([`SshManager::in_turn`]).
+            s.person_inputs.fetch_add(1, Ordering::SeqCst);
             for piece in data.chunks(frame.max(1)) {
                 s.term.attached().send_input(piece).map_err(|e| WindowInputError::Ended(e.to_string()))?;
             }
@@ -565,6 +573,7 @@ impl SshManager {
         } else {
             after
         };
+        let baseline = s.term.forget_before(baseline);
         self.book.hand_over(&*s.ctx, who, baseline.line).map_err(HandOverError::Custody)?;
         *s.baseline.lock().unwrap_or_else(|x| x.into_inner()) = Some((who.clone(), baseline));
         // An approval measured before the hand-over no longer matches the session.
@@ -631,6 +640,16 @@ impl PersonSessions for SshManager {
             names.push(s.name());
         }
         names
+    }
+}
+
+/// Whether the host is not the one the person chose, as far as its key tells.
+fn host_differs(expect: &[String], accepted: Option<&str>, known: &[Fingerprint]) -> bool {
+    let expected = |f: &str| expect.iter().any(|e| e == f);
+    match accepted {
+        _ if expect.is_empty() => false,
+        Some(f) => !expected(f),
+        None => !known.is_empty() && !known.iter().any(|f| expected(&f.value)),
     }
 }
 
@@ -729,6 +748,19 @@ async fn watch(me: Weak<SshManager>, s: Arc<SshSession>, mut cancelled: tokio::s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The known-hosts files may hold the expected key beside the one just accepted: the accepted one counts.
+    #[test]
+    fn the_host_is_told_by_the_key_accepted_now() {
+        let key = |v: &str| Fingerprint::new(partnerit_systems::FingerprintKind::SshHostKey, "ED25519", v).unwrap();
+        let (expected, other) = (key("SHA256:expected"), key("SHA256:other"));
+        let e = [expected.value.clone()];
+        assert!(host_differs(&e, Some("SHA256:other"), &[expected.clone(), other.clone()]));
+        assert!(!host_differs(&e, Some("SHA256:expected"), &[expected.clone(), other.clone()]));
+        assert!(!host_differs(&e, None, &[expected.clone(), other.clone()]), "an old key of the host is not another host");
+        assert!(host_differs(&e, None, &[other.clone()]));
+        assert!(!host_differs(&[], Some("SHA256:other"), &[other]));
+    }
 
     #[test]
     fn the_typed_flag_is_set_by_any_byte_and_cleared_by_a_line_end_ctrl_c_or_ctrl_u() {

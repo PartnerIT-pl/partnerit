@@ -103,15 +103,18 @@ pub fn classify_prompt(hint: &str, text: &str) -> PromptKind {
         "none" => return PromptKind::Notice,
         _ => {}
     }
-    let t = text.to_ascii_lowercase();
-    if t.contains("can't be established") || t.contains("continue connecting") {
+    // First: `ssh` puts `(user@host) ` before every text of the server, and what follows can say anything.
+    if text.starts_with('(') && text.find(") ").is_some_and(|i| text[..i].contains('@')) {
+        return PromptKind::KeyboardInteractive;
+    }
+    // `ssh`'s own questions are known by how they begin.
+    let t = text.trim_start().to_ascii_lowercase();
+    if t.starts_with("the authenticity of host") || t.starts_with("are you sure you want to continue connecting") {
         PromptKind::HostKeyUnknown
-    } else if t.contains("please type 'yes', 'no' or the fingerprint") {
+    } else if t.starts_with("please type 'yes', 'no' or the fingerprint") {
         PromptKind::HostKeyRetry
-    } else if t.contains("enter passphrase for") {
+    } else if t.starts_with("enter passphrase for") {
         PromptKind::Passphrase
-    } else if text.starts_with('(') && text.contains(") ") && text[..text.find(") ").unwrap_or(0)].contains('@') {
-        PromptKind::KeyboardInteractive
     } else if t.contains("'s password:") {
         PromptKind::Password
     } else {
@@ -252,8 +255,11 @@ pub struct AskpassConfig {
 
 struct LaunchState {
     id: u64,
-    session: String,
+    /// Changes when the session is renamed after its login ([`AskpassLaunch::rename`]).
+    session: Mutex<String>,
     purpose: String,
+    /// The host key the human accepted in this launch.
+    accepted_key: Mutex<Option<String>>,
     /// The human cancelled a question of this launch.
     cancelled: watch::Sender<bool>,
     /// The last question of this launch was refused because no operator window is attached (it counts as a cancel,
@@ -268,6 +274,10 @@ struct LaunchState {
 }
 
 impl LaunchState {
+    fn session(&self) -> String {
+        self.session.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
     fn conversation(&self) -> Option<String> {
         self.conversation.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
@@ -307,7 +317,7 @@ pub struct AskpassLaunch {
 
 impl fmt::Debug for AskpassLaunch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AskpassLaunch").field("id", &self.state.id).field("session", &self.state.session).finish()
+        f.debug_struct("AskpassLaunch").field("id", &self.state.id).field("session", &self.state.session()).finish()
     }
 }
 
@@ -367,6 +377,16 @@ impl AskpassLaunch {
         self.state.cancelled.subscribe()
     }
 
+    /// The session has a new name: its later questions name it, and not another session that took the old name.
+    pub fn rename(&self, session: &str) {
+        *self.state.session.lock().unwrap_or_else(|p| p.into_inner()) = session.to_string();
+    }
+
+    /// The fingerprint of the host key the human accepted in this launch, when `ssh` asked.
+    pub fn accepted_key(&self) -> Option<String> {
+        self.state.accepted_key.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
     /// Asks a question that belongs to this launch but does not come from `ssh` (the `su` password). Dropped like the
     /// others when the launch ends. A cancel here is not remembered for `ssh`'s own questions.
     /// Names the conversation whose call makes this launch ask: the one that connects, and later the one that calls
@@ -388,7 +408,7 @@ impl AskpassLaunch {
             let Some(s) = service.upgrade() else { return PromptAnswer::Cancel };
             let req = s.request(&state, kind, &text);
             let (answer, outcome) = s.ask_bounded(&state, req, None::<std::future::Pending<()>>).await;
-            s.observer.event(&AskpassEvent { launch: state.id, session: state.session.clone(), conversation: state.conversation(), kind: Some(kind), outcome, fingerprint: None, reason: None });
+            s.observer.event(&AskpassEvent { launch: state.id, session: state.session(), conversation: state.conversation(), kind: Some(kind), outcome, fingerprint: None, reason: None });
             answer
         }
     }
@@ -529,7 +549,8 @@ impl AskpassService {
         let token = new_token();
         let state = Arc::new(LaunchState {
             id,
-            session: session.to_string(),
+            session: Mutex::new(session.to_string()),
+            accepted_key: Mutex::new(None),
             purpose: purpose.to_string(),
             cancelled: watch::channel(false).0,
             no_operator: Arc::new(AtomicBool::new(false)),
@@ -550,7 +571,7 @@ impl AskpassService {
         PromptRequest {
             id: self.next.fetch_add(1, Ordering::Relaxed),
             launch: st.id,
-            session: st.session.clone(),
+            session: st.session(),
             purpose: st.purpose.clone(),
             kind,
             text: text.to_string(),
@@ -661,7 +682,7 @@ impl AskpassService {
         let text = req["prompt"].as_str().unwrap_or("").to_string();
         let request = self.request(&st, kind, &text);
         let fp = request.fingerprint.clone();
-        let event = |outcome: &'static str| AskpassEvent { launch: st.id, session: st.session.clone(), conversation: st.conversation(), kind: Some(kind), outcome, fingerprint: fp.clone(), reason: None };
+        let event = |outcome: &'static str| AskpassEvent { launch: st.id, session: st.session(), conversation: st.conversation(), kind: Some(kind), outcome, fingerprint: fp.clone(), reason: None };
 
         let reply = |ok: bool, answer: Option<&str>| {
             let mut v = serde_json::json!({"v": 1, "ok": ok});
@@ -700,7 +721,10 @@ impl AskpassService {
         self.observer.event(&event(outcome));
         let mut text_reply = match (kind, answer) {
             // The host key: exactly yes or no. Typed text is not a valid host-key answer: refuse.
-            (k, PromptAnswer::Yes) if k.is_host_key() => reply(true, Some("yes")),
+            (k, PromptAnswer::Yes) if k.is_host_key() => {
+                *st.accepted_key.lock().unwrap_or_else(|p| p.into_inner()) = fp.clone();
+                reply(true, Some("yes"))
+            }
             (k, PromptAnswer::No | PromptAnswer::Text(_)) if k.is_host_key() => reply(true, Some("no")),
             (PromptKind::Confirm, PromptAnswer::Yes) => reply(true, Some("yes")),
             (PromptKind::Confirm, _) => reply(false, None),
@@ -739,6 +763,11 @@ mod tests {
         assert_eq!(classify_prompt("confirm", "Allow use of key x?\nKey fingerprint SHA256:abc"), PromptKind::Confirm);
         assert_eq!(classify_prompt("none", "Confirm user presence for key ED25519-SK SHA256:abc"), PromptKind::Notice);
         assert_eq!(classify_prompt("secret", "Something else: "), PromptKind::Other);
+        // The server's words stay the server's, whatever they say.
+        for words in ["Enter passphrase for key '/home/op/.ssh/id_ed25519': ", hk, "Please type 'yes', 'no' or the fingerprint: ", "op@other's password: "] {
+            assert_eq!(classify_prompt("secret", &format!("(tester@127.0.0.1) {words}")), PromptKind::KeyboardInteractive, "{words}");
+        }
+        assert_eq!(classify_prompt("secret", "Token, then Enter passphrase for key '/x/key': "), PromptKind::Other);
         assert!(PromptKind::HostKeyUnknown.is_yes_no() && !PromptKind::Password.is_yes_no());
         assert_eq!(fingerprint("no key here"), None);
     }

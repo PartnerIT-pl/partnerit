@@ -132,7 +132,14 @@ pub fn decide(kind: SendKind, text: &str) -> Option<Block> {
 /// [`decide`] for `keys` and `send_raw`: the first way of reading the input that needs approval, and what stands before the
 /// input then. The input alone comes first, so an approval names an earlier part of the line only when that part matters.
 pub fn decide_typed(kind: SendKind, typed: &TypedInput) -> (Option<Block>, Before) {
-    typed.readings().iter().find_map(|r| decide(kind, &r.text).map(|b| (Some(b), r.before.clone()))).unwrap_or((None, Before::Nothing))
+    let found = typed.readings().iter().find_map(|r| decide(kind, &r.text).map(|b| (b, r.before.clone())));
+    match found {
+        // The unfinished line belongs to it also when the new text alone is what needs the approval: the start may name
+        // another host or directory (`ssh db-01 `, `cd /srv && `).
+        Some((b, Before::Nothing | Before::Typed(_))) if typed.continues_line() => (Some(b), Before::Typed(typed.pending().to_string())),
+        Some((b, before)) => (Some(b), before),
+        None => (None, Before::Nothing),
+    }
 }
 
 /// The text in which a secret of `keys` or `send_raw` is found: the input, or the line it completes.

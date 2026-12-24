@@ -172,3 +172,67 @@ async fn an_approval_from_before_a_pause_is_withdrawn() {
     assert!(exists(&sshd, "/tmp/partnerit-pause/a/build"), "the command must not run on an approval from before the pause");
     fx.finish().await;
 }
+
+/// What waited or ran when the user took the keyboard: it types nothing more, and what the user types reaches no agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_at_work_ends_with_the_pause_and_the_users_typing_stays_theirs() {
+    const TYPED: &str = "typed-by-the-user-0042";
+    let Some(sshd) = Sshd::start("a_call_at_work_ends_with_the_pause") else { return };
+    let script = Script::new();
+    let fx = Fx::new(script.clone(), |_| {}).await;
+    let m = fx.mgr().clone();
+    let c1 = conv(54);
+    script.push(PromptKind::HostKeyUnknown, Answer::Yes);
+    script.push(PromptKind::Password, Answer::Text(USER_PASSWORD));
+    let name = s(&m.connect(&c1, Target::parse("tester@127.0.0.1", Some(sshd.port as i64)).unwrap(), None, false, None).await.unwrap(), "session");
+    let id = m.list()[0].id;
+    let job = s(&m.start(&c1, None, "sleep 60", None).await.unwrap(), "job");
+    let call = |cmd: &'static str| {
+        let (m, c) = (m.clone(), c1.clone());
+        tokio::spawn(async move { m.run(&c, None, cmd, Some(Duration::from_secs(30)), None).await })
+    };
+
+    // One command runs and reads what is typed; another waits for it.
+    let reads = call("while read -r l; do [ \"$l\" = end ] && break; done");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let waits = call("touch /tmp/partnerit-late");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(m.pause(&name, "partnerit-test-user").unwrap());
+    // Until the user types, the screen shows only what it showed.
+    assert!(m.capture(&c1, None, 50).await.unwrap()["screen"].as_str().unwrap().contains("while read"));
+    m.window_input(id, format!("{TYPED}\rend\r").as_bytes(), 4096).unwrap();
+    let f = err_of(reads.await.unwrap(), "user_took_over");
+    assert!(!f.message.contains(TYPED) && !f.data.to_string().contains(TYPED) && f.message.contains("not shown"), "{}", f.message);
+    err_of(waits.await.unwrap(), "paused_by_user");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!exists(&sshd, "/tmp/partnerit-late"), "a waiting command was typed into the user's terminal");
+
+    err_of(m.capture(&c1, None, 50).await, "paused_by_user");
+    m.window_input(id, format!("echo {TYPED}").as_bytes(), 4096).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let v = m.status(&c1, None).await.unwrap();
+    assert!(!v.to_string().contains(TYPED) && v.get("last_line").is_none() && v["state"].is_string(), "{v}");
+    m.window_input(id, b"\r", 4096).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Handed back: the agent's view starts after the user's.
+    m.resume(&name, "partnerit-test-user").unwrap();
+    let v = m.run(&c1, None, "echo again", None, None).await.unwrap();
+    assert_eq!(s(&v, "output").trim(), "again");
+    let v = m.capture(&c1, None, 200).await.unwrap();
+    assert!(!v.to_string().contains(TYPED) && s(&v, "screen").contains("again"), "{v}");
+
+    // A wait for a job stops asking.
+    let wait = {
+        let (m, c, job) = (m.clone(), c1.clone(), job.clone());
+        tokio::spawn(async move { m.wait(&c, None, &job, Some(Duration::from_secs(40))).await })
+    };
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    m.pause(&name, "partnerit-test-user").unwrap();
+    let sent = fx.audit_records("ssh_command_sent").len();
+    err_of(tokio::time::timeout(Duration::from_secs(20), wait).await.expect("the wait ends").unwrap(), "paused_by_user");
+    assert_eq!(fx.audit_records("ssh_command_sent").len(), sent);
+    m.resume(&name, "partnerit-test-user").unwrap();
+    m.stop(&c1, None, &job).await.unwrap();
+    fx.finish().await;
+}
