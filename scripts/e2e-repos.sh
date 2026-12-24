@@ -198,6 +198,7 @@ done
 say "3a. hosts with an older partnerit-release receive the current one from the repository"
 RELV="$(sed -n 's/^RELEASE_PKG_VERSION="\(.*\)"$/\1/p' "$REPOS")"
 mkdir -p "$W/oldroot/scripts" "$W/oldroot/packaging" "$W/old"
+cp -r "$ROOT/scripts/repos" "$ROOT/scripts/tool-image.sh" "$W/oldroot/scripts/"
 sed -e 's/^RELEASE_PKG_VERSION=.*/RELEASE_PKG_VERSION="1.0"/' -e '/^metadata_expire=/d' "$REPOS" >"$W/oldroot/scripts/repos.sh"
 chmod +x "$W/oldroot/scripts/repos.sh"
 "$W/oldroot/scripts/repos.sh" release-packages "$W/old" || { echo "cannot build the old partnerit-release" >&2; exit 1; }

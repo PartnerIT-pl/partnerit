@@ -46,10 +46,8 @@ fetch() { # <url> <file>: a download that is kept when a cache directory is give
   sha256sum "$dl/$2" | cut -d' ' -f1
 }
 
-if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-  echo "aur.sh: building the tool image $IMAGE" >&2
-  docker build -q -t "$IMAGE" "$ROOT/scripts/arch" >/dev/null || die "cannot build the tool image"
-fi
+. "$ROOT/scripts/tool-image.sh"
+tool_image "$IMAGE" "$ROOT/scripts/arch" || die "cannot build the tool image"
 
 lic_sha="$(fetch "$RAW_URL/$version/LICENSE" "LICENSE-$version")"
 for pkg in partnerit-bin partnerit-core-bin; do

@@ -1,6 +1,11 @@
 # The steps every system's build job of release.yml shares (job "build <os>"): the toolchains, the Tauri CLI, the build by
 # scripts/release.sh, the signatures and the upload to the release. The jobs differ only in their runner and in what they
 # pass here, so the steps are written once. The caller checks the repository out first (this action lives in it).
+#
+# Actions from outside this repository are named by the full id of a commit, with its version in the comment, here and in
+# the workflows. To renew one, read the id of the new version's tag from the official repository
+# (git ls-remote https://github.com/<owner>/<name> 'refs/tags/<version>*'; for an annotated tag the line ending in ^{}),
+# read what changed between the two commits, and replace id and comment together everywhere the action is used.
 name: Build a system
 description: Builds the window and the terminal core of one system with scripts/release.sh and uploads the files
 
@@ -37,18 +42,21 @@ runs:
   using: composite
   steps:
     # The npm cache is keyed by the lockfile of the window's interface (release.sh runs `npm ci` there).
-    - uses: actions/setup-node@v7
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: lts/*
         cache: npm
         cache-dependency-path: partnerit-app/ui/package-lock.json
 
-    - uses: dtolnay/rust-toolchain@stable
+    # This action has one release line, whose commit installs the toolchain it is given.
+    - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      with:
+        toolchain: stable
 
     # A run of a tag saves its cache under the tag's own ref, which no later run can read (a run restores the caches of its
     # ref and of the default branch), so only the runs on main (development builds) save: they keep the cache that the
     # tag runs restore fresh, and the tag runs skip a 1 GB upload and do not push useful caches out of the 10 GB limit.
-    - uses: Swatinem/rust-cache@v2
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         save-if: ${{ github.event_name != 'push' }}
         workspaces: |
@@ -155,7 +163,7 @@ runs:
 
     - name: Keep the files as run artifacts
       if: ${{ steps.build.outputs.built == 'true' && inputs.publish != 'true' }}
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: partnerit-${{ inputs.os }}
         path: dist/release/${{ inputs.version }}/*

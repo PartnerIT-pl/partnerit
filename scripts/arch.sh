@@ -53,10 +53,8 @@ usage_error() { echo "arch.sh: $*" >&2; sed -n '2,/^# Where things live/p' "${BA
 # ---------------------------------------------------------------- run in the container
 if [ "${PARTNERIT_ARCH_IN_CONTAINER:-}" != 1 ] && [ "${PARTNERIT_ARCH_NO_DOCKER:-}" != 1 ] && [ "${1:-}" != -h ] && [ "${1:-}" != --help ]; then
   command -v docker >/dev/null || die "docker is required (or run this on an Arch system with base-devel and gnupg and set PARTNERIT_ARCH_NO_DOCKER=1)"
-  if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-    echo "arch.sh: building the tool image $IMAGE" >&2
-    docker build -q -t "$IMAGE" "$ROOT/scripts/arch" >/dev/null || die "cannot build the tool image"
-  fi
+  . "$ROOT/scripts/tool-image.sh"
+  tool_image "$IMAGE" "$ROOT/scripts/arch" || die "cannot build the tool image"
   mounts=(-v "$ROOT:$ROOT:ro"); args=()
   for a in "$@"; do
     # A directory argument becomes an absolute path and is mounted at that path.

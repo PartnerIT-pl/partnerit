@@ -56,7 +56,7 @@ jobs:
     steps:
       # No stored credentials: the next step sets its own header globally, and git sends both when it runs inside the
       # checkout, which GitHub refuses (in v0.2.2 that made an existing gh-pages look missing and the push was refused).
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 

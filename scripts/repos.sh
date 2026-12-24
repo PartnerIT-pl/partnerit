@@ -69,10 +69,8 @@ usage_error() { echo "repos.sh: $*" >&2; sed -n '2,/^# Where packages live/p' "$
 # ---------------------------------------------------------------- run in the container
 if [ "${PARTNERIT_REPOS_IN_CONTAINER:-}" != 1 ] && [ "${PARTNERIT_REPOS_NO_DOCKER:-}" != 1 ] && [ "${1:-}" != -h ] && [ "${1:-}" != --help ]; then
   command -v docker >/dev/null || die "docker is required (or install createrepo-c, rpm, dpkg-dev, apt-utils and gnupg and set PARTNERIT_REPOS_NO_DOCKER=1)"
-  if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-    echo "repos.sh: building the tool image $IMAGE" >&2
-    docker build -q -t "$IMAGE" "$ROOT/scripts/repos" >/dev/null || die "cannot build the tool image"
-  fi
+  . "$ROOT/scripts/tool-image.sh"
+  tool_image "$IMAGE" "$ROOT/scripts/repos" || die "cannot build the tool image"
   mounts=(-v "$ROOT:$ROOT:ro"); args=()
   for a in "$@"; do
     # A directory argument becomes an absolute path and is mounted at that path.
