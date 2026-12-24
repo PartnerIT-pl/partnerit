@@ -65,6 +65,7 @@ const KEYRING_SERVICE: &str = "partnerit-core";
 /// How often the ticket is looked at by default (`AuthManager::tick` asks for "every few seconds").
 pub const TICK: Duration = Duration::from_secs(5);
 /// How many ticks a core that holds no refresh token waits for a window's copy before it retires the copies without one.
+/// Two minutes and not the rest of the ticket (up to a day): until then the revoked window's copy still works on the server.
 const COPY_WAIT: u32 = 24;
 /// How many ticks pass between two attempts to retire the copies.
 const RETIRE_RETRY: u32 = 6;

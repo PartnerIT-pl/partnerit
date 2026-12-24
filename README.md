@@ -595,8 +595,11 @@ partnerit-core windows revoke <key>  # the core closes that window's link within
 
 Revoking a window also ends the copy of the core's login it may hold: the core moves its login to a new token that the
 window never sees and the server forgets the old one, while your other windows and the core stay signed in. A core that
-is stopped, or that cannot reach the server, does it as soon as it can. An access ticket made with that copy earlier stays
-valid until it runs out; to end that too, a manager revokes the core on the server's devices page.
+is stopped, or that cannot reach the server, does it as soon as it can. One exception: a jumphost's core keeps its login
+only in memory, so after a restart it takes it back from a window that holds a copy. When a key was revoked and no such
+window links within two minutes of the start, the core ends every copy, those of your other windows too, so that the
+revoked window cannot use its own; you then log in again when the core's ticket runs out. An access ticket made with
+that copy earlier stays valid until it runs out; to end that too, a manager revokes the core on the server's devices page.
 
 The front listener serves WSS. An administrator names the accounts it serves (`[front]` with `group = "partnerit"` in
 `/etc/partnerit-core/core.toml`), each of those accounts sets `wss = true` in `~/.config/partnerit-core/core.toml`,
