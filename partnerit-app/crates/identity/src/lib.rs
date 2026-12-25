@@ -4,7 +4,7 @@
 //! Port of `tmux.sh:98-107` (the same rules in `rdp.sh`), with one deliberate difference. The original reads
 //! the identifier from the environment (`CLAUDE_CODE_SESSION_ID`, `AI_AGENT_SESSION_ID`), so the agent's own
 //! process names the conversation. In the application the identifier is assigned by the application when it
-//! launches an agent and is bound to the connection by a one-time launch token; the agent must not be able to
+//! launches an agent and is bound to the connection by a launch token; the agent must not be able to
 //! name itself, so this crate has no access to the environment and only validates values handed to it.
 
 use std::fmt;

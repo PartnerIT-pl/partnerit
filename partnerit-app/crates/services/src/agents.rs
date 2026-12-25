@@ -1,7 +1,7 @@
 //! Agent CLIs (Claude Code, Copilot CLI, Codex CLI) started from the window, guarded by the application (work package 1.3b).
 //!
 //! The model is the headless test driver's interactive launch (`tests/driver/src/main.rs`, `cmd_interactive`): the
-//! conversation identity is assigned here, the launch is registered on the MCP host (one-time MCP token and hook key),
+//! conversation identity is assigned here, the launch is registered on the MCP host (MCP token and hook key),
 //! `partnerit-agents` writes the launch directory (MCP configuration, hook settings, instructions, deny rules), and the CLI
 //! runs as the program of a new terminal in the window's private core session, shown as a tab.
 //!
