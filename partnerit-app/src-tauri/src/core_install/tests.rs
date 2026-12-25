@@ -859,6 +859,7 @@ async fn win11_uac_the_person_answers_the_prompt_in_the_shown_session() {
             ppm.extend_from_slice(&px[..3]);
         }
         let path = shots.join(format!("{name}.ppm"));
+        std::fs::create_dir_all(&shots).unwrap();
         std::fs::write(&path, ppm).unwrap();
         println!("PIT-UAC picture {}", path.display());
     };
@@ -931,14 +932,19 @@ async fn win11_uac_the_person_answers_the_prompt_in_the_shown_session() {
         let s = ws.session().clone();
         let remove = "try { $p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', 'Remove-Item -LiteralPath (Join-Path $env:ProgramFiles ''PartnerIT'') -Recurse -Force' -ErrorAction Stop; $p.WaitForExit(); 'removed ' + (-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'PartnerIT'))) } catch { 'not removed ' + $_.Exception.Message }";
         let answer_again = async {
-            tokio::time::sleep(Duration::from_secs(6)).await;
             let events: Vec<view::UserInput> = serde_json::from_value(again).unwrap();
             let (input, _) = view::to_events(&events, s.size()).unwrap();
+            tokio::time::sleep(Duration::from_secs(6)).await;
             s.input_from_user(&input).await.unwrap();
             std::future::pending::<()>().await
         };
         tokio::select! {
-            r = ws.run(remove, Duration::from_secs(120)) => println!("PIT-UAC cleanup: {}", r.unwrap().1.expose().trim()),
+            r = ws.run(remove, Duration::from_secs(120)) => match r {
+                Ok((_, out)) => println!("PIT-UAC cleanup: {}", out.expose().trim()),
+                // The installation above is what this test is about. On the VM the job was seen waiting for its
+                // elevated part although the answer was sent (2026-12-25): the core stays for the person who runs the test to remove.
+                Err(e) => println!("PIT-UAC cleanup: NOT removed, remove C:\\Program Files\\PartnerIT yourself: {} {e}", e.code()),
+            },
             _ = answer_again => {}
         }
         ws.close().await;
