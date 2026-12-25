@@ -22,7 +22,7 @@ export const firstPage = (p: PowerShellPage): CommandLog => ({ entries: [...p.en
  * What changed after `log.next`: an entry takes the place of the one with its number, a new one its place by number. Null
  * when the answer is about another session of the same name, which counts from the start again: everything is read anew.
  */
-export function laterPage(log: CommandLog, p: PowerShellPage): CommandLog | null {
+export function laterPage(log: CommandLog, p: Pick<PowerShellPage, 'entries' | 'next'>): CommandLog | null {
   if (p.next < log.next) return null
   const byNumber = new Map(log.entries.map((e) => [e.number, e]))
   for (const e of p.entries) {
@@ -36,6 +36,35 @@ export function laterPage(log: CommandLog, p: PowerShellPage): CommandLog | null
   const entries = all.slice(-MAX_COMMANDS)
   return { entries, next: p.next, earlier: log.earlier || entries.length < all.length }
 }
+
+/** Whether `page`, the newest commands, is of the session `log` was read from: they share a command. */
+export function sameSession(log: CommandLog, page: CommandLog): boolean {
+  const jobs = new Map(log.entries.map((e) => [e.number, e.job]))
+  return page.entries.some((e) => jobs.get(e.number) === e.job)
+}
+
+/**
+ * All commands the core keeps, added to those of `log`. One answer of the core holds a bounded amount of text, whatever
+ * number of commands is asked for, so it is read from the first change on in as many pages as it takes. Null when the
+ * answers are about another session of the same name.
+ */
+export async function wholeLog(log: CommandLog, ask: (after: number) => Promise<PowerShellPage>): Promise<CommandLog | null> {
+  let read: CommandLog = { entries: [], next: 0, earlier: false }
+  for (let more = true; more; ) {
+    const p = await ask(read.next)
+    const next = laterPage(read, p)
+    if (!next) return null
+    more = p.more && next.next > read.next
+    read = next
+  }
+  const all = laterPage({ ...log, earlier: false }, read)
+  // The core counts the listed commands from 1 on: with the first one here none is missing before it.
+  return all && { ...all, earlier: all.entries.length > 0 && all.entries[0].number > 1 }
+}
+
+/** The refusals that end when the person takes control. */
+const WITHOUT_CONTROL = ['not_paused', 'session_handing_over', 'session_handed_over']
+export const refusedWithoutControl = (problem: { data?: Record<string, unknown> | null } | null): boolean => WITHOUT_CONTROL.includes(String(problem?.data?.kind))
 
 /** Commands of `log` that wait for the one that runs. */
 export const waitingCount = (log: Pick<CommandLog, 'entries'>): number => log.entries.filter((e) => e.state === 'waiting').length

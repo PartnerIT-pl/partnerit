@@ -96,7 +96,7 @@ export function powershellPreview(q: URLSearchParams, sessions: () => SessionRow
     if (cmd === 'rdp_powershell_view') {
       if (state === 'error') return refuse('no_session')
       const after = args.after as number | undefined
-      const limit = Number(args.limit ?? (q.get('pslimit') || 50))
+      const limit = Math.min(Number(args.limit ?? 50), Number(q.get('pslimit') || Infinity))
       const all = after === undefined ? entries : entries.filter((e) => e.revision > after).sort((a, b) => a.revision - b.revision)
       const page = after === undefined ? all.slice(-limit) : all.slice(0, limit)
       const bare = page.map(({ revision: _, ...e }) => ({ ...e }))
@@ -129,6 +129,12 @@ export function powershellPreview(q: URLSearchParams, sessions: () => SessionRow
   return {
     rows,
     handle: (cmd: string, args: Record<string, unknown>) => (cmd.startsWith('rdp_powershell_') ? { value: answer(cmd, args) } : null),
+    /** Another session of the same name, in which an agent ran `n` commands; the core counts from the start again. */
+    another(n: number): void {
+      entries.length = 0
+      revision = 0
+      for (let i = 1; i <= n; i++) add(entry({ at: 0, command: `Get-Another ${i}`, output: 'new session\r\n' }))
+    },
     /** An agent's command that ends at once, for the check of the list's place. */
     agentRuns(command: string): void {
       add(entry({ at: 0, command, at_ms: Date.now(), started_ms: Date.now(), ended_ms: Date.now() + 100, output: 'one\r\ntwo\r\n' }))

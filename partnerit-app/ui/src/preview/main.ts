@@ -116,7 +116,8 @@
 //                         that session is shown, in this state (powershell-mock.ts); without it the rows of the sessions
 //                         panel show a busy one and one that was not started
 //   psdo=start|open|password  what is pressed there: a new PowerShell, the start of one that does not run, the password
-//   psrefuse=<kind>, psdetail=<text>, pslimit=<n>  what the core refuses the person's actions with; how many commands a page has
+//   psrefuse=<kind>, psdetail=<text>, pslimit=<n>  what the core refuses the person's actions with; how many commands an answer has at most,
+//                         whatever is asked for (the core's limit of text)
 //   holds=cluster|clusters   a kubectl command on a production cluster whose context may have moved; a line that deletes on
 //                         a cluster PartnerIT does not know and on an AWS account
 //   turn=held|calm|tab    a password question that went away while its answer was typed; one that waits while the person
@@ -2335,6 +2336,7 @@ async function scenario(): Promise<void> {
   ;(window as unknown as { __preview: unknown }).__preview = {
     /** An agent's command in the shown PowerShell that ends at once (powershell-mock.ts). */
     agentRuns: (command: string) => powershellMock.agentRuns(command),
+    anotherPowerShell: (n: number) => powershellMock.another(n),
     calls,
     ready: true,
     hold: (n = 1) => {

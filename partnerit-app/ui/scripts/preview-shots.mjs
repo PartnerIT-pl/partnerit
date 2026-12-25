@@ -7052,6 +7052,55 @@ async function keyChecks(mode, extra) {
     await waitFor(`document.querySelector('[data-testid=powershell-line]')`)
     const order = await evaluate(`window.__preview.calls.map((c) => c.cmd).filter((c) => c === 'rdp_session_pause' || c === 'rdp_powershell_start').join(' ')`)
     ok(order === 'rdp_session_pause rdp_powershell_start', 'a start without control takes it first', order)
+
+    // The session ends and another one of its name begins, with as many changes as the old one had: its own commands are shown.
+    await open(`desktop=user&ps=idle${extra}`)
+    await waitFor(`document.querySelectorAll('[data-testid=powershell-entry]').length === 7`)
+    await evaluate(`window.__preview.setSessions((rows) => { window.__row = rows.find((r) => r.name === 'ai-win-app01'); return rows.filter((r) => r !== window.__row) })`)
+    await waitFor(`!document.querySelector('[data-testid=powershell-line]')`)
+    ok(await evaluate(`document.querySelectorAll('[data-testid=powershell-entry]').length === 7`), 'the commands of an ended session stay', 'gone')
+    await evaluate(`window.__preview.anotherPowerShell(7); window.__preview.setSessions((rows) => [...rows, window.__row])`)
+    await sleep(300)
+    ok((await last()).includes('Get-Another 7'), 'the next session of the same name shows its own commands', await last())
+
+    // One answer holds fewer commands than the core keeps: "earlier" brings all of them and does not say that some are gone.
+    await open(`desktop=user&ps=idle&pslimit=3${extra}`)
+    await waitFor(`document.querySelectorAll('[data-testid=powershell-entry]').length === 3`)
+    await evaluate(`document.querySelector('[data-testid=powershell-earlier]').click()`)
+    await sleep(300)
+    const listed = await evaluate(`[document.querySelectorAll('[data-testid=powershell-entry]').length, Boolean(document.querySelector('.ps-earlier'))]`)
+    ok(JSON.stringify(listed) === '[7,false]', 'the earlier commands come in as many answers as it takes', JSON.stringify(listed))
+
+    // A start takes long; the keyboard the person has taken to the approval panel meanwhile stays there.
+    await open(`desktop=user&ps=idle&panel=approvals${extra}`)
+    await waitFor(`document.querySelector('[data-testid=powershell-line]')`)
+    await evaluate(`document.querySelector('[data-testid=powershell-line]').focus()`)
+    await type('Restart-Service X')
+    await evaluate(`document.querySelector('[data-testid=powershell-new]').click()`)
+    await waitFor(`document.querySelector('[data-testid=powershell-start]')`)
+    await evaluate(`document.querySelector('[data-testid=powershell-start-ok]').click()`)
+    await waitFor(`document.querySelector('[data-testid=powershell-view]').dataset.place === 'starting'`)
+    ok((await active()) === 'powershell-list', 'during a start the keyboard waits on the list', await active())
+    await evaluate(`document.querySelector('[data-testid=approvals-panel] button').focus()`)
+    const inPanel = `Boolean(document.activeElement?.closest('[data-testid=approvals-panel]'))`
+    ok(await evaluate(inPanel), 'the person takes it to the approval panel', await active())
+    await waitFor(`document.querySelector('[data-testid=powershell-line]')`)
+    await sleep(200)
+    ok((await evaluate(inPanel)) && (await line()) === 'Restart-Service X', 'and the end of the start leaves it there, with the draft on the line', `${await active()} ${await line()}`)
+
+    // "Take control first" goes away when control is taken; the refused command is back on the line.
+    await open(`desktop=user&ps=idle&psrefuse=not_paused${extra}`)
+    await waitFor(`document.querySelector('[data-testid=powershell-line]') === document.activeElement`)
+    await type('Get-Date')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=powershell-problem]')`)
+    await key('D', CTRL | SHIFT)
+    await waitFor(`document.querySelector('[data-testid=powershell-watching]')`)
+    ok(await shown('powershell-problem'), 'a command refused for want of control says so', 'nothing')
+    await key('D', CTRL | SHIFT)
+    await waitFor(`document.querySelector('[data-testid=powershell-line]')`)
+    await sleep(100)
+    ok(!(await shown('powershell-problem')) && (await line()) === 'Get-Date', 'and no longer once control is taken', `${await shown('powershell-problem')} ${await line()}`)
   })
 
   await group(mode, 'update dialog always opens', async (ok) => {

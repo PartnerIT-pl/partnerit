@@ -13,7 +13,7 @@ import { useI18n } from 'vue-i18n'
 import { coreRow, coreSupports } from '../cores'
 import { keysOf } from '../keyboard'
 import { announce } from '../notify'
-import { leavesText, waitingCount } from '../powershell-log'
+import { leavesText, refusedWithoutControl, waitingCount } from '../powershell-log'
 import type { PowerShellSession } from '../powershell-session'
 import { canStart, entryWords, powershellError, runs, stateIcon, stateWords } from '../powershell-text'
 import { app } from '../state'
@@ -98,13 +98,14 @@ watch(
     if (!props.active) return
     for (const e of now) {
       if (e.by.kind !== 'person' || e.kind !== 'command' || e.state === 'waiting' || e.state === 'running') continue
-      const old = before.find((b) => b.number === e.number)
+      const old = before.find((b) => b.number === e.number && b.job === e.job)
       if (old && (old.state === 'waiting' || old.state === 'running')) announce(t('powershell.said', { state: entryWords(t, e).text }))
     }
   },
 )
 
 // An ended session is asked nothing more: the next session of its name has a PowerShell of its own.
+watch(() => props.ended, (ended) => ended && ps.ended(), { immediate: true })
 watch(() => props.active && !props.ended, (reads) => ps.setVisible(reads), { immediate: true })
 onMounted(() => {
   if (typeof ResizeObserver !== 'function' || !list.value) return
@@ -180,19 +181,32 @@ watch(place, (_now, before) => {
   void nextTick(() => here && props.active && focus())
 }, { flush: 'pre' })
 
+// "Take control first" is answered by taking it, wherever that was done: in the bar, with the shortcut or by a start.
+watch(() => props.control, (now) => {
+  if (now === 'user' && refusedWithoutControl(state.problem)) state.problem = null
+})
+
 // ---- starting
+
+const part = ref<HTMLElement | null>(null)
 
 async function start(): Promise<void> {
   state.asking = false
   state.problem = null
   set.value = ''
+  // The keyboard waits in this part, on the list. A start can take half a minute: if the person takes the keyboard elsewhere
+  // meanwhile, to the approval panel for example, it stays there, or the Enter meant for it would run what stands on the line.
+  await nextTick()
+  if (props.active) list.value?.focus({ preventScroll: true })
   if (props.control !== 'user') {
     await takeControl(props.tab)
     if (props.tab.desktop.state.problem) return
   }
   await ps.start()
   await nextTick()
-  if (props.active && !document.querySelector('dialog:modal')) focus()
+  const at = document.activeElement
+  const here = !at || at === document.body || Boolean(part.value?.contains(at))
+  if (props.active && here && !document.querySelector('dialog:modal')) focus()
 }
 function passwordSet(variable: string): void {
   password.value = false
@@ -203,7 +217,7 @@ function passwordSet(variable: string): void {
 </script>
 
 <template>
-  <div class="ps-view" data-testid="powershell-view" :data-place="place">
+  <div ref="part" class="ps-view" data-testid="powershell-view" :data-place="place">
     <div v-if="tooOld && core" class="ps-too-old"><CoreTooOld :core="core" /></div>
     <template v-else>
       <div class="ps-head">

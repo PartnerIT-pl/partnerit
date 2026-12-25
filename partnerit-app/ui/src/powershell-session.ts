@@ -10,7 +10,7 @@
 // A password is never here: it goes from its field straight into the call (powershell-log.ts `sendSecret`).
 import { markRaw, reactive } from 'vue'
 import { api, asApiError, listenCore, POWERSHELL_EVENT, type ApiError, type PowerShellChanged, type PowerShellEntry, type PowerShellPage, type PowerShellView } from './api'
-import { CommandHistory, firstPage, laterPage, MAX_COMMANDS, sendSecret, type CommandLog } from './powershell-log'
+import { CommandHistory, firstPage, laterPage, MAX_COMMANDS, sameSession, sendSecret, wholeLog, type CommandLog } from './powershell-log'
 
 export interface PowerShellState {
   /** The tab shows PowerShell in place of the desktop. */
@@ -52,6 +52,8 @@ export class PowerShellSession {
   readonly history = new CommandHistory()
   private log: CommandLog | null = null
   private stale = true
+  /** The name may belong to another session by now, which counts its changes from the start: `log` may be of the old one. */
+  private unsure = false
   private reading = false
   private visible = false
   private gone = false
@@ -79,8 +81,15 @@ export class PowerShellSession {
   }
 
   changed(revision: number): void {
-    if (this.log && revision <= this.log.next) return
+    if (this.log && revision === this.log.next) return
+    if (this.log && revision < this.log.next) this.unsure = true
     this.behind()
+  }
+
+  /** The session is gone. Its commands stay on the screen; a session that comes back under the name is looked at anew. */
+  ended(): void {
+    this.unsure = true
+    this.stale = true
   }
 
   behind(): void {
@@ -96,10 +105,21 @@ export class PowerShellSession {
       while (this.stale && this.visible && !this.gone) {
         this.stale = false
         const before: CommandLog | null = this.log
-        const p: PowerShellPage = await api.rdpPowershellView(this.name, before?.next ?? null, null, this.core)
-        const now: CommandLog | null = before ? laterPage(before, p) : firstPage(p)
-        this.show(now)
+        const anew: boolean = !before || this.unsure
+        this.unsure = false
+        const p: PowerShellPage = await api.rdpPowershellView(this.name, anew ? null : before!.next, null, this.core).catch((e) => {
+          this.unsure ||= anew
+          throw e
+        })
         this.state.view = p.powershell
+        if (before && anew && sameSession(before, firstPage(p))) {
+          // The same session after all: what changed since is asked for as always, and nothing that is shown goes away.
+          this.stale = true
+          continue
+        }
+        const now: CommandLog | null = anew ? firstPage(p) : laterPage(before!, p)
+        if (anew || !now) this.state.allRead = false
+        this.show(now)
         if (!now || p.more) this.stale = true
       }
       this.state.error = null
@@ -113,12 +133,13 @@ export class PowerShellSession {
 
   /** The older commands the core still has. */
   async readEarlier(): Promise<void> {
-    if (this.reading || this.gone) return
+    if (this.reading || this.gone || !this.log) return
     this.reading = true
     try {
-      const now = firstPage(await api.rdpPowershellView(this.name, null, MAX_COMMANDS, this.core))
+      const now = await wholeLog(this.log, (after) => api.rdpPowershellView(this.name, after, MAX_COMMANDS, this.core))
       this.show(now)
-      this.state.allRead = true
+      this.state.allRead = Boolean(now)
+      if (!now) this.stale = true
       this.state.error = null
     } catch (e) {
       this.failed(e)

@@ -2,7 +2,8 @@
 // what the pages of commands add up to, the person's earlier commands, the password's way out of its field, and a sentence
 // in both languages for every refusal, compared with the Rust sources. Node runs the .ts file as it is.
 import { readFileSync } from 'node:fs'
-import { CommandHistory, firstLines, firstPage, laterPage, leavesText, MAX_COMMANDS, NOT_SET, notSetReason, sendSecret, variableForm, variableName, waitingCount } from '../src/powershell-log.ts'
+import { fileURLToPath } from 'node:url'
+import { CommandHistory, firstLines, firstPage, laterPage, leavesText, MAX_COMMANDS, NOT_SET, notSetReason, refusedWithoutControl, sendSecret, variableForm, variableName, waitingCount } from '../src/powershell-log.ts'
 
 const wrong = []
 const expect = (what, got, want) => {
@@ -37,6 +38,94 @@ const numbers = (log) => log.entries.map((x) => `${x.number}:${x.state}`)
   const over = laterPage(full, page([e(201), e(202)], 202))
   expect('the list keeps as many commands as the core', [over.entries.length, over.entries[0].number, over.earlier], [MAX_COMMANDS, 3, true])
 }
+
+// ---- the session's log against a stand-in core (powershell-session.ts, api.ts as they are; only the window's IPC is not there)
+{
+  const core = { session: 'a', entries: [], revision: 0, budget: 3, asked: [] }
+  /** A core as rdp-tools/src/powershell.rs pages it: an answer holds at most `budget` commands, whatever is asked for. */
+  const view = ({ after, limit = 50 }) => {
+    core.asked.push(after ?? null)
+    const most = Math.min(limit, core.budget)
+    const bare = (list) => list.map(({ changed: _, ...x }) => x)
+    if (after === undefined || after === null) {
+      const newest = core.entries.slice(-most)
+      return { powershell: {}, entries: bare(newest), next: core.revision, more: false, earlier: newest.length < core.entries.length || core.entries[0]?.number > 1 }
+    }
+    const all = core.entries.filter((x) => x.changed > after).sort((a, b) => a.changed - b.changed)
+    const some = all.slice(0, most)
+    const more = some.length < all.length
+    return { powershell: {}, entries: bare(some), next: more ? some.at(-1).changed : core.revision, more, earlier: false }
+  }
+  const run = (n = 1) => {
+    for (let i = 0; i < n; i++) core.entries.push({ ...e((core.entries.at(-1)?.number ?? 0) + 1, 'done', `${core.session}-${core.entries.length}`), changed: ++core.revision })
+  }
+  const another = (session) => Object.assign(core, { session, entries: [], revision: 0 })
+  globalThis.window = { __TAURI_INTERNALS__: { invoke: async (cmd, args) => (cmd === 'rdp_powershell_view' ? view(args) : 0), transformCallback: () => 0 } }
+  const { createServer } = await import('vite')
+  const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, ws: false, watch: null } })
+  try {
+    const { PowerShellSession } = await vite.ssrLoadModule('/src/powershell-session.ts')
+    const settled = () => new Promise((r) => setTimeout(r, 20))
+    const jobs = (s) => s.state.entries.map((x) => x.job).join(' ')
+    const opened = async () => {
+      const s = new PowerShellSession('ai-srv01', 'local')
+      s.setVisible(true)
+      await settled()
+      return s
+    }
+
+    run(3)
+    const s = await opened()
+    expect('the commands are read when the view is shown', jobs(s), 'a-0 a-1 a-2')
+    const before = core.asked.length
+    s.changed(core.revision)
+    await settled()
+    expect('a change that was read already asks nothing', core.asked.length, before)
+    another('b')
+    run()
+    s.changed(core.revision)
+    await settled()
+    expect('a lower number is another session of the name: its commands are shown', jobs(s), 'b-0')
+
+    // As many changes as the old one, and nothing that says so but the session's row that was gone.
+    another('c')
+    run()
+    s.setVisible(false)
+    s.ended()
+    expect('the commands of an ended session stay', jobs(s), 'b-0')
+    s.setVisible(true)
+    await settled()
+    expect('a session that comes back is read anew', jobs(s), 'c-0')
+    s.dispose()
+
+    another('d')
+    run(8)
+    const t = await opened()
+    expect('one answer holds the newest commands', [jobs(t), t.state.earlier], ['d-5 d-6 d-7', true])
+    await t.readEarlier()
+    expect('all that the core keeps is read, and none is said to be gone', [t.state.entries.length, t.state.earlier, t.state.allRead], [8, false, true])
+    t.ended()
+    t.changed(core.revision - 1)
+    await settled()
+    expect('the same session after all keeps what is shown', [t.state.entries.length, t.state.allRead], [8, true])
+    core.entries.splice(0, 4)
+    run(2)
+    t.changed(core.revision)
+    await settled()
+    await t.readEarlier()
+    expect('what is shown stays, also what the core no longer keeps', [t.state.entries.length, t.state.earlier], [10, false])
+    t.dispose()
+    const u = await opened()
+    await u.readEarlier()
+    expect('commands that are really gone are said to be', [u.state.entries.length, u.state.earlier, u.state.allRead], [6, true, true])
+    u.dispose()
+  } finally {
+    await vite.close()
+  }
+}
+
+// ---- a refusal that taking control answers
+expect('the refusals for want of control', ['not_paused', 'session_handing_over', 'session_handed_over', 'worker_busy'].map((kind) => refusedWithoutControl({ data: { kind } })), [true, true, true, false])
 
 // ---- the person's earlier commands
 {
