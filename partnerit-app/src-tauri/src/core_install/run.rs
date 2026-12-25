@@ -570,6 +570,18 @@ mod tests {
         let program = dir.path().join("ssh");
         std::fs::write(&program, "#!/bin/sh\nscript=$(printf '%s' \"$*\" | sed -n 's|.*printf %s \\([A-Za-z0-9+/=]*\\) .*|\\1|p' | base64 -d)\nmark=$(printf '%s' \"$script\" | grep -o '@@PIT-[0-9a-f]*' | head -n 1)\nprintf '%s-sudo:' \"$mark\" >&2\nexec sleep 20\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // A process that another test forks meanwhile may still have the new file open for writing (ETXTBSY): wait until it runs.
+        for _ in 0..200 {
+            match std::process::Command::new(&program).stderr(std::process::Stdio::null()).spawn() {
+                Ok(mut c) => {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                    break;
+                }
+                Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::ExecutableFileBusy, "{e}"),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let target = SshTarget { host: "db01.example.test".into(), user: None, port: None, options: Vec::new() };
         let step = |place: Place| Step { id: 1, kind: "verify", place, condition: None, commands: vec!["true".into()] };
         let ways = [(Place::Remote, Root::Sudo, false), (Place::Remote, Root::Auto, false), (Place::RemoteRoot, Root::Direct, false), (Place::RemoteRoot, Root::Su, false), (Place::RemoteRoot, Root::Sudo, true), (Place::RemoteRoot, Root::Auto, true)];

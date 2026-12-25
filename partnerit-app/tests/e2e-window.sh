@@ -160,7 +160,7 @@
 # destroyed, the session goes on). Afterwards the script checks that the core's display server (Xvnc) of the run is gone.
 #
 # PARTNERIT_E2E_ONLY="sessions" (or any space-separated list of case names: mode-choice standalone mode-pinned login-cancel login-timeout
-# login-refused login-address login stored ssh sessions audit incidents sync agent agent-missing agent-children kb rdp vnc web direct workspaces issues cluster display-window revoke agent-revoke
+# login-refused login-address login stored ssh sessions audit incidents sync agent agent-missing agent-children kb rdp vnc web direct workspaces machines issues cluster display-window revoke agent-revoke
 # offline expired login-grace single-instance) runs only those cases; the stored login is made first when
 # a case of the server mode is among them. Without it every case runs. The paid agent cases are named "agent-paid" (every CLI
 # of PARTNERIT_E2E_CLIS) or "<cli>-agent" (one CLI); each adds the free "agent" case it needs, and "agent" alone is the free case.
@@ -224,6 +224,7 @@ XRDP_PORT=""
 VNC="partnerit-e2e-window-vnc-$$"
 VNC_PORT=""
 VNCSSH="partnerit-e2e-window-vncssh-$$"
+TWIN="partnerit-e2e-window-twin-$$"      # a second machine with the first one's host key (the case machines)
 VNCSSH_PORT=""
 WEBPAGES="partnerit-e2e-window-web-$$"
 WEBPAGES_PORT=""
@@ -248,6 +249,7 @@ cleanup() {
   docker stop -t 1 "$VNC" >/dev/null 2>&1
   docker stop -t 1 "$VNCSSH" >/dev/null 2>&1
   docker stop -t 1 "$WEBPAGES" >/dev/null 2>&1
+  docker stop -t 1 "$TWIN" >/dev/null 2>&1
   docker rm -fv "$K3S" "$K3S_B" >/dev/null 2>&1
   if [ -n "${PARTNERIT_E2E_KEEP_WORK:-}" ]; then echo "# work directory kept: $WORK"; else rm -rf "$WORK"; fi
   e2e_nested_stop
@@ -1738,6 +1740,24 @@ if want workspaces; then                        # job-xg9w: workspaces and an ag
     check_workspaces_case "$SSHD_PORT" "$SSH_PASSWORD"
     export PARTNERIT_SELFTEST_DIR=$MAIN_DIR
     docker stop -t 1 "$SSHD" >/dev/null 2>&1 && SSHD_PORT=""
+  else
+    FAILS=$((FAILS+1))
+  fi
+fi
+if want machines; then                          # job-vm1m, job-fo46, job-jqvx: one host key on two machines, an agent's programs (free)
+  if start_sshd && docker run --rm -d --name "$TWIN" --hostname partnerit-e2e-twin -p 127.0.0.1::22 partnerit-test-sshd:local >/dev/null; then
+    MAIN_DIR=$PARTNERIT_SELFTEST_DIR
+    export PARTNERIT_SELFTEST_DIR="$WORK/app-machines"    # a registry of its own: no machine is known to it
+    wd="$WORK/machines-agent-work"; mkdir -p "$PARTNERIT_SELFTEST_DIR" "$wd"
+    printf 'import tkinter\nw = tkinter.Tk()\nw.title("partnerit")\nw.geometry("300x200")\nw.mainloop()\n' >"$wd/window.py"
+    twin_port=$(docker port "$TWIN" 22/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)
+    reseed
+    PARTNERIT_SELFTEST_SSH_TARGET=tester@127.0.0.1 PARTNERIT_SELFTEST_SSH_PORT=$SSHD_PORT PARTNERIT_SELFTEST_SSH_PASSWORD=fake-ssh-password-0001 \
+      PARTNERIT_SELFTEST_VNC_TARGET=twin PARTNERIT_SELFTEST_VNC_PORT=$twin_port PARTNERIT_SELFTEST_VNC_PASSWORD=none \
+      PARTNERIT_SELFTEST_CORE_PATH="$APP/tests/window/stand-in:$PATH" PARTNERIT_SELFTEST_GUARD_S=4 PARTNERIT_SELFTEST_AGENT_WORKDIR="$wd" run_case machines en_US.UTF-8
+    if pgrep -f -- "$wd/window.py" >/dev/null; then fail "machines: a program of the agent is left"; else pass "machines: no program of the agent is left"; fi
+    export PARTNERIT_SELFTEST_DIR=$MAIN_DIR
+    docker stop -t 1 "$SSHD" "$TWIN" >/dev/null 2>&1; SSHD_PORT=""
   else
     FAILS=$((FAILS+1))
   fi

@@ -117,12 +117,14 @@
 //            container, a test core whose home holds a kubeconfig; free, no model call): see selftest-cluster.ts
 //   core-replaced, update-terminal, update-outside, update-after  the window through an upgrade of its packages, driven
 //                   by tests/e2e-update.sh (selftest-update.ts)
+//   machines  two machines with one host key, and the programs of an agent that ends (selftest-machines.ts).
 //   display-window  start with the stored login; the separate windows of display sessions (src-tauri/src/display_windows.rs):
 //            an agent's display session shown in a real window display-<n> with its program in the title, the window
 //            following the desktop's size and display_window_fit, display_move to a tab and back, and the person's close
 //            (free, no agent, no container): see selftest-display.ts
 // Everything is read from the DOM, the xterm buffer and Rust (`terminal_list`, `selftest_leftovers`); nothing looks at
 // the screen. The result goes to Rust (`selftest_report`), which prints it as one JSON object and ends the process.
+import { machinesCase, type MachinesKit } from './selftest-machines'
 import { approve, restShown } from './selftest-press'
 import { invoke } from '@tauri-apps/api/core'
 import type { Terminal } from '@xterm/xterm'
@@ -2265,6 +2267,7 @@ Then report the exact output of step 2.`
 
     await step('the agent connects and runs uptime: host key accepted with the button, password typed, folder trust accepted', async () => {
       let trusted = false
+      let wentOn = false
       const end = performance.now() + 300000
       for (;;) {
         const view = agentOf(tab.session.id)
@@ -2283,6 +2286,15 @@ Then report the exact output of step 2.`
           type(tab.session, '\r')
           trusted = true
           answered.push('folder trust')
+        }
+        // Antigravity CLI gives the model no MCP tool in the first turn (crates/agents/src/antigravity.rs, FIRST_TURN): the agent asks for
+        // another message, and the person sends one.
+        if (st.cli === 'antigravity' && !wentOn && view?.tools && !view.used.length && bufferLines(tab.session.term).some((l) => /go on/i.test(l)) && bufferLines(tab.session.term).some((l) => l.includes('? for shortcuts'))) {
+          wentOn = true
+          type(tab.session, 'go on')
+          await sleep(1000)
+          type(tab.session, '\r')
+          answered.push('"go on" after the first turn')
         }
         await sleep(250)
       }
@@ -3320,6 +3332,7 @@ Then report the exact output of step 2.`
         lines: (tab) => bufferLines(tab.session.term),
       })
       break
+    case 'machines':
     case 'workspaces':
     case 'issues': {
       const kit: ScopeKit = {
@@ -3338,7 +3351,10 @@ Then report the exact output of step 2.`
         type: (tab, text) => type(tab.session, text),
         wholeLines: (tab) => wholeLines(tab.session.term),
       }
-      await (testCase === 'issues' ? issuesCase(kit) : workspacesCase(kit))
+      if (testCase === 'machines') {
+        const [ssh, twin] = [await invoke<MachinesKit['ssh']>('selftest_ssh_target'), await invoke<MachinesKit['ssh']>('selftest_vnc_target')]
+        await machinesCase({ ...kit, ssh, twinPort: twin.port })
+      } else await (testCase === 'issues' ? issuesCase(kit) : workspacesCase(kit))
       break
     }
     case 'core-replaced':

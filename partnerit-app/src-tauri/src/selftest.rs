@@ -148,7 +148,7 @@ pub fn setup(app: &tauri::App) {
         Ok("rdp") => LIMIT_RDP,
         Ok("web") => LIMIT_WEB,
         Ok("direct") => LIMIT_DIRECT,
-        Ok("workspaces" | "issues") => LIMIT_SCOPES,
+        Ok("workspaces" | "issues" | "machines") => LIMIT_SCOPES,
         Ok("agent") => LIMIT_AGENT,
         Ok("agent-paid") => LIMIT_AGENT_PAID,
         Ok("login-grace") => LIMIT_GRACE,

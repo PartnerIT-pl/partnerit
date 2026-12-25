@@ -142,7 +142,8 @@ if run_direction forward standalone server; then
   check "forward: the second process had no core running and no socket at its report" \
     test "$(json "$SECOND" 'd["core_at_report"]["processes"] == 0 and not d["core_at_report"]["socket_present"]')" = "True"
   # The files directly in <data> are the core's own (its instance, the authorised windows, the key changes, their locks).
-  check "forward: the first process had recorded nothing outside <data>/standalone/" test "$(json "$FIRST" '[e for e in d["data_entries"] if not e.startswith(("instance", "authorized_windows", "window_key_changes"))]')" = "['standalone']"
+  # `test-ssh-home` is made only by a core with the test driver, the build of this test.
+  check "forward: the first process had recorded nothing outside <data>/standalone/" test "$(json "$FIRST" '[e for e in d["data_entries"] if not e.startswith(("instance", "authorized_windows", "window_key_changes")) and e != "test-ssh-home"]')" = "['standalone']"
   LOG="$D/data/standalone/audit/device-standalone.jsonl"
   check "forward: the audit log of the standalone mode exists" test -f "$LOG"
   check "forward: it holds one work_mode_changed record, from standalone to server, naming the core" python3 - "$LOG" <<'PY'
