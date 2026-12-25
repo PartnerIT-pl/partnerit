@@ -69,6 +69,7 @@ import FormField from './ui/FormField.vue'
 import LoadingState from './ui/LoadingState.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import StepTrail from './ui/StepTrail.vue'
+import PlainText from './ui/PlainText.vue'
 import PasswordQuestion from './PasswordQuestion.vue'
 import CoreInstallSession from './CoreInstallSession.vue'
 
@@ -835,7 +836,7 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
     <header class="core-register-head">
       <StepTrail :steps="trail.steps" :current="trail.current" :finished="stage === 'outcome' && outcome?.state === 'installed'" />
       <component :is="headingTag" :id="titleId" ref="heading" tabindex="-1" data-testid="core-install-title">{{ title }}</component>
-      <p v-if="intro" class="muted" data-testid="core-install-intro">{{ intro }}</p>
+      <p v-if="intro" class="muted" data-testid="core-install-intro"><PlainText :text="intro" /></p>
     </header>
 
     <!-- After a run: what it did there stays done, whichever stage one goes back to. -->
@@ -1007,7 +1008,7 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
           </dl>
           <p v-if="chosen.verified" class="message" data-tone="info" data-testid="core-install-verified"><Icon name="shieldCheck" /><span>{{ t('cores.install.file.verified', { sums: plan.file.sums_name }) }}</span></p>
           <template v-else>
-            <p class="message" data-tone="warning" data-testid="core-install-unverified"><Icon name="alert" /><span>{{ t('cores.install.file.unverified', { sums: plan.file.sums_name }) }}</span></p>
+            <p class="message" data-tone="warning" data-testid="core-install-unverified"><Icon name="alert" /><span><PlainText :text="t('cores.install.file.unverified', { sums: plan.file.sums_name })" /></span></p>
             <div class="setting-choice">
               <label class="choice">
                 <input
@@ -1074,7 +1075,7 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
       />
       <template v-if="stage === 'outcome' && failure">
         <p class="message" data-tone="danger" data-testid="core-install-failure" :data-code="outcomeCode">
-          <Icon name="alert" /><span>{{ failure.text }}</span>
+          <Icon name="alert" /><span><PlainText :text="failure.text" /></span>
         </p>
         <p v-if="failure.detail" class="install-detail"><span class="quoted-label">{{ t('cores.install.outcome.said') }}</span> <code class="core-literal">{{ failure.detail }}</code></p>
         <p v-if="failure.next" class="field-hint" data-testid="core-install-next">{{ failure.next }}</p>
@@ -1120,7 +1121,7 @@ const rdpAnswers = computed(() => props.transport === 'ssh' && reason.value === 
     </details>
 
     <p v-if="problem" ref="problemEl" class="message" data-tone="danger" role="alert" tabindex="-1" data-testid="core-install-problem">
-      <Icon name="alert" /><span>{{ problem }}</span>
+      <Icon name="alert" /><span><PlainText :text="problem" /></span>
     </p>
     <details v-if="problem && problemDetail" class="tools-failed-details" data-testid="core-install-problem-detail">
       <summary>{{ t('cores.install.outcome.details') }}</summary>

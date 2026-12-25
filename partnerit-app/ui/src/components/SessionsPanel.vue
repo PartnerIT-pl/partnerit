@@ -600,7 +600,7 @@ async function handOver(): Promise<void> {
       <div class="web-no-browser-text">
         <p id="web-no-browser-title" class="web-no-browser-title">{{ t('web.status.title') }}</p>
         <p>{{ t('web.status.text') }}</p>
-        <p v-if="services.webStatus?.browser.detail" class="muted web-no-browser-detail" data-testid="web-no-browser-detail">{{ services.webStatus.browser.detail }}</p>
+        <p v-if="services.webStatus?.browser.detail" class="muted web-no-browser-detail" data-testid="web-no-browser-detail"><PlainText :text="services.webStatus.browser.detail" /></p>
         <button type="button" class="btn btn-sm" data-testid="web-status-check" :disabled="checking" @click="checkBrowser()"><Icon name="refresh" />{{ t('web.status.check') }}</button>
       </div>
     </section>
@@ -898,7 +898,7 @@ async function handOver(): Promise<void> {
           <Icon name="power" />
           <h2 id="disconnect-title">{{ t('sessions.confirm.title', { host: confirming.host }) }}</h2>
         </div>
-        <p id="disconnect-which" data-testid="disconnect-which">{{ confirming.which }}</p>
+        <p id="disconnect-which" data-testid="disconnect-which"><PlainText :text="confirming.which" /></p>
         <p id="disconnect-text">{{ confirmText(confirming) }}</p>
         <div class="actions">
           <button type="button" class="btn" autofocus data-testid="confirm-cancel" @click="confirming = null">{{ t('sessions.confirm.cancel') }}</button>
@@ -912,7 +912,7 @@ async function handOver(): Promise<void> {
       <div class="modal-body" data-testid="confirm-agent-end">
         <div class="modal-head">
           <Icon name="power" />
-          <h2 id="agent-end-title">{{ t('sessions.agentEndTitle', { agent: agentRowWords(ending) }) }}</h2>
+          <h2 id="agent-end-title"><PlainText :text="t('sessions.agentEndTitle', { agent: agentRowWords(ending) })" /></h2>
         </div>
         <p id="agent-end-text">{{ t('sessions.agentEndText') }}</p>
         <div class="actions">

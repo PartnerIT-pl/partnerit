@@ -325,6 +325,14 @@
   flex-shrink: 1000;
 }
 
+/* An ordinary window has no room for that line beside everything else: the version, which has nothing to say then, and the
+   notes of the release step aside, so the names of the core and of the account are whole. */
+@media (max-width: 90em) {
+  .statusbar-start > .status-problem ~ :is(.status-text.update-indicator, .whats-new-entry) {
+    display: none;
+  }
+}
+
 @media (max-width: 50em) {
   .status-problem .status-line {
     position: absolute;

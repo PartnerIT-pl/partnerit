@@ -13,6 +13,7 @@ import { announce } from '../notify'
 import { errorText } from '../text'
 import { retryTools, tools, toolsFailure } from '../tools'
 import Icon from './ui/Icon.vue'
+import { vCard } from '../scroll-ends'
 
 const { t, te } = useI18n()
 const reason = computed(() => toolsFailure())
@@ -41,6 +42,7 @@ async function retry(): Promise<void> {
 <template>
   <section
     v-if="reason"
+    v-card
     class="message tools-failed"
     data-tone="danger"
     aria-labelledby="tools-failed-title"

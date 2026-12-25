@@ -212,7 +212,7 @@ const action = computed(() =>
     <form ref="form" class="modal-body target-link" novalidate data-testid="target-link" :data-step="question ? 'question' : 'form'" :data-reason="question?.details.reason" @submit.prevent="submit()">
       <div class="modal-head">
         <Icon :name="kind === 'cluster' ? 'cluster' : 'cloud'" />
-        <h2 id="target-link-title" tabindex="-1" data-testid="target-question-title">{{ title }}</h2>
+        <h2 id="target-link-title" tabindex="-1" data-testid="target-question-title"><PlainText :text="title" /></h2>
       </div>
 
       <ScrollArea v-if="question" :label="title">
@@ -224,16 +224,16 @@ const action = computed(() =>
           </template>
         </dl>
         <fieldset class="host-choices" :aria-describedby="answerError ? 'target-question-error' : undefined">
-          <legend>{{ t('targets.question.legend', { context: question.context }) }}</legend>
+          <legend><PlainText :text="t('targets.question.legend', { context: question.context })" /></legend>
           <div v-for="r in question.records" :key="r.record_id" class="host-choice" :data-checked="answer === r.record_id">
             <label class="choice"><input v-model="answer" type="radio" name="target-answer" :value="r.record_id" :aria-invalid="answerError ? true : undefined" data-testid="target-answer-same" @change="answerError = null" /><span>{{ t('targets.question.same_as', { name: r.label }) }}</span></label>
             <div class="host-choice-body">
-              <p class="field-hint">{{ t('targets.question.sameHint', { systems: r.systems.map((p) => p.system.name).join(', ') || t('kb.host.inNoSystem'), time: r.ways[0]?.verified_at ? when(r.ways[0].verified_at) : t('targets.question.never') }) }}</p>
+              <p class="field-hint"><PlainText :text="t('targets.question.sameHint', { systems: r.systems.map((p) => p.system.name).join(', ') || t('kb.host.inNoSystem'), time: r.ways[0]?.verified_at ? when(r.ways[0].verified_at) : t('targets.question.never') })" /></p>
             </div>
           </div>
           <div class="host-choice" :data-checked="answer === 'another'">
             <label class="choice"><input v-model="answer" type="radio" name="target-answer" value="another" data-testid="target-answer-another" @change="answerError = null" /><span>{{ t('targets.question.another') }}</span></label>
-            <div class="host-choice-body"><p class="field-hint">{{ t('targets.question.anotherHint', { name: askedNames }) }}</p></div>
+            <div class="host-choice-body"><p class="field-hint"><PlainText :text="t('targets.question.anotherHint', { name: askedNames })" /></p></div>
           </div>
         </fieldset>
         <p v-if="answerError" id="target-question-error" class="field-error" role="alert" data-testid="target-question-error"><Icon name="alert" /><span>{{ answerError }}</span></p>

@@ -8,7 +8,7 @@
 // A part is an element with words of its own (or a picture). What was seen of it counts until its words change, so a line
 // that comes in later (a problem, a measured impact) has to be seen as well, and the rest need not be read again.
 import { nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
-import { keepTop, startTop } from './scroll-ends'
+import { keepTop, measureSigns, signOf, startTop } from './scroll-ends'
 
 /** The card or dialog a button decides about; the inner ones first. A question of ssh has its heading outside its body. */
 const REGIONS = '.access-entry, .hold, .handover-card, .modal-body, .core-setup'
@@ -16,8 +16,8 @@ const REGIONS = '.access-entry, .hold, .handover-card, .modal-body, .core-setup'
 const BESIDE = 'button, select, textarea, script, style, .actions, .hold-decision, .time-left, .visually-hidden, [hidden]'
 /** Rounding of the engines' boxes. */
 const NEAR = 2
-/** What stays in view when the next part is shown, a whole line: one cut in two halves is never read, and the fade over the
- *  docked row covers the last one. */
+/** What stays in view when the next part is shown, a whole line: one cut in two halves is never read, and the sign of more
+ *  covers the last one. */
 const overlap = (): number => parseFloat(getComputedStyle(document.documentElement).fontSize) * 1.75
 
 /** So long a question may still move and change its size after it has appeared, while the page around it loads; later, such a
@@ -73,7 +73,7 @@ class Views {
       // A part without a box of its own (`display: contents`) shows and cuts nothing, whatever its `overflow` says.
       if (box.getClientRects().length && /(auto|scroll|hidden|clip)/.test(getComputedStyle(box).overflowY)) {
         const r = box.getBoundingClientRect()
-        v = { top: r.top, bottom: r.bottom }
+        v = { top: r.top, bottom: r.bottom - signOf(box, '::after') }
       } else v = null
       this.scrollers.set(box, v)
     }
@@ -90,7 +90,7 @@ class Views {
     for (const d of this.docked) {
       if (d.el.contains(e)) continue
       const r = d.el.getBoundingClientRect()
-      if (d.end) v.bottom = Math.min(v.bottom, r.top)
+      if (d.end) v.bottom = Math.min(v.bottom, r.top - signOf(d.el, '::before'))
       else v.top = Math.max(v.top, r.bottom)
     }
     return v
@@ -179,6 +179,7 @@ export function useReached(region: () => HTMLElement | null, key: () => string):
     // Not laid out (a closed panel, a tab that is not shown): nothing is seen and nothing is missing yet.
     if (!of?.getClientRects().length || getComputedStyle(of).visibility === 'hidden') return reached.value
     keepTop(of)
+    measureSigns(of)
     // A page that loads moves the question under what comes in above it: what was in view for that moment has not been read.
     const now = placeOf(of)
     if (Math.abs(now - place) > MOVED && performance.now() - since < LOADING_MS) seen = new WeakMap()
@@ -240,6 +241,9 @@ export function useReached(region: () => HTMLElement | null, key: () => string):
       box.scrollTop += by
       moved ||= Math.abs(box.scrollTop - was) >= 1
       look()
+      // The outer box alone has shown more of it: that is read first, before the inner one scrolls it away.
+      const left = first()
+      if (!left || left.from > before + 1) break
     }
     // What no scrolling can show (cut by a box of a fixed height) must not hold the button for good.
     const still = first()

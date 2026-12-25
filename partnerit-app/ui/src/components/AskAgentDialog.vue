@@ -110,7 +110,7 @@ const close = () => (connectUi.ask = null)
       <fieldset class="choice-list">
         <legend>{{ t('connect.ask.to') }}</legend>
         <label v-for="a in agents" :key="a.tab.key" class="choice" data-testid="ask-agent" :data-tab="a.tab.key" :data-terminal="a.tab.session.id" :data-core="a.tab.session.core ?? ''">
-          <input v-model="to" type="radio" name="ask-agent" :value="a.tab.key" :autofocus="to === a.tab.key" />
+          <input v-model="to" type="radio" name="ask-agent" :value="a.tab.key" :autofocus="to === a.tab.key" @change="($event.target as HTMLInputElement).focus()" />
           <CliMark :cli="a.cli" />
           <span class="choice-text">
             <span>{{ agentName(t, a.cli, a.tab) }}</span>
@@ -119,7 +119,7 @@ const close = () => (connectUi.ask = null)
           </span>
         </label>
         <label class="choice" data-testid="ask-agent-new">
-          <input v-model="to" type="radio" name="ask-agent" :value="NEW" :autofocus="to === NEW" />
+          <input v-model="to" type="radio" name="ask-agent" :value="NEW" :autofocus="to === NEW" @change="($event.target as HTMLInputElement).focus()" />
           <CliMark :cli="fresh.cli" />
           <span class="choice-text">
             <span>{{ t('connect.ask.new') }}</span>

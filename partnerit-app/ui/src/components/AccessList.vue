@@ -260,7 +260,7 @@ const listActions = computed<RowAction[]>(() => [
     </section>
     <p v-else-if="ways.probedNothing && !ways.probing" class="field-hint" data-testid="access-probed-nothing" :data-outcome="ways.probeOutcome ?? ''">{{ nothingText(ways.probeOutcome) }}</p>
 
-    <p v-if="status" class="message" :data-tone="status.tone" role="status" data-testid="access-status"><Icon :name="status.tone === 'danger' ? 'alert' : 'check'" /><span>{{ status.text }}</span></p>
+    <p v-if="status" class="message" :data-tone="status.tone" role="status" data-testid="access-status"><Icon :name="status.tone === 'danger' ? 'alert' : 'check'" /><span><PlainText :text="status.text" /></span></p>
     <div v-if="viaChoices.length > 1" class="access-via" data-testid="access-via-field">
       <label for="access-via">{{ t('connect.via.label') }}</label>
       <span class="select-wrap">

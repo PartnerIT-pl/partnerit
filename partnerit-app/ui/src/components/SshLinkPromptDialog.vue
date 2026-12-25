@@ -154,7 +154,7 @@ async function send(id: number, choice: SshLinkChoice): Promise<void> {
         <Icon :name="icon(current)" />
         <h2 id="ssh-link-prompt-title" data-testid="ssh-link-prompt-title">{{ titleOf(current) }}</h2>
       </div>
-      <p id="ssh-link-prompt-intro" class="field-hint" data-testid="ssh-link-prompt-intro">{{ t(installing(current) ? 'sshLink.introInstall' : 'sshLink.intro', { destination: destination(current) }) }}</p>
+      <p id="ssh-link-prompt-intro" class="field-hint" data-testid="ssh-link-prompt-intro"><PlainText :text="t(installing(current) ? 'sshLink.introInstall' : 'sshLink.intro', { destination: destination(current) })" /></p>
       <p v-if="again" class="message" data-tone="warning" data-testid="ssh-link-prompt-again"><Icon name="refresh" /><span>{{ t('prompt.again') }}</span></p>
       <!-- What the question is about scrolls when the window is small; the field and the buttons stay in view. For the
            host key, what the decision rests on comes first: the fingerprint and the advice. -->

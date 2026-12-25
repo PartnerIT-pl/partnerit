@@ -3,6 +3,7 @@
 // itself what has been on the screen (the lines of text, by what the browser finds at their place), not by asking the
 // module that is checked (src/reached.ts). It fails when
 //   - a dialog opens scrolled down,
+//   - the approving button is not on the screen when the question comes, and no line at the edge of the view leads to it,
 //   - the approving button works before every line of the question has been on the screen, or never works,
 //   - the button that refuses waits,
 //   - a dialog has a warning that is not whole on the screen and a button that sends the form at once (a plain submit button;
@@ -87,10 +88,15 @@ const PAGE = `(() => {
       const region = regionOf(b)
       const dialog = b.closest('dialog')
       const tops = dialog ? [dialog, ...dialog.querySelectorAll('.modal-body, .modal-scroll, .prompt-question')].map((e) => e.scrollTop) : []
-      const safe = [...(b.closest('.actions, .host-question-answers')?.querySelectorAll('button:not([data-decides])') ?? [])].filter((x) => x.getClientRects().length)
+      const safe = [...(b.closest('.actions')?.querySelectorAll('button:not([data-decides])') ?? [])].filter((x) => x.getClientRects().length)
       // A question inside a longer dialog (a step of the wizard) begins at the top of what scrolls.
       const outer = dialog && region ? region.parentElement.closest('dialog, .modal-body') : null
-      return { part: b.matches('[data-decides-part]'), nested: Boolean(outer?.matches('.modal-body')), asked: outer ? Math.round(region.getBoundingClientRect().top - outer.getBoundingClientRect().top) : 0, testid: b.dataset.testid, step: b.dataset.step ?? '', waits: Boolean(b.dataset.settling), off: b.disabled || b.getAttribute('aria-disabled') === 'true', top: Math.max(0, ...tops), title: dialog ? (() => { const h = dialog.querySelector('h2')?.getBoundingClientRect(); return h ? h.top - dialog.getBoundingClientRect().top : 0 })() : 0, safeWaits: safe.filter((x) => x.disabled || x.getAttribute('aria-disabled') === 'true').map((x) => x.dataset.testid), region: Boolean(region), ...(region ? look(region) : { missing: 0, first: '' }) }
+      const box = b.getBoundingClientRect()
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+      // An entry of a list, or a question that was scrolled past, is not a question that has just come.
+      const scroller = region?.closest('.side-panel, .main-view')
+      const elsewhere = b.closest('.access-entry') || (scroller && region.getBoundingClientRect().bottom <= scroller.getBoundingClientRect().top)
+      return { there: Boolean(elsewhere || (hit && b.contains(hit))), part: b.matches('[data-decides-part]'), nested: Boolean(outer?.matches('.modal-body')), asked: outer ? Math.round(region.getBoundingClientRect().top - outer.getBoundingClientRect().top) : 0, testid: b.dataset.testid, step: b.dataset.step ?? '', waits: Boolean(b.dataset.settling), off: b.disabled || b.getAttribute('aria-disabled') === 'true', top: Math.max(0, ...tops), title: dialog ? (() => { const h = dialog.querySelector('h2')?.getBoundingClientRect(); return h ? h.top - dialog.getBoundingClientRect().top : 0 })() : 0, safeWaits: safe.filter((x) => x.disabled || x.getAttribute('aria-disabled') === 'true').map((x) => x.dataset.testid), region: Boolean(region), ...(region ? look(region) : { missing: 0, first: '' }) }
     },
     press: (i) => buttons()[i].click(),
     calls: () => window.__preview.calls.length,
@@ -151,10 +157,18 @@ export async function decisions({ ui, views, only, setup, open, evaluate, sleep,
     const list = await evaluate('window.__decide.list()')
     if (!list.length) continue
     small.push([name, query])
-    for (const [i, id] of list.entries()) {
+    // A second answer of the same row comes when everything was seen: the list is read again after each button.
+    for (let i = 0, ids = list; i < ids.length; i++, ids = await evaluate('window.__decide.list()')) {
+      const id = ids[i]
       found.add(id)
       const at = `${name} ${id}`
       let s = await settle(i)
+      if (i === 0 && !s.gone && !s.there) {
+        const leads = await evaluate(`(() => { const b = document.querySelector('[data-testid=host-question-below]'); if (!b?.getClientRects().length) return false; const r = b.getBoundingClientRect(); const seen = b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); if (seen) b.click(); return seen })()`)
+        await sleep(300)
+        s = await settle(i)
+        if (!leads || !s.there) fail(at, 'the button is not on the screen when the question comes, and nothing leads to it')
+      }
       // A form the person fills in opens at the field that has the keyboard.
       if (i === 0 && !s.nested && !s.part && (s.top > 1 || s.title < 0)) fail(at, `opens scrolled down by ${s.top} px (title at ${s.title})`)
       if (i === 0 && s.nested && !s.part && s.asked < 0) fail(at, `the question opens cut at its top by ${-s.asked} px`)

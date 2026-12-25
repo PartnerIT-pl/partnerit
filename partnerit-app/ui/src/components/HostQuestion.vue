@@ -3,12 +3,13 @@
 // session shows and what is known stand under each other, fact by fact, since the person decides by the difference; with
 // several known hosts each is a choice with its own facts. Each answer says what follows from it. Neither is the
 // recommended one: the window does not know, and a wrong "the same" mixes two machines' records.
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { coreTag } from '../cores'
 import { answerHostQuestion, hostQuestionKey, hostQuestions, type HostAnswer, type HostCandidate, type HostQuestion } from '../host-questions'
 import { kbErrorText } from '../kb-text'
 import { announce } from '../notify'
+import { watchCard } from '../scroll-ends'
 import ApproveButton from './ui/ApproveButton.vue'
 import Icon from './ui/Icon.vue'
 import PlainText from './ui/PlainText.vue'
@@ -53,6 +54,33 @@ const sameAddress = computed(() => Boolean(keys.value && known.value?.addresses.
 /** What the answer is about: when a reading brings other facts, the buttons wait again. */
 const facts = computed(() => JSON.stringify([props.q.kind, props.q.reported, props.q.candidates]))
 const box = ref<HTMLElement | null>(null)
+let stopCard: (() => void) | null = null
+/** On the host's page the question can be under the view's lower edge (a small window, a large text): the view then says so in
+ *  a line at that edge, which leads to it. Not once the person has scrolled past it. */
+const page = ref<HTMLElement | null>(null)
+const below = ref(false)
+let sight: IntersectionObserver | null = null
+onMounted(() => {
+  const card = box.value!.querySelector<HTMLElement>('.handover-card')!
+  stopCard = watchCard(card)
+  page.value = props.place === 'page' ? box.value!.closest<HTMLElement>('.main-view') : null
+  if (!page.value || typeof IntersectionObserver !== 'function') return
+  sight = new IntersectionObserver((seen) => {
+    const last = seen.at(-1)!
+    const view = page.value!.getBoundingClientRect()
+    below.value = !last.isIntersecting && view.height > 0 && last.boundingClientRect.bottom > view.bottom
+  })
+  sight.observe(card.querySelector('.actions')!)
+})
+onBeforeUnmount(() => {
+  stopCard?.()
+  sight?.disconnect()
+})
+function goTo(): void {
+  if (page.value) page.value.scrollTop = page.value.scrollHeight
+  box.value?.scrollIntoView({ block: 'start' })
+  box.value?.focus({ preventScroll: true })
+}
 
 async function answer(how: HostAnswer): Promise<void> {
   const host = how === 'this_one' ? chosen.value : (known.value?.host_id ?? '')
@@ -79,7 +107,7 @@ async function answer(how: HostAnswer): Promise<void> {
 </script>
 
 <template>
-  <section ref="box" class="handover handover-panel host-question" :aria-labelledby="`${id}-title`" data-testid="host-question" :data-place="place" :data-kind="q.kind">
+  <section ref="box" class="handover handover-panel host-question" :tabindex="place === 'page' ? -1 : undefined" :aria-labelledby="`${id}-title`" data-testid="host-question" :data-place="place" :data-kind="q.kind">
     <div class="handover-card">
       <component :is="place === 'panel' ? 'h5' : 'h4'" :id="`${id}-title`" class="handover-title"><Icon name="question" /><span>{{ t('hostQuestion.title') }}</span></component>
       <p v-if="place === 'page'" class="muted handover-where"><PlainText :text="t('hostQuestion.session', { session: q.session, target: q.target })" /><template v-if="coreTag(t, q.core)">{{ ' ' }}<span data-testid="host-question-core">{{ t('cores.tag.line', { core: coreTag(t, q.core) }) }}</span></template></p>
@@ -151,16 +179,24 @@ async function answer(how: HostAnswer): Promise<void> {
       </template>
       <p class="muted">{{ t('hostQuestion.until') }}</p>
       <p v-if="problem" class="message" data-tone="warning" role="alert" data-testid="host-question-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
-      <div class="host-question-answers">
+      <!-- What each answer means comes before the answers, which stay in view while the question scrolls under them. -->
+      <dl class="host-question-means">
         <div>
-          <ApproveButton class="btn" :busy="busy" :aria-describedby="`${id}-same`" :after="facts" data-testid="host-question-same" @approve="answer(several ? 'this_one' : 'same_machine')">{{ t(several ? 'hostQuestion.thisOne' : 'hostQuestion.same') }}</ApproveButton>
-          <span :id="`${id}-same`" class="muted">{{ t(`hostQuestion.means.${wording}`) }}</span>
+          <dt>{{ t(several ? 'hostQuestion.thisOne' : 'hostQuestion.same') }}</dt>
+          <dd :id="`${id}-same`">{{ t(`hostQuestion.means.${wording}`) }}</dd>
         </div>
         <div>
-          <ApproveButton class="btn" :busy="busy" :aria-describedby="`${id}-another`" :after="facts" data-testid="host-question-another" @approve="answer('another_machine')">{{ t('hostQuestion.another') }}</ApproveButton>
-          <span :id="`${id}-another`" class="muted">{{ t('hostQuestion.means.another') }}</span>
+          <dt>{{ t('hostQuestion.another') }}</dt>
+          <dd :id="`${id}-another`">{{ t('hostQuestion.means.another') }}</dd>
         </div>
+      </dl>
+      <div class="actions">
+        <ApproveButton class="btn" :busy="busy" :aria-describedby="`${id}-same`" :after="facts" data-testid="host-question-same" @approve="answer(several ? 'this_one' : 'same_machine')">{{ t(several ? 'hostQuestion.thisOne' : 'hostQuestion.same') }}</ApproveButton>
+        <ApproveButton class="btn" follows :busy="busy" :aria-describedby="`${id}-another`" :after="facts" data-testid="host-question-another" @approve="answer('another_machine')">{{ t('hostQuestion.another') }}</ApproveButton>
       </div>
     </div>
+    <Teleport v-if="page && below" :to="page">
+      <button type="button" class="btn host-question-below" data-testid="host-question-below" @click="goTo()"><Icon name="question" />{{ t('hostQuestion.title') }}<Icon name="chevronDown" /></button>
+    </Teleport>
   </section>
 </template>

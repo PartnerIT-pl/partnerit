@@ -149,8 +149,9 @@ function close(): void {
         </p>
         <fieldset class="choice-list access-entry-protocols">
           <legend>{{ t('connect.entry.protocol') }}</legend>
+          <!-- Some WebViews do not move the keyboard to a radio button that is clicked: its ring stayed on the one before. -->
           <label v-for="p in PROTOCOLS" :key="p" class="choice" data-testid="connect-protocol" :data-protocol="p">
-            <input v-model="protocol" type="radio" name="connect-protocol" :value="p" :autofocus="protocol === p" />
+            <input v-model="protocol" type="radio" name="connect-protocol" :value="p" :autofocus="protocol === p" @change="($event.target as HTMLInputElement).focus()" />
             <span class="choice-text"><span>{{ protocolName(t, p) }}</span></span>
           </label>
         </fieldset>

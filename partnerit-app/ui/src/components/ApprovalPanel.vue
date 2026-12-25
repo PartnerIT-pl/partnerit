@@ -11,6 +11,7 @@ import { asApiError, type HoldView } from '../api'
 import { plain } from '../excerpt-lines'
 import { closeSide, showView } from '../panels'
 import { withKeys } from '../keyboard'
+import { vCard, vMore } from '../scroll-ends'
 import { decideHold, heldUntil, services } from '../services'
 import { coreTag, itemKey } from '../cores'
 import { errorText, clusterOf, noteText, originParts, outcomeText } from '../text'
@@ -171,6 +172,7 @@ function showTab(tab: Tab): void {
 <template>
   <SidePanel
     id="approvals-panel"
+    v-more
     :open="services.panelOpen"
     :title="t('approvals.title')"
     testid="approvals-panel"
@@ -184,6 +186,7 @@ function showTab(tab: Tab): void {
     <EmptyState v-if="!services.holds.length" icon="shieldCheck" testid="approvals-none">{{ t('approvals.none') }}</EmptyState>
     <article
       v-for="(h, i) in services.holds"
+      v-card
       :key="itemKey(h.view.core, h.view.id)"
       class="entry hold"
       :class="{ 'hold-on-cluster': clusters(h.view).length > 0 }"
@@ -223,7 +226,7 @@ function showTab(tab: Tab): void {
         <Icon name="server" /><span>{{ t('cores.tag.line', { core: coreTag(t, h.view.core) }) }}</span>
       </p>
       <p class="hold-label hold-what" :id="`${domId(h.view)}-what`">{{ t('approvals.what') }}</p>
-      <pre class="command" data-testid="hold-command" tabindex="0"><PlainText :text="h.view.command" lines /></pre>
+      <pre v-more class="command" data-testid="hold-command" tabindex="0"><PlainText :text="h.view.command" lines /></pre>
       <HoldSecret v-if="h.view.incident" :incident="h.view.incident" :core="h.view.core" />
       <template v-if="isWeb(h.view)">
         <p class="hold-label">{{ t('approvals.element') }}</p>

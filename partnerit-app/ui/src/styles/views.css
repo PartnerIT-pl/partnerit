@@ -683,8 +683,10 @@
   overflow-wrap: anywhere;
 }
 
-/* A name of a setting or a server among the words of a sentence: whole on the next line, not cut at the end of this one. */
-.core-literal[data-word] {
+/* A name of a setting or a server among the words of a sentence: whole on the next line, not cut at the end of this one. The
+   same for a short name with a hyphen (PlainText.vue) where something is asked or warned about: it is compared there. */
+.core-literal[data-word],
+:is(.hold, .handover-card, .message, .term-warnings, .modal-body, .prompt-question, .shell-bands, .term-bar) .whole {
   display: inline-block;
   max-inline-size: 100%;
 }
@@ -1610,6 +1612,11 @@
     max-block-size: 32dvh;
   }
 
+  /* The text starts beside the icon, not on a line under it. */
+  .shell-bands :is(.link-band-body, .tools-failed-body) {
+    flex-basis: 12rem;
+  }
+
   .shell-bands .link-band-actions {
     position: sticky;
     inset-block-end: 0;
@@ -1620,23 +1627,9 @@
     background: var(--surface-2);
   }
 
-  /* The sign that the text goes on stands over the row of buttons, not under it. */
-  .shell-bands[data-more]::after {
+  /* The sign that a band goes on stands over its row of buttons, not under it. */
+  .shell-bands:has(> [data-more])::after {
     content: none;
-  }
-
-  .shell-bands[data-more] .link-band-actions::before {
-    content: '\25BE';
-    content: '\25BE' / '';
-    position: absolute;
-    inset-inline: 0;
-    inset-block-end: 100%;
-    block-size: var(--space-3);
-    border-block-end: var(--border-width) solid var(--border-strong);
-    background: linear-gradient(to top, var(--surface-2), transparent);
-    line-height: var(--space-3);
-    text-align: center;
-    pointer-events: none;
   }
 
   .shell-bands .link-steps {
@@ -2684,6 +2677,36 @@
   margin: 0;
 }
 
+/* A page's question in a short window (800 x 600 at 200 % text) had its field and its buttons under the status bar. While
+   it waits, the page takes no other input: its address, its tabs and the line below step aside, the site that asks is named
+   in the question, and the answers stay in view at the panel's end while the question scrolls under them. */
+@media (max-height: 25em) {
+  .desktop-panel:has(> .web-dialog > form) > :is(.web-nav, .web-tabs, .desktop-foot) {
+    display: none;
+  }
+
+  .web-dialog {
+    padding-block: var(--space-1) 0;
+  }
+
+  .web-dialog > .web-dialog-form {
+    position: sticky;
+    inset-block-end: 0;
+    z-index: 1;
+    flex: 1 0 100%;
+    justify-content: flex-end;
+    margin: 0;
+    padding-block: var(--space-1);
+    background: var(--surface);
+  }
+
+  .web-dialog > .web-dialog-form > .web-dialog-input {
+    flex: 1 1 10rem;
+    inline-size: auto;
+    min-inline-size: 0;
+  }
+}
+
 .web-dialog-input {
   inline-size: min(18rem, 100%);
 }
@@ -2789,6 +2812,7 @@
 
 /* The open list of a page's drop-down, drawn by the window over the page where the page's list would be. */
 .web-select {
+  box-sizing: border-box;
   position: absolute;
   z-index: 2;
   display: flex;
@@ -2806,6 +2830,7 @@
 .web-select-list {
   min-block-size: 0;
   overflow-y: auto;
+  scroll-snap-type: y proximity;
   overscroll-behavior: contain;
 }
 
@@ -2823,6 +2848,7 @@
   display: flex;
   flex: none;
   gap: var(--space-2);
+  box-sizing: border-box;
   inline-size: 0;
   min-inline-size: 100%;
   margin: 0;
@@ -2832,6 +2858,7 @@
 }
 
 .web-option {
+  scroll-snap-align: start;
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -3664,6 +3691,13 @@
 
 .entry p {
   margin: 0;
+}
+
+/* Only the top edge of the card is in view (scroll-ends.ts): its buttons wait for what they decide about,
+   whichever of the rows above is docked in this window. */
+.hold[data-peek] > .hold-decision,
+.hold[data-peek] > .hold-decision > .actions {
+  position: static !important;
 }
 
 /* The programs an agent leaves: their names are what the question is about. */
@@ -4836,6 +4870,11 @@
     gap: var(--space-1);
   }
 
+  /* A question without a time (the machine's identity) has no line to leave below the visible part. */
+  .handover-card:not(:has(> .actions > .time-left)) {
+    --time-line: 0px;
+  }
+
   .handover-card > .actions {
     inset-block-end: calc(-1 * (2 * var(--space-3) + var(--time-line)));
     row-gap: var(--space-1);
@@ -4863,10 +4902,6 @@
   .handover-panel > .handover-card > .actions {
     inset-block-end: calc(-1 * var(--time-line));
     padding-block-end: 0;
-  }
-
-  .handover-card[data-more='row'] .actions::before {
-    block-size: var(--space-1);
   }
 }
 
@@ -4907,26 +4942,40 @@
   display: block;
 }
 
-.host-question-answers {
+/* The question waits under the view's lower edge. */
+.main-view > .host-question-below {
+  position: sticky;
+  /* The view's own padding at its end. */
+  inset-block-end: calc(-1 * var(--space-3));
+  z-index: 2;
+  flex: none;
+  margin-inline: calc(-1 * var(--space-4));
+  border-width: var(--border-width) 0 0;
+  border-inline-start: var(--mark-width) solid var(--accent);
+  border-radius: 0;
+}
+
+.host-question-means {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-1);
+  margin: 0;
+  font-size: var(--text-sm);
 }
 
-.host-question-answers > div {
+.host-question-means > div {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 var(--space-3);
-  align-items: center;
+  gap: 0 var(--space-2);
 }
 
-.host-question-answers .btn {
-  flex: none;
+.host-question-means dt {
+  font-weight: var(--weight-strong);
 }
 
-.host-question-answers span {
-  flex: 1 1 14rem;
-  font-size: var(--text-sm);
+.host-question-means dd {
+  margin: 0;
+  color: var(--text-muted);
 }
 
 @media (forced-colors: active) {

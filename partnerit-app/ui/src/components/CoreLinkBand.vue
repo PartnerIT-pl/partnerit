@@ -27,9 +27,10 @@ import { ui } from '../panels'
 import { app } from '../state'
 import { relayReasonText } from '../text'
 import { focusActiveTerminal } from '../workspace'
-import { vMore } from '../scroll-ends'
+import { vCard, vMore } from '../scroll-ends'
 import SshLinkNotice from './SshLinkNotice.vue'
 import Icon from './ui/Icon.vue'
+import PlainText from './ui/PlainText.vue'
 
 const { t, te } = useI18n()
 
@@ -146,6 +147,7 @@ function x11Seen(core: string): void {
 <template>
   <section
     v-if="retry"
+    v-card
     class="message link-band"
     data-tone="warning"
     aria-labelledby="link-down-title"
@@ -156,7 +158,7 @@ function x11Seen(core: string): void {
     <Icon name="refresh" />
     <div class="link-band-body">
       <div class="link-band-lead">
-        <h2 id="link-down-title" class="link-band-title">{{ named('down.title') }}</h2>
+        <h2 id="link-down-title" class="link-band-title"><PlainText :text="named('down.title')" /></h2>
         {{ t('coreLink.down.kept') }}
         <span class="muted" data-testid="core-link-next">{{ nextTry }}</span>
       </div>
@@ -172,7 +174,7 @@ function x11Seen(core: string): void {
       </button>
     </div>
   </section>
-  <section v-if="steps.length" class="message link-band" data-tone="info" aria-labelledby="link-away-title" data-testid="core-refused-steps" :data-count="steps.length">
+  <section v-if="steps.length" v-card class="message link-band" data-tone="info" aria-labelledby="link-away-title" data-testid="core-refused-steps" :data-count="steps.length">
     <Icon name="info" />
     <div class="link-band-body">
       <div class="link-band-lead">
@@ -202,6 +204,7 @@ function x11Seen(core: string): void {
   </section>
   <section
     v-for="n in x11Notices"
+    v-card
     :key="n.core"
     class="message link-band"
     data-tone="warning"
@@ -213,7 +216,7 @@ function x11Seen(core: string): void {
     <Icon name="alert" />
     <div class="link-band-body">
       <div class="link-band-lead">
-        <h2 :id="`link-x11-title-${n.core}`" class="link-band-title">{{ x11Title(n.core) }}</h2>
+        <h2 :id="`link-x11-title-${n.core}`" class="link-band-title"><PlainText :text="x11Title(n.core)" /></h2>
         {{ t(n.trust === 'trusted' ? 'cores.x11.noDisplayTrusted' : 'cores.x11.noDisplayUntrusted') }}
       </div>
     </div>

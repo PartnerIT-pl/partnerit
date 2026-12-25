@@ -944,6 +944,12 @@
     padding-block: var(--space-1) var(--space-2);
   }
 
+  /* The person's own connection asks without a time: there is no line to leave below the visible part. */
+  .tab-question .modal-body > .actions:not(:has(> .time-left)),
+  .tab-question .modal-body > .prompt-form > .actions:not(:has(> .time-left)) {
+    --time-line: 0px;
+  }
+
   .prompt-form .field-risk {
     display: flex;
   }
@@ -991,42 +997,66 @@
   }
 }
 
-/* There is more below (scroll-ends.ts): the content fades out at a line, on the docked row or, where a part scrolls by
-   itself, on its own lower edge. The same sign as at the ends of the tab strip, plus the line and an arrow, because the
-   scrollbars of some systems show only while one scrolls and a fade alone was read as the end of the text. It takes no
-   room, so nothing moves when it comes and goes. */
+/* There is more below (scroll-ends.ts): a band over the docked row or, where a part scrolls by itself, over its own lower
+   edge, with an arrow and a line, because the scrollbars of some systems show only while one scrolls. The band is solid and as
+   high as the line it would cut (`--more-size`, measured): what is above it reads whole, and the arrow is never drawn over words.
+   It takes no room, so nothing moves when it comes and goes, and what is under it cannot be pressed. */
 :is(.modal-body, .prompt-question, .core-setup, .handover-card)[data-more='row'] .actions::before,
-.modal-body[data-more='edge']::after,
-:is(.modal-scroll, .shell-bands, .link-steps, .term-head, .term-warnings)[data-more]::after {
+.hold[data-more='row'] > .hold-decision::before,
+.hold[data-more='row'] > .hold-decision > .actions::before,
+.web-strip[data-more='row'] > .web-dialog-form::before,
+:is(.link-band, .tools-failed)[data-more='row'] > .link-band-actions::before,
+:is(.modal-body, .modal-scroll, .shell-bands, .link-steps, .term-head, .term-warnings, .command, .agent-text, .side-panel)[data-more='edge']::after {
+  --more-room: var(--more-size, var(--space-4));
+
   content: '\25BE';
   content: '\25BE' / '';
+  display: flex;
   box-sizing: border-box;
-  block-size: var(--space-5);
+  align-items: flex-end;
+  justify-content: center;
+  block-size: var(--more-room);
   overflow: hidden;
   color: var(--text);
+  font-family: var(--font-ui);
   font-size: var(--text-md);
   font-weight: 400;
-  line-height: var(--space-5);
-  text-align: center;
+  line-height: 0.75rem;
+  white-space: normal;
   border-block-end: var(--border-width) solid var(--border-strong);
-  background: linear-gradient(to top, var(--surface), transparent);
-  pointer-events: none;
+  background: var(--surface);
 }
 
-:is(.modal-body, .prompt-question, .core-setup, .handover-card)[data-more='row'] .actions::before {
+:is(.modal-body, .prompt-question, .core-setup, .handover-card)[data-more='row'] .actions::before,
+.hold[data-more='row'] > .hold-decision::before,
+.hold[data-more='row'] > .hold-decision > .actions::before,
+.web-strip[data-more='row'] > .web-dialog-form::before,
+:is(.link-band, .tools-failed)[data-more='row'] > .link-band-actions::before {
   position: absolute;
   inset-inline: 0;
   inset-block-end: 100%;
 }
 
-/* A question in the side panel stands on the second surface. */
-.handover-panel > .handover-card[data-more='row'] .actions::before {
-  background: linear-gradient(to top, var(--surface-2), transparent);
+/* A held command's row has a line of its own at its top. */
+.hold[data-more='row'] > .hold-decision::before,
+.hold[data-more='row'] > .hold-decision > .actions::before {
+  border: 0;
+}
+
+/* A question in the side panel stands on the second surface, a command and the bands too. */
+.handover-panel > .handover-card[data-more='row'] .actions::before,
+:is(.link-band, .tools-failed)[data-more='row'] > .link-band-actions::before,
+:is(.shell-bands, .command)[data-more='edge']::after {
+  background: var(--surface-2);
+}
+
+.handover-panel .agent-text[data-more='edge']::after {
+  background: var(--surface-2);
 }
 
 /* The first-start screen stands on the page's own background. */
 .core-setup[data-more='row'] .actions::before {
-  background: linear-gradient(to top, var(--bg), transparent);
+  background: var(--bg);
 }
 
 .modal-body .modal-scroll .actions::before,
@@ -1034,49 +1064,38 @@
   content: none;
 }
 
-.modal-body[data-more='edge']::after,
-.modal-scroll[data-more]::after {
+:is(.modal-body, .modal-scroll, .shell-bands, .link-steps, .term-head, .term-warnings, .command, .agent-text, .side-panel)[data-more='edge']::after {
   position: sticky;
   inset-block-end: 0;
   z-index: 1;
   flex: none;
+  margin-block-start: calc(-1 * var(--more-room));
+}
+
+/* The gap of a column stands before it too. */
+.modal-body[data-more='edge']::after {
   order: 2;
-  margin: calc(-1 * (var(--space-5) + var(--space-3))) calc(-1 * var(--space-5)) 0;
+  margin: calc(-1 * (var(--more-room) + var(--space-3))) calc(-1 * var(--space-5)) 0;
 }
 
-.modal-scroll[data-more]::after {
-  margin-inline: calc(-1 * var(--space-1));
+.modal-scroll[data-more='edge']::after {
+  order: 2;
+  margin: calc(-1 * (var(--more-room) + var(--space-3))) calc(-1 * var(--space-1)) 0;
 }
 
-/* The same sign on a box of the workspace that scrolls (scroll-ends.ts, `v-more`). */
-:is(.shell-bands, .link-steps, .term-head, .term-warnings)[data-more]::after {
-  position: sticky;
-  inset-block-end: 0;
-  z-index: 1;
-  display: block;
-  flex: none;
-  block-size: var(--space-4);
-  margin-block-start: calc(-1 * var(--space-4));
-  line-height: var(--space-4);
-  background: linear-gradient(to top, var(--surface-2), transparent);
+/* The held command that is docked there says it itself. */
+.side-panel[data-more='edge']:has([data-more='row'])::after {
+  content: none;
 }
 
-.link-steps[data-more]::after {
+.link-steps[data-more='edge']::after {
   inset-block-end: calc(-1 * var(--space-1));
   margin-inline: calc(-1 * var(--space-2));
-  background: linear-gradient(to top, var(--surface), transparent);
 }
 
-:is(.term-head, .term-warnings)[data-more]::after {
-  background: linear-gradient(to top, var(--surface), transparent);
-}
-
-/* There the fade is lower, so it does not grey the only line of a question on a tab that fits. */
-@media (max-height: 25em) {
-  :is(.modal-body, .prompt-question, .core-setup, .handover-card)[data-more='row'] .actions::before {
-    block-size: var(--space-4);
-    line-height: var(--space-4);
-  }
+.command[data-more='edge']::after {
+  inset-block-end: calc(-1 * var(--space-2));
+  margin-inline: calc(-1 * var(--space-3));
 }
 
 @supports (transition-behavior: allow-discrete) {
@@ -1406,6 +1425,11 @@
   color: var(--text);
   font: inherit;
   line-height: var(--leading-tight);
+}
+
+/* An example too long for its field says so. */
+.input:placeholder-shown {
+  text-overflow: ellipsis;
 }
 
 .input:read-only:is(input, textarea) {

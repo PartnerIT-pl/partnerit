@@ -39,6 +39,7 @@ import type { CoreLinkState } from '../api'
 import { twinActions, twinsOf } from '../core-twins'
 import { logoutAgain, stillLoggedIn, tryLogoutAgain } from '../logout-again'
 import { ui } from '../panels'
+import { showPart } from '../scroll-ends'
 import { app } from '../state'
 import CoreAddDialog from './CoreAddDialog.vue'
 import CoreForwardingDialog from './CoreForwardingDialog.vue'
@@ -47,6 +48,7 @@ import CoreStopConfirm from './CoreStopConfirm.vue'
 import CodeText from './ui/CodeText.vue'
 import Icon, { type IconName } from './ui/Icon.vue'
 import RowMenu, { type RowAction } from './ui/RowMenu.vue'
+import PlainText from './ui/PlainText.vue'
 
 const emit = defineEmits<{ under: [open: boolean] }>()
 const { t, te } = useI18n()
@@ -110,8 +112,8 @@ onMounted(async () => {
   await nextTick()
   // After the dialog has opened and given the keyboard to its own first control.
   requestAnimationFrame(() => {
-    heading.value?.scrollIntoView({ block: 'start' })
-    heading.value?.focus()
+    if (heading.value) showPart(heading.value)
+    heading.value?.focus({ preventScroll: true })
   })
 })
 
@@ -540,7 +542,7 @@ async function cancelAdd(): Promise<void> {
       </li>
     </ul>
     <p v-if="problem" class="message" data-tone="danger" role="alert" data-testid="cores-problem"><Icon name="alert" /><span>{{ problem }}</span></p>
-    <p class="setting-state" role="status" data-testid="cores-done">{{ done }}</p>
+    <p class="setting-state" role="status" data-testid="cores-done"><PlainText :text="done" /></p>
     <div class="actions">
       <button ref="addButton" type="button" class="btn" aria-haspopup="dialog" data-testid="core-add" @click="openAdd()">
         <Icon name="plus" />{{ t('cores.list.add') }}

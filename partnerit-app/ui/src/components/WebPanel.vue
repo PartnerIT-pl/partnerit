@@ -24,6 +24,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, asApiError, type ApiError, type WebSelect, type WebTabs } from '../api'
+import { vCard } from '../scroll-ends'
 import { askedInPage, services, userHasControl } from '../services'
 import { errorText } from '../text'
 import { keysOf, withKeys } from '../keyboard'
@@ -251,8 +252,13 @@ function checkSelect(): void {
     }
     // A list box (`multiple`) is drawn by the page itself; only a closed drop-down needs the window's list.
     if (!s || s.multiple || !s.options.length || !s.bounds || control.value !== 'user') return
+    // In a short window the panel can cut the picture: the whole of it is where the list goes.
+    stage.value?.scrollIntoView({ block: 'nearest' })
+    look()
     select.value = s
     activeIndex.value = Math.max(0, s.options.findIndex((o) => o.selected))
+    await nextTick()
+    fitList()
     await nextTick()
     list.value?.focus({ preventScroll: true })
     scrollActive()
@@ -266,25 +272,57 @@ function onCanvasKey(e: KeyboardEvent): void {
   if (opens) checkSelect()
 }
 
-const listStyle = computed(() => {
+/** The part of the picture that is in view, in its own pixels: in a short window the panel scrolls and cuts it. */
+const inView = ref({ top: 0, bottom: 0 })
+/** The height of the options' box when not all of them fit: whole options only, so none is cut in two. */
+const optionsHeight = ref(0)
+function look(): void {
+  const frame = stage.value?.querySelector('.desktop-frame')?.getBoundingClientRect()
+  const panel = stage.value?.closest('.web-panel')?.getBoundingClientRect()
+  if (!frame || !panel) return
+  inView.value = { top: Math.max(0, panel.top - frame.top), bottom: Math.min(frame.height, panel.bottom - frame.top) }
+}
+const listPlace = computed(() => {
   const s = select.value
-  if (!s?.bounds || !state.width) return undefined
+  if (!s?.bounds || !state.width) return null
   const scale = fit.value.scale
   const b = s.bounds
-  const frameHeight = fit.value.height || state.height * scale
-  const top = (b.y + b.height) * scale
-  const room = frameHeight - top
+  const { top: first, bottom: last } = inView.value
+  const under = (b.y + b.height) * scale
+  const below = last - under - 4
+  const above = Math.min(b.y * scale, last) - first - 4
   // Below the select, or above it when the room below is short and there is more above (ui-atoms/viewport-aware-dropdowns).
-  const above = room < 160 && b.y * scale > room
+  const least = 10 * parseFloat(getComputedStyle(document.documentElement).fontSize)
+  const up = below < least && above > below
+  const room = up ? above : below
+  // No room for it on either side (a small window at a large text size): over the select, as high as the page in view.
+  if (room < Math.min(least, last - first - 8)) return { start: first + 4, end: null, room: last - first - 8 }
+  return { start: up ? null : under, end: up ? b.y * scale : null, room }
+})
+const listStyle = computed(() => {
+  const s = select.value
+  const p = listPlace.value
+  if (!s?.bounds || !p) return undefined
+  const scale = fit.value.scale
+  const height = fit.value.height || state.height * scale
   return {
-    insetInlineStart: `${Math.round(b.x * scale)}px`,
-    minInlineSize: `${Math.round(b.width * scale)}px`,
-    ...(above
-      ? { insetBlockEnd: `${Math.round(frameHeight - b.y * scale)}px`, maxBlockSize: `${Math.max(96, Math.round(b.y * scale - 4))}px` }
-      : { insetBlockStart: `${Math.round(top)}px`, maxBlockSize: `${Math.max(96, Math.round(room - 4))}px` }),
+    insetInlineStart: `${Math.round(s.bounds.x * scale)}px`,
+    minInlineSize: `${Math.round(s.bounds.width * scale)}px`,
+    maxBlockSize: `${Math.round(p.room)}px`,
+    ...(p.end !== null ? { insetBlockEnd: `${Math.round(height - p.end)}px` } : { insetBlockStart: `${Math.round(p.start!)}px` }),
   }
 })
-
+function fitList(): void {
+  optionsHeight.value = 0
+  void nextTick(() => {
+    const box = list.value
+    const outer = box?.parentElement
+    const option = box?.querySelector('.web-option')?.getBoundingClientRect().height
+    if (!box || !outer || !option || !listPlace.value) return
+    const room = listPlace.value.room - (outer.offsetHeight - box.offsetHeight)
+    if (box.scrollHeight > room) optionsHeight.value = Math.max(1, Math.floor(room / option)) * option
+  })
+}
 const optionId = (i: number) => `web-option-${props.tab.key}-${i}`
 
 function scrollActive(): void {
@@ -352,6 +390,12 @@ function onDocumentPointer(e: PointerEvent): void {
 // ---- scaled to fit, and the page's size following the panel
 
 const fit = ref({ width: 0, height: 0, scale: 1 })
+/** The list of a drop-down follows the picture. */
+watch(fit, () => {
+  if (!select.value) return
+  look()
+  fitList()
+})
 const viewport = { width: 0, height: 0 }
 let resizeTimer = 0
 let observer: ResizeObserver | null = null
@@ -584,7 +628,7 @@ async function giveBack(): Promise<void> {
     <p v-if="problemText" class="term-status" data-tone="danger" role="alert" data-testid="desktop-problem"><Icon name="alert" /><span>{{ problemText }}</span></p>
 
     <!-- The page's script dialog: not in the picture, so it is shown and answered here. -->
-    <div v-if="dialog" class="web-strip" data-tone="warning" data-testid="web-dialog" :data-kind="dialog.kind" role="group" :aria-labelledby="`web-dialog-title-${tab.key}`">
+    <div v-if="dialog" v-card class="web-strip web-dialog" data-tone="warning" data-testid="web-dialog" :data-kind="dialog.kind" role="group" :aria-labelledby="`web-dialog-title-${tab.key}`">
       <Icon name="message" />
       <div class="web-strip-text">
         <span :id="`web-dialog-title-${tab.key}`" class="web-strip-label">{{ te(`web.dialog.kind.${dialog.kind}`) ? t(`web.dialog.kind.${dialog.kind}`) : t('web.dialog.kind.other') }}</span>
@@ -637,6 +681,7 @@ async function giveBack(): Promise<void> {
             :aria-describedby="select.more ? `web-select-more-${tab.key}` : undefined"
             :aria-activedescendant="activeIndex >= 0 ? optionId(activeIndex) : undefined"
             data-testid="web-select"
+            :style="optionsHeight ? { blockSize: `${optionsHeight}px` } : undefined"
             @keydown="onListKey"
           >
             <div

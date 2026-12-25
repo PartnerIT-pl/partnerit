@@ -8,7 +8,8 @@
 // A form the person fills in (`region`) needs only its warning seen, and keeps its place when the warning comes in: it is not
 // put back to its top as a question is (scroll-ends.ts, `data-decides`).
 // `after` names what it approves: when that changes, it waits again. The rest (class, test id, `disabled`, `type`) is the
-// button's own. It emits `approve`, never a bare click; with `type="submit"` the form's own `submit` follows instead, also
+// button's own. Of two such buttons in one row the second one (`follows`) is not shown until everything was seen: the first
+// one shows the rest for both. It emits `approve`, never a bare click; with `type="submit"` the form's own `submit` follows instead, also
 // for Enter in a field.
 import { computed, ref, useAttrs, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -25,10 +26,12 @@ const props = withDefaults(
     own?: boolean
     /** The button of several steps: whether it decides anything in this one. */
     when?: boolean
+    /** Another button of the same row shows the rest: this one comes when there is an answer to give. */
+    follows?: boolean
     /** The part of a longer form that has to be seen (a warning), instead of the whole dialog. */
     region?: () => HTMLElement | null
   }>(),
-  { after: '', busy: false, own: false, when: true, region: undefined },
+  { after: '', busy: false, own: false, when: true, follows: false, region: undefined },
 )
 const emit = defineEmits<{ approve: [] }>()
 const { t } = useI18n()
@@ -78,6 +81,7 @@ function onKey(e: KeyboardEvent): void {
     ref="el"
     type="button"
     v-bind="attrs"
+    :hidden="(show && follows) || undefined"
     :data-decides="(when && !region) || undefined"
     :data-decides-part="(when && !!region) || undefined"
     :disabled="!show && attrs.disabled === true"

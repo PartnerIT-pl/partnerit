@@ -428,7 +428,7 @@ function ask(): void {
         <p v-if="ways.probing" class="access-probing muted" role="status"><Icon name="clock" /><span>{{ t('connect.suggest.probingShort') }}</span></p>
         <ul v-if="ways.suggestions.length" class="kb-placement-list" data-testid="connect-suggestions">
           <li v-for="(s, i) in ways.suggestions" :key="`${s.protocol}:${s.id}`" class="kb-placement">
-            <span class="kb-placement-name"><Icon :name="ICON[s.protocol] ?? 'server'" /><span>{{ t('connect.suggest.line', { protocol: protocolName(t, s.protocol), target: `${s.address}:${s.port}`, detail: s.detail }) }}</span></span>
+            <span class="kb-placement-name"><Icon :name="ICON[s.protocol] ?? 'server'" /><span><PlainText :text="t('connect.suggest.line', { protocol: protocolName(t, s.protocol), target: `${s.address}:${s.port}`, detail: s.detail })" /></span></span>
             <button type="button" class="btn btn-sm" data-testid="connect-suggestion-add" @click="addFound(i)"><Icon name="plus" />{{ t('connect.suggest.add') }}</button>
           </li>
         </ul>

@@ -12,6 +12,7 @@ import CoreForwardingFields, { type X11Choice } from './CoreForwardingFields.vue
 import Icon from './ui/Icon.vue'
 import ModalDialog from './ui/ModalDialog.vue'
 import ScrollArea from './ui/ScrollArea.vue'
+import PlainText from './ui/PlainText.vue'
 
 const props = defineProps<{ core: CoreRow }>()
 const emit = defineEmits<{ cancel: []; saved: [result: SetForwardingResult] }>()
@@ -57,7 +58,7 @@ async function save(): Promise<void> {
     <form class="modal-body" data-testid="core-forwarding" :data-core="core.id" @submit.prevent="save()">
       <div class="modal-head">
         <Icon name="terminal" />
-        <h2 id="core-forwarding-title">{{ t('cores.forwarding.title', { name }) }}</h2>
+        <h2 id="core-forwarding-title"><PlainText :text="t('cores.forwarding.title', { name })" /></h2>
       </div>
       <!-- The fields scroll by themselves in a small window at a large text size; the buttons stay in view. -->
       <ScrollArea :label="t('cores.forwarding.title', { name })">
