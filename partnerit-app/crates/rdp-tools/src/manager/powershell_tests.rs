@@ -184,6 +184,8 @@ async fn the_person_and_the_agents_share_a_powershell_without_meeting_in_it() {
     assert!(m.pause_by_user(NAME, BY).await);
     m.user_powershell_password(NAME, BY, "db", None, &secret).await.unwrap_or_else(|f| panic!("{}: {}", f.kind, f.message));
     std::fs::write(f.s.share.path("standin-no-clean"), "").unwrap();
+    // The first start of the new one is lost, as when the desktop was too slow for the typed line: there is a second.
+    std::fs::write(f.s.share.path("standin-no-start"), "").unwrap();
     let before = std::fs::read_to_string(f.s.share.path(worker::GEN_FILE)).unwrap();
     assert!(m.resume_by_user(NAME));
     let other = ConversationId::external("conversation-other-powershell").unwrap();
@@ -192,6 +194,8 @@ async fn the_person_and_the_agents_share_a_powershell_without_meeting_in_it() {
     m.takeover(NAME, &who, Consent::Granted).unwrap();
     assert!(v["output"].as_str().unwrap().trim() == "0" && v["notes"].to_string().contains("this is a new PowerShell"), "{v}");
     assert_ne!(std::fs::read_to_string(f.s.share.path(worker::GEN_FILE)).unwrap(), before);
+    assert_ne!(c.sh(false, "ls /tmp/partnerit-rdp/lost-start 2>/dev/null"), "", "the lost start did happen");
+    std::fs::remove_file(f.s.share.path("standin-no-start")).unwrap();
     std::fs::remove_file(f.s.share.path("standin-no-clean")).unwrap();
 
     // 7. The worker is killed: seen without a call. The person starts it, also past an agent's command that hangs.

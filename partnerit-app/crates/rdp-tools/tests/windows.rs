@@ -19,11 +19,15 @@
 //!   bytes;
 //! - read: a password in a file that `Out-File` wrote (UTF-16 LE) is redacted;
 //! - stop and the end of the session.
+//!
+//! `windows_powershell_of_the_person` is about the person at the PowerShell (job-0mrf): its state, a command, a password, the hand-back, a start
+//! past a hanging command, a closed window.
 #![cfg(target_os = "linux")]
 
 use partnerit_audit::{SystemClock, Writer, WriterConfig};
 use partnerit_identity::ConversationId;
 use partnerit_rdp::{Secret, TrustAnswer, TrustFuture};
+use partnerit_rdp_tools::powershell::{EntryState, State};
 use partnerit_rdp_tools::worker::{self, Heartbeat};
 use partnerit_rdp_tools::{CertificateRequest, PasswordAnswer, PasswordFuture, PasswordRequest, RdpManager, RdpResponder, RdpSettings};
 use serde_json::Value;
@@ -252,9 +256,95 @@ async fn run(mgr: &RdpManager, who: &ConversationId, host: &str, port: u16, user
     println!("ok   ended; the drive directory is gone; the audit log ({} records) has no password", audit_records(audit).len());
 }
 
-#[test]
-#[ignore = "needs the Windows test VM: PARTNERIT_RDP_WIN_HOST (see the module documentation)"]
-fn windows_tools() {
+/// What Windows PowerShell 5.1 has to prove for the person's side, which the containers cannot: the key and the decryption with .NET
+/// Framework, the variables, and how its closed window shows.
+async fn person(mgr: &Arc<RdpManager>, who: &ConversationId, host: &str, port: u16, user: &str, audit: &Path) {
+    const BY: &str = "user-test-windows";
+    /// Visibly fake; with characters of two and three bytes.
+    const FAKE: &str = "test-only-fake-zażółć-€";
+    let say = |f: partnerit_rdp_tools::Fail| format!("{}: {}", f.kind, f.message);
+    let state = || mgr.powershell_view(SESSION, None, None).unwrap().0;
+    let is = |want: State, secs: u64| async move {
+        let t = Instant::now();
+        while state().state != want {
+            assert!(t.elapsed() < Duration::from_secs(secs), "{want:?}, not {:?}", state());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        println!("ok   {want:?} after {} ms ({:?})", t.elapsed().as_millis(), state().reason);
+    };
+    let entry = |job: &str| mgr.powershell_view(SESSION, None, Some(200)).unwrap().1.entries.into_iter().find(|e| e.job == job).unwrap();
+    let mine = |command: String| async move {
+        let t = Instant::now();
+        let job = mgr.user_powershell_run(SESSION, BY, &command).await.map_err(say).unwrap();
+        while matches!(entry(&job).state, EntryState::Waiting | EntryState::Running) {
+            assert!(t.elapsed() < Duration::from_secs(60), "{:?}", entry(&job));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let e = entry(&job);
+        println!("ok   the person's {command:?}: {:?} rc={:?} in {} ms, output {:?}", e.state, e.exit_code, t.elapsed().as_millis(), e.output);
+        e.output.unwrap_or_default().trim().to_string()
+    };
+
+    step("connect; the person takes control");
+    mgr.connect(who, host, Some(i64::from(port)), user, None, Some(SESSION)).await.map_err(say).unwrap();
+    is(State::Idle, 30).await;
+    exec(mgr, who, SET_STATE).await;
+    assert!(mgr.pause_by_user(SESSION, BY).await);
+    assert_eq!(mine("$partneritTestValue + 1; Set-StrictMode -Version Latest".into()).await, "42", "the agent's variables");
+
+    step("a password as a SecureString and as a PSCredential");
+    // The clear text is made in the session from its characters' codes: the script on the drive must not hold it.
+    let codes: Vec<String> = FAKE.encode_utf16().map(|c| c.to_string()).collect();
+    let expected = format!("(-join [char[]]({}))", codes.join(","));
+    let secret = Secret::new(FAKE.to_string());
+    let t = Instant::now();
+    mgr.user_powershell_password(SESSION, BY, "db", None, &secret).await.map_err(say).unwrap();
+    println!("ok   a password in {} ms", t.elapsed().as_millis());
+    mgr.user_powershell_password(SESSION, BY, "cred", Some("CORP\\svc"), &secret).await.map_err(say).unwrap();
+    assert_eq!(mine(format!("$db.GetType().Name; (New-Object Net.NetworkCredential('', $db)).Password -ceq {expected}")).await.split_whitespace().collect::<Vec<_>>(), ["SecureString", "True"]);
+    assert_eq!(mine(format!("$cred.UserName; $cred.GetNetworkCredential().Password -ceq {expected}")).await.split_whitespace().collect::<Vec<_>>(), ["CORP\\svc", "True"]);
+
+    step("hand back after a use: a new PowerShell without them");
+    assert!(mgr.resume_by_user(SESSION));
+    let v = mgr.exec(who, Some(SESSION), "@(Get-Variable db, cred, partneritTestValue -ErrorAction SilentlyContinue).Count", Some(Duration::from_secs(60)), None).await.map_err(say).unwrap();
+    assert!(v["output"].as_str().unwrap().trim() == "0" && v["notes"].to_string().contains("this is a new PowerShell"), "{v}");
+
+    step("hand back without a use: the same PowerShell, the variable removed");
+    exec(mgr, who, SET_STATE).await;
+    assert!(mgr.pause_by_user(SESSION, BY).await);
+    mgr.user_powershell_password(SESSION, BY, "db", None, &secret).await.map_err(say).unwrap();
+    assert!(mgr.resume_by_user(SESSION));
+    assert_eq!(exec(mgr, who, "@(Get-Variable db -ErrorAction SilentlyContinue).Count; $partneritTestValue").await.1.split_whitespace().collect::<Vec<_>>(), ["0", "41"]);
+
+    step("a start past a hanging command of the person");
+    assert!(mgr.pause_by_user(SESSION, BY).await);
+    mgr.user_powershell_run(SESSION, BY, "Start-Sleep 25").await.map_err(say).unwrap();
+    is(State::Busy, 20).await;
+    mgr.user_powershell_start(SESSION, BY).await.map_err(say).unwrap();
+    assert_eq!(mine("'free'".into()).await, "free");
+
+    step("its window is closed, then its process is ended");
+    // WM_CLOSE to the window with the worker's title, as its close button does: the console's own window, or Windows Terminal's.
+    let find = r#"Add-Type -Namespace T -Name W -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);'; $w = [T.W]::FindWindow([NullString]::Value, $Host.UI.RawUI.WindowTitle); "window $w"; Get-Process | Where-Object MainWindowHandle -ne 0 | ForEach-Object { "$($_.ProcessName) $($_.Id) $($_.MainWindowHandle) $($_.MainWindowTitle)" }"#;
+    assert!(!mine(find.into()).await.starts_with("window 0"));
+    mgr.user_powershell_run(SESSION, BY, "[void][T.W]::PostMessage($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 30").await.map_err(say).unwrap();
+    let t = Instant::now();
+    while !matches!(state().state, State::Ended | State::NotAnswering) {
+        assert!(t.elapsed() < Duration::from_secs(25), "{:?}", state());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("ok   a closed window: {:?} after {} ms", state(), t.elapsed().as_millis());
+    mgr.user_powershell_start(SESSION, BY).await.map_err(say).unwrap();
+    is(State::Idle, 20).await;
+    mgr.user_powershell_run(SESSION, BY, "Stop-Process -Id $PID -Force").await.map_err(say).unwrap();
+    is(State::NotAnswering, 30).await;
+
+    mgr.end_all("test finished").await;
+    assert!(!std::fs::read_to_string(audit).unwrap().contains(FAKE), "the password is in the audit log");
+}
+
+/// A manager as the tools use it, and what it asked.
+fn with_manager<F: std::future::Future<Output = ()>>(f: impl FnOnce(Arc<RdpManager>, ConversationId, String, u16, String, std::path::PathBuf, String) -> F) {
     let Some(host) = env("PARTNERIT_RDP_WIN_HOST") else {
         println!("SKIP: PARTNERIT_RDP_WIN_HOST is not set");
         return;
@@ -276,8 +366,20 @@ fn windows_tools() {
     let started = Instant::now();
     rt.block_on(async {
         let mgr = RdpManager::new(audit.clone(), answers.clone(), settings);
-        run(&mgr, &who, &host, port, &user, &audit_path, &password).await;
+        f(mgr, who, host, port, user, audit_path, password).await;
     });
     println!("questions: {:?}", answers.asked.lock().unwrap());
     println!("whole run {} s", started.elapsed().as_secs());
+}
+
+#[test]
+#[ignore = "needs the Windows test VM: PARTNERIT_RDP_WIN_HOST (see the module documentation)"]
+fn windows_tools() {
+    with_manager(|mgr, who, host, port, user, audit, password| async move { run(&mgr, &who, &host, port, &user, &audit, &password).await });
+}
+
+#[test]
+#[ignore = "needs the Windows test VM: PARTNERIT_RDP_WIN_HOST (see the module documentation)"]
+fn windows_powershell_of_the_person() {
+    with_manager(|mgr, who, host, port, user, audit, _| async move { person(&mgr, &who, &host, port, &user, &audit).await });
 }

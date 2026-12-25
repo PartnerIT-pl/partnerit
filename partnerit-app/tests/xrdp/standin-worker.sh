@@ -27,6 +27,11 @@ q="$share/queue"
 ledger="$share/queue.txt"
 genf="$share/agent.gen"
 alive="$share/agent.alive"
+# For the test of a start that got lost: this one does nothing, the next one runs.
+if [ -e "$share/standin-no-start" ] && [ ! -e /tmp/partnerit-rdp/lost-start ]; then
+  mkdir -p /tmp/partnerit-rdp && : > /tmp/partnerit-rdp/lost-start
+  exit 0
+fi
 run="/tmp/partnerit-rdp/standin.$$"
 mkdir -p "$run"
 gen=$(head -n1 "$genf" 2>/dev/null | tr -d '\r')

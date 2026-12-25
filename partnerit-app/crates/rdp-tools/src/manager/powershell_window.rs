@@ -92,11 +92,19 @@ impl RdpManager {
         if !s.ps.passwords_used() && s.ps.forget_passwords(&turn).await? {
             return Ok(None);
         }
-        turn()?;
-        let st = match self.type_start(s, None).await {
-            Ok(starting) => self.wait_started(s, None, starting, self.settings.worker_wait).await,
-            Err(st) => st,
-        };
+        // Twice: nobody asked for this start, and a busy desktop can open its Run window after the line was typed (seen once in
+        // eleven starts on the test VM of job-0mrf, just after its boot).
+        let mut st = WorkerState::NotRunning;
+        for _ in 0..2 {
+            turn()?;
+            st = match self.type_start(s, None).await {
+                Ok(starting) => self.wait_started(s, None, starting, self.settings.worker_wait).await,
+                Err(st) => st,
+            };
+            if st.running() {
+                break;
+            }
+        }
         turn()?;
         if !st.running() {
             return Err(Fail::new(
