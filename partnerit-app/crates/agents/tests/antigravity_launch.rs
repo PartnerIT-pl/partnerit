@@ -399,7 +399,9 @@ fn the_instructions_are_split_without_losing_a_line() {
     let head = "---\ntrigger: always_on\n---\n";
     assert!(n >= 2 && files.iter().all(|f| f.len() <= RULE_FILE_MAX && f.starts_with(head)), "{n}");
     let whole: String = files.iter().map(|f| &f[head.len()..]).collect();
-    assert_eq!(whole, format!("{}\n\nFAKE cluster list\n", INSTRUCTIONS.trim_end()));
+    let (first, rest) = whole.split_once("\n\n").unwrap();
+    assert!(first.starts_with("Antigravity CLI connects MCP servers in the background") && first.contains("go on"), "{first}");
+    assert_eq!(rest, format!("{}\n\nFAKE cluster list\n", INSTRUCTIONS.trim_end()));
     assert_eq!(files.iter().map(|f| f[head.len()..].lines().count()).sum::<usize>(), whole.lines().count(), "no line is cut in two");
     // A line that does not fit in a file is cut between characters.
     let wide = "ż".repeat(RULE_FILE_MAX);

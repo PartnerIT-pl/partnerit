@@ -231,6 +231,14 @@ fn mode(_: &Path, _: u32) -> io::Result<()> {
 }
 
 /// The front matter that makes agy give a rule file to every conversation.
+/// Goes before the instructions of an interactive launch. agy starts the MCP servers with the first message of a session, in the background, and gives
+/// the model no MCP tool in that whole turn; from the next message on they are there. Measured with 1.6.4 on 2026-12-25: neither a hook that waits
+/// until the server has listed its tools, nor a message from a hook, nor a turn that a `Stop` hook continues changes it. In print mode agy waits.
+const FIRST_TURN: &str = "Antigravity CLI connects MCP servers in the background, so in the first turn of a session you do not have the tools of the \
+     `partnerit` server yet, and `call_mcp_tool` may be missing. They are there from the user's next message on. When the first message needs them, do \
+     not look for another way, do not start a sub-agent for it and do not say that PartnerIT is not connected: end the turn with one sentence that asks \
+     the user to send any message, for example \"go on\", and then do the task with the tools.\n\n";
+
 const RULE_HEAD: &str = "---\ntrigger: always_on\n---\n";
 
 /// The instructions as rule files of at most [`RULE_FILE_MAX`] bytes, cut at line ends (a line that is longer than a file: at a character).
@@ -594,7 +602,8 @@ pub(crate) fn prepare(launch: &mut PreparedLaunch, req: &LaunchRequest, dir: &Pa
     let added = crate::launcher::canonical(dir)?.join(ADDED_DIR);
     private_dir(&added)?;
     let guards = Guards::new(added.join(".agents"), &req.bridges, key_file, answer, project_groups)?;
-    guards.write(&mcp_servers(&req.bridges, token_file, &project.mcp), &split_instructions(&req.instructions()))?;
+    let first = if print.is_none() { FIRST_TURN } else { "" };
+    guards.write(&mcp_servers(&req.bridges, token_file, &project.mcp), &split_instructions(&format!("{first}{}", req.instructions())))?;
     seal(&added)?;
 
     let warnings = &mut launch.warnings;
