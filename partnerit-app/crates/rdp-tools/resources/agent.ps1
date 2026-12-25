@@ -31,6 +31,7 @@ param([string]$Share = '\\tsclient\ai')
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $__aiShare = $Share
+$__aiPerson = $false
 $__aiQueue = Join-Path $__aiShare 'queue'
 $__aiLedger = Join-Path $__aiShare 'queue.txt'
 $__aiGenFile = Join-Path $__aiShare 'agent.gen'
@@ -114,6 +115,9 @@ while ($true) {
   # $global:__airc = 1 BEFORE the run: a parse error stops the dot-source, and the job sets the code itself only
   # when it reaches its last line.
   $global:__airc = 1
+  # The person's command (its id is one digit longer: new_person_job_id in worker.rs) may stay in $Error when it fails; no
+  # other command finds it there.
+  if ($__aiId.Length -gt 15) { $__aiPerson = $true } elseif ($__aiPerson) { $Error.Clear(); $__aiPerson = $false }
   $__aiSync.job = $__aiId
   try { . $__aiScript *>&1 | Out-String -Width 300 | Out-File $__aiOut -Encoding utf8 }
   catch { $_ | Out-String -Width 300 | Out-File $__aiOut -Encoding utf8 }

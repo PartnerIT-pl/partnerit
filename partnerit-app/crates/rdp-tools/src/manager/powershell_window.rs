@@ -8,7 +8,7 @@
 //! person types is not recorded (design job-w646.1, 6.3).
 
 use super::*;
-use crate::powershell::{Page, State, Status};
+use crate::powershell::{Lost, Page, State, Status};
 
 /// The longest command of the person, bytes.
 pub const MAX_PERSON_COMMAND: usize = 64 * 1024;
@@ -177,7 +177,7 @@ impl RdpManager {
         if s.ps.person_jobs() >= powershell::MAX_PERSON_JOBS {
             return Err(Fail::new(code::BUSY, "too_many_commands", format!("{} of your commands still wait or run. Nothing was sent.", powershell::MAX_PERSON_JOBS)));
         }
-        let id = worker::new_job_id();
+        let id = worker::new_person_job_id();
         let text = guard::written(command);
         let job = Job { id: &id, by: By::Person(by.to_string()), side: Side::Person, label: None, kind: Kind::Command, shown: &text, listed: true };
         s.ps.submit(job, powershell::PERSON_OWNER, command, &|| self.persons_turn(&s))?;
@@ -199,11 +199,12 @@ impl RdpManager {
     }
 
     /// Waits for the end of the person's command, keeps its output for the view and removes its files. A PowerShell that was
-    /// replaced may still finish the command, so its files are waited for; one that is gone gets [`LATE_END`].
+    /// replaced may still finish the command, so its files are waited for; one that ended gets [`LATE_END`]. After that time the files
+    /// of a silent one go too, and what it still writes later goes as it comes, until the session ends.
     async fn follow_person_job(&self, s: &RdpSession, id: &str, by: &str) {
         let _watched = Watched { s, id };
-        let mut content = None;
-        let mut lost: Option<(Instant, bool)> = None;
+        let (mut content, mut abandoned) = (None, false);
+        let mut lost: Option<(Instant, Lost)> = None;
         loop {
             if s.ended() {
                 return;
@@ -214,7 +215,7 @@ impl RdpManager {
             }
             // Before the look for the end file: a worker that ended by itself wrote that first.
             if lost.is_none() {
-                lost = s.ps.lost(id).map(|gone| (Instant::now(), gone));
+                lost = s.ps.lost(id).map(|how| (Instant::now(), how));
             }
             let end = match s.share.done(id) {
                 Ok(None) => None,
@@ -232,10 +233,16 @@ impl RdpManager {
                 record_with(&self.audit, &s.ctx.user_context(), &s.name(), "rdp_exec_result", json!({"job": id, "exit_code": exit_code, "output_bytes": bytes, "by": "user", "user": by}));
                 return;
             }
-            if lost.is_some_and(|(since, gone)| gone && since.elapsed() >= LATE_END) {
+            if let Some((_, how)) = lost.filter(|(since, how)| *how != Lost::Replaced && since.elapsed() >= LATE_END) {
                 s.share.erase(id);
+                if std::mem::replace(&mut abandoned, true) {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
                 record_with(&self.audit, &s.ctx.user_context(), &s.name(), "rdp_exec_abandoned", json!({"job": id, "ran": true, "by": "user", "user": by}));
-                return;
+                if how == Lost::Ended {
+                    return;
+                }
             }
             tokio::time::sleep(Duration::from_millis(if lost.is_some() { 1000 } else { 300 })).await;
         }

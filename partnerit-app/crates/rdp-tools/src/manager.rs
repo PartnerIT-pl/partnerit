@@ -33,7 +33,7 @@ use crate::audit::{event, record, record_with, AuditObserver, RdpCtx};
 use crate::grid::{self, Region};
 use crate::guard::{self, Block};
 use crate::keys;
-use crate::powershell::{self, By, Job, Kind, PowerShell, Side};
+use crate::powershell::{self, By, Job, Kind, Lost, PowerShell, Side};
 use crate::worker::{self, Share, StartStep, WorkerStart, WorkerState};
 use partnerit_approvals::operator::{self, refusal_text, NO_OPERATOR_WINDOW};
 use partnerit_approvals::Approvals;
@@ -1963,10 +1963,10 @@ impl RdpManager {
                 return Ok(JobResult { exit_code, output });
             }
             // Waiting on would keep the action lock from everybody, also from the person who starts a new PowerShell.
-            if let Some(gone) = lost {
+            if let Some(how) = lost {
                 s.share.finish(id);
                 record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_exec_abandoned", labelled(json!({"job": id, "ran": true, "internal": internal})));
-                let what = if gone {
+                let what = if how == Lost::Ended {
                     "PowerShell ended while the command ran".to_string()
                 } else {
                     format!("PowerShell was replaced by a new one while the command ran; the old one may still finish it and then write {id}.out (tmux_rdp_read)")

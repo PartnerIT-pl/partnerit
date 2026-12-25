@@ -230,7 +230,7 @@ fn a_new_start_loses_what_the_old_worker_took_and_keeps_none_of_the_persons_text
         std::fs::rename(p.share.waiting_file(id, &old), p.share.claimed_file(id)).unwrap();
     }
     let gen = p.begin_start("agent.ps1", b"x").unwrap();
-    assert_eq!((p.lost(a), p.lost(b), p.lost(c)), (Some(false), Some(false), None), "replaced, so it may still finish them");
+    assert_eq!((p.lost(a), p.lost(b), p.lost(c)), (Some(Lost::Replaced), Some(Lost::Replaced), None), "replaced, so it may still finish them");
     assert!(p.share.claimed_file(a).exists() && !p.share.claimed_file(b).exists());
 
     // The window is closed: noticed by the one who waits, without a window that asks for the state.
@@ -238,7 +238,7 @@ fn a_new_start_loses_what_the_old_worker_took_and_keeps_none_of_the_persons_text
     std::fs::rename(p.share.waiting_file(c, &gen), p.share.claimed_file(c)).unwrap();
     assert_eq!(p.lost(c), None);
     beat(&p, &format!("0000000000 {gen} 78 exit\n"));
-    assert_eq!(p.lost(c), Some(true));
+    assert_eq!(p.lost(c), Some(Lost::Ended));
     assert_eq!(files_with(dir.path(), "text-of-a-command"), [format!("{a}.ps1")], "only the agent's own");
 }
 

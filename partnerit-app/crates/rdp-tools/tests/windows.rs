@@ -292,6 +292,15 @@ async fn person(mgr: &Arc<RdpManager>, who: &ConversationId, host: &str, port: u
     assert!(mgr.pause_by_user(SESSION, BY).await);
     assert_eq!(mine("$partneritTestValue + 1; Set-StrictMode -Version Latest".into()).await, "42", "the agent's variables");
 
+    step("an agent finds nothing of the person's failed commands in $Error");
+    mine("Get-Item 'C:\\of-the-person-1'".into()).await;
+    mine("Get-Item 'C:\\of-the-person-2' ))".into()).await;
+    assert_eq!(mine("$Error.Count -ge 2".into()).await, "True", "the person keeps them");
+    assert!(mgr.resume_by_user(SESSION));
+    let seen = exec(mgr, who, "$Error | Format-List * -Force | Out-String; $Error | ForEach-Object { $_.InvocationInfo.Line }; 'end'").await.1;
+    assert!(seen.trim() == "end", "{seen}");
+    assert!(mgr.pause_by_user(SESSION, BY).await);
+
     step("a password as a SecureString and as a PSCredential");
     // The clear text is made in the session from its characters' codes: the script on the drive must not hold it.
     let codes: Vec<String> = FAKE.encode_utf16().map(|c| c.to_string()).collect();

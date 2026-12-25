@@ -138,6 +138,17 @@ impl EntryState {
     }
 }
 
+/// What became of the PowerShell of a command whose end nobody saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lost {
+    /// It said that it ended: the command does not go on.
+    Ended,
+    /// It had stopped answering when a new one took its place: killed, or only slow and then it still finishes the command.
+    Silent,
+    /// A new one took its place while it worked: it finishes the command.
+    Replaced,
+}
+
 /// One command of the worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -166,8 +177,8 @@ pub struct Entry {
     pub output_cut_from: Option<u64>,
     side: Side,
     listed: bool,
-    /// With [`EntryState::Unknown`]: its PowerShell had ended or stopped answering, not only been replaced.
-    gone: bool,
+    /// With [`EntryState::Unknown`]: what became of its PowerShell.
+    lost: Lost,
 }
 
 impl Entry {
@@ -383,7 +394,11 @@ impl PowerShell {
     /// not matter any more.
     pub(crate) fn begin_start(&self, script_name: &str, script: &[u8]) -> std::io::Result<String> {
         let mut g = self.lock();
-        let gone = g.generation.as_deref().is_some_and(|old| matches!(self.share.beat(old), Beat::Exit | Beat::Stale));
+        let how = match g.generation.as_deref().map(|old| self.share.beat(old)) {
+            Some(Beat::Exit) => Lost::Ended,
+            Some(Beat::Stale) => Lost::Silent,
+            _ => Lost::Replaced,
+        };
         let gen = self.share.prepare_start(script_name, script)?;
         g.generation = Some(gen.clone());
         (g.starting, g.stopped, g.seen) = (true, false, None);
@@ -391,7 +406,7 @@ impl PowerShell {
         g.passwords_used = false;
         // First what the old worker took and nobody has looked at yet: it would pass for a job of the new one.
         self.claims(&mut g);
-        self.orphans(&mut g, gone);
+        self.orphans(&mut g, how);
         Ok(gen)
     }
 
@@ -411,24 +426,23 @@ impl PowerShell {
         Ok(r)
     }
 
-    /// Running commands whose PowerShell ended (`gone`) or was replaced: nobody knows how they ended. The text of the
+    /// Running commands whose PowerShell ended or was replaced: nobody knows how they ended. The text of the
     /// person's goes from the drive at once, because the next worker may run agents' commands; PowerShell read the script
     /// when it took the job, so one that still runs does not need the file.
-    fn orphans(&self, g: &mut Inner, gone: bool) {
+    fn orphans(&self, g: &mut Inner, how: Lost) {
         let ids: Vec<(String, Side)> = g.entries.iter().filter(|e| e.state == EntryState::Running).map(|e| (e.job.clone(), e.side)).collect();
         for (id, side) in ids {
-            self.change(g, &id, |e| (e.state, e.ended_ms, e.gone) = (EntryState::Unknown, Some(now_ms()), gone));
+            self.change(g, &id, |e| (e.state, e.ended_ms, e.lost) = (EntryState::Unknown, Some(now_ms()), how));
             if side == Side::Person {
                 self.share.finish(&id);
             }
         }
     }
 
-    /// Whether the PowerShell of a job that ran ended or was replaced, and then whether it is gone (`Some(true)`) or may
-    /// still finish the job. Reads the heartbeat, so it is noticed also when no window asks for the state.
-    pub(crate) fn lost(&self, id: &str) -> Option<bool> {
+    /// Whether the PowerShell of a job that ran ended or was replaced, and then which. Reads the heartbeat, so it is noticed also when no window asks for the state.
+    pub(crate) fn lost(&self, id: &str) -> Option<Lost> {
         self.status();
-        self.lock().entries.iter().find(|e| e.job == id && e.state == EntryState::Unknown).map(|e| e.gone)
+        self.lock().entries.iter().find(|e| e.job == id && e.state == EntryState::Unknown).map(|e| e.lost)
     }
 
     /// Jobs the worker has taken since the last look.
@@ -488,7 +502,7 @@ impl PowerShell {
         };
         if state == State::Ended {
             self.claims(g);
-            self.orphans(g, true);
+            self.orphans(g, Lost::Ended);
         }
         g.busy = busy.map(|id| {
             let entry = g.entries.iter().find(|e| e.job == id);
@@ -550,7 +564,7 @@ impl PowerShell {
             output_cut_from: None,
             side: job.side,
             listed: job.listed,
-            gone: false,
+            lost: Lost::Replaced,
         };
         g.entries.push_back(entry);
         self.change(g, job.id, |_| ());

@@ -170,6 +170,12 @@ pub fn new_job_id() -> String {
     format!("x{}{:04}", epoch_secs(), NEXT_JOB.fetch_add(1, Ordering::Relaxed) % 10_000)
 }
 
+/// The id of a command of the person: one digit longer, which is how `agent.ps1` tells it from an agent's. PowerShell keeps the
+/// text of a failed command in `$Error`; the worker clears that before the next command that is not the person's.
+pub fn new_person_job_id() -> String {
+    new_job_id() + "0"
+}
+
 /// Whether `g` has the form of [`new_generation`]. The generation is a part of the job files' names, so nothing else is
 /// taken for one (the session can write the generation file).
 pub fn is_generation(g: &str) -> bool {
@@ -675,6 +681,8 @@ mod tests {
         let a = new_job_id();
         let b = new_job_id();
         assert_ne!(a, b);
+        let p = new_person_job_id();
+        assert!(a.len() == 15 && p.len() == 16 && job_of_file(&format!("{p}.out")) == Some(p.as_str()), "agent.ps1 compares with 15");
         assert!(is_generation(&new_generation()) && !is_generation("stop") && !is_generation("1765000000-ABCDEF01") && !is_generation("1765000000/../../x"));
         assert_eq!(job_of_file(&format!("{a}.out")), Some(a.as_str()));
         assert_eq!(job_of_file("xabc.out"), None);
