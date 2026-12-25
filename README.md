@@ -25,6 +25,12 @@ your systems over SSH, RDP, VNC, web panels, Kubernetes and the cloud.
 **[▶ Watch the demo](https://youtu.be/fbE28KIEt5o)** (5 minutes): an agent works on a Linux server, a Windows desktop
 and a Kubernetes cluster, in sessions you can see.
 
+## Why not just let the agent use SSH?
+
+A coding agent can run `ssh` itself, and if you watch every command, that may be enough. PartnerIT is for the times when
+you do not watch: destructive commands it recognises wait for your approval, secrets it recognises are hidden from the model, and the
+agent's tool calls go into an audit log. It also gives the agent RDP and VNC desktops and web panels, which SSH alone does not.
+
 ## Your data stays with you
 
 - **No telemetry.** PartnerIT collects nothing about you, your computer or your systems, and sends nothing home.
@@ -34,7 +40,8 @@ and a Kubernetes cluster, in sessions you can see.
 - **Works in an air-gapped network.** With an agent that uses a model on your own computer or network, nothing has to
   leave it. With a hosted model, the agent sends its conversation to the provider you chose, as it does without PartnerIT.
 - **Passwords never reach the agent.** You type them in the window, and they go straight to `ssh`, the RDP or the VNC client.
-  They are not stored.
+  They are not stored. SSH keys work too: PartnerIT runs your system's `ssh`, which uses your keys, your `~/.ssh/config` and an
+  `ssh-agent` running in your session. If a key has a passphrase, you type it in the window as well.
 - **Secrets are hidden from the model.** Keys, tokens and passwords that PartnerIT recognises in the output of its sessions, and of
   the agent's own tools where the agent allows it, are replaced before the agent reads them. Each case is shown to you
   ([limits](https://github.com/PartnerIT-pl/partnerit/wiki/Protection-limits)).
@@ -96,8 +103,8 @@ administrator's rights before it runs, and never needs your password.
 > https://raw.githubusercontent.com/PartnerIT-pl/partnerit/main/AI_INSTALL.md
 
 Then start PartnerIT from the application menu, choose **Standalone** (no server, no login) and press
-Ctrl+Shift+N to start an agent. Ask it to look at one of your servers: a terminal opens, the window asks you for the password,
-and a destructive command waits for your answer.
+Ctrl+Shift+N to start an agent. Ask it to look at one of your servers: a terminal opens and `ssh` logs in with your key, or the
+window asks you for the password or the key's passphrase. A destructive command waits for your answer.
 
 More: [installation and updates](https://github.com/PartnerIT-pl/partnerit/wiki/Installation),
 [checking a download by hand](https://github.com/PartnerIT-pl/partnerit/wiki/Installation#checking-a-download-by-hand),
@@ -146,7 +153,9 @@ one from them, and a secret inside a picture is not found.
 
 ## Status
 
-PartnerIT is in pre-release (v0.3.0): details still change between versions.
+PartnerIT is in pre-release (v0.3.0): details still change between versions. There has been no independent security audit; the
+security audit named in the release notes is the project's own, done with AI agents. Start with a test machine, not with production.
+Most of the code is written with Claude Code; the author, a system administrator, decides what is built and tests it.
 
 ## Documentation
 
