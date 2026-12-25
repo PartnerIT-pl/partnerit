@@ -663,6 +663,13 @@ pub fn web_rows_with(web: &WebManager, holder: impl Fn(&ConversationId) -> Holde
     list.into_iter().map(|i| web_row(web, i, ttl, &holder)).collect()
 }
 
+/// Who asks with a page's own dialog when it is not the page in view: without it the window names the site in view. A dialog
+/// without a usable address (a new tab that has loaded nothing yet) is nobody's known site, so it is not that one either.
+fn asked_by_another(tab_in_view: bool, url: &str, in_view: &str) -> Option<String> {
+    let o = partnerit_web::origin_of(url).unwrap_or_else(|| "about:".into());
+    (!tab_in_view || o != in_view).then_some(o)
+}
+
 fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> HolderView) -> SessionRow {
     let session = web.session(&i.name);
     let said = |text: &str, max: usize| page_text(text, max, |t| session.as_ref().map_or_else(|| t.to_string(), |s| s.web().without_secrets(t)));
@@ -682,7 +689,7 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
                 .collect();
             let dialog = crate::web_view::open_dialog(s).map(|(tab, d)| WebDialogView {
                 number: d.number,
-                origin: partnerit_web::origin_of(&d.url).filter(|o| tab != current || *o != i.origin).map(|o| said(&o, REMOTE_TEXT_CHARS)),
+                origin: asked_by_another(tab == current, &d.url, &i.origin).map(|o| said(&o, REMOTE_TEXT_CHARS)),
                 kind: d.kind,
                 message: said(&d.message, REMOTE_TEXT_CHARS),
                 default_prompt: said(&d.default_prompt, REMOTE_TEXT_CHARS),
@@ -1045,6 +1052,17 @@ pub fn session_view(services: &Arc<Services>, manager: &Manager, name: String) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dialog_of_another_tab_is_never_the_page_in_view() {
+        let page = "https://panel.example.test";
+        assert_eq!(asked_by_another(true, "https://panel.example.test/a?b", page), None);
+        assert_eq!(asked_by_another(false, "https://panel.example.test/a", page).as_deref(), Some(page));
+        assert_eq!(asked_by_another(true, "https://evil.example.test/", page).as_deref(), Some("https://evil.example.test"));
+        for (own, url) in [(false, ""), (true, ""), (false, "about:blank")] {
+            assert_eq!(asked_by_another(own, url, page).as_deref(), Some("about:"), "{own} {url:?}");
+        }
+    }
 
     #[test]
     fn a_forward_is_called_after_what_it_reaches() {
