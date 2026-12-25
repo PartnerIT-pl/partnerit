@@ -1436,6 +1436,20 @@ mod tests {
         assert_eq!(row_login(Some(&out), Some(&failed), None).unwrap()["state"], "needs_login");
     }
 
+    /// The page warns from this value, and the list is sent again when its text differs from the last one sent.
+    #[test]
+    fn the_row_of_a_core_says_that_a_revoked_window_may_hold_a_copy_of_its_login() {
+        for state in ["valid", "login_required"] {
+            let row = |why: Value| row_login(Some(&json!({ "mode": "server", "state": state, "owner": "u-1", "device_id": "dev-a", "account": { "name": "ops" }, "revoked_copy": why })), None, None).unwrap();
+            assert_eq!(row(json!("network"))["revoked_copy"], "network", "{state}");
+            assert_eq!(row(json!("needs_login"))["revoked_copy"], "needs_login", "{state}");
+            assert_ne!(row(json!("network")).to_string(), row(Value::Null).to_string(), "{state}: this value alone makes the list a new one");
+            let without = row_login(Some(&json!({ "mode": "server", "state": state, "owner": "u-1", "device_id": "dev-a" })), None, None).unwrap();
+            assert_eq!(without["state"] == "signed_in", state == "valid", "both forms of the row");
+            assert!(without["revoked_copy"].is_null(), "{state}: a core that says nothing of it");
+        }
+    }
+
     #[test]
     fn after_a_logout_the_next_login_signs_a_core_in_again_on_the_same_link() {
         let dir = tempfile::tempdir().unwrap();
