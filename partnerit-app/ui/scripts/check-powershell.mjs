@@ -9,7 +9,8 @@ const wrong = []
 const expect = (what, got, want) => {
   if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`)
 }
-const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
+// A checkout on Windows ends the lines with CRLF.
+const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8').replaceAll('\r\n', '\n')
 
 const e = (number, state = 'done', job = `job-${number}`) => ({ number, job, state })
 const page = (entries, next, more = false, earlier = false) => ({ entries, next, more, earlier, powershell: {} })
