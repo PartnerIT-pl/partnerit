@@ -200,6 +200,13 @@ impl Channel {
             unsafe { WTSVirtualChannelClose(wts) };
             return Err(e);
         }
+        if p.is_null() || (len as usize) < std::mem::size_of::<HANDLE>() {
+            unsafe {
+                WTSFreeMemory(p);
+                WTSVirtualChannelClose(wts);
+            }
+            return Err(io::Error::other("the RDP channel gave no file handle"));
+        }
         // The buffer holds the channel's file handle; it belongs to the channel, so a duplicate is kept.
         let raw = unsafe { std::ptr::read_unaligned(p as *const HANDLE) };
         let mut file: HANDLE = std::ptr::null_mut();
