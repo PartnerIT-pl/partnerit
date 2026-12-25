@@ -2,7 +2,7 @@
 // The Beads database an issue belongs to, in words: the database of a system (by the system's name when the row or the
 // registry has one, with the system's identifier under it), of an area, or the general one. The database identifier
 // itself (`system:<uuid>`, `area:<id>`, `general`) is what the filter takes; the issue's page shows it.
-const props = withDefaults(defineProps<{ id: string; systemId?: string | null; systemName?: string | null; withId?: boolean }>(), { systemId: null, systemName: null, withId: true })
+const props = withDefaults(defineProps<{ id: string; systemId?: string | null; systemName?: string | null; withId?: boolean }>(), { systemId: null, systemName: undefined, withId: true })
 const { t } = useI18n()
 const kind = computed(() => (props.id === 'general' ? 'general' : props.id.startsWith('area:') ? 'area' : props.id.startsWith('system:') ? 'system' : 'other'))
 const rest = computed(() => props.id.slice(props.id.indexOf(':') + 1))

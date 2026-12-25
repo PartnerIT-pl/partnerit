@@ -251,8 +251,11 @@ const detail = (incident: unknown, locale: 'en' | 'pl' = 'en') => {
   const words = [...brief.matchAll(/<span class="word">(.*?)<\/span>/g)].map((m) => m[1])
   check(words.includes('-u') && words.includes('--password-stdin') && !words.some((word) => word!.includes('registry')) && brief.replace(/<[^>]*>/g, '').includes(command.replace(RLO, 'U+202E')), 'a row keeps the short words of a command whole and changes nothing in it', brief)
   // A system whose name the server does not know: its identifier is not left to be read as a name.
-  const nameless = textOf(await render('SystemRef', { id: '33333333-3333-4333-8333-333333333333', withId: false }))
+  const nameless = textOf(await render('SystemRef', { id: '33333333-3333-4333-8333-333333333333', name: null, withId: false }))
   check(nameless.startsWith('name not known') && nameless.includes('33333333-3333-4333-8333-333333333333'), 'a system without a known name says so beside its identifier', nameless)
+  // A page that was given no name asked only the directory, which holds a part of the systems and may still load.
+  const unasked = textOf(await render('SystemRef', { id: '33333333-3333-4333-8333-333333333333' }))
+  check(!unasked.includes('not known') && unasked.includes('33333333-3333-4333-8333-333333333333'), 'a system whose name nobody asked for shows its identifier and claims nothing', unasked)
 }
 
 // ---- incidents: the person, the session and the conversation ----
