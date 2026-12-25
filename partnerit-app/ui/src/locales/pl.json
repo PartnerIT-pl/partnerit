@@ -5662,7 +5662,7 @@
       "busy": "zajęty od {time}",
       "busyYou": "zajęty Twoim poleceniem od {time}",
       "busyPartnerit": "zajęty własnym sprawdzeniem PartnerIT od {time}",
-      "busyAgent": "zajęty od {time} poleceniem, które zleca {who}",
+      "busyAgent": "zajęty od {time}, polecenie wydał agent {who}",
       "busyCollector": "zajęty od {time}, odczytuje {label}, zleca {who}",
       "not_answering": "nie odpowiada od {time}"
     },
@@ -5725,7 +5725,7 @@
       "label": "Polecenie",
       "run": "Uruchom",
       "keys": "Enter uruchamia. Shift+Enter dodaje wiersz. Strzałki w górę i w dół przywołują Twoje polecenia.",
-      "busy": "Następne polecenie poczeka, aż zakończy się to, które działa. Jeśli tamto się zawiesiło, wyjściem jest „{button}”.",
+      "busy": "Następne polecenie poczeka, aż zakończy się to, które działa. Jeśli tamto się zawiesiło, użyj przycisku „{button}”.",
       "noInput": "Program, który w trakcie działania o coś pyta, nie dostanie tu odpowiedzi. Uruchom go na pulpicie."
     },
     "start": {
@@ -5734,7 +5734,7 @@
       "scroll": "Co robi uruchomienie PowerShella",
       "lost": "Obecny PowerShell zostanie porzucony. Przepadną jego zmienne, bieżący katalog, wczytane moduły i otwarte sesje PSSession.",
       "busy": "Jest {state}. Nie dowiesz się, jak skończy się to polecenie, a na serwerze może ono działać dalej.",
-      "types": "PartnerIT naciśnie Win+R na pulpicie sesji i wpisze tam polecenie startu. Pulpit musi być odblokowany, a żadne otwarte okno nie może przejmować klawiatury.",
+      "types": "PartnerIT naciśnie Win+R na pulpicie sesji i wpisze tam polecenie uruchamiające. Pulpit musi być odblokowany, a żadne otwarte okno nie może przejmować klawiatury.",
       "control": "Najpierw przejmiesz kontrolę. Agenci poczekają, aż ją oddasz.",
       "ok": "Uruchom PowerShell",
       "okNew": "Uruchom nowy PowerShell",
