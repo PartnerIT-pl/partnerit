@@ -14,7 +14,14 @@ import ApproveButton from './ui/ApproveButton.vue'
 import Icon from './ui/Icon.vue'
 import PlainText from './ui/PlainText.vue'
 
-const props = defineProps<{ q: HostQuestion; place: 'panel' | 'page' }>()
+const props = defineProps<{
+  q: HostQuestion
+  place: 'panel' | 'page'
+  /** On a host's page: this question's line stands at the view's lower edge. Of several questions the page picks one. */
+  leads?: boolean
+}>()
+/** Whether the question waits under the view's lower edge. */
+const emit = defineEmits<{ below: [is: boolean] }>()
 const { t, te } = useI18n()
 const key = computed(() => hostQuestionKey(props.q))
 const id = computed(() => `host-question-${props.place}-${key.value}`.replace(/[^a-zA-Z0-9_-]/g, '-'))
@@ -58,7 +65,6 @@ let stopCard: (() => void) | null = null
 /** On the host's page the question can be under the view's lower edge (a small window, a large text): the view then says so in
  *  a line at that edge, which leads to it. Not once the person has scrolled past it. */
 const page = ref<HTMLElement | null>(null)
-const below = ref(false)
 let sight: IntersectionObserver | null = null
 onMounted(() => {
   const card = box.value!.querySelector<HTMLElement>('.handover-card')!
@@ -68,13 +74,14 @@ onMounted(() => {
   sight = new IntersectionObserver((seen) => {
     const last = seen.at(-1)!
     const view = page.value!.getBoundingClientRect()
-    below.value = !last.isIntersecting && view.height > 0 && last.boundingClientRect.bottom > view.bottom
+    emit('below', !last.isIntersecting && view.height > 0 && last.boundingClientRect.bottom > view.bottom)
   })
   sight.observe(card.querySelector('.actions')!)
 })
 onBeforeUnmount(() => {
   stopCard?.()
   sight?.disconnect()
+  emit('below', false)
 })
 function goTo(): void {
   if (page.value) page.value.scrollTop = page.value.scrollHeight
@@ -195,7 +202,7 @@ async function answer(how: HostAnswer): Promise<void> {
         <ApproveButton class="btn" follows :busy="busy" :aria-describedby="`${id}-another`" :after="facts" data-testid="host-question-another" @approve="answer('another_machine')">{{ t('hostQuestion.another') }}</ApproveButton>
       </div>
     </div>
-    <Teleport v-if="page && below" :to="page">
+    <Teleport v-if="page && leads" :to="page">
       <button type="button" class="btn host-question-below" data-testid="host-question-below" @click="goTo()"><Icon name="question" />{{ t('hostQuestion.title') }}<Icon name="chevronDown" /></button>
     </Teleport>
   </section>

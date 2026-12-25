@@ -55,6 +55,13 @@ watch(
 
 const show = computed(() => props.when && !reached.value)
 const waits = computed(() => !show.value && !ready.value && (!props.own || held.value))
+/** The second button of a row goes while something is unseen again (other facts came in): the keyboard on it goes to the first. */
+watch(
+  () => show.value && props.follows,
+  (gone) => {
+    if (gone && el.value && document.activeElement === el.value) el.value.closest('.actions')?.querySelector<HTMLElement>('[data-decides]')?.focus()
+  },
+)
 const off = computed(() => attrs['aria-disabled'] === true || attrs['aria-disabled'] === 'true')
 const said = ref('')
 

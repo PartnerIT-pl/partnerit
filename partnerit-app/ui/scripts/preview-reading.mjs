@@ -4,6 +4,7 @@
 // (src/scroll-ends.ts, src/reached.ts). It reports
 //   - a question on the page (a held command, an agent's request, "Is this the same machine?", a web page's own dialog) that
 //     shows no line of itself, or whose answers are not whole on the screen while nothing says that there is more;
+//   - two "Show the rest" beside each other in one row, or two lines that lead to a question over each other;
 //   - a line of text cut in half above docked buttons, above the sign of more, or at the edge of a box inside a question;
 //   - the sign of more drawn over text (it has to cover what is under it, whole lines at a time);
 //   - a short name (an agent's id, a host) that breaks at its hyphen in a question or a warning;
@@ -93,12 +94,14 @@ export const READ_LINT = `(() => {
       if (!h.contains(c) && boxed(c) && r.top < y - 1 && r.bottom > y + 4) out.push('a control is cut under the heading of the dialog: ' + name(c))
     }
   }
+  for (const row of scope.querySelectorAll('.actions, .hold-decision')) if ([...row.querySelectorAll('[data-step=show]')].filter(boxed).length > 1) out.push('two buttons of a row show the rest: ' + name(row.querySelector('[data-step=show]')))
   // A question on the page: a line of it is read, and its answers are there or something says that there is more.
   if (!modal) {
     const asked = [...document.querySelectorAll('.hold, .handover-card, .web-strip:has(form)')].filter(boxed)
     const hit = (e) => { const r = e.getBoundingClientRect(); const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return Boolean(at && (at === e || e.contains(at))) }
     // (A line at the view's lower edge that leads to it says so.)
     const leads = [...document.querySelectorAll('[data-testid=host-question-below]')].some((e) => boxed(e) && whole(e.getBoundingClientRect(), view(e.parentElement)) && hit(e))
+    if ([...document.querySelectorAll('[data-testid=host-question-below]')].filter(boxed).length > 1) out.push('several lines lead to a question at the same edge')
     let begun = 0
     for (const q of asked) {
       const answers = [...q.querySelectorAll('[data-decides], .actions button, form button')].filter(boxed)

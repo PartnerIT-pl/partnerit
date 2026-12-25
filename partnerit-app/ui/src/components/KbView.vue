@@ -23,7 +23,7 @@
 // This component also hosts what the registry asks of the user, because it lives as long as the workspace: the
 // notification of a new host (it never opens the question by itself: an agent is connecting at that moment) and the
 // question itself, HostSystemDialog.vue, opened from the notification or from here.
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AddedByAgent, AddedByPerson, HostDeleted, HostRow, SystemDeleted, SystemHead, SystemRow, Target } from '../kb-api'
 import { coreTag } from '../cores'
@@ -93,6 +93,9 @@ const selName = computed(() => (selSystem.value ? selSystem.value.name : (selTar
 /** The systems of the shown host, in placement order; one the registry no longer names shows its identifier. */
 const hostSystems = computed(() => (selRow.value?.system_ids ?? []).map((id) => systemRow(id) ?? { id, name: shortId(id) }))
 /** The hosts that share a key with the shown host, by the keys they share. */
+/** Questions about this host that wait under the view's lower edge; one line there leads to the first of them. */
+const questionsBelow = reactive(new Set<string>())
+const leading = computed(() => (selHost.value ? hostQuestionsAbout(selHost.value.host_id).map(hostQuestionKey).find((key) => questionsBelow.has(key)) : undefined))
 const selClones = computed(() => cloneGroups(selHost.value?.duplicate_of))
 const cloneNames = (g: { hosts: { name: string }[] }) => listParts(locale.value, g.hosts.map((x) => x.name))
 
@@ -546,7 +549,7 @@ watch(() => kb.unassigned, pruneWaiting)
         </div>
 
         <template v-if="selHost">
-          <HostQuestion v-for="q in hostQuestionsAbout(selHost.host_id)" :key="hostQuestionKey(q)" :q="q" place="page" />
+          <HostQuestion v-for="q in hostQuestionsAbout(selHost.host_id)" :key="hostQuestionKey(q)" :q="q" place="page" :leads="hostQuestionKey(q) === leading" @below="(is) => (is ? questionsBelow.add(hostQuestionKey(q)) : questionsBelow.delete(hostQuestionKey(q)))" />
         </template>
         <AccessList v-if="selHost" :key="selHost.host_id" :host="selHost" />
         <template v-if="selTarget">

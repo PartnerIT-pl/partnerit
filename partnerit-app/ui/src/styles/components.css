@@ -80,6 +80,11 @@
   transition: background-color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
 }
 
+/* `display` above wins over the browser's own rule for `hidden`. */
+.btn[hidden] {
+  display: none;
+}
+
 @media (hover: hover) {
   .btn:hover {
     background: var(--surface-2);

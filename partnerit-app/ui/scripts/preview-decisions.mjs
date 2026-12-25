@@ -5,6 +5,7 @@
 //   - a dialog opens scrolled down,
 //   - the approving button is not on the screen when the question comes, and no line at the edge of the view leads to it,
 //   - the approving button works before every line of the question has been on the screen, or never works,
+//   - two buttons of a row say "Show the rest",
 //   - the button that refuses waits,
 //   - a dialog has a warning that is not whole on the screen and a button that sends the form at once (a plain submit button;
 //     the forms of RECORDS are only listed),
@@ -154,6 +155,8 @@ export async function decisions({ ui, views, only, setup, open, evaluate, sleep,
       if (RECORDS[p.testid]) console.log(`# ${name} ${p.testid}: the warning ${p.warning.id} is not whole on the screen (${RECORDS[p.testid]})`)
       else fail(`${name} ${p.testid}`, `works while the warning ${p.warning.id} is not whole on the screen: "${p.warning.first}"`)
     }
+    const twice = await evaluate(`[...document.querySelectorAll('.actions, .hold-decision')].filter((row) => [...row.querySelectorAll('[data-step=show]')].filter((b) => b.getClientRects().length).length > 1).map((row) => row.querySelector('[data-step=show]').dataset.testid)`)
+    if (twice.length) fail(`${name} ${twice}`, 'two buttons of a row say "Show the rest"')
     const list = await evaluate('window.__decide.list()')
     if (!list.length) continue
     small.push([name, query])

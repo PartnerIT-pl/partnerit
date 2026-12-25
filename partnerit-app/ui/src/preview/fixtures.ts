@@ -1496,6 +1496,8 @@ export const hostQuestions = [
     candidates: [knownWeb, { host_id: 'demo-host-clone', short_id: 'demo-hos', name: 'Shop web, second', machine_name: 'web01.example.test', addresses: ['192.0.2.11'], systems: [], fingerprints: knownWeb.fingerprints }],
   },
 ]
+/** `hostq=two`: two sessions that show something of the same known host. */
+export const hostQuestionsTwo = [hostQuestions[0]!, { ...hostQuestions[1]!, session: 'ssh-2' }]
 /** `hostq=both_key|both_certificate|first_key`: the changed key of a host with an SSH key and an RDP certificate, its changed
  *  certificate, and the first key of a host known only by its certificate. */
 const fakeCertificate = (end: string) => ({ kind: 'rdp-certificate', algorithm: 'x509', value: `SHA256:${end}` })
