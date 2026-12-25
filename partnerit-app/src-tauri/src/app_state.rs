@@ -379,21 +379,21 @@ impl ApiErrorOut {
 
 /// A core's login as a row of the list of cores shows it (`cores.rs`): from its status and the window's single sign-on
 /// of it. `None` outside the server mode or before the core reported a status. A core whose device was revoked waits for
-/// the person's login (`hold`).
+/// the person's login (`hold`). `revoked_copy` is the core's own word that a revoked window may still hold a copy of its login; the page warns of it.
 fn row_login(status: Option<&Value>, delegation: Option<&Delegation>, hold: Option<Hold>) -> Option<Value> {
     let status = status.filter(|s| s["mode"] == "server")?;
     if sso::signed_in(status) {
         let account = &status["account"];
         let name = account["name"].as_str().map(str::to_string).or_else(|| account["user_id"].as_str().map(|u| u.chars().take(8).collect()));
         let through = delegation.filter(|d| d.state == "signed_in").and_then(|d| d.through.clone());
-        return Some(json!({ "state": "signed_in", "name": name, "through": through }));
+        return Some(json!({ "state": "signed_in", "name": name, "through": through, "revoked_copy": status["revoked_copy"] }));
     }
     let needs = match hold {
         Some(Hold::Revoked) => true,
         Some(Hold::Logout) => false,
         None => delegation.is_some_and(|d| d.state == "failed"),
     };
-    Some(json!({ "state": if needs { "needs_login" } else { "signed_out" } }))
+    Some(json!({ "state": if needs { "needs_login" } else { "signed_out" }, "revoked_copy": status["revoked_copy"] }))
 }
 
 impl Controller {
