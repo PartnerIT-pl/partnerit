@@ -22,7 +22,7 @@ use crate::gate::Gate;
 use crate::pty_host::Manager;
 use crate::services::{Decision, Services};
 use crate::terminals::OpenRequest;
-use crate::{access, access_probe, agents, audit_view, display, handover, host_move, host_questions, inbox, issues, kb_view, notes, rdp, rdp_view, registry, registry_person, registry_targets, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view, workspaces};
+use crate::{access, access_probe, agents, audit_view, display, handover, host_move, host_questions, inbox, issues, kb_view, notes, rdp, rdp_powershell, rdp_view, registry, registry_person, registry_targets, services, sessions, ssh_person, sync, terminals, tools_status, vnc, vnc_view, web, web_view, workspaces};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -74,6 +74,10 @@ pub const COMMANDS: &[&str] = &[
     "rdp_session_resume",
     "rdp_session_takeover",
     "rdp_session_disconnect",
+    "rdp_powershell_view",
+    "rdp_powershell_start",
+    "rdp_powershell_run",
+    "rdp_powershell_password",
     "rdp_view_open",
     "rdp_view_ack",
     "rdp_view_close",
@@ -490,6 +494,39 @@ impl Commands {
                 done(rdp::rdp_session_takeover(s, a.name, a.conversation).await)
             }
             "rdp_session_disconnect" => done(rdp::rdp_session_disconnect(s, args::<Name>(raw)?.name).await),
+            // The person's PowerShell: an agent uses its own tools, which pass the lease and the approval gate.
+            "rdp_powershell_view" | "rdp_powershell_start" | "rdp_powershell_run" | "rdp_powershell_password" if link.is_none() => Err(ApiError::new("window_only")),
+            "rdp_powershell_view" => {
+                #[derive(Deserialize)]
+                struct A {
+                    name: String,
+                    after: Option<u64>,
+                    limit: Option<usize>,
+                }
+                let a: A = args(raw)?;
+                done(rdp_powershell::rdp_powershell_view(s, a.name, a.after, a.limit))
+            }
+            "rdp_powershell_start" => done(rdp_powershell::rdp_powershell_start(s, args::<Name>(raw)?.name).await),
+            "rdp_powershell_run" => {
+                #[derive(Deserialize)]
+                struct A {
+                    name: String,
+                    command: String,
+                }
+                let a: A = args(raw)?;
+                done(rdp_powershell::rdp_powershell_run(s, a.name, a.command).await)
+            }
+            "rdp_powershell_password" => {
+                #[derive(Deserialize)]
+                struct A {
+                    name: String,
+                    variable: String,
+                    account: Option<String>,
+                    value: crate::rdp_prompts::Password,
+                }
+                let a: A = args(raw)?;
+                done(rdp_powershell::rdp_powershell_password(s, a.name, a.variable, a.account, a.value).await)
+            }
             "rdp_view_open" | "rdp_view_ack" => stream("view.open"),
             "rdp_view_close" => done(rdp_view::rdp_view_close(s, args::<View>(raw)?.view).await),
             "rdp_view_input" => {
@@ -1265,9 +1302,9 @@ mod tests {
     #[test]
     fn every_command_is_reachable_by_name() {
         let c = commands();
-        assert_eq!(COMMANDS.len(), 177);
+        assert_eq!(COMMANDS.len(), 181);
         let unique: std::collections::BTreeSet<&str> = COMMANDS.iter().copied().collect();
-        assert_eq!(unique.len(), 177);
+        assert_eq!(unique.len(), 181);
         crate::rt::block_on(async {
             for name in COMMANDS {
                 // Commands that would start work or wait for it are not run here: the empty object of arguments is
@@ -1281,13 +1318,13 @@ mod tests {
         });
     }
 
-    /// The answers about machines that may be clones are the person's: a call that is not a window's link (an agent's tool
-    /// call) is refused, a window's call is not.
+    /// The answers about machines that may be clones and the person's PowerShell are the person's: a call that is not a window's
+    /// link (an agent's tool call) is refused, a window's call is not.
     #[test]
-    fn the_questions_about_clones_are_for_the_window_only() {
+    fn what_only_the_person_may_do_is_for_the_window_only() {
         let c = commands();
         crate::rt::block_on(async {
-            for name in ["host_questions", "host_question_answer", "host_address_split", "host_move_preview", "host_move"] {
+            for name in ["host_questions", "host_question_answer", "host_address_split", "host_move_preview", "host_move", "rdp_powershell_view", "rdp_powershell_start", "rdp_powershell_run", "rdp_powershell_password"] {
                 assert_eq!(c.call_from(None, name, &raw("{}")).await.err().map(|e| e.code), Some("window_only"), "{name}");
                 assert_ne!(c.call_from(Some(1), name, &raw("{}")).await.err().map(|e| e.code), Some("window_only"), "{name}");
             }

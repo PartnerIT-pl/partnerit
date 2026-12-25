@@ -114,6 +114,10 @@ impl Password {
     pub fn from_secret(secret: Secret) -> Password {
         Password(secret)
     }
+
+    pub(crate) fn secret(&self) -> &Secret {
+        &self.0
+    }
 }
 
 impl<'de> Deserialize<'de> for Password {

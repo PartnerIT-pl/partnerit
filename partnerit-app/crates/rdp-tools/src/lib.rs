@@ -10,6 +10,7 @@
 //! - [`tools::register_tools`]: the tools on a `partnerit-mcp` registry.
 //! - [`grid`]: the screenshot with the original's coordinate grid (`partnerit_desktop_tools::grid`).
 //! - [`worker`]: the worker's file protocol and `agent.ps1`.
+//! - [`powershell`]: the worker as the person sees it: its state, its commands, the person's passwords in it.
 //! - [`keys`]: the closed list of key names, mapped to `partnerit-rdp` key combinations.
 //! - [`guard`]: what is refused or held.
 
@@ -17,6 +18,7 @@ pub mod audit;
 pub mod guard;
 pub mod keys;
 pub mod manager;
+pub mod powershell;
 pub mod tools;
 pub mod worker;
 

@@ -491,6 +491,7 @@ pub(crate) async fn cmd_rdp_cases(o: Opts) -> R<()> {
     );
     let v = k.call("exec-busy", &c1, "tmux_rdp_exec", json!({"command": "echo B > /tmp/partnerit-rdp/b-ran.txt", "timeout_s": 3})).await;
     let job_b = v["job"].as_str().unwrap_or_default().to_string();
+    let left_in_queue = std::fs::read_dir(drive.join("queue")).map(|d| d.filter_map(Result::ok).any(|e| e.file_name().to_string_lossy().starts_with(&job_b))).unwrap_or(true);
     let busy_note = v["notes"].to_string().contains("busy with job");
     let start = Instant::now();
     while !drive.join(format!("{job_a}.done")).exists() && start.elapsed() < Duration::from_secs(30) {
@@ -500,7 +501,7 @@ pub(crate) async fn cmd_rdp_cases(o: Opts) -> R<()> {
     let (b_ran, _) = container.exec(false, "test -e /tmp/partnerit-rdp/b-ran.txt").await;
     k.check(
         "exec: a busy worker does not take a second job; it is removed at its time limit and never runs",
-        err_kind(&v) == "timeout" && busy_note && v["message"].as_str().unwrap_or("").contains("did not take the job") && b_ran != 0 && !drive.join(format!("{job_b}.out")).exists() && !drive.join("queue").join(format!("{job_b}.job")).exists(),
+        err_kind(&v) == "timeout" && busy_note && v["message"].as_str().unwrap_or("").contains("did not take the job") && b_ran != 0 && !drive.join(format!("{job_b}.out")).exists() && !left_in_queue,
         json!({"result": v, "b_ran_exit": b_ran}),
     );
     let v = k.call("read-late-output", &c1, "tmux_rdp_read", json!({"file": format!("{job_a}.out")})).await;

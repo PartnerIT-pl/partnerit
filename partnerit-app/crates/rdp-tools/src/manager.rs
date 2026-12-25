@@ -33,6 +33,7 @@ use crate::audit::{event, record, record_with, AuditObserver, RdpCtx};
 use crate::grid::{self, Region};
 use crate::guard::{self, Block};
 use crate::keys;
+use crate::powershell::{self, By, Job, Kind, PowerShell, Side};
 use crate::worker::{self, Share, StartStep, WorkerStart, WorkerState};
 use partnerit_approvals::operator::{self, refusal_text, NO_OPERATOR_WINDOW};
 use partnerit_approvals::Approvals;
@@ -63,6 +64,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 mod person;
+mod powershell_window;
 pub use person::{PersonInfo, PersonOpen, PersonOpened};
 
 /// The exit codes and the error of the tools, in `partnerit-desktop-tools` since work package 3.2 (shared with the VNC tools).
@@ -201,6 +203,8 @@ pub struct RdpSession {
     pub domain: Option<String>,
     pub(crate) rdp: Arc<Session>,
     pub(crate) share: Share,
+    /// The worker as the window sees it, and every job for it (`crate::powershell`).
+    pub(crate) ps: PowerShell,
     paused: AtomicBool,
     /// Who paused the agents (`agent`, or the user's label from the window) and when (ms since the epoch).
     paused_by: Mutex<Option<(String, u64)>>,
@@ -275,6 +279,8 @@ pub struct SessionInfo {
     pub desktop: (u16, u16),
     /// The custody of the person's own session (job-w646.5); `None` for an agent's session.
     pub person: Option<PersonInfo>,
+    /// The PowerShell worker's state (job-0mrf).
+    pub powershell: powershell::Status,
 }
 
 fn now_ms() -> u64 {
@@ -310,6 +316,8 @@ pub struct RdpManager {
     incidents: Arc<SinkSlot>,
     /// Watchers of session ends, so `end_all` can wait for them.
     watchers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// Counts the changes in every session's list of PowerShell commands.
+    ps_changes: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 /// This manager's protocol, as the workspace gate names it.
@@ -338,6 +346,7 @@ impl RdpManager {
             gate: Gate::new(),
             incidents,
             watchers: Mutex::new(Vec::new()),
+            ps_changes: Arc::new(tokio::sync::watch::Sender::new(0)),
         })
     }
 
@@ -456,6 +465,7 @@ impl RdpManager {
         let Some(s) = self.by_name(name) else { return Ok(None) };
         let acq = self.book.leases().takeover(&s.id(), who, consent, 0)?;
         s.rdp.end_turn();
+        s.ps.sweep(Side::Agents, Some(who));
         s.ctx.set_actor(who);
         if acq.forced || acq.previous_holder.is_some() {
             event(&self.audit, &s.ctx, Event::LeaseTakenOver { from: acq.previous_holder.clone() });
@@ -900,6 +910,7 @@ impl RdpManager {
             account: account.to_string(),
             domain: domain.map(str::to_string),
             rdp: session,
+            ps: PowerShell::new(Share::new(&dir), self.settings.worker != WorkerStart::Disabled, self.ps_changes.clone()),
             share: Share::new(dir),
             paused: AtomicBool::new(false),
             paused_by: Mutex::new(None),
@@ -974,52 +985,87 @@ impl RdpManager {
 
     /// `worker_start`: the script on the share, a new generation, the start steps under the action lock, then up to
     /// `wait` for the first heartbeat.
+    ///
+    /// Deliberate difference: the lock and the checks come before the new generation is written (the original wrote it
+    /// first), so a start that may not type does not end a worker that runs.
     async fn start_worker(&self, s: &RdpSession, who: &ConversationId, wait: Duration) -> WorkerState {
-        let Some((script_name, script)) = self.settings.worker.script() else { return WorkerState::NotStarted };
-        let gen = match s.share.prepare_start(script_name, script) {
-            Ok(g) => g,
-            Err(e) => {
-                record(&self.audit, &s.ctx, "rdp_worker", json!({"what": "start failed", "reason": e.to_string()}));
-                return WorkerState::NotStarted;
-            }
-        };
-        record(&self.audit, &s.ctx, "rdp_worker", json!({"what": "start", "generation": gen, "how": self.settings.worker.label()}));
-        {
+        let typed = {
             let Ok(_g) = self.action(s).await else { return WorkerState::NotRunning };
             if s.paused() || self.still(s, who).is_err() {
                 return WorkerState::NotRunning;
             }
-            let hand = s.rdp.hand(s.rdp.turn());
-            // Keys typed into the session like any other input: an approval measured before them no longer matches
-            // it (job-75pj).
+            self.type_start(s, None).await
+        };
+        match typed {
+            Ok(start) => self.wait_started(s, None, start, wait).await,
+            Err(st) => st,
+        }
+    }
+
+    fn record_worker(&self, s: &RdpSession, person: Option<&str>, mut data: Value) {
+        let ctx = match person {
+            Some(by) => {
+                data["by"] = json!("user");
+                data["user"] = json!(by);
+                s.ctx.user_context()
+            }
+            None => s.ctx.audit_context(),
+        };
+        record_with(&self.audit, &ctx, &s.name(), "rdp_worker", data);
+    }
+
+    /// The files of a new worker and the steps that start it. The caller has the action lock and checked who may send
+    /// input: an agent, or the person of the window (`person`).
+    async fn type_start<'a>(&self, s: &'a RdpSession, person: Option<&str>) -> Result<Starting<'a>, WorkerState> {
+        let Some((script_name, script)) = self.settings.worker.script() else { return Err(WorkerState::NotStarted) };
+        let hand = if person.is_some() { s.rdp.hand_of_user() } else { s.rdp.hand(s.rdp.turn()) };
+        let gen = match s.ps.begin_start(script_name, script) {
+            Ok(g) => g,
+            Err(e) => {
+                self.record_worker(s, person, json!({"what": "start failed", "reason": e.to_string()}));
+                return Err(WorkerState::NotStarted);
+            }
+        };
+        let starting = Starting { s, gen };
+        s.ps.note_person(person.is_some());
+        self.record_worker(s, person, json!({"what": "start", "generation": starting.gen, "how": self.settings.worker.label()}));
+        // Keys typed into the session like any other input: an approval measured before them no longer matches
+        // it (job-75pj).
+        if person.is_some() {
+            s.ctx.note_person_input();
+        } else {
             s.ctx.note_send();
-            for step in self.settings.worker.steps() {
-                let r = match step {
-                    StartStep::Keys(k) => match keys::parse(&k) {
-                        Ok(c) => hand.key_combo(&c).await,
-                        Err(_) => Ok(()),
-                    },
-                    StartStep::Text(t) => hand.type_text(&t, TextMode::Unicode).await,
-                    StartStep::Click(x, y) => hand.click(MouseButton::Left, x, y).await,
-                    StartStep::Wait(d) => {
-                        tokio::time::sleep(d).await;
-                        Ok(())
-                    }
-                };
-                if r.is_err() {
-                    return WorkerState::NotRunning;
+        }
+        for step in self.settings.worker.steps() {
+            let r = match step {
+                StartStep::Keys(k) => match keys::parse(&k) {
+                    Ok(c) => hand.key_combo(&c).await,
+                    Err(_) => Ok(()),
+                },
+                StartStep::Text(t) => hand.type_text(&t, TextMode::Unicode).await,
+                StartStep::Click(x, y) => hand.click(MouseButton::Left, x, y).await,
+                StartStep::Wait(d) => {
+                    tokio::time::sleep(d).await;
+                    Ok(())
                 }
+            };
+            if r.is_err() {
+                return Err(WorkerState::NotRunning);
             }
         }
+        Ok(starting)
+    }
+
+    async fn wait_started(&self, s: &RdpSession, person: Option<&str>, starting: Starting<'_>, wait: Duration) -> WorkerState {
         let start = Instant::now();
         loop {
             let st = s.share.alive().await;
             if st.running() {
-                record(&self.audit, &s.ctx, "rdp_worker", json!({"what": "running", "generation": gen}));
+                self.record_worker(s, person, json!({"what": "running", "generation": starting.gen}));
                 return st;
             }
             if start.elapsed() >= wait || s.ended() {
-                record(&self.audit, &s.ctx, "rdp_worker", json!({"what": "no heartbeat", "generation": gen, "after_s": wait.as_secs()}));
+                self.record_worker(s, person, json!({"what": "no heartbeat", "generation": starting.gen, "after_s": wait.as_secs()}));
                 return st;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1064,12 +1110,15 @@ impl RdpManager {
                     return Err(self.busy(s, who, e));
                 }
                 let st = s.share.alive().await;
-                let queued = std::fs::read_dir(s.share.queue()).map(|d| d.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == worker::JOB_EXT)).count()).unwrap_or(0);
+                let queued = s.share.waiting_jobs().len();
                 Ok(json!({"session": s.name(), "worker": st.describe(), "running": st.running(), "queued": queued}))
             }
             "stop" => {
                 let _t = self.lease(s, who, Duration::from_secs(30))?;
-                let stopped = s.share.stop().map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", format!("The session's shared folder could not be used ({e}): the file operation failed on the application's side, not in the Windows session. Nothing was changed on the server. A repeat is unlikely to help; tell the user.")))?;
+                // Not in the original: there the person at the paused session did not use the worker; now it may be the
+                // person's own command line (job-0mrf).
+                self.not_paused(s)?;
+                let stopped = s.ps.stop().map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", format!("The session's shared folder could not be used ({e}): the file operation failed on the application's side, not in the Windows session. Nothing was changed on the server. A repeat is unlikely to help; tell the user.")))?;
                 if !stopped {
                     return Ok(json!({"session": s.name(), "message": "The worker was not started."}));
                 }
@@ -1233,6 +1282,7 @@ impl RdpManager {
                     paused_since_ms: paused.map(|p| p.1),
                     desktop: s.rdp.size(),
                     person: self.person_info(&s),
+                    powershell: self.powershell_status(&s),
                 }
             })
             .collect()
@@ -1541,6 +1591,7 @@ impl RdpManager {
         if !s.paused.swap(true, Ordering::SeqCst) {
             *s.paused_by.lock().unwrap_or_else(|p| p.into_inner()) = Some(("agent".into(), now_ms()));
         }
+        s.ps.sweep(Side::Agents, None);
         let released = s.rdp.pause_input().await;
         record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_paused", json!({"by": "agent"}));
         let mut v = json!({
@@ -1578,6 +1629,7 @@ impl RdpManager {
         }
         s.rdp.resume_input();
         *s.paused_by.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.powershell_to_agents(&s);
         record_with(&self.audit, &s.ctx.audit_context(), &s.name(), "rdp_resumed", json!({"by": "user"}));
         true
     }
@@ -1592,6 +1644,7 @@ impl RdpManager {
             return false;
         }
         *s.paused_by.lock().unwrap_or_else(|p| p.into_inner()) = Some((by.to_string(), now_ms()));
+        s.ps.sweep(Side::Agents, None);
         let released = s.rdp.pause_input().await;
         record_with(&self.audit, &s.ctx.audit_context(), &s.name(), "rdp_paused", json!({"by": "user", "user": by, "keys_released": released.is_ok()}));
         true
@@ -1699,6 +1752,9 @@ impl RdpManager {
         let g = self.action_for_gate(s, &block, approval).await?;
         self.still(s, who)?;
         self.not_paused(s)?;
+        let mut notes = t.notes.clone();
+        // Before the gate: its measurement is the first thing of this call that runs in PowerShell.
+        notes.extend(self.without_passwords(s, who, g.is_some()).await?);
         self.gate(s, who, "exec", "command", command, None, block, approval, secret, sh).await?;
         let st = s.share.alive().await;
         let WorkerState::Running(beat) = st else {
@@ -1715,9 +1771,12 @@ impl RdpManager {
         };
         self.still(s, who)?;
         self.not_paused(s)?;
-        let mut notes = t.notes.clone();
         if let Some(b) = beat.busy_with() {
-            notes.push(format!("The worker is busy with job {b}: this job waits in the queue and runs after it (the time limit of {} s counts from now).", tmo.as_secs()));
+            let whose = if s.ps.is_person_job(b) { "the person's command, job" } else { "job" };
+            notes.push(format!("The worker is busy with {whose} {b}: this job waits in the queue and runs after it (the time limit of {} s counts from now).", tmo.as_secs()));
+        }
+        if s.ps.take_person_used() {
+            notes.push("NOTE: the person used this PowerShell since your last command, or started it anew: its current directory, variables and modules may have changed. Check what your command depends on.".into());
         }
         s.ctx.note_send();
         if let Some(w) = secret {
@@ -1729,6 +1788,7 @@ impl RdpManager {
             Err(f) if !notes.is_empty() => return Err(f.with("notes", json!(notes))),
             Err(f) => return Err(f),
         };
+        let had_output = run.output.is_some();
         let (out, cut_from) = match run.output {
             Some(o) => (o.text, o.cut_from),
             None => {
@@ -1737,6 +1797,7 @@ impl RdpManager {
             }
         };
         let red = sh.text("output", &out);
+        s.ps.finished(&id, Some(run.exit_code), had_output.then_some((red.as_str(), cut_from)));
         let logged = match cut_from {
             Some(size) => format!("{red}[the output is cut here: it had {size} bytes, of which the first {} were read]\n", worker::OUTPUT_READ_MAX),
             None => red.clone(),
@@ -1804,9 +1865,15 @@ impl RdpManager {
         let _g = self.action(&s).await?;
         self.still(&s, who)?;
         self.not_paused(&s)?;
+        self.without_passwords(&s, who, true).await?;
         s.ctx.note_send();
         let id = worker::new_job_id();
         let run = self.run_job(&s, who, &id, command, timeout, false, Some((tool, label))).await?;
+        {
+            let out = run.output.as_ref();
+            let red = partnerit_secrets::redact(out.map_or("", |o| o.text.as_str())).text;
+            s.ps.finished(&id, Some(run.exit_code), out.map(|o| (red.as_str(), o.cut_from)));
+        }
         // What is left would look like the whole answer to the caller, so there is none.
         if let Some(size) = run.output.as_ref().and_then(|o| o.cut_from) {
             return Err(Fail::new(code::NOT_AVAILABLE, "output_too_large", format!("The {label} command of {tool} printed {size} bytes; at most {} are read, so its output was not used.", worker::OUTPUT_READ_MAX)).with("session", json!(s.name())));
@@ -1829,8 +1896,12 @@ impl RdpManager {
     /// tool and label of another layer's command ([`RdpManager::exec_labelled`]), added to the job's records.
     #[allow(clippy::too_many_arguments)]
     async fn run_job(&self, s: &RdpSession, who: &ConversationId, id: &str, command: &str, tmo: Duration, internal: bool, label: Option<(&str, &str)>) -> Result<JobResult, Fail> {
-        s.share.submit(id, who.as_str(), command).map_err(|e| Fail::new(code::NOT_AVAILABLE, "drive_failed", format!("The job could not be written to the share: {e}. Nothing was sent.")))?;
         let shown_cmd = if internal { "(impact measurement of the approval gate, read-only)".to_string() } else { guard::written(command) };
+        let by = By::Agent(who.clone());
+        let job = Job { id, by, side: Side::Agents, label, kind: Kind::Command, shown: &shown_cmd, listed: !internal };
+        s.ps.submit(job, who.as_str(), command, &|| self.agents_turn(s, who))?;
+        // The call may be dropped at any wait below.
+        let watched = Watched { s, id };
         let labelled = |mut v: Value| {
             if let Some((tool, l)) = label {
                 v["tool"] = json!(tool);
@@ -1844,12 +1915,13 @@ impl RdpManager {
             // The session went to somebody else: a job that still waits must not run in their hands, and what a running one
             // prints is not for this conversation any more. A job already taken ends by itself.
             if let Err(gone) = self.book.leases().check(&s.id(), who) {
-                let ran = !s.share.withdraw(id);
+                let ran = !s.ps.withdraw(id);
                 record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_exec_abandoned", labelled(json!({"job": id, "ran": ran, "internal": internal})));
                 let what = if ran { "The command had been started and may have run to its end; its result is not returned." } else { "The command was still waiting and was removed from the queue; it will not run." };
                 return Err(self.busy(s, who, gone).with("job", json!(id)).with("note", json!(what)));
             }
-            if !internal && s.paused() && s.share.withdraw(id) {
+            // The pause takes the waiting jobs out itself (`PowerShell::sweep`).
+            if s.ps.not_run(id) || (s.paused() && s.ps.withdraw(id)) {
                 record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_exec_abandoned", labelled(json!({"job": id, "ran": false, "internal": internal})));
                 return Err(Fail::new(code::BUSY, "paused", "The user took control while the command waited for the worker. The command was removed from the queue; it did not run. Wait for the user.")
                     .with("session", json!(s.name()))
@@ -1874,6 +1946,9 @@ impl RdpManager {
                 s.share.finish(id);
                 let exit_code = worker::parse_done(&text);
                 let output = s.share.output(id);
+                if internal {
+                    s.ps.finished(id, Some(exit_code), None);
+                }
                 record_with(
                     &self.audit,
                     &s.ctx.context_for(who),
@@ -1881,11 +1956,13 @@ impl RdpManager {
                     "rdp_exec_result",
                     labelled(json!({"job": id, "exit_code": exit_code, "output_bytes": output.as_ref().map(|o| o.cut_from.unwrap_or(o.text.len() as u64)), "internal": internal})),
                 );
+                // The caller notes the end, with the output as the log has it.
+                std::mem::forget(watched);
                 return Ok(JobResult { exit_code, output });
             }
             if start.elapsed() >= tmo {
                 record_with(&self.audit, &s.ctx.context_for(who), &s.name(), "rdp_exec_timeout", json!({"job": id, "after_s": tmo.as_secs(), "internal": internal}));
-                let msg = if s.share.withdraw(id) {
+                let msg = if s.ps.timed_out(id) {
                     // A job not taken disappears from the queue: it will not run later, unexpectedly.
                     format!("TIME LIMIT ({} s): no end file. The worker did not take the job (busy with an earlier command, or gone: tmux_rdp_worker with action status). The job was removed from the queue; it will not run.", tmo.as_secs())
                 } else {
@@ -2044,6 +2121,30 @@ impl RdpManager {
         }
         .await;
         self.done(sh, r)
+    }
+}
+
+/// A worker's start until it reports: [`crate::powershell::State::Starting`] ends with it, however the wait ends.
+struct Starting<'a> {
+    s: &'a RdpSession,
+    gen: String,
+}
+
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        self.s.ps.start_ended(&self.gen);
+    }
+}
+
+/// A job whose end a call waits for. A job that ended keeps what was noted of it.
+struct Watched<'a> {
+    s: &'a RdpSession,
+    id: &'a str,
+}
+
+impl Drop for Watched<'_> {
+    fn drop(&mut self) {
+        self.s.ps.abandoned(self.id);
     }
 }
 
@@ -2218,6 +2319,8 @@ fn logon_held_note(n: partnerit_rdp::LogonNotice) -> String {
 
 #[cfg(test)]
 mod gate_tests;
+#[cfg(test)]
+mod powershell_tests;
 
 #[cfg(test)]
 mod tests {

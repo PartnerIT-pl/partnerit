@@ -13,17 +13,17 @@ use partnerit_audit::{SystemClock, WriterConfig};
 use std::process::{Command, Stdio};
 
 const IMAGE: &str = "partnerit-rdp-xrdp:test";
-const USER: &str = "tester";
+pub(super) const USER: &str = "tester";
 /// The fake password of the test image (`tests/xrdp/Dockerfile`).
 const PASSWORD: &str = "test-only-fake-password";
 
-fn docker(args: &[&str]) -> std::io::Result<std::process::Output> {
+pub(super) fn docker(args: &[&str]) -> std::io::Result<std::process::Output> {
     Command::new("docker").args(args).stdin(Stdio::null()).output()
 }
 
-struct Container {
-    name: String,
-    port: u16,
+pub(super) struct Container {
+    pub(super) name: String,
+    pub(super) port: u16,
 }
 
 impl Drop for Container {
@@ -34,13 +34,14 @@ impl Drop for Container {
 }
 
 impl Container {
-    fn start() -> Result<Container, String> {
+    /// `partnerit-rdp-tools-<what>-<pid>`.
+    pub(super) fn start(what: &str) -> Result<Container, String> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/xrdp");
         let out = docker(&["build", "-q", "-t", IMAGE, dir.to_str().ok_or("path")?]).map_err(|e| e.to_string())?;
         if !out.status.success() {
             return Err(format!("docker build: {}", String::from_utf8_lossy(&out.stderr)));
         }
-        let name = format!("partnerit-rdp-tools-gate-{}", std::process::id());
+        let name = format!("partnerit-rdp-tools-{what}-{}", std::process::id());
         let _ = docker(&["rm", "-f", &name]);
         let out = docker(&["run", "-d", "--name", &name, "--device", "/dev/fuse", "--cap-add", "SYS_ADMIN", "-p", "127.0.0.1::3389", IMAGE]).map_err(|e| e.to_string())?;
         let mut c = Container { name, port: 0 };
@@ -53,7 +54,7 @@ impl Container {
         Ok(c)
     }
 
-    fn sh(&self, user: bool, script: &str) -> String {
+    pub(super) fn sh(&self, user: bool, script: &str) -> String {
         let mut args: Vec<String> = vec!["exec".into()];
         if user {
             let log = self.sh(false, "tail -n1 /tmp/partnerit-rdp/session.log 2>/dev/null");
@@ -75,7 +76,7 @@ impl Container {
     }
 }
 
-struct Answers;
+pub(super) struct Answers;
 
 impl RdpResponder for Answers {
     fn certificate(&self, _req: CertificateRequest) -> TrustFuture {
@@ -91,7 +92,7 @@ async fn settle() {
     tokio::time::sleep(Duration::from_millis(500)).await;
 }
 
-async fn poll<T>(max: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
+pub(super) async fn poll<T>(max: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
     let start = Instant::now();
     loop {
         if let Some(v) = f() {
@@ -123,7 +124,7 @@ async fn approved_input_is_checked_and_sent_with_no_other_input_between() {
         println!("SKIP: docker is not available");
         return;
     }
-    let c = Container::start().expect("container");
+    let c = Container::start("gate").expect("container");
     let up = poll(Duration::from_secs(30), || std::net::TcpStream::connect(("127.0.0.1", c.port)).ok()).await;
     assert!(up.is_some(), "xrdp did not listen");
     let dir = tempfile::tempdir().unwrap();

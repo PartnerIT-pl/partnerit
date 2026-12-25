@@ -7,9 +7,9 @@
 //!
 //! ```text
 //! application                                   worker (agent.ps1, in the session)
-//!   <id>.tmp  --rename-->  queue/<id>.job
-//!   append "<id>\n" to queue.txt  ---------->   reads the new ledger lines (every 300 ms; listing every 5 s)
-//!                                               rename queue/<id>.job -> queue/<id>.ps1 (claims it)
+//!   <id>.tmp  --rename-->  queue/<id>.<generation>.job
+//!   append "<id> <generation>\n" to queue.txt -> reads the new ledger lines (every 300 ms; listing every 5 s)
+//!                                               rename queue/<id>.<generation>.job -> queue/<id>.ps1 (claims it)
 //!                                               heartbeat agent.alive "<epoch> <gen> <pid> busy:<id>"
 //!                                               . queue/<id>.ps1 *>&1 | Out-String -Width 300 > <id>.out (UTF-8, BOM)
 //!   waits for <id>.done  <------------------    exit code > <id>.done (UTF-8, BOM)
@@ -27,6 +27,12 @@
 //!   "Heartbeat pitfall"). [`alive`] treats it as not running, as a missing file was.
 //! - The exit code is read once `<id>.done` has content, up to [`DONE_CONTENT_WAIT`]: on Windows the file exists
 //!   before its content (spike pitfall 14); the original read it at once and took an empty file as 0.
+//! - A job names the generation of the worker it is for, and a worker takes only its own (the original's worker took any
+//!   job, also one queued for its successor in the up to 3 s before it noticed that it had to end). A PowerShell that is
+//!   replaced because a password of the person may still be in it ([`crate::powershell`]) must not run an agent's
+//!   command first. Jobs that wait when a new worker is started are given to it ([`Share::prepare_start`]).
+//! - The generation is watched by the worker's heartbeat thread, not by its main loop: a worker that hangs on a command
+//!   and was replaced stops writing the heartbeat, which until then alternated with the new worker's.
 //! - The PowerShell log gets the redacted output (the caller passes it); the original appended the raw output.
 //! - The start step is a strategy ([`WorkerStart`]): Win+R and the PowerShell line on Windows, as the original; a
 //!   test's own steps and script for the stand-in worker of the xrdp container.
@@ -164,6 +170,12 @@ pub fn new_job_id() -> String {
     format!("x{}{:04}", epoch_secs(), NEXT_JOB.fetch_add(1, Ordering::Relaxed) % 10_000)
 }
 
+/// Whether `g` has the form of [`new_generation`]. The generation is a part of the job files' names, so nothing else is
+/// taken for one (the session can write the generation file).
+pub fn is_generation(g: &str) -> bool {
+    g.len() == 19 && g.bytes().enumerate().all(|(i, b)| if i == 10 { b == b'-' } else if i < 10 { b.is_ascii_digit() } else { matches!(b, b'0'..=b'9' | b'a'..=b'f') })
+}
+
 /// Whether `name` is a job file name `x<digits>.<ext>` (`read`'s owner check, the original's `x[0-9]*.*`).
 pub fn job_of_file(name: &str) -> Option<&str> {
     let (stem, _) = name.split_once('.')?;
@@ -241,6 +253,19 @@ impl WorkerState {
     }
 }
 
+/// What one reading of the heartbeat file says about the worker of one generation ([`Share::beat`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Beat {
+    /// A heartbeat of at most [`WORKER_STALE`].
+    Fresh(Heartbeat),
+    /// The worker's last heartbeat is older.
+    Stale,
+    /// The worker said that it ended.
+    Exit,
+    /// No file, an empty one, or another generation's heartbeat: the next reading tells more.
+    Unclear,
+}
+
 impl Share {
     pub fn new(dir: impl Into<PathBuf>) -> Share {
         Share { dir: dir.into() }
@@ -254,45 +279,65 @@ impl Share {
         self.dir.join(QUEUE_DIR)
     }
 
-    pub fn job_file(&self, id: &str, ext: &str) -> PathBuf {
-        self.queue().join(format!("{id}.{ext}"))
+    /// The script of a job a worker has claimed.
+    pub fn claimed_file(&self, id: &str) -> PathBuf {
+        self.queue().join(format!("{id}.{CLAIMED_EXT}"))
+    }
+
+    /// The file of a waiting job: `<id>.<generation>.job`.
+    pub(crate) fn waiting_file(&self, id: &str, generation: &str) -> PathBuf {
+        self.queue().join(format!("{id}.{generation}.{JOB_EXT}"))
+    }
+
+    /// The waiting jobs: id, generation and file.
+    pub fn waiting_jobs(&self) -> Vec<(String, String, PathBuf)> {
+        let Ok(dir) = fs::read_dir(self.queue()) else { return Vec::new() };
+        dir.filter_map(Result::ok)
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let (id, generation) = name.strip_suffix(JOB_EXT)?.strip_suffix('.')?.split_once('.')?;
+                is_generation(generation).then(|| (id.to_string(), generation.to_string(), e.path()))
+            })
+            .collect()
+    }
+
+    fn waiting_path(&self, id: &str) -> Option<PathBuf> {
+        self.waiting_jobs().into_iter().find(|(i, ..)| i == id).map(|(.., p)| p)
     }
 
     pub fn result_file(&self, id: &str, ext: &str) -> PathBuf {
         self.dir.join(format!("{id}.{ext}"))
     }
 
-    /// `worker_alive`: up to four reads 150 ms apart (the worker rewrites the file every second), the generation must
+    /// `worker_alive`: up to eight reads 150 ms apart (the worker rewrites the file every second), the generation must
     /// be the current one, and the file must be at most [`WORKER_STALE`] old.
     pub async fn alive(&self) -> WorkerState {
         let gen = match read_small(&self.path(GEN_FILE)) {
             Ok(g) => g.trim().to_string(),
             Err(_) => return WorkerState::NotStarted,
         };
+        // Another generation's heartbeat is read again like an empty file: a worker that hangs on a command writes its own
+        // for up to 3 s after it was replaced.
         let mut beat = None;
-        for i in 0..4 {
+        for i in 0..8 {
             match read_small(&self.path(ALIVE_FILE)) {
                 Err(_) => return WorkerState::NotRunning,
                 Ok(t) => {
-                    if let Some(h) = Heartbeat::parse(t.lines().next().unwrap_or_default()) {
+                    if let Some(h) = Heartbeat::parse(t.lines().next().unwrap_or_default()).filter(|h| h.generation == gen) {
                         beat = Some(h);
                         break;
                     }
                 }
             }
-            if i < 3 {
+            if i < 7 {
                 tokio::time::sleep(Duration::from_millis(150)).await;
             }
         }
         let Some(h) = beat else { return WorkerState::NotRunning };
-        if h.epoch == 0 || h.generation != gen {
+        if h.epoch == 0 {
             return WorkerState::NotRunning;
         }
-        let fresh = fs::metadata(self.path(ALIVE_FILE))
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|m| SystemTime::now().duration_since(m).ok())
-            .is_some_and(|age| age <= WORKER_STALE);
+        let fresh = self.beat_is_fresh();
         if fresh {
             WorkerState::Running(h)
         } else {
@@ -300,8 +345,33 @@ impl Share {
         }
     }
 
+    fn beat_is_fresh(&self) -> bool {
+        fs::metadata(self.path(ALIVE_FILE))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|m| SystemTime::now().duration_since(m).ok())
+            .is_some_and(|age| age <= WORKER_STALE)
+    }
+
+    /// One reading of the heartbeat for the worker of `generation`, without waiting (the state in the sessions panel is
+    /// read every second; [`Share::alive`] is for a call that is about to send a job).
+    pub fn beat(&self, generation: &str) -> Beat {
+        let Some(h) = read_small(&self.path(ALIVE_FILE)).ok().and_then(|t| Heartbeat::parse(t.lines().next().unwrap_or_default())) else { return Beat::Unclear };
+        if h.generation != generation {
+            return Beat::Unclear;
+        }
+        match h.epoch {
+            // Written by [`Share::prepare_start`], not by a worker.
+            0 if h.pid == "0" => Beat::Unclear,
+            0 => Beat::Exit,
+            _ if self.beat_is_fresh() => Beat::Fresh(h),
+            _ => Beat::Stale,
+        }
+    }
+
     /// The first part of `worker_start`: the queue (0700), the ledger, the worker script, a new generation, and the
-    /// heartbeat overwritten with an "exit" beat (see the module). Returns the generation.
+    /// heartbeat overwritten with an "exit" beat (see the module). Jobs that still wait are given to the new generation
+    /// (its worker finds them in the listing); the old worker does not take them any more. Returns the generation.
     pub fn prepare_start(&self, script_name: &str, script: &[u8]) -> io::Result<String> {
         let q = self.queue();
         if !q.exists() {
@@ -318,6 +388,9 @@ impl Share {
         if self.path(ALIVE_FILE).exists() {
             fs::write(self.path(ALIVE_FILE), format!("0000000000 {gen} 0 {STATE_EXIT}\n"))?;
         }
+        for (id, _, file) in self.waiting_jobs() {
+            let _ = fs::rename(file, self.waiting_file(&id, &gen));
+        }
         Ok(gen)
     }
 
@@ -331,8 +404,11 @@ impl Share {
     }
 
     /// Writes a job: the owner file, the script as `<id>.tmp`, renamed into the queue, then the id appended to the
-    /// ledger (only after the file exists: the worker that sees the id finds the file).
-    pub fn submit(&self, id: &str, owner: &str, command: &str) -> io::Result<()> {
+    /// ledger (only after the file exists: the worker that sees the id finds the file). `generation`: the worker it is for.
+    pub fn submit(&self, id: &str, generation: &str, owner: &str, command: &str) -> io::Result<()> {
+        if !is_generation(generation) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "no worker was started"));
+        }
         let _ = fs::remove_file(self.result_file(id, DONE_EXT));
         let _ = fs::remove_file(self.result_file(id, OUT_EXT));
         fs::write(self.result_file(id, OWNER_EXT), owner)?;
@@ -341,20 +417,20 @@ impl Share {
         if !self.queue().exists() {
             private_dir(&self.queue())?;
         }
-        fs::rename(&tmp, self.job_file(id, JOB_EXT))?;
+        fs::rename(&tmp, self.waiting_file(id, generation))?;
         let mut ledger = fs::OpenOptions::new().create(true).append(true).open(self.path(LEDGER_FILE))?;
-        ledger.write_all(format!("{id}\n").as_bytes())?;
+        ledger.write_all(format!("{id} {generation}\n").as_bytes())?;
         Ok(())
     }
 
     /// The job is still waiting (not claimed).
     pub fn waiting(&self, id: &str) -> bool {
-        self.job_file(id, JOB_EXT).exists()
+        self.waiting_path(id).is_some()
     }
 
-    /// Removes a job that was not claimed (`rm -f queue/<id>.job`). `true` when it was still waiting.
+    /// Removes a job that was not claimed (`rm -f queue/<id>.<generation>.job`). `true` when it was still waiting.
     pub fn withdraw(&self, id: &str) -> bool {
-        fs::remove_file(self.job_file(id, JOB_EXT)).is_ok()
+        self.waiting_path(id).is_some_and(|p| fs::remove_file(p).is_ok())
     }
 
     /// `<id>.done` with content, if it is there (see [`DONE_CONTENT_WAIT`] for an empty one).
@@ -386,7 +462,15 @@ impl Share {
 
     /// After the result: the claimed script is removed (the worker leaves it).
     pub fn finish(&self, id: &str) {
-        let _ = fs::remove_file(self.job_file(id, CLAIMED_EXT));
+        let _ = fs::remove_file(self.claimed_file(id));
+    }
+
+    /// Removes every file of a job that is not an agent's: the agents' own commands could read what is left on the drive.
+    pub fn erase(&self, id: &str) {
+        self.finish(id);
+        for ext in [OUT_EXT, DONE_EXT, OWNER_EXT] {
+            let _ = fs::remove_file(self.result_file(id, ext));
+        }
     }
 
     /// The owner of a job's files (`x<id>.wl`).
@@ -520,18 +604,18 @@ mod tests {
         assert!(s.is_ascii() || s[BOM.len()..].is_ascii(), "the worker script is ASCII after its BOM");
         for (name, needle) in [
             ("share", format!("$Share = '{SHARE}'")),
-            ("queue", format!("Join-Path $Share '{QUEUE_DIR}'")),
-            ("ledger", format!("Join-Path $Share '{LEDGER_FILE}'")),
-            ("generation", format!("Join-Path $Share '{GEN_FILE}'")),
-            ("heartbeat", format!("Join-Path $Share '{ALIVE_FILE}'")),
+            ("queue", format!("Join-Path $__aiShare '{QUEUE_DIR}'")),
+            ("ledger", format!("Join-Path $__aiShare '{LEDGER_FILE}'")),
+            ("generation", format!("Join-Path $__aiShare '{GEN_FILE}'")),
+            ("heartbeat", format!("Join-Path $__aiShare '{ALIVE_FILE}'")),
             ("busy", format!("\"{STATE_BUSY}$($sync.job)\"")),
             ("idle", format!("'{STATE_IDLE}'")),
             ("exit", format!("$($sync.pid) {STATE_EXIT}`n")),
-            ("job", format!("\"$__aiId.{JOB_EXT}\"")),
+            ("job", format!("\"$__aiId.$__aiGen.{JOB_EXT}\"")),
             ("claimed", format!("\"$__aiId.{CLAIMED_EXT}\"")),
             ("output", format!("\"$__aiId.{OUT_EXT}\"")),
             ("done", format!("\"$__aiId.{DONE_EXT}\"")),
-            ("listing", format!("-Filter '*.{JOB_EXT}'")),
+            ("listing", format!("-Filter \"*.$__aiGen.{JOB_EXT}\"")),
             ("exit code", "$global:__airc = 1".to_string()),
             ("result", "Out-String -Width 300 | Out-File $__aiOut -Encoding utf8".to_string()),
         ] {
@@ -591,6 +675,7 @@ mod tests {
         let a = new_job_id();
         let b = new_job_id();
         assert_ne!(a, b);
+        assert!(is_generation(&new_generation()) && !is_generation("stop") && !is_generation("1765000000-ABCDEF01") && !is_generation("1765000000/../../x"));
         assert_eq!(job_of_file(&format!("{a}.out")), Some(a.as_str()));
         assert_eq!(job_of_file("xabc.out"), None);
         assert_eq!(job_of_file("notes.txt"), None);
@@ -653,7 +738,7 @@ mod tests {
         assert!(!share.alive().await.running());
 
         let id = new_job_id();
-        share.submit(&id, "conv-a", "Get-Date").unwrap();
+        share.submit(&id, &gen, "conv-a", "Get-Date").unwrap();
         assert_eq!(share.done(&id).unwrap(), None);
         fs::write(share.result_file(&id, DONE_EXT), "0\r\n").unwrap();
         assert_eq!(share.done(&id).unwrap().as_deref(), Some("0\r\n"));
@@ -685,12 +770,13 @@ mod tests {
         fs::write(share.path(ALIVE_FILE), format!("{} 1 77 idle\n", epoch_secs())).unwrap();
         assert_eq!(share.alive().await, WorkerState::NotRunning);
         // A new start overwrites the heartbeat instead of deleting it.
-        share.prepare_start(AGENT_FILE, AGENT_PS1.as_bytes()).unwrap();
+        let gen = share.prepare_start(AGENT_FILE, AGENT_PS1.as_bytes()).unwrap();
         assert!(fs::read_to_string(share.path(ALIVE_FILE)).unwrap().starts_with("0000000000 "));
         let id = new_job_id();
-        share.submit(&id, "conv-a", "Get-Date").unwrap();
+        assert!(share.submit(&id, "../stop", "conv-a", "Get-Date").is_err() && !share.waiting(&id));
+        share.submit(&id, &gen, "conv-a", "Get-Date").unwrap();
         assert!(share.waiting(&id));
-        assert_eq!(fs::read_to_string(share.path(LEDGER_FILE)).unwrap(), format!("{id}\n"));
+        assert_eq!(fs::read_to_string(share.path(LEDGER_FILE)).unwrap(), format!("{id} {gen}\n"));
         assert_eq!(share.owner_of(&id).as_deref(), Some("conv-a"));
         assert!(!share.result_file(&id, "tmp").exists());
         #[cfg(unix)]
@@ -698,6 +784,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(share.queue()).unwrap().permissions().mode() & 0o777, 0o700);
         }
+        // A new worker gets the job that still waits; its name does not fit the old one any more.
+        let next = share.prepare_start(AGENT_FILE, AGENT_PS1.as_bytes()).unwrap();
+        assert_eq!(share.waiting_jobs().into_iter().map(|(i, g, _)| (i, g)).collect::<Vec<_>>(), [(id.clone(), next)]);
         assert!(share.withdraw(&id));
         assert!(!share.withdraw(&id));
         assert!(share.stop().unwrap());

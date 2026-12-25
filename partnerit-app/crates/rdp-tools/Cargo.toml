@@ -21,6 +21,10 @@ partnerit-tool-common = { path = "../tool-common" }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "fs"] }
 serde_json = "1"
 getrandom = "0.3"
+base64 = "0.23"
+# RSA-OAEP for a password on its way to the PowerShell worker (`src/powershell.rs`): the cryptography the application's
+# rustls already uses.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 time = { version = "0.3", default-features = false, features = ["std", "formatting", "macros"] }
 
 [dev-dependencies]

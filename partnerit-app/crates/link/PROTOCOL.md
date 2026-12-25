@@ -466,6 +466,15 @@ are paused (`session_failed`, `data.kind` `not_paused`); a text above the sessio
 text's length, never the text; the text is in these commands' arguments and results and nowhere else. The RDP worker's
 drive is not a clipboard and is not reachable.
 
+The **PowerShell of an RDP session** for the person: `rdp_powershell_view` (`{name, after?, limit?}`: its state and its
+commands with their redacted output, all or those that changed since `after`), `rdp_powershell_start` (`{name}`),
+`rdp_powershell_run` (`{name, command}`, answering `{job}`) and `rdp_powershell_password` (`{name, variable, account?,
+value}`; the core encrypts `value` for the PowerShell of the session before it writes anything). They are a window's
+commands (`window_only` for any other caller), and all but the view need the person's control of the session. The event
+`rdp-powershell` (`{name, revision}`) says that there is something new to ask for. A core that does not name these
+commands in its `capabilities` has none of this, and its session rows have no `powershell`. Shapes and refusals:
+`crates/services/src/rdp_powershell.rs`.
+
 ### 5.2 Events
 
 `ui.subscribe {since?}` answers `{"channel":N,"seq":S}`: the events channel and the sequence number of the last event

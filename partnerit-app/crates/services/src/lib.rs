@@ -42,6 +42,7 @@ mod person_record;
 pub mod prompts;
 pub mod pty_host;
 pub mod rdp;
+pub mod rdp_powershell;
 pub mod rdp_prompts;
 pub mod rdp_view;
 pub mod registry;

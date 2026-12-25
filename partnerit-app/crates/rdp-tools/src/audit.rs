@@ -10,8 +10,8 @@
 //! | `session_opened` / `session_closed` | `EKRAN-START` / `ROZŁĄCZONO`, `EKRAN-STOP` | transport `rdp`, reason |
 //! | `rdp_resized`, `rdp_drive` | — | desktop size; the drive's status; `left_out` when the server caused more of them than are recorded |
 //! | `rdp_input_blocked` | `BLOKADA` | session, tool, category, rule; the text only when it is not a secret |
-//! | `rdp_exec_sent`, `rdp_exec_result`, `rdp_exec_timeout` | `EXEC`, `WYNIK-EXEC`, `LIMIT` | session, job, command, exit code |
-//! | `rdp_worker` | `WORKER` | session, what happened, generation |
+//! | `rdp_exec_sent`, `rdp_exec_result`, `rdp_exec_timeout` | `EXEC`, `WYNIK-EXEC`, `LIMIT` | session, job, command, exit code; for the person's own command (`by` `user`) no command |
+//! | `rdp_worker` | `WORKER` | session, what happened, generation; with `by` `user`: started by the person, or a password the person set (the variable's name) |
 //! | `rdp_paused`, `rdp_resumed` | `PAUZA`, `WZNOWIENIE` | session, by whom |
 //! | `rdp_put` | `PUT` | session, file name, size |
 //! | `lease_acquired` / `lease_released` / `lease_taken_over` | `PRZEJĘCIE`, `ZWOLNIENIE` | (typed events) |

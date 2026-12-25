@@ -4,7 +4,8 @@
 //! - [`RdpManager::open_person`] connects as `tmux_rdp_connect` does (the certificate question and the password in the
 //!   window, the same drive), named `user-<host>` (the owner's decision 11), with a person hold and no lease, and
 //!   **without starting the PowerShell worker** (design 6.2: Win+R would type into the person's desktop). After a
-//!   hand-over the agent starts it with `tmux_rdp_worker` when it needs `tmux_rdp_exec`, while the person watches.
+//!   hand-over the agent starts it with `tmux_rdp_worker` when it needs `tmux_rdp_exec`, while the person watches. The
+//!   person can start it from the window ([`RdpManager::user_powershell_start`]).
 //! - The window's mouse, keyboard and clipboard ([`RdpManager::user_input`], [`RdpManager::user_clipboard_set`]) pass
 //!   while the person holds the session or has paused the agent it was handed to; the check and the send are one step
 //!   under the lock the hand-over's first step takes.
@@ -187,6 +188,13 @@ impl RdpManager {
         s.paused() || (s.person.is_some() && self.book.leases().person_hold(&s.id()).is_some_and(|h| h.delegate.is_none()))
     }
 
+    /// As [`RdpManager::user_has_control`], and no hand-over is being checked. Without waiting, for a check under
+    /// another lock ([`RdpManager::user_may_act`] waits for the input being sent).
+    pub(super) fn person_controls(&self, s: &RdpSession) -> bool {
+        s.paused()
+            || s.person.as_ref().is_some_and(|p| !p.handing_over.load(Ordering::SeqCst) && self.book.leases().person_hold(&s.id()).is_some_and(|h| h.delegate.is_none()))
+    }
+
     /// Whether `who` may pick `s` without naming it: an agent's session, or a person session handed to `who`.
     pub(crate) fn visible_to(&self, s: &RdpSession, who: &ConversationId) -> bool {
         s.person.is_none() || self.book.leases().describe(&s.id(), who).is_this_conversation()
@@ -259,6 +267,7 @@ impl RdpManager {
             s.rdp.resume_input();
         }
         *s.paused_by.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        s.ps.sweep(Side::Agents, None);
         s.ctx.note_send();
     }
 
@@ -314,12 +323,16 @@ impl RdpManager {
         let baseline = s.ctx.sends();
         self.book.leases().hand_over(&s.id(), who, baseline).map_err(HandOverError::Custody)?;
         s.ctx.set_actor(who);
+        self.powershell_to_agents(s);
         // An approval measured before the hand-over no longer matches the desktop.
         s.ctx.note_send();
         // 4. The record (the actor is now `who`).
         record(&self.audit, &s.ctx, "session_handed_over", json!({"to": who.as_str(), "how": "request", "share_lines": 0, "baseline": baseline}));
         let worker = if self.settings.worker == WorkerStart::Disabled {
             String::new()
+        } else if matches!(s.ps.status().state, powershell::State::Idle | powershell::State::Busy) {
+            // The person started it from the window (job-0mrf).
+            " The PowerShell worker is running (tmux_rdp_exec); the person used it, so its current directory, variables and modules may have changed.".to_string()
         } else {
             " The PowerShell worker is not running: start it with tmux_rdp_worker (action start) when you need tmux_rdp_exec; the person sees it start.".to_string()
         };

@@ -25,8 +25,8 @@
 //!   agent named (`DOMAIN\account` for a domain account); `phase` is `ready` (`closed` only in the moment it ends: an
 //!   ended session leaves the list); `state` is `READY`, `PAUSED` (the user has control; `paused` says who and since
 //!   when; an agent may pause itself, then `by` is `agent`) or `ENDED`; `holder` and `lease_left_secs` as for SSH;
-//!   `jobs` is empty and `last_command` absent (an `exec` runs in the PowerShell worker and is not listed yet);
-//!   `desktop` is the desktop size. The person's own RDP sessions (`user-<host>`, opened with `user_rdp_open`,
+//!   `jobs` is empty and `last_command` absent (an `exec` runs in the PowerShell worker, whose state is `powershell` and
+//!   whose commands `rdp_powershell_view` lists, `rdp_powershell.rs`); `desktop` is the desktop size. The person's own RDP sessions (`user-<host>`, opened with `user_rdp_open`,
 //!   job-w646.5) carry `person` as SSH's do (`logged_in` is always true: a desktop is listed once connected;
 //!   `host_differs` when the certificate is not the registry's for the chosen host) and the command
 //!   `session_take_back` with `kind: "rdp"`; their view takes the person's input while the person holds the session.
@@ -134,7 +134,7 @@ const TAB_TEXT_CHARS: usize = 300;
 const MAX_TABS: usize = 100;
 
 /// A text of the other side for a row: without secrets, and of a bounded length.
-fn remote_text(text: &str) -> String {
+pub(crate) fn remote_text(text: &str) -> String {
     crate::handover::cut(&partnerit_secrets::redact(text).text, REMOTE_TEXT_CHARS)
 }
 
@@ -441,6 +441,8 @@ pub struct SessionRow {
     pub tunnel: Option<TunnelView>,
     /// The person's own sessions only (SSH, RDP and VNC): the custody.
     pub person: Option<PersonView>,
+    /// RDP only: the PowerShell worker of the session (`rdp_powershell.rs`).
+    pub powershell: Option<crate::rdp_powershell::PowerShellView>,
     /// The workspaces of the host the session is to, as they are read now (those of its systems, or its own); empty for a host in
     /// none, and for a session whose host the registry does not know. RDP, VNC and web sessions are matched to the host by
     /// address.
@@ -558,6 +560,7 @@ pub fn rows(ssh: &SshManager, agents: &Agents, systems: Option<&Registry>) -> Ve
                 web: None,
                 tunnel: None,
                 person: i.person.as_ref().map(|p| person_view(agents, p)),
+                powershell: None,
                 workspaces,
                 name: i.name,
                 target: i.target,
@@ -600,6 +603,7 @@ fn rdp_row(i: RdpSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         web: None,
         tunnel: None,
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), p.host_differs, true)),
+        powershell: Some(crate::rdp_powershell::view(&i.powershell, holder)),
         workspaces: Vec::new(),
         name: i.name,
         target: i.target,
@@ -637,6 +641,7 @@ fn vnc_row(i: VncSessionInfo, ttl: u64, holder: &impl Fn(&ConversationId) -> Hol
         web: None,
         tunnel: None,
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), false, true)),
+        powershell: None,
         workspaces: Vec::new(),
         name: i.name,
         target: i.target,
@@ -704,6 +709,7 @@ fn web_row(web: &WebManager, i: WebSessionInfo, ttl: u64, holder: &impl Fn(&Conv
         desktop: Some(DesktopView { width: i.view.0.min(u32::from(u16::MAX)) as u16, height: i.view.1.min(u32::from(u16::MAX)) as u16 }),
         vnc: None,
         person: i.person.as_ref().map(|p| person_view_of(holder, &p.by, p.delegate.as_ref(), &p.requests, p.host_id.clone(), false, p.loaded)),
+        powershell: None,
         web: Some(WebPageView {
             tunnel_state: i.tunnel.as_ref().map(tunnel_state),
             origin: origin.clone(),
@@ -757,6 +763,7 @@ fn tunnel_row(f: ForwardInfo) -> SessionRow {
         web: None,
         tunnel: Some(TunnelView { kind: "ssh", local: f.local, remote: f.remote }),
         person: None,
+        powershell: None,
         workspaces: Vec::new(),
         name: f.name,
         target: f.target,
@@ -805,6 +812,7 @@ pub fn kube_tunnel_rows(web: &WebManager) -> Vec<SessionRow> {
             web: None,
             tunnel: Some(TunnelView { kind: t.kind, local: t.local, remote: t.remote }),
             person: None,
+            powershell: None,
             workspaces: Vec::new(),
             name,
             target: t.via,
@@ -883,6 +891,10 @@ pub fn watch(ui: Arc<dyn UiPort>, host: &partnerit_mcp::Host, ssh: &Arc<SshManag
     // The web manager counts every change of its sessions; the page behind it opens and switches tabs by itself.
     let mut web_changes = web.mgr.subscribe();
     let mut web_open = true;
+    // The same for the PowerShell commands of the RDP sessions.
+    let mut ps_changes = rdp.mgr.powershell_changes();
+    let mut ps_open = true;
+    let mut ps_seen = std::collections::HashMap::new();
     let (ssh, agents, systems): (Weak<SshManager>, Weak<Agents>, Option<Weak<Registry>>) =
         (Arc::downgrade(ssh), Arc::downgrade(agents), systems.map(Arc::downgrade));
     let rdp: Weak<RdpLayer> = Arc::downgrade(rdp);
@@ -908,8 +920,16 @@ pub fn watch(ui: Arc<dyn UiPort>, host: &partnerit_mcp::Host, ssh: &Arc<SshManag
                         web_open = false;
                     }
                 }
+                c = ps_changes.changed(), if ps_open => {
+                    if c.is_ok() {
+                        settle_web(&mut ps_changes, WEB_DEBOUNCE).await;
+                    } else {
+                        ps_open = false;
+                    }
+                }
             }
             let (Some(ssh), Some(rdp), Some(vnc), Some(web), Some(agents)) = (ssh.upgrade(), rdp.upgrade(), vnc.upgrade(), web.upgrade(), agents.upgrade()) else { return };
+            crate::rdp_powershell::emit_changes(&ui, &rdp.mgr, &mut ps_seen);
             let systems = systems.as_ref().and_then(Weak::upgrade);
             let mut now = rows(&ssh, &agents, systems.as_deref());
             now.extend(rdp_rows(&rdp.mgr, &agents));
@@ -1174,6 +1194,7 @@ mod tests {
             web: None,
             tunnel: None,
             person: None,
+            powershell: None,
             workspaces: vec![],
         };
         let v = serde_json::to_value(&row).unwrap();

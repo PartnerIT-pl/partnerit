@@ -34,6 +34,8 @@
 //! - `rdp_session_disconnect({name})`: the user ends the session, whoever holds it (the page asks for confirmation
 //!   first). The views of the session get `closed`.
 //!
+//! The session's PowerShell for the person (its state, its commands, the person's own) is in `rdp_powershell.rs`.
+//!
 //! Every action is recorded in the audit log with the user (`rdp_paused`, `rdp_resumed`, `rdp_disconnect` with
 //! `by: "user"`, `lease_taken_over`); the `sessions` event follows.
 
@@ -101,7 +103,7 @@ pub fn failed(f: Fail) -> ApiError {
     ApiError::with("session_failed", json!({ "kind": f.kind, "detail": f.message }))
 }
 
-fn emit_rows(services: &Services) {
+pub(crate) fn emit_rows(services: &Services) {
     if let Some(r) = services.running() {
         crate::sessions::emit(services.ui(), crate::sessions::rows_of(&r));
     }
@@ -229,6 +231,16 @@ mod tests {
                 .find_map(|p| p.trim().parse().ok())
                 .ok_or_else(|| format!("no 127.0.0.1 port in {text:?}"))?;
             Ok(c)
+        }
+    }
+
+    /// The events of a window.
+    #[derive(Default)]
+    struct Events(Mutex<Vec<(String, String)>>);
+
+    impl crate::ui::UiPort for Events {
+        fn emit(&self, event: &str, payload: &serde_json::value::RawValue) {
+            self.0.lock().unwrap().push((event.to_string(), payload.get().to_string()));
         }
     }
 
@@ -420,8 +432,16 @@ mod tests {
         );
         let runtime = dir.path().join("run");
         let mut st = settings(&runtime, &dir.path().join("data"), Some("user-test".into()));
-        // xrdp has no Windows to start `agent.ps1` in.
-        st.worker = WorkerStart::Disabled;
+        // xrdp has no Windows to start `agent.ps1` in: the stand-in of the worker, typed into the session's terminal.
+        st.worker = WorkerStart::Custom {
+            script_name: "standin-worker.sh".into(),
+            script: std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/xrdp/standin-worker.sh")).unwrap(),
+            steps: vec![
+                partnerit_rdp_tools::StartStep::Click(300, 200),
+                partnerit_rdp_tools::StartStep::Keys("ctrl+u".into()),
+                partnerit_rdp_tools::StartStep::Text("nohup sh ~/thinclient_drives/ai/standin-worker.sh >/dev/null 2>&1 &\n".into()),
+            ],
+        };
 
         // The fake page: everything it was told, and its answers (accept the certificate, type the password).
         let told = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -480,6 +500,40 @@ mod tests {
         let desktop = row.desktop.clone().expect("an RDP row has the desktop size");
         assert!(desktop.width > 0 && desktop.height > 0);
         assert!(row.paused.is_none() && row.jobs.is_empty() && row.last_command.is_none());
+
+        // 2a. The session's PowerShell (`rdp_powershell.rs`): in the row, its commands in pages, and an event without texts.
+        assert_eq!(v["worker"], true, "{v}");
+        let ps = |mgr: &RdpManager| serde_json::to_value(rdp_rows_with(mgr, other).remove(0).powershell).unwrap();
+        let idle = ps(&layer.mgr);
+        assert!(idle["state"] == "idle" && idle["busy"].is_null() && idle["reason"].is_null() && idle["since_ms"].is_u64(), "{idle}");
+        let events = Arc::new(Events::default());
+        let (port, mut seen): (Arc<dyn crate::ui::UiPort>, _) = (events.clone(), Default::default());
+        crate::rdp_powershell::emit_changes(&port, &layer.mgr, &mut seen);
+        assert!(events.0.lock().unwrap().is_empty(), "nothing ran yet");
+        let running = {
+            let (mgr, who) = (layer.mgr.clone(), who.clone());
+            tokio::spawn(async move { mgr.exec(&who, None, "sleep 3; echo hello", None, None).await })
+        };
+        let asked_at = Instant::now();
+        let mut busy = ps(&layer.mgr);
+        while busy["state"] != "busy" && asked_at.elapsed() < Duration::from_secs(15) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            busy = ps(&layer.mgr);
+        }
+        println!("busy after {:?}", asked_at.elapsed());
+        println!("row while busy: {busy}");
+        assert_eq!((&busy["state"], &busy["busy"]["by"]["kind"], &busy["busy"]["by"]["agent"]["id"], &busy["busy"]["command"]), (&json!("busy"), &json!("agent"), &json!(who.id8()), &json!("sleep 3; echo hello")));
+        running.await.unwrap().unwrap();
+        crate::rdp_powershell::emit_changes(&port, &layer.mgr, &mut seen);
+        crate::rdp_powershell::emit_changes(&port, &layer.mgr, &mut seen);
+        let told: Vec<serde_json::Value> = events.0.lock().unwrap().iter().map(|(n, p)| (assert_eq!(n, "rdp-powershell"), serde_json::from_str(p).unwrap()).1).collect();
+        let page_now = serde_json::to_value(crate::rdp_powershell::page_with(&layer.mgr, &name, None, None, other).unwrap()).unwrap();
+        println!("page: {page_now}");
+        assert_eq!(told, [json!({"name": name, "revision": page_now["next"]})], "one event for all that changed");
+        let e = &page_now["entries"][0];
+        assert_eq!((&e["number"], &e["state"], &e["exit_code"], &e["kind"], &e["tool"]), (&json!(1), &json!("done"), &json!(0), &json!("command"), &json!(null)));
+        assert!(e["output"].as_str().unwrap().contains("hello") && page_now["earlier"] == false && page_now["powershell"]["state"].is_string());
+        assert_eq!(crate::rdp_powershell::page_with(&layer.mgr, "ai-none", None, None, other).unwrap_err().data["kind"], "no_session");
 
         // 3. The view: at most WINDOW updates unacknowledged, then the whole desktop once the page acknowledges.
         let msgs = Arc::new(Mutex::new(Vec::<Frame>::new()));

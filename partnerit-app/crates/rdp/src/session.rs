@@ -445,7 +445,8 @@ pub struct Session {
 #[derive(Clone, Copy)]
 pub struct Hand<'a> {
     session: &'a Session,
-    turn: u64,
+    /// `None`: the person's ([`Session::hand_of_user`]).
+    turn: Option<u64>,
 }
 
 impl Hand<'_> {
@@ -456,7 +457,7 @@ impl Hand<'_> {
 
     async fn send_ops(&self, ops: Vec<Operation>) -> Result<(), SessionError> {
         let shared = &self.session.shared;
-        if shared.input_paused.load(Ordering::SeqCst) || shared.turn.load(Ordering::SeqCst) != self.turn {
+        if self.turn.is_some_and(|t| shared.input_paused.load(Ordering::SeqCst) || shared.turn.load(Ordering::SeqCst) != t) {
             return Err(SessionError::InputPaused);
         }
         self.session.call(|tx| Command::Input(ops, tx)).await
@@ -741,7 +742,13 @@ impl Session {
 
     /// The input of one turn.
     pub fn hand(&self, turn: u64) -> Hand<'_> {
-        Hand { session: self, turn }
+        Hand { session: self, turn: Some(turn) }
+    }
+
+    /// The person's input, in the shapes of [`Hand`] (a key combination, a typed line). As [`Session::input_from_user`] it
+    /// is not refused while the agents' input is paused, and who may use it is the caller's decision.
+    pub fn hand_of_user(&self) -> Hand<'_> {
+        Hand { session: self, turn: None }
     }
 
     /// Sends the human's input from the application's view. Unlike [`Session::input`] it is not refused while the
