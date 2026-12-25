@@ -2,7 +2,8 @@
 //! and decisions, 2026-12-21). Status: the backend; the status bar items and the dialogs are the designer's
 //! (`ui/src/updates.ts` holds the page's logic).
 //!
-//! **The check.** Once per start of the window (no setting, no repeat), a release build asks GitHub for the newest
+//! **The check.** Only when the person asks for it ([`update_check`]; owner's decision, 2026-12-25: PartnerIT makes no connection of its
+//! own accord), a release build asks GitHub for the newest
 //! release of `PartnerIT-pl/partnerit` (`GET https://api.github.com/repos/PartnerIT-pl/partnerit/releases/latest`, which
 //! never names a draft or a pre-release; both are refused here as well). The request carries a generic `User-Agent`
 //! and nothing about the person or the computer beyond what any HTTPS request shows (its address). It has a short
@@ -607,7 +608,7 @@ pub struct WindowPart {
 /// What `update_status` answers.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Status {
-    /// `checking` (the check runs), `done`, `failed` (no answer: everything is `unknown`), `off` (a development build).
+    /// `not_asked` (nobody pressed the button since the start), `checking` (the check runs), `done`, `failed` (no answer: everything is `unknown`), `off` (a development build).
     pub check: &'static str,
     /// The newest release's version, once known.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -900,6 +901,8 @@ fn folder_of(path: &str) -> String {
 
 enum Check {
     Off,
+    /// Nobody asked since the start.
+    NotAsked,
     Running,
     Done(Release),
     Failed,
@@ -1000,10 +1003,13 @@ fn take_handover(path: &Path) -> Option<(Job, Failure)> {
 
 impl Updates {
     pub fn new(emit: Emit, config_dir: &Path) -> Arc<Updates> {
+        Self::asking(build_source(), emit, config_dir)
+    }
+
+    fn asking(source: Option<Source>, emit: Emit, config_dir: &Path) -> Arc<Updates> {
         let file = config_dir.join(CORE_INSTALLS_FILE);
         let cores = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        let source = build_source();
-        let check = if source.is_some() { Check::Running } else { Check::Off };
+        let check = if source.is_some() { Check::NotAsked } else { Check::Off };
         let pending = Mutex::new(take_handover(&config_dir.join(HANDOVER_FILE)));
         Arc::new(Updates { emit, source, check: Mutex::new(check), window: OnceLock::new(), local_core: OnceLock::new(), cores: Mutex::new(cores), file, busy: AtomicBool::new(false), pending, notes: Mutex::new(BTreeMap::new()), restart: Mutex::default(), typed: Mutex::default(), links: OnceLock::new() })
     }
@@ -1022,7 +1028,7 @@ impl Updates {
         });
     }
 
-    /// Reads the installations, runs the one check of this start, then tells the page.
+    /// Reads the installations. Asks nobody on the network.
     pub fn start(self: &Arc<Self>) {
         let warm = self.clone();
         // The package database is asked off the page's thread, before the page's first status.
@@ -1034,19 +1040,34 @@ impl Updates {
                 warm.watch_package();
             }
         });
+    }
+
+    /// Asks for the newest release, because the person wants to know. One question at a time, and none while an update runs, which
+    /// works with the release that was found. The page is told when it starts and when it ends.
+    pub async fn check_now(&self) {
         let Some(source) = self.source.clone() else { return };
-        let me = self.clone();
-        tauri::async_runtime::spawn(async move {
-            let result = fetch_latest(&source).await;
-            *lock(&me.check) = match result {
-                Ok(r) => Check::Done(r),
-                Err(e) => {
-                    eprintln!("[PartnerIT] the newest release could not be read: {e}");
-                    Check::Failed
-                }
-            };
-            (me.emit)(STATUS_EVENT, serde_json::to_value(me.status(false)).unwrap_or(Value::Null));
-        });
+        {
+            let mut check = lock(&self.check);
+            if matches!(*check, Check::Running) || self.busy.load(Ordering::SeqCst) {
+                return;
+            }
+            *check = Check::Running;
+        }
+        self.tell_status();
+        let result = fetch_latest(&source).await;
+        *lock(&self.check) = match result {
+            Ok(r) => Check::Done(r),
+            Err(e) => {
+                eprintln!("[PartnerIT] the newest release could not be read: {e}");
+                Check::Failed
+            }
+        };
+        self.tell_status();
+    }
+
+    fn tell_status(&self) {
+        let linked = self.links.get().and_then(|l| l.get(crate::cores::LOCAL)).is_some_and(|l| l.is_linked());
+        (self.emit)(STATUS_EVENT, serde_json::to_value(self.status(linked)).unwrap_or(Value::Null));
     }
 
     /// Looks after the window's own package for the window's lifetime (its own thread; Linux packages only).
@@ -1177,6 +1198,7 @@ impl Updates {
     pub fn status(&self, local_core_linked: bool) -> Status {
         let (check, latest) = match &*lock(&self.check) {
             Check::Off => ("off", None),
+            Check::NotAsked => ("not_asked", None),
             Check::Running => ("checking", None),
             Check::Done(r) => ("done", Some(r.clone())),
             Check::Failed => ("failed", None),
@@ -1939,13 +1961,20 @@ fn elevated_installer_script(setup: &str, sha256: &str, args: &str) -> Result<St
 
 // ---------------------------------------------------------------- the commands of the page
 
-/// The window's status against the newest release (`check: "checking"` until the one check of this start is done;
-/// `app-update-status` carries the status when it is).
+/// The window's status against the newest release (`check: "not_asked"` until [`update_check`]).
 #[tauri::command]
 pub fn update_status(updates: tauri::State<'_, Arc<Updates>>, links: tauri::State<'_, Arc<Links>>) -> Status {
     let _ = updates.links.set(links.inner().clone());
     updates.inner().report_handover(links.inner().clone());
     updates.status(links.get(crate::cores::LOCAL).is_some_and(|l| l.is_linked()))
+}
+
+/// Asks GitHub for the newest release: the person pressed the button. `app-update-status` says `checking`, then the result; the answer is
+/// the status after it.
+#[tauri::command]
+pub async fn update_check(updates: tauri::State<'_, Arc<Updates>>, links: tauri::State<'_, Arc<Links>>) -> Result<Status, ()> {
+    updates.check_now().await;
+    Ok(updates.status(links.get(crate::cores::LOCAL).is_some_and(|l| l.is_linked())))
 }
 
 /// The status of a core (its version, how it is installed, how it is updated).

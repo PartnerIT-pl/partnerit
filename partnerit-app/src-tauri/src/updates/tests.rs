@@ -969,3 +969,31 @@ async fn the_notes_are_asked_by_tag_with_a_generic_agent_and_errors_have_codes()
     let dead = Source::test("http://127.0.0.1:1");
     assert_eq!(fetch_notes(&dead, "0.2.11").await, Err("offline"));
 }
+
+/// Owner's decision, 2026-12-25: PartnerIT makes no connection of its own accord. The window asks for a release only when the person does.
+#[tokio::test]
+async fn nobody_is_asked_for_a_release_until_the_person_asks() {
+    let body = Arc::new(Mutex::new(String::new()));
+    let b2 = body.clone();
+    let (base, heads) = fake_server(move |_| ("200 OK".into(), lock(&b2).clone().into_bytes())).await;
+    let s = Source::test(&base);
+    *lock(&body) = api_body("v99.0.0", false, false, &s.download);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let kept = told.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let u = Updates::asking(Some(s), Arc::new(move |_, v| lock(&kept).push(v["check"].clone())), dir.path());
+    u.start();
+    assert_eq!(u.status(false).check, "not_asked");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!((u.status(false).check, u.status(false).latest, lock(&heads).len()), ("not_asked", None, 0));
+
+    // Two presses at once are one question.
+    tokio::join!(u.check_now(), u.check_now());
+    assert_eq!((u.status(false).check, u.status(false).latest.as_deref(), lock(&heads).len()), ("done", Some("99.0.0"), 1));
+    assert_eq!(*lock(&told), ["checking", "done"]);
+
+    // Not while an update runs.
+    u.busy.store(true, Ordering::SeqCst);
+    u.check_now().await;
+    assert_eq!(lock(&heads).len(), 1);
+}

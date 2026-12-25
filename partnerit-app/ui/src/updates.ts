@@ -1,5 +1,5 @@
 // The window's and the cores' versions against the newest release, and updating them (job-q59c; owner's request and
-// decisions, 2026-12-21). The window checks GitHub once per start (src-tauri/src/updates.rs); the status bar shows
+// decisions, 2026-12-21). The window asks GitHub only when the person presses the button (src-tauri/src/updates.rs); the status bar shows
 // the window's version and the selected core's, and a click offers the update that fits the installation:
 //   - the window: the Windows installer (UAC when its folder is not the account's), the Linux package manager under
 //     polkit (its own password window), the AppImage replaced, or, on Arch Linux and without polkit, a terminal tab on
@@ -78,9 +78,9 @@ export interface WindowPart {
 
 /** `update_status` and the event `app-update-status`. */
 export interface UpdateStatus {
-  /** `checking` until the one check of this start answers; `failed`: no answer (everything `unknown`); `off`: a
-   *  development build, which does not ask. */
-  check: 'checking' | 'done' | 'failed' | 'off'
+  /** `not_asked`: the window asks nobody until the person presses the button (`update_check`); `checking` while it asks; `failed`: no
+   *  answer (everything `unknown`); `off`: a development build, which cannot ask. */
+  check: 'not_asked' | 'checking' | 'done' | 'failed' | 'off'
   latest?: string
   release_page: string
   window: WindowPart

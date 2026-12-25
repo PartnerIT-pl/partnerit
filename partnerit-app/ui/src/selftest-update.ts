@@ -100,6 +100,7 @@ export async function coreReplacedCase(k: UpdateKit): Promise<void> {
 const untilTheEnd = () => new Promise<never>(() => {})
 
 async function outdated(k: UpdateKit): Promise<UpdateStatus> {
+  await updatesApi.check()
   for (let i = 0; i < 100; i++) {
     const s = await updatesApi.status()
     if (s.check === 'done' && s.window.freshness === 'outdated') return s

@@ -57,6 +57,7 @@ macro_rules! window_commands {
             system_browser::open_in_system_browser,
             clipboard::clipboard_write_text,
             updates::update_status,
+            updates::update_check,
             updates::update_core_status,
             updates::update_window_plan,
             updates::update_window_start,

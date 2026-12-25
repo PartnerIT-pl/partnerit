@@ -24,6 +24,8 @@ import { openTabOn } from './workspace'
 export const updatesApi = {
   /** The window's status (`check: 'checking'` until the one check of this start is done). */
   status: () => invoke<UpdateStatus>('update_status'),
+  /** Asks GitHub for the newest release; only for a press of the person. */
+  check: () => invoke<UpdateStatus>('update_check'),
   /** A core's status: its version, installation and the update that fits it. Asks a linked core how it is installed. */
   coreStatus: (core: string) => invoke<CorePart>('update_core_status', { onCore: core }),
   plan: () => invoke<UpdatePlan>('update_window_plan'),
