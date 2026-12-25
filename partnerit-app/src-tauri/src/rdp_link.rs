@@ -526,14 +526,16 @@ mod share {
             s
         }
 
+        /// A job is addressed to one worker: its file and its line in the ledger carry the generation of the last start.
         pub fn submit(&self, command: &str) -> io::Result<String> {
+            let gen = read_small(&self.path(GEN_FILE))?.trim().to_string();
             let id = format!("x{}{:04}", epoch_secs(), NEXT_JOB.fetch_add(1, Ordering::Relaxed) % 10_000);
             let tmp = self.path(&format!("{id}.tmp"));
             fs::write(&tmp, Share::job_script(command))?;
             fs::create_dir_all(self.path(QUEUE_DIR))?;
-            fs::rename(&tmp, self.path(QUEUE_DIR).join(format!("{id}.job")))?;
+            fs::rename(&tmp, self.path(QUEUE_DIR).join(format!("{id}.{gen}.job")))?;
             let mut ledger = fs::OpenOptions::new().create(true).append(true).open(self.path(LEDGER_FILE))?;
-            ledger.write_all(format!("{id}\n").as_bytes())?;
+            ledger.write_all(format!("{id} {gen}\n").as_bytes())?;
             Ok(id)
         }
 
@@ -1305,8 +1307,13 @@ pub(crate) mod tests {
         share.prepare_start().unwrap();
         assert!(dir.join("agent.ps1").exists() && !share.alive());
         let id = share.submit("'hello'").unwrap();
-        assert!(dir.join("queue").join(format!("{id}.job")).exists());
-        assert_eq!(std::fs::read_to_string(dir.join("queue.txt")).unwrap(), format!("{id}\n"));
+        let gen = std::fs::read_to_string(dir.join("agent.gen")).unwrap().trim().to_string();
+        assert!(dir.join("queue").join(format!("{id}.{gen}.job")).exists());
+        assert_eq!(std::fs::read_to_string(dir.join("queue.txt")).unwrap(), format!("{id} {gen}\n"));
+        // The other side of the two lines above: the worker is shared with rdp-tools, and this copy has to follow it.
+        for reads in [r#""$__aiId.$__aiGen.job""#, "$__aiL.Length -eq 2 -and $__aiL[1] -eq $__aiGen"] {
+            assert!(share::AGENT_PS1.contains(reads), "the worker reads its jobs in another way now: {reads}");
+        }
         std::fs::write(dir.join(format!("{id}.out")), "\u{feff}partnerit-link: accepted\r\n").unwrap();
         std::fs::write(dir.join(format!("{id}.done")), "\u{feff}").unwrap();
         assert!(share.take_result(&id).unwrap().is_none(), "a .done without its code is not finished");
