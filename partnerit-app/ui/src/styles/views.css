@@ -3886,9 +3886,28 @@
 /* A tunnelled VNC session: protected, so a quiet line with the lock in the text colour, not a warning. The same for a
    web session whose browser runs on this computer: a fact about the session, not a warning. */
 .session-placement > .icon,
+.session-powershell > .icon,
 .session-through > .icon,
 .session-protection > .icon {
   color: var(--text-muted);
+}
+
+/* An RDP session's PowerShell: the command that runs has one line of its own, cut at its end (the view has it whole). */
+.session-powershell > p {
+  min-inline-size: 0;
+  margin: 0;
+}
+
+.session-powershell .btn-link {
+  display: inline;
+}
+
+.session-powershell-command {
+  display: block;
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* The SSH tunnel of a VNC session, inside its row: its SSH end, and under it the two ends of the forward. Addresses
@@ -4447,6 +4466,253 @@
   min-block-size: 0;
   max-block-size: 40%;
   padding: var(--space-2) var(--space-3) 0;
+}
+
+/* ---- the PowerShell of an RDP session, in place of the desktop (PowerShellPanel.vue) */
+.desktop-parts {
+  flex: none;
+  margin-inline-end: var(--space-2);
+}
+
+.desktop-panel > .ps-view {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  block-size: 0;
+  min-block-size: 24rem;
+  background: var(--surface);
+}
+
+.ps-head,
+.ps-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ps-head {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  border-block-end: var(--border-width) solid var(--border);
+  font-size: var(--text-sm);
+}
+
+.ps-state,
+.ps-watching {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  min-inline-size: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ps-state > .icon {
+  flex: none;
+  margin-block-start: 0.15em;
+  color: var(--text-muted);
+}
+
+.ps-state:is([data-state='not_answering'], [data-state='ended']) > .icon {
+  color: var(--warning);
+}
+
+.ps-too-old {
+  padding: var(--space-4);
+}
+
+.ps-list-frame {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  min-block-size: 7rem;
+}
+
+/* The page keeps the reader's place itself (PowerShellPanel.vue `hold`); the browser's anchoring would move it twice. */
+.ps-list {
+  /* The words for a screen reader (.visually-hidden) are placed in the list, or they would make the tab scroll. */
+  position: relative;
+  flex: 1;
+  min-inline-size: 0;
+  overflow-y: auto;
+  overflow-anchor: none;
+  padding: var(--space-3);
+}
+
+.ps-list:focus-visible {
+  outline-offset: -2px;
+}
+
+.ps-to-end {
+  position: absolute;
+  inset-block-end: var(--space-2);
+  inset-inline-end: var(--space-4);
+}
+
+.ps-empty,
+.ps-earlier {
+  margin: 0 0 var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.ps-entries {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ps-entry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  align-items: flex-start;
+}
+
+.ps-entry + .ps-entry {
+  padding-block-start: var(--space-3);
+  border-block-start: var(--border-width) solid var(--border);
+}
+
+.ps-entry-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+  align-items: baseline;
+  margin: 0;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.ps-entry-time {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ps-entry-by {
+  font-weight: var(--weight-strong);
+}
+
+.ps-entry-state,
+.ps-entry-password {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: baseline;
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.ps-entry-state > .icon,
+.ps-entry-password > .icon {
+  flex: none;
+  align-self: center;
+}
+
+.ps-entry-state[data-wrong] {
+  color: var(--text);
+}
+
+.ps-entry-state[data-wrong] > .icon {
+  color: var(--warning);
+}
+
+.ps-command,
+.ps-output {
+  box-sizing: border-box;
+  inline-size: 100%;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ps-command {
+  color: var(--text);
+  font-weight: var(--weight-strong);
+}
+
+.ps-output {
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.ps-entry-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.ps-place {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-block-start: var(--border-width) solid var(--border);
+}
+
+.ps-place p {
+  margin: 0;
+}
+
+.ps-row > .field-hint {
+  flex: 1 1 18rem;
+}
+
+.ps-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.ps-form > label {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+}
+
+.ps-form .btn-link {
+  display: inline;
+}
+
+/* As high as what is typed (PowerShellPanel.vue `grow`), up to a third of a usual window; then it scrolls. */
+.ps-line {
+  inline-size: 100%;
+  max-block-size: 10rem;
+  font-family: var(--font-mono);
+  resize: none;
+}
+
+.ps-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.ps-password-rules > * {
+  margin: 0;
+}
+
+.ps-password-rules > ul {
+  padding-inline-start: var(--space-4);
+}
+
+.ps-variable {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  font-family: var(--font-mono);
+}
+
+.ps-variable > .input {
+  flex: 1;
+  min-inline-size: 0;
 }
 
 /* A short window has no room for both the question and the view's foot (the picture's size and the view's keys, which

@@ -14,6 +14,7 @@ const CORE_EVENTS = new Set([
   'agents',
   'agent_ended',
   'sessions',
+  'rdp-powershell',
   'sync',
   'incidents',
   'kb_changed',

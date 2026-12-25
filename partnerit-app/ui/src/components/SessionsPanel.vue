@@ -73,7 +73,7 @@ import { askedInPage, displayPlaceOf, finishAskedInPage, isDesktopKind, readWebS
 import { displayLabel, displayOwner, hasPrograms, programNames, showDisplay } from '../display'
 import type { DisplayView } from '../api'
 import { errorText, formatTime } from '../text'
-import { activate, displayTab, openDesktopTab, openPersonView, openSessionTab, personTabOf, startedTabOf } from '../workspace'
+import { activate, displayTab, openDesktopTab, openPersonView, openPowerShell, openSessionTab, personTabOf, startedTabOf } from '../workspace'
 import { connectUi } from '../access'
 import { coreLinkDown, coreTag, itemKey } from '../cores'
 import { linkDown } from '../link'
@@ -81,6 +81,7 @@ import { app } from '../state'
 import { warningParts } from '../launch-texts.ts'
 import { delegated, isPerson, personApi, personState, questionFor, questionKey, type PersonKind } from '../person-sessions'
 import { askerWords, holderWords } from '../person-text'
+import { canStart, runs, stateIcon, stateWords } from '../powershell-text'
 import { controlOf, isKept, shellOf, type SessionControl } from '../session-control'
 import { looseQuestions, sessionKey, waitingKeys, waitingSessions } from '../session-wait'
 import { addressBeside, agentTitle, namedWithAddress } from '../session-title'
@@ -295,6 +296,7 @@ function detailsText(s: SessionRow): string {
 const rowActions = (s: SessionRow, c: SessionControl): RowAction[] => [
   ...(delegated(s) ? [{ label: t('sessions.takeBack'), icon: 'arrowLeft', testid: 'session-take-back', run: () => void takeBack(s) } as RowAction] : []),
   { label: t('sessions.audit'), icon: 'list', testid: 'session-audit', run: () => showAudit({ session: s.name }) },
+  ...(canStart(s.powershell) && !runs(s.powershell) && c.who !== 'none' ? [{ label: t('powershell.startOpen'), icon: 'play', testid: 'session-powershell-start', dialog: true, run: () => openPowerShell(s.name, s.core ?? null, true) } as RowAction] : []),
   ...(isDesktopKind(s.kind) && c.who !== 'none' && canHand(s) ? [{ label: t('rdp.takeover.entry'), icon: 'agent', testid: 'session-takeover', dialog: true, run: () => startHanding(s) } as RowAction] : []),
   ...endAction(s),
 ]
@@ -717,6 +719,14 @@ async function handOver(): Promise<void> {
           <span v-if="c.pausedSince !== null" class="muted">{{ t('sessions.control.since', { time: clock(c.pausedSince) }) }}</span>
           <span v-if="isPerson(s) && personText(s, c)">{{ personText(s, c) }}</span>
           <span v-else-if="c.who === 'you' && c.agent && c.why !== 'pausedByAgent'">{{ t('sessions.control.waiting', { agent: holderText(s, c.agent) }) }}</span>
+        </p>
+      </div>
+      <!-- An RDP session's PowerShell: how it stands, and the way to its commands. Absent from a core without it. -->
+      <div v-if="s.powershell && c.who !== 'none'" class="session-note session-powershell" data-testid="session-powershell" :data-state="s.powershell.state">
+        <Icon :name="stateIcon(s.powershell)" />
+        <p>
+          <button type="button" class="btn-link" :aria-label="t('powershell.rowOpen', { name: s.name })" data-testid="session-powershell-open" @click="openPowerShell(s.name, s.core ?? null)">PowerShell</button><span>: <PlainText :text="stateWords(t, s.powershell, s.core)" /></span>
+          <code v-if="s.powershell.busy?.command" class="session-powershell-command" data-testid="session-powershell-command"><PlainText :text="s.powershell.busy.command" /></code>
         </p>
       </div>
       <p v-if="s.person?.host_differs" class="session-note" data-testid="session-host-differs"><Icon name="alert" /><span>{{ t('person.hostDiffers') }}</span></p>

@@ -1051,6 +1051,69 @@ export interface SessionRow {
   /** The person's own session (`user-<host>`, design `direct-connect.md` 6.4, job-w646.3): whose it is. Null (or absent,
    * from a core without person sessions) on every other row. */
   person?: PersonView | null
+  /** RDP only: the PowerShell of the session (`rdp_powershell_view` lists its commands). Absent from a core without it. */
+  powershell?: PowerShellView | null
+}
+
+// ---- the PowerShell of an RDP session (crates/services/src/rdp_powershell.rs, job-0mrf)
+
+/** Who ran a command: a conversation, the window's signed-in person, or PartnerIT itself (its own short scripts). */
+export type PowerShellBy = { kind: 'agent'; agent: SessionHolder } | { kind: 'person'; name: string } | { kind: 'application' }
+
+export interface PowerShellView {
+  state: 'disabled' | 'not_started' | 'starting' | 'idle' | 'busy' | 'ended' | 'not_answering'
+  since_ms: number
+  /** `not_started`: `no_drive` (the server refused the shared drive, it cannot start) or `no_heartbeat` (it was started and
+   *  did not report); `ended`: `closed` (its window was closed, or it ended by itself) or `stopped` (it was asked to). */
+  reason: 'no_drive' | 'no_heartbeat' | 'closed' | 'stopped' | null
+  /** The command that runs, redacted; `by` is null when the core does not know it, `tool` and `label` name a collector of
+   *  the knowledge base. */
+  busy: { job: string; since_ms: number; by: PowerShellBy | null; tool: string | null; label: string | null; command: string | null } | null
+}
+
+/** One command of the session's PowerShell. The texts are redacted by the core. */
+export interface PowerShellEntry {
+  /** Its place in the session, from 1: a changed entry comes again with the same number. */
+  number: number
+  job: string
+  by: PowerShellBy
+  tool: string | null
+  label: string | null
+  /** `password`: the person set one; `command` is then the variable (`$db`). */
+  kind: 'command' | 'password'
+  command: string
+  command_cut: boolean
+  /** `timed_out` with `ran`: it may still run; `not_run`: taken out of the queue, usually because the control changed hands;
+   *  `unknown`: its PowerShell ended or was replaced (it can still become `done`). */
+  state: 'waiting' | 'running' | 'done' | 'timed_out' | 'not_run' | 'unknown'
+  ran: boolean
+  at_ms: number
+  started_ms: number | null
+  ended_ms: number | null
+  exit_code: number | null
+  /** Null until the command ends: PowerShell writes the output at the end. */
+  output: string | null
+  /** The size of the whole output in bytes, when `output` is only its beginning. */
+  output_cut_from: number | null
+}
+
+export interface PowerShellPage {
+  powershell: PowerShellView
+  /** Without `after` oldest first; with it in the order of their last change. */
+  entries: PowerShellEntry[]
+  /** `after` of the next question. */
+  next: number
+  /** Ask again at once. */
+  more: boolean
+  /** Only without `after`: older commands exist, or existed. */
+  earlier: boolean
+}
+
+/** The commands of this session changed; `revision` is the number of the last change. No texts. */
+export const POWERSHELL_EVENT = 'rdp-powershell'
+export interface PowerShellChanged {
+  name: string
+  revision: number
 }
 
 /** The custody of the person's own session (crates/services/src/sessions.rs `PersonView`). */
@@ -1659,6 +1722,16 @@ export const api = {
   /** Sent on the view's stream (src-tauri/src/views.rs) and applied only while the user has control; answers 0. Refused
    * (`session_failed`, kind `view_not_open`) when no view of the session is open. */
   rdpViewInput: (name: string, events: RdpInput[], core?: string | null) => invoke<number>('rdp_view_input', { name, events, ...on(core) }),
+  /** The commands of the session's PowerShell: the newest `limit` (50, at most 200), or what changed after `after`. */
+  rdpPowershellView: (name: string, after: number | null, limit: number | null, core?: string | null) =>
+    invoke<PowerShellPage>('rdp_powershell_view', { name, ...(after === null ? {} : { after }), ...(limit === null ? {} : { limit }), ...on(core) }),
+  /** Starts PowerShell, also in the place of one that runs or hangs; answers when it runs (up to 25 s and more). It types into
+   *  the desktop, so this and the next two need the person's control (`session_failed`, kind `not_paused`). */
+  rdpPowershellStart: (name: string, core?: string | null) => invoke<null>('rdp_powershell_start', { name, ...on(core) }),
+  rdpPowershellRun: (name: string, command: string, core?: string | null) => invoke<{ job: string }>('rdp_powershell_run', { name, command, ...on(core) }),
+  /** `value` goes to Rust and nowhere else; it becomes the SecureString `$variable`, with `account` a PSCredential. */
+  rdpPowershellPassword: (name: string, variable: string, account: string | null, value: string, core?: string | null) =>
+    invoke<null>('rdp_powershell_password', { name, variable, ...(account ? { account } : {}), value, ...on(core) }),
   vncPromptsPending: (core?: string | null) => invoke<VncPromptsView>('vnc_prompts_pending', on(core)),
   /** `value` only with `choice: 'text'` (the password); it goes to Rust and nowhere else. */
   vncPromptAnswer: (id: number, choice: VncChoice, value?: string, core?: string) => invoke<void>('vnc_prompt_answer', { id, choice, value, ...on(core) }),

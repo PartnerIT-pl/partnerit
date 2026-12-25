@@ -13,6 +13,11 @@
 // Ctrl+Page Up/Down, Ctrl+F6): Ctrl+Shift+D takes and gives back control from the keyboard, and Ctrl+F6 leaves the
 // desktop. The session's pointer is drawn as a marker over the desktop while the agents have control; while the user
 // has it, the user's own pointer is the session's.
+//
+// An RDP session has a second part, its PowerShell (PowerShellPanel.vue), shown in place of the desktop: the switch at the
+// start of the bar changes between the two and is the way back. The bar keeps saying who has control, because it is one
+// control for both. The desktop's canvas stays, unpainted, so its view goes on; its keys are not offered meanwhile, and
+// every way that brings the keyboard to the tab leads to PowerShell (`desktop.instead`).
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { userHasControl } from '../services'
@@ -28,6 +33,7 @@ import { holderWords } from '../person-text'
 import DesktopEnd from './ui/DesktopEnd.vue'
 import Icon from './ui/Icon.vue'
 import LinkState from './LinkState.vue'
+import PowerShellPanel from './PowerShellPanel.vue'
 import LoadingState from './ui/LoadingState.vue'
 
 const props = defineProps<{ tab: DesktopTab; active: boolean }>()
@@ -63,6 +69,30 @@ async function takeBack(): Promise<void> {
     state.problem = asApiError(e)
   }
 }
+
+// ---- the desktop or the session's PowerShell
+
+const powershell = props.tab.powershell
+const powershellPart = ref<InstanceType<typeof PowerShellPanel> | null>(null)
+const psShown = computed(() => Boolean(powershell?.state.shown))
+const PARTS = [
+  { shown: false, label: 'powershell.part.desktop', testid: 'desktop-part-desktop' },
+  { shown: true, label: 'powershell.part.powershell', testid: 'desktop-part-powershell' },
+] as const
+function showPart(ps: boolean): void {
+  if (powershell) powershell.state.shown = ps
+  // Also when it is shown already: the button leads to it.
+  shown()
+}
+watch(
+  psShown,
+  (ps) => {
+    desktop.instead = ps ? () => powershellPart.value?.focus() : null
+    if (ps) desktop.releaseAll()
+    desktop.setVisible(props.active && !ps)
+    if (props.active) shown()
+  },
+)
 
 /** The keys of the bar: what the local system would catch, sent as one combination (the names of `tmux_rdp_key` and
  * `tmux_vnc_key`, which are the same). */
@@ -109,7 +139,8 @@ onMounted(() => {
     observer.observe(stage.value)
   }
   if (canvas.value) void desktop.start(canvas.value)
-  desktop.setVisible(props.active)
+  if (psShown.value) desktop.instead = () => powershellPart.value?.focus()
+  desktop.setVisible(props.active && !psShown.value)
   if (props.active) shown()
 })
 onBeforeUnmount(() => observer?.disconnect())
@@ -125,7 +156,7 @@ function shown(): void {
 watch(
   () => props.active,
   (active) => {
-    desktop.setVisible(active)
+    desktop.setVisible(active && !psShown.value)
     if (active) shown()
   },
 )
@@ -160,11 +191,15 @@ function sendCombo(name: string): void {
     v-show="active"
     class="term-panel desktop-panel"
     role="tabpanel"
+    :data-part="powershell ? (psShown ? 'powershell' : 'desktop') : undefined"
     :aria-labelledby="`tabbtn-${tab.key}`"
     :data-testid="`panel-${tab.key}`"
     :data-control="control"
   >
     <div class="term-bar" :data-tone="barTone" data-testid="desktop-bar" :data-control="control">
+      <div v-if="powershell" class="segmented-buttons desktop-parts" role="group" :aria-label="t('powershell.part.label')" data-testid="desktop-parts">
+        <button v-for="p in PARTS" :key="p.testid" type="button" class="btn btn-sm" :aria-pressed="psShown === p.shown" :data-testid="p.testid" @click="showPart(p.shown)"><Icon name="check" />{{ t(p.label) }}</button>
+      </div>
       <template v-if="ended">
         <Icon name="power" />
         <span class="term-bar-text" data-testid="desktop-ended">{{ t(state.code === 'view_message_invalid' ? 'desktop.viewClosed' : 'rdp.view.ended', { name: tab.name }) }}</span>
@@ -182,7 +217,7 @@ function sendCombo(name: string): void {
           <template v-else><strong>{{ t('rdp.view.userTitle') }}</strong> {{ byAgent ? t('rdp.view.userByAgent', { name: tab.name }) : t('rdp.view.user', { name: tab.name }) }}</template>
         </span>
         <div class="term-bar-end desktop-actions">
-          <div ref="keysBar" class="desktop-keys" role="toolbar" :aria-label="t('rdp.view.keys')" data-testid="desktop-keys">
+          <div v-show="!psShown" ref="keysBar" class="desktop-keys" role="toolbar" :aria-label="t('rdp.view.keys')" data-testid="desktop-keys">
             <span class="desktop-keys-label" aria-hidden="true">{{ t('rdp.view.send') }}</span>
             <button
               v-for="c in COMBOS"
@@ -223,7 +258,8 @@ function sendCombo(name: string): void {
     <p v-if="row?.person?.host_differs && !ended && !away" class="term-bar" data-tone="danger" role="alert" data-testid="desktop-host-differs"><Icon name="alert" /><span class="term-bar-text">{{ t('person.hostDiffers') }}</span></p>
     <HandoverQuestion v-if="personAsked && !ended" :key="`${personAsked.core}:${personAsked.id}`" :q="personAsked" place="tab" />
     <p v-if="problemText" class="term-status" data-tone="danger" role="alert" data-testid="desktop-problem"><Icon name="alert" /><span>{{ problemText }}</span></p>
-    <div ref="stage" class="desktop-stage" data-testid="desktop-stage">
+    <PowerShellPanel v-if="powershell" v-show="psShown" ref="powershellPart" :tab="tab" :session="powershell" :active="active && psShown" :control="control" :ended="ended" :away="away" @desktop="showPart(false)" />
+    <div v-show="!psShown" ref="stage" class="desktop-stage" data-testid="desktop-stage">
       <div
         class="desktop-frame"
         :data-own="personHeld || undefined"
@@ -255,7 +291,7 @@ function sendCombo(name: string): void {
       <Icon name="alert" /><span data-testid="desktop-error">{{ errorText(t, te, state.error) }}</span>
     </p>
     <DesktopEnd v-else-if="ended && (state.code || state.reason)" :code="state.code" :reason="state.reason" />
-    <p :id="`desktop-foot-${tab.key}`" class="desktop-foot" data-testid="desktop-foot">
+    <p v-show="!psShown" :id="`desktop-foot-${tab.key}`" class="desktop-foot" data-testid="desktop-foot">
       <span v-if="state.width" data-testid="desktop-size">{{
         fit.scale < 1
           ? t('rdp.view.sizeScaled', { width: state.width, height: state.height, percent })

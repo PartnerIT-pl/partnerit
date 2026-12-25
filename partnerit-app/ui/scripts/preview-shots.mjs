@@ -679,6 +679,21 @@ const VIEWS = [
   ['desktop-agent', 'desktop=agent'],
   ['desktop-user', 'desktop=user'],
   ['desktop-closed', 'desktop=closed'],
+  ['ps-row', 'panel=sessions&scroll=rdp'],
+  ['ps-line', 'desktop=user&ps=idle'],
+  ['ps-busy', 'desktop=user&ps=busy'],
+  ['ps-watching', 'desktop=agent&ps=busy'],
+  ['ps-empty', 'desktop=user&ps=empty'],
+  ['ps-stopped', 'desktop=agent&ps=not_started'],
+  ['ps-no-drive', 'desktop=user&ps=no_drive'],
+  ['ps-not-answering', 'desktop=user&ps=not_answering'],
+  ['ps-starting', 'desktop=user&ps=starting'],
+  ['ps-start', 'desktop=agent&ps=not_started&psdo=open'],
+  ['ps-start-new', 'desktop=user&ps=busy&psdo=start'],
+  ['ps-password', 'desktop=user&ps=idle&psdo=password'],
+  ['ps-error', 'desktop=user&ps=error'],
+  ['ps-old', 'desktop=user&ps=idle&corecaps=old'],
+  ['ps-ended', 'desktop=closed&ps=idle'],
   ['desktop-view-closed', 'desktop=closed&endcode=view_message_invalid'],
   ['sessions-rdp', 'panel=sessions&scroll=rdp'],
   ['rdp-takeover', 'dialog=takeover'],
@@ -1490,7 +1505,7 @@ const MIDDLE = /^(iss|ws)-/
 // The very wide window is shown for the views whose layout depends on the width.
 const WIDE = new Set(['mc-tabs', 'mc-tabs-own', 'mc-tab-link-down', 'terminal', 'approvals', 'audit', 'incidents', 'incidents-all', 'shortcuts', 'login', 'desktop-user'])
 // A small window at 200 % text is shown for the workspace's top bar, the part that has to give way there.
-const CRAMPED = new Set(['web-page-prompt-other', 'web-page-prompt-unknown', 'ask-password-jump', 'ask-link-password-jump', 'rest-login-insecure', 'rest-su-used', 'rest-su-used-tab', 'rest-certificate-unread', 'rest-host-unverified', 'rest-host-unverified-list', 'rest-incident-more', 'rest-relay', 'rest-warnings-copilot', 'rest-warnings-codex', 'rest-warnings-opencode', 'rest-twins', 'rest-twins-remove', 'rest-twins-remove-local', 'rest-twins-login', 'rest-left-login', 'rest-left-login-fail', 'rest-left-list', 'rest-system-delete', 'rest-hold-risk', 'hostq-name', 'hostq-key', 'hostq-certificate', 'hostq-first-key', 'hostq-page', 'ws-ask', 'ws-ask-here', 'install-running', 'turn-held', 'turn-calm', 'turn-calm-dialog', 'turn-calm-tab', 'settle-hold', 'settle-hostkey', 'unseen-hold', 'unseen-handover', 'unseen-ask', 'dc-desktop-differs', 'agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
+const CRAMPED = new Set(['ps-row', 'ps-busy', 'ps-watching', 'ps-start-new', 'ps-password', 'web-page-prompt-other', 'web-page-prompt-unknown', 'ask-password-jump', 'ask-link-password-jump', 'rest-login-insecure', 'rest-su-used', 'rest-su-used-tab', 'rest-certificate-unread', 'rest-host-unverified', 'rest-host-unverified-list', 'rest-incident-more', 'rest-relay', 'rest-warnings-copilot', 'rest-warnings-codex', 'rest-warnings-opencode', 'rest-twins', 'rest-twins-remove', 'rest-twins-remove-local', 'rest-twins-login', 'rest-left-login', 'rest-left-login-fail', 'rest-left-list', 'rest-system-delete', 'rest-hold-risk', 'hostq-name', 'hostq-key', 'hostq-certificate', 'hostq-first-key', 'hostq-page', 'ws-ask', 'ws-ask-here', 'install-running', 'turn-held', 'turn-calm', 'turn-calm-dialog', 'turn-calm-tab', 'settle-hold', 'settle-hostkey', 'unseen-hold', 'unseen-handover', 'unseen-ask', 'dc-desktop-differs', 'agy-waiting', 'agy-noprompts', 'agy-warnings', 'agy-refused-windows', 'agy-refused-check', 'audit-placed', 'tun-sess-open', 'tun-sess-opening', 'tun-sess-ended', 'tun-sess-opening-menu', 'tun-sess-restarted', 'tun-sess-gone', 'tun-sess-gone-ssh', 'tun-sess-failed', 'tun-sess-failed-long', 'tun-sess-ssh', 'tun-tab', 'tun-audit', 'tun-kb-azure', 'tun-kb-gcp', 'tun-kb-list', 'upd-current', 'upd-checking', 'upd-unknown', 'upd-newer', 'upd-outdated', 'upd-outdated-core', 'upd-core-menu', 'upd-busy', 'upd-restart', 'upd-restart-link-failed', 'upd-toast-restarting', 'upd-tab-window', 'install-file-unsigned', 'install-unsigned', 'install-bad-signature', 'install-untrusted', 'desktop-view-closed', 'upd-link-failed', 'upd-link-failed-window', 'upd-core-newer', 'core-add-compatible', 'bar-menu', 'bar-new', 'standalone-menu', 'bar-menu-view', 'bar-six-tabs', 'kt-system', 'kt-cluster', 'kt-account', 'kt-report', 'kt-hold', 'start', 'start-problem', 'bar-tabs-mixed', 'bar-tab-list', 'bar-core-down', 'approvals', 'approvals-two', 'approvals-rdp', 'web-approvals', 'approvals-shell', 'tab-long-web', 'tab-long-web-core', 'tab-long-link-down', 'tab-long-rdp', 'tab-long-vnc', 'tab-long-view', 'tab-long-ssh', 'sessions-row-menu', 'sessions-row-details', 'sessions-control-agents', 'sessions-control-own', 'install-rdp-uac-question', 'install-rdp-uac-consent', 'install-add-uac', 'install-question-unknown', 'install-plan', 'install-file-unverified', 'install-sudo', 'install-failed', 'install-rdp-consent', 'install-add-plan', 'prompt-tab-agent', 'prompt-tab-away', 'prompt-tab-view', 'prompt-tab-person', 'rdp-vouched', 'dc-connect-none', 'shortcuts', 'kb-facts-jump', 'kb-filter', 'kb-filter-none', 'kb-note-add', 'kb-note-delete', 'kb-note-changed', 'kb-host-added', 'kb-agent-added', 'login-link-down-remote', 'desktop-quality-slow', 'sshlink-hostkey', 'sshlink-password', 'sshlink-confirm-workspace', 'sshlink-passphrase-setup', 'sshlink-notice-setup', 'sshlink-notice-band', 'sshlink-failed-hostkey', 'sshlink-failed-core-missing', 'sshlink-cores-list', 'core-link-both', 'core-refused-open', 'core-link-down-desktop', 'desktop-quality', 'kb-reach', 'core-failed-taken', 'login-waiting-core', 'login-certificate', 'login-needs-core', 'cores-list-login', 'agent-start-clis', 'agent-refused-outside', 'clis5-start-mixed', 'clis5-start-pi', 'clis5-cores-mixed', 'clis5-refused-keyring', 'clis5-warnings-codex', 'grok-warnings', 'grok-refused-policy', 'core-failed-cert', 'core-question', 'core-setup-wss', 'core-setup-ssh', 'cores-list', 'cores-list-failed', 'core-add-wss', 'core-remove-force', 'core-indicator', 'mc-tabs', 'mc-tab-away-desktop', 'mc-tab-away-agent', 'mc-menu', 'mc-menu-sso', 'mc-tabs-own', 'mc-cores-list-sso-other', 'winsession-opening', 'mc-question', 'mc-hold', 'hold-ended', 'hold-ended-panel', 'hold-ended-late', 'hold-ended-many', 'approvals-other-tab', 'toast-hold', 'mc-cores-list', 'mc-cores-list-sso', 'mc-login-sso-failed', 'mc-login-sso-device', 'mc-add-ssh', 'kb-clone', 'account-menu-long', 'account-menu-longword', 'sessions-end', 'audit-end', 'agent-warnings-open', 'terminal', 'terminal-mixed-tabs', 'agent-title-tabs', 'agent-title-long', 'agent-title-sessions', 'agent-title-approvals', 'agent-notab', 'agent-notab-end', 'agent-notab-gone', 'terminal-mixed-tabs-last', 'agent-unguarded-mixed-tabs', 'session-view', 'desktop-agent', 'web-page-agent', 'files-downloads', 'files-chooser-failed', 'display-tab', 'display-window', 'x11-dialog', 'x11-relink', 'x11-notice', 'login-taken-over', 'core-setup-rdp', 'core-add-rdp-link', 'cores-list-rdp', 'core-stop', 'core-stopped-row', 'core-failed-stopped', 'winsession-offer', 'winsession-confirm', 'winsession-held', 'winsession-unreachable', 'winsession-window-held', 'winsession-window-unreachable', 'winsession-logon-busy', 'winsession-logon-failed', 'winsession-window-logon-busy', 'weblocal-cores-list', 'weblocal-tab', 'weblocal-sessions', 'weblocal-host', 'weblocal-refused', 'dc-ways', 'dc-ways-list', 'dc-ways-probe', 'dc-ways-probing', 'dc-ways-known-only', 'dc-ways-unresolved', 'dc-ways-no-address', 'dc-ways-probe-refused', 'dc-connect', 'dc-connect-confirm', 'dc-connect-vnc', 'dc-connect-cores', 'dc-connect-none', 'dc-connect-error', 'dc-via-ways', 'dc-via-probe', 'kb-sysdel-open', 'kb-sysdel-typed', 'kb-sysdel-wrong', 'kb-sysdel-done', 'kb-sysdel-busy', 'dc-picker', 'dc-picker-query', 'dc-entry-add', 'dc-entry-invalid', 'dc-entry-secret', 'dc-entry-edit', 'dc-ask', 'dc-ask-new', 'dc-ask-empty', 'dc-ask-starting', 'dc-person-ssh', 'dc-person-rdp', 'dc-person-web', 'dc-person-sessions', 'dc-host-differs', 'dc-handover-toast', 'dc-handover-tab', 'dc-handover-panel', 'dc-handover-not-ready', 'dc-handover-timeout', 'cores-list-menu', 'cores-list-details', 'core-setup-ssh-empty', 'install-checked', 'install-failed-plan', 'install-plan-routes'])
 
 // ---- the check of the deciding buttons: scripts/preview-decisions.mjs
 if (args.includes('--decisions')) {
@@ -6931,6 +6946,112 @@ async function keyChecks(mode, extra) {
     const on = await evaluate(`document.activeElement?.closest('[data-testid=web-way-choice]')?.dataset.way ?? ''`)
     ok((await way()) === 'azure_bastion' && on === 'azure_bastion', 'the form is back with the way chosen, the keyboard on it', `${await way()} ${on} ${await active()}`)
     ok(!(await evaluate(`/password|token|secret/i.test(document.querySelector('[data-testid=web-way]').innerText)`)), 'no field asks for a credential', 'one does')
+  })
+
+  // The PowerShell of an RDP session in its tab (PowerShellPanel.vue).
+  await group(mode, 'the PowerShell of a session', async (ok) => {
+    const type = (text) => page('Input.insertText', { text })
+    const line = () => evaluate(`document.querySelector('[data-testid=powershell-line]')?.value ?? null`)
+    const last = () => evaluate(`(() => { const e = [...document.querySelectorAll('[data-testid=powershell-entry]')].pop(); return e ? e.dataset.state + ' ' + e.textContent : '' })()`)
+    const calls = (cmd) => evaluate(`window.__preview.calls.filter((c) => c.cmd === '${cmd}')`)
+    await open(`desktop=user&ps=idle${extra}`)
+    await waitFor(`document.querySelectorAll('[data-testid=powershell-entry]').length === 7`)
+    ok((await active()) === 'powershell-line', 'the command line has the keyboard when PowerShell is shown', await active())
+    await type('Get-Date')
+    // `key` sends no text with a modifier, and the line comes from the text of the key.
+    await page('Input.dispatchKeyEvent', { type: 'keyDown', modifiers: SHIFT, windowsVirtualKeyCode: 13, key: 'Enter', code: 'Enter', text: '\r' })
+    await page('Input.dispatchKeyEvent', { type: 'keyUp', modifiers: SHIFT, windowsVirtualKeyCode: 13, key: 'Enter', code: 'Enter' })
+    await type('hostname')
+    ok((await line()) === 'Get-Date\nhostname', 'Shift+Enter makes a line', JSON.stringify(await line()))
+    await key('Enter')
+    ok((await line()) === '' && (await calls('rdp_powershell_run'))[0]?.args.command === 'Get-Date\nhostname', 'Enter runs both lines and empties the field', JSON.stringify(await calls('rdp_powershell_run')))
+    await waitFor(`[...document.querySelectorAll('[data-testid=powershell-entry]')].pop().dataset.state === 'done'`)
+    ok((await last()).includes('output of Get-Date'), 'the end and its output come by themselves', await last())
+    ok((await active()) === 'powershell-line', 'and the keyboard stays on the line', await active())
+    await type('half typed')
+    await key('ArrowUp')
+    ok((await line()) === 'Get-Date\nhostname', 'Up brings back the last command', JSON.stringify(await line()))
+    await key('ArrowDown')
+    ok((await line()) === 'half typed', 'and Down what was being typed', JSON.stringify(await line()))
+
+    // The list stays where the person reads and follows again from its end.
+    const top = `document.querySelector('[data-testid=powershell-list]').scrollTop`
+    await evaluate(`void (document.querySelector('[data-testid=powershell-list]').scrollTop = 40)`)
+    await waitFor(`document.querySelector('[data-testid=powershell-to-end]')`)
+    const before = await evaluate(top)
+    await evaluate(`window.__preview.agentRuns('Get-Process')`)
+    await waitFor(`[...document.querySelectorAll('[data-testid=powershell-entry]')].pop().textContent.includes('Get-Process')`)
+    await sleep(150)
+    ok(Math.abs((await evaluate(top)) - before) < 2, 'an agent\'s command does not move a list the person has scrolled up', `${before} then ${await evaluate(top)}`)
+    await evaluate(`document.querySelector('[data-testid=powershell-to-end]').click()`)
+    await sleep(100)
+    await evaluate(`window.__preview.agentRuns('Get-Volume')`)
+    await sleep(250)
+    ok(await evaluate(`(() => { const l = document.querySelector('[data-testid=powershell-list]'); return l.scrollHeight - l.scrollTop - l.clientHeight < 3 })()`), 'at its end it follows', String(await evaluate(top)))
+    ok(await evaluate(`[...document.querySelectorAll('[data-testid=powershell-entry-output]')].some((e) => e.textContent.includes('U+202E'))`), 'a hidden character of an output is shown as its code', 'not shown')
+
+    // The password: its own form; the value is nowhere in the page or in what the page recorded.
+    await evaluate(`document.querySelector('[data-testid=powershell-password-open]').click()`)
+    await waitFor(`document.querySelector('[data-testid=powershell-variable]') === document.activeElement`)
+    const secret = `document.querySelector('[data-testid=powershell-secret]')`
+    await type('args')
+    await evaluate(`${secret}.focus()`)
+    await type('fake-test-password')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=powershell-variable-error]')`)
+    ok((await evaluate(`${secret}.value`)) === '' && (await active()) === 'powershell-variable', 'a refused password form is empty and leads to the wrong field', await active())
+    await evaluate(`document.querySelector('[data-testid=powershell-variable]').select()`)
+    await type('$db')
+    await evaluate(`${secret}.focus()`)
+    await type('fake-test-password')
+    await key('Enter')
+    await waitFor(`!document.querySelector('[data-testid=powershell-password]')`)
+    ok(!(await evaluate(`JSON.stringify(window.__preview.calls).includes('fake-test-password') || document.documentElement.outerHTML.includes('fake-test-password')`)), 'the password is nowhere in the page', 'found')
+    await sleep(200)
+    ok((await active()) === 'powershell-line' && (await shown('powershell-password-set')), 'the keyboard is back on the line and the page says what was set', await active())
+    await evaluate(`document.querySelector('[data-testid=powershell-line]').select()`)
+    await key('ArrowUp')
+    await key('ArrowUp')
+    ok(!(await line()).includes('fake-test'), 'and it is not among the earlier commands', JSON.stringify(await line()))
+
+    // The way out of a command that hangs: asked first, Cancel has the keyboard, and the command's result is not known.
+    await evaluate(`document.querySelector('[data-testid=powershell-line]').select()`)
+    await type('Start-Sleep 999')
+    await key('Enter')
+    await waitFor(`document.querySelector('[data-testid=powershell-state]').dataset.state === 'busy'`)
+    await evaluate(`document.querySelector('[data-testid=powershell-new]').click()`)
+    await waitFor(`document.querySelector('[data-testid=powershell-start]')`)
+    ok((await active()) === 'powershell-start-cancel', 'the question before a new PowerShell has the keyboard on Cancel', await active())
+    await evaluate(`document.querySelector('[data-testid=powershell-start-ok]').click()`)
+    await waitFor(`document.querySelector('[data-testid=powershell-state]').dataset.state === 'idle'`)
+    ok((await last()).startsWith('unknown'), 'the command that hung says that its result is not known', await last())
+    await sleep(150)
+    ok((await active()) === 'powershell-line', 'and the keyboard is on the line again', await active())
+
+    // The control goes and comes with the session's own shortcut; the desktop is one press away.
+    await key('D', CTRL | SHIFT)
+    await waitFor(`document.querySelector('[data-testid=powershell-watching]')`)
+    await sleep(100)
+    ok((await active()) === 'powershell-list' && (await line()) === null, 'without control there is no line and the list has the keyboard', await active())
+    await key('D', CTRL | SHIFT)
+    await waitFor(`document.querySelector('[data-testid=powershell-line]') === document.activeElement`)
+    await evaluate(`document.querySelector('[data-testid=desktop-part-desktop]').click()`)
+    await waitFor(`document.activeElement?.dataset.testid === 'desktop-canvas'`)
+    ok(!(await shown('powershell-view')) && (await shown('desktop-canvas')), 'the switch leads back to the desktop, which has the keyboard', await active())
+
+    // From the sessions panel: the state in words, and a start that takes control.
+    await open(`panel=sessions${extra}`)
+    const row = `[data-testid=session-row][data-kind=rdp][data-name=ssh-2]`
+    ok(await evaluate(`Boolean(document.querySelector('${row} [data-testid=session-powershell][data-state=not_started]'))`), 'an RDP row says how its PowerShell stands', 'nothing')
+    await evaluate(`document.querySelector('[data-testid=session-row][data-kind=rdp][data-name=ai-win-app01] [data-testid=session-powershell-open]').click()`)
+    await waitFor(`document.querySelectorAll('[data-testid=powershell-entry]').length > 5`)
+    ok(await shown('powershell-watching'), 'and leads to its commands', 'not shown')
+    await evaluate(`document.querySelector('[data-testid=powershell-new]').click()`)
+    await waitFor(`document.querySelector('[data-testid=powershell-start-control]')`)
+    await evaluate(`document.querySelector('[data-testid=powershell-start-ok]').click()`)
+    await waitFor(`document.querySelector('[data-testid=powershell-line]')`)
+    const order = await evaluate(`window.__preview.calls.map((c) => c.cmd).filter((c) => c === 'rdp_session_pause' || c === 'rdp_powershell_start').join(' ')`)
+    ok(order === 'rdp_session_pause rdp_powershell_start', 'a start without control takes it first', order)
   })
 
   await group(mode, 'update dialog always opens', async (ok) => {

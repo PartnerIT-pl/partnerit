@@ -138,6 +138,8 @@ export class DesktopSession {
   canvas: HTMLCanvasElement | null = null
   /** Whether the user has control now (the session's row says it); input is dropped otherwise. */
   inputAllowed: () => boolean = () => false
+  /** The tab shows something else in place of the picture (an RDP session's PowerShell): that takes the keyboard. */
+  instead: (() => void) | null = null
   /** Called after the user's click was sent (the web view then asks whether a drop-down list opened). */
   onClick: (() => void) | null = null
 
@@ -285,6 +287,7 @@ export class DesktopSession {
   }
 
   focus(): void {
+    if (this.instead) return this.instead()
     this.canvas?.focus({ preventScroll: true })
   }
 

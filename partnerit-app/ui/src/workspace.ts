@@ -5,6 +5,7 @@ import { markRaw, reactive } from 'vue'
 import { rememberAgentChoice } from './agent-clis'
 import { api, asApiError, shownCore, type AgentCli, type AgentStartRequest, type OpenRequest } from './api'
 import { DesktopSession } from './desktop-session'
+import { PowerShellSession } from './powershell-session'
 import { finishAskedInPage, forgetEnded, services, sessionOf, userHasControl, type ControlKind, type DesktopKind } from './services'
 import { TerminalSession, type Opener } from './terminal-session'
 import { controlOf } from './session-control'
@@ -52,6 +53,8 @@ export interface DesktopTab {
   kind: DesktopKind
   /** The session's name. */
   name: string
+  /** An RDP session's PowerShell, shown in the same tab in place of the desktop (PowerShellPanel.vue). */
+  powershell?: PowerShellSession
   /** How many times the tab got a new view (`renewDesktop`): its panel is mounted again for each. */
   renewed?: number
 }
@@ -171,10 +174,18 @@ export function openDesktopTab(name: string, kind: DesktopKind = 'rdp', core: st
   const desktop = new DesktopSession(name, kind, core)
   // A display session takes the person's input at any time (the core applies the input of its own view).
   desktop.inputAllowed = kind === 'display' ? () => true : () => userHasControl(sessionOf(name, kind, core))
-  const tab: DesktopTab = markRaw({ key, number: key, desktop, kind, name })
+  const tab: DesktopTab = markRaw({ key, number: key, desktop, kind, name, ...(kind === 'rdp' ? { powershell: new PowerShellSession(name, core) } : {}) })
   workspace.desktops.push(tab)
   workspace.activeKey = key
   return tab
+}
+
+/** The PowerShell of an RDP session in its tab; `start` also asks whether to start it. */
+export function openPowerShell(name: string, core: string | null, start = false): void {
+  const { powershell } = openDesktopTab(name, 'rdp', core)
+  if (!powershell) return
+  powershell.state.shown = true
+  if (start) powershell.state.asking = true
 }
 
 /** The tab of display session `name` of `core`, if it is open. */
@@ -456,6 +467,7 @@ export async function closeTab(key: number, opts: { moved?: boolean } = {}): Pro
   else workspace.tabs.splice(workspace.tabs.indexOf(closing), 1)
   if (!isDesktop(closing) && closing.session.id) forgetEnded(closing.session.id, closing.session.core)
   if (workspace.activeKey === key) workspace.activeKey = nextAfter(at)
+  if (isDesktop(closing)) closing.powershell?.dispose()
   await (isDesktop(closing) ? closing.desktop.dispose() : closing.session.dispose())
 }
 
@@ -522,6 +534,7 @@ export function activateNeighbour(step: 1 | -1): StripTab | undefined {
 export async function resetWorkspace(): Promise<void> {
   const tabs = workspace.tabs.splice(0)
   const desktops = workspace.desktops.splice(0)
+  for (const d of desktops) d.powershell?.dispose()
   workspace.views.splice(0)
   workspace.activeKey = null
   services.ended.splice(0)

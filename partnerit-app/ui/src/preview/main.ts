@@ -112,6 +112,11 @@
 //   dialog=rdp-unknown|rdp-changed|rdp-vouched|rdp-password  a question of an RDP connection (a certificate, the password)
 //   desktop=agent|user|closed  the desktop of the RDP session ai-win-app01 in a tab of its own, shown: the agents have
 //                         control, the user has control, or the session has just ended
+//   ps=idle|busy|not_started|starting|ended|no_drive|not_answering|empty|error  with desktop=agent|user|closed: the PowerShell of
+//                         that session is shown, in this state (powershell-mock.ts); without it the rows of the sessions
+//                         panel show a busy one and one that was not started
+//   psdo=start|open|password  what is pressed there: a new PowerShell, the start of one that does not run, the password
+//   psrefuse=<kind>, psdetail=<text>, pslimit=<n>  what the core refuses the person's actions with; how many commands a page has
 //   holds=cluster|clusters   a kubectl command on a production cluster whose context may have moved; a line that deletes on
 //                         a cluster PartnerIT does not know and on an AWS account
 //   turn=held|calm|tab    a password question that went away while its answer was typed; one that waits while the person
@@ -288,6 +293,7 @@ import { kbPreview } from './kb-mock'
 import { accessPreview } from './access-mock'
 import { targetsPreview } from './targets-mock'
 import { issuesPreview } from './issues-mock'
+import { powershellPreview } from './powershell-mock'
 import { updatesPreview } from './updates-mock'
 import { outsideView, workspacesPreview } from './workspaces-mock'
 import OMARCHY_THEMES from './omarchy-themes.json'
@@ -827,11 +833,17 @@ function writeLater(id: string): void {
   }, 50)
 }
 
+const powershellMock = powershellPreview(q, () => sessions, (rows) => {
+  sessions = rows
+  void emit('sessions', sessions)
+})
+sessions = powershellMock.rows(sessions)
+
 mockIPC(
   async (cmd, raw) => {
     const args = (raw ?? {}) as Record<string, unknown>
     // Never a typed value, and nothing of the user's input or of a channel: only that the call was made.
-    if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer' && cmd !== 'vnc_prompt_answer' && cmd !== 'web_prompt_answer' && cmd !== 'ssh_link_prompt_answer' && cmd !== 'core_install_sudo_answer')
+    if (cmd !== 'prompt_answer' && cmd !== 'rdp_prompt_answer' && cmd !== 'vnc_prompt_answer' && cmd !== 'web_prompt_answer' && cmd !== 'ssh_link_prompt_answer' && cmd !== 'core_install_sudo_answer' && cmd !== 'rdp_powershell_password')
       // A pairing code is a credential: the call is noted without its arguments.
       calls.push({ cmd, args: cmd.startsWith('terminal_') || cmd.startsWith('rdp_view_') || cmd.startsWith('vnc_view_') || cmd.startsWith('web_view_') || cmd.startsWith('display_view_') || cmd.startsWith('core_install_view_') || cmd === 'core_register_wss' ? {} : args })
     // The registry of systems and the knowledge base (kb-mock.ts).
@@ -845,6 +857,8 @@ mockIPC(
     if (updatesAnswer) return updatesAnswer.value
     const targetsAnswer = targetsMock.handle(cmd, args)
     if (targetsAnswer) return targetsAnswer.value
+    const powershellAnswer = powershellMock.handle(cmd, args)
+    if (powershellAnswer) return powershellAnswer.value
     const accessAnswer = accessMock.handle(cmd, args)
     if (accessAnswer) return accessAnswer.value
     switch (cmd) {
@@ -1793,6 +1807,7 @@ async function workspaceScenario(): Promise<void> {
     // The desktop is drawn: four JPEG tiles and two raw rectangles, each acknowledged; a web page is one whole frame,
     // drawn again once the page follows the panel's size.
     await until(() => (workspace.desktops[0]?.desktop.stats.rects ?? 0) >= (shownDesktop.kind === 'web' ? 2 : 6))
+    if (shownDesktop.kind === 'rdp') await powershellMock.scenario()
     if (shownDesktop.kind === 'web' && shownDesktop.state === 'select') {
       // The user clicked the page's drop-down: the window asks the page and draws its own list.
       workspace.desktops[0].desktop.onClick?.()
@@ -2318,6 +2333,8 @@ async function scenario(): Promise<void> {
   }
   if (linkPrompts.length) await until(() => document.querySelector('[data-testid=ssh-link-prompt]'))
   ;(window as unknown as { __preview: unknown }).__preview = {
+    /** An agent's command in the shown PowerShell that ends at once (powershell-mock.ts). */
+    agentRuns: (command: string) => powershellMock.agentRuns(command),
     calls,
     ready: true,
     hold: (n = 1) => {
