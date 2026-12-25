@@ -24,6 +24,7 @@
     "hostId": "Host identifier",
     "page": "page",
     "removed": "(removed since)",
+    "nameNotKnown": "name not known",
     "received": "Received by the server",
     "upload": "Upload",
     "uploadedBy": "Uploaded by",

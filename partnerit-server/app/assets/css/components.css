@@ -1166,6 +1166,22 @@
     }
   }
 
+  /* While the list is a table, the person and the device are as wide as their names, which end inside their column, and a tool
+     and the options of a command are not broken. */
+  @container table (inline-size >= 62rem) {
+    .incident-table .incident-who {
+      grid-template-columns: max-content;
+    }
+
+    .incident-table .incident-subject {
+      min-inline-size: 10.5rem;
+    }
+
+    .incident-table .copy-short {
+      --copy-width: 9ch;
+    }
+  }
+
   /* Down to the width where a row becomes a card, the date and the number of an incident take a second line too. */
   @container table (62rem <= inline-size < 74rem) {
     .incident-table.wide :is(th, td) {
@@ -1179,15 +1195,16 @@
     .incident-table.wide th > a > .whole {
       max-inline-size: 7.5rem;
     }
-
-    .incident-table .copy-short {
-      --copy-width: 9ch;
-    }
   }
 
   /* The subject in a row of the list: its beginning says enough, the page of the incident has it whole. */
   .incident-subject {
     max-inline-size: 22rem;
+  }
+
+  .incident-subject .word {
+    display: inline-block;
+    max-inline-size: 100%;
   }
 
   .incident-subject code {

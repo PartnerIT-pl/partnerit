@@ -245,6 +245,14 @@ const detail = (incident: unknown, locale: 'en' | 'pl' = 'en') => {
   }
   const said = textOf(await render('IncidentSubject', { incident: row({ agent_tool: 'Bash', subject: { kind: 'command', text: 'id' } }) }, 'pl'))
   check(said === 'Narzędzie Bash wykonało polecenie id', 'the sentence about a tool reads as before', said)
+  // In a row of the list a short word of the command (an option) is one piece, and the command reads as it was given.
+  const command = `docker login  -u deploy --password-stdin https://registry.example.test/a/very/long/path ${RLO}x`
+  const brief = await render('IncidentSubject', { incident: row({ agent_tool: 'Bash', subject: { kind: 'command', text: command } }), brief: true })
+  const words = [...brief.matchAll(/<span class="word">(.*?)<\/span>/g)].map((m) => m[1])
+  check(words.includes('-u') && words.includes('--password-stdin') && !words.some((word) => word!.includes('registry')) && brief.replace(/<[^>]*>/g, '').includes(command.replace(RLO, 'U+202E')), 'a row keeps the short words of a command whole and changes nothing in it', brief)
+  // A system whose name the server does not know: its identifier is not left to be read as a name.
+  const nameless = textOf(await render('SystemRef', { id: '33333333-3333-4333-8333-333333333333', withId: false }))
+  check(nameless.startsWith('name not known') && nameless.includes('33333333-3333-4333-8333-333333333333'), 'a system without a known name says so beside its identifier', nameless)
 }
 
 // ---- incidents: the person, the session and the conversation ----

@@ -315,6 +315,28 @@ function pageChecks(keys) {
     for (const th of el.querySelectorAll('th')) if (!th.getAttribute('scope')) problems.push(`header cell without a scope: ${say(th)}`)
   }
 
+  // The cells of the list of incidents, while it is a table: no text runs into the next column, and no word (a tool, an option of
+  // a command, a device) that has room on a line of its own is broken in two.
+  const cells = [...document.querySelectorAll('.incident-table tbody :is(td, th)')].filter((el) => shown(el) && getComputedStyle(el).display === 'table-cell')
+  const inCells = new Set()
+  for (const cell of cells) {
+    const edge = cell.getBoundingClientRect().right
+    const texts = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT)
+    for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+      const el = node.parentElement
+      if (!shown(el) || el.closest('.visually-hidden, .copy-short')) continue
+      for (const word of node.nodeValue.matchAll(/\S+/g)) {
+        const range = document.createRange()
+        range.setStart(node, word.index)
+        range.setEnd(node, word.index + word[0].length)
+        const boxes = [...range.getClientRects()].filter((box) => box.width > 0.5)
+        if (boxes.some((box) => box.right > edge + 0.5)) inCells.add(`text runs out of its column (${cell.dataset.label}): "${word[0]}"`)
+        if (word[0].length <= 22 && /^[-\p{L}\p{N}_]+$/u.test(word[0]) && boxes.length > 1 && boxes.at(-1).top > boxes[0].top + 4) inCells.add(`a word is broken in two (${cell.dataset.label}): "${word[0]}"`)
+      }
+    }
+  }
+  problems.push(...[...inCells].slice(0, 12))
+
   const ids = [...document.querySelectorAll('[id]')].map((el) => el.id)
   for (const id of new Set(ids)) if (ids.filter((other) => other === id).length > 1) problems.push(`the id "${id}" is used more than once`)
   for (const el of document.querySelectorAll('[aria-labelledby], [aria-describedby], [aria-controls], label[for], [popovertarget]')) {

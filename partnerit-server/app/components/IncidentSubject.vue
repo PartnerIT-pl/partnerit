@@ -24,12 +24,15 @@ const said = computed(() => {
 })
 /** Not when the excerpt under the sentence is the command itself. */
 const repeated = computed(() => props.incident.route === 'command' && subject.value?.kind === 'command' && Boolean(props.incident.excerpt))
+/** For a row of the list: the words of a command, so that a short one (an option, a name) goes to the next line whole. Only a
+ *  longer one, a path or an address, breaks inside. */
+const words = computed(() => (subject.value?.text ?? '').split(/(\s+)/).filter(Boolean).map((text) => ({ text, short: text.length <= 22 && text.trim() !== '' })))
 </script>
 
 <template>
   <span v-if="brief && (tool || subject)" class="cell-lines incident-subject">
     <span v-if="tool"><code dir="ltr"><PlainText :text="tool" /></code></span>
-    <span v-if="subject"><span class="visually-hidden">{{ `${t(`incidents.did.${subject.kind}`)}: ` }}</span><code dir="ltr"><PlainText :text="subject.text" /></code></span>
+    <span v-if="subject"><span class="visually-hidden">{{ `${t(`incidents.did.${subject.kind}`)}: ` }}</span><code dir="ltr"><template v-for="(word, i) in words" :key="i"><span v-if="word.short" class="word"><PlainText :text="word.text" /></span><PlainText v-else :text="word.text" /></template></code></span>
   </span>
   <template v-else-if="!brief && said"><i18n-t :keypath="said" scope="global"><template #tool><bdi><PlainText :text="tool ?? ''" /></bdi></template></i18n-t><template v-if="subject && !repeated">{{ ' ' }}<code dir="ltr"><PlainText :text="subject.text" /></code></template></template>
   <NoValue v-else-if="brief" />

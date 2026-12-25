@@ -24,6 +24,7 @@
     "hostId": "Identyfikator hosta",
     "page": "strona",
     "removed": "(już usunięte)",
+    "nameNotKnown": "nazwa nieznana",
     "received": "Odebrane przez serwer",
     "upload": "Przesłanie",
     "uploadedBy": "Przesłał",

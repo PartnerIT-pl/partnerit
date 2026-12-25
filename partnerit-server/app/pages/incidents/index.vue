@@ -83,9 +83,9 @@ const detailOf = (row: IncidentRow) => `/incidents/${segment(row.device?.id ?? '
               <td :data-label="t('incidents.route')"><template v-if="row.route">{{ label('route', row.route) }}</template><NoValue v-else /></td>
               <!-- The person, and under the name the device where it happened. -->
               <td :data-label="t('incidents.userAndDevice')">
-                <span class="cell-lines">
+                <span class="cell-lines incident-who">
                   <bdi v-if="row.user" class="whole"><PlainText :text="row.user" /></bdi><NoValue v-else />
-                  <span class="muted"><NamedRef :value="row.device" :what="t('common.deviceId')" /></span>
+                  <span class="muted whole"><NamedRef :value="row.device" :what="t('common.deviceId')" /></span>
                 </span>
               </td>
               <!-- The tool, and under it the file or the command. -->
