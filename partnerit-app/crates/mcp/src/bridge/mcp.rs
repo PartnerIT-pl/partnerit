@@ -4,13 +4,14 @@
 //! `credential-handoff.md`, section 5), so no helper file has to be built, shipped or found. [`run`] is what
 //! `main()` calls for it, before any other start-up of the program.
 //!
-//! It connects to the application socket, presents the launch's one-time token and then copies bytes both ways
+//! It connects to the application socket, presents the launch's token and then copies bytes both ways
 //! between its stdin/stdout and the socket. It holds no logic of its own: the MCP server is in the application.
 //!
-//! Usage: `partnerit-core mcp-bridge --socket <path> --token-file <path>`
+//! Usage: `partnerit-core mcp-bridge --socket <path> --token-file <path> [--keep-token]`
 //!
 //! The token file is read and then removed, so the token does not stay on disk after the CLI connected (the
-//! application accepts it only once anyway). When the application is unreachable or refuses the token, the bridge
+//! application accepts it only once anyway). With `--keep-token` it stays, for Grok Build, which starts the bridge more than once in a
+//! launch (job-aut9); the file then goes with the launch directory, at the end of the launch. When the application is unreachable or refuses the token, the bridge
 //! exits with code 1 and a message on stderr, so the CLI shows no application tools instead of hanging. The token is
 //! never printed.
 //!
@@ -18,8 +19,8 @@
 //! has no half-close, so when the CLI ends the bridge's input the bridge exits, which closes the pipe and ends the
 //! session.
 //!
-//! A restart of the bridge after the token was used (`/mcp` reconnect) is not served: the token stays single-use. The
-//! application then marks its refusal with `"reconnect":true`; the bridge stays up, answers every request with a
+//! A restart of the bridge after the token was used (`/mcp` reconnect) is served only in a launch of Grok Build. For every other CLI the token is
+//! single-use: the application then marks its refusal with `"reconnect":true`; the bridge stays up, answers every request with a
 //! JSON-RPC error telling the agent to ask the user to restart the agent from the window, and exits with code 1 when
 //! stdin ends.
 use std::io::{BufRead, BufReader, Read, Write};
@@ -41,26 +42,30 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 struct Args {
     socket: PathBuf,
     token_file: PathBuf,
+    keep_token: bool,
 }
 
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
     let mut socket = None;
     let mut token_file = None;
+    let mut keep_token = false;
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--socket") => socket = it.next().map(PathBuf::from),
             Some("--token-file") => token_file = it.next().map(PathBuf::from),
+            Some(super::KEEP_TOKEN_ARG) => keep_token = true,
             Some("--version") => {
                 println!("partnerit-mcp-bridge {}", VERSION);
                 std::process::exit(0);
             }
-            _ => return Err("usage: partnerit-core mcp-bridge --socket <path> --token-file <path>".into()),
+            _ => return Err("usage: partnerit-core mcp-bridge --socket <path> --token-file <path> [--keep-token]".into()),
         }
     }
     Ok(Args {
         socket: socket.ok_or("missing --socket")?,
         token_file: token_file.ok_or("missing --token-file")?,
+        keep_token,
     })
 }
 
@@ -175,7 +180,9 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
             ))
         }
     };
-    let _ = std::fs::remove_file(&args.token_file);
+    if !args.keep_token {
+        let _ = std::fs::remove_file(&args.token_file);
+    }
     if token.is_empty() || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return fail("the launch token file is malformed; the PartnerIT tools are not available in this session");
     }
@@ -216,7 +223,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
     if answer.get("ok") != Some(&serde_json::Value::Bool(true)) {
         let why = answer.get("error").and_then(|e| e.as_str()).unwrap_or("refused");
         if answer.get("reconnect") == Some(&serde_json::Value::Bool(true)) {
-            // The CLI restarted this bridge (`/mcp` reconnect) after the launch's token was used. The token stays
+            // The CLI restarted this bridge (`/mcp` reconnect) after the launch's token was used. This CLI's token is
             // single-use, so the session cannot continue; stay up and tell the agent what to ask of the user.
             eprintln!("PartnerIT MCP bridge: the PartnerIT application refused this session: {why}");
             refuse_requests();

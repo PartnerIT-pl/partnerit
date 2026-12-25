@@ -4,7 +4,8 @@
 //!
 //! - `partnerit-core mcp-bridge`: `{"v":1,"role":"mcp","token":"<hex>"}`. The server answers `{"ok":true}` and the rest of the
 //!   connection is the MCP stream (newline-delimited JSON-RPC, as on stdio), bound to the launch of the token; or it
-//!   answers `{"ok":false,"error":"..."}` and closes.
+//!   answers `{"ok":false,"error":"..."}` and closes. A token works for one connection, except that of a Grok Build launch, which works for
+//!   several, also at once, until the launch ends ([`crate::launch`]).
 //! - `partnerit-core hook-bridge`: `{"v":1,"role":"hook","key":"<hex>","cli":"claude","event":"PreToolUse","len":N}` followed by
 //!   exactly `N` bytes of the event JSON. The server answers one line `{"v":1,"decision":"allow|deny|block|replace|stop",
 //!   "reason":"...","output":...}` and closes; `output` only with `replace` (a post-tool event whose output is
@@ -253,6 +254,31 @@ fn same_user(peer_uid: u32, me: u32) -> bool {
     peer_uid == me
 }
 
+/// Command shells, as the names of their programs.
+#[cfg(target_os = "linux")]
+const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "fish", "busybox"];
+
+/// Whether a shell is the parent of the process `pid`. It tells a bridge that a command of the agent started, for example in a script
+/// the pre-tool hook cannot look into, from one that the agent's program started: grok 2.0.25 starts its MCP servers directly from its
+/// `node` host, and a command from a `bash` of its own that stays (both measured, job-aut9). Only the parent says so: that
+/// host itself has a shell among its ancestors, and it is an ancestor of the agent's commands too. So the opposite rule, "the parent
+/// must be the program that started the first bridge", would be stricter and was not chosen: not every way in which grok starts a server was seen,
+/// and a refusal by mistake leaves the agent without tools. A program that is no shell gets past; this is a hindrance like the
+/// check of the executable, not a security boundary.
+#[cfg(target_os = "linux")]
+fn started_by_shell(pid: Option<i32>) -> bool {
+    let stat = pid.and_then(|p| std::fs::read_to_string(format!("/proc/{p}/stat")).ok());
+    // `<pid> (<name>) <state> <parent> …`; the name may hold anything, also `)`.
+    let parent = stat.as_deref().and_then(|s| s.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok());
+    peer_exe(parent).is_some_and(|exe| exe.file_name().and_then(|n| n.to_str()).is_some_and(|n| SHELLS.contains(&n)))
+}
+
+/// Not known on the other systems, where no launch of Grok Build was run yet; nothing is refused for it.
+#[cfg(not(target_os = "linux"))]
+fn started_by_shell(_pid: Option<i32>) -> bool {
+    false
+}
+
 fn exe_matches(expected: &Option<PathBuf>, pid: Option<i32>) -> bool {
     let Some(expected) = expected else { return true };
     runs_executable(expected, pid)
@@ -323,7 +349,7 @@ where
                 reply(&mut write, json!({"ok": false, "error": "refused: no launch token"})).await;
                 return;
             };
-            match host.launches().claim_token(&token) {
+            match host.launches().claim_token(&token, started_by_shell(peer.pid)) {
                 Err(refusal) => {
                     host.record_refused("mcp", refusal.message());
                     // `reconnect` tells the bridge to stay up and answer the CLI's requests with a JSON-RPC error that
@@ -334,9 +360,11 @@ where
                     }
                     reply(&mut write, answer).await;
                 }
-                Ok((conversation, cli, launch)) => {
+                // `claim` lives until the connection ends; leases, holds and jobs belong to the conversation, so its end releases none of them.
+                Ok(claim) => {
                     reply(&mut write, json!({"ok": true})).await;
-                    let handler = McpConnection { host: host.clone(), conversation, cli, launch: launch.clone() };
+                    let launch = claim.launch.clone();
+                    let handler = McpConnection { host: host.clone(), conversation: claim.conversation.clone(), cli: claim.cli, launch: launch.clone() };
                     let serve = async {
                         if let Ok(running) = handler.serve((reader, write)).await {
                             let _ = running.waiting().await;
@@ -431,7 +459,10 @@ async fn hook<R: AsyncRead + Unpin>(
 /// on `discover`, `tools/list` and `tools/call`. Deliberate widening of the brief's "the MCP `initialize` arrived":
 /// Claude Code 2.1.337 speaks the 2026-07-28 MCP lifecycle, which has no `initialize`; the first request carries the
 /// protocol version inline (seen in the first end-to-end run: the tool call worked, `initialize` never came). What
-/// matters is unchanged: the request arrived on a connection that presented this launch's one-time token.
+/// matters is unchanged: the request arrived on a connection that presented this launch's token and was accepted.
+///
+/// A launch of Grok Build may have several, one after another or at once. Each is a session of its own (its request ids, its calls in
+/// flight) on the same conversation, so an approval asked for on one can be waited for on another, and the audit records name the same conversation.
 struct McpConnection {
     host: Arc<Host>,
     conversation: partnerit_identity::ConversationId,

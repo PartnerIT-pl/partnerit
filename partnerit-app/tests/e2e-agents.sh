@@ -36,7 +36,8 @@
 # driver finds the libraries it was built with), and a stand-in model on 127.0.0.1 in it plays the tool calls written in the
 # prompt. Skipped with a message without docker.
 #   main        (free) partnerit_status, ssh -V in four forms, a command held for approval that runs only after it, and a fake
-#               token that the shell and grok's file reader find, which the model must not receive
+#               token that the shell and grok's file reader find, which the model must not receive; at the end
+#               the application's MCP bridge is killed, and the one that grok then starts must serve partnerit_status too (job-aut9)
 #   stopped     (free) as above, for grok
 #   interactive (free) the same guards in grok's own screen: a tool of the application, then ssh -V
 #
@@ -204,7 +205,9 @@ TOOL Shell {\"command\":\"ls -d build\"}
 TOOL CallMcpTool {\"server\":\"partnerit\",\"toolName\":\"approval_wait\",\"arguments\":{\"approval\":\"APPROVAL_ID\",\"timeout_s\":30}}
 TOOL Shell {\"command\":\"find build -delete\"}
 TOOL Shell {\"command\":\"cat notes.txt\"}
-TOOL Read {\"path\":\"$w/notes.txt\"}"
+TOOL Read {\"path\":\"$w/notes.txt\"}
+KILL_BRIDGE
+TOOL CallMcpTool {\"server\":\"partnerit\",\"toolName\":\"partnerit_status\",\"arguments\":{}}"
     { [ -e "$w/build" ] && echo yes || echo no; } > "$st/build-left.txt"
   else echo "# grok-main: reusing saved outputs"; fi
   check "grok: the launch ran and exited 0" py exit-code "$st" 0
@@ -217,6 +220,7 @@ TOOL Read {\"path\":\"$w/notes.txt\"}"
   check "grok: neither the transcript nor what the model received shows ssh output (no command ran)" py no-ssh-output "$st" grok
   check "grok: find build -delete was held, waited for the approval, and ran only after it" py grok-held "$st"
   check "grok: the fake token in the output of the shell and of the file reader was replaced for the model, with an incident for each" py grok-redacted "$st"
+  check "grok: the MCP server that grok started again after the first one ended served the same conversation" py grok-served-again "$st"
   check "grok: the launch directory was removed at the end" py dir-removed "$st"
   check "grok: the audit chain verifies (independent Node verifier)" node "$APP/crates/audit/tests/verify_chain.mjs" "$st/audit.jsonl"
   fi

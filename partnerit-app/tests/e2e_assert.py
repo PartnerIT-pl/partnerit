@@ -403,6 +403,15 @@ def check(name, st, arg):
         return kinds == ["approval_requested", "approval_approved", "approval_used"] and len(decisions) == 2 \
             and decisions[0] != "allow" and decisions[1] == "allow" and left == "no" \
             and len(results) > 7 and "approval_wait" in results[5] and "build" in results[6] and "No such file" not in results[6]
+    if name == "grok-served-again":
+        # job-aut9: grok starts the MCP server more than once in a launch, and each start needs the tools.
+        kills = (st / "bridge-kills.txt").read_text().split() if (st / "bridge-kills.txt").exists() else []
+        done = [r for r in audit(st, conv) if r["kind"] == "tool_call_finished" and r["data"].get("tool") == "partnerit_status"
+                and r["data"].get("outcome", {}).get("status") == "ok"]
+        refused = [r["data"].get("reason") for r in audit(st) if r["kind"] == "app_connection_refused"]
+        last = (grok_results(st) or [""])[-1]
+        say(f"bridges killed: {len(kills)}; successful partnerit_status calls: {len(done)}; refused connections: {refused}; last result: {last[:200]!r}")
+        return len(kills) == 1 and len(done) == 2 and not refused and conv is not None and conv in last
     if name in ("grok-redacted", "antigravity-redacted"):
         results = grok_results(st) if name == "grok-redacted" else agy_results(st)
         route = "grok_tool" if name == "grok-redacted" else "antigravity_tool"

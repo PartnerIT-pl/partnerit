@@ -44,7 +44,7 @@
 //! the logins to the user's MCP servers ([`login_servers`]), and `disabled-hooks` (its entries name places in the user's home).
 
 use crate::{private_dir, symlink, write_private, Bridges, LaunchRequest, PreparedLaunch, HOOK_DEADLINE_MS, HOOK_TIMEOUT_S, MCP_SERVER_NAME};
-use partnerit_mcp::bridge::MCP_SUBCOMMAND;
+use partnerit_mcp::bridge::{KEEP_TOKEN_ARG, MCP_SUBCOMMAND};
 use partnerit_mcp::{CliKind, HookEventKind};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -165,6 +165,8 @@ pub fn launch_config(user: Option<Table>, whole: bool, print: bool, bridges: &Br
             bridges.socket.to_string_lossy().into_owned(),
             "--token-file".into(),
             token_file.to_string_lossy().into_owned(),
+            // grok starts the server more than once in a launch, so the first bridge must not take the token away.
+            KEEP_TOKEN_ARG.into(),
         ])),
     );
     // The same limits as for Codex CLI: the application's tools may wait long for the person.
@@ -799,7 +801,8 @@ mod tests {
         assert_eq!((c["features"]["cloud_agents"].as_bool(), c["features"]["shared_daemon"].as_bool()), (Some(false), Some(false)));
         let servers: Vec<&String> = c["mcp_servers"].as_table().unwrap().keys().collect();
         assert_eq!(servers, ["mine", "partnerit"]);
-        assert_eq!(c["mcp_servers"]["partnerit"]["args"][4].as_str(), Some("/run/l/mcp.token"));
+        let args: Vec<&str> = c["mcp_servers"]["partnerit"]["args"].as_array().unwrap().iter().filter_map(Toml::as_str).collect();
+        assert_eq!(args, ["mcp-bridge", "--socket", "/run/fake/app.sock", "--token-file", "/run/l/mcp.token", "--keep-token"]);
         // Interactive: only the application's tools are allowed in advance.
         assert_eq!(c["permission"]["allow"], Toml::Array(strings(["Bash(ls *)", "MCPTool(partnerit__*)"])));
         let deny = c["permission"]["deny"].as_array().unwrap();

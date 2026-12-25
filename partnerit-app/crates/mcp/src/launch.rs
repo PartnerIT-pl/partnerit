@@ -2,8 +2,9 @@
 //!
 //! Each launch has two credentials, both random 256-bit values written as hex:
 //! - the **MCP token**, presented by `partnerit-core mcp-bridge` when the CLI starts its MCP server. It works for one
-//!   connection: the first connection that presents it consumes it, every later one is refused. Each CLI starts its
-//!   MCP server once per launch (seen in every run of the hooks spike);
+//!   connection: the first connection that presents it consumes it, every later one is refused. The CLIs start their
+//!   MCP server once per launch (seen in every run of the hooks spike), except Grok Build, whose token works for as long as
+//!   its launch ([`CliKind::starts_mcp_server_again`]);
 //! - the **hook key**, presented by `partnerit-core hook-bridge` on every hook event of the launch. Hooks run as a new process
 //!   per event, so this key is valid for the whole launch and stops working when the launch ends.
 //!
@@ -15,7 +16,7 @@ use partnerit_identity::ConversationId;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 /// Which agent CLI a launch runs.
@@ -55,6 +56,19 @@ impl CliKind {
         }
     }
 
+    /// Whether the CLI itself starts its MCP servers more than once in a launch, so that each start needs the tools (job-aut9).
+    ///
+    /// Grok Build does (read in the host program of grok 2.0.25, the restart also run): it restarts a server that died at the next call of one of
+    /// its tools, any number of times; when it reloads one it starts the new process first and closes the old one after it; and with a Cursor account
+    /// it loaded every server twice within 1.5 s of the start. The second start got no tools while the token worked once.
+    ///
+    /// What the longer life gives away: the token stays in the launch directory (0700, the file 0600) until the launch ends, next to the
+    /// hook key, which always did. A program of the same account that reads it can call the same tools as the agent, in its conversation, with
+    /// the same gate and the same records. The other CLIs do not need it, so their token stays single-use.
+    pub(crate) fn starts_mcp_server_again(self) -> bool {
+        self == CliKind::Grok
+    }
+
     /// Parses the names of [`CliKind::as_str`].
     pub fn parse(s: &str) -> Option<CliKind> {
         match s {
@@ -83,7 +97,7 @@ pub struct LaunchSecrets {
 }
 
 impl LaunchSecrets {
-    /// The one-time MCP token (hex). Write it only into the launch directory.
+    /// The MCP token (hex; for one connection, except for Grok Build). Write it only into the launch directory.
     pub fn mcp_token(&self) -> &str {
         &self.mcp_token
     }
@@ -147,7 +161,16 @@ pub enum Refusal {
     Unknown,
     /// The MCP token was already used by an earlier connection.
     AlreadyUsed,
+    /// The launch has [`MAX_CONNECTIONS`] open connections.
+    TooMany,
+    /// A shell started the bridge, not the CLI.
+    FromShell,
 }
+
+/// Most MCP connections one launch has open at once, for a CLI that starts its server again
+/// ([`CliKind::starts_mcp_server_again`]). Not a limit on their number over time: a long session may restart its server often,
+/// and a connection that ended makes room. Far above what was seen (two), because each sub-agent may bring its own.
+pub const MAX_CONNECTIONS: usize = 16;
 
 impl Refusal {
     /// Message for the peer and the audit log (English).
@@ -155,6 +178,8 @@ impl Refusal {
         match self {
             Refusal::Unknown => "unknown launch token",
             Refusal::AlreadyUsed => "the launch token was already used",
+            Refusal::TooMany => "this launch has as many open connections to the application's tools as it may have",
+            Refusal::FromShell => "a shell command started the MCP bridge, and only the agent's program may",
         }
     }
 }
@@ -198,6 +223,10 @@ struct Launch {
     token: Digest32,
     key: Digest32,
     token_used: bool,
+    /// The first connection's bridge was itself started by a shell, so that says nothing about the later ones.
+    shell_starts_it: bool,
+    /// One clone in each open connection ([`Claim`]), so the count is the number of them and this one.
+    open: Arc<()>,
     guard: GuardState,
     /// `AgentLaunched` was written.
     launched_recorded: bool,
@@ -226,6 +255,15 @@ impl Alive {
     pub async fn end(mut self) {
         while self.0.changed().await.is_ok() {}
     }
+}
+
+/// An accepted MCP connection. It counts as open until this is dropped.
+#[derive(Debug)]
+pub(crate) struct Claim {
+    pub conversation: ConversationId,
+    pub cli: CliKind,
+    pub launch: Alive,
+    _open: Arc<()>,
 }
 
 /// Active launches, by conversation.
@@ -284,6 +322,8 @@ impl LaunchTable {
                 token: digest(&secrets.mcp_token),
                 key: digest(&secrets.hook_key),
                 token_used: false,
+                shell_starts_it: false,
+                open: Arc::new(()),
                 guard: GuardState::of(cli),
                 launched_recorded: false,
                 directory: None,
@@ -348,17 +388,24 @@ impl LaunchTable {
         Some(l.directory.replace(directory.to_string()))
     }
 
-    /// Consumes an MCP token. What it opens ends with the launch.
-    pub(crate) fn claim_token(&self, token: &str) -> Result<(ConversationId, CliKind, Alive), Refusal> {
+    /// Accepts a connection that presented an MCP token; except for Grok Build that consumes the token. What it opens ends with
+    /// the launch. `from_shell`: a shell started the peer.
+    pub(crate) fn claim_token(&self, token: &str, from_shell: bool) -> Result<Claim, Refusal> {
         let d = digest(token);
         let mut map = self.lock();
         for (conv, l) in map.iter_mut() {
             if same(&l.token, &d) {
-                if l.token_used {
+                if !l.token_used {
+                    l.token_used = true;
+                    l.shell_starts_it = from_shell;
+                } else if !l.cli.starts_mcp_server_again() {
                     return Err(Refusal::AlreadyUsed);
+                } else if from_shell && !l.shell_starts_it {
+                    return Err(Refusal::FromShell);
+                } else if Arc::strong_count(&l.open) > MAX_CONNECTIONS {
+                    return Err(Refusal::TooMany);
                 }
-                l.token_used = true;
-                return Ok((conv.clone(), l.cli, Alive(l.alive.subscribe())));
+                return Ok(Claim { conversation: conv.clone(), cli: l.cli, launch: Alive(l.alive.subscribe()), _open: l.open.clone() });
             }
         }
         Err(Refusal::Unknown)
@@ -431,16 +478,47 @@ mod tests {
         assert_eq!(s.mcp_token().len(), 64);
         assert_ne!(s.mcp_token(), s.hook_key());
         assert!(format!("{s:?}").find(s.mcp_token()).is_none());
-        assert_eq!(t.claim_token("0".repeat(64).as_str()).unwrap_err(), Refusal::Unknown);
-        let (conversation, cli, alive) = t.claim_token(s.mcp_token()).unwrap();
-        assert_eq!((conversation, cli, alive.ended()), (c.clone(), CliKind::Claude, false));
-        assert_eq!(t.claim_token(s.mcp_token()).unwrap_err(), Refusal::AlreadyUsed);
+        assert_eq!(t.claim_token("0".repeat(64).as_str(), false).unwrap_err(), Refusal::Unknown);
+        let first = t.claim_token(s.mcp_token(), false).unwrap();
+        assert_eq!((first.conversation.clone(), first.cli, first.launch.ended()), (c.clone(), CliKind::Claude, false));
+        assert_eq!(t.claim_token(s.mcp_token(), false).unwrap_err(), Refusal::AlreadyUsed);
+        drop(first);
+        assert_eq!(t.claim_token(s.mcp_token(), false).unwrap_err(), Refusal::AlreadyUsed, "also when the connection has ended");
         assert_eq!(t.by_hook_key(s.hook_key()), Some((c.clone(), CliKind::Claude)));
         assert_eq!(t.by_hook_key(s.hook_key()), Some((c.clone(), CliKind::Claude)));
         assert!(t.by_hook_key(s.mcp_token()).is_none());
         assert!(matches!(t.register(&c, CliKind::Claude), Err(RegisterError::AlreadyActive)));
         t.remove(&c);
         assert!(t.by_hook_key(s.hook_key()).is_none());
+    }
+
+    /// job-aut9: only Grok Build starts its server again. The bound counts open connections, and nothing outlives the launch.
+    #[test]
+    fn only_the_token_of_grok_opens_more_connections() {
+        for cli in CliKind::ALL {
+            let t = LaunchTable::default();
+            let c = ConversationId::native("conv-test-again").unwrap();
+            let s = t.register(&c, cli).unwrap();
+            let claim = |from_shell| t.claim_token(s.mcp_token(), from_shell);
+            let mut open = vec![claim(false).unwrap()];
+            if cli != CliKind::Grok {
+                assert_eq!(claim(false).unwrap_err(), Refusal::AlreadyUsed, "{cli}");
+                continue;
+            }
+            assert_eq!(claim(true).unwrap_err(), Refusal::FromShell);
+            open.extend((1..MAX_CONNECTIONS).map(|_| claim(false).unwrap()));
+            assert_eq!(claim(false).unwrap_err(), Refusal::TooMany);
+            open.pop();
+            open.push(claim(false).unwrap());
+            assert!(open.iter().all(|o| o.conversation == c && !o.launch.ended()));
+            t.remove(&c);
+            assert!(open.iter().all(|o| o.launch.ended()));
+            assert_eq!(claim(false).unwrap_err(), Refusal::Unknown);
+            // A CLI that starts its servers through a shell keeps them.
+            let s = t.register(&c, cli).unwrap();
+            let _first = t.claim_token(s.mcp_token(), true).unwrap();
+            assert!(t.claim_token(s.mcp_token(), true).is_ok());
+        }
     }
 
     #[test]

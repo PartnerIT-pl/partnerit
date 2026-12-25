@@ -9,7 +9,7 @@
 //! ```
 //!
 //! - The socket accepts only peers of the same user (`SO_PEERCRED`), optionally only the expected program's executable (the bridges are subcommands of the core, [`bridge`]).
-//! - `partnerit-core mcp-bridge` presents the launch's one-time MCP token; the connection is bound to that launch's
+//! - `partnerit-core mcp-bridge` presents the launch's MCP token (single-use, except for Grok Build); the connection is bound to that launch's
 //!   conversation. The agent never names itself.
 //! - `partnerit-core hook-bridge` presents the launch's hook key with every event and prints the application's decision in the
 //!   format of the calling CLI; it fails closed by itself when the application is unreachable.
@@ -46,6 +46,6 @@ pub use host::{
 };
 pub use images::{attach_image, check_image_size, collect_images, ToolImage, MAX_IMAGE_BYTES};
 pub use placeholder::PassThroughRedactor;
-pub use launch::{CliKind, GuardState, LaunchScope, LaunchSecrets, LaunchTable, RegisterError};
+pub use launch::{CliKind, GuardState, LaunchScope, LaunchSecrets, LaunchTable, RegisterError, MAX_CONNECTIONS};
 pub use registry::{ArgSummary, CallContext, Reach, Registry, RegistryError, ToolError, ToolFuture, ToolHandler, ToolOutput, ToolSpec};
 pub use server::{peer_executable, runs_executable, same_executable, serve, PeerCheck, ServerHandle, HOOK_PROTOCOL, MAX_HOOK_EVENT, SOCKET_NAME};

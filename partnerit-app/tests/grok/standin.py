@@ -1,13 +1,18 @@
 """A stand-in model for the grok cases of tests/e2e-agents.sh: an OpenAI-compatible endpoint on 127.0.0.1 that plays a script.
 
 The script is the lines `TOOL <tool name> <JSON arguments>` of the prompt: each answer calls the next one, then the last
-answer ends the turn. `APPROVAL_ID` in the arguments becomes the id the application named last in a tool result; a line `DELAY <s>` waits before the first call. Every
+answer ends the turn. `APPROVAL_ID` in the arguments becomes the id the application named last in a tool result; a line `DELAY <s>` waits before the first call; a line `KILL_BRIDGE`
+ends the application's MCP bridge before the call of the next `TOOL` line, so that grok has to start another (each end is a line of `bridge-kills.txt`
+next to the log). Every
 request is written to the log, so a test sees exactly what a model would have received.
 Usage: standin.py <port> <log file>
 """
 import http.server
 import json
+import os
+import pathlib
 import re
+import signal
 import sys
 import time
 
@@ -20,12 +25,25 @@ def text(content):
     return "\n".join(b.get("text", "") for b in content or [] if isinstance(b, dict))
 
 
+def kill_bridges():
+    for p in pathlib.Path("/proc").glob("[0-9]*"):
+        try:
+            if (p / "cmdline").read_bytes().split(b"\0")[1:2] == [b"mcp-bridge"]:
+                os.kill(int(p.name), signal.SIGKILL)
+                with open(pathlib.Path(LOG).with_name("bridge-kills.txt"), "a") as f:
+                    f.write(p.name + "\n")
+        except OSError:
+            pass  # it ended meanwhile
+
+
 def answer(request):
     messages = request.get("messages") or []
     start = max((i for i, m in enumerate(messages) if m["role"] == "user" and "TOOL " in text(m.get("content"))), default=None)
     if start is None or not request.get("tools"):
         return {"role": "assistant", "content": "ok"}, "stop"
-    script = [l.strip()[5:] for l in text(messages[start]["content"]).splitlines() if l.strip().startswith("TOOL ")]
+    lines = [l.strip() for l in text(messages[start]["content"]).splitlines()]
+    script = [l[5:] for l in lines if l.startswith("TOOL ")]
+    kills = [sum(b.startswith("TOOL ") for b in lines[:i]) for i, l in enumerate(lines) if l == "KILL_BRIDGE"]
     results = [text(m.get("content")) for m in messages[start + 1:] if m["role"] == "tool"]
     if len(results) >= len(script):
         return {"role": "assistant", "content": "DONE"}, "stop"
@@ -33,6 +51,8 @@ def answer(request):
     name, arguments = script[len(results)].replace("APPROVAL_ID", ids[-1] if ids else "none").split(" ", 1)
     if not results:
         time.sleep(sum(int(n) for n in re.findall(r"^DELAY (\d+)$", text(messages[start]["content"]), re.M)))
+    if len(results) in kills:
+        kill_bridges()
     call = {"index": 0, "id": f"call_fake_{len(results)}", "type": "function", "function": {"name": name, "arguments": arguments}}
     return {"role": "assistant", "content": None, "tool_calls": [call]}, "tool_calls"
 

@@ -17,6 +17,9 @@ pub mod mcp;
 
 /// The subcommand that runs the MCP bridge.
 pub const MCP_SUBCOMMAND: &str = "mcp-bridge";
+/// The argument of [`MCP_SUBCOMMAND`] with which the bridge leaves the token file where it is, for a CLI that starts its MCP server more than
+/// once in a launch.
+pub const KEEP_TOKEN_ARG: &str = "--keep-token";
 /// The subcommand that runs the hook bridge.
 pub const HOOK_SUBCOMMAND: &str = "hook-bridge";
 /// The subcommand that runs an MCP server without tools ([`empty`]).

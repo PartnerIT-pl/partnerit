@@ -822,7 +822,10 @@ pub fn copilot_hooks_in(form: HookForm, bridges: &Bridges, key_file: &Path) -> V
 }
 
 fn mcp_config(cli: CliKind, bridges: &Bridges, token_file: &Path) -> Value {
-    let args = json!([MCP_SUBCOMMAND, "--socket", bridges.socket, "--token-file", token_file]);
+    let mut args = json!([MCP_SUBCOMMAND, "--socket", bridges.socket, "--token-file", token_file]);
+    if let (CliKind::Grok, Some(args)) = (cli, args.as_array_mut()) {
+        args.push(json!(partnerit_mcp::bridge::KEEP_TOKEN_ARG));
+    }
     let server = match cli {
         // Codex reads its servers from the launch's own `config.toml`; this file only records the same server. Pi does not
         // read this file (its extension registers the server); the Claude form is written for it. Grok Build has it in its

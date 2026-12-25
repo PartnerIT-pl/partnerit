@@ -92,12 +92,16 @@ struct Bridge {
 
 impl Bridge {
     fn spawn(socket: &Path, token_file: &Path) -> Bridge {
-        let mut child = Command::new(program())
-            .arg("mcp-bridge")
-            .arg("--socket")
-            .arg(socket)
-            .arg("--token-file")
-            .arg(token_file)
+        Bridge::start(Command::new(program()).arg("mcp-bridge").arg("--socket").arg(socket).arg("--token-file").arg(token_file))
+    }
+
+    /// As a launch of Grok Build starts it.
+    fn grok(socket: &Path, token_file: &Path) -> Bridge {
+        Bridge::start(Command::new(program()).arg("mcp-bridge").arg("--socket").arg(socket).arg("--token-file").arg(token_file).arg("--keep-token"))
+    }
+
+    fn start(command: &mut Command) -> Bridge {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1807,6 +1811,169 @@ async fn a_reconnect_with_the_used_token_gets_a_clear_error_and_is_recorded() {
     assert!(refused[0].contains("already used") && !refused[0].contains(saved.trim()), "{refused:?}");
     let calls = app.records().iter().filter(|r| matches!(r.event, Event::ToolCallStarted { .. })).count();
     assert_eq!(calls, 1, "the refused connection reached no tool");
+}
+
+/// Calls `partnerit_status` on a new connection and gives the conversation it was answered for.
+async fn conversation_of(b: &mut Bridge) -> String {
+    b.handshake().await;
+    status_of(b).await
+}
+
+async fn status_of(b: &mut Bridge) -> String {
+    let (err, text) = b.call(7, "partnerit_status", json!({})).await;
+    assert!(!err, "{text}");
+    serde_json::from_str::<Value>(&text).unwrap()["conversation"].as_str().unwrap().to_string()
+}
+
+fn refusals(app: &App) -> Vec<String> {
+    app.records().iter().filter(|r| r.event.kind() == partnerit_mcp::AUDIT_KIND_REFUSED).map(|r| r.event.data()["reason"].as_str().unwrap().to_string()).collect()
+}
+
+/// job-aut9: grok starts the MCP server of a launch again: after the first ended, and while the first still runs. Each one serves the
+/// same conversation, the end of one does not disturb another, and nothing of it is left when the launch has ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_bridge_that_grok_starts_serves_the_launch() {
+    let app = App::start(PeerCheck { program: Some(program().clone()) });
+    let (conv, token, key) = app.launch("conv-fake-grok-again", CliKind::Grok);
+    let secret = std::fs::read_to_string(&token).unwrap();
+    let s = app.socket();
+
+    // One after the other.
+    let mut first = Bridge::grok(&s, &token);
+    assert_eq!(conversation_of(&mut first).await, conv.as_str());
+    assert_eq!(first.finish().await.0, Some(0));
+    assert!(token.exists(), "the next start needs it");
+    let mut second = Bridge::grok(&s, &token);
+    assert_eq!(conversation_of(&mut second).await, conv.as_str());
+
+    // At once, as a reload does: the new one starts before the old one is closed.
+    let mut third = Bridge::grok(&s, &token);
+    assert_eq!(conversation_of(&mut third).await, conv.as_str());
+    assert_eq!(status_of(&mut second).await, conv.as_str());
+    assert_eq!(second.finish().await.0, Some(0));
+    assert_eq!(status_of(&mut third).await, conv.as_str());
+
+    // One launch, recorded once, whatever the number of connections.
+    hook("grok", "SessionStart", &s, &key, &json!({"hook_event_name": "SessionStart", "source": "new"}), 3000).await;
+    assert!(app.host.guard_state(&conv).unwrap().guarded());
+    let mut fourth = Bridge::grok(&s, &token);
+    assert_eq!(conversation_of(&mut fourth).await, conv.as_str());
+
+    // Both open connections end with the launch, and the token with them, although its file is still there.
+    app.host.end_launch(&conv);
+    for b in [&mut third, &mut fourth] {
+        let mut rest = String::new();
+        tokio::time::timeout(Duration::from_secs(10), b.stdout.read_to_string(&mut rest)).await.expect("the connection is closed").unwrap();
+        assert_eq!(rest, "");
+    }
+    let (code, err) = Bridge::grok(&s, &token).finish().await;
+    assert!(code == Some(1) && err.contains("unknown launch token") && !err.contains(secret.trim()), "{err}");
+
+    assert_eq!(refusals(&app), ["unknown launch token"]);
+    let recs = app.records();
+    assert_eq!(recs.iter().filter(|r| matches!(&r.event, Event::AgentLaunched { guarded: true, .. })).count(), 1);
+    let calls: Vec<_> = recs.iter().filter(|r| matches!(r.event, Event::ToolCallStarted { .. })).collect();
+    assert!(calls.len() == 6 && calls.iter().all(|r| r.conversation.as_ref() == Some(&conv)), "{calls:?}");
+    assert!(!std::fs::read_to_string(app.dir.path().join("audit.jsonl")).unwrap().contains(secret.trim()));
+}
+
+/// job-aut9: the bound is on connections open at once. The one too many is refused and disturbs none; it does not make the launch look
+/// guarded either. When one ends, there is room again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grok_launch_has_a_bounded_number_of_open_connections() {
+    let app = App::start(PeerCheck::default());
+    let (conv, token, _) = app.launch("conv-fake-grok-many", CliKind::Grok);
+    let s = app.socket();
+    let mut open: Vec<Bridge> = (0..partnerit_mcp::MAX_CONNECTIONS).map(|_| Bridge::grok(&s, &token)).collect();
+    let wait = Instant::now();
+    // A refused one ends by itself; one that was accepted waits for its input.
+    let mut extra = Bridge::grok(&s, &token);
+    let code = loop {
+        if let Some(status) = extra.child.try_wait().unwrap() {
+            break status.code();
+        }
+        // The bridges connect in any order, so the refused one may be another of them.
+        if let Some(i) = open.iter_mut().position(|b| b.child.try_wait().unwrap().is_some()) {
+            std::mem::swap(&mut open[i], &mut extra);
+            continue;
+        }
+        assert!(wait.elapsed() < Duration::from_secs(10) + LOAD_MARGIN, "all {} were accepted", open.len() + 1);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(code, Some(1));
+    let (_, err) = extra.finish().await;
+    assert!(err.contains("as many open connections"), "{err}");
+    assert!(!app.host.guard_state(&conv).unwrap().mcp_initialized, "no request was served yet");
+    for b in &mut open {
+        assert_eq!(conversation_of(b).await, conv.as_str());
+    }
+    open.pop().unwrap().finish().await;
+    // The application may see the end of the connection a moment after its bridge ended.
+    let mut again = Bridge::grok(&s, &token);
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if again.child.try_wait().unwrap().is_none() {
+            break;
+        }
+        again = Bridge::grok(&s, &token);
+    }
+    assert_eq!(conversation_of(&mut again).await, conv.as_str());
+}
+
+/// job-aut9: the token file stays for grok, so a command of the agent could start a bridge with it, in a script that the pre-tool hook cannot
+/// look into. The parent of such a bridge is a shell. Linux only, where the parent can be read.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bridge_that_a_shell_command_starts_is_refused() {
+    let app = App::start(PeerCheck::default());
+    let (conv, token, _) = app.launch("conv-fake-grok-shell", CliKind::Grok);
+    let s = app.socket();
+    let mut own = Bridge::grok(&s, &token);
+    assert_eq!(conversation_of(&mut own).await, conv.as_str());
+    // The command after it keeps the shell from replacing itself with the bridge.
+    let mut from_shell = Command::new("/bin/sh");
+    from_shell.args(["-c", r#""$0" mcp-bridge --socket "$1" --token-file "$2" --keep-token; exit $?"#]).arg(program()).arg(&s).arg(&token);
+    let (code, err) = Bridge::start(&mut from_shell).finish().await;
+    assert!(code == Some(1) && err.contains("a shell command started the MCP bridge"), "{code:?} {err}");
+    assert_eq!(refusals(&app), ["a shell command started the MCP bridge, and only the agent's program may"]);
+    assert_eq!(status_of(&mut own).await, conv.as_str());
+}
+
+/// job-aut9: an approval belongs to the conversation, so one that is waited for on one connection is there on another, and the answer reaches
+/// both, also when the connection that asked first has ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_is_waited_for_on_any_connection_of_a_grok_launch() {
+    use partnerit_approvals::{Approvals, Config, PanelDecision};
+    let app = App::start(PeerCheck::default());
+    let (approvals, panel) = Approvals::new(app.host.audit().clone(), Config::new(Arc::new(PassThroughRedactor), Some("user-fake".into())));
+    app.host.enable_approvals(approvals).unwrap();
+    let (_, token, key) = app.launch("conv-fake-grok-gate", CliKind::Grok);
+    let s = app.socket();
+    let work = tempfile::tempdir().unwrap();
+    std::fs::create_dir(work.path().join("build")).unwrap();
+    let event = json!({"hook_event_name": "PreToolUse", "tool_name": "run_terminal_command", "tool_input": {"command": "rm -rf build"}, "tool_use_id": "call_1", "cwd": work.path()});
+    hook("grok", "PreToolUse", &s, &key, &event, 15000).await;
+    let id = panel.pending().first().expect("held").id.clone();
+    let (mut a, mut b, mut c) = (Bridge::grok(&s, &token), Bridge::grok(&s, &token), Bridge::grok(&s, &token));
+    for x in [&mut a, &mut b, &mut c] {
+        x.handshake().await;
+    }
+    let wait = |n: u64| json!({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": "approval_wait", "arguments": {"approval": id.as_str(), "timeout_s": 30}}});
+    for (n, x) in [&mut a, &mut b, &mut c].into_iter().enumerate() {
+        x.send(wait(n as u64 + 10)).await;
+    }
+    let waiting = Instant::now();
+    while app.records().iter().filter(|r| matches!(&r.event, Event::ToolCallStarted { tool, .. } if tool == "approval_wait")).count() < 3 {
+        assert!(waiting.elapsed() < LOAD_MARGIN);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Its bridge dies with the call in flight.
+    a.child.kill().await.unwrap();
+    panel.decide(&id, PanelDecision::Approve).unwrap();
+    for x in [&mut b, &mut c] {
+        let v = x.recv().await;
+        assert!(v["result"]["content"][0]["text"].as_str().unwrap_or_default().contains("\"approved\""), "{v}");
+    }
 }
 
 /// The connection of a launch ends with it, although its bridge still runs, and so also when the same conversation is started again.
