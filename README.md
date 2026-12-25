@@ -616,7 +616,7 @@ Revoking a window also ends the copy of the core's login it may hold: the core m
 window never sees and the server forgets the old one, while your other windows and the core stay signed in. A core that
 is stopped, or that cannot reach the server, does it as soon as it can. A core that is not signed in any more cannot: the
 copy then stays valid until somebody signs that core in again, or an administrator revokes the core on the server. The
-core says so in its log. One exception: a jumphost's core keeps its login
+core says so in its log, and the window in the list of cores. One exception: a jumphost's core keeps its login
 only in memory, so after a restart it takes it back from a window that holds a copy. When a key was revoked and no such
 window links within two minutes of the start, the core ends every copy, those of your other windows too, so that the
 revoked window cannot use its own; you then log in again when the core's ticket runs out. An access ticket made with
