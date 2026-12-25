@@ -22,7 +22,9 @@
 //! `launch_failed`. The token is random per launch; requests without it are answered `404` and recorded nowhere.
 //!
 //! Limits: the check covers a policy that sends everything, or loopback, directly; a PAC script that sends only some
-//! other names or networks directly (for example the company's own) is not seen. It guards against a mistake in the
+//! other names or networks directly (for example the company's own) is not seen, and neither is a managed policy that
+//! sets WebRTC for single sites (`WebRtcIPHandlingUrl`): a page of such a site may use UDP and learn the workstation's
+//! address. It guards against a mistake in the
 //! workstation's setup, not against a hostile program; it is no security boundary.
 
 use super::proxy::absolute_http;

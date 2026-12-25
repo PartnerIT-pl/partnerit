@@ -71,7 +71,8 @@ pub fn local_switches(port: u16) -> Vec<String> {
         "--disable-quic".into(),
         "--webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
         // Chromium hides the computer's addresses from a page behind mDNS names, and for that it joins the mDNS group of the operator's
-        // network as soon as a page makes an `RTCPeerConnection`. Under the policy above no address is gathered, so there is nothing to hide.
+        // network as soon as a page makes an `RTCPeerConnection`. Under the policy above no address is gathered, so there is nothing to hide;
+        // the exception is a managed policy that allows some sites more (`WebRtcIPHandlingUrl`, see the limits in `egress.rs`).
         "--disable-features=WebRtcHideLocalIpsWithMdns".into(),
     ]
 }

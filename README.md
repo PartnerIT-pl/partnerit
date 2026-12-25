@@ -351,7 +351,8 @@ like the core and its terminals. A launch without working guards is visible in t
   the decision, so an accepted certificate is compared with the browser's only when the page has loaded: the request
   that brought the page was already sent, and only the tab's own page is compared, not its frames, scripts or
   background requests. The local-browser mode's start check catches a browser policy that sends everything or loopback
-  past the core, or that allows WebRTC over UDP, but not a proxy script that sends only some names directly.
+  past the core, or that allows WebRTC over UDP, but not a proxy script that sends only some names directly,
+  nor a policy that allows WebRTC over UDP for single sites: a page of such a site can learn your computer's address in the local network.
 - **What a CLI does not let PartnerIT take back.** The error text of a failed call is checked for secrets, and one that is found is
   recorded as an incident, but Claude Code, Copilot CLI, Grok Build and Antigravity CLI take no replacement for that text, so the model
   has seen it. A result that PartnerIT could not check (the core does not answer within 5 seconds, or the result has too much in it) is withheld from the model
